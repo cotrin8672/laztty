@@ -116,17 +116,15 @@ def mouse_selection(binary, cwd):
         def selected(cols):
             pixels = capture(hwnd)
             return all(pixels.getpixel((col * cw + 1, y))[:3] == (60, 64, 72) for col in cols)
-        click(7)
-        click(7)
-        wait_until(lambda: selected(range(6, 10)), 2, "double-click selects beta")
-        assert not selected([4]) and not selected([12])
-        click(7)
-        wait_until(lambda: selected([0, 5, 9, 15]), 2, "triple-click selects logical line")
-
-        # Leave the user's clipboard untouched. Hold it briefly so the copy
-        # path cannot replace data. A selected Ctrl+C must still not interrupt.
+        # Hold the clipboard across both copy-on-release and explicit Ctrl+C.
         wait_until(lambda: user.OpenClipboard(None), 2, "temporary clipboard lock")
         try:
+            click(7)
+            click(7)
+            wait_until(lambda: selected(range(6, 10)), 2, "double-click selects beta")
+            assert not selected([4]) and not selected([12])
+            click(7)
+            wait_until(lambda: selected([0, 5, 9, 15]), 2, "triple-click selects logical line")
             chord(hwnd, 0x11, ord("C"))
             time.sleep(.15)
             assert not (cwd / "signal").exists(), "Ctrl+C interrupted despite a selection"

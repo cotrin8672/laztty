@@ -7,7 +7,7 @@ use super::Screen;
 
 #[derive(Clone, Debug)]
 pub struct Frame {
-    pub selection: Option<std::ops::RangeInclusive<usize>>,
+    pub selection: Vec<std::ops::RangeInclusive<usize>>,
     pub cursor_fg: Rgb,
     pub cursor_bg: Rgb,
     pub cursor_border: Rgb,

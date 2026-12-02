@@ -34,7 +34,8 @@ def child(directory):
             # Both spaces need to appear, one in the last column, the other
             # wrapped onto the next line by the terminal.
             print(f"\x1b[2J\x1b[H{ink}      \x1b[0m {grid}"
-                  f"\x1b[3;{grid[0]}H{ink}  \x1b[0m\x1b[6;1H", end="", flush=True)
+                  f"\x1b[3;{grid[0]}H{ink}  \x1b[0m\x1b[8;1H"
+                  "0123456789\r\nabcdefghij\r\nABCDEFGHIJ\x1b[6;1H", end="", flush=True)
             (directory / f"grid-{step}-{grid[0]}-{grid[1]}").touch()
         if msvcrt.kbhit() and msvcrt.getwch() == "k":
             (directory / "input-received").touch()
@@ -45,6 +46,72 @@ def latest_grid(directory, step):
     files = list(directory.glob(f"grid-{step}-*"))
     if files:
         return tuple(map(int, max(files, key=lambda f: f.stat().st_mtime_ns).name.split("-")[2:]))
+
+
+def check_gestures(hwnd, kind, grid):
+    from bench_windows import visible_client
+    left, top, right, _ = visible_client(hwnd)
+    frame = capture(hwnd)
+    cw = (right - left) // grid[0]
+    marks = [y for y in range(32) if frame.getpixel((3*cw, y))[:3] == COLORS[0]]
+    oy, ch = marks[0], len(marks)
+    initial = window_rect(hwnd)
+
+    def drag(keys, start, points, observe):
+        assert user.GetForegroundWindow() == hwnd
+        assert user.GetAncestor(user.WindowFromPoint(wintypes.POINT(*start)), 2) == hwnd
+        assert all(not user.GetAsyncKeyState(k) & 0x8000 for k in (*keys, 1))
+        user.SetCursorPos(*start)
+        for k in keys:
+            user.keybd_event(k, 0, 0, 0)
+        user.mouse_event(2, 0, 0, 0, 0)
+        try:
+            for point in points:
+                time.sleep(.12)
+                user.SetCursorPos(*point)
+            observe()
+        finally:
+            user.mouse_event(4, 0, 0, 0, 0)
+            for k in reversed(keys):
+                user.keybd_event(k, 0, 2, 0)
+            time.sleep(.2)
+
+    def check_block(columns):
+        def selected():
+            frame = capture(hwnd)
+            return [[i for i in range(9) if frame.getpixel((i*cw+1, oy+row*ch+1))[:3] == (60,64,72)]
+                    for row in range(7,10)]
+        expected = [list(columns)] * 3
+        try:
+            wait_until(lambda: selected() == expected, 3, f"{kind} rectangular selection")
+        except RuntimeError:
+            print(kind, "sampled selection", selected(), "cell", cw, ch, "origin", oy)
+            capture(hwnd).save(ROOT / "target" / f"{kind}-drag.png")
+            raise
+        assert window_rect(hwnd) == initial
+
+    # Both terminals copy when the drag ends. Keep the desktop clipboard intact.
+    wait_until(lambda: user.OpenClipboard(None), 2, "lock clipboard")
+    try:
+        drag([0x12], (left+2*cw+1, top+oy+7*ch+ch//2),
+             [(left+6*cw-2, top+oy+9*ch+ch//2)], lambda: check_block(range(2,6)))
+        drag([0x10,0x12], (left+8*cw-2, top+oy+9*ch+ch//2),
+             [], lambda: check_block(range(2,8)))
+        time.sleep(user.GetDoubleClickTime()/1000 + .05)
+        drag([0x12], (left+6*cw-2, top+oy+9*ch+ch//2),
+             [(left+2*cw+1, top+oy+7*ch+ch//2)], lambda: check_block(range(2,6)))
+    finally:
+        user.CloseClipboard()
+
+    def moved():
+        rect = window_rect(hwnd)
+        return (rect[0] >= initial[0]+50 and rect[1] >= initial[1]+20
+                and rect[2]-rect[0] == initial[2]-initial[0] and rect[3]-rect[1] == initial[3]-initial[1])
+
+    x, y = left+cw*18, top+oy+ch*6
+    drag([0x11, 0x10], (x,y), [(x+10,y+5), (x+75,y+35), (x+110,y+50)],
+         lambda: wait_until(moved, 3, f"{kind} Ctrl+Shift window drag"))
+    print(kind, "Alt selected four columns across three rows; Ctrl+Shift moved the window", flush=True)
 
 
 def painted(hwnd, step, grid):
@@ -96,6 +163,7 @@ def measure(kind, binary, directory):
         user.SetWindowPos(hwnd, -1, 90, 90, 0, 0, 0x41)
         wait_until(lambda: painted(hwnd, 0, latest_grid(directory, 0)), 3, "initial frame")
         initial = latest_grid(directory, 0)
+        check_gestures(hwnd, kind, initial)
         _, _, r, b = window_rect(hwnd)
         x, y = next((x, y) for y in range(b-1, b-16, -1) for x in range(r-1, r-16, -1)
                     if user.GetAncestor(user.WindowFromPoint(wintypes.POINT(x, y)), 2) == hwnd

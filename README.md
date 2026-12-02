@@ -28,7 +28,7 @@ cargo run --locked --release -- --background transparent --opacity 0.75 -- nvim 
 
 通常起動の設定は [同梱の Lua プロファイル](examples/laztty.lua) にあります。Nushell を検出できない場合は `COMSPEC`（通常は `cmd.exe`）を起動します。`--no-config` は標準の配色・不透明背景・COMSPEC を使う最小構成です。`--opacity` は背景の不透明度で、0 は透明、1 は不透明です。文字、カーソル、アプリが明示したセル背景の色を保ちます。Acrylic は Windows 11 build 22621 以降で Windows の「透明効果」を有効にして使います。
 
-サイズ変更はウィンドウの縁、移動は Alt+左ドラッグ、終了は Alt+F4 です。通常起動時に Windows が Acrylic を提供できない場合は、不透明な背景でシェルを開きます。
+ウィンドウの縁をドラッグするとサイズ変更、Ctrl+Shift+左ドラッグで移動、Alt+F4 で終了します。本文で Alt+左ドラッグすると、表やログから矩形範囲を選択できます。マウスボタンを離すと選択した文字をコピーします。通常起動時に Windows が Acrylic を提供できない場合は、不透明な背景でシェルを開きます。
 
 ホイールで履歴をスクロールし、Shift+PageUp / PageDown でページ単位に移動します。ドラッグで範囲、ダブルクリックで単語、トリプルクリックで論理行を選択します。Ctrl+C は選択があればコピーし、なければ実行中のコマンドへ割り込みを送ります。Ctrl+V で貼り付け、Ctrl+プラス・マイナスで文字サイズ変更、Ctrl+0 でリセット、Ctrl+Shift+B で背景ぼかし、Ctrl+Shift+N で全画面を切り替えます。
 

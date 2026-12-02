@@ -17,7 +17,7 @@ use crate::{
     input_state::{BLINK_TIMER, Blink, Clicks},
 };
 use anyhow::{Context, Result, ensure};
-use laztty_core::{Key, Modifiers, MouseButton, MouseEvent, TerminalSession};
+use laztty_core::{Key, Modifiers, MouseButton, MouseEvent, SelectionKind, TerminalSession};
 use laztty_render::Renderer;
 use windows_sys::Win32::{
     Foundation::*,
@@ -124,14 +124,19 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, wp: WPARAM, lp: LPARA
                         } as isize;
                     }
                 }
-                if hit == HTCLIENT as isize
-                    && style & WS_CAPTION == 0
-                    && style & WS_THICKFRAME != 0
-                    && GetKeyState(i32::from(VK_MENU)) < 0
-                {
-                    return HTCAPTION as isize;
-                }
                 return hit;
+            }
+            WM_LBUTTONDOWN
+                if window_drag_modifiers(wp)
+                    && GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME != 0 =>
+            {
+                let mut point = POINT {
+                    x: lp as i16 as i32,
+                    y: (lp >> 16) as i16 as i32,
+                };
+                ClientToScreen(hwnd, &mut point);
+                let pos = (point.y as u16 as isize) << 16 | point.x as u16 as isize;
+                return DefWindowProcW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, pos);
             }
             WM_SIZE => {
                 PostMessageW(hwnd, RESIZE, 0, 0);
@@ -760,8 +765,8 @@ impl Host {
                 SetWindowTextW(self.hwnd, wide(&title).as_ptr());
             }
         }
-        if let Some(range) = frame.selection.clone() {
-            for cell in &mut frame.cells[range] {
+        for range in &frame.selection {
+            for cell in &mut frame.cells[range.clone()] {
                 std::mem::swap(&mut cell.fg, &mut cell.bg);
                 cell.fg = self.options.palette.selection_fg.unwrap_or(cell.fg);
                 cell.bg = self.options.palette.selection_bg.unwrap_or(cell.bg);
@@ -1302,8 +1307,17 @@ impl Host {
             WM_LBUTTONDOWN => {
                 self.dragging = true;
                 self.drag_point = pt;
-                let kind = self.clicks.at(pt.x, pt.y);
-                self.session.selection_start(col, row, right, kind);
+                if mods.shift && !modes.mouse_reporting {
+                    self.session
+                        .selection_shift_click(col, row, right, mods.alt);
+                } else {
+                    let kind = if mods.alt {
+                        SelectionKind::Block
+                    } else {
+                        self.clicks.at(pt.x, pt.y)
+                    };
+                    self.session.selection_start(col, row, right, kind);
+                }
                 unsafe {
                     SetCapture(self.hwnd);
                 }
@@ -1315,6 +1329,7 @@ impl Host {
                     self.extend_drag();
                 }
                 if id == WM_LBUTTONUP {
+                    self.copy();
                     self.dragging = false;
                     self.set_drag_scroll(0);
                     unsafe {
@@ -1337,6 +1352,13 @@ impl Host {
         }
         Ok(())
     }
+}
+
+fn window_drag_modifiers(wp: WPARAM) -> bool {
+    let ctrl_shift = wp & 12; // MK_CONTROL | MK_SHIFT on the button event.
+    let down = |key: u16| unsafe { GetKeyState(i32::from(key)) < 0 };
+    let win = down(VK_LWIN) || down(VK_RWIN);
+    !down(VK_MENU) && ((ctrl_shift == 12 && !win) || (ctrl_shift == 0 && win))
 }
 
 fn modifiers() -> Modifiers {

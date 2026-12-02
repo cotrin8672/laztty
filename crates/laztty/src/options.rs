@@ -16,7 +16,7 @@ Usage: laztty [OPTIONS] [--] [PROGRAM [ARGS...]]
   -h, --help                               Print this help
 
 Without a configured opacity, opaque uses 1, transparent 0.85 and acrylic 0.55.
-Use Alt+left drag to move a resize-only window and Alt+F4 to close it.
+Use Ctrl+Shift+left drag to move the window, Alt+left drag for block selection, and Alt+F4 to close.
 Without a user file, the bundled profile opens Nu maximized with Acrylic and
 UDEV Gothic at 11 pt. If Windows cannot enable the bundled Acrylic background,
 the terminal opens opaque. Missing Nu falls back to COMSPEC. --no-config opens

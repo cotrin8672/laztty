@@ -95,7 +95,7 @@ pub(super) fn fixture() -> Frame {
         cursor_fg: default_bg,
         cursor_bg: default_fg,
         cursor_border: default_fg,
-        selection: None,
+        selection: Vec::new(),
         title: String::new(),
         directory: None,
         scroll_offset: 0,
