@@ -30,6 +30,7 @@
 uv run --script tools/build_windows.py
 $binary = ".\target\windows-x64\1.25.261109001\laztty.exe"
 uv run --script tools/check_daily_windows.py --binary $binary
+uv run --script tools/check_zoom_windows.py --binary $binary
 uv run --script tools/check_search_windows.py --binary $binary
 uv run --script tools/check_links_windows.py --binary $binary
 uv run --script tools/check_launcher_windows.py --binary $binary
@@ -77,6 +78,8 @@ uv run --script tools/check_ime.py
 ![同じディレクトリで ls crates を実行した Nushell。左が WezTerm、右が laztty](images/daily-side-by-side.png)
 
 同じ 720×481 px で文字サイズを一段拡大すると、両端末で Neovim の表示領域は 80 列 × 25 行から 72 列 × 24 行に変わった。標準の文字サイズでクライアント領域の高さを 460 から 500 px まで 1 px ずつ変えると、両端末とも 469 px で25行、487 px で26行になった。修正前の laztty は本文の下に常時 12 px の余白を確保し、この2箇所で1行少なく表示していた。
+
+最大化した 1920×1080 の実ウィンドウで、Ctrl とテンキーのプラス・マイナスを使い、個人設定の 11 pt から8段拡大し、そこから13段縮小した。各段階で画面上の4文字分の色帯から測ったセル寸法・描画原点と、Neovim が報告する列数・行数が一致した。8段拡大時は両方とも 19×37 px・101列×28行、標準から5段縮小時は 5×11 px・384列×97行。拡大中の Ctrl+Shift+R で倍率を保ち、Ctrl+0 で元の 9×18 px・213列×58行に戻った。
 
 最大化した両ウィンドウをそれぞれアクティブにして、下端の左右を実寸で比較した。中央の空き領域を省いている。ウィンドウ外枠は最大化時に WezTerm が画面の各辺から 8 px、laztty が 7 px はみ出す。`check_resize_windows.py` は復元時の寸法を照合してから実際にマウスで右下をドラッグし、終了時にポインターの位置を戻す。
 

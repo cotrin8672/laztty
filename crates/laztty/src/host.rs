@@ -373,7 +373,7 @@ pub fn run(mut options: Options) -> Result<()> {
             command_palette: None,
             search: None,
             fullscreen: None,
-            zoom: None,
+            zoom_steps: 0,
             backdrop_override: None,
             dragging: false,
             hover_cell: None,
@@ -494,7 +494,7 @@ struct Host {
     command_palette: Option<CommandPalette>,
     search: Option<laztty_core::HistorySearch>,
     fullscreen: Option<Fullscreen>,
-    zoom: Option<f32>,
+    zoom_steps: i32,
     backdrop_override: Option<(Background, f32)>,
     dragging: bool,
     hover_cell: Option<(u16, u16)>,
@@ -716,9 +716,10 @@ impl Host {
         let old_acrylic = previous == Background::Acrylic;
         let acrylic = new.background == Background::Acrylic;
         let dpi = unsafe { GetDpiForWindow(self.hwnd) };
+        let (zoom_steps, font_size) = scaled_font_size(new.font_size, self.zoom_steps);
         if let Err(error) =
             self.renderer
-                .reconfigure(dpi, new.opacity, new.font.as_deref(), new.font_size)
+                .reconfigure(dpi, new.opacity, new.font.as_deref(), font_size)
         {
             if old_acrylic != acrylic {
                 let _ = set_acrylic(self.hwnd, old_acrylic);
@@ -754,7 +755,7 @@ impl Host {
             self.session.set_ansi_palette(new.palette.ansi);
         }
         set_cursor(&self.session, &new);
-        self.zoom = None;
+        self.zoom_steps = zoom_steps;
         self.backdrop_override = None;
         self.renderer.set_synthetic_bold(new.synthetic_bold);
         self.options = new;
@@ -1126,19 +1127,18 @@ impl Host {
             .unwrap_or((self.options.background, self.options.opacity))
     }
 
-    fn zoom_by(&mut self, delta: Option<f32>) -> Result<()> {
-        let current = self.zoom.unwrap_or(self.options.font_size);
-        let next = delta.map_or(self.options.font_size, |step| {
-            (current + step).clamp(1., 256.)
-        });
-        if next == current {
+    fn zoom_by(&mut self, delta: Option<i32>) -> Result<()> {
+        let base = self.options.font_size;
+        let step = delta.map_or(0, |change| self.zoom_steps.saturating_add(change));
+        let (step, next) = scaled_font_size(base, step);
+        if step == self.zoom_steps {
             return Ok(());
         }
         let dpi = unsafe { GetDpiForWindow(self.hwnd) };
         let opacity = self.backdrop().1;
         self.renderer
             .reconfigure(dpi, opacity, self.options.font.as_deref(), next)?;
-        self.zoom = Some(next).filter(|v| *v != self.options.font_size);
+        self.zoom_steps = step;
         self.size = (0, 0, 0);
         self.resize()
     }
@@ -1156,7 +1156,7 @@ impl Host {
             dpi,
             next.1,
             self.options.font.as_deref(),
-            self.zoom.unwrap_or(self.options.font_size),
+            scaled_font_size(self.options.font_size, self.zoom_steps).1,
         ) {
             let _ = set_acrylic(self.hwnd, was_acrylic);
             return Err(error.into());
@@ -1330,8 +1330,8 @@ impl Host {
                     self.fullscreen = Fullscreen::enter(self.hwnd);
                 }
             }
-            Action::IncreaseFontSize => self.zoom_by(Some(1.))?,
-            Action::DecreaseFontSize => self.zoom_by(Some(-1.))?,
+            Action::IncreaseFontSize => self.zoom_by(Some(1))?,
+            Action::DecreaseFontSize => self.zoom_by(Some(-1))?,
             Action::ResetFontSize => self.zoom_by(None)?,
             Action::ToggleBackdrop => {
                 if let Err(error) = self.toggle_backdrop() {
@@ -1520,7 +1520,7 @@ impl Host {
                 return Ok(());
             }
             if forward && !mods.alt && mods.ctrl {
-                self.zoom_by(Some(ticks as f32))?;
+                self.zoom_by(Some(ticks))?;
             } else if report {
                 let event = if ticks > 0 {
                     MouseEvent::WheelUp
@@ -1673,6 +1673,18 @@ fn open_web_link(hwnd: HWND, url: &str) {
             );
         }
     }
+}
+
+fn scaled_font_size(base: f32, step: i32) -> (i32, f32) {
+    const STEP: f64 = 1.1;
+    let base = f64::from(base);
+    let min = base.min(1.);
+    let max = 256.;
+    let step = step.clamp(
+        (min / base).log(STEP).floor() as i32,
+        (max / base).log(STEP).ceil() as i32,
+    );
+    (step, (base * STEP.powi(step)).clamp(min, max) as f32)
 }
 
 fn window_drag_modifiers(wp: WPARAM) -> bool {
