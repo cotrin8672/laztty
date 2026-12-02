@@ -30,6 +30,8 @@
 - ConPTY 経由の貼り付けで、Nushell が複数行の先頭を勝手に実行する不具合を再現して修正した。Neovim の複数行の貼り付けと、日本語 IME で未確定文字を表示・変換してから確定する経路も試験している。
 - 両端末で同じ Neovim の同じファイルを120行目で開き、`set mouse=` で下・上にホイールを1目盛りずつ送った。修正前の laztty は120行目のままだった。修正後は両方とも120→123→120行と動いた。`set mouse=a` では両方ともエディタに割り当てた7行移動が働いた。laztty では半目盛り2回で3行進み、Shift+ホイールではエディタのカーソル位置を保った。
 - 実際の日本語 IME で Neovim の4行目・9列目に `nihon` を入力した。普段の WezTerm と laztty の両方で、未確定文字の背景に設定色 `#ffbd5e` を検出し、Windows の候補が入力位置の下に現れることを画面でも確認した。Enter で確定するまでエディタのバッファには入らず、次の入力を Esc で取り消した後も1文字を重複なく確定できた。右端・全角・結合文字・非表示カーソルは端末グリッドのテストで確認した。
+- 日本語 IME の候補を開いたままウィンドウ幅を 740 px から 310 px に縮めた。両端末とも Neovim の挿入位置が4行45列から5行13列へ折り返され、候補一覧はその直下に表示された。テスト用プロファイルを 11 pt から 14 pt に変更すると5行19列に追従し、確定、取消、再入力ができた。
+- 「きょうはてんきがいいです」を変換し、右矢印で2番目の文節を選んだ。laztty は Windows IME が指定した文節に下線を引き、候補一覧をその先頭の下に移した。WezTerm では一覧は文全体の先頭に留まった。両方で確定まで Neovim の入力行が保たれ、Enter で選択結果が届いた。
 - 96 DPI の2台のモニター間で、候補一覧を開いたままウィンドウを移動した。文字を一段拡大した両端末で、未確定文字の先頭は移動前後ともクライアント座標 (80, 58) だった。laztty は修正後、追加のキー入力なしで候補一覧も移動先の入力行の直下に表示し、そのまま確定できた。同じ操作で WezTerm の候補一覧は移動先の入力行直下には見えなかった。
 
 ```powershell
@@ -47,6 +49,8 @@ uv run --script tools/check_launcher_windows.py --binary $binary
 uv run --script tools/check_resize_windows.py --binary $binary
 uv run --script tools/check_wheel_windows.py --binary $binary
 uv run --script tools/check_ime.py --compare --binary $binary
+uv run --script tools/check_ime.py --compare --resize --binary $binary --evidence target/measurements/ime-reflow
+uv run --script tools/check_ime.py --compare --clauses --binary $binary --evidence target/measurements/ime-clauses
 uv run --script tools/check_ime.py --compare --move-monitors --binary $binary --evidence target/measurements/ime-monitor
 uv run --script tools/compare_windows.py --side-by-side --binary $binary
 ```

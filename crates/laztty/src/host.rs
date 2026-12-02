@@ -62,6 +62,28 @@ unsafe fn ime_string(imc: HIMC, kind: IME_COMPOSITION_STRING) -> Vec<u16> {
     }
 }
 
+unsafe fn ime_target_clause(imc: HIMC, units: usize) -> Option<std::ops::Range<usize>> {
+    let mut attrs = vec![0u8; units];
+    let count = unsafe {
+        ImmGetCompositionStringW(imc, GCS_COMPATTR, attrs.as_mut_ptr().cast(), units as u32)
+    };
+    if count <= 0 || count as usize != units {
+        return None;
+    }
+    let target = |attr: &u8| {
+        matches!(
+            u32::from(attr & 0xf),
+            ATTR_TARGET_CONVERTED | ATTR_TARGET_NOTCONVERTED
+        )
+    };
+    let start = attrs.iter().position(target)?;
+    let len = attrs[start..]
+        .iter()
+        .take_while(|attr| target(attr))
+        .count();
+    (len != units).then_some(start..start + len)
+}
+
 pub fn show_error(text: &str) {
     eprintln!("laztty: {text}");
     unsafe {
@@ -929,9 +951,10 @@ impl Host {
                             .palette
                             .compose_cursor
                             .unwrap_or(frame.cursor_bg);
-                        frame.show_preedit(
+                        frame.show_preedit_clause(
                             &String::from_utf16_lossy(&utf16),
                             caret.max(0) as usize,
+                            ime_target_clause(imc, utf16.len()),
                             color,
                         );
                     }

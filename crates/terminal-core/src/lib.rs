@@ -699,6 +699,29 @@ mod tests {
     }
 
     #[test]
+    fn ime_target_clause_uses_utf16_offsets_and_remains_visible() {
+        let screen = Screen::new(Size::new(8, 2).unwrap());
+        let mut frame = screen.frame();
+        let bg = frame.cursor_bg;
+        // A surrogate pair occupies two UTF-16 units; the following combining mark
+        // belongs to its base, even when a reported range starts inside that cluster.
+        frame.show_preedit_clause("𠮷e\u{301}天", 5, Some(3..5), bg);
+        assert_eq!(frame.input_position, Some((2, 0)));
+        assert!(frame.cells[..2].iter().all(|c| c.underline.is_none()));
+        assert!(frame.cells[2..5].iter().all(|c| c.underline.is_some()));
+        let mut frame = screen.frame();
+        frame.show_preedit_clause("今日は天気がいいです", 0, Some(3..6), bg);
+        assert_eq!(frame.input_position, Some((2, 0)));
+        assert_eq!(frame.cells[2].text, "天");
+        assert_eq!(frame.cells[6].text, "が");
+        let mut frame = screen.frame();
+        frame.show_preedit_clause("前あいうえおか", 0, Some(1..7), bg);
+        assert_eq!(frame.input_position, Some((0, 0)));
+        assert_eq!(frame.cells[0].text, "あ");
+        assert_eq!(frame.cells[6].text, "え");
+    }
+
+    #[test]
     fn configured_colors_serve_as_defaults_beneath_osc_overrides() {
         let mut screen = Screen::new(Size::new(10, 3).unwrap());
         let mut parser: Processor = Processor::new();

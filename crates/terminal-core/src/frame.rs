@@ -75,6 +75,17 @@ impl Frame {
     /// Overlay uncommitted IME text on this snapshot only. Keep the clause on
     /// the cursor row, shifting it left when it reaches the right margin.
     pub fn show_preedit(&mut self, text: &str, caret_utf16: usize, background: Rgb) {
+        self.show_preedit_clause(text, caret_utf16, None, background);
+    }
+
+    /// Anchor the candidate list to the active conversion clause. IME offsets are UTF-16 units.
+    pub fn show_preedit_clause(
+        &mut self,
+        text: &str,
+        caret_utf16: usize,
+        target: Option<std::ops::Range<usize>>,
+        background: Rgb,
+    ) {
         use unicode_segmentation::UnicodeSegmentation;
         use unicode_width::UnicodeWidthStr;
 
@@ -86,21 +97,30 @@ impl Frame {
         }
         let cols = usize::from(self.cols);
         let row = usize::from(y) * cols;
-        let start = usize::from(x).min(cols.saturating_sub(text.width()));
         let mut glyphs = text.graphemes(true);
-        if text.width() > cols {
-            let mut caret_width = 0;
-            let mut units = 0;
+        let width = glyphs.clone().map(|g| g.width().clamp(1, 2)).sum();
+        let start = usize::from(x).min(cols.saturating_sub(width));
+        let mut units = 0;
+        if width > cols {
+            let focus = target.clone().unwrap_or(caret_utf16..caret_utf16);
+            let mut before = 0;
+            let mut through = 0;
+            let mut end = 0;
             for glyph in glyphs.clone() {
-                if units >= caret_utf16 {
+                if end >= focus.end {
                     break;
                 }
-                units += glyph.encode_utf16().count();
-                caret_width += glyph.width().clamp(1, 2);
+                end += glyph.encode_utf16().count();
+                through += glyph.width().clamp(1, 2);
+                if end <= focus.start {
+                    before = through;
+                }
             }
-            while caret_width > cols {
+            let mut skip = through.saturating_sub(cols).min(before);
+            while skip > 0 {
                 let Some(glyph) = glyphs.next() else { break };
-                caret_width -= glyph.width().clamp(1, 2);
+                skip = skip.saturating_sub(glyph.width().clamp(1, 2));
+                units += glyph.encode_utf16().count();
             }
         }
         // Avoid drawing the left half of an underlying wide glyph over the overlay.
@@ -109,10 +129,18 @@ impl Frame {
             self.cells[row + start - 1].text.clear();
         }
         let mut col = start;
+        let mut target_col = None;
         for glyph in glyphs {
             let width = glyph.width().clamp(1, 2);
             if col + width > cols {
                 break;
+            }
+            let end = units + glyph.encode_utf16().count();
+            let selected = target
+                .as_ref()
+                .is_some_and(|range| units < range.end && range.start < end);
+            if selected {
+                target_col.get_or_insert(col);
             }
             for offset in 0..width {
                 let cell = &mut self.cells[row + col + offset];
@@ -127,12 +155,16 @@ impl Frame {
                 cell.default_background = false;
                 cell.bold = false;
                 cell.italic = false;
-                cell.underline = None;
+                cell.underline = selected.then_some(Underline {
+                    style: UnderlineStyle::Single,
+                    color: None,
+                });
                 cell.strikeout = false;
             }
             col += width;
+            units = end;
         }
-        self.input_position = Some((start as u16, y));
+        self.input_position = Some((target_col.unwrap_or(start) as u16, y));
         self.cursor = None;
     }
 }
