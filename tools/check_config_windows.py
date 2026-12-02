@@ -7,6 +7,7 @@ import argparse
 import ctypes
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -93,6 +94,11 @@ return c
         if hr or material.value != 3:
             raise RuntimeError(f"expected desktop Acrylic, hr={hr:#x} material={material.value}")
         source = config.read_text(encoding="utf-8")
+        def terminal_rows(name):
+            query = f"import os; from pathlib import Path; Path('{name}').write_text(str(os.get_terminal_size().lines))"
+            command(hwnd, f'"{sys.executable}" -c "{query}"')
+            return int(wait_file(directory / name))
+        original_rows = terminal_rows("initial.rows")
         key(hwnd, 0x77)
         wait_file(directory / "binding-a.txt", "before")
 
@@ -105,13 +111,15 @@ return c
         wait_file(directory / "binding-a.txt", "before")
         replacement = config.with_suffix(".tmp")
         replacement.write_text(source.replace("before> binding-a", "after> binding-b")
-                               .replace("'Acrylic'", "'Disable'"), encoding="utf-8")
+                               .replace("'Acrylic'", "'Disable'")
+                               .replace("return c", "c.show_status_line = true\nreturn c"), encoding="utf-8")
         replacement.replace(config)
 
         def material_changed():
             hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 38, ctypes.byref(material), ctypes.sizeof(material))
             return hr == 0 and material.value != 3
         wait_until(material_changed, 5, "live reload of window backdrop")
+        assert terminal_rows("with-status.rows") < original_rows, "status line did not resize the PTY"
         if style(hwnd) & WS_CAPTION != WS_CAPTION:
             raise RuntimeError("CLI decoration override lost on reload")
         key(hwnd, 0x79)  # VK_F10
@@ -124,6 +132,9 @@ return c
         wait_until(lambda: user.IsWindowEnabled(hwnd), 5, "cancel close")
         key(hwnd, 0x77)
         wait_file(directory / "binding-b.txt", "after")
+        config.write_text(source, encoding="utf-8")
+        wait_until(lambda: not material_changed(), 5, "restore original profile")
+        assert terminal_rows("restored.rows") == original_rows, "hiding the status line lost rows"
         key(hwnd, 0x78)  # VK_F9
         if proc.wait(timeout=5):
             raise RuntimeError("Lua close action returned unsuccessful exit status")

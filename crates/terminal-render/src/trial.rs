@@ -97,6 +97,7 @@ pub(super) fn fixture() -> Frame {
         cursor_border: default_fg,
         selection: None,
         title: String::new(),
+        directory: None,
         scroll_offset: 0,
         default_fg,
         default_bg,

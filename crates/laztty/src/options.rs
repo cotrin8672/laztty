@@ -45,6 +45,7 @@ pub struct Options {
     pub config_path: Option<PathBuf>,
     pub config_text: Option<String>,
     pub start_maximized: bool,
+    pub show_status_line: bool,
     pub initial_grid: (u16, u16),
     pub cursor_style: config::CursorStyle,
     pub blink_rate: u32,
@@ -226,6 +227,7 @@ impl Options {
             config_path,
             config_text,
             start_maximized: cfg.start_maximized,
+            show_status_line: cfg.show_status_line,
             initial_grid: (
                 cfg.initial_cols.unwrap_or(100),
                 cfg.initial_rows.unwrap_or(30),

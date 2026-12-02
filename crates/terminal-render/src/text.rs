@@ -10,6 +10,22 @@ use windows_numerics::{Matrix3x2, Vector2};
 const BOLD_OFFSET_EM: f32 = 1. / 22.;
 const BOLD_OVERLAY_OPACITY: f32 = 0.94;
 
+pub(crate) fn is_icon(text: &str) -> bool {
+    if text.is_ascii() {
+        return false;
+    }
+    let mut chars = text.chars();
+    matches!(
+        chars.next(),
+        Some(
+            '\u{e000}'..='\u{e09f}'
+            | '\u{e0d8}'..='\u{f8ff}'
+            | '\u{f0000}'..='\u{ffffd}'
+            | '\u{100000}'..='\u{10fffd}',
+        )
+    ) && chars.next().is_none()
+}
+
 pub(crate) struct GlyphLayout {
     pub layout: IDWriteTextLayout,
     fit: Option<Matrix3x2>,
@@ -22,27 +38,30 @@ impl GlyphLayout {
         width: f32,
         height: f32,
         use_ink_bounds: bool,
+        icon: bool,
         embolden: f32,
     ) -> Result<Self> {
         let ink = unsafe { layout.GetOverhangMetrics()? };
         let threshold = if use_ink_bounds { 0. } else { -0.5 };
         let fit = if ink.left.max(ink.right).max(ink.top).max(ink.bottom) > threshold {
             // Some Nerd Font ornaments have a two-cell outline and a one-cell VT advance.
-            // Preserve aspect ratio and leave room for the antialiasing filter.
+            // Preserve icon height when the neighboring cell contains text.
+            // Leave a filter margin to keep its ink inside the allocated columns.
             let margin = 1.15_f32.min(width.min(height) * 0.25);
             let sx = (width - 2. * margin) / (width + ink.left + ink.right).max(1.);
             let sy = (height - 2. * margin) / (height + ink.top + ink.bottom).max(1.);
-            let scale = sx.min(sy).min(1.);
-            let translate = |size: f32, before: f32, after: f32| {
+            let sx = sx.min(sy).min(1.);
+            let sy = if icon { sy.min(1.) } else { sx };
+            let translate = |size: f32, before: f32, after: f32, scale: f32| {
                 let lo = margin + before * scale;
                 let hi = size - margin - (size + after) * scale;
                 (size * (1. - scale) / 2.).clamp(lo, hi.max(lo))
             };
             Some(Matrix3x2 {
-                M11: scale,
-                M22: scale,
-                M31: translate(width, ink.left, ink.right),
-                M32: translate(height, ink.top, ink.bottom),
+                M11: sx,
+                M22: sy,
+                M31: translate(width, ink.left, ink.right, sx),
+                M32: translate(height, ink.top, ink.bottom, sy),
                 ..Default::default()
             })
         } else {
@@ -290,6 +309,7 @@ impl Font {
                     self.width * span as f32,
                     self.height,
                     !italic && (text.is_ascii() || (span == 2 && text.chars().nth(1).is_none())),
+                    is_icon(text),
                     if synthesize {
                         (unsafe { self.formats[0].GetFontSize() }) * BOLD_OFFSET_EM
                     } else {

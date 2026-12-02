@@ -17,6 +17,9 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+# HWND_TOPMOST is a signed pointer-sized pseudo-handle on 64-bit Windows.
+ctypes.windll.user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                             ctypes.c_int, ctypes.c_int, wintypes.UINT]
 READY = (41, 125, 197)
 DONE = (191, 63, 121)
 KEY_SAMPLES = 8
@@ -122,8 +125,6 @@ def find_window(pid, window_class=None):
 
 def place_on_screen(hwnd):
     user = ctypes.windll.user32
-    user.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-                                  ctypes.c_int, ctypes.c_int, wintypes.UINT]
     if not user.SetWindowPos(hwnd, -1, 40, 45, 0, 0, 0x0001 | 0x0010):
         raise ctypes.WinError()
 
@@ -195,12 +196,17 @@ def run_host(kind, command, lines, directory, personal=False):
         hwnd, owner = wait_until(lambda: find_window(proc.pid, window_class), 25, f"{kind} window")
         if personal:
             wait_until(lambda: ctypes.windll.user32.IsZoomed(hwnd), 8, f"{kind} maximized as configured")
-            ctypes.windll.user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x13)
         else:
             place_on_screen(hwnd)
         activate(hwnd)  # DWM can replace an inactive Acrylic backdrop with a solid color.
         gui = psutil.Process(owner)
-        left, top, right, bottom = visible_client(hwnd)
+        def unobscured_bounds():
+            try:
+                return visible_client(hwnd)
+            except RuntimeError:
+                # The native maximize animation can still be moving the visible frame.
+                return None
+        left, top, right, bottom = wait_until(unobscured_bounds, 4, "unobscured benchmark window")
         region = {"left": left + (right-left)//4, "top": (top+bottom)//2,
                   "width": (right-left)//2 + 1, "height": 1}
         grabber = mss.MSS()

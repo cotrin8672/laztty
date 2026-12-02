@@ -90,7 +90,8 @@ def measure(kind, binary, directory):
         activate(hwnd)
         time.sleep(.4)
         rect = window_rect(hwnd, True)
-        print(kind, "restored client", (rect[2]-rect[0], rect[3]-rect[1]), "grid", latest_grid(directory, 0), flush=True)
+        restored_client = rect[2] - rect[0], rect[3] - rect[1]
+        print(kind, "restored client", restored_client, "grid", latest_grid(directory, 0), flush=True)
         # Keep the native restore size, but ensure both drag endpoints lie on screen.
         user.SetWindowPos(hwnd, -1, 90, 90, 0, 0, 0x41)
         wait_until(lambda: painted(hwnd, 0, latest_grid(directory, 0)), 3, "initial frame")
@@ -131,7 +132,7 @@ def measure(kind, binary, directory):
             user.PostMessageW(hwnd, 0x102, ord("k"), 1)
             wait_until((directory / "input-received").exists, 3, "keyboard input after release")
         print(f"{kind}: {initial} -> {grids}; output after release passed", flush=True)
-        return initial
+        return initial, restored_client
     finally:
         if held:
             user.mouse_event(0x0004, 0, 0, 0, 0)

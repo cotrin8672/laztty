@@ -66,6 +66,42 @@ impl Symbols {
                 shapes.insert(c, (shape, solid));
             }
         }
+        // The filled Powerline end caps in the shell prompt share an edge
+        // with the colored segment in the adjacent cell.
+        for (c, edge, tip) in [('', 0., w), ('', w, 0.)] {
+            let half = h * 0.5;
+            let k = 0.552_284_8;
+            unsafe {
+                let shape = factory.CreatePathGeometry()?;
+                let sink = shape.Open()?;
+                sink.BeginFigure(Vector2 { X: edge, Y: 0. }, D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: Vector2 {
+                        X: edge + k * (tip - edge),
+                        Y: 0.,
+                    },
+                    point2: Vector2 {
+                        X: tip,
+                        Y: half * (1. - k),
+                    },
+                    point3: Vector2 { X: tip, Y: half },
+                });
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: Vector2 {
+                        X: tip,
+                        Y: half * (1. + k),
+                    },
+                    point2: Vector2 {
+                        X: edge + k * (tip - edge),
+                        Y: h,
+                    },
+                    point3: Vector2 { X: edge, Y: h },
+                });
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.Close()?;
+                shapes.insert(c, (shape, true));
+            }
+        }
         // Align rounded corners to the same pixel centers as ─ and │.
         let cx = ((w - 1.) * 0.5).floor() + 0.5;
         let cy = ((h - 1.) * 0.5).floor() + 0.5;

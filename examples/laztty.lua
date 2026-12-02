@@ -10,6 +10,7 @@ config.window_decorations = 'RESIZE'
 config.win32_system_backdrop = 'Acrylic'
 config.window_background_opacity = 0
 config.start_maximized = true
+config.show_status_line = true
 config.initial_cols = 80
 config.initial_rows = 25
 config.default_cursor_style = 'BlinkingBlock'

@@ -25,6 +25,7 @@ cargo run --locked -p laztty -- --config-file examples/laztty.lua --decorations 
 | `colors` | `foreground` と `background` は `'#RRGGBB'`。標準 8 色を `ansi`、高輝度 8 色を `brights` 配列で個別に設定可能。 |
 | `keys` | キー割り当ての配列。同じキーと修飾キーの組み合わせは後の割り当てが優先。 |
 | `start_maximized` | true で起動時に最大化。同梱プロファイルで有効。 |
+| `show_status_line` | 下端にモード、作業フォルダー、プロセスアイコン、接続先などを表示する。同梱プロファイルは有効、未指定は無効。設定を保存すると同じシェルで表示と行数が切り替わる。 |
 | `initial_cols`, `initial_rows` | 起動時の通常ウィンドウの列数・行数。最大化して起動した場合は最初に最大化を解除したときのサイズになる。同梱プロファイルは 80 列 × 25 行、未指定時は 100 列 × 30 行。 |
 | `default_cursor_style`, `cursor_blink_rate` | 点滅の有無と形状を `BlinkingBlock`、`SteadyBlock`、`BlinkingBar`、`SteadyBar`、`BlinkingUnderline`、`SteadyUnderline` から選ぶ。点滅間隔はミリ秒。同梱プロファイルは 500 ms。アプリが指定したカーソル形状も反映。 |
 

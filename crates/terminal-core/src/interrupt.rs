@@ -51,12 +51,10 @@ impl InterruptWatch {
         }
     }
 
-    /// Snapshot before delivering ETX, while intermediary shim processes
-    /// still exist. Open handles identify this family even if PIDs get reused.
-    pub fn prepare(&self) {
+    fn visit_processes(mut visit: impl FnMut(&PROCESSENTRY32W)) -> bool {
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snapshot == INVALID_HANDLE_VALUE {
-            return;
+            return false;
         }
         let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
         let mut entry = PROCESSENTRY32W {
@@ -64,13 +62,58 @@ impl InterruptWatch {
             ..Default::default()
         };
         let mut ok = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
-        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
         while ok != 0 {
+            visit(&entry);
+            ok = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
+        }
+        true
+    }
+
+    pub fn running_program(&self, candidates: &[&str]) -> Option<String> {
+        let mut parents = HashMap::new();
+        let mut matches = Vec::new();
+        Self::visit_processes(|entry| {
+            parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            let name = &entry.szExeFile[..entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len())];
+            if let Some(candidate) = candidates.iter().find(|p| {
+                p.len() == name.len()
+                    && p.bytes()
+                        .zip(name)
+                        .all(|(a, &b)| b < 128 && a.eq_ignore_ascii_case(&(b as u8)))
+            }) {
+                matches.push((entry.th32ProcessID, *candidate));
+            }
+        });
+        matches.into_iter().find_map(|(mut pid, name)| {
+            // A snapshot may contain stale parent IDs. Bound traversal even if a PID was reused.
+            for _ in 0..parents.len() {
+                if pid == self.root {
+                    return Some(name.to_owned());
+                }
+                pid = *parents.get(&pid)?;
+                if pid == 0 {
+                    break;
+                }
+            }
+            None
+        })
+    }
+
+    /// Snapshot before delivering ETX, while intermediary shim processes
+    /// still exist. Open handles identify this family even if PIDs get reused.
+    pub fn prepare(&self) {
+        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+        if !Self::visit_processes(|entry| {
             children
                 .entry(entry.th32ParentProcessID)
                 .or_default()
                 .push(entry.th32ProcessID);
-            ok = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
+        }) {
+            return;
         }
         fn collect(parent: u32, children: &mut HashMap<u32, Vec<u32>>) -> Vec<Descendant> {
             children

@@ -10,7 +10,7 @@ mod text;
 mod trial;
 
 use grid::{color, rect};
-use laztty_core::{CursorShape, Frame};
+use laztty_core::{Cell, CursorShape, Frame};
 use surface::{Surface, Tree, device_lost};
 use text::Font;
 use windows::{
@@ -32,6 +32,7 @@ pub struct Renderer {
     opacity: f32,
     font_family: Option<String>,
     font_points: f32,
+    status_line: Option<Vec<Cell>>,
 }
 
 impl Renderer {
@@ -71,11 +72,40 @@ impl Renderer {
             opacity: opacity.clamp(0., 1.),
             font_family: font_family.map(str::to_owned),
             font_points,
+            status_line: None,
         })
     }
 
     pub fn cell_size(&self) -> (u32, u32) {
         (self.font.width as u32, self.font.height as u32)
+    }
+
+    pub fn show_status_line(&mut self, visible: bool) {
+        if visible {
+            self.status_line.get_or_insert_with(Vec::new);
+        } else {
+            self.status_line = None;
+        }
+    }
+
+    pub fn status_cells(&mut self) -> Option<&mut Vec<Cell>> {
+        self.status_line.as_mut()
+    }
+
+    pub fn content_top(&self) -> u32 {
+        if self.status_line.is_some() {
+            self.font.dpi.div_ceil(96)
+        } else {
+            0
+        }
+    }
+
+    pub fn reserved_height(&self) -> u32 {
+        if self.status_line.is_some() {
+            self.content_top() + self.cell_size().1 + (12 * self.font.dpi + 48) / 96
+        } else {
+            0
+        }
     }
 
     pub fn set_synthetic_bold(&mut self, enabled: bool) {
@@ -182,6 +212,7 @@ impl Renderer {
         text_options: D2D1_DRAW_TEXT_OPTIONS,
         focused: bool,
     ) -> Result<()> {
+        let content_top = self.content_top() as f32;
         let target: &ID2D1RenderTarget = &self.surface.target;
         let brush = &self.surface.brush;
         let (w, h) = (self.font.width, self.font.height);
@@ -193,8 +224,14 @@ impl Renderer {
             }));
         }
         let contents = (|| -> Result<()> {
-            for (y, row) in frame.cells.chunks(frame.cols.max(1) as usize).enumerate() {
-                let top = y as f32 * h;
+            let rows = frame.cells.chunks(frame.cols.max(1) as usize);
+            for (y, row) in rows.chain(self.status_line.as_deref()).enumerate() {
+                let status = y >= usize::from(frame.rows);
+                let top = if status {
+                    self.size.height as f32 - h
+                } else {
+                    content_top + y as f32 * h
+                };
                 let mut left = 0;
                 while left < row.len() {
                     let bg = row[left].bg;
@@ -208,10 +245,13 @@ impl Renderer {
                     if !row[left].default_background {
                         unsafe {
                             brush.SetColor(&color(bg));
-                            target.FillRectangle(
-                                &rect(left as f32 * w, top, end as f32 * w, top + h),
-                                brush,
-                            );
+                            let right = if status && end == row.len() {
+                                self.size.width as f32
+                            } else {
+                                end as f32 * w
+                            };
+                            target
+                                .FillRectangle(&rect(left as f32 * w, top, right, top + h), brush);
                         }
                     }
                     left = end;
@@ -240,11 +280,30 @@ impl Renderer {
                             .symbols
                             .draw(target, brush, &cell.text, left, top, w, h)
                     {
-                        let layout = self.font.layout(&cell.text, cell.bold, cell.italic, span)?;
+                        // An icon with a one-column VT advance can use a following
+                        // blank, as long as no cursor or different background owns it.
+                        let icon_space = span == 1
+                            && text::is_icon(&cell.text)
+                            && row.get(x + 1).is_some_and(|next| {
+                                (next.text.is_empty() || next.text == " ")
+                                    && !next.wide_spacer
+                                    && next.bg == cell.bg
+                                    && next.default_background == cell.default_background
+                                    && !next.underline
+                                    && !next.strikeout
+                            })
+                            && !frame.cursor.as_ref().is_some_and(|c| {
+                                usize::from(c.row) == y
+                                    && (usize::from(c.col) == x || usize::from(c.col) == x + 1)
+                            });
+                        let ink_span = if icon_space { 2 } else { span };
+                        let layout =
+                            self.font
+                                .layout(&cell.text, cell.bold, cell.italic, ink_span)?;
                         layout.draw(
                             target,
                             brush,
-                            &rect(left, top, right, top + h),
+                            &rect(left, top, left + ink_span as f32 * w, top + h),
                             text_options,
                         );
                     }

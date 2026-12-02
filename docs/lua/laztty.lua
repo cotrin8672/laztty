@@ -25,6 +25,7 @@
 ---@field font_size? number
 ---@field synthetic_bold? boolean # Synthesize bold from the selected monochrome font
 ---@field start_maximized? boolean
+---@field show_status_line? boolean
 ---@field initial_cols? integer
 ---@field initial_rows? integer
 ---@field default_cursor_style? 'BlinkingBlock'|'SteadyBlock'|'BlinkingBar'|'SteadyBar'|'BlinkingUnderline'|'SteadyUnderline'

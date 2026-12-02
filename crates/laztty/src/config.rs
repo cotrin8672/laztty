@@ -24,6 +24,7 @@ pub struct Config {
     pub keys: Vec<Binding>,
     pub report_unmodified_auxiliary_buttons: Option<bool>,
     pub start_maximized: bool,
+    pub show_status_line: bool,
     pub initial_cols: Option<u16>,
     pub initial_rows: Option<u16>,
     pub default_cursor_style: CursorStyle,

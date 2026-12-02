@@ -15,10 +15,11 @@ import tempfile
 import time
 import unicodedata
 
-from bench_windows import ROOT, activate, executable, find_window, wait_until
+from bench_windows import ROOT, activate, executable, find_window, visible_client, wait_until
 
 user = ctypes.windll.user32
 MARK = (187, 45, 113)
+PROMPT_ICONS = {"windows": "󰖳", "folder": "󰉋", "github": "", "branch": ""}
 GLYPH_SAMPLES = {
     "prompt": "~/src/laztty",
     "latin": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
@@ -60,6 +61,10 @@ def child(directory):
                 fg, bg = (24, 240) if reverse else (240, 24)
                 content += (f"\x1b[{row};1H\x1b[0;{1 if bold else 22};38;2;{fg};{fg};{fg};"
                             f"48;2;{bg};{bg};{bg}m {sample}  \x1b[0m")
+            if size[1] >= 12 and size[0] >= len(PROMPT_ICONS)*8:
+                # One free cell, followed by the same icon immediately beside X.
+                content += ("\x1b[12;1H\x1b[38;2;240;240;240;48;2;24;24;24m"
+                            + "".join(f" {glyph} X{glyph}X  " for glyph in PROMPT_ICONS.values()) + "\x1b[0m")
             content += "\x1b[11;1H"
             sys.stdout.buffer.write(content.encode())
             sys.stdout.buffer.flush()
@@ -96,7 +101,8 @@ def run(kind, output, profile, binary):
         directory = Path(tmp)
         workload = [sys.executable, str(Path(__file__).resolve()), "--child", directory]
         if kind == "wezterm":
-            command = [executable("wezterm-gui"), "start", "--always-new-process", "--class", "LazttyCompare", "--"]
+            command = [executable("wezterm-gui"), "start", "--always-new-process", "--class", "LazttyCompare",
+                       "--cwd", str(ROOT), "--"]
             window_class = "LazttyCompare"
         else:
             options = ["--config-file", str(profile.resolve())] if profile else []
@@ -128,7 +134,27 @@ def run(kind, output, profile, binary):
             result = dict(initially_maximized=initially_maximized, initial_outer=initial_outer,
                           maximized_client=bounds, grid=json.loads((directory / "size").read_text()),
                           cell_px=[w, h], grid_origin_px=[marker[0]-2*w, marker[1]-2*h])
+            result["backdrop_rgb"] = image.getpixel((image.width // 2, image.height // 2))
+            for name, attribute in (("dark_frame", 20), ("system_backdrop", 38)):
+                value = ctypes.c_int()
+                if not ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, attribute, ctypes.byref(value), 4):
+                    result[name] = value.value
             ox, oy = result["grid_origin_px"]
+            if result["grid"][1] >= 12 and result["grid"][0] >= len(PROMPT_ICONS)*8:
+                y = oy + 11*h
+                icons = {}
+                for i, name in enumerate(PROMPT_ICONS):
+                    for case, col, span in (("space", 1, 2), ("adjacent", 4, 1)):
+                        x = ox + (8*i + col)*w
+                        hist = image.crop((x, y, x + span*w, y+h)).convert("L").histogram()
+                        icons[f"{name}-{case}"] = round(sum(n*(v-24)/216 for v,n in enumerate(hist)), 2)
+                    # The X after the icon must match an unobstructed X.
+                    def letter(col):
+                        x = ox + (8*i + col)*w
+                        return image.crop((x, y, x+w, y+h)).tobytes()
+                    if kind == "laztty":
+                        assert letter(3) == letter(5), f"icon overpainted its neighbor: {name}"
+                result["prompt_icon_ink"] = icons
             coverage = {}
             for row, label, sample, reverse, bold in glyph_rows():
                 cells = sample_width(sample)
@@ -157,9 +183,88 @@ def run(kind, output, profile, binary):
             user.DestroyWindow(backing)
 
 
+def side_by_side(binary, output):
+    """Place both live shells on the same desktop at their native restore sizes."""
+    from contextlib import ExitStack
+    from PIL import ImageGrab
+    from check_daily_windows import chord
+
+    def finish(proc, hwnd):
+        if proc.poll() is not None:
+            return
+        try:
+            activate(hwnd)
+            for vk in [*map(ord, "EXIT"), 0x0D]:
+                chord(hwnd, vk)
+            proc.wait(4)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            # Only the test shell and its host belong to this invocation.
+            import psutil
+            for child in psutil.Process(proc.pid).children(recursive=True):
+                try:
+                    if child.name().lower() == "nu.exe":
+                        child.terminate()
+                except psutil.NoSuchProcess:
+                    pass
+            user.PostMessageW(hwnd, 0x10, 0, 0)
+            try:
+                proc.wait(3)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                proc.wait(3)
+
+    with tempfile.TemporaryDirectory(prefix="laztty-pair-") as tmp, ExitStack() as stack:
+        directory = Path(tmp)
+        backing = backing_window()
+        stack.callback(user.DestroyWindow, backing)
+        windows = []
+        for kind, cls in (("wezterm", "LazttyPair"), ("laztty", "LazttyWindow")):
+            host = ([executable("wezterm-gui"), "start", "--always-new-process", "--class", cls, "--cwd", str(ROOT)]
+                    if kind == "wezterm" else [str(binary)])
+            size = directory / (kind + ".json")
+            gate = directory / "go"
+            script = (f"while not ('{gate}' | path exists) {{ sleep 50ms }}; "
+                      "clear; print (ls crates | select name type | table); "
+                      f"term size | to json | save -f '{size}'")
+            proc = subprocess.Popen([*host, "--", "nu", "--no-history", "-e", script], cwd=ROOT)
+            try:
+                hwnd, _ = wait_until(lambda: find_window(proc.pid, cls), 12, "comparison window")
+            except Exception:
+                proc.terminate()
+                proc.wait(4)
+                raise
+            stack.callback(finish, proc, hwnd)
+            wait_until(lambda: user.IsZoomed(hwnd), 6, "maximized startup")
+            user.PostMessageW(hwnd, 0x112, 0xF120, 0)
+            wait_until(lambda: not user.IsZoomed(hwnd), 4, "restored shell")
+            windows.append((hwnd, size))
+        x = 32
+        for hwnd, _ in windows:
+            activate(hwnd)
+            if not user.SetWindowPos(hwnd, -1, x, 120, 0, 0, 0x41):
+                raise ctypes.WinError()
+            time.sleep(.3)
+            wait_until(lambda: abs(window_rect(hwnd)[0] - x) <= 1, 3, "position restored shell")
+            x = window_rect(hwnd)[2] + 12
+        if x > user.GetSystemMetrics(0):
+            raise RuntimeError("Restored windows do not fit side by side on this monitor")
+        gate.touch()
+        grids = [wait_until(lambda: f.read_text() if f.is_file() else None, 8, "Nushell grid") for _, f in windows]
+        assert json.loads(grids[0]) == json.loads(grids[1]), grids
+        activate(windows[1][0])
+        time.sleep(.6)
+        print("Live client positions", [window_rect(hwnd, True) for hwnd, _ in windows], flush=True)
+        left, right = (visible_client(hwnd) for hwnd, _ in windows)
+        assert (left[2]-left[0], left[3]-left[1]) == (right[2]-right[0], right[3]-right[1])
+        ImageGrab.grab((left[0], min(left[1],right[1]), right[2], max(left[3],right[3])),
+                       all_screens=True).save(output / "daily-side-by-side.png")
+        print("Live Nushell pair:", json.loads(grids[0]), (left[2]-left[0], left[3]-left[1]), flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--child", type=Path)
+    parser.add_argument("--side-by-side", action="store_true", help="also capture two restored interactive Nushell windows")
     parser.add_argument("--laztty-config", type=Path, help="use an explicit profile for diagnosis")
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/laztty.exe")
     parser.add_argument("--out", type=Path, default=ROOT / "target/measurements/personal")
@@ -170,6 +275,8 @@ if __name__ == "__main__":
         from PIL import Image, ImageDraw
         user.SetProcessDPIAware()
         args.out.mkdir(parents=True, exist_ok=True)
+        if args.side_by_side:
+            side_by_side(args.binary.resolve(), args.out)
         results = {kind: run(kind, args.out, args.laztty_config, args.binary.resolve())
                    for kind in ("wezterm", "laztty")}
         (args.out / "result.json").write_text(json.dumps(results, indent=2) + "\n")
@@ -181,6 +288,17 @@ if __name__ == "__main__":
             with Image.open(args.out / f"{kind}.png") as source:
                 sheet.paste(source.crop((0, 0, 760, 216)), (0, y + 24))
         sheet.save(args.out / "comparison.png")
+        # Both edges at native resolution. Omit only the empty center of the status line.
+        status = Image.new("RGB", (740, 96), "#18212b")
+        draw = ImageDraw.Draw(status)
+        for i, kind in enumerate(results):
+            y = i * 48
+            draw.text((8, y + 2), "WezTerm" if i == 0 else "laztty", fill="white")
+            with Image.open(args.out / f"{kind}.png") as source:
+                width, height = source.size
+                status.paste(source.crop((0, height - 27, 552, height)), (0, y + 19))
+                status.paste(source.crop((width - 184, height - 27, width, height)), (556, y + 19))
+        status.save(args.out / "status-comparison.png")
         # Show the same bold rows at native resolution. Use the measured grid
         # origin for each host so a pixel of window padding isn't a glyph shift.
         cells = [tuple(result["cell_px"]) for result in results.values()]

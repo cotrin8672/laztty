@@ -6,13 +6,14 @@
 
 ### 普段の設定での確認
 
-同じ Windows セッションで、普段使用している WezTerm の Lua 設定と、設定ファイルを追加していない laztty を比較した。両方とも最大化で起動し、96 DPI のクライアント領域は 1920×1080、UDEV Gothic 35NFLG 11 pt のセル寸法は 9×18 px。端末グリッドの原点は WezTerm が (0,1)、laztty が (0,0)。表示行数は下部に tabline プラグインがある WezTerm で 58、単一ペインの laztty で 60 だった。
+同じ Windows セッションで、普段使用している WezTerm の Lua 設定と、設定ファイルを追加していない laztty を比較した。両方とも最大化で起動し、96 DPI のクライアント領域は 1920×1080、UDEV Gothic 35NFLG 11 pt のセル寸法は 9×18 px。本文の原点はどちらも (0,1)、表示範囲は 213 列 × 58 行だった。
 
 ![同じ ANSI・日本語出力の上部を実寸で比較。上が WezTerm、下が laztty](images/wezterm-comparison.png)
 
 11 pt の太字は合成描画に変更し、5 種類の文字列で WezTerm に対するインク量の差を調べた。暗背景のプロンプトで +0.21%、和文で −2.37%。異なる倍率のモニター間を移動中の IME は未検証。選択は新規出力と縦スクロールに追従し、列数変更で折り返しが変わった場合は解除する。[太字の実寸比較と測定方法](rendering.md#太字の比較)
 
-- 引数なしで Nushell・Acrylic・最大化を確認。Ctrl+テンキーのプラスで 213×60 から 192×56 に変わり、Ctrl+0 で元に戻った。Ctrl+Shift+B の前後で DWM の背景種別を読み取り、Ctrl+Shift+N で全画面に入って最大化ウィンドウに戻ることを確認した。
+- 引数なしで Nushell・Acrylic・最大化を確認。Ctrl+テンキーのプラスで 213×58 から 192×55 に変わり、Ctrl+0 で元に戻った。Ctrl+Shift+B の前後で DWM の背景種別を読み取り、Ctrl+Shift+N で全画面に入って最大化ウィンドウに戻ることを確認した。
+- 下部ステータス行は Nushell で日本語名のフォルダーに移動すると更新され、元のフォルダーに戻ると同じ表示に戻った。Neovim の起動・終了に伴うアイコンの切り替えを実画面で確認した。本文、ステータス行、本文の順にクリックし、Neovim には本文の 2 回だけが届いた。
 - 普段の WezTerm と laztty で Ctrl+Shift+P を押し、コマンドパレットを実ウィンドウで確認した。laztty では入力途中の Nushell コマンドを残したまま日本語の検索を取り消し、そのコマンドを実行した。次に `font size` で絞り込み、下矢印・Enter で文字を縮小して、実際の行数・列数が増えた。設定済み Neovim の挿入モードでは `acrylic` の検索結果をクリックし、DWM の背景種別が変わり、保存ファイルに検索文字が含まれないことを確認した。
 - マウス入力を有効にした Neovim で左・中・右ボタンに異なる行移動を割り当てた。普段の WezTerm と同梱プロファイルの laztty では左だけが届き、`--no-config` の laztty では3ボタンとも届いた。
 - ユーザー設定を読み込んだ Nushell から普段の `nvim daily.txt` を実行した。Neovim は 44 個のスクリプトを読み込み、日本語・罫線を編集して保存できた。実際のキー入力で Alt+X と Ctrl+Space が Neovim の挿入モードの割り当てに届き、保存した文字列でも照合できた。その後に同じ Nushell で別のコマンドを実行した。
@@ -29,7 +30,7 @@ uv run --script tools/check_daily_windows.py --binary $binary
 uv run --script tools/check_resize_windows.py --binary $binary
 uv run --script tools/check_wheel_windows.py --binary $binary
 uv run --script tools/check_ime.py --compare --binary $binary
-uv run --script tools/compare_windows.py --binary $binary
+uv run --script tools/compare_windows.py --side-by-side --binary $binary
 ```
 
 ### 最小設定での機能検査
@@ -62,7 +63,13 @@ uv run --script tools/check_ime.py
 
 既定のウィンドウで Windows の非クライアント領域が上端に 7 px 残っていた。修正後は 96 DPI でクライアント領域が y=0 から始まり、上辺・角のリサイズと最大化時の 1920×1080 の描画領域を確認した。
 
-同じ環境で最大化を解除すると、個人設定の WezTerm のクライアント領域は 720×481 px、laztty は 720×450 px。どちらも端末本文は 80 列 × 25 行で、WezTerm は下部にタブバーがある。`check_resize_windows.py` は検証用のウィンドウで実際にマウスボタンを押して右下をドラッグし、終了時にポインターの位置を戻す。
+個人設定の WezTerm（左）と laztty（右）で同じ作業ディレクトリから Nushell を起動し、最大化を解除して実ウィンドウを並べた。両方ともクライアント領域は 720×481 px、本文は 80 列 × 25 行。右にフォーカスがあり、左は非アクティブ。表の色は子プロセスに渡す色設定に依存する。laztty の同梱設定は `color_output = 'always'` を指定している。
+
+![同じディレクトリで ls crates を実行した Nushell。左が WezTerm、右が laztty](images/daily-side-by-side.png)
+
+最大化した両ウィンドウをそれぞれアクティブにして、下端の左右を実寸で比較した。中央の空き領域を省いている。ウィンドウ外枠は最大化時に WezTerm が画面の各辺から 8 px、laztty が 7 px はみ出す。`check_resize_windows.py` は復元時の寸法を照合してから実際にマウスで右下をドラッグし、終了時にポインターの位置を戻す。
+
+![下端のステータス表示。上が WezTerm、下が laztty](images/status-comparison.png)
 
 ```powershell
 powershell.exe -NoProfile -File tools/check-backdrop.ps1 -Binary .\target\release\laztty.exe
@@ -76,10 +83,10 @@ powershell.exe -NoProfile -File tools/check-backdrop.ps1 -Binary .\target\releas
 
 | ホスト | 初回表示 ms | キー → 表示 ms | 1 万行 → 表示 ms | 子の write/flush ms | GUI の working set MiB |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| laztty（213×60） | 358 | 16.56 | 76.37 | 28.38 | 49.1 |
-| WezTerm（213×58） | 1,170 | 33.13 | 61.21 | 11.61 | 126.6 |
+| laztty（213×58） | 409 | 16.55 | 95.55 | 28.56 | 51.7 |
+| WezTerm（213×58） | 1,288 | 33.30 | 61.43 | 11.47 | 126.5 |
 
-同じ laztty で Windows 内蔵の ConPTY を使った 3 回の中央値は、1 万行の表示が 209 ms、子の write/flush が 124 ms だった。同梱版で待ち時間は短くなったが、この出力負荷では WezTerm のほうが速い。
+以前の実装で Windows 内蔵の ConPTY を使った 3 回の中央値は、1 万行の表示が 209 ms、子の write/flush が 124 ms だった。今回の 213×58 の計測でも、この出力負荷では WezTerm のほうが速い。
 
 ```powershell
 uv run --script tools/bench_windows.py --personal-profile --rounds 5 --laztty $binary --json target/measurements/personal.json

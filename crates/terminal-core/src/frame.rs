@@ -18,6 +18,7 @@ pub struct Frame {
     /// Visible insertion position, including when a TUI hides the cursor shape.
     pub input_position: Option<(u16, u16)>,
     pub title: String,
+    pub directory: Option<std::sync::Arc<str>>,
     pub scroll_offset: usize,
     pub default_fg: Rgb,
     pub default_bg: Rgb,
@@ -265,6 +266,7 @@ impl Screen {
                 .contains(&row)
                 .then_some((c.point.column.0 as u16, row as u16)),
             title: self.title.clone(),
+            directory: self.directory.0.clone(),
             scroll_offset: content.display_offset,
             default_fg: palette(colors, &self.configured_colors, 256),
             default_bg,

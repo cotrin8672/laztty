@@ -1,4 +1,5 @@
 //! A shell attached to a native pseudoterminal and an Alacritty VT grid.
+mod directory;
 mod frame;
 mod graphemes;
 mod input;
@@ -75,6 +76,7 @@ struct Screen {
     term: Term<Events>,
     events: Events,
     title: String,
+    directory: directory::Directory,
 }
 impl Screen {
     fn new(size: Size) -> Self {
@@ -90,6 +92,7 @@ impl Screen {
             cluster: String::new(),
             events,
             title: String::new(),
+            directory: Default::default(),
         }
     }
     fn config(shape: CursorShape, blinking: bool) -> Config {
@@ -298,6 +301,11 @@ impl TerminalSession {
         self.shared.pending.store(false, Ordering::Release);
         self.shared.screen.lock().unwrap().frame()
     }
+
+    #[cfg(windows)]
+    pub fn running_program(&self, candidates: &[&str]) -> Option<String> {
+        self.interrupt.as_ref()?.running_program(candidates)
+    }
     pub fn set_default_colors(&self, foreground: Option<Rgb>, background: Option<Rgb>) {
         let mut screen = self.shared.screen.lock().unwrap();
         screen.configured_colors[256] = foreground;
@@ -463,6 +471,8 @@ fn parse_output(
     replies: mpsc::Sender<Vec<u8>>,
 ) {
     let mut parser: Processor = Processor::new();
+    // ansi::Processor consumes OSC 7 and 9;9 without exposing them to Handler.
+    let mut directory_parser = alacritty_terminal::vte::Parser::new();
     loop {
         let data = match parser.sync_timeout().sync_timeout() {
             Some(deadline) => {
@@ -479,6 +489,7 @@ fn parse_output(
         };
         let mut screen = shared.screen.lock().unwrap();
         let changed = if let Some(data) = data {
+            directory_parser.advance(&mut screen.directory, &data);
             parser.advance(&mut *screen, &data);
             parser.sync_bytes_count() < data.len()
         } else {

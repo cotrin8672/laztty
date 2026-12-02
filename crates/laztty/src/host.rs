@@ -265,13 +265,14 @@ pub fn run(mut options: Options) -> Result<()> {
             options.font_size,
         )?;
         renderer.set_synthetic_bold(options.synthetic_bold);
+        renderer.show_status_line(options.show_status_line);
         let (cw, ch) = renderer.cell_size();
         let (cols, rows) = options.initial_grid;
         let mut rect = RECT {
             left: 0,
             top: 0,
             right: (cw * u32::from(cols)) as i32,
-            bottom: (ch * u32::from(rows)) as i32,
+            bottom: (ch * u32::from(rows) + renderer.reserved_height()) as i32,
         };
         if AdjustWindowRectExForDpi(&mut rect, style, 0, 0, dpi) == 0 {
             return Err(std::io::Error::last_os_error()).context("calculate initial window bounds");
@@ -293,7 +294,11 @@ pub fn run(mut options: Options) -> Result<()> {
         }
         let (w, h) = client_size(hwnd);
         renderer.resize(w, h, dpi)?;
-        let (cols, rows) = grid_for_client(w, h, renderer.cell_size());
+        let (cols, rows) = grid_for_client(
+            w,
+            h.saturating_sub(renderer.reserved_height()),
+            renderer.cell_size(),
+        );
         let queued = Arc::new(AtomicBool::new(false));
         let wake = queued.clone();
         let handle = hwnd as isize;
@@ -323,6 +328,7 @@ pub fn run(mut options: Options) -> Result<()> {
             .transpose()?;
         let start_maximized = options.start_maximized;
         let host = Host {
+            status_line: crate::status_line::StatusLine::new(&options.command[0]),
             hwnd,
             queued,
             session,
@@ -436,6 +442,7 @@ fn grid_for_client(w: u32, h: u32, (cw, ch): (u32, u32)) -> (u16, u16) {
 }
 
 struct Host {
+    status_line: crate::status_line::StatusLine,
     queued: Arc<AtomicBool>,
     hwnd: HWND,
     session: TerminalSession,
@@ -643,6 +650,7 @@ impl Host {
                 );
             }
         }
+        self.renderer.show_status_line(new.show_status_line);
         self.size = (0, 0, 0);
         self.resize()?;
         if new.palette != self.options.palette {
@@ -670,7 +678,11 @@ impl Host {
         }
         self.renderer.resize(w, h, dpi)?;
         self.size = (w, h, dpi);
-        let cells = grid_for_client(w, h, self.renderer.cell_size());
+        let cells = grid_for_client(
+            w,
+            h.saturating_sub(self.renderer.reserved_height()),
+            self.renderer.cell_size(),
+        );
         if cells != self.cells {
             self.session.resize(cells.0, cells.1)?;
             self.cells = cells;
@@ -684,6 +696,10 @@ impl Host {
             return Ok(());
         }
         let mut frame = self.session.snapshot();
+        if let Some(cells) = self.renderer.status_cells() {
+            self.status_line
+                .update(cells, &self.session, &frame, self.command_palette.is_some());
+        }
         if frame.title != self.title {
             self.title.clone_from(&frame.title);
             let title = if self.title.is_empty() {
@@ -727,7 +743,7 @@ impl Host {
                     }
                     let (col, row) = frame.input_position.unwrap();
                     let x = (u32::from(col) * cw) as i32;
-                    let y = (u32::from(row) * ch) as i32;
+                    let y = (self.renderer.content_top() + u32::from(row) * ch) as i32;
                     let candidate = CANDIDATEFORM {
                         dwIndex: 0,
                         dwStyle: CFS_EXCLUDE,
@@ -937,7 +953,8 @@ impl Host {
         let right = pt.x >= 0 && (x >= cw * u32::from(self.cells.0) || x % cw >= cw.div_ceil(2));
         (
             (x / cw).min(u32::from(self.cells.0 - 1)) as u16,
-            (pt.y.max(0) as u32 / ch).min(u32::from(self.cells.1 - 1)) as u16,
+            ((pt.y.max(0) as u32).saturating_sub(self.renderer.content_top()) / ch)
+                .min(u32::from(self.cells.1 - 1)) as u16,
             right,
         )
     }
@@ -1105,6 +1122,15 @@ impl Host {
                 ScreenToClient(self.hwnd, &mut pt);
             }
         }
+        let pane_end =
+            self.renderer.content_top() + u32::from(self.cells.1) * self.renderer.cell_size().1;
+        if self.options.show_status_line
+            && pt.y >= pane_end as i32
+            && !self.dragging
+            && self.app_button.is_none()
+        {
+            return Ok(());
+        }
         let (col, row, right) = self.pointer_cell(pt);
         if let Some(palette) = &mut self.command_palette {
             match id {
@@ -1227,7 +1253,7 @@ impl Host {
                     }
                 } else {
                     let ch = self.renderer.cell_size().1 as i32;
-                    let height = self.size.1 as i32;
+                    let height = pane_end as i32;
                     let amount = if pt.y < 0 {
                         1 + (-pt.y - 1) / ch
                     } else if pt.y >= height {
