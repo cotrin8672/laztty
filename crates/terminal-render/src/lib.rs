@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 mod audit;
-mod bold;
+mod glyph_mask;
 mod grid;
 mod surface;
 mod text;
@@ -231,6 +231,13 @@ impl Renderer {
         let target: &ID2D1RenderTarget = &self.surface.target;
         let brush = &self.surface.brush;
         let (w, h) = (self.font.width, self.font.height);
+        if let Some(face) = &mut self.font.glyph_face {
+            face.prepare(
+                target,
+                frame.cells.iter().chain(self.status_line.iter().flatten()),
+                self.font.synthetic_bold,
+            )?;
+        }
         unsafe {
             target.BeginDraw();
             target.Clear(Some(&D2D1_COLOR_F {
@@ -319,12 +326,12 @@ impl Renderer {
                         // paint over its overhang at their original positions.
                         let ink_span = if text::is_icon(&cell.text) { 2 } else { span };
                         let bounds = rect(left, top, left + ink_span as f32 * w, top + h);
-                        let drawn = cell.bold
-                            && !cell.italic
-                            && match &mut self.font.bold_face {
-                                Some(face) => face.draw(target, brush, &cell.text, &bounds)?,
-                                None => false,
-                            };
+                        let drawn = match &mut self.font.glyph_face {
+                            Some(face) => {
+                                face.draw(target, brush, cell, &bounds, self.font.synthetic_bold)?
+                            }
+                            None => false,
+                        };
                         if !drawn {
                             self.font
                                 .layout(&cell.text, cell.bold, cell.italic, ink_span)?

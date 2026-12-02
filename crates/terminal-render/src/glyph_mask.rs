@@ -1,5 +1,8 @@
+//! Rasterize single upright glyphs from the primary face at the grid's physical pixel size.
+//! DirectWrite handles runs that need shaping, fallback, color, or fitting beyond the tile.
 use crate::grid::rect;
 use freetype::{Face, Library, RenderMode, bitmap::PixelMode, face::LoadFlag};
+use laztty_core::Cell;
 use std::{collections::HashMap, ffi::OsString, os::windows::ffi::OsStringExt};
 use windows::{
     Win32::Graphics::{
@@ -18,17 +21,17 @@ struct Mask {
     height: i32,
 }
 
-pub struct BoldFace {
+pub struct GlyphFace {
     face: Face,
     baseline: i32,
     tile: (u32, u32),
     atlas: Option<ID2D1Bitmap>,
-    masks: HashMap<(char, i32), Option<Mask>>,
+    masks: HashMap<(char, i32, bool), Option<Mask>>,
 }
 
 const ATLAS_SIZE: u32 = 1024;
 
-impl BoldFace {
+impl GlyphFace {
     pub fn open(
         primary: &IDWriteFont,
         em: f32,
@@ -82,6 +85,7 @@ impl BoldFace {
         target: &ID2D1RenderTarget,
         ch: char,
         available: i32,
+        bold: bool,
     ) -> Result<Option<Mask>> {
         let Some(index) = self.face.get_char_index(ch as usize) else {
             return Ok(None);
@@ -89,8 +93,10 @@ impl BoldFace {
         if self.face.load_glyph(index, LoadFlag::NO_BITMAP).is_err() {
             return Ok(None);
         }
-        // The glyph slot belongs to this face. It remains valid until the next glyph load.
-        unsafe { freetype::ffi::FT_GlyphSlot_Embolden(self.face.raw_mut().glyph) };
+        if bold {
+            // The face owns the slot until the next glyph load.
+            unsafe { freetype::ffi::FT_GlyphSlot_Embolden(self.face.raw_mut().glyph) };
+        }
         let slot = self.face.glyph();
         if slot.render_glyph(RenderMode::Normal).is_err() {
             return Ok(None);
@@ -179,35 +185,73 @@ impl BoldFace {
         }))
     }
 
-    pub fn draw(
-        &mut self,
-        target: &ID2D1RenderTarget,
-        brush: &ID2D1SolidColorBrush,
-        text: &str,
-        bounds: &D2D_RECT_F,
-    ) -> Result<bool> {
-        let mut chars = text.chars();
-        let Some(ch) = chars.next() else {
-            return Ok(false);
+    fn key(&self, cell: &Cell, synthetic_bold: bool) -> Option<(char, i32, bool)> {
+        if cell.italic || (cell.bold && !synthetic_bold) || cell.wide_spacer {
+            return None;
+        }
+        let mut chars = cell.text.chars();
+        let ch = chars.next()?;
+        if ch == ' ' || chars.next().is_some() {
+            return None;
+        }
+        let width = if cell.wide || crate::text::is_icon(&cell.text) {
+            self.tile.0
+        } else if ch.is_ascii() {
+            self.tile.0 / 2
+        } else {
+            return None;
         };
-        if chars.next().is_some() || crate::text::is_icon(text) {
-            return Ok(false);
-        }
-        let width = (bounds.right - bounds.left) as i32;
-        // Keep non-ASCII single-column scripts on DirectWrite's shaping path.
-        if !ch.is_ascii() && width != self.tile.0 as i32 {
-            return Ok(false);
-        }
-        let key = (ch, width);
+        Some((ch, width as i32, cell.bold))
+    }
+
+    fn cache(&mut self, target: &ID2D1RenderTarget, key: (char, i32, bool)) -> Result<()> {
         if !self.masks.contains_key(&key) {
             let capacity = (ATLAS_SIZE / self.tile.0) * (ATLAS_SIZE / self.tile.1);
             if self.masks.len() >= capacity as usize {
                 self.discard_bitmaps();
             }
-            let mask = self.mask(target, ch, width)?;
+            let (ch, width, bold) = key;
+            let mask = self.mask(target, ch, width, bold)?;
             self.masks.insert(key, mask);
         }
-        let Some(mask) = &self.masks[&key] else {
+        Ok(())
+    }
+
+    // Updating an atlas already referenced by pending drawing commands can flush the batch.
+    pub fn prepare<'a>(
+        &mut self,
+        target: &ID2D1RenderTarget,
+        cells: impl Iterator<Item = &'a Cell>,
+        synthetic_bold: bool,
+    ) -> Result<()> {
+        for cell in cells {
+            if let Some(key) = self.key(cell, synthetic_bold) {
+                self.cache(target, key)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn draw(
+        &mut self,
+        target: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        cell: &Cell,
+        bounds: &D2D_RECT_F,
+        synthetic_bold: bool,
+    ) -> Result<bool> {
+        let Some(key) = self.key(cell, synthetic_bold) else {
+            return Ok(false);
+        };
+        // A frame with more distinct glyphs than slots can roll the atlas during preparation.
+        let cached = match self.masks.get(&key) {
+            Some(cached) => cached,
+            None => {
+                self.cache(target, key)?;
+                &self.masks[&key]
+            }
+        };
+        let Some(mask) = cached else {
             return Ok(false);
         };
         let left = bounds.left + mask.left as f32;

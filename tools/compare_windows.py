@@ -65,6 +65,29 @@ def glyph_errors(output, results):
     return errors
 
 
+def icon_errors(output, results):
+    """Compare both cells of each icon, including the part painted under the next letter."""
+    from PIL import Image, ImageChops, ImageStat
+    ref, current = results["wezterm"], results["laztty"]
+    if ref["cell_px"] != current["cell_px"] or not all(
+        "windows-overhang-px" in host.get("prompt_icon_ink", {}) for host in (ref, current)
+    ):
+        return {}
+    w, h = ref["cell_px"]
+    errors = {}
+    with Image.open(output / "wezterm.png") as reference, Image.open(output / "laztty.png") as actual:
+        for index, name in enumerate(PROMPT_ICONS):
+            for label, column, row in (("space", 1, 11), ("adjacent", 4, 12)):
+                tiles = []
+                for image, host in ((reference, ref), (actual, current)):
+                    ox, oy = host["grid_origin_px"]
+                    x, y = ox + (8 * index + column) * w, oy + row * h
+                    tiles.append(image.crop((x, y, x + 2*w, y + h)).convert("RGB"))
+                means = ImageStat.Stat(ImageChops.difference(*tiles)).mean
+                errors[f"{name}-{label}"] = round(sum(means) / (3 * 255), 6)
+    return errors
+
+
 def child(directory):
     import msvcrt
     msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
@@ -335,6 +358,7 @@ if __name__ == "__main__":
         results = {kind: run(kind, args.out, args.laztty_config, args.binary.resolve(), args.font_size)
                    for kind in ("wezterm", "laztty")}
         results["laztty"]["glyph_mean_absolute_error"] = glyph_errors(args.out, results)
+        results["laztty"]["icon_mean_absolute_error"] = icon_errors(args.out, results)
         (args.out / "result.json").write_text(json.dumps(results, indent=2) + "\n")
         sheet = Image.new("RGB", (760, 480), "#18212b")
         draw = ImageDraw.Draw(sheet)

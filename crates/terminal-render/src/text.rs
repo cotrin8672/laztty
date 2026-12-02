@@ -144,8 +144,7 @@ pub(crate) struct Font {
     emoji: Option<PCWSTR>,
     pub(crate) primary: IDWriteFont,
     pub synthetic_bold: bool,
-    pub bold_face: Option<crate::bold::BoldFace>,
-    baseline: i32,
+    pub glyph_face: Option<crate::glyph_mask::GlyphFace>,
     primary_is_color: bool,
     formats: Vec<IDWriteTextFormat>,
     layouts: [HashMap<String, GlyphLayout>; 8],
@@ -237,11 +236,8 @@ impl Font {
                 format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
             }
             let baseline = line[0].baseline.ceil() as i32;
-            let bold_face = if synthetic_bold {
-                crate::bold::BoldFace::open(&primary, em, baseline, width, height)
-            } else {
-                None
-            };
+            let glyph_face =
+                crate::glyph_mask::GlyphFace::open(&primary, em, baseline, width, height);
             Ok(Self {
                 factory,
                 dpi,
@@ -252,8 +248,7 @@ impl Font {
                 primary_is_color: primary.cast::<IDWriteFont2>()?.IsColorFont().as_bool(),
                 primary,
                 synthetic_bold,
-                bold_face,
-                baseline,
+                glyph_face,
                 formats,
                 layouts: Default::default(),
             })
@@ -334,17 +329,6 @@ impl Font {
     pub fn set_synthetic_bold(&mut self, enabled: bool) {
         if self.synthetic_bold != enabled {
             self.synthetic_bold = enabled;
-            self.bold_face = if enabled {
-                crate::bold::BoldFace::open(
-                    &self.primary,
-                    unsafe { self.formats[0].GetFontSize() },
-                    self.baseline,
-                    self.width,
-                    self.height,
-                )
-            } else {
-                None
-            };
             for i in [1, 3, 5, 7] {
                 self.layouts[i].clear();
             }
@@ -352,7 +336,7 @@ impl Font {
     }
 
     pub fn discard_bitmaps(&mut self) {
-        if let Some(face) = &mut self.bold_face {
+        if let Some(face) = &mut self.glyph_face {
             face.discard_bitmaps();
         }
     }
