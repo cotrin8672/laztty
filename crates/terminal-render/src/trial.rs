@@ -91,6 +91,7 @@ pub(super) fn fixture() -> Frame {
         rows: 36,
         cells,
         cursor: None,
+        input_position: None,
         cursor_fg: default_bg,
         cursor_bg: default_fg,
         cursor_border: default_fg,

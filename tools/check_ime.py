@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 
-from PIL import ImageGrab
+from PIL import Image, ImageGrab
 from bench_windows import ROOT, activate, executable, find_window, wait_until
 
 
@@ -57,22 +57,30 @@ def image(hwnd, path):
                          origin.y + min(rect.bottom, 290)), all_screens=True).save(path)
 
 
-def run(binary, evidence):
+def run(binary, evidence, personal=False, wezterm=False):
     user.SetProcessDPIAware()
     previous_window = user.GetForegroundWindow()
     evidence.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="laztty-ime-") as tmp:
         root = Path(tmp)
         filename = root / "edit.txt"
+        filename.write_text("\n\n\ninput > \n", encoding="utf-8")
         observed = root / "observed.txt"
-        proc = subprocess.Popen([
-            str(binary), "--no-config", "--", executable("nvim"), "--clean", "-i", "NONE", "-n",
-            "-c", "autocmd TextChangedI * call writefile(getline(1, '$'), 'observed.txt')",
-            "-c", "startinsert", filename.name,
-        ], cwd=root)
+        window_class = "LazttyImeCompare" if wezterm else "LazttyWindow"
+        host = ([executable("wezterm-gui"), "start", "--always-new-process", "--class", window_class]
+                if wezterm else [str(binary), *([] if personal else ["--no-config"])])
+        setup = root / "setup.vim"
+        server_file = root / "server.txt"
+        output_path = observed.as_posix().replace("'", "''")
+        server_path = server_file.as_posix().replace("'", "''")
+        setup.write_text(f"call writefile([v:servername], '{server_path}')\n"
+                         f"autocmd TextChangedI * call writefile([getline('.')], '{output_path}')\n"
+                         "normal! G$\nstartinsert!\n", encoding="utf-8")
+        proc = subprocess.Popen([*host, "--", executable("nvim"), "--clean", "-i", "NONE", "-n",
+                                 "-S", setup, filename], cwd=root)
         hwnd = ime = was_open = None
         try:
-            hwnd, _ = wait_until(lambda: find_window(proc.pid, "LazttyWindow"), 10, "IME test HWND")
+            hwnd, _ = wait_until(lambda: find_window(proc.pid, window_class), 10, "IME test HWND")
             activate(hwnd)
             time.sleep(.7)
             ime = imm.ImmGetDefaultIMEWnd(hwnd)
@@ -91,9 +99,21 @@ def run(binary, evidence):
                 physical_key(hwnd, ord(c.upper()))
             time.sleep(.4)
             image(hwnd, evidence / "preedit.png")
+            if personal:
+                # UDEV 11 pt at 96 DPI gives a 9 x 18 cell on this comparison desktop.
+                # Both profiles use the same compose_cursor color at row 4, column 9.
+                with Image.open(evidence / "preedit.png") as shot:
+                    pixels = shot.convert("RGB")
+                    coords = [(x, y) for y in range(48, 82) for x in range(60, 160)
+                              if all(abs(a - b) <= 5 for a, b in
+                                     zip(pixels.getpixel((x, y)), (255, 189, 94)))]
+                assert coords, "missing inline composition color"
+                bounds = (min(x for x, _ in coords), min(y for _, y in coords))
+                assert bounds[0] == 72 and 54 <= bounds[1] < 72, bounds
+                print("Inline composition color in row 4, column 9", bounds, flush=True)
             interim = observed.read_text(encoding="utf-8").strip() if observed.exists() else ""
             print("Neovim text before conversion", repr(interim), flush=True)
-            if interim:
+            if interim not in ("", "input >"):
                 raise RuntimeError(f"IME preedit already reached Neovim: {interim!r}")
             physical_key(hwnd, 0x20)
             time.sleep(.3)
@@ -105,8 +125,27 @@ def run(binary, evidence):
             result = wait_until(lambda: observed.read_text(encoding="utf-8").strip() if observed.exists() else None,
                                 5, "Neovim committed composition")
             print("Neovim committed", repr(result), flush=True)
+            if not result.startswith("input > ") or not 1 <= len(result.removeprefix("input > ")) <= 4:
+                raise RuntimeError(f"Unexpected IME insertion: {result!r}")
             if not any("\u3040" <= c <= "\u9fff" for c in result):
                 raise RuntimeError(f"Expected a Japanese conversion result, got {result!r}")
+            server = server_file.read_text().strip()
+            def editor_line():
+                query = subprocess.run([executable("nvim"), "--headless", "--server", server,
+                                        "--remote-expr", "getline('.')"], check=True, capture_output=True,
+                                       encoding="utf-8", timeout=5)
+                return (query.stdout + query.stderr).strip()
+            physical_key(hwnd, ord("K"))
+            physical_key(hwnd, ord("A"))
+            physical_key(hwnd, 0x1b)
+            time.sleep(.2)
+            assert editor_line() == result, "canceled IME text reached Neovim"
+            physical_key(hwnd, ord("K"))
+            physical_key(hwnd, ord("A"))
+            physical_key(hwnd, 0x0d)
+            final_line = editor_line()
+            assert final_line.startswith(result) and len(final_line) == len(result) + 1, final_line
+            print("Cancellation then a one-character commit passed", flush=True)
         finally:
             held_foreground = bool(hwnd and user.GetForegroundWindow() == hwnd)
             if hwnd and was_open is not None:
@@ -115,7 +154,10 @@ def run(binary, evidence):
                         physical_key(hwnd, 0x16 if was_open else 0x1a)
                     else:
                         user.SendMessageW(ime, 0x283, 0x6, int(was_open))
-            if hwnd:
+            if server_file.exists():
+                subprocess.run([executable("nvim"), "--headless", "--server", server_file.read_text().strip(),
+                                "--remote-send", "<Esc>:qa!<CR>"], capture_output=True, timeout=5)
+            elif hwnd:
                 user.PostMessageW(hwnd, 0x10, 0, 0)
             try:
                 proc.wait(5)
@@ -131,5 +173,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/laztty.exe")
     parser.add_argument("--evidence", type=Path, default=ROOT / "target/measurements/ime")
+    parser.add_argument("--compare", action="store_true", help="compare both personal profiles")
     args = parser.parse_args()
-    run(args.binary.resolve(), args.evidence.resolve())
+    if args.compare:
+        for host in ("wezterm", "laztty"):
+            run(args.binary.resolve(), args.evidence.resolve() / host, True, host == "wezterm")
+    else:
+        run(args.binary.resolve(), args.evidence.resolve())

@@ -15,6 +15,8 @@ pub struct Frame {
     pub rows: u16,
     pub cells: Vec<Cell>,
     pub cursor: Option<Cursor>,
+    /// Visible insertion position, including when a TUI hides the cursor shape.
+    pub input_position: Option<(u16, u16)>,
     pub title: String,
     pub scroll_offset: usize,
     pub default_fg: Rgb,
@@ -53,11 +55,78 @@ pub struct Cursor {
     pub shape: CursorShape,
 }
 
+impl Frame {
+    /// Overlay uncommitted IME text on this snapshot only. Keep the clause on
+    /// the cursor row, shifting it left when it reaches the right margin.
+    pub fn show_preedit(&mut self, text: &str, caret_utf16: usize, background: Rgb) {
+        use unicode_segmentation::UnicodeSegmentation;
+        use unicode_width::UnicodeWidthStr;
+
+        let Some((x, y)) = self.input_position else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let cols = usize::from(self.cols);
+        let row = usize::from(y) * cols;
+        let start = usize::from(x).min(cols.saturating_sub(text.width()));
+        let mut glyphs = text.graphemes(true);
+        if text.width() > cols {
+            let mut caret_width = 0;
+            let mut units = 0;
+            for glyph in glyphs.clone() {
+                if units >= caret_utf16 {
+                    break;
+                }
+                units += glyph.encode_utf16().count();
+                caret_width += glyph.width().clamp(1, 2);
+            }
+            while caret_width > cols {
+                let Some(glyph) = glyphs.next() else { break };
+                caret_width -= glyph.width().clamp(1, 2);
+            }
+        }
+        // Avoid drawing the left half of an underlying wide glyph over the overlay.
+        if start > 0 && self.cells[row + start].wide_spacer {
+            self.cells[row + start - 1].wide = false;
+            self.cells[row + start - 1].text.clear();
+        }
+        let mut col = start;
+        for glyph in glyphs {
+            let width = glyph.width().clamp(1, 2);
+            if col + width > cols {
+                break;
+            }
+            for offset in 0..width {
+                let cell = &mut self.cells[row + col + offset];
+                cell.text.clear();
+                if offset == 0 {
+                    cell.text.push_str(glyph);
+                }
+                cell.wide = width == 2 && offset == 0;
+                cell.wide_spacer = offset != 0;
+                cell.fg = self.cursor_fg;
+                cell.bg = background;
+                cell.default_background = false;
+                cell.bold = false;
+                cell.italic = false;
+                cell.underline = false;
+                cell.strikeout = false;
+            }
+            col += width;
+        }
+        self.input_position = Some((start as u16, y));
+        self.cursor = None;
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Modes {
     pub app_cursor: bool,
     pub bracketed_paste: bool,
     pub alternate_screen: bool,
+    pub alternate_scroll: bool,
     pub focus_reporting: bool,
     pub mouse_reporting: bool,
 }
@@ -68,6 +137,7 @@ impl From<TermMode> for Modes {
             app_cursor: m.contains(TermMode::APP_CURSOR),
             bracketed_paste: m.contains(TermMode::BRACKETED_PASTE),
             alternate_screen: m.contains(TermMode::ALT_SCREEN),
+            alternate_scroll: m.contains(TermMode::ALTERNATE_SCROLL),
             focus_reporting: m.contains(TermMode::FOCUS_IN_OUT),
             mouse_reporting: m.intersects(TermMode::MOUSE_MODE),
         }
@@ -191,6 +261,9 @@ impl Screen {
             rows,
             cells,
             cursor,
+            input_position: (0..i32::from(rows))
+                .contains(&row)
+                .then_some((c.point.column.0 as u16, row as u16)),
             title: self.title.clone(),
             scroll_offset: content.display_offset,
             default_fg: palette(colors, &self.configured_colors, 256),

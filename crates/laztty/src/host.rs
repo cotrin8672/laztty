@@ -39,6 +39,24 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
+unsafe fn ime_string(imc: HIMC, kind: IME_COMPOSITION_STRING) -> Vec<u16> {
+    unsafe {
+        let bytes = ImmGetCompositionStringW(imc, kind, null_mut(), 0);
+        if bytes <= 0 {
+            return Vec::new();
+        }
+        let mut units = vec![0u16; bytes as usize / 2];
+        let read = ImmGetCompositionStringW(
+            imc,
+            kind,
+            units.as_mut_ptr().cast(),
+            (units.len() * 2) as u32,
+        );
+        units.truncate(read.max(0) as usize / 2);
+        units
+    }
+}
+
 pub fn show_error(text: &str) {
     eprintln!("laztty: {text}");
     unsafe {
@@ -133,7 +151,21 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, wp: WPARAM, lp: LPARA
                     usize::from(id == WM_IME_STARTCOMPOSITION),
                     0,
                 );
-                return DefWindowProcW(hwnd, id, wp, lp);
+            }
+            WM_IME_SETCONTEXT => {
+                return DefWindowProcW(hwnd, id, wp, lp & !(ISC_SHOWUICOMPOSITIONWINDOW as isize));
+            }
+            WM_IME_COMPOSITION => {
+                if lp as u32 & GCS_RESULTSTR != 0 {
+                    let imc = ImmGetContext(hwnd);
+                    if !imc.is_null() {
+                        for unit in ime_string(imc, GCS_RESULTSTR) {
+                            PostMessageW(hwnd, INPUT + WM_CHAR, usize::from(unit), 1);
+                        }
+                        ImmReleaseContext(hwnd, imc);
+                    }
+                }
+                PostMessageW(hwnd, DRAW, 0, 0);
             }
             WM_CHAR | WM_SYSCHAR | WM_MOUSEWHEEL | WM_LBUTTONDOWN | WM_LBUTTONUP
             | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEMOVE
@@ -596,20 +628,40 @@ impl Host {
                 cell.default_background = false;
             }
         }
-        if let Some(cursor) = &frame.cursor {
+        if frame.input_position.is_some() {
             let (cw, ch) = self.renderer.cell_size();
             unsafe {
                 let imc = ImmGetContext(self.hwnd);
                 if !imc.is_null() {
-                    let form = COMPOSITIONFORM {
-                        dwStyle: CFS_POINT,
-                        ptCurrentPos: POINT {
-                            x: (u32::from(cursor.col) * cw) as i32,
-                            y: (u32::from(cursor.row) * ch) as i32,
+                    if self.composing {
+                        let utf16 = ime_string(imc, GCS_COMPSTR);
+                        let caret = ImmGetCompositionStringW(imc, GCS_CURSORPOS, null_mut(), 0);
+                        let color = self
+                            .options
+                            .palette
+                            .compose_cursor
+                            .unwrap_or(frame.cursor_bg);
+                        frame.show_preedit(
+                            &String::from_utf16_lossy(&utf16),
+                            caret.max(0) as usize,
+                            color,
+                        );
+                    }
+                    let (col, row) = frame.input_position.unwrap();
+                    let x = (u32::from(col) * cw) as i32;
+                    let y = (u32::from(row) * ch) as i32;
+                    let candidate = CANDIDATEFORM {
+                        dwIndex: 0,
+                        dwStyle: CFS_EXCLUDE,
+                        ptCurrentPos: POINT { x, y },
+                        rcArea: RECT {
+                            left: x,
+                            top: y,
+                            right: x + cw as i32,
+                            bottom: y + ch as i32,
                         },
-                        ..std::mem::zeroed()
                     };
-                    ImmSetCompositionWindow(imc, &form);
+                    ImmSetCandidateWindow(imc, &candidate);
                     ImmReleaseContext(self.hwnd, imc);
                 }
             }
@@ -925,18 +977,22 @@ impl Host {
             }
         }
         let (col, row, right) = self.pointer_cell(pt);
-        let mods = modifiers();
-        let report = !mods.shift && !self.dragging && self.session.modes().mouse_reporting;
+        let mut mods = modifiers();
+        if id == WM_MOUSEWHEEL {
+            mods.shift |= wp & 4 != 0; // MK_SHIFT at the time of the wheel event.
+            mods.ctrl |= wp & 8 != 0;
+        }
+        let modes = self.session.modes();
+        let forward = !mods.shift && !self.dragging;
+        let report = forward && modes.mouse_reporting;
         if id == WM_MOUSEWHEEL {
             self.wheel_remainder += (wp >> 16) as i16 as i32;
             let ticks = self.wheel_remainder / 120;
             self.wheel_remainder %= 120;
-            if !self.dragging
-                && !mods.alt
-                && !mods.shift
-                && (mods.ctrl || wp & 8 != 0)
-                && ticks != 0
-            {
+            if ticks == 0 {
+                return Ok(());
+            }
+            if forward && !mods.alt && mods.ctrl {
                 self.zoom_by(Some(ticks as f32))?;
             } else if report {
                 let event = if ticks > 0 {
@@ -947,7 +1003,12 @@ impl Host {
                 for _ in 0..ticks.unsigned_abs() {
                     self.session.mouse(event, col, row, mods)?;
                 }
-            } else if ticks != 0 {
+            } else if forward && modes.alternate_screen && modes.alternate_scroll {
+                let key = if ticks > 0 { Key::Up } else { Key::Down };
+                for _ in 0..ticks.unsigned_abs() * 3 {
+                    self.session.key(key, Modifiers::default())?;
+                }
+            } else {
                 self.session.scroll(ticks * 3);
                 if self.dragging {
                     self.drag_point = pt;

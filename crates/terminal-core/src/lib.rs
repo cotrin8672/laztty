@@ -530,11 +530,36 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), b"\x1b[1;5R");
         parser.advance(&mut screen, b"\x1b[?1049h\x1b[?2004hALT");
         assert!(screen.frame().modes.alternate_screen && screen.frame().modes.bracketed_paste);
+        assert!(screen.frame().modes.alternate_scroll);
+        parser.advance(&mut screen, b"\x1b[?1007l");
+        assert!(!screen.frame().modes.alternate_scroll);
+        parser.advance(&mut screen, b"\x1b[?1007h");
+        assert!(screen.frame().modes.alternate_scroll);
         parser.advance(&mut screen, b"\x1b[?1049l\r\n1\r\n2\r\n3\r\n4");
         screen.term.scroll_display(Scroll::Top);
         let frame = screen.frame();
         assert!(frame.scroll_offset > 0);
         assert_eq!(frame.cells[0].text, "日");
+    }
+
+    #[test]
+    fn ime_overlay_handles_hidden_cursor_wide_graphemes_and_right_margin() {
+        let mut screen = Screen::new(Size::new(8, 2).unwrap());
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut screen, b"abcdefgh\x1b[1;8H\x1b[?25l");
+        let mut frame = screen.frame();
+        assert!(frame.cursor.is_none());
+        let bg = frame.cursor_bg;
+        frame.show_preedit("日本e\u{301}", 4, bg);
+        assert_eq!(frame.input_position, Some((3, 0)));
+        assert_eq!(frame.cells[3].text, "日");
+        assert!(frame.cells[4].wide_spacer && frame.cells[5].wide);
+        assert_eq!(frame.cells[7].text, "e\u{301}");
+        assert_eq!(screen.frame().cells[3].text, "d");
+        let mut frame = screen.frame();
+        frame.show_preedit("あいうえお", 5, bg);
+        assert_eq!(frame.cells[0].text, "い");
+        assert_eq!(frame.cells[6].text, "お");
     }
 
     #[test]

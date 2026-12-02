@@ -10,18 +10,22 @@
 
 ![同じ ANSI・日本語出力の上部を実寸で比較。上が WezTerm、下が laztty](images/wezterm-comparison.png)
 
-太字は使用しているラスタライザー間で濃さが異なる。日本語 IME では Windows の変換候補と確定された文字を確認した。WezTerm が設定する内蔵の未確定文字表示とのピクセル比較、異なる倍率のモニター間を移動中の IME は未検証。選択は新規出力と縦スクロールに追従し、列数変更で折り返しが変わった場合は解除する。
+太字は使用しているラスタライザー間で濃さが異なる。異なる倍率のモニター間を移動中の IME は未検証。選択は新規出力と縦スクロールに追従し、列数変更で折り返しが変わった場合は解除する。
 
 - 引数なしで Nushell・Acrylic・最大化を確認。Ctrl+テンキーのプラスで 213×60 から 192×56 に変わり、Ctrl+0 で元に戻った。Ctrl+Shift+B の前後で DWM の背景種別を読み取り、Ctrl+Shift+N で全画面に入って最大化ウィンドウに戻ることを確認した。
 - ユーザー設定を読み込んだ Nushell から普段の `nvim daily.txt` を実行した。Neovim は 44 個のスクリプトを読み込み、日本語・罫線を編集して保存できた。実際のキー入力で Alt+X と Ctrl+Space が Neovim の挿入モードの割り当てに届き、保存した文字列でも照合できた。その後に同じ Nushell で別のコマンドを実行した。
 - PATH 上の中継プログラムを経由して起動した Nushell で、`sleep 30sec` を Ctrl+C で中断した。中継プログラムが先に終了しても、シェルとペインが残ることを確認した。
 - マウスのダブルクリックで単語だけ、トリプルクリックで論理行がハイライトされた。選択中の Ctrl+C は実行中の子へ割り込みを送らず、解除した後は届いた。ここでは既存のユーザーのクリップボード内容を保つため、選択時だけ一時的にクリップボードをロックした。別のテストで Windows の UTF-16 メモリから日本語・CRLF を読み戻し、PowerShell へ 2 回貼り付けた。独立したウィンドウステーションの作成はこの環境の権限で拒否され、そちらを使うネイティブのクリップボード所有権の試験は未確認。
 - ConPTY 経由の貼り付けで、Nushell が複数行の先頭を勝手に実行する不具合を再現して修正した。Neovim の複数行の貼り付けと、日本語 IME で未確定文字を表示・変換してから確定する経路も試験している。
+- 両端末で同じ Neovim の同じファイルを120行目で開き、`set mouse=` で下・上にホイールを1目盛りずつ送った。修正前の laztty は120行目のままだった。修正後は両方とも120→123→120行と動いた。`set mouse=a` では両方ともエディタに割り当てた7行移動が働いた。laztty では半目盛り2回で3行進み、Shift+ホイールではエディタのカーソル位置を保った。
+- 実際の日本語 IME で Neovim の4行目・9列目に `nihon` を入力した。普段の WezTerm と laztty の両方で、未確定文字の背景に設定色 `#ffbd5e` を検出し、Windows の候補が入力位置の下に現れることを画面でも確認した。Enter で確定するまでエディタのバッファには入らず、次の入力を Esc で取り消した後も1文字を重複なく確定できた。右端・全角・結合文字・非表示カーソルは端末グリッドのテストで確認した。
 
 ```powershell
 uv run --script tools/build_windows.py
 $binary = ".\target\windows-x64\1.25.261109001\laztty.exe"
 uv run --script tools/check_daily_windows.py --binary $binary
+uv run --script tools/check_wheel_windows.py --binary $binary
+uv run --script tools/check_ime.py --compare --binary $binary
 uv run --script tools/compare_windows.py --binary $binary
 ```
 
