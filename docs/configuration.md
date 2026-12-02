@@ -57,6 +57,8 @@ return config
 
 Ctrl+Shift+P（`ActivateCommandPalette`）で現在のペインとウィンドウのコマンドを検索できます。検索語を空白で区切ると、すべての語を含む操作が残ります。上下キーで選び Enter または項目のクリックで実行し、Esc で入力中のシェルやエディタに戻ります。項目の右には現在の設定で有効なショートカットを表示します。
 
+Ctrl+Shift+X（`ActivateCopyMode`）でキーボードから履歴を選択できます。矢印または `h j k l` でセル、`b w e` で単語、PageUp / PageDown でページ単位に移動します。`g` は履歴の先頭、Shift+G は末尾です。`v` で文字、Shift+V で行、Ctrl+V で矩形の選択を始めます。移動して範囲を決め、`y` でコピーすると入力へ戻ります。Esc または `q` で取り消せます。
+
 同梱設定では Ctrl+Shift+T（`ShowLauncher`）でランチャーを開きます。既定の選択は「New Window」で、Enter で `default_prog` が新しいウィンドウに起動します。項目の左の文字で直接実行でき、`/` を押すとあいまい検索に切り替わります。上下キーで選択、Esc で元の入力に戻ります。
 
 ```lua

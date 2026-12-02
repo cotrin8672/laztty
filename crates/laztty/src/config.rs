@@ -167,6 +167,7 @@ pub enum Action {
     Search,
     ClearScrollback,
     ActivateCommandPalette,
+    ActivateCopyMode,
     CopyTo,
     PasteFrom,
     ScrollByPage(i16),
@@ -283,6 +284,7 @@ impl KeyMap {
     pub fn new(bindings: Vec<Binding>, leader: Option<Leader>) -> Result<Self> {
         let mut map = HashMap::from([
             ((u16::from(b'P'), 5), Action::ActivateCommandPalette),
+            ((u16::from(b'X'), 5), Action::ActivateCopyMode),
             ((u16::from(b'F'), 5), Action::Search),
             ((u16::from(b'K'), 5), Action::ClearScrollback),
             ((u16::from(b'C'), 5), Action::CopyTo),

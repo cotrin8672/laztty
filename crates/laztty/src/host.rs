@@ -5,6 +5,7 @@ use std::time::Instant;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 #[cfg(test)]
 mod clipboard_test;
+mod copy_mode;
 mod dropped_files;
 use std::sync::{
     Arc,
@@ -401,6 +402,8 @@ pub fn run(mut options: Options) -> Result<()> {
             composing: false,
             command_palette: None,
             search: None,
+            copy_mode: false,
+            copy_exit_key: None,
             fullscreen: None,
             zoom_steps: 0,
             backdrop_override: None,
@@ -532,6 +535,8 @@ struct Host {
     composing: bool,
     command_palette: Option<CommandPalette>,
     search: Option<laztty_core::HistorySearch>,
+    copy_mode: bool,
+    copy_exit_key: Option<u16>,
     fullscreen: Option<Fullscreen>,
     zoom_steps: i32,
     backdrop_override: Option<(Background, f32)>,
@@ -621,6 +626,9 @@ impl WindowDispatch {
 
 impl Host {
     fn drop_files(&mut self, paths: &[String]) -> Result<()> {
+        if self.copy_mode {
+            return Ok(());
+        }
         if let Some(search) = &mut self.search {
             crate::search::append(search, &paths.join(" "));
         } else if let Some(palette) = &mut self.command_palette {
@@ -870,6 +878,7 @@ impl Host {
             (self.session.search_snapshot(search), false)
         } else if let Some((col, row)) = self.hover_cell
             && self.command_palette.is_none()
+            && !self.copy_mode
             && !self.dragging
         {
             self.session.snapshot_at_pointer(col, row)
@@ -892,6 +901,8 @@ impl Host {
         if let Some(cells) = self.renderer.status_cells() {
             let mode = if self.search.is_some() {
                 "SEARCH"
+            } else if self.copy_mode {
+                "COPY"
             } else if self
                 .command_palette
                 .as_ref()
@@ -1046,6 +1057,14 @@ impl Host {
     fn key(&mut self, vk: u16, lp: LPARAM) -> Result<bool> {
         let mods = modifiers();
         let repeats = ((lp as usize) & 0xffff).max(1);
+        if lp & (1 << 30) == 0 {
+            self.copy_exit_key = None;
+        } else if self.copy_exit_key == Some(vk) {
+            return Ok(true);
+        }
+        if self.copy_mode && !(vk == VK_F4 && mods.alt) {
+            return Ok(self.copy_key(vk, mods, repeats));
+        }
         if let Some(search) = &mut self.search {
             if self.composing {
                 return Ok(false);
@@ -1322,6 +1341,13 @@ impl Host {
 
     fn perform(&mut self, action: Action) -> Result<()> {
         match action {
+            Action::ActivateCopyMode => {
+                if !self.dragging && self.app_button.is_none() {
+                    self.copy_mode = true;
+                    self.wheel_remainder = 0;
+                    self.session.copy_command(laztty_core::CopyCommand::Start);
+                }
+            }
             Action::ClearScrollback => {
                 self.session.clear_scrollback();
                 self.pressed_link = None;
@@ -1450,6 +1476,14 @@ impl Host {
                 }
             };
             if let Some(c) = c {
+                if self.copy_mode {
+                    if let Some(command) = copy_mode::character(c) {
+                        for _ in 0..((lp as usize) & 0xffff).max(1) {
+                            self.session.copy_command(command);
+                        }
+                    }
+                    return Ok(());
+                }
                 if let Some(search) = &mut self.search {
                     if !c.is_control() {
                         crate::search::append(
@@ -1555,7 +1589,7 @@ impl Host {
         {
             return Ok(());
         }
-        if self.search.is_some() {
+        if self.search.is_some() || self.copy_mode {
             if id == WM_MOUSEWHEEL {
                 self.wheel_remainder += (wp >> 16) as i16 as i32;
                 self.session.scroll(self.wheel_remainder / 120 * 3);

@@ -44,6 +44,7 @@ uv run --script tools/check_underlines_windows.py --binary $binary
 uv run --script tools/check_zoom_windows.py --binary $binary
 uv run --script tools/check_search_windows.py --binary $binary
 uv run --script tools/check_scrollback_windows.py --binary $binary
+uv run --script tools/check_copy_mode_windows.py --binary $binary
 uv run --script tools/check_links_windows.py --binary $binary
 uv run --script tools/check_launcher_windows.py --binary $binary
 uv run --script tools/check_resize_windows.py --binary $binary
@@ -59,6 +60,7 @@ uv run --script tools/compare_windows.py --side-by-side --binary $binary
 
 | 場面 | 確認した動作 |
 | --- | --- |
+| キーボードで履歴を選択 | 普段の設定の WezTerm と laztty に同じ 200 行を出力。入力途中で Ctrl+Shift+X、`g` を押し、履歴先頭への移動と Shift+V・下矢印による行選択を画面の背景色で照合した。Esc と `y` の両方で最新画面に戻り、子が受けた入力は前後でつないだ `startend` のみ。`y` の比較中はユーザーのクリップボードをロックした。コピー対象になる文字列は端末グリッドのテストで文字・行・矩形について別途照合した。 |
 | Nushell 0.114.1 | プロンプトでコマンドを入力し、`rg -n` の行番号、`git --version`、`bat` の日本語出力を実ファイルで照合 |
 | Neovim 0.12.5 | Nushell から起動して全角文字・罫線・アクセント付き文字を編集。ウィンドウを広げるとエディタの認識が 100×30 から 110×32 に変わり、保存してプロンプトに復帰 |
 | fzf | 3 行をパイプで渡し、TUI の検索欄に `omega` を入力。Enter で選んだ 1 行がパイプの次のコマンドに到達 |

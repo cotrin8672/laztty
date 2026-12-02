@@ -45,7 +45,7 @@ function module.action.SpawnCommandInNewWindow(command)
 end
 for _, name in ipairs({ "ShowLauncher", "SpawnWindow", "ReloadConfiguration", "DisableDefaultAssignment", "MinimizeWindow",
   "ToggleMaximizeWindow", "CopyOrInterrupt", "IncreaseFontSize", "DecreaseFontSize",
-  "ResetFontSize", "ToggleFullScreen", "ToggleBackdrop", "ActivateCommandPalette" }) do
+  "ResetFontSize", "ToggleFullScreen", "ToggleBackdrop", "ActivateCommandPalette", "ActivateCopyMode" }) do
   module.action[name] = { kind = name }
 end
 

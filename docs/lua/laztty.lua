@@ -66,6 +66,7 @@
 ---@field ToggleFullScreen LazttyAction
 ---@field ToggleBackdrop LazttyAction
 ---@field ActivateCommandPalette LazttyAction
+---@field ActivateCopyMode LazttyAction
 
 ---@class LazttyModule
 ---@field config_dir string

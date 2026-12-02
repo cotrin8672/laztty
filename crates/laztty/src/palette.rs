@@ -10,6 +10,7 @@ const COMMANDS: &[(&str, Action)] = &[
     ("Scroll up one page", Action::ScrollByPage(-1)),
     ("Scroll down one page", Action::ScrollByPage(1)),
     ("Search scrollback", Action::Search),
+    ("Activate copy mode", Action::ActivateCopyMode),
     ("Clear scrollback", Action::ClearScrollback),
     ("Increase font size", Action::IncreaseFontSize),
     ("Decrease font size", Action::DecreaseFontSize),

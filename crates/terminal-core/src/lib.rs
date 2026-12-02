@@ -1,5 +1,6 @@
 //! A shell attached to a native pseudoterminal and an Alacritty VT grid.
 mod control_strings;
+mod copy_mode;
 mod directory;
 mod frame;
 mod graphemes;
@@ -9,6 +10,7 @@ mod interrupt;
 mod links;
 mod search;
 mod selection;
+pub use copy_mode::{CopyCommand, CopyMotion};
 pub use search::{HistorySearch, MatchType};
 
 pub use frame::*;

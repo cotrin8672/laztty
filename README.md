@@ -32,6 +32,8 @@ cargo run --locked --release -- --background transparent --opacity 0.75 -- nvim 
 
 ホイールで履歴をスクロールし、Shift+PageUp / PageDown でページ単位に移動します。ドラッグで範囲、ダブルクリックで単語、トリプルクリックで論理行を選択します。Ctrl+C は選択があればコピーし、なければ実行中のコマンドへ割り込みを送ります。Ctrl+V で貼り付け、Ctrl+プラス・マイナスで文字サイズ変更、Ctrl+0 でリセット、Ctrl+Shift+B で背景ぼかし、Ctrl+Shift+N で全画面を切り替えます。
 
+キーボードで過去の出力をコピーするときは Ctrl+Shift+X で履歴を開き、矢印で移動します。`v` で文字、Shift+V で行、Ctrl+V で矩形を選択し、`y` でコピーして元の入力に戻ります。
+
 エクスプローラーからファイルやフォルダーをドロップすると、編集中の行にパスを挿入します。複数選択にも対応し、続けて引数を入力できます。パスの引用形式は起動したシェルに合わせます。Neovim などの代替画面では Windows 形式を使います。
 
 親環境の `TERM=dumb` と `NO_COLOR=1` を引き継いで起動した場合も、既定では子シェルの `NO_COLOR` を取り除き、CLI が端末向けの色を使えるようにします。Lua の `color_output` でこの動作を選べます。[Lua 設定](docs/configuration.md)
