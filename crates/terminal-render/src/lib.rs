@@ -102,10 +102,22 @@ impl Renderer {
 
     pub fn reserved_height(&self) -> u32 {
         if self.status_line.is_some() {
-            self.content_top() + self.cell_size().1 + (12 * self.font.dpi + 48) / 96
+            self.content_top() + self.cell_size().1
         } else {
             0
         }
+    }
+
+    pub fn initial_client_height(&self, rows: u16) -> u32 {
+        // The restored profile window starts with a 12-DIP gap. A partial
+        // cell there becomes usable when a resize or zoom makes it fit.
+        let cell_height = self.cell_size().1;
+        let gap = if self.status_line.is_some() {
+            ((12 * self.font.dpi + 48) / 96).min(cell_height.saturating_sub(1))
+        } else {
+            0
+        };
+        u32::from(rows) * cell_height + self.reserved_height() + gap
     }
 
     pub fn set_synthetic_bold(&mut self, enabled: bool) {

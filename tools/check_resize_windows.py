@@ -139,6 +139,26 @@ def painted(hwnd, step, grid):
             and matches(frame.getpixel((x + w // 2, y + 3 * h + h // 2))))
 
 
+def row_thresholds(hwnd, directory):
+    outer = window_rect(hwnd)
+    client = window_rect(hwnd, True)
+    extra_height = (outer[3]-outer[1]) - (client[3]-client[1])
+    width = outer[2]-outer[0]
+    thresholds = {}
+    previous = None
+    for h in range(460, 501):
+        if not user.SetWindowPos(hwnd, None, 0, 0, width, h+extra_height, 0x16):
+            raise ctypes.WinError()
+        time.sleep(.14)
+        client = window_rect(hwnd, True)
+        assert client[3]-client[1] == h
+        rows = latest_grid(directory, 5)[1]
+        if rows != previous:
+            thresholds[h] = rows
+        previous = rows
+    return thresholds
+
+
 def measure(kind, binary, directory):
     cls = "LazttyWindow" if kind == "laztty" else "LazttyResizeCompare"
     host = [binary] if kind == "laztty" else [executable("wezterm-gui"), "start", "--always-new-process", "--class", cls]
@@ -200,7 +220,9 @@ def measure(kind, binary, directory):
             user.PostMessageW(hwnd, 0x102, ord("k"), 1)
             wait_until((directory / "input-received").exists, 3, "keyboard input after release")
         print(f"{kind}: {initial} -> {grids}; output after release passed", flush=True)
-        return initial, restored_client
+        thresholds = row_thresholds(hwnd, directory)
+        print(kind, "client height at row changes", thresholds, flush=True)
+        return initial, restored_client, thresholds
     finally:
         if held:
             user.mouse_event(0x0004, 0, 0, 0, 0)

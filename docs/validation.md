@@ -24,6 +24,7 @@
 - ConPTY 経由の貼り付けで、Nushell が複数行の先頭を勝手に実行する不具合を再現して修正した。Neovim の複数行の貼り付けと、日本語 IME で未確定文字を表示・変換してから確定する経路も試験している。
 - 両端末で同じ Neovim の同じファイルを120行目で開き、`set mouse=` で下・上にホイールを1目盛りずつ送った。修正前の laztty は120行目のままだった。修正後は両方とも120→123→120行と動いた。`set mouse=a` では両方ともエディタに割り当てた7行移動が働いた。laztty では半目盛り2回で3行進み、Shift+ホイールではエディタのカーソル位置を保った。
 - 実際の日本語 IME で Neovim の4行目・9列目に `nihon` を入力した。普段の WezTerm と laztty の両方で、未確定文字の背景に設定色 `#ffbd5e` を検出し、Windows の候補が入力位置の下に現れることを画面でも確認した。Enter で確定するまでエディタのバッファには入らず、次の入力を Esc で取り消した後も1文字を重複なく確定できた。右端・全角・結合文字・非表示カーソルは端末グリッドのテストで確認した。
+- 96 DPI の2台のモニター間で、候補一覧を開いたままウィンドウを移動した。文字を一段拡大した両端末で、未確定文字の先頭は移動前後ともクライアント座標 (80, 58) だった。laztty は修正後、追加のキー入力なしで候補一覧も移動先の入力行の直下に表示し、そのまま確定できた。同じ操作で WezTerm の候補一覧は移動先の入力行直下には見えなかった。
 
 ```powershell
 uv run --script tools/build_windows.py
@@ -33,6 +34,7 @@ uv run --script tools/check_search_windows.py --binary $binary
 uv run --script tools/check_resize_windows.py --binary $binary
 uv run --script tools/check_wheel_windows.py --binary $binary
 uv run --script tools/check_ime.py --compare --binary $binary
+uv run --script tools/check_ime.py --compare --move-monitors --binary $binary --evidence target/measurements/ime-monitor
 uv run --script tools/compare_windows.py --side-by-side --binary $binary
 ```
 
@@ -69,6 +71,8 @@ uv run --script tools/check_ime.py
 個人設定の WezTerm（左）と laztty（右）で同じ作業ディレクトリから Nushell を起動し、最大化を解除して実ウィンドウを並べた。両方ともクライアント領域は 720×481 px、本文は 80 列 × 25 行。右にフォーカスがあり、左は非アクティブ。表の色は子プロセスに渡す色設定に依存する。laztty の同梱設定は `color_output = 'always'` を指定している。
 
 ![同じディレクトリで ls crates を実行した Nushell。左が WezTerm、右が laztty](images/daily-side-by-side.png)
+
+同じ 720×481 px で文字サイズを一段拡大すると、両端末で Neovim の表示領域は 80 列 × 25 行から 72 列 × 24 行に変わった。標準の文字サイズでクライアント領域の高さを 460 から 500 px まで 1 px ずつ変えると、両端末とも 469 px で25行、487 px で26行になった。修正前の laztty は本文の下に常時 12 px の余白を確保し、この2箇所で1行少なく表示していた。
 
 最大化した両ウィンドウをそれぞれアクティブにして、下端の左右を実寸で比較した。中央の空き領域を省いている。ウィンドウ外枠は最大化時に WezTerm が画面の各辺から 8 px、laztty が 7 px はみ出す。`check_resize_windows.py` は復元時の寸法を照合してから実際にマウスで右下をドラッグし、終了時にポインターの位置を戻す。
 

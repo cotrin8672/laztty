@@ -279,13 +279,13 @@ pub fn run(mut options: Options) -> Result<()> {
         )?;
         renderer.set_synthetic_bold(options.synthetic_bold);
         renderer.show_status_line(options.show_status_line);
-        let (cw, ch) = renderer.cell_size();
+        let (cw, _) = renderer.cell_size();
         let (cols, rows) = options.initial_grid;
         let mut rect = RECT {
             left: 0,
             top: 0,
             right: (cw * u32::from(cols)) as i32,
-            bottom: (ch * u32::from(rows) + renderer.reserved_height()) as i32,
+            bottom: renderer.initial_client_height(rows) as i32,
         };
         if AdjustWindowRectExForDpi(&mut rect, style, 0, 0, dpi) == 0 {
             return Err(std::io::Error::last_os_error()).context("calculate initial window bounds");
@@ -577,7 +577,14 @@ impl Host {
                     }
                 }
                 RESIZE => self.resize()?,
-                WM_MOVE | WM_DISPLAYCHANGE => self.update_refresh_rate(id == WM_DISPLAYCHANGE),
+                WM_MOVE | WM_DISPLAYCHANGE => {
+                    self.update_refresh_rate(id == WM_DISPLAYCHANGE);
+                    if self.composing {
+                        // The Windows candidate popup follows screen coordinates,
+                        // even when the input cell stays at the same client position.
+                        self.invalidate();
+                    }
+                }
                 CONFIG_CHANGED => {
                     SetTimer(self.hwnd, CONFIG_TIMER, 150, None);
                 }

@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 
-from PIL import Image, ImageGrab
+from PIL import Image, ImageChops, ImageGrab
 from bench_windows import ROOT, activate, executable, find_window, wait_until
 
 
@@ -57,14 +57,83 @@ def image(hwnd, path):
                          origin.y + min(rect.bottom, 290)), all_screens=True).save(path)
 
 
-def run(binary, evidence, personal=False, wezterm=False):
-    user.SetProcessDPIAware()
+def monitor_rects():
+    rectangles = []
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE, wintypes.HDC,
+                                  ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+
+    @callback
+    def record(monitor, dc, rect, data):
+        r = rect.contents
+        rectangles.append((r.left, r.top, r.right, r.bottom))
+        return True
+
+    if not user.EnumDisplayMonitors(None, None, record, 0):
+        raise ctypes.WinError()
+    return rectangles
+
+
+def move_to(hwnd, monitor):
+    left, top, right, bottom = monitor
+    if not user.SetWindowPos(hwnd, None, left + (right-left)//8, top + (bottom-top)//8,
+                             0, 0, 0x15):  # NOSIZE | NOZORDER | NOACTIVATE
+        raise ctypes.WinError()
+    def arrived():
+        r = wintypes.RECT()
+        user.GetWindowRect(hwnd, ctypes.byref(r))
+        return left <= (r.left + r.right)//2 < right and top <= (r.top + r.bottom)//2 < bottom
+    wait_until(arrived, 3, "IME test window on destination monitor")
+    time.sleep(.35)
+
+
+def color_bounds(rgb, color, tolerance=0):
+    delta = ImageChops.difference(rgb, Image.new("RGB", rgb.size, color))
+    r, g, b = delta.split()
+    return ImageChops.lighter(ImageChops.lighter(r, g), b).point(
+        lambda v: 255 if v <= tolerance else 0).getbbox()
+
+
+def ruler(rgb):
+    marker = color_bounds(rgb, (34, 118, 178))
+    assert marker and (marker[2]-marker[0]) % 4 == 0, ("missing four-cell ruler", marker)
+    return (marker[2]-marker[0])//4, marker[3]-marker[1], marker[0], marker[1]
+
+
+def editor_value(server_file, expression):
+    query = subprocess.run([executable("nvim"), "--headless", "--server", server_file.read_text().strip(),
+                            "--remote-expr", expression], check=True, capture_output=True,
+                           encoding="utf-8", timeout=5)
+    return (query.stdout + query.stderr).strip()
+
+
+def geometry(hwnd, server_file):
+    rect = wintypes.RECT()
+    user.GetClientRect(hwnd, ctypes.byref(rect))
+    return rect.right, rect.bottom, editor_value(server_file, 'printf("%dx%d", &columns, &lines)')
+
+
+def inspect_composition(path):
+    with Image.open(path) as shot:
+        rgb = shot.convert("RGB")
+    cw, ch, left, top = ruler(rgb)
+    x, y = left + 8*cw, top + 3*ch
+    row = rgb.crop((0, y, rgb.width, y+ch))
+    text = color_bounds(row, (255, 189, 94), 5)
+    assert text and text[0] == x, (path, "composition misplaced", text, x, y)
+    # Look for the light candidate list under the active clause.
+    area = rgb.crop((max(0, x-45), y+ch-2, min(rgb.width, x+240), rgb.height))
+    popup = color_bounds(area, (255, 255, 255), 3)
+    visible = bool(popup and popup[1] <= 8 and popup[2]-popup[0] >= 80 and popup[3]-popup[1] >= 50)
+    return (cw, ch, x, y), visible
+
+
+def run(binary, evidence, personal=False, wezterm=False, move=False):
     previous_window = user.GetForegroundWindow()
     evidence.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="laztty-ime-") as tmp:
         root = Path(tmp)
         filename = root / "edit.txt"
-        filename.write_text("\n\n\ninput > \n", encoding="utf-8")
+        filename.write_text("    \n\n\ninput > \n", encoding="utf-8")
         observed = root / "observed.txt"
         window_class = "LazttyImeCompare" if wezterm else "LazttyWindow"
         host = ([executable("wezterm-gui"), "start", "--always-new-process", "--class", window_class]
@@ -75,6 +144,8 @@ def run(binary, evidence, personal=False, wezterm=False):
         server_path = server_file.as_posix().replace("'", "''")
         setup.write_text(f"call writefile([v:servername], '{server_path}')\n"
                          f"autocmd TextChangedI * call writefile([getline('.')], '{output_path}')\n"
+                         "set termguicolors\nhighlight ImeRuler guibg=#2276b2\n"
+                         "call matchaddpos('ImeRuler', [[1, 1, 4]])\n"
                          "normal! G$\nstartinsert!\n", encoding="utf-8")
         proc = subprocess.Popen([*host, "--", executable("nvim"), "--clean", "-i", "NONE", "-n",
                                  "-S", setup, filename], cwd=root)
@@ -83,6 +154,23 @@ def run(binary, evidence, personal=False, wezterm=False):
             hwnd, _ = wait_until(lambda: find_window(proc.pid, window_class), 10, "IME test HWND")
             activate(hwnd)
             time.sleep(.7)
+            if move:
+                from check_daily_windows import chord
+                monitors = monitor_rects()
+                assert len(monitors) >= 2, "monitor move requires two attached displays"
+                first = next(r for r in monitors if r[:2] == (0, 0))
+                second = next(r for r in monitors if r != first)
+                user.ShowWindow(hwnd, 9)  # SW_RESTORE
+                move_to(hwnd, first)
+                unzoomed = geometry(hwnd, server_file)
+                image(hwnd, evidence / "before-zoom.png")
+                with Image.open(evidence / "before-zoom.png") as shot:
+                    initial_cell = ruler(shot.convert("RGB"))[:2]
+                chord(hwnd, 0x11, 0x6b)  # Ctrl+numpad plus
+                time.sleep(.3)
+                zoomed = geometry(hwnd, server_file)
+                print("Zoom in restored window", unzoomed, "->", zoomed, flush=True)
+                start_dpi = user.GetDpiForWindow(hwnd)
             ime = imm.ImmGetDefaultIMEWnd(hwnd)
             thread = user.GetWindowThreadProcessId(hwnd, None)
             layout = user.GetKeyboardLayout(thread) & 0xffff
@@ -100,17 +188,10 @@ def run(binary, evidence, personal=False, wezterm=False):
             time.sleep(.4)
             image(hwnd, evidence / "preedit.png")
             if personal:
-                # UDEV 11 pt at 96 DPI gives a 9 x 18 cell on this comparison desktop.
-                # Both profiles use the same compose_cursor color at row 4, column 9.
-                with Image.open(evidence / "preedit.png") as shot:
-                    pixels = shot.convert("RGB")
-                    coords = [(x, y) for y in range(48, 82) for x in range(60, 160)
-                              if all(abs(a - b) <= 5 for a, b in
-                                     zip(pixels.getpixel((x, y)), (255, 189, 94)))]
-                assert coords, "missing inline composition color"
-                bounds = (min(x for x, _ in coords), min(y for _, y in coords))
-                assert bounds[0] == 72 and 54 <= bounds[1] < 72, bounds
-                print("Inline composition color in row 4, column 9", bounds, flush=True)
+                original, _ = inspect_composition(evidence / "preedit.png")
+                if move:
+                    assert original[0] > initial_cell[0] and original[1] > initial_cell[1], (initial_cell, original)
+                print("Cell and composition origin at row 4, column 9", original, flush=True)
             interim = observed.read_text(encoding="utf-8").strip() if observed.exists() else ""
             print("Neovim text before conversion", repr(interim), flush=True)
             if interim not in ("", "input >"):
@@ -121,6 +202,17 @@ def run(binary, evidence, personal=False, wezterm=False):
             physical_key(hwnd, 0x20)
             time.sleep(.3)
             image(hwnd, evidence / "candidates.png")
+            if move:
+                assert inspect_composition(evidence / "candidates.png")[1], "candidate list missing before move"
+                move_to(hwnd, second)
+                image(hwnd, evidence / "moved-candidates.png")
+                moved, visible = inspect_composition(evidence / "moved-candidates.png")
+                if not wezterm:
+                    assert visible, "candidate list missing below composition after move"
+                end_dpi = user.GetDpiForWindow(hwnd)
+                if start_dpi == end_dpi:
+                    assert moved == original, (moved, original)
+                print("Monitor move", start_dpi, end_dpi, moved, "candidate list at cursor:", visible, flush=True)
             physical_key(hwnd, 0x0d)
             result = wait_until(lambda: observed.read_text(encoding="utf-8").strip() if observed.exists() else None,
                                 5, "Neovim committed composition")
@@ -129,23 +221,19 @@ def run(binary, evidence, personal=False, wezterm=False):
                 raise RuntimeError(f"Unexpected IME insertion: {result!r}")
             if not any("\u3040" <= c <= "\u9fff" for c in result):
                 raise RuntimeError(f"Expected a Japanese conversion result, got {result!r}")
-            server = server_file.read_text().strip()
-            def editor_line():
-                query = subprocess.run([executable("nvim"), "--headless", "--server", server,
-                                        "--remote-expr", "getline('.')"], check=True, capture_output=True,
-                                       encoding="utf-8", timeout=5)
-                return (query.stdout + query.stderr).strip()
             physical_key(hwnd, ord("K"))
             physical_key(hwnd, ord("A"))
             physical_key(hwnd, 0x1b)
             time.sleep(.2)
-            assert editor_line() == result, "canceled IME text reached Neovim"
+            assert editor_value(server_file, "getline('.')") == result, "canceled IME text reached Neovim"
             physical_key(hwnd, ord("K"))
             physical_key(hwnd, ord("A"))
             physical_key(hwnd, 0x0d)
-            final_line = editor_line()
+            final_line = editor_value(server_file, "getline('.')")
             assert final_line.startswith(result) and len(final_line) == len(result) + 1, final_line
             print("Cancellation then a one-character commit passed", flush=True)
+            if move:
+                return unzoomed, zoomed, original, moved
         finally:
             held_foreground = bool(hwnd and user.GetForegroundWindow() == hwnd)
             if hwnd and was_open is not None:
@@ -174,9 +262,16 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/laztty.exe")
     parser.add_argument("--evidence", type=Path, default=ROOT / "target/measurements/ime")
     parser.add_argument("--compare", action="store_true", help="compare both personal profiles")
+    parser.add_argument("--move-monitors", action="store_true",
+                        help="zoom and move the open candidate list between two displays")
     args = parser.parse_args()
+    user.SetProcessDpiAwarenessContext(-4)  # PER_MONITOR_AWARE_V2
     if args.compare:
+        results = {}
         for host in ("wezterm", "laztty"):
-            run(args.binary.resolve(), args.evidence.resolve() / host, True, host == "wezterm")
+            results[host] = run(args.binary.resolve(), args.evidence.resolve() / host,
+                                True, host == "wezterm", args.move_monitors)
+        if args.move_monitors:
+            assert results["wezterm"] == results["laztty"], results
     else:
-        run(args.binary.resolve(), args.evidence.resolve())
+        run(args.binary.resolve(), args.evidence.resolve(), personal=args.move_monitors, move=args.move_monitors)
