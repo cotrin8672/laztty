@@ -73,6 +73,16 @@ function Wait-Desktop([int]$Milliseconds) {
     } while ($timer.ElapsedMilliseconds -lt $Milliseconds)
 }
 
+function Set-TestForeground([IntPtr]$Hwnd) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        [void][BackdropCheck]::Activate($Hwnd)
+        Wait-Desktop 75
+        if ([BackdropCheck]::GetForegroundWindow() -eq $Hwnd) { return }
+    } while ($timer.ElapsedMilliseconds -lt 3000)
+    throw "Test window $Hwnd could not acquire foreground"
+}
+
 function Measure-Backdrop([string]$Mode, [IntPtr]$Hwnd) {
     foreach ($point in @([Drawing.Point]::new(80,80), [Drawing.Point]::new(550,270))) {
         $screenPoint = [Drawing.Point]::new($panel.Left+$point.X, $panel.Top+$point.Y)
@@ -133,6 +143,7 @@ $child = Join-Path $env:SystemRoot "System32/WindowsPowerShell/v1.0/powershell.e
 $measurements = @{}
 try {
     $panel.Show()
+    Set-TestForeground $panel.Handle
     Wait-Desktop 250
     $measurements.baseline = Measure-Backdrop baseline $panel.Handle
     foreach ($mode in "opaque","transparent","acrylic") {
@@ -152,7 +163,7 @@ try {
             $hwnd = $proc.MainWindowHandle
             if (!$hwnd.ToInt64()) { throw "Missing $mode window" }
             [void][BackdropCheck]::SetWindowPos($hwnd, [IntPtr](-1), $panel.Left+8, $panel.Top+8, 620,390,0x40)
-            [void][BackdropCheck]::Activate($hwnd)
+            Set-TestForeground $hwnd
             Wait-Desktop 1500
             if ([BackdropCheck]::GetForegroundWindow() -ne $hwnd) { throw "$mode could not acquire foreground (test $hwnd, foreground $([BackdropCheck]::GetForegroundWindow())); Acrylic requires an active test window" }
             $measurements[$mode] = Measure-Backdrop $mode $hwnd
@@ -165,7 +176,7 @@ try {
                     $focusTarget.StartPosition = 'Manual'
                     $focusTarget.Bounds = [Drawing.Rectangle]::new($panel.Right+12,$panel.Top,120,90)
                     $focusTarget.Show()
-                    [void][BackdropCheck]::Activate($focusTarget.Handle)
+                    Set-TestForeground $focusTarget.Handle
                     Wait-Desktop 900
                     if ([BackdropCheck]::GetForegroundWindow() -ne $focusTarget.Handle) {throw "Could not set up inactive Acrylic comparison"}
                     $measurements.inactive = Measure-Backdrop 'acrylic-inactive' $hwnd
