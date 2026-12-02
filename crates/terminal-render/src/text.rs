@@ -1,13 +1,19 @@
 use std::collections::HashMap;
 use windows::{
     Win32::Graphics::{Direct2D::*, DirectWrite::*},
-    core::{BOOL, HSTRING, PCWSTR, Result, w},
+    core::{BOOL, HSTRING, Interface, PCWSTR, Result, w},
 };
 use windows_numerics::{Matrix3x2, Vector2};
+
+// Calibrated against the daily profile's light-on-dark and dark-on-light
+// captures. Use an em fraction so zoom and monitor DPI scale the stroke.
+const BOLD_OFFSET_EM: f32 = 1. / 22.;
+const BOLD_OVERLAY_OPACITY: f32 = 0.94;
 
 pub(crate) struct GlyphLayout {
     pub layout: IDWriteTextLayout,
     fit: Option<Matrix3x2>,
+    bold_offset: Option<Vector2>,
 }
 
 impl GlyphLayout {
@@ -16,6 +22,7 @@ impl GlyphLayout {
         width: f32,
         height: f32,
         use_ink_bounds: bool,
+        embolden: f32,
     ) -> Result<Self> {
         let ink = unsafe { layout.GetOverhangMetrics()? };
         let threshold = if use_ink_bounds { 0. } else { -0.5 };
@@ -41,7 +48,24 @@ impl GlyphLayout {
         } else {
             None
         };
-        Ok(Self { layout, fit })
+        let bold_offset = (embolden > 0.).then(|| {
+            let transform = fit.unwrap_or(Matrix3x2::identity());
+            // Keep the original glyph's size. Limit only the extra impression
+            // near the cell edges. Shaped/symbol runs need extra horizontal
+            // filter clearance, and accented capitals need clearance above.
+            let right = transform.M31 + (width + ink.right) * transform.M11;
+            let top = transform.M32 - ink.top * transform.M22;
+            let side_clearance = if use_ink_bounds { 0.5 } else { 1.0 };
+            Vector2 {
+                X: embolden.min((width - side_clearance - right).max(0.) / transform.M11),
+                Y: -embolden.min((top - 1.5).max(0.) / transform.M22),
+            }
+        });
+        Ok(Self {
+            layout,
+            fit,
+            bold_offset,
+        })
     }
 
     pub fn draw(
@@ -52,38 +76,41 @@ impl GlyphLayout {
         options: D2D1_DRAW_TEXT_OPTIONS,
     ) {
         unsafe {
-            if let Some(mut transform) = self.fit {
-                let clip = options.0 & D2D1_DRAW_TEXT_OPTIONS_CLIP.0 != 0;
-                if clip {
-                    target.PushAxisAlignedClip(bounds, D2D1_ANTIALIAS_MODE_ALIASED);
-                }
+            let clip = (self.fit.is_some() || self.bold_offset.is_some())
+                && options.contains(D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            let mut options = options;
+            if clip {
+                target.PushAxisAlignedClip(bounds, D2D1_ANTIALIAS_MODE_ALIASED);
+                options &= !D2D1_DRAW_TEXT_OPTIONS_CLIP;
+            }
+            let origin = if let Some(mut transform) = self.fit {
                 transform.M31 += bounds.left;
                 transform.M32 += bounds.top;
                 target.SetTransform(&transform);
-                target.DrawTextLayout(
-                    Vector2::default(),
-                    &self.layout,
-                    brush,
-                    D2D1_DRAW_TEXT_OPTIONS(options.0 & !D2D1_DRAW_TEXT_OPTIONS_CLIP.0),
-                );
-                target.SetTransform(&Matrix3x2 {
-                    M11: 1.,
-                    M22: 1.,
-                    ..Default::default()
-                });
-                if clip {
-                    target.PopAxisAlignedClip();
-                }
+                Vector2::default()
             } else {
+                Vector2 {
+                    X: bounds.left,
+                    Y: bounds.top,
+                }
+            };
+            target.DrawTextLayout(origin, &self.layout, brush, options);
+            if let Some(offset) = self.bold_offset {
+                let opacity = brush.GetOpacity();
+                brush.SetOpacity(opacity * BOLD_OVERLAY_OPACITY);
                 target.DrawTextLayout(
-                    Vector2 {
-                        X: bounds.left,
-                        Y: bounds.top,
-                    },
+                    origin + offset,
                     &self.layout,
                     brush,
-                    options,
+                    options | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP,
                 );
+                brush.SetOpacity(opacity);
+            }
+            if self.fit.is_some() {
+                target.SetTransform(&Matrix3x2::identity());
+            }
+            if clip {
+                target.PopAxisAlignedClip();
             }
         }
     }
@@ -97,6 +124,8 @@ pub(crate) struct Font {
     nerd: Option<PCWSTR>,
     emoji: Option<PCWSTR>,
     pub(crate) primary: IDWriteFont,
+    pub synthetic_bold: bool,
+    primary_is_color: bool,
     formats: Vec<IDWriteTextFormat>,
     layouts: [HashMap<String, GlyphLayout>; 8],
 }
@@ -114,6 +143,7 @@ impl Font {
         dpi: u32,
         requested: Option<&str>,
         points: f32,
+        synthetic_bold: bool,
     ) -> Result<Self> {
         let em = points * dpi.max(48) as f32 / 72.;
         unsafe {
@@ -192,7 +222,9 @@ impl Font {
                 height,
                 nerd,
                 emoji: first_installed(&collection, &[w!("Segoe UI Emoji")]),
+                primary_is_color: primary.cast::<IDWriteFont2>()?.IsColorFont().as_bool(),
                 primary,
+                synthetic_bold,
                 formats,
                 layouts: Default::default(),
             })
@@ -210,10 +242,20 @@ impl Font {
         let cache = &mut self.layouts[(span - 1) * 4 + style];
         if !cache.contains_key(text) {
             let units: Vec<u16> = text.encode_utf16().collect();
+            // Preserve the color and shaping of fallback runs. Only embolden
+            // a grapheme that the configured monochrome face covers in full.
+            let synthesize = bold
+                && self.synthetic_bold
+                && !self.primary_is_color
+                && !text.contains(['\u{fe0f}', '\u{200d}'])
+                && text.chars().all(|c| {
+                    unsafe { self.primary.HasCharacter(c as u32) }
+                        .is_ok_and(|found| found.as_bool())
+                });
             let layout = unsafe {
                 self.factory.CreateTextLayout(
                     &units,
-                    &self.formats[style],
+                    &self.formats[if synthesize { style & !1 } else { style }],
                     self.width * span as f32,
                     self.height,
                 )?
@@ -248,9 +290,23 @@ impl Font {
                     self.width * span as f32,
                     self.height,
                     !italic && (text.is_ascii() || (span == 2 && text.chars().nth(1).is_none())),
+                    if synthesize {
+                        (unsafe { self.formats[0].GetFontSize() }) * BOLD_OFFSET_EM
+                    } else {
+                        0.
+                    },
                 )?,
             );
         }
         Ok(&cache[text])
+    }
+
+    pub fn set_synthetic_bold(&mut self, enabled: bool) {
+        if self.synthetic_bold != enabled {
+            self.synthetic_bold = enabled;
+            for i in [1, 3, 5, 7] {
+                self.layouts[i].clear();
+            }
+        }
     }
 }

@@ -5,6 +5,7 @@ config.default_prog = { 'nu' }
 config.color_output = 'always'
 config.font = laztty.font 'UDEV Gothic 35NFLG'
 config.font_size = 11
+config.synthetic_bold = true
 config.window_decorations = 'RESIZE'
 config.win32_system_backdrop = 'Acrylic'
 config.window_background_opacity = 0

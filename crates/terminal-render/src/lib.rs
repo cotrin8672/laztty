@@ -59,7 +59,7 @@ impl Renderer {
         let tree = Tree::new(hwnd)?;
         let write = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         let surface = Surface::new(&factory, &write, &tree, size)?;
-        let font = Font::new(write, dpi, font_family, font_points)?;
+        let font = Font::new(write, dpi, font_family, font_points, false)?;
         let symbols = grid::Symbols::new(&factory, font.width, font.height)?;
         Ok(Self {
             tree,
@@ -78,6 +78,10 @@ impl Renderer {
         (self.font.width as u32, self.font.height as u32)
     }
 
+    pub fn set_synthetic_bold(&mut self, enabled: bool) {
+        self.font.set_synthetic_bold(enabled);
+    }
+
     pub fn reconfigure(
         &mut self,
         dpi: u32,
@@ -92,7 +96,13 @@ impl Renderer {
             || self.font_family.as_deref() != family
             || self.font_points != points
         {
-            let font = Font::new(self.font.factory.clone(), dpi, family, points)?;
+            let font = Font::new(
+                self.font.factory.clone(),
+                dpi,
+                family,
+                points,
+                self.font.synthetic_bold,
+            )?;
             let symbols = grid::Symbols::new(&self.factory, font.width, font.height)?;
             self.font = font;
             self.symbols = symbols;
@@ -110,6 +120,7 @@ impl Renderer {
                 dpi,
                 self.font_family.as_deref(),
                 self.font_points,
+                self.font.synthetic_bold,
             )?;
             self.symbols = grid::Symbols::new(&self.factory, font.width, font.height)?;
             self.font = font;

@@ -408,6 +408,9 @@ fn glyph_audit() -> Result<()> {
             println!("FONT {actual} {points}pt {:?}", renderer.cell_size());
             let cases = inventory(&renderer.font)?;
             scan(&mut renderer, &cases, false, false, false)?;
+            renderer.set_synthetic_bold(true);
+            scan(&mut renderer, &cases, true, false, false)?;
+            renderer.set_synthetic_bold(false);
             let samples = [
                 "/",
                 "\\",
@@ -441,6 +444,12 @@ fn glyph_audit() -> Result<()> {
                     println!("representative {family} dpi={dpi}");
                     scan(&mut renderer, &samples, bold, italic, true)?;
                 }
+                renderer.set_synthetic_bold(true);
+                for italic in [false, true] {
+                    println!("synthetic bold {family} dpi={dpi} italic={italic}");
+                    scan(&mut renderer, &samples, true, italic, true)?;
+                }
+                renderer.set_synthetic_bold(false);
             }
         }
         drop(renderer);

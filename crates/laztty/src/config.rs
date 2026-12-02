@@ -16,6 +16,7 @@ pub struct Config {
     pub color_output: Option<laztty_core::ColorOutput>,
     pub font: Option<String>,
     pub font_size: Option<f32>,
+    pub synthetic_bold: bool,
     pub window_decorations: Option<Decorations>,
     pub window_background_opacity: Option<f32>,
     pub win32_system_backdrop: Option<Backdrop>,

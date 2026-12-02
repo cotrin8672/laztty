@@ -18,6 +18,7 @@ cargo run --locked -p laztty -- --config-file examples/laztty.lua --decorations 
 | `default_prog` | 実行ファイル名から始まる文字列の配列。各引数を個別の要素にします。既定は環境変数 `COMSPEC`、未設定なら `cmd.exe`。 |
 | `color_output` | 新しい子プロセスに渡す `NO_COLOR` を制御します。既定の `'auto'` は親の `TERM=dumb` のときだけ `NO_COLOR` を取り除き、ほかの環境では親の値を継承します。`'always'` は親の端末にかかわらず `NO_COLOR` を取り除き、`'never'` は `NO_COLOR=1` を渡します。パイプやファイルへの色出力は各 CLI の判定に従います。変更は次の起動時に反映されます。 |
 | `font`, `font_size` | `laztty.font('ファミリー名')` または文字列と、0 より大きく 256 以下のポイント数。既定は 12 pt。 |
+| `synthetic_bold` | 指定書体に収録された単色の文字では通常字形から太字を合成する。同梱プロファイルで有効。省略または false で DirectWrite が太字の書体を選ぶ。 |
 | `window_decorations` | 既定の `'RESIZE'` は枠でサイズ変更、Alt ドラッグで移動、Alt+F4 で終了。`'TITLE \| RESIZE'` または `'FULL'` は標準タイトルバーを表示。 |
 | `window_background_opacity` | 0.0（透明）〜 1.0（不透明）。既定の背景色に適用し、文字と明示的な ANSI 背景色は不透明に描画。 |
 | `win32_system_backdrop` | `'Disable'`（既定）または `'Acrylic'`。Acrylic は Windows 11 ビルド 22621 以降で Windows の透明効果を使用。アクティブな間は背面がぼけ、別ウィンドウへフォーカスを移すと Windows が単色の背景に切り替えることがあります。 |

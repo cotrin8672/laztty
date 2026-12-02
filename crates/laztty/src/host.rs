@@ -245,6 +245,7 @@ pub fn run(mut options: Options) -> Result<()> {
             options.font.as_deref(),
             options.font_size,
         )?;
+        renderer.set_synthetic_bold(options.synthetic_bold);
         let (cw, ch) = renderer.cell_size();
         let mut rect = RECT {
             left: 0,
@@ -578,6 +579,7 @@ impl Host {
         set_cursor(&self.session, &new);
         self.zoom = None;
         self.backdrop_override = None;
+        self.renderer.set_synthetic_bold(new.synthetic_bold);
         self.options = new;
         Ok(())
     }

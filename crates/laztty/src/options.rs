@@ -37,6 +37,7 @@ pub struct Options {
     pub color_output: laztty_core::ColorOutput,
     pub font: Option<String>,
     pub font_size: f32,
+    pub synthetic_bold: bool,
     pub resize_only: bool,
     pub keys: KeyMap,
     pub report_unmodified_auxiliary_buttons: bool,
@@ -211,6 +212,7 @@ impl Options {
             color_output: cfg.color_output.unwrap_or(laztty_core::ColorOutput::Auto),
             font: font.or(cfg.font),
             font_size: font_size.or(cfg.font_size).unwrap_or(12.),
+            synthetic_bold: cfg.synthetic_bold,
             resize_only: resize_only.unwrap_or(!matches!(
                 cfg.window_decorations,
                 Some(config::Decorations::Full)

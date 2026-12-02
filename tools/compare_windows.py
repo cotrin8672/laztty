@@ -13,11 +13,31 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 from bench_windows import ROOT, activate, executable, find_window, wait_until
 
 user = ctypes.windll.user32
 MARK = (187, 45, 113)
+GLYPH_SAMPLES = {
+    "prompt": "~/src/laztty",
+    "latin": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+    "digits": "0123456789/\\:;,.+-=",
+    "japanese": "日本語入力端末設定状態確認英数字ひらがなカタカナ",
+    "diagnostic": "error[E0382]: 値が移動しました (main.rs:42)",
+}
+
+
+def glyph_rows():
+    for index, (label, sample) in enumerate(GLYPH_SAMPLES.items()):
+        for reverse in (False, True):
+            for bold in (False, True):
+                row = 14 + index * 4 + 2 * reverse + bold
+                yield row, label, sample, reverse, bold
+
+
+def sample_width(text):
+    return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text)
 
 
 def child(directory):
@@ -34,6 +54,13 @@ def child(directory):
                        "\x1b[5;1H日本語と端末  │  A日本語B  │  / \\  │  ┌────┐    "
                        "\x1b[7;1H" + "".join(f"\x1b[{30+i}mcolor{i}   " for i in range(8)) +
                        "\x1b[0m\x1b[9;1H\x1b[32m❯\x1b[0m nvim src/main.rs\x1b[11;1H")
+            for row, _, sample, reverse, bold in glyph_rows():
+                if row > size[1] or sample_width(sample) + 3 > size[0]:
+                    continue
+                fg, bg = (24, 240) if reverse else (240, 24)
+                content += (f"\x1b[{row};1H\x1b[0;{1 if bold else 22};38;2;{fg};{fg};{fg};"
+                            f"48;2;{bg};{bg};{bg}m {sample}  \x1b[0m")
+            content += "\x1b[11;1H"
             sys.stdout.buffer.write(content.encode())
             sys.stdout.buffer.flush()
             (directory / "size").write_text(json.dumps(size))
@@ -101,6 +128,22 @@ def run(kind, output, profile, binary):
             result = dict(initially_maximized=initially_maximized, initial_outer=initial_outer,
                           maximized_client=bounds, grid=json.loads((directory / "size").read_text()),
                           cell_px=[w, h], grid_origin_px=[marker[0]-2*w, marker[1]-2*h])
+            ox, oy = result["grid_origin_px"]
+            coverage = {}
+            for row, label, sample, reverse, bold in glyph_rows():
+                cells = sample_width(sample)
+                if row > result["grid"][1] or cells + 3 > result["grid"][0]:
+                    continue
+                left, top = ox + w, oy + (row - 1) * h
+                region = image.crop((left, top, left + cells*w, top + h)).convert("L")
+                fg, bg = (24, 240) if reverse else (240, 24)
+                # The blank cell before the sample verifies the explicit opaque background.
+                actual_bg = image.getpixel((ox + w//2, top + h//2))
+                assert max(abs(channel - bg) for channel in actual_bg) <= 1, (row, actual_bg)
+                hist = region.histogram()
+                ink = sum(count * (value - bg) / (fg - bg) for value, count in enumerate(hist))
+                coverage[f"{label}-{'dark' if reverse else 'light'}-{'bold' if bold else 'regular'}"] = round(ink, 2)
+            result["glyph_coverage_px"] = coverage
             image.save(output / f"{kind}.png")
             print(kind, json.dumps(result), flush=True)
             return result
@@ -138,3 +181,20 @@ if __name__ == "__main__":
             with Image.open(args.out / f"{kind}.png") as source:
                 sheet.paste(source.crop((0, 0, 760, 216)), (0, y + 24))
         sheet.save(args.out / "comparison.png")
+        # Show the same bold rows at native resolution. Use the measured grid
+        # origin for each host so a pixel of window padding isn't a glyph shift.
+        cells = [tuple(result["cell_px"]) for result in results.values()]
+        if cells[0] == cells[1] and all(len(r["glyph_coverage_px"]) == len(GLYPH_SAMPLES)*4 for r in results.values()):
+            w, h = cells[0]
+            rows = [(row, sample_width(sample)) for row, _, sample, reverse, bold in glyph_rows() if bold and not reverse]
+            width = (max(count for _, count in rows) + 2) * w
+            samples = Image.new("RGB", (width * 2, 24 + h * len(rows)), (24, 24, 24))
+            draw = ImageDraw.Draw(samples)
+            for i, (host, result) in enumerate(results.items()):
+                draw.text((i * width + w, 4), host, fill="white")
+                ox, oy = result["grid_origin_px"]
+                with Image.open(args.out / f"{host}.png") as source:
+                    for j, (row, count) in enumerate(rows):
+                        y = oy + (row - 1) * h
+                        samples.paste(source.crop((ox, y, ox + (count+2)*w, y + h)), (i * width, 24 + j*h))
+            samples.save(args.out / "bold-comparison.png")

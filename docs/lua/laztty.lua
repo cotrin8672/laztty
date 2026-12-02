@@ -23,6 +23,7 @@
 ---@field color_output? 'auto'|'always'|'never'
 ---@field font? string
 ---@field font_size? number
+---@field synthetic_bold? boolean # Synthesize bold from the selected monochrome font
 ---@field start_maximized? boolean
 ---@field default_cursor_style? 'BlinkingBlock'|'SteadyBlock'|'BlinkingBar'|'SteadyBar'|'BlinkingUnderline'|'SteadyUnderline'
 ---@field cursor_blink_rate? integer
