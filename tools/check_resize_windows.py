@@ -1,0 +1,165 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pillow>=11.2", "psutil>=6"]
+# ///
+"""Check the child PTY and painted output while a native resize is still in progress."""
+import argparse
+import ctypes
+from ctypes import wintypes
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+from bench_windows import ROOT, activate, capture, executable, find_window, wait_until
+from compare_windows import window_rect
+
+user = ctypes.windll.user32
+COLORS = [(56, 114, 178), (192, 91, 43), (28, 167, 103), (156, 83, 197), (46, 173, 177), (165, 117, 55)]
+
+
+def child(directory):
+    import msvcrt
+    previous = None
+    until = time.monotonic() + 50
+    while time.monotonic() < until and not (directory / "stop").exists():
+        grid = tuple(os.get_terminal_size())
+        step = sum((directory / f"step-{i}").exists() for i in range(1, len(COLORS)))
+        if (grid, step) != previous:
+            previous = grid, step
+            r, g, b = COLORS[step]
+            ink = f"\x1b[48;2;{r};{g};{b}m"
+            # Both spaces need to appear, one in the last column, the other
+            # wrapped onto the next line by the terminal.
+            print(f"\x1b[2J\x1b[H{ink}      \x1b[0m {grid}"
+                  f"\x1b[3;{grid[0]}H{ink}  \x1b[0m\x1b[6;1H", end="", flush=True)
+            (directory / f"grid-{step}-{grid[0]}-{grid[1]}").touch()
+        if msvcrt.kbhit() and msvcrt.getwch() == "k":
+            (directory / "input-received").touch()
+        time.sleep(.02)
+
+
+def latest_grid(directory, step):
+    files = list(directory.glob(f"grid-{step}-*"))
+    if files:
+        return tuple(map(int, max(files, key=lambda f: f.stat().st_mtime_ns).name.split("-")[2:]))
+
+
+def painted(hwnd, step, grid):
+    from PIL import ImageChops
+    if not grid:
+        return False
+    frame = capture(hwnd).convert("RGB")
+
+    def matches(pixel):
+        return max(abs(a - b) for a, b in zip(pixel, COLORS[step])) <= 1
+
+    # Locate the six-cell marker and derive the cell size at the current DPI.
+    strip = frame.crop((0, 0, 100, 32))
+    masks = [band.point([255 if abs(n-v) <= 1 else 0 for n in range(256)])
+             for band, v in zip(strip.split(), COLORS[step])]
+    box = ImageChops.multiply(ImageChops.multiply(*masks[:2]), masks[2]).getbbox()
+    if not box:
+        return False
+    x, y, right, bottom = box
+    w, h = (right - x) // 6, bottom - y
+    last = x + (grid[0] - 1) * w + w // 2
+    if not w or last >= frame.width or y + 3 * h + h // 2 >= frame.height:
+        return False
+    return (matches(frame.getpixel((last, y + 2 * h + h // 2)))
+            and matches(frame.getpixel((x + w // 2, y + 3 * h + h // 2))))
+
+
+def measure(kind, binary, directory):
+    cls = "LazttyWindow" if kind == "laztty" else "LazttyResizeCompare"
+    host = [binary] if kind == "laztty" else [executable("wezterm-gui"), "start", "--always-new-process", "--class", cls]
+    proc = subprocess.Popen([*host, "--", sys.executable, Path(__file__).resolve(), "--child", directory])
+    hwnd = None
+    held = False
+    previous = wintypes.POINT()
+    user.GetCursorPos(ctypes.byref(previous))
+    try:
+        hwnd, _ = wait_until(lambda: find_window(proc.pid, cls), 12, cls)
+        wait_until(lambda: latest_grid(directory, 0), 12, "child PTY")
+        wait_until(lambda: user.IsZoomed(hwnd), 5, "daily startup maximized")
+        time.sleep(.5)
+        user.PostMessageW(hwnd, 0x112, 0xf120, 0)  # SC_RESTORE
+        wait_until(lambda: not user.IsZoomed(hwnd), 3, "restore from maximized")
+        activate(hwnd)
+        time.sleep(.4)
+        rect = window_rect(hwnd, True)
+        print(kind, "restored client", (rect[2]-rect[0], rect[3]-rect[1]), "grid", latest_grid(directory, 0), flush=True)
+        # Keep the native restore size, but ensure both drag endpoints lie on screen.
+        user.SetWindowPos(hwnd, -1, 90, 90, 0, 0, 0x41)
+        wait_until(lambda: painted(hwnd, 0, latest_grid(directory, 0)), 3, "initial frame")
+        initial = latest_grid(directory, 0)
+        _, _, r, b = window_rect(hwnd)
+        x, y = next((x, y) for y in range(b-1, b-16, -1) for x in range(r-1, r-16, -1)
+                    if user.GetAncestor(user.WindowFromPoint(wintypes.POINT(x, y)), 2) == hwnd
+                    and user.SendMessageW(hwnd, 0x84, 0, (y << 16) | x) == 17)  # HTBOTTOMRIGHT
+        assert not user.GetAsyncKeyState(1) & 0x8000, "left button already held"
+        user.SetCursorPos(x, y)
+        user.mouse_event(0x0002, 0, 0, 0, 0)
+        held = True
+        grids = []
+        previous_grid = initial
+        for step, (dx, dy) in enumerate([(110, 54), (220, 108), (55, 18), (55, 18)], 1):
+            assert user.GetForegroundWindow() == hwnd
+            (directory / f"step-{step}").touch()
+            if step < 4:
+                user.SetCursorPos(x + dx, y + dy)
+                wait_until(lambda: abs(window_rect(hwnd)[2] - r - dx) < 15, 3, "native resize")
+            wait_until(lambda: latest_grid(directory, step), 3, "child wrote in resize loop")
+            deadline = time.monotonic() + 2
+            while not (visible := painted(hwnd, step, latest_grid(directory, step))) and time.monotonic() < deadline:
+                time.sleep(.08)
+            grids.append(latest_grid(directory, step))
+            print(f"{kind} button down: grid {grids[-1]}, wrapped marker {visible}", flush=True)
+            if kind == "laztty":
+                assert visible, f"{kind} failed to repaint during the drag"
+            expected_direction = 1 if step <= 2 else -1 if step == 3 else 0
+            for before, after in zip(previous_grid, grids[-1]):
+                assert (after > before) - (after < before) == expected_direction, (previous_grid, grids[-1])
+            previous_grid = grids[-1]
+        user.mouse_event(0x0004, 0, 0, 0, 0)
+        held = False
+        (directory / "step-5").touch()
+        wait_until(lambda: painted(hwnd, 5, latest_grid(directory, 5)), 3, "output after release")
+        if kind == "laztty":
+            user.PostMessageW(hwnd, 0x102, ord("k"), 1)
+            wait_until((directory / "input-received").exists, 3, "keyboard input after release")
+        print(f"{kind}: {initial} -> {grids}; output after release passed", flush=True)
+        return initial
+    finally:
+        if held:
+            user.mouse_event(0x0004, 0, 0, 0, 0)
+        user.SetCursorPos(previous.x, previous.y)
+        (directory / "stop").touch()
+        try:
+            proc.wait(4)
+        except subprocess.TimeoutExpired:
+            if hwnd:
+                user.PostMessageW(hwnd, 0x10, 0, 0)
+            try:
+                proc.wait(3)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                proc.wait(3)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=ROOT / "target/release/laztty.exe")
+    parser.add_argument("--child", type=Path)
+    args = parser.parse_args()
+    if args.child:
+        child(args.child)
+    else:
+        user.SetProcessDPIAware()
+        restored = {}
+        for kind in ("wezterm", "laztty"):
+            with tempfile.TemporaryDirectory(prefix="laztty-resize-") as tmp:
+                restored[kind] = measure(kind, args.binary.resolve(), Path(tmp))
+        assert restored["wezterm"] == restored["laztty"], restored

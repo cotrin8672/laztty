@@ -24,6 +24,8 @@ pub struct Config {
     pub keys: Vec<Binding>,
     pub report_unmodified_auxiliary_buttons: Option<bool>,
     pub start_maximized: bool,
+    pub initial_cols: Option<u16>,
+    pub initial_rows: Option<u16>,
     pub default_cursor_style: CursorStyle,
     pub cursor_blink_rate: Option<u32>,
 }
@@ -335,6 +337,18 @@ pub fn evaluate(path: &Path, source: &str, startup: bool) -> Result<Config> {
         .eval()?;
     apply.call::<()>((data.clone(), startup))?;
     let cfg: Config = lua.from_value(Value::Table(data))?;
+    if let Some(cols) = cfg.initial_cols {
+        ensure!(
+            (2..=32767).contains(&cols),
+            "initial_cols must be between 2 and 32767"
+        );
+    }
+    if let Some(rows) = cfg.initial_rows {
+        ensure!(
+            (1..=32767).contains(&rows),
+            "initial_rows must be between 1 and 32767"
+        );
+    }
     if let Some(font) = &cfg.font {
         ensure!(!font.trim().is_empty(), "font must have a family name");
     }

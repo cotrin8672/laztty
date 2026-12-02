@@ -45,6 +45,7 @@ pub struct Options {
     pub config_path: Option<PathBuf>,
     pub config_text: Option<String>,
     pub start_maximized: bool,
+    pub initial_grid: (u16, u16),
     pub cursor_style: config::CursorStyle,
     pub blink_rate: u32,
 }
@@ -225,6 +226,10 @@ impl Options {
             config_path,
             config_text,
             start_maximized: cfg.start_maximized,
+            initial_grid: (
+                cfg.initial_cols.unwrap_or(100),
+                cfg.initial_rows.unwrap_or(30),
+            ),
             cursor_style: cfg.default_cursor_style,
             blink_rate: cfg.cursor_blink_rate.unwrap_or(500),
         }))
@@ -385,6 +390,7 @@ mod tests {
         };
         let normal = load(&[]);
         assert!(normal.start_maximized);
+        assert_eq!(normal.initial_grid, (80, 25));
         assert_eq!(normal.blink_rate, 500);
         assert_eq!(normal.font.as_deref(), Some("UDEV Gothic 35NFLG"));
         let ctrl = laztty_core::Modifiers {
@@ -436,6 +442,7 @@ mod tests {
         ));
         let generic = load(&["--no-config"]);
         assert!(!generic.start_maximized);
+        assert_eq!(generic.initial_grid, (100, 30));
         assert!(generic.font.is_none());
         assert!(generic.keys.lookup(u16::from(b'C'), ctrl).is_none());
     }

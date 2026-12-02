@@ -26,6 +26,7 @@
 uv run --script tools/build_windows.py
 $binary = ".\target\windows-x64\1.25.261109001\laztty.exe"
 uv run --script tools/check_daily_windows.py --binary $binary
+uv run --script tools/check_resize_windows.py --binary $binary
 uv run --script tools/check_wheel_windows.py --binary $binary
 uv run --script tools/check_ime.py --compare --binary $binary
 uv run --script tools/compare_windows.py --binary $binary
@@ -41,6 +42,7 @@ uv run --script tools/compare_windows.py --binary $binary
 | 日本語 IME | テストウィンドウで `nihon` と入力し、未確定の文字が Neovim のバッファに入らないことを確認。変換候補を表示して Enter で確定すると選んだ日本語が届く |
 | グリフ | `/` と `\` の傾き、全角セル、罫線の連続、Powerline の端を実ウィンドウと GPU の読み戻しで検査。[比較条件と画像の再現方法](rendering.md) |
 | ウィンドウ | タイトルバーを省く設定で、ウィンドウ端からのリサイズ、Alt+左ドラッグ用のヒットテスト、Alt+F4 による終了を確認 |
+| ドラッグ中の入出力 | 両端末で起動時の最大化を解除し、右下をつかんだまま拡大・縮小。子プロセスが報告したサイズは両方とも 80×25 → 92×28 → 104×31 → 86×26。laztty は各サイズで右端と折り返し先の色を実画面で確認。ボタンを押したままポインターを静止させても新しい出力が描画され、離した直後のキー入力も子に届いた。 |
 | Lua | 実際に生成したウィンドウでシェル、キー割当、Acrylic とコマンドライン上書きを確認。編集中の不正な Lua を経てファイルを置き換えると、同じプロセスで設定が切り替わる |
 | 色 | ANSI 16 色、拡張 240 色、True Color 4 色をデスクトップの RGB と照合。実際の bat の自動配色に加え、Neovim の同梱テーマで Rust の構文に複数の色相を確認 |
 
@@ -59,6 +61,8 @@ uv run --script tools/check_ime.py
 赤・緑・4 px 幅の白黒の縞を描いたテストウィンドウに端末を重ね、デスクトップ合成後のピクセルを採取した。下地の縞の明暗差は 255。端末を重ねた結果は不透明で 0、通常透過（不透明度 0.35）で 166、アクティブな Acrylic（同 0.35）で 0 だった。Acrylic では下地が赤の位置と緑の位置で測定色が異なり、細かい縞はぼけていた。他のウィンドウにフォーカスすると同じ Acrylic 面を Windows が単色 RGB(62, 63, 64) で描画した。四つの状態すべてでシアンの文字は 913 ピクセル、明示的なマゼンタのセル背景は 5,377 ピクセルが元の色から各成分 ±5 以内に収まった。
 
 既定のウィンドウで Windows の非クライアント領域が上端に 7 px 残っていた。修正後は 96 DPI でクライアント領域が y=0 から始まり、上辺・角のリサイズと最大化時の 1920×1080 の描画領域を確認した。
+
+同じ環境で最大化を解除すると、個人設定の WezTerm のクライアント領域は 720×481 px、laztty は 720×450 px。どちらも端末本文は 80 列 × 25 行で、WezTerm は下部にタブバーがある。`check_resize_windows.py` は検証用のウィンドウで実際にマウスボタンを押して右下をドラッグし、終了時にポインターの位置を戻す。
 
 ```powershell
 powershell.exe -NoProfile -File tools/check-backdrop.ps1 -Binary .\target\release\laztty.exe

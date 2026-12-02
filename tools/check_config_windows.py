@@ -76,6 +76,7 @@ c.default_prog = {'cmd.exe', '/d', '/q', '/k', 'echo from-lua> lua-shell.txt'}
 c.keys = {
   {key = 'F8', action = l.action.SendString("echo before> binding-a.txt\r")},
   {key = 'F9', action = l.action.CloseCurrentPane{confirm=false}},
+  {key = 'F10', action = l.action.CloseCurrentPane{confirm=true}},
 }
 return c
 """, encoding="utf-8")
@@ -113,12 +114,20 @@ return c
         wait_until(material_changed, 5, "live reload of window backdrop")
         if style(hwnd) & WS_CAPTION != WS_CAPTION:
             raise RuntimeError("CLI decoration override lost on reload")
+        key(hwnd, 0x79)  # VK_F10
+        def cancel_button():
+            dialog = user.GetLastActivePopup(hwnd)
+            if dialog != hwnd and user.GetWindow(dialog, 4) == hwnd:  # GW_OWNER
+                return user.GetDlgItem(dialog, 7)  # IDNO
+        no = wait_until(cancel_button, 5, "close confirmation")
+        user.PostMessageW(no, 0xF5, 0, 0)  # BM_CLICK
+        wait_until(lambda: user.IsWindowEnabled(hwnd), 5, "cancel close")
         key(hwnd, 0x77)
         wait_file(directory / "binding-b.txt", "after")
         key(hwnd, 0x78)  # VK_F9
         if proc.wait(timeout=5):
             raise RuntimeError("Lua close action returned unsuccessful exit status")
-        print("Lua shell, Acrylic, CLI override, F8/F9 bindings and live recovery from an invalid file passed")
+        print("Lua shell, Acrylic, CLI override, close cancellation, key bindings and live config recovery passed")
     finally:
         close(proc, hwnd)
 
