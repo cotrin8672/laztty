@@ -48,6 +48,34 @@ def latest_grid(directory, step):
         return tuple(map(int, max(files, key=lambda f: f.stat().st_mtime_ns).name.split("-")[2:]))
 
 
+def frame_geometry(hwnd):
+    outer = window_rect(hwnd)
+    client = window_rect(hwnd, True)
+    bounds = wintypes.RECT()
+    if ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(bounds), ctypes.sizeof(bounds)):
+        raise RuntimeError("Could not read extended frame bounds")
+    frame = bounds.left, bounds.top, bounds.right, bounds.bottom
+
+    def insets(rect):
+        return client[0] - rect[0], client[1] - rect[1], rect[2] - client[2], rect[3] - client[3]
+
+    def hit(x, y):
+        return user.SendMessageW(hwnd, 0x84, 0, ((y & 0xffff) << 16) | (x & 0xffff))  # WM_NCHITTEST
+
+    left, top, right, bottom = client
+    x = (left + right) // 2
+    dpi = user.GetDpiForWindow(hwnd)
+    corner = user.GetSystemMetricsForDpi(32, dpi) + user.GetSystemMetricsForDpi(92, dpi)
+    top_height = user.GetSystemMetricsForDpi(33, dpi)
+    corners = (left, left + corner, left + corner + 1, right - corner - 1, right - corner, right - 1)
+    return {
+        "outer insets": insets(outer), "visible insets": insets(frame),
+        "client": (right - left, bottom - top),
+        "top hit tests": [hit(x, top + y) for y in range(top_height * 2 + 2)],
+        "corners": [hit(cx, top + 1) for cx in corners],
+    }
+
+
 def check_gestures(hwnd, kind, grid):
     from bench_windows import visible_client
     left, top, right, _ = visible_client(hwnd)
@@ -93,6 +121,13 @@ def check_gestures(hwnd, kind, grid):
     # Both terminals copy when the drag ends. Keep the desktop clipboard intact.
     wait_until(lambda: user.OpenClipboard(None), 2, "lock clipboard")
     try:
+        edge_height = user.GetSystemMetricsForDpi(33, user.GetDpiForWindow(hwnd))  # SM_CYSIZEFRAME
+        y = top + edge_height
+        def first_row_selected():
+            return capture(hwnd).getpixel((3*cw, oy + ch//2))[:3] == (60, 64, 72)
+        drag([], (left + cw + 1, y), [(left + 5*cw - 1, y)],
+             lambda: wait_until(first_row_selected, 3, f"{kind} selection beside resize edge"))
+        assert window_rect(hwnd) == initial
         drag([0x12], (left+2*cw+1, top+oy+7*ch+ch//2),
              [(left+6*cw-2, top+oy+9*ch+ch//2)], lambda: check_block(range(2,6)))
         drag([0x10,0x12], (left+8*cw-2, top+oy+9*ch+ch//2),
@@ -111,7 +146,14 @@ def check_gestures(hwnd, kind, grid):
     x, y = left+cw*18, top+oy+ch*6
     drag([0x11, 0x10], (x,y), [(x+10,y+5), (x+75,y+35), (x+110,y+50)],
          lambda: wait_until(moved, 3, f"{kind} Ctrl+Shift window drag"))
-    print(kind, "Alt selected four columns across three rows; Ctrl+Shift moved the window", flush=True)
+    before = window_rect(hwnd)
+    left, top, right, _ = visible_client(hwnd)
+    x, y = (left + right)//2, top + edge_height - 1
+    drag([], (x, y), [(x, y - 18)], lambda: wait_until(
+        lambda: window_rect(hwnd) == (before[0], before[1] - 18, before[2], before[3]),
+        3, f"{kind} resize from last pixel of top edge"))
+    drag([], (x, y - 18), [(x, y)], lambda: wait_until(lambda: window_rect(hwnd) == before, 3, "restore height"))
+    print(kind, "Top-edge resize and first-row selection, rectangular selection and Ctrl+Shift move passed", flush=True)
 
 
 def painted(hwnd, step, grid):
@@ -172,13 +214,14 @@ def measure(kind, binary, directory):
         wait_until(lambda: latest_grid(directory, 0), 12, "child PTY")
         wait_until(lambda: user.IsZoomed(hwnd), 5, "daily startup maximized")
         time.sleep(.5)
+        maximized = frame_geometry(hwnd)
+        print(kind, "maximized", maximized, flush=True)
         user.PostMessageW(hwnd, 0x112, 0xf120, 0)  # SC_RESTORE
         wait_until(lambda: not user.IsZoomed(hwnd), 3, "restore from maximized")
         activate(hwnd)
         time.sleep(.4)
-        rect = window_rect(hwnd, True)
-        restored_client = rect[2] - rect[0], rect[3] - rect[1]
-        print(kind, "restored client", restored_client, "grid", latest_grid(directory, 0), flush=True)
+        restored = frame_geometry(hwnd)
+        print(kind, "restored", restored, flush=True)
         # Keep the native restore size, but ensure both drag endpoints lie on screen.
         user.SetWindowPos(hwnd, -1, 90, 90, 0, 0, 0x41)
         wait_until(lambda: painted(hwnd, 0, latest_grid(directory, 0)), 3, "initial frame")
@@ -222,7 +265,7 @@ def measure(kind, binary, directory):
         print(f"{kind}: {initial} -> {grids}; output after release passed", flush=True)
         thresholds = row_thresholds(hwnd, directory)
         print(kind, "client height at row changes", thresholds, flush=True)
-        return initial, restored_client, thresholds
+        return initial, maximized, restored, thresholds
     finally:
         if held:
             user.mouse_event(0x0004, 0, 0, 0, 0)

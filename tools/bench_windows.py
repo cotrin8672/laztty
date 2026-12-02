@@ -157,8 +157,11 @@ def visible_client(hwnd):
     for x, y in [(5,5),(rect.right-6,5),(5,rect.bottom-6),(rect.right//2,rect.bottom//2),
                  (rect.right-6,rect.bottom-6)]:
         point = wintypes.POINT(origin.x+x, origin.y+y)
-        if user.GetAncestor(user.WindowFromPoint(point), 2) != hwnd:
-            raise RuntimeError("Test window occluded or partly off screen")
+        covering = user.GetAncestor(user.WindowFromPoint(point), 2)
+        if covering != hwnd:
+            name = ctypes.create_unicode_buffer(128)
+            user.GetClassNameW(covering, name, len(name))
+            raise RuntimeError(f"Test window occluded at ({point.x}, {point.y}) by {name.value!r}")
     return (origin.x, origin.y, origin.x+rect.right, origin.y+rect.bottom)
 
 

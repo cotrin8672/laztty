@@ -91,11 +91,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, wp: WPARAM, lp: LPARA
                 deliver(DRAW);
             }
             WM_ERASEBKGND => return 1,
-            WM_NCCALCSIZE
-                if GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION == 0
-                    && GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME != 0
-                    && IsZoomed(hwnd) == 0 =>
-            {
+            WM_NCCALCSIZE if restored_resize_frame(hwnd) => {
                 // The first RECT is the proposed window rectangle for both
                 // NCCALCSIZE_PARAMS (wp != 0) and the single-RECT form.
                 let rect = lp as *mut RECT;
@@ -106,20 +102,22 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, wp: WPARAM, lp: LPARA
             }
             WM_NCHITTEST => {
                 let hit = DefWindowProcW(hwnd, id, wp, lp);
-                let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-                if style & WS_CAPTION == 0 && style & WS_THICKFRAME != 0 && IsZoomed(hwnd) == 0 {
+                if hit == HTCLIENT as isize && restored_resize_frame(hwnd) {
                     let mut rect: RECT = std::mem::zeroed();
-                    GetWindowRect(hwnd, &mut rect);
-                    let x = lp as i16 as i32;
-                    let y = (lp >> 16) as i16 as i32;
+                    GetClientRect(hwnd, &mut rect);
+                    let mut point = POINT {
+                        x: lp as i16 as i32,
+                        y: (lp >> 16) as i16 as i32,
+                    };
+                    ScreenToClient(hwnd, &mut point);
                     let dpi = GetDpiForWindow(hwnd);
-                    let padding = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-                    let top = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + padding;
-                    let side = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + padding;
-                    if y >= rect.top && y < rect.top + top && x >= rect.left && x < rect.right {
-                        return if x < rect.left + side {
+                    let top = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi);
+                    if (0..top).contains(&point.y) {
+                        let side = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+                            + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                        return if point.x <= side {
                             HTTOPLEFT
-                        } else if x >= rect.right - side {
+                        } else if point.x >= rect.right - side {
                             HTTOPRIGHT
                         } else {
                             HTTOP
@@ -412,9 +410,17 @@ pub fn run(mut options: Options) -> Result<()> {
 
 fn window_style(resize_only: bool) -> u32 {
     if resize_only {
-        WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+        // WS_BORDER includes the thin visible edge in the native resize frame.
+        WS_POPUP | WS_BORDER | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
     } else {
         WS_OVERLAPPEDWINDOW
+    }
+}
+
+fn restored_resize_frame(hwnd: HWND) -> bool {
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        style & WS_CAPTION != WS_CAPTION && style & WS_THICKFRAME != 0 && IsZoomed(hwnd) == 0
     }
 }
 

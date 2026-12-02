@@ -33,7 +33,7 @@ def smoke_window(binary, directory):
         hwnd, _ = wait_until(lambda: find_window(proc.pid, "LazttyWindow"), 15, "default window")
         place_on_screen(hwnd)
         flags = style(hwnd)
-        if flags & WS_CAPTION or not flags & WS_THICKFRAME:
+        if flags & WS_CAPTION == WS_CAPTION or not flags & WS_THICKFRAME:
             raise RuntimeError(f"expected a resizable captionless default, style={flags:#x}")
         for cmd, predicate, name in [
             (0xF030, lambda: user.IsZoomed(hwnd), "maximize"),

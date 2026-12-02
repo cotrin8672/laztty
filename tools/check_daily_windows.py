@@ -70,7 +70,7 @@ def normal_launch(binary, cwd):
                 return False
             wait_until(uses_bundled_host, 4, "the console host shipped alongside this executable")
         flags = style(hwnd)
-        assert not flags & WS_CAPTION and flags & WS_THICKFRAME, hex(flags)
+        assert flags & WS_CAPTION != WS_CAPTION and flags & WS_THICKFRAME, hex(flags)
         assert user.IsZoomed(hwnd) and backdrop(hwnd) == 3, (user.IsZoomed(hwnd), backdrop(hwnd))
         print("No arguments: Nushell, maximized, captionless, resizable, native Acrylic", flush=True)
     finally:
