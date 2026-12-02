@@ -19,6 +19,8 @@
 - マウス入力を有効にした Neovim で左・中・右ボタンに異なる行移動を割り当てた。普段の WezTerm と同梱プロファイルの laztty では左だけが届き、`--no-config` の laztty では3ボタンとも届いた。
 - ユーザー設定を読み込んだ Nushell から普段の `nvim daily.txt` を実行した。Neovim は 44 個のスクリプトを読み込み、日本語・罫線を編集して保存できた。実際のキー入力で Alt+X と Ctrl+Space が Neovim の挿入モードの割り当てに届き、保存した文字列でも照合できた。その後に同じ Nushell で別のコマンドを実行した。
 - PATH 上の中継プログラムを経由して起動した Nushell で、`sleep 30sec` を Ctrl+C で中断した。中継プログラムが先に終了しても、シェルとペインが残ることを確認した。
+- 普段の Nushell で同じコマンドを入力し、Ctrl / Alt と矢印・削除キーなど15通りを使って、編集後に実行された引数を比較した。両端末で `gamma` の末尾の Ctrl+H は `gamm` を残し、Ctrl+Backspace は単語全体を消した。修正前の laztty はどちらも単語全体を消していた。普段の設定の Neovim が受け取った15通りのキー名と個数も一致した。
+- PowerShell の `[Console]::ReadKey()` で Ctrl+I と Tab、Ctrl+M と Enter、Ctrl+H と Ctrl+Backspace を区別できた。独立した矢印キーの Alt+←/→ は laztty が拡張キーの情報を保持し、PowerShell に届く。今回の WezTerm では Windows の入力レコードには現れたものの、この .NET API からは取得できなかった。Nushell と Neovim では両端末に届いた。
 - Nushell で文字列を入力している途中に Ctrl+Q → x で終了確認を開き、取り消して入力を続けた。未割り当ての Ctrl+Q → z はシェルに届かず、1 秒以上待ってからの x は通常の文字として保存された。最後に同じ操作で終了を選び、テストウィンドウが閉じた。
 - マウスのダブルクリックで単語だけ、トリプルクリックで論理行がハイライトされた。選択中の Ctrl+C は実行中の子へ割り込みを送らず、解除した後は届いた。ここでは既存のユーザーのクリップボード内容を保つため、選択時だけ一時的にクリップボードをロックした。別のテストで Windows の UTF-16 メモリから日本語・CRLF を読み戻し、PowerShell へ 2 回貼り付けた。独立したウィンドウステーションの作成はこの環境の権限で拒否され、そちらを使うネイティブのクリップボード所有権の試験は未確認。
 - ConPTY 経由の貼り付けで、Nushell が複数行の先頭を勝手に実行する不具合を再現して修正した。Neovim の複数行の貼り付けと、日本語 IME で未確定文字を表示・変換してから確定する経路も試験している。
@@ -30,6 +32,7 @@
 uv run --script tools/build_windows.py
 $binary = ".\target\windows-x64\1.25.261109001\laztty.exe"
 uv run --script tools/check_daily_windows.py --binary $binary
+uv run --script tools/check_edit_keys_windows.py --binary $binary
 uv run --script tools/check_zoom_windows.py --binary $binary
 uv run --script tools/check_search_windows.py --binary $binary
 uv run --script tools/check_links_windows.py --binary $binary

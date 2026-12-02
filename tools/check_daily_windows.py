@@ -26,9 +26,12 @@ def chord(hwnd, *keys, settle=.12):
     if user.GetForegroundWindow() != hwnd:
         raise RuntimeError("Test window lost foreground")
     transitions = [(vk, 0) for vk in keys] + [(vk, 2) for vk in reversed(keys)]
-    events = (Input * len(transitions))(*[
-        Input(1, Payload(key=Keyboard(vk, user.MapVirtualKeyW(vk, 0), flags, 0, 0)))
-        for vk, flags in transitions])
+    events = (Input * len(transitions))()
+    for idx, (vk, flags) in enumerate(transitions):
+        scan = user.MapVirtualKeyW(vk, 4)  # MAPVK_VK_TO_VSC_EX
+        if scan >> 8 == 0xE0:
+            flags |= 1  # KEYEVENTF_EXTENDEDKEY, e.g. the dedicated arrows
+        events[idx] = Input(1, Payload(key=Keyboard(vk, scan & 255, flags, 0, 0)))
     if user.SendInput(len(events), events, ctypes.sizeof(Input)) != len(events):
         raise ctypes.WinError()
     time.sleep(settle)

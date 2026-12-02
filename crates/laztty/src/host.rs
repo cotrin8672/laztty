@@ -1119,6 +1119,12 @@ impl Host {
             VK_BACK => Key::Backspace,
             VK_ESCAPE => Key::Escape,
             VK_F1..=VK_F24 => Key::Function((vk - VK_F1 + 1) as u8),
+            // A translated control byte alone loses the physical key: ConPTY
+            // can reconstruct Ctrl+Backspace from Ctrl+H, or Tab from Ctrl+I.
+            0x41..=0x5a if mods.ctrl && !mods.alt && !self.composing => Key::ControlLetter {
+                letter: vk as u8,
+                scan: (lp >> 16) as u8,
+            },
             _ => return Ok(false),
         };
         self.clear_selection();

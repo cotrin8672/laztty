@@ -62,6 +62,7 @@ pub enum Key {
     Backspace,
     Space,
     Escape,
+    ControlLetter { letter: u8, scan: u8 },
 }
 
 pub(crate) fn win32_key(key: Key, mods: Modifiers) -> Vec<u8> {
@@ -69,7 +70,11 @@ pub(crate) fn win32_key(key: Key, mods: Modifiers) -> Vec<u8> {
         Key::Escape => (0x1b, 0x01, 27, false),
         Key::Tab => (0x09, 0x0f, 9, false),
         Key::Enter => (0x0d, 0x1c, 13, false),
-        Key::Backspace => (0x08, 0x0e, 8, false),
+        Key::Backspace => (0x08, 0x0e, if mods.ctrl { 127 } else { 8 }, false),
+        Key::ControlLetter { letter, scan } if letter.is_ascii_uppercase() => {
+            (letter, scan, letter & 31, false)
+        }
+        Key::ControlLetter { .. } => return Vec::new(),
         Key::Space => (0x20, 0x39, if mods.ctrl { 0 } else { 32 }, false),
         Key::Home => (0x24, 0x47, 0, true),
         Key::Up => (0x26, 0x48, 0, true),
@@ -124,6 +129,8 @@ pub(crate) fn key_bytes(key: Key, mods: Modifiers, app_cursor: bool) -> Vec<u8> 
             let b = match special {
                 Key::Enter => b'\r',
                 Key::Tab => b'\t',
+                Key::ControlLetter { letter, .. } if letter.is_ascii_uppercase() => letter & 31,
+                Key::ControlLetter { .. } => return Vec::new(),
                 Key::Space => {
                     if mods.ctrl {
                         0
