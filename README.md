@@ -36,6 +36,8 @@ cargo run --locked --release -- --background transparent --opacity 0.75 -- nvim 
 
 Ctrl+Shift+F で画面とスクロール履歴を検索します。単語を選択してから開くとその語で検索します。Enter / Ctrl+P で古い一致へ、Ctrl+N で新しい一致へ移動し、Esc で入力途中のコマンドに戻ります。
 
+出力やスクロール履歴の HTTP・HTTPS リンクは、ポインターを重ねて左クリックすると既定のブラウザーで開きます。画面端で折り返した URL と、CLI が OSC 8 で設定した表示名付きリンクに対応します。リンク上をドラッグすると文字を選択できます。
+
 ## 開発と検証
 
 ```powershell

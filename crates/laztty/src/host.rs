@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ptr::{from_ref, null, null_mut};
 use std::time::Instant;
+use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 #[cfg(test)]
 mod clipboard_test;
 use std::sync::{
@@ -139,6 +140,17 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, wp: WPARAM, lp: LPARA
                 let pos = (point.y as u16 as isize) << 16 | point.x as u16 as isize;
                 return DefWindowProcW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, pos);
             }
+            WM_SETCURSOR if lp as u16 == HTCLIENT as u16 => {
+                let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowDispatch;
+                if state
+                    .as_ref()
+                    .is_some_and(|d| d.host.try_borrow().is_ok_and(|h| h.link_cursor))
+                {
+                    SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+                    return 1;
+                }
+                return DefWindowProcW(hwnd, id, wp, lp);
+            }
             WM_SIZE => {
                 PostMessageW(hwnd, RESIZE, 0, 0);
             }
@@ -188,9 +200,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, wp: WPARAM, lp: LPARA
             WM_UNICHAR if wp == 0xffff => return 1,
             WM_CHAR | WM_SYSCHAR | WM_UNICHAR | WM_MOUSEWHEEL | WM_LBUTTONDOWN | WM_LBUTTONUP
             | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEMOVE
-            | WM_CAPTURECHANGED | OUTPUT | DRAW | RESIZE | FOCUS | CONFIG_CHANGED | COMPOSING => {
-                deliver(id)
-            }
+            | WM_MOUSELEAVE | WM_CAPTURECHANGED | OUTPUT | DRAW | RESIZE | FOCUS
+            | CONFIG_CHANGED | COMPOSING => deliver(id),
             WM_TIMER if matches!(wp, BLINK_TIMER | CONFIG_TIMER | DRAG_TIMER | SEARCH_TIMER) => {
                 deliver(id)
             }
@@ -364,6 +375,9 @@ pub fn run(mut options: Options) -> Result<()> {
             zoom: None,
             backdrop_override: None,
             dragging: false,
+            hover_cell: None,
+            link_cursor: false,
+            pressed_link: None,
             wheel_remainder: 0,
             app_button: None,
             options,
@@ -482,6 +496,9 @@ struct Host {
     zoom: Option<f32>,
     backdrop_override: Option<(Background, f32)>,
     dragging: bool,
+    hover_cell: Option<(u16, u16)>,
+    link_cursor: bool,
+    pressed_link: Option<String>,
     wheel_remainder: i32,
     app_button: Option<MouseButton>,
     options: Options,
@@ -579,6 +596,10 @@ impl Host {
                 RESIZE => self.resize()?,
                 WM_MOVE | WM_DISPLAYCHANGE => {
                     self.update_refresh_rate(id == WM_DISPLAYCHANGE);
+                    if self.hover_cell.is_some() {
+                        self.refresh_hover_position();
+                        self.invalidate();
+                    }
                     if self.composing {
                         // The Windows candidate popup follows screen coordinates,
                         // even when the input cell stays at the same client position.
@@ -761,6 +782,9 @@ impl Host {
             self.session.resize(cells.0, cells.1)?;
             self.cells = cells;
         }
+        if self.hover_cell.is_some() {
+            self.refresh_hover_position();
+        }
         self.invalidate();
         Ok(())
     }
@@ -769,11 +793,29 @@ impl Host {
         if unsafe { IsIconic(self.hwnd) } != 0 {
             return Ok(());
         }
-        let mut frame = if let Some(search) = &mut self.search {
-            self.session.search_snapshot(search)
+        let (mut frame, link_cursor) = if let Some(search) = &mut self.search {
+            (self.session.search_snapshot(search), false)
+        } else if let Some((col, row)) = self.hover_cell
+            && self.command_palette.is_none()
+            && !self.dragging
+        {
+            self.session.snapshot_at_pointer(col, row)
         } else {
-            self.session.snapshot()
+            (self.session.snapshot(), false)
         };
+        if self.link_cursor != link_cursor {
+            self.link_cursor = link_cursor;
+            unsafe {
+                let mut pt = POINT::default();
+                GetCursorPos(&mut pt);
+                if WindowFromPoint(pt) == self.hwnd && self.hover_cell.is_some() {
+                    SetCursor(LoadCursorW(
+                        null_mut(),
+                        if link_cursor { IDC_HAND } else { IDC_IBEAM },
+                    ));
+                }
+            }
+        }
         if let Some(cells) = self.renderer.status_cells() {
             let mode = if self.search.is_some() {
                 "SEARCH"
@@ -1101,6 +1143,31 @@ impl Host {
         Ok(())
     }
 
+    fn cell_under_pointer(&self, pt: POINT) -> Option<(u16, u16)> {
+        let (cw, ch) = self.renderer.cell_size();
+        let x = u32::try_from(pt.x).ok()?;
+        let y = u32::try_from(pt.y)
+            .ok()?
+            .checked_sub(self.renderer.content_top())?;
+        let (col, row) = (x / cw, y / ch);
+        (col < u32::from(self.cells.0) && row < u32::from(self.cells.1))
+            .then_some((col as u16, row as u16))
+    }
+
+    fn refresh_hover_position(&mut self) {
+        unsafe {
+            let mut pt = POINT::default();
+            self.hover_cell = if GetCursorPos(&mut pt) != 0
+                && WindowFromPoint(pt) == self.hwnd
+                && ScreenToClient(self.hwnd, &mut pt) != 0
+            {
+                self.cell_under_pointer(pt)
+            } else {
+                None
+            };
+        }
+    }
+
     fn pointer_cell(&self, pt: POINT) -> (u16, u16, bool) {
         let (cw, ch) = self.renderer.cell_size();
         let x = pt.x.max(0) as u32;
@@ -1279,9 +1346,17 @@ impl Host {
             return Ok(());
         }
         if id == WM_CAPTURECHANGED {
+            self.pressed_link = None;
             self.dragging = false;
             self.set_drag_scroll(0);
             self.app_button = None;
+            return Ok(());
+        }
+        if id == WM_MOUSELEAVE {
+            self.hover_cell = None;
+            if self.link_cursor {
+                self.invalidate();
+            }
             return Ok(());
         }
         let mut pt = POINT {
@@ -1295,6 +1370,40 @@ impl Host {
         }
         let pane_end =
             self.renderer.content_top() + u32::from(self.cells.1) * self.renderer.cell_size().1;
+        let (col, row, right) = self.pointer_cell(pt);
+        let body_cell = self.cell_under_pointer(pt);
+        if id == WM_MOUSEMOVE {
+            let next = body_cell;
+            if next != self.hover_cell {
+                if self.hover_cell.is_none() && next.is_some() {
+                    let mut tracking = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: self.hwnd,
+                        dwHoverTime: 0,
+                    };
+                    unsafe {
+                        TrackMouseEvent(&mut tracking);
+                    }
+                }
+                self.hover_cell = next;
+                if next.is_none() && self.link_cursor && !self.dragging {
+                    unsafe {
+                        SetCursor(LoadCursorW(null_mut(), IDC_IBEAM));
+                    }
+                }
+                if self.link_cursor
+                    || (!self.dragging
+                        && next.is_some()
+                        && self.command_palette.is_none()
+                        && self.search.is_none()
+                        && !self.session.modes().mouse_reporting
+                        && self.session.link_target(col, row).is_some())
+                {
+                    self.invalidate();
+                }
+            }
+        }
         if self.options.show_status_line
             && pt.y >= pane_end as i32
             && !self.dragging
@@ -1302,7 +1411,6 @@ impl Host {
         {
             return Ok(());
         }
-        let (col, row, right) = self.pointer_cell(pt);
         if self.search.is_some() {
             if id == WM_MOUSEWHEEL {
                 self.wheel_remainder += (wp >> 16) as i16 as i32;
@@ -1336,6 +1444,7 @@ impl Host {
         }
         let mut mods = modifiers();
         if id == WM_MOUSEWHEEL {
+            self.pressed_link = None;
             mods.shift |= wp & 4 != 0; // MK_SHIFT at the time of the wheel event.
             mods.ctrl |= wp & 8 != 0;
         }
@@ -1412,9 +1521,10 @@ impl Host {
             WM_LBUTTONDOWN => {
                 self.dragging = true;
                 self.drag_point = pt;
-                if mods.shift && !modes.mouse_reporting {
+                let single = if mods.shift && !modes.mouse_reporting {
                     self.session
                         .selection_shift_click(col, row, right, mods.alt);
+                    true
                 } else {
                     let kind = if mods.alt {
                         SelectionKind::Block
@@ -1422,7 +1532,18 @@ impl Host {
                         self.clicks.at(pt.x, pt.y)
                     };
                     self.session.selection_start(col, row, right, kind);
-                }
+                    kind == SelectionKind::Simple
+                };
+                self.pressed_link = if single
+                    && body_cell.is_some()
+                    && !mods.ctrl
+                    && !mods.alt
+                    && !modes.mouse_reporting
+                {
+                    self.session.link_target(col, row)
+                } else {
+                    None
+                };
                 unsafe {
                     SetCapture(self.hwnd);
                 }
@@ -1431,14 +1552,26 @@ impl Host {
                 let moved = self.pointer_cell(self.drag_point) != (col, row, right);
                 self.drag_point = pt;
                 if moved {
+                    self.pressed_link = None;
                     self.extend_drag();
                 }
                 if id == WM_LBUTTONUP {
-                    self.copy();
+                    let copied = self.copy();
+                    let open = self.pressed_link.take().filter(|target| {
+                        !copied
+                            && body_cell.is_some()
+                            && !mods.alt
+                            && !mods.ctrl
+                            && !modes.mouse_reporting
+                            && self.session.link_target(col, row).as_ref() == Some(target)
+                    });
                     self.dragging = false;
                     self.set_drag_scroll(0);
                     unsafe {
                         ReleaseCapture();
+                    }
+                    if let Some(target) = open {
+                        open_web_link(self.hwnd, &target);
                     }
                 } else {
                     let ch = self.renderer.cell_size().1 as i32;
@@ -1456,6 +1589,28 @@ impl Host {
             _ => (),
         }
         Ok(())
+    }
+}
+
+fn open_web_link(hwnd: HWND, url: &str) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    unsafe {
+        let result = ShellExecuteW(
+            hwnd,
+            windows_sys::w!("open"),
+            wide(url).as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        );
+        if result as isize <= 32 {
+            MessageBoxW(
+                hwnd,
+                wide("Windows could not open this web link.").as_ptr(),
+                windows_sys::w!("laztty"),
+                MB_OK | MB_ICONERROR,
+            );
+        }
     }
 }
 

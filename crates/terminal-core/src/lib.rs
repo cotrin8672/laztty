@@ -5,6 +5,7 @@ mod graphemes;
 mod input;
 #[cfg(windows)]
 mod interrupt;
+mod links;
 mod search;
 mod selection;
 pub use search::{HistorySearch, MatchType};
