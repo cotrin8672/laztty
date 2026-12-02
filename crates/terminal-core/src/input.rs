@@ -150,7 +150,7 @@ pub(crate) fn modified_space(mods: Modifiers) -> Vec<u8> {
     format!("\x1b[32;{}u", 1 + mods.bits()).into_bytes()
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseButton {
     Left,
     Middle,

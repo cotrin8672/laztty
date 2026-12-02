@@ -59,6 +59,20 @@ def measure(host, command, window_class, directory):
         time.sleep(.15)
         reported = wheel(-120)
         assert reported == 127, f"{host}: expected mapped mouse event, cursor at {reported}"
+        expected = reported
+        for name, down, up, mask, distance in [
+                ("MiddleMouse", 0x207, 0x208, 0x10, 9),
+                ("RightMouse", 0x204, 0x205, 0x02, 11),
+                ("LeftMouse", 0x201, 0x202, 0x01, 5)]:
+            expr(f"execute('nnoremap <{name}> {distance}j')")
+            user.PostMessageW(hwnd, down, mask, (80 << 16) | 80)
+            user.PostMessageW(hwnd, up, 0, (80 << 16) | 80)
+            time.sleep(.15)
+            pos = int(expr("line('.')"))
+            if name == "LeftMouse" or host == "laztty --no-config":
+                expected += distance
+            assert pos == expected, f"{host} {name}: expected {expected}, got {pos}"
+        print(f"{host} mouse mappings passed, final cursor row {expected}", flush=True)
         return rows
     finally:
         if rpc:
@@ -79,10 +93,11 @@ if __name__ == "__main__":
         ("WezTerm", [executable("wezterm-gui"), "start", "--always-new-process",
                      "--class", "LazttyWheelCompare"], "LazttyWheelCompare"),
         ("laztty", [args.binary.resolve()], "LazttyWindow"),
+        ("laztty --no-config", [args.binary.resolve(), "--no-config"], "LazttyWindow"),
     ]
     results = []
     for host, command, window_class in hosts:
         with tempfile.TemporaryDirectory() as tmp:
             results.append(measure(host, command, window_class, Path(tmp)))
     assert results[0][1] > results[0][0] and results[0][2] == results[0][0], results
-    assert results[0] == results[1], results
+    assert all(rows == results[0] for rows in results), results

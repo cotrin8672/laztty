@@ -11,6 +11,8 @@ mod input_state;
 #[cfg(windows)]
 mod options;
 #[cfg(windows)]
+mod palette;
+#[cfg(windows)]
 mod watch;
 
 #[cfg(windows)]

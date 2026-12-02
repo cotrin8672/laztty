@@ -34,7 +34,7 @@ function module.action.CloseCurrentPane(options)
 end
 for _, name in ipairs({ "ReloadConfiguration", "DisableDefaultAssignment", "MinimizeWindow",
   "ToggleMaximizeWindow", "CopyOrInterrupt", "IncreaseFontSize", "DecreaseFontSize",
-  "ResetFontSize", "ToggleFullScreen", "ToggleBackdrop" }) do
+  "ResetFontSize", "ToggleFullScreen", "ToggleBackdrop", "ActivateCommandPalette" }) do
   module.action[name] = { kind = name }
 end
 

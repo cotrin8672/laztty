@@ -39,6 +39,7 @@ pub struct Options {
     pub font_size: f32,
     pub resize_only: bool,
     pub keys: KeyMap,
+    pub report_unmodified_auxiliary_buttons: bool,
     pub palette: Palette,
     pub config_path: Option<PathBuf>,
     pub config_text: Option<String>,
@@ -215,6 +216,9 @@ impl Options {
                 Some(config::Decorations::Full)
             )),
             keys: KeyMap::new(cfg.keys).with_context(location)?,
+            report_unmodified_auxiliary_buttons: cfg
+                .report_unmodified_auxiliary_buttons
+                .unwrap_or(true),
             palette: cfg.colors.palette().with_context(location)?,
             config_path,
             config_text,

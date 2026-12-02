@@ -31,6 +31,7 @@
 ---@field win32_system_backdrop? 'Acrylic'|'Disable'
 ---@field colors? LazttyColors
 ---@field keys? LazttyKeyBinding[]
+---@field report_unmodified_auxiliary_buttons? boolean # Forward plain middle and right clicks to TUI mouse reporting
 
 ---@class LazttyActions
 ---@field CopyTo fun(target:'Clipboard'):LazttyAction
@@ -49,6 +50,7 @@
 ---@field ResetFontSize LazttyAction
 ---@field ToggleFullScreen LazttyAction
 ---@field ToggleBackdrop LazttyAction
+---@field ActivateCommandPalette LazttyAction
 
 ---@class LazttyModule
 ---@field config_dir string

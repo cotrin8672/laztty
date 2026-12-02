@@ -225,6 +225,8 @@ dependencies = [
  "laztty-render",
  "mlua",
  "serde",
+ "unicode-segmentation",
+ "unicode-width",
  "windows-sys 0.61.2",
 ]
 

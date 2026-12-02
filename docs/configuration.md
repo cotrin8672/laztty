@@ -50,6 +50,10 @@ return config
 
 キー名には英数字、F1〜F24、Enter、Tab、Escape、Space、Insert、Delete、Home、End、Backspace、PageUp、PageDown、UpArrow、DownArrow、LeftArrow、RightArrow を指定できます。修飾キーは `CTRL`、`ALT`、`SHIFT` を `|` で連結します。修飾キーなしは `mods` を省略します。
 
+Ctrl+Shift+P（`ActivateCommandPalette`）で現在のペインとウィンドウのコマンドを検索できます。検索語を空白で区切ると、すべての語を含む操作が残ります。上下キーで選び Enter または項目のクリックで実行し、Esc で入力中のシェルやエディタに戻ります。項目の右には現在の設定で有効なショートカットを表示します。
+
+同梱プロファイルは `report_unmodified_auxiliary_buttons = false` です。修飾キーなしの中・右クリックは端末アプリへのマウス報告から外れます。中・右ボタンをエディタの操作に使う場合は `true` を指定します。設定を省略した場合の値は `true` です。
+
 既定の割り当ては Ctrl+Shift+C で選択文字列のコピー、Ctrl+Shift+V または Shift+Insert で貼り付け、Shift+PageUp / PageDown でスクロール、Ctrl+Shift+R で再読み込みです。`ScrollByLine(n)` と `ScrollByPage(n)` は負数で履歴側、正数で最新の出力側に移動します。`MinimizeWindow` でウィンドウを最小化し、`DisableDefaultAssignment` でそのキーの組み込み割り当てを外せます。
 
 同梱プロファイルは `CopyOrInterrupt` を Ctrl+C、貼り付けを Ctrl+V、LF を Shift+Enter に割り当てます。`IncreaseFontSize`、`DecreaseFontSize`、`ResetFontSize` は Ctrl+プラス、マイナス、0。`ToggleFullScreen` は Ctrl+Shift+N、`ToggleBackdrop` は Ctrl+Shift+B です。ズームしてもウィンドウの外寸を保ち、シェルと TUI に新しい列数・行数を通知します。

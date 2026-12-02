@@ -11,6 +11,7 @@ config.window_background_opacity = 0
 config.start_maximized = true
 config.default_cursor_style = 'BlinkingBlock'
 config.cursor_blink_rate = 500
+config.report_unmodified_auxiliary_buttons = false
 
 config.colors = {
   foreground = '#ffffff', background = '#16181a',
@@ -22,6 +23,7 @@ config.colors = {
 }
 
 config.keys = {
+  { key = 'p', mods = 'CTRL|SHIFT', action = laztty.action.ActivateCommandPalette },
   { key = 'r', mods = 'CTRL|SHIFT', action = laztty.action.ReloadConfiguration },
   { key = 'F11', action = laztty.action.ToggleMaximizeWindow },
   { key = 'c', mods = 'CTRL', action = laztty.action.CopyOrInterrupt },

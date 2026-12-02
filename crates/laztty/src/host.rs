@@ -7,6 +7,7 @@ use std::sync::{
 };
 
 use crate::options::{Background, Options};
+use crate::palette::CommandPalette;
 use crate::{config::Action, watch::ConfigWatcher};
 use crate::{
     fullscreen::Fullscreen,
@@ -307,6 +308,7 @@ pub fn run(mut options: Options) -> Result<()> {
             blink: Blink::default(),
             focused: false,
             composing: false,
+            command_palette: None,
             fullscreen: None,
             zoom: None,
             backdrop_override: None,
@@ -400,6 +402,7 @@ struct Host {
     blink: Blink,
     focused: bool,
     composing: bool,
+    command_palette: Option<CommandPalette>,
     fullscreen: Option<Fullscreen>,
     zoom: Option<f32>,
     backdrop_override: Option<(Background, f32)>,
@@ -628,6 +631,9 @@ impl Host {
                 cell.default_background = false;
             }
         }
+        if let Some(palette) = &self.command_palette {
+            palette.draw(&mut frame);
+        }
         if frame.input_position.is_some() {
             let (cw, ch) = self.renderer.cell_size();
             unsafe {
@@ -735,6 +741,43 @@ impl Host {
     fn key(&mut self, vk: u16, lp: LPARAM) -> Result<bool> {
         let mods = modifiers();
         let repeats = ((lp as usize) & 0xffff).max(1);
+        if let Some(palette) = &mut self.command_palette {
+            if self.composing {
+                return Ok(false);
+            }
+            let binding = self.options.keys.lookup(vk, mods);
+            match vk {
+                VK_ESCAPE => self.command_palette = None,
+                VK_RETURN => {
+                    if let Some(action) = palette.action() {
+                        self.command_palette = None;
+                        self.perform(action)?;
+                    }
+                }
+                VK_BACK => {
+                    for _ in 0..repeats {
+                        palette.backspace();
+                    }
+                }
+                VK_UP => palette.move_by(-(repeats as isize)),
+                VK_DOWN => palette.move_by(repeats as isize),
+                VK_HOME => palette.move_by(isize::MIN),
+                VK_END => palette.move_by(isize::MAX),
+                VK_PRIOR => palette.move_by(-(self.cells.1 as isize)),
+                VK_NEXT => palette.move_by(self.cells.1 as isize),
+                _ if matches!(binding, Some(Action::ActivateCommandPalette)) => {
+                    self.command_palette = None
+                }
+                _ if matches!(binding, Some(Action::PasteFrom)) => {
+                    if let Some(s) = get_clipboard(self.hwnd) {
+                        palette.type_text(&s);
+                    }
+                }
+                _ => return Ok(false),
+            }
+            self.invalidate();
+            return Ok(true);
+        }
         if let Some(action) = self.options.keys.lookup(vk, mods).cloned() {
             self.perform(action)?;
             return Ok(true);
@@ -850,6 +893,13 @@ impl Host {
 
     fn perform(&mut self, action: Action) -> Result<()> {
         match action {
+            Action::ActivateCommandPalette => {
+                if !self.dragging && self.app_button.is_none() {
+                    self.command_palette = Some(CommandPalette::new(&self.options.keys));
+                    self.wheel_remainder = 0;
+                    self.invalidate();
+                }
+            }
             Action::CopyTo => {
                 self.copy();
             }
@@ -949,6 +999,17 @@ impl Host {
                 }
             };
             if let Some(c) = c {
+                if let Some(palette) = &mut self.command_palette {
+                    if !c.is_control() {
+                        let mut encoded = [0; 4];
+                        let text = c.encode_utf8(&mut encoded);
+                        for _ in 0..((lp as usize) & 0xffff).max(1) {
+                            palette.type_text(text);
+                        }
+                        self.invalidate();
+                    }
+                    return Ok(());
+                }
                 let mut text = String::new();
                 for _ in 0..((lp as usize) & 0xffff).max(1) {
                     if id == WM_SYSCHAR {
@@ -977,6 +1038,29 @@ impl Host {
             }
         }
         let (col, row, right) = self.pointer_cell(pt);
+        if let Some(palette) = &mut self.command_palette {
+            match id {
+                WM_MOUSEWHEEL => {
+                    self.wheel_remainder += (wp >> 16) as i16 as i32;
+                    palette.move_by(-(self.wheel_remainder / 120) as isize);
+                    self.wheel_remainder %= 120;
+                    self.invalidate();
+                }
+                WM_LBUTTONDOWN => palette.press(col, row, self.cells),
+                WM_LBUTTONUP => {
+                    let (dismiss, action) = palette.release(col, row, self.cells);
+                    if dismiss {
+                        self.command_palette = None;
+                    }
+                    if let Some(action) = action {
+                        self.perform(action)?;
+                    }
+                    self.invalidate();
+                }
+                _ => (),
+            }
+            return Ok(());
+        }
         let mut mods = modifiers();
         if id == WM_MOUSEWHEEL {
             mods.shift |= wp & 4 != 0; // MK_SHIFT at the time of the wheel event.
@@ -1024,6 +1108,14 @@ impl Host {
             _ => None,
         };
         match id {
+            WM_MBUTTONDOWN | WM_RBUTTONDOWN
+                if !self.options.report_unmodified_auxiliary_buttons
+                    && !mods.alt
+                    && !mods.shift
+                    && !mods.ctrl =>
+            {
+                return Ok(());
+            }
             WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN if report => {
                 unsafe {
                     SetCapture(self.hwnd);
@@ -1032,7 +1124,7 @@ impl Host {
                 self.session
                     .mouse(MouseEvent::Press(button.unwrap()), col, row, mods)?;
             }
-            WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP if self.app_button.is_some() => {
+            WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP if self.app_button == button => {
                 self.session
                     .mouse(MouseEvent::Release(button.unwrap()), col, row, mods)?;
                 self.app_button = None;

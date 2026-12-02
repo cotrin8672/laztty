@@ -8,6 +8,8 @@ publish.workspace = true
 anyhow = "1"
 mlua = { version = "0.12", features = ["lua54", "vendored", "serde", "error-send"] }
 serde = { version = "1", features = ["derive"] }
+unicode-segmentation = "1"
+unicode-width = "0.2"
 laztty-core = { path = "../terminal-core" }
 laztty-render = { path = "../terminal-render" }
 windows-sys = { version = "0.61", features = [

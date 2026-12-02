@@ -21,6 +21,7 @@ pub struct Config {
     pub win32_system_backdrop: Option<Backdrop>,
     pub colors: Colors,
     pub keys: Vec<Binding>,
+    pub report_unmodified_auxiliary_buttons: Option<bool>,
     pub start_maximized: bool,
     pub default_cursor_style: CursorStyle,
     pub cursor_blink_rate: Option<u32>,
@@ -143,9 +144,10 @@ impl Colors {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", content = "value")]
 pub enum Action {
+    ActivateCommandPalette,
     CopyTo,
     PasteFrom,
     ScrollByPage(i16),
@@ -178,6 +180,7 @@ pub struct KeyMap(HashMap<(u16, u8), Action>);
 impl KeyMap {
     pub fn new(bindings: Vec<Binding>) -> Result<Self> {
         let mut map = HashMap::from([
+            ((u16::from(b'P'), 5), Action::ActivateCommandPalette),
             ((u16::from(b'C'), 5), Action::CopyTo),
             ((u16::from(b'V'), 5), Action::PasteFrom),
             ((VK_INSERT, 1), Action::PasteFrom),
@@ -262,6 +265,44 @@ impl KeyMap {
             vk,
             u8::from(mods.shift) | (u8::from(mods.alt) << 1) | (u8::from(mods.ctrl) << 2),
         ))
+    }
+
+    pub fn shortcut(&self, action: &Action) -> Option<String> {
+        let &(vk, mask) = self
+            .0
+            .iter()
+            .filter(|(_, value)| *value == action)
+            .map(|(key, _)| key)
+            .min_by_key(|&&(vk, mask)| {
+                (
+                    mask.count_ones(),
+                    mask & 4 == 0,
+                    (VK_NUMPAD0..=VK_DIVIDE).contains(&vk),
+                    vk,
+                    mask,
+                )
+            })?;
+        let mut name = [0; 64];
+        let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) };
+        let extended = i32::from(scan >> 8 == 0xe0) << 24;
+        let len = unsafe {
+            GetKeyNameTextW(
+                ((scan as i32 & 0xff) << 16) | extended,
+                name.as_mut_ptr(),
+                name.len() as i32,
+            )
+        };
+        if len <= 0 {
+            return None;
+        }
+        let mut label = String::new();
+        for (flag, prefix) in [(4, "Ctrl+"), (2, "Alt+"), (1, "Shift+")] {
+            if mask & flag != 0 {
+                label.push_str(prefix);
+            }
+        }
+        label.push_str(&String::from_utf16_lossy(&name[..len as usize]));
+        Some(label)
     }
 }
 

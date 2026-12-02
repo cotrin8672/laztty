@@ -134,6 +134,17 @@ def activate(hwnd):
         user.SetForegroundWindow(hwnd)
     if user.GetForegroundWindow() != hwnd:
         user.SwitchToThisWindow(hwnd, True)
+    if user.GetForegroundWindow() != hwnd:
+        # When another terminal already owns foreground, Windows may ignore
+        # activation from the test process's separate input queue.
+        foreground = user.GetWindowThreadProcessId(user.GetForegroundWindow(), None)
+        current = ctypes.windll.kernel32.GetCurrentThreadId()
+        if foreground and user.AttachThreadInput(current, foreground, True):
+            try:
+                user.BringWindowToTop(hwnd)
+                user.SetForegroundWindow(hwnd)
+            finally:
+                user.AttachThreadInput(current, foreground, False)
     wait_until(lambda: user.GetForegroundWindow() == hwnd, 3, "active test window")
 
 def visible_client(hwnd):

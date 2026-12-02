@@ -5,6 +5,7 @@
 """Build a standalone Windows terminal with Microsoft's matching ConPTY DLL and console host."""
 from hashlib import sha256
 from io import BytesIO
+import argparse
 import json
 import os
 from pathlib import Path
@@ -35,6 +36,9 @@ def install(path, data):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, help="build alongside another running copy")
+    args = parser.parse_args()
     if os.name != "nt":
         raise SystemExit("Run on Windows with the Rust MSVC toolchain.")
     build = subprocess.run(["cargo", "build", "--locked", "--release", "-p", "laztty",
@@ -55,7 +59,7 @@ def main():
             raise RuntimeError("ConPTY package did not match the pinned SHA-256")
         cache.parent.mkdir(parents=True, exist_ok=True)
         install(cache, package)
-    dest = ROOT / "target" / f"windows-{arch}" / VERSION
+    dest = args.output_dir.resolve() if args.output_dir else ROOT / "target" / f"windows-{arch}" / VERSION
     dest.mkdir(parents=True, exist_ok=True)
     with ZipFile(BytesIO(package)) as archive:
         install(dest / "conpty.dll", archive.read(f"runtimes/win-{arch}/native/conpty.dll"))

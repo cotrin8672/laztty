@@ -149,6 +149,21 @@ def interactive(binary, cwd, output):
             result = json.loads(wait_file(cwd / file))
             return result["columns"], result["rows"]
         initial = grid("initial.json")
+        type_text(hwnd, "'pending command' | save -f palette-cancel.txt")
+        chord(hwnd, 0x11, 0x10, ord("P"))
+        type_text(hwnd, "日本語")
+        key(hwnd, 0x1b)
+        key(hwnd, 0x0d)
+        wait_file(cwd / "palette-cancel.txt", "pending command")
+        chord(hwnd, 0x11, 0x10, ord("P"))
+        type_text(hwnd, "font size")
+        key(hwnd, 0x28)
+        key(hwnd, 0x0d)
+        smaller_font = grid("palette-font.json")
+        assert smaller_font[0] > initial[0], (initial, smaller_font)
+        chord(hwnd, 0x11, ord("0"))
+        assert grid("palette-reset.json") == initial
+        print("Palette preserved the pending Nu command and applied the filtered font action", flush=True)
         chord(hwnd, 0x11, 0x6b)  # Ctrl+numpad plus
         bigger = grid("bigger.json")
         assert bigger[0] < initial[0] and bigger[1] < initial[1], (initial, bigger)
@@ -176,6 +191,18 @@ def interactive(binary, cwd, output):
         assert int(loaded[0]) > 0 and len(loaded) > 2 and loaded[1] and loaded[2], loaded
         server = loaded[2]
         type_text(hwnd, "Go日本語 /\\  ┌────┐  café ")
+        chord(hwnd, 0x11, 0x10, ord("P"))
+        capture(hwnd).save(output / "command-palette.png")
+        type_text(hwnd, "acrylic")
+        time.sleep(.15)
+        palette = capture(hwnd)
+        x = palette.width // 2
+        y = next(y for y in range(10, 90) if palette.getpixel((x, y))[:3] == (214, 214, 214))
+        user.PostMessageW(hwnd, 0x201, 1, (y << 16) | x)
+        user.PostMessageW(hwnd, 0x202, 0, (y << 16) | x)
+        wait_until(lambda: backdrop(hwnd) != 3, 3, "palette mouse action inside Neovim")
+        chord(hwnd, 0x11, 0x10, ord("B"))
+        wait_until(lambda: backdrop(hwnd) == 3, 3, "restore Acrylic")
         # Completion plugins install buffer-local chords on the first InsertEnter.
         # Install the fixture in the live insert buffer after that initialization.
         # The RPC channel only prepares and reads mappings. SendInput delivers the chords.
@@ -196,7 +223,7 @@ def interactive(binary, cwd, output):
         command(hwnd, ":wq")
         wait_until(lambda: not child_named(tree, "nvim.exe"), 8, "configured Neovim exited")
         saved = wait_file(cwd / "daily.txt")
-        assert "日本語 /\\  ┌────┐  café ALT_OKCTRL_OK" in saved, repr(saved)
+        assert "日本語 /\\  ┌────┐  café ALT_OKCTRL_OK" in saved and "acrylic" not in saved, repr(saved)
         command(hwnd, "'back in nu' | save -f resumed.txt")
         wait_file(cwd / "resumed.txt", "back in nu")
         print("Configured Neovim loaded", loaded[0], "scripts; Japanese, Alt+X, Ctrl+Space and save passed", flush=True)
