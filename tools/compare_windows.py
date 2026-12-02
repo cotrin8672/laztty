@@ -65,6 +65,16 @@ def child(directory):
                 # One free cell, followed by the same icon immediately beside X.
                 content += ("\x1b[12;1H\x1b[38;2;240;240;240;48;2;24;24;24m"
                             + "".join(f" {glyph} X{glyph}X  " for glyph in PROMPT_ICONS.values()) + "\x1b[0m")
+                if size[1] >= 13:
+                    # White icon, including any overhang, beside a blue letter
+                    # on a red cell. The first X is the isolated control.
+                    icon = "\x1b[38;2;240;240;240;48;2;24;24;24m"
+                    label = "\x1b[38;2;32;128;255;48;2;120;32;32mX"
+                    content += "\x1b[13;1H" + "".join(
+                        f"{icon} {glyph} {label}{icon}{glyph}{label}{icon}  " for glyph in PROMPT_ICONS.values()
+                    ) + "\x1b[0m"
+                    if size[0] > len(PROMPT_ICONS)*8:
+                        content += f"\x1b[13;{size[0]}H{icon}{PROMPT_ICONS['windows']}\x1b[0m"
             content += "\x1b[11;1H"
             sys.stdout.buffer.write(content.encode())
             sys.stdout.buffer.flush()
@@ -148,12 +158,24 @@ def run(kind, output, profile, binary):
                         x = ox + (8*i + col)*w
                         hist = image.crop((x, y, x + span*w, y+h)).convert("L").histogram()
                         icons[f"{name}-{case}"] = round(sum(n*(v-24)/216 for v,n in enumerate(hist)), 2)
-                    # The X after the icon must match an unobstructed X.
-                    def letter(col):
+                    def tile(col, top):
                         x = ox + (8*i + col)*w
-                        return image.crop((x, y, x+w, y+h)).tobytes()
-                    if kind == "laztty":
-                        assert letter(3) == letter(5), f"icon overpainted its neighbor: {name}"
+                        return image.crop((x, top, x+w, top+h))
+                    for top in (y, y+h) if result["grid"][1] >= 13 else (y,):
+                        assert tile(1, top).tobytes() == tile(4, top).tobytes(), f"{name} changed shape beside X"
+                    if result["grid"][1] >= 13:
+                        control, neighbor = tile(3, y+h), tile(5, y+h)
+                        # Fully covered blue pixels in X must survive the white icon below it.
+                        blue = (32, 128, 255)
+                        pairs = [(control.getpixel((x, v)), neighbor.getpixel((x, v)))
+                                 for v in range(h) for x in range(w)]
+                        assert any(a == blue for a, _ in pairs)
+                        assert all(b == blue for a, b in pairs if a == blue)
+                        icons[f"{name}-overhang-px"] = sum(a != b for a, b in pairs)
+                if result["grid"][1] >= 13 and result["grid"][0] > len(PROMPT_ICONS)*8:
+                    last = ox + (result["grid"][0]-1)*w
+                    assert image.crop((last,y+h,last+w,y+2*h)).tobytes() == image.crop(
+                        (ox+w,y+h,ox+2*w,y+2*h)).tobytes(), "last-column icon changed shape"
                 result["prompt_icon_ink"] = icons
             coverage = {}
             for row, label, sample, reverse, bold in glyph_rows():

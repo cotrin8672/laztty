@@ -283,23 +283,10 @@ impl Renderer {
                             .symbols
                             .draw(target, brush, &cell.text, left, top, w, h)
                     {
-                        // An icon with a one-column VT advance can use a following
-                        // blank, as long as no cursor or different background owns it.
-                        let icon_space = span == 1
-                            && text::is_icon(&cell.text)
-                            && row.get(x + 1).is_some_and(|next| {
-                                (next.text.is_empty() || next.text == " ")
-                                    && !next.wide_spacer
-                                    && next.bg == cell.bg
-                                    && next.default_background == cell.default_background
-                                    && !next.underline
-                                    && !next.strikeout
-                            })
-                            && !frame.cursor.as_ref().is_some_and(|c| {
-                                usize::from(c.row) == y
-                                    && (usize::from(c.col) == x || usize::from(c.col) == x + 1)
-                            });
-                        let ink_span = if icon_space { 2 } else { span };
+                        // A one-column icon can have a wider outline. Backgrounds
+                        // are already in place; subsequent glyphs and cursors
+                        // paint over its overhang at their original positions.
+                        let ink_span = if text::is_icon(&cell.text) { 2 } else { span };
                         let layout =
                             self.font
                                 .layout(&cell.text, cell.bold, cell.italic, ink_span)?;
