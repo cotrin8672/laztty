@@ -219,7 +219,7 @@ impl Options {
                 cfg.window_decorations,
                 Some(config::Decorations::Full)
             )),
-            keys: KeyMap::new(cfg.keys).with_context(location)?,
+            keys: KeyMap::new(cfg.keys, cfg.leader).with_context(location)?,
             report_unmodified_auxiliary_buttons: cfg
                 .report_unmodified_auxiliary_buttons
                 .unwrap_or(true),

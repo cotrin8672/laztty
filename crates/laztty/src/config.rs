@@ -22,6 +22,7 @@ pub struct Config {
     pub win32_system_backdrop: Option<Backdrop>,
     pub colors: Colors,
     pub keys: Vec<Binding>,
+    pub leader: Option<Leader>,
     pub report_unmodified_auxiliary_buttons: Option<bool>,
     pub start_maximized: bool,
     pub show_status_line: bool,
@@ -179,10 +180,93 @@ pub struct Binding {
     action: Action,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Leader {
+    key: String,
+    #[serde(default)]
+    mods: String,
+    timeout_milliseconds: Option<u32>,
+}
+
+const LEADER: u8 = 8;
+type Chord = (u16, u8);
+
+fn key_chords(name: &str, mods: &str) -> Result<Vec<Chord>> {
+    let key = name.to_ascii_uppercase();
+    let vk = match key.as_str() {
+        s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => u16::from(s.as_bytes()[0]),
+        "ENTER" => VK_RETURN,
+        "TAB" => VK_TAB,
+        "ESC" | "ESCAPE" => VK_ESCAPE,
+        "SPACE" => VK_SPACE,
+        "INSERT" => VK_INSERT,
+        "DELETE" => VK_DELETE,
+        "HOME" => VK_HOME,
+        "END" => VK_END,
+        "BACKSPACE" => VK_BACK,
+        "PAGEUP" => VK_PRIOR,
+        "PAGEDOWN" => VK_NEXT,
+        "UPARROW" | "UP" => VK_UP,
+        "DOWNARROW" | "DOWN" => VK_DOWN,
+        "LEFTARROW" | "LEFT" => VK_LEFT,
+        "RIGHTARROW" | "RIGHT" => VK_RIGHT,
+        "+" | "=" => VK_OEM_PLUS,
+        "-" => VK_OEM_MINUS,
+        "ADD" => VK_ADD,
+        "SUBTRACT" => VK_SUBTRACT,
+        "NUMPAD0" => VK_NUMPAD0,
+        s if s.starts_with('F') => s[1..]
+            .parse::<u16>()
+            .ok()
+            .filter(|n| (1..=24).contains(n))
+            .map(|n| VK_F1 + n - 1)
+            .with_context(|| format!("unsupported key {key:?}"))?,
+        _ => bail!("unsupported key {key:?}"),
+    };
+    let mut mask = 0;
+    for m in mods.split('|') {
+        mask |= match m.trim().to_ascii_uppercase().as_str() {
+            "" | "NONE" => 0,
+            "SHIFT" => 1,
+            "ALT" => 2,
+            "CTRL" | "CONTROL" => 4,
+            "LEADER" => LEADER,
+            _ => bail!("unsupported modifier {m:?}"),
+        };
+    }
+    let mut chords = vec![(vk, mask)];
+    match key.as_str() {
+        "+" | "=" => {
+            chords.extend([(VK_ADD, mask), (VK_OEM_PLUS, mask | 1)]);
+        }
+        "-" => chords.push((VK_SUBTRACT, mask)),
+        "0" => chords.push((VK_NUMPAD0, mask)),
+        _ => (),
+    }
+    if matches!(key.as_str(), "+" | "-" | "=") {
+        let actual = unsafe { VkKeyScanW(u16::from(key.as_bytes()[0])) };
+        if actual != -1 {
+            // VkKeyScan flags are shift/control/alt in bits 8/9/10.
+            let flags = (actual >> 8) as u8;
+            let modifiers = (flags & 1) | ((flags & 2) << 1) | ((flags & 4) >> 1);
+            chords.push(((actual as u16) & 255, mask | modifiers));
+        }
+    }
+    Ok(chords)
+}
+
+fn modifier_mask(mods: Modifiers) -> u8 {
+    u8::from(mods.shift) | (u8::from(mods.alt) << 1) | (u8::from(mods.ctrl) << 2)
+}
+
 #[derive(Default)]
-pub struct KeyMap(HashMap<(u16, u8), Action>);
+pub struct KeyMap {
+    bindings: HashMap<Chord, Action>,
+    leader: Option<(Vec<Chord>, std::time::Duration)>,
+}
 impl KeyMap {
-    pub fn new(bindings: Vec<Binding>) -> Result<Self> {
+    pub fn new(bindings: Vec<Binding>, leader: Option<Leader>) -> Result<Self> {
         let mut map = HashMap::from([
             ((u16::from(b'P'), 5), Action::ActivateCommandPalette),
             ((u16::from(b'C'), 5), Action::CopyTo),
@@ -193,67 +277,7 @@ impl KeyMap {
             ((u16::from(b'R'), 5), Action::ReloadConfiguration),
         ]);
         for binding in bindings {
-            let key = binding.key.to_ascii_uppercase();
-            let vk = match key.as_str() {
-                s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => {
-                    u16::from(s.as_bytes()[0])
-                }
-                "ENTER" => VK_RETURN,
-                "TAB" => VK_TAB,
-                "ESC" | "ESCAPE" => VK_ESCAPE,
-                "SPACE" => VK_SPACE,
-                "INSERT" => VK_INSERT,
-                "DELETE" => VK_DELETE,
-                "HOME" => VK_HOME,
-                "END" => VK_END,
-                "BACKSPACE" => VK_BACK,
-                "PAGEUP" => VK_PRIOR,
-                "PAGEDOWN" => VK_NEXT,
-                "UPARROW" | "UP" => VK_UP,
-                "DOWNARROW" | "DOWN" => VK_DOWN,
-                "LEFTARROW" | "LEFT" => VK_LEFT,
-                "RIGHTARROW" | "RIGHT" => VK_RIGHT,
-                "+" | "=" => VK_OEM_PLUS,
-                "-" => VK_OEM_MINUS,
-                "ADD" => VK_ADD,
-                "SUBTRACT" => VK_SUBTRACT,
-                "NUMPAD0" => VK_NUMPAD0,
-                s if s.starts_with('F') => s[1..]
-                    .parse::<u16>()
-                    .ok()
-                    .filter(|n| (1..=24).contains(n))
-                    .map(|n| VK_F1 + n - 1)
-                    .with_context(|| format!("unsupported key {key:?}"))?,
-                _ => bail!("unsupported key {key:?}"),
-            };
-            let mut mask = 0;
-            for m in binding.mods.split('|') {
-                mask |= match m.trim().to_ascii_uppercase().as_str() {
-                    "" | "NONE" => 0,
-                    "SHIFT" => 1,
-                    "ALT" => 2,
-                    "CTRL" | "CONTROL" => 4,
-                    _ => bail!("unsupported modifier {m:?}"),
-                };
-            }
-            let mut chords = vec![(vk, mask)];
-            match key.as_str() {
-                "+" | "=" => {
-                    chords.extend([(VK_ADD, mask), (VK_OEM_PLUS, mask | 1)]);
-                }
-                "-" => chords.push((VK_SUBTRACT, mask)),
-                "0" => chords.push((VK_NUMPAD0, mask)),
-                _ => (),
-            }
-            if matches!(key.as_str(), "+" | "-" | "=") {
-                let actual = unsafe { VkKeyScanW(u16::from(key.as_bytes()[0])) };
-                if actual != -1 {
-                    // VkKeyScan flags are shift/control/alt in bits 8/9/10.
-                    let flags = (actual >> 8) as u8;
-                    let modifiers = (flags & 1) | ((flags & 2) << 1) | ((flags & 4) >> 1);
-                    chords.push(((actual as u16) & 255, mask | modifiers));
-                }
-            }
+            let chords = key_chords(&binding.key, &binding.mods)?;
             for chord in chords {
                 if matches!(binding.action, Action::DisableDefaultAssignment) {
                     map.remove(&chord);
@@ -262,18 +286,44 @@ impl KeyMap {
                 }
             }
         }
-        Ok(Self(map))
+        let leader = leader
+            .map(|setting| -> Result<_> {
+                let chords = key_chords(&setting.key, &setting.mods)?;
+                ensure!(
+                    chords[0].1 & LEADER == 0,
+                    "a leader key cannot itself require LEADER"
+                );
+                Ok((
+                    chords,
+                    std::time::Duration::from_millis(u64::from(
+                        setting.timeout_milliseconds.unwrap_or(1000),
+                    )),
+                ))
+            })
+            .transpose()?;
+        Ok(Self {
+            bindings: map,
+            leader,
+        })
+    }
+
+    pub fn leader_timeout(&self, vk: u16, mods: Modifiers) -> Option<std::time::Duration> {
+        let (chords, timeout) = self.leader.as_ref()?;
+        chords
+            .contains(&(vk, modifier_mask(mods)))
+            .then_some(*timeout)
+    }
+
+    pub fn with_leader(&self, vk: u16, mods: Modifiers) -> Option<&Action> {
+        self.bindings.get(&(vk, modifier_mask(mods) | LEADER))
     }
     pub fn lookup(&self, vk: u16, mods: Modifiers) -> Option<&Action> {
-        self.0.get(&(
-            vk,
-            u8::from(mods.shift) | (u8::from(mods.alt) << 1) | (u8::from(mods.ctrl) << 2),
-        ))
+        self.bindings.get(&(vk, modifier_mask(mods)))
     }
 
     pub fn shortcut(&self, action: &Action) -> Option<String> {
         let &(vk, mask) = self
-            .0
+            .bindings
             .iter()
             .filter(|(_, value)| *value == action)
             .map(|(key, _)| key)
@@ -286,6 +336,15 @@ impl KeyMap {
                     mask,
                 )
             })?;
+        let key = Self::chord_label(vk, mask)?;
+        if mask & LEADER != 0 {
+            let &(prefix, modifiers) = self.leader.as_ref()?.0.first()?;
+            return Some(format!("{}, {key}", Self::chord_label(prefix, modifiers)?));
+        }
+        Some(key)
+    }
+
+    fn chord_label(vk: u16, mask: u8) -> Option<String> {
         let mut name = [0; 64];
         let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) };
         let extended = i32::from(scan >> 8 == 0xe0) << 24;
@@ -398,7 +457,7 @@ return {colors={background='#123456'},keys={{key='F8',action=l.action.SendString
             })
         );
         assert!(
-            matches!(KeyMap::new(cfg.keys).unwrap().lookup(VK_F8,Modifiers::default()),Some(Action::SendString(text)) if text=="hello")
+            matches!(KeyMap::new(cfg.keys, cfg.leader).unwrap().lookup(VK_F8,Modifiers::default()),Some(Action::SendString(text)) if text=="hello")
         );
         assert_eq!(evaluate(path, lua, false).unwrap().font_size, Some(14.));
     }

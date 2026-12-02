@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ptr::{from_ref, null, null_mut};
+use std::time::Instant;
 #[cfg(test)]
 mod clipboard_test;
 use std::sync::{
@@ -333,6 +334,7 @@ pub fn run(mut options: Options) -> Result<()> {
         let start_maximized = options.start_maximized;
         let mut host = Host {
             monitor: null_mut(),
+            leader_deadline: None,
             status_line: crate::status_line::StatusLine::new(&options.command[0]),
             hwnd,
             queued,
@@ -449,6 +451,7 @@ fn grid_for_client(w: u32, h: u32, (cw, ch): (u32, u32)) -> (u16, u16) {
 
 struct Host {
     monitor: HMONITOR,
+    leader_deadline: Option<Instant>,
     status_line: crate::status_line::StatusLine,
     queued: Arc<AtomicBool>,
     hwnd: HWND,
@@ -570,6 +573,9 @@ impl Host {
                 }
                 FOCUS => {
                     self.focused = wp != 0;
+                    if !self.focused {
+                        self.leader_deadline = None;
+                    }
                     self.blink.stop(self.hwnd);
                     self.invalidate();
                     self.session.focus(self.focused)?;
@@ -705,6 +711,7 @@ impl Host {
         self.backdrop_override = None;
         self.renderer.set_synthetic_bold(new.synthetic_bold);
         self.options = new;
+        self.leader_deadline = None;
         Ok(())
     }
 
@@ -906,6 +913,26 @@ impl Host {
                 _ => return Ok(false),
             }
             self.invalidate();
+            return Ok(true);
+        }
+        let now = Instant::now();
+        let prefix = self.options.keys.leader_timeout(vk, mods);
+        if prefix.is_some() && lp & (1 << 30) != 0 {
+            return Ok(true);
+        }
+        if self.leader_deadline.is_some_and(|end| now < end) {
+            // A modifier may be pressed between the prefix and the bound key.
+            if matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN) {
+                return Ok(true);
+            }
+            self.leader_deadline = None;
+            if let Some(action) = self.options.keys.with_leader(vk, mods).cloned() {
+                self.perform(action)?;
+            }
+            return Ok(true);
+        }
+        if let Some(timeout) = prefix {
+            self.leader_deadline = Some(now + timeout);
             return Ok(true);
         }
         if let Some(action) = self.options.keys.lookup(vk, mods).cloned() {

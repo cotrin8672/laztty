@@ -26,7 +26,9 @@ config.colors = {
   brights = { '#3c4048', '#ff6e5e', '#5eff6c', '#f1ff5e', '#5ea1ff', '#bd5eff', '#5ef1ff', '#ffffff' },
 }
 
+config.leader = { key = 'q', mods = 'CTRL', timeout_milliseconds = 1000 }
 config.keys = {
+  { key = 'x', mods = 'LEADER', action = laztty.action.CloseCurrentPane { confirm = true } },
   { key = 'p', mods = 'CTRL|SHIFT', action = laztty.action.ActivateCommandPalette },
   { key = 'r', mods = 'CTRL|SHIFT', action = laztty.action.ReloadConfiguration },
   { key = 'F11', action = laztty.action.ToggleMaximizeWindow },

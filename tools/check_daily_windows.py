@@ -278,8 +278,29 @@ def interactive(binary, cwd, output):
         command(hwnd, "'interrupted' | save -f interrupt.txt")
         wait_file(cwd / "interrupt.txt", "interrupted")
         print("Ctrl+C interrupted a running Nushell command; following command ran", flush=True)
-        command(hwnd, "exit")
+        type_text(hwnd, "'pending")
+        def close_confirmation(button_id):
+            chord(hwnd, 0x11, ord("Q"))
+            chord(hwnd, ord("X"))
+            def owned_button():
+                dialog = user.GetLastActivePopup(hwnd)
+                if dialog != hwnd and user.GetWindow(dialog, 4) == hwnd:
+                    return user.GetDlgItem(dialog, button_id)
+            button = wait_until(owned_button, 4, "leader close confirmation")
+            user.PostMessageW(button, 0xF5, 0, 0)  # BM_CLICK
+        close_confirmation(7)  # IDNO
+        wait_until(lambda: user.IsWindowEnabled(hwnd), 4, "resume after cancelling")
+        activate(hwnd)
+        chord(hwnd, 0x11, ord("Q"))
+        chord(hwnd, ord("Z"))  # Unbound sequence is consumed.
+        chord(hwnd, 0x11, ord("Q"))
+        time.sleep(1.1)
+        chord(hwnd, ord("X"))  # After the deadline the shell receives a normal x.
+        command(hwnd, "' | save -f leader.txt")
+        assert wait_file(cwd / "leader.txt") == "pendingx"
+        close_confirmation(6)  # IDYES
         assert proc.wait(8) == 0
+        print("Leader close, cancel, pending command, unbound key, timeout and confirmed exit passed", flush=True)
     except Exception:
         if hwnd and user.IsWindow(hwnd):
             capture(hwnd).save(output / "failure.png")

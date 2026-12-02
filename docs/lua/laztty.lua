@@ -35,6 +35,7 @@
 ---@field win32_system_backdrop? 'Acrylic'|'Disable'
 ---@field colors? LazttyColors
 ---@field keys? LazttyKeyBinding[]
+---@field leader? {key:string, mods?:string, timeout_milliseconds?:integer}
 ---@field report_unmodified_auxiliary_buttons? boolean # Forward plain middle and right clicks to TUI mouse reporting
 
 ---@class LazttyActions
