@@ -36,6 +36,10 @@ function module.action.Search(source)
   assert(source == "CurrentSelectionOrEmptyString", "Search expects 'CurrentSelectionOrEmptyString'")
   return { kind = "Search" }
 end
+function module.action.ClearScrollback(target)
+  assert(target == "ScrollbackOnly", "ClearScrollback expects 'ScrollbackOnly'")
+  return { kind = "ClearScrollback" }
+end
 function module.action.SpawnCommandInNewWindow(command)
   return { kind = "SpawnCommandInNewWindow", value = command }
 end

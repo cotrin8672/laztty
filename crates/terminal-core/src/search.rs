@@ -43,7 +43,6 @@ pub struct HistorySearch {
     matches: Vec<(i64, i64)>,
     current: usize,
     reveal: bool,
-    initial_offset: i32,
 }
 
 impl HistorySearch {
@@ -218,13 +217,15 @@ impl TerminalSession {
             matches: Vec::new(),
             current: 0,
             reveal: true,
-            initial_offset: screen.term.grid().display_offset() as i32,
         };
-        let query = screen.selected_text().unwrap_or_default();
-        search.set_query(
-            query.trim_end_matches(['\r', '\n']).to_owned(),
-            MatchType::default(),
-        );
+        let selected = screen.selected_text().unwrap_or_default();
+        let selected = selected.trim_end_matches(['\r', '\n']);
+        let (query, kind) = if selected.is_empty() {
+            screen.last_search.clone()
+        } else {
+            (selected.to_owned(), MatchType::default())
+        };
+        search.set_query(query, kind);
         search
     }
 
@@ -269,15 +270,18 @@ impl TerminalSession {
             let grid = screen.term.grid();
             let offset = grid.display_offset() as i32;
             let dest = match search.matches.get(search.current) {
-                Some(&(first, _)) => {
-                    let y = first.div_euclid(grid.columns() as i64) as i32;
-                    if (0..(grid.screen_lines() as i32 - 1)).contains(&(y + offset)) {
-                        offset
-                    } else {
-                        (-y + grid.screen_lines() as i32 / 2).max(0)
-                    }
+                Some(&(_, last)) => {
+                    let y = last.div_euclid(grid.columns() as i64) as i32;
+                    let height = grid.screen_lines() as i32;
+                    let gap = if grid.history_size() <= 5 { 1 } else { 5 };
+                    // Leave context around the match and keep the last row for the search bar.
+                    let last_visible = (height - 2).max(0);
+                    let gap = gap.min(height / 2).min(last_visible);
+                    let row = (y + offset).clamp(gap, (height - gap).min(last_visible));
+                    (row - y).max(0)
                 }
-                None => search.initial_offset,
+                None if search.query.is_empty() => offset,
+                None => 0,
             };
             screen.term.scroll_display(Scroll::Delta(dest - offset));
         }
@@ -285,12 +289,7 @@ impl TerminalSession {
     }
 
     pub fn end_search(&self, search: HistorySearch) {
-        let mut screen = self.shared.screen.lock().unwrap();
-        let offset = screen.term.grid().display_offset() as i32;
-        screen
-            .term
-            .scroll_display(Scroll::Delta(search.initial_offset - offset));
-        drop(screen);
+        self.shared.screen.lock().unwrap().last_search = (search.query, search.kind);
         self.shared.dirty();
     }
 }

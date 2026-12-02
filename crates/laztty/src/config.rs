@@ -165,6 +165,7 @@ pub enum Action {
     SpawnWindow,
     SpawnCommandInNewWindow(LaunchCommand),
     Search,
+    ClearScrollback,
     ActivateCommandPalette,
     CopyTo,
     PasteFrom,
@@ -283,6 +284,7 @@ impl KeyMap {
         let mut map = HashMap::from([
             ((u16::from(b'P'), 5), Action::ActivateCommandPalette),
             ((u16::from(b'F'), 5), Action::Search),
+            ((u16::from(b'K'), 5), Action::ClearScrollback),
             ((u16::from(b'C'), 5), Action::CopyTo),
             ((u16::from(b'V'), 5), Action::PasteFrom),
             ((VK_INSERT, 1), Action::PasteFrom),

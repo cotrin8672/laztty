@@ -71,6 +71,7 @@ impl EventListener for Events {
 
 struct Screen {
     revision: u64,
+    last_search: (String, MatchType),
     cursor_foreground: Option<Rgb>,
     cursor_border: Option<Rgb>,
     configured_colors: alacritty_terminal::term::color::Colors,
@@ -88,6 +89,7 @@ impl Screen {
         let config = Self::config(CursorShape::Block, true);
         Self {
             revision: 0,
+            last_search: Default::default(),
             cursor_foreground: None,
             cursor_border: None,
             term: Term::new(config, &size, events.clone()),
@@ -471,6 +473,14 @@ impl TerminalSession {
     }
     pub fn scroll_to_bottom(&self) {
         self.set_scroll(Scroll::Bottom);
+    }
+    pub fn clear_scrollback(&self) {
+        use alacritty_terminal::vte::ansi::{ClearMode, Handler};
+        let mut screen = self.shared.screen.lock().unwrap();
+        screen.term.clear_screen(ClearMode::Saved);
+        screen.revision = screen.revision.wrapping_add(1);
+        drop(screen);
+        self.shared.dirty();
     }
     fn set_scroll(&self, action: Scroll) {
         let mut screen = self.shared.screen.lock().unwrap();

@@ -1256,6 +1256,11 @@ impl Host {
 
     fn perform(&mut self, action: Action) -> Result<()> {
         match action {
+            Action::ClearScrollback => {
+                self.session.clear_scrollback();
+                self.pressed_link = None;
+                self.refresh_hover_position();
+            }
             Action::Search => {
                 if !self.dragging && self.app_button.is_none() {
                     self.search = Some(self.session.begin_search());

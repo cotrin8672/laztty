@@ -68,7 +68,9 @@ config.launch_menu = {
 
 各項目は元のウィンドウから独立したシェルを起動します。`cwd` を指定するとそのフォルダーで起動し、相対パスは現在のペインの作業フォルダーから解決します。作業場所はシェルの OSC 7・OSC 9;9 通知、または Nushell などがタイトルに表示するパスを使います。取得できない場合の初期値は laztty の起動フォルダーで、CLI では `--cwd DIRECTORY` で指定できます。`SpawnWindow` と `SpawnCommandInNewWindow { args = {...}, cwd = ... }` はキーにも割り当てられます。
 
-Ctrl+Shift+F（`laztty.action.Search('CurrentSelectionOrEmptyString')`）で端末の出力を検索します。選択範囲があれば、その文字列が初期値になります。Enter・↑・Ctrl+P で古い一致へ、↓・Ctrl+N で新しい一致へ移動します。Ctrl+R で大文字小文字を区別する検索、区別しない検索、大文字を入力したときだけ区別する検索、正規表現を順に切り替えます。Ctrl+U で検索語を消去し、Esc で元の表示位置に戻ります。画面幅で折り返した文字列は元の一行として検索できます。
+Ctrl+Shift+F（`laztty.action.Search('CurrentSelectionOrEmptyString')`）で端末の出力を検索します。選択範囲があればその文字列を使い、選択がなければこのウィンドウで前回使った検索語と検索方式を呼び出します。Enter・↑・Ctrl+P で古い一致へ、↓・Ctrl+N で新しい一致へ移動します。Ctrl+R で大文字小文字を区別する検索、区別しない検索、大文字を入力したときだけ区別する検索、正規表現を順に切り替えます。Ctrl+U で検索語を消去します。Esc で検索を閉じても結果の位置に留まり、入力を再開するとプロンプトへ戻ります。画面幅で折り返した文字列は元の一行として検索できます。
+
+Ctrl+Shift+K（`laztty.action.ClearScrollback('ScrollbackOnly')`）は現在の画面より古い出力を消去します。現在の画面、入力中のコマンド、シェルのコマンド履歴は保持されます。
 
 同梱プロファイルは `report_unmodified_auxiliary_buttons = false` です。修飾キーなしの中・右クリックは端末アプリへのマウス報告から外れます。中・右ボタンをエディタの操作に使う場合は `true` を指定します。設定を省略した場合の値は `true` です。
 

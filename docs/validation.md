@@ -19,6 +19,7 @@
 - マウス入力を有効にした Neovim で左・中・右ボタンに異なる行移動を割り当てた。普段の WezTerm と同梱プロファイルの laztty では左だけが届き、`--no-config` の laztty では3ボタンとも届いた。
 - ユーザー設定を読み込んだ Nushell から普段の `nvim daily.txt` を実行した。Neovim は 44 個のスクリプトを読み込み、日本語・罫線を編集して保存できた。実際のキー入力で Alt+X と Ctrl+Space が Neovim の挿入モードの割り当てに届き、保存した文字列でも照合できた。その後に同じ Nushell で別のコマンドを実行した。
 - PATH 上の中継プログラムを経由して起動した Nushell で、`sleep 30sec` を Ctrl+C で中断した。中継プログラムが先に終了しても、シェルとペインが残ることを確認した。
+- 400行に異なる色を付け、実画面から行番号を読み取った。両端末とも Shift+PageUp で先頭が244行目から186行目になり、100行の追加出力後もその位置を維持した。50行目の検索では45行目から表示し、Esc 後と検索を開き直したときも同じ位置を確認した。Ctrl+Shift+K 後は Shift+PageUp で古い出力に戻れず、入力途中のコマンドを完成させて実行できた。新たに200行出力した後、Neovim 内で同じキーを押してもファイルを編集・保存でき、終了後は親シェルの履歴をさかのぼれた。
 - 普段の Nushell で同じコマンドを入力し、Ctrl / Alt と矢印・削除キーなど15通りを使って、編集後に実行された引数を比較した。両端末で `gamma` の末尾の Ctrl+H は `gamm` を残し、Ctrl+Backspace は単語全体を消した。修正前の laztty はどちらも単語全体を消していた。普段の設定の Neovim が受け取った15通りのキー名と個数も一致した。
 - PowerShell の `[Console]::ReadKey()` で Ctrl+I と Tab、Ctrl+M と Enter、Ctrl+H と Ctrl+Backspace を区別できた。独立した矢印キーの Alt+←/→ は laztty が拡張キーの情報を保持し、PowerShell に届く。今回の WezTerm では Windows の入力レコードには現れたものの、この .NET API からは取得できなかった。Nushell と Neovim では両端末に届いた。
 - Nushell で文字列を入力している途中に Ctrl+Q → x で終了確認を開き、取り消して入力を続けた。未割り当ての Ctrl+Q → z はシェルに届かず、1 秒以上待ってからの x は通常の文字として保存された。最後に同じ操作で終了を選び、テストウィンドウが閉じた。
@@ -35,6 +36,7 @@ uv run --script tools/check_daily_windows.py --binary $binary
 uv run --script tools/check_edit_keys_windows.py --binary $binary
 uv run --script tools/check_zoom_windows.py --binary $binary
 uv run --script tools/check_search_windows.py --binary $binary
+uv run --script tools/check_scrollback_windows.py --binary $binary
 uv run --script tools/check_links_windows.py --binary $binary
 uv run --script tools/check_launcher_windows.py --binary $binary
 uv run --script tools/check_resize_windows.py --binary $binary
