@@ -1,0 +1,39 @@
+# Windows の端末描画
+
+laztty は DirectWrite でセルの文字を組版し、Direct2D で描画する。D3D11 の BGRA スワップチェーンを DirectComposition の Visual に接続した。Windows の Acrylic を文字の下に置けること、既存の Windows フォントと日本語フォールバックを使えることが採用理由。
+
+実際のスワップチェーンから取得したアダプターは NVIDIA GeForce RTX 4060（PCI `10de:2882`）。D3D11 ハードウェアデバイスの作成に成功し、DXGI のソフトウェアアダプターフラグは無効だった。端末のグリッドに描いた 24,293 件のピクセル検査、絵文字の例外、同じ試験を別の GPU で実行する手順を記録した。[GPU・グリフ検査](glyph-audit.md)
+
+セルの幅・高さを DPI ごとに物理ピクセルに丸め、全角文字には隣り合う 2 セルを割り当てる。半角のスラッシュとバックスラッシュは指定フォントの字形を使う。主要な罫線と Powerline の三角形はセルの辺まで直接描く。結合文字は基底文字と同じ DirectWrite レイアウトに入る。隣のセルにまたがる合字には対応していない。
+
+既定フォントは Cascadia Mono、サイズは 12 pt。フォントがない場合は Consolas、次いで Courier New を試す。`--font` と `--font-size` で変更できる。選んだフォントに私用領域の字形があればそれを使う。欠けている場合はインストール済みの Nerd Font を探す。半透明モードでは既定背景にだけ不透明度を適用し、ANSI で明示した背景・文字・カーソルを上に描く。
+
+## 実際の端末での確認
+
+リポジトリのルートから次を実行すると、Nushell が通常の標準出力に検査用の 5 行を書く。表示は 20 秒間保持される。
+
+```powershell
+cargo run --release -p laztty -- -- nu -n tools/check-glyphs.nu --hold
+wezterm --skip-config start --always-new-process -- nu -n tools/check-glyphs.nu --hold
+```
+
+Windows 上で両方のウィンドウを撮影し、`A日本語B` の直後の罫線・Powerline・`END`、順序を逆にした行、半角と全角を空白なしでつないだ行を確認した。日本語の前後とも最後の文字まで表示された。キーボード入力は別の経路を通る。初期実装では Nushell に UTF-8 を直接送ると入力中の罫線・Powerline が消え、ファイルに保存した引数からも欠落した。同じ ConPTY に Win32 のキーイベント形式で送ると元の文字列を保存できた。WezTerm も ConPTY の要求に応じてこの形式を使う。[WezTerm の入力エンコーディング](https://wezterm.org/config/key-encoding.html)
+
+## Direct2D と Sugarloaf の描画試験
+
+Windows x64 の Release ビルドを使用。96 DPI、9×19 px のセルを 120 列×36 行並べ、`A`、`/`、`\`、`─`、`日` を各行に 20 回繰り返した。各フレームは 3,600 字形。ウォームアップ 10 回の後、同じ画面を 100 回描き直した。2026-12-03 の単一ランの結果を示す。
+
+| 測定した区間 | p50 | p95 |
+| --- | ---: | ---: |
+| Direct2D の背景消去から EndDraw の復帰まで | 5.703 ms | 9.240 ms |
+| 同じフレームで垂直同期付き Present(1) が復帰するまで | 16.665 ms | 16.766 ms |
+| Sugarloaf 0.5.32 の CPU バッファ消去と文字の合成 | 1.543 ms | 1.914 ms |
+
+Direct2D は非表示の HWND に接続し、描画命令の投入を測った。GPU 処理は非同期で進む。Sugarloaf は Swash で Cascadia Mono と Yu Gothic の文字をラスタライズし、CPU グリッドのアトラスに登録した状態から、通常のメモリに合成した。Sugarloaf の GPU バックエンド、画面への転送、ウィンドウ合成はこの測定の対象外。表の値から両ホストの表示速度や入力遅延は比較できない。
+
+実ピクセルも検査した。Direct2D の読み戻しでは `/` と `\` の傾きが逆であり、`日` と Powerline の三角形にインクがあり、三角形がセルの端に達した。不透明度 0.4 の既定背景のアルファ値は約 102/255 で、同じ RGB を明示指定した隣の背景は 255/255。Sugarloaf の出力バッファでは最初の `A / \ ─ 日` の各領域に順に 61、45、47、27、90 個の非黒ピクセルがあった。
+
+```powershell
+cargo test --release -p laztty-render render_trial -- --ignored --nocapture
+cargo run --release --manifest-path crates/terminal-render/trials/sugarloaf/Cargo.toml
+```

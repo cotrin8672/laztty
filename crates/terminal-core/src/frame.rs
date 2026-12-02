@@ -1,0 +1,188 @@
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::term::{TermMode, cell::Flags, color::Colors};
+pub use alacritty_terminal::vte::ansi::Rgb;
+use alacritty_terminal::vte::ansi::{Color, CursorShape as VtShape, NamedColor};
+
+use super::Screen;
+
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub cols: u16,
+    pub rows: u16,
+    pub cells: Vec<Cell>,
+    pub cursor: Option<Cursor>,
+    pub title: String,
+    pub scroll_offset: usize,
+    pub default_fg: Rgb,
+    pub default_bg: Rgb,
+    pub modes: Modes,
+}
+
+#[derive(Clone, Debug)]
+pub struct Cell {
+    /// UTF-8 glyph and combining marks. An empty string occupies a blank cell.
+    pub text: String,
+    pub fg: Rgb,
+    pub bg: Rgb,
+    pub default_background: bool,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikeout: bool,
+    /// Lead cell for a two-column glyph.
+    pub wide: bool,
+    pub wide_spacer: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorShape {
+    Block,
+    Beam,
+    Underline,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Cursor {
+    pub col: u16,
+    pub row: u16,
+    pub shape: CursorShape,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Modes {
+    pub app_cursor: bool,
+    pub bracketed_paste: bool,
+    pub alternate_screen: bool,
+    pub focus_reporting: bool,
+    pub mouse_reporting: bool,
+}
+
+impl From<TermMode> for Modes {
+    fn from(m: TermMode) -> Self {
+        Self {
+            app_cursor: m.contains(TermMode::APP_CURSOR),
+            bracketed_paste: m.contains(TermMode::BRACKETED_PASTE),
+            alternate_screen: m.contains(TermMode::ALT_SCREEN),
+            focus_reporting: m.contains(TermMode::FOCUS_IN_OUT),
+            mouse_reporting: m.intersects(TermMode::MOUSE_MODE),
+        }
+    }
+}
+
+const ANSI: [u32; 16] = [
+    0x17191d, 0xcd5555, 0x75b66e, 0xd5b86b, 0x648dd4, 0xb080c7, 0x67b7bc, 0xc5c8cc, 0x737780,
+    0xf07878, 0x9ad794, 0xf5d78a, 0x92b6f2, 0xd8a6e4, 0x97dde0, 0xf3f4f6,
+];
+
+fn rgb(n: u32) -> Rgb {
+    Rgb {
+        r: (n >> 16) as u8,
+        g: (n >> 8) as u8,
+        b: n as u8,
+    }
+}
+
+pub(crate) fn palette(colors: &Colors, configured: &Colors, i: usize) -> Rgb {
+    if let Some(c) = colors[i].or(configured[i]) {
+        return c;
+    }
+    match i {
+        0..16 => rgb(ANSI[i]),
+        16..232 => {
+            let j = i - 16;
+            let v = [0, 95, 135, 175, 215, 255];
+            Rgb {
+                r: v[j / 36],
+                g: v[(j / 6) % 6],
+                b: v[j % 6],
+            }
+        }
+        232..=255 => {
+            let v = (8 + (i - 232) * 10) as u8;
+            Rgb { r: v, g: v, b: v }
+        }
+        257 => rgb(0x14161a),
+        259..=266 => palette(colors, configured, i - 259) * 0.66,
+        268 => palette(colors, configured, NamedColor::Foreground as usize) * 0.66,
+        _ => rgb(0xd8dbe1),
+    }
+}
+
+fn resolve(colors: &Colors, configured: &Colors, color: Color) -> Rgb {
+    match color {
+        Color::Named(n) => palette(colors, configured, n as usize),
+        Color::Indexed(i) => palette(colors, configured, i as usize),
+        Color::Spec(c) => c,
+    }
+}
+
+impl Screen {
+    pub(crate) fn frame(&self) -> Frame {
+        let content = self.term.renderable_content();
+        let rows = self.term.screen_lines() as u16;
+        let c = content.cursor;
+        let row = c.point.line.0 + content.display_offset as i32;
+        let cursor =
+            (c.shape != VtShape::Hidden && (0..i32::from(rows)).contains(&row)).then_some(Cursor {
+                row: row as u16,
+                col: c.point.column.0 as u16,
+                shape: match c.shape {
+                    VtShape::Beam => CursorShape::Beam,
+                    VtShape::Underline => CursorShape::Underline,
+                    _ => CursorShape::Block,
+                },
+            });
+        let colors = content.colors;
+        let cells = content
+            .display_iter
+            .map(|c| {
+                let flags = c.flags;
+                let mut fg = resolve(colors, &self.configured_colors, c.fg);
+                let mut bg = resolve(colors, &self.configured_colors, c.bg);
+                if flags.contains(Flags::DIM) {
+                    fg = fg * 0.66;
+                }
+                if flags.contains(Flags::INVERSE) {
+                    std::mem::swap(&mut fg, &mut bg);
+                }
+                let visible = !flags.contains(Flags::HIDDEN);
+                let mut text = String::new();
+                if visible && (c.c != ' ' || c.zerowidth().is_some_and(|s| !s.is_empty())) {
+                    text.push(c.c);
+                    if let Some(extra) = c.zerowidth() {
+                        text.extend(extra);
+                    }
+                }
+                let background = if flags.contains(Flags::INVERSE) {
+                    c.fg
+                } else {
+                    c.bg
+                };
+                Cell {
+                    text,
+                    fg,
+                    bg,
+                    default_background: background == Color::Named(NamedColor::Background),
+                    bold: flags.contains(Flags::BOLD),
+                    italic: flags.contains(Flags::ITALIC),
+                    underline: visible && flags.intersects(Flags::ALL_UNDERLINES),
+                    strikeout: visible && flags.contains(Flags::STRIKEOUT),
+                    wide: flags.contains(Flags::WIDE_CHAR),
+                    wide_spacer: flags
+                        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER),
+                }
+            })
+            .collect();
+        Frame {
+            cols: self.term.columns() as u16,
+            rows,
+            cells,
+            cursor,
+            title: self.title.clone(),
+            scroll_offset: content.display_offset,
+            default_fg: palette(colors, &self.configured_colors, 256),
+            default_bg: palette(colors, &self.configured_colors, 257),
+            modes: content.mode.into(),
+        }
+    }
+}

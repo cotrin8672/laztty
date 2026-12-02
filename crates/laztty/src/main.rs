@@ -1,0 +1,56 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod config;
+#[cfg(windows)]
+mod host;
+#[cfg(windows)]
+mod options;
+#[cfg(windows)]
+mod watch;
+
+#[cfg(windows)]
+fn main() -> std::process::ExitCode {
+    use std::process::ExitCode;
+    use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    let options = match options::Options::parse(std::env::args().skip(1)) {
+        Ok(Some(options)) => options,
+        Ok(None) => {
+            attach_cli(STD_OUTPUT_HANDLE);
+            println!("{}", options::HELP);
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => {
+            attach_cli(STD_ERROR_HANDLE);
+            eprintln!("laztty: {error:#}\nRun laztty --help for usage.");
+            return ExitCode::from(2);
+        }
+    };
+    match host::run(options) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            host::show_error(&format!("{error:#}"));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(windows)]
+fn attach_cli(stream: u32) {
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle},
+    };
+    unsafe {
+        let handle = GetStdHandle(stream);
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn main() -> std::process::ExitCode {
+    eprintln!("laztty requires a Windows desktop session.");
+    std::process::ExitCode::FAILURE
+}

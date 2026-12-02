@@ -1,0 +1,575 @@
+//! A shell attached to a native pseudoterminal and an Alacritty VT grid.
+mod frame;
+mod graphemes;
+mod input;
+
+pub use frame::*;
+pub use input::{Key, Modifiers, MouseButton, MouseEvent};
+
+use alacritty_terminal::Term;
+use alacritty_terminal::event::{Event, EventListener, WindowSize};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::term::{Config, Osc52};
+use alacritty_terminal::vte::ansi::Processor;
+use anyhow::{Context, Result, anyhow, ensure};
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use std::io::{ErrorKind, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::Instant;
+
+#[derive(Clone, Copy)]
+struct Size {
+    cols: u16,
+    rows: u16,
+}
+impl Size {
+    fn new(cols: u16, rows: u16) -> Result<Self> {
+        ensure!(
+            (2..=32767).contains(&cols) && (1..=32767).contains(&rows),
+            "invalid terminal dimensions {cols}x{rows}"
+        );
+        Ok(Self { cols, rows })
+    }
+    fn pty(self) -> PtySize {
+        PtySize {
+            cols: self.cols,
+            rows: self.rows,
+            pixel_width: 0,
+            pixel_height: 0,
+        }
+    }
+}
+impl Dimensions for Size {
+    fn columns(&self) -> usize {
+        self.cols.into()
+    }
+    fn screen_lines(&self) -> usize {
+        self.rows.into()
+    }
+    fn total_lines(&self) -> usize {
+        self.rows.into()
+    }
+}
+
+#[derive(Clone, Default)]
+struct Events(Arc<Mutex<Vec<Event>>>);
+impl EventListener for Events {
+    fn send_event(&self, event: Event) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+struct Screen {
+    configured_colors: alacritty_terminal::term::color::Colors,
+    win32_input: bool,
+    join_previous: bool,
+    cluster: String,
+    term: Term<Events>,
+    events: Events,
+    title: String,
+}
+impl Screen {
+    fn new(size: Size) -> Self {
+        let events = Events::default();
+        let config = Config {
+            osc52: Osc52::Disabled,
+            ..Default::default()
+        };
+        Self {
+            term: Term::new(config, &size, events.clone()),
+            configured_colors: Default::default(),
+            win32_input: false,
+            join_previous: false,
+            cluster: String::new(),
+            events,
+            title: String::new(),
+        }
+    }
+    fn handle_events(&mut self, writer: &mpsc::Sender<Vec<u8>>) {
+        for event in self.events.0.lock().unwrap().drain(..) {
+            let reply = match event {
+                Event::Title(title) => {
+                    self.title = title;
+                    continue;
+                }
+                Event::ResetTitle => {
+                    self.title.clear();
+                    continue;
+                }
+                Event::PtyWrite(text) => text,
+                Event::ColorRequest(i, make) => make(frame::palette(
+                    self.term.colors(),
+                    &self.configured_colors,
+                    i,
+                )),
+                Event::TextAreaSizeRequest(make) => make(WindowSize {
+                    num_cols: self.term.columns() as u16,
+                    num_lines: self.term.screen_lines() as u16,
+                    cell_width: 0,
+                    cell_height: 0,
+                }),
+                _ => continue,
+            };
+            let _ = writer.send(reply.into_bytes());
+        }
+    }
+}
+
+struct Shared {
+    screen: Mutex<Screen>,
+    wake: Box<dyn Fn() + Send + Sync>,
+    pending: AtomicBool,
+    ended: AtomicBool,
+}
+impl Shared {
+    fn dirty(&self) {
+        if !self.pending.swap(true, Ordering::AcqRel) {
+            (self.wake)();
+        }
+    }
+}
+
+type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
+pub struct TerminalSession {
+    shared: Arc<Shared>,
+    master: Master,
+    writer: mpsc::Sender<Vec<u8>>,
+    killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorOutput {
+    #[default]
+    Auto,
+    Always,
+    Never,
+}
+
+impl TerminalSession {
+    pub fn spawn(
+        argv: Vec<String>,
+        cols: u16,
+        rows: u16,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self> {
+        Self::spawn_with_color(argv, cols, rows, ColorOutput::Auto, wake)
+    }
+
+    pub fn spawn_with_color(
+        argv: Vec<String>,
+        cols: u16,
+        rows: u16,
+        color_output: ColorOutput,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let (program, args) = argv.split_first().context("missing shell executable")?;
+        let size = Size::new(cols, rows)?;
+        let pair = native_pty_system()
+            .openpty(size.pty())
+            .context("open pseudoterminal")?;
+        let mut reader = pair.master.try_clone_reader()?;
+        let mut output = pair.master.take_writer()?;
+        let mut command = CommandBuilder::new(program);
+        command.args(args);
+        let dumb_launcher = command
+            .get_env("TERM")
+            .is_some_and(|term| term.eq_ignore_ascii_case("dumb"));
+        match color_output {
+            ColorOutput::Always => command.env_remove("NO_COLOR"),
+            ColorOutput::Auto if dumb_launcher => command.env_remove("NO_COLOR"),
+            ColorOutput::Never => command.env("NO_COLOR", "1"),
+            ColorOutput::Auto => (),
+        }
+        command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
+        command.cwd(std::env::current_dir()?);
+        let mut child = pair
+            .slave
+            .spawn_command(command)
+            .with_context(|| format!("launch {program}"))?;
+        drop(pair.slave);
+        let killer = Mutex::new(Some(child.clone_killer()));
+        let master = Arc::new(Mutex::new(Some(pair.master)));
+        let shared = Arc::new(Shared {
+            screen: Mutex::new(Screen::new(size)),
+            wake: Box::new(wake),
+            pending: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
+        });
+        let (writer, writes) = mpsc::channel::<Vec<u8>>();
+        thread::spawn(move || {
+            for bytes in writes {
+                if output
+                    .write_all(&bytes)
+                    .and_then(|_| output.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        // Bound unread output to two chunks while the user is painting or resizing.
+        let (reads, input) = mpsc::sync_channel(2);
+        thread::spawn(move || {
+            let mut buf = [0u8; 16384];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if reads.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+        let parser_shared = shared.clone();
+        let replies = writer.clone();
+        thread::spawn(move || parse_output(input, parser_shared, replies));
+        let child_master = master.clone();
+        thread::spawn(move || {
+            let _ = child.wait();
+            // Closing ConPTY flushes its final output and unblocks the reader.
+            let finished = child_master.lock().unwrap().take();
+            drop(finished);
+        });
+        Ok(Self {
+            shared,
+            master,
+            writer,
+            killer,
+        })
+    }
+
+    pub fn snapshot(&self) -> Frame {
+        self.shared.pending.store(false, Ordering::Release);
+        self.shared.screen.lock().unwrap().frame()
+    }
+    pub fn set_default_colors(&self, foreground: Option<Rgb>, background: Option<Rgb>) {
+        let mut screen = self.shared.screen.lock().unwrap();
+        screen.configured_colors[256] = foreground;
+        screen.configured_colors[257] = background;
+        drop(screen);
+        self.shared.dirty();
+    }
+    pub fn set_ansi_palette(&self, palette: [Option<Rgb>; 16]) {
+        let mut screen = self.shared.screen.lock().unwrap();
+        for (index, color) in palette.into_iter().enumerate() {
+            screen.configured_colors[index] = color;
+        }
+        drop(screen);
+        self.shared.dirty();
+    }
+    pub fn modes(&self) -> Modes {
+        (*self.shared.screen.lock().unwrap().term.mode()).into()
+    }
+    pub fn write(&self, bytes: &[u8]) -> Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.scroll_to_bottom();
+        self.writer
+            .send(bytes.to_vec())
+            .map_err(|_| anyhow!("terminal input closed"))
+    }
+    pub fn key(&self, key: Key, mods: Modifiers) -> Result<()> {
+        let screen = self.shared.screen.lock().unwrap();
+        let mode = *screen.term.mode();
+        let win32 = screen.win32_input;
+        drop(screen);
+        if win32 {
+            self.write(&input::win32_key(key, mods))
+        } else {
+            self.write(&input::key_bytes(key, mods, Modes::from(mode).app_cursor))
+        }
+    }
+    pub fn text(&self, text: &str) -> Result<()> {
+        if text.is_ascii() {
+            return self.write(text.as_bytes());
+        }
+        let win32 = self.shared.screen.lock().unwrap().win32_input;
+        self.write(&input::text_bytes(text, win32))
+    }
+    pub fn paste(&self, text: &str) -> Result<()> {
+        let screen = self.shared.screen.lock().unwrap();
+        let bracketed = Modes::from(*screen.term.mode()).bracketed_paste;
+        let win32 = screen.win32_input;
+        drop(screen);
+        self.write(&input::paste_bytes(text, bracketed, win32))
+    }
+    pub fn mouse(&self, event: MouseEvent, col: u16, row: u16, mods: Modifiers) -> Result<()> {
+        let mode = *self.shared.screen.lock().unwrap().term.mode();
+        self.write(&input::mouse_bytes(event, col, row, mods, mode))
+    }
+    pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+        let size = Size::new(cols, rows)?;
+        let master = self.master.lock().unwrap();
+        let mut screen = self.shared.screen.lock().unwrap();
+        if screen.term.columns() == size.columns()
+            && screen.term.screen_lines() == size.screen_lines()
+        {
+            return Ok(());
+        }
+        let pty = master.as_ref().context("terminal closed")?;
+        let previous = Size {
+            cols: screen.term.columns() as u16,
+            rows: screen.term.screen_lines() as u16,
+        };
+        screen.join_previous = false;
+        screen.term.resize(size);
+        drop(screen);
+        // ResizePseudoConsole can wait for the output pipe. Keep the parser
+        // free to drain it, including while the foreground program is flooding it.
+        if let Err(error) = pty.resize(size.pty()) {
+            self.shared.screen.lock().unwrap().term.resize(previous);
+            return Err(error);
+        }
+        drop(master);
+        self.shared.dirty();
+        Ok(())
+    }
+    pub fn scroll(&self, lines: i32) {
+        self.set_scroll(Scroll::Delta(lines));
+    }
+    pub fn scroll_to_bottom(&self) {
+        self.set_scroll(Scroll::Bottom);
+    }
+    fn set_scroll(&self, action: Scroll) {
+        let mut screen = self.shared.screen.lock().unwrap();
+        let old = screen.term.grid().display_offset();
+        if matches!(action, Scroll::Bottom) && old == 0 {
+            return;
+        }
+        screen.term.scroll_display(action);
+        let changed = screen.term.grid().display_offset() != old;
+        drop(screen);
+        if changed {
+            self.shared.dirty();
+        }
+    }
+    pub fn exited(&self) -> bool {
+        self.shared.ended.load(Ordering::Acquire)
+    }
+    pub fn shutdown(&self) {
+        if let Some(mut killer) = self.killer.lock().unwrap().take()
+            && !self.exited()
+        {
+            let _ = killer.kill();
+        }
+    }
+}
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn parse_output(
+    input: mpsc::Receiver<Vec<u8>>,
+    shared: Arc<Shared>,
+    replies: mpsc::Sender<Vec<u8>>,
+) {
+    let mut parser: Processor = Processor::new();
+    loop {
+        let data = match parser.sync_timeout().sync_timeout() {
+            Some(deadline) => {
+                match input.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    Ok(data) => Some(data),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            None => match input.recv() {
+                Ok(data) => Some(data),
+                Err(_) => break,
+            },
+        };
+        let mut screen = shared.screen.lock().unwrap();
+        let changed = if let Some(data) = data {
+            parser.advance(&mut *screen, &data);
+            parser.sync_bytes_count() < data.len()
+        } else {
+            parser.stop_sync(&mut *screen);
+            true
+        };
+        screen.handle_events(&replies);
+        drop(screen);
+        if changed {
+            shared.dirty();
+        }
+    }
+    let mut screen = shared.screen.lock().unwrap();
+    parser.stop_sync(&mut *screen);
+    screen.handle_events(&replies);
+    drop(screen);
+    shared.ended.store(true, Ordering::Release);
+    (shared.wake)();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vt_grid_styles_history_and_replies() {
+        let mut screen = Screen::new(Size::new(10, 3).unwrap());
+        let mut parser: Processor = Processor::new();
+        let (tx, rx) = mpsc::channel();
+        parser.advance(&mut screen, b"\x1b]2;test title\x07\x1b[1;3;4;38;2;1;2;3m");
+        for slice in "日e\u{301}".as_bytes().chunks(2) {
+            parser.advance(&mut screen, slice);
+        }
+        parser.advance(&mut screen, b"\x1b[7mX\x1b[6n\x1b[0;4;8;9mY");
+        screen.handle_events(&tx);
+        let frame = screen.frame();
+        assert_eq!(frame.title, "test title");
+        let first = &frame.cells[0];
+        assert_eq!(first.text, "日");
+        assert_eq!(first.fg, Rgb { r: 1, g: 2, b: 3 });
+        assert!(first.bold && first.italic && first.underline && first.default_background);
+        assert!(frame.cells[1].wide_spacer);
+        assert_eq!(frame.cells[2].text, "e\u{301}");
+        assert_eq!(frame.cells[3].bg, first.fg);
+        assert!(!frame.cells[3].default_background);
+        let concealed = &frame.cells[4];
+        assert!(concealed.text.is_empty());
+        assert!(!concealed.underline && !concealed.strikeout && concealed.default_background);
+        assert_eq!(rx.try_recv().unwrap(), b"\x1b[1;5R");
+        parser.advance(&mut screen, b"\x1b[?1049h\x1b[?2004hALT");
+        assert!(screen.frame().modes.alternate_screen && screen.frame().modes.bracketed_paste);
+        parser.advance(&mut screen, b"\x1b[?1049l\r\n1\r\n2\r\n3\r\n4");
+        screen.term.scroll_display(Scroll::Top);
+        let frame = screen.frame();
+        assert!(frame.scroll_offset > 0);
+        assert_eq!(frame.cells[0].text, "日");
+    }
+
+    #[test]
+    fn configured_colors_serve_as_defaults_beneath_osc_overrides() {
+        let mut screen = Screen::new(Size::new(10, 3).unwrap());
+        let mut parser: Processor = Processor::new();
+        let coral = Rgb {
+            r: 230,
+            g: 80,
+            b: 70,
+        };
+        let background = Rgb {
+            r: 20,
+            g: 30,
+            b: 40,
+        };
+        screen.configured_colors[257] = Some(background);
+        screen.configured_colors[1] = Some(coral);
+        parser.advance(&mut screen, b"\x1b[31mA\x1b[38;2;1;2;3mB");
+        let frame = screen.frame();
+        assert_eq!(frame.cells[0].fg, coral);
+        assert_eq!(frame.cells[0].bg, background);
+        assert_eq!(frame.cells[1].fg, Rgb { r: 1, g: 2, b: 3 });
+        parser.advance(&mut screen, b"\x1b]4;1;#abcdef\x07");
+        assert_eq!(
+            screen.frame().cells[0].fg,
+            Rgb {
+                r: 0xab,
+                g: 0xcd,
+                b: 0xef
+            }
+        );
+        parser.advance(&mut screen, b"\x1b]104;1\x07");
+        assert_eq!(screen.frame().cells[0].fg, coral);
+    }
+
+    #[test]
+    fn extended_graphemes_use_terminal_columns_across_pty_reads() {
+        let cases = [
+            ("e\u{301}", 1),
+            ("𠮷", 2),
+            ("🙂", 2),
+            ("👨‍👩‍👧‍👦", 2),
+            ("👩🏽‍💻", 2),
+            ("👍🏽", 2),
+            ("🇯🇵", 2),
+            ("☀️", 2),
+            ("♥︎", 1),
+            ("1️⃣", 2),
+            ("ｶ", 1),
+            ("カ", 2),
+            ("Ａ", 2),
+        ];
+        for (grapheme, width) in cases {
+            let mut screen = Screen::new(Size::new(10, 3).unwrap());
+            let mut parser: Processor = Processor::new();
+            let (tx, rx) = mpsc::channel();
+            for byte in grapheme.as_bytes() {
+                parser.advance(&mut screen, &[*byte]);
+            }
+            parser.advance(&mut screen, b"X\x1b[6n");
+            screen.handle_events(&tx);
+            let frame = screen.frame();
+            assert_eq!(frame.cells[0].text, grapheme, "{grapheme:?}");
+            assert_eq!(frame.cells[0].wide, width == 2, "{grapheme:?}");
+            assert_eq!(frame.cells[1].wide_spacer, width == 2, "{grapheme:?}");
+            assert_eq!(frame.cells[width].text, "X", "{grapheme:?}");
+            assert_eq!(
+                rx.recv().unwrap(),
+                format!("\x1b[1;{}R", width + 2).as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn wide_grapheme_promoted_at_right_edge_wraps_as_one_cell_pair() {
+        let mut screen = Screen::new(Size::new(5, 3).unwrap());
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut screen, "abcd☀".as_bytes());
+        parser.advance(&mut screen, "️!".as_bytes());
+        let frame = screen.frame();
+        assert!(frame.cells[4].wide_spacer);
+        assert_eq!(frame.cells[5].text, "☀️");
+        assert!(frame.cells[6].wide_spacer);
+        assert_eq!(frame.cells[7].text, "!");
+        assert_eq!(frame.cursor.unwrap().row, 1);
+    }
+
+    #[test]
+    fn input_respects_negotiated_modes() {
+        let mut mode = Screen::new(Size::new(10, 3).unwrap());
+        let mut parser: Processor = Processor::new();
+        for chunk in b"\x1b[?1004;9001h".chunks(2) {
+            parser.advance(&mut mode, chunk);
+        }
+        assert!(mode.win32_input);
+        parser.advance(&mut mode, b"\x1b[?9001l");
+        assert!(!mode.win32_input);
+        parser.advance(&mut mode, b"\x1b[?9001h\x1bc");
+        assert!(!mode.win32_input);
+        use alacritty_terminal::term::TermMode;
+        let plain = Modifiers::default();
+        assert_eq!(input::key_bytes(Key::Up, plain, true), b"\x1bOA");
+        assert_eq!(
+            input::key_bytes(
+                Key::Left,
+                Modifiers {
+                    ctrl: true,
+                    ..plain
+                },
+                false
+            ),
+            b"\x1b[1;5D"
+        );
+        assert_eq!(input::paste_bytes("a\r\nb", false, false), b"a\rb");
+        assert_eq!(
+            input::paste_bytes("a\x1b[201~b", true, false),
+            b"\x1b[200~a[201~b\x1b[201~"
+        );
+        let report = TermMode::MOUSE_DRAG | TermMode::SGR_MOUSE;
+        assert_eq!(
+            input::mouse_bytes(MouseEvent::Release(MouseButton::Left), 4, 2, plain, report),
+            b"\x1b[<0;5;3m"
+        );
+        assert!(input::mouse_bytes(MouseEvent::Move(None), 4, 2, plain, report).is_empty());
+    }
+}

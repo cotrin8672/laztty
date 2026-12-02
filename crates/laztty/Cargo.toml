@@ -1,0 +1,29 @@
+[package]
+name = "laztty"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+anyhow = "1"
+mlua = { version = "0.12", features = ["lua54", "vendored", "serde", "error-send"] }
+serde = { version = "1", features = ["derive"] }
+laztty-core = { path = "../terminal-core" }
+laztty-render = { path = "../terminal-render" }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+    "Win32_System_Console",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

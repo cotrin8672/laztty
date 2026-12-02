@@ -1,0 +1,450 @@
+//! Desktop-only readback audit. Each sample has blank cells on all four sides.
+use super::*;
+use crate::trial::fixture;
+use std::{collections::BTreeMap, ffi::c_void};
+use unicode_general_category::{GeneralCategory as G, get_general_category};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use windows::{
+    Win32::UI::WindowsAndMessaging::*,
+    core::{BOOL, IUnknown, Interface, Ref, implement, w},
+};
+
+// Observe the exact glyph IDs used by the cell's DirectWrite layout after
+// shaping and fallback. A cmap lookup alone cannot detect fallback .notdef.
+#[derive(Default)]
+struct Runs {
+    count: u32,
+    missing: u32,
+    faces: Option<Vec<String>>,
+}
+
+#[implement(IDWriteTextRenderer)]
+struct Trace;
+
+impl IDWritePixelSnapping_Impl for Trace_Impl {
+    fn IsPixelSnappingDisabled(&self, _: *const c_void) -> Result<BOOL> {
+        Ok(true.into())
+    }
+    fn GetCurrentTransform(&self, _: *const c_void, m: *mut DWRITE_MATRIX) -> Result<()> {
+        unsafe {
+            *m = DWRITE_MATRIX {
+                m11: 1.,
+                m22: 1.,
+                ..Default::default()
+            }
+        };
+        Ok(())
+    }
+    fn GetPixelsPerDip(&self, _: *const c_void) -> Result<f32> {
+        Ok(1.)
+    }
+}
+
+impl IDWriteTextRenderer_Impl for Trace_Impl {
+    fn DrawGlyphRun(
+        &self,
+        ctx: *const c_void,
+        _: f32,
+        _: f32,
+        _: DWRITE_MEASURING_MODE,
+        run: *const DWRITE_GLYPH_RUN,
+        _: *const DWRITE_GLYPH_RUN_DESCRIPTION,
+        _: Ref<IUnknown>,
+    ) -> Result<()> {
+        unsafe {
+            let result = &mut *ctx.cast_mut().cast::<Runs>();
+            let run = &*run;
+            if run.glyphCount > 0 {
+                let indices = std::slice::from_raw_parts(run.glyphIndices, run.glyphCount as usize);
+                result.count += run.glyphCount;
+                result.missing += indices.iter().filter(|&&id| id == 0).count() as u32;
+                if let Some(faces) = &mut result.faces
+                    && let Some(face) = run.fontFace.as_ref()
+                {
+                    let face: IDWriteFontFace3 = face.cast()?;
+                    let names = face.GetFamilyNames()?;
+                    let mut units = vec![0; names.GetStringLength(0)? as usize + 1];
+                    names.GetString(0, &mut units)?;
+                    faces.push(String::from_utf16_lossy(&units[..units.len() - 1]));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn DrawUnderline(
+        &self,
+        _: *const c_void,
+        _: f32,
+        _: f32,
+        _: *const DWRITE_UNDERLINE,
+        _: Ref<IUnknown>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn DrawStrikethrough(
+        &self,
+        _: *const c_void,
+        _: f32,
+        _: f32,
+        _: *const DWRITE_STRIKETHROUGH,
+        _: Ref<IUnknown>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn DrawInlineObject(
+        &self,
+        _: *const c_void,
+        _: f32,
+        _: f32,
+        _: Ref<IDWriteInlineObject>,
+        _: BOOL,
+        _: BOOL,
+        _: Ref<IUnknown>,
+    ) -> Result<()> {
+        Ok(())
+    }
+}
+
+struct Case {
+    label: String,
+    text: String,
+    span: usize,
+    blank: bool,
+    mark: bool,
+}
+impl Case {
+    fn sample(s: &str) -> Self {
+        Self {
+            label: s
+                .chars()
+                .map(|c| format!("{:X}", c as u32))
+                .collect::<Vec<_>>()
+                .join("+"),
+            text: s.into(),
+            span: s.width().clamp(1, 2),
+            blank: false,
+            mark: false,
+        }
+    }
+}
+
+fn inventory(font: &Font) -> Result<Vec<Case>> {
+    unsafe {
+        let face: IDWriteFontFace1 = font.primary.CreateFontFace()?.cast()?;
+        let mut count = 0;
+        let _ = face.GetUnicodeRanges(None, &mut count);
+        assert!(count > 0);
+        let mut ranges = vec![DWRITE_UNICODE_RANGE::default(); count as usize];
+        face.GetUnicodeRanges(Some(&mut ranges), &mut count)?;
+        let mut cases = Vec::new();
+        let mut counts = BTreeMap::new();
+        for r in ranges {
+            for cp in r.first..=r.last {
+                let Some(c) = char::from_u32(cp) else {
+                    continue;
+                };
+                let mut id = 0;
+                face.GetGlyphIndices(&cp, 1, &mut id)?;
+                if id == 0 {
+                    continue;
+                }
+                *counts.entry("mapped").or_insert(0) += 1;
+                let category = get_general_category(c);
+                if matches!(
+                    category,
+                    G::Control
+                        | G::Format
+                        | G::Unassigned
+                        | G::LineSeparator
+                        | G::ParagraphSeparator
+                ) {
+                    *counts.entry("control/format/unassigned").or_insert(0) += 1;
+                    continue;
+                }
+                // Variation selectors change the preceding glyph. Exercise emoji VS16 in the sequence suite.
+                if matches!(cp,0xfe00..=0xfe0f|0xe0100..=0xe01ef) {
+                    *counts.entry("variation selector").or_insert(0) += 1;
+                    continue;
+                }
+                let mut metrics = DWRITE_GLYPH_METRICS::default();
+                face.GetDesignGlyphMetrics(&id, 1, &mut metrics, false)?;
+                let blank = metrics.advanceWidth as i64
+                    - i64::from(metrics.leftSideBearing)
+                    - i64::from(metrics.rightSideBearing)
+                    <= 0
+                    || metrics.advanceHeight as i64
+                        - i64::from(metrics.topSideBearing)
+                        - i64::from(metrics.bottomSideBearing)
+                        <= 0;
+                let mark = matches!(category, G::NonspacingMark | G::EnclosingMark);
+                *counts
+                    .entry(if blank { "no design ink" } else { "design ink" })
+                    .or_insert(0) += 1;
+                if mark {
+                    *counts.entry("combining with base").or_insert(0) += 1
+                }
+                cases.push(Case {
+                    label: format!("{cp:X}"),
+                    text: if mark { format!("x{c}") } else { c.to_string() },
+                    span: c.width().unwrap_or(1).clamp(1, 2),
+                    blank,
+                    mark,
+                });
+            }
+        }
+        println!("inventory {counts:?}");
+        Ok(cases)
+    }
+}
+
+// One 4×3-cell slot holds a one- or two-cell cluster and at least one cell of
+// padding on every side. Count alpha from a transparent, unoccluded backbuffer.
+const TILE_COLS: usize = 24;
+const TILE_ROWS: usize = 12;
+const STRIDE: usize = TILE_COLS * 4;
+
+fn read_pixels(renderer: &Renderer) -> Result<Vec<[u8; 4]>> {
+    unsafe {
+        let dc = &renderer.surface.target;
+        let source: ID2D1Bitmap1 = dc.GetTarget()?.cast()?;
+        let bitmap = dc.CreateBitmap(
+            renderer.size,
+            None,
+            0,
+            &D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: source.GetPixelFormat(),
+                dpiX: 96.,
+                dpiY: 96.,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                ..Default::default()
+            },
+        )?;
+        bitmap.CopyFromBitmap(None, &source, None)?;
+        let map = bitmap.Map(D2D1_MAP_OPTIONS_READ)?;
+        let mut pixels = Vec::with_capacity((renderer.size.width * renderer.size.height) as usize);
+        for y in 0..renderer.size.height {
+            let row = std::slice::from_raw_parts(
+                map.bits.add((map.pitch * y) as usize),
+                renderer.size.width as usize * 4,
+            );
+            pixels.extend_from_slice(row.as_chunks::<4>().0);
+        }
+        bitmap.Unmap()?;
+        Ok(pixels)
+    }
+}
+
+fn scan(
+    renderer: &mut Renderer,
+    cases: &[Case],
+    bold: bool,
+    italic: bool,
+    verbose: bool,
+) -> Result<()> {
+    let trace: IDWriteTextRenderer = Trace.into();
+    let (w, h) = renderer.cell_size();
+    renderer.resize(
+        w * STRIDE as u32,
+        h * (TILE_ROWS as u32 * 3),
+        renderer.font.dpi,
+    )?;
+    let mut frame = fixture();
+    let mut blank = frame.cells[0].clone();
+    blank.text.clear();
+    blank.bold = bold;
+    blank.italic = italic;
+    frame.cols = STRIDE as u16;
+    frame.rows = (TILE_ROWS * 3) as u16;
+    frame.cells = vec![blank.clone(); frame.cols as usize * frame.rows as usize];
+    let mut report = BTreeMap::<&str, Vec<String>>::new();
+    frame.cells[STRIDE + 1].text = "x".into();
+    renderer.draw_cells(&frame)?;
+    let base = read_pixels(renderer)?;
+    for batch in cases.chunks(TILE_ROWS * TILE_COLS) {
+        frame.cells.fill(blank.clone());
+        for (i, c) in batch.iter().enumerate() {
+            let col = i % TILE_COLS * 4 + 1;
+            let row = i / TILE_COLS * 3 + 1;
+            frame.cells[row * STRIDE + col].text.clone_from(&c.text);
+            frame.cells[row * STRIDE + col].wide = c.span == 2;
+            if c.span == 2 {
+                frame.cells[row * STRIDE + col + 1].wide_spacer = true;
+            }
+        }
+        renderer.draw_cells(&frame)?;
+        let production = read_pixels(renderer)?;
+        renderer.draw_cells_with_options(&frame, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT)?;
+        let reference = read_pixels(renderer)?;
+        for (i, c) in batch.iter().enumerate() {
+            let tile_x = (i % TILE_COLS * 4) as u32 * w;
+            let tile_y = (i / TILE_COLS * 3) as u32 * h;
+            let mut ink = 0;
+            let mut lost = 0u32;
+            let mut max_lost = 0;
+            let mut total = 0u32;
+            let mut changed = false;
+            let mut colored = 0u32;
+            let mut weighted_x = [0u64; 2];
+            let mut weights = [0u64; 2];
+            for y in 0..3 * h {
+                let start = ((tile_y + y) * renderer.size.width + tile_x) as usize;
+                for x in 0..4 * w {
+                    let j = start + x as usize;
+                    let [blue, green, red, a] = production[j];
+                    let b = reference[j][3];
+                    changed |= a != base[(y * renderer.size.width + x) as usize][3];
+                    colored += u32::from(blue != green || green != red);
+                    let half = usize::from(y >= h + h / 2);
+                    weighted_x[half] += u64::from(a) * u64::from(x);
+                    weights[half] += u64::from(a);
+                    ink += u32::from(a > 0);
+                    total += u32::from(b);
+                    let loss = b.saturating_sub(a);
+                    lost += u32::from(loss);
+                    max_lost = max_lost.max(loss);
+                }
+            }
+            let mut runs = Runs {
+                faces: verbose.then(Vec::new),
+                ..Default::default()
+            };
+            let layout = renderer.font.layout(&c.text, bold, italic, c.span)?;
+            unsafe {
+                layout
+                    .layout
+                    .Draw(Some((&raw mut runs).cast()), &trace, 0., 0.)?
+            };
+            if !c.blank && ink == 0 {
+                report.entry("empty").or_default().push(c.label.clone())
+            }
+            if runs.missing > 0 {
+                report
+                    .entry("layout .notdef")
+                    .or_default()
+                    .push(c.label.clone())
+            }
+            if c.mark && !c.blank && !changed {
+                report
+                    .entry("unchanged base")
+                    .or_default()
+                    .push(c.label.clone());
+            }
+            if matches!(c.text.as_str(), "/" | "\\") {
+                assert_eq!(
+                    weighted_x[0] * weights[1] > weighted_x[1] * weights[0],
+                    c.text == "/",
+                    "diagonal {}",
+                    c.label
+                );
+            }
+            if lost > 0 {
+                report.entry("any crop").or_default().push(c.label.clone())
+            }
+            if lost * 100 > total * 5 && max_lost >= 32 {
+                report
+                    .entry("crop >5% and peak >=32")
+                    .or_default()
+                    .push(c.label.clone())
+            }
+            if verbose {
+                println!(
+                    "{} cells={} glyphs={} missing={} ink={} color={} crop={:.1}% faces={:?}",
+                    c.label,
+                    c.span,
+                    runs.count,
+                    runs.missing,
+                    ink,
+                    colored,
+                    100. * lost as f64 / total.max(1) as f64,
+                    runs.faces
+                );
+            }
+        }
+    }
+    for (key, ids) in &report {
+        println!(
+            "{key}: {} [{}]",
+            ids.len(),
+            ids.iter().take(24).cloned().collect::<Vec<_>>().join(" ")
+        );
+    }
+    for regression in ["empty", "layout .notdef", "unchanged base", "any crop"] {
+        assert!(
+            !report.contains_key(regression),
+            "glyph audit found {regression}"
+        );
+    }
+    println!("tested {} slots, bold={bold} italic={italic}", cases.len());
+    Ok(())
+}
+
+#[test]
+#[ignore = "exhaustive hardware readback; requires both installed audit fonts"]
+fn glyph_audit() -> Result<()> {
+    unsafe {
+        let hwnd = CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP,
+            w!("STATIC"),
+            w!("laztty glyph audit"),
+            WS_POPUP,
+            0,
+            0,
+            960,
+            720,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        let mut renderer = Renderer::new(hwnd.0 as isize, 96, 0., None, 12.)?;
+        println!("{}", renderer.adapter_info()?);
+        for (family, points) in [("Cascadia Mono", 12.), ("UDEV Gothic 35NFLG", 11.)] {
+            renderer.reconfigure(96, 0., Some(family), points)?;
+            let names = renderer.font.primary.GetFontFamily()?.GetFamilyNames()?;
+            let mut units = vec![0; names.GetStringLength(0)? as usize + 1];
+            names.GetString(0, &mut units)?;
+            let actual = String::from_utf16_lossy(&units[..units.len() - 1]);
+            assert_eq!(actual, family, "install requested face before auditing it");
+            println!("FONT {actual} {points}pt {:?}", renderer.cell_size());
+            let cases = inventory(&renderer.font)?;
+            scan(&mut renderer, &cases, false, false, false)?;
+            let samples = [
+                "/",
+                "\\",
+                "日",
+                "語",
+                "𠮷",
+                "한",
+                "ە",
+                "x\u{301}",
+                "か\u{3099}",
+                "🙂",
+                "👩‍💻",
+                "👩🏽‍💻",
+                "👍🏽",
+                "👨‍👩‍👧‍👦",
+                "1️⃣",
+                "☀️",
+                "♥︎",
+                "❤️",
+                "🇯🇵",
+                "\u{e0b0}",
+                "\u{f120}",
+                "\u{f0002}",
+                "─",
+                "╋",
+            ]
+            .map(Case::sample);
+            for dpi in [96, 144] {
+                renderer.reconfigure(dpi, 0., Some(family), points)?;
+                for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+                    println!("representative {family} dpi={dpi}");
+                    scan(&mut renderer, &samples, bold, italic, true)?;
+                }
+            }
+        }
+        drop(renderer);
+        DestroyWindow(hwnd)?;
+    }
+    Ok(())
+}

@@ -1,0 +1,12 @@
+# This evaluation builds independently of the terminal's dependency tree.
+[workspace]
+
+[package]
+name = "laztty-sugarloaf-trial"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+bytemuck = "1"
+sugarloaf = "=0.5.32"

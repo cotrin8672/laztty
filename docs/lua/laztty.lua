@@ -1,0 +1,54 @@
+---@meta laztty
+
+---@class LazttyAction
+---@class LazttyKeyBinding
+---@field key string
+---@field mods? string
+---@field action LazttyAction
+
+---@class LazttyColors
+---@field foreground? string # #RRGGBB
+---@field background? string
+---@field ansi? string[] # Eight regular ANSI colors
+---@field brights? string[] # Eight bright ANSI colors
+
+---@class LazttyConfig
+---@field default_prog? string[]
+---@field color_output? 'auto'|'always'|'never'
+---@field font? string
+---@field font_size? number
+---@field window_decorations? 'RESIZE'|'TITLE | RESIZE'|'FULL'
+---@field window_background_opacity? number
+---@field win32_system_backdrop? 'Acrylic'|'Disable'
+---@field colors? LazttyColors
+---@field keys? LazttyKeyBinding[]
+
+---@class LazttyActions
+---@field CopyTo fun(target:'Clipboard'):LazttyAction
+---@field PasteFrom fun(target:'Clipboard'):LazttyAction
+---@field ScrollByPage fun(pages:integer):LazttyAction
+---@field ScrollByLine fun(lines:integer):LazttyAction
+---@field SendString fun(text:string):LazttyAction
+---@field CloseCurrentPane fun(options:{confirm:boolean}):LazttyAction
+---@field ReloadConfiguration LazttyAction
+---@field DisableDefaultAssignment LazttyAction
+---@field MinimizeWindow LazttyAction
+---@field ToggleMaximizeWindow LazttyAction
+
+---@class LazttyModule
+---@field config_dir string
+---@field action LazttyActions
+local laztty = {}
+
+---@return LazttyConfig
+function laztty.config_builder() end
+
+---@param family string
+---@return string
+function laztty.font(family) end
+
+---@param event 'gui-startup'|'config-loaded'
+---@param callback fun(config:LazttyConfig)
+function laztty.on(event, callback) end
+
+return laztty
