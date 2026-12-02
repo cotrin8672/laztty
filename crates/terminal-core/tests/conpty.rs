@@ -45,6 +45,87 @@ fn rows(frame: &Frame) -> Vec<String> {
 }
 
 #[test]
+#[ignore = "requires nvim.exe"]
+fn neovim_receives_alt_letter_and_control_space() {
+    let (tx, rx) = mpsc::channel();
+    let session = TerminalSession::spawn(
+        [
+            "nvim.exe",
+            "--clean",
+            "-n",
+            "-i",
+            "NONE",
+            "-c",
+            "inoremap <M-x> ALT_OK",
+            "-c",
+            "inoremap <C-Space> CTRL_OK",
+            "-c",
+            "startinsert",
+        ]
+        .map(String::from)
+        .into(),
+        80,
+        12,
+        move || {
+            let _ = tx.send(());
+        },
+    )
+    .unwrap();
+    wait(&session, &rx, |f| {
+        rows(f).iter().any(|s| s.contains("-- INSERT --"))
+    });
+    session.text("\x1bx").unwrap();
+    session
+        .key(
+            Key::Space,
+            Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    wait(&session, &rx, |f| {
+        rows(f).iter().any(|s| s.contains("ALT_OKCTRL_OK"))
+    });
+}
+
+#[test]
+fn piped_output_resize_and_scrollback_keep_the_shell_responsive() {
+    let (tx, rx) = mpsc::channel();
+    let session = TerminalSession::spawn(
+        vec!["cmd.exe".into(), "/d".into(), "/q".into()],
+        80,
+        18,
+        move || {
+            let _ = tx.send(());
+        },
+    )
+    .unwrap();
+    session
+        .text("(for /L %i in (1,1,12000) do @echo line-%i) | findstr line-\r")
+        .unwrap();
+    wait(&session, &rx, |f| {
+        rows(f).iter().any(|s| s.trim().starts_with("line-"))
+    });
+    session.resize(72, 22).unwrap();
+    wait(&session, &rx, |f| {
+        rows(f).iter().any(|s| s.trim() == "line-12000")
+    });
+    session.scroll(20000);
+    let old = session.snapshot();
+    assert_eq!(old.scroll_offset, 10000);
+    assert!(rows(&old).iter().any(|s| s.trim().starts_with("line-")));
+    session.text("echo READY-%COMPUTERNAME%\r").unwrap();
+    let marker = format!("READY-{}", std::env::var("COMPUTERNAME").unwrap());
+    let end = wait(&session, &rx, |f| {
+        rows(f).iter().any(|s| s.trim() == marker)
+    });
+    assert_eq!((end.cols, end.rows, end.scroll_offset), (72, 22, 0));
+    session.text("exit\r").unwrap();
+    wait(&session, &rx, |_| session.exited());
+}
+
+#[test]
 fn shell_input_resize_and_clean_exit() {
     let (tx, rx) = mpsc::channel();
     let session = TerminalSession::spawn(
@@ -65,6 +146,158 @@ fn shell_input_resize_and_clean_exit() {
     assert_eq!((frame.cols, frame.rows, frame.cells.len()), (70, 20, 1400));
     session.write(b"exit\r").unwrap();
     wait(&session, &rx, |_| session.exited());
+}
+
+#[test]
+fn ctrl_c_interrupts_a_foreground_program_and_shell_remains_usable() {
+    let (tx, rx) = mpsc::channel();
+    let session = TerminalSession::spawn(
+        vec!["cmd.exe".into(), "/d".into(), "/q".into()],
+        100,
+        24,
+        move || {
+            let _ = tx.send(());
+        },
+    )
+    .unwrap();
+    session
+        .text("powershell -NoProfile -Command \"Write-Host ('BUSY' + 'CHILD'); Start-Sleep 60\"\r")
+        .unwrap();
+    wait(&session, &rx, |f| {
+        rows(f).iter().any(|s| s.trim() == "BUSYCHILD")
+    });
+    session.text("\u{3}").unwrap();
+    wait(&session, &rx, |f| {
+        rows(f)
+            .iter()
+            .skip_while(|s| s.trim() != "BUSYCHILD")
+            .skip(1)
+            .any(|s| s.trim_end().ends_with('>'))
+    });
+    session.text("echo DONE-%COMPUTERNAME%\r").unwrap();
+    let marker = format!("DONE-{}", std::env::var("COMPUTERNAME").unwrap());
+    wait(&session, &rx, |f| {
+        rows(f).iter().any(|line| line.trim() == marker)
+    });
+}
+
+#[test]
+#[ignore = "requires nu on PATH"]
+fn interrupt_preserves_configured_nushell_through_path_launchers() {
+    let (tx, rx) = mpsc::channel();
+    let nu = std::env::var("LAZTTY_TEST_NU_PATH").unwrap_or_else(|_| "nu".into());
+    let session = TerminalSession::spawn(vec![nu, "--no-history".into()], 100, 24, move || {
+        let _ = tx.send(());
+    })
+    .unwrap();
+    wait(&session, &rx, |f| {
+        f.cursor.is_some()
+            && rows(f)
+                .iter()
+                .any(|s| s.contains('>') || s.contains('❯') || s.contains('❱'))
+    });
+    session
+        .text("print ('LAZTTY' + 'RUNNING'); sleep 30sec\r")
+        .unwrap();
+    wait(&session, &rx, |f| {
+        rows(f).iter().any(|s| s.trim() == "LAZTTYRUNNING")
+    });
+    session.text("\u{3}").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!session.exited(), "pane ended after interrupt");
+    session.text("print ('LAZTTY' + 'ALIVE')\r").unwrap();
+    wait(&session, &rx, |f| {
+        rows(f).iter().any(|s| s.trim() == "LAZTTYALIVE")
+    });
+    session.text("exit\r").unwrap();
+    wait(&session, &rx, |_| session.exited());
+}
+
+#[test]
+#[ignore = "requires nu.exe"]
+fn nushell_multiline_paste_keeps_the_prompt_and_waits_for_enter() {
+    let (tx, rx) = mpsc::channel();
+    let session = TerminalSession::spawn(
+        vec!["nu".into(), "-n".into(), "--no-history".into()],
+        100,
+        24,
+        move || {
+            let _ = tx.send(());
+        },
+    )
+    .unwrap();
+    wait(&session, &rx, |f| {
+        rows(f).iter().any(|s| s.contains('>') || s.contains('❯'))
+    });
+    let file = std::env::temp_dir().join(format!("laztty-nu-multiline-{}.txt", std::process::id()));
+    session.text("let value = ").unwrap();
+    let f = file.display();
+    session
+        .paste(&format!(
+            "'first\r\nsecond'; $value | save -f '{f}';\r\n'next' | ignore"
+        ))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !file.exists(),
+        "paste submitted the first line, bracketed_paste={}",
+        session.modes().bracketed_paste
+    );
+    session.key(Key::Enter, Modifiers::default()).unwrap();
+    wait(&session, &rx, |_| {
+        std::fs::metadata(&file).is_ok_and(|f| f.len() > 0)
+    });
+    let saved = std::fs::read_to_string(&file).unwrap();
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(saved.replace("\r\n", "\n"), "first\nsecond");
+}
+
+#[test]
+#[ignore = "requires nvim.exe"]
+fn neovim_multiline_paste_preserves_crlf_content_and_indent() {
+    let (tx, rx) = mpsc::channel();
+    let file =
+        std::env::temp_dir().join(format!("laztty-nvim-multiline-{}.txt", std::process::id()));
+    let session = TerminalSession::spawn(
+        vec![
+            "nvim.exe".into(),
+            "--clean".into(),
+            "-i".into(),
+            "NONE".into(),
+            "-n".into(),
+            "-c".into(),
+            "set autoindent".into(),
+            "-c".into(),
+            "startinsert".into(),
+            file.to_str().unwrap().into(),
+        ],
+        90,
+        24,
+        move || {
+            let _ = tx.send(());
+        },
+    )
+    .unwrap();
+    wait(&session, &rx, |f| {
+        rows(f).iter().any(|s| s.contains("-- INSERT --"))
+    });
+    session.text("prefix:").unwrap();
+    session.paste("\r\n  first\r\n  𠮷\r\nlast").unwrap();
+    wait(&session, &rx, |f| {
+        rows(f).iter().any(|s| s.contains("last"))
+    });
+    session.key(Key::Escape, Modifiers::default()).unwrap();
+    wait(&session, &rx, |f| {
+        !rows(f).iter().any(|s| s.contains("-- INSERT --"))
+    });
+    session.text(":wq\r").unwrap();
+    wait(&session, &rx, |_| session.exited());
+    let saved = std::fs::read_to_string(&file).unwrap();
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(
+        saved.replace("\r\n", "\n"),
+        "prefix:\n  first\n  𠮷\nlast\n"
+    );
 }
 
 /// Run explicitly on developer machines that have Neovim in PATH.

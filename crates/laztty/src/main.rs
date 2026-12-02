@@ -3,7 +3,11 @@
 #[cfg(windows)]
 mod config;
 #[cfg(windows)]
+mod fullscreen;
+#[cfg(windows)]
 mod host;
+#[cfg(windows)]
+mod input_state;
 #[cfg(windows)]
 mod options;
 #[cfg(windows)]

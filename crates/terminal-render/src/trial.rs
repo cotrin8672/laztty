@@ -6,6 +6,61 @@ use windows::{
     core::{Interface, w},
 };
 
+#[test]
+#[ignore = "requires a Windows composition device"]
+fn focused_and_inactive_cursor_pixels() -> Result<()> {
+    unsafe {
+        let hwnd = CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP,
+            w!("STATIC"),
+            w!("laztty cursor trial"),
+            WS_POPUP,
+            0,
+            0,
+            120,
+            90,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        let mut renderer = Renderer::new(hwnd.0 as isize, 96, 1., None, 12.)?;
+        let (w, h) = renderer.cell_size();
+        renderer.resize(w * 3, h, 96)?;
+        let mut frame = fixture();
+        frame.cols = 3;
+        frame.rows = 1;
+        frame.cells.truncate(3);
+        frame.cells[0].text = "日".into();
+        frame.cells[0].wide = true;
+        frame.cells[1].text.clear();
+        frame.cells[1].wide_spacer = true;
+        frame.cells[2].text.clear();
+        frame.cursor = Some(laztty_core::Cursor {
+            col: 0,
+            row: 0,
+            shape: CursorShape::Block,
+            blinking: false,
+        });
+        frame.cursor_fg = Rgb { r: 0, g: 255, b: 0 };
+        frame.cursor_bg = Rgb { r: 255, g: 0, b: 0 };
+        frame.cursor_border = Rgb { r: 0, g: 0, b: 255 };
+        let last = (h - 1) * w * 3 + 2 * w - 1;
+        for focused in [true, false] {
+            renderer.draw_cells_with_cursor(&frame, focused)?;
+            let pixels = crate::audit::read_pixels(&renderer)?;
+            assert_eq!(pixels[0], [255, 0, 0, 255]);
+            assert_eq!(pixels[last as usize], [255, 0, 0, 255]);
+            assert_eq!(pixels.contains(&[0, 0, 255, 255]), focused);
+            assert_eq!(pixels.iter().any(|p| p[1] > p[2] && p[1] > p[0]), focused);
+            assert_eq!(pixels[(w * 3 - 1) as usize], [24, 24, 24, 255]);
+        }
+        drop(renderer);
+        DestroyWindow(hwnd)?;
+    }
+    Ok(())
+}
+
 pub(super) fn fixture() -> Frame {
     let default_bg = Rgb {
         r: 24,
@@ -36,6 +91,10 @@ pub(super) fn fixture() -> Frame {
         rows: 36,
         cells,
         cursor: None,
+        cursor_fg: default_bg,
+        cursor_bg: default_fg,
+        cursor_border: default_fg,
+        selection: None,
         title: String::new(),
         scroll_offset: 0,
         default_fg,

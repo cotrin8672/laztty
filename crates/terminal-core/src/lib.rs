@@ -2,9 +2,13 @@
 mod frame;
 mod graphemes;
 mod input;
+#[cfg(windows)]
+mod interrupt;
+mod selection;
 
 pub use frame::*;
 pub use input::{Key, Modifiers, MouseButton, MouseEvent};
+pub use selection::SelectionKind;
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
@@ -62,6 +66,8 @@ impl EventListener for Events {
 }
 
 struct Screen {
+    cursor_foreground: Option<Rgb>,
+    cursor_border: Option<Rgb>,
     configured_colors: alacritty_terminal::term::color::Colors,
     win32_input: bool,
     join_previous: bool,
@@ -73,11 +79,10 @@ struct Screen {
 impl Screen {
     fn new(size: Size) -> Self {
         let events = Events::default();
-        let config = Config {
-            osc52: Osc52::Disabled,
-            ..Default::default()
-        };
+        let config = Self::config(CursorShape::Block, true);
         Self {
+            cursor_foreground: None,
+            cursor_border: None,
             term: Term::new(config, &size, events.clone()),
             configured_colors: Default::default(),
             win32_input: false,
@@ -85,6 +90,19 @@ impl Screen {
             cluster: String::new(),
             events,
             title: String::new(),
+        }
+    }
+    fn config(shape: CursorShape, blinking: bool) -> Config {
+        use alacritty_terminal::vte::ansi as vt;
+        let shape = match shape {
+            CursorShape::Block => vt::CursorShape::Block,
+            CursorShape::Beam => vt::CursorShape::Beam,
+            CursorShape::Underline => vt::CursorShape::Underline,
+        };
+        Config {
+            osc52: Osc52::Disabled,
+            default_cursor_style: vt::CursorStyle { shape, blinking },
+            ..Default::default()
         }
     }
     fn handle_events(&mut self, writer: &mpsc::Sender<Vec<u8>>) {
@@ -133,6 +151,8 @@ impl Shared {
 
 type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
 pub struct TerminalSession {
+    #[cfg(windows)]
+    interrupt: Option<Arc<interrupt::InterruptWatch>>,
     shared: Arc<Shared>,
     master: Master,
     writer: mpsc::Sender<Vec<u8>>,
@@ -173,6 +193,13 @@ impl TerminalSession {
         let mut output = pair.master.take_writer()?;
         let mut command = CommandBuilder::new(program);
         command.args(args);
+        // portable-pty rebuilds the Windows PATH from the registry. Preserve
+        // launch-specific paths (build outputs, toolchains, virtual environments).
+        #[cfg(windows)]
+        match std::env::var_os("PATH") {
+            Some(path) => command.env("Path", path),
+            None => command.env_remove("Path"),
+        }
         let dumb_launcher = command
             .get_env("TERM")
             .is_some_and(|term| term.eq_ignore_ascii_case("dumb"));
@@ -191,6 +218,12 @@ impl TerminalSession {
             .with_context(|| format!("launch {program}"))?;
         drop(pair.slave);
         let killer = Mutex::new(Some(child.clone_killer()));
+        #[cfg(windows)]
+        let interrupt = child
+            .process_id()
+            .map(interrupt::InterruptWatch::new)
+            .transpose()?
+            .map(Arc::new);
         let master = Arc::new(Mutex::new(Some(pair.master)));
         let shared = Arc::new(Shared {
             screen: Mutex::new(Screen::new(size)),
@@ -199,8 +232,16 @@ impl TerminalSession {
             ended: AtomicBool::new(false),
         });
         let (writer, writes) = mpsc::channel::<Vec<u8>>();
+        #[cfg(windows)]
+        let input_watch = interrupt.clone();
         thread::spawn(move || {
             for bytes in writes {
+                #[cfg(windows)]
+                if bytes.contains(&3)
+                    && let Some(watch) = &input_watch
+                {
+                    watch.prepare();
+                }
                 if output
                     .write_all(&bytes)
                     .and_then(|_| output.flush())
@@ -231,13 +272,21 @@ impl TerminalSession {
         let replies = writer.clone();
         thread::spawn(move || parse_output(input, parser_shared, replies));
         let child_master = master.clone();
+        #[cfg(windows)]
+        let exit_watch = interrupt.clone();
         thread::spawn(move || {
-            let _ = child.wait();
+            let _status = child.wait();
+            #[cfg(windows)]
+            if let (Some(watch), Ok(status)) = (exit_watch, _status) {
+                watch.wait_after_exit(status.exit_code());
+            }
             // Closing ConPTY flushes its final output and unblocks the reader.
             let finished = child_master.lock().unwrap().take();
             drop(finished);
         });
         Ok(Self {
+            #[cfg(windows)]
+            interrupt,
             shared,
             master,
             writer,
@@ -253,6 +302,23 @@ impl TerminalSession {
         let mut screen = self.shared.screen.lock().unwrap();
         screen.configured_colors[256] = foreground;
         screen.configured_colors[257] = background;
+        drop(screen);
+        self.shared.dirty();
+    }
+    pub fn set_default_cursor(&self, shape: CursorShape, blinking: bool) {
+        self.shared
+            .screen
+            .lock()
+            .unwrap()
+            .term
+            .set_options(Screen::config(shape, blinking));
+        self.shared.dirty();
+    }
+    pub fn set_cursor_colors(&self, fg: Option<Rgb>, bg: Option<Rgb>, border: Option<Rgb>) {
+        let mut screen = self.shared.screen.lock().unwrap();
+        screen.cursor_foreground = fg;
+        screen.configured_colors[258] = bg;
+        screen.cursor_border = border;
         drop(screen);
         self.shared.dirty();
     }
@@ -276,12 +342,31 @@ impl TerminalSession {
             .send(bytes.to_vec())
             .map_err(|_| anyhow!("terminal input closed"))
     }
+    pub fn focus(&self, focused: bool) -> Result<()> {
+        if self.modes().focus_reporting {
+            // Focus notifications are terminal replies. They must not move a
+            // user's scrollback viewport or dismiss an in-progress selection.
+            self.writer
+                .send(if focused { b"\x1b[I" } else { b"\x1b[O" }.to_vec())
+                .map_err(|_| anyhow!("terminal input closed"))?;
+        }
+        Ok(())
+    }
     pub fn key(&self, key: Key, mods: Modifiers) -> Result<()> {
         let screen = self.shared.screen.lock().unwrap();
         let mode = *screen.term.mode();
         let win32 = screen.win32_input;
         drop(screen);
-        if win32 {
+        // ConPTY drops NUL in VT input mode, including the NUL generated
+        // from a native Ctrl+Space record. Send the disambiguated chord to
+        // full-screen VT clients, retaining console records for line editors.
+        if matches!(key, Key::Space)
+            && mods.ctrl
+            && (mode.contains(alacritty_terminal::term::TermMode::DISAMBIGUATE_ESC_CODES)
+                || (win32 && Modes::from(mode).alternate_screen))
+        {
+            self.write(&input::modified_space(mods))
+        } else if win32 {
             self.write(&input::win32_key(key, mods))
         } else {
             self.write(&input::key_bytes(key, mods, Modes::from(mode).app_cursor))
@@ -355,6 +440,10 @@ impl TerminalSession {
         self.shared.ended.load(Ordering::Acquire)
     }
     pub fn shutdown(&self) {
+        #[cfg(windows)]
+        if let Some(watch) = &self.interrupt {
+            watch.stop();
+        }
         if let Some(mut killer) = self.killer.lock().unwrap().take()
             && !self.exited()
         {

@@ -21,6 +21,33 @@ pub struct Config {
     pub win32_system_backdrop: Option<Backdrop>,
     pub colors: Colors,
     pub keys: Vec<Binding>,
+    pub start_maximized: bool,
+    pub default_cursor_style: CursorStyle,
+    pub cursor_blink_rate: Option<u32>,
+}
+
+#[derive(Default, Clone, Copy, Deserialize)]
+pub enum CursorStyle {
+    #[default]
+    BlinkingBlock,
+    SteadyBlock,
+    BlinkingBar,
+    SteadyBar,
+    BlinkingUnderline,
+    SteadyUnderline,
+}
+impl CursorStyle {
+    pub fn terminal(self) -> (laztty_core::CursorShape, bool) {
+        use laztty_core::CursorShape::*;
+        match self {
+            Self::BlinkingBlock => (Block, true),
+            Self::SteadyBlock => (Block, false),
+            Self::BlinkingBar => (Beam, true),
+            Self::SteadyBar => (Beam, false),
+            Self::BlinkingUnderline => (Underline, true),
+            Self::SteadyUnderline => (Underline, false),
+        }
+    }
 }
 
 fn deserialize_color_output<'de, D: serde::Deserializer<'de>>(
@@ -59,6 +86,12 @@ pub struct Colors {
     background: Option<String>,
     ansi: Option<[String; 8]>,
     brights: Option<[String; 8]>,
+    cursor_fg: Option<String>,
+    cursor_bg: Option<String>,
+    cursor_border: Option<String>,
+    selection_fg: Option<String>,
+    selection_bg: Option<String>,
+    compose_cursor: Option<String>,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -66,6 +99,12 @@ pub struct Palette {
     pub foreground: Option<Rgb>,
     pub background: Option<Rgb>,
     pub ansi: [Option<Rgb>; 16],
+    pub cursor_fg: Option<Rgb>,
+    pub cursor_bg: Option<Rgb>,
+    pub cursor_border: Option<Rgb>,
+    pub selection_fg: Option<Rgb>,
+    pub selection_bg: Option<Rgb>,
+    pub compose_cursor: Option<Rgb>,
 }
 
 impl Colors {
@@ -85,6 +124,12 @@ impl Colors {
         let mut palette = Palette {
             foreground: self.foreground.as_deref().map(rgb).transpose()?,
             background: self.background.as_deref().map(rgb).transpose()?,
+            cursor_fg: self.cursor_fg.as_deref().map(rgb).transpose()?,
+            cursor_bg: self.cursor_bg.as_deref().map(rgb).transpose()?,
+            cursor_border: self.cursor_border.as_deref().map(rgb).transpose()?,
+            selection_fg: self.selection_fg.as_deref().map(rgb).transpose()?,
+            selection_bg: self.selection_bg.as_deref().map(rgb).transpose()?,
+            compose_cursor: self.compose_cursor.as_deref().map(rgb).transpose()?,
             ..Default::default()
         };
         for (start, colors) in [(0, self.ansi), (8, self.brights)] {
@@ -111,6 +156,12 @@ pub enum Action {
     DisableDefaultAssignment,
     MinimizeWindow,
     ToggleMaximizeWindow,
+    CopyOrInterrupt,
+    IncreaseFontSize,
+    DecreaseFontSize,
+    ResetFontSize,
+    ToggleFullScreen,
+    ToggleBackdrop,
 }
 
 #[derive(Deserialize)]
@@ -155,6 +206,11 @@ impl KeyMap {
                 "DOWNARROW" | "DOWN" => VK_DOWN,
                 "LEFTARROW" | "LEFT" => VK_LEFT,
                 "RIGHTARROW" | "RIGHT" => VK_RIGHT,
+                "+" | "=" => VK_OEM_PLUS,
+                "-" => VK_OEM_MINUS,
+                "ADD" => VK_ADD,
+                "SUBTRACT" => VK_SUBTRACT,
+                "NUMPAD0" => VK_NUMPAD0,
                 s if s.starts_with('F') => s[1..]
                     .parse::<u16>()
                     .ok()
@@ -173,10 +229,30 @@ impl KeyMap {
                     _ => bail!("unsupported modifier {m:?}"),
                 };
             }
-            if matches!(binding.action, Action::DisableDefaultAssignment) {
-                map.remove(&(vk, mask));
-            } else {
-                map.insert((vk, mask), binding.action);
+            let mut chords = vec![(vk, mask)];
+            match key.as_str() {
+                "+" | "=" => {
+                    chords.extend([(VK_ADD, mask), (VK_OEM_PLUS, mask | 1)]);
+                }
+                "-" => chords.push((VK_SUBTRACT, mask)),
+                "0" => chords.push((VK_NUMPAD0, mask)),
+                _ => (),
+            }
+            if matches!(key.as_str(), "+" | "-" | "=") {
+                let actual = unsafe { VkKeyScanW(u16::from(key.as_bytes()[0])) };
+                if actual != -1 {
+                    // VkKeyScan flags are shift/control/alt in bits 8/9/10.
+                    let flags = (actual >> 8) as u8;
+                    let modifiers = (flags & 1) | ((flags & 2) << 1) | ((flags & 4) >> 1);
+                    chords.push(((actual as u16) & 255, mask | modifiers));
+                }
+            }
+            for chord in chords {
+                if matches!(binding.action, Action::DisableDefaultAssignment) {
+                    map.remove(&chord);
+                } else {
+                    map.insert(chord, binding.action.clone());
+                }
             }
         }
         Ok(Self(map))

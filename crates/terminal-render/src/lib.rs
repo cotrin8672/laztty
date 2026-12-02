@@ -57,8 +57,8 @@ impl Renderer {
         };
         let factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
         let tree = Tree::new(hwnd)?;
-        let surface = Surface::new(&factory, &tree, size)?;
         let write = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let surface = Surface::new(&factory, &write, &tree, size)?;
         let font = Font::new(write, dpi, font_family, font_points)?;
         let symbols = grid::Symbols::new(&factory, font.width, font.height)?;
         Ok(Self {
@@ -121,7 +121,8 @@ impl Renderer {
         if self.size != size {
             match self.surface.resize(size) {
                 Err(err) if device_lost(&err) => {
-                    self.surface = Surface::new(&self.factory, &self.tree, size)?;
+                    self.surface =
+                        Surface::new(&self.factory, &self.font.factory, &self.tree, size)?;
                 }
                 result => result?,
             }
@@ -131,24 +132,36 @@ impl Renderer {
     }
 
     pub fn paint(&mut self, frame: &Frame) -> Result<()> {
-        match self.draw(frame) {
+        self.paint_with_cursor_focus(frame, true)
+    }
+
+    /// The host owns blink timing. An unfocused pane always outlines its cursor cell.
+    pub fn paint_with_cursor_focus(&mut self, frame: &Frame, focused: bool) -> Result<()> {
+        match self.draw(frame, focused) {
             Err(err) if device_lost(&err) => {
-                self.surface = Surface::new(&self.factory, &self.tree, self.size)?;
-                self.draw(frame)
+                self.surface =
+                    Surface::new(&self.factory, &self.font.factory, &self.tree, self.size)?;
+                self.draw(frame, focused)
             }
             result => result,
         }
     }
 
-    fn draw(&mut self, frame: &Frame) -> Result<()> {
-        self.draw_cells(frame)?;
+    fn draw(&mut self, frame: &Frame, focused: bool) -> Result<()> {
+        self.draw_cells_with_cursor(frame, focused)?;
         self.surface.present()
     }
 
+    #[cfg(test)]
     fn draw_cells(&mut self, frame: &Frame) -> Result<()> {
+        self.draw_cells_with_cursor(frame, true)
+    }
+
+    fn draw_cells_with_cursor(&mut self, frame: &Frame, focused: bool) -> Result<()> {
         self.draw_cells_with_options(
             frame,
             D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            focused,
         )
     }
 
@@ -156,6 +169,7 @@ impl Renderer {
         &mut self,
         frame: &Frame,
         text_options: D2D1_DRAW_TEXT_OPTIONS,
+        focused: bool,
     ) -> Result<()> {
         let target: &ID2D1RenderTarget = &self.surface.target;
         let brush = &self.surface.brush;
@@ -200,12 +214,12 @@ impl Renderer {
                         .as_ref()
                         .filter(|c| c.col as usize == x && c.row as usize == y);
                     let mut fg = cell.fg;
-                    if cursor.is_some_and(|c| c.shape == CursorShape::Block) {
+                    if focused && cursor.is_some_and(|c| c.shape == CursorShape::Block) {
                         unsafe {
-                            brush.SetColor(&color(frame.default_fg));
+                            brush.SetColor(&color(frame.cursor_bg));
                             target.FillRectangle(&rect(left, top, right, top + h), brush);
                         }
-                        fg = cell.bg;
+                        fg = frame.cursor_fg;
                     }
                     unsafe { brush.SetColor(&color(fg)) };
                     if !cell.wide_spacer
@@ -235,15 +249,28 @@ impl Renderer {
                             target.FillRectangle(&rect(left, mid, right, mid + 1.), brush);
                         }
                         if let Some(c) = cursor {
-                            brush.SetColor(&color(frame.default_fg));
-                            match c.shape {
-                                CursorShape::Beam => target
-                                    .FillRectangle(&rect(left, top, left + 2., top + h), brush),
-                                CursorShape::Underline => target.FillRectangle(
-                                    &rect(left, top + h - 2., right, top + h),
+                            brush.SetColor(&color(frame.cursor_border));
+                            if !focused
+                                || (c.shape == CursorShape::Block
+                                    && frame.cursor_border != frame.cursor_bg)
+                            {
+                                target.DrawRectangle(
+                                    &rect(left + 0.5, top + 0.5, right - 0.5, top + h - 0.5),
                                     brush,
-                                ),
-                                CursorShape::Block => (),
+                                    1.,
+                                    None,
+                                );
+                            }
+                            if focused {
+                                match c.shape {
+                                    CursorShape::Beam => target
+                                        .FillRectangle(&rect(left, top, left + 2., top + h), brush),
+                                    CursorShape::Underline => target.FillRectangle(
+                                        &rect(left, top + h - 2., right, top + h),
+                                        brush,
+                                    ),
+                                    CursorShape::Block => (),
+                                }
                             }
                         }
                     }

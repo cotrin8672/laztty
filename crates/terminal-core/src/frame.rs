@@ -7,6 +7,10 @@ use super::Screen;
 
 #[derive(Clone, Debug)]
 pub struct Frame {
+    pub selection: Option<std::ops::RangeInclusive<usize>>,
+    pub cursor_fg: Rgb,
+    pub cursor_bg: Rgb,
+    pub cursor_border: Rgb,
     pub cols: u16,
     pub rows: u16,
     pub cells: Vec<Cell>,
@@ -43,6 +47,7 @@ pub enum CursorShape {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Cursor {
+    pub blinking: bool,
     pub col: u16,
     pub row: u16,
     pub shape: CursorShape,
@@ -102,6 +107,7 @@ pub(crate) fn palette(colors: &Colors, configured: &Colors, i: usize) -> Rgb {
             Rgb { r: v, g: v, b: v }
         }
         257 => rgb(0x14161a),
+        258 => palette(colors, configured, 256),
         259..=266 => palette(colors, configured, i - 259) * 0.66,
         268 => palette(colors, configured, NamedColor::Foreground as usize) * 0.66,
         _ => rgb(0xd8dbe1),
@@ -125,6 +131,7 @@ impl Screen {
         let cursor =
             (c.shape != VtShape::Hidden && (0..i32::from(rows)).contains(&row)).then_some(Cursor {
                 row: row as u16,
+                blinking: self.term.cursor_style().blinking,
                 col: c.point.column.0 as u16,
                 shape: match c.shape {
                     VtShape::Beam => CursorShape::Beam,
@@ -173,7 +180,13 @@ impl Screen {
                 }
             })
             .collect();
+        let cursor_bg = palette(colors, &self.configured_colors, 258);
+        let default_bg = palette(colors, &self.configured_colors, 257);
         Frame {
+            selection: self.visible_selection(),
+            cursor_fg: self.cursor_foreground.unwrap_or(default_bg),
+            cursor_bg,
+            cursor_border: self.cursor_border.unwrap_or(cursor_bg),
             cols: self.term.columns() as u16,
             rows,
             cells,
@@ -181,7 +194,7 @@ impl Screen {
             title: self.title.clone(),
             scroll_offset: content.display_offset,
             default_fg: palette(colors, &self.configured_colors, 256),
-            default_bg: palette(colors, &self.configured_colors, 257),
+            default_bg,
             modes: content.mode.into(),
         }
     }

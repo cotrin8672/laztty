@@ -6,19 +6,21 @@ use std::path::PathBuf;
 pub const HELP: &str = "\
 Usage: laztty [OPTIONS] [--] [PROGRAM [ARGS...]]
 
-  --background opaque|transparent|acrylic   Background material (default: opaque)
+  --background opaque|transparent|acrylic   Override the configured background
   --opacity NUMBER                         Default background opacity, 0 through 1
   --font FAMILY                            DirectWrite font family
-  --font-size POINTS                       Positive size up to 256 pt (default: 12)
+  --font-size POINTS                       Positive size up to 256 pt
   --decorations full|resize                Window frame (default: resize)
   --config-file PATH                       Load an explicit Lua configuration
   --no-config                              Use built-in settings and CLI options
   -h, --help                               Print this help
 
-Opacity defaults to 1 for opaque, 0.85 for transparent and 0.55 for acrylic.
-Opacity below 1 selects transparent when no background material is specified.
+Without a configured opacity, opaque uses 1, transparent 0.85 and acrylic 0.55.
 Use Alt+left drag to move a resize-only window and Alt+F4 to close it.
-PROGRAM defaults to COMSPEC (normally cmd.exe).";
+Without a user file, the bundled profile opens Nu maximized with Acrylic and
+UDEV Gothic at 11 pt. If Windows cannot enable the bundled Acrylic background,
+the terminal opens opaque. Missing Nu falls back to COMSPEC. --no-config opens
+the generic 12 pt opaque COMSPEC profile.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Background {
@@ -29,6 +31,7 @@ pub enum Background {
 
 pub struct Options {
     pub background: Background,
+    bundled_backdrop: bool,
     pub opacity: f32,
     pub command: Vec<String>,
     pub color_output: laztty_core::ColorOutput,
@@ -39,6 +42,9 @@ pub struct Options {
     pub palette: Palette,
     pub config_path: Option<PathBuf>,
     pub config_text: Option<String>,
+    pub start_maximized: bool,
+    pub cursor_style: config::CursorStyle,
+    pub blink_rate: u32,
 }
 
 impl Options {
@@ -47,14 +53,21 @@ impl Options {
         Self::load(args, true)
     }
     pub fn load(args: impl Iterator<Item = String>, startup: bool) -> Result<Option<Self>> {
+        Self::load_with_default_path(args, startup, config::default_path())
+    }
+    fn load_with_default_path(
+        args: impl Iterator<Item = String>,
+        startup: bool,
+        mut config_path: Option<PathBuf>,
+    ) -> Result<Option<Self>> {
         let mut args = args.peekable();
         let mut background = None;
         let mut opacity = None;
         let mut font = None;
         let mut font_size = None;
         let mut resize_only = None;
-        let mut config_path = config::default_path();
         let mut explicit = false;
+        let mut use_bundled = true;
         while let Some(arg) = args.peek() {
             match arg.as_str() {
                 "--help" | "-h" => return Ok(None),
@@ -62,6 +75,7 @@ impl Options {
                     args.next();
                     config_path = None;
                     explicit = false;
+                    use_bundled = false;
                 }
                 "--config-file" => {
                     args.next();
@@ -71,6 +85,7 @@ impl Options {
                         .context("--config-file expects a path")?;
                     config_path = Some(std::path::absolute(path)?);
                     explicit = true;
+                    use_bundled = false;
                 }
                 "--font" => {
                     args.next();
@@ -129,9 +144,15 @@ impl Options {
             },
             None => None,
         };
+        let bundled = use_bundled && config_text.is_none();
         let cfg = match (&config_path, &config_text) {
             (Some(path), Some(text)) => config::evaluate(path, text, startup)
                 .with_context(|| format!("load {}", path.display()))?,
+            _ if bundled => config::evaluate(
+                std::path::Path::new("bundled/laztty.lua"),
+                include_str!("../../../examples/laztty.lua"),
+                startup,
+            )?,
             _ => config::Config::default(),
         };
         let opacity = opacity.or(if background == Some(Background::Opaque) {
@@ -139,6 +160,7 @@ impl Options {
         } else {
             cfg.window_background_opacity
         });
+        let bundled_backdrop = bundled && background.is_none();
         let background = background.unwrap_or(
             if matches!(cfg.win32_system_backdrop, Some(config::Backdrop::Acrylic)) {
                 Background::Acrylic
@@ -162,6 +184,14 @@ impl Options {
             command = cfg.default_prog.unwrap_or_else(|| {
                 vec![std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into())]
             });
+            if bundled
+                && command.first().is_some_and(|s| {
+                    s.eq_ignore_ascii_case("nu") || s.eq_ignore_ascii_case("nu.exe")
+                })
+                && !nu_available()
+            {
+                command = vec![std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into())];
+            }
         }
         let location = || {
             format!(
@@ -174,6 +204,7 @@ impl Options {
         };
         Ok(Some(Self {
             background,
+            bundled_backdrop,
             opacity,
             command,
             color_output: cfg.color_output.unwrap_or(laztty_core::ColorOutput::Auto),
@@ -187,7 +218,50 @@ impl Options {
             palette: cfg.colors.palette().with_context(location)?,
             config_path,
             config_text,
+            start_maximized: cfg.start_maximized,
+            cursor_style: cfg.default_cursor_style,
+            blink_rate: cfg.cursor_blink_rate.unwrap_or(500),
         }))
+    }
+
+    /// Resolve the effective material before configuring the renderer so that
+    /// opacity and future toggles reflect the result of the Windows API call.
+    pub fn apply_backdrop(
+        &mut self,
+        previous: Background,
+        mut set_acrylic: impl FnMut(bool) -> Result<()>,
+    ) -> Result<()> {
+        let enable = self.background == Background::Acrylic;
+        if enable == (previous == Background::Acrylic) {
+            return Ok(());
+        }
+        if let Err(error) = set_acrylic(enable) {
+            if enable {
+                // The DWM attribute may have succeeded before frame extension failed.
+                let _ = set_acrylic(false);
+            }
+            if !enable || !self.bundled_backdrop {
+                return Err(error);
+            }
+            self.background = Background::Opaque;
+            self.opacity = 1.;
+        }
+        Ok(())
+    }
+}
+
+fn nu_available() -> bool {
+    use windows_sys::Win32::Storage::FileSystem::SearchPathW;
+    let name: Vec<_> = "nu.exe\0".encode_utf16().collect();
+    unsafe {
+        SearchPathW(
+            std::ptr::null(),
+            name.as_ptr(),
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        ) != 0
     }
 }
 
@@ -284,5 +358,141 @@ mod tests {
         assert_eq!(cfg.opacity, 1.);
         assert_eq!(cfg.command, ["cmd", "/d"]);
         assert!(parse(&[]).unwrap().resize_only);
+    }
+
+    #[test]
+    fn absent_user_file_loads_the_bundled_profile_and_no_config_bypasses_it() {
+        let absent = std::path::absolute(format!(
+            "target/missing-profile-{}/laztty.lua",
+            std::process::id()
+        ))
+        .unwrap();
+        assert!(!absent.exists());
+        let load = |args: &[&str]| {
+            Options::load_with_default_path(
+                args.iter().map(|s| s.to_string()),
+                true,
+                Some(absent.clone()),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let normal = load(&[]);
+        assert!(normal.start_maximized);
+        assert_eq!(normal.blink_rate, 500);
+        assert_eq!(normal.font.as_deref(), Some("UDEV Gothic 35NFLG"));
+        let ctrl = laztty_core::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            normal.keys.lookup(u16::from(b'C'), ctrl),
+            Some(config::Action::CopyOrInterrupt)
+        ));
+        let ctrl_shift = laztty_core::Modifiers {
+            shift: true,
+            ..ctrl
+        };
+        assert!(matches!(
+            normal.keys.lookup(u16::from(b'C'), ctrl_shift),
+            Some(config::Action::CopyTo)
+        ));
+        assert!(matches!(
+            normal.keys.lookup(u16::from(b'V'), ctrl),
+            Some(config::Action::PasteFrom)
+        ));
+        assert!(matches!(
+            normal.keys.lookup(u16::from(b'V'), ctrl_shift),
+            Some(config::Action::PasteFrom)
+        ));
+        for &key in b"CV" {
+            assert!(normal.keys.lookup(key.into(), Default::default()).is_none());
+            assert!(
+                normal
+                    .keys
+                    .lookup(key.into(), laztty_core::Modifiers { alt: true, ..ctrl })
+                    .is_none()
+            );
+        }
+        assert!(matches!(
+            normal.keys.lookup(
+                windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ADD,
+                ctrl
+            ),
+            Some(config::Action::IncreaseFontSize)
+        ));
+        assert!(matches!(
+            normal.keys.lookup(
+                windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_OEM_PLUS,
+                ctrl
+            ),
+            Some(config::Action::IncreaseFontSize)
+        ));
+        let generic = load(&["--no-config"]);
+        assert!(!generic.start_maximized);
+        assert!(generic.font.is_none());
+        assert!(generic.keys.lookup(u16::from(b'C'), ctrl).is_none());
+    }
+
+    #[test]
+    fn unavailable_bundled_acrylic_resolves_opaque_on_start_and_reload() {
+        for startup in [true, false] {
+            let mut options = Options::load_with_default_path(std::iter::empty(), startup, None)
+                .unwrap()
+                .unwrap();
+            let mut calls = Vec::new();
+            options
+                .apply_backdrop(Background::Opaque, |on| {
+                    calls.push(on);
+                    anyhow::bail!("unsupported DWM attribute")
+                })
+                .unwrap();
+            assert_eq!(calls, [true, false]);
+            assert_eq!(
+                (options.background, options.opacity),
+                (Background::Opaque, 1.)
+            );
+            options
+                .apply_backdrop(Background::Opaque, |_| panic!("unchanged material"))
+                .unwrap();
+        }
+        let mut supported = Options::load_with_default_path(std::iter::empty(), true, None)
+            .unwrap()
+            .unwrap();
+        supported
+            .apply_backdrop(Background::Opaque, |on| {
+                assert!(on);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            (supported.background, supported.opacity),
+            (Background::Acrylic, 0.)
+        );
+    }
+
+    #[test]
+    fn unavailable_explicit_acrylic_reports_the_dwm_error() {
+        let example = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/laztty.lua"
+        ));
+        for (args, file) in [
+            (vec!["--background", "acrylic"], None),
+            (vec![], Some(example.clone())),
+            (vec!["--config-file", example.to_str().unwrap()], None),
+        ] {
+            let mut options =
+                Options::load_with_default_path(args.into_iter().map(str::to_owned), true, file)
+                    .unwrap()
+                    .unwrap();
+            let err = options
+                .apply_backdrop(Background::Opaque, |_| {
+                    anyhow::bail!("unsupported DWM attribute")
+                })
+                .unwrap_err();
+            assert_eq!(err.to_string(), "unsupported DWM attribute");
+            assert_eq!(options.background, Background::Acrylic);
+        }
     }
 }

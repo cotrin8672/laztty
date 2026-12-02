@@ -60,6 +60,7 @@ pub enum Key {
     Enter,
     Tab,
     Backspace,
+    Space,
     Escape,
 }
 
@@ -69,6 +70,7 @@ pub(crate) fn win32_key(key: Key, mods: Modifiers) -> Vec<u8> {
         Key::Tab => (0x09, 0x0f, 9, false),
         Key::Enter => (0x0d, 0x1c, 13, false),
         Key::Backspace => (0x08, 0x0e, 8, false),
+        Key::Space => (0x20, 0x39, if mods.ctrl { 0 } else { 32 }, false),
         Key::Home => (0x24, 0x47, 0, true),
         Key::Up => (0x26, 0x48, 0, true),
         Key::PageUp => (0x21, 0x49, 0, true),
@@ -122,6 +124,13 @@ pub(crate) fn key_bytes(key: Key, mods: Modifiers, app_cursor: bool) -> Vec<u8> 
             let b = match special {
                 Key::Enter => b'\r',
                 Key::Tab => b'\t',
+                Key::Space => {
+                    if mods.ctrl {
+                        0
+                    } else {
+                        b' '
+                    }
+                }
                 Key::Backspace => {
                     if mods.ctrl {
                         8
@@ -135,6 +144,10 @@ pub(crate) fn key_bytes(key: Key, mods: Modifiers, app_cursor: bool) -> Vec<u8> 
         }
     };
     seq.into_bytes()
+}
+
+pub(crate) fn modified_space(mods: Modifiers) -> Vec<u8> {
+    format!("\x1b[32;{}u", 1 + mods.bits()).into_bytes()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -219,6 +232,25 @@ pub(crate) fn mouse_bytes(
 }
 
 pub(crate) fn paste_bytes(text: &str, bracketed: bool, win32_input: bool) -> Vec<u8> {
+    if win32_input && !bracketed && text.contains(['\n', '\r']) {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut output = Vec::new();
+        for (index, line) in normalized.split('\n').enumerate() {
+            if index != 0 {
+                // Native Windows line editors (Reedline, PSReadLine) use
+                // Shift+Return to insert a line break into their edit buffer.
+                output.extend(win32_key(
+                    Key::Enter,
+                    Modifiers {
+                        shift: true,
+                        ..Default::default()
+                    },
+                ));
+            }
+            output.extend(text_bytes(line, true));
+        }
+        return output;
+    }
     let paste = if bracketed {
         let safe = text.replace(['\x1b', '\u{3}', '\u{9b}'], "");
         format!("\x1b[200~{safe}\x1b[201~")

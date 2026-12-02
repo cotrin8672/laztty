@@ -11,9 +11,14 @@ pub(crate) struct GlyphLayout {
 }
 
 impl GlyphLayout {
-    fn new(layout: IDWriteTextLayout, width: f32, height: f32, ascii: bool) -> Result<Self> {
+    fn new(
+        layout: IDWriteTextLayout,
+        width: f32,
+        height: f32,
+        use_ink_bounds: bool,
+    ) -> Result<Self> {
         let ink = unsafe { layout.GetOverhangMetrics()? };
-        let threshold = if ascii { 0. } else { -0.5 };
+        let threshold = if use_ink_bounds { 0. } else { -0.5 };
         let fit = if ink.left.max(ink.right).max(ink.top).max(ink.bottom) > threshold {
             // Some Nerd Font ornaments have a two-cell outline and a one-cell VT advance.
             // Preserve aspect ratio and leave room for the antialiasing filter.
@@ -174,9 +179,11 @@ impl Font {
                 format.SetLineSpacing(
                     DWRITE_LINE_SPACING_METHOD_UNIFORM,
                     height,
-                    line[0].baseline.round(),
+                    line[0].baseline.ceil(),
                 )?;
-                format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                // A 3:5 font's Japanese advance can be narrower than two terminal cells.
+                // Anchor both widths at the pen position so following glyphs stay on grid.
+                format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
             }
             Ok(Self {
                 factory,
@@ -240,7 +247,7 @@ impl Font {
                     layout,
                     self.width * span as f32,
                     self.height,
-                    text.is_ascii(),
+                    !italic && (text.is_ascii() || (span == 2 && text.chars().nth(1).is_none())),
                 )?,
             );
         }

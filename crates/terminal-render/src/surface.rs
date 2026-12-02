@@ -6,6 +6,7 @@ use windows::{
             Direct3D::*,
             Direct3D11::*,
             DirectComposition::*,
+            DirectWrite::*,
             Dxgi::{Common::*, *},
         },
     },
@@ -50,7 +51,12 @@ pub(crate) fn device_lost(err: &windows::core::Error) -> bool {
 }
 
 impl Surface {
-    pub fn new(factory: &ID2D1Factory1, tree: &Tree, size: D2D_SIZE_U) -> Result<Self> {
+    pub fn new(
+        factory: &ID2D1Factory1,
+        write: &IDWriteFactory,
+        tree: &Tree,
+        size: D2D_SIZE_U,
+    ) -> Result<Self> {
         unsafe {
             let mut d3d = None;
             let mut create = |driver| {
@@ -97,6 +103,20 @@ impl Surface {
                 .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             target.SetDpi(96., 96.);
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            // Preserve linear coverage on the premultiplied backdrop. Applying the
+            // desktop ClearType gamma here makes white text visibly heavier.
+            let params = write
+                .cast::<IDWriteFactory2>()?
+                .CreateCustomRenderingParams(
+                    1.,
+                    0.,
+                    0.,
+                    0.,
+                    DWRITE_PIXEL_GEOMETRY_FLAT,
+                    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                    DWRITE_GRID_FIT_MODE_ENABLED,
+                )?;
+            target.SetTextRenderingParams(&params);
             let brush = target.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
             let surface = Self {
                 chain,

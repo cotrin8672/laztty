@@ -4,7 +4,7 @@
 //! all use the same terminal column.
 use super::Screen;
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::Point;
+use alacritty_terminal::index::{Column, Point};
 use alacritty_terminal::term::{TermMode, cell::Flags};
 use alacritty_terminal::vte::ansi::{self, cursor_icon::CursorIcon, *};
 use unicode_segmentation::UnicodeSegmentation;
@@ -88,14 +88,51 @@ macro_rules! forward {
 
 impl Handler for Screen {
     fn input(&mut self, ch: char) {
-        if self.join_previous && !ch.is_ascii() && self.extend_grapheme(ch) {
-            return;
+        let extended = self.join_previous && !ch.is_ascii() && self.extend_grapheme(ch);
+        if !extended {
+            self.join_previous = ch.is_ascii()
+                || !(ch.width() == Some(2)
+                    && self.term.grid().cursor.point.column == self.term.last_column()
+                    && !self.term.mode().contains(TermMode::LINE_WRAP));
+            self.term.input(ch);
         }
-        self.join_previous = ch.is_ascii()
-            || !(ch.width() == Some(2)
-                && self.term.grid().cursor.point.column == self.term.last_column()
-                && !self.term.mode().contains(TermMode::LINE_WRAP));
-        self.term.input(ch);
+        if self.term.selection.is_some() && self.join_previous {
+            let point = preceding_cell(self);
+            let last = if self.term.mode().contains(TermMode::INSERT) {
+                self.term.last_column()
+            } else {
+                Column(
+                    point.column.0
+                        + usize::from(self.term.grid()[point].flags.contains(Flags::WIDE_CHAR)),
+                )
+            };
+            self.invalidate_written(point, last);
+        }
+    }
+    fn delete_chars(&mut self, n: usize) {
+        self.join_previous = false;
+        self.invalidate_written(self.term.grid().cursor.point, self.term.last_column());
+        self.term.delete_chars(n);
+    }
+    fn insert_blank(&mut self, n: usize) {
+        self.join_previous = false;
+        self.invalidate_written(self.term.grid().cursor.point, self.term.last_column());
+        self.term.insert_blank(n);
+    }
+    fn erase_chars(&mut self, n: usize) {
+        self.join_previous = false;
+        let point = self.term.grid().cursor.point;
+        self.invalidate_written(
+            point,
+            Column(
+                point
+                    .column
+                    .0
+                    .saturating_add(n.saturating_sub(1))
+                    .min(self.term.last_column().0),
+            ),
+        );
+        self.term.erase_chars(n);
     }
     fn set_private_mode(&mut self, mode: PrivateMode) {
         self.join_previous = false;
@@ -130,14 +167,14 @@ impl Handler for Screen {
     forward! {
         set_title(title: Option<String>); set_cursor_style(style: Option<CursorStyle>);
         set_cursor_shape(shape: ansi::CursorShape); goto(line: i32, col: usize);
-        goto_line(line: i32); goto_col(col: usize); insert_blank(n: usize);
+        goto_line(line: i32); goto_col(col: usize);
         move_up(n: usize); move_down(n: usize); identify_terminal(intermediate: Option<char>);
         device_status(n: usize); move_forward(n: usize); move_backward(n: usize);
         move_down_and_cr(n: usize); move_up_and_cr(n: usize); put_tab(n: u16);
         backspace(); carriage_return(); linefeed(); bell(); substitute(); newline();
         set_horizontal_tabstop(); scroll_up(n: usize); scroll_down(n: usize);
-        insert_blank_lines(n: usize); delete_lines(n: usize); erase_chars(n: usize);
-        delete_chars(n: usize); move_backward_tabs(n: u16); move_forward_tabs(n: u16);
+        insert_blank_lines(n: usize); delete_lines(n: usize);
+        move_backward_tabs(n: u16); move_forward_tabs(n: u16);
         save_cursor_position(); restore_cursor_position(); clear_line(mode: LineClearMode);
         clear_screen(mode: ClearMode); clear_tabs(mode: TabulationClearMode); set_tabs(n: u16);
         reverse_index(); terminal_attribute(attr: Attr); set_mode(mode: Mode);

@@ -1,4 +1,6 @@
 use std::ptr::{null, null_mut};
+#[cfg(test)]
+mod clipboard_test;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -6,8 +8,12 @@ use std::sync::{
 
 use crate::options::{Background, Options};
 use crate::{config::Action, watch::ConfigWatcher};
+use crate::{
+    fullscreen::Fullscreen,
+    input_state::{BLINK_TIMER, Blink, Clicks},
+};
 use anyhow::{Context, Result, ensure};
-use laztty_core::{Frame, Key, Modifiers, MouseButton, MouseEvent, TerminalSession};
+use laztty_core::{Key, Modifiers, MouseButton, MouseEvent, TerminalSession};
 use laztty_render::Renderer;
 use windows_sys::Win32::{
     Foundation::*,
@@ -22,6 +28,8 @@ const RESIZE: u32 = WM_APP + 3;
 const FOCUS: u32 = WM_APP + 4;
 const CONFIG_CHANGED: u32 = WM_APP + 5;
 const CONFIG_TIMER: usize = 0x1a27;
+const DRAG_TIMER: usize = 0x1a29;
+const COMPOSING: u32 = WM_APP + 6;
 const INPUT: u32 = WM_APP + 0x1000;
 const INITIAL_COLS: u16 = 100;
 const INITIAL_ROWS: u16 = 30;
@@ -57,6 +65,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, wp: WPARAM, lp: LPARA
             WM_ERASEBKGND => return 1,
             WM_NCCALCSIZE
                 if GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION == 0
+                    && GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME != 0
                     && IsZoomed(hwnd) == 0 =>
             {
                 // The first RECT is the proposed window rectangle for both
@@ -70,7 +79,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, wp: WPARAM, lp: LPARA
             WM_NCHITTEST => {
                 let hit = DefWindowProcW(hwnd, id, wp, lp);
                 let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-                if style & WS_CAPTION == 0 && IsZoomed(hwnd) == 0 {
+                if style & WS_CAPTION == 0 && style & WS_THICKFRAME != 0 && IsZoomed(hwnd) == 0 {
                     let mut rect: RECT = std::mem::zeroed();
                     GetWindowRect(hwnd, &mut rect);
                     let x = lp as i16 as i32;
@@ -91,6 +100,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, wp: WPARAM, lp: LPARA
                 }
                 if hit == HTCLIENT as isize
                     && style & WS_CAPTION == 0
+                    && style & WS_THICKFRAME != 0
                     && GetKeyState(i32::from(VK_MENU)) < 0
                 {
                     return HTCAPTION as isize;
@@ -116,6 +126,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, wp: WPARAM, lp: LPARA
             WM_SETFOCUS | WM_KILLFOCUS => {
                 PostMessageW(hwnd, FOCUS, usize::from(id == WM_SETFOCUS), 0);
             }
+            WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION => {
+                PostMessageW(
+                    hwnd,
+                    COMPOSING,
+                    usize::from(id == WM_IME_STARTCOMPOSITION),
+                    0,
+                );
+                return DefWindowProcW(hwnd, id, wp, lp);
+            }
             WM_CHAR | WM_SYSCHAR | WM_MOUSEWHEEL | WM_LBUTTONDOWN | WM_LBUTTONUP
             | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEMOVE
             | WM_CAPTURECHANGED => {
@@ -134,7 +153,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, wp: WPARAM, lp: LPARA
     }
 }
 
-pub fn run(options: Options) -> Result<()> {
+pub fn run(mut options: Options) -> Result<()> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let name = wide("LazttyWindow");
@@ -184,9 +203,7 @@ pub fn run(options: Options) -> Result<()> {
             (&dark as *const i32).cast(),
             4,
         );
-        if options.background == Background::Acrylic {
-            set_acrylic(hwnd, true)?;
-        }
+        options.apply_backdrop(Background::Opaque, |enable| set_acrylic(hwnd, enable))?;
         let dpi = GetDpiForWindow(hwnd);
         let mut renderer = Renderer::new(
             hwnd as isize,
@@ -234,6 +251,7 @@ pub fn run(options: Options) -> Result<()> {
         .context("launch terminal process")?;
         session.set_default_colors(options.palette.foreground, options.palette.background);
         session.set_ansi_palette(options.palette.ansi);
+        set_cursor(&session, &options);
         let _watcher = options
             .config_path
             .as_deref()
@@ -251,14 +269,29 @@ pub fn run(options: Options) -> Result<()> {
             cells: (INITIAL_COLS, INITIAL_ROWS),
             title: String::new(),
             surrogate: None,
-            selection: None,
+            clicks: Clicks::default(),
+            drag_point: POINT { x: 0, y: 0 },
+            drag_scroll: 0,
+            blink: Blink::default(),
+            focused: false,
+            composing: false,
+            fullscreen: None,
+            zoom: None,
+            backdrop_override: None,
             dragging: false,
             wheel_remainder: 0,
             app_button: None,
             options,
             config_error: None,
         };
-        ShowWindow(hwnd, SW_SHOWNORMAL);
+        ShowWindow(
+            hwnd,
+            if host.options.start_maximized {
+                SW_SHOWMAXIMIZED
+            } else {
+                SW_SHOWNORMAL
+            },
+        );
         let result = host.messages(&queued);
         host.session.shutdown();
         result
@@ -315,7 +348,12 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
     }
 }
 
-type Position = (u16, u16); // row, column in the visible grid
+fn set_cursor(session: &TerminalSession, options: &Options) {
+    let (shape, blink) = options.cursor_style.terminal();
+    session.set_default_cursor(shape, blink);
+    let colors = &options.palette;
+    session.set_cursor_colors(colors.cursor_fg, colors.cursor_bg, colors.cursor_border);
+}
 struct Host {
     hwnd: HWND,
     session: TerminalSession,
@@ -324,7 +362,15 @@ struct Host {
     cells: (u16, u16),
     title: String,
     surrogate: Option<u16>,
-    selection: Option<(Position, Position)>,
+    clicks: Clicks,
+    drag_point: POINT,
+    drag_scroll: i32,
+    blink: Blink,
+    focused: bool,
+    composing: bool,
+    fullscreen: Option<Fullscreen>,
+    zoom: Option<f32>,
+    backdrop_override: Option<(Background, f32)>,
     dragging: bool,
     wheel_remainder: i32,
     app_button: Option<MouseButton>,
@@ -378,14 +424,26 @@ impl Host {
                         self.reload(false);
                     }
                     FOCUS => {
-                        if self.session.modes().focus_reporting {
-                            self.session.write(if msg.wParam != 0 {
-                                b"\x1b[I"
-                            } else {
-                                b"\x1b[O"
-                            })?;
-                        }
+                        self.focused = msg.wParam != 0;
+                        self.blink.stop(self.hwnd);
+                        self.invalidate();
+                        self.session.focus(self.focused)?;
                         self.surrogate = None;
+                    }
+                    COMPOSING => {
+                        self.composing = msg.wParam != 0;
+                        self.invalidate();
+                    }
+                    WM_TIMER if msg.wParam == BLINK_TIMER => {
+                        if self.blink.tick() {
+                            self.invalidate();
+                        }
+                    }
+                    WM_TIMER if msg.wParam == DRAG_TIMER => {
+                        if self.dragging && self.drag_scroll != 0 {
+                            self.session.scroll(self.drag_scroll);
+                            self.extend_drag();
+                        }
                     }
                     WM_KEYDOWN | WM_SYSKEYDOWN if self.key(msg.wParam as u16, msg.lParam)? => (),
                     WM_CHAR | WM_SYSCHAR | WM_UNICHAR | WM_MOUSEWHEEL | WM_LBUTTONDOWN
@@ -436,16 +494,15 @@ impl Host {
     }
 
     fn apply_config(&mut self) -> Result<()> {
-        let new =
+        let mut new =
             Options::load(std::env::args().skip(1), false)?.context("missing configuration")?;
         if self.options.config_text.is_some() && new.config_text.is_none() {
             anyhow::bail!("configuration file disappeared");
         }
-        let old_acrylic = self.options.background == Background::Acrylic;
+        let previous = self.backdrop().0;
+        new.apply_backdrop(previous, |enable| set_acrylic(self.hwnd, enable))?;
+        let old_acrylic = previous == Background::Acrylic;
         let acrylic = new.background == Background::Acrylic;
-        if old_acrylic != acrylic {
-            set_acrylic(self.hwnd, acrylic)?;
-        }
         let dpi = unsafe { GetDpiForWindow(self.hwnd) };
         if let Err(error) =
             self.renderer
@@ -456,7 +513,7 @@ impl Host {
             }
             return Err(error.into());
         }
-        if self.options.resize_only != new.resize_only {
+        if self.options.resize_only != new.resize_only && self.fullscreen.is_none() {
             unsafe {
                 let old = GetWindowLongW(self.hwnd, GWL_STYLE) as u32;
                 SetWindowLongW(
@@ -483,6 +540,9 @@ impl Host {
                 .set_default_colors(new.palette.foreground, new.palette.background);
             self.session.set_ansi_palette(new.palette.ansi);
         }
+        set_cursor(&self.session, &new);
+        self.zoom = None;
+        self.backdrop_override = None;
         self.options = new;
         Ok(())
     }
@@ -490,6 +550,10 @@ impl Host {
     fn resize(&mut self) -> Result<()> {
         let (w, h) = client_size(self.hwnd);
         let dpi = unsafe { GetDpiForWindow(self.hwnd) };
+        if unsafe { IsIconic(self.hwnd) } != 0 {
+            self.blink.stop(self.hwnd);
+            return Ok(());
+        }
         if w == 0 || h == 0 || (w, h, dpi) == self.size {
             return Ok(());
         }
@@ -503,7 +567,6 @@ impl Host {
         if cells != self.cells {
             self.session.resize(cells.0, cells.1)?;
             self.cells = cells;
-            self.selection = None;
         }
         self.invalidate();
         Ok(())
@@ -525,9 +588,11 @@ impl Host {
                 SetWindowTextW(self.hwnd, wide(&title).as_ptr());
             }
         }
-        if let Some((start, end)) = self.range(&frame) {
-            for cell in &mut frame.cells[start..=end] {
+        if let Some(range) = frame.selection.clone() {
+            for cell in &mut frame.cells[range] {
                 std::mem::swap(&mut cell.fg, &mut cell.bg);
+                cell.fg = self.options.palette.selection_fg.unwrap_or(cell.fg);
+                cell.bg = self.options.palette.selection_bg.unwrap_or(cell.bg);
                 cell.default_background = false;
             }
         }
@@ -571,52 +636,46 @@ impl Host {
                 cell.wide_spacer = false;
             }
         }
-        self.renderer.paint(&frame)?;
+        let blink_position = frame
+            .cursor
+            .filter(|c| {
+                self.focused && c.blinking && !self.composing && self.options.blink_rate > 0
+            })
+            .map(|c| (c.col, c.row));
+        self.blink.sync(
+            self.hwnd,
+            blink_position,
+            if blink_position.is_some() {
+                self.options.blink_rate
+            } else {
+                0
+            },
+        );
+        if !self.blink.visible {
+            frame.cursor = None;
+        }
+        if self.composing
+            && let Some(color) = self.options.palette.compose_cursor
+        {
+            frame.cursor_bg = color;
+            frame.cursor_border = color;
+        }
+        self.renderer
+            .paint_with_cursor_focus(&frame, self.focused)?;
         Ok(())
     }
 
-    fn range(&self, frame: &Frame) -> Option<(usize, usize)> {
-        let (a, b) = self.selection?;
-        let index =
-            |(row, col): Position| usize::from(row) * usize::from(frame.cols) + usize::from(col);
-        let (a, b) = (index(a.min(b)), index(a.max(b)));
-        if a == b || b >= frame.cells.len() {
-            None
-        } else {
-            Some((a, b))
-        }
-    }
-
-    fn copy(&self) {
-        let frame = self.session.snapshot();
-        let Some((start, end)) = self.range(&frame) else {
-            return;
+    fn copy(&self) -> bool {
+        let Some(text) = self.session.selection_text() else {
+            return false;
         };
-        let cols = usize::from(frame.cols);
-        let mut lines = Vec::new();
-        for row in start / cols..=end / cols {
-            let mut s = String::new();
-            for cell in &frame.cells[start.max(row * cols)..=end.min((row + 1) * cols - 1)] {
-                if !cell.wide_spacer {
-                    if cell.text.is_empty() {
-                        s.push(' ');
-                    } else {
-                        s.push_str(&cell.text);
-                    }
-                }
-            }
-            s.truncate(s.trim_end_matches(' ').len());
-            lines.push(s);
-        }
-        set_clipboard(self.hwnd, &lines.join("\r\n"));
+        set_clipboard(self.hwnd, &text);
+        true
     }
 
     fn clear_selection(&mut self) {
-        if self
-            .selection
-            .take()
-            .is_some_and(|(start, end)| start != end)
-        {
+        self.session.clear_selection();
+        if self.blink.on_input(self.hwnd) {
             self.invalidate();
         }
     }
@@ -634,12 +693,8 @@ impl Host {
             }
             return Ok(true);
         }
-        if mods.ctrl && !mods.alt && vk == VK_SPACE {
-            self.clear_selection();
-            self.session.write(&vec![0; repeats])?;
-            return Ok(true);
-        }
         let key = match vk {
+            VK_SPACE if mods.ctrl && !mods.alt => Key::Space,
             VK_UP => Key::Up,
             VK_DOWN => Key::Down,
             VK_LEFT => Key::Left,
@@ -664,9 +719,94 @@ impl Host {
         Ok(true)
     }
 
+    fn backdrop(&self) -> (Background, f32) {
+        self.backdrop_override
+            .unwrap_or((self.options.background, self.options.opacity))
+    }
+
+    fn zoom_by(&mut self, delta: Option<f32>) -> Result<()> {
+        let current = self.zoom.unwrap_or(self.options.font_size);
+        let next = delta.map_or(self.options.font_size, |step| {
+            (current + step).clamp(1., 256.)
+        });
+        if next == current {
+            return Ok(());
+        }
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) };
+        let opacity = self.backdrop().1;
+        self.renderer
+            .reconfigure(dpi, opacity, self.options.font.as_deref(), next)?;
+        self.zoom = Some(next).filter(|v| *v != self.options.font_size);
+        self.size = (0, 0, 0);
+        self.resize()
+    }
+
+    fn toggle_backdrop(&mut self) -> Result<()> {
+        let was_acrylic = self.backdrop().0 == Background::Acrylic;
+        let next = if was_acrylic {
+            (Background::Transparent, 0.7)
+        } else {
+            (Background::Acrylic, 0.)
+        };
+        set_acrylic(self.hwnd, !was_acrylic)?;
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) };
+        if let Err(error) = self.renderer.reconfigure(
+            dpi,
+            next.1,
+            self.options.font.as_deref(),
+            self.zoom.unwrap_or(self.options.font_size),
+        ) {
+            let _ = set_acrylic(self.hwnd, was_acrylic);
+            return Err(error.into());
+        }
+        self.backdrop_override = Some(next);
+        self.invalidate();
+        Ok(())
+    }
+
+    fn pointer_cell(&self, pt: POINT) -> (u16, u16, bool) {
+        let (cw, ch) = self.renderer.cell_size();
+        let x = pt.x.max(0) as u32;
+        let right = pt.x >= 0 && (x >= cw * u32::from(self.cells.0) || x % cw >= cw.div_ceil(2));
+        (
+            (x / cw).min(u32::from(self.cells.0 - 1)) as u16,
+            (pt.y.max(0) as u32 / ch).min(u32::from(self.cells.1 - 1)) as u16,
+            right,
+        )
+    }
+
+    fn extend_drag(&self) {
+        let (col, row, right) = self.pointer_cell(self.drag_point);
+        self.session.selection_extend(col, row, right);
+    }
+
+    fn set_drag_scroll(&mut self, amount: i32) {
+        if self.drag_scroll == amount {
+            return;
+        }
+        if amount == 0 {
+            unsafe {
+                KillTimer(self.hwnd, DRAG_TIMER);
+            }
+        } else if self.drag_scroll == 0 {
+            unsafe {
+                SetTimer(self.hwnd, DRAG_TIMER, 50, None);
+            }
+        }
+        self.drag_scroll = amount;
+    }
+
     fn perform(&mut self, action: Action) -> Result<()> {
         match action {
-            Action::CopyTo => self.copy(),
+            Action::CopyTo => {
+                self.copy();
+            }
+            Action::CopyOrInterrupt => {
+                if !self.copy() {
+                    self.clear_selection();
+                    self.session.write(&[3])?;
+                }
+            }
             Action::PasteFrom => {
                 if let Some(s) = get_clipboard(self.hwnd) {
                     self.clear_selection();
@@ -678,11 +818,9 @@ impl Host {
                 self.session.text(&s)?;
             }
             Action::ScrollByLine(lines) => {
-                self.clear_selection();
                 self.session.scroll(-i32::from(lines));
             }
             Action::ScrollByPage(pages) => {
-                self.clear_selection();
                 self.session
                     .scroll(-i32::from(pages) * i32::from(self.cells.1));
             }
@@ -703,6 +841,9 @@ impl Host {
                 ShowWindow(self.hwnd, SW_MINIMIZE);
             },
             Action::ToggleMaximizeWindow => unsafe {
+                if let Some(full) = self.fullscreen.take() {
+                    full.restore(self.hwnd, window_style(self.options.resize_only));
+                }
                 ShowWindow(
                     self.hwnd,
                     if IsZoomed(self.hwnd) != 0 {
@@ -712,6 +853,22 @@ impl Host {
                     },
                 );
             },
+            Action::ToggleFullScreen => {
+                if let Some(full) = self.fullscreen.take() {
+                    full.restore(self.hwnd, window_style(self.options.resize_only));
+                } else {
+                    self.fullscreen = Fullscreen::enter(self.hwnd);
+                }
+            }
+            Action::IncreaseFontSize => self.zoom_by(Some(1.))?,
+            Action::DecreaseFontSize => self.zoom_by(Some(-1.))?,
+            Action::ResetFontSize => self.zoom_by(None)?,
+            Action::ToggleBackdrop => {
+                if let Err(error) = self.toggle_backdrop() {
+                    self.config_error = Some(format!("Backdrop: {error:#}"));
+                    self.invalidate();
+                }
+            }
             Action::DisableDefaultAssignment => (),
         }
         Ok(())
@@ -754,6 +911,7 @@ impl Host {
         }
         if id == WM_CAPTURECHANGED {
             self.dragging = false;
+            self.set_drag_scroll(0);
             self.app_button = None;
             return Ok(());
         }
@@ -766,18 +924,21 @@ impl Host {
                 ScreenToClient(self.hwnd, &mut pt);
             }
         }
-        let (cw, ch) = self.renderer.cell_size();
-        let (col, row) = (
-            (pt.x.max(0) as u32 / cw).min(u32::from(self.cells.0 - 1)) as u16,
-            (pt.y.max(0) as u32 / ch).min(u32::from(self.cells.1 - 1)) as u16,
-        );
+        let (col, row, right) = self.pointer_cell(pt);
         let mods = modifiers();
         let report = !mods.shift && !self.dragging && self.session.modes().mouse_reporting;
         if id == WM_MOUSEWHEEL {
             self.wheel_remainder += (wp >> 16) as i16 as i32;
             let ticks = self.wheel_remainder / 120;
             self.wheel_remainder %= 120;
-            if report {
+            if !self.dragging
+                && !mods.alt
+                && !mods.shift
+                && (mods.ctrl || wp & 8 != 0)
+                && ticks != 0
+            {
+                self.zoom_by(Some(ticks as f32))?;
+            } else if report {
                 let event = if ticks > 0 {
                     MouseEvent::WheelUp
                 } else {
@@ -787,8 +948,11 @@ impl Host {
                     self.session.mouse(event, col, row, mods)?;
                 }
             } else if ticks != 0 {
-                self.clear_selection();
                 self.session.scroll(ticks * 3);
+                if self.dragging {
+                    self.drag_point = pt;
+                    self.extend_drag();
+                }
             }
             return Ok(());
         }
@@ -820,25 +984,37 @@ impl Host {
                     .mouse(MouseEvent::Move(self.app_button), col, row, mods)?
             }
             WM_LBUTTONDOWN => {
-                self.clear_selection();
                 self.dragging = true;
-                self.selection = Some(((row, col), (row, col)));
+                self.drag_point = pt;
+                let kind = self.clicks.at(pt.x, pt.y);
+                self.session.selection_start(col, row, right, kind);
                 unsafe {
                     SetCapture(self.hwnd);
                 }
             }
             WM_MOUSEMOVE | WM_LBUTTONUP if self.dragging => {
-                if let Some((_, end)) = &mut self.selection
-                    && *end != (row, col)
-                {
-                    *end = (row, col);
-                    self.invalidate();
+                let moved = self.pointer_cell(self.drag_point) != (col, row, right);
+                self.drag_point = pt;
+                if moved {
+                    self.extend_drag();
                 }
                 if id == WM_LBUTTONUP {
                     self.dragging = false;
+                    self.set_drag_scroll(0);
                     unsafe {
                         ReleaseCapture();
                     }
+                } else {
+                    let ch = self.renderer.cell_size().1 as i32;
+                    let height = self.size.1 as i32;
+                    let amount = if pt.y < 0 {
+                        1 + (-pt.y - 1) / ch
+                    } else if pt.y >= height {
+                        -1 - (pt.y - height) / ch
+                    } else {
+                        0
+                    };
+                    self.set_drag_scroll(amount.clamp(-20, 20));
                 }
             }
             _ => (),
@@ -872,8 +1048,11 @@ impl Drop for Clipboard {
 
 fn get_clipboard(hwnd: HWND) -> Option<String> {
     let _clip = Clipboard::open(hwnd)?;
+    read_unicode(unsafe { GetClipboardData(UNICODE_TEXT) })
+}
+
+fn read_unicode(handle: HGLOBAL) -> Option<String> {
     unsafe {
-        let handle = GetClipboardData(UNICODE_TEXT);
         if handle.is_null() {
             return None;
         }
@@ -893,20 +1072,30 @@ fn set_clipboard(hwnd: HWND, s: &str) {
     let Some(_clip) = Clipboard::open(hwnd) else {
         return;
     };
+    let Some(handle) = unicode_memory(s) else {
+        return;
+    };
+    unsafe {
+        if EmptyClipboard() == 0 || SetClipboardData(UNICODE_TEXT, handle).is_null() {
+            GlobalFree(handle);
+        }
+    }
+}
+
+fn unicode_memory(s: &str) -> Option<HGLOBAL> {
     let data = wide(s);
     unsafe {
         let handle = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2);
         if handle.is_null() {
-            return;
+            return None;
         }
         let ptr = GlobalLock(handle).cast::<u16>();
         if !ptr.is_null() {
             std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
             GlobalUnlock(handle);
-            if EmptyClipboard() != 0 && !SetClipboardData(UNICODE_TEXT, handle).is_null() {
-                return;
-            }
+            return Some(handle);
         }
         GlobalFree(handle);
+        None
     }
 }

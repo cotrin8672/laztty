@@ -32,7 +32,9 @@ function module.action.CloseCurrentPane(options)
     "CloseCurrentPane expects { confirm = true | false }")
   return { kind = "CloseCurrentPane", value = options.confirm }
 end
-for _, name in ipairs({ "ReloadConfiguration", "DisableDefaultAssignment", "MinimizeWindow", "ToggleMaximizeWindow" }) do
+for _, name in ipairs({ "ReloadConfiguration", "DisableDefaultAssignment", "MinimizeWindow",
+  "ToggleMaximizeWindow", "CopyOrInterrupt", "IncreaseFontSize", "DecreaseFontSize",
+  "ResetFontSize", "ToggleFullScreen", "ToggleBackdrop" }) do
   module.action[name] = { kind = name }
 end
 

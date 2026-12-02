@@ -203,7 +203,7 @@ const TILE_COLS: usize = 24;
 const TILE_ROWS: usize = 12;
 const STRIDE: usize = TILE_COLS * 4;
 
-fn read_pixels(renderer: &Renderer) -> Result<Vec<[u8; 4]>> {
+pub(super) fn read_pixels(renderer: &Renderer) -> Result<Vec<[u8; 4]>> {
     unsafe {
         let dc = &renderer.surface.target;
         let source: ID2D1Bitmap1 = dc.GetTarget()?.cast()?;
@@ -273,7 +273,7 @@ fn scan(
         }
         renderer.draw_cells(&frame)?;
         let production = read_pixels(renderer)?;
-        renderer.draw_cells_with_options(&frame, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT)?;
+        renderer.draw_cells_with_options(&frame, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, true)?;
         let reference = read_pixels(renderer)?;
         for (i, c) in batch.iter().enumerate() {
             let tile_x = (i % TILE_COLS * 4) as u32 * w;
