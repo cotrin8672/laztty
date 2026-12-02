@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 mod audit;
+mod bold;
 mod grid;
 mod surface;
 mod text;
@@ -174,6 +175,7 @@ impl Renderer {
         if self.size != size {
             match self.surface.resize(size) {
                 Err(err) if device_lost(&err) => {
+                    self.font.discard_bitmaps();
                     self.surface =
                         Surface::new(&self.factory, &self.font.factory, &self.tree, size)?;
                 }
@@ -192,6 +194,7 @@ impl Renderer {
     pub fn paint_with_cursor_focus(&mut self, frame: &Frame, focused: bool) -> Result<()> {
         match self.draw(frame, focused) {
             Err(err) if device_lost(&err) => {
+                self.font.discard_bitmaps();
                 self.surface =
                     Surface::new(&self.factory, &self.font.factory, &self.tree, self.size)?;
                 self.draw(frame, focused)
@@ -315,15 +318,18 @@ impl Renderer {
                         // are already in place; subsequent glyphs and cursors
                         // paint over its overhang at their original positions.
                         let ink_span = if text::is_icon(&cell.text) { 2 } else { span };
-                        let layout =
+                        let bounds = rect(left, top, left + ink_span as f32 * w, top + h);
+                        let drawn = cell.bold
+                            && !cell.italic
+                            && match &mut self.font.bold_face {
+                                Some(face) => face.draw(target, brush, &cell.text, &bounds)?,
+                                None => false,
+                            };
+                        if !drawn {
                             self.font
-                                .layout(&cell.text, cell.bold, cell.italic, ink_span)?;
-                        layout.draw(
-                            target,
-                            brush,
-                            &rect(left, top, left + ink_span as f32 * w, top + h),
-                            text_options,
-                        );
+                                .layout(&cell.text, cell.bold, cell.italic, ink_span)?
+                                .draw(target, brush, &bounds, text_options);
+                        }
                     }
                     unsafe {
                         if cell.strikeout {

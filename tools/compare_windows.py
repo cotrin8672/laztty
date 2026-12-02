@@ -26,6 +26,8 @@ GLYPH_SAMPLES = {
     "digits": "0123456789/\\:;,.+-=",
     "japanese": "日本語入力端末設定状態確認英数字ひらがなカタカナ",
     "diagnostic": "error[E0382]: 値が移動しました (main.rs:42)",
+    "kanji": "編集保存検索履歴表示選択削除画面移動終了",
+    "kana": "あいうえおっゃゅょアカサタナッャュョー",
 }
 
 
@@ -39,6 +41,28 @@ def glyph_rows():
 
 def sample_width(text):
     return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text)
+
+
+def glyph_errors(output, results):
+    from PIL import Image, ImageChops, ImageStat
+    ref, current = results["wezterm"], results["laztty"]
+    if ref["cell_px"] != current["cell_px"]:
+        return {}
+    w, h = ref["cell_px"]
+    errors = {}
+    with Image.open(output / "wezterm.png") as wezterm, Image.open(output / "laztty.png") as laztty:
+        for row, label, sample, reverse, bold in glyph_rows():
+            key = f"{label}-{'dark' if reverse else 'light'}-{'bold' if bold else 'regular'}"
+            if not all(key in host["glyph_coverage_px"] for host in (ref, current)):
+                continue
+            tiles = []
+            for host, image in ((ref, wezterm), (current, laztty)):
+                x, y = host["grid_origin_px"]
+                left, top = x + w, y + (row - 1) * h
+                tiles.append(image.crop((left, top, left + sample_width(sample)*w, top+h)).convert("L"))
+            diff = ImageChops.difference(*tiles)
+            errors[key] = round(ImageStat.Stat(diff).mean[0] / 216, 6)
+    return errors
 
 
 def child(directory):
@@ -105,17 +129,20 @@ def backing_window():
     return hwnd
 
 
-def run(kind, output, profile, binary):
+def run(kind, output, profile, binary, points=None):
     from PIL import ImageChops, ImageGrab
     with tempfile.TemporaryDirectory(prefix="laztty-compare-") as tmp:
         directory = Path(tmp)
         workload = [sys.executable, str(Path(__file__).resolve()), "--child", directory]
         if kind == "wezterm":
-            command = [executable("wezterm-gui"), "start", "--always-new-process", "--class", "LazttyCompare",
+            options = ["--config", f"font_size={points}"] if points else []
+            command = [executable("wezterm-gui"), *options, "start", "--always-new-process", "--class", "LazttyCompare",
                        "--cwd", str(ROOT), "--"]
             window_class = "LazttyCompare"
         else:
             options = ["--config-file", str(profile.resolve())] if profile else []
+            if points:
+                options += ["--font-size", str(points)]
             command = [str(binary), *options, "--"]
             window_class = "LazttyWindow"
         backing = backing_window()
@@ -169,8 +196,13 @@ def run(kind, output, profile, binary):
                         blue = (32, 128, 255)
                         pairs = [(control.getpixel((x, v)), neighbor.getpixel((x, v)))
                                  for v in range(h) for x in range(w)]
-                        assert any(a == blue for a, _ in pairs)
-                        assert all(b == blue for a, b in pairs if a == blue)
+                        if any(a == blue for a, _ in pairs):
+                            assert all(b == blue for a, b in pairs if a == blue)
+                        else:
+                            # A small X may have only antialiased pixels. Its blue minus
+                            # green measures coverage on both the red and gray underlay.
+                            assert max(a[2] - a[1] for a, _ in pairs) > 64
+                            assert all(abs((a[2] - a[1]) - (b[2] - b[1])) <= 2 for a, b in pairs)
                         icons[f"{name}-overhang-px"] = sum(a != b for a, b in pairs)
                 if result["grid"][1] >= 13 and result["grid"][0] > len(PROMPT_ICONS)*8:
                     last = ox + (result["grid"][0]-1)*w
@@ -288,6 +320,7 @@ if __name__ == "__main__":
     parser.add_argument("--child", type=Path)
     parser.add_argument("--side-by-side", action="store_true", help="also capture two restored interactive Nushell windows")
     parser.add_argument("--laztty-config", type=Path, help="use an explicit profile for diagnosis")
+    parser.add_argument("--font-size", type=float, help="compare both profiles at this point size")
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/laztty.exe")
     parser.add_argument("--out", type=Path, default=ROOT / "target/measurements/personal")
     args = parser.parse_args()
@@ -299,8 +332,9 @@ if __name__ == "__main__":
         args.out.mkdir(parents=True, exist_ok=True)
         if args.side_by_side:
             side_by_side(args.binary.resolve(), args.out)
-        results = {kind: run(kind, args.out, args.laztty_config, args.binary.resolve())
+        results = {kind: run(kind, args.out, args.laztty_config, args.binary.resolve(), args.font_size)
                    for kind in ("wezterm", "laztty")}
+        results["laztty"]["glyph_mean_absolute_error"] = glyph_errors(args.out, results)
         (args.out / "result.json").write_text(json.dumps(results, indent=2) + "\n")
         sheet = Image.new("RGB", (760, 480), "#18212b")
         draw = ImageDraw.Draw(sheet)

@@ -65,6 +65,7 @@ def main():
         install(dest / "conpty.dll", archive.read(f"runtimes/win-{arch}/native/conpty.dll"))
         install(dest / "OpenConsole.exe", archive.read(f"build/native/runtimes/{arch}/OpenConsole.exe"))
     install(dest / "ConPTY-LICENSE.txt", (ROOT / "tools" / "ConPTY-LICENSE.txt").read_bytes())
+    install(dest / "FreeType-LICENSE.txt", (ROOT / "tools" / "FreeType-LICENSE.txt").read_bytes())
     install(dest / "laztty.exe", binary)
     print(dest / "laztty.exe")
 
