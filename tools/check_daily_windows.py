@@ -22,7 +22,7 @@ from check_windows import child_named, command, key, type_text, wait_file
 user = ctypes.windll.user32
 
 
-def chord(hwnd, *keys):
+def chord(hwnd, *keys, settle=.12):
     if user.GetForegroundWindow() != hwnd:
         raise RuntimeError("Test window lost foreground")
     transitions = [(vk, 0) for vk in keys] + [(vk, 2) for vk in reversed(keys)]
@@ -31,7 +31,7 @@ def chord(hwnd, *keys):
         for vk, flags in transitions])
     if user.SendInput(len(events), events, ctypes.sizeof(Input)) != len(events):
         raise ctypes.WinError()
-    time.sleep(.12)
+    time.sleep(settle)
 
 
 def backdrop(hwnd):

@@ -78,6 +78,7 @@ impl Surface {
             }
             let d3d = d3d.unwrap();
             let dxgi: IDXGIDevice = d3d.cast()?;
+            dxgi.cast::<IDXGIDevice1>()?.SetMaximumFrameLatency(1)?;
             let dxgi_factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
             let chain = dxgi_factory.CreateSwapChainForComposition(
                 &d3d,
@@ -191,6 +192,8 @@ impl Surface {
     }
 
     pub fn present(&self) -> Result<()> {
-        unsafe { self.chain.Present(1, DXGI_PRESENT(0)).ok() }
+        // DWM composites this flip chain. Let it replace superseded frames
+        // from a burst instead of keeping each on screen for a refresh.
+        unsafe { self.chain.Present(0, DXGI_PRESENT(0)).ok() }
     }
 }

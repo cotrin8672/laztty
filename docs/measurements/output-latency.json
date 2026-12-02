@@ -1,0 +1,209 @@
+{
+  "before_commit": "9dbe1f8",
+  "grid": "213x58",
+  "hz": 60,
+  "bursts": [
+    {
+      "build": "before",
+      "lines": 10000,
+      "burst_visible_ms": 80.5087,
+      "write_ms": 27.8142,
+      "host_cpu_ms": 46.875
+    },
+    {
+      "build": "after",
+      "lines": 10000,
+      "burst_visible_ms": 62.3839,
+      "write_ms": 28.9802,
+      "host_cpu_ms": 31.25
+    },
+    {
+      "build": "after",
+      "lines": 10000,
+      "burst_visible_ms": 64.1802,
+      "write_ms": 27.9323,
+      "host_cpu_ms": 31.25
+    },
+    {
+      "build": "before",
+      "lines": 10000,
+      "burst_visible_ms": 96.7422,
+      "write_ms": 29.2974,
+      "host_cpu_ms": 78.125
+    },
+    {
+      "build": "before",
+      "lines": 10000,
+      "burst_visible_ms": 63.5217,
+      "write_ms": 27.502,
+      "host_cpu_ms": 46.875
+    },
+    {
+      "build": "after",
+      "lines": 10000,
+      "burst_visible_ms": 62.6599,
+      "write_ms": 28.733,
+      "host_cpu_ms": 46.875
+    },
+    {
+      "build": "after",
+      "lines": 10000,
+      "burst_visible_ms": 45.9373,
+      "write_ms": 27.6318,
+      "host_cpu_ms": 31.25
+    },
+    {
+      "build": "before",
+      "lines": 10000,
+      "burst_visible_ms": 96.7374,
+      "write_ms": 29.4017,
+      "host_cpu_ms": 46.875
+    },
+    {
+      "build": "before",
+      "lines": 10000,
+      "burst_visible_ms": 93.8113,
+      "write_ms": 28.6263,
+      "host_cpu_ms": 31.25
+    },
+    {
+      "build": "after",
+      "lines": 10000,
+      "burst_visible_ms": 64.7934,
+      "write_ms": 27.1996,
+      "host_cpu_ms": 78.125
+    },
+    {
+      "build": "before",
+      "lines": 100000,
+      "burst_visible_ms": 211.5264,
+      "write_ms": 134.6883,
+      "host_cpu_ms": 187.5
+    },
+    {
+      "build": "after",
+      "lines": 100000,
+      "burst_visible_ms": 145.0826,
+      "write_ms": 125.7716,
+      "host_cpu_ms": 218.75
+    },
+    {
+      "build": "after",
+      "lines": 100000,
+      "burst_visible_ms": 162.1396,
+      "write_ms": 130.7241,
+      "host_cpu_ms": 218.75
+    },
+    {
+      "build": "before",
+      "lines": 100000,
+      "burst_visible_ms": 209.5095,
+      "write_ms": 132.1185,
+      "host_cpu_ms": 234.375
+    },
+    {
+      "build": "before",
+      "lines": 100000,
+      "burst_visible_ms": 212.36,
+      "write_ms": 134.5632,
+      "host_cpu_ms": 156.25
+    },
+    {
+      "build": "after",
+      "lines": 100000,
+      "burst_visible_ms": 145.362,
+      "write_ms": 130.15,
+      "host_cpu_ms": 187.5
+    },
+    {
+      "build": "after",
+      "lines": 100000,
+      "burst_visible_ms": 146.9978,
+      "write_ms": 130.3962,
+      "host_cpu_ms": 140.625
+    },
+    {
+      "build": "before",
+      "lines": 100000,
+      "burst_visible_ms": 210.6034,
+      "write_ms": 140.1899,
+      "host_cpu_ms": 250.0
+    },
+    {
+      "build": "before",
+      "lines": 100000,
+      "burst_visible_ms": 210.5586,
+      "write_ms": 129.7359,
+      "host_cpu_ms": 140.625
+    },
+    {
+      "build": "after",
+      "lines": 100000,
+      "burst_visible_ms": 159.3284,
+      "write_ms": 130.4797,
+      "host_cpu_ms": 234.375
+    }
+  ],
+  "busy_input": [
+    {
+      "host": "wezterm",
+      "child_updates": 1875,
+      "key_to_child_ms": 36.1139,
+      "key_to_display_ms": 233.8997
+    },
+    {
+      "host": "laztty",
+      "child_updates": 5620,
+      "key_to_child_ms": 14.5473,
+      "key_to_display_ms": 49.7287
+    },
+    {
+      "host": "laztty",
+      "child_updates": 5847,
+      "key_to_child_ms": 14.3328,
+      "key_to_display_ms": 67.2023
+    },
+    {
+      "host": "wezterm",
+      "child_updates": 1798,
+      "key_to_child_ms": 6.1007,
+      "key_to_display_ms": 215.4117
+    },
+    {
+      "host": "wezterm",
+      "child_updates": 1871,
+      "key_to_child_ms": 28.1003,
+      "key_to_display_ms": 250.0362
+    },
+    {
+      "host": "laztty",
+      "child_updates": 5543,
+      "key_to_child_ms": 1.3773,
+      "key_to_display_ms": 49.4433
+    },
+    {
+      "host": "laztty",
+      "child_updates": 5436,
+      "key_to_child_ms": 8.5879,
+      "key_to_display_ms": 50.1842
+    },
+    {
+      "host": "wezterm",
+      "child_updates": 1866,
+      "key_to_child_ms": 7.6087,
+      "key_to_display_ms": 233.2668
+    },
+    {
+      "host": "wezterm",
+      "child_updates": 1824,
+      "key_to_child_ms": 3.2708,
+      "key_to_display_ms": 266.843
+    },
+    {
+      "host": "laztty",
+      "child_updates": 5798,
+      "key_to_child_ms": 2.8071,
+      "key_to_display_ms": 50.2106
+    }
+  ]
+}

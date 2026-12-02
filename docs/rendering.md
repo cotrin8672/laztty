@@ -45,7 +45,11 @@ wezterm --skip-config start --always-new-process -- nu -n tools/check-glyphs.nu 
 
 Windows 上で両方のウィンドウを撮影し、`A日本語B` の直後の罫線・Powerline・`END`、順序を逆にした行、半角と全角を空白なしでつないだ行を確認した。日本語の前後とも最後の文字まで表示された。キーボード入力は別の経路を通る。初期実装では Nushell に UTF-8 を直接送ると入力中の罫線・Powerline が消え、ファイルに保存した引数からも欠落した。同じ ConPTY に Win32 のキーイベント形式で送ると元の文字列を保存できた。WezTerm も ConPTY の要求に応じてこの形式を使う。[WezTerm の入力エンコーディング](https://wezterm.org/config/key-encoding.html)
 
-## Direct2D と Sugarloaf の描画試験
+## 出力が続くときの再描画
+
+通常の PTY 出力はモニターの更新周期に合わせて再描画通知をまとめる。最初の更新とキー入力直後の応答はすぐに通知し、最後の更新は後続の出力がなくても表示する。ホストは通知を受けてウィンドウを無効化し、Windows がキーボード・マウス入力を処理できるよう、描画は `WM_PAINT` で行う。DirectComposition のフリップ式スワップチェーンは最大フレーム遅延を 1 に設定し、`Present(0)` で新しい絵を合成に渡す。[実ウィンドウの遅延測定](validation.md#出力が続いている間のキー入力)
+
+## 初期実装の Direct2D と Sugarloaf の描画試験
 
 Windows x64 の Release ビルドを使用。96 DPI、9×19 px のセルを 120 列×36 行並べ、`A`、`/`、`\`、`─`、`日` を各行に 20 回繰り返した。各フレームは 3,600 字形。ウォームアップ 10 回の後、同じ画面を 100 回描き直した。2026-12-03 の単一ランの結果を示す。
 

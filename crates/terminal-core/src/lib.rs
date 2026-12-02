@@ -19,10 +19,10 @@ use alacritty_terminal::vte::ansi::Processor;
 use anyhow::{Context, Result, anyhow, ensure};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{ErrorKind, Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 struct Size {
@@ -142,6 +142,8 @@ struct Shared {
     screen: Mutex<Screen>,
     wake: Box<dyn Fn() + Send + Sync>,
     pending: AtomicBool,
+    output_interval_ns: AtomicU32,
+    user_input: AtomicBool,
     ended: AtomicBool,
 }
 impl Shared {
@@ -232,6 +234,8 @@ impl TerminalSession {
             screen: Mutex::new(Screen::new(size)),
             wake: Box::new(wake),
             pending: AtomicBool::new(false),
+            output_interval_ns: AtomicU32::new(0),
+            user_input: AtomicBool::new(false),
             ended: AtomicBool::new(false),
         });
         let (writer, writes) = mpsc::channel::<Vec<u8>>();
@@ -302,6 +306,15 @@ impl TerminalSession {
         self.shared.screen.lock().unwrap().frame()
     }
 
+    /// Limit notifications during continuous PTY output to the host display's refresh rate.
+    /// Consumers without a display continue receiving changes immediately.
+    pub fn set_output_refresh_rate(&self, hz: u32) {
+        self.shared.output_interval_ns.store(
+            1_000_000_000u32.checked_div(hz).unwrap_or(0),
+            Ordering::Relaxed,
+        );
+    }
+
     #[cfg(windows)]
     pub fn running_program(&self, candidates: &[&str]) -> Option<String> {
         self.interrupt.as_ref()?.running_program(candidates)
@@ -346,6 +359,7 @@ impl TerminalSession {
             return Ok(());
         }
         self.scroll_to_bottom();
+        self.shared.user_input.store(true, Ordering::Release);
         self.writer
             .send(bytes.to_vec())
             .map_err(|_| anyhow!("terminal input closed"))
@@ -473,8 +487,19 @@ fn parse_output(
     let mut parser: Processor = Processor::new();
     // ansi::Processor consumes OSC 7 and 9;9 without exposing them to Handler.
     let mut directory_parser = alacritty_terminal::vte::Parser::new();
+    // Publish the first change immediately. During continuous output, leave
+    // a short window for additional PTY reads to share the same repaint.
+    let mut next_notify = Instant::now();
+    let mut interactive_until = next_notify;
+    let mut dirty = false;
     loop {
-        let data = match parser.sync_timeout().sync_timeout() {
+        let sync = parser.sync_timeout().sync_timeout();
+        let deadline = if dirty {
+            Some(sync.map_or(next_notify, |t| t.min(next_notify)))
+        } else {
+            sync
+        };
+        let data = match deadline {
             Some(deadline) => {
                 match input.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                     Ok(data) => Some(data),
@@ -488,18 +513,33 @@ fn parse_output(
             },
         };
         let mut screen = shared.screen.lock().unwrap();
-        let changed = if let Some(data) = data {
+        if let Some(data) = data {
             directory_parser.advance(&mut screen.directory, &data);
             parser.advance(&mut *screen, &data);
-            parser.sync_bytes_count() < data.len()
-        } else {
+            dirty |= parser.sync_bytes_count() < data.len();
+        }
+        if parser
+            .sync_timeout()
+            .sync_timeout()
+            .is_some_and(|t| t <= Instant::now())
+        {
             parser.stop_sync(&mut *screen);
-            true
-        };
+            dirty = true;
+        }
         screen.handle_events(&replies);
         drop(screen);
-        if changed {
+        let now = Instant::now();
+        let interval =
+            Duration::from_nanos(u64::from(shared.output_interval_ns.load(Ordering::Relaxed)));
+        if shared.user_input.swap(false, Ordering::AcqRel) {
+            // A single response may arrive in multiple ConPTY reads. Publish
+            // all of them promptly during the first refresh after user input.
+            interactive_until = now + interval;
+        }
+        if dirty && (now >= next_notify || now < interactive_until) {
             shared.dirty();
+            dirty = false;
+            next_notify = now + interval;
         }
     }
     let mut screen = shared.screen.lock().unwrap();
@@ -513,6 +553,50 @@ fn parse_output(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repaint_deadline_and_synchronized_update_timeout_wake_without_more_output() {
+        let (wake, wakes) = mpsc::channel();
+        let (write, reads) = mpsc::sync_channel(2);
+        let (replies, _received) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            screen: Mutex::new(Screen::new(Size::new(8, 2).unwrap())),
+            wake: Box::new(move || {
+                let _ = wake.send(());
+            }),
+            pending: AtomicBool::new(false),
+            output_interval_ns: AtomicU32::new(16_666_667),
+            user_input: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
+        });
+        let state = shared.clone();
+        let parser = thread::spawn(move || parse_output(reads, state, replies));
+        let next = || {
+            wakes
+                .recv_timeout(Duration::from_secs(2))
+                .expect("frame notification");
+            shared.pending.store(false, Ordering::Release);
+            shared
+                .screen
+                .lock()
+                .unwrap()
+                .frame()
+                .cells
+                .into_iter()
+                .map(|c| c.text)
+                .collect::<String>()
+        };
+        write.send(b"A".to_vec()).unwrap();
+        assert_eq!(next(), "A");
+        // Only B is visible in this read. A pending repaint must not commit C.
+        write.send(b"B\x1b[?2026hC".to_vec()).unwrap();
+        assert_eq!(next(), "AB");
+        assert_eq!(next(), "ABC");
+        write.send(b"D\x1b[?2026hE\x1b[?2026l".to_vec()).unwrap();
+        assert_eq!(next(), "ABCDE");
+        drop(write);
+        parser.join().unwrap();
+    }
 
     #[test]
     fn vt_grid_styles_history_and_replies() {

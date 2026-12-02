@@ -83,13 +83,27 @@ powershell.exe -NoProfile -File tools/check-backdrop.ps1 -Binary .\target\releas
 
 | ホスト | 初回表示 ms | キー → 表示 ms | 1 万行 → 表示 ms | 子の write/flush ms | GUI の working set MiB |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| laztty（213×58） | 409 | 16.55 | 95.55 | 28.56 | 51.7 |
-| WezTerm（213×58） | 1,288 | 33.30 | 61.43 | 11.47 | 126.5 |
+| laztty（213×58） | 441 | 16.58 | 47.33 | 27.77 | 51.6 |
+| WezTerm（213×58） | 1,283 | 33.34 | 60.78 | 11.62 | 126.9 |
 
-以前の実装で Windows 内蔵の ConPTY を使った 3 回の中央値は、1 万行の表示が 209 ms、子の write/flush が 124 ms だった。今回の 213×58 の計測でも、この出力負荷では WezTerm のほうが速い。
+1 万行の書き込みは WezTerm の子プロセスが先に完了し、末尾の色は laztty のデスクトップ画面に先に現れた。以前の実装で Windows 内蔵の ConPTY を使った 3 回の中央値は、1 万行の表示が 209 ms、子の write/flush が 124 ms だった。
+
+同じ同梱 ConPTY で、描画の変更前（`9dbe1f8`）と変更後も交互に 5 回ずつ測った。末尾の表示は 1 万行で 93.81 → 62.66 ms、10 万行で 210.60 → 147.00 ms。出力中の GUI プロセスの CPU 時間はそれぞれ 46.88 → 31.25 ms、187.50 → 218.75 ms だった。[変更前後の全試行と連続出力中の入力記録](measurements/output-latency.json)
+
+### 出力が続いている間のキー入力
+
+両端末で同じ Nushell 実行ファイルを通常設定で起動した。子プロセスが日本語・ANSI 色を含む画面全体を書き換えている間に、前面のテストウィンドウに Windows の `SendInput` で X キーを送った。子がキーを読んだ時刻と、応答色がデスクトップに現れた時刻を別に記録した。子の書き込み回数には、画面に提示されず次の更新に置き換わったものも含まれる。
+
+| 各 5 回の中央値 | キー → 子の読み取り | キー → デスクトップ表示 |
+| --- | ---: | ---: |
+| laztty | 8.6 ms | 50.2 ms |
+| WezTerm | 7.6 ms | 233.9 ms |
+
+両端末とも全試行で入力の前後に画面が更新され続けた。`Ctrl+C` で子を止め、同じ Nushell から次のコマンドを実行してファイルが書かれるところまで確認した。計測では PATH の中継プログラムを避けて同じ Nushell 本体を指定した。普段の PATH を経由する割り込みは冒頭の日常操作の試験で確認した。
 
 ```powershell
 uv run --script tools/bench_windows.py --personal-profile --rounds 5 --laztty $binary --json target/measurements/personal.json
+uv run --script tools/check_output_windows.py --compare --rounds 5 --binary $binary --json target/measurements/busy-input.json
 ```
 
 ### 初期の単一ペイン実装で設定を揃えた場合

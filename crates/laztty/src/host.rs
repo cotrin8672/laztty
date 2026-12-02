@@ -135,6 +135,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, wp: WPARAM, lp: LPARA
             WM_SIZE => {
                 PostMessageW(hwnd, RESIZE, 0, 0);
             }
+            WM_MOVE | WM_DISPLAYCHANGE => {
+                deliver(id);
+                return DefWindowProcW(hwnd, id, wp, lp);
+            }
             WM_DPICHANGED => {
                 let rect = &*(lp as *const RECT);
                 SetWindowPos(
@@ -327,7 +331,8 @@ pub fn run(mut options: Options) -> Result<()> {
             })
             .transpose()?;
         let start_maximized = options.start_maximized;
-        let host = Host {
+        let mut host = Host {
+            monitor: null_mut(),
             status_line: crate::status_line::StatusLine::new(&options.command[0]),
             hwnd,
             queued,
@@ -353,6 +358,7 @@ pub fn run(mut options: Options) -> Result<()> {
             options,
             config_error: None,
         };
+        host.update_refresh_rate(true);
         let window = WindowDispatch {
             host: RefCell::new(host),
             pending: RefCell::default(),
@@ -442,6 +448,7 @@ fn grid_for_client(w: u32, h: u32, (cw, ch): (u32, u32)) -> (u16, u16) {
 }
 
 struct Host {
+    monitor: HMONITOR,
     status_line: crate::status_line::StatusLine,
     queued: Arc<AtomicBool>,
     hwnd: HWND,
@@ -533,10 +540,18 @@ impl Host {
     fn event(&mut self, id: u32, wp: WPARAM, lp: LPARAM) -> Result<()> {
         unsafe {
             match id {
-                OUTPUT | DRAW => {
-                    if id == OUTPUT {
-                        self.queued.store(false, Ordering::Release);
+                OUTPUT => {
+                    self.queued.store(false, Ordering::Release);
+                    if self.session.exited() {
+                        DestroyWindow(self.hwnd);
+                    } else {
+                        // WM_PAINT is delivered after keyboard and mouse input.
+                        // A continuous stream of posted OUTPUT messages must
+                        // not monopolize the UI thread with terminal redraws.
+                        self.invalidate();
                     }
+                }
+                DRAW => {
                     ValidateRect(self.hwnd, null());
                     if self.session.exited() {
                         DestroyWindow(self.hwnd);
@@ -545,6 +560,7 @@ impl Host {
                     }
                 }
                 RESIZE => self.resize()?,
+                WM_MOVE | WM_DISPLAYCHANGE => self.update_refresh_rate(id == WM_DISPLAYCHANGE),
                 CONFIG_CHANGED => {
                     SetTimer(self.hwnd, CONFIG_TIMER, 150, None);
                 }
@@ -583,6 +599,32 @@ impl Host {
     fn invalidate(&self) {
         unsafe {
             InvalidateRect(self.hwnd, null(), 0);
+        }
+    }
+
+    fn update_refresh_rate(&mut self, force: bool) {
+        unsafe {
+            let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+            if !force && self.monitor == monitor {
+                return;
+            }
+            self.monitor = monitor;
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            let mut mode = DEVMODEW {
+                dmSize: size_of::<DEVMODEW>() as u16,
+                ..Default::default()
+            };
+            let hz = if GetMonitorInfoW(monitor, &mut info.monitorInfo) != 0
+                && EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode)
+                    != 0
+                && mode.dmDisplayFrequency > 1
+            {
+                mode.dmDisplayFrequency
+            } else {
+                60
+            };
+            self.session.set_output_refresh_rate(hz);
         }
     }
 

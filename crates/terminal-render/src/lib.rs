@@ -264,6 +264,11 @@ impl Renderer {
                         .cursor
                         .as_ref()
                         .filter(|c| c.col as usize == x && c.row as usize == y);
+                    let has_glyph = !cell.wide_spacer && !cell.text.is_empty() && cell.text != " ";
+                    // The row's background runs are already painted.
+                    if !has_glyph && !cell.underline && !cell.strikeout && cursor.is_none() {
+                        continue;
+                    }
                     let mut fg = cell.fg;
                     if focused && cursor.is_some_and(|c| c.shape == CursorShape::Block) {
                         unsafe {
@@ -273,9 +278,7 @@ impl Renderer {
                         fg = frame.cursor_fg;
                     }
                     unsafe { brush.SetColor(&color(fg)) };
-                    if !cell.wide_spacer
-                        && !cell.text.is_empty()
-                        && cell.text != " "
+                    if has_glyph
                         && !self
                             .symbols
                             .draw(target, brush, &cell.text, left, top, w, h)
