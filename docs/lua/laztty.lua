@@ -9,6 +9,12 @@
 ---@class LazttyColors
 ---@field foreground? string # #RRGGBB
 ---@field background? string
+---@field cursor_fg? string
+---@field cursor_bg? string
+---@field cursor_border? string
+---@field compose_cursor? string
+---@field selection_fg? string
+---@field selection_bg? string
 ---@field ansi? string[] # Eight regular ANSI colors
 ---@field brights? string[] # Eight bright ANSI colors
 
@@ -17,6 +23,9 @@
 ---@field color_output? 'auto'|'always'|'never'
 ---@field font? string
 ---@field font_size? number
+---@field start_maximized? boolean
+---@field default_cursor_style? 'BlinkingBlock'|'SteadyBlock'|'BlinkingBar'|'SteadyBar'|'BlinkingUnderline'|'SteadyUnderline'
+---@field cursor_blink_rate? integer
 ---@field window_decorations? 'RESIZE'|'TITLE | RESIZE'|'FULL'
 ---@field window_background_opacity? number
 ---@field win32_system_backdrop? 'Acrylic'|'Disable'
@@ -34,6 +43,12 @@
 ---@field DisableDefaultAssignment LazttyAction
 ---@field MinimizeWindow LazttyAction
 ---@field ToggleMaximizeWindow LazttyAction
+---@field CopyOrInterrupt LazttyAction
+---@field IncreaseFontSize LazttyAction
+---@field DecreaseFontSize LazttyAction
+---@field ResetFontSize LazttyAction
+---@field ToggleFullScreen LazttyAction
+---@field ToggleBackdrop LazttyAction
 
 ---@class LazttyModule
 ---@field config_dir string

@@ -12,7 +12,13 @@ Windows 用の単一ペイン端末が動きます。ConPTY に接続したシ�
 
 開発には Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++ によるデスクトップ開発」と Windows SDK を使います。実行確認環境は Windows 11 x64 のデスクトップです。[Rust のセットアップ](https://rustup.rs/)
 
-リポジトリのルートから実行します。
+リポジトリのルートから、Microsoft の ConPTY を同梱した日常利用向けのビルドを作れます。スクリプトが最後に表示する `laztty.exe` を起動します。引数なしでは Nushell、UDEV Gothic 35NFLG 11 pt、Cyberdream 配色、Acrylic、最大化で開きます。配布ディレクトリには同一バージョンの `conpty.dll` と `OpenConsole.exe` が入ります。[Microsoft の ConPTY パッケージ](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
+
+```powershell
+uv run --script tools/build_windows.py
+```
+
+開発中は Windows 標準の ConPTY を使って直接起動することもできます。
 
 ```powershell
 cargo run --locked --release -- nu
@@ -20,15 +26,11 @@ cargo run --locked --release -- --background acrylic --opacity 0.55 -- pwsh
 cargo run --locked --release -- --background transparent --opacity 0.75 -- nvim --clean
 ```
 
-コマンドを省略すると `COMSPEC`（通常は `cmd.exe`）を起動します。2 回目以降は `.\target\release\laztty.exe` を直接起動できます。`--opacity` は背景の不透明度で、0 は透明、1 は不透明です。文字、カーソル、アプリが明示したセル背景の色を保ちます。Acrylic は Windows 11 build 22621 以降で Windows の「透明効果」を有効にして使います。
+通常起動の設定は [同梱の Lua プロファイル](examples/laztty.lua) にあります。Nushell を検出できない場合は `COMSPEC`（通常は `cmd.exe`）を起動します。`--no-config` は標準の配色・不透明背景・COMSPEC を使う最小構成です。`--opacity` は背景の不透明度で、0 は透明、1 は不透明です。文字、カーソル、アプリが明示したセル背景の色を保ちます。Acrylic は Windows 11 build 22621 以降で Windows の「透明効果」を有効にして使います。
 
-たとえば WezTerm で UDEV Gothic を 11 pt、タイトルバーなし、Acrylic で使っている場合は次の指定で起動できます。サイズ変更はウィンドウの縁、移動は Alt+左ドラッグ、終了は Alt+F4 です。
+サイズ変更はウィンドウの縁、移動は Alt+左ドラッグ、終了は Alt+F4 です。通常起動時に Windows が Acrylic を提供できない場合は、不透明な背景でシェルを開きます。
 
-```powershell
-.\target\release\laztty.exe --font "UDEV Gothic 35NFLG" --font-size 11 --decorations resize --background acrylic --opacity 0 -- nu
-```
-
-ホイールで履歴をスクロールし、Shift+PageUp / PageDown でページ単位に移動します。マウスドラッグで選択し、Ctrl+Shift+C でコピー、Ctrl+Shift+V または Shift+Insert で貼り付けます。
+ホイールで履歴をスクロールし、Shift+PageUp / PageDown でページ単位に移動します。ドラッグで範囲、ダブルクリックで単語、トリプルクリックで論理行を選択します。Ctrl+C は選択があればコピーし、なければ実行中のコマンドへ割り込みを送ります。Ctrl+V で貼り付け、Ctrl+プラス・マイナスで文字サイズ変更、Ctrl+0 でリセット、Ctrl+Shift+B で背景ぼかし、Ctrl+Shift+N で全画面を切り替えます。
 
 親環境の `TERM=dumb` と `NO_COLOR=1` を引き継いで起動した場合も、既定では子シェルの `NO_COLOR` を取り除き、CLI が端末向けの色を使えるようにします。Lua の `color_output` でこの動作を選べます。[Lua 設定](docs/configuration.md)
 

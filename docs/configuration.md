@@ -1,6 +1,6 @@
 # Lua 設定
 
-laztty は起動時に Lua 5.4 で設定ファイルを実行します。通常は `%USERPROFILE%\.config\laztty\laztty.lua` を読みます。`XDG_CONFIG_HOME` を設定している環境では、その下の `laztty\laztty.lua` を使います。ファイルがなければ組み込みの設定で起動します。設定ファイルの場所は `--config-file` で指定でき、`--no-config` を指定すると組み込み設定と CLI 引数だけを使います。
+laztty は起動時に Lua 5.4 で設定ファイルを実行します。通常は `%USERPROFILE%\.config\laztty\laztty.lua` を読みます。`XDG_CONFIG_HOME` を設定している環境では、その下の `laztty\laztty.lua` を使います。ファイルがなければ [同梱プロファイル](../examples/laztty.lua) が有効になり、最大化した Acrylic のウィンドウで Nushell を開きます。`--config-file` は別の Lua を指定し、`--no-config` は以下の表にある未指定時の基本値で起動します。自分の設定に同梱プロファイルを引き継ぐ場合は、このファイルをコピーして編集できます。
 
 ```powershell
 cargo run --locked -p laztty -- --config-file examples/laztty.lua
@@ -23,6 +23,10 @@ cargo run --locked -p laztty -- --config-file examples/laztty.lua --decorations 
 | `win32_system_backdrop` | `'Disable'`（既定）または `'Acrylic'`。Acrylic は Windows 11 ビルド 22621 以降で Windows の透明効果を使用。アクティブな間は背面がぼけ、別ウィンドウへフォーカスを移すと Windows が単色の背景に切り替えることがあります。 |
 | `colors` | `foreground` と `background` は `'#RRGGBB'`。標準 8 色を `ansi`、高輝度 8 色を `brights` 配列で個別に設定可能。 |
 | `keys` | キー割り当ての配列。同じキーと修飾キーの組み合わせは後の割り当てが優先。 |
+| `start_maximized` | true で起動時に最大化。同梱プロファイルで有効。 |
+| `default_cursor_style`, `cursor_blink_rate` | 点滅の有無と形状を `BlinkingBlock`、`SteadyBlock`、`BlinkingBar`、`SteadyBar`、`BlinkingUnderline`、`SteadyUnderline` から選ぶ。点滅間隔はミリ秒。同梱プロファイルは 500 ms。アプリが指定したカーソル形状も反映。 |
+
+`colors` の `cursor_fg`、`cursor_bg`、`cursor_border`、`compose_cursor` でカーソルを、`selection_fg` と `selection_bg` で選択範囲を配色できます。
 
 ## キー操作
 
@@ -47,6 +51,8 @@ return config
 キー名には英数字、F1〜F24、Enter、Tab、Escape、Space、Insert、Delete、Home、End、Backspace、PageUp、PageDown、UpArrow、DownArrow、LeftArrow、RightArrow を指定できます。修飾キーは `CTRL`、`ALT`、`SHIFT` を `|` で連結します。修飾キーなしは `mods` を省略します。
 
 既定の割り当ては Ctrl+Shift+C で選択文字列のコピー、Ctrl+Shift+V または Shift+Insert で貼り付け、Shift+PageUp / PageDown でスクロール、Ctrl+Shift+R で再読み込みです。`ScrollByLine(n)` と `ScrollByPage(n)` は負数で履歴側、正数で最新の出力側に移動します。`MinimizeWindow` でウィンドウを最小化し、`DisableDefaultAssignment` でそのキーの組み込み割り当てを外せます。
+
+同梱プロファイルは `CopyOrInterrupt` を Ctrl+C、貼り付けを Ctrl+V、LF を Shift+Enter に割り当てます。`IncreaseFontSize`、`DecreaseFontSize`、`ResetFontSize` は Ctrl+プラス、マイナス、0。`ToggleFullScreen` は Ctrl+Shift+N、`ToggleBackdrop` は Ctrl+Shift+B です。ズームしてもウィンドウの外寸を保ち、シェルと TUI に新しい列数・行数を通知します。
 
 ## 再読み込みとイベント
 

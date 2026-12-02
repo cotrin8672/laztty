@@ -1,0 +1,232 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pillow>=11.2", "psutil>=6"]
+# ///
+"""Exercise normal startup and everyday terminal operations with the installed shell/editor config."""
+import argparse
+import ctypes
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+import psutil
+
+from bench_windows import ROOT, activate, capture, executable, find_window, wait_until
+from check_config_windows import close, style, WS_CAPTION, WS_THICKFRAME
+from check_ime import Input, Keyboard, Payload
+from check_windows import child_named, command, key, type_text, wait_file
+
+user = ctypes.windll.user32
+
+
+def chord(hwnd, *keys):
+    if user.GetForegroundWindow() != hwnd:
+        raise RuntimeError("Test window lost foreground")
+    transitions = [(vk, 0) for vk in keys] + [(vk, 2) for vk in reversed(keys)]
+    events = (Input * len(transitions))(*[
+        Input(1, Payload(key=Keyboard(vk, user.MapVirtualKeyW(vk, 0), flags, 0, 0)))
+        for vk, flags in transitions])
+    if user.SendInput(len(events), events, ctypes.sizeof(Input)) != len(events):
+        raise ctypes.WinError()
+    time.sleep(.12)
+
+
+def backdrop(hwnd):
+    result = ctypes.c_int()
+    hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 38, ctypes.byref(result), ctypes.sizeof(result))
+    if hr:
+        raise RuntimeError(f"DwmGetWindowAttribute failed: {hr:#x}")
+    return result.value
+
+
+def normal_launch(binary, cwd):
+    proc = subprocess.Popen([binary], cwd=cwd)
+    hwnd = None
+    try:
+        hwnd, _ = wait_until(lambda: find_window(proc.pid, "LazttyWindow"), 15, "normal window")
+        tree = psutil.Process(proc.pid)
+        wait_until(lambda: child_named(tree, "nu.exe"), 12, "default Nushell")
+        console_host = binary.parent / "OpenConsole.exe"
+        if console_host.is_file():
+            def uses_bundled_host():
+                for child in tree.children(recursive=True):
+                    try:
+                        if child.name().lower() == "openconsole.exe" and Path(child.exe()).samefile(console_host):
+                            return True
+                    except (psutil.NoSuchProcess, FileNotFoundError):
+                        pass
+                return False
+            wait_until(uses_bundled_host, 4, "the console host shipped alongside this executable")
+        flags = style(hwnd)
+        assert not flags & WS_CAPTION and flags & WS_THICKFRAME, hex(flags)
+        assert user.IsZoomed(hwnd) and backdrop(hwnd) == 3, (user.IsZoomed(hwnd), backdrop(hwnd))
+        print("No arguments: Nushell, maximized, captionless, resizable, native Acrylic", flush=True)
+    finally:
+        close(proc, hwnd)
+
+
+def mouse_selection(binary, cwd):
+    script = (
+        "import json, os, signal, sys, time\n"
+        "from pathlib import Path\n"
+        "signal.signal(signal.SIGINT, lambda *_: Path('signal').touch())\n"
+        "for n in range(180): print('\\x1b[48;2;33;111;177m        \\x1b[0m  history', n)\n"
+        "sys.stdout.flush(); time.sleep(.2)\n"
+        "sys.stdout.write('\\x1b[2J\\x1b[8;1Halpha beta gamma\\x1b[?25l'); sys.stdout.flush()\n"
+        "Path('grid.json').write_text(json.dumps(tuple(os.get_terminal_size())))\n"
+        "time.sleep(30)"
+    )
+    proc = subprocess.Popen([binary, "--", sys.executable, "-c", script], cwd=cwd)
+    hwnd = None
+    try:
+        hwnd, _ = wait_until(lambda: find_window(proc.pid, "LazttyWindow"), 15, "selection window")
+        activate(hwnd)
+        cols, rows = json.loads(wait_file(cwd / "grid.json"))
+        initial = capture(hwnd)
+        cw, ch = initial.width // cols, initial.height // rows
+        def history_visible():
+            image = capture(hwnd)
+            return any(image.getpixel((3, pos))[:3] == (33, 111, 177) for pos in range(1, image.height, ch))
+        assert not history_visible()
+        origin = ctypes.wintypes.POINT(cw * 3, ch * 3)
+        user.ClientToScreen(hwnd, ctypes.byref(origin))
+        point = (origin.y << 16) | (origin.x & 0xffff)
+        user.PostMessageW(hwnd, 0x20a, 120 << 16, point)
+        wait_until(history_visible, 3, "wheel scrolls into history")
+        chord(hwnd, 0x10, 0x22)  # Shift+PageDown
+        wait_until(lambda: not history_visible(), 3, "return to the newest screen")
+        y = 7 * ch + 2
+        def click(col):
+            loc = (y + ch // 3) << 16 | (col * cw + cw // 2)
+            user.PostMessageW(hwnd, 0x201, 1, loc)
+            user.PostMessageW(hwnd, 0x202, 0, loc)
+            time.sleep(.035)
+        def selected(cols):
+            pixels = capture(hwnd)
+            return all(pixels.getpixel((col * cw + 1, y))[:3] == (60, 64, 72) for col in cols)
+        click(7)
+        click(7)
+        wait_until(lambda: selected(range(6, 10)), 2, "double-click selects beta")
+        assert not selected([4]) and not selected([12])
+        click(7)
+        wait_until(lambda: selected([0, 5, 9, 15]), 2, "triple-click selects logical line")
+
+        # Leave the user's clipboard untouched. Hold it briefly so the copy
+        # path cannot replace data. A selected Ctrl+C must still not interrupt.
+        wait_until(lambda: user.OpenClipboard(None), 2, "temporary clipboard lock")
+        try:
+            chord(hwnd, 0x11, ord("C"))
+            time.sleep(.15)
+            assert not (cwd / "signal").exists(), "Ctrl+C interrupted despite a selection"
+        finally:
+            user.CloseClipboard()
+        click(28)
+        chord(hwnd, 0x11, ord("C"))
+        wait_until((cwd / "signal").exists, 4, "Ctrl+C without selection reaches console child")
+        print("Wheel history, PageDown, double-click word, triple-click line, selection-dependent Ctrl+C passed", flush=True)
+    finally:
+        close(proc, hwnd)
+
+
+def interactive(binary, cwd, output):
+    # Load the normal shell and editor init files. Avoid polluting Nushell history or Neovim ShaDa.
+    proc = subprocess.Popen([binary, "--", "nu", "--no-history"], cwd=cwd)
+    hwnd = None
+    try:
+        tree = psutil.Process(proc.pid)
+        hwnd, _ = wait_until(lambda: find_window(proc.pid, "LazttyWindow"), 15, "daily window")
+        activate(hwnd)
+        wait_until(lambda: child_named(tree, "nu.exe"), 12, "interactive Nushell")
+        time.sleep(1.4)
+        command(hwnd, "'ready' | save -f ready.txt")
+        wait_file(cwd / "ready.txt", "ready")
+
+        def grid(file):
+            command(hwnd, f"term size | to json | save -f {file}")
+            result = json.loads(wait_file(cwd / file))
+            return result["columns"], result["rows"]
+        initial = grid("initial.json")
+        chord(hwnd, 0x11, 0x6b)  # Ctrl+numpad plus
+        bigger = grid("bigger.json")
+        assert bigger[0] < initial[0] and bigger[1] < initial[1], (initial, bigger)
+        chord(hwnd, 0x11, ord("0"))
+        assert grid("reset.json") == initial
+        print("Font size and reset; PTY grid", initial, "->", bigger, "->", initial, flush=True)
+        chord(hwnd, 0x11, 0x10, ord("B"))
+        wait_until(lambda: backdrop(hwnd) != 3, 3, "Acrylic off")
+        chord(hwnd, 0x11, 0x10, ord("B"))
+        wait_until(lambda: backdrop(hwnd) == 3, 3, "Acrylic on")
+        chord(hwnd, 0x11, 0x10, ord("N"))
+        wait_until(lambda: not style(hwnd) & WS_THICKFRAME, 3, "fullscreen")
+        chord(hwnd, 0x11, 0x10, ord("N"))
+        wait_until(lambda: style(hwnd) & WS_THICKFRAME and user.IsZoomed(hwnd), 3, "restore from fullscreen")
+        print("Acrylic toggle and fullscreen restore passed", flush=True)
+
+        (cwd / "daily.txt").write_text("first line\n", encoding="utf-8")
+        command(hwnd, "nvim daily.txt")
+        wait_until(lambda: child_named(tree, "nvim.exe"), 15, "configured Neovim")
+        time.sleep(1.4)
+        key(hwnd, 0x1b)
+        command(hwnd, ":set shadafile=NONE noswapfile")
+        command(hwnd, ":call writefile([string(len(getscriptinfo())), $MYVIMRC, v:servername], 'nvim-init.txt')")
+        loaded = wait_file(cwd / "nvim-init.txt").splitlines()
+        assert int(loaded[0]) > 0 and len(loaded) > 2 and loaded[1] and loaded[2], loaded
+        server = loaded[2]
+        type_text(hwnd, "Go日本語 /\\  ┌────┐  café ")
+        # Completion plugins install buffer-local chords on the first InsertEnter.
+        # Install the fixture in the live insert buffer after that initialization.
+        # The RPC channel only prepares and reads mappings. SendInput delivers the chords.
+        for lhs, marker, physical in [
+                ("<M-x>", "ALT_OK", (0x12, ord("X"))),
+                ("<C-Space>", "CTRL_OK", (0x11, 0x20))]:
+            expr = (f"execute('inoremap <buffer> {lhs} {marker}') "
+                    f".. mode(1) .. ':' .. maparg('{lhs}', 'i')")
+            check = subprocess.run(
+                [executable("nvim"), "--headless", "--server", server, "--remote-expr", expr],
+                capture_output=True, text=True, encoding="utf-8", timeout=6, check=True)
+            # Neovim releases have written --remote-expr output to either stream.
+            receipt = (check.stdout + check.stderr).strip()
+            assert receipt == f"i:{marker}", receipt
+            chord(hwnd, *physical)
+        key(hwnd, 0x1b)
+        capture(hwnd).save(output / "configured-neovim.png")
+        command(hwnd, ":wq")
+        wait_until(lambda: not child_named(tree, "nvim.exe"), 8, "configured Neovim exited")
+        saved = wait_file(cwd / "daily.txt")
+        assert "日本語 /\\  ┌────┐  café ALT_OKCTRL_OK" in saved, repr(saved)
+        command(hwnd, "'back in nu' | save -f resumed.txt")
+        wait_file(cwd / "resumed.txt", "back in nu")
+        print("Configured Neovim loaded", loaded[0], "scripts; Japanese, Alt+X, Ctrl+Space and save passed", flush=True)
+        command(hwnd, "sleep 30sec")
+        time.sleep(.5)
+        chord(hwnd, 0x11, ord("C"))
+        if not user.IsWindow(hwnd):
+            raise RuntimeError(f"Ctrl+C closed the window; host exit={proc.poll()}")
+        command(hwnd, "'interrupted' | save -f interrupt.txt")
+        wait_file(cwd / "interrupt.txt", "interrupted")
+        print("Ctrl+C interrupted a running Nushell command; following command ran", flush=True)
+        command(hwnd, "exit")
+        assert proc.wait(8) == 0
+    except Exception:
+        if hwnd and user.IsWindow(hwnd):
+            capture(hwnd).save(output / "failure.png")
+        raise
+    finally:
+        close(proc, hwnd)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=ROOT / "target/release/laztty.exe")
+    parser.add_argument("--out", type=Path, default=ROOT / "target/measurements/daily")
+    args = parser.parse_args()
+    user.SetProcessDPIAware()
+    args.out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="laztty-daily-", ignore_cleanup_errors=True) as tmp:
+        normal_launch(args.binary.resolve(), Path(tmp))
+        interactive(args.binary.resolve(), Path(tmp), args.out)
+        mouse_selection(args.binary.resolve(), Path(tmp))

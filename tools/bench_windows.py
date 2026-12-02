@@ -155,12 +155,16 @@ def capture(hwnd):
     return ImageGrab.grab(bbox=visible_client(hwnd), all_screens=True)
 
 
-def run_host(kind, command, lines, directory):
+def run_host(kind, command, lines, directory, personal=False):
     import mss
     import psutil
     path = Path(directory)
     child = [sys.executable, str(Path(__file__).resolve()), "--child", str(path), "--lines", str(lines)]
-    if kind.startswith("wezterm"):
+    if personal and kind == "wezterm":
+        command += ["start", "--always-new-process", "--class", "LazttyBenchWezTerm", "--"]
+    elif personal:
+        command += ["--"]
+    elif kind.startswith("wezterm"):
         command += ["--skip-config", "--config", "initial_cols=100", "--config", "initial_rows=30",
                     "--config", "enable_tab_bar=false", "--config", "window_close_confirmation='NeverPrompt'",
                     "--config", "font=wezterm.font('Cascadia Mono')", "--config", "font_size=12.0",
@@ -178,7 +182,11 @@ def run_host(kind, command, lines, directory):
     try:
         window_class = "LazttyBenchWezTerm" if kind.startswith("wezterm") else "LazttyWindow"
         hwnd, owner = wait_until(lambda: find_window(proc.pid, window_class), 25, f"{kind} window")
-        place_on_screen(hwnd)
+        if personal:
+            wait_until(lambda: ctypes.windll.user32.IsZoomed(hwnd), 8, f"{kind} maximized as configured")
+            ctypes.windll.user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x13)
+        else:
+            place_on_screen(hwnd)
         activate(hwnd)  # DWM can replace an inactive Acrylic backdrop with a solid color.
         gui = psutil.Process(owner)
         left, top, right, bottom = visible_client(hwnd)
@@ -197,7 +205,7 @@ def run_host(kind, command, lines, directory):
         ready = wait_until(lambda: marker(READY), 25, f"{kind} initial pixels")
         size_file = path / "size"
         size = wait_until(lambda: size_file.read_text() if size_file.exists() else None, 3, "initial grid")
-        if size != "100x30":
+        if not personal and size != "100x30":
             cols, rows = map(int, size.split("x"))
             outer = wintypes.RECT()
             user = ctypes.windll.user32
@@ -241,7 +249,7 @@ def run_host(kind, command, lines, directory):
         visible_client(hwnd)
         if ctypes.windll.user32.GetForegroundWindow() != hwnd:
             raise RuntimeError(f"{kind} lost foreground during measurement")
-        return {"host": kind, "grid": size, "lines": lines,
+        return {"host": kind, "grid": size_file.read_text() if personal else size, "lines": lines,
                 "startup_visible_ms": (ready-launched)/1e6, "write_ms": (end-begin)/1e6,
                 "burst_visible_ms": (visible-begin)/1e6, "host_cpu_ms": 1000*(t2.user+t2.system-t1.user-t1.system),
                 "idle_host_cpu_pct_of_one_core": 100*(t1.user+t1.system-t0.user-t0.system)/idle_time,
@@ -264,6 +272,8 @@ def main():
     parser.add_argument("--hosts", nargs="+", choices=["laztty", "wezterm", "laztty-acrylic", "wezterm-acrylic", "laztty-transparent"],
                         default=["laztty", "wezterm"])
     parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--personal-profile", action="store_true",
+                        help="use normal configured startup and maximized geometry on both hosts")
     parser.add_argument("--lines", type=int, default=10000)
     parser.add_argument("--json", type=Path)
     parser.add_argument("--child", type=Path, help=argparse.SUPPRESS)
@@ -272,13 +282,15 @@ def main():
         return workload(args.child, args.lines)
     if args.lines < 100 or args.lines % 100 or args.rounds < 1:
         parser.error("rounds must be positive and lines a positive multiple of 100")
+    if args.personal_profile and any(h not in ("laztty", "wezterm") for h in args.hosts):
+        parser.error("--personal-profile uses each host's own backdrop; select laztty or wezterm")
     ctypes.windll.user32.SetProcessDPIAware()
     rows = []
     for i in range(args.rounds):
         for kind in args.hosts[::1 if i % 2 == 0 else -1]:
             with tempfile.TemporaryDirectory(prefix="laztty-bench-") as directory:
                 binary = args.wezterm if kind.startswith("wezterm") else args.laztty
-                row = run_host(kind, [executable(binary)], args.lines, directory)
+                row = run_host(kind, [executable(binary)], args.lines, directory, args.personal_profile)
                 print(json.dumps(row), flush=True)
                 rows.append(row)
     for kind in args.hosts:

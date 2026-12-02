@@ -1,0 +1,222 @@
+[
+  {
+    "host": "laztty",
+    "grid": "213x60",
+    "lines": 10000,
+    "startup_visible_ms": 373.5469,
+    "write_ms": 27.6275,
+    "burst_visible_ms": 62.5051,
+    "host_cpu_ms": 31.25,
+    "idle_host_cpu_pct_of_one_core": 0.0,
+    "host_working_set_mib": 49.078125,
+    "key_visible_ms": 16.564149999999998,
+    "key_samples_ms": [
+      10.778,
+      16.7375,
+      16.0755,
+      17.0526,
+      16.3908,
+      17.69,
+      15.6446,
+      16.9518
+    ]
+  },
+  {
+    "host": "wezterm",
+    "grid": "213x58",
+    "lines": 10000,
+    "startup_visible_ms": 1169.5955,
+    "write_ms": 12.0404,
+    "burst_visible_ms": 59.6113,
+    "host_cpu_ms": 62.5,
+    "idle_host_cpu_pct_of_one_core": 0.0,
+    "host_working_set_mib": 126.7890625,
+    "key_visible_ms": 33.0533,
+    "key_samples_ms": [
+      28.0037,
+      33.9133,
+      33.4479,
+      34.3098,
+      32.3213,
+      33.0354,
+      33.0712,
+      16.3618
+    ]
+  },
+  {
+    "host": "wezterm",
+    "grid": "213x58",
+    "lines": 10000,
+    "startup_visible_ms": 1148.6952,
+    "write_ms": 11.1302,
+    "burst_visible_ms": 63.1077,
+    "host_cpu_ms": 78.125,
+    "idle_host_cpu_pct_of_one_core": 0.0,
+    "host_working_set_mib": 126.046875,
+    "key_visible_ms": 33.49535,
+    "key_samples_ms": [
+      43.0513,
+      34.1395,
+      33.0141,
+      33.4732,
+      33.5175,
+      33.0096,
+      33.5708,
+      33.0757
+    ]
+  },
+  {
+    "host": "laztty",
+    "grid": "213x60",
+    "lines": 10000,
+    "startup_visible_ms": 357.1786,
+    "write_ms": 28.3799,
+    "burst_visible_ms": 78.2188,
+    "host_cpu_ms": 46.875,
+    "idle_host_cpu_pct_of_one_core": 0.0,
+    "host_working_set_mib": 49.69140625,
+    "key_visible_ms": 16.69845,
+    "key_samples_ms": [
+      10.033,
+      16.4226,
+      16.9133,
+      16.5046,
+      16.7614,
+      16.6355,
+      16.9693,
+      16.8536
+    ]
+  },
+  {
+    "host": "laztty",
+    "grid": "213x60",
+    "lines": 10000,
+    "startup_visible_ms": 349.7417,
+    "write_ms": 28.3947,
+    "burst_visible_ms": 76.3718,
+    "host_cpu_ms": 78.125,
+    "idle_host_cpu_pct_of_one_core": 0.0,
+    "host_working_set_mib": 49.0859375,
+    "key_visible_ms": 16.38495,
+    "key_samples_ms": [
+      11.1382,
+      16.4826,
+      16.0192,
+      16.6314,
+      16.2873,
+      17.0948,
+      15.6621,
+      17.167
+    ]
+  },
+  {
+    "host": "wezterm",
+    "grid": "213x58",
+    "lines": 10000,
+    "startup_visible_ms": 1171.1247,
+    "write_ms": 11.1925,
+    "burst_visible_ms": 61.2132,
+    "host_cpu_ms": 93.75,
+    "idle_host_cpu_pct_of_one_core": 3.1242929723905677,
+    "host_working_set_mib": 126.05859375,
+    "key_visible_ms": 33.31365,
+    "key_samples_ms": [
+      60.3485,
+      33.334,
+      16.4592,
+      33.2316,
+      33.7118,
+      33.1963,
+      33.2933,
+      33.3496
+    ]
+  },
+  {
+    "host": "wezterm",
+    "grid": "213x58",
+    "lines": 10000,
+    "startup_visible_ms": 1116.9591,
+    "write_ms": 11.6056,
+    "burst_visible_ms": 62.5368,
+    "host_cpu_ms": 93.75,
+    "idle_host_cpu_pct_of_one_core": 3.1240968236412168,
+    "host_working_set_mib": 126.75390625,
+    "key_visible_ms": 33.0766,
+    "key_samples_ms": [
+      44.9144,
+      33.192,
+      34.3164,
+      32.556,
+      32.6926,
+      33.4593,
+      32.9612,
+      17.2045
+    ]
+  },
+  {
+    "host": "laztty",
+    "grid": "213x60",
+    "lines": 10000,
+    "startup_visible_ms": 374.6066,
+    "write_ms": 27.5053,
+    "burst_visible_ms": 76.0667,
+    "host_cpu_ms": 46.875,
+    "idle_host_cpu_pct_of_one_core": 1.5620074990131687,
+    "host_working_set_mib": 49.28515625,
+    "key_visible_ms": 16.45065,
+    "key_samples_ms": [
+      11.1729,
+      16.1122,
+      16.4541,
+      16.4472,
+      16.7097,
+      16.4149,
+      16.7259,
+      16.5043
+    ]
+  },
+  {
+    "host": "laztty",
+    "grid": "213x60",
+    "lines": 10000,
+    "startup_visible_ms": 358.2843,
+    "write_ms": 28.4674,
+    "burst_visible_ms": 94.5438,
+    "host_cpu_ms": 31.25,
+    "idle_host_cpu_pct_of_one_core": 0.0,
+    "host_working_set_mib": 49.03515625,
+    "key_visible_ms": 16.86625,
+    "key_samples_ms": [
+      10.5665,
+      17.2864,
+      16.04,
+      17.2695,
+      16.7872,
+      16.9453,
+      15.9235,
+      17.95
+    ]
+  },
+  {
+    "host": "wezterm",
+    "grid": "213x58",
+    "lines": 10000,
+    "startup_visible_ms": 1326.7441,
+    "write_ms": 12.2371,
+    "burst_visible_ms": 60.0738,
+    "host_cpu_ms": 109.375,
+    "idle_host_cpu_pct_of_one_core": 1.5616743427602184,
+    "host_working_set_mib": 126.56640625,
+    "key_visible_ms": 33.12905,
+    "key_samples_ms": [
+      43.1595,
+      32.4865,
+      33.1362,
+      33.1219,
+      33.3404,
+      33.5641,
+      32.6284,
+      16.7727
+    ]
+  }
+]

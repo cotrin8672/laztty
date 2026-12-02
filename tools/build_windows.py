@@ -1,0 +1,69 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""Build a standalone Windows terminal with Microsoft's matching ConPTY DLL and console host."""
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+from tempfile import NamedTemporaryFile
+from urllib.request import urlopen
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = "1.25.261109001"
+PACKAGE = "microsoft.windows.console.conpty"
+DIGEST = "3d77f535df848e44225c2a8912ac844fecb23f3057732b639f3034b587496f09"
+URL = f"https://api.nuget.org/v3-flatcontainer/{PACKAGE}/{VERSION}/{PACKAGE}.{VERSION}.nupkg"
+
+
+def install(path, data):
+    if path.is_file() and path.read_bytes() == data:
+        return
+    stream = NamedTemporaryFile(dir=path.parent, delete=False)
+    tmp = Path(stream.name)
+    try:
+        with stream:
+            stream.write(data)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def main():
+    if os.name != "nt":
+        raise SystemExit("Run on Windows with the Rust MSVC toolchain.")
+    build = subprocess.run(["cargo", "build", "--locked", "--release", "-p", "laztty",
+                            "--message-format=json-render-diagnostics"], cwd=ROOT,
+                           stdout=subprocess.PIPE, encoding="utf-8", check=True)
+    artifacts = [json.loads(line) for line in build.stdout.splitlines()]
+    exe = next(Path(a["executable"]) for a in artifacts if a.get("executable") and a["target"]["name"] == "laztty")
+    binary = exe.read_bytes()
+    pe_offset, = struct.unpack_from("<I", binary, 0x3c)
+    machine, = struct.unpack_from("<H", binary, pe_offset + 4)
+    arch = {0x8664: "x64", 0x14c: "x86", 0xaa64: "arm64"}[machine]
+    cache = ROOT / "target" / "nuget" / f"{PACKAGE}.{VERSION}.nupkg"
+    package = cache.read_bytes() if cache.is_file() else b""
+    if sha256(package).hexdigest() != DIGEST:
+        with urlopen(URL, timeout=60) as response:
+            package = response.read()
+        if sha256(package).hexdigest() != DIGEST:
+            raise RuntimeError("ConPTY package did not match the pinned SHA-256")
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        install(cache, package)
+    dest = ROOT / "target" / f"windows-{arch}" / VERSION
+    dest.mkdir(parents=True, exist_ok=True)
+    with ZipFile(BytesIO(package)) as archive:
+        install(dest / "conpty.dll", archive.read(f"runtimes/win-{arch}/native/conpty.dll"))
+        install(dest / "OpenConsole.exe", archive.read(f"build/native/runtimes/{arch}/OpenConsole.exe"))
+    install(dest / "ConPTY-LICENSE.txt", (ROOT / "tools" / "ConPTY-LICENSE.txt").read_bytes())
+    install(dest / "laztty.exe", binary)
+    print(dest / "laztty.exe")
+
+
+if __name__ == "__main__":
+    main()
