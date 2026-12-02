@@ -32,6 +32,7 @@ $binary = ".\target\windows-x64\1.25.261109001\laztty.exe"
 uv run --script tools/check_daily_windows.py --binary $binary
 uv run --script tools/check_search_windows.py --binary $binary
 uv run --script tools/check_links_windows.py --binary $binary
+uv run --script tools/check_launcher_windows.py --binary $binary
 uv run --script tools/check_resize_windows.py --binary $binary
 uv run --script tools/check_wheel_windows.py --binary $binary
 uv run --script tools/check_ime.py --compare --binary $binary
@@ -47,6 +48,7 @@ uv run --script tools/compare_windows.py --side-by-side --binary $binary
 | Neovim 0.12.5 | Nushell から起動して全角文字・罫線・アクセント付き文字を編集。ウィンドウを広げるとエディタの認識が 100×30 から 110×32 に変わり、保存してプロンプトに復帰 |
 | fzf | 3 行をパイプで渡し、TUI の検索欄に `omega` を入力。Enter で選んだ 1 行がパイプの次のコマンドに到達 |
 | 日本語 IME | テストウィンドウで `nihon` と入力し、未確定の文字が Neovim のバッファに入らないことを確認。変換候補を表示して Enter で確定すると選んだ日本語が届く |
+| ランチャー | WezTerm と laztty で Nushell の作業場所を「日本語 work」に移し、入力途中に Ctrl+Shift+T を押した。Esc で取消後、再度開いて `/nw wnd` で New Window を実行。元の入力行を実行して親を閉じ、新しいウィンドウで同じフォルダーを確認した。laztty ではさらに、設定に登録した cmd.exe を番号キーから起動し、そのフォルダーへのファイル出力を確認した |
 | Web リンク | 普段の WezTerm と laztty で、日本語の OSC 8 ラベルと画面右端で折り返した HTTP URL をそれぞれ左クリック。既定のブラウザーによるローカルのテストページの読み込みとタブの終了を確認。ラベル上のドラッグでは選択色が表示され、ブラウザーへのリクエストは発生しなかった。Neovim 内では URL のクリックが2行3列のマウス操作としてエディタに届いた |
 | グリフ | `/` と `\` の傾き、全角セル、罫線の連続、Powerline の端を実ウィンドウと GPU の読み戻しで検査。[比較条件と画像の再現方法](rendering.md) |
 | ウィンドウ移動と矩形選択 | 普段の WezTerm と laztty の復元ウィンドウで、Alt+左ドラッグで 3 行 × 4 列を両方向に選択し、Alt+Shift+クリックで同じ始点から 6 列に広がることを実画面で確認。Ctrl+Shift+左ドラッグでは寸法を保ってウィンドウが移動した。選択色の検査中はクリップボードをロックした。行ごとのコピー内容・全角文字・結合文字は端末グリッドのテストで照合。 |

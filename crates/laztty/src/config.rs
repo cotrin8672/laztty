@@ -12,6 +12,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub default_prog: Option<Vec<String>>,
+    pub launch_menu: Vec<LaunchCommand>,
     #[serde(deserialize_with = "deserialize_color_output")]
     pub color_output: Option<laztty_core::ColorOutput>,
     pub font: Option<String>,
@@ -150,8 +151,19 @@ impl Colors {
 }
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchCommand {
+    pub label: Option<String>,
+    pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", content = "value")]
 pub enum Action {
+    ShowLauncher,
+    SpawnWindow,
+    SpawnCommandInNewWindow(LaunchCommand),
     Search,
     ActivateCommandPalette,
     CopyTo,
@@ -430,6 +442,19 @@ pub fn evaluate(path: &Path, source: &str, startup: bool) -> Result<Config> {
         ensure!(
             cmd.first().is_some_and(|s| !s.is_empty()),
             "default_prog must include an executable"
+        );
+    }
+    for entry in cfg
+        .launch_menu
+        .iter()
+        .chain(cfg.keys.iter().filter_map(|binding| match &binding.action {
+            Action::SpawnCommandInNewWindow(command) => Some(command),
+            _ => None,
+        }))
+    {
+        ensure!(
+            entry.args.first().is_some_and(|s| !s.trim().is_empty()),
+            "launch command must include an executable"
         );
     }
     Ok(cfg)

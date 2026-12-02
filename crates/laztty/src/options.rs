@@ -12,6 +12,7 @@ Usage: laztty [OPTIONS] [--] [PROGRAM [ARGS...]]
   --font-size POINTS                       Positive size up to 256 pt
   --decorations full|resize                Window frame (default: resize)
   --config-file PATH                       Load an explicit Lua configuration
+  --cwd DIRECTORY                          Start the child program in this directory
   --no-config                              Use built-in settings and CLI options
   -h, --help                               Print this help
 
@@ -34,6 +35,9 @@ pub struct Options {
     bundled_backdrop: bool,
     pub opacity: f32,
     pub command: Vec<String>,
+    pub cwd: PathBuf,
+    pub window_args: Vec<String>,
+    pub launch_menu: Vec<config::LaunchCommand>,
     pub color_output: laztty_core::ColorOutput,
     pub font: Option<String>,
     pub font_size: f32,
@@ -64,7 +68,10 @@ impl Options {
         startup: bool,
         mut config_path: Option<PathBuf>,
     ) -> Result<Option<Self>> {
-        let mut args = args.peekable();
+        let raw: Vec<String> = args.collect();
+        let mut args = raw.iter().cloned().peekable();
+        let mut window_args = Vec::new();
+        let mut cwd = std::env::current_dir()?;
         let mut background = None;
         let mut opacity = None;
         let mut font = None;
@@ -72,8 +79,18 @@ impl Options {
         let mut resize_only = None;
         let mut explicit = false;
         let mut use_bundled = true;
-        while let Some(arg) = args.peek() {
+        while let Some(arg) = args.peek().cloned() {
+            let start = raw.len() - args.len();
             match arg.as_str() {
+                "--cwd" => {
+                    args.next();
+                    let dir = args
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .context("--cwd expects a directory")?;
+                    cwd = std::path::absolute(dir)?;
+                    ensure!(cwd.is_dir(), "directory not found: {}", cwd.display());
+                }
                 "--help" | "-h" => return Ok(None),
                 "--no-config" => {
                     args.next();
@@ -138,6 +155,9 @@ impl Options {
                 }
                 option if option.starts_with("--") => bail!("unknown laztty option {option}"),
                 _ => break,
+            }
+            if arg != "--cwd" {
+                window_args.extend_from_slice(&raw[start..raw.len() - args.len()]);
             }
         }
         let config_text = match &config_path {
@@ -211,6 +231,9 @@ impl Options {
             bundled_backdrop,
             opacity,
             command,
+            cwd,
+            window_args,
+            launch_menu: cfg.launch_menu,
             color_output: cfg.color_output.unwrap_or(laztty_core::ColorOutput::Auto),
             font: font.or(cfg.font),
             font_size: font_size.or(cfg.font_size).unwrap_or(12.),

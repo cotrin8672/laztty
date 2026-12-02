@@ -1,9 +1,10 @@
-use crate::config::{Action, KeyMap};
+use crate::config::{Action, KeyMap, LaunchCommand};
 use laztty_core::{Cell, Cursor, CursorShape, Frame, Rgb};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 const COMMANDS: &[(&str, Action)] = &[
+    ("New Window", Action::SpawnWindow),
     ("Copy selection to clipboard", Action::CopyTo),
     ("Paste from clipboard", Action::PasteFrom),
     ("Scroll up one page", Action::ScrollByPage(-1)),
@@ -21,29 +22,42 @@ const COMMANDS: &[(&str, Action)] = &[
 ];
 
 pub struct CommandPalette {
+    mode: Mode,
     entries: Vec<Entry>,
+    filtered: Vec<usize>,
     query: String,
     selected: usize,
     pressed: Option<Action>,
 }
 
+#[derive(PartialEq)]
+enum Mode {
+    Commands,
+    Launcher,
+    Filter,
+}
+
+const SELECTORS: &str = "1234567890abcdefghijklmnopqrstuvwxyz";
+
 struct Entry {
-    name: &'static str,
+    name: String,
     action: Action,
     shortcut: String,
 }
 
 impl CommandPalette {
     pub fn new(keys: &KeyMap) -> Self {
-        let entries = COMMANDS
+        let entries: Vec<_> = COMMANDS
             .iter()
             .map(|(name, action)| Entry {
-                name,
+                name: (*name).to_owned(),
                 action: action.clone(),
                 shortcut: keys.shortcut(action).unwrap_or_default(),
             })
             .collect();
         Self {
+            mode: Mode::Commands,
+            filtered: (0..entries.len()).collect(),
             entries,
             query: String::new(),
             selected: 0,
@@ -51,53 +65,130 @@ impl CommandPalette {
         }
     }
 
-    fn matches(&self) -> Vec<&Entry> {
-        let query = self.query.to_lowercase();
-        self.entries
-            .iter()
-            .filter(|entry| {
-                let name = entry.name.to_ascii_lowercase();
-                query.split_whitespace().all(|word| name.contains(word))
-            })
-            .collect()
+    pub fn launcher(keys: &KeyMap, menu: &[LaunchCommand]) -> Self {
+        let mut palette = Self::new(keys);
+        palette.mode = Mode::Launcher;
+        palette.entries.splice(
+            0..0,
+            menu.iter().map(|command| Entry {
+                name: command
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| command.args.join(" ")),
+                action: Action::SpawnCommandInNewWindow(command.clone()),
+                shortcut: String::new(),
+            }),
+        );
+        palette.filtered = (0..palette.entries.len()).collect();
+        palette.selected = menu.len();
+        palette
+    }
+
+    pub fn is_launcher(&self) -> bool {
+        self.mode != Mode::Commands
+    }
+
+    pub fn input_char(&mut self, c: char, grid: (u16, u16)) -> Option<Action> {
+        if self.mode == Mode::Launcher {
+            if c == '/' {
+                self.mode = Mode::Filter;
+                return None;
+            }
+            let (_, _, _, height, first) = self.layout(grid.0, grid.1, self.filtered.len());
+            let i = SELECTORS.find(c).filter(|i| *i < height)?;
+            return self
+                .filtered
+                .get(first + i)
+                .map(|&idx| self.entries[idx].action.clone());
+        }
+        let mut buf = [0; 4];
+        self.type_text(c.encode_utf8(&mut buf));
+        None
+    }
+
+    fn refilter(&mut self) {
+        self.selected = 0;
+        self.filtered = if self.query.is_empty() {
+            (0..self.entries.len()).collect()
+        } else if self.is_launcher() {
+            use nucleo_matcher::{
+                Matcher, Utf32Str,
+                pattern::{CaseMatching, Normalization, Pattern},
+            };
+            let pattern = Pattern::parse(&self.query, CaseMatching::Smart, Normalization::Smart);
+            let mut matcher = Matcher::default();
+            let mut buf = Vec::new();
+            let mut scores: Vec<_> = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter_map(|(i, entry)| {
+                    pattern
+                        .score(Utf32Str::new(&entry.name, &mut buf), &mut matcher)
+                        .map(|score| (std::cmp::Reverse(score), i))
+                })
+                .collect();
+            scores.sort_unstable();
+            scores.into_iter().map(|(_, i)| i).collect()
+        } else {
+            let query = self.query.to_lowercase();
+            self.entries
+                .iter()
+                .enumerate()
+                .filter_map(|(i, entry)| {
+                    let name = entry.name.to_lowercase();
+                    query
+                        .split_whitespace()
+                        .all(|word| name.contains(word))
+                        .then_some(i)
+                })
+                .collect()
+        };
     }
 
     pub fn type_text(&mut self, text: &str) {
+        if self.mode == Mode::Launcher {
+            self.mode = Mode::Filter;
+        }
         self.query.extend(text.chars().filter(|c| !c.is_control()));
-        self.selected = 0;
+        self.refilter();
     }
 
     pub fn backspace(&mut self) {
         if let Some((offset, _)) = self.query.grapheme_indices(true).next_back() {
             self.query.truncate(offset);
         }
-        self.selected = 0;
+        self.refilter();
     }
 
     pub fn move_by(&mut self, delta: isize) {
         self.selected = self
             .selected
             .saturating_add_signed(delta)
-            .min(self.matches().len().saturating_sub(1));
+            .min(self.filtered.len().saturating_sub(1));
     }
 
     pub fn action(&self) -> Option<Action> {
-        self.matches()
+        self.filtered
             .get(self.selected)
-            .map(|entry| entry.action.clone())
+            .map(|&idx| self.entries[idx].action.clone())
     }
 
     fn layout(&self, cols: u16, rows: u16, count: usize) -> (usize, usize, usize, usize, usize) {
         let cols = usize::from(cols);
-        let width = cols.min(92);
-        let top = usize::from(rows >= 6);
+        let width = if self.is_launcher() {
+            cols
+        } else {
+            cols.min(92)
+        };
+        let top = usize::from(!self.is_launcher() && rows >= 6);
         let height = count.max(1).min(usize::from(rows).saturating_sub(1 + top));
         let first = self.selected.saturating_sub(height.saturating_sub(1));
         ((cols - width) / 2, top, width, height, first)
     }
 
     fn command_at(&self, col: u16, row: u16, grid: (u16, u16)) -> Option<Action> {
-        let matches = self.matches();
+        let matches = &self.filtered;
         let (left, top, width, height, first) = self.layout(grid.0, grid.1, matches.len());
         let row = usize::from(row);
         if !(left..left + width).contains(&usize::from(col))
@@ -107,7 +198,7 @@ impl CommandPalette {
         }
         matches
             .get(first + row - top - 1)
-            .map(|entry| entry.action.clone())
+            .map(|&idx| self.entries[idx].action.clone())
     }
 
     pub fn press(&mut self, col: u16, row: u16, grid: (u16, u16)) {
@@ -116,7 +207,7 @@ impl CommandPalette {
 
     /// The query row and empty results keep the palette open.
     pub fn release(&mut self, col: u16, row: u16, grid: (u16, u16)) -> (bool, Option<Action>) {
-        let (left, top, width, height, _) = self.layout(grid.0, grid.1, self.matches().len());
+        let (left, top, width, height, _) = self.layout(grid.0, grid.1, self.filtered.len());
         let outside = !(left..left + width).contains(&usize::from(col))
             || !(top..=top + height).contains(&usize::from(row));
         let hit = self.command_at(col, row, grid);
@@ -128,7 +219,7 @@ impl CommandPalette {
     }
 
     pub fn draw(&self, frame: &mut Frame) {
-        let matches = self.matches();
+        let matches = &self.filtered;
         let (left, top, width, height, first) = self.layout(frame.cols, frame.rows, matches.len());
         let dark = Rgb {
             r: 49,
@@ -141,7 +232,15 @@ impl CommandPalette {
             b: 214,
         };
         let cols = usize::from(frame.cols);
-        let available = width.saturating_sub(3);
+        let launcher = self.is_launcher();
+        let dark = if launcher { frame.default_bg } else { dark };
+        let light = if launcher { frame.default_fg } else { light };
+        let prefix = match self.mode {
+            Mode::Commands => "> ",
+            Mode::Launcher => "Select an item and press Enter=launch  Esc=cancel  /=filter",
+            Mode::Filter => "Fuzzy matching: ",
+        };
+        let available = width.saturating_sub(prefix.len() + 1);
         let mut suffix = self.query.as_str();
         let mut suffix_width = suffix.width();
         for glyph in self.query.graphemes(true) {
@@ -151,7 +250,22 @@ impl CommandPalette {
             suffix = &suffix[glyph.len()..];
             suffix_width = suffix_width.saturating_sub(glyph.width());
         }
-        let prompt = format!("> {suffix}");
+        let prompt = format!("{prefix}{suffix}");
+        let blank = Cell {
+            text: String::new(),
+            fg: light,
+            bg: dark,
+            default_background: launcher,
+            bold: false,
+            italic: false,
+            underline: false,
+            strikeout: false,
+            wide: false,
+            wide_spacer: false,
+        };
+        if launcher {
+            frame.cells.fill(blank.clone());
+        }
         for line in 0..=height {
             let index = first + line.saturating_sub(1);
             let selected = line > 0 && !matches.is_empty() && index == self.selected;
@@ -166,23 +280,27 @@ impl CommandPalette {
                 frame.cells[start - 1].wide = false;
             }
             let cells = &mut frame.cells[start..start + width];
-            cells.fill(Cell {
-                text: String::new(),
-                fg,
-                bg,
-                default_background: false,
-                bold: false,
-                italic: false,
-                underline: false,
-                strikeout: false,
-                wide: false,
-                wide_spacer: false,
-            });
+            if !launcher {
+                cells.fill(Cell {
+                    fg,
+                    bg,
+                    ..blank.clone()
+                });
+            }
             let text = if line == 0 {
                 prompt.clone()
-            } else if let Some(entry) = matches.get(index) {
+            } else if let Some(&idx) = matches.get(index) {
+                let entry = &self.entries[idx];
                 let label_width = entry.name.width() + entry.shortcut.width() + 3;
-                if !entry.shortcut.is_empty() && label_width <= width {
+                if launcher {
+                    if self.mode == Mode::Launcher
+                        && let Some(key) = SELECTORS.as_bytes().get(line - 1)
+                    {
+                        format!(" {}. {}", *key as char, entry.name)
+                    } else {
+                        format!("    {}", entry.name)
+                    }
+                } else if !entry.shortcut.is_empty() && label_width <= width {
                     format!(
                         "{}{}{}",
                         entry.name,
@@ -195,11 +313,18 @@ impl CommandPalette {
             } else {
                 "No matching commands".into()
             };
-            let mut pos = usize::from(line > 0);
+            let mut pos = usize::from(!launcher && line > 0);
             for glyph in text.graphemes(true) {
                 let w = glyph.width().clamp(1, 2);
                 if pos + w > width {
                     break;
+                }
+                if selected && launcher {
+                    for cell in &mut cells[pos..pos + w] {
+                        cell.fg = fg;
+                        cell.bg = bg;
+                        cell.default_background = false;
+                    }
                 }
                 cells[pos].text.push_str(glyph);
                 if w == 2 {
@@ -209,7 +334,12 @@ impl CommandPalette {
                 pos += w;
             }
         }
-        let col = (left + (2 + suffix_width).min(width - 1)) as u16;
+        if self.mode == Mode::Launcher {
+            frame.input_position = None;
+            frame.cursor = None;
+            return;
+        }
+        let col = (left + (prefix.len() + suffix_width).min(width - 1)) as u16;
         let row = top as u16;
         frame.input_position = Some((col, row));
         frame.cursor = Some(Cursor {

@@ -117,6 +117,7 @@ impl Screen {
         for event in self.events.0.lock().unwrap().drain(..) {
             let reply = match event {
                 Event::Title(title) => {
+                    self.directory.title(&title);
                     self.title = title;
                     continue;
                 }
@@ -194,6 +195,24 @@ impl TerminalSession {
         color_output: ColorOutput,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
+        Self::spawn_in(
+            argv,
+            cols,
+            rows,
+            color_output,
+            &std::env::current_dir()?,
+            wake,
+        )
+    }
+
+    pub fn spawn_in(
+        argv: Vec<String>,
+        cols: u16,
+        rows: u16,
+        color_output: ColorOutput,
+        cwd: &std::path::Path,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self> {
         let (program, args) = argv.split_first().context("missing shell executable")?;
         let size = Size::new(cols, rows)?;
         let pair = native_pty_system()
@@ -221,7 +240,7 @@ impl TerminalSession {
         }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
-        command.cwd(std::env::current_dir()?);
+        command.cwd(cwd);
         let mut child = pair
             .slave
             .spawn_command(command)

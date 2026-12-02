@@ -266,7 +266,7 @@ impl Screen {
                 .contains(&row)
                 .then_some((c.point.column.0 as u16, row as u16)),
             title: self.title.clone(),
-            directory: self.directory.0.clone(),
+            directory: self.directory.display.clone(),
             scroll_offset: content.display_offset,
             default_fg: palette(colors, &self.configured_colors, 256),
             default_bg,

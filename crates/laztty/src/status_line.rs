@@ -28,7 +28,7 @@ struct Labels {
 }
 
 pub struct StatusLine {
-    last_directory: String,
+    launch_directory: String,
     launch_program: String,
     program: String,
     alternate_screen: Option<bool>,
@@ -36,12 +36,9 @@ pub struct StatusLine {
 }
 
 impl StatusLine {
-    pub fn new(program: &str) -> Self {
+    pub fn new(program: &str, cwd: &Path) -> Self {
         Self {
-            last_directory: std::env::current_dir()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
+            launch_directory: cwd.to_string_lossy().into_owned(),
             program: String::new(),
             launch_program: Path::new(program)
                 .file_stem()
@@ -76,19 +73,10 @@ impl StatusLine {
         } else {
             self.program.trim_end_matches(".exe")
         };
-        // With no directory report, keep the last path-like Nushell title
-        // when a foreground application sets an unrelated window title.
-        if frame.directory.is_none()
-            && frame.title != self.last_directory
-            && (frame.title == "~"
-                || frame.title.starts_with("~\\")
-                || frame.title.starts_with("~/")
-                || Path::new(&frame.title).is_absolute())
-        {
-            self.last_directory.clone_from(&frame.title);
-        }
-        let dir = frame.directory.as_deref().unwrap_or(&self.last_directory);
-        let name = dir
+        let name = frame
+            .directory
+            .as_deref()
+            .unwrap_or(&self.launch_directory)
             .trim_end_matches(['/', '\\'])
             .rsplit(['/', '\\'])
             .next()

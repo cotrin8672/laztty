@@ -326,11 +326,12 @@ pub fn run(mut options: Options) -> Result<()> {
         let queued = Arc::new(AtomicBool::new(false));
         let wake = queued.clone();
         let handle = hwnd as isize;
-        let session = TerminalSession::spawn_with_color(
+        let session = TerminalSession::spawn_in(
             options.command.clone(),
             cols,
             rows,
             options.color_output,
+            &options.cwd,
             move || {
                 if !wake.swap(true, Ordering::AcqRel) {
                     PostMessageW(handle as HWND, OUTPUT, 0, 0);
@@ -354,7 +355,7 @@ pub fn run(mut options: Options) -> Result<()> {
         let mut host = Host {
             monitor: null_mut(),
             leader_deadline: None,
-            status_line: crate::status_line::StatusLine::new(&options.command[0]),
+            status_line: crate::status_line::StatusLine::new(&options.command[0], &options.cwd),
             hwnd,
             queued,
             session,
@@ -819,7 +820,11 @@ impl Host {
         if let Some(cells) = self.renderer.status_cells() {
             let mode = if self.search.is_some() {
                 "SEARCH"
-            } else if self.command_palette.is_some() {
+            } else if self
+                .command_palette
+                .as_ref()
+                .is_some_and(|p| !p.is_launcher())
+            {
                 "PALETTE"
             } else {
                 "NORMAL"
@@ -1025,11 +1030,29 @@ impl Host {
                 }
                 VK_UP => palette.move_by(-(repeats as isize)),
                 VK_DOWN => palette.move_by(repeats as isize),
+                k if palette.is_launcher()
+                    && mods.ctrl
+                    && !mods.alt
+                    && matches!(k, 0x50 | 0x4b) =>
+                {
+                    palette.move_by(-(repeats as isize))
+                }
+                k if palette.is_launcher()
+                    && mods.ctrl
+                    && !mods.alt
+                    && matches!(k, 0x4e | 0x4a) =>
+                {
+                    palette.move_by(repeats as isize)
+                }
                 VK_HOME => palette.move_by(isize::MIN),
                 VK_END => palette.move_by(isize::MAX),
                 VK_PRIOR => palette.move_by(-(self.cells.1 as isize)),
                 VK_NEXT => palette.move_by(self.cells.1 as isize),
-                _ if matches!(binding, Some(Action::ActivateCommandPalette)) => {
+                _ if matches!(
+                    binding,
+                    Some(Action::ActivateCommandPalette | Action::ShowLauncher)
+                ) =>
+                {
                     self.command_palette = None
                 }
                 _ if matches!(binding, Some(Action::PasteFrom)) => {
@@ -1201,6 +1224,24 @@ impl Host {
         self.drag_scroll = amount;
     }
 
+    fn spawn_window(&self, entry: Option<&crate::config::LaunchCommand>) -> Result<()> {
+        let base = self
+            .session
+            .working_directory()
+            .unwrap_or_else(|| self.options.cwd.clone());
+        let cwd = entry
+            .and_then(|item| item.cwd.as_ref())
+            .map_or_else(|| base.clone(), |path| base.join(path));
+        ensure!(cwd.is_dir(), "Directory not found: {}", cwd.display());
+        let mut child = std::process::Command::new(std::env::current_exe()?);
+        child.args(&self.options.window_args).arg("--cwd").arg(cwd);
+        if let Some(item) = entry {
+            child.arg("--").args(&item.args);
+        }
+        child.spawn().context("start new terminal window")?;
+        Ok(())
+    }
+
     fn perform(&mut self, action: Action) -> Result<()> {
         match action {
             Action::Search => {
@@ -1210,9 +1251,23 @@ impl Host {
                     self.invalidate();
                 }
             }
-            Action::ActivateCommandPalette => {
+            Action::SpawnWindow | Action::SpawnCommandInNewWindow(_) => {
+                let command = match &action {
+                    Action::SpawnCommandInNewWindow(command) => Some(command),
+                    _ => None,
+                };
+                if let Err(error) = self.spawn_window(command) {
+                    show_error(&format!("{error:#}"));
+                }
+                self.invalidate();
+            }
+            Action::ActivateCommandPalette | Action::ShowLauncher => {
                 if !self.dragging && self.app_button.is_none() {
-                    self.command_palette = Some(CommandPalette::new(&self.options.keys));
+                    self.command_palette = Some(if matches!(action, Action::ShowLauncher) {
+                        CommandPalette::launcher(&self.options.keys, &self.options.launch_menu)
+                    } else {
+                        CommandPalette::new(&self.options.keys)
+                    });
                     self.wheel_remainder = 0;
                     self.invalidate();
                 }
@@ -1324,10 +1379,16 @@ impl Host {
                 }
                 if let Some(palette) = &mut self.command_palette {
                     if !c.is_control() {
-                        let mut encoded = [0; 4];
-                        let text = c.encode_utf8(&mut encoded);
+                        let mut action = None;
                         for _ in 0..((lp as usize) & 0xffff).max(1) {
-                            palette.type_text(text);
+                            action = palette.input_char(c, self.cells);
+                            if action.is_some() {
+                                break;
+                            }
+                        }
+                        if let Some(action) = action {
+                            self.command_palette = None;
+                            self.perform(action)?;
                         }
                         self.invalidate();
                     }

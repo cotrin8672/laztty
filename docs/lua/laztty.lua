@@ -20,6 +20,7 @@
 
 ---@class LazttyConfig
 ---@field default_prog? string[]
+---@field launch_menu? LazttyLaunchCommand[]
 ---@field color_output? 'auto'|'always'|'never'
 ---@field font? string
 ---@field font_size? number
@@ -38,7 +39,15 @@
 ---@field leader? {key:string, mods?:string, timeout_milliseconds?:integer}
 ---@field report_unmodified_auxiliary_buttons? boolean # Forward plain middle and right clicks to TUI mouse reporting
 
+---@class LazttyLaunchCommand
+---@field args string[]
+---@field label? string
+---@field cwd? string
+
 ---@class LazttyActions
+---@field ShowLauncher LazttyAction
+---@field SpawnWindow LazttyAction
+---@field SpawnCommandInNewWindow fun(command:LazttyLaunchCommand):LazttyAction
 ---@field Search fun(source:'CurrentSelectionOrEmptyString'):LazttyAction
 ---@field CopyTo fun(target:'Clipboard'):LazttyAction
 ---@field PasteFrom fun(target:'Clipboard'):LazttyAction

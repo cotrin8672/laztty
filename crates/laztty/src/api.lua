@@ -36,7 +36,10 @@ function module.action.Search(source)
   assert(source == "CurrentSelectionOrEmptyString", "Search expects 'CurrentSelectionOrEmptyString'")
   return { kind = "Search" }
 end
-for _, name in ipairs({ "ReloadConfiguration", "DisableDefaultAssignment", "MinimizeWindow",
+function module.action.SpawnCommandInNewWindow(command)
+  return { kind = "SpawnCommandInNewWindow", value = command }
+end
+for _, name in ipairs({ "ShowLauncher", "SpawnWindow", "ReloadConfiguration", "DisableDefaultAssignment", "MinimizeWindow",
   "ToggleMaximizeWindow", "CopyOrInterrupt", "IncreaseFontSize", "DecreaseFontSize",
   "ResetFontSize", "ToggleFullScreen", "ToggleBackdrop", "ActivateCommandPalette" }) do
   module.action[name] = { kind = name }

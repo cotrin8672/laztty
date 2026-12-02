@@ -28,6 +28,7 @@ config.colors = {
 
 config.leader = { key = 'q', mods = 'CTRL', timeout_milliseconds = 1000 }
 config.keys = {
+  { key = 't', mods = 'CTRL|SHIFT', action = laztty.action.ShowLauncher },
   { key = 'x', mods = 'LEADER', action = laztty.action.CloseCurrentPane { confirm = true } },
   { key = 'p', mods = 'CTRL|SHIFT', action = laztty.action.ActivateCommandPalette },
   { key = 'r', mods = 'CTRL|SHIFT', action = laztty.action.ReloadConfiguration },
