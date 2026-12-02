@@ -259,7 +259,7 @@ impl CommandPalette {
             default_background: launcher,
             bold: false,
             italic: false,
-            underline: false,
+            underline: None,
             strikeout: false,
             wide: false,
             wide_spacer: false,

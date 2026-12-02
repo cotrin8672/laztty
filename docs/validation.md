@@ -4,6 +4,8 @@
 
 ## CLI と入力
 
+普段の設定で WezTerm と laztty に同じ SGR 出力を送り、96 DPI・11 pt で実線、二重線、波線、点線、破線の位置と形を比較した。9×18 px のセル8個分で、指定色の画素を抽出した結果は5種類とも一致した。さらに、設定済みの Neovim 0.12.5 で `日本語 diagnostic` に診断を付け、エディターが指定した色 `#ff4080` の波線が全角文字を含む17列に表示され、続く ` range` には伸びないことを両端末で確認した。
+
 ### 普段の設定での確認
 
 同じ Windows セッションで、普段使用している WezTerm の Lua 設定と、設定ファイルを追加していない laztty を比較した。両方とも最大化で起動し、96 DPI のクライアント領域は 1920×1080、UDEV Gothic 35NFLG 11 pt のセル寸法は 9×18 px。本文の原点はどちらも (0,1)、表示範囲は 213 列 × 58 行だった。
@@ -36,6 +38,7 @@ $binary = ".\target\windows-x64\1.25.261109001\laztty.exe"
 uv run --script tools/check_daily_windows.py --binary $binary
 uv run --script tools/check_edit_keys_windows.py --binary $binary
 uv run --script tools/check_drop_windows.py --binary $binary
+uv run --script tools/check_underlines_windows.py --binary $binary
 uv run --script tools/check_zoom_windows.py --binary $binary
 uv run --script tools/check_search_windows.py --binary $binary
 uv run --script tools/check_scrollback_windows.py --binary $binary

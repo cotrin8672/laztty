@@ -1,4 +1,5 @@
 //! A shell attached to a native pseudoterminal and an Alacritty VT grid.
+mod control_strings;
 mod directory;
 mod frame;
 mod graphemes;
@@ -522,8 +523,7 @@ fn parse_output(
     replies: mpsc::Sender<Vec<u8>>,
 ) {
     let mut parser: Processor = Processor::new();
-    // ansi::Processor consumes OSC 7 and 9;9 without exposing them to Handler.
-    let mut directory_parser = alacritty_terminal::vte::Parser::new();
+    let mut controls = control_strings::ControlStrings::default();
     // Publish the first change immediately. During continuous output, leave
     // a short window for additional PTY reads to share the same repaint.
     let mut next_notify = Instant::now();
@@ -551,8 +551,7 @@ fn parse_output(
         };
         let mut screen = shared.screen.lock().unwrap();
         if let Some(data) = data {
-            directory_parser.advance(&mut screen.directory, &data);
-            parser.advance(&mut *screen, &data);
+            controls.advance(&mut parser, &mut screen, &data);
             dirty |= parser.sync_bytes_count() < data.len();
         }
         if parser
@@ -652,14 +651,18 @@ mod tests {
         let first = &frame.cells[0];
         assert_eq!(first.text, "日");
         assert_eq!(first.fg, Rgb { r: 1, g: 2, b: 3 });
-        assert!(first.bold && first.italic && first.underline && first.default_background);
+        assert!(
+            first.bold && first.italic && first.underline.is_some() && first.default_background
+        );
         assert!(frame.cells[1].wide_spacer);
         assert_eq!(frame.cells[2].text, "e\u{301}");
         assert_eq!(frame.cells[3].bg, first.fg);
         assert!(!frame.cells[3].default_background);
         let concealed = &frame.cells[4];
         assert!(concealed.text.is_empty());
-        assert!(!concealed.underline && !concealed.strikeout && concealed.default_background);
+        assert!(
+            concealed.underline.is_none() && !concealed.strikeout && concealed.default_background
+        );
         assert_eq!(rx.try_recv().unwrap(), b"\x1b[1;5R");
         parser.advance(&mut screen, b"\x1b[?1049h\x1b[?2004hALT");
         assert!(screen.frame().modes.alternate_screen && screen.frame().modes.bracketed_paste);

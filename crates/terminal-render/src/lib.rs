@@ -278,7 +278,8 @@ impl Renderer {
                         .filter(|c| c.col as usize == x && c.row as usize == y);
                     let has_glyph = !cell.wide_spacer && !cell.text.is_empty() && cell.text != " ";
                     // The row's background runs are already painted.
-                    if !has_glyph && !cell.underline && !cell.strikeout && cursor.is_none() {
+                    if !has_glyph && cell.underline.is_none() && !cell.strikeout && cursor.is_none()
+                    {
                         continue;
                     }
                     let mut fg = cell.fg;
@@ -288,6 +289,21 @@ impl Renderer {
                             target.FillRectangle(&rect(left, top, right, top + h), brush);
                         }
                         fg = frame.cursor_fg;
+                    }
+                    // Descenders remain legible where they cross a diagnostic's underline.
+                    if let Some(line) = cell.underline
+                        && !cell.wide_spacer
+                    {
+                        unsafe { brush.SetColor(&color(line.color.unwrap_or(fg))) };
+                        for col in 0..span {
+                            let x = left + col as f32 * w;
+                            grid::draw_underline(
+                                target,
+                                brush,
+                                line.style,
+                                rect(x, top, x + w, top + h),
+                            );
+                        }
                     }
                     unsafe { brush.SetColor(&color(fg)) };
                     if has_glyph
@@ -310,12 +326,6 @@ impl Renderer {
                         );
                     }
                     unsafe {
-                        if cell.underline {
-                            target.FillRectangle(
-                                &rect(left, top + h - 2., right, top + h - 1.),
-                                brush,
-                            );
-                        }
                         if cell.strikeout {
                             let mid = top + (h / 2.).floor();
                             target.FillRectangle(&rect(left, mid, right, mid + 1.), brush);

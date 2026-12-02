@@ -34,11 +34,26 @@ pub struct Cell {
     pub default_background: bool,
     pub bold: bool,
     pub italic: bool,
-    pub underline: bool,
+    pub underline: Option<Underline>,
     pub strikeout: bool,
     /// Lead cell for a two-column glyph.
     pub wide: bool,
     pub wide_spacer: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnderlineStyle {
+    Single,
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Underline {
+    pub style: UnderlineStyle,
+    pub color: Option<Rgb>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,7 +127,7 @@ impl Frame {
                 cell.default_background = false;
                 cell.bold = false;
                 cell.italic = false;
-                cell.underline = false;
+                cell.underline = None;
                 cell.strikeout = false;
             }
             col += width;
@@ -243,7 +258,21 @@ impl Screen {
                     default_background: background == Color::Named(NamedColor::Background),
                     bold: flags.contains(Flags::BOLD),
                     italic: flags.contains(Flags::ITALIC),
-                    underline: visible && flags.intersects(Flags::ALL_UNDERLINES),
+                    underline: (visible && flags.intersects(Flags::ALL_UNDERLINES)).then(|| {
+                        let style = match flags & Flags::ALL_UNDERLINES {
+                            Flags::DOUBLE_UNDERLINE => UnderlineStyle::Double,
+                            Flags::UNDERCURL => UnderlineStyle::Curly,
+                            Flags::DOTTED_UNDERLINE => UnderlineStyle::Dotted,
+                            Flags::DASHED_UNDERLINE => UnderlineStyle::Dashed,
+                            _ => UnderlineStyle::Single,
+                        };
+                        Underline {
+                            style,
+                            color: c
+                                .underline_color()
+                                .map(|v| resolve(colors, &self.configured_colors, v)),
+                        }
+                    }),
                     strikeout: visible && flags.contains(Flags::STRIKEOUT),
                     wide: flags.contains(Flags::WIDE_CHAR),
                     wide_spacer: flags

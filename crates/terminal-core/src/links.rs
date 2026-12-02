@@ -1,4 +1,4 @@
-use super::{Frame, Screen, TerminalSession};
+use super::{Frame, Screen, TerminalSession, Underline, UnderlineStyle};
 use alacritty_terminal::{
     grid::Dimensions,
     index::{Column, Line, Point},
@@ -154,7 +154,10 @@ impl TerminalSession {
             && let Some(link) = screen.link(col, row)
         {
             for cell in &mut frame.cells[link.cells] {
-                cell.underline = true;
+                cell.underline.get_or_insert(Underline {
+                    style: UnderlineStyle::Single,
+                    color: None,
+                });
             }
             return (frame, true);
         }

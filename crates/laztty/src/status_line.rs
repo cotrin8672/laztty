@@ -158,7 +158,7 @@ impl Labels {
             default_background: false,
             bold: false,
             italic: false,
-            underline: false,
+            underline: None,
             strikeout: false,
             wide: false,
             wide_spacer: false,

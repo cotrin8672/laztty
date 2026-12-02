@@ -80,7 +80,7 @@ pub(super) fn fixture() -> Frame {
             bg: default_bg,
             italic: false,
             bold: false,
-            underline: false,
+            underline: None,
             strikeout: false,
             wide_spacer: i % 6 == 5,
             wide: i % 6 == 4,

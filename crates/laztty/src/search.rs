@@ -49,7 +49,7 @@ pub fn draw(search: &HistorySearch, frame: &mut Frame, foreground: Rgb, backgrou
         default_background: false,
         bold: false,
         italic: false,
-        underline: false,
+        underline: None,
         strikeout: false,
         wide: false,
         wide_spacer: false,
