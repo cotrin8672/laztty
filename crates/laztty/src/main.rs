@@ -13,6 +13,8 @@ mod options;
 #[cfg(windows)]
 mod palette;
 #[cfg(windows)]
+mod search;
+#[cfg(windows)]
 mod status_line;
 #[cfg(windows)]
 mod watch;

@@ -34,6 +34,8 @@ cargo run --locked --release -- --background transparent --opacity 0.75 -- nvim 
 
 親環境の `TERM=dumb` と `NO_COLOR=1` を引き継いで起動した場合も、既定では子シェルの `NO_COLOR` を取り除き、CLI が端末向けの色を使えるようにします。Lua の `color_output` でこの動作を選べます。[Lua 設定](docs/configuration.md)
 
+Ctrl+Shift+F で画面とスクロール履歴を検索します。単語を選択してから開くとその語で検索します。Enter / Ctrl+P で古い一致へ、Ctrl+N で新しい一致へ移動し、Esc で入力途中のコマンドに戻ります。
+
 ## 開発と検証
 
 ```powershell

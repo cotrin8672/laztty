@@ -57,6 +57,8 @@ return config
 
 Ctrl+Shift+P（`ActivateCommandPalette`）で現在のペインとウィンドウのコマンドを検索できます。検索語を空白で区切ると、すべての語を含む操作が残ります。上下キーで選び Enter または項目のクリックで実行し、Esc で入力中のシェルやエディタに戻ります。項目の右には現在の設定で有効なショートカットを表示します。
 
+Ctrl+Shift+F（`laztty.action.Search('CurrentSelectionOrEmptyString')`）で端末の出力を検索します。選択範囲があれば、その文字列が初期値になります。Enter・↑・Ctrl+P で古い一致へ、↓・Ctrl+N で新しい一致へ移動します。Ctrl+R で大文字小文字を区別する検索、区別しない検索、大文字を入力したときだけ区別する検索、正規表現を順に切り替えます。Ctrl+U で検索語を消去し、Esc で元の表示位置に戻ります。画面幅で折り返した文字列は元の一行として検索できます。
+
 同梱プロファイルは `report_unmodified_auxiliary_buttons = false` です。修飾キーなしの中・右クリックは端末アプリへのマウス報告から外れます。中・右ボタンをエディタの操作に使う場合は `true` を指定します。設定を省略した場合の値は `true` です。
 
 既定の割り当ては Ctrl+Shift+C で選択文字列のコピー、Ctrl+Shift+V または Shift+Insert で貼り付け、Shift+PageUp / PageDown でスクロール、Ctrl+Shift+R で再読み込みです。`ScrollByLine(n)` と `ScrollByPage(n)` は負数で履歴側、正数で最新の出力側に移動します。`MinimizeWindow` でウィンドウを最小化し、`DisableDefaultAssignment` でそのキーの組み込み割り当てを外せます。

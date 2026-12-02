@@ -39,6 +39,7 @@
 ---@field report_unmodified_auxiliary_buttons? boolean # Forward plain middle and right clicks to TUI mouse reporting
 
 ---@class LazttyActions
+---@field Search fun(source:'CurrentSelectionOrEmptyString'):LazttyAction
 ---@field CopyTo fun(target:'Clipboard'):LazttyAction
 ---@field PasteFrom fun(target:'Clipboard'):LazttyAction
 ---@field ScrollByPage fun(pages:integer):LazttyAction

@@ -5,7 +5,9 @@ mod graphemes;
 mod input;
 #[cfg(windows)]
 mod interrupt;
+mod search;
 mod selection;
+pub use search::{HistorySearch, MatchType};
 
 pub use frame::*;
 pub use input::{Key, Modifiers, MouseButton, MouseEvent};
@@ -67,6 +69,7 @@ impl EventListener for Events {
 }
 
 struct Screen {
+    revision: u64,
     cursor_foreground: Option<Rgb>,
     cursor_border: Option<Rgb>,
     configured_colors: alacritty_terminal::term::color::Colors,
@@ -83,6 +86,7 @@ impl Screen {
         let events = Events::default();
         let config = Self::config(CursorShape::Block, true);
         Self {
+            revision: 0,
             cursor_foreground: None,
             cursor_border: None,
             term: Term::new(config, &size, events.clone()),
@@ -428,11 +432,14 @@ impl TerminalSession {
         };
         screen.join_previous = false;
         screen.term.resize(size);
+        screen.revision = screen.revision.wrapping_add(1);
         drop(screen);
         // ResizePseudoConsole can wait for the output pipe. Keep the parser
         // free to drain it, including while the foreground program is flooding it.
         if let Err(error) = pty.resize(size.pty()) {
-            self.shared.screen.lock().unwrap().term.resize(previous);
+            let mut screen = self.shared.screen.lock().unwrap();
+            screen.term.resize(previous);
+            screen.revision = screen.revision.wrapping_add(1);
             return Err(error);
         }
         drop(master);
@@ -526,6 +533,7 @@ fn parse_output(
             parser.stop_sync(&mut *screen);
             dirty = true;
         }
+        screen.revision = screen.revision.wrapping_add(1);
         screen.handle_events(&replies);
         drop(screen);
         let now = Instant::now();

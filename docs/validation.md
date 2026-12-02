@@ -13,6 +13,7 @@
 11 pt の太字は合成描画に変更し、5 種類の文字列で WezTerm に対するインク量の差を調べた。暗背景のプロンプトで +0.21%、和文で −2.37%。異なる倍率のモニター間を移動中の IME は未検証。選択は新規出力と縦スクロールに追従し、列数変更で折り返しが変わった場合は解除する。[太字の実寸比較と測定方法](rendering.md#太字の比較)
 
 - 引数なしで Nushell・Acrylic・最大化を確認。Ctrl+テンキーのプラスで 213×58 から 192×55 に変わり、Ctrl+0 で元に戻った。Ctrl+Shift+B の前後で DWM の背景種別を読み取り、Ctrl+Shift+N で全画面に入って最大化ウィンドウに戻ることを確認した。
+- 履歴検索では、両端末に同じ260行を出力した。選択した単語で Ctrl+Shift+F を開き、Enter・Ctrl+P・Ctrl+N・↓ で同じ3件を往復した。日本語 IME で「にほん」を確定すると該当行が表示され、Esc 後には入力途中だった Nushell コマンドを実行できた。laztty では別途 10,020 行を出力し、検索中に届いた行の右端で折り返す語が見つかり、続けて180行流れても一致箇所が見えることを確認した。
 - 下部ステータス行は Nushell で日本語名のフォルダーに移動すると更新され、元のフォルダーに戻ると同じ表示に戻った。Neovim の起動・終了に伴うアイコンの切り替えを実画面で確認した。本文、ステータス行、本文の順にクリックし、Neovim には本文の 2 回だけが届いた。
 - 普段の WezTerm と laztty で Ctrl+Shift+P を押し、コマンドパレットを実ウィンドウで確認した。laztty では入力途中の Nushell コマンドを残したまま日本語の検索を取り消し、そのコマンドを実行した。次に `font size` で絞り込み、下矢印・Enter で文字を縮小して、実際の行数・列数が増えた。設定済み Neovim の挿入モードでは `acrylic` の検索結果をクリックし、DWM の背景種別が変わり、保存ファイルに検索文字が含まれないことを確認した。
 - マウス入力を有効にした Neovim で左・中・右ボタンに異なる行移動を割り当てた。普段の WezTerm と同梱プロファイルの laztty では左だけが届き、`--no-config` の laztty では3ボタンとも届いた。
@@ -28,6 +29,7 @@
 uv run --script tools/build_windows.py
 $binary = ".\target\windows-x64\1.25.261109001\laztty.exe"
 uv run --script tools/check_daily_windows.py --binary $binary
+uv run --script tools/check_search_windows.py --binary $binary
 uv run --script tools/check_resize_windows.py --binary $binary
 uv run --script tools/check_wheel_windows.py --binary $binary
 uv run --script tools/check_ime.py --compare --binary $binary

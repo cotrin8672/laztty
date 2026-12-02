@@ -152,6 +152,7 @@ impl Colors {
 #[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", content = "value")]
 pub enum Action {
+    Search,
     ActivateCommandPalette,
     CopyTo,
     PasteFrom,
@@ -269,6 +270,7 @@ impl KeyMap {
     pub fn new(bindings: Vec<Binding>, leader: Option<Leader>) -> Result<Self> {
         let mut map = HashMap::from([
             ((u16::from(b'P'), 5), Action::ActivateCommandPalette),
+            ((u16::from(b'F'), 5), Action::Search),
             ((u16::from(b'C'), 5), Action::CopyTo),
             ((u16::from(b'V'), 5), Action::PasteFrom),
             ((VK_INSERT, 1), Action::PasteFrom),

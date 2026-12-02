@@ -8,6 +8,7 @@ const COMMANDS: &[(&str, Action)] = &[
     ("Paste from clipboard", Action::PasteFrom),
     ("Scroll up one page", Action::ScrollByPage(-1)),
     ("Scroll down one page", Action::ScrollByPage(1)),
+    ("Search scrollback", Action::Search),
     ("Increase font size", Action::IncreaseFontSize),
     ("Decrease font size", Action::DecreaseFontSize),
     ("Reset font size", Action::ResetFontSize),

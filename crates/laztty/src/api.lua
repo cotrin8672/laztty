@@ -32,6 +32,10 @@ function module.action.CloseCurrentPane(options)
     "CloseCurrentPane expects { confirm = true | false }")
   return { kind = "CloseCurrentPane", value = options.confirm }
 end
+function module.action.Search(source)
+  assert(source == "CurrentSelectionOrEmptyString", "Search expects 'CurrentSelectionOrEmptyString'")
+  return { kind = "Search" }
+end
 for _, name in ipairs({ "ReloadConfiguration", "DisableDefaultAssignment", "MinimizeWindow",
   "ToggleMaximizeWindow", "CopyOrInterrupt", "IncreaseFontSize", "DecreaseFontSize",
   "ResetFontSize", "ToggleFullScreen", "ToggleBackdrop", "ActivateCommandPalette" }) do

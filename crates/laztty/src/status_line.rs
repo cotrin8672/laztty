@@ -58,7 +58,7 @@ impl StatusLine {
         cells: &mut Vec<Cell>,
         session: &TerminalSession,
         frame: &Frame,
-        palette: bool,
+        mode: &'static str,
     ) {
         let alternate = frame.modes.alternate_screen;
         if self.alternate_screen != Some(alternate) {
@@ -95,7 +95,7 @@ impl StatusLine {
             .unwrap_or("");
         let labels = Labels {
             cols: frame.cols,
-            mode: if palette { "PALETTE" } else { "NORMAL" },
+            mode,
             directory: if name.is_empty() {
                 "/".into()
             } else {
@@ -180,8 +180,17 @@ impl Labels {
             cells: vec![blank; cols],
             pos: 0,
         };
-        row.push(&format!(" {} ", self.mode), BASE, BLUE, true);
-        row.push("", BLUE, SURFACE, false);
+        let accent = if self.mode == "SEARCH" {
+            Rgb {
+                r: 166,
+                g: 227,
+                b: 161,
+            }
+        } else {
+            BLUE
+        };
+        row.push(&format!(" {} ", self.mode), BASE, accent, true);
+        row.push("", accent, SURFACE, false);
         if cols >= 46 {
             row.push(" ", BLUE, SURFACE, false);
             row.glyph("", 2, BLUE, SURFACE, false);

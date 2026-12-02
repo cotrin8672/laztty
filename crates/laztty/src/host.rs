@@ -33,6 +33,7 @@ const FOCUS: u32 = WM_APP + 4;
 const CONFIG_CHANGED: u32 = WM_APP + 5;
 const CONFIG_TIMER: usize = 0x1a27;
 const DRAG_TIMER: usize = 0x1a29;
+const SEARCH_TIMER: usize = 0x1a2a;
 const COMPOSING: u32 = WM_APP + 6;
 const CONFIRM_CLOSE: u32 = WM_APP + 7;
 const UNICODE_TEXT: u32 = 13; // CF_UNICODETEXT
@@ -190,7 +191,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, wp: WPARAM, lp: LPARA
             | WM_CAPTURECHANGED | OUTPUT | DRAW | RESIZE | FOCUS | CONFIG_CHANGED | COMPOSING => {
                 deliver(id)
             }
-            WM_TIMER if matches!(wp, BLINK_TIMER | CONFIG_TIMER | DRAG_TIMER) => deliver(id),
+            WM_TIMER if matches!(wp, BLINK_TIMER | CONFIG_TIMER | DRAG_TIMER | SEARCH_TIMER) => {
+                deliver(id)
+            }
             CONFIRM_CLOSE if IsWindowEnabled(hwnd) != 0 => {
                 if MessageBoxW(
                     hwnd,
@@ -356,6 +359,7 @@ pub fn run(mut options: Options) -> Result<()> {
             focused: false,
             composing: false,
             command_palette: None,
+            search: None,
             fullscreen: None,
             zoom: None,
             backdrop_override: None,
@@ -473,6 +477,7 @@ struct Host {
     focused: bool,
     composing: bool,
     command_palette: Option<CommandPalette>,
+    search: Option<laztty_core::HistorySearch>,
     fullscreen: Option<Fullscreen>,
     zoom: Option<f32>,
     backdrop_override: Option<(Background, f32)>,
@@ -552,6 +557,10 @@ impl Host {
                     self.queued.store(false, Ordering::Release);
                     if self.session.exited() {
                         DestroyWindow(self.hwnd);
+                    } else if self.search.as_ref().is_some_and(|s| !s.query().is_empty()) {
+                        // Coalesce live history rescans. The session holds its
+                        // output notification until the next snapshot.
+                        SetTimer(self.hwnd, SEARCH_TIMER, 100, None);
                     } else {
                         // WM_PAINT is delivered after keyboard and mouse input.
                         // A continuous stream of posted OUTPUT messages must
@@ -575,6 +584,10 @@ impl Host {
                 WM_TIMER if wp == CONFIG_TIMER => {
                     KillTimer(self.hwnd, CONFIG_TIMER);
                     self.reload(false);
+                }
+                WM_TIMER if wp == SEARCH_TIMER => {
+                    KillTimer(self.hwnd, SEARCH_TIMER);
+                    self.invalidate();
                 }
                 FOCUS => {
                     self.focused = wp != 0;
@@ -749,10 +762,20 @@ impl Host {
         if unsafe { IsIconic(self.hwnd) } != 0 {
             return Ok(());
         }
-        let mut frame = self.session.snapshot();
+        let mut frame = if let Some(search) = &mut self.search {
+            self.session.search_snapshot(search)
+        } else {
+            self.session.snapshot()
+        };
         if let Some(cells) = self.renderer.status_cells() {
-            self.status_line
-                .update(cells, &self.session, &frame, self.command_palette.is_some());
+            let mode = if self.search.is_some() {
+                "SEARCH"
+            } else if self.command_palette.is_some() {
+                "PALETTE"
+            } else {
+                "NORMAL"
+            };
+            self.status_line.update(cells, &self.session, &frame, mode);
         }
         if frame.title != self.title {
             self.title.clone_from(&frame.title);
@@ -775,6 +798,19 @@ impl Host {
         }
         if let Some(palette) = &self.command_palette {
             palette.draw(&mut frame);
+        }
+        if let Some(search) = &self.search {
+            let fg = self
+                .options
+                .palette
+                .selection_fg
+                .unwrap_or(frame.default_bg);
+            let bg = self
+                .options
+                .palette
+                .selection_bg
+                .unwrap_or(frame.default_fg);
+            crate::search::draw(search, &mut frame, fg, bg);
         }
         if frame.input_position.is_some() {
             let (cw, ch) = self.renderer.cell_size();
@@ -883,6 +919,43 @@ impl Host {
     fn key(&mut self, vk: u16, lp: LPARAM) -> Result<bool> {
         let mods = modifiers();
         let repeats = ((lp as usize) & 0xffff).max(1);
+        if let Some(search) = &mut self.search {
+            if self.composing {
+                return Ok(false);
+            }
+            let ctrl = mods.ctrl && !mods.alt;
+            match vk {
+                VK_ESCAPE => self.session.end_search(self.search.take().unwrap()),
+                VK_BACK => crate::search::backspace(search, repeats),
+                VK_UP | VK_RETURN => self.session.search_step(search, false, false),
+                VK_DOWN => self.session.search_step(search, true, false),
+                VK_PRIOR | VK_NEXT => self.session.search_step(search, vk == VK_NEXT, true),
+                k if ctrl && (k == u16::from(b'N') || k == u16::from(b'P')) => self
+                    .session
+                    .search_step(search, k == u16::from(b'N'), false),
+                k if ctrl && k == u16::from(b'R') => {
+                    search.set_query(search.query().to_owned(), search.kind().next())
+                }
+                k if ctrl && k == u16::from(b'U') => search.set_query(String::new(), search.kind()),
+                _ if matches!(
+                    self.options.keys.lookup(vk, mods),
+                    Some(Action::CopyTo | Action::CopyOrInterrupt)
+                ) =>
+                {
+                    if let Some(text) = self.session.search_match_text(search) {
+                        set_clipboard(self.hwnd, &text);
+                    }
+                }
+                _ if matches!(self.options.keys.lookup(vk, mods), Some(Action::PasteFrom)) => {
+                    if let Some(text) = get_clipboard(self.hwnd) {
+                        crate::search::append(search, &text);
+                    }
+                }
+                _ => return Ok(false),
+            }
+            self.invalidate();
+            return Ok(true);
+        }
         if let Some(palette) = &mut self.command_palette {
             if self.composing {
                 return Ok(false);
@@ -1056,6 +1129,13 @@ impl Host {
 
     fn perform(&mut self, action: Action) -> Result<()> {
         match action {
+            Action::Search => {
+                if !self.dragging && self.app_button.is_none() {
+                    self.search = Some(self.session.begin_search());
+                    self.wheel_remainder = 0;
+                    self.invalidate();
+                }
+            }
             Action::ActivateCommandPalette => {
                 if !self.dragging && self.app_button.is_none() {
                     self.command_palette = Some(CommandPalette::new(&self.options.keys));
@@ -1158,6 +1238,16 @@ impl Host {
                 }
             };
             if let Some(c) = c {
+                if let Some(search) = &mut self.search {
+                    if !c.is_control() {
+                        crate::search::append(
+                            search,
+                            &c.to_string().repeat(((lp as usize) & 0xffff).max(1)),
+                        );
+                        self.invalidate();
+                    }
+                    return Ok(());
+                }
                 if let Some(palette) = &mut self.command_palette {
                     if !c.is_control() {
                         let mut encoded = [0; 4];
@@ -1206,6 +1296,14 @@ impl Host {
             return Ok(());
         }
         let (col, row, right) = self.pointer_cell(pt);
+        if self.search.is_some() {
+            if id == WM_MOUSEWHEEL {
+                self.wheel_remainder += (wp >> 16) as i16 as i32;
+                self.session.scroll(self.wheel_remainder / 120 * 3);
+                self.wheel_remainder %= 120;
+            }
+            return Ok(());
+        }
         if let Some(palette) = &mut self.command_palette {
             match id {
                 WM_MOUSEWHEEL => {
