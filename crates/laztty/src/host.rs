@@ -5,6 +5,7 @@ use std::time::Instant;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 #[cfg(test)]
 mod clipboard_test;
+mod dropped_files;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -84,6 +85,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, wp: WPARAM, lp: LPARA
             }
         };
         match id {
+            WM_DROPFILES => {
+                let paths = dropped_files::take_paths(wp as _);
+                let dispatch = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowDispatch;
+                if let Some(dispatch) = dispatch.as_ref().filter(|_| !paths.is_empty()) {
+                    dispatch.enqueue(WindowEvent::FilesDropped(paths));
+                }
+            }
             WM_PAINT => {
                 let mut paint = std::mem::zeroed();
                 BeginPaint(hwnd, &mut paint);
@@ -354,6 +362,7 @@ pub fn run(mut options: Options) -> Result<()> {
             monitor: null_mut(),
             leader_deadline: None,
             status_line: crate::status_line::StatusLine::new(&options.command[0], &options.cwd),
+            shell_quoting: dropped_files::Quoting::for_program(&options.command[0]),
             hwnd,
             queued,
             session,
@@ -390,6 +399,7 @@ pub fn run(mut options: Options) -> Result<()> {
         };
         // The stack binding stays in place until the HWND is destroyed below.
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, from_ref(&window) as isize);
+        windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
         ShowWindow(
             hwnd,
             if start_maximized {
@@ -483,6 +493,7 @@ struct Host {
     monitor: HMONITOR,
     leader_deadline: Option<Instant>,
     status_line: crate::status_line::StatusLine,
+    shell_quoting: dropped_files::Quoting,
     queued: Arc<AtomicBool>,
     hwnd: HWND,
     session: TerminalSession,
@@ -514,15 +525,24 @@ struct Host {
 
 /// Windows may deliver another event synchronously inside a clipboard, IME
 /// or sizing call. Queue owned scalar events while the host is borrowed.
+enum WindowEvent {
+    Message(u32, WPARAM, LPARAM),
+    FilesDropped(Vec<String>),
+}
+
 struct WindowDispatch {
     host: RefCell<Host>,
-    pending: RefCell<VecDeque<(u32, WPARAM, LPARAM)>>,
+    pending: RefCell<VecDeque<WindowEvent>>,
     error: RefCell<Option<anyhow::Error>>,
 }
 
 impl WindowDispatch {
     fn deliver(&self, id: u32, wp: WPARAM, lp: LPARAM) {
-        self.pending.borrow_mut().push_back((id, wp, lp));
+        self.enqueue(WindowEvent::Message(id, wp, lp));
+    }
+
+    fn enqueue(&self, event: WindowEvent) {
+        self.pending.borrow_mut().push_back(event);
         self.drain();
     }
 
@@ -531,13 +551,17 @@ impl WindowDispatch {
             return;
         };
         loop {
-            let Some((id, wp, lp)) = self.pending.borrow_mut().pop_front() else {
+            let Some(event) = self.pending.borrow_mut().pop_front() else {
                 break;
             };
             if self.error.borrow().is_some() {
                 break;
             }
-            if let Err(error) = host.event(id, wp, lp) {
+            let result = match event {
+                WindowEvent::Message(id, wp, lp) => host.event(id, wp, lp),
+                WindowEvent::FilesDropped(paths) => host.drop_files(&paths),
+            };
+            if let Err(error) = result {
                 self.error.replace(Some(error));
                 unsafe { PostQuitMessage(1) };
                 break;
@@ -574,6 +598,25 @@ impl WindowDispatch {
 }
 
 impl Host {
+    fn drop_files(&mut self, paths: &[String]) -> Result<()> {
+        if let Some(search) = &mut self.search {
+            crate::search::append(search, &paths.join(" "));
+        } else if let Some(palette) = &mut self.command_palette {
+            palette.type_text(&paths.join(" "));
+        } else {
+            let quoting = if self.session.modes().alternate_screen {
+                dropped_files::Quoting::Windows
+            } else {
+                self.shell_quoting
+            };
+            let text = dropped_files::arguments(paths, quoting);
+            self.clear_selection();
+            self.session.paste(&text)?;
+        }
+        self.invalidate();
+        Ok(())
+    }
+
     fn event(&mut self, id: u32, wp: WPARAM, lp: LPARAM) -> Result<()> {
         unsafe {
             match id {
