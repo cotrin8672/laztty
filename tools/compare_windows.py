@@ -324,6 +324,19 @@ if __name__ == "__main__":
         # Show the same bold rows at native resolution. Use the measured grid
         # origin for each host so a pixel of window padding isn't a glyph shift.
         cells = [tuple(result["cell_px"]) for result in results.values()]
+        if cells[0] == cells[1] and all("windows-overhang-px" in r.get("prompt_icon_ink", {}) for r in results.values()):
+            w, h = cells[0]
+            width = len(PROMPT_ICONS) * 8 * w
+            icons = Image.new("RGB", (2 * width, 2 * (18 + 4*h)), "#18212b")
+            draw = ImageDraw.Draw(icons)
+            for index, (host, result) in enumerate(results.items()):
+                ox, oy = result["grid_origin_px"]
+                top = index * (18 + 4*h)
+                draw.text((6, top + 2), "WezTerm" if host == "wezterm" else "laztty", fill="white")
+                with Image.open(args.out / f"{host}.png") as source:
+                    strip = source.crop((ox, oy + 11*h, ox + width, oy + 13*h))
+                    icons.paste(strip.resize((2*width, 4*h), Image.Resampling.NEAREST), (0, top+18))
+            icons.save(args.out / "prompt-icons.png")
         if cells[0] == cells[1] and all(len(r["glyph_coverage_px"]) == len(GLYPH_SAMPLES)*4 for r in results.values()):
             w, h = cells[0]
             rows = [(row, sample_width(sample)) for row, _, sample, reverse, bold in glyph_rows() if bold and not reverse]
