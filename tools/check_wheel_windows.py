@@ -72,6 +72,17 @@ def measure(host, command, window_class, directory):
             if name == "LeftMouse" or host == "laztty --no-config":
                 expected += distance
             assert pos == expected, f"{host} {name}: expected {expected}, got {pos}"
+        if host.startswith("laztty"):
+            # laztty reads Ctrl from wParam; this targets only its window and
+            # does not change desktop keyboard state. WezTerm is not compared
+            # here because its modifier sampling may use keyboard state.
+            expr("execute('nnoremap <C-LeftMouse> 3j')")
+            time.sleep(user.GetDoubleClickTime()/1000 + .05)
+            for message, flags in ((0x201, 0x09), (0x202, 0x08)):
+                if not user.PostMessageW(hwnd, message, flags, (100 << 16) | 100):
+                    raise ctypes.WinError()
+            wait_until(lambda: int(expr("line('.')")) == expected + 3, 3, f"{host} Ctrl+left click")
+            expected += 3
         print(f"{host} mouse mappings passed, final cursor row {expected}", flush=True)
         return rows
     finally:

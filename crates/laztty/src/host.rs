@@ -4,6 +4,8 @@ use std::ptr::{from_ref, null, null_mut};
 use std::time::Instant;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 #[cfg(test)]
+mod chrome_tests;
+#[cfg(test)]
 mod clipboard_test;
 mod copy_mode;
 mod dropped_files;
@@ -133,14 +135,17 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, wp: WPARAM, lp: LPARA
             }
             WM_NCHITTEST => {
                 let hit = DefWindowProcW(hwnd, id, wp, lp);
-                if hit == HTCLIENT as isize && restored_resize_frame(hwnd) {
-                    let mut rect: RECT = std::mem::zeroed();
-                    GetClientRect(hwnd, &mut rect);
-                    let mut point = POINT {
-                        x: lp as i16 as i32,
-                        y: (lp >> 16) as i16 as i32,
-                    };
-                    ScreenToClient(hwnd, &mut point);
+                if hit != HTCLIENT as isize {
+                    return hit;
+                }
+                let mut rect: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rect);
+                let mut point = POINT {
+                    x: lp as i16 as i32,
+                    y: (lp >> 16) as i16 as i32,
+                };
+                ScreenToClient(hwnd, &mut point);
+                if restored_resize_frame(hwnd) {
                     let dpi = GetDpiForWindow(hwnd);
                     let top = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi);
                     if (0..top).contains(&point.y) {
@@ -154,6 +159,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, wp: WPARAM, lp: LPARA
                             HTTOP
                         } as isize;
                     }
+                }
+                let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowDispatch;
+                if state.as_ref().is_some_and(|dispatch| {
+                    dispatch.host.try_borrow().is_ok_and(|host| {
+                        host.status_caption_hit(point, (rect.right as u32, rect.bottom as u32))
+                    })
+                }) {
+                    // Let Windows handle moving, snapping, and restoring a maximized window.
+                    return HTCAPTION as isize;
                 }
                 return hit;
             }
@@ -625,6 +639,16 @@ impl WindowDispatch {
 }
 
 impl Host {
+    fn status_caption_hit(&self, point: POINT, client: (u32, u32)) -> bool {
+        // The status line currently contains readouts only. Actionable controls
+        // must remain HTCLIENT if they are added to this row.
+        self.options.show_status_line
+            && self.fullscreen.is_none()
+            && !self.dragging
+            && self.app_button.is_none()
+            && status_line_contains(point, client, self.renderer.cell_size().1)
+    }
+
     fn drop_files(&mut self, paths: &[String]) -> Result<()> {
         if self.copy_mode {
             return Ok(());
@@ -1627,11 +1651,14 @@ impl Host {
             }
             return Ok(());
         }
-        let mut mods = modifiers();
+        // Win32 records Shift and Ctrl in the button, motion, and wheel messages.
+        let mods = Modifiers {
+            shift: wp & 4 != 0, // MK_SHIFT
+            ctrl: wp & 8 != 0,  // MK_CONTROL
+            ..modifiers()
+        };
         if id == WM_MOUSEWHEEL {
             self.pressed_link = None;
-            mods.shift |= wp & 4 != 0; // MK_SHIFT at the time of the wheel event.
-            mods.ctrl |= wp & 8 != 0;
         }
         let modes = self.session.modes();
         let forward = !mods.shift && !self.dragging;
@@ -1703,7 +1730,7 @@ impl Host {
                 self.session
                     .mouse(MouseEvent::Move(self.app_button), col, row, mods)?
             }
-            WM_LBUTTONDOWN => {
+            WM_LBUTTONDOWN if !mods.ctrl => {
                 self.dragging = true;
                 self.drag_point = pt;
                 let single = if mods.shift && !modes.mouse_reporting {
@@ -1719,16 +1746,12 @@ impl Host {
                     self.session.selection_start(col, row, right, kind);
                     kind == SelectionKind::Simple
                 };
-                self.pressed_link = if single
-                    && body_cell.is_some()
-                    && !mods.ctrl
-                    && !mods.alt
-                    && !modes.mouse_reporting
-                {
-                    self.session.link_target(col, row)
-                } else {
-                    None
-                };
+                self.pressed_link =
+                    if single && body_cell.is_some() && !mods.alt && !modes.mouse_reporting {
+                        self.session.link_target(col, row)
+                    } else {
+                        None
+                    };
                 unsafe {
                     SetCapture(self.hwnd);
                 }
@@ -1811,11 +1834,22 @@ fn scaled_font_size(base: f32, step: i32) -> (i32, f32) {
     (step, (base * STEP.powi(step)).clamp(min, max) as f32)
 }
 
+fn status_line_contains(point: POINT, (width, height): (u32, u32), row_height: u32) -> bool {
+    let (Ok(x), Ok(y)) = (u32::try_from(point.x), u32::try_from(point.y)) else {
+        return false;
+    };
+    x < width && y < height && y >= height.saturating_sub(row_height)
+}
+
 fn window_drag_modifiers(wp: WPARAM) -> bool {
-    let ctrl_shift = wp & 12; // MK_CONTROL | MK_SHIFT on the button event.
     let down = |key: u16| unsafe { GetKeyState(i32::from(key)) < 0 };
     let win = down(VK_LWIN) || down(VK_RWIN);
-    !down(VK_MENU) && ((ctrl_shift == 12 && !win) || (ctrl_shift == 0 && win))
+    is_window_drag_chord(wp, down(VK_MENU), win)
+}
+
+fn is_window_drag_chord(wp: WPARAM, alt: bool, win: bool) -> bool {
+    let ctrl_shift = wp & 12; // MK_CONTROL | MK_SHIFT on the button event.
+    !alt && ((ctrl_shift == 12 && !win) || (ctrl_shift == 0 && win))
 }
 
 fn modifiers() -> Modifiers {

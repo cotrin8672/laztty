@@ -4,6 +4,12 @@
 
 ## CLI と入力
 
+デスクトップを操作せずに日常の端末操作を検証するには、Nushell・Neovim・bat を PATH に置いて次を実行する。ConPTY に直接入力を送り、貼り付け・割り込み・リサイズ・スクロール履歴・文字色・日本語の保存結果を調べる。
+
+```powershell
+cargo test --locked -p laztty-core --test conpty -- --include-ignored --test-threads=1
+```
+
 普段の設定で WezTerm と laztty に同じ SGR 出力を送り、96 DPI・11 pt で実線、二重線、波線、点線、破線の位置と形を比較した。9×18 px のセル8個分で、指定色の画素を抽出した結果は5種類とも一致した。さらに、設定済みの Neovim 0.12.5 で `日本語 diagnostic` に診断を付け、エディターが指定した色 `#ff4080` の波線が全角文字を含む17列に表示され、続く ` range` には伸びないことを両端末で確認した。
 
 ### 普段の設定での確認
@@ -38,7 +44,7 @@
 ```powershell
 uv run --script tools/build_windows.py
 $binary = ".\target\windows-x64\1.25.261109001\laztty.exe"
-uv run --script tools/check_daily_windows.py --binary $binary
+uv run --script tools/check_daily_windows.py --interactive --binary $binary
 uv run --script tools/check_edit_keys_windows.py --binary $binary
 uv run --script tools/check_drop_windows.py --binary $binary
 uv run --script tools/check_underlines_windows.py --binary $binary
@@ -49,14 +55,14 @@ uv run --script tools/check_copy_mode_windows.py --binary $binary
 uv run --script tools/check_links_windows.py --binary $binary
 uv run --script tools/check_launcher_windows.py --binary $binary
 uv run --script tools/check_resize_windows.py --binary $binary
-uv run --script tools/check_snap_windows.py --binary $binary
+uv run --script tools/check_snap_windows.py --interactive --binary $binary
 uv run --script tools/check_wheel_windows.py --binary $binary
 uv run --script tools/check_ime.py --compare --binary $binary
 uv run --script tools/check_ime.py --compare --resize --binary $binary --evidence target/measurements/ime-reflow
 uv run --script tools/check_ime.py --compare --clauses --binary $binary --evidence target/measurements/ime-clauses
 uv run --script tools/check_ime.py --compare --move-monitors --binary $binary --evidence target/measurements/ime-monitor
 uv run --script tools/check_shell_ime_windows.py --binary $binary
-uv run --script tools/compare_windows.py --side-by-side --binary $binary
+uv run --script tools/compare_windows.py --interactive --side-by-side --binary $binary
 ```
 
 異なる表示倍率での Neovim・Nushell の検証には、それぞれ `--move-monitors --require-mixed-dpi`（`check_ime.py`）と `--require-mixed-dpi`（`check_shell_ime_windows.py`）を指定する。実効 DPI が異なるモニターを優先して選び、移動後はテストウィンドウ自身の DPI と未確定文字の寸法も確認する。この PC では両方とも 96 DPI のため、混在試験は未実施。
@@ -106,6 +112,8 @@ uv run --script tools/check_ime.py
 
 ### Windows のスナップと全画面
 
+既定の下部ステータスバーは Windows のタイトルバー領域として扱う。非表示の別デスクトップで配布版を起動し、最大化（1920×1080）と復元（720×481）のそれぞれで実際のウィンドウに `WM_NCHITTEST` を送った。下端から 9 px の点は `HTCAPTION`、22 px の点と本文中央は `HTCLIENT` を返した。この検査では物理マウスを動かしていない。
+
 普段の設定の両端末で、Nushell のコマンドを途中まで入力し、Win+左・右でスナップと解除を行ってから残りを入力した。1920×1080・96 DPI で左右とも可視枠は 960×1080、子プロセスの端末は 106 列×58 行だった。解除すると元の位置・寸法と 80 列×25 行に戻った。各操作で子プロセスが受け取った引数は `back` のままだった。
 
 スナップ中に Ctrl+Shift+N で全画面にすると、両端末で本文が画面の先頭（y=0）から始まり、213 列×59 行になった。59 行目の下端は y=1061、ステータス行は y=1062 から始まる。修正前の laztty は上に 1 px を予約し、58 行目が y=1044 で終わっていた。最大化状態から同じクライアント寸法のまま全画面に切り替えた場合は、WezTerm と同じく本文の原点 y=1 と 213 列×58 行を保つ。どちらの経路でも全画面中のズームとリセットを行い、子が報告する列数・行数と先頭行・最終行の描画位置を照合した。
@@ -115,7 +123,7 @@ uv run --script tools/check_ime.py
 ![下端のステータス表示。上が WezTerm、下が laztty](images/status-comparison.png)
 
 ```powershell
-powershell.exe -NoProfile -File tools/check-backdrop.ps1 -Binary .\target\release\laztty.exe
+powershell.exe -NoProfile -File tools/check-backdrop.ps1 -Interactive -Binary .\target\release\laztty.exe
 ```
 
 ## WezTerm との実行時比較
@@ -145,7 +153,7 @@ powershell.exe -NoProfile -File tools/check-backdrop.ps1 -Binary .\target\releas
 両端末とも全試行で入力の前後に画面が更新され続けた。`Ctrl+C` で子を止め、同じ Nushell から次のコマンドを実行してファイルが書かれるところまで確認した。計測では PATH の中継プログラムを避けて同じ Nushell 本体を指定した。普段の PATH を経由する割り込みは冒頭の日常操作の試験で確認した。
 
 ```powershell
-uv run --script tools/bench_windows.py --personal-profile --rounds 5 --laztty $binary --json target/measurements/personal.json
+uv run --script tools/bench_windows.py --interactive --personal-profile --rounds 5 --laztty $binary --json target/measurements/personal.json
 uv run --script tools/check_output_windows.py --compare --rounds 5 --binary $binary --json target/measurements/busy-input.json
 ```
 
@@ -172,5 +180,5 @@ uv run --script tools/check_output_windows.py --compare --rounds 5 --binary $bin
 キーを押して色が変わるまでの差は、この 60 Hz 画面でおよそ 1 フレーム。出力完了まで子がブロックされた時間は WezTerm のほうが短かった。両者は ConPTY の配布バージョンも異なり、この結果だけで差を VT 処理や描画に帰属することはできない。1 秒間のアイドル CPU 使用率の中央値はすべて 0% だった。
 
 ```powershell
-uv run --script tools/bench_windows.py --rounds 5 --hosts laztty wezterm laztty-acrylic wezterm-acrylic --json target/measurements/hosts.json
+uv run --script tools/bench_windows.py --interactive --rounds 5 --hosts laztty wezterm laztty-acrylic wezterm-acrylic --json target/measurements/hosts.json
 ```

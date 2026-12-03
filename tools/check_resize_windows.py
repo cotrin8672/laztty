@@ -135,6 +135,28 @@ def check_gestures(hwnd, kind, grid):
         time.sleep(user.GetDoubleClickTime()/1000 + .05)
         drag([0x12], (left+6*cw-2, top+oy+9*ch+ch//2),
              [(left+2*cw+1, top+oy+7*ch+ch//2)], lambda: check_block(range(2,6)))
+        def mouse_message(message, flags, x, y):
+            if not user.PostMessageW(hwnd, message, flags, ((y & 0xffff) << 16) | (x & 0xffff)):
+                raise ctypes.WinError()
+
+        # These messages target this window without changing desktop input.
+        # Only laztty's Ctrl sampling from wParam is covered by this check.
+        y = oy + 6*ch + ch//2
+        if kind == "laztty":
+            mouse_message(0x201, 0x09, cw, y)  # Ctrl+left down
+            try:
+                mouse_message(0x200, 0x09, 8*cw, y)
+                time.sleep(.15)
+                check_block(range(2,6))
+            finally:
+                mouse_message(0x202, 0x08, 8*cw, y)
+            time.sleep(.15)
+            check_block(range(2,6))
+        for down, up, mask in ((0x204, 0x205, 2), (0x207, 0x208, 16)):  # right, middle
+            mouse_message(down, mask, 8*cw, y)
+            mouse_message(up, 0, 8*cw, y)
+            time.sleep(.15)
+            check_block(range(2,6))
     finally:
         user.CloseClipboard()
 
