@@ -99,6 +99,14 @@ impl<S> Multiplexer<S> {
         self.panes[&self.active_id()].rect
     }
 
+    pub fn visible_rect(&self, id: PaneId) -> Option<PaneRect> {
+        let pane = self.panes.get(&id)?;
+        self.tabs[self.active_tab]
+            .layout
+            .contains_pane(id)
+            .then_some(pane.rect)
+    }
+
     pub fn activate(&mut self, id: PaneId) -> bool {
         let Some(index) = self
             .tabs

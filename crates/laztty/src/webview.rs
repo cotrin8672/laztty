@@ -1,0 +1,416 @@
+use std::{
+    cell::Cell,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    rc::{Rc, Weak},
+};
+
+use anyhow::{Context, Result, anyhow, ensure};
+use laztty_render::CompositionOverlay;
+use url::Url;
+use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
+use windows::{
+    Win32::{
+        Foundation::{E_POINTER, HWND, RECT},
+        Graphics::Direct2D::Common::D2D_RECT_F,
+        System::Com::{COINIT_APARTMENTTHREADED, CoCreateGuid, CoInitializeEx, CoUninitialize},
+    },
+    core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR},
+};
+
+#[derive(Clone, Debug)]
+pub(crate) struct Page {
+    directory: PathBuf,
+    file_name: String,
+}
+
+impl Page {
+    pub(crate) fn new(path: &Path) -> Result<Self> {
+        let path = std::path::absolute(path)
+            .with_context(|| format!("resolve WebView2 HTML file {}", path.display()))?;
+        ensure!(
+            path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm")
+            }),
+            "WebView2 requires a local .html or .htm file: {}",
+            path.display()
+        );
+        let metadata = path
+            .metadata()
+            .with_context(|| format!("open WebView2 HTML file {}", path.display()))?;
+        ensure!(
+            metadata.is_file(),
+            "expected an HTML file: {}",
+            path.display()
+        );
+        let directory = path.parent().context("HTML file has no parent directory")?;
+        let file_name = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .context("HTML file name must be valid Unicode")?;
+        Ok(Self {
+            directory: directory.to_path_buf(),
+            file_name: file_name.to_owned(),
+        })
+    }
+
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    fn url(&self, host: &str) -> Result<Url> {
+        let mut url = Url::parse(&format!("https://{host}/"))?;
+        url.path_segments_mut()
+            .map_err(|_| anyhow!("invalid WebView2 asset origin"))?
+            .push(&self.file_name);
+        Ok(url)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Placement {
+    /// The entire viewport, in physical pixels relative to the terminal HWND.
+    pub bounds: RECT,
+    /// The visible part of the viewport, in physical pixels relative to the visual.
+    pub clip: RECT,
+}
+
+struct Apartment;
+
+impl Apartment {
+    fn new() -> Result<Self> {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() }
+            .context("initialize WebView2 COM apartment")?;
+        Ok(Self)
+    }
+}
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
+struct Controller {
+    composition: ICoreWebView2CompositionController,
+    base: ICoreWebView2Controller,
+}
+
+impl Controller {
+    fn new(composition: ICoreWebView2CompositionController) -> windows::core::Result<Self> {
+        Ok(Self {
+            base: composition.cast()?,
+            composition,
+        })
+    }
+}
+
+impl Drop for Controller {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.composition.SetRootVisualTarget(None);
+            let _ = self.base.Close();
+        }
+    }
+}
+
+struct Live {
+    controller: Controller,
+    view: ICoreWebView2,
+}
+
+enum Step {
+    Environment(windows::core::Result<ICoreWebView2Environment>),
+    Controller(windows::core::Result<Controller>),
+    Navigation(windows::core::Result<Option<COREWEBVIEW2_WEB_ERROR_STATUS>>),
+}
+
+struct Inbox {
+    next: Cell<Option<Step>>,
+    wake: Box<dyn Fn()>,
+}
+
+impl Inbox {
+    fn post(&self, step: Step) {
+        // Environment and controller creation each await the preceding step.
+        // Once attached, only the most recent navigation result matters.
+        self.next.set(Some(step));
+        (self.wake)();
+    }
+}
+
+pub(crate) struct WebView {
+    // Weak callback references stop waking the host once the inbox drops.
+    inbox: Rc<Inbox>,
+    live: Option<Live>,
+    _environment: Option<ICoreWebView2Environment>,
+    overlay: CompositionOverlay,
+    hwnd: HWND,
+    page: Page,
+    origin_host: String,
+    entry_url: Url,
+    placement: Option<Placement>,
+    ready: bool,
+    // COM objects and the visual are released before uninitializing the STA.
+    _apartment: Apartment,
+}
+
+impl WebView {
+    pub(crate) fn start(
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        overlay: CompositionOverlay,
+        page: Page,
+        wake: impl Fn() + 'static,
+    ) -> Result<Self> {
+        let profile =
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is missing")?)
+                .join("laztty")
+                .join("webview");
+        std::fs::create_dir_all(&profile).context("create the WebView2 user data directory")?;
+        let apartment = Apartment::new()?;
+        // Virtual host mappings can be shared by WebViews in one browser process.
+        let origin_host = format!(
+            "page-{:032x}.laztty.invalid",
+            unsafe { CoCreateGuid()? }.to_u128()
+        );
+        let entry_url = page.url(&origin_host)?;
+        let webview = Self {
+            inbox: Rc::new(Inbox {
+                next: Cell::new(None),
+                wake: Box::new(wake),
+            }),
+            live: None,
+            _environment: None,
+            overlay,
+            hwnd: HWND(hwnd),
+            page,
+            origin_host,
+            entry_url,
+            placement: None,
+            ready: false,
+            _apartment: apartment,
+        };
+        let inbox = Rc::downgrade(&webview.inbox);
+        let completion = wv::CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
+            move |status, environment| {
+                if let Some(inbox) = inbox.upgrade() {
+                    inbox.post(Step::Environment(
+                        status.and_then(|_| environment.ok_or_else(|| E_POINTER.into())),
+                    ));
+                }
+                Ok(())
+            },
+        ));
+        unsafe {
+            CreateCoreWebView2EnvironmentWithOptions(
+                PCWSTR::null(),
+                &HSTRING::from(profile.as_path()),
+                None,
+                &completion,
+            )
+        }
+        .context("start the WebView2 Runtime")?;
+        Ok(webview)
+    }
+
+    pub(crate) fn poll(&mut self) -> Result<()> {
+        while let Some(step) = self.inbox.next.take() {
+            match step {
+                Step::Environment(environment) => {
+                    self.begin_controller(environment.context("create the WebView2 environment")?)?;
+                }
+                Step::Controller(controller) => {
+                    self.attach(controller.context("create the WebView2 composition controller")?)?;
+                }
+                Step::Navigation(status) => {
+                    if let Some(status) = status.context("read WebView2 navigation result")? {
+                        anyhow::bail!(
+                            "WebView2 could not load {} (status {})",
+                            self.page.directory().join(&self.page.file_name).display(),
+                            status.0
+                        );
+                    }
+                    if !self.ready {
+                        self.apply_placement(self.placement, true)?;
+                        self.ready = true;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn begin_controller(&mut self, environment: ICoreWebView2Environment) -> Result<()> {
+        let inbox = Rc::downgrade(&self.inbox);
+        let completion = wv::CreateCoreWebView2CompositionControllerCompletedHandler::create(
+            Box::new(move |status, composition| {
+                let controller = status
+                    .and_then(|_| composition.ok_or_else(|| E_POINTER.into()))
+                    .and_then(Controller::new);
+                // The controller closes on drop even if the window has already closed.
+                if let Some(inbox) = inbox.upgrade() {
+                    inbox.post(Step::Controller(controller));
+                }
+                Ok(())
+            }),
+        );
+        let environment3: ICoreWebView2Environment3 = environment.cast()?;
+        unsafe { environment3.CreateCoreWebView2CompositionController(self.hwnd, &completion) }
+            .context("start the WebView2 composition controller")?;
+        self._environment = Some(environment);
+        Ok(())
+    }
+
+    fn attach(&mut self, controller: Controller) -> Result<()> {
+        let view = unsafe { controller.base.CoreWebView2()? };
+        unsafe {
+            controller.base.SetIsVisible(false)?;
+            controller
+                .composition
+                .SetRootVisualTarget(self.overlay.visual())?;
+        }
+        self.configure_page(&view)
+            .context("configure the local WebView2 page")?;
+        self.live = Some(Live { controller, view });
+        self.apply_placement(self.placement, false)?;
+        self.reload()
+    }
+
+    fn configure_page(&self, view: &ICoreWebView2) -> windows::core::Result<()> {
+        let local_origin = self.entry_url.origin();
+        let navigation = wv::NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            let args = args.ok_or(E_POINTER)?;
+            let mut uri = PWSTR::null();
+            unsafe { args.Uri(&mut uri)? };
+            let uri = wv::CoTaskMemPWSTR::from(uri).to_string();
+            let allowed = Url::parse(&uri)
+                .is_ok_and(|url| url.scheme() == "https" && url.origin() == local_origin);
+            if !allowed {
+                unsafe { args.SetCancel(true)? };
+            }
+            Ok(())
+        }));
+        let popups = wv::NewWindowRequestedEventHandler::create(Box::new(|_, args| unsafe {
+            args.ok_or(E_POINTER)?.SetHandled(true)
+        }));
+        let completion = navigation_completion(Rc::downgrade(&self.inbox));
+        let mut token = 0;
+        let view3: ICoreWebView2_3 = view.cast()?;
+        unsafe {
+            let settings = view.Settings()?;
+            settings.SetAreDefaultScriptDialogsEnabled(false)?;
+            settings.SetAreHostObjectsAllowed(false)?;
+            settings.SetIsWebMessageEnabled(false)?;
+            settings.SetIsBuiltInErrorPageEnabled(false)?;
+            view.add_NavigationStarting(&navigation, &mut token)?;
+            view.add_FrameNavigationStarting(&navigation, &mut token)?;
+            view.add_NewWindowRequested(&popups, &mut token)?;
+            view.add_NavigationCompleted(&completion, &mut token)?;
+            view3.SetVirtualHostNameToFolderMapping(
+                &HSTRING::from(self.origin_host.as_str()),
+                &HSTRING::from(self.page.directory()),
+                COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn place(&mut self, placement: Option<Placement>) -> Result<()> {
+        if self.placement != placement {
+            self.apply_placement(placement, self.ready)?;
+            self.placement = placement;
+        }
+        Ok(())
+    }
+
+    fn apply_placement(&self, placement: Option<Placement>, ready: bool) -> Result<()> {
+        let Some(live) = &self.live else {
+            return Ok(());
+        };
+        let visible = if let Some(Placement { bounds, clip }) = placement {
+            let visual = self.overlay.visual();
+            unsafe {
+                // The unclipped bounds keep the layout viewport fixed during clipping.
+                live.controller.base.SetBounds(bounds)?;
+                visual.SetOffsetX2(bounds.left as f32)?;
+                visual.SetOffsetY2(bounds.top as f32)?;
+                visual.SetClip2(&D2D_RECT_F {
+                    left: clip.left as f32,
+                    top: clip.top as f32,
+                    right: clip.right as f32,
+                    bottom: clip.bottom as f32,
+                })?;
+            }
+            clip.left < clip.right && clip.top < clip.bottom
+        } else {
+            false
+        };
+        unsafe { live.controller.base.SetIsVisible(ready && visible)? };
+        self.overlay.commit().context("commit the WebView2 visual")
+    }
+
+    pub(crate) fn parent_moved(&self) -> Result<()> {
+        if let Some(live) = &self.live {
+            unsafe { live.controller.base.NotifyParentWindowPositionChanged() }
+                .context("update the WebView2 parent position")?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reload(&self) -> Result<()> {
+        if let Some(live) = &self.live {
+            unsafe {
+                if self.ready {
+                    live.view.Reload()
+                } else {
+                    live.view.Navigate(&HSTRING::from(self.entry_url.as_str()))
+                }
+            }
+            .context("load the local WebView2 page")?;
+        }
+        Ok(())
+    }
+}
+
+fn navigation_completion(inbox: Weak<Inbox>) -> ICoreWebView2NavigationCompletedEventHandler {
+    wv::NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+        if let Some(inbox) = inbox.upgrade() {
+            let status = (|| {
+                let args = args.ok_or(E_POINTER)?;
+                let mut success = BOOL::default();
+                unsafe { args.IsSuccess(&mut success)? };
+                if success.as_bool() {
+                    return Ok(None);
+                }
+                let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                unsafe { args.WebErrorStatus(&mut status)? };
+                Ok(Some(status))
+            })();
+            if !matches!(
+                status,
+                Ok(Some(COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED))
+            ) {
+                inbox.post(Step::Navigation(status));
+            }
+        }
+        Ok(())
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_page_url_escapes_the_file_name_as_one_segment() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("入力 #100%.HTML");
+        std::fs::write(&file, "<!doctype html>").unwrap();
+        let page = Page::new(&file).unwrap();
+        assert_eq!(page.directory(), folder.path());
+        assert_eq!(
+            page.url("page.laztty.invalid").unwrap().as_str(),
+            "https://page.laztty.invalid/%E5%85%A5%E5%8A%9B%20%23100%25.HTML"
+        );
+    }
+}

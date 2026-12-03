@@ -41,6 +41,32 @@ impl Composition {
     }
 }
 
+/// A child visual above the terminal swapchain in the same composition target.
+pub struct CompositionOverlay {
+    device: IDCompositionDevice,
+    parent: IDCompositionVisual,
+    visual: IDCompositionVisual,
+}
+
+impl CompositionOverlay {
+    pub fn visual(&self) -> &IDCompositionVisual {
+        &self.visual
+    }
+
+    pub fn commit(&self) -> Result<()> {
+        unsafe { self.device.Commit() }
+    }
+}
+
+impl Drop for CompositionOverlay {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.parent.RemoveVisual(&self.visual);
+        }
+        let _ = self.commit();
+    }
+}
+
 struct Resources {
     surface: wgpu::Surface<'static>,
     instance: wgpu::Instance,
@@ -184,6 +210,17 @@ impl GpuSurface {
             "{}; PCI {:04x}:{:04x}; {:?} {:?}; DirectComposition premultiplied",
             info.name, info.vendor, info.device, info.backend, info.device_type
         ))
+    }
+
+    pub fn add_composition_overlay(&self) -> Result<CompositionOverlay> {
+        let Composition { device, visual, .. } = &self.composition;
+        let child = unsafe { device.CreateVisual()? };
+        unsafe { visual.AddVisual(&child, true, None)? };
+        Ok(CompositionOverlay {
+            device: device.clone(),
+            parent: visual.clone(),
+            visual: child,
+        })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {

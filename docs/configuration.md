@@ -43,6 +43,7 @@ keymap.set('<C-S-t>', action.SpawnTab())
 | `start_maximized` | true で起動時に最大化。同梱プロファイルで有効。 |
 | `show_status_line` | 下端にモード、作業フォルダー、プロセスアイコン、接続先などを表示する。同梱プロファイルは有効、未指定は無効。設定を保存すると同じシェルで表示と行数が切り替わる。 |
 | `status_line` | `background`、`surface`、`accent` で配色、`tab_max_width` と `directory_max_width` で表示幅を設定します。各項目は個別に省略できます。 |
+| `webview` | WebView2 でローカル HTML を端末のセルに重ねて表示します。既定は無効です。[配置の設定](#セルを基準にした-webview-の配置) |
 | `initial_cols`, `initial_rows` | 起動時の通常ウィンドウの列数・行数。最大化して起動した場合は最初に最大化を解除したときのサイズになる。同梱プロファイルは 80 列 × 25 行、未指定時は 100 列 × 30 行。 |
 | `default_cursor_style`, `cursor_blink_rate` | 点滅の有無と形状を `BlinkingBlock`、`SteadyBlock`、`BlinkingBar`、`SteadyBar`、`BlinkingUnderline`、`SteadyUnderline` から選ぶ。点滅間隔はミリ秒。同梱プロファイルは 500 ms。アプリが指定したカーソル形状も反映。 |
 
@@ -55,6 +56,24 @@ opt.show_status_line = true
 opt.status_line = { background: '#16181a', accent: '#5ea1ff', tab_max_width: 28 }
 opt.backdrop_toggle_opacity = 0.8
 ```
+
+## セルを基準にした WebView の配置
+
+`opt.webview` を指定すると、設定を有効にした時点で選択中のペインに表示用の WebView を 1 つ配置します。そのペインの左上が原点です。フォーカスを別のペインへ移しても、表示位置は元のペインを基準にします。WebView はペインの見えている範囲に表示され、キーボードとマウスは端末で使えます。
+
+```typescript
+opt.webview = {
+  html: './ui/dist/index.html',
+  column: 0,
+  row: 0,
+  columns: 32,
+  rows: 8,
+}
+```
+
+`column` と `row` は 0〜65535 の整数で、省略時は 0 です。`columns` と `rows` は幅と高さをセル数で指定し、1〜65535 の整数が必要です。`html` にはビルド済みの `.html` または `.htm` のファイルパスを指定します。相対パスの基準はメイン設定ファイルのフォルダーです。
+
+表示には WebView2 Runtime が必要です。Vite を使う場合もビルド出力の `dist/index.html` を指定します。ビルド前に出力先を設定しておけます。HTML の親フォルダー以下の出力が更新されると WebView が再読み込みされます。Ctrl+Shift+R でも再読み込みできます。[サンプル設定](../examples/webview-grid.ts)
 
 ## キー操作
 

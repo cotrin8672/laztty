@@ -45,6 +45,19 @@ Ctrl+Shift+F で画面とスクロール履歴を検索します。単語を選�
 
 Ctrl+Shift+T で同じウィンドウに新しいタブを開きます。新しいシェルは選択中のペインの作業フォルダーで起動し、すぐに入力できます。元のタブに戻ると入力途中のコマンドを続けられます。シェルが作業場所を通知しない場合は起動時のフォルダーを使います。
 
+### ローカル HTML をグリッドに表示
+
+TypeScript 設定の `opt.webview` で、ビルド済みのローカル HTML をペイン内のセル矩形に表示できます。WebView2 Evergreen Runtime が必要です。[WebView2 Runtime の配布](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
+
+上の手順でビルドしたあと、リポジトリのルートから次を実行します。
+
+```powershell
+.\target\windows-x64\daily\laztty.exe --config-file .\examples\webview-grid.ts -- `
+  powershell.exe -NoLogo -NoProfile -NoExit -Command "1..8 | ForEach-Object { Write-Host }; Write-Host 'ConPTY output'"
+```
+
+ペインの左上 32 列 × 8 行に表示専用の HTML が開き、その下に `ConPTY output` と PowerShell のプロンプトが表示されます。`html` の相対パスは、`--config-file` で選んだ設定ファイルのあるフォルダーが基準です。絶対パスも指定できます。[設定例](examples/webview-grid.ts) · [HTML](examples/webview-grid.html)
+
 ## 開発と検証
 
 ```powershell
@@ -55,7 +68,7 @@ cargo test --locked --workspace
 
 実ウィンドウを操作する検証は [Windows 互換性・性能測定](docs/validation.md)、開発ビルドの設定と実測は [開発ビルド](docs/build.md) にまとめました。
 
-WebView2 の検証は別バイナリです。`cargo run --locked -p composition-probe` で非表示 HWND の Visual に WebView2 を接続し、ページから返るメッセージを確認できます。これには Evergreen Runtime が必要で、プロファイルは `%LOCALAPPDATA%\laztty\composition-probe` に作成されます。[WebView2 Runtime の配布](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
+WebView2 からホストへのメッセージ送信を単独で検証するには、`cargo run --locked -p composition-probe` を実行します。非表示 HWND の Visual に WebView2 を接続します。プロファイルは `%LOCALAPPDATA%\laztty\composition-probe` に作成されます。
 
 ## 設計資料
 

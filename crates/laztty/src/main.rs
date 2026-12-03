@@ -18,6 +18,8 @@ mod search;
 mod status_line;
 #[cfg(windows)]
 mod watch;
+#[cfg(windows)]
+mod webview;
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {

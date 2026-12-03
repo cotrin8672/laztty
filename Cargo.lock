@@ -1982,6 +1982,9 @@ dependencies = [
  "tempfile",
  "unicode-segmentation",
  "unicode-width",
+ "url",
+ "webview2-com",
+ "windows",
  "windows-sys 0.61.2",
  "winit",
 ]

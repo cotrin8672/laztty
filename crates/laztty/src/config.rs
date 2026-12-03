@@ -3,7 +3,8 @@ use laztty_core::{Modifiers, Rgb};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    num::NonZeroU16,
+    path::{Component, Path, PathBuf},
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
@@ -32,10 +33,23 @@ pub struct Config {
     pub start_maximized: bool,
     pub show_status_line: bool,
     pub status_line: crate::status_line::StatusLineOptions,
+    pub webview: Option<GridWebViewConfig>,
     pub initial_cols: Option<u16>,
     pub initial_rows: Option<u16>,
     pub default_cursor_style: CursorStyle,
     pub cursor_blink_rate: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GridWebViewConfig {
+    pub html: PathBuf,
+    #[serde(default)]
+    pub column: u16,
+    #[serde(default)]
+    pub row: u16,
+    pub columns: NonZeroU16,
+    pub rows: NonZeroU16,
 }
 
 #[derive(Default, Clone, Copy, Deserialize)]
@@ -514,7 +528,7 @@ pub struct ConfigModule {
 
 pub fn evaluate(path: &Path, source: &str, startup: bool) -> Result<(Config, Vec<ConfigModule>)> {
     let (json, modules) = runtime::evaluate(path, source, startup)?;
-    let cfg: Config = serde_json::from_str(&json)?;
+    let mut cfg: Config = serde_json::from_str(&json)?;
     if let Some(cols) = cfg.initial_cols {
         ensure!(
             (2..=32767).contains(&cols),
@@ -554,6 +568,24 @@ pub fn evaluate(path: &Path, source: &str, startup: bool) -> Result<(Config, Vec
             "backdrop_toggle_opacity must be between 0 and 1"
         );
     }
+    if let Some(webview) = &mut cfg.webview {
+        let html = &webview.html;
+        let relative =
+            !html.has_root() && !matches!(html.components().next(), Some(Component::Prefix(_)));
+        ensure!(
+            (html.is_absolute() || relative)
+                && !html.components().any(|part| matches!(
+                    part,
+                    Component::Normal(name) if name.as_encoded_bytes().contains(&b':')
+                ))
+                && html.extension().is_some_and(|extension| {
+                    extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
+                }),
+            "webview.html must be a local .html or .htm file path"
+        );
+        let directory = path.parent().context("config path has no parent")?;
+        webview.html = std::path::absolute(directory.join(html)).context("resolve webview.html")?;
+    }
     if let Some(cmd) = &cfg.default_prog {
         ensure!(
             cmd.first().is_some_and(|s| !s.is_empty()),
@@ -584,6 +616,25 @@ mod tests {
 
     fn evaluate_profile(source: &str, startup: bool) -> Result<Config> {
         evaluate(Path::new("test.ts"), source, startup).map(|(cfg, _)| cfg)
+    }
+
+    #[test]
+    fn webview_config_rejects_invalid_geometry_and_targets() {
+        for invalid in [
+            "{ html: 'index.html', columns: 32 }",
+            "{ html: 'index.html', columns: 0, rows: 8 }",
+            "{ html: 'index.html', columns: 32, rows: 65536 }",
+            "{ html: 'index.html', column: -1, columns: 32, rows: 8 }",
+            "{ html: 'index.html', row: 1.5, columns: 32, rows: 8 }",
+            "{ html: 'https://example.test/index.html', columns: 32, rows: 8 }",
+            "{ html: 'C:index.html', columns: 32, rows: 8 }",
+            "{ html: 'index.tsx', columns: 32, rows: 8 }",
+            "{ html: 'index.html', columns: 32, rows: 8, width: 4 }",
+        ] {
+            let source =
+                format!("import {{ laztty }} from 'laztty'; laztty.opt.webview = {invalid};");
+            assert!(evaluate_profile(&source, false).is_err(), "{invalid}");
+        }
     }
 
     #[test]

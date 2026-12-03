@@ -12,6 +12,7 @@ mod dropped_files;
 mod keyboard;
 mod multiplexer;
 mod pointer;
+mod webview;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -26,6 +27,7 @@ use anyhow::{Context, Result, ensure};
 use laztty_core::{Key, Modifiers, MouseButton, TerminalSession};
 use laztty_render::Renderer;
 use multiplexer::{Multiplexer, PaneId};
+use webview::PaneWebView;
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::{
@@ -48,6 +50,7 @@ use winit::{
 };
 
 const CONFIG_DELAY: Duration = Duration::from_millis(150);
+const WEB_ASSETS_DELAY: Duration = Duration::from_millis(150);
 const DRAG_INTERVAL: Duration = Duration::from_millis(50);
 const SEARCH_DELAY: Duration = Duration::from_millis(100);
 const CONFIRM_CLOSE: u32 = WM_APP + 7;
@@ -56,6 +59,8 @@ const CONFIRM_CLOSE: u32 = WM_APP + 7;
 enum Wake {
     Output,
     ConfigChanged,
+    WebAssetsChanged,
+    WebView,
     Exit,
     PointerCancelled,
     ClosePane,
@@ -507,6 +512,9 @@ impl Host {
             queued,
             output_proxy: proxy.clone(),
             session,
+            webview: None,
+            webview_error: None,
+            web_assets_deadline: None,
             renderer,
             size: (w, h, dpi),
             cells: (cols, rows),
@@ -591,6 +599,7 @@ impl Host {
         }
         dispatch.window.set_maximized(start_maximized);
         dispatch.window.set_visible(true);
+        dispatch.host.borrow_mut().configure_webview();
         dispatch.drain();
         Ok(dispatch)
     }
@@ -667,6 +676,10 @@ struct Host {
     output_proxy: EventLoopProxy<Wake>,
     hwnd: HWND,
     session: Multiplexer,
+    // The controller must close before the renderer and its composition target.
+    webview: Option<PaneWebView>,
+    webview_error: Option<String>,
+    web_assets_deadline: Option<Instant>,
     renderer: Renderer,
     size: (u32, u32, u32),
     cells: (u16, u16),
@@ -815,6 +828,7 @@ impl Host {
         self.cells = (rect.w.max(2), rect.h.max(1));
         self.session.focus(self.focused)?;
         self.window.set_cursor(CursorIcon::Text);
+        self.place_webview((self.size.0, self.size.1));
         self.invalidate();
         Ok(())
     }
@@ -1002,6 +1016,10 @@ impl Host {
             WindowEvent::Wake(Wake::ConfigChanged) => {
                 self.config_deadline = Some(Instant::now() + CONFIG_DELAY);
             }
+            WindowEvent::Wake(Wake::WebAssetsChanged) => {
+                self.web_assets_deadline = Some(Instant::now() + WEB_ASSETS_DELAY);
+            }
+            WindowEvent::Wake(Wake::WebView) => self.poll_webview(),
             WindowEvent::Wake(Wake::ClosePane) => self.close_active_pane()?,
             WindowEvent::Wake(Wake::CloseTab) => self.close_active_tab()?,
             WindowEvent::Winit(
@@ -1053,6 +1071,7 @@ impl Host {
             WindowEvent::Winit(WinitEvent::Moved(_))
             | WindowEvent::Message(WM_DISPLAYCHANGE, _, _) => {
                 self.update_refresh_rate(matches!(event, WindowEvent::Message(..)));
+                self.webview_parent_moved();
                 self.taskbar_order_pending = true;
                 self.invalidate();
                 if self.hover_cell.is_some() {
@@ -1072,6 +1091,7 @@ impl Host {
     fn next_deadline(&self) -> Option<Instant> {
         [
             self.config_deadline,
+            self.web_assets_deadline,
             self.search_deadline,
             self.drag_deadline,
             self.blink.next_deadline(),
@@ -1084,6 +1104,9 @@ impl Host {
     fn run_due_timers(&mut self, now: Instant) {
         if take_due(&mut self.config_deadline, now) {
             self.reload(false);
+        }
+        if take_due(&mut self.web_assets_deadline, now) {
+            self.reload_webview();
         }
         let search_due = take_due(&mut self.search_deadline, now);
         let blink_changed = self.blink.tick(now);
@@ -1132,7 +1155,7 @@ impl Host {
         if !force && self.config_error.is_none() && self.options.config_is_unchanged() {
             return;
         }
-        let result = self.apply_config();
+        let result = self.apply_config(force);
         if result.is_ok()
             && let Some(watcher) = &mut self.config_watcher
         {
@@ -1149,7 +1172,7 @@ impl Host {
         self.invalidate();
     }
 
-    fn apply_config(&mut self) -> Result<()> {
+    fn apply_config(&mut self, force: bool) -> Result<()> {
         let mut new =
             Options::load(std::env::args().skip(1), false)?.context("missing configuration")?;
         if self.options.config_text.is_some() && new.config_text.is_none() {
@@ -1188,7 +1211,13 @@ impl Host {
         self.backdrop_override = None;
         self.renderer.set_synthetic_bold(new.synthetic_bold);
         self.status_line.set_options(new.status_line);
+        let webview_changed = self.options.webview != new.webview;
         self.options = new;
+        if webview_changed {
+            self.configure_webview();
+        } else if force {
+            self.reload_webview();
+        }
         self.leader_deadline = None;
         self.key_tables.clear();
         Ok(())
@@ -1199,10 +1228,12 @@ impl Host {
         let dpi = self.dpi();
         if self.window.is_minimized() == Some(true) {
             self.blink.stop();
+            self.place_webview((0, 0));
             return Ok(());
         }
         let geometry_changed = (w, h, dpi) != self.size;
         if w == 0 || h == 0 || (!refit && !geometry_changed) {
+            self.place_webview((w, h));
             return Ok(());
         }
         // When maximize and fullscreen share the same client rectangle, keep
@@ -1225,6 +1256,7 @@ impl Host {
         if self.hover_cell.is_some() {
             self.refresh_hover_position();
         }
+        self.place_webview((w, h));
         self.invalidate();
         Ok(())
     }
@@ -1233,6 +1265,7 @@ impl Host {
         if self.window.is_minimized() == Some(true) {
             return Ok(());
         }
+        self.place_webview((self.size.0, self.size.1));
         let (mut frame, mut link_cursor) = if let Some(search) = &mut self.search {
             (self.session.search_snapshot(search), false)
         } else if let Some((col, row)) = self.hover_cell
@@ -1335,7 +1368,7 @@ impl Host {
                 PhysicalSize::new(cw, ch),
             );
         }
-        if let Some(message) = &self.config_error {
+        if let Some(message) = self.config_error.as_ref().or(self.webview_error.as_ref()) {
             let start = frame.cells.len().saturating_sub(usize::from(frame.cols));
             for (cell, c) in frame.cells[start..]
                 .iter_mut()

@@ -44,6 +44,14 @@ declare module 'laztty' {
     directory_max_width?: number;
   }
 
+  export interface GridWebViewConfig {
+    html: string;
+    column?: number;
+    row?: number;
+    columns: number;
+    rows: number;
+  }
+
   export interface Options {
     default_prog?: string[];
     launch_menu?: LaunchCommand[];
@@ -62,6 +70,7 @@ declare module 'laztty' {
     start_maximized?: boolean;
     show_status_line?: boolean;
     status_line?: StatusLine;
+    webview?: GridWebViewConfig;
     initial_cols?: number;
     initial_rows?: number;
     default_cursor_style?: CursorStyle;

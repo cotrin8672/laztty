@@ -16,6 +16,7 @@ mod text;
 #[cfg(test)]
 mod trial;
 
+pub use gpu_surface::CompositionOverlay;
 use gpu_surface::GpuSurface;
 use laztty_core::{Cell, Cursor, Frame, Rgb};
 use sugar_grid::{GridCursor, GridCursors, GridPlacement, SugarGrid};
@@ -56,6 +57,11 @@ pub struct Renderer {
 impl Renderer {
     pub fn adapter_info(&self) -> Result<String> {
         self.surface.adapter_info()
+    }
+
+    /// Attach a visual on the window thread. Drop it before the renderer.
+    pub fn add_composition_overlay(&self) -> Result<CompositionOverlay> {
+        self.surface.add_composition_overlay()
     }
 
     /// # Safety
