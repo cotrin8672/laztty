@@ -56,7 +56,13 @@ TypeScript 設定の `opt.webview` で、ビルド済みのローカル HTML を
   powershell.exe -NoLogo -NoProfile -NoExit -Command "1..8 | ForEach-Object { Write-Host }; Write-Host 'ConPTY output'"
 ```
 
-ペインの左上 32 列 × 8 行に表示専用の HTML が開き、その下に `ConPTY output` と PowerShell のプロンプトが表示されます。`html` の相対パスは、`--config-file` で選んだ設定ファイルのあるフォルダーが基準です。絶対パスも指定できます。[設定例](examples/webview-grid.ts) · [HTML](examples/webview-grid.html)
+ペインの左上 32 列 × 8 行に日本語入力欄のある HTML が開き、その下に `ConPTY output` と PowerShell のプロンプトが表示されます。
+
+1. HTML の「日本語入力」欄をクリックし、Windows の日本語 IME をオンにします。
+2. 「にほん」と入力し、スペースで変換して候補から「日本」を選び、Enter で確定します。
+3. HTML の下にある PowerShell のプロンプトをクリックし、英数入力で `echo OK` を実行します。プロンプトに `OK` が表示されます。
+
+`html` の相対パスは、`--config-file` で選んだ設定ファイルのあるフォルダーが基準です。絶対パスも指定できます。[設定例](examples/webview-grid.ts) · [HTML](examples/webview-grid.html)
 
 ## 開発と検証
 

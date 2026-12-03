@@ -1,23 +1,74 @@
 use super::{
     Host, Wake,
     multiplexer::{PaneId, PaneRect},
+    pointer::PointerInput,
 };
 use crate::{
     config::GridWebViewConfig,
     watch::WebAssetsWatcher,
-    webview::{Page, Placement, WebView},
+    webview::{FocusEvent, Page, Placement, WebView},
 };
 use anyhow::Result;
+use laztty_core::MouseButton;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_CONTROL as CTRL_MASK,
+    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON as LEFT_MASK,
+    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_MIDDLE_BUTTON as MIDDLE_MASK,
+    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_RIGHT_BUTTON as RIGHT_MASK,
+    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_SHIFT as SHIFT_MASK,
+};
 use windows::Win32::Foundation::RECT;
+use windows_sys::Win32::{
+    Foundation::POINT,
+    UI::{
+        Controls::WM_MOUSELEAVE,
+        Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetFocus},
+        WindowsAndMessaging::{
+            IsChild, WHEEL_DELTA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        },
+    },
+};
+use winit::{event::ElementState, window::CursorIcon};
 
 pub(super) struct PaneWebView {
     owner: PaneId,
     assets: Option<WebAssetsWatcher>,
     view: Option<WebView>,
+    focused: bool,
+    hovering: bool,
+    buttons: u32,
+}
+
+impl PaneWebView {
+    fn pointer_left(&mut self) -> Result<()> {
+        if std::mem::take(&mut self.hovering)
+            && let Some(view) = &self.view
+        {
+            view.mouse(WM_MOUSELEAVE, 0, 0, 0, 0)?;
+        }
+        Ok(())
+    }
+
+    fn cancel_pointer(&mut self) -> Result<()> {
+        let mut buttons = std::mem::take(&mut self.buttons);
+        if let Some(view) = &self.view {
+            for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+                let (mask, _, up) = button_message(button);
+                if buttons & mask != 0 {
+                    buttons &= !mask;
+                    // End the drag outside the viewport to avoid a click on capture loss.
+                    view.mouse(up, buttons, 0, -1, -1)?;
+                }
+            }
+        }
+        self.pointer_left()
+    }
 }
 
 impl Host {
     pub(super) fn configure_webview(&mut self) {
+        self.restore_terminal_focus();
         self.webview = None;
         self.webview_error = None;
         self.web_assets_deadline = None;
@@ -34,6 +85,9 @@ impl Host {
             owner: self.session.active_id(),
             assets,
             view: None,
+            focused: false,
+            hovering: false,
+            buttons: 0,
         });
         self.load_webview();
     }
@@ -74,10 +128,31 @@ impl Host {
     }
 
     pub(super) fn poll_webview(&mut self) {
-        if let Some(view) = self.webview.as_mut().and_then(|web| web.view.as_mut())
-            && let Err(error) = view.poll()
-        {
-            self.webview_failed(error);
+        let Some(view) = self.webview.as_mut().and_then(|web| web.view.as_mut()) else {
+            return;
+        };
+        match view.poll() {
+            Ok(events) => {
+                for event in events {
+                    match event {
+                        FocusEvent::GotFocus => {
+                            // A queued event can arrive after focus has already returned.
+                            if unsafe { GetFocus() } != self.hwnd
+                                && let Some(web) = &mut self.webview
+                            {
+                                web.focused = true;
+                            }
+                        }
+                        FocusEvent::LostFocus => {
+                            if let Some(web) = &mut self.webview {
+                                web.focused = false;
+                            }
+                        }
+                        FocusEvent::MoveFocusRequested => self.restore_terminal_focus(),
+                    }
+                }
+            }
+            Err(error) => self.webview_failed(error),
         }
     }
 
@@ -90,18 +165,19 @@ impl Host {
     }
 
     pub(super) fn place_webview(&mut self, client: (u32, u32)) {
-        let Some(web) = &mut self.webview else {
+        let Some(web) = &self.webview else {
             return;
         };
         if self.session.session(web.owner).is_none() {
+            self.restore_terminal_focus();
             self.webview = None;
             self.webview_error = None;
             self.web_assets_deadline = None;
             return;
         }
-        let Some(view) = &mut web.view else {
+        if web.view.is_none() {
             return;
-        };
+        }
         let placement = if self.window.is_minimized() == Some(true)
             || self.command_palette.is_some()
             || self.search.is_some()
@@ -125,20 +201,175 @@ impl Host {
                     )
                 })
         };
-        if let Err(error) = view.place(placement) {
+        if placement.is_none() {
+            self.cancel_webview_pointer();
+            self.restore_terminal_focus();
+        }
+        if let Some(view) = self.webview.as_mut().and_then(|web| web.view.as_mut())
+            && let Err(error) = view.place(placement)
+        {
+            self.webview_failed(error);
+        }
+    }
+
+    pub(super) fn webview_focused(&self) -> bool {
+        let Some(web) = self.webview.as_ref().filter(|web| web.view.is_some()) else {
+            return false;
+        };
+        unsafe {
+            let focus = GetFocus();
+            focus != self.hwnd
+                && (IsChild(self.hwnd, focus) != 0
+                    || (web.focused && GetActiveWindow() == self.hwnd))
+        }
+    }
+
+    pub(super) fn restore_terminal_focus(&mut self) {
+        if self.webview_focused() {
+            // From this window's browser child to the terminal HWND. Do not
+            // activate a background window if the user switched applications.
+            unsafe { SetFocus(self.hwnd) };
+        }
+        if let Some(web) = &mut self.webview {
+            web.focused = false;
+        }
+    }
+
+    pub(super) fn webview_pointer(&mut self, input: PointerInput, point: POINT) -> Result<bool> {
+        let pressed = matches!(input, PointerInput::Button(ElementState::Pressed, _));
+        if pressed && self.webview.as_ref().is_some_and(|web| web.view.is_some()) {
+            self.flush_keyboard(true)?;
+        }
+        let Some(placement) = self
+            .webview
+            .as_ref()
+            .and_then(|web| web.view.as_ref())
+            .and_then(WebView::placement)
+        else {
+            return Ok(false);
+        };
+        let (point, inside) = pointer_in_viewport(placement, point);
+        if !inside {
+            self.webview_pointer_left();
+        }
+        let should_focus = pressed && !self.webview_focused();
+        let Some(web) = &mut self.webview else {
+            return Ok(false);
+        };
+        let Some(view) = &web.view else {
+            return Ok(false);
+        };
+        let routed = inside || web.buttons != 0;
+        let (message, data) = match input {
+            PointerInput::Move if routed => (WM_MOUSEMOVE, 0),
+            PointerInput::Button(ElementState::Pressed, button) if routed => {
+                let (mask, down, _) = button_message(button);
+                web.buttons |= mask;
+                (down, 0)
+            }
+            PointerInput::Button(ElementState::Released, button) => {
+                let (mask, _, up) = button_message(button);
+                if web.buttons & mask == 0 {
+                    return Ok(false);
+                }
+                web.buttons &= !mask;
+                (up, 0)
+            }
+            PointerInput::Wheel(ticks) if routed => (
+                WM_MOUSEWHEEL,
+                ticks.saturating_mul(WHEEL_DELTA as i32) as u32,
+            ),
+            _ => {
+                if pressed {
+                    self.restore_terminal_focus();
+                }
+                return Ok(false);
+            }
+        };
+        let keys = web.buttons
+            | (u32::from(self.modifiers.shift) * SHIFT_MASK.0 as u32)
+            | (u32::from(self.modifiers.ctrl) * CTRL_MASK.0 as u32);
+        let entered = inside && !web.hovering;
+        let result = (|| {
+            if should_focus {
+                view.focus()?;
+                web.focused = true;
+                self.preedit = None;
+                self.composing = false;
+                self.legacy_surrogate = None;
+                self.suppressed_char_scans.fill(false);
+            }
+            if entered {
+                web.hovering = true;
+                self.hover_cell = None;
+                self.hover_pane = None;
+                self.link_cursor = false;
+                self.window.set_cursor(CursorIcon::Default);
+            }
+            view.mouse(message, keys, data, point.x, point.y)
+        })();
+        if let Err(error) = result {
+            self.webview_failed(error);
+        }
+        if entered {
+            self.invalidate();
+        }
+        Ok(true)
+    }
+
+    pub(super) fn webview_pointer_left(&mut self) {
+        if let Some(web) = &mut self.webview
+            && let Err(error) = web.pointer_left()
+        {
+            self.webview_failed(error);
+        }
+    }
+
+    pub(super) fn webview_capture_lost(&mut self) {
+        // Winit releases capture before sending a normal button-up event.
+        if self.webview.as_ref().is_some_and(|web| web.buttons != 0) {
+            self.cancel_webview_pointer();
+        }
+    }
+
+    fn cancel_webview_pointer(&mut self) {
+        if let Some(web) = &mut self.webview
+            && let Err(error) = web.cancel_pointer()
+        {
             self.webview_failed(error);
         }
     }
 
     fn webview_failed(&mut self, error: anyhow::Error) {
+        self.restore_terminal_focus();
         if let Some(web) = &mut self.webview {
             web.view = None;
+            web.hovering = false;
+            web.buttons = 0;
         }
         let message = format!("WebView2: {error:#}").replace(['\r', '\n'], " ");
         eprintln!("laztty: {message}");
         self.webview_error = Some(message);
         self.invalidate();
     }
+}
+
+fn button_message(button: MouseButton) -> (u32, u32, u32) {
+    match button {
+        MouseButton::Left => (LEFT_MASK.0 as u32, WM_LBUTTONDOWN, WM_LBUTTONUP),
+        MouseButton::Middle => (MIDDLE_MASK.0 as u32, WM_MBUTTONDOWN, WM_MBUTTONUP),
+        MouseButton::Right => (RIGHT_MASK.0 as u32, WM_RBUTTONDOWN, WM_RBUTTONUP),
+    }
+}
+
+fn pointer_in_viewport(placement: Placement, point: POINT) -> (POINT, bool) {
+    let point = POINT {
+        x: point.x.saturating_sub(placement.bounds.left),
+        y: point.y.saturating_sub(placement.bounds.top),
+    };
+    let inside = (placement.clip.left..placement.clip.right).contains(&point.x)
+        && (placement.clip.top..placement.clip.bottom).contains(&point.y);
+    (point, inside)
 }
 
 fn placement(
@@ -235,5 +466,9 @@ mod tests {
             }
         );
         assert!(placement(&config, pane, (10, 20), 1, (99, 125)).is_none());
+        let (inside_point, inside) = pointer_in_viewport(clipped, POINT { x: 119, y: 124 });
+        assert_eq!((inside_point.x, inside_point.y, inside), (19, 43, true));
+        assert!(!pointer_in_viewport(clipped, POINT { x: 120, y: 124 }).1);
+        assert!(!pointer_in_viewport(clipped, POINT { x: 119, y: 125 }).1);
     }
 }

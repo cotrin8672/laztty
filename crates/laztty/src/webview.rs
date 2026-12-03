@@ -1,5 +1,5 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ffi::OsStr,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -11,7 +11,7 @@ use url::Url;
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
 use windows::{
     Win32::{
-        Foundation::{E_POINTER, HWND, RECT},
+        Foundation::{E_POINTER, HWND, POINT, RECT},
         Graphics::Direct2D::Common::D2D_RECT_F,
         System::Com::{COINIT_APARTMENTTHREADED, CoCreateGuid, CoInitializeEx, CoUninitialize},
     },
@@ -75,6 +75,19 @@ pub(crate) struct Placement {
     pub clip: RECT,
 }
 
+impl Placement {
+    fn has_visible_area(self) -> bool {
+        self.clip.left < self.clip.right && self.clip.top < self.clip.bottom
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FocusEvent {
+    GotFocus,
+    LostFocus,
+    MoveFocusRequested,
+}
+
 struct Apartment;
 
 impl Apartment {
@@ -127,6 +140,7 @@ enum Step {
 
 struct Inbox {
     next: Cell<Option<Step>>,
+    focus_events: RefCell<Vec<FocusEvent>>,
     wake: Box<dyn Fn()>,
 }
 
@@ -135,6 +149,11 @@ impl Inbox {
         // Environment and controller creation each await the preceding step.
         // Once attached, only the most recent navigation result matters.
         self.next.set(Some(step));
+        (self.wake)();
+    }
+
+    fn post_focus(&self, event: FocusEvent) {
+        self.focus_events.borrow_mut().push(event);
         (self.wake)();
     }
 }
@@ -177,6 +196,7 @@ impl WebView {
         let webview = Self {
             inbox: Rc::new(Inbox {
                 next: Cell::new(None),
+                focus_events: RefCell::new(Vec::new()),
                 wake: Box::new(wake),
             }),
             live: None,
@@ -213,7 +233,7 @@ impl WebView {
         Ok(webview)
     }
 
-    pub(crate) fn poll(&mut self) -> Result<()> {
+    pub(crate) fn poll(&mut self) -> Result<Vec<FocusEvent>> {
         while let Some(step) = self.inbox.next.take() {
             match step {
                 Step::Environment(environment) => {
@@ -237,7 +257,7 @@ impl WebView {
                 }
             }
         }
-        Ok(())
+        Ok(self.inbox.focus_events.take())
     }
 
     fn begin_controller(&mut self, environment: ICoreWebView2Environment) -> Result<()> {
@@ -271,6 +291,8 @@ impl WebView {
         }
         self.configure_page(&view)
             .context("configure the local WebView2 page")?;
+        self.configure_focus(&controller.base)
+            .context("register WebView2 focus events")?;
         self.live = Some(Live { controller, view });
         self.apply_placement(self.placement, false)?;
         self.reload()
@@ -315,6 +337,65 @@ impl WebView {
         Ok(())
     }
 
+    fn configure_focus(&self, controller: &ICoreWebView2Controller) -> windows::core::Result<()> {
+        let inbox = Rc::downgrade(&self.inbox);
+        let got_focus = focus_handler(inbox.clone(), FocusEvent::GotFocus);
+        let lost_focus = focus_handler(inbox.clone(), FocusEvent::LostFocus);
+        let move_focus = wv::MoveFocusRequestedEventHandler::create(Box::new(move |_, args| {
+            if let Some(inbox) = inbox.upgrade() {
+                unsafe { args.ok_or(E_POINTER)?.SetHandled(true)? };
+                // Return the focus after the COM callback has completed.
+                inbox.post_focus(FocusEvent::MoveFocusRequested);
+            }
+            Ok(())
+        }));
+        // Close releases these handlers with the controller.
+        let mut token = 0;
+        unsafe {
+            controller.add_GotFocus(&got_focus, &mut token)?;
+            controller.add_LostFocus(&lost_focus, &mut token)?;
+            controller.add_MoveFocusRequested(&move_focus, &mut token)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn placement(&self) -> Option<Placement> {
+        self.placement
+            .filter(|placement| self.ready && placement.has_visible_area())
+    }
+
+    pub(crate) fn focus(&self) -> Result<()> {
+        if let Some(live) = &self.live
+            && self.placement().is_some()
+        {
+            unsafe {
+                live.controller
+                    .base
+                    .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
+            }
+            .context("move native focus into WebView2")?;
+        }
+        Ok(())
+    }
+
+    /// Receives Win32 mouse flags and a point relative to the full, unclipped viewport.
+    pub(crate) fn mouse(&self, kind: u32, keys: u32, data: u32, x: i32, y: i32) -> Result<()> {
+        if let Some(live) = &self.live
+            && self.placement().is_some()
+        {
+            unsafe {
+                live.controller.composition.SendMouseInput(
+                    COREWEBVIEW2_MOUSE_EVENT_KIND(kind as i32),
+                    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS(keys as i32),
+                    data,
+                    POINT { x, y },
+                )
+            }
+            .context("send mouse input to WebView2")?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn place(&mut self, placement: Option<Placement>) -> Result<()> {
         if self.placement != placement {
             self.apply_placement(placement, self.ready)?;
@@ -327,7 +408,7 @@ impl WebView {
         let Some(live) = &self.live else {
             return Ok(());
         };
-        let visible = if let Some(Placement { bounds, clip }) = placement {
+        if let Some(Placement { bounds, clip }) = placement {
             let visual = self.overlay.visual();
             unsafe {
                 // The unclipped bounds keep the layout viewport fixed during clipping.
@@ -341,10 +422,8 @@ impl WebView {
                     bottom: clip.bottom as f32,
                 })?;
             }
-            clip.left < clip.right && clip.top < clip.bottom
-        } else {
-            false
-        };
+        }
+        let visible = placement.is_some_and(Placement::has_visible_area);
         unsafe { live.controller.base.SetIsVisible(ready && visible)? };
         self.overlay.commit().context("commit the WebView2 visual")
     }
@@ -370,6 +449,15 @@ impl WebView {
         }
         Ok(())
     }
+}
+
+fn focus_handler(inbox: Weak<Inbox>, event: FocusEvent) -> ICoreWebView2FocusChangedEventHandler {
+    wv::FocusChangedEventHandler::create(Box::new(move |_, _| {
+        if let Some(inbox) = inbox.upgrade() {
+            inbox.post_focus(event);
+        }
+        Ok(())
+    }))
 }
 
 fn navigation_completion(inbox: Weak<Inbox>) -> ICoreWebView2NavigationCompletedEventHandler {

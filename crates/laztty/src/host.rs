@@ -991,6 +991,7 @@ impl Host {
                 // ReleaseCapture precedes winit's public button-up event. A new
                 // gesture may already have captured again before this wake.
                 if unsafe { GetCapture() } != self.hwnd {
+                    self.webview_capture_lost();
                     self.cancel_pointer();
                 }
             }

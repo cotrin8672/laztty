@@ -39,6 +39,9 @@ pub(super) struct PendingKey {
 
 impl Host {
     pub(super) fn native_keyboard(&mut self, id: u32, wp: WPARAM, lp: LPARAM) -> Result<()> {
+        if self.webview_focused() {
+            return Ok(());
+        }
         match id {
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let repeats = (lp as usize & 0xffff).max(1);
@@ -166,7 +169,7 @@ impl Host {
     }
 
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
-        if synthetic || event.state != ElementState::Pressed {
+        if synthetic || event.state != ElementState::Pressed || self.webview_focused() {
             return Ok(());
         }
         let scan = event.physical_key.to_scancode().unwrap_or(0) as u8;
@@ -359,6 +362,9 @@ impl Host {
     }
 
     pub(super) fn ime(&mut self, event: Ime) -> Result<()> {
+        if self.webview_focused() {
+            return Ok(());
+        }
         match event {
             Ime::Enabled => {
                 self.composing = true;

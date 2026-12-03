@@ -8,7 +8,7 @@ use winit::event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, W
 use winit::window::CursorIcon;
 
 #[derive(Clone, Copy)]
-enum PointerInput {
+pub(super) enum PointerInput {
     Move,
     Button(ElementState, MouseButton),
     Wheel(i32),
@@ -34,6 +34,7 @@ impl Host {
                 return Ok(());
             }
             WindowEvent::CursorLeft { .. } => {
+                self.webview_pointer_left();
                 self.pointer_inside = false;
                 self.hover_pane = None;
                 self.hover_cell = None;
@@ -63,6 +64,7 @@ impl Host {
                     && self.window.is_resizable()
                     && self.window.fullscreen().is_none()
                 {
+                    self.restore_terminal_focus();
                     self.cancel_pointer();
                     self.window.drag_window().context("drag terminal window")?;
                     return Ok(());
@@ -254,6 +256,9 @@ impl Host {
                 }
                 _ => (),
             }
+            return Ok(());
+        }
+        if !self.dragging && self.app_button.is_none() && self.webview_pointer(input, pt)? {
             return Ok(());
         }
         if !self.dragging && self.app_button.is_none() {

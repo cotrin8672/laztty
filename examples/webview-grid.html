@@ -25,17 +25,37 @@
       font-size: 1rem;
     }
 
-    p {
-      margin: 0;
-      color: #b7d8e2;
-      overflow-wrap: anywhere;
+    label {
+      display: block;
+      margin-bottom: 0.25rem;
+    }
+
+    textarea {
+      display: block;
+      box-sizing: border-box;
+      width: 100%;
+      resize: none;
+      border: 1px solid #7595a2;
+      border-radius: 0.25rem;
+      padding: 0.25rem 0.5rem;
+      background: #0b1b27;
+      color: inherit;
+      font: inherit;
+    }
+
+    textarea:focus {
+      outline: 2px solid #65dbca;
+      outline-offset: 1px;
     }
   </style>
 </head>
 <body>
   <main>
     <h1>ローカル HTML</h1>
-    <p><code>webview-grid.html</code></p>
+    <form>
+      <label for="message">日本語入力</label>
+      <textarea id="message" name="message" rows="2"></textarea>
+    </form>
   </main>
 </body>
 </html>
