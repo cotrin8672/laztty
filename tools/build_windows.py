@@ -30,7 +30,24 @@ def install(path, data):
     try:
         with stream:
             stream.write(data)
-        os.replace(tmp, path)
+        try:
+            os.replace(tmp, path)
+        except PermissionError:
+            if path.name != "laztty.exe" or not path.is_file():
+                raise
+            # Windows can rename a running executable while its image stays mapped.
+            previous = tmp.with_suffix(".previous.exe")
+            path.rename(previous)
+            try:
+                tmp.rename(path)
+            except OSError:
+                if not path.exists():
+                    previous.rename(path)
+                raise
+            try:
+                previous.unlink()
+            except PermissionError:
+                pass  # The running session still owns the old executable.
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -59,16 +76,20 @@ def main():
             raise RuntimeError("ConPTY package did not match the pinned SHA-256")
         cache.parent.mkdir(parents=True, exist_ok=True)
         install(cache, package)
-    dest = args.output_dir.resolve() if args.output_dir else ROOT / "target" / f"windows-{arch}" / VERSION
+    dest = args.output_dir.resolve() if args.output_dir else ROOT / "target" / f"windows-{arch}" / "daily"
     dest.mkdir(parents=True, exist_ok=True)
     with ZipFile(BytesIO(package)) as archive:
         install(dest / "conpty.dll", archive.read(f"runtimes/win-{arch}/native/conpty.dll"))
         install(dest / "OpenConsole.exe", archive.read(f"build/native/runtimes/{arch}/OpenConsole.exe"))
     install(dest / "ConPTY-LICENSE.txt", (ROOT / "tools" / "ConPTY-LICENSE.txt").read_bytes())
     install(dest / "FreeType-LICENSE.txt", (ROOT / "tools" / "FreeType-LICENSE.txt").read_bytes())
+    install(dest / "Rquickjs-LICENSE.txt", (ROOT / "tools" / "Rquickjs-LICENSE.txt").read_bytes())
+    install(dest / "QuickJS-NG-LICENSE.txt", (ROOT / "tools" / "QuickJS-NG-LICENSE.txt").read_bytes())
+    install(dest / "SWC-LICENSE.txt", (ROOT / "tools" / "SWC-LICENSE.txt").read_bytes())
     sugarloaf = ROOT / "vendor" / "sugarloaf-0.5.32"
     install(dest / "Sugarloaf-LICENSE.txt", (sugarloaf / "LICENSE").read_bytes())
     install(dest / "CascadiaCode-LICENSE.txt", (sugarloaf / "src/font/resources/CascadiaCode/LICENSE").read_bytes())
+    install(dest / "laztty.d.ts", (ROOT / "examples" / "laztty.d.ts").read_bytes())
     install(dest / "laztty.exe", binary)
     print(dest / "laztty.exe")
 

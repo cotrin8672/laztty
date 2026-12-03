@@ -1,9 +1,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
-mod config;
+mod clipboard;
 #[cfg(windows)]
-mod fullscreen;
+mod config;
 #[cfg(windows)]
 mod host;
 #[cfg(windows)]
@@ -27,7 +27,7 @@ fn main() -> std::process::ExitCode {
         Ok(Some(options)) => options,
         Ok(None) => {
             attach_cli(STD_OUTPUT_HANDLE);
-            println!("{}", options::HELP);
+            print!("{}", options::help());
             return ExitCode::SUCCESS;
         }
         Err(error) => {

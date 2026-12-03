@@ -1,0 +1,16 @@
+use clipboard_win::{Clipboard, Getter, Setter, formats::Unicode};
+use windows_sys::Win32::Foundation::HWND;
+
+pub fn get(hwnd: HWND) -> Option<String> {
+    let _clip = Clipboard::new_for(hwnd).ok()?;
+    let mut text = String::new();
+    Unicode.read_clipboard(&mut text).ok()?;
+    Some(text)
+}
+
+pub fn set(hwnd: HWND, text: &str) {
+    let Ok(_clip) = Clipboard::new_for(hwnd) else {
+        return;
+    };
+    let _ = Unicode.write_clipboard(&text);
+}

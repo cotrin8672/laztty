@@ -4,7 +4,7 @@ laztty は、CLI・TUI が端末のセル領域に操作可能な HTML を表示
 
 ## 現在動くもの
 
-Windows 用の単一ペイン端末が動きます。ConPTY に接続したシェルの入出力を Alacritty の VT エンジンで処理し、本文とステータスバーを Rio の Sugarloaf と wgpu で描画します。Windows では DX12 の描画面を DirectComposition に接続します。マウス選択、コピー・貼り付け、スクロール履歴、全画面 TUI、背景透過、Windows 11 の Desktop Acrylic に対応しています。通常起動時に WebView2 は読み込みません。
+Ctrl+Shift+T で同じウィンドウに新しいタブを開けます。Ctrl+Q を離してから h/j/k/l を押すと左・下・上・右にペインを分割し、Alt+h/j/k/l で移動します。各ペインのシェルは ConPTY に接続し、Alacritty の VT エンジンで出力を処理します。本文とステータスバーは Sugarloaf と wgpu で描画し、DX12 の描画面を DirectComposition に接続します。マウス選択、コピー・貼り付け、スクロール履歴、全画面 TUI、背景透過、Windows 11 の Desktop Acrylic に対応しています。
 
 ![laztty で Rust ファイルを編集中の Neovim](docs/images/neovim-rust.png)
 
@@ -12,10 +12,11 @@ Windows 用の単一ペイン端末が動きます。ConPTY に接続したシ�
 
 開発には Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++ によるデスクトップ開発」と Windows SDK を使います。実行確認環境は Windows 11 x64 のデスクトップです。[Rust のセットアップ](https://rustup.rs/)
 
-リポジトリのルートから、Microsoft の ConPTY を同梱した日常利用向けのビルドを作れます。スクリプトが最後に表示する `laztty.exe` を起動します。引数なしでは Nushell、UDEV Gothic 35NFLG 11 pt、Cyberdream 配色、Acrylic、最大化で開きます。配布ディレクトリには同一バージョンの `conpty.dll` と `OpenConsole.exe` が入ります。[Microsoft の ConPTY パッケージ](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
+リポジトリのルートから、Microsoft の ConPTY を同梱した日常利用向けのビルドを作れます。スクリプトが最後に表示する `laztty.exe` を起動します。引数なしでは Nushell、UDEV Gothic 35NFLG 11 pt、Cyberdream 配色、Acrylic、最大化で開きます。配布ディレクトリには同一バージョンの `conpty.dll` と `OpenConsole.exe`、設定の型宣言 `laztty.d.ts` が入ります。[Microsoft の ConPTY パッケージ](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
 
 ```powershell
 uv run --script tools/build_windows.py
+.\target\windows-x64\daily\laztty.exe
 ```
 
 開発中は Windows 標準の ConPTY を使って直接起動することもできます。
@@ -26,7 +27,7 @@ cargo run --locked --release -- --background acrylic --opacity 0.55 -- pwsh
 cargo run --locked --release -- --background transparent --opacity 0.75 -- nvim --clean
 ```
 
-通常起動の設定は [同梱の Lua プロファイル](examples/laztty.lua) にあります。Nushell を検出できない場合は `COMSPEC`（通常は `cmd.exe`）を起動します。`--no-config` は標準の配色・不透明背景・COMSPEC を使う最小構成です。`--opacity` は背景の不透明度で、0 は透明、1 は不透明です。文字、カーソル、アプリが明示したセル背景の色を保ちます。Acrylic は Windows 11 build 22621 以降で Windows の「透明効果」を有効にして使います。
+通常起動は `%USERPROFILE%\.config\laztty\laztty.ts` を読みます。設定ファイルがないときは [同梱の TypeScript プロファイル](examples/laztty.ts) を使い、Nushell を検出できない場合は `COMSPEC`（通常は `cmd.exe`）を起動します。設定を実行する JavaScript エンジンは `laztty.exe` に含まれます。`--no-config` は標準の配色・不透明背景・COMSPEC を使う最小構成です。`--opacity` は背景の不透明度で、0 は透明、1 は不透明です。文字、カーソル、アプリが明示したセル背景の色を保ちます。Acrylic は Windows 11 build 22621 以降で Windows の「透明効果」を有効にして使います。
 
 下部のステータスバーを左ドラッグするとウィンドウを移動できます。縁をドラッグするとサイズ変更、本文を Ctrl+Shift+左ドラッグすると移動、Alt+F4 で終了します。本文で Alt+左ドラッグすると、表やログから矩形範囲を選択できます。マウスボタンを離すと選択した文字をコピーします。通常起動時に Windows が Acrylic を提供できない場合は、不透明な背景でシェルを開きます。
 
@@ -36,13 +37,13 @@ cargo run --locked --release -- --background transparent --opacity 0.75 -- nvim 
 
 エクスプローラーからファイルやフォルダーをドロップすると、編集中の行にパスを挿入します。複数選択にも対応し、続けて引数を入力できます。パスの引用形式は起動したシェルに合わせます。Neovim などの代替画面では Windows 形式を使います。
 
-親環境の `TERM=dumb` と `NO_COLOR=1` を引き継いで起動した場合も、既定では子シェルの `NO_COLOR` を取り除き、CLI が端末向けの色を使えるようにします。Lua の `color_output` でこの動作を選べます。[Lua 設定](docs/configuration.md)
+親環境の `TERM=dumb` と `NO_COLOR=1` を引き継いで起動した場合も、既定では子シェルの `NO_COLOR` を取り除き、CLI が端末向けの色を使えるようにします。`opt.color_output` でこの動作を選べます。[TypeScript 設定](docs/configuration.md)
 
 Ctrl+Shift+F で画面とスクロール履歴を検索します。単語を選択して開くとその語で検索し、選択がなければ前回の検索を再開します。Enter / Ctrl+P で古い一致へ、Ctrl+N で新しい一致へ移動します。Esc を押すと見つけた行をそのまま読めます。文字を入力するとプロンプトへ戻ります。Ctrl+Shift+K で、現在の画面と入力途中のコマンドを保ったままスクロール履歴を消去します。
 
 出力やスクロール履歴の HTTP・HTTPS リンクは、ポインターを重ねて左クリックすると既定のブラウザーで開きます。画面端で折り返した URL と、CLI が OSC 8 で設定した表示名付きリンクに対応します。リンク上をドラッグすると文字を選択できます。
 
-Ctrl+Shift+T でランチャーを開き、Enter で同じ作業フォルダーに新しい端末ウィンドウを開きます。元のウィンドウでは入力途中のコマンドを続けられます。シェルが作業場所を通知しない場合は起動時のフォルダーを使います。
+Ctrl+Shift+T で同じウィンドウに新しいタブを開きます。新しいシェルは選択中のペインの作業フォルダーで起動し、すぐに入力できます。元のタブに戻ると入力途中のコマンドを続けられます。シェルが作業場所を通知しない場合は起動時のフォルダーを使います。
 
 ## 開発と検証
 
@@ -60,8 +61,8 @@ WebView2 の検証は別バイナリです。`cargo run --locked -p composition-
 
 | 資料 | 内容 |
 | --- | --- |
-| [アーキテクチャ](docs/architecture.md) | 端末・WebView・合成の責務、入力、Lua、技術選定の状態 |
-| [Lua 設定](docs/configuration.md) | フォント、配色、キー、Acrylic、ホットリロード。[設定例](examples/laztty.lua) |
+| [アーキテクチャ](docs/architecture.md) | 端末・WebView・合成の責務、入力、設定、技術選定の状態 |
+| [TypeScript 設定](docs/configuration.md) | フォント、配色、キー、Acrylic、ステータスバー、ホットリロード。[設定例](examples/laztty.ts) |
 | [GPU・グリフの検査](docs/glyph-audit.md) | 使用アダプター、2 書体の収録文字のピクセル検査、絵文字とフォールバック |
 | [描画方式の比較](docs/rendering.md) | DirectWrite・Direct2D と Sugarloaf の実機試験、グリフの確認 |
 | [Surface プロトコル草案](docs/protocol.md) | CLI が HTML を登録し、セルに配置してイベントを受け取るまで |

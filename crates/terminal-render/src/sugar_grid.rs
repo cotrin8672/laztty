@@ -1,5 +1,8 @@
 //! Persistent Sugarloaf GPU grids fed by cached, per-cluster font masks.
-use crate::sugar_text::GlyphRasterizer;
+use crate::{
+    ligatures,
+    sugar_text::{GlyphBitmap, GlyphRasterizer},
+};
 use bytemuck::Zeroable;
 use laztty_core::{Cell, Cursor, CursorShape, Rgb, UnderlineStyle};
 use std::{
@@ -31,6 +34,21 @@ pub(crate) struct GridCursor {
     pub focused: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct GridCursors<'a> {
+    pub active: Option<GridCursor>,
+    pub inactive: &'a [(Cursor, Rgb)],
+    pub caret: Option<(u16, u16)>,
+    pub selection: &'a [std::ops::RangeInclusive<usize>],
+    pub pane: Option<GridPane<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct GridPane<'a> {
+    pub focus: &'a crate::PaneFocus,
+    pub opacity: f32,
+}
+
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 enum MaskKind {
     Underline(u8),
@@ -43,6 +61,7 @@ enum MaskKind {
 #[derive(Hash, PartialEq, Eq)]
 enum CacheKey {
     Text(String, bool, bool, bool),
+    Run(String, bool, bool, u16),
     Mask(MaskKind, u32, u32),
 }
 
@@ -86,9 +105,16 @@ pub(crate) struct SugarGrid {
     next_glyph: u32,
     row_hashes: Vec<Option<u64>>,
     uniforms: GridUniforms,
+    pane_mode: bool,
+    viewport: (u32, u32),
 }
 
 impl SugarGrid {
+    #[cfg(test)]
+    pub(crate) fn cache_state(&self) -> (usize, u32) {
+        (self.cache.len(), self.next_glyph)
+    }
+
     pub(crate) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -110,6 +136,8 @@ impl SugarGrid {
             next_glyph: 1,
             row_hashes: vec![None; usize::from(size.1)],
             uniforms: GridUniforms::zeroed(),
+            pane_mode: false,
+            viewport: (1, 1),
         }
     }
 
@@ -127,7 +155,7 @@ impl SugarGrid {
         cols: u16,
         rows: u16,
         placement: GridPlacement,
-        cursor: Option<GridCursor>,
+        mut cursors: GridCursors<'_>,
     ) -> Result<()> {
         if cols == 0 || rows == 0 || cells.len() < usize::from(cols) * usize::from(rows) {
             return Err(E_INVALIDARG.into());
@@ -142,8 +170,13 @@ impl SugarGrid {
         }
         let (cw, ch) = raster.cell_size();
         let (width, height) = placement.viewport;
+        self.viewport = placement.viewport;
         if cw == 0 || ch == 0 || width == 0 || height == 0 {
             return Err(E_INVALIDARG.into());
+        }
+        if self.pane_mode != cursors.pane.is_some() {
+            self.row_hashes.fill(None);
+            self.pane_mode = cursors.pane.is_some();
         }
         self.uniforms = GridUniforms {
             projection: [
@@ -170,11 +203,18 @@ impl SugarGrid {
             cursor_pos: [u32::MAX; 2],
             ..GridUniforms::zeroed()
         };
-        let cursor = cursor.filter(|c| c.cursor.col < cols && c.cursor.row < rows);
+        if let Some(pane) = cursors.pane {
+            self.uniforms.flags |= GridUniforms::FLAG_PANE_EFFECT;
+            self.uniforms.pane_rect = pane.focus.active.map(u32::from);
+            self.uniforms.pane_opacity[0] = pane.opacity;
+        }
+        cursors.active = cursors
+            .active
+            .filter(|c| c.cursor.col < cols && c.cursor.row < rows);
         // Atlas eviction invalidates every row's instances. Rebuild the complete
         // visible grid once; an individually oversized frame returns an error.
         for attempt in 0..2 {
-            match self.prepare_rows(raster, cells, cursor) {
+            match self.prepare_rows(raster, cells, cursors) {
                 Ok(()) => return Ok(()),
                 Err(BuildError::Raster(error)) => return Err(error),
                 Err(BuildError::AtlasFull) if attempt == 0 => self.clear_cache(),
@@ -190,7 +230,21 @@ impl SugarGrid {
     }
 
     pub(crate) fn draw(&mut self, pass: &mut wgpu::RenderPass<'_>) {
-        self.gpu.render_bg(pass, &self.uniforms);
+        if self.pane_mode {
+            let x = self.uniforms.grid_padding[3] as u32;
+            let y = self.uniforms.grid_padding[0] as u32;
+            let w = (u32::from(self.size.0) * self.uniforms.cell_size[0] as u32)
+                .min(self.viewport.0.saturating_sub(x));
+            let h = (u32::from(self.size.1) * self.uniforms.cell_size[1] as u32)
+                .min(self.viewport.1.saturating_sub(y));
+            if w != 0 && h != 0 {
+                pass.set_scissor_rect(x, y, w, h);
+                self.gpu.render_bg(pass, &self.uniforms);
+            }
+            pass.set_scissor_rect(0, 0, self.viewport.0, self.viewport.1);
+        } else {
+            self.gpu.render_bg(pass, &self.uniforms);
+        }
         self.gpu.render_text(pass, &self.uniforms);
     }
 
@@ -198,24 +252,58 @@ impl SugarGrid {
         &mut self,
         raster: &mut GlyphRasterizer,
         cells: &[Cell],
-        cursor: Option<GridCursor>,
+        cursors: GridCursors<'_>,
     ) -> std::result::Result<(), BuildError> {
         let (cols, rows) = self.size;
         let (cw, ch) = raster.cell_size();
         for row in 0..rows {
             let start = usize::from(row) * usize::from(cols);
             let row_cells = &cells[start..start + usize::from(cols)];
-            let row_cursor = cursor.filter(|c| c.cursor.row == row && c.cursor.col < cols);
-            let hash = hash_row(row_cells, row_cursor);
+            let row_cursor = cursors
+                .active
+                .filter(|c| c.cursor.row == row && c.cursor.col < cols);
+            let boundaries = ligatures::row_boundaries(
+                cols,
+                row,
+                cursors.caret.or_else(|| {
+                    cursors
+                        .active
+                        .map(|cursor| (cursor.cursor.col, cursor.cursor.row))
+                }),
+                cursors.selection,
+                cursors.inactive,
+            );
+            let hash = hash_row(row_cells, row_cursor, &boundaries);
+            let hash = if let Some(pane) = cursors.pane {
+                let mut state = DefaultHasher::new();
+                hash.hash(&mut state);
+                let separators = &pane.focus.dividers;
+                let from = separators.partition_point(|index| *index < start);
+                let to = separators.partition_point(|index| *index < start + usize::from(cols));
+                separators[from..to].hash(&mut state);
+                state.finish()
+            } else {
+                hash
+            };
             if self.row_hashes[usize::from(row)] == Some(hash) {
                 continue;
             }
             let mut backgrounds = Vec::with_capacity(usize::from(cols));
             let mut glyphs = Vec::new();
+            let mut text_glyphs = Vec::new();
+            let mut strikeouts = Vec::new();
             let block = row_cursor.filter(|c| c.focused && c.cursor.shape == CursorShape::Block);
             let cursor_span = block
                 .and_then(|c| row_cells.get(usize::from(c.cursor.col)))
                 .map_or(0, |cell| 1 + u16::from(cell.wide));
+            let mut runs = Vec::new();
+            for range in ligatures::candidates(row_cells, &boundaries, cw) {
+                if let Some(glyph) = self.run_glyph(raster, &row_cells[range.clone()])? {
+                    runs.push((range, glyph));
+                }
+            }
+            let mut runs = runs.into_iter().peekable();
+            let mut joined_until = 0;
             for (col, cell) in row_cells.iter().enumerate() {
                 let col = col as u16;
                 let selected = block.filter(|c| {
@@ -224,11 +312,31 @@ impl SugarGrid {
                 let bg = selected
                     .map(|c| c.background)
                     .or_else(|| (!cell.default_background).then_some(cell.bg));
-                backgrounds.push(bg.map_or(CellBg::TRANSPARENT, |rgb| CellBg {
-                    rgba: [rgb.r, rgb.g, rgb.b, 255],
-                }));
+                let divider = cursors.pane.is_some_and(|pane| {
+                    pane.focus
+                        .dividers
+                        .binary_search(&(start + usize::from(col)))
+                        .is_ok()
+                });
+                backgrounds.push(if self.pane_mode && bg.is_none() {
+                    CellBg {
+                        rgba: [cell.bg.r, cell.bg.g, cell.bg.b, u8::from(divider)],
+                    }
+                } else {
+                    bg.map_or(CellBg::TRANSPARENT, |rgb| CellBg {
+                        rgba: [rgb.r, rgb.g, rgb.b, 255],
+                    })
+                });
                 let foreground = selected.map_or(cell.fg, |c| c.foreground);
                 let span = 1 + u32::from(cell.wide);
+                if runs
+                    .peek()
+                    .is_some_and(|(range, _)| range.start == usize::from(col))
+                {
+                    let (range, glyph) = runs.next().unwrap();
+                    joined_until = range.end;
+                    text_glyphs.push(glyph.at(col, row, foreground));
+                }
                 if let Some(line) = cell.underline.filter(|_| !cell.wide_spacer) {
                     let decoration = self.mask(MaskKind::Underline(line.style as u8), cw, ch)?;
                     for offset in 0..span {
@@ -242,22 +350,34 @@ impl SugarGrid {
                     }
                 }
                 if !cell.wide_spacer
+                    && usize::from(col) >= joined_until
                     && !cell.text.is_empty()
                     && cell.text != " "
                     && let Some(glyph) = self.glyph(raster, cell)?
                 {
-                    glyphs.push(glyph.at(col, row, foreground));
+                    text_glyphs.push(glyph.at(col, row, foreground));
                 }
                 if cell.strikeout {
                     let decoration = self.mask(MaskKind::Strikeout, cw * span, ch)?;
-                    glyphs.push(decoration.at(col, row, foreground));
+                    strikeouts.push(decoration.at(col, row, foreground));
+                }
+            }
+            glyphs.extend(text_glyphs);
+            glyphs.extend(strikeouts);
+            if let Some(pane) = cursors.pane {
+                for glyph in &mut glyphs {
+                    let index =
+                        usize::from(row) * usize::from(cols) + usize::from(glyph.grid_pos[0]);
+                    if pane.focus.dividers.binary_search(&index).is_ok() {
+                        glyph.bools |= CellText::BOOL_PANE_DIVIDER;
+                    }
                 }
             }
             self.gpu.write_row(row.into(), &backgrounds, &glyphs);
             self.row_hashes[usize::from(row)] = Some(hash);
         }
         let mut overlay = Vec::new();
-        if let Some(cursor) = cursor {
+        if let Some(cursor) = cursors.active {
             let cell = &cells[usize::from(cursor.cursor.row) * usize::from(cols)
                 + usize::from(cursor.cursor.col)];
             let width = cw * (1 + u32::from(cell.wide));
@@ -279,6 +399,16 @@ impl SugarGrid {
                 }
             }
         }
+        for &(cursor, border) in cursors.inactive {
+            if cursor.col >= cols || cursor.row >= rows {
+                continue;
+            }
+            let cell =
+                &cells[usize::from(cursor.row) * usize::from(cols) + usize::from(cursor.col)];
+            let width = cw * (1 + u32::from(cell.wide));
+            let outline = self.mask(MaskKind::Outline, width, ch)?;
+            overlay.push(outline.at(cursor.col, cursor.row, border));
+        }
         self.gpu.set_cursor(&[], &overlay);
         Ok(())
     }
@@ -296,6 +426,31 @@ impl SugarGrid {
             self.cache.insert(key, None);
             return Ok(None);
         };
+        self.cache_bitmap(key, bitmap)
+    }
+
+    fn run_glyph(
+        &mut self,
+        raster: &mut GlyphRasterizer,
+        cells: &[Cell],
+    ) -> std::result::Result<Option<CachedGlyph>, BuildError> {
+        let text = cells.iter().map(|cell| cell.text.as_str()).collect();
+        let key = CacheKey::Run(text, cells[0].bold, cells[0].italic, cells.len() as u16);
+        if let Some(glyph) = self.cache.get(&key) {
+            return Ok(*glyph);
+        }
+        let Some(bitmap) = raster.rasterize_run(cells)? else {
+            self.cache.insert(key, None);
+            return Ok(None);
+        };
+        self.cache_bitmap(key, bitmap)
+    }
+
+    fn cache_bitmap(
+        &mut self,
+        key: CacheKey,
+        bitmap: GlyphBitmap,
+    ) -> std::result::Result<Option<CachedGlyph>, BuildError> {
         let pixels = if bitmap.is_color {
             let mut pixels = bitmap.rgba;
             for pixel in pixels.as_chunks_mut::<4>().0 {
@@ -384,8 +539,9 @@ impl SugarGrid {
     }
 }
 
-fn hash_row(cells: &[Cell], cursor: Option<GridCursor>) -> u64 {
+fn hash_row(cells: &[Cell], cursor: Option<GridCursor>, boundaries: &[u8]) -> u64 {
     let mut hash = DefaultHasher::new();
+    boundaries.hash(&mut hash);
     for cell in cells {
         cell.text.hash(&mut hash);
         [

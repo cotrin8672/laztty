@@ -5,7 +5,7 @@ use alacritty_terminal::{
     term::cell::Flags,
 };
 use linkify::{LinkFinder, LinkKind};
-use std::{ops::RangeInclusive, sync::atomic::Ordering};
+use std::ops::RangeInclusive;
 
 struct Link {
     target: String,
@@ -147,7 +147,7 @@ impl TerminalSession {
     }
 
     pub fn snapshot_at_pointer(&self, col: u16, row: u16) -> (Frame, bool) {
-        self.shared.pending.store(false, Ordering::Release);
+        self.acknowledge_redraw();
         let screen = self.shared.screen.lock().unwrap();
         let mut frame = screen.frame();
         if !frame.modes.mouse_reporting

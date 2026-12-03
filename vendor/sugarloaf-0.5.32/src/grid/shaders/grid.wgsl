@@ -14,7 +14,7 @@
 // come in already sRGB-encoded from the CPU).
 //
 // Bindings:
-// @group(0) @binding(0) Uniforms (140+4 = 144 bytes)
+// @group(0) @binding(0) Uniforms (192 bytes)
 // @group(0) @binding(1) CellBg[] (cols * rows entries)
 //
 // Must match `WgpuGridRenderer`'s bind group layout in
@@ -33,6 +33,8 @@ struct Uniforms {
     flags:            u32,           //       148
     padding_extend:   u32,           //       152
     input_colorspace: u32,           //       156
+    pane_rect:        vec4<u32>,     //       160
+    pane_opacity:     vec4<f32>,     //       176
 };
 
 // Color space / transfer curve helpers. Matrices match the Metal
@@ -50,6 +52,23 @@ fn grid_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     let lo = c * 12.92;
     let hi = pow(c, vec3<f32>(1.0 / 2.4)) * vec3<f32>(1.055) - vec3<f32>(0.055);
     return select(lo, hi, c > vec3<f32>(0.0031308));
+}
+
+fn inactive_pane(position: vec2<f32>) -> bool {
+    if (uniforms.flags & 4u) == 0u { return false; }
+    let cell = vec2<i32>(floor((position - uniforms.grid_padding.wx) / uniforms.cell_size));
+    let rect = vec4<i32>(uniforms.pane_rect);
+    return all(cell >= vec2<i32>(0))
+        && all(cell < vec2<i32>(uniforms.grid_size))
+        && !(all(cell >= rect.xy) && all(cell < rect.xy + rect.zw));
+}
+
+fn dim_pane(color: vec4<f32>) -> vec4<f32> {
+    if color.a == 0.0 { return color; }
+    let rgb = grid_srgb_to_linear(color.rgb / color.a);
+    // WezTerm's linear HSV: hue 1, saturation .9, value .8.
+    let dimmed = 0.8 * mix(vec3<f32>(max(max(rgb.r, rgb.g), rgb.b)), rgb, vec3<f32>(0.9));
+    return vec4<f32>(grid_linear_to_srgb(dimmed) * color.a, color.a);
 }
 
 fn grid_srgb_to_p3(linear_srgb: vec3<f32>) -> vec3<f32> {
@@ -191,9 +210,14 @@ fn grid_bg_fragment(in: VsOut) -> @location(0) vec4<f32> {
     let r = f32((word >>  0u) & 0xFFu) / 255.0;
     let g = f32((word >>  8u) & 0xFFu) / 255.0;
     let b = f32((word >> 16u) & 0xFFu) / 255.0;
-    let a = f32((word >> 24u) & 0xFFu) / 255.0;
+    var a = f32((word >> 24u) & 0xFFu) / 255.0;
     let rgb = grid_prepare_output_rgb(vec3<f32>(r, g, b), uniforms.input_colorspace);
-    return vec4<f32>(rgb * a, a);
+    let pane_mode = (uniforms.flags & 4u) != 0u;
+    let divider = pane_mode && (word >> 24u) == 1u;
+    if pane_mode && (word >> 24u) <= 1u { a = uniforms.pane_opacity.x; }
+    let color = vec4<f32>(rgb * a, a);
+    if !divider && inactive_pane(in.position.xy) { return dim_pane(color); }
+    return color;
 }
 
 // -------------------------------------------------------------------
@@ -227,6 +251,7 @@ struct TextVsOut {
     @location(0) @interpolate(flat) atlas: u32,
     @location(1) @interpolate(flat) color: vec4<f32>,
     @location(2) tex_coord: vec2<f32>,
+    @location(3) @interpolate(flat) bools: u32,
 };
 
 // Atlases. Group(1) keeps them separate from the bg bind group so
@@ -273,6 +298,7 @@ fn grid_text_vertex(
  // unnormalized coords equivalent via textureLoad below.
     out.tex_coord = vec2<f32>(in.glyph_pos) + vec2<f32>(in.glyph_size) * corner;
     out.atlas = in.atlas;
+    out.bools = in.bools;
 
  // Foreground color — `in.color` arrives normalized via UNorm8x4.
  // Convert to output color space first, then premultiply. Same
@@ -307,11 +333,14 @@ fn grid_text_fragment(in: TextVsOut) -> @location(0) vec4<f32> {
  // Pixel-space tex_coord → integer sample via textureLoad (no
  // sampler filter; matches Metal's `coord::pixel` + `filter::nearest`).
     let ic = vec2<i32>(in.tex_coord);
+    var color: vec4<f32>;
     if (in.atlas == ATLAS_GRAYSCALE) {
         let a = textureLoad(atlas_grayscale, ic, 0).r;
-        return in.color * a;
+        color = in.color * a;
     } else {
-        return textureLoad(atlas_color, ic, 0);
+        color = textureLoad(atlas_color, ic, 0);
     }
+    if (in.bools & 4u) == 0u && inactive_pane(in.position.xy) { return dim_pane(color); }
+    return color;
 }
 

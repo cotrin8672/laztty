@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pillow>=11.2", "psutil>=6"]
 # ///
-"""Verify native window styles and the startup Lua API against the shipping executable."""
+"""Verify native window styles and TypeScript configuration against the shipping executable."""
 import argparse
 import ctypes
 from pathlib import Path
@@ -64,31 +64,30 @@ def close(proc, hwnd):
         proc.wait(5)
 
 
-def lua_window(binary, directory):
-    config = directory / "custom.lua"
-    config.write_text(r"""local l = require('laztty')
-local c = l.config_builder()
-c.font = l.font('Cascadia Mono')
-c.font_size = 14
-c.window_decorations = 'RESIZE'
-c.window_background_opacity = 0.55
-c.win32_system_backdrop = 'Acrylic'
-c.default_prog = {'cmd.exe', '/d', '/q', '/k', 'echo from-lua> lua-shell.txt'}
-c.keys = {
-  {key = 'F8', action = l.action.SendString("echo before> binding-a.txt\r")},
-  {key = 'F9', action = l.action.CloseCurrentPane{confirm=false}},
-  {key = 'F10', action = l.action.CloseCurrentPane{confirm=true}},
-}
-return c
+def configured_window(binary, directory):
+    config = directory / "custom.ts"
+    config.write_text(r"""import { laztty } from 'laztty'
+const { opt, action, keymap } = laztty
+
+opt.font = laztty.font('Cascadia Mono')
+opt.font_size = 14
+opt.window_decorations = 'RESIZE'
+opt.window_background_opacity = 0.55
+opt.win32_system_backdrop = 'Acrylic'
+opt.default_prog = ['cmd.exe', '/d', '/q', '/k', 'echo configured> configured-shell.txt']
+opt.show_status_line = false
+keymap.set('<F8>', action.SendString('echo before> binding-a.txt\r'))
+keymap.set('<F9>', action.CloseCurrentPane({ confirm: false }))
+keymap.set('<F10>', action.CloseCurrentPane({ confirm: true }))
 """, encoding="utf-8")
     proc = subprocess.Popen([str(binary), "--config-file", str(config), "--decorations", "full"], cwd=directory)
     hwnd = None
     try:
         hwnd, _ = wait_until(lambda: find_window(proc.pid, "LazttyWindow"), 15, "configured window")
         place_on_screen(hwnd)
-        wait_file(directory / "lua-shell.txt", "from-lua")
+        wait_file(directory / "configured-shell.txt", "configured")
         if style(hwnd) & WS_CAPTION != WS_CAPTION:
-            raise RuntimeError("--decorations full failed to override the Lua config")
+            raise RuntimeError("--decorations full failed to override the TypeScript config")
         material = ctypes.c_int()
         hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 38, ctypes.byref(material), ctypes.sizeof(material))
         if hr or material.value != 3:
@@ -104,7 +103,7 @@ return c
 
         # The app must keep usable settings across a partial save and reload
         # a subsequent atomic replacement without restarting the child shell.
-        config.write_text("return {font_size = ", encoding="utf-8")
+        config.write_text("import { laztty } from 'laztty'\nlaztty.opt.font_size = ", encoding="utf-8")
         time.sleep(.4)
         (directory / "binding-a.txt").unlink()
         key(hwnd, 0x77)
@@ -112,7 +111,7 @@ return c
         replacement = config.with_suffix(".tmp")
         replacement.write_text(source.replace("before> binding-a", "after> binding-b")
                                .replace("'Acrylic'", "'Disable'")
-                               .replace("return c", "c.show_status_line = true\nreturn c"), encoding="utf-8")
+                               .replace("opt.show_status_line = false", "opt.show_status_line = true"), encoding="utf-8")
         replacement.replace(config)
 
         def material_changed():
@@ -137,8 +136,8 @@ return c
         assert terminal_rows("restored.rows") == original_rows, "hiding the status line lost rows"
         key(hwnd, 0x78)  # VK_F9
         if proc.wait(timeout=5):
-            raise RuntimeError("Lua close action returned unsuccessful exit status")
-        print("Lua shell, Acrylic, CLI override, close cancellation, key bindings and live config recovery passed")
+            raise RuntimeError("Configured close action returned unsuccessful exit status")
+        print("TypeScript configuration, Acrylic, CLI override, close cancellation, key bindings and live reload passed")
     finally:
         close(proc, hwnd)
 
@@ -151,4 +150,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="laztty-window-") as tmp:
         root = Path(tmp)
         smoke_window(args.binary.resolve(), root)
-        lua_window(args.binary.resolve(), root)
+        configured_window(args.binary.resolve(), root)

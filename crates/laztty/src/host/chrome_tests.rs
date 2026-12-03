@@ -1,4 +1,5 @@
 use super::{is_window_drag_chord, status_line_contains};
+use laztty_core::Modifiers;
 use windows_sys::Win32::Foundation::POINT;
 
 #[test]
@@ -27,12 +28,13 @@ fn caption_geometry_follows_client_size_and_font_height() {
 
 #[test]
 fn window_move_chords_do_not_consume_ctrl_click_or_alt_selection() {
-    assert!(is_window_drag_chord(0x000d, false, false)); // Ctrl+Shift+left
-    assert!(is_window_drag_chord(0x0001, false, true)); // Win+left
-    for flags in [0x0001, 0x0005, 0x0009] {
-        assert!(!is_window_drag_chord(flags, false, false));
+    let chord = |shift, ctrl, alt, win| is_window_drag_chord(Modifiers { shift, ctrl, alt }, win);
+    assert!(chord(true, true, false, false)); // Ctrl+Shift+left
+    assert!(chord(false, false, false, true)); // Win+left
+    for (shift, ctrl) in [(false, false), (true, false), (false, true)] {
+        assert!(!chord(shift, ctrl, false, false));
     }
-    assert!(!is_window_drag_chord(0x0005, true, false)); // Alt+Shift+left
-    assert!(!is_window_drag_chord(0x000d, true, false)); // Ctrl+Alt+Shift
-    assert!(!is_window_drag_chord(0x000d, false, true));
+    assert!(!chord(true, false, true, false)); // Alt+Shift+left
+    assert!(!chord(true, true, true, false)); // Ctrl+Alt+Shift
+    assert!(!chord(true, true, false, true));
 }

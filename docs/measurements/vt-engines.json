@@ -1,0 +1,249 @@
+{
+  "host": {
+    "os": "Windows 11 x64 build 26300",
+    "cpu": "AMD Ryzen 7 5700X",
+    "rustc": "1.98.1",
+    "rust_target": "x86_64-pc-windows-msvc",
+    "zig": "0.17.1"
+  },
+  "protocol": {
+    "protocol_version": 1,
+    "cols": 120,
+    "rows": 36,
+    "history_rows": 10000,
+    "batch_bytes": 16384,
+    "warmup_passes": 1,
+    "timed_passes": 7,
+    "timed_region": "ingest all fixed-size byte batches; engine construction and inspection excluded",
+    "fresh_engine_each_pass": true,
+    "canonical_rows": "visible cell text with wide continuation cells skipped; trim trailing U+0020 only",
+    "cursor_order": "[column,row] zero-based"
+  },
+  "upstream": {
+    "wezterm": {
+      "wezterm_commit": "e723cf5005098fde4ef05cf73d7f40d29d85ad5f",
+      "wezterm_archive_sha256": "cc350d72f93a745b86af1b610b1b99dc8b420cc81cdcebe0bc552e4f990a4727",
+      "finl_upstream_locked_source": "git+https://github.com/wez/finl_unicode.git?branch=no_std#a1892f26245529f2ef3877a9ebd610c96cec07a6",
+      "finl_archive_url": "https://codeload.github.com/wez/finl_unicode/zip/a1892f26245529f2ef3877a9ebd610c96cec07a6",
+      "finl_archive_sha256": "aafef775c43f2109a9db82200275a3d55412ced9e2abb36ada6018741b86b774",
+      "dependency_manifest_rewrite": {
+        "before": "finl_unicode = { version = \"1.3\",  git=\"https://github.com/wez/finl_unicode.git\", branch=\"no_std\" , default-features=false, features=[\"categories\", \"grapheme_clusters\"]}",
+        "after": "finl_unicode = { version = \"1.3\",  path=\"../finl_unicode-a1892f26245529f2ef3877a9ebd610c96cec07a6\", default-features=false, features=[\"categories\", \"grapheme_clusters\"]}"
+      },
+      "source_changes": "Only temporary workspace Git dependency changed to a local archive of the exact upstream lockfile commit; no VT implementation or dependency version edits."
+    },
+    "ghostty": {
+      "ghostty_commit": "573c4a21e02311ae87844af26b6a7a179f82858e",
+      "bindings": "ghostty-vt-rs-sys 0.3.1",
+      "runtime_libghostty_version": "1.0.2",
+      "zig_version": "0.17.1",
+      "url": "https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip",
+      "archive_sha256": "b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e",
+      "native_build_command": "zig build -Demit-lib-vt=true -Doptimize=fast -Dcpu=baseline -Demit-xcframework=false -Dapp-runtime=none"
+    }
+  },
+  "fixtures": [
+    {
+      "id": "ansi-cli-log-v1",
+      "bytes": 1027296,
+      "sha256": "d139924fb9d23da28a5df9c6158e3fe8e576e6f1292382ff2b363822e80bf88d",
+      "screen_and_cursor_matched": true,
+      "checkpoints": [],
+      "engines": [
+        {
+          "engine": "alacritty_terminal-0.26.0",
+          "raw_ns": [
+            15318600,
+            15067700,
+            14409100,
+            15045900,
+            15112300,
+            14341700,
+            14593900
+          ],
+          "median_ns": 15045900,
+          "retained_history_rows": 10000
+        },
+        {
+          "engine": "wezterm-term-e723cf5005098fde4ef05cf73d7f40d29d85ad5f",
+          "raw_ns": [
+            31826500,
+            30284900,
+            29726300,
+            30340400,
+            30778200,
+            30991700,
+            30119600
+          ],
+          "median_ns": 30340400,
+          "retained_history_rows": 10000
+        },
+        {
+          "engine": "native libghostty-vt",
+          "raw_ns": [
+            3740200,
+            4068500,
+            4653400,
+            4182700,
+            4558700,
+            3743700,
+            3592300
+          ],
+          "median_ns": 4068500,
+          "retained_history_rows": 9722
+        }
+      ]
+    },
+    {
+      "id": "japanese-cjk-log-v1",
+      "bytes": 1176000,
+      "sha256": "ce48bd47aab5025e2ce2aefa9b21ab444c96ac0eb24bfb094ce868c73c995dc9",
+      "screen_and_cursor_matched": true,
+      "checkpoints": [],
+      "engines": [
+        {
+          "engine": "alacritty_terminal-0.26.0",
+          "raw_ns": [
+            15091600,
+            16807000,
+            15191700,
+            15746500,
+            15526700,
+            15623000,
+            16210400
+          ],
+          "median_ns": 15623000,
+          "retained_history_rows": 10000
+        },
+        {
+          "engine": "wezterm-term-e723cf5005098fde4ef05cf73d7f40d29d85ad5f",
+          "raw_ns": [
+            29431300,
+            28604400,
+            28601400,
+            28575500,
+            28788200,
+            29789600,
+            29506500
+          ],
+          "median_ns": 28788200,
+          "retained_history_rows": 10000
+        },
+        {
+          "engine": "native libghostty-vt",
+          "raw_ns": [
+            8779900,
+            8404600,
+            6924000,
+            7365700,
+            6387700,
+            6645100,
+            6084400
+          ],
+          "median_ns": 6924000,
+          "retained_history_rows": 9667
+        }
+      ]
+    },
+    {
+      "id": "tui-redraw-v1",
+      "bytes": 566234,
+      "sha256": "9a762433e560c6237859d2e888967c4b8a9c88d5d0477e9fa411aac5efa9c2a5",
+      "screen_and_cursor_matched": true,
+      "checkpoints": [
+        "frame-0",
+        "frame-99",
+        "frame-199"
+      ],
+      "engines": [
+        {
+          "engine": "alacritty_terminal-0.26.0",
+          "raw_ns": [
+            4270100,
+            4175400,
+            4294200,
+            4171200,
+            4152400,
+            4443900,
+            4410000
+          ],
+          "median_ns": 4270100,
+          "retained_history_rows": 0
+        },
+        {
+          "engine": "wezterm-term-e723cf5005098fde4ef05cf73d7f40d29d85ad5f",
+          "raw_ns": [
+            38477500,
+            41857200,
+            39543800,
+            37982900,
+            38069300,
+            38496200,
+            37954800
+          ],
+          "median_ns": 38477500,
+          "retained_history_rows": 0
+        },
+        {
+          "engine": "native libghostty-vt",
+          "raw_ns": [
+            1643100,
+            1735600,
+            1297400,
+            1432700,
+            1624700,
+            1877900,
+            1875300
+          ],
+          "median_ns": 1643100,
+          "retained_history_rows": 0
+        }
+      ]
+    }
+  ],
+  "untimed_checks": {
+    "alacritty_terminal-0.26.0": {
+      "background": [
+        49,
+        50,
+        68
+      ],
+      "bold": true,
+      "foreground": [
+        137,
+        180,
+        250
+      ],
+      "alternate_restore_passed": true
+    },
+    "wezterm-term-e723cf5005098fde4ef05cf73d7f40d29d85ad5f": {
+      "background": [
+        49,
+        50,
+        68
+      ],
+      "bold": true,
+      "foreground": [
+        137,
+        180,
+        250
+      ],
+      "alternate_restore_passed": true
+    },
+    "native libghostty-vt": {
+      "alternate_restore_passed": true,
+      "style_flags": 1,
+      "styled_bg": [
+        49,
+        50,
+        68
+      ],
+      "styled_fg": [
+        137,
+        180,
+        250
+      ],
+      "styled_rgb_and_bold_passed": true
+    }
+  }
+}

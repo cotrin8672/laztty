@@ -1,21 +1,12 @@
 use crate::config::{self, KeyMap, Palette};
 use anyhow::Context;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
+use clap::{
+    CommandFactory, FromArgMatches, Parser, ValueEnum, error::ErrorKind, parser::ValueSource,
+};
 use std::path::PathBuf;
 
-pub const HELP: &str = "\
-Usage: laztty [OPTIONS] [--] [PROGRAM [ARGS...]]
-
-  --background opaque|transparent|acrylic   Override the configured background
-  --opacity NUMBER                         Default background opacity, 0 through 1
-  --font FAMILY                            DirectWrite font family
-  --font-size POINTS                       Positive size up to 256 pt
-  --decorations full|resize                Window frame (default: resize)
-  --config-file PATH                       Load an explicit Lua configuration
-  --cwd DIRECTORY                          Start the child program in this directory
-  --no-config                              Use built-in settings and CLI options
-  -h, --help                               Print this help
-
+const AFTER_HELP: &str = "\
 Without a configured opacity, opaque uses 1, transparent 0.85 and acrylic 0.55.
 Use Ctrl+Shift+left drag to move the window, Alt+left drag for block selection, and Alt+F4 to close.
 Without a user file, the bundled profile opens Nu maximized with Acrylic and
@@ -23,7 +14,85 @@ UDEV Gothic at 11 pt. If Windows cannot enable the bundled Acrylic background,
 the terminal opens opaque. Missing Nu falls back to COMSPEC. --no-config opens
 the generic 12 pt opaque COMSPEC profile.";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub fn help() -> String {
+    Cli::command().render_help().to_string()
+}
+
+#[derive(Parser)]
+#[command(name = "laztty", args_override_self = true, after_help = AFTER_HELP)]
+struct Cli {
+    /// Override the configured background
+    #[arg(long, value_enum)]
+    background: Option<Background>,
+    /// Default background opacity, 0 through 1
+    #[arg(long, value_parser = parse_opacity, value_name = "NUMBER", allow_negative_numbers = true)]
+    opacity: Option<f32>,
+    /// Font family
+    #[arg(long, value_parser = parse_font, value_name = "FAMILY")]
+    font: Option<String>,
+    /// Positive size up to 256 pt
+    #[arg(long, value_parser = parse_font_size, value_name = "POINTS", allow_negative_numbers = true)]
+    font_size: Option<f32>,
+    /// Window frame (default: resize)
+    #[arg(long, value_enum)]
+    decorations: Option<Decorations>,
+    /// Load an explicit TypeScript configuration
+    #[arg(long, value_parser = parse_path, value_name = "PATH", overrides_with = "no_config")]
+    config_file: Option<PathBuf>,
+    /// Start the child program in this directory
+    #[arg(long, value_parser = parse_cwd, value_name = "DIRECTORY")]
+    cwd: Option<PathBuf>,
+    /// Use built-in settings and CLI options
+    #[arg(long, overrides_with = "config_file")]
+    no_config: bool,
+    /// Child program followed by its arguments
+    #[arg(trailing_var_arg = true, num_args = 0.., value_name = "PROGRAM")]
+    command: Vec<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Decorations {
+    Full,
+    Resize,
+}
+
+fn parse_opacity(value: &str) -> std::result::Result<f32, String> {
+    value
+        .parse::<f32>()
+        .ok()
+        .filter(|v| (0.0..=1.0).contains(v))
+        .ok_or_else(|| "expected a number between 0 and 1".into())
+}
+
+fn parse_font_size(value: &str) -> std::result::Result<f32, String> {
+    value
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0 && *v <= 256.0)
+        .ok_or_else(|| "expected a positive number up to 256 points".into())
+}
+
+fn parse_font(value: &str) -> std::result::Result<String, String> {
+    (!value.trim().is_empty())
+        .then(|| value.to_owned())
+        .ok_or_else(|| "expected a font family name".into())
+}
+
+fn parse_path(value: &str) -> std::result::Result<PathBuf, String> {
+    if value.is_empty() {
+        return Err("expected a nonempty path".into());
+    }
+    std::path::absolute(value).map_err(|e| e.to_string())
+}
+
+fn parse_cwd(value: &str) -> std::result::Result<PathBuf, String> {
+    let path = parse_path(value)?;
+    path.is_dir()
+        .then_some(path)
+        .ok_or_else(|| format!("directory not found: {value}"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Background {
     Opaque,
     Transparent,
@@ -34,13 +103,16 @@ pub struct Options {
     pub background: Background,
     bundled_backdrop: bool,
     pub opacity: f32,
+    pub backdrop_toggle_opacity: f32,
     pub command: Vec<String>,
+    pub default_command: Vec<String>,
     pub cwd: PathBuf,
     pub window_args: Vec<String>,
     pub launch_menu: Vec<config::LaunchCommand>,
     pub color_output: laztty_core::ColorOutput,
     pub font: Option<String>,
     pub font_size: f32,
+    pub font_zoom_factor: f64,
     pub synthetic_bold: bool,
     pub resize_only: bool,
     pub keys: KeyMap,
@@ -48,8 +120,10 @@ pub struct Options {
     pub palette: Palette,
     pub config_path: Option<PathBuf>,
     pub config_text: Option<String>,
+    pub config_modules: Vec<config::ConfigModule>,
     pub start_maximized: bool,
     pub show_status_line: bool,
+    pub status_line: crate::status_line::StatusLineOptions,
     pub initial_grid: (u16, u16),
     pub cursor_style: config::CursorStyle,
     pub blink_rate: u32,
@@ -68,97 +142,55 @@ impl Options {
         startup: bool,
         mut config_path: Option<PathBuf>,
     ) -> Result<Option<Self>> {
-        let raw: Vec<String> = args.collect();
-        let mut args = raw.iter().cloned().peekable();
+        let mut parser = Cli::command();
+        let matches =
+            match parser.try_get_matches_from_mut(std::iter::once("laztty".into()).chain(args)) {
+                Ok(matches) => matches,
+                Err(error) if error.kind() == ErrorKind::DisplayHelp => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+        // Inherit the effective explicit options from clap's declarations. CWD
+        // is supplied from the active session when a new window is spawned.
         let mut window_args = Vec::new();
-        let mut cwd = std::env::current_dir()?;
-        let mut background = None;
-        let mut opacity = None;
-        let mut font = None;
-        let mut font_size = None;
-        let mut resize_only = None;
-        let mut explicit = false;
-        let mut use_bundled = true;
-        while let Some(arg) = args.peek().cloned() {
-            let start = raw.len() - args.len();
-            match arg.as_str() {
-                "--cwd" => {
-                    args.next();
-                    let dir = args
-                        .next()
-                        .filter(|s| !s.is_empty())
-                        .context("--cwd expects a directory")?;
-                    cwd = std::path::absolute(dir)?;
-                    ensure!(cwd.is_dir(), "directory not found: {}", cwd.display());
-                }
-                "--help" | "-h" => return Ok(None),
-                "--no-config" => {
-                    args.next();
-                    config_path = None;
-                    explicit = false;
-                    use_bundled = false;
-                }
-                "--config-file" => {
-                    args.next();
-                    let path = args
-                        .next()
-                        .filter(|s| !s.is_empty())
-                        .context("--config-file expects a path")?;
-                    config_path = Some(std::path::absolute(path)?);
-                    explicit = true;
-                    use_bundled = false;
-                }
-                "--font" => {
-                    args.next();
-                    let Some(family) = args.next().filter(|v| !v.trim().is_empty()) else {
-                        bail!("--font expects a font family name");
-                    };
-                    font = Some(family);
-                }
-                "--font-size" => {
-                    args.next();
-                    let size = args.next().and_then(|v| v.parse::<f32>().ok());
-                    let Some(points) = size.filter(|v| v.is_finite() && *v > 0.0 && *v <= 256.0)
-                    else {
-                        bail!("--font-size expects a positive number up to 256 points");
-                    };
-                    font_size = Some(points);
-                }
-                "--decorations" => {
-                    args.next();
-                    resize_only = Some(match args.next().as_deref() {
-                        Some("full") => false,
-                        Some("resize") => true,
-                        _ => bail!("--decorations expects full or resize"),
-                    });
-                }
-                "--" => {
-                    args.next();
-                    break;
-                }
-                "--background" => {
-                    args.next();
-                    background = Some(match args.next().as_deref() {
-                        Some("opaque") => Background::Opaque,
-                        Some("transparent") => Background::Transparent,
-                        Some("acrylic") => Background::Acrylic,
-                        _ => bail!("--background expects opaque, transparent, or acrylic"),
-                    });
-                }
-                "--opacity" => {
-                    args.next();
-                    let value = args.next().and_then(|v| v.parse::<f32>().ok());
-                    let Some(value) = value.filter(|v| (0.0..=1.0).contains(v)) else {
-                        bail!("--opacity expects a number between 0 and 1");
-                    };
-                    opacity = Some(value);
-                }
-                option if option.starts_with("--") => bail!("unknown laztty option {option}"),
-                _ => break,
+        for arg in parser
+            .get_arguments()
+            .filter(|arg| arg.get_long().is_some() && arg.get_id() != "cwd")
+        {
+            if matches.value_source(arg.get_id().as_str()) != Some(ValueSource::CommandLine) {
+                continue;
             }
-            if arg != "--cwd" {
-                window_args.extend_from_slice(&raw[start..raw.len() - args.len()]);
+            if arg.get_action().takes_values() {
+                window_args.extend(
+                    matches
+                        .get_raw(arg.get_id().as_str())
+                        .unwrap()
+                        .map(|value| {
+                            format!("--{}={}", arg.get_long().unwrap(), value.to_string_lossy())
+                        }),
+                );
+            } else {
+                window_args.push(format!("--{}", arg.get_long().unwrap()));
             }
+        }
+        let Cli {
+            background,
+            opacity,
+            font,
+            font_size,
+            decorations,
+            config_file,
+            cwd,
+            no_config,
+            mut command,
+        } = Cli::from_arg_matches(&matches)?;
+        let cwd = cwd.unwrap_or(std::env::current_dir()?);
+        let resize_only = decorations.map(|v| matches!(v, Decorations::Resize));
+        let explicit = config_file.is_some();
+        let use_bundled = !no_config && !explicit;
+        if no_config {
+            config_path = None;
+        } else if let Some(path) = config_file {
+            config_path = Some(path);
         }
         let config_text = match &config_path {
             Some(path) => match std::fs::read_to_string(path) {
@@ -169,15 +201,15 @@ impl Options {
             None => None,
         };
         let bundled = use_bundled && config_text.is_none();
-        let cfg = match (&config_path, &config_text) {
+        let (cfg, config_modules) = match (&config_path, &config_text) {
             (Some(path), Some(text)) => config::evaluate(path, text, startup)
                 .with_context(|| format!("load {}", path.display()))?,
             _ if bundled => config::evaluate(
-                std::path::Path::new("bundled/laztty.lua"),
-                include_str!("../../../examples/laztty.lua"),
+                std::path::Path::new("bundled/laztty.ts"),
+                include_str!("../../../examples/laztty.ts"),
                 startup,
             )?,
-            _ => config::Config::default(),
+            _ => (config::Config::default(), Vec::new()),
         };
         let opacity = opacity.or(if background == Some(Background::Opaque) {
             None
@@ -203,26 +235,25 @@ impl Options {
             background != Background::Opaque || opacity == 1.0,
             "opaque background requires opacity 1"
         );
-        let mut command: Vec<_> = args.collect();
+        let system_shell = || vec![std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into())];
+        let mut default_command = cfg.default_prog.unwrap_or_else(system_shell);
+        if bundled
+            && default_command.first().is_some_and(|program| {
+                program.eq_ignore_ascii_case("nu") || program.eq_ignore_ascii_case("nu.exe")
+            })
+            && !nu_available()
+        {
+            default_command = system_shell();
+        }
         if command.is_empty() {
-            command = cfg.default_prog.unwrap_or_else(|| {
-                vec![std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into())]
-            });
-            if bundled
-                && command.first().is_some_and(|s| {
-                    s.eq_ignore_ascii_case("nu") || s.eq_ignore_ascii_case("nu.exe")
-                })
-                && !nu_available()
-            {
-                command = vec![std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into())];
-            }
+            command.clone_from(&default_command);
         }
         let location = || {
             format!(
                 "load {}",
                 config_path
                     .as_deref()
-                    .unwrap_or(std::path::Path::new("laztty.lua"))
+                    .unwrap_or(std::path::Path::new("laztty.ts"))
                     .display()
             )
         };
@@ -230,27 +261,33 @@ impl Options {
             background,
             bundled_backdrop,
             opacity,
+            backdrop_toggle_opacity: cfg.backdrop_toggle_opacity.unwrap_or(0.7),
             command,
+            default_command,
             cwd,
             window_args,
             launch_menu: cfg.launch_menu,
             color_output: cfg.color_output.unwrap_or(laztty_core::ColorOutput::Auto),
             font: font.or(cfg.font),
             font_size: font_size.or(cfg.font_size).unwrap_or(12.),
+            font_zoom_factor: cfg.font_zoom_factor.unwrap_or(1.1),
             synthetic_bold: cfg.synthetic_bold,
             resize_only: resize_only.unwrap_or(!matches!(
                 cfg.window_decorations,
                 Some(config::Decorations::Full)
             )),
-            keys: KeyMap::new(cfg.keys, cfg.leader).with_context(location)?,
+            keys: KeyMap::new_with_tables(cfg.keys, cfg.leader, cfg.key_tables)
+                .with_context(location)?,
             report_unmodified_auxiliary_buttons: cfg
                 .report_unmodified_auxiliary_buttons
                 .unwrap_or(true),
             palette: cfg.colors.palette().with_context(location)?,
             config_path,
             config_text,
+            config_modules,
             start_maximized: cfg.start_maximized,
             show_status_line: cfg.show_status_line,
+            status_line: cfg.status_line,
             initial_grid: (
                 cfg.initial_cols.unwrap_or(100),
                 cfg.initial_rows.unwrap_or(30),
@@ -258,6 +295,22 @@ impl Options {
             cursor_style: cfg.default_cursor_style,
             blink_rate: cfg.cursor_blink_rate.unwrap_or(500),
         }))
+    }
+
+    pub fn config_is_unchanged(&self) -> bool {
+        let Some(path) = &self.config_path else {
+            return true;
+        };
+        let main_unchanged = match std::fs::read_to_string(path) {
+            Ok(source) => self.config_text.as_ref() == Some(&source),
+            Err(error) => {
+                error.kind() == std::io::ErrorKind::NotFound && self.config_text.is_none()
+            }
+        };
+        main_unchanged
+            && self.config_modules.iter().all(|module| {
+                std::fs::read_to_string(&module.path).is_ok_and(|source| source == module.source)
+            })
     }
 
     /// Resolve the effective material before configuring the renderer so that
@@ -304,6 +357,88 @@ fn nu_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effective_options_round_trip_without_inheriting_cwd_or_child_arguments() {
+        let cwd = std::env::current_dir().unwrap();
+        let cwd = cwd.to_str().unwrap();
+        let first = parse(&[
+            "--font-size",
+            "10",
+            "--font-size=14",
+            "--cwd",
+            cwd,
+            "--background=transparent",
+            "--opacity",
+            ".4",
+            "--font",
+            "日本語 font",
+            "nu",
+            "--help",
+            "--font-size",
+            "200",
+        ])
+        .unwrap();
+        assert_eq!(first.command, ["nu", "--help", "--font-size", "200"]);
+        assert!(
+            !first
+                .window_args
+                .iter()
+                .any(|arg| arg == "--cwd" || arg == "nu")
+        );
+        let mut inherited = first.window_args.clone();
+        inherited.extend([
+            "--cwd".into(),
+            cwd.into(),
+            "--".into(),
+            "cmd.exe".into(),
+            "/d".into(),
+        ]);
+        let next = Options::parse(inherited.into_iter()).unwrap().unwrap();
+        assert_eq!(next.background, first.background);
+        assert_eq!(next.opacity, first.opacity);
+        assert_eq!(next.font, first.font);
+        assert_eq!(next.font_size, 14.);
+        assert_eq!(next.cwd, first.cwd);
+        assert_eq!(next.command, ["cmd.exe", "/d"]);
+        assert!(next.config_path.is_none());
+    }
+
+    #[test]
+    fn last_config_choice_wins_and_unknown_options_are_rejected() {
+        let missing = "laztty-nonexistent-config-test.ts";
+        assert!(
+            parse(&["--config-file", missing, "--no-config"])
+                .unwrap()
+                .config_path
+                .is_none()
+        );
+        assert!(parse(&["--config-file", missing]).is_err());
+        assert!(parse(&["--unknown"]).is_err());
+        assert_eq!(
+            parse(&["--", "--unknown", "--help"]).unwrap().command,
+            ["--unknown", "--help"]
+        );
+        assert!(parse(&["--font", "   "]).is_err());
+        assert!(parse(&["--font-size", "inf"]).is_err());
+        assert!(parse(&["--cwd", ""]).is_err());
+        assert!(parse(&["--config-file", ""]).is_err());
+        let first = parse(&["--font=--help"]).unwrap();
+        let inherited = Options::parse(first.window_args.into_iter())
+            .unwrap()
+            .unwrap();
+        assert_eq!(inherited.font.as_deref(), Some("--help"));
+        let help = help();
+        for flag in [
+            "--cwd",
+            "--config-file",
+            "--background",
+            "--help",
+            "PROGRAM",
+        ] {
+            assert!(help.contains(flag), "{help}");
+        }
+    }
 
     fn parse(args: &[&str]) -> Result<Options> {
         Options::parse(
@@ -366,7 +501,7 @@ mod tests {
 
     #[test]
     fn example_loads_and_cli_overrides_each_setting() {
-        let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/laztty.lua");
+        let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/laztty.ts");
         let cfg = parse(&["--config-file", example]).unwrap();
         assert!(cfg.resize_only);
         assert_eq!(cfg.font.as_deref(), Some("UDEV Gothic 35NFLG"));
@@ -393,13 +528,14 @@ mod tests {
         assert_eq!(cfg.font_size, 14.);
         assert_eq!(cfg.opacity, 1.);
         assert_eq!(cfg.command, ["cmd", "/d"]);
+        assert_eq!(cfg.default_command, ["nu"]);
         assert!(parse(&[]).unwrap().resize_only);
     }
 
     #[test]
     fn absent_user_file_loads_the_bundled_profile_and_no_config_bypasses_it() {
         let absent = std::path::absolute(format!(
-            "target/missing-profile-{}/laztty.lua",
+            "target/missing-profile-{}/laztty.ts",
             std::process::id()
         ))
         .unwrap();
@@ -513,7 +649,7 @@ mod tests {
     fn unavailable_explicit_acrylic_reports_the_dwm_error() {
         let example = PathBuf::from(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../examples/laztty.lua"
+            "/../../examples/laztty.ts"
         ));
         for (args, file) in [
             (vec!["--background", "acrylic"], None),
@@ -531,6 +667,41 @@ mod tests {
                 .unwrap_err();
             assert_eq!(err.to_string(), "unsupported DWM attribute");
             assert_eq!(options.background, Background::Acrylic);
+        }
+    }
+
+    #[test]
+    fn detects_import_changes_and_validates_configurable_ui_options() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path().join("laztty.ts");
+        let settings = temp.path().join("settings.ts");
+        std::fs::write(&profile, "import './settings.ts';").unwrap();
+        let source = r##"import { laztty } from 'laztty';
+            laztty.opt.font_zoom_factor = 1.25;
+            laztty.opt.backdrop_toggle_opacity = 0.5;
+            laztty.opt.status_line = { tab_max_width: 32, directory_max_width: 14, accent: '#123456' };
+        "##;
+        std::fs::write(&settings, source).unwrap();
+        let load = || parse(&["--config-file", profile.to_str().unwrap()]);
+        let initial = load().unwrap();
+        assert!(initial.config_is_unchanged());
+        assert_eq!(initial.font_zoom_factor, 1.25);
+        assert_eq!(initial.backdrop_toggle_opacity, 0.5);
+        assert_eq!(initial.status_line.tab_max_width.get(), 32);
+        assert_eq!(initial.status_line.directory_max_width.get(), 14);
+        assert_eq!(initial.status_line.accent.r, 0x12);
+
+        std::fs::write(&settings, source.replace("1.25", "1.5")).unwrap();
+        assert!(!initial.config_is_unchanged());
+        assert_eq!(load().unwrap().font_zoom_factor, 1.5);
+        for invalid in [
+            source.replace("1.25", "1"),
+            source.replace("0.5", "1.5"),
+            source.replace("0.5", "Infinity"),
+            source.replace("32", "0"),
+        ] {
+            std::fs::write(&settings, invalid).unwrap();
+            assert!(load().is_err());
         }
     }
 }

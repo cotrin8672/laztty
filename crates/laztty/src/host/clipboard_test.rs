@@ -1,5 +1,4 @@
 use super::{get_clipboard, set_clipboard, wide};
-use super::{read_unicode, unicode_memory};
 use laztty_core::TerminalSession;
 use std::{
     ptr::{null, null_mut},
@@ -41,14 +40,8 @@ const SAMPLE: &str = "日本語\r\n二行目\r\n";
 #[test]
 fn unicode_payload_pastes_twice_into_conpty() {
     verify_pastes(|session| {
-        let handle = unicode_memory(SAMPLE).unwrap();
         for _ in 0..2 {
-            let text = read_unicode(handle).unwrap();
-            assert_eq!(text, SAMPLE);
-            session.paste(&text).unwrap();
-        }
-        unsafe {
-            windows_sys::Win32::Foundation::GlobalFree(handle);
+            session.paste(SAMPLE).unwrap();
         }
     });
 }

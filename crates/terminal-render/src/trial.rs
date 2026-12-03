@@ -4,6 +4,115 @@ use std::time::Instant;
 use windows::{Win32::UI::WindowsAndMessaging::*, core::w};
 
 #[test]
+#[ignore = "offscreen GPU readback; requires the installed UDEV audit font"]
+fn adjacent_font_slashes_keep_native_margins() -> Result<()> {
+    struct HiddenWindow(HWND);
+    impl Drop for HiddenWindow {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+    let window = HiddenWindow(unsafe {
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP,
+            w!("STATIC"),
+            w!("font slash regression"),
+            WS_POPUP,
+            0,
+            0,
+            160,
+            160,
+            None,
+            None,
+            None,
+            None,
+        )?
+    });
+    assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
+    let cases: [(u32, &[u8], &[u8], f64); 2] = [
+        (
+            96,
+            include_bytes!("../tests/fixtures/e0b9-96-false.alpha"),
+            include_bytes!("../tests/fixtures/e0b9-96-true.alpha"),
+            4.,
+        ),
+        (
+            144,
+            include_bytes!("../tests/fixtures/e0b9-144-false.alpha"),
+            include_bytes!("../tests/fixtures/e0b9-144-true.alpha"),
+            6.,
+        ),
+    ];
+    for (dpi, regular, bold, limit) in cases {
+        let mut renderer = unsafe {
+            Renderer::new(
+                window.0.0 as isize,
+                dpi,
+                1.,
+                Some("UDEV Gothic 35NFLG"),
+                11.,
+            )?
+        };
+        renderer.set_synthetic_bold(true);
+        let (cw, ch) = renderer.cell_size();
+        assert_eq!(regular.len(), (cw * ch) as usize);
+        let width = 5 * cw;
+        renderer.resize(width, ch, dpi)?;
+        let mut frame = fixture();
+        frame.cols = 5;
+        frame.rows = 1;
+        frame.default_bg = Rgb { r: 0, g: 0, b: 0 };
+        let mut blank = frame.cells[0].clone();
+        blank.text.clear();
+        blank.bg = frame.default_bg;
+        frame.cells = vec![blank; 5];
+        for cell in &mut frame.cells[..3] {
+            cell.text = "\u{e0b9}".into();
+        }
+        frame.cells[3].text = "A".into();
+        for (weight, reference) in [(false, regular), (true, bold)] {
+            for cell in &mut frame.cells {
+                cell.bold = weight;
+            }
+            renderer.draw_cells(&frame)?;
+            let pixels = crate::audit::read_pixels(&renderer)?;
+            let mut sum = 0_u64;
+            for y in 0..ch {
+                for x in 0..cw {
+                    let first = pixels[(y * width + x) as usize];
+                    for col in 1..3 {
+                        assert_eq!(
+                            first,
+                            pixels[(y * width + col * cw + x) as usize],
+                            "adjacent font slash changed column"
+                        );
+                    }
+                    sum += u64::from(first[0].abs_diff(reference[(y * cw + x) as usize]));
+                    if y == 0 || y == ch - 1 {
+                        assert_eq!(first, [0, 0, 0, 255], "font slash touched row edge");
+                    }
+                    assert_eq!(
+                        pixels[(y * width + 4 * cw + x) as usize],
+                        [0, 0, 0, 255],
+                        "font slash leaked into blank cell"
+                    );
+                }
+            }
+            let mae = sum as f64 / f64::from(cw * ch);
+            println!("E0B9 dpi={dpi} bold={weight} native reference MAE={mae:.3}/255");
+            assert!(
+                mae < limit,
+                "font slash lost native shape or margins: {mae}"
+            );
+        }
+        assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires a Windows composition device"]
 fn focused_and_inactive_cursor_pixels() -> Result<()> {
     unsafe {
@@ -54,6 +163,169 @@ fn focused_and_inactive_cursor_pixels() -> Result<()> {
         }
         drop(renderer);
         DestroyWindow(hwnd)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "offscreen GPU readback; requires the installed UDEV audit font"]
+fn split_pane_cursor_pixels() -> Result<()> {
+    struct HiddenWindow(HWND);
+    impl Drop for HiddenWindow {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+    let window = HiddenWindow(unsafe {
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP,
+            w!("STATIC"),
+            w!("laztty pane GPU fixture"),
+            WS_POPUP,
+            0,
+            0,
+            160,
+            160,
+            None,
+            None,
+            None,
+            None,
+        )?
+    });
+    assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
+    let mut renderer =
+        unsafe { Renderer::new(window.0.0 as isize, 96, 1., Some("UDEV Gothic 35NFLG"), 11.)? };
+    let (cw, ch) = renderer.cell_size();
+    let (cols, rows) = (11u16, 7u16);
+    let (width, height) = (u32::from(cols) * cw, u32::from(rows) * ch);
+    renderer.resize(width, height, 96)?;
+    let mut frame = fixture();
+    frame.cols = cols;
+    frame.rows = rows;
+    let rgb = |r, g, b| Rgb { r, g, b };
+    let pane_colors = [
+        rgb(32, 52, 80),
+        rgb(65, 39, 70),
+        rgb(27, 68, 40),
+        rgb(71, 50, 25),
+    ];
+    let mut blank = frame.cells[0].clone();
+    blank.text.clear();
+    blank.default_background = false;
+    frame.cells = vec![blank; usize::from(cols) * usize::from(rows)];
+    for y in 0..rows {
+        for x in 0..cols {
+            let cell = &mut frame.cells[usize::from(y * cols + x)];
+            cell.bg = pane_colors[usize::from(x > 5) + 2 * usize::from(y > 3)];
+            if x == 5 || y == 3 {
+                cell.text = match (x == 5, y == 3) {
+                    (true, true) => "┼",
+                    (true, false) => "│",
+                    _ => "─",
+                }
+                .into();
+                cell.bg = frame.default_bg;
+                cell.fg = rgb(190, 190, 210);
+            }
+        }
+    }
+    for (x, y, text) in [(1, 0, "L"), (7, 0, "R"), (1, 4, "B"), (7, 4, "C")] {
+        frame.cells[y * usize::from(cols) + x].text = text.into();
+    }
+    let cursor = |col, row| Cursor {
+        col,
+        row,
+        shape: CursorShape::Block,
+        blinking: false,
+    };
+    frame.cursor = Some(cursor(2, 1));
+    frame.cursor_fg = rgb(240, 240, 20);
+    frame.cursor_bg = rgb(220, 30, 40);
+    frame.cursor_border = rgb(20, 220, 230);
+    frame.cells[usize::from(5 * cols + 1)].text = "日".into();
+    frame.cells[usize::from(5 * cols + 1)].wide = true;
+    frame.cells[usize::from(5 * cols + 2)].wide_spacer = true;
+    let inactive = [
+        (cursor(8, 1), rgb(160, 100, 240)),
+        (cursor(1, 5), rgb(240, 180, 40)),
+    ];
+    let bgra = |c: Rgb| [c.b, c.g, c.r, 255];
+    for focused in [true, false] {
+        renderer.draw_cells_with_cursor(&frame, focused)?;
+        let view = renderer
+            .last_texture
+            .as_ref()
+            .unwrap()
+            .create_view(&Default::default());
+        renderer.render_with_cursors(&frame, focused, &view, &inactive)?;
+        let pixels = crate::audit::read_pixels(&renderer)?;
+        let at = |x, y| pixels[(y * width + x) as usize];
+        for (x, y, color) in [
+            (0, 0, pane_colors[0]),
+            (6, 0, pane_colors[1]),
+            (0, 6, pane_colors[2]),
+            (6, 6, pane_colors[3]),
+        ] {
+            assert_eq!(at(x * cw, y * ch), bgra(color), "distinct pane backgrounds");
+        }
+        let divider = bgra(rgb(190, 190, 210));
+        let divider_x = (5 * cw..6 * cw)
+            .find(|&x| at(x, ch / 2) == divider)
+            .expect("vertical stroke");
+        let divider_y = (3 * ch..4 * ch)
+            .find(|&y| at(cw / 2, y) == divider)
+            .expect("horizontal stroke");
+        assert!(
+            (0..height).all(|y| at(divider_x, y) == divider),
+            "vertical divider joins across every cell edge"
+        );
+        assert!(
+            (0..width).all(|x| at(x, divider_y) == divider),
+            "horizontal divider joins across every cell edge"
+        );
+        assert_eq!(
+            at(2 * cw, ch),
+            bgra(frame.cursor_border),
+            "active cursor border"
+        );
+        assert_eq!(
+            at(2 * cw + cw / 2, ch + ch / 2),
+            bgra(if focused {
+                frame.cursor_bg
+            } else {
+                pane_colors[0]
+            }),
+            "focused block becomes an outline on blur"
+        );
+        assert_eq!(at(8 * cw, ch), bgra(inactive[0].1), "inactive border");
+        assert_eq!(
+            at(8 * cw + cw / 2, ch + ch / 2),
+            bgra(pane_colors[1]),
+            "inactive interior remains unfilled"
+        );
+        assert_eq!(
+            at(3 * cw - 1, 6 * ch - 1),
+            bgra(inactive[1].1),
+            "wide inactive outline spans both cells"
+        );
+        assert!(
+            pixels.contains(&[255, 255, 255, 255]),
+            "pane glyphs remain visible"
+        );
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/measurements/panes");
+        std::fs::create_dir_all(&directory).unwrap();
+        let rgba = pixels
+            .into_iter()
+            .flat_map(|p| [p[2], p[1], p[0], p[3]])
+            .collect();
+        image::RgbaImage::from_raw(width, height, rgba)
+            .unwrap()
+            .save(directory.join(format!("gpu-panes-focused-{focused}.png")))
+            .unwrap();
+        assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
     }
     Ok(())
 }

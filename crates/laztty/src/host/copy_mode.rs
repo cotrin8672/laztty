@@ -21,13 +21,71 @@ pub(super) fn character(c: char) -> Option<CopyCommand> {
         'G' => HistoryBottom,
         'v' | ' ' => CellSelection,
         'V' => LineSelection,
+        'f' => StartJump {
+            forward: true,
+            before: false,
+        },
+        'F' => StartJump {
+            forward: false,
+            before: false,
+        },
+        't' => StartJump {
+            forward: true,
+            before: true,
+        },
+        'T' => StartJump {
+            forward: false,
+            before: true,
+        },
+        ';' => RepeatJump { reverse: false },
+        ',' => RepeatJump { reverse: true },
+        'o' => OtherEnd { horizontal: false },
+        'O' => OtherEnd { horizontal: true },
         _ => return None,
     })
 }
 
 impl Host {
+    pub(super) fn copy_character(&mut self, c: char, repeats: usize) {
+        if self.session.copy_jump_target(c) {
+            return;
+        }
+        if let Some(command) = character(c) {
+            for _ in 0..repeats {
+                self.session.copy_command(command);
+            }
+        }
+    }
+
     pub(super) fn copy_key(&mut self, vk: u16, mods: Modifiers, repeats: usize) -> bool {
         use CopyCommand::*;
+        if self.session.copy_jump_pending() {
+            let non_text = mods.ctrl
+                || mods.alt
+                || matches!(
+                    vk,
+                    VK_ESCAPE
+                        | VK_RETURN
+                        | VK_TAB
+                        | VK_BACK
+                        | VK_LEFT
+                        | VK_RIGHT
+                        | VK_UP
+                        | VK_DOWN
+                        | VK_HOME
+                        | VK_END
+                        | VK_PRIOR
+                        | VK_NEXT
+                        | VK_INSERT
+                        | VK_DELETE
+                )
+                || (VK_F1..=VK_F24).contains(&vk);
+            if non_text {
+                self.session.copy_command(CancelJump);
+                return true;
+            }
+            return false;
+        }
         let plain = !mods.ctrl && !mods.alt && !mods.shift;
         let ctrl = mods.ctrl && !mods.alt && !mods.shift;
         let alt = mods.alt && !mods.ctrl && !mods.shift;

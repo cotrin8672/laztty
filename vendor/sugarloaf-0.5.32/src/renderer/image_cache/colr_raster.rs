@@ -38,7 +38,7 @@ use crate::font::glyph_registry::{GlyphAlignH, GlyphAlignV, GlyphLayout, GlyphSi
 /// Bitmap + placement metadata produced by [`rasterize_payload`] (and
 /// internally by [`rasterize`]). `is_color` distinguishes the two
 /// underlying formats: `false` → A8 alpha mask (mono `glyf`), `true`
-/// → straight RGBA8 (`colrv0` / `colrv1`). The grid renderer routes
+/// → premultiplied RGBA8 (`colrv0` / `colrv1`). The grid renderer routes
 /// mono entries to the grayscale atlas and colour entries to the
 /// colour atlas based on this flag.
 pub struct RasterizedPayload {
@@ -331,6 +331,68 @@ pub fn payload_uses_foreground(payload: &crate::font::glyph_registry::StoredPayl
     colors_under(RgbaColor::new(0, 0, 0, 255)) != colors_under(RgbaColor::new(255, 255, 255, 255))
 }
 
+/// Rasterise a full font's COLR v0/v1 glyph using the same paint backend as
+/// registered payloads. `face_offset` is the SFNT byte offset returned by
+/// Swash, not a font-collection index. Placement uses Swash's baseline-relative
+/// bearings and the returned colour bytes are premultiplied RGBA.
+///
+/// Non-COLR glyphs return `None`, allowing the caller to retain its bitmap or
+/// monochrome fallback. Variable fonts use the default instance, palette zero,
+/// and Swash's default foreground colour. Sweep-gradient limitations are the
+/// same as for [`rasterize_payload`].
+pub fn rasterize_font_glyph(
+    data: &[u8],
+    face_offset: u32,
+    glyph_id: u16,
+    size_px: f32,
+) -> Option<swash::scale::image::Image> {
+    if !size_px.is_finite() || size_px <= 0.0 {
+        return None;
+    }
+    let collection = swash::FontDataRef::new(data)?;
+    let index = collection
+        .fonts()
+        .position(|font| font.offset == face_offset)?;
+    let face = ttf_parser::Face::parse(data, u32::try_from(index).ok()?).ok()?;
+    let colr = face.tables().colr?;
+    let gid = GlyphId(glyph_id);
+    let foreground = RgbaColor::new(128, 128, 128, 255);
+    let outlines = GlyphOutlines::Font(&face);
+    // Wrapper glyphs may have no outline of their own. Reuse the existing
+    // painter in bounds-only mode to include every painted layer/transform.
+    let bounds = if let Some(bounds) = colr.clip_box(gid, &[]) {
+        Rect::from_ltrb(bounds.x_min, bounds.y_min, bounds.x_max, bounds.y_max)?
+    } else {
+        let mut measure = ColorRaster::new(1, 1, Transform::identity(), outlines)?;
+        measure.bounds_only = true;
+        colr.paint(gid, 0, &mut measure, &[], foreground)?;
+        measure.bounds?
+    };
+    let scale = size_px / f32::from(face.units_per_em());
+    let left = (bounds.left() * scale).floor();
+    let top = (bounds.bottom() * scale).ceil();
+    let width = (bounds.right() * scale).ceil() - left;
+    let height = top - (bounds.top() * scale).floor();
+    if width <= 0.0 || height <= 0.0 || width > u16::MAX as f32 || height > u16::MAX as f32 {
+        return None;
+    }
+    let ctm = Transform::from_row(scale, 0.0, 0.0, -scale, -left, top);
+    let mut raster = ColorRaster::new(width as u32, height as u32, ctm, outlines)?;
+    colr.paint(gid, 0, &mut raster, &[], foreground)?;
+    let pixmap = raster.layers.pop()?.pixmap;
+    Some(swash::scale::image::Image {
+        source: swash::scale::Source::ColorOutline(0),
+        content: swash::scale::image::Content::Color,
+        placement: swash::zeno::Placement {
+            left: left as i32,
+            top: top as i32,
+            width: width as u32,
+            height: height as u32,
+        },
+        data: pixmap_to_rgba(&pixmap),
+    })
+}
+
 /// Rasterise a COLR glyph to RGBA. Returns `None` when COLR/CPAL is
 /// malformed, when the base-glyph outline is empty, or when tiny-skia
 /// rejects a degenerate configuration (e.g. zero pixmap size).
@@ -389,18 +451,7 @@ pub(super) fn rasterize(
     //   (sx*x + kx*y + tx, ky*x + sy*y + ty).
     let base_ctm = Transform::from_row(span.sx, 0.0, 0.0, -span.sy, span.tx, span.ty);
 
-    let base_pixmap = Pixmap::new(pix_w, pix_h)?;
-
-    let mut raster = ColorRaster {
-        layers: vec![Layer {
-            pixmap: base_pixmap,
-            mode: CompositeMode::SourceOver,
-        }],
-        transforms: vec![base_ctm],
-        clips: vec![None],
-        current_path: None,
-        glyphs,
-    };
+    let mut raster = ColorRaster::new(pix_w, pix_h, base_ctm, GlyphOutlines::Payload(glyphs))?;
 
     let fg = RgbaColor::new(foreground[0], foreground[1], foreground[2], foreground[3]);
     colr.paint(GlyphId(base_gid), 0, &mut raster, &[], fg)?;
@@ -426,10 +477,53 @@ struct ColorRaster<'a> {
     transforms: Vec<Transform>,
     clips: Vec<Option<Mask>>,
     current_path: Option<Path>,
-    glyphs: &'a [Vec<u8>],
+    outlines: GlyphOutlines<'a>,
+    bounds_only: bool,
+    bounds: Option<Rect>,
 }
 
-impl ColorRaster<'_> {
+#[derive(Clone, Copy)]
+enum GlyphOutlines<'a> {
+    Payload(&'a [Vec<u8>]),
+    Font(&'a ttf_parser::Face<'a>),
+}
+
+struct FontPath(PathBuilder);
+
+impl ttf_parser::OutlineBuilder for FontPath {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.move_to(x, y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.line_to(x, y);
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.0.quad_to(x1, y1, x, y);
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.0.cubic_to(x1, y1, x2, y2, x, y);
+    }
+    fn close(&mut self) {
+        self.0.close();
+    }
+}
+
+impl<'a> ColorRaster<'a> {
+    fn new(width: u32, height: u32, ctm: Transform, outlines: GlyphOutlines<'a>) -> Option<Self> {
+        Some(Self {
+            layers: vec![Layer {
+                pixmap: Pixmap::new(width, height)?,
+                mode: CompositeMode::SourceOver,
+            }],
+            transforms: vec![ctm],
+            clips: vec![None],
+            current_path: None,
+            outlines,
+            bounds_only: false,
+            bounds: None,
+        })
+    }
+
     fn top_ctm(&self) -> Transform {
         *self.transforms.last().unwrap_or(&Transform::identity())
     }
@@ -447,6 +541,22 @@ impl ColorRaster<'_> {
             return;
         };
         let ctm = self.top_ctm();
+        if self.bounds_only {
+            if let Some(path) = path.transform(ctm) {
+                let bounds = path.bounds();
+                self.bounds = Some(match self.bounds {
+                    Some(previous) => Rect::from_ltrb(
+                        previous.left().min(bounds.left()),
+                        previous.top().min(bounds.top()),
+                        previous.right().max(bounds.right()),
+                        previous.bottom().max(bounds.bottom()),
+                    )
+                    .unwrap(),
+                    None => bounds,
+                });
+            }
+            return;
+        }
         // Clone the clip mask so we can borrow the pixmap mutably.
         let clip = self.top_clip().cloned();
         let pixmap = self.top_pixmap();
@@ -456,16 +566,16 @@ impl ColorRaster<'_> {
 
 impl<'a> Painter<'a> for ColorRaster<'a> {
     fn outline_glyph(&mut self, glyph_id: GlyphId) {
-        let idx = glyph_id.0 as usize;
-        let Some(bytes) = self.glyphs.get(idx) else {
-            self.current_path = None;
-            return;
+        self.current_path = match self.outlines {
+            GlyphOutlines::Payload(glyphs) => glyphs
+                .get(glyph_id.0 as usize)
+                .and_then(|bytes| build_path(bytes)),
+            GlyphOutlines::Font(face) => {
+                let mut builder = FontPath(PathBuilder::new());
+                face.outline_glyph(glyph_id, &mut builder)
+                    .and_then(|_| builder.0.finish())
+            }
         };
-        if bytes.is_empty() {
-            self.current_path = None;
-            return;
-        }
-        self.current_path = build_path(bytes);
     }
 
     fn paint(&mut self, paint: Paint<'a>) {
@@ -1287,6 +1397,84 @@ mod tests {
             layout,
             15.0,
         )
+    }
+
+    /// Minimal full sfnt with an empty COLR wrapper and a separate layer glyph.
+    fn full_color_font() -> Vec<u8> {
+        let glyf = glyf_box(70, 0, 280, 350);
+        let mut head = vec![0; 54];
+        head[18..20].copy_from_slice(&550u16.to_be_bytes());
+        head[50..52].copy_from_slice(&1u16.to_be_bytes()); // long loca
+        let mut colr = colr_v1_foreground();
+        colr[48..50].copy_from_slice(&1u16.to_be_bytes()); // PaintGlyph layer 1
+        colr[53..55].copy_from_slice(&0x2000u16.to_be_bytes()); // half-alpha
+        let tables: [(&[u8; 4], Vec<u8>); 7] = [
+            (b"COLR", colr),
+            (b"CPAL", vec![0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 14, 0, 0]),
+            (b"glyf", glyf.clone()),
+            (b"head", head),
+            (b"hhea", vec![0; 36]),
+            (
+                b"loca",
+                [0u32, 0, glyf.len() as u32]
+                    .into_iter()
+                    .flat_map(u32::to_be_bytes)
+                    .collect(),
+            ),
+            (b"maxp", vec![0, 0, 0x50, 0, 0, 2]),
+        ];
+        let mut out = vec![0, 1, 0, 0, 0, tables.len() as u8, 0, 0, 0, 0, 0, 0];
+        let mut offset = 12 + tables.len() * 16;
+        for (tag, bytes) in &tables {
+            out.extend_from_slice(*tag);
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&(offset as u32).to_be_bytes());
+            out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+            offset += bytes.len();
+        }
+        for (_, bytes) in tables {
+            out.extend_from_slice(&bytes);
+        }
+        out
+    }
+
+    #[test]
+    fn full_font_color_glyph_has_layer_bounds_and_premultiplied_alpha() {
+        let font = full_color_font();
+        let image = rasterize_font_glyph(&font, 0, 0, 15.).expect("empty wrapper paints its layer");
+        let p = image.placement;
+        assert_eq!((p.left, p.top, p.width, p.height), (1, 10, 7, 10));
+        assert_eq!(image.content, swash::scale::image::Content::Color);
+        assert!(image
+            .data
+            .chunks_exact(4)
+            .all(|p| p[..3].iter().all(|c| *c <= p[3])));
+        // ttf-parser truncates half opacity to 127/255; tiny-skia rounds
+        // the premultiplied 128-gray channels to 64.
+        assert!(image.data.chunks_exact(4).any(|p| p == [64, 64, 64, 127]));
+        assert!(
+            rasterize_font_glyph(&font, 0, 1, 15.).is_none(),
+            "non-COLR layer falls back"
+        );
+        assert!(rasterize_font_glyph(&font, 0, 0, f32::NAN).is_none());
+    }
+
+    #[test]
+    fn full_font_color_glyph_accepts_sfnt_offset_in_a_collection() {
+        let mut font = full_color_font();
+        let count = u16::from_be_bytes([font[4], font[5]]) as usize;
+        for record in 0..count {
+            let start = 12 + record * 16 + 8;
+            let offset = u32::from_be_bytes(font[start..start + 4].try_into().unwrap());
+            font[start..start + 4].copy_from_slice(&(offset + 16).to_be_bytes());
+        }
+        let mut collection = b"ttcf\x00\x01\x00\x00\x00\x00\x00\x01\x00\x00\x00\x10".to_vec();
+        collection.extend_from_slice(&font);
+        assert!(rasterize_font_glyph(&collection, 16, 0, 15.).is_some());
+        assert!(
+            rasterize_font_glyph(&collection, 0, 0, 15.).is_none(),
+            "offset is not collection index"
+        );
     }
 
     fn alpha_of(rgba: &[u8]) -> Vec<u8> {

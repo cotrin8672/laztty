@@ -36,7 +36,9 @@ struct Uniforms {
     float    min_contrast;     //       144
     uint     flags;            //       148
     uint     padding_extend;   //       152
-    uint     input_colorspace; //       156 → total 160
+    uint     input_colorspace; //       156
+    uint4    pane_rect;
+    float4   pane_opacity;
 };
 
 //-------------------------------------------------------------------

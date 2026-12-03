@@ -1,12 +1,13 @@
 use anyhow::{Context, Result, bail, ensure};
 use laztty_core::{Modifiers, Rgb};
-use mlua::{Function, Lua, LuaSerdeExt, Table, Value};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+
+mod runtime;
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -17,16 +18,20 @@ pub struct Config {
     pub color_output: Option<laztty_core::ColorOutput>,
     pub font: Option<String>,
     pub font_size: Option<f32>,
+    pub font_zoom_factor: Option<f64>,
     pub synthetic_bold: bool,
     pub window_decorations: Option<Decorations>,
     pub window_background_opacity: Option<f32>,
+    pub backdrop_toggle_opacity: Option<f32>,
     pub win32_system_backdrop: Option<Backdrop>,
     pub colors: Colors,
     pub keys: Vec<Binding>,
+    pub key_tables: HashMap<String, Vec<Binding>>,
     pub leader: Option<Leader>,
     pub report_unmodified_auxiliary_buttons: Option<bool>,
     pub start_maximized: bool,
     pub show_status_line: bool,
+    pub status_line: crate::status_line::StatusLineOptions,
     pub initial_cols: Option<u16>,
     pub initial_rows: Option<u16>,
     pub default_cursor_style: CursorStyle,
@@ -91,6 +96,7 @@ pub enum Backdrop {
 pub struct Colors {
     foreground: Option<String>,
     background: Option<String>,
+    split: Option<String>,
     ansi: Option<[String; 8]>,
     brights: Option<[String; 8]>,
     cursor_fg: Option<String>,
@@ -105,6 +111,7 @@ pub struct Colors {
 pub struct Palette {
     pub foreground: Option<Rgb>,
     pub background: Option<Rgb>,
+    pub split: Option<Rgb>,
     pub ansi: [Option<Rgb>; 16],
     pub cursor_fg: Option<Rgb>,
     pub cursor_bg: Option<Rgb>,
@@ -114,35 +121,37 @@ pub struct Palette {
     pub compose_cursor: Option<Rgb>,
 }
 
+pub(crate) fn parse_rgb(s: &str) -> Result<Rgb> {
+    ensure!(
+        s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|c| c.is_ascii_hexdigit()),
+        "invalid color {s:?}, expected #RRGGBB"
+    );
+    let n = u32::from_str_radix(&s[1..], 16)?;
+    Ok(Rgb {
+        r: (n >> 16) as u8,
+        g: (n >> 8) as u8,
+        b: n as u8,
+    })
+}
+
 impl Colors {
     pub fn palette(self) -> Result<Palette> {
-        fn rgb(s: &str) -> Result<Rgb> {
-            ensure!(
-                s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|c| c.is_ascii_hexdigit()),
-                "invalid color {s:?}, expected #RRGGBB"
-            );
-            let n = u32::from_str_radix(&s[1..], 16)?;
-            Ok(Rgb {
-                r: (n >> 16) as u8,
-                g: (n >> 8) as u8,
-                b: n as u8,
-            })
-        }
         let mut palette = Palette {
-            foreground: self.foreground.as_deref().map(rgb).transpose()?,
-            background: self.background.as_deref().map(rgb).transpose()?,
-            cursor_fg: self.cursor_fg.as_deref().map(rgb).transpose()?,
-            cursor_bg: self.cursor_bg.as_deref().map(rgb).transpose()?,
-            cursor_border: self.cursor_border.as_deref().map(rgb).transpose()?,
-            selection_fg: self.selection_fg.as_deref().map(rgb).transpose()?,
-            selection_bg: self.selection_bg.as_deref().map(rgb).transpose()?,
-            compose_cursor: self.compose_cursor.as_deref().map(rgb).transpose()?,
+            foreground: self.foreground.as_deref().map(parse_rgb).transpose()?,
+            background: self.background.as_deref().map(parse_rgb).transpose()?,
+            split: self.split.as_deref().map(parse_rgb).transpose()?,
+            cursor_fg: self.cursor_fg.as_deref().map(parse_rgb).transpose()?,
+            cursor_bg: self.cursor_bg.as_deref().map(parse_rgb).transpose()?,
+            cursor_border: self.cursor_border.as_deref().map(parse_rgb).transpose()?,
+            selection_fg: self.selection_fg.as_deref().map(parse_rgb).transpose()?,
+            selection_bg: self.selection_bg.as_deref().map(parse_rgb).transpose()?,
+            compose_cursor: self.compose_cursor.as_deref().map(parse_rgb).transpose()?,
             ..Default::default()
         };
         for (start, colors) in [(0, self.ansi), (8, self.brights)] {
             if let Some(colors) = colors {
                 for (i, color) in colors.into_iter().enumerate() {
-                    palette.ansi[start + i] = Some(rgb(&color)?);
+                    palette.ansi[start + i] = Some(parse_rgb(&color)?);
                 }
             }
         }
@@ -162,6 +171,8 @@ pub struct LaunchCommand {
 #[serde(tag = "kind", content = "value")]
 pub enum Action {
     ShowLauncher,
+    SpawnTab,
+    SpawnCommandInNewTab(LaunchCommand),
     SpawnWindow,
     SpawnCommandInNewWindow(LaunchCommand),
     Search,
@@ -173,6 +184,14 @@ pub enum Action {
     ScrollByPage(i16),
     ScrollByLine(i16),
     SendString(String),
+    SplitPane(Direction),
+    ActivatePaneDirection(Direction),
+    AdjustPaneSize(Direction, u16),
+    ActivateTabRelative(i32),
+    ActivateTab(#[serde(deserialize_with = "deserialize_tab_index")] isize),
+    CloseCurrentTab(bool),
+    ActivateKeyTable(KeyTableActivation),
+    PopKeyTable,
     CloseCurrentPane(bool),
     ReloadConfiguration,
     DisableDefaultAssignment,
@@ -184,6 +203,41 @@ pub enum Action {
     ResetFontSize,
     ToggleFullScreen,
     ToggleBackdrop,
+}
+
+fn deserialize_tab_index<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<isize, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum TabIndex {
+        Number(isize),
+        BigInt(String),
+    }
+    match TabIndex::deserialize(deserializer)? {
+        TabIndex::Number(value) => Ok(value),
+        TabIndex::BigInt(value) => value.parse().map_err(serde::de::Error::custom),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct KeyTableActivation {
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub one_shot: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -279,10 +333,26 @@ fn modifier_mask(mods: Modifiers) -> u8 {
 pub struct KeyMap {
     bindings: HashMap<Chord, Action>,
     leader: Option<(Vec<Chord>, std::time::Duration)>,
+    tables: HashMap<String, HashMap<Chord, Action>>,
 }
 impl KeyMap {
+    #[cfg(test)]
     pub fn new(bindings: Vec<Binding>, leader: Option<Leader>) -> Result<Self> {
+        Self::new_with_tables(bindings, leader, HashMap::new())
+    }
+
+    pub fn new_with_tables(
+        bindings: Vec<Binding>,
+        leader: Option<Leader>,
+        key_tables: HashMap<String, Vec<Binding>>,
+    ) -> Result<Self> {
         let mut map = HashMap::from([
+            ((u16::from(b'T'), 5), Action::SpawnTab),
+            ((VK_TAB, 4), Action::ActivateTabRelative(1)),
+            ((VK_TAB, 5), Action::ActivateTabRelative(-1)),
+            ((VK_PRIOR, 4), Action::ActivateTabRelative(-1)),
+            ((VK_NEXT, 4), Action::ActivateTabRelative(1)),
+            ((u16::from(b'W'), 5), Action::CloseCurrentTab(true)),
             ((u16::from(b'P'), 5), Action::ActivateCommandPalette),
             ((u16::from(b'X'), 5), Action::ActivateCopyMode),
             ((u16::from(b'F'), 5), Action::Search),
@@ -294,6 +364,13 @@ impl KeyMap {
             ((VK_NEXT, 1), Action::ScrollByPage(1)),
             ((u16::from(b'R'), 5), Action::ReloadConfiguration),
         ]);
+        for digit in b'1'..=b'8' {
+            map.insert(
+                (u16::from(digit), 5),
+                Action::ActivateTab(isize::from(digit - b'1')),
+            );
+        }
+        map.insert((u16::from(b'9'), 5), Action::ActivateTab(-1));
         for binding in bindings {
             let chords = key_chords(&binding.key, &binding.mods)?;
             for chord in chords {
@@ -302,6 +379,37 @@ impl KeyMap {
                 } else {
                     map.insert(chord, binding.action.clone());
                 }
+            }
+        }
+        let mut tables = HashMap::new();
+        for (name, bindings) in key_tables {
+            ensure!(!name.trim().is_empty(), "key table name cannot be empty");
+            let mut table = HashMap::new();
+            for binding in bindings {
+                for chord in key_chords(&binding.key, &binding.mods)? {
+                    ensure!(
+                        chord.1 & LEADER == 0,
+                        "key table bindings cannot require LEADER"
+                    );
+                    if matches!(binding.action, Action::DisableDefaultAssignment) {
+                        table.remove(&chord);
+                    } else {
+                        table.insert(chord, binding.action.clone());
+                    }
+                }
+            }
+            tables.insert(name, table);
+        }
+        for action in map
+            .values()
+            .chain(tables.values().flat_map(|table| table.values()))
+        {
+            if let Action::ActivateKeyTable(setting) = action {
+                ensure!(
+                    tables.contains_key(&setting.name),
+                    "unknown key table {:?}",
+                    setting.name
+                );
             }
         }
         let leader = leader
@@ -322,6 +430,7 @@ impl KeyMap {
         Ok(Self {
             bindings: map,
             leader,
+            tables,
         })
     }
 
@@ -337,6 +446,9 @@ impl KeyMap {
     }
     pub fn lookup(&self, vk: u16, mods: Modifiers) -> Option<&Action> {
         self.bindings.get(&(vk, modifier_mask(mods)))
+    }
+    pub fn table_lookup(&self, name: &str, vk: u16, mods: Modifiers) -> Option<&Action> {
+        self.tables.get(name)?.get(&(vk, modifier_mask(mods)))
     }
 
     pub fn shortcut(&self, action: &Action) -> Option<String> {
@@ -392,29 +504,17 @@ pub fn default_path() -> Option<PathBuf> {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".config")))?;
-    Some(base.join("laztty").join("laztty.lua"))
+    Some(base.join("laztty").join("laztty.ts"))
 }
 
-pub fn evaluate(path: &Path, source: &str, startup: bool) -> Result<Config> {
-    let lua = Lua::new();
-    let (module, apply): (Table, Function) = lua
-        .load(include_str!("api.lua"))
-        .set_name("laztty API")
-        .eval()?;
-    let dir = path.parent().unwrap_or(Path::new("."));
-    module.set("config_dir", dir.to_string_lossy().as_ref())?;
-    lua.register_module("laztty", module)?;
-    let package: Table = lua.globals().get("package")?;
-    package.set(
-        "path",
-        format!("{}/?.lua;{}/?/init.lua", dir.display(), dir.display()),
-    )?;
-    let data: Table = lua
-        .load(source.trim_start_matches('\u{feff}'))
-        .set_name(format!("@{}", path.display()))
-        .eval()?;
-    apply.call::<()>((data.clone(), startup))?;
-    let cfg: Config = lua.from_value(Value::Table(data))?;
+pub struct ConfigModule {
+    pub path: PathBuf,
+    pub source: String,
+}
+
+pub fn evaluate(path: &Path, source: &str, startup: bool) -> Result<(Config, Vec<ConfigModule>)> {
+    let (json, modules) = runtime::evaluate(path, source, startup)?;
+    let cfg: Config = serde_json::from_str(&json)?;
     if let Some(cols) = cfg.initial_cols {
         ensure!(
             (2..=32767).contains(&cols),
@@ -436,10 +536,22 @@ pub fn evaluate(path: &Path, source: &str, startup: bool) -> Result<Config> {
             "font_size must be positive and at most 256"
         );
     }
+    if let Some(factor) = cfg.font_zoom_factor {
+        ensure!(
+            (1.01..=2.).contains(&factor),
+            "font_zoom_factor must be between 1.01 and 2"
+        );
+    }
     if let Some(opacity) = cfg.window_background_opacity {
         ensure!(
             (0. ..=1.).contains(&opacity),
             "window_background_opacity must be between 0 and 1"
+        );
+    }
+    if let Some(opacity) = cfg.backdrop_toggle_opacity {
+        ensure!(
+            (0. ..=1.).contains(&opacity),
+            "backdrop_toggle_opacity must be between 0 and 1"
         );
     }
     if let Some(cmd) = &cfg.default_prog {
@@ -448,36 +560,252 @@ pub fn evaluate(path: &Path, source: &str, startup: bool) -> Result<Config> {
             "default_prog must include an executable"
         );
     }
-    for entry in cfg
-        .launch_menu
-        .iter()
-        .chain(cfg.keys.iter().filter_map(|binding| match &binding.action {
-            Action::SpawnCommandInNewWindow(command) => Some(command),
-            _ => None,
-        }))
-    {
+    for entry in cfg.launch_menu.iter().chain(
+        cfg.keys
+            .iter()
+            .chain(cfg.key_tables.values().flatten())
+            .filter_map(|binding| match &binding.action {
+                Action::SpawnCommandInNewWindow(command)
+                | Action::SpawnCommandInNewTab(command) => Some(command),
+                _ => None,
+            }),
+    ) {
         ensure!(
             entry.args.first().is_some_and(|s| !s.trim().is_empty()),
             "launch command must include an executable"
         );
     }
-    Ok(cfg)
+    Ok((cfg, modules))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn evaluate_profile(source: &str, startup: bool) -> Result<Config> {
+        evaluate(Path::new("test.ts"), source, startup).map(|(cfg, _)| cfg)
+    }
+
+    #[test]
+    fn new_tab_default_preserves_explicit_user_overrides() {
+        let chord = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            KeyMap::new(Vec::new(), None)
+                .unwrap()
+                .lookup(u16::from(b'T'), chord),
+            Some(Action::SpawnTab)
+        ));
+        let cfg = evaluate_profile(
+            "import { laztty } from 'laztty'; laztty.keymap.set('<C-S-t>', laztty.action.ShowLauncher());",
+            false,
+        ).unwrap();
+        assert!(matches!(
+            KeyMap::new(cfg.keys, cfg.leader)
+                .unwrap()
+                .lookup(u16::from(b'T'), chord),
+            Some(Action::ShowLauncher)
+        ));
+    }
+
+    #[test]
+    fn wezterm_tab_number_and_page_defaults_preserve_overrides_and_scrollback() {
+        let keys = KeyMap::new(Vec::new(), None).unwrap();
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let shifted = Modifiers {
+            shift: true,
+            ..ctrl
+        };
+        for digit in b'1'..=b'8' {
+            assert!(matches!(keys.lookup(u16::from(digit), shifted),
+                Some(Action::ActivateTab(index)) if *index == isize::from(digit - b'1')));
+        }
+        assert!(matches!(
+            keys.lookup(u16::from(b'9'), shifted),
+            Some(Action::ActivateTab(-1))
+        ));
+        assert!(keys.lookup(u16::from(b'1'), ctrl).is_none());
+        for (vk, direction) in [(VK_PRIOR, -1), (VK_NEXT, 1)] {
+            assert!(
+                matches!(keys.lookup(vk, ctrl), Some(Action::ActivateTabRelative(found)) if *found == direction)
+            );
+            assert!(
+                matches!(keys.lookup(vk, Modifiers {shift:true,..Default::default()}), Some(Action::ScrollByPage(found)) if i32::from(*found) == direction)
+            );
+            assert!(keys.lookup(vk, shifted).is_none()); // WezTerm assigns tab reordering here.
+        }
+        assert!(matches!(
+            keys.lookup(u16::from(b'T'), shifted),
+            Some(Action::SpawnTab)
+        ));
+        let cfg = evaluate_profile(
+            r#"import { laztty } from 'laztty';
+          const { keymap, action } = laztty;
+          keymap.set('<C-S-1>', action.SendString('custom'));
+          keymap.set('<C-S-9>', action.DisableDefaultAssignment());
+          keymap.set('<C-PageUp>', action.ActivateTab(-2));
+        "#,
+            false,
+        )
+        .unwrap();
+        let keys = KeyMap::new(cfg.keys, cfg.leader).unwrap();
+        assert!(
+            matches!(keys.lookup(u16::from(b'1'),shifted),Some(Action::SendString(value)) if value == "custom")
+        );
+        assert!(keys.lookup(u16::from(b'9'), shifted).is_none());
+        assert!(matches!(
+            keys.lookup(VK_PRIOR, ctrl),
+            Some(Action::ActivateTab(-2))
+        ));
+    }
+
+    #[test]
+    fn typescript_tab_index_accepts_signed_integers_and_rejects_invalid_numbers() {
+        let minimum = format!("{}n", isize::MIN);
+        for (index, expected) in [
+            ("-1", -1),
+            ("-2", -2),
+            ("0", 0),
+            ("8", 8),
+            (&minimum, isize::MIN),
+        ] {
+            let source = format!(
+                "import {{ laztty }} from 'laztty'; laztty.keymap.set('F8', laztty.action.ActivateTab({index}));"
+            );
+            let cfg = evaluate_profile(&source, false).unwrap();
+            assert!(matches!(cfg.keys[0].action, Action::ActivateTab(value) if value == expected));
+        }
+        for invalid in ["1.5", "'1'", "NaN", "Infinity"] {
+            let source = format!(
+                "import {{ laztty }} from 'laztty'; laztty.keymap.set('F8', laztty.action.ActivateTab({invalid}));"
+            );
+            let error = evaluate_profile(&source, false).err().unwrap();
+            assert!(format!("{error:#}").contains("integer or bigint tab index"));
+        }
+    }
+
+    #[test]
+    fn bundled_profile_preserves_personal_leader_and_resize_actions() {
+        let (cfg, _) = evaluate(
+            Path::new("examples/laztty.ts"),
+            include_str!("../../../examples/laztty.ts"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(cfg.font.as_deref(), Some("UDEV Gothic 35NFLG"));
+        assert_eq!(cfg.font_size, Some(11.));
+        assert_eq!(
+            cfg.colors.palette().unwrap().split,
+            Some(Rgb {
+                r: 0x7b,
+                g: 0x84,
+                b: 0x96
+            })
+        );
+        let keys = KeyMap::new_with_tables(cfg.keys, cfg.leader, cfg.key_tables).unwrap();
+        let plain = Modifiers::default();
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..plain
+        };
+        let shifted_ctrl = Modifiers {
+            shift: true,
+            ..ctrl
+        };
+        assert_eq!(
+            keys.leader_timeout(u16::from(b'Q'), ctrl),
+            Some(std::time::Duration::from_millis(1000))
+        );
+        assert!(matches!(
+            keys.lookup(u16::from(b'T'), shifted_ctrl),
+            Some(Action::SpawnTab)
+        ));
+        for (key, direction) in [
+            (b'H', Direction::Left),
+            (b'J', Direction::Down),
+            (b'K', Direction::Up),
+            (b'L', Direction::Right),
+        ] {
+            assert!(
+                matches!(keys.with_leader(u16::from(key), plain), Some(Action::SplitPane(found)) if *found == direction)
+            );
+            assert!(
+                matches!(keys.lookup(u16::from(key), Modifiers { alt: true, ..plain }), Some(Action::ActivatePaneDirection(found)) if *found == direction)
+            );
+            assert!(
+                matches!(keys.table_lookup("resize_mode", u16::from(key), plain), Some(Action::AdjustPaneSize(found, 1)) if *found == direction)
+            );
+        }
+        assert!(
+            matches!(keys.with_leader(u16::from(b'S'), plain), Some(Action::ActivateKeyTable(setting)) if setting.name == "resize_mode" && !setting.one_shot)
+        );
+        for key in [VK_ESCAPE, VK_RETURN] {
+            assert!(matches!(
+                keys.table_lookup("resize_mode", key, plain),
+                Some(Action::PopKeyTable)
+            ));
+        }
+    }
+
+    #[test]
+    fn tab_commands_and_key_table_defaults_deserialize_and_validate() {
+        let source = r#"import { laztty } from 'laztty';
+          const { keymap, action } = laztty;
+          keymap.set('t', action.SpawnCommandInNewTab({ args: ['nu'], cwd: 'C:/work' }));
+          keymap.set('n', action.ActivateTabRelative(-1));
+          keymap.set('2', action.ActivateTab(1));
+          keymap.set('w', action.CloseCurrentTab({ confirm: false }));
+          keymap.set('s', action.ActivateKeyTable({ name: 'once' }));
+          keymap.set('<Esc>', action.PopKeyTable(), { table: 'once' });
+        "#;
+        let cfg = evaluate_profile(source, false).unwrap();
+        let keys = KeyMap::new_with_tables(cfg.keys, cfg.leader, cfg.key_tables).unwrap();
+        let plain = Modifiers::default();
+        assert!(
+            matches!(keys.lookup(u16::from(b'T'), plain), Some(Action::SpawnCommandInNewTab(command)) if command.args == ["nu"] && command.cwd.as_deref() == Some(Path::new("C:/work")))
+        );
+        assert!(matches!(
+            keys.lookup(u16::from(b'N'), plain),
+            Some(Action::ActivateTabRelative(-1))
+        ));
+        assert!(matches!(
+            keys.lookup(u16::from(b'2'), plain),
+            Some(Action::ActivateTab(1))
+        ));
+        assert!(matches!(
+            keys.lookup(u16::from(b'W'), plain),
+            Some(Action::CloseCurrentTab(false))
+        ));
+        assert!(
+            matches!(keys.lookup(u16::from(b'S'), plain), Some(Action::ActivateKeyTable(setting)) if setting.one_shot)
+        );
+        let unknown = evaluate_profile(
+            "import { laztty } from 'laztty'; laztty.keymap.set('s', laztty.action.ActivateKeyTable({ name: 'missing' }));",
+            false,
+        ).unwrap();
+        assert!(KeyMap::new_with_tables(unknown.keys, unknown.leader, unknown.key_tables).is_err());
+        assert!(evaluate_profile(
+            "import { laztty } from 'laztty'; laztty.keymap.set('t', laztty.action.SpawnCommandInNewTab({ args: [] }), { table: 'launch' });",
+            false,
+        ).is_err());
+    }
+
     #[test]
     fn runs_startup_and_reload_hooks_and_applies_actions() {
-        let lua = r##"
-local l=require 'laztty'
-l.on('config-loaded',function(c) c.font_size=14 end)
-l.on('gui-startup',function(c) c.font_size=c.font_size+1 end)
-return {colors={background='#123456'},keys={{key='F8',action=l.action.SendString('hello')}}}
+        let source = r##"
+import { laztty } from 'laztty';
+laztty.on('config-loaded', (opt) => { opt.font_size = 14; });
+laztty.on('gui-startup', (opt) => { opt.font_size = opt.font_size! + 1; });
+laztty.opt.colors = { background: '#123456' };
+laztty.keymap.set('F8', laztty.action.SendString('hello'));
 "##;
-        let path = Path::new("test.lua");
-        let cfg = evaluate(path, lua, true).unwrap();
+        let cfg = evaluate_profile(source, true).unwrap();
         assert_eq!(cfg.font_size, Some(15.));
         assert_eq!(
             cfg.colors.palette().unwrap().background,
@@ -490,7 +818,50 @@ return {colors={background='#123456'},keys={{key='F8',action=l.action.SendString
         assert!(
             matches!(KeyMap::new(cfg.keys, cfg.leader).unwrap().lookup(VK_F8,Modifiers::default()),Some(Action::SendString(text)) if text=="hello")
         );
-        assert_eq!(evaluate(path, lua, false).unwrap().font_size, Some(14.));
+        assert_eq!(
+            evaluate_profile(source, false).unwrap().font_size,
+            Some(14.)
+        );
+    }
+
+    #[test]
+    fn executes_typescript_modules_with_current_contents() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path().join("laztty.ts");
+        let helpers = directory.path().join("helpers");
+        std::fs::create_dir(&helpers).unwrap();
+        std::fs::write(
+            helpers.join("font.ts"),
+            "export { Size } from '../size.ts';",
+        )
+        .unwrap();
+        let size = directory.path().join("size.ts");
+        let source = "import { laztty } from 'laztty'; import { Size } from './helpers/font.ts'; laztty.opt.font_size = Size.Body;";
+        for value in [14, 16] {
+            std::fs::write(&size, format!("export enum Size {{ Body = {value} }}")).unwrap();
+            let (config, modules) = evaluate(&profile, source, value == 14).unwrap();
+            assert_eq!(config.font_size, Some(value as f32));
+            assert_eq!(modules.len(), 2);
+            assert!(modules.iter().any(|module| module.path == size));
+        }
+    }
+
+    #[test]
+    fn reports_typescript_errors_and_bounds_execution() {
+        let syntax = evaluate_profile("const broken: number = ;", false)
+            .err()
+            .unwrap();
+        assert!(syntax.to_string().contains("test.ts:1:"));
+        let loop_error = evaluate_profile("while (true) {}", false).err().unwrap();
+        assert!(loop_error.to_string().contains("timed out"));
+        assert!(
+            evaluate_profile(
+                "import { finishConfig } from 'laztty'; finishConfig(false);",
+                false
+            )
+            .is_err()
+        );
+        assert!(evaluate_profile("import 'node:fs';", false).is_err());
     }
 
     #[test]

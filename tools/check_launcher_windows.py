@@ -55,15 +55,16 @@ def check(host, binary, directory, out):
             str(directory),
         ]
     else:
-        profile = (ROOT / "examples/laztty.lua").read_text(encoding="utf-8")
-        profile = profile.replace(
-            "return config",
-            """config.default_prog = {'nu','--no-history'}
-config.launch_menu = {{label='Command Prompt', args={'cmd.exe','/d'}}}
-return config""",
+        profile = (ROOT / "examples/laztty.ts").read_text(encoding="utf-8")
+        config = directory / "test.ts"
+        config.write_text(
+            profile + """
+opt.default_prog = ['nu', '--no-history']
+keymap.set('<F8>', action.ShowLauncher())
+opt.launch_menu = [{ label: 'Command Prompt', args: ['cmd.exe', '/d'] }]
+""", encoding="utf-8",
         )
-        (directory / "test.lua").write_text(profile, encoding="utf-8")
-        args = [binary, "--config-file", "test.lua"]
+        args = [binary, "--config-file", str(config)]
     previous = user.GetForegroundWindow()
     proc = subprocess.Popen(
         [*args, "--", nu, "--no-history", "-e", "source setup.nu"], cwd=directory
@@ -77,7 +78,10 @@ return config""",
         type_keys(hwnd, "source parent.nu")
 
         def launcher():
-            chord(hwnd, 0x11, 0x10, ord("T"))
+            if host == "wezterm":
+                chord(hwnd, 0x11, 0x10, ord("T"))
+            else:
+                chord(hwnd, 0x77)  # F8 in this fixture's launch-menu configuration.
             time.sleep(0.35)
 
         launcher()
@@ -117,7 +121,7 @@ return config""",
         )
         assert location.resolve() == folder.resolve()
         if host == "laztty":
-            chord(child, 0x11, 0x10, ord("T"))
+            chord(child, 0x77)
             time.sleep(0.2)
             type_keys(child, "1")
             grand, grand_pid = wait_until(

@@ -1,23 +1,49 @@
 use laztty_core::{Cell, Frame, Rgb, TerminalSession};
-use std::path::Path;
+use serde::{Deserialize, Deserializer, de};
+use std::{num::NonZeroU16, path::Path};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-const BASE: Rgb = Rgb {
-    r: 24,
-    g: 24,
-    b: 37,
-};
-const SURFACE: Rgb = Rgb {
-    r: 49,
-    g: 50,
-    b: 68,
-};
-const BLUE: Rgb = Rgb {
-    r: 137,
-    g: 180,
-    b: 250,
-};
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct StatusLineOptions {
+    #[serde(deserialize_with = "deserialize_color")]
+    pub background: Rgb,
+    #[serde(deserialize_with = "deserialize_color")]
+    pub surface: Rgb,
+    #[serde(deserialize_with = "deserialize_color")]
+    pub accent: Rgb,
+    pub tab_max_width: NonZeroU16,
+    pub directory_max_width: NonZeroU16,
+}
+
+impl Default for StatusLineOptions {
+    fn default() -> Self {
+        Self {
+            background: Rgb {
+                r: 24,
+                g: 24,
+                b: 37,
+            },
+            surface: Rgb {
+                r: 49,
+                g: 50,
+                b: 68,
+            },
+            accent: Rgb {
+                r: 137,
+                g: 180,
+                b: 250,
+            },
+            tab_max_width: NonZeroU16::new(24).unwrap(),
+            directory_max_width: NonZeroU16::new(10).unwrap(),
+        }
+    }
+}
+
+fn deserialize_color<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Rgb, D::Error> {
+    crate::config::parse_rgb(&String::deserialize(deserializer)?).map_err(de::Error::custom)
+}
 
 #[derive(PartialEq, Eq)]
 struct Labels {
@@ -25,19 +51,31 @@ struct Labels {
     mode: &'static str,
     directory: String,
     program: String,
+    tabs: Vec<TabLabel>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct TabLabel {
+    pub index: usize,
+    pub active: bool,
+    pub directory: String,
+    pub program: String,
 }
 
 pub struct StatusLine {
+    options: StatusLineOptions,
     launch_directory: String,
     launch_program: String,
     program: String,
     alternate_screen: Option<bool>,
     labels: Option<Labels>,
+    tab_ranges: Vec<(std::ops::Range<u16>, usize)>,
 }
 
 impl StatusLine {
-    pub fn new(program: &str, cwd: &Path) -> Self {
+    pub fn new(program: &str, cwd: &Path, options: StatusLineOptions) -> Self {
         Self {
+            options,
             launch_directory: cwd.to_string_lossy().into_owned(),
             program: String::new(),
             launch_program: Path::new(program)
@@ -47,6 +85,14 @@ impl StatusLine {
                 .to_ascii_lowercase(),
             alternate_screen: None,
             labels: None,
+            tab_ranges: Vec::new(),
+        }
+    }
+
+    pub fn set_options(&mut self, options: StatusLineOptions) {
+        if self.options != options {
+            self.options = options;
+            self.labels = None;
         }
     }
 
@@ -56,6 +102,8 @@ impl StatusLine {
         session: &TerminalSession,
         frame: &Frame,
         mode: &'static str,
+        cols: u16,
+        tabs: &[TabLabel],
     ) {
         let alternate = frame.modes.alternate_screen;
         if self.alternate_screen != Some(alternate) {
@@ -82,19 +130,32 @@ impl StatusLine {
             .next()
             .unwrap_or("");
         let labels = Labels {
-            cols: frame.cols,
+            cols,
             mode,
             directory: if name.is_empty() {
                 "/".into()
             } else {
-                shorten(name, 10)
+                shorten(name, usize::from(self.options.directory_max_width.get()))
             },
             program: program.to_ascii_lowercase(),
+            tabs: tabs.to_vec(),
         };
+        self.update_labels(cells, labels);
+    }
+
+    fn update_labels(&mut self, cells: &mut Vec<Cell>, labels: Labels) {
         if cells.is_empty() || self.labels.as_ref() != Some(&labels) {
-            *cells = labels.cells();
+            let (row, ranges) = labels.cells(self.options);
+            *cells = row;
+            self.tab_ranges = ranges;
             self.labels = Some(labels);
         }
+    }
+
+    pub fn tab_at(&self, col: u16) -> Option<usize> {
+        self.tab_ranges
+            .iter()
+            .find_map(|(range, index)| range.contains(&col).then_some(*index))
     }
 }
 
@@ -150,11 +211,14 @@ impl Row {
 }
 
 impl Labels {
-    fn cells(&self) -> Vec<Cell> {
+    fn cells(&self, options: StatusLineOptions) -> (Vec<Cell>, Vec<(std::ops::Range<u16>, usize)>) {
+        let base = options.background;
+        let surface = options.surface;
+        let accent = options.accent;
         let blank = Cell {
             text: String::new(),
-            fg: BLUE,
-            bg: BASE,
+            fg: accent,
+            bg: base,
             default_background: false,
             bold: false,
             italic: false,
@@ -164,31 +228,33 @@ impl Labels {
             wide_spacer: false,
         };
         let cols = usize::from(self.cols);
+        if cols == 0 {
+            return (Vec::new(), Vec::new());
+        }
         let mut row = Row {
             cells: vec![blank; cols],
             pos: 0,
         };
-        let accent = if self.mode == "SEARCH" {
+        let mode_accent = if self.mode == "SEARCH" {
             Rgb {
                 r: 166,
                 g: 227,
                 b: 161,
             }
         } else {
-            BLUE
+            accent
         };
-        row.push(&format!(" {} ", self.mode), BASE, accent, true);
-        row.push("", accent, SURFACE, false);
+        row.push(&format!(" {} ", self.mode), base, mode_accent, true);
+        row.push("", mode_accent, surface, false);
         if cols >= 46 {
-            row.push(" ", BLUE, SURFACE, false);
-            row.glyph("", 2, BLUE, SURFACE, false);
-            row.push("default ", BLUE, SURFACE, false);
-            row.push("", SURFACE, BASE, false);
-            row.push(" ", BLUE, BASE, false);
-            row.push("", SURFACE, BASE, false);
+            row.push(" ", accent, surface, false);
+            row.glyph("", 2, accent, surface, false);
+            row.push("default ", accent, surface, false);
+            row.push("", surface, base, false);
+            row.push(" ", accent, base, false);
+            row.push("", surface, base, false);
         }
-        row.push(" 1  ", BLUE, SURFACE, false);
-        let (icon, color) = match self.program.as_str() {
+        let icon = |program: &str| match program.trim_end_matches(".exe") {
             "nvim" => (
                 "",
                 Rgb {
@@ -205,18 +271,166 @@ impl Labels {
                     b: 104,
                 },
             ),
-            _ => ("", BLUE),
+            _ => ("", accent),
         };
-        row.glyph(icon, 2, color, SURFACE, false);
-        row.push(&format!(" {} ", self.directory), BLUE, SURFACE, false);
-        row.push("", SURFACE, BASE, false);
+        let mut tabs = self.tabs.clone();
+        if tabs.is_empty() {
+            tabs.push(TabLabel {
+                index: 0,
+                active: true,
+                directory: self.directory.clone(),
+                program: self.program.clone(),
+            });
+        }
+        for tab in tabs.iter_mut().filter(|tab| tab.active) {
+            tab.directory.clone_from(&self.directory);
+            tab.program.clone_from(&self.program);
+        }
+        let available = cols.saturating_sub(row.pos + 10);
+        let count = (available / 6).max(1).min(tabs.len());
+        let active = tabs.iter().position(|tab| tab.active).unwrap_or(0);
+        let first = active.saturating_sub(count - 1).min(tabs.len() - count);
+        let mut ranges = Vec::new();
+        for tab in &tabs[first..first + count] {
+            let width = (available / count).min(usize::from(options.tab_max_width.get()));
+            if width == 0 {
+                break;
+            }
+            let start = row.pos;
+            let mut blank = row.cells[0].clone();
+            blank.bg = if tab.active { surface } else { base };
+            let mut label = Row {
+                cells: vec![blank.clone(); width - 1],
+                pos: 0,
+            };
+            let foreground = if tab.active { accent } else { accent * 0.75 };
+            let background = blank.bg;
+            label.push(
+                &format!(" {} ", tab.index + 1),
+                foreground,
+                background,
+                tab.active,
+            );
+            let (glyph, color) = icon(&tab.program);
+            label.glyph(glyph, 2, color, background, false);
+            let directory = tab
+                .directory
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or("");
+            let limit = width.saturating_sub(label.pos + 2);
+            label.push(
+                &format!(" {} ", shorten(directory, limit)),
+                foreground,
+                background,
+                false,
+            );
+            if tabs.len() == 1 {
+                label.cells.truncate((label.pos + 1).min(label.cells.len()));
+            }
+            blank.text = "".into();
+            blank.fg = background;
+            blank.bg = base;
+            label.cells.push(blank);
+            let width = label.cells.len();
+            row.cells[start..start + width].clone_from_slice(&label.cells);
+            row.pos += width;
+            if tabs.len() > 1 {
+                ranges.push((start as u16..row.pos as u16, tab.index));
+            }
+        }
         if cols >= row.pos + 10 {
             row.pos = cols - 10;
-            row.push("", BLUE, BASE, false);
-            row.push(" ", BASE, BLUE, true);
-            row.glyph("󰍹", 2, BASE, BLUE, true);
-            row.push("local ", BASE, BLUE, true);
+            row.push("", accent, base, false);
+            row.push(" ", base, accent, true);
+            row.glyph("󰍹", 2, base, accent, true);
+            row.push("local ", base, accent, true);
         }
-        row.cells
+        (row.cells, ranges)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn footer_keeps_the_active_tab_visible_and_hit_ranges_exclude_readouts() {
+        let mut labels = Labels {
+            cols: 55,
+            mode: "NORMAL",
+            directory: "active".into(),
+            program: "nu".into(),
+            tabs: (0..10)
+                .map(|index| TabLabel {
+                    index,
+                    active: index == 9,
+                    directory: format!("project-{index}"),
+                    program: "nu".into(),
+                })
+                .collect(),
+        };
+        let options = StatusLineOptions::default();
+        let (cells, ranges) = labels.cells(options);
+        assert_eq!(cells.len(), 55);
+        assert_eq!(ranges.last().map(|(_, index)| *index), Some(9));
+        let mut line = StatusLine::new("nu", Path::new("."), options);
+        line.tab_ranges = ranges;
+        assert_eq!(line.tab_at(0), None);
+        assert_eq!(line.tab_at(54), None);
+        for (range, index) in &line.tab_ranges {
+            assert_eq!(line.tab_at(range.start), Some(*index));
+            assert_eq!(line.tab_at(range.end - 1), Some(*index));
+            let last = &cells[usize::from(range.end - 1)];
+            assert_eq!(last.text, "");
+            assert!(!last.wide_spacer && !last.wide);
+        }
+        labels.tabs.retain(|tab| tab.active);
+        assert!(
+            labels.cells(options).1.is_empty(),
+            "the whole single-tab footer can drag the window"
+        );
+    }
+
+    #[test]
+    fn changing_options_refreshes_cached_colors_and_hit_ranges() {
+        let labels = || Labels {
+            cols: 100,
+            mode: "NORMAL",
+            directory: "active".into(),
+            program: "nu".into(),
+            tabs: (0..2)
+                .map(|index| TabLabel {
+                    index,
+                    active: index == 0,
+                    directory: format!("project-{index}"),
+                    program: "nu".into(),
+                })
+                .collect(),
+        };
+        let defaults = StatusLineOptions::default();
+        let mut line = StatusLine::new("nu", Path::new("."), defaults);
+        let mut cells = Vec::new();
+        line.update_labels(&mut cells, labels());
+        assert_eq!(line.tab_ranges[0].0.len(), 24);
+
+        let options = StatusLineOptions {
+            background: Rgb { r: 1, g: 2, b: 3 },
+            surface: Rgb { r: 4, g: 5, b: 6 },
+            accent: Rgb { r: 7, g: 8, b: 9 },
+            tab_max_width: NonZeroU16::new(12).unwrap(),
+            ..defaults
+        };
+        line.set_options(options);
+        line.update_labels(&mut cells, labels());
+        let (active, _) = &line.tab_ranges[0];
+        assert_eq!(active.len(), 12);
+        let cell = &cells[usize::from(active.start)];
+        assert_eq!((cell.fg, cell.bg), (options.accent, options.surface));
+        assert_eq!(line.tab_at(active.end), Some(1));
+        let outside_tabs = line.tab_ranges[1].0.end;
+        assert_eq!(line.tab_at(outside_tabs), None);
+        assert_eq!(cells[usize::from(outside_tabs)].bg, options.background);
     }
 }

@@ -108,8 +108,12 @@ impl Resources {
             };
             // Surface errors must reach the host's recovery path, rather than
             // wgpu's default uncaptured-error panic on the window thread.
-            *on_error.lock().unwrap_or_else(|error| error.into_inner()) =
-                Some((code, format!("wgpu DX12: {error}")));
+            // A failed shader also invalidates dependent pipelines. Keep the
+            // originating diagnostic until the host has had a chance to read it.
+            on_error
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get_or_insert_with(|| (code, format!("wgpu DX12: {error}")));
         }));
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,

@@ -75,6 +75,7 @@ impl EventListener for Events {
 struct Screen {
     revision: u64,
     last_search: (String, MatchType),
+    copy_state: copy_mode::CopyState,
     cursor_foreground: Option<Rgb>,
     cursor_border: Option<Rgb>,
     configured_colors: alacritty_terminal::term::color::Colors,
@@ -93,6 +94,7 @@ impl Screen {
         Self {
             revision: 0,
             last_search: Default::default(),
+            copy_state: Default::default(),
             cursor_foreground: None,
             cursor_border: None,
             term: Term::new(config, &size, events.clone()),
@@ -331,8 +333,13 @@ impl TerminalSession {
     }
 
     pub fn snapshot(&self) -> Frame {
-        self.shared.pending.store(false, Ordering::Release);
+        self.acknowledge_redraw();
         self.shared.screen.lock().unwrap().frame()
+    }
+
+    /// Allow the next notification even when a hidden pane wasn't drawn.
+    pub fn acknowledge_redraw(&self) {
+        self.shared.pending.store(false, Ordering::Release);
     }
 
     /// Limit notifications during continuous PTY output to the host display's refresh rate.

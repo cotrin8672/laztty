@@ -3,9 +3,13 @@
 
 #[cfg(test)]
 mod audit;
-mod glyph_mask;
 mod gpu_surface;
 mod grid;
+#[cfg(test)]
+mod ligature_gpu;
+mod ligatures;
+#[cfg(test)]
+mod native_text;
 mod sugar_grid;
 mod sugar_text;
 mod text;
@@ -13,8 +17,8 @@ mod text;
 mod trial;
 
 use gpu_surface::GpuSurface;
-use laztty_core::{Cell, Frame};
-use sugar_grid::{GridCursor, GridPlacement, SugarGrid};
+use laztty_core::{Cell, Cursor, Frame, Rgb};
+use sugar_grid::{GridCursor, GridCursors, GridPlacement, SugarGrid};
 use sugar_text::GlyphRasterizer;
 use windows::{
     Win32::{
@@ -24,6 +28,14 @@ use windows::{
     },
     core::Result,
 };
+
+/// Body-grid focus metadata; footer rendering remains independent.
+pub struct PaneFocus {
+    /// Active cell rectangle: x, y, width, height.
+    pub active: [u16; 4],
+    /// Sorted row-major cell indices whose divider colors remain unchanged.
+    pub dividers: Vec<usize>,
+}
 
 pub struct Renderer {
     body: SugarGrid,
@@ -36,6 +48,7 @@ pub struct Renderer {
     opacity: f32,
     status_line: Option<Vec<Cell>>,
     fullscreen_layout: bool,
+    pane_focus: Option<PaneFocus>,
     #[cfg(test)]
     last_texture: Option<wgpu::Texture>,
 }
@@ -72,12 +85,17 @@ impl Renderer {
             opacity: opacity.clamp(0., 1.),
             status_line: None,
             fullscreen_layout: false,
+            pane_focus: None,
             #[cfg(test)]
             last_texture: None,
         })
     }
     pub fn cell_size(&self) -> (u32, u32) {
         self.glyphs.cell_size()
+    }
+
+    pub fn set_pane_focus(&mut self, focus: Option<PaneFocus>) {
+        self.pane_focus = focus;
     }
 
     pub fn show_status_line(&mut self, visible: bool) {
@@ -191,10 +209,20 @@ impl Renderer {
     }
 
     pub fn paint_with_cursor_focus(&mut self, frame: &Frame, focused: bool) -> Result<()> {
-        match self.present_frame(frame, focused) {
+        self.paint_with_inactive_cursors(frame, focused, &[])
+    }
+
+    /// Inactive pane cursors are steady outlines in the same cell grid and GPU batch.
+    pub fn paint_with_inactive_cursors(
+        &mut self,
+        frame: &Frame,
+        focused: bool,
+        inactive: &[(Cursor, Rgb)],
+    ) -> Result<()> {
+        match self.present_frame(frame, focused, inactive) {
             Err(err) if Self::device_lost(&err) => {
                 self.rebuild()?;
-                self.present_frame(frame, focused)
+                self.present_frame(frame, focused, inactive)
             }
             result => result,
         }
@@ -208,12 +236,6 @@ impl Renderer {
     }
 
     fn rebuild(&mut self) -> Result<()> {
-        self.glyphs = GlyphRasterizer::new(
-            self.glyphs.font.dpi,
-            self.font_family.as_deref(),
-            self.font_points,
-            self.glyphs.font.synthetic_bold,
-        )?;
         self.surface.rebuild()?;
         self.body = SugarGrid::new(
             &self.surface.device,
@@ -226,16 +248,32 @@ impl Renderer {
         Ok(())
     }
 
-    fn present_frame(&mut self, frame: &Frame, focused: bool) -> Result<()> {
+    fn present_frame(
+        &mut self,
+        frame: &Frame,
+        focused: bool,
+        inactive: &[(Cursor, Rgb)],
+    ) -> Result<()> {
         let Some(output) = self.surface.acquire()? else {
             return Ok(());
         };
         let view = output.texture.create_view(&Default::default());
-        self.render_to(frame, focused, &view)?;
+        self.render_with_cursors(frame, focused, &view, inactive)?;
         self.surface.present(output)
     }
 
+    #[cfg(test)]
     fn render_to(&mut self, frame: &Frame, focused: bool, view: &wgpu::TextureView) -> Result<()> {
+        self.render_with_cursors(frame, focused, view, &[])
+    }
+
+    fn render_with_cursors(
+        &mut self,
+        frame: &Frame,
+        focused: bool,
+        view: &wgpu::TextureView,
+        inactive: &[(Cursor, Rgb)],
+    ) -> Result<()> {
         let origin_y = self.content_top();
         let cursor = frame.cursor.as_ref().map(|cursor| GridCursor {
             cursor: *cursor,
@@ -253,7 +291,16 @@ impl Renderer {
                 viewport: self.size,
                 origin: (0, origin_y),
             },
-            cursor,
+            GridCursors {
+                active: cursor,
+                inactive,
+                caret: frame.input_position,
+                selection: &frame.selection,
+                pane: self.pane_focus.as_ref().map(|focus| sugar_grid::GridPane {
+                    focus,
+                    opacity: self.opacity,
+                }),
+            },
         )?;
         let (cw, ch) = self.cell_size();
         if let Some(row) = self.status_line.as_mut().filter(|row| !row.is_empty()) {
@@ -287,7 +334,7 @@ impl Renderer {
                     viewport: self.size,
                     origin: (0, self.size.1.saturating_sub(ch)),
                 },
-                None,
+                GridCursors::default(),
             );
             row.truncate(original_len);
             result?;

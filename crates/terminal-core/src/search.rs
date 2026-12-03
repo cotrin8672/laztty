@@ -5,7 +5,7 @@ use alacritty_terminal::{
     term::cell::{Cell, Flags, LineLength},
 };
 use regex::{Regex, RegexBuilder};
-use std::{ops::RangeInclusive, sync::atomic::Ordering};
+use std::ops::RangeInclusive;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum MatchType {
@@ -263,7 +263,7 @@ impl TerminalSession {
     }
 
     pub fn search_snapshot(&self, search: &mut HistorySearch) -> Frame {
-        self.shared.pending.store(false, Ordering::Release);
+        self.acknowledge_redraw();
         let mut screen = self.shared.screen.lock().unwrap();
         search.refresh(&screen);
         if std::mem::take(&mut search.reveal) {

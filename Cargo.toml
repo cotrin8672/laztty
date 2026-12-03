@@ -10,3 +10,8 @@ publish = false
 
 [profile.dev.package."*"]
 debug = false
+
+[patch.crates-io]
+# Swash 0.2.10 can shrink disconnected contours under synthetic bold.
+# Upstream fix: https://github.com/dfrg/swash/pull/135
+swash = { git = "https://github.com/dfrg/swash", rev = "9e63b8c07b242fbca66bc4564a6112b99d5f3a20" }

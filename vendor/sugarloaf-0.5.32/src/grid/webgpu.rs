@@ -184,6 +184,7 @@ pub struct WgpuGridRenderer {
     bg_bind_group_layout: wgpu::BindGroupLayout,
     bg_bind_group: wgpu::BindGroup,
     bg_pipeline: wgpu::RenderPipeline,
+    bg_replace_pipeline: wgpu::RenderPipeline,
 
     // text pipeline. The bind-group-layout fields are retained for
     // Phase 2 (recreating the atlas bind group when we grow/rotate
@@ -261,7 +262,9 @@ impl WgpuGridRenderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/grid.wgsl").into()),
         });
 
-        let bg_pipeline = build_bg_pipeline(&device, format, &bg_bind_group_layout, &shader);
+        let bg_pipeline = build_bg_pipeline(&device, format, &bg_bind_group_layout, &shader, false);
+        let bg_replace_pipeline =
+            build_bg_pipeline(&device, format, &bg_bind_group_layout, &shader, true);
         let text_pipeline = build_text_pipeline(
             &device,
             format,
@@ -288,6 +291,7 @@ impl WgpuGridRenderer {
             bg_bind_group_layout,
             bg_bind_group,
             bg_pipeline,
+            bg_replace_pipeline,
             text_uniform_bgl,
             text_uniform_bg,
             text_atlas_bgl,
@@ -466,7 +470,11 @@ impl WgpuGridRenderer {
             self.bg_dirty = false;
         }
 
-        render_pass.set_pipeline(&self.bg_pipeline);
+        render_pass.set_pipeline(if uniforms.flags & GridUniforms::FLAG_PANE_EFFECT != 0 {
+            &self.bg_replace_pipeline
+        } else {
+            &self.bg_pipeline
+        });
         render_pass.set_bind_group(0, &self.bg_bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
@@ -703,6 +711,7 @@ fn build_bg_pipeline(
     color_format: wgpu::TextureFormat,
     bg_bgl: &wgpu::BindGroupLayout,
     shader: &wgpu::ShaderModule,
+    replace: bool,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("grid.bg_pl"),
@@ -724,7 +733,7 @@ fn build_bg_pipeline(
             entry_point: Some("grid_bg_fragment"),
             targets: &[Some(wgpu::ColorTargetState {
                 format: color_format,
-                blend: Some(premultiplied_blend()),
+                blend: (!replace).then(premultiplied_blend),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
             compilation_options: Default::default(),

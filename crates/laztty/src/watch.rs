@@ -1,104 +1,193 @@
-use anyhow::{Context, Result};
+use crate::config::ConfigModule;
+use anyhow::{Context, Result, ensure};
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
 use std::{
-    os::windows::ffi::OsStrExt,
-    path::Path,
-    ptr::null,
-    thread::{self, JoinHandle},
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
-use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::Threading::*};
 
 pub struct ConfigWatcher {
-    stop: HANDLE,
-    worker: Option<JoinHandle<()>>,
+    watcher: RecommendedWatcher,
+    entry: PathBuf,
+    paths: Arc<Mutex<Vec<PathBuf>>>,
+    watched: Vec<PathBuf>,
+}
+
+fn affects_config(path: &Path, event: &Event) -> bool {
+    if event.need_rescan() {
+        return true;
+    }
+    // Writing a sibling may update a parent directory's modification time.
+    // Only a structural change to an ancestor can replace the watched path.
+    let structural = matches!(
+        event.kind,
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+    );
+    !event.kind.is_access()
+        && event
+            .paths
+            .iter()
+            .any(|changed| changed == path || (structural && path.starts_with(changed)))
 }
 
 impl ConfigWatcher {
-    pub fn new(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Self> {
-        let parent = path
-            .parent()
-            .context("config path has no parent")?
-            .to_owned();
-        let stop = unsafe { CreateEventW(null(), 1, 0, null()) };
-        if stop.is_null() {
-            return Err(std::io::Error::last_os_error().into());
+    pub fn new(
+        path: &Path,
+        modules: &[ConfigModule],
+        changed: impl Fn() + Send + 'static,
+    ) -> Result<Self> {
+        let entry = std::path::absolute(path)?;
+        let paths = Arc::new(Mutex::new(vec![entry.clone()]));
+        let watched_paths = paths.clone();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if event.as_ref().map_or(true, |event| {
+                watched_paths
+                    .lock()
+                    .expect("watched paths")
+                    .iter()
+                    .any(|path| affects_config(path, event))
+            }) {
+                changed();
+            }
+        })?;
+        let mut result = Self {
+            watcher,
+            entry,
+            paths,
+            watched: Vec::new(),
+        };
+        result.refresh(modules)?;
+        Ok(result)
+    }
+    /// Rearm before reading, including the first read after registration.
+    /// Ancestor watches detect replacement of the config directory even when
+    /// deletion and recreation occur at the same pathname between notifications.
+    pub fn refresh(&mut self, modules: &[ConfigModule]) -> Result<()> {
+        let paths: Vec<_> = std::iter::once(self.entry.clone())
+            .chain(modules.iter().map(|module| module.path.clone()))
+            .collect();
+        let directories = paths
+            .iter()
+            .filter_map(|path| path.parent())
+            .flat_map(Path::ancestors)
+            .map(Path::to_owned)
+            .collect::<BTreeSet<_>>();
+        *self.paths.lock().expect("watched paths") = paths;
+        for path in self.watched.drain(..) {
+            let _ = self.watcher.unwatch(&path);
         }
-        let event = stop as usize;
-        let worker = thread::Builder::new()
-            .name("laztty-config".into())
-            .spawn(move || {
-                let stop = event as HANDLE;
-                loop {
-                    let Some(dir) = parent.ancestors().find(|dir| dir.is_dir()) else {
-                        return;
-                    };
-                    let name: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
-                    let flags = if dir == parent {
-                        FILE_NOTIFY_CHANGE_LAST_WRITE
-                            | FILE_NOTIFY_CHANGE_SIZE
-                            | FILE_NOTIFY_CHANGE_FILE_NAME
-                    } else {
-                        FILE_NOTIFY_CHANGE_DIR_NAME
-                    };
-                    unsafe {
-                        let change = FindFirstChangeNotificationW(name.as_ptr(), 0, flags);
-                        if change == INVALID_HANDLE_VALUE {
-                            if WaitForSingleObject(stop, 1000) == WAIT_TIMEOUT {
-                                continue;
-                            }
-                            return;
-                        }
-                        if dir != parent && parent.ancestors().find(|d| d.is_dir()) != Some(dir) {
-                            FindCloseChangeNotification(change);
-                            continue;
-                        }
-                        // Check after arming, closing the gap between parsing and registration.
-                        changed();
-                        let handles = [stop, change];
-                        loop {
-                            if WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE)
-                                != WAIT_OBJECT_0 + 1
-                            {
-                                FindCloseChangeNotification(change);
-                                return;
-                            }
-                            if FindNextChangeNotification(change) == 0
-                                || !dir.is_dir()
-                                || (dir != parent
-                                    && parent.ancestors().find(|d| d.is_dir()) != Some(dir))
-                            {
-                                break;
-                            }
-                            changed();
-                        }
-                        FindCloseChangeNotification(change);
-                    }
-                }
-            });
-        match worker {
-            Ok(worker) => Ok(Self {
-                stop,
-                worker: Some(worker),
-            }),
-            Err(e) => {
-                unsafe {
-                    CloseHandle(stop);
-                }
-                Err(e.into())
+        for dir in directories {
+            if dir.is_dir() {
+                self.watcher
+                    .watch(&dir, RecursiveMode::NonRecursive)
+                    .with_context(|| format!("watch {}", dir.display()))?;
+                self.watched.push(dir);
             }
         }
+        ensure!(
+            !self.watched.is_empty(),
+            "no existing config directory ancestor"
+        );
+        Ok(())
     }
 }
 
-impl Drop for ConfigWatcher {
-    fn drop(&mut self) {
-        unsafe {
-            SetEvent(self.stop);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, sync::mpsc, time::Duration};
+
+    #[test]
+    fn ancestor_metadata_updates_do_not_reload_the_profile() {
+        let parent = Path::new("settings");
+        let profile = parent.join("laztty.ts");
+        let modified = Event::new(EventKind::Modify(ModifyKind::Any));
+        assert!(!affects_config(
+            &profile,
+            &modified.clone().add_path(parent.into())
+        ));
+        assert!(affects_config(
+            &profile,
+            &modified.add_path(profile.clone())
+        ));
+        let removed = Event::new(EventKind::Remove(notify::event::RemoveKind::Folder));
+        assert!(affects_config(&profile, &removed.add_path(parent.into())));
+    }
+
+    fn changed(rx: &mpsc::Receiver<()>, watcher: &mut ConfigWatcher) {
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("config notification");
+        watcher.refresh(&[]).unwrap();
+        // Drain one save's multiple notifications as the host's debounce does.
+        while rx.recv_timeout(Duration::from_millis(75)).is_ok() {
+            watcher.refresh(&[]).unwrap();
         }
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-        unsafe {
-            CloseHandle(self.stop);
-        }
+    }
+
+    #[test]
+    fn detects_saves_atomic_replacement_and_recreated_ancestors() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().join("settings").join("nested");
+        let config = parent.join("laztty.ts");
+        let (tx, rx) = mpsc::channel();
+        let mut watcher = ConfigWatcher::new(&config, &[], move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+
+        fs::create_dir_all(&parent).unwrap();
+        fs::write(&config, "first").unwrap();
+        changed(&rx, &mut watcher);
+        assert_eq!(fs::read_to_string(&config).unwrap(), "first");
+
+        fs::write(&config, "saved").unwrap();
+        changed(&rx, &mut watcher);
+        let replacement = parent.join("replacement.ts");
+        fs::write(&replacement, "replaced").unwrap();
+        fs::rename(&replacement, &config).unwrap();
+        changed(&rx, &mut watcher);
+        assert_eq!(fs::read_to_string(&config).unwrap(), "replaced");
+
+        // Replace an ancestor and the target before processing notifications.
+        fs::remove_dir_all(temp.path().join("settings")).unwrap();
+        fs::create_dir_all(&parent).unwrap();
+        fs::write(&config, "recreated").unwrap();
+        changed(&rx, &mut watcher);
+        fs::write(&config, "saved again").unwrap();
+        changed(&rx, &mut watcher);
+        assert_eq!(fs::read_to_string(&config).unwrap(), "saved again");
+
+        // A reload can run while the config directory is still absent.
+        fs::remove_dir_all(&parent).unwrap();
+        changed(&rx, &mut watcher);
+        fs::create_dir(&parent).unwrap();
+        fs::write(&config, "back after reload").unwrap();
+        changed(&rx, &mut watcher);
+        fs::write(&config, "final save").unwrap();
+        changed(&rx, &mut watcher);
+        fs::write(parent.join("unrelated.ts"), "unrelated").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn detects_saves_of_imported_modules() {
+        let temp = tempfile::tempdir().unwrap();
+        let helpers = temp.path().join("helpers");
+        fs::create_dir(&helpers).unwrap();
+        let modules = [ConfigModule {
+            path: helpers.join("size.ts"),
+            source: "export const size = 11;".into(),
+        }];
+        fs::write(&modules[0].path, &modules[0].source).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _watcher = ConfigWatcher::new(&temp.path().join("laztty.ts"), &modules, move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+
+        fs::write(&modules[0].path, "export const size = 12;").unwrap();
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("import module notification");
     }
 }

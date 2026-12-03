@@ -1,10 +1,33 @@
-use crate::config::{Action, KeyMap, LaunchCommand};
+use crate::config::{Action, Direction, KeyMap, LaunchCommand};
 use laztty_core::{Cell, Cursor, CursorShape, Frame, Rgb};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 const COMMANDS: &[(&str, Action)] = &[
     ("New Window", Action::SpawnWindow),
+    ("New tab", Action::SpawnTab),
+    ("Next tab", Action::ActivateTabRelative(1)),
+    ("Previous tab", Action::ActivateTabRelative(-1)),
+    ("Split pane left", Action::SplitPane(Direction::Left)),
+    ("Split pane right", Action::SplitPane(Direction::Right)),
+    ("Split pane up", Action::SplitPane(Direction::Up)),
+    ("Split pane down", Action::SplitPane(Direction::Down)),
+    (
+        "Activate pane left",
+        Action::ActivatePaneDirection(Direction::Left),
+    ),
+    (
+        "Activate pane right",
+        Action::ActivatePaneDirection(Direction::Right),
+    ),
+    (
+        "Activate pane up",
+        Action::ActivatePaneDirection(Direction::Up),
+    ),
+    (
+        "Activate pane down",
+        Action::ActivatePaneDirection(Direction::Down),
+    ),
     ("Copy selection to clipboard", Action::CopyTo),
     ("Paste from clipboard", Action::PasteFrom),
     ("Scroll up one page", Action::ScrollByPage(-1)),
@@ -21,6 +44,7 @@ const COMMANDS: &[(&str, Action)] = &[
     ("Minimize window", Action::MinimizeWindow),
     ("Reload configuration", Action::ReloadConfiguration),
     ("Close current pane", Action::CloseCurrentPane(true)),
+    ("Close current tab", Action::CloseCurrentTab(true)),
 ];
 
 pub struct CommandPalette {

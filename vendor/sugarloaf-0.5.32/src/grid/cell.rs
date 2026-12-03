@@ -81,6 +81,8 @@ pub struct CellText {
 impl CellText {
     pub const BOOL_NO_MIN_CONTRAST: u8 = 1 << 0;
     pub const BOOL_IS_CURSOR_GLYPH: u8 = 1 << 1;
+    /// Opt-in pane mode: keep divider glyphs outside the inactive-pane transform.
+    pub const BOOL_PANE_DIVIDER: u8 = 1 << 2;
 
     pub const ATLAS_GRAYSCALE: u8 = 0;
     pub const ATLAS_COLOR: u8 = 1;
@@ -106,7 +108,7 @@ const _: () = {
 /// - Group scalars into 16-byte blocks or add explicit `_pad` fields.
 /// - Struct size must be a multiple of 16 bytes.
 ///
-/// Current layout: 144 bytes, 16-byte aligned.
+/// Current layout: 192 bytes, 16-byte aligned.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct GridUniforms {
@@ -162,11 +164,17 @@ pub struct GridUniforms {
     /// grid bg appears brighter/more saturated than the window bg
     /// fill, which runs through `prepare_output_rgb`.
     pub input_colorspace: u32,
+    /// Wgpu pane mode: active cell rectangle (x, y, width, height), offset 160.
+    pub pane_rect: [u32; 4],
+    /// Default-background opacity in x, offset 176; other components are reserved.
+    pub pane_opacity: [f32; 4],
 }
 
 impl GridUniforms {
     pub const FLAG_DISPLAY_P3: u32 = 1 << 0;
     pub const FLAG_LINEAR_BLENDING: u32 = 1 << 1;
+    /// Wgpu pane mode: background alpha 0/1 means default/divider background.
+    pub const FLAG_PANE_EFFECT: u32 = 1 << 2;
 
     pub const PADDING_EXTEND_LEFT: u32 = 1 << 0;
     pub const PADDING_EXTEND_RIGHT: u32 = 1 << 1;

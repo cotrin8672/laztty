@@ -1,242 +1,181 @@
-use std::collections::HashMap;
-use windows::{
-    Win32::Graphics::Direct2D::{Common::*, *},
-    core::Result,
-};
-use windows_numerics::{Matrix3x2, Vector2};
+//! Route the existing generated-symbol set through Sugarloaf's CPU sprites.
+use crate::sugar_text::GlyphBitmap;
 
-pub fn rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
-    D2D_RECT_F {
-        left,
-        top,
-        right,
-        bottom,
+// Keep font-drawn ornaments, particularly U+E0B9, on the font path even though
+// Sugarloaf also offers sprites for some of them.
+const SYMBOLS: &str = "─━│┃┌┏┐┓└┗┘┛├┣┤┫┬┳┴┻┼╋╭╮╰╯";
+
+pub(crate) fn rasterize(text: &str, width: u32, height: u32) -> Option<GlyphBitmap> {
+    let mut chars = text.chars();
+    let c = chars.next()?;
+    if chars.next().is_some()
+        || !(SYMBOLS.contains(c) || ('▁'..='█').contains(&c))
+        || width > u32::from(u16::MAX)
+        || height > u32::from(u16::MAX)
+    {
+        return None;
     }
+    let sprite = sugarloaf::sprite::rasterize(c as u32, width, height)?;
+    Some(GlyphBitmap {
+        width: u32::from(sprite.width),
+        height: u32::from(sprite.height),
+        left: 0,
+        top: 0,
+        rgba: sprite
+            .bytes
+            .into_iter()
+            .flat_map(|a| [255, 255, 255, a])
+            .collect(),
+        is_color: false,
+    })
 }
 
-pub struct Symbols(HashMap<char, (ID2D1PathGeometry, bool)>);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl Symbols {
-    pub fn new(factory: &ID2D1Factory, w: f32, h: f32) -> Result<Self> {
-        let tl = Vector2 { X: 0., Y: 0. };
-        let tr = Vector2 { X: w, Y: 0. };
-        let bl = Vector2 { X: 0., Y: h };
-        let br = Vector2 { X: w, Y: h };
-        let mr = Vector2 { X: w, Y: h * 0.5 };
-        let ml = Vector2 { X: 0., Y: h * 0.5 };
-        let mut shapes = HashMap::new();
-        for (c, points, solid) in [
-            ('\u{e0b0}', [tl, mr, bl], true),
-            ('\u{e0b2}', [tr, ml, br], true),
-            ('\u{e0b1}', [tl, mr, bl], false),
-            ('\u{e0b3}', [tr, ml, br], false),
-            ('\u{e0b8}', [tl, bl, br], true),
-            ('\u{e0ba}', [tr, br, bl], true),
-            ('\u{e0bc}', [tl, tr, bl], true),
-            ('\u{e0be}', [tl, tr, br], true),
-        ] {
-            unsafe {
-                let shape = factory.CreatePathGeometry()?;
-                let sink = shape.Open()?;
-                sink.BeginFigure(
-                    points[0],
-                    if solid {
-                        D2D1_FIGURE_BEGIN_FILLED
-                    } else {
-                        D2D1_FIGURE_BEGIN_HOLLOW
-                    },
-                );
-                sink.AddLines(&points[1..]);
-                sink.EndFigure(if solid {
-                    D2D1_FIGURE_END_CLOSED
-                } else {
-                    D2D1_FIGURE_END_OPEN
-                });
-                sink.Close()?;
-                shapes.insert(c, (shape, solid));
-            }
-        }
-        // The filled Powerline end caps in the shell prompt share an edge
-        // with the colored segment in the adjacent cell.
-        for (c, edge, tip) in [('', 0., w), ('', w, 0.)] {
-            let half = h * 0.5;
-            let k = 0.552_284_8;
-            unsafe {
-                let shape = factory.CreatePathGeometry()?;
-                let sink = shape.Open()?;
-                sink.BeginFigure(Vector2 { X: edge, Y: 0. }, D2D1_FIGURE_BEGIN_FILLED);
-                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                    point1: Vector2 {
-                        X: edge + k * (tip - edge),
-                        Y: 0.,
-                    },
-                    point2: Vector2 {
-                        X: tip,
-                        Y: half * (1. - k),
-                    },
-                    point3: Vector2 { X: tip, Y: half },
-                });
-                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                    point1: Vector2 {
-                        X: tip,
-                        Y: half * (1. + k),
-                    },
-                    point2: Vector2 {
-                        X: edge + k * (tip - edge),
-                        Y: h,
-                    },
-                    point3: Vector2 { X: edge, Y: h },
-                });
-                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                sink.Close()?;
-                shapes.insert(c, (shape, true));
-            }
-        }
-        // Align rounded corners to the same pixel centers as ─ and │.
-        let cx = ((w - 1.) * 0.5).floor() + 0.5;
-        let cy = ((h - 1.) * 0.5).floor() + 0.5;
-        for (c, dx, dy) in [
-            ('╭', 1., 1.),
-            ('╮', -1., 1.),
-            ('╰', 1., -1.),
-            ('╯', -1., -1.),
-        ] {
-            let radius = w.min(h) * 0.35;
-            let turn = 0.552_284_8 * radius;
-            let pos = |x: f32, y: f32| Vector2 {
-                X: cx + x * dx,
-                Y: cy + y * dy,
-            };
-            unsafe {
-                let shape = factory.CreatePathGeometry()?;
-                let sink = shape.Open()?;
-                sink.BeginFigure(
-                    Vector2 {
-                        X: if dx > 0. { w } else { 0. },
-                        Y: cy,
-                    },
-                    D2D1_FIGURE_BEGIN_HOLLOW,
-                );
-                sink.AddLine(pos(radius, 0.));
-                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                    point1: pos(radius - turn, 0.),
-                    point2: pos(0., radius - turn),
-                    point3: pos(0., radius),
-                });
-                sink.AddLine(Vector2 {
-                    X: cx,
-                    Y: if dy > 0. { h } else { 0. },
-                });
-                sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                sink.Close()?;
-                shapes.insert(c, (shape, false));
-            }
-        }
-        Ok(Self(shapes))
+    fn alpha(c: char, w: u32, h: u32) -> Vec<u8> {
+        let bitmap = rasterize(&c.to_string(), w, h).unwrap();
+        assert_eq!(
+            (bitmap.width, bitmap.height, bitmap.left, bitmap.top),
+            (w, h, 0, 0)
+        );
+        assert!(!bitmap.is_color);
+        assert_eq!(bitmap.rgba.len(), (w * h * 4) as usize);
+        bitmap
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[3])
+            .collect()
     }
 
-    pub fn handles(&self, text: &str) -> bool {
-        let mut chars = text.chars();
-        let Some(c) = chars.next() else { return false };
-        chars.next().is_none()
-            && (self.0.contains_key(&c)
-                || ('\u{2581}'..='\u{2588}').contains(&c)
-                || "─━│┃┌┏┐┓└┗┘┛├┣┤┫┬┳┴┻┼╋".contains(c))
+    #[test]
+    fn only_the_existing_generated_symbols_use_sprites() {
+        for (w, h) in [(9, 18), (9, 19), (13, 26), (18, 35)] {
+            for c in SYMBOLS.chars().chain('▁'..='█') {
+                assert!(
+                    alpha(c, w, h).iter().any(|&a| a > 0),
+                    "empty U+{:04X}",
+                    c as u32
+                );
+            }
+        }
+        for text in [
+            "",
+            "A",
+            "日",
+            "/",
+            "\\",
+            "╱",
+            "╲",
+            "╳",
+            "\u{e0b9}",
+            "\u{e0bb}",
+            "\u{e0bd}",
+            "\u{e0bf}",
+            "╭\u{301}",
+        ] {
+            assert!(
+                rasterize(text, 9, 18).is_none(),
+                "preserve font path for {text:?}"
+            );
+        }
+        assert!(rasterize("─", 0, 18).is_none());
+        assert!(rasterize("─", 9, 0).is_none());
+        assert!(rasterize("─", u32::from(u16::MAX) + 1, 18).is_none());
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw(
-        &self,
-        target: &ID2D1RenderTarget,
-        brush: &ID2D1SolidColorBrush,
-        text: &str,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-    ) -> bool {
-        if text.is_ascii() {
-            return false;
-        }
-        let mut chars = text.chars();
-        let Some(c) = chars.next() else { return false };
-        if chars.next().is_some() {
-            return false;
-        }
-        if let Some((shape, solid)) = self.0.get(&c) {
-            let identity = Matrix3x2 {
-                M11: 1.,
-                M22: 1.,
-                ..Default::default()
-            };
-            unsafe {
-                target.PushAxisAlignedClip(&rect(x, y, x + w, y + h), D2D1_ANTIALIAS_MODE_ALIASED);
-                target.SetTransform(&Matrix3x2 {
-                    M31: x,
-                    M32: y,
-                    ..identity
-                });
-                if *solid {
-                    target.FillGeometry(shape, brush, None);
-                } else {
-                    target.DrawGeometry(shape, brush, 1., None);
+    #[test]
+    fn box_drawing_edges_join_at_odd_and_even_cell_sizes() {
+        for (w, h) in [(9usize, 18usize), (9, 19), (13, 26), (18, 35)] {
+            for (horizontal, vertical, cross) in [('─', '│', '┼'), ('━', '┃', '╋')] {
+                let horizontal = alpha(horizontal, w as u32, h as u32);
+                let vertical = alpha(vertical, w as u32, h as u32);
+                let cross = alpha(cross, w as u32, h as u32);
+                for y in 0..h {
+                    assert_eq!(horizontal[y * w], horizontal[y * w + w - 1]);
+                    assert_eq!(cross[y * w], horizontal[y * w]);
+                    assert_eq!(cross[y * w + w - 1], horizontal[y * w + w - 1]);
                 }
-                target.SetTransform(&identity);
-                target.PopAxisAlignedClip();
+                for x in 0..w {
+                    assert_eq!(vertical[x], vertical[(h - 1) * w + x]);
+                    assert_eq!(cross[x], vertical[x]);
+                    assert_eq!(cross[(h - 1) * w + x], vertical[(h - 1) * w + x]);
+                }
+                assert!(horizontal.contains(&255));
             }
-            return true;
+            let line = alpha('─', w as u32, h as u32);
+            let vertical = alpha('│', w as u32, h as u32);
+            for (c, right, bottom) in [
+                ('╭', true, true),
+                ('╮', false, true),
+                ('╰', true, false),
+                ('╯', false, false),
+            ] {
+                let corner = alpha(c, w as u32, h as u32);
+                for y in 0..h {
+                    if line[y * w] > 0 {
+                        assert!(
+                            corner[y * w + if right { w - 1 } else { 0 }] > 0,
+                            "{c}: rounded horizontal endpoint must meet the line"
+                        );
+                    }
+                }
+                for x in 0..w {
+                    if vertical[x] > 0 {
+                        assert!(
+                            corner[if bottom { (h - 1) * w + x } else { x }] > 0,
+                            "{c}: rounded vertical endpoint must meet the line"
+                        );
+                    }
+                }
+            }
         }
-        if ('\u{2581}'..='\u{2588}').contains(&c) {
-            let eighths = c as u32 - 0x2580;
-            let top = y + (h * (8 - eighths) as f32 / 8.).round();
-            unsafe { target.FillRectangle(&rect(x, top, x + w, y + h), brush) };
-            return true;
-        }
-        let (north, east, south, west) = match c {
-            '─' | '━' => (false, true, false, true),
-            '│' | '┃' => (true, false, true, false),
-            '┌' | '┏' => (false, true, true, false),
-            '┐' | '┓' => (false, false, true, true),
-            '└' | '┗' => (true, true, false, false),
-            '┘' | '┛' => (true, false, false, true),
-            '├' | '┣' => (true, true, true, false),
-            '┤' | '┫' => (true, false, true, true),
-            '┬' | '┳' => (false, true, true, true),
-            '┴' | '┻' => (true, true, false, true),
-            '┼' | '╋' => (true, true, true, true),
-            _ => return false,
-        };
-        let weight = if "━┃┏┓┗┛┣┫┳┻╋".contains(c) {
-            2.
-        } else {
-            1.
-        };
-        let cx = x + ((w - weight) * 0.5).floor();
-        let cy = y + ((h - weight) * 0.5).floor();
-        unsafe {
-            if north || south {
-                target.FillRectangle(
-                    &rect(
-                        cx,
-                        if north { y } else { cy },
-                        cx + weight,
-                        if south { y + h } else { cy + weight },
-                    ),
-                    brush,
+    }
+
+    #[test]
+    fn powerline_triangles_keep_direction_and_complement_without_gaps() {
+        for (w, h) in [(9usize, 18usize), (9, 19), (13, 26), (18, 35)] {
+            for (upper, lower) in [('', ''), ('', '')] {
+                let a = alpha(upper, w as u32, h as u32);
+                let b = alpha(lower, w as u32, h as u32);
+                let mut total = 0u64;
+                let mut weighted_y = 0u64;
+                for y in 0..h {
+                    for x in 0..w {
+                        let index = y * w + x;
+                        assert!(
+                            (i16::from(a[index]) + i16::from(b[index]) - 255).abs() <= 1,
+                            "complementary triangles must cover the cell"
+                        );
+                        total += u64::from(a[index]);
+                        weighted_y += u64::from(a[index]) * y as u64;
+                    }
+                }
+                assert!(
+                    2 * weighted_y < total * (h - 1) as u64,
+                    "upper triangle direction"
                 );
             }
-            if east || west {
-                target.FillRectangle(
-                    &rect(
-                        if west { x } else { cx },
-                        cy,
-                        if east { x + w } else { cx + weight },
-                        cy + weight,
-                    ),
-                    brush,
-                );
+            for (left, right) in [('', ''), ('', '')] {
+                let a = alpha(left, w as u32, h as u32);
+                let b = alpha(right, w as u32, h as u32);
+                for y in 0..h {
+                    for x in 0..w {
+                        assert_eq!(a[y * w + x], b[y * w + w - 1 - x]);
+                    }
+                }
+            }
+            let mut previous = 0;
+            for c in '▁'..='█' {
+                let pixels = alpha(c, w as u32, h as u32);
+                assert!(pixels[(h - 1) * w..].iter().all(|&a| a == 255));
+                let coverage: u64 = pixels.iter().map(|&a| u64::from(a)).sum();
+                assert!(coverage >= previous);
+                previous = coverage;
             }
         }
-        true
     }
 }

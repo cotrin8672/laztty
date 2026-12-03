@@ -2,7 +2,25 @@
 
 通常起動では Rio の Sugarloaf 0.5.32 の GPU グリッドが端末本文と下部バーを描く。wgpu の DX12 バックエンドでプレマルチプライドαのスワップチェーンを DirectComposition の Visual に接続し、Windows の Acrylic を文字の下に表示する。端末が所有するデバイスと描画先を Sugarloaf に渡すため、同梱版のグリッドには外部デバイスを受け取るコンストラクターを追加している。
 
-フォント選択と字形の生成には既存の表示設定を引き継ぐ。通常の英数字や漢字は FreeType、結合文字・代替フォント・カラー絵文字などは DirectWrite と小さな Direct2D ビットマップで処理する。Sugarloaf は字形をアトラスに保持し、その場で端末の文字色と背景を合成する。以下の Direct2D の計測値は移行前の実装で記録したもの。
+作業ツリーでは Sugarloaf の FontLibrary がフォントを探索し、Swash がセル内の文字列と連続する ASCII 記号列を組版してビットマップを生成する。laztty が端末の列幅とベースラインに合わせて配置し、Sugarloaf が字形をアトラスに保持して文字色と背景を合成する。従来の DirectWrite 実装は検査時に独立した比較対象として使う。[字形生成](../crates/terminal-render/src/text.rs)・[選定時の実測](library-choices.md)
+
+## 現在の演算子リガチャ
+
+同じ文字色・背景・書体属性・装飾が続く ASCII 記号だけをまとめて Swash に渡す。合字の選択はフォントの GSUB に任せ、演算子の置換表は持たない。各シェーピングクラスタを元の整数列に置き、結合した字形は拡大縮小せずに既存の GPU アトラスへ登録する。候補は最大 64 セル・1024 px までで、合字への置換がなければ従来の単独セル描画を使う。論理キャレットと部分選択の境界でも分けるため、点滅でカーソルの塗りが消えても文字形が交互に変わらない。異なる色の部分を一つの合字の色にまとめない。[境界と候補列](../crates/terminal-render/src/ligatures.rs)・[既存グリッドへの登録](../crates/terminal-render/src/sugar_grid.rs)
+
+UDEV Gothic 35NFLG 11 pt・96 DPI、9×18 px、合成太字で、通常描画と同じ `SugarGrid` を DX12 テクスチャへ描いて読み戻した。ウィンドウ、画面撮影、入力操作は使っていない。`=>`・`!=`・`->`・`===` は WezTerm のシェーピング結果と同じ字形 ID 1610・1538・1507・1608 を使い、単独文字の描画とはそれぞれ 61・93・78・137 画素が異なった。キャレットと部分選択を置くと単独文字の画素へ一致し、境界を戻すとキャッシュされた合字へ戻った。色の境界と、同じ行にある E0B9・日本語・VS16 絵文字も照合した。これは GPU 描画先の検証であり、実ウィンドウの比較撮影ではない。[読み戻し試験](../crates/terminal-render/src/ligature_gpu.rs)・[記録](measurements/contextual-ligatures.json)
+
+![上から =>、!=、->、===。左は現在の合字、右はキャレット・部分選択時の単独文字。各組は原寸と4倍の最近傍拡大で、実 GPU の RGB 値を保持](images/contextual-ligatures.png)
+
+```powershell
+rtk cargo test --locked --release -p laztty-render contextual_operators_gpu_pixels_and_boundaries -- --ignored --nocapture --test-threads=1
+```
+
+`rio-grid` 0.5.32 の公開行描画 API でも UDEV の合字を生成できることは先行試験で確認した。ただし同 API はサイズを 15 px に丸め、現在の 14.6667 px の描画や部分色の扱いが変わるため、今回は既存の Swash と字形生成層をそのまま使った。通常文字、全角、E0B9、絵文字の経路は引き続き個別に処理する。
+
+## 字形生成を Swash に移す前の検証記録
+
+以下の比較画像・測定値は、それぞれの検証時点の実装で採取した。
 
 Windows の Release ビルドで wgpu が選んだアダプターは NVIDIA GeForce RTX 4060（PCI `10de:2882`、DX12）。同じ GPU 描画経路からピクセルを読み戻し、本文の文字・明示色・透明背景、下部バーの端、カーソルの色と幅を照合した。Cascadia Mono と UDEV Gothic の 24,293 件を通常・太字で描くグリフ検査も通過した。[GPU・グリフ検査](glyph-audit.md)
 
@@ -77,6 +95,12 @@ Windows 上で両方のウィンドウを撮影し、`A日本語B` の直後の�
 通常の PTY 出力はモニターの更新周期に合わせて再描画通知をまとめる。最初の更新とキー入力直後の応答はすぐに通知し、最後の更新は後続の出力がなくても表示する。ホストは通知を受けてウィンドウを無効化し、Windows がキーボード・マウス入力を処理できるよう、描画は `WM_PAINT` で行う。DirectComposition のフリップ式スワップチェーンは最大フレーム遅延を 1 に設定し、`Present(0)` で新しい絵を合成に渡す。[実ウィンドウの遅延測定](validation.md#出力が続いている間のキー入力)
 
 ## 細い斜線 U+E0B9
+
+UDEV Gothic 35NFLG の U+E0B9 はフォントから描く。FontLibrary・Swash への移行直後は、字形をセル全体に拡大して上下の余白を失っていた。輪郭・文字送り・ベースラインから配置を決めるように直し、96 DPI の通常字では 9×18 px のセルに上 2 px、下 1 px の余白がある。隣り合うセルへ同じ字形を置いた結果を GPU の出力でも照合した。
+
+![UDEV Gothic 35NFLG の細い斜線を旧版と修正版で比較。96 DPI と 144 DPI の通常字・太字を原寸と5倍で表示](images/sugarloaf-font-migration.png)
+
+### 移行前に採取した WezTerm との比較
 
 個人設定の WezTerm の実ウィンドウと、laztty の Sugarloaf 描画先から同じ文字を採取した。どちらも 11 pt・96 DPI・9×18 px のセルで、前景と背景に同じ RGB を指定した。WezTerm はこの文字をセルの上端から下端まで描き、最初の 3 行では明るい画素の列が 1 → 0 → 1 と動く。laztty は上に 3 px、下に 1 px の余白を残す。各端末で縦横に並べた 24 文字はすべて同じ形だった。
 

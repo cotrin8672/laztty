@@ -8,6 +8,7 @@ import ctypes
 from ctypes import wintypes
 import os
 from pathlib import Path
+from shutil import copyfile
 import subprocess
 import sys
 import tempfile
@@ -193,10 +194,10 @@ def run(binary, evidence, personal=False, wezterm=False, displays=None, resize=F
         observed = root / "observed.txt"
         window_class = "LazttyImeCompare" if wezterm else "LazttyWindow"
         host = ([executable("wezterm-gui"), "start", "--always-new-process", "--class", window_class]
-                if wezterm else [str(binary), *([] if personal else ["--no-config"])])
+                if wezterm else [str(binary)])
         if resize:
-            profile = root / "profile.lua"
             if wezterm:
+                profile = root / "profile.lua"
                 source = next(p for p in [
                     Path(os.environ.get("WEZTERM_CONFIG_FILE", "")),
                     Path.home() / ".wezterm.lua", Path.home() / ".config/wezterm/wezterm.lua",
@@ -204,11 +205,14 @@ def run(binary, evidence, personal=False, wezterm=False, displays=None, resize=F
                 folder = source.parent.as_posix()
                 settings = (f"package.path = [[{folder}/?.lua;{folder}/?/init.lua;]] .. package.path\n"
                             f"local config = dofile([[{source.as_posix()}]])\n")
+                profile.write_text(settings + "return config\n", encoding="utf-8")
                 host[1:1] = ["--config-file", str(profile)]
             else:
-                settings = (ROOT / "examples/laztty.lua").read_text(encoding="utf-8").rsplit("return config", 1)[0]
+                profile = root / "profile.ts"
+                copyfile(ROOT / "examples/laztty.ts", profile)
                 host += ["--config-file", str(profile)]
-            profile.write_text(settings + "return config\n", encoding="utf-8")
+        elif not wezterm and not personal:
+            host += ["--no-config"]
         setup = root / "setup.vim"
         server_file = root / "server.txt"
         output_path = observed.as_posix().replace("'", "''")

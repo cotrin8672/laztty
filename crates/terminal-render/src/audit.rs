@@ -1,6 +1,6 @@
 //! Desktop-only readback audit. Each sample has blank cells on all four sides.
 use super::*;
-use crate::{text::Font, trial::fixture};
+use crate::{native_text::Font, trial::fixture};
 use std::{collections::BTreeMap, ffi::c_void};
 use unicode_general_category::{GeneralCategory as G, get_general_category};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -198,11 +198,14 @@ fn inventory(font: &Font) -> Result<Vec<Case>> {
     }
 }
 
-// One 4×3-cell slot holds a one- or two-cell cluster and at least one cell of
-// padding on every side. Count alpha from a transparent, unoccluded backbuffer.
+// A 4x3-cell slot has guard cells around a one- or two-cell grapheme.
 const TILE_COLS: usize = 24;
 const TILE_ROWS: usize = 12;
-const STRIDE: usize = TILE_COLS * 4;
+const TILE_W: usize = 4;
+const TILE_H: usize = 3;
+const PAD_X: usize = 1;
+const PAD_Y: usize = 1;
+const STRIDE: usize = TILE_COLS * TILE_W;
 
 impl Renderer {
     pub(super) fn draw_cells(&mut self, frame: &Frame) -> Result<()> {
@@ -302,6 +305,7 @@ pub(super) fn read_pixels(renderer: &Renderer) -> Result<Vec<[u8; 4]>> {
 
 fn scan(
     renderer: &mut Renderer,
+    native: &mut Font,
     cases: &[Case],
     bold: bool,
     italic: bool,
@@ -311,7 +315,7 @@ fn scan(
     let (w, h) = renderer.cell_size();
     renderer.resize(
         w * STRIDE as u32,
-        h * (TILE_ROWS as u32 * 3),
+        h * (TILE_ROWS * TILE_H) as u32,
         renderer.glyphs.font.dpi,
     )?;
     let mut frame = fixture();
@@ -320,17 +324,17 @@ fn scan(
     blank.bold = bold;
     blank.italic = italic;
     frame.cols = STRIDE as u16;
-    frame.rows = (TILE_ROWS * 3) as u16;
+    frame.rows = (TILE_ROWS * TILE_H) as u16;
     frame.cells = vec![blank.clone(); frame.cols as usize * frame.rows as usize];
     let mut report = BTreeMap::<&str, Vec<String>>::new();
-    frame.cells[STRIDE + 1].text = "x".into();
+    frame.cells[PAD_Y * STRIDE + PAD_X].text = "x".into();
     renderer.draw_cells(&frame)?;
     let base = read_pixels(renderer)?;
     for batch in cases.chunks(TILE_ROWS * TILE_COLS) {
         frame.cells.fill(blank.clone());
         for (i, c) in batch.iter().enumerate() {
-            let col = i % TILE_COLS * 4 + 1;
-            let row = i / TILE_COLS * 3 + 1;
+            let col = i % TILE_COLS * TILE_W + PAD_X;
+            let row = i / TILE_COLS * TILE_H + PAD_Y;
             frame.cells[row * STRIDE + col].text.clone_from(&c.text);
             frame.cells[row * STRIDE + col].wide = c.span == 2;
             if c.span == 2 {
@@ -339,15 +343,62 @@ fn scan(
         }
         renderer.draw_cells(&frame)?;
         let production = read_pixels(renderer)?;
+        let mut reference_frame = frame.clone();
+        let mut natural_fit = Vec::with_capacity(batch.len());
+        for i in 0..batch.len() {
+            let index = (i / TILE_COLS * TILE_H + PAD_Y) * STRIDE + i % TILE_COLS * TILE_W + PAD_X;
+            let cell = &frame.cells[index];
+            let width = w * if cell.wide || crate::text::is_icon(&cell.text) {
+                2
+            } else {
+                1
+            };
+            let sprite = crate::grid::rasterize(&cell.text, w, h).is_some();
+            let fits = sprite
+                || renderer
+                    .glyphs
+                    .font
+                    .rasterize(cell, true)?
+                    .is_none_or(|raw| {
+                        raw.left >= 0
+                            && raw.top >= 0
+                            && raw.left as u32 + raw.width <= width
+                            && raw.top as u32 + raw.height <= h
+                    });
+            natural_fit.push(fits);
+            // Raw overflow must not contaminate a neighboring oracle sample.
+            // Fitted cases still undergo production-bounds and native-shaping checks.
+            if !fits {
+                reference_frame.cells[index].text.clear();
+            }
+        }
         renderer.glyphs.set_unclipped_reference(true);
         renderer.clear_glyph_caches();
-        renderer.draw_cells(&frame)?;
+        renderer.draw_cells(&reference_frame)?;
         renderer.glyphs.set_unclipped_reference(false);
         renderer.clear_glyph_caches();
         let reference = read_pixels(renderer)?;
         for (i, c) in batch.iter().enumerate() {
-            let tile_x = (i % TILE_COLS * 4) as u32 * w;
-            let tile_y = (i / TILE_COLS * 3) as u32 * h;
+            let cell = &frame.cells
+                [(i / TILE_COLS * TILE_H + PAD_Y) * STRIDE + i % TILE_COLS * TILE_W + PAD_X];
+            let allowed_width = w * if cell.wide || crate::text::is_icon(&cell.text) {
+                2
+            } else {
+                1
+            };
+            let raw_fits = natural_fit[i];
+            if let Some(bitmap) = renderer.glyphs.rasterize(cell)? {
+                assert!(
+                    bitmap.left >= 0
+                        && bitmap.top >= 0
+                        && bitmap.left as u32 + bitmap.width <= allowed_width
+                        && bitmap.top as u32 + bitmap.height <= h,
+                    "production ink outside allocated cells: {}",
+                    c.label
+                );
+            }
+            let tile_x = (i % TILE_COLS * TILE_W) as u32 * w;
+            let tile_y = (i / TILE_COLS * TILE_H) as u32 * h;
             let mut ink = 0;
             let mut lost = 0u32;
             let mut max_lost = 0;
@@ -356,15 +407,15 @@ fn scan(
             let mut colored = 0u32;
             let mut weighted_x = [0u64; 2];
             let mut weights = [0u64; 2];
-            for y in 0..3 * h {
+            for y in 0..TILE_H as u32 * h {
                 let start = ((tile_y + y) * renderer.size.0 + tile_x) as usize;
-                for x in 0..4 * w {
+                for x in 0..TILE_W as u32 * w {
                     let j = start + x as usize;
                     let [blue, green, red, a] = production[j];
                     let b = reference[j][3];
                     changed |= a != base[(y * renderer.size.0 + x) as usize][3];
                     colored += u32::from(blue != green || green != red);
-                    let half = usize::from(y >= h + h / 2);
+                    let half = usize::from(y >= PAD_Y as u32 * h + h / 2);
                     weighted_x[half] += u64::from(a) * u64::from(x);
                     weights[half] += u64::from(a);
                     ink += u32::from(a > 0);
@@ -378,7 +429,7 @@ fn scan(
                 faces: verbose.then(Vec::new),
                 ..Default::default()
             };
-            let layout = renderer.glyphs.font.layout(&c.text, bold, italic, c.span)?;
+            let layout = native.layout(&c.text, bold, italic, c.span)?;
             unsafe {
                 layout
                     .layout
@@ -392,6 +443,14 @@ fn scan(
                     .entry("layout .notdef")
                     .or_default()
                     .push(c.label.clone())
+            }
+            if crate::grid::rasterize(&cell.text, w, h).is_none()
+                && renderer.glyphs.font.missing_glyphs(cell)? > 0
+            {
+                report
+                    .entry("provider .notdef")
+                    .or_default()
+                    .push(c.label.clone());
             }
             if c.mark && !c.blank && !changed {
                 report
@@ -407,8 +466,13 @@ fn scan(
                     c.label
                 );
             }
-            if lost > 0 {
+            if lost > 0 && raw_fits {
                 report.entry("any crop").or_default().push(c.label.clone())
+            } else if !raw_fits {
+                report
+                    .entry("fitted raw ink")
+                    .or_default()
+                    .push(c.label.clone())
             }
             if lost * 100 > total * 5 && max_lost >= 32 {
                 report
@@ -438,7 +502,13 @@ fn scan(
             ids.iter().take(24).cloned().collect::<Vec<_>>().join(" ")
         );
     }
-    for regression in ["empty", "layout .notdef", "unchanged base", "any crop"] {
+    for regression in [
+        "empty",
+        "layout .notdef",
+        "provider .notdef",
+        "unchanged base",
+        "any crop",
+    ] {
         assert!(
             !report.contains_key(regression),
             "glyph audit found {regression}"
@@ -467,24 +537,22 @@ fn glyph_audit() -> Result<()> {
             None,
         )?;
         let mut renderer = Renderer::new(hwnd.0 as isize, 96, 0., None, 12.)?;
+        let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         println!("{}", renderer.adapter_info()?);
         for (family, points) in [("Cascadia Mono", 12.), ("UDEV Gothic 35NFLG", 11.)] {
             renderer.reconfigure(96, 0., Some(family), points)?;
-            let names = renderer
-                .glyphs
-                .font
-                .primary
-                .GetFontFamily()?
-                .GetFamilyNames()?;
+            let mut native = Font::new(factory.clone(), 96, Some(family), points, false)?;
+            let names = native.primary.GetFontFamily()?.GetFamilyNames()?;
             let mut units = vec![0; names.GetStringLength(0)? as usize + 1];
             names.GetString(0, &mut units)?;
             let actual = String::from_utf16_lossy(&units[..units.len() - 1]);
             assert_eq!(actual, family, "install requested face before auditing it");
             println!("FONT {actual} {points}pt {:?}", renderer.cell_size());
-            let cases = inventory(&renderer.glyphs.font)?;
-            scan(&mut renderer, &cases, false, false, false)?;
+            let cases = inventory(&native)?;
+            scan(&mut renderer, &mut native, &cases, false, false, false)?;
             renderer.set_synthetic_bold(true);
-            scan(&mut renderer, &cases, true, false, false)?;
+            native.set_synthetic_bold(true);
+            scan(&mut renderer, &mut native, &cases, true, false, false)?;
             renderer.set_synthetic_bold(false);
             let samples = [
                 "/",
@@ -515,14 +583,16 @@ fn glyph_audit() -> Result<()> {
             .map(Case::sample);
             for dpi in [96, 144] {
                 renderer.reconfigure(dpi, 0., Some(family), points)?;
+                native = Font::new(factory.clone(), dpi, Some(family), points, false)?;
                 for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
                     println!("representative {family} dpi={dpi}");
-                    scan(&mut renderer, &samples, bold, italic, true)?;
+                    scan(&mut renderer, &mut native, &samples, bold, italic, true)?;
                 }
                 renderer.set_synthetic_bold(true);
+                native.set_synthetic_bold(true);
                 for italic in [false, true] {
                     println!("synthetic bold {family} dpi={dpi} italic={italic}");
-                    scan(&mut renderer, &samples, true, italic, true)?;
+                    scan(&mut renderer, &mut native, &samples, true, italic, true)?;
                 }
                 renderer.set_synthetic_bold(false);
             }

@@ -1,0 +1,73 @@
+{
+  "source": "production SugarGrid DX12 texture readback, no window",
+  "font": "UDEV Gothic 35NFLG",
+  "points": 11,
+  "dpi": 96,
+  "synthetic_bold": true,
+  "cases": [
+    {
+      "operator": "=>",
+      "glyph_ids": [
+        1725,
+        1610
+      ],
+      "wezterm_contextual_gid": 1610,
+      "different_pixels": 61,
+      "cell": [
+        9,
+        18
+      ],
+      "cursor_and_selection_standalone": true,
+      "partial_color_standalone": true
+    },
+    {
+      "operator": "!=",
+      "glyph_ids": [
+        1725,
+        1538
+      ],
+      "wezterm_contextual_gid": 1538,
+      "different_pixels": 93,
+      "cell": [
+        9,
+        18
+      ],
+      "cursor_and_selection_standalone": true,
+      "partial_color_standalone": true
+    },
+    {
+      "operator": "->",
+      "glyph_ids": [
+        1725,
+        1507
+      ],
+      "wezterm_contextual_gid": 1507,
+      "different_pixels": 78,
+      "cell": [
+        9,
+        18
+      ],
+      "cursor_and_selection_standalone": true,
+      "partial_color_standalone": true
+    },
+    {
+      "operator": "===",
+      "glyph_ids": [
+        1725,
+        1725,
+        1608
+      ],
+      "wezterm_contextual_gid": 1608,
+      "different_pixels": 137,
+      "cell": [
+        9,
+        18
+      ],
+      "cursor_and_selection_standalone": true,
+      "partial_color_standalone": true
+    }
+  ],
+  "non_operator_pixels_unchanged": true,
+  "comparison_image": "../images/contextual-ligatures.png",
+  "regenerate": "rtk cargo test --locked --release -p laztty-render contextual_operators_gpu_pixels_and_boundaries -- --ignored --nocapture --test-threads=1"
+}

@@ -20,7 +20,7 @@ pub mod glyph_protocol {
         CUSTOM_GLYPH_FONT_ID, CUSTOM_GLYPH_FONT_ID_U32, GLOSSARY_CAPACITY,
     };
     pub use crate::renderer::image_cache::colr_raster::{
-        payload_uses_foreground, rasterize_payload, RasterizedPayload,
+        payload_uses_foreground, rasterize_font_glyph, rasterize_payload, RasterizedPayload,
     };
 }
 
