@@ -34,6 +34,7 @@ pub struct Renderer {
     font_family: Option<String>,
     font_points: f32,
     status_line: Option<Vec<Cell>>,
+    fullscreen_layout: bool,
 }
 
 impl Renderer {
@@ -74,6 +75,7 @@ impl Renderer {
             font_family: font_family.map(str::to_owned),
             font_points,
             status_line: None,
+            fullscreen_layout: false,
         })
     }
 
@@ -93,8 +95,12 @@ impl Renderer {
         self.status_line.as_mut()
     }
 
+    pub fn set_fullscreen_layout(&mut self, fullscreen: bool) {
+        self.fullscreen_layout = fullscreen;
+    }
+
     pub fn content_top(&self) -> u32 {
-        if self.status_line.is_some() {
+        if self.status_line.is_some() && !self.fullscreen_layout {
             self.font.dpi.div_ceil(96)
         } else {
             0

@@ -48,6 +48,7 @@ uv run --script tools/check_copy_mode_windows.py --binary $binary
 uv run --script tools/check_links_windows.py --binary $binary
 uv run --script tools/check_launcher_windows.py --binary $binary
 uv run --script tools/check_resize_windows.py --binary $binary
+uv run --script tools/check_snap_windows.py --binary $binary
 uv run --script tools/check_wheel_windows.py --binary $binary
 uv run --script tools/check_ime.py --compare --binary $binary
 uv run --script tools/check_ime.py --compare --resize --binary $binary --evidence target/measurements/ime-reflow
@@ -98,6 +99,12 @@ uv run --script tools/check_ime.py
 最大化した 1920×1080 の実ウィンドウで、Ctrl とテンキーのプラス・マイナスを使い、個人設定の 11 pt から8段拡大し、そこから13段縮小した。各段階で画面上の4文字分の色帯から測ったセル寸法・描画原点と、Neovim が報告する列数・行数が一致した。8段拡大時は両方とも 19×37 px・101列×28行、標準から5段縮小時は 5×11 px・384列×97行。拡大中の Ctrl+Shift+R で倍率を保ち、Ctrl+0 で元の 9×18 px・213列×58行に戻った。
 
 96 DPI で最大化したとき、両端末の外枠は画面の各辺から 8 px はみ出し、DWM が返す可視枠はクライアント領域と同じ 1920×1080 だった。復元時は上端に帯がなく、左右と下に 1 px の可視枠がある。実際に両端末で上端から 4 ピクセル目をドラッグすると上辺が 18 px 動き、すぐ下の 5 ピクセル目からドラッグすると先頭行を選択できた。修正前の laztty は先頭の 8 px をリサイズに使っていた。
+
+### Windows のスナップと全画面
+
+普段の設定の両端末で、Nushell のコマンドを途中まで入力し、Win+左・右でスナップと解除を行ってから残りを入力した。1920×1080・96 DPI で左右とも可視枠は 960×1080、子プロセスの端末は 106 列×58 行だった。解除すると元の位置・寸法と 80 列×25 行に戻った。各操作で子プロセスが受け取った引数は `back` のままだった。
+
+スナップ中に Ctrl+Shift+N で全画面にすると、両端末で本文が画面の先頭（y=0）から始まり、213 列×59 行になった。59 行目の下端は y=1061、ステータス行は y=1062 から始まる。修正前の laztty は上に 1 px を予約し、58 行目が y=1044 で終わっていた。最大化状態から同じクライアント寸法のまま全画面に切り替えた場合は、WezTerm と同じく本文の原点 y=1 と 213 列×58 行を保つ。どちらの経路でも全画面中のズームとリセットを行い、子が報告する列数・行数と先頭行・最終行の描画位置を照合した。
 
 下図は、最大化した両ウィンドウをそれぞれアクティブにして撮影した下端の左右。中央の空き領域を省き、実寸で並べた。
 

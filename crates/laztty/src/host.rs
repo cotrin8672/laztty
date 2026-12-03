@@ -673,7 +673,7 @@ impl Host {
                         self.paint()?;
                     }
                 }
-                RESIZE => self.resize()?,
+                RESIZE => self.resize(false)?,
                 WM_MOVE | WM_DISPLAYCHANGE => {
                     self.update_refresh_rate(id == WM_DISPLAYCHANGE);
                     if self.hover_cell.is_some() {
@@ -826,8 +826,7 @@ impl Host {
             }
         }
         self.renderer.show_status_line(new.show_status_line);
-        self.size = (0, 0, 0);
-        self.resize()?;
+        self.resize(true)?;
         if new.palette != self.options.palette {
             self.session
                 .set_default_colors(new.palette.foreground, new.palette.background);
@@ -842,15 +841,22 @@ impl Host {
         Ok(())
     }
 
-    fn resize(&mut self) -> Result<()> {
+    fn resize(&mut self, refit: bool) -> Result<()> {
         let (w, h) = client_size(self.hwnd);
         let dpi = unsafe { GetDpiForWindow(self.hwnd) };
         if unsafe { IsIconic(self.hwnd) } != 0 {
             self.blink.stop(self.hwnd);
             return Ok(());
         }
-        if w == 0 || h == 0 || (w, h, dpi) == self.size {
+        let geometry_changed = (w, h, dpi) != self.size;
+        if w == 0 || h == 0 || (!refit && !geometry_changed) {
             return Ok(());
+        }
+        // When maximize and fullscreen share the same client rectangle, keep
+        // the grid origin through the transition and subsequent font changes.
+        if geometry_changed || self.fullscreen.is_none() {
+            self.renderer
+                .set_fullscreen_layout(self.fullscreen.is_some());
         }
         self.renderer.resize(w, h, dpi)?;
         self.size = (w, h, dpi);
@@ -1236,8 +1242,7 @@ impl Host {
         self.renderer
             .reconfigure(dpi, opacity, self.options.font.as_deref(), next)?;
         self.zoom_steps = step;
-        self.size = (0, 0, 0);
-        self.resize()
+        self.resize(true)
     }
 
     fn toggle_backdrop(&mut self) -> Result<()> {
@@ -1431,6 +1436,7 @@ impl Host {
                         SW_MAXIMIZE
                     },
                 );
+                self.resize(true)?;
             },
             Action::ToggleFullScreen => {
                 if let Some(full) = self.fullscreen.take() {
@@ -1438,6 +1444,7 @@ impl Host {
                 } else {
                     self.fullscreen = Fullscreen::enter(self.hwnd);
                 }
+                self.resize(true)?;
             }
             Action::IncreaseFontSize => self.zoom_by(Some(1))?,
             Action::DecreaseFontSize => self.zoom_by(Some(-1))?,
