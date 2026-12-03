@@ -313,9 +313,13 @@ def interactive(binary, cwd, output):
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--interactive", action="store_true",
+                        help="allow fullscreen, foreground input and desktop capture")
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/laztty.exe")
     parser.add_argument("--out", type=Path, default=ROOT / "target/measurements/daily")
     args = parser.parse_args()
+    if not args.interactive:
+        parser.error("desktop checks require --interactive; they toggle fullscreen, send input and capture the screen")
     user.SetProcessDPIAware()
     args.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="laztty-daily-", ignore_cleanup_errors=True) as tmp:

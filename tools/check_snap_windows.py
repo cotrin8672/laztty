@@ -117,12 +117,16 @@ def check(host, binary, directory):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--interactive", action="store_true",
+                        help="allow fullscreen/snapping, foreground input and desktop capture")
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/laztty.exe")
     parser.add_argument("--child")
     args = parser.parse_args()
     if args.child is not None:
         child(args.child)
         sys.exit()
+    if not args.interactive:
+        parser.error("desktop checks require --interactive; they toggle fullscreen, send input and capture the screen")
     user.SetProcessDPIAware()
     results = {}
     for host in ("wezterm", "laztty"):

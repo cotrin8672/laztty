@@ -287,6 +287,8 @@ def run_host(kind, command, lines, directory, personal=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--interactive", action="store_true",
+                        help="allow foreground/topmost test windows and desktop capture")
     parser.add_argument("--laztty", default=str(ROOT / "target/release/laztty.exe"))
     parser.add_argument("--wezterm", default="wezterm-gui")
     parser.add_argument("--hosts", nargs="+", choices=["laztty", "wezterm", "laztty-acrylic", "wezterm-acrylic", "laztty-transparent"],
@@ -300,6 +302,8 @@ def main():
     args = parser.parse_args()
     if args.child:
         return workload(args.child, args.lines)
+    if not args.interactive:
+        parser.error("desktop benchmark requires --interactive; it changes window focus and captures the screen")
     if args.lines < 100 or args.lines % 100 or args.rounds < 1:
         parser.error("rounds must be positive and lines a positive multiple of 100")
     if args.personal_profile and any(h not in ("laztty", "wezterm") for h in args.hosts):

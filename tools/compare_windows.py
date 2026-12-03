@@ -2,7 +2,11 @@
 # requires-python = ">=3.11"
 # dependencies = ["pillow>=11.2", "psutil>=6"]
 # ///
-"""Compare the user's actual WezTerm config with ordinary laztty startup on this desktop."""
+"""Compare terminal clients on an explicitly opted-in interactive Windows desktop.
+
+No backdrop is installed. Transparent client areas retain the desktop's current
+composition; numerical glyph/icon comparisons use the fixture's opaque cells.
+"""
 import argparse
 import ctypes
 from ctypes import wintypes
@@ -140,20 +144,61 @@ def window_rect(hwnd, client=False):
     return rect.left, rect.top, rect.right, rect.bottom
 
 
-def backing_window():
-    user.CreateWindowExW.restype = wintypes.HWND
-    # Both Acrylic windows see the same solid backdrop, with no other desktop content.
-    hwnd = user.CreateWindowExW(0x08000080, "STATIC", "", 0x90000004,
-                                0, 0, user.GetSystemMetrics(0), user.GetSystemMetrics(1),
-                                None, None, None, None)
-    if not hwnd:
-        raise ctypes.WinError()
-    user.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0013)
-    return hwnd
+def unobscured_client(hwnd):
+    """Reject a capture if any visible top-level window overlaps its client."""
+    if user.GetForegroundWindow() != hwnd:
+        raise RuntimeError("Comparison window lost foreground before capture")
+    bounds = visible_client(hwnd)
+    blockers = []
+    found = False
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(other, _):
+        nonlocal found
+        if other == hwnd:
+            found = True
+            return False
+        if not user.IsWindowVisible(other) or user.IsIconic(other):
+            return True
+        cloaked = wintypes.DWORD()
+        if not ctypes.windll.dwmapi.DwmGetWindowAttribute(other, 14, ctypes.byref(cloaked), 4) and cloaked.value:
+            return True
+        left, top, right, bottom = window_rect(other)
+        if max(left, bounds[0]) < min(right, bounds[2]) and max(top, bounds[1]) < min(bottom, bounds[3]):
+            blockers.append(other)
+        return True
+
+    # EnumWindows enumerates top-level windows in Z order; stop at our host.
+    user.EnumWindows(visit, 0)
+    if not found or blockers:
+        raise RuntimeError("Comparison client is obscured; no screenshot saved")
+    return bounds
+
+
+def capture_client(hwnd):
+    from PIL import ImageGrab
+    activate(hwnd)
+    time.sleep(.3)
+    bounds = unobscured_client(hwnd)
+    image = ImageGrab.grab(bbox=bounds, all_screens=True).convert("RGB")
+    if unobscured_client(hwnd) != bounds:
+        raise RuntimeError("Comparison window moved during capture; no screenshot saved")
+    return image
+
+
+def compose_clients(images):
+    """Join only client pixels; any padding is a generated solid color."""
+    from PIL import Image
+    sheet = Image.new("RGB", (sum(image.width for image in images), max(image.height for image in images)), "#18212b")
+    x = 0
+    for image in images:
+        sheet.paste(image, (x, 0))
+        x += image.width
+    return sheet
 
 
 def run(kind, output, profile, binary, points=None):
-    from PIL import ImageChops, ImageGrab
+    from PIL import ImageChops
     with tempfile.TemporaryDirectory(prefix="laztty-compare-") as tmp:
         directory = Path(tmp)
         workload = [sys.executable, str(Path(__file__).resolve()), "--child", directory]
@@ -168,7 +213,6 @@ def run(kind, output, profile, binary, points=None):
                 options += ["--font-size", str(points)]
             command = [str(binary), *options, "--"]
             window_class = "LazttyWindow"
-        backing = backing_window()
         proc = subprocess.Popen([*command, *workload], cwd=ROOT)
         try:
             hwnd, _ = wait_until(lambda: find_window(proc.pid, window_class), 15, f"{kind} HWND")
@@ -178,11 +222,10 @@ def run(kind, output, profile, binary, points=None):
             initial_outer = window_rect(hwnd)
             initially_maximized = bool(user.IsZoomed(hwnd))
             user.ShowWindow(hwnd, 3)
-            user.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0013)
             activate(hwnd)
             time.sleep(.8)
+            image = capture_client(hwnd)
             bounds = window_rect(hwnd, True)
-            image = ImageGrab.grab(bounds, all_screens=True).convert("RGB")
             channels = image.split()
             masks = [band.point([255 if abs(n-v) <= 1 else 0 for n in range(256)])
                      for band, v in zip(channels, MARK)]
@@ -193,7 +236,8 @@ def run(kind, output, profile, binary, points=None):
             w, h = marker[2]-marker[0], marker[3]-marker[1]
             result = dict(initially_maximized=initially_maximized, initial_outer=initial_outer,
                           maximized_client=bounds, grid=json.loads((directory / "size").read_text()),
-                          cell_px=[w, h], grid_origin_px=[marker[0]-2*w, marker[1]-2*h])
+                          cell_px=[w, h], grid_origin_px=[marker[0]-2*w, marker[1]-2*h],
+                          desktop_backdrop="uncontrolled", quantitative_scope="opaque fixture cells")
             result["backdrop_rgb"] = image.getpixel((image.width // 2, image.height // 2))
             for name, attribute in (("dark_frame", 20), ("system_backdrop", 38)):
                 value = ctypes.c_int()
@@ -257,22 +301,17 @@ def run(kind, output, profile, binary, points=None):
             except subprocess.TimeoutExpired:
                 proc.terminate()
                 proc.wait(5)
-            user.DestroyWindow(backing)
 
 
 def side_by_side(binary, output):
-    """Place both live shells on the same desktop at their native restore sizes."""
+    """Capture each restored shell while active, then join only their clients."""
     from contextlib import ExitStack
-    from PIL import ImageGrab
-    from check_daily_windows import chord
 
     def finish(proc, hwnd):
         if proc.poll() is not None:
             return
         try:
-            activate(hwnd)
-            for vk in [*map(ord, "EXIT"), 0x0D]:
-                chord(hwnd, vk)
+            user.PostMessageW(hwnd, 0x10, 0, 0)
             proc.wait(4)
         except (RuntimeError, subprocess.TimeoutExpired):
             # Only the test shell and its host belong to this invocation.
@@ -292,8 +331,6 @@ def side_by_side(binary, output):
 
     with tempfile.TemporaryDirectory(prefix="laztty-pair-") as tmp, ExitStack() as stack:
         directory = Path(tmp)
-        backing = backing_window()
-        stack.callback(user.DestroyWindow, backing)
         windows = []
         for kind, cls in (("wezterm", "LazttyPair"), ("laztty", "LazttyWindow")):
             host = ([executable("wezterm-gui"), "start", "--always-new-process", "--class", cls, "--cwd", str(ROOT)]
@@ -317,8 +354,8 @@ def side_by_side(binary, output):
             windows.append((hwnd, size))
         x = 32
         for hwnd, _ in windows:
-            activate(hwnd)
-            if not user.SetWindowPos(hwnd, -1, x, 120, 0, 0, 0x41):
+            # Keep the last shell active while positioning both windows.
+            if not user.SetWindowPos(hwnd, 0, x, 120, 0, 0, 0x51):
                 raise ctypes.WinError()
             time.sleep(.3)
             wait_until(lambda: abs(window_rect(hwnd)[0] - x) <= 1, 3, "position restored shell")
@@ -328,19 +365,18 @@ def side_by_side(binary, output):
         gate.touch()
         grids = [wait_until(lambda: f.read_text() if f.is_file() else None, 8, "Nushell grid") for _, f in windows]
         assert json.loads(grids[0]) == json.loads(grids[1]), grids
-        activate(windows[1][0])
-        time.sleep(.6)
         print("Live client positions", [window_rect(hwnd, True) for hwnd, _ in windows], flush=True)
-        left, right = (visible_client(hwnd) for hwnd, _ in windows)
-        assert (left[2]-left[0], left[3]-left[1]) == (right[2]-right[0], right[3]-right[1])
-        ImageGrab.grab((left[0], min(left[1],right[1]), right[2], max(left[3],right[3])),
-                       all_screens=True).save(output / "daily-side-by-side.png")
-        print("Live Nushell pair:", json.loads(grids[0]), (left[2]-left[0], left[3]-left[1]), flush=True)
+        images = [capture_client(hwnd) for hwnd, _ in windows]
+        assert images[0].size == images[1].size
+        compose_clients(images).save(output / "daily-side-by-side.png")
+        print("Live Nushell pair:", json.loads(grids[0]), images[0].size, flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--child", type=Path)
+    parser.add_argument("--interactive", action="store_true", help="allow launching, activating, maximizing/moving terminals and capturing their clients on this desktop; transparent areas may include desktop content")
+    parser.add_argument("--dry-run", action="store_true", help="describe the capture plan without launching windows, changing focus, or capturing pixels")
     parser.add_argument("--side-by-side", action="store_true", help="also capture two restored interactive Nushell windows")
     parser.add_argument("--laztty-config", type=Path, help="use an explicit profile for diagnosis")
     parser.add_argument("--font-size", type=float, help="compare both profiles at this point size")
@@ -350,6 +386,13 @@ if __name__ == "__main__":
     if args.child:
         child(args.child)
     else:
+        if args.dry_run:
+            print(json.dumps(dict(hosts=["wezterm", "laztty"], side_by_side=args.side_by_side,
+                                  capture="individual foreground clients only", desktop_backdrop="uncontrolled",
+                                  quantitative_scope="opaque fixture cells", interactive_required=True), indent=2))
+            sys.exit(0)
+        if not args.interactive:
+            parser.error("--interactive is required to launch/move/focus terminal windows and capture their clients; use --dry-run to inspect the plan safely")
         from PIL import Image, ImageDraw
         user.SetProcessDPIAware()
         args.out.mkdir(parents=True, exist_ok=True)

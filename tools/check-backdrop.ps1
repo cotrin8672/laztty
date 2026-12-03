@@ -1,10 +1,14 @@
-# Run in an interactive Windows desktop. The check briefly brings its own test
+# Run with -Interactive in a Windows desktop. The check briefly brings its own test
 # windows to the front, then closes them. No other process is used as an input target.
 param(
+    [switch]$Interactive,
     [string]$Binary = (Join-Path $PSScriptRoot "../target/debug/laztty.exe"),
     [string]$Evidence = (Join-Path $PSScriptRoot "../target/measurements/backdrop")
 )
 $ErrorActionPreference = "Stop"
+if (!$Interactive) {
+    throw "Desktop checks require -Interactive; they show topmost windows, change focus and capture the screen."
+}
 $Binary = (Resolve-Path -LiteralPath $Binary).Path
 $Evidence = [IO.Directory]::CreateDirectory($Evidence).FullName
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
