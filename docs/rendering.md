@@ -1,8 +1,16 @@
 # Windows の端末描画
 
-laztty は DirectWrite でフォントを選び、Direct2D で端末のセルを描く。通常の英数字や漢字などは FreeType で字形のマスクを作り、結合文字やフォールバックが必要な文字列は DirectWrite で組版する。D3D11 の BGRA スワップチェーンを DirectComposition の Visual に接続し、Windows の Acrylic を文字の下に表示する。
+通常起動では Rio の Sugarloaf 0.5.32 の GPU グリッドが端末本文と下部バーを描く。wgpu の DX12 バックエンドでプレマルチプライドαのスワップチェーンを DirectComposition の Visual に接続し、Windows の Acrylic を文字の下に表示する。端末が所有するデバイスと描画先を Sugarloaf に渡すため、同梱版のグリッドには外部デバイスを受け取るコンストラクターを追加している。
 
-実際のスワップチェーンから取得したアダプターは NVIDIA GeForce RTX 4060（PCI `10de:2882`）。D3D11 ハードウェアデバイスの作成に成功し、DXGI のソフトウェアアダプターフラグは無効だった。端末のグリッドに描いた 24,293 件のピクセル検査、絵文字の例外、同じ試験を別の GPU で実行する手順を記録した。[GPU・グリフ検査](glyph-audit.md)
+フォント選択と字形の生成には既存の表示設定を引き継ぐ。通常の英数字や漢字は FreeType、結合文字・代替フォント・カラー絵文字などは DirectWrite と小さな Direct2D ビットマップで処理する。Sugarloaf は字形をアトラスに保持し、その場で端末の文字色と背景を合成する。以下の Direct2D の計測値は移行前の実装で記録したもの。
+
+Windows の Release ビルドで wgpu が選んだアダプターは NVIDIA GeForce RTX 4060（PCI `10de:2882`、DX12）。同じ GPU 描画経路からピクセルを読み戻し、本文の文字・明示色・透明背景、下部バーの端、カーソルの色と幅を照合した。Cascadia Mono と UDEV Gothic の 24,293 件を通常・太字で描くグリフ検査も通過した。[GPU・グリフ検査](glyph-audit.md)
+
+メイン画面にテストウィンドウを表示せずに確認できる。次のテストでは非表示 HWND の DirectComposition Visual への提示と、テクスチャからのピクセル読み戻しを行う。
+
+```powershell
+cargo test --locked --release -p laztty-render --lib -- --ignored --test-threads=1
+```
 
 セルの幅・高さを DPI ごとに物理ピクセルに丸め、全角文字には隣り合う 2 セルを割り当てる。半角のスラッシュとバックスラッシュは指定フォントの字形を使う。主要な罫線と Powerline の三角形はセルの辺まで直接描く。結合文字は基底文字と同じ DirectWrite レイアウトに入る。隣のセルにまたがる合字には対応していない。
 
@@ -83,6 +91,5 @@ Direct2D は非表示の HWND に接続し、描画命令の投入を測った�
 実ピクセルも検査した。Direct2D の読み戻しでは `/` と `\` の傾きが逆であり、`日` と Powerline の三角形にインクがあり、三角形がセルの端に達した。不透明度 0.4 の既定背景のアルファ値は約 102/255 で、同じ RGB を明示指定した隣の背景は 255/255。Sugarloaf の出力バッファでは最初の `A / \ ─ 日` の各領域に順に 61、45、47、27、90 個の非黒ピクセルがあった。
 
 ```powershell
-cargo test --release -p laztty-render render_trial -- --ignored --nocapture
 cargo run --release --manifest-path crates/terminal-render/trials/sugarloaf/Cargo.toml
 ```

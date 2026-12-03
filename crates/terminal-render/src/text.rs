@@ -334,10 +334,4 @@ impl Font {
             }
         }
     }
-
-    pub fn discard_bitmaps(&mut self) {
-        if let Some(face) = &mut self.glyph_face {
-            face.discard_bitmaps();
-        }
-    }
 }

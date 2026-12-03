@@ -1,9 +1,10 @@
 //! Desktop-only readback audit. Each sample has blank cells on all four sides.
 use super::*;
-use crate::trial::fixture;
+use crate::{text::Font, trial::fixture};
 use std::{collections::BTreeMap, ffi::c_void};
 use unicode_general_category::{GeneralCategory as G, get_general_category};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use windows::Win32::Graphics::DirectWrite::*;
 use windows::{
     Win32::UI::WindowsAndMessaging::*,
     core::{BOOL, IUnknown, Interface, Ref, implement, w},
@@ -203,35 +204,100 @@ const TILE_COLS: usize = 24;
 const TILE_ROWS: usize = 12;
 const STRIDE: usize = TILE_COLS * 4;
 
-pub(super) fn read_pixels(renderer: &Renderer) -> Result<Vec<[u8; 4]>> {
-    unsafe {
-        let dc = &renderer.surface.target;
-        let source: ID2D1Bitmap1 = dc.GetTarget()?.cast()?;
-        let bitmap = dc.CreateBitmap(
-            renderer.size,
-            None,
-            0,
-            &D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: source.GetPixelFormat(),
-                dpiX: 96.,
-                dpiY: 96.,
-                bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-                ..Default::default()
-            },
-        )?;
-        bitmap.CopyFromBitmap(None, &source, None)?;
-        let map = bitmap.Map(D2D1_MAP_OPTIONS_READ)?;
-        let mut pixels = Vec::with_capacity((renderer.size.width * renderer.size.height) as usize);
-        for y in 0..renderer.size.height {
-            let row = std::slice::from_raw_parts(
-                map.bits.add((map.pitch * y) as usize),
-                renderer.size.width as usize * 4,
-            );
-            pixels.extend_from_slice(row.as_chunks::<4>().0);
-        }
-        bitmap.Unmap()?;
-        Ok(pixels)
+impl Renderer {
+    pub(super) fn draw_cells(&mut self, frame: &Frame) -> Result<()> {
+        self.draw_cells_with_cursor(frame, true)
     }
+
+    pub(super) fn draw_cells_with_cursor(&mut self, frame: &Frame, focused: bool) -> Result<()> {
+        let texture = self
+            .surface
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("terminal GPU readback fixture"),
+                size: wgpu::Extent3d {
+                    width: self.size.0,
+                    height: self.size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.surface.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+        let view = texture.create_view(&Default::default());
+        self.render_to(frame, focused, &view)?;
+        self.last_texture = Some(texture);
+        Ok(())
+    }
+}
+
+pub(super) fn read_pixels(renderer: &Renderer) -> Result<Vec<[u8; 4]>> {
+    use windows::{Win32::Foundation::E_FAIL, core::Error};
+    let source = renderer
+        .last_texture
+        .as_ref()
+        .expect("draw fixture before readback");
+    let (width, height) = renderer.size;
+    let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = renderer
+        .surface
+        .device
+        .create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terminal readback buffer"),
+            size: u64::from(stride) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+    let mut encoder = renderer
+        .surface
+        .device
+        .create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        source.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: None,
+            },
+        },
+        source.size(),
+    );
+    renderer.surface.queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |mapped| {
+            let _ = tx.send(mapped);
+        });
+    renderer
+        .surface
+        .device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| Error::new(E_FAIL, e.to_string()))?;
+    rx.recv()
+        .unwrap()
+        .map_err(|e| Error::new(E_FAIL, e.to_string()))?;
+    let mapped = buffer
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|e| Error::new(E_FAIL, e.to_string()))?;
+    let mut pixels: Vec<[u8; 4]> = mapped
+        .chunks_exact(stride as usize)
+        .flat_map(|row| row[..width as usize * 4].as_chunks::<4>().0.iter().copied())
+        .collect();
+    if source.format() == wgpu::TextureFormat::Rgba8Unorm {
+        for pixel in &mut pixels {
+            pixel.swap(0, 2);
+        }
+    }
+    drop(mapped);
+    buffer.unmap();
+    Ok(pixels)
 }
 
 fn scan(
@@ -246,7 +312,7 @@ fn scan(
     renderer.resize(
         w * STRIDE as u32,
         h * (TILE_ROWS as u32 * 3),
-        renderer.font.dpi,
+        renderer.glyphs.font.dpi,
     )?;
     let mut frame = fixture();
     let mut blank = frame.cells[0].clone();
@@ -273,7 +339,11 @@ fn scan(
         }
         renderer.draw_cells(&frame)?;
         let production = read_pixels(renderer)?;
-        renderer.draw_cells_with_options(&frame, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, true)?;
+        renderer.glyphs.set_unclipped_reference(true);
+        renderer.clear_glyph_caches();
+        renderer.draw_cells(&frame)?;
+        renderer.glyphs.set_unclipped_reference(false);
+        renderer.clear_glyph_caches();
         let reference = read_pixels(renderer)?;
         for (i, c) in batch.iter().enumerate() {
             let tile_x = (i % TILE_COLS * 4) as u32 * w;
@@ -287,12 +357,12 @@ fn scan(
             let mut weighted_x = [0u64; 2];
             let mut weights = [0u64; 2];
             for y in 0..3 * h {
-                let start = ((tile_y + y) * renderer.size.width + tile_x) as usize;
+                let start = ((tile_y + y) * renderer.size.0 + tile_x) as usize;
                 for x in 0..4 * w {
                     let j = start + x as usize;
                     let [blue, green, red, a] = production[j];
                     let b = reference[j][3];
-                    changed |= a != base[(y * renderer.size.width + x) as usize][3];
+                    changed |= a != base[(y * renderer.size.0 + x) as usize][3];
                     colored += u32::from(blue != green || green != red);
                     let half = usize::from(y >= h + h / 2);
                     weighted_x[half] += u64::from(a) * u64::from(x);
@@ -308,7 +378,7 @@ fn scan(
                 faces: verbose.then(Vec::new),
                 ..Default::default()
             };
-            let layout = renderer.font.layout(&c.text, bold, italic, c.span)?;
+            let layout = renderer.glyphs.font.layout(&c.text, bold, italic, c.span)?;
             unsafe {
                 layout
                     .layout
@@ -400,13 +470,18 @@ fn glyph_audit() -> Result<()> {
         println!("{}", renderer.adapter_info()?);
         for (family, points) in [("Cascadia Mono", 12.), ("UDEV Gothic 35NFLG", 11.)] {
             renderer.reconfigure(96, 0., Some(family), points)?;
-            let names = renderer.font.primary.GetFontFamily()?.GetFamilyNames()?;
+            let names = renderer
+                .glyphs
+                .font
+                .primary
+                .GetFontFamily()?
+                .GetFamilyNames()?;
             let mut units = vec![0; names.GetStringLength(0)? as usize + 1];
             names.GetString(0, &mut units)?;
             let actual = String::from_utf16_lossy(&units[..units.len() - 1]);
             assert_eq!(actual, family, "install requested face before auditing it");
             println!("FONT {actual} {points}pt {:?}", renderer.cell_size());
-            let cases = inventory(&renderer.font)?;
+            let cases = inventory(&renderer.glyphs.font)?;
             scan(&mut renderer, &cases, false, false, false)?;
             renderer.set_synthetic_bold(true);
             scan(&mut renderer, &cases, true, false, false)?;

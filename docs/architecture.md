@@ -7,8 +7,8 @@ Windows を最初の対象にし、HTML には OS の WebView2 Runtime を使う
 | 領域 | 方針 | 現在地 |
 | --- | --- | --- |
 | HTML | `webview2-com`、`windows`、DirectComposition | 非表示 HWND への接続とページからのメッセージを検証済み |
-| ウィンドウ・描画 | Win32 HWND、D3D11/DXGI、DirectComposition | 端末 Visual にプレマルチプライドαのスワップチェーンを接続。通常透過と Desktop Acrylic を実装 |
-| 文字描画 | DirectWrite + Direct2D。セル境界をまたぐ罫線と Powerline は図形描画 | Sugarloaf と同じグリッドで描画試験を実施。[採用理由と測定範囲](rendering.md) |
+| ウィンドウ・描画 | Win32 HWND、wgpu/DX12、DirectComposition | 端末 Visual にプレマルチプライドαのスワップチェーンを接続。背景の透過と Desktop Acrylic を維持 |
+| 文字描画 | Sugarloaf の GPU グリッド | セル背景、グリフのアトラス、本文とステータスバーの描画を担当。字形生成には FreeType と Windows のフォント機能を使う。[描画方式](rendering.md) |
 | VT・PTY | `alacritty_terminal`、`portable-pty`、Windows ConPTY | 公開クレートで単一ペインを構成。履歴、色、マウス、代替画面、同期更新を扱う。APC の通過とアンカー統合は後続 |
 | IPC | Windows 名前付きパイプ、NDJSON、`interprocess` と `serde` が候補 | 通信仕様は草案 |
 | 設定 | Lua 5.4 と `mlua` | シェル、フォント、配色、キー、起動フック、設定の再読み込み、LuaLS の型定義を実装。[Lua 設定](configuration.md) |
@@ -18,7 +18,7 @@ Windows を最初の対象にし、HTML には OS の WebView2 Runtime を使う
 ```mermaid
 flowchart LR
     App[CLI / TUI] <-->|ConPTY| VT[VT エンジン]
-    VT -->|可視セルとカーソル| Render[DirectWrite / Direct2D]
+    VT -->|可視セルとカーソル| Render[Sugarloaf / wgpu]
     VT -->|出力中のアンカー| Host[Surface 管理]
     App <-->|ローカル IPC| Host
     Host <-->|配置・フォーカス・イベント| Web[WebView2]

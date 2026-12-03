@@ -1,49 +1,52 @@
-//! Physical-pixel terminal grid drawn to a premultiplied DirectComposition visual.
+//! Sugarloaf terminal grids presented through a premultiplied wgpu composition surface.
 #![cfg(windows)]
 
 #[cfg(test)]
 mod audit;
 mod glyph_mask;
+mod gpu_surface;
 mod grid;
-mod surface;
+mod sugar_grid;
+mod sugar_text;
 mod text;
 #[cfg(test)]
 mod trial;
 
-use grid::{color, rect};
-use laztty_core::{Cell, CursorShape, Frame};
-use surface::{Surface, Tree, device_lost};
-use text::Font;
+use gpu_surface::GpuSurface;
+use laztty_core::{Cell, Frame};
+use sugar_grid::{GridCursor, GridPlacement, SugarGrid};
+use sugar_text::GlyphRasterizer;
 use windows::{
     Win32::{
-        Foundation::{HWND, RECT},
-        Graphics::{Direct2D::Common::*, Direct2D::*, DirectWrite::*},
+        Foundation::{D2DERR_RECREATE_TARGET, HWND, RECT},
+        Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET},
         UI::WindowsAndMessaging::GetClientRect,
     },
     core::Result,
 };
 
 pub struct Renderer {
-    tree: Tree,
-    factory: ID2D1Factory1,
-    surface: Surface,
-    size: D2D_SIZE_U,
-    font: Font,
-    symbols: grid::Symbols,
-    opacity: f32,
+    body: SugarGrid,
+    footer: Option<SugarGrid>,
+    surface: GpuSurface,
+    glyphs: GlyphRasterizer,
+    size: (u32, u32),
     font_family: Option<String>,
     font_points: f32,
+    opacity: f32,
     status_line: Option<Vec<Cell>>,
     fullscreen_layout: bool,
+    #[cfg(test)]
+    last_texture: Option<wgpu::Texture>,
 }
 
 impl Renderer {
-    /// Query the DXGI device that owns the currently bound composition swap chain.
     pub fn adapter_info(&self) -> Result<String> {
         self.surface.adapter_info()
     }
+
     /// # Safety
-    /// Caller must provide a live HWND on this thread for the lifetime of the renderer.
+    /// The HWND must remain live on this thread for the lifetime of the renderer.
     pub unsafe fn new(
         hwnd: isize,
         dpi: u32,
@@ -54,33 +57,27 @@ impl Renderer {
         let hwnd = HWND(hwnd as _);
         let mut client = RECT::default();
         unsafe { GetClientRect(hwnd, &mut client)? };
-        let size = D2D_SIZE_U {
-            width: client.right.max(1) as _,
-            height: client.bottom.max(1) as _,
-        };
-        let factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
-        let tree = Tree::new(hwnd)?;
-        let write = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-        let surface = Surface::new(&factory, &write, &tree, size)?;
-        let font = Font::new(write, dpi, font_family, font_points, false)?;
-        let symbols = grid::Symbols::new(&factory, font.width, font.height)?;
+        let size = (client.right.max(1) as u32, client.bottom.max(1) as u32);
+        let surface = GpuSurface::new(hwnd, size.0, size.1)?;
+        let glyphs = GlyphRasterizer::new(dpi, font_family, font_points, false)?;
+        let body = SugarGrid::new(&surface.device, &surface.queue, surface.format, 1, 1);
         Ok(Self {
-            tree,
-            factory,
+            body,
+            footer: None,
             surface,
+            glyphs,
             size,
-            font,
-            symbols,
-            opacity: opacity.clamp(0., 1.),
             font_family: font_family.map(str::to_owned),
             font_points,
+            opacity: opacity.clamp(0., 1.),
             status_line: None,
             fullscreen_layout: false,
+            #[cfg(test)]
+            last_texture: None,
         })
     }
-
     pub fn cell_size(&self) -> (u32, u32) {
-        (self.font.width as u32, self.font.height as u32)
+        self.glyphs.cell_size()
     }
 
     pub fn show_status_line(&mut self, visible: bool) {
@@ -101,7 +98,7 @@ impl Renderer {
 
     pub fn content_top(&self) -> u32 {
         if self.status_line.is_some() && !self.fullscreen_layout {
-            self.font.dpi.div_ceil(96)
+            self.glyphs.font.dpi.div_ceil(96)
         } else {
             0
         }
@@ -120,15 +117,25 @@ impl Renderer {
         // cell there becomes usable when a resize or zoom makes it fit.
         let cell_height = self.cell_size().1;
         let gap = if self.status_line.is_some() {
-            ((12 * self.font.dpi + 48) / 96).min(cell_height.saturating_sub(1))
+            ((12 * self.glyphs.font.dpi + 48) / 96).min(cell_height.saturating_sub(1))
         } else {
             0
         };
         u32::from(rows) * cell_height + self.reserved_height() + gap
     }
 
+    fn clear_glyph_caches(&mut self) {
+        self.body.clear_cache();
+        if let Some(footer) = &mut self.footer {
+            footer.clear_cache();
+        }
+    }
+
     pub fn set_synthetic_bold(&mut self, enabled: bool) {
-        self.font.set_synthetic_bold(enabled);
+        if self.glyphs.font.synthetic_bold != enabled {
+            self.glyphs.font.set_synthetic_bold(enabled);
+            self.clear_glyph_caches();
+        }
     }
 
     pub fn reconfigure(
@@ -141,49 +148,36 @@ impl Renderer {
         if !points.is_finite() || points <= 0. || !(0.0..=1.0).contains(&opacity) {
             return Err(windows::Win32::Foundation::E_INVALIDARG.into());
         }
-        if self.font.dpi != dpi
-            || self.font_family.as_deref() != family
-            || self.font_points != points
+        if dpi != self.glyphs.font.dpi
+            || family != self.font_family.as_deref()
+            || points != self.font_points
         {
-            let font = Font::new(
-                self.font.factory.clone(),
-                dpi,
-                family,
-                points,
-                self.font.synthetic_bold,
-            )?;
-            let symbols = grid::Symbols::new(&self.factory, font.width, font.height)?;
-            self.font = font;
-            self.symbols = symbols;
+            self.glyphs
+                .reconfigure(dpi, family, points, self.glyphs.font.synthetic_bold)?;
             self.font_family = family.map(str::to_owned);
             self.font_points = points;
+            self.clear_glyph_caches();
         }
         self.opacity = opacity;
         Ok(())
     }
 
     pub fn resize(&mut self, width: u32, height: u32, dpi: u32) -> Result<()> {
-        if dpi != self.font.dpi {
-            let font = Font::new(
-                self.font.factory.clone(),
+        if dpi != self.glyphs.font.dpi {
+            self.glyphs.reconfigure(
                 dpi,
                 self.font_family.as_deref(),
                 self.font_points,
-                self.font.synthetic_bold,
+                self.glyphs.font.synthetic_bold,
             )?;
-            self.symbols = grid::Symbols::new(&self.factory, font.width, font.height)?;
-            self.font = font;
+            self.clear_glyph_caches();
         }
-        let size = D2D_SIZE_U {
-            width: width.max(1),
-            height: height.max(1),
-        };
+        let size = (width, height);
         if self.size != size {
-            match self.surface.resize(size) {
-                Err(err) if device_lost(&err) => {
-                    self.font.discard_bitmaps();
-                    self.surface =
-                        Surface::new(&self.factory, &self.font.factory, &self.tree, size)?;
+            match self.surface.resize(width, height) {
+                Err(e) if Self::device_lost(&e) => {
+                    self.rebuild()?;
+                    self.surface.resize(width, height)?;
                 }
                 result => result?,
             }
@@ -196,190 +190,143 @@ impl Renderer {
         self.paint_with_cursor_focus(frame, true)
     }
 
-    /// The host owns blink timing. An unfocused pane always outlines its cursor cell.
     pub fn paint_with_cursor_focus(&mut self, frame: &Frame, focused: bool) -> Result<()> {
-        match self.draw(frame, focused) {
-            Err(err) if device_lost(&err) => {
-                self.font.discard_bitmaps();
-                self.surface =
-                    Surface::new(&self.factory, &self.font.factory, &self.tree, self.size)?;
-                self.draw(frame, focused)
+        match self.present_frame(frame, focused) {
+            Err(err) if Self::device_lost(&err) => {
+                self.rebuild()?;
+                self.present_frame(frame, focused)
             }
             result => result,
         }
     }
 
-    fn draw(&mut self, frame: &Frame, focused: bool) -> Result<()> {
-        self.draw_cells_with_cursor(frame, focused)?;
-        self.surface.present()
-    }
-
-    #[cfg(test)]
-    fn draw_cells(&mut self, frame: &Frame) -> Result<()> {
-        self.draw_cells_with_cursor(frame, true)
-    }
-
-    fn draw_cells_with_cursor(&mut self, frame: &Frame, focused: bool) -> Result<()> {
-        self.draw_cells_with_options(
-            frame,
-            D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-            focused,
+    fn device_lost(error: &windows::core::Error) -> bool {
+        matches!(
+            error.code(),
+            DXGI_ERROR_DEVICE_REMOVED | DXGI_ERROR_DEVICE_RESET | D2DERR_RECREATE_TARGET
         )
     }
 
-    fn draw_cells_with_options(
-        &mut self,
-        frame: &Frame,
-        text_options: D2D1_DRAW_TEXT_OPTIONS,
-        focused: bool,
-    ) -> Result<()> {
-        let content_top = self.content_top() as f32;
-        let target: &ID2D1RenderTarget = &self.surface.target;
-        let brush = &self.surface.brush;
-        let (w, h) = (self.font.width, self.font.height);
-        if let Some(face) = &mut self.font.glyph_face {
-            face.prepare(
-                target,
-                frame.cells.iter().chain(self.status_line.iter().flatten()),
-                self.font.synthetic_bold,
-            )?;
-        }
-        unsafe {
-            target.BeginDraw();
-            target.Clear(Some(&D2D1_COLOR_F {
-                a: self.opacity,
-                ..color(frame.default_bg)
-            }));
-        }
-        let contents = (|| -> Result<()> {
-            let rows = frame.cells.chunks(frame.cols.max(1) as usize);
-            for (y, row) in rows.chain(self.status_line.as_deref()).enumerate() {
-                let status = y >= usize::from(frame.rows);
-                let top = if status {
-                    self.size.height as f32 - h
-                } else {
-                    content_top + y as f32 * h
-                };
-                let mut left = 0;
-                while left < row.len() {
-                    let bg = row[left].bg;
-                    let mut end = left + 1;
-                    while end < row.len()
-                        && row[end].bg == bg
-                        && row[end].default_background == row[left].default_background
-                    {
-                        end += 1;
-                    }
-                    if !row[left].default_background {
-                        unsafe {
-                            brush.SetColor(&color(bg));
-                            let right = if status && end == row.len() {
-                                self.size.width as f32
-                            } else {
-                                end as f32 * w
-                            };
-                            target
-                                .FillRectangle(&rect(left as f32 * w, top, right, top + h), brush);
-                        }
-                    }
-                    left = end;
-                }
-                for (x, cell) in row.iter().enumerate() {
-                    let left = x as f32 * w;
-                    let span = if cell.wide { 2 } else { 1 };
-                    let right = left + span as f32 * w;
-                    let cursor = frame
-                        .cursor
-                        .as_ref()
-                        .filter(|c| c.col as usize == x && c.row as usize == y);
-                    let has_glyph = !cell.wide_spacer && !cell.text.is_empty() && cell.text != " ";
-                    // The row's background runs are already painted.
-                    if !has_glyph && cell.underline.is_none() && !cell.strikeout && cursor.is_none()
-                    {
-                        continue;
-                    }
-                    let mut fg = cell.fg;
-                    if focused && cursor.is_some_and(|c| c.shape == CursorShape::Block) {
-                        unsafe {
-                            brush.SetColor(&color(frame.cursor_bg));
-                            target.FillRectangle(&rect(left, top, right, top + h), brush);
-                        }
-                        fg = frame.cursor_fg;
-                    }
-                    // Descenders remain legible where they cross a diagnostic's underline.
-                    if let Some(line) = cell.underline
-                        && !cell.wide_spacer
-                    {
-                        unsafe { brush.SetColor(&color(line.color.unwrap_or(fg))) };
-                        for col in 0..span {
-                            let x = left + col as f32 * w;
-                            grid::draw_underline(
-                                target,
-                                brush,
-                                line.style,
-                                rect(x, top, x + w, top + h),
-                            );
-                        }
-                    }
-                    unsafe { brush.SetColor(&color(fg)) };
-                    if has_glyph
-                        && !self
-                            .symbols
-                            .draw(target, brush, &cell.text, left, top, w, h)
-                    {
-                        // A one-column icon can have a wider outline. Backgrounds
-                        // are already in place; subsequent glyphs and cursors
-                        // paint over its overhang at their original positions.
-                        let ink_span = if text::is_icon(&cell.text) { 2 } else { span };
-                        let bounds = rect(left, top, left + ink_span as f32 * w, top + h);
-                        let drawn = match &mut self.font.glyph_face {
-                            Some(face) => {
-                                face.draw(target, brush, cell, &bounds, self.font.synthetic_bold)?
-                            }
-                            None => false,
-                        };
-                        if !drawn {
-                            self.font
-                                .layout(&cell.text, cell.bold, cell.italic, ink_span)?
-                                .draw(target, brush, &bounds, text_options);
-                        }
-                    }
-                    unsafe {
-                        if cell.strikeout {
-                            let mid = top + (h / 2.).floor();
-                            target.FillRectangle(&rect(left, mid, right, mid + 1.), brush);
-                        }
-                        if let Some(c) = cursor {
-                            brush.SetColor(&color(frame.cursor_border));
-                            if !focused
-                                || (c.shape == CursorShape::Block
-                                    && frame.cursor_border != frame.cursor_bg)
-                            {
-                                target.DrawRectangle(
-                                    &rect(left + 0.5, top + 0.5, right - 0.5, top + h - 0.5),
-                                    brush,
-                                    1.,
-                                    None,
-                                );
-                            }
-                            if focused {
-                                match c.shape {
-                                    CursorShape::Beam => target
-                                        .FillRectangle(&rect(left, top, left + 2., top + h), brush),
-                                    CursorShape::Underline => target.FillRectangle(
-                                        &rect(left, top + h - 2., right, top + h),
-                                        brush,
-                                    ),
-                                    CursorShape::Block => (),
-                                }
-                            }
-                        }
-                    }
-                }
+    fn rebuild(&mut self) -> Result<()> {
+        self.glyphs = GlyphRasterizer::new(
+            self.glyphs.font.dpi,
+            self.font_family.as_deref(),
+            self.font_points,
+            self.glyphs.font.synthetic_bold,
+        )?;
+        self.surface.rebuild()?;
+        self.body = SugarGrid::new(
+            &self.surface.device,
+            &self.surface.queue,
+            self.surface.format,
+            1,
+            1,
+        );
+        self.footer = None;
+        Ok(())
+    }
+
+    fn present_frame(&mut self, frame: &Frame, focused: bool) -> Result<()> {
+        let Some(output) = self.surface.acquire()? else {
+            return Ok(());
+        };
+        let view = output.texture.create_view(&Default::default());
+        self.render_to(frame, focused, &view)?;
+        self.surface.present(output)
+    }
+
+    fn render_to(&mut self, frame: &Frame, focused: bool, view: &wgpu::TextureView) -> Result<()> {
+        let origin_y = self.content_top();
+        let cursor = frame.cursor.as_ref().map(|cursor| GridCursor {
+            cursor: *cursor,
+            foreground: frame.cursor_fg,
+            background: frame.cursor_bg,
+            border: frame.cursor_border,
+            focused,
+        });
+        self.body.prepare(
+            &mut self.glyphs,
+            &frame.cells,
+            frame.cols,
+            frame.rows,
+            GridPlacement {
+                viewport: self.size,
+                origin: (0, origin_y),
+            },
+            cursor,
+        )?;
+        let (cw, ch) = self.cell_size();
+        if let Some(row) = self.status_line.as_mut().filter(|row| !row.is_empty()) {
+            let footer = self.footer.get_or_insert_with(|| {
+                SugarGrid::new(
+                    &self.surface.device,
+                    &self.surface.queue,
+                    self.surface.format,
+                    1,
+                    1,
+                )
+            });
+            // Paint the status background through the final partial column.
+            let cols = self.size.0.div_ceil(cw).min(u32::from(u16::MAX)) as u16;
+            let original_len = row.len();
+            if let Some(last) = row.last().filter(|_| original_len < usize::from(cols)) {
+                let mut fill = last.clone();
+                fill.text.clear();
+                fill.underline = None;
+                fill.strikeout = false;
+                fill.wide = false;
+                fill.wide_spacer = false;
+                row.resize(usize::from(cols), fill);
             }
-            Ok(())
-        })();
-        let end = unsafe { target.EndDraw(None, None) };
-        end.and(contents)
+            let result = footer.prepare(
+                &mut self.glyphs,
+                row,
+                cols,
+                1,
+                GridPlacement {
+                    viewport: self.size,
+                    origin: (0, self.size.1.saturating_sub(ch)),
+                },
+                None,
+            );
+            row.truncate(original_len);
+            result?;
+        } else {
+            self.footer = None;
+        }
+        let mut encoder = self
+            .surface
+            .device
+            .create_command_encoder(&Default::default());
+        {
+            let alpha = f64::from(self.opacity);
+            let channel = |value: u8| f64::from(value) / 255. * alpha;
+            let bg = frame.default_bg;
+            let clear = wgpu::Color {
+                r: channel(bg.r),
+                g: channel(bg.g),
+                b: channel(bg.b),
+                a: alpha,
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("terminal cells"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            self.body.draw(&mut pass);
+            if let Some(footer) = &mut self.footer {
+                footer.draw(&mut pass);
+            }
+        }
+        self.surface.queue.submit([encoder.finish()]);
+        Ok(())
     }
 }

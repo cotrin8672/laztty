@@ -1,6 +1,6 @@
 # GPU と収録文字の描画検査
 
-2026-12-03 の Windows x64 環境では、laztty のスワップチェーンを所有するデバイスは **NVIDIA GeForce RTX 4060** だった。`IDXGISwapChain::GetDevice` から DXGI アダプターを取得した結果は PCI `10de:2882`、`DXGI_ADAPTER_FLAG_SOFTWARE=false`。D3D11 で実際に成功したドライバー種別はハードウェアだった。ハードウェアデバイスを作れない環境では WARP を試すため、別の PC では試験の先頭に出るアダプター名と種別を確認する。
+2026-12-03 の Windows x64 環境では、Sugarloaf が使う wgpu アダプターは **NVIDIA GeForce RTX 4060**（PCI `10de:2882`、`Dx12 DiscreteGpu`）だった。下記の収録文字検査を Sugarloaf のテクスチャ読み戻しで再実行した。別の PC では試験の先頭に出るアダプター名と種別を確認できる。
 
 ## 通常ウェイトの全文字検査
 

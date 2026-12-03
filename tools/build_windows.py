@@ -66,6 +66,9 @@ def main():
         install(dest / "OpenConsole.exe", archive.read(f"build/native/runtimes/{arch}/OpenConsole.exe"))
     install(dest / "ConPTY-LICENSE.txt", (ROOT / "tools" / "ConPTY-LICENSE.txt").read_bytes())
     install(dest / "FreeType-LICENSE.txt", (ROOT / "tools" / "FreeType-LICENSE.txt").read_bytes())
+    sugarloaf = ROOT / "vendor" / "sugarloaf-0.5.32"
+    install(dest / "Sugarloaf-LICENSE.txt", (sugarloaf / "LICENSE").read_bytes())
+    install(dest / "CascadiaCode-LICENSE.txt", (sugarloaf / "src/font/resources/CascadiaCode/LICENSE").read_bytes())
     install(dest / "laztty.exe", binary)
     print(dest / "laztty.exe")
 

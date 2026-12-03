@@ -128,6 +128,8 @@ powershell.exe -NoProfile -File tools/check-backdrop.ps1 -Interactive -Binary .\
 
 ## WezTerm との実行時比較
 
+この節の起動時間・メモリ・入出力遅延は Direct2D を使っていた時点の測定値。Sugarloaf 版で実行した描画とピクセルの検証は[描画方式](rendering.md)に記載した。
+
 ### 普段の設定で最大化した場合
 
 上の比較と同じフォント・Acrylic・個人設定・同じ 60 Hz の画面を使い、実際の設定が決める行数のまま測定した。下表は各 5 起動の中央値。laztty 配布ディレクトリに Microsoft の ConPTY 1.25.261109001 を同梱した。起動時間には各アプリの設定読み込みと同じベンチマーク子プロセスの立ち上げを含む。[全試行の JSON](measurements/personal-hosts.json)

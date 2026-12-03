@@ -1,4 +1,3 @@
-use laztty_core::{Rgb, UnderlineStyle};
 use std::collections::HashMap;
 use windows::{
     Win32::Graphics::Direct2D::{Common::*, *},
@@ -15,64 +14,7 @@ pub fn rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
     }
 }
 
-pub fn color(rgb: Rgb) -> D2D1_COLOR_F {
-    D2D1_COLOR_F {
-        r: rgb.r as f32 / 255.,
-        g: rgb.g as f32 / 255.,
-        b: rgb.b as f32 / 255.,
-        a: 1.,
-    }
-}
-
 pub struct Symbols(HashMap<char, (ID2D1PathGeometry, bool)>);
-
-pub fn draw_underline(
-    target: &ID2D1RenderTarget,
-    brush: &ID2D1SolidColorBrush,
-    style: UnderlineStyle,
-    cell: D2D_RECT_F,
-) {
-    let w = cell.right - cell.left;
-    let stroke = ((cell.bottom - cell.top) / 18.).round().max(1.);
-    let line = |x: f32, width: f32, lift: f32| unsafe {
-        let bottom = cell.bottom - lift;
-        target.FillRectangle(
-            &rect(
-                cell.left + x,
-                bottom - stroke,
-                cell.left + x + width,
-                bottom,
-            ),
-            brush,
-        );
-    };
-    match style {
-        UnderlineStyle::Single => line(0., w, 0.),
-        UnderlineStyle::Double => {
-            line(0., w, 0.);
-            line(0., w, 2. * stroke);
-        }
-        UnderlineStyle::Curly => {
-            for x in 0..w as u32 {
-                let phase = std::f32::consts::TAU * x as f32 / w;
-                line(x as f32, 1., phase.sin().max(0.) * stroke);
-            }
-        }
-        UnderlineStyle::Dotted | UnderlineStyle::Dashed => {
-            let parts = if style == UnderlineStyle::Dotted {
-                4.
-            } else {
-                2.
-            };
-            let width = (w / parts).floor().max(1.);
-            let mut x = 0.;
-            while x < w {
-                line(x, width.min(w - x), 0.);
-                x += width * 2.;
-            }
-        }
-    }
-}
 
 impl Symbols {
     pub fn new(factory: &ID2D1Factory, w: f32, h: f32) -> Result<Self> {
@@ -191,6 +133,15 @@ impl Symbols {
             }
         }
         Ok(Self(shapes))
+    }
+
+    pub fn handles(&self, text: &str) -> bool {
+        let mut chars = text.chars();
+        let Some(c) = chars.next() else { return false };
+        chars.next().is_none()
+            && (self.0.contains_key(&c)
+                || ('\u{2581}'..='\u{2588}').contains(&c)
+                || "─━│┃┌┏┐┓└┗┘┛├┣┤┫┬┳┴┻┼╋".contains(c))
     }
 
     #[allow(clippy::too_many_arguments)]

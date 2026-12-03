@@ -4,7 +4,7 @@ laztty は、CLI・TUI が端末のセル領域に操作可能な HTML を表示
 
 ## 現在動くもの
 
-Windows 用の単一ペイン端末が動きます。ConPTY に接続したシェルの入出力を Alacritty の VT エンジンで処理し、DirectWrite・Direct2D・DirectComposition で表示します。マウス選択、コピー・貼り付け、スクロール履歴、全画面 TUI、背景透過、Windows 11 の Desktop Acrylic に対応しています。通常起動時に WebView2 は読み込みません。
+Windows 用の単一ペイン端末が動きます。ConPTY に接続したシェルの入出力を Alacritty の VT エンジンで処理し、本文とステータスバーを Rio の Sugarloaf と wgpu で描画します。Windows では DX12 の描画面を DirectComposition に接続します。マウス選択、コピー・貼り付け、スクロール履歴、全画面 TUI、背景透過、Windows 11 の Desktop Acrylic に対応しています。通常起動時に WebView2 は読み込みません。
 
 ![laztty で Rust ファイルを編集中の Neovim](docs/images/neovim-rust.png)
 

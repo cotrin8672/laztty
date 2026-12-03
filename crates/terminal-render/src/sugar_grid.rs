@@ -1,0 +1,486 @@
+//! Persistent Sugarloaf GPU grids fed by cached, per-cluster font masks.
+use crate::sugar_text::GlyphRasterizer;
+use bytemuck::Zeroable;
+use laztty_core::{Cell, Cursor, CursorShape, Rgb, UnderlineStyle};
+use std::{
+    collections::{HashMap, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
+};
+use sugarloaf::grid::{
+    AtlasSlot, CellBg, CellText, GlyphKey, GridUniforms, RasterizedGlyph, webgpu::WgpuGridRenderer,
+};
+use windows::{
+    Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY},
+    core::{Error, Result},
+};
+
+const CACHE_LIMIT: usize = 8192;
+
+#[derive(Clone, Copy)]
+pub(crate) struct GridPlacement {
+    pub viewport: (u32, u32),
+    pub origin: (u32, u32),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct GridCursor {
+    pub cursor: Cursor,
+    pub foreground: Rgb,
+    pub background: Rgb,
+    pub border: Rgb,
+    pub focused: bool,
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum MaskKind {
+    Underline(u8),
+    Strikeout,
+    Outline,
+    Beam,
+    CursorUnderline,
+}
+
+#[derive(Hash, PartialEq, Eq)]
+enum CacheKey {
+    Text(String, bool, bool, bool),
+    Mask(MaskKind, u32, u32),
+}
+
+#[derive(Clone, Copy)]
+struct CachedGlyph {
+    slot: AtlasSlot,
+    atlas: u8,
+}
+
+impl CachedGlyph {
+    fn at(self, col: u16, row: u16, color: Rgb) -> CellText {
+        CellText {
+            glyph_pos: [self.slot.x.into(), self.slot.y.into()],
+            glyph_size: [self.slot.w.into(), self.slot.h.into()],
+            bearings: [self.slot.bearing_x, self.slot.bearing_y],
+            grid_pos: [col, row],
+            color: [color.r, color.g, color.b, 255],
+            atlas: self.atlas,
+            page: self.slot.page,
+            bools: CellText::BOOL_NO_MIN_CONTRAST,
+            ..Default::default()
+        }
+    }
+}
+
+enum BuildError {
+    Raster(Error),
+    AtlasFull,
+}
+
+impl From<Error> for BuildError {
+    fn from(error: Error) -> Self {
+        Self::Raster(error)
+    }
+}
+
+pub(crate) struct SugarGrid {
+    gpu: WgpuGridRenderer,
+    size: (u16, u16),
+    cache: HashMap<CacheKey, Option<CachedGlyph>>,
+    next_glyph: u32,
+    row_hashes: Vec<Option<u64>>,
+    uniforms: GridUniforms,
+}
+
+impl SugarGrid {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        cols: u16,
+        rows: u16,
+    ) -> Self {
+        let size = (cols.max(1), rows.max(1));
+        Self {
+            gpu: WgpuGridRenderer::new_from_device(
+                device,
+                queue,
+                format,
+                u32::from(size.0),
+                u32::from(size.1),
+            ),
+            size,
+            cache: HashMap::new(),
+            next_glyph: 1,
+            row_hashes: vec![None; usize::from(size.1)],
+            uniforms: GridUniforms::zeroed(),
+        }
+    }
+
+    pub(crate) fn clear_cache(&mut self) {
+        self.gpu.clear_atlas();
+        self.cache.clear();
+        self.row_hashes.fill(None);
+        self.next_glyph = 1;
+    }
+
+    pub(crate) fn prepare(
+        &mut self,
+        raster: &mut GlyphRasterizer,
+        cells: &[Cell],
+        cols: u16,
+        rows: u16,
+        placement: GridPlacement,
+        cursor: Option<GridCursor>,
+    ) -> Result<()> {
+        if cols == 0 || rows == 0 || cells.len() < usize::from(cols) * usize::from(rows) {
+            return Err(E_INVALIDARG.into());
+        }
+        if self.size != (cols, rows) {
+            self.gpu.resize(cols.into(), rows.into());
+            self.size = (cols, rows);
+            self.row_hashes = vec![None; usize::from(rows)];
+        }
+        if self.cache.len() >= CACHE_LIMIT {
+            self.clear_cache();
+        }
+        let (cw, ch) = raster.cell_size();
+        let (width, height) = placement.viewport;
+        if cw == 0 || ch == 0 || width == 0 || height == 0 {
+            return Err(E_INVALIDARG.into());
+        }
+        self.uniforms = GridUniforms {
+            projection: [
+                2. / width as f32,
+                0.,
+                0.,
+                0.,
+                0.,
+                -2. / height as f32,
+                0.,
+                0.,
+                0.,
+                0.,
+                1.,
+                0.,
+                -1.,
+                1.,
+                0.,
+                1.,
+            ],
+            grid_padding: [placement.origin.1 as f32, 0., 0., placement.origin.0 as f32],
+            cell_size: [cw as f32, ch as f32],
+            grid_size: [cols.into(), rows.into()],
+            cursor_pos: [u32::MAX; 2],
+            ..GridUniforms::zeroed()
+        };
+        let cursor = cursor.filter(|c| c.cursor.col < cols && c.cursor.row < rows);
+        // Atlas eviction invalidates every row's instances. Rebuild the complete
+        // visible grid once; an individually oversized frame returns an error.
+        for attempt in 0..2 {
+            match self.prepare_rows(raster, cells, cursor) {
+                Ok(()) => return Ok(()),
+                Err(BuildError::Raster(error)) => return Err(error),
+                Err(BuildError::AtlasFull) if attempt == 0 => self.clear_cache(),
+                Err(BuildError::AtlasFull) => {
+                    return Err(Error::new(
+                        E_OUTOFMEMORY,
+                        "Sugarloaf visible glyph atlas is full",
+                    ));
+                }
+            }
+        }
+        unreachable!()
+    }
+
+    pub(crate) fn draw(&mut self, pass: &mut wgpu::RenderPass<'_>) {
+        self.gpu.render_bg(pass, &self.uniforms);
+        self.gpu.render_text(pass, &self.uniforms);
+    }
+
+    fn prepare_rows(
+        &mut self,
+        raster: &mut GlyphRasterizer,
+        cells: &[Cell],
+        cursor: Option<GridCursor>,
+    ) -> std::result::Result<(), BuildError> {
+        let (cols, rows) = self.size;
+        let (cw, ch) = raster.cell_size();
+        for row in 0..rows {
+            let start = usize::from(row) * usize::from(cols);
+            let row_cells = &cells[start..start + usize::from(cols)];
+            let row_cursor = cursor.filter(|c| c.cursor.row == row && c.cursor.col < cols);
+            let hash = hash_row(row_cells, row_cursor);
+            if self.row_hashes[usize::from(row)] == Some(hash) {
+                continue;
+            }
+            let mut backgrounds = Vec::with_capacity(usize::from(cols));
+            let mut glyphs = Vec::new();
+            let block = row_cursor.filter(|c| c.focused && c.cursor.shape == CursorShape::Block);
+            let cursor_span = block
+                .and_then(|c| row_cells.get(usize::from(c.cursor.col)))
+                .map_or(0, |cell| 1 + u16::from(cell.wide));
+            for (col, cell) in row_cells.iter().enumerate() {
+                let col = col as u16;
+                let selected = block.filter(|c| {
+                    col >= c.cursor.col && col < c.cursor.col.saturating_add(cursor_span)
+                });
+                let bg = selected
+                    .map(|c| c.background)
+                    .or_else(|| (!cell.default_background).then_some(cell.bg));
+                backgrounds.push(bg.map_or(CellBg::TRANSPARENT, |rgb| CellBg {
+                    rgba: [rgb.r, rgb.g, rgb.b, 255],
+                }));
+                let foreground = selected.map_or(cell.fg, |c| c.foreground);
+                let span = 1 + u32::from(cell.wide);
+                if let Some(line) = cell.underline.filter(|_| !cell.wide_spacer) {
+                    let decoration = self.mask(MaskKind::Underline(line.style as u8), cw, ch)?;
+                    for offset in 0..span {
+                        if u32::from(col) + offset < u32::from(cols) {
+                            glyphs.push(decoration.at(
+                                col + offset as u16,
+                                row,
+                                line.color.unwrap_or(foreground),
+                            ));
+                        }
+                    }
+                }
+                if !cell.wide_spacer
+                    && !cell.text.is_empty()
+                    && cell.text != " "
+                    && let Some(glyph) = self.glyph(raster, cell)?
+                {
+                    glyphs.push(glyph.at(col, row, foreground));
+                }
+                if cell.strikeout {
+                    let decoration = self.mask(MaskKind::Strikeout, cw * span, ch)?;
+                    glyphs.push(decoration.at(col, row, foreground));
+                }
+            }
+            self.gpu.write_row(row.into(), &backgrounds, &glyphs);
+            self.row_hashes[usize::from(row)] = Some(hash);
+        }
+        let mut overlay = Vec::new();
+        if let Some(cursor) = cursor {
+            let cell = &cells[usize::from(cursor.cursor.row) * usize::from(cols)
+                + usize::from(cursor.cursor.col)];
+            let width = cw * (1 + u32::from(cell.wide));
+            let mut add = |kind| -> std::result::Result<(), BuildError> {
+                let mask = self.mask(kind, width, ch)?;
+                overlay.push(mask.at(cursor.cursor.col, cursor.cursor.row, cursor.border));
+                Ok(())
+            };
+            if !cursor.focused
+                || (cursor.cursor.shape == CursorShape::Block && cursor.border != cursor.background)
+            {
+                add(MaskKind::Outline)?;
+            }
+            if cursor.focused {
+                match cursor.cursor.shape {
+                    CursorShape::Block => (),
+                    CursorShape::Beam => add(MaskKind::Beam)?,
+                    CursorShape::Underline => add(MaskKind::CursorUnderline)?,
+                }
+            }
+        }
+        self.gpu.set_cursor(&[], &overlay);
+        Ok(())
+    }
+
+    fn glyph(
+        &mut self,
+        raster: &mut GlyphRasterizer,
+        cell: &Cell,
+    ) -> std::result::Result<Option<CachedGlyph>, BuildError> {
+        let key = CacheKey::Text(cell.text.clone(), cell.bold, cell.italic, cell.wide);
+        if let Some(glyph) = self.cache.get(&key) {
+            return Ok(*glyph);
+        }
+        let Some(bitmap) = raster.rasterize(cell)? else {
+            self.cache.insert(key, None);
+            return Ok(None);
+        };
+        let pixels = if bitmap.is_color {
+            let mut pixels = bitmap.rgba;
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                for channel in 0..3 {
+                    pixel[channel] =
+                        ((u16::from(pixel[channel]) * u16::from(pixel[3]) + 127) / 255) as u8;
+                }
+            }
+            pixels
+        } else {
+            bitmap
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[3])
+                .collect()
+        };
+        let glyph = self.insert_bitmap(
+            bitmap.width,
+            bitmap.height,
+            bitmap.left,
+            bitmap.top,
+            bitmap.is_color,
+            &pixels,
+        )?;
+        self.cache.insert(key, Some(glyph));
+        Ok(Some(glyph))
+    }
+
+    fn mask(
+        &mut self,
+        kind: MaskKind,
+        width: u32,
+        height: u32,
+    ) -> std::result::Result<CachedGlyph, BuildError> {
+        let key = CacheKey::Mask(kind, width, height);
+        if let Some(Some(glyph)) = self.cache.get(&key) {
+            return Ok(*glyph);
+        }
+        let pixels = decoration_mask(kind, width, height);
+        let glyph = self.insert_bitmap(width, height, 0, 0, false, &pixels)?;
+        self.cache.insert(key, Some(glyph));
+        Ok(glyph)
+    }
+
+    fn insert_bitmap(
+        &mut self,
+        width: u32,
+        height: u32,
+        left: i32,
+        top: i32,
+        color: bool,
+        pixels: &[u8],
+    ) -> std::result::Result<CachedGlyph, BuildError> {
+        let dimension =
+            |value| u16::try_from(value).map_err(|_| BuildError::Raster(E_INVALIDARG.into()));
+        let bearing =
+            |value| i16::try_from(value).map_err(|_| BuildError::Raster(E_INVALIDARG.into()));
+        let raster = RasterizedGlyph {
+            width: dimension(width)?,
+            height: dimension(height)?,
+            bearing_x: bearing(left)?,
+            bearing_y: bearing(self.uniforms.cell_size[1] as i32 - top)?,
+            bytes: pixels,
+        };
+        let key = GlyphKey {
+            font_id: 0,
+            glyph_id: self.next_glyph,
+            size_bucket: 0,
+        };
+        let slot = if color {
+            self.gpu.insert_glyph_color(key, raster)
+        } else {
+            self.gpu.insert_glyph(key, raster)
+        };
+        self.next_glyph = self.next_glyph.wrapping_add(1);
+        Ok(CachedGlyph {
+            slot: slot.ok_or(BuildError::AtlasFull)?,
+            atlas: if color {
+                CellText::ATLAS_COLOR
+            } else {
+                CellText::ATLAS_GRAYSCALE
+            },
+        })
+    }
+}
+
+fn hash_row(cells: &[Cell], cursor: Option<GridCursor>) -> u64 {
+    let mut hash = DefaultHasher::new();
+    for cell in cells {
+        cell.text.hash(&mut hash);
+        [
+            cell.fg.r, cell.fg.g, cell.fg.b, cell.bg.r, cell.bg.g, cell.bg.b,
+        ]
+        .hash(&mut hash);
+        (
+            cell.default_background,
+            cell.bold,
+            cell.italic,
+            cell.strikeout,
+            cell.wide,
+            cell.wide_spacer,
+        )
+            .hash(&mut hash);
+        cell.underline
+            .map(|line| (line.style as u8, line.color.map(|c| [c.r, c.g, c.b])))
+            .hash(&mut hash);
+    }
+    cursor
+        .map(|c| {
+            (
+                c.cursor.col,
+                c.cursor.shape as u8,
+                c.focused,
+                [
+                    c.foreground.r,
+                    c.foreground.g,
+                    c.foreground.b,
+                    c.background.r,
+                    c.background.g,
+                    c.background.b,
+                    c.border.r,
+                    c.border.g,
+                    c.border.b,
+                ],
+            )
+        })
+        .hash(&mut hash);
+    hash.finish()
+}
+
+fn decoration_mask(kind: MaskKind, width: u32, height: u32) -> Vec<u8> {
+    let mut pixels = vec![0; (width * height) as usize];
+    let mut fill = |left: f32, top: f32, right: f32, bottom: f32| {
+        for y in top.max(0.).floor() as u32..bottom.min(height as f32).ceil().max(0.) as u32 {
+            for x in left.max(0.).floor() as u32..right.min(width as f32).ceil().max(0.) as u32 {
+                let coverage = (right.min(x as f32 + 1.) - left.max(x as f32)).clamp(0., 1.)
+                    * (bottom.min(y as f32 + 1.) - top.max(y as f32)).clamp(0., 1.);
+                let pixel = &mut pixels[(y * width + x) as usize];
+                *pixel = (*pixel).max((coverage * 255.).round() as u8);
+            }
+        }
+    };
+    let w = width as f32;
+    let h = height as f32;
+    match kind {
+        MaskKind::Underline(style) => {
+            let stroke = (h / 18.).round().max(1.);
+            let mut line =
+                |x: f32, width: f32, lift: f32| fill(x, h - lift - stroke, x + width, h - lift);
+            if style == UnderlineStyle::Double as u8 {
+                line(0., w, 0.);
+                line(0., w, 2. * stroke);
+            } else if style == UnderlineStyle::Curly as u8 {
+                for x in 0..width {
+                    let phase = std::f32::consts::TAU * x as f32 / w;
+                    line(x as f32, 1., phase.sin().max(0.) * stroke);
+                }
+            } else if style == UnderlineStyle::Dotted as u8 || style == UnderlineStyle::Dashed as u8
+            {
+                let parts = if style == UnderlineStyle::Dotted as u8 {
+                    4.
+                } else {
+                    2.
+                };
+                let length = (w / parts).floor().max(1.);
+                let mut x = 0.;
+                while x < w {
+                    line(x, length.min(w - x), 0.);
+                    x += length * 2.;
+                }
+            } else {
+                line(0., w, 0.);
+            }
+        }
+        MaskKind::Strikeout => fill(0., (h / 2.).floor(), w, (h / 2.).floor() + 1.),
+        MaskKind::Outline => {
+            fill(0., 0., w, 1.);
+            fill(0., h - 1., w, h);
+            fill(0., 0., 1., h);
+            fill(w - 1., 0., w, h);
+        }
+        MaskKind::Beam => fill(0., 0., 2_f32.min(w), h),
+        MaskKind::CursorUnderline => fill(0., (h - 2.).max(0.), w, h),
+    }
+    pixels
+}

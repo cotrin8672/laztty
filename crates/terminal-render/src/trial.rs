@@ -1,10 +1,7 @@
 use super::*;
-use laztty_core::{Cell, Modes, Rgb};
+use laztty_core::{Cell, CursorShape, Modes, Rgb};
 use std::time::Instant;
-use windows::{
-    Win32::UI::WindowsAndMessaging::*,
-    core::{Interface, w},
-};
+use windows::{Win32::UI::WindowsAndMessaging::*, core::w};
 
 #[test]
 #[ignore = "requires a Windows composition device"]
@@ -106,6 +103,94 @@ pub(super) fn fixture() -> Frame {
 }
 
 #[test]
+#[ignore = "requires a Windows composition device"]
+fn sugarloaf_body_and_status_pixels() -> Result<()> {
+    unsafe {
+        let hwnd = CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP,
+            w!("STATIC"),
+            w!("laztty grid readback"),
+            WS_POPUP,
+            0,
+            0,
+            360,
+            120,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        let mut renderer = Renderer::new(hwnd.0 as isize, 96, 0., Some("UDEV Gothic 35NFLG"), 11.)?;
+        renderer.show_status_line(true);
+        let (w, h) = renderer.cell_size();
+        let (width, height) = (24 * w + 3, 5 * h + 7);
+        renderer.resize(width, height, 96)?;
+        let mut frame = fixture();
+        frame.cols = 24;
+        frame.rows = 4;
+        frame.cells.truncate(96);
+        let mut blank = frame.cells[0].clone();
+        blank.text.clear();
+        frame.cells.fill(blank.clone());
+        frame.cells[0].text = "".into();
+        frame.cells[0].fg = Rgb {
+            r: 137,
+            g: 180,
+            b: 250,
+        };
+        frame.cells[2].text = "日".into();
+        frame.cells[2].wide = true;
+        frame.cells[3].wide_spacer = true;
+        blank.bg = Rgb {
+            r: 40,
+            g: 80,
+            b: 160,
+        };
+        blank.default_background = false;
+        renderer.status_cells().unwrap().resize(24, blank.clone());
+        let body_y = renderer.content_top();
+        for bg in [
+            Rgb {
+                r: 180,
+                g: 60,
+                b: 30,
+            },
+            Rgb {
+                r: 40,
+                g: 155,
+                b: 85,
+            },
+        ] {
+            frame.cells[25].bg = bg;
+            frame.cells[25].default_background = false;
+            renderer.draw_cells(&frame)?;
+            let pixels = crate::audit::read_pixels(&renderer)?;
+            let at = |x, y| pixels[(width * y + x) as usize];
+            assert_eq!(
+                at(w, body_y + h),
+                [bg.b, bg.g, bg.r, 255],
+                "updated body background"
+            );
+            assert_eq!(
+                at(width - 1, height - 1),
+                [160, 80, 40, 255],
+                "partial status column"
+            );
+            assert_eq!(at(width - 1, height - h - 1)[3], 0, "transparent gap");
+            for (left, right) in [(0, w), (2 * w, 4 * w)] {
+                assert!(
+                    (body_y..body_y + h).any(|y| (left..right).any(|x| at(x, y)[3] > 0)),
+                    "missing glyph"
+                );
+            }
+        }
+        drop(renderer);
+        DestroyWindow(hwnd)?;
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires a Windows desktop and a composition device"]
 fn render_trial() -> Result<()> {
     unsafe {
@@ -129,25 +214,16 @@ fn render_trial() -> Result<()> {
         renderer.resize(120 * w, 36 * h, 96)?;
         let mut frame = fixture();
         let mut samples = Vec::new();
-        let mut draws = Vec::new();
         for i in 0..110 {
             let start = Instant::now();
-            renderer.draw_cells(&frame)?;
-            let draw = start.elapsed();
-            renderer.surface.present()?;
+            renderer.paint(&frame)?;
             if i >= 10 {
-                draws.push(draw.as_micros());
                 samples.push(start.elapsed().as_micros());
             }
         }
         samples.sort_unstable();
-        draws.sort_unstable();
         println!(
-            "Direct2D draw submission: p50 {} us p95 {} us",
-            draws[49], draws[94]
-        );
-        println!(
-            "{w}x{h}px cells, 120x36 grid, 100 draw + present API calls: p50 {} us p95 {} us",
+            "Sugarloaf/wgpu {w}x{h}px cells, 120x36, draw + present: p50 {} us, p95 {} us",
             samples[49], samples[94]
         );
         // Read real GPU-produced BGRA, including the translucent clear and an explicit
@@ -157,23 +233,8 @@ fn render_trial() -> Result<()> {
         frame.cells[7].default_background = false;
         frame.cells[8].text = "\u{e0b0}".into();
         renderer.draw_cells(&frame)?;
-        let target = &renderer.surface.target;
-        let source: ID2D1Bitmap1 = target.GetTarget()?.cast()?;
-        let readback = target.CreateBitmap(
-            renderer.size,
-            None,
-            0,
-            &D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: source.GetPixelFormat(),
-                dpiX: 96.,
-                dpiY: 96.,
-                bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-                ..Default::default()
-            },
-        )?;
-        readback.CopyFromBitmap(None, &source, None)?;
-        let map = readback.Map(D2D1_MAP_OPTIONS_READ)?;
-        let alpha = |x: u32, y: u32| *map.bits.add((y * map.pitch + x * 4 + 3) as usize);
+        let pixels = crate::audit::read_pixels(&renderer)?;
+        let alpha = |x: u32, y: u32| pixels[(y * renderer.size.0 + x) as usize][3];
         assert!((101..=103).contains(&alpha(6 * w, 0)));
         assert_eq!(alpha(7 * w, 0), 255);
         for (x, span, s) in [
@@ -210,7 +271,6 @@ fn render_trial() -> Result<()> {
                 rises_right
             );
         }
-        readback.Unmap()?;
         drop(renderer);
         DestroyWindow(hwnd)?;
     }
