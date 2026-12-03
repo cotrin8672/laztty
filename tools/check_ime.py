@@ -58,20 +58,28 @@ def image(hwnd, path):
                          origin.y + min(rect.bottom, 290)), all_screens=True).save(path)
 
 
-def monitor_rects():
-    rectangles = []
+def monitor_pair(require_mixed=False):
+    monitors = []
     callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE, wintypes.HDC,
                                   ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
 
     @callback
     def record(monitor, dc, rect, data):
         r = rect.contents
-        rectangles.append((r.left, r.top, r.right, r.bottom))
+        x, y = wintypes.UINT(), wintypes.UINT()
+        hr = ctypes.windll.shcore.GetDpiForMonitor(wintypes.HANDLE(monitor), 0, ctypes.byref(x), ctypes.byref(y))
+        monitors.append(((r.left, r.top, r.right, r.bottom), x.value if hr == 0 else 0))
         return True
 
     if not user.EnumDisplayMonitors(None, None, record, 0):
         raise ctypes.WinError()
-    return rectangles
+    if len(monitors) < 2 or any(not dpi for _, dpi in monitors):
+        raise RuntimeError(f"Two displays with readable effective DPI required: {monitors}")
+    first = next(m for m in monitors if m[0][:2] == (0, 0))
+    second = max((m for m in monitors if m != first), key=lambda m: abs(m[1] - first[1]))
+    if require_mixed and first[1] == second[1]:
+        raise RuntimeError(f"Different monitor scaling required; attached effective DPI: {[dpi for _, dpi in monitors]}")
+    return first, second
 
 
 def move_to(hwnd, monitor):
@@ -174,7 +182,7 @@ def check_clauses(hwnd, server_file, evidence, wezterm):
     print("First and second candidate list x:", first, second, "committed:", repr(line), flush=True)
 
 
-def run(binary, evidence, personal=False, wezterm=False, move=False, resize=False, clauses=False):
+def run(binary, evidence, personal=False, wezterm=False, displays=None, resize=False, clauses=False):
     previous_window = user.GetForegroundWindow()
     evidence.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="laztty-ime-") as tmp:
@@ -221,12 +229,9 @@ def run(binary, evidence, personal=False, wezterm=False, move=False, resize=Fals
                 user.ShowWindow(hwnd, 9)
                 assert user.SetWindowPos(hwnd, -1, 50, 70, 740, 420, 0x0010)
                 time.sleep(.4)
-            if move:
+            if displays:
                 from check_daily_windows import chord
-                monitors = monitor_rects()
-                assert len(monitors) >= 2, "monitor move requires two attached displays"
-                first = next(r for r in monitors if r[:2] == (0, 0))
-                second = next(r for r in monitors if r != first)
+                (first, first_dpi), (second, second_dpi) = displays
                 user.ShowWindow(hwnd, 9)  # SW_RESTORE
                 move_to(hwnd, first)
                 unzoomed = geometry(hwnd, server_file)
@@ -238,6 +243,7 @@ def run(binary, evidence, personal=False, wezterm=False, move=False, resize=Fals
                 zoomed = geometry(hwnd, server_file)
                 print("Zoom in restored window", unzoomed, "->", zoomed, flush=True)
                 start_dpi = user.GetDpiForWindow(hwnd)
+                assert start_dpi == first_dpi
             ime = imm.ImmGetDefaultIMEWnd(hwnd)
             thread = user.GetWindowThreadProcessId(hwnd, None)
             layout = user.GetKeyboardLayout(thread) & 0xffff
@@ -259,7 +265,7 @@ def run(binary, evidence, personal=False, wezterm=False, move=False, resize=Fals
             image(hwnd, evidence / "preedit.png")
             if personal:
                 original, _ = inspect_composition(evidence / "preedit.png", (len(prefix) + 1, 4))
-                if move:
+                if displays:
                     assert original[0] > initial_cell[0] and original[1] > initial_cell[1], (initial_cell, original)
                 print("Cell and composition origin", original, flush=True)
             interim = observed.read_text(encoding="utf-8").strip() if observed.exists() else ""
@@ -300,7 +306,7 @@ def run(binary, evidence, personal=False, wezterm=False, move=False, resize=Fals
                         assert point[:2] != original[:2], "zoom did not change cell size"
                     else:
                         wrapped_grid = geometry(hwnd, server_file)[2]
-            if move:
+            if displays:
                 assert inspect_composition(evidence / "candidates.png")[1], "candidate list missing before move"
                 move_to(hwnd, second)
                 image(hwnd, evidence / "moved-candidates.png")
@@ -308,8 +314,12 @@ def run(binary, evidence, personal=False, wezterm=False, move=False, resize=Fals
                 if not wezterm:
                     assert visible, "candidate list missing below composition after move"
                 end_dpi = user.GetDpiForWindow(hwnd)
+                assert end_dpi == second_dpi
                 if start_dpi == end_dpi:
                     assert moved == original, (moved, original)
+                else:
+                    direction = 1 if end_dpi > start_dpi else -1
+                    assert (moved[1] - original[1]) * direction > 0, (original, moved)
                 print("Monitor move", start_dpi, end_dpi, moved, "candidate list at cursor:", visible, flush=True)
             physical_key(hwnd, 0x0d)
             result = wait_until(lambda: observed.read_text(encoding="utf-8").strip() if observed.exists() else None,
@@ -330,7 +340,7 @@ def run(binary, evidence, personal=False, wezterm=False, move=False, resize=Fals
             final_line = editor_value(server_file, "getline('.')")
             assert final_line.startswith(result) and len(final_line) == len(result) + 1, final_line
             print("Cancellation then a one-character commit passed", flush=True)
-            if move:
+            if displays:
                 return unzoomed, zoomed, original, moved
             if resize:
                 return resized_points
@@ -367,15 +377,25 @@ if __name__ == "__main__":
                         help="zoom and move the open candidate list between two displays")
     scenario.add_argument("--resize", action="store_true", help="rewrap the line and zoom during conversion")
     scenario.add_argument("--clauses", action="store_true", help="switch conversion clauses and verify the candidate position")
+    parser.add_argument("--require-mixed-dpi", action="store_true",
+                        help="require different display scales for the monitor move")
     args = parser.parse_args()
     user.SetProcessDpiAwarenessContext(-4)  # PER_MONITOR_AWARE_V2
+    displays = None
+    if args.require_mixed_dpi and not args.move_monitors:
+        parser.error("--require-mixed-dpi requires --move-monitors")
+    if args.move_monitors:
+        try:
+            displays = monitor_pair(args.require_mixed_dpi)
+        except RuntimeError as error:
+            parser.exit(2, f"{error}\n")
     if args.compare:
         results = {}
         for host in ("wezterm", "laztty"):
             results[host] = run(args.binary.resolve(), args.evidence.resolve() / host,
-                                True, host == "wezterm", args.move_monitors, args.resize, args.clauses)
+                                True, host == "wezterm", displays, args.resize, args.clauses)
         if args.move_monitors or args.resize:
             assert results["wezterm"] == results["laztty"], results
     else:
         run(args.binary.resolve(), args.evidence.resolve(), personal=args.move_monitors or args.resize or args.clauses,
-            move=args.move_monitors, resize=args.resize, clauses=args.clauses)
+            displays=displays, resize=args.resize, clauses=args.clauses)

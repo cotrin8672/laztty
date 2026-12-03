@@ -33,6 +33,7 @@
 - 日本語 IME の候補を開いたままウィンドウ幅を 740 px から 310 px に縮めた。両端末とも Neovim の挿入位置が4行45列から5行13列へ折り返され、候補一覧はその直下に表示された。テスト用プロファイルを 11 pt から 14 pt に変更すると5行19列に追従し、確定、取消、再入力ができた。
 - 「きょうはてんきがいいです」を変換し、右矢印で2番目の文節を選んだ。laztty は Windows IME が指定した文節に下線を引き、候補一覧をその先頭の下に移した。WezTerm では一覧は文全体の先頭に留まった。両方で確定まで Neovim の入力行が保たれ、Enter で選択結果が届いた。
 - 96 DPI の2台のモニター間で、候補一覧を開いたままウィンドウを移動した。文字を一段拡大した両端末で、未確定文字の先頭は移動前後ともクライアント座標 (80, 58) だった。laztty は修正後、追加のキー入力なしで候補一覧も移動先の入力行の直下に表示し、そのまま確定できた。同じ操作で WezTerm の候補一覧は移動先の入力行直下には見えなかった。
+- Nushell では復元ウィンドウを画面の右下に寄せ、最下行に入力途中のコマンドを置いた。日本語 IME の候補一覧を開いたまま 96 DPI の2画面間を往復し、laztty では出発時・移動先・復帰時のすべてで一覧が入力行の上に表示された。WezTerm では移動先で入力行の上に一覧を検出できず、戻ると再び表示された。確定の Enter の後に英字を追記し、次の Enter で Nushell に渡った引数をファイルで照合した。さらに未確定の入力を Esc で取り消して打ち直し、両端末で引数が正確に `ニホンゴ` になった。
 
 ```powershell
 uv run --script tools/build_windows.py
@@ -54,8 +55,11 @@ uv run --script tools/check_ime.py --compare --binary $binary
 uv run --script tools/check_ime.py --compare --resize --binary $binary --evidence target/measurements/ime-reflow
 uv run --script tools/check_ime.py --compare --clauses --binary $binary --evidence target/measurements/ime-clauses
 uv run --script tools/check_ime.py --compare --move-monitors --binary $binary --evidence target/measurements/ime-monitor
+uv run --script tools/check_shell_ime_windows.py --binary $binary
 uv run --script tools/compare_windows.py --side-by-side --binary $binary
 ```
+
+異なる表示倍率での Neovim・Nushell の検証には、それぞれ `--move-monitors --require-mixed-dpi`（`check_ime.py`）と `--require-mixed-dpi`（`check_shell_ime_windows.py`）を指定する。実効 DPI が異なるモニターを優先して選び、移動後はテストウィンドウ自身の DPI と未確定文字の寸法も確認する。この PC では両方とも 96 DPI のため、混在試験は未実施。
 
 ### 最小設定での機能検査
 
