@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ptr::{from_ref, null, null_mut};
 use std::time::{Duration, Instant};
 #[cfg(test)]
@@ -9,6 +9,7 @@ mod clipboard_test;
 mod compose;
 mod copy_mode;
 mod dropped_files;
+mod forms;
 mod keyboard;
 mod multiplexer;
 mod pointer;
@@ -24,8 +25,10 @@ use crate::options::{Background, Options};
 use crate::palette::CommandPalette;
 use crate::{config::Action, watch::ConfigWatcher};
 use anyhow::{Context, Result, ensure};
+use forms::{CliForm, PaneForms};
 use laztty_core::{Key, Modifiers, MouseButton, TerminalSession};
 use laztty_render::Renderer;
+use laztty_surface::{PIPE_ENV, TOKEN_ENV};
 use multiplexer::{Multiplexer, PaneId};
 use webview::PaneWebView;
 use windows_sys::Win32::{
@@ -61,6 +64,7 @@ enum Wake {
     ConfigChanged,
     WebAssetsChanged,
     WebView,
+    FormRequest,
     Exit,
     PointerCancelled,
     ClosePane,
@@ -469,7 +473,7 @@ impl Host {
             renderer.cell_size(),
         );
         let queued = Arc::new(AtomicBool::new(false));
-        let session = spawn_terminal(
+        let (session, forms) = spawn_terminal(
             &options,
             options.command.clone(),
             &options.cwd,
@@ -483,6 +487,10 @@ impl Host {
             options.cwd.clone(),
             options.command[0].clone(),
         );
+        let form_listeners = forms
+            .into_iter()
+            .map(|listener| (session.active_id(), listener))
+            .collect();
         let config = proxy.clone();
         let watcher = options
             .config_path
@@ -513,6 +521,8 @@ impl Host {
             output_proxy: proxy.clone(),
             session,
             webview: None,
+            cli_form: None,
+            form_listeners,
             webview_error: None,
             web_assets_deadline: None,
             renderer,
@@ -640,13 +650,25 @@ fn spawn_terminal(
     cells: (u16, u16),
     proxy: EventLoopProxy<Wake>,
     queued: Arc<AtomicBool>,
-) -> Result<TerminalSession> {
-    let session = TerminalSession::spawn_in(
+) -> Result<(TerminalSession, Option<PaneForms>)> {
+    let forms = PaneForms::start(proxy.clone())
+        .map_err(|error| eprintln!("laztty: form IPC unavailable: {error:#}"))
+        .ok();
+    let child_env = forms.as_ref().map(PaneForms::child_env);
+    let env = child_env
+        .as_ref()
+        .map_or([(PIPE_ENV, None), (TOKEN_ENV, None)], |variables| {
+            variables
+                .each_ref()
+                .map(|(key, value)| (key.as_str(), Some(value.as_str())))
+        });
+    let session = TerminalSession::spawn_in_with_env(
         command,
         cells.0,
         cells.1,
         options.color_output,
         cwd,
+        &env,
         move || {
             if !queued.swap(true, Ordering::AcqRel) {
                 let _ = proxy.send_event(Wake::Output);
@@ -657,7 +679,7 @@ fn spawn_terminal(
     session.set_default_colors(options.palette.foreground, options.palette.background);
     session.set_ansi_palette(options.palette.ansi);
     set_cursor(&session, options);
-    Ok(session)
+    Ok((session, forms))
 }
 fn grid_for_client(w: u32, h: u32, (cw, ch): (u32, u32)) -> (u16, u16) {
     (
@@ -678,6 +700,8 @@ struct Host {
     session: Multiplexer,
     // The controller must close before the renderer and its composition target.
     webview: Option<PaneWebView>,
+    cli_form: Option<CliForm>,
+    form_listeners: BTreeMap<PaneId, PaneForms>,
     webview_error: Option<String>,
     web_assets_deadline: Option<Instant>,
     renderer: Renderer,
@@ -751,6 +775,7 @@ impl Drop for WindowDispatch {
         unsafe {
             RemoveWindowSubclass(host.hwnd, Some(window_proc), 0);
         }
+        host.close_forms();
         host.session.for_each(TerminalSession::shutdown);
     }
 }
@@ -880,7 +905,7 @@ impl Host {
             |item| item.args.clone(),
         );
         let program = command.first().context("missing shell executable")?.clone();
-        let session = spawn_terminal(
+        let (session, forms) = spawn_terminal(
             &self.options,
             command,
             &cwd,
@@ -900,13 +925,19 @@ impl Host {
         } else {
             self.session.add_tab(session, cwd, program);
         }
+        if let Some(listener) = forms {
+            self.form_listeners
+                .insert(self.session.active_id(), listener);
+        }
         self.relayout_sessions()?;
         self.finish_pane_switch()
     }
 
     fn close_active_pane(&mut self) -> Result<()> {
         self.prepare_pane_switch()?;
-        if !self.session.remove(self.session.active_id()) {
+        let remaining = self.session.remove(self.session.active_id());
+        self.prune_form_panes();
+        if !remaining {
             self.exit = true;
             return Ok(());
         }
@@ -918,10 +949,12 @@ impl Host {
         self.prepare_pane_switch()?;
         for id in self.session.active_tab_panes() {
             if !self.session.remove(id) {
+                self.prune_form_panes();
                 self.exit = true;
                 return Ok(());
             }
         }
+        self.prune_form_panes();
         self.relayout_sessions()?;
         self.finish_pane_switch()
     }
@@ -931,8 +964,10 @@ impl Host {
         let tabs = self.session.tab_count();
         let panes = self.session.pane_count();
         if self.session.reap_exited() {
+            self.prune_form_panes();
             self.exit = true;
         } else if tabs != self.session.tab_count() || panes != self.session.pane_count() {
+            self.prune_form_panes();
             self.cancel_pointer();
             self.relayout_sessions()?;
             if active != self.session.active_id() {
@@ -1021,6 +1056,7 @@ impl Host {
                 self.web_assets_deadline = Some(Instant::now() + WEB_ASSETS_DELAY);
             }
             WindowEvent::Wake(Wake::WebView) => self.poll_webview(),
+            WindowEvent::Wake(Wake::FormRequest) => self.poll_form_requests(),
             WindowEvent::Wake(Wake::ClosePane) => self.close_active_pane()?,
             WindowEvent::Wake(Wake::CloseTab) => self.close_active_tab()?,
             WindowEvent::Winit(
@@ -1553,6 +1589,7 @@ impl Host {
         ensure!(cwd.is_dir(), "Directory not found: {}", cwd.display());
         let mut child = std::process::Command::new(std::env::current_exe()?);
         child.args(&self.options.window_args).arg("--cwd").arg(cwd);
+        child.env_remove(PIPE_ENV).env_remove(TOKEN_ENV);
         if let Some(item) = entry {
             child.arg("--").args(&item.args);
         }

@@ -20,6 +20,7 @@ VERSION = "1.25.261109001"
 PACKAGE = "microsoft.windows.console.conpty"
 DIGEST = "3d77f535df848e44225c2a8912ac844fecb23f3057732b639f3034b587496f09"
 URL = f"https://api.nuget.org/v3-flatcontainer/{PACKAGE}/{VERSION}/{PACKAGE}.{VERSION}.nupkg"
+EXECUTABLES = ("laztty-view.exe", "laztty.exe")
 
 
 def install(path, data):
@@ -33,7 +34,7 @@ def install(path, data):
         try:
             os.replace(tmp, path)
         except PermissionError:
-            if path.name != "laztty.exe" or not path.is_file():
+            if path.name not in EXECUTABLES or not path.is_file():
                 raise
             # Windows can rename a running executable while its image stays mapped.
             previous = tmp.with_suffix(".previous.exe")
@@ -59,11 +60,17 @@ def main():
     if os.name != "nt":
         raise SystemExit("Run on Windows with the Rust MSVC toolchain.")
     build = subprocess.run(["cargo", "build", "--locked", "--release", "-p", "laztty",
+                            "-p", "laztty-surface",
                             "--message-format=json-render-diagnostics"], cwd=ROOT,
                            stdout=subprocess.PIPE, encoding="utf-8", check=True)
     artifacts = [json.loads(line) for line in build.stdout.splitlines()]
-    exe = next(Path(a["executable"]) for a in artifacts if a.get("executable") and a["target"]["name"] == "laztty")
-    binary = exe.read_bytes()
+    paths = [Path(artifact["executable"]) for artifact in artifacts if artifact.get("executable")]
+    executable_paths = {path.name: path for path in paths}
+    missing = ", ".join(name for name in EXECUTABLES if name not in executable_paths)
+    if missing:
+        raise RuntimeError(f"Cargo build did not produce {missing}")
+    binaries = {name: executable_paths[name].read_bytes() for name in EXECUTABLES}
+    binary = binaries["laztty.exe"]
     pe_offset, = struct.unpack_from("<I", binary, 0x3c)
     machine, = struct.unpack_from("<H", binary, pe_offset + 4)
     arch = {0x8664: "x64", 0x14c: "x86", 0xaa64: "arm64"}[machine]
@@ -90,7 +97,8 @@ def main():
     install(dest / "Sugarloaf-LICENSE.txt", (sugarloaf / "LICENSE").read_bytes())
     install(dest / "CascadiaCode-LICENSE.txt", (sugarloaf / "src/font/resources/CascadiaCode/LICENSE").read_bytes())
     install(dest / "laztty.d.ts", (ROOT / "examples" / "laztty.d.ts").read_bytes())
-    install(dest / "laztty.exe", binary)
+    for name, data in binaries.items():
+        install(dest / name, data)
     print(dest / "laztty.exe")
 
 

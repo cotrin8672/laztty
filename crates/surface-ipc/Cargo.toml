@@ -1,0 +1,25 @@
+[package]
+name = "laztty-surface"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "laztty-view"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+clap = { version = "4.6", features = ["derive"] }
+tokio = { version = "1", features = ["rt", "net", "io-util", "macros", "sync", "time"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+tempfile = "3"

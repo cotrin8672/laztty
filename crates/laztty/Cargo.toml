@@ -25,6 +25,7 @@ unicode-width = "0.2"
 url = "2"
 laztty-core = { path = "../terminal-core" }
 laztty-render = { path = "../terminal-render" }
+laztty-surface = { path = "../surface-ipc" }
 webview2-com = "0.39"
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 windows = { version = "0.62", features = [

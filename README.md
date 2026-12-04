@@ -12,7 +12,7 @@ Ctrl+Shift+T で同じウィンドウに新しいタブを開けます。Ctrl+Q 
 
 開発には Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++ によるデスクトップ開発」と Windows SDK を使います。実行確認環境は Windows 11 x64 のデスクトップです。[Rust のセットアップ](https://rustup.rs/)
 
-リポジトリのルートから、Microsoft の ConPTY を同梱した日常利用向けのビルドを作れます。スクリプトが最後に表示する `laztty.exe` を起動します。引数なしでは Nushell、UDEV Gothic 35NFLG 11 pt、Cyberdream 配色、Acrylic、最大化で開きます。配布ディレクトリには同一バージョンの `conpty.dll` と `OpenConsole.exe`、設定の型宣言 `laztty.d.ts` が入ります。[Microsoft の ConPTY パッケージ](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
+リポジトリのルートから、Microsoft の ConPTY を同梱した日常利用向けのビルドを作れます。スクリプトが最後に表示する `laztty.exe` を起動します。引数なしでは Nushell、UDEV Gothic 35NFLG 11 pt、Cyberdream 配色、Acrylic、最大化で開きます。配布ディレクトリには CLI 用の `laztty-view.exe`、同一バージョンの `conpty.dll` と `OpenConsole.exe`、設定の型宣言 `laztty.d.ts` が入ります。[Microsoft の ConPTY パッケージ](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
 
 ```powershell
 uv run --script tools/build_windows.py
@@ -63,6 +63,22 @@ TypeScript 設定の `opt.webview` で、ビルド済みのローカル HTML を
 3. HTML の下にある PowerShell のプロンプトをクリックし、英数入力で `echo OK` を実行します。プロンプトに `OK` が表示されます。
 
 `html` の相対パスは、`--config-file` で選んだ設定ファイルのあるフォルダーが基準です。絶対パスも指定できます。[設定例](examples/webview-grid.ts) · [HTML](examples/webview-grid.html)
+
+### CLI からフォームを開いて JSON を受け取る
+
+リポジトリのルートで開いた laztty 内のシェルから次を実行します。呼び出したペインの左上 36 列 × 8 行にフォームが開きます。
+
+```powershell
+.\target\windows-x64\daily\laztty-view.exe --col 0 --row 0 --cols 36 --rows 8 .\examples\webview-form.html
+```
+
+「日本語テキスト」をクリックし、Windows の日本語 IME で「にほん」を「日本」に変換して Enter で確定します。「送信」をクリックするとフォームが閉じ、コマンドは UTF-8 の JSON を標準出力に 1 行書き、同じペインのシェルに戻ります。
+
+```json
+{"text":"日本"}
+```
+
+HTML の相対パスは、コマンドを実行したシェルの作業フォルダーが基準です。配布フォルダーが PATH にある場合は、同じ引数で `laztty-view` を実行できます。[フォームのソース](examples/webview-form.html) · [コマンドの仕様](docs/protocol.md#laztty-view-のフォーム往復)
 
 ## 開発と検証
 

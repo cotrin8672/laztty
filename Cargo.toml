@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/composition-probe", "crates/laztty", "crates/terminal-core", "crates/terminal-render"]
+members = [
+    "crates/composition-probe",
+    "crates/laztty",
+    "crates/surface-ipc",
+    "crates/terminal-core",
+    "crates/terminal-render",
+]
 default-members = ["crates/laztty"]
 exclude = ["vendor/sugarloaf-0.5.32"]
 resolver = "3"

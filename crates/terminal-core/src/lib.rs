@@ -220,6 +220,19 @@ impl TerminalSession {
         cwd: &std::path::Path,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
+        Self::spawn_in_with_env(argv, cols, rows, color_output, cwd, &[], wake)
+    }
+
+    /// Override or remove inherited variables for this PTY child. `None` removes a variable.
+    pub fn spawn_in_with_env(
+        argv: Vec<String>,
+        cols: u16,
+        rows: u16,
+        color_output: ColorOutput,
+        cwd: &std::path::Path,
+        env: &[(&str, Option<&str>)],
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self> {
         let (program, args) = argv.split_first().context("missing shell executable")?;
         let size = Size::new(cols, rows)?;
         let pair = native_pty_system()
@@ -247,6 +260,12 @@ impl TerminalSession {
         }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        for &(name, value) in env {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            }
+        }
         command.cwd(cwd);
         let mut child = pair
             .slave

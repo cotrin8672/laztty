@@ -77,6 +77,8 @@ opt.webview = {
 
 表示には WebView2 Runtime が必要です。Vite を使う場合もビルド出力の `dist/index.html` を指定します。ビルド前に出力先を設定しておけます。HTML の親フォルダー以下の出力が更新されると WebView が再読み込みされます。Ctrl+Shift+R でも再読み込みできます。[サンプル設定](../examples/webview-grid.ts)
 
+シェルから一時的にフォームを開いて送信値を受け取るには `laztty-view` を使います。[フォームを試す手順](../README.md#cli-からフォームを開いて-json-を受け取る)
+
 ## キー操作
 
 ```typescript

@@ -7,7 +7,9 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, ensure};
 use laztty_render::CompositionOverlay;
-use url::Url;
+use laztty_surface::MAX_EVENT;
+use serde_json::Value;
+use url::{Origin, Url};
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
 use windows::{
     Win32::{
@@ -138,9 +140,16 @@ enum Step {
     Navigation(windows::core::Result<Option<COREWEBVIEW2_WEB_ERROR_STATUS>>),
 }
 
+#[derive(Default)]
+struct FormInbox {
+    received: Cell<bool>,
+    submission: Cell<Option<Result<Value>>>,
+}
+
 struct Inbox {
     next: Cell<Option<Step>>,
     focus_events: RefCell<Vec<FocusEvent>>,
+    form: Option<FormInbox>,
     wake: Box<dyn Fn()>,
 }
 
@@ -181,6 +190,25 @@ impl WebView {
         page: Page,
         wake: impl Fn() + 'static,
     ) -> Result<Self> {
+        Self::start_with_submission(hwnd, overlay, page, wake, None)
+    }
+
+    pub(crate) fn start_form(
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        overlay: CompositionOverlay,
+        page: Page,
+        wake: impl Fn() + 'static,
+    ) -> Result<Self> {
+        Self::start_with_submission(hwnd, overlay, page, wake, Some(FormInbox::default()))
+    }
+
+    fn start_with_submission(
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        overlay: CompositionOverlay,
+        page: Page,
+        wake: impl Fn() + 'static,
+        form: Option<FormInbox>,
+    ) -> Result<Self> {
         let profile =
             PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is missing")?)
                 .join("laztty")
@@ -197,6 +225,7 @@ impl WebView {
             inbox: Rc::new(Inbox {
                 next: Cell::new(None),
                 focus_events: RefCell::new(Vec::new()),
+                form,
                 wake: Box::new(wake),
             }),
             live: None,
@@ -260,6 +289,10 @@ impl WebView {
         Ok(self.inbox.focus_events.take())
     }
 
+    pub(crate) fn pop_submission(&self) -> Option<Result<Value>> {
+        self.inbox.form.as_ref()?.submission.take()
+    }
+
     fn begin_controller(&mut self, environment: ICoreWebView2Environment) -> Result<()> {
         let inbox = Rc::downgrade(&self.inbox);
         let completion = wv::CreateCoreWebView2CompositionControllerCompletedHandler::create(
@@ -300,14 +333,14 @@ impl WebView {
 
     fn configure_page(&self, view: &ICoreWebView2) -> windows::core::Result<()> {
         let local_origin = self.entry_url.origin();
+        let navigation_origin = local_origin.clone();
+        let accepts_submission = self.inbox.form.is_some();
         let navigation = wv::NavigationStartingEventHandler::create(Box::new(move |_, args| {
             let args = args.ok_or(E_POINTER)?;
             let mut uri = PWSTR::null();
             unsafe { args.Uri(&mut uri)? };
             let uri = wv::CoTaskMemPWSTR::from(uri).to_string();
-            let allowed = Url::parse(&uri)
-                .is_ok_and(|url| url.scheme() == "https" && url.origin() == local_origin);
-            if !allowed {
+            if !allows_local_page(&uri, &navigation_origin) {
                 unsafe { args.SetCancel(true)? };
             }
             Ok(())
@@ -322,12 +355,16 @@ impl WebView {
             let settings = view.Settings()?;
             settings.SetAreDefaultScriptDialogsEnabled(false)?;
             settings.SetAreHostObjectsAllowed(false)?;
-            settings.SetIsWebMessageEnabled(false)?;
+            settings.SetIsWebMessageEnabled(accepts_submission)?;
             settings.SetIsBuiltInErrorPageEnabled(false)?;
             view.add_NavigationStarting(&navigation, &mut token)?;
             view.add_FrameNavigationStarting(&navigation, &mut token)?;
             view.add_NewWindowRequested(&popups, &mut token)?;
             view.add_NavigationCompleted(&completion, &mut token)?;
+            if accepts_submission {
+                let submission = form_submission_handler(Rc::downgrade(&self.inbox), local_origin);
+                view.add_WebMessageReceived(&submission, &mut token)?;
+            }
             view3.SetVirtualHostNameToFolderMapping(
                 &HSTRING::from(self.origin_host.as_str()),
                 &HSTRING::from(self.page.directory()),
@@ -451,6 +488,59 @@ impl WebView {
     }
 }
 
+fn allows_local_page(uri: &str, origin: &Origin) -> bool {
+    Url::parse(uri).is_ok_and(|url| url.scheme() == "https" && url.origin() == *origin)
+}
+
+fn form_submission_handler(
+    inbox: Weak<Inbox>,
+    origin: Origin,
+) -> ICoreWebView2WebMessageReceivedEventHandler {
+    wv::WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+        let Some(inbox) = inbox.upgrade() else {
+            return Ok(());
+        };
+        let Some(form) = inbox.form.as_ref().filter(|form| !form.received.get()) else {
+            return Ok(());
+        };
+        let args = args.ok_or(E_POINTER)?;
+        let mut source = PWSTR::null();
+        unsafe { args.Source(&mut source)? };
+        let source = wv::CoTaskMemPWSTR::from(source).to_string();
+        if allows_local_page(&source, &origin) {
+            form.received.set(true);
+            form.submission.set(Some(read_form_submission(&args)));
+            (inbox.wake)();
+        }
+        Ok(())
+    }))
+}
+
+fn read_form_submission(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Result<Value> {
+    let mut json = PWSTR::null();
+    let status = unsafe { args.WebMessageAsJson(&mut json) };
+    let json = wv::CoTaskMemPWSTR::from(json);
+    status.context("read WebView2 form submission")?;
+    let raw = json.as_ref();
+    let raw = raw.as_pcwstr();
+    ensure!(!raw.is_null(), "WebView2 form submitted no JSON");
+    decode_form_submission(unsafe { raw.as_wide() })
+}
+
+fn decode_form_submission(wide: &[u16]) -> Result<Value> {
+    // UTF-8 is at least as long as UTF-16 measured in code units.
+    ensure!(
+        wide.len() <= MAX_EVENT,
+        "form JSON exceeds {MAX_EVENT} bytes"
+    );
+    let json = String::from_utf16(wide).context("form JSON contains invalid Unicode")?;
+    ensure!(
+        json.len() <= MAX_EVENT,
+        "form JSON exceeds {MAX_EVENT} bytes"
+    );
+    serde_json::from_str(&json).context("invalid form submission JSON")
+}
+
 fn focus_handler(inbox: Weak<Inbox>, event: FocusEvent) -> ICoreWebView2FocusChangedEventHandler {
     wv::FocusChangedEventHandler::create(Box::new(move |_, _| {
         if let Some(inbox) = inbox.upgrade() {
@@ -488,6 +578,45 @@ fn navigation_completion(inbox: Weak<Inbox>) -> ICoreWebView2NavigationCompleted
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn form_message_origin_matches_local_navigation() {
+        let origin = Url::parse("https://page.laztty.invalid/form.html")
+            .unwrap()
+            .origin();
+        assert!(allows_local_page(
+            "https://page.laztty.invalid/form.html#result",
+            &origin
+        ));
+        assert!(!allows_local_page(
+            "https://page.laztty.invalid@other.invalid/form.html",
+            &origin
+        ));
+        assert!(!allows_local_page(
+            "blob:https://page.laztty.invalid/result",
+            &origin
+        ));
+    }
+
+    #[test]
+    fn form_submission_decodes_japanese_json() {
+        let json: Vec<u16> = r#"{"message":"日本語🗾"}"#.encode_utf16().collect();
+        assert_eq!(
+            decode_form_submission(&json).unwrap(),
+            serde_json::json!({"message": "日本語🗾"})
+        );
+    }
+
+    #[test]
+    fn form_submission_rejects_invalid_json_and_oversized_utf8() {
+        let invalid: Vec<u16> = "not JSON".encode_utf16().collect();
+        assert!(decode_form_submission(&invalid).is_err());
+
+        let oversized = format!("\"{}\"", "字".repeat(MAX_EVENT / 3 + 1));
+        let oversized: Vec<u16> = oversized.encode_utf16().collect();
+        assert!(oversized.len() < MAX_EVENT);
+        assert!(decode_form_submission(&oversized).is_err());
+    }
 
     #[test]
     fn local_page_url_escapes_the_file_name_as_one_segment() {

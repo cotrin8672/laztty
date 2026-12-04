@@ -4,12 +4,12 @@ use super::{
     pointer::PointerInput,
 };
 use crate::{
-    config::GridWebViewConfig,
     watch::WebAssetsWatcher,
     webview::{FocusEvent, Page, Placement, WebView},
 };
 use anyhow::Result;
 use laztty_core::MouseButton;
+use laztty_surface::CellRect;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_CONTROL as CTRL_MASK,
     COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON as LEFT_MASK,
@@ -32,15 +32,26 @@ use windows_sys::Win32::{
 use winit::{event::ElementState, window::CursorIcon};
 
 pub(super) struct PaneWebView {
-    owner: PaneId,
+    pub(super) owner: PaneId,
     assets: Option<WebAssetsWatcher>,
-    view: Option<WebView>,
+    pub(super) view: Option<WebView>,
     focused: bool,
     hovering: bool,
     buttons: u32,
 }
 
 impl PaneWebView {
+    pub(super) fn form(owner: PaneId, view: WebView) -> Self {
+        Self {
+            owner,
+            assets: None,
+            view: Some(view),
+            focused: false,
+            hovering: false,
+            buttons: 0,
+        }
+    }
+
     fn pointer_left(&mut self) -> Result<()> {
         if std::mem::take(&mut self.hovering)
             && let Some(view) = &self.view
@@ -67,8 +78,24 @@ impl PaneWebView {
 }
 
 impl Host {
+    fn active_webview(&self) -> Option<&PaneWebView> {
+        self.cli_form
+            .as_ref()
+            .map(|form| &form.pane)
+            .or(self.webview.as_ref())
+    }
+
+    fn active_webview_mut(&mut self) -> Option<&mut PaneWebView> {
+        match &mut self.cli_form {
+            Some(form) => Some(&mut form.pane),
+            None => self.webview.as_mut(),
+        }
+    }
+
     pub(super) fn configure_webview(&mut self) {
-        self.restore_terminal_focus();
+        if self.cli_form.is_none() {
+            self.restore_terminal_focus();
+        }
         self.webview = None;
         self.webview_error = None;
         self.web_assets_deadline = None;
@@ -118,7 +145,7 @@ impl Host {
             Ok(())
         })();
         if let Err(error) = result {
-            self.webview_failed(error);
+            self.configured_webview_failed(error);
             return;
         }
         if self.webview_error.take().is_some() {
@@ -128,36 +155,49 @@ impl Host {
     }
 
     pub(super) fn poll_webview(&mut self) {
-        let Some(view) = self.webview.as_mut().and_then(|web| web.view.as_mut()) else {
-            return;
-        };
-        match view.poll() {
-            Ok(events) => {
-                for event in events {
-                    match event {
-                        FocusEvent::GotFocus => {
-                            // A queued event can arrive after focus has already returned.
-                            if unsafe { GetFocus() } != self.hwnd
-                                && let Some(web) = &mut self.webview
-                            {
-                                web.focused = true;
-                            }
-                        }
-                        FocusEvent::LostFocus => {
-                            if let Some(web) = &mut self.webview {
-                                web.focused = false;
-                            }
-                        }
-                        FocusEvent::MoveFocusRequested => self.restore_terminal_focus(),
+        if let Some(view) = self.webview.as_mut().and_then(|web| web.view.as_mut()) {
+            match view.poll() {
+                Ok(events) if self.cli_form.is_none() => self.update_webview_focus(events),
+                Ok(_) => (),
+                Err(error) => self.configured_webview_failed(error),
+            }
+        }
+        self.poll_cli_form();
+    }
+
+    pub(super) fn update_webview_focus(&mut self, events: Vec<FocusEvent>) {
+        for event in events {
+            match event {
+                FocusEvent::GotFocus => {
+                    // A queued event can arrive after focus has already returned.
+                    if unsafe { GetFocus() } != self.hwnd
+                        && let Some(web) = self.active_webview_mut()
+                    {
+                        web.focused = true;
                     }
                 }
+                FocusEvent::LostFocus => {
+                    if let Some(web) = self.active_webview_mut() {
+                        web.focused = false;
+                    }
+                }
+                FocusEvent::MoveFocusRequested => self.restore_terminal_focus(),
             }
-            Err(error) => self.webview_failed(error),
+        }
+    }
+
+    pub(super) fn pause_configured_webview(&mut self) {
+        self.restore_terminal_focus();
+        if self.cancel_webview_pointer()
+            && let Some(view) = self.webview.as_mut().and_then(|web| web.view.as_mut())
+            && let Err(error) = view.place(None)
+        {
+            self.configured_webview_failed(error);
         }
     }
 
     pub(super) fn webview_parent_moved(&mut self) {
-        if let Some(view) = self.webview.as_ref().and_then(|web| web.view.as_ref())
+        if let Some(view) = self.active_webview().and_then(|web| web.view.as_ref())
             && let Err(error) = view.parent_moved()
         {
             self.webview_failed(error);
@@ -165,16 +205,21 @@ impl Host {
     }
 
     pub(super) fn place_webview(&mut self, client: (u32, u32)) {
-        let Some(web) = &self.webview else {
-            return;
-        };
-        if self.session.session(web.owner).is_none() {
-            self.restore_terminal_focus();
+        if self
+            .webview
+            .as_ref()
+            .is_some_and(|web| self.session.session(web.owner).is_none())
+        {
+            if self.cli_form.is_none() {
+                self.restore_terminal_focus();
+            }
             self.webview = None;
             self.webview_error = None;
             self.web_assets_deadline = None;
-            return;
         }
+        let Some(web) = self.active_webview() else {
+            return;
+        };
         if web.view.is_none() {
             return;
         }
@@ -182,18 +227,26 @@ impl Host {
             || self.command_palette.is_some()
             || self.search.is_some()
             || self.copy_mode
-            || self.config_error.is_some()
+            || (self.cli_form.is_none() && self.config_error.is_some())
         {
             None
         } else {
             let top = self.renderer.content_top();
             let footer = self.renderer.reserved_height().saturating_sub(top);
+            let rect = self.cli_form.as_ref().map(|form| form.rect).or_else(|| {
+                self.options.webview.as_ref().map(|config| CellRect {
+                    row: config.row,
+                    col: config.column,
+                    rows: config.rows.get(),
+                    cols: config.columns.get(),
+                })
+            });
             self.session
                 .visible_rect(web.owner)
-                .zip(self.options.webview.as_ref())
-                .and_then(|(pane, config)| {
+                .zip(rect)
+                .and_then(|(pane, rect)| {
                     placement(
-                        config,
+                        rect,
                         pane,
                         self.renderer.cell_size(),
                         top,
@@ -202,10 +255,12 @@ impl Host {
                 })
         };
         if placement.is_none() {
-            self.cancel_webview_pointer();
             self.restore_terminal_focus();
+            if !self.cancel_webview_pointer() {
+                return;
+            }
         }
-        if let Some(view) = self.webview.as_mut().and_then(|web| web.view.as_mut())
+        if let Some(view) = self.active_webview_mut().and_then(|web| web.view.as_mut())
             && let Err(error) = view.place(placement)
         {
             self.webview_failed(error);
@@ -213,7 +268,7 @@ impl Host {
     }
 
     pub(super) fn webview_focused(&self) -> bool {
-        let Some(web) = self.webview.as_ref().filter(|web| web.view.is_some()) else {
+        let Some(web) = self.active_webview().filter(|web| web.view.is_some()) else {
             return false;
         };
         unsafe {
@@ -230,30 +285,43 @@ impl Host {
             // activate a background window if the user switched applications.
             unsafe { SetFocus(self.hwnd) };
         }
-        if let Some(web) = &mut self.webview {
+        if let Some(web) = self.active_webview_mut() {
             web.focused = false;
         }
     }
 
     pub(super) fn webview_pointer(&mut self, input: PointerInput, point: POINT) -> Result<bool> {
         let pressed = matches!(input, PointerInput::Button(ElementState::Pressed, _));
-        if pressed && self.webview.as_ref().is_some_and(|web| web.view.is_some()) {
+        if pressed && self.active_webview().is_some_and(|web| web.view.is_some()) {
             self.flush_keyboard(true)?;
         }
         let Some(placement) = self
-            .webview
-            .as_ref()
+            .active_webview()
             .and_then(|web| web.view.as_ref())
             .and_then(WebView::placement)
         else {
             return Ok(false);
         };
         let (point, inside) = pointer_in_viewport(placement, point);
-        if !inside {
-            self.webview_pointer_left();
+        if pressed
+            && inside
+            && let Some(form) = &self.cli_form
+        {
+            self.activate_pane(form.pane.owner)?;
+            if self.cli_form.is_none() {
+                return Ok(true);
+            }
+        }
+        if !inside && !self.webview_pointer_left() {
+            return Ok(false);
         }
         let should_focus = pressed && !self.webview_focused();
-        let Some(web) = &mut self.webview else {
+        // Input state and the terminal IME state are updated together below.
+        let web = match &mut self.cli_form {
+            Some(form) => Some(&mut form.pane),
+            None => self.webview.as_mut(),
+        };
+        let Some(web) = web else {
             return Ok(false);
         };
         let Some(view) = &web.view else {
@@ -317,31 +385,45 @@ impl Host {
         Ok(true)
     }
 
-    pub(super) fn webview_pointer_left(&mut self) {
-        if let Some(web) = &mut self.webview
+    pub(super) fn webview_pointer_left(&mut self) -> bool {
+        if let Some(web) = self.active_webview_mut()
             && let Err(error) = web.pointer_left()
         {
             self.webview_failed(error);
+            return false;
         }
+        true
     }
 
     pub(super) fn webview_capture_lost(&mut self) {
         // Winit releases capture before sending a normal button-up event.
-        if self.webview.as_ref().is_some_and(|web| web.buttons != 0) {
+        if self.active_webview().is_some_and(|web| web.buttons != 0) {
             self.cancel_webview_pointer();
         }
     }
 
-    fn cancel_webview_pointer(&mut self) {
-        if let Some(web) = &mut self.webview
+    fn cancel_webview_pointer(&mut self) -> bool {
+        if let Some(web) = self.active_webview_mut()
             && let Err(error) = web.cancel_pointer()
         {
             self.webview_failed(error);
+            return false;
         }
+        true
     }
 
     fn webview_failed(&mut self, error: anyhow::Error) {
-        self.restore_terminal_focus();
+        if self.cli_form.is_some() {
+            self.form_failed(error);
+        } else {
+            self.configured_webview_failed(error);
+        }
+    }
+
+    fn configured_webview_failed(&mut self, error: anyhow::Error) {
+        if self.cli_form.is_none() {
+            self.restore_terminal_focus();
+        }
         if let Some(web) = &mut self.webview {
             web.view = None;
             web.hovering = false;
@@ -373,7 +455,7 @@ fn pointer_in_viewport(placement: Placement, point: POINT) -> (POINT, bool) {
 }
 
 fn placement(
-    config: &GridWebViewConfig,
+    rect: CellRect,
     pane: PaneRect,
     (cell_width, cell_height): (u32, u32),
     content_top: u32,
@@ -382,10 +464,10 @@ fn placement(
     let cell_width = u64::from(cell_width);
     let cell_height = u64::from(cell_height);
     let content_top = u64::from(content_top);
-    let left = (u64::from(pane.x) + u64::from(config.column)) * cell_width;
-    let top = content_top + (u64::from(pane.y) + u64::from(config.row)) * cell_height;
-    let right = left + u64::from(config.columns.get()) * cell_width;
-    let bottom = top + u64::from(config.rows.get()) * cell_height;
+    let left = (u64::from(pane.x) + u64::from(rect.col)) * cell_width;
+    let top = content_top + (u64::from(pane.y) + u64::from(rect.row)) * cell_height;
+    let right = left + u64::from(rect.cols) * cell_width;
+    let bottom = top + u64::from(rect.rows) * cell_height;
     let pane_right = (u64::from(pane.x) + u64::from(pane.w)) * cell_width;
     let pane_bottom = content_top + (u64::from(pane.y) + u64::from(pane.h)) * cell_height;
     let clipped_right = right.min(pane_right).min(u64::from(body_right));
@@ -412,16 +494,14 @@ fn placement(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::num::NonZeroU16;
 
     #[test]
     fn clip_respects_pane_and_body_without_resizing_the_viewport() {
-        let config = GridWebViewConfig {
-            html: "index.html".into(),
-            column: 6,
+        let rect = CellRect {
+            col: 6,
             row: 2,
-            columns: NonZeroU16::new(8).unwrap(),
-            rows: NonZeroU16::new(5).unwrap(),
+            cols: 8,
+            rows: 5,
         };
         let pane = PaneRect {
             x: 4,
@@ -429,7 +509,7 @@ mod tests {
             w: 8,
             h: 5,
         };
-        let clipped = placement(&config, pane, (10, 20), 1, (185, 125)).unwrap();
+        let clipped = placement(rect, pane, (10, 20), 1, (185, 125)).unwrap();
         assert_eq!(
             clipped.bounds,
             RECT {
@@ -454,7 +534,7 @@ mod tests {
             h: 7,
             ..pane
         };
-        let restored = placement(&config, wider, (10, 20), 1, (200, 200)).unwrap();
+        let restored = placement(rect, wider, (10, 20), 1, (200, 200)).unwrap();
         assert_eq!(restored.bounds, clipped.bounds);
         assert_eq!(
             restored.clip,
@@ -465,7 +545,7 @@ mod tests {
                 bottom: 100
             }
         );
-        assert!(placement(&config, pane, (10, 20), 1, (99, 125)).is_none());
+        assert!(placement(rect, pane, (10, 20), 1, (99, 125)).is_none());
         let (inside_point, inside) = pointer_in_viewport(clipped, POINT { x: 119, y: 124 });
         assert_eq!((inside_point.x, inside_point.y, inside), (19, 43, true));
         assert!(!pointer_in_viewport(clipped, POINT { x: 120, y: 124 }).1);
