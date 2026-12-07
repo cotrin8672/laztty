@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod audit;
 mod background;
+mod composition_surface;
 mod geometry;
 mod gpu_surface;
 mod grid;
@@ -373,10 +374,10 @@ impl Renderer {
         } else {
             None
         };
-        let target = output.texture.create_view(&Default::default());
+        let target = output.texture().create_view(&Default::default());
         let default_bg = background
             .as_ref()
-            .map(|output| output.texture.create_view(&Default::default()));
+            .map(|output| output.texture().create_view(&Default::default()));
         self.render_with_cursors(frame, focused, &target, default_bg.as_ref(), overlays)?;
         self.surface.present(output, background)?;
         if default_bg.is_some() {

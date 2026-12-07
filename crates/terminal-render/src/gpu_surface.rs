@@ -1,5 +1,7 @@
 //! DX12 swapchain attached to the terminal's own premultiplied composition visual.
 
+use crate::composition_surface::CompositionSurfaces;
+
 use std::{
     cell::Cell,
     rc::Rc,
@@ -27,6 +29,7 @@ struct Composition {
     foreground: IDCompositionVisual,
     overlay: IDCompositionVisual,
     dirty: Rc<Cell<bool>>,
+    transactional: Cell<bool>,
 }
 
 impl Composition {
@@ -52,6 +55,7 @@ impl Composition {
                 foreground,
                 overlay,
                 dirty: Rc::new(Cell::new(true)),
+                transactional: Cell::new(false),
             })
         }
     }
@@ -68,6 +72,7 @@ impl Composition {
         let visual = unsafe { self.device.CreateVisual()? };
         unsafe { parent.AddVisual(&visual, true, None)? };
         self.dirty.set(true);
+        self.transactional.set(true);
         Ok(CompositionOverlay {
             parent: parent.clone(),
             visual,
@@ -201,6 +206,20 @@ struct Resources {
     fault: PendingError,
 }
 
+pub(crate) enum RenderTarget {
+    Swapchain(wgpu::SurfaceTexture),
+    Composition(wgpu::Texture),
+}
+
+impl RenderTarget {
+    pub(crate) fn texture(&self) -> &wgpu::Texture {
+        match self {
+            Self::Swapchain(frame) => &frame.texture,
+            Self::Composition(texture) => texture,
+        }
+    }
+}
+
 impl Resources {
     fn new(composition: &Composition, width: u32, height: u32) -> Result<Self> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -298,6 +317,8 @@ pub(crate) struct GpuSurface {
     // Drop swapchains before their composition target and instance.
     foreground: Swapchain,
     background: Option<Swapchain>,
+    raster: Option<CompositionSurfaces>,
+    raster_incomplete: bool,
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
     pub device: wgpu::Device,
@@ -318,6 +339,8 @@ impl GpuSurface {
         Ok(Self {
             foreground: resources.foreground,
             background: None,
+            raster: None,
+            raster_incomplete: false,
             instance: resources.instance,
             adapter: resources.adapter,
             device: resources.device,
@@ -346,19 +369,16 @@ impl GpuSurface {
     pub fn add_terminal_webview(&mut self) -> Result<CompositionOverlay> {
         if self.background.is_none() {
             self.check_device()?;
-            let mut background = Swapchain::new(&self.instance, &self.composition.root)?;
-            let result = background.configure(&self.device, &self.config, &self.composition);
-            if result.is_err() {
-                self.check_device()?;
-            }
-            result?;
-            self.background = Some(background);
+            self.background = Some(Swapchain::new(&self.instance, &self.composition.root)?);
         }
         self.composition.add_overlay(&self.composition.inline)
     }
 
     pub fn commit_composition(&self) -> Result<()> {
-        self.composition.commit()
+        if !self.raster_incomplete {
+            self.composition.commit()?;
+        }
+        Ok(())
     }
 
     pub fn composition_pending(&self) -> bool {
@@ -387,6 +407,9 @@ impl GpuSurface {
             if let Some(background) = &mut self.background {
                 background.reconfigure = true;
             }
+            if self.composition.transactional.get() {
+                return Ok(());
+            }
             let result = self
                 .foreground
                 .configure(&self.device, &self.config, &self.composition);
@@ -401,15 +424,14 @@ impl GpuSurface {
     /// Recreate GPU resources without creating a second target for the HWND.
     /// The caller rebuilds all grid pipelines and atlases after this returns.
     pub fn rebuild(&mut self) -> Result<()> {
+        self.raster.take();
         self.foreground.surface.take();
         if let Some(background) = &mut self.background {
             background.surface.take();
         }
         let resources = Resources::new(&self.composition, self.config.width, self.config.height)?;
         if self.background.is_some() {
-            let mut background = Swapchain::new(&resources.instance, &self.composition.root)?;
-            background.configure(&resources.device, &resources.config, &self.composition)?;
-            self.background = Some(background);
+            self.background = Some(Swapchain::new(&resources.instance, &self.composition.root)?);
         }
         self.foreground = resources.foreground;
         self.instance = resources.instance;
@@ -424,11 +446,35 @@ impl GpuSurface {
     }
 
     /// Skip minimized/occluded windows; repair a stale swapchain once before retrying.
-    pub fn acquire(&mut self) -> Result<Option<wgpu::SurfaceTexture>> {
+    pub fn acquire(&mut self) -> Result<Option<RenderTarget>> {
         if self.suspended {
             return Ok(None);
         }
         self.check_device()?;
+        if self.composition.transactional.get() {
+            let layered = self.background.is_some();
+            if self
+                .raster
+                .as_ref()
+                .is_none_or(|raster| !raster.matches(&self.config, layered))
+            {
+                self.raster = Some(CompositionSurfaces::new(
+                    &self.device,
+                    &self.queue,
+                    &self.composition.device,
+                    &self.config,
+                    layered,
+                )?);
+                if let Some(background) = &mut self.background {
+                    background.needs_paint = true;
+                }
+            }
+            let raster = self
+                .raster
+                .as_ref()
+                .expect("initialized composition surfaces");
+            return Ok(Some(RenderTarget::Composition(raster.foreground())));
+        }
         let output = self.foreground.acquire(
             &self.instance,
             &self.device,
@@ -438,10 +484,13 @@ impl GpuSurface {
         if output.is_err() {
             self.check_device()?;
         }
-        output
+        Ok(output?.map(RenderTarget::Swapchain))
     }
 
-    pub fn acquire_background(&mut self) -> Result<Option<wgpu::SurfaceTexture>> {
+    pub fn acquire_background(&mut self) -> Result<Option<RenderTarget>> {
+        if let Some(raster) = &self.raster {
+            return Ok(raster.background().map(RenderTarget::Composition));
+        }
         let background = self.background.as_mut().ok_or_else(device_lost)?;
         let output = background.acquire(
             &self.instance,
@@ -452,25 +501,44 @@ impl GpuSurface {
         if output.is_err() {
             self.check_device()?;
         }
-        output
+        Ok(output?.map(RenderTarget::Swapchain))
     }
 
     /// Call after submitting rendering commands for this frame to `queue`.
-    pub fn present(
-        &mut self,
-        frame: wgpu::SurfaceTexture,
-        background: Option<wgpu::SurfaceTexture>,
-    ) -> Result<()> {
+    pub fn present(&mut self, frame: RenderTarget, background: Option<RenderTarget>) -> Result<()> {
         self.check_device()?;
-        if let Some(background) = background {
-            self.queue.present(background);
-            if let Some(chain) = &mut self.background {
-                chain.needs_paint = false;
+        let paint_background = background.is_some();
+        match (frame, background) {
+            (RenderTarget::Composition(_), None | Some(RenderTarget::Composition(_))) => {
+                self.raster_incomplete = true;
+                let raster = self.raster.as_mut().ok_or_else(device_lost)?;
+                raster.stage(
+                    &self.composition.foreground,
+                    &self.composition.root,
+                    paint_background,
+                )?;
+                self.check_device()?;
+                self.raster_incomplete = false;
+                self.composition.dirty.set(true);
             }
+            (
+                RenderTarget::Swapchain(frame),
+                background @ (None | Some(RenderTarget::Swapchain(_))),
+            ) => {
+                if let Some(RenderTarget::Swapchain(background)) = background {
+                    self.queue.present(background);
+                }
+                self.queue.present(frame);
+                self.check_device()?;
+            }
+            _ => return Err(failure("mixed DXGI and DirectComposition render targets")),
         }
-        self.queue.present(frame);
+        if paint_background && let Some(chain) = &mut self.background {
+            chain.needs_paint = false;
+            chain.reconfigure = false;
+        }
         self.foreground.needs_paint = false;
-        self.check_device()
+        Ok(())
     }
 
     fn check_device(&self) -> Result<()> {

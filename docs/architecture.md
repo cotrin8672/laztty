@@ -10,7 +10,7 @@ WezTerm の個人設定は、日常操作・文字描画・ウィンドウ外観
 | --- | --- | --- |
 | HTML | `webview2-com`、`windows`、DirectComposition | 設定で指定した固定表示、`laztty-view` のフォーム、APC と AF_UNIX で配置する WebView を同じ HWND 内で扱う。[Surface プロトコル](protocol.md) |
 | ウィンドウ・入力管理 | `winit` 0.30.13 | 通常起動は `Window` と `ApplicationHandler` を使用。生成・イベントループ・再描画要求・DPI・フォーカス・マウス捕捉・全画面の切り替えを winit に任せる |
-| 合成 | wgpu/DX12、DirectComposition | HWND の端末 Visual にプレマルチプライドαのスワップチェーンを接続。背景の透過と Desktop Acrylic を維持 |
+| 合成 | wgpu/DX12、DirectComposition | 端末と WebView2 を同じ HWND に合成する。端末だけの経路はプレマルチプライドαの DXGI スワップチェーンを使う。WebView を配置したウィンドウでは端末のサーフェスと WebView の位置を同じ `Commit` に載せる。背景の透過と Desktop Acrylic を維持する |
 | 文字描画 | Sugarloaf の GPU グリッド | FontLibrary で書体を選び、Swash でセル内の文字列を組版して字形を生成する。GPU グリッドがセル背景、字形アトラス、本文とステータスバーを描く。[字形生成](../crates/terminal-render/src/text.rs) |
 | VT・PTY | libghostty-vt、`portable-pty`、Windows ConPTY | ペインごとに Ghostty が通常画面、代替画面、入力モードと履歴を管理する。[VT エンジン比較](vt-engines.md) |
 | IPC | Windows 名前付きパイプと AF_UNIX、NDJSON、`serde` | フォームの往復には名前付きパイプを使う。HTML の登録とソケットによる配置には AF_UNIX を使う。[Surface プロトコル](protocol.md) |

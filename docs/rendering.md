@@ -1,6 +1,6 @@
 # Windows の端末描画
 
-通常起動では Rio の Sugarloaf 0.5.32 の GPU グリッドが端末本文と下部バーを描く。wgpu の DX12 バックエンドでプレマルチプライドαのスワップチェーンを DirectComposition の Visual に接続し、Windows の Acrylic を文字の下に表示する。端末が所有するデバイスと描画先を Sugarloaf に渡すため、同梱版のグリッドには外部デバイスを受け取るコンストラクターを追加している。
+通常起動では Rio の Sugarloaf 0.5.32 の GPU グリッドが端末本文と下部バーを描く。描画には wgpu の DX12 バックエンドを使い、DirectComposition で Windows の Acrylic を文字の下に合成する。端末のみの経路ではプレマルチプライドαの DXGI スワップチェーンを使う。WebView を配置したウィンドウでは端末の描画結果を DirectComposition のサーフェスへ転送し、WebView の位置変更と同じ `Commit` で反映する。端末が所有するデバイスと描画先を Sugarloaf に渡すため、同梱版のグリッドには外部デバイスを受け取るコンストラクターを追加している。[DirectComposition サーフェスへの描画](../crates/terminal-render/src/composition_surface.rs)
 
 Sugarloaf の FontLibrary がフォントを探索し、Swash がセル内の文字列と連続する ASCII 記号列を組版してビットマップを生成する。laztty が端末の列幅とベースラインに合わせて配置し、Sugarloaf が字形をアトラスに保持して文字色と背景を合成する。DirectWrite は字形検査時にフォントの収録範囲とグリフ列を照合するために使う。[字形生成](../crates/terminal-render/src/text.rs) · [グリフ検査](../crates/terminal-render/src/audit.rs) · [選定時の実測](library-choices.md)
 
@@ -92,7 +92,7 @@ Windows 上で両方のウィンドウを撮影し、`A日本語B` の直後の�
 
 ## 出力が続くときの再描画
 
-通常の PTY 出力はモニターの更新周期に合わせて再描画通知をまとめる。最初の更新とキー入力直後の応答はすぐに通知し、最後の更新は後続の出力がなくても表示する。ホストは通知を受けてウィンドウを無効化し、Windows がキーボード・マウス入力を処理できるよう、描画は `WM_PAINT` で行う。DirectComposition のフリップ式スワップチェーンは最大フレーム遅延を 1 に設定し、`Present(0)` で新しい絵を合成に渡す。[実ウィンドウの遅延測定](validation.md#出力が続いている間のキー入力)
+通常の PTY 出力はモニターの更新周期に合わせて再描画通知をまとめる。最初の更新とキー入力直後の応答はすぐに通知し、最後の更新は後続の出力がなくても表示する。ホストは通知を受けてウィンドウを無効化し、Windows がキーボード・マウス入力を処理できるよう、描画は `WM_PAINT` で行う。フリップ式の DXGI スワップチェーン経路では、最大フレーム遅延を 1 に設定して描画結果を合成に渡す。[実ウィンドウの遅延測定](validation.md#出力が続いている間のキー入力)
 
 ## 細い斜線 U+E0B9
 

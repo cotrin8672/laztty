@@ -575,6 +575,15 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
         assert_eq!(inactive[0], inactive[1]);
         assert_eq!(inactive[1], inactive[2]);
         assert!((88..=93).contains(&inactive[0]));
+
+        assert!(renderer.paint_with_scroll(&frame, true, &[], &[])?);
+        overlay.visual().SetOffsetY2(3.)?;
+        overlay.mark_changed();
+        assert!(renderer.paint_with_scroll(&frame, true, &[], &[])?);
+        assert!(!renderer.composition_pending());
+        renderer.resize(5 * cw, ch, 96)?;
+        assert!(renderer.paint_with_scroll(&frame, true, &[], &[])?);
+
         drop(overlay);
         drop(renderer);
         DestroyWindow(hwnd)?;
