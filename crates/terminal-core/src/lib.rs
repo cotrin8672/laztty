@@ -678,7 +678,12 @@ impl TerminalSession {
             return Ok(());
         }
         let pty = if grid_changed {
-            Some(master.as_ref().context("terminal closed")?)
+            // The child waiter may have closed the PTY while the parser
+            // still has output to drain at the previous grid size.
+            let Some(pty) = master.as_ref() else {
+                return Ok(());
+            };
+            Some(pty)
         } else {
             None
         };
@@ -843,6 +848,8 @@ fn parse_output(
 
 #[cfg(test)]
 mod tests {
+    mod resize;
+
     use super::*;
     use crate::control_strings::ControlStrings;
 
