@@ -4,14 +4,25 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[cfg(windows)]
+mod control;
+#[cfg(windows)]
 mod security;
 #[cfg(windows)]
 mod server;
+#[cfg(windows)]
+mod socket;
+#[cfg(windows)]
+pub use control::{
+    ForwardChord, MountId, MountSpec, Navigation, PageOutcome, SocketHost, WebviewAsset,
+    WebviewCommand, WebviewEvent,
+};
 #[cfg(windows)]
 pub use server::{AnchorReady, Responder, ServerEvent, SurfaceServer};
 
 pub const PIPE_ENV: &str = "LAZTTY_SURFACE_PIPE";
 pub const TOKEN_ENV: &str = "LAZTTY_SURFACE_TOKEN";
+pub const ORZMA_SOCK_ENV: &str = "ORZMA_SOCK";
+pub const ORZMA_TOKEN_ENV: &str = "ORZMA_TOKEN";
 pub const PIPE_PREFIX: &str = r"\\.\pipe\laztty-surface-";
 pub const MAX_EVENT: usize = 64 * 1024;
 pub const MAX_OPEN_LINE: usize = 256 * 1024;

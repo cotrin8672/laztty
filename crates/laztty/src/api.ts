@@ -111,6 +111,7 @@ const action: Actions = {
     return withValue('ActivateKeyTable', options);
   },
   PopKeyTable: actionFactory('PopKeyTable'),
+  ReleaseWebViewFocus: actionFactory('ReleaseWebViewFocus'),
   CloseCurrentPane({ confirm }) {
     return withValue('CloseCurrentPane', confirm);
   },

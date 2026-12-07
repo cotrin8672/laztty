@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::ptr::{from_ref, null, null_mut};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 #[cfg(test)]
 mod chrome_tests;
@@ -13,6 +14,8 @@ mod forms;
 mod keyboard;
 mod multiplexer;
 mod pointer;
+mod socket_protocol;
+mod socket_webview;
 mod webview;
 use std::sync::{
     Arc,
@@ -26,11 +29,13 @@ use crate::palette::CommandPalette;
 use crate::{config::Action, watch::ConfigWatcher};
 use anyhow::{Context, Result, ensure};
 use forms::{CliForm, PaneForms};
+use keyboard::ShortcutState;
 use laztty_core::{Key, Modifiers, MouseButton, TerminalSession};
 use laztty_render::Renderer;
-use laztty_surface::{PIPE_ENV, TOKEN_ENV};
+use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
 use multiplexer::{Multiplexer, PaneId};
-use webview::PaneWebView;
+use socket_webview::SocketWebViews;
+use webview::{PaneWebView, WebViewTarget};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::{
@@ -57,6 +62,7 @@ const WEB_ASSETS_DELAY: Duration = Duration::from_millis(150);
 const DRAG_INTERVAL: Duration = Duration::from_millis(50);
 const SEARCH_DELAY: Duration = Duration::from_millis(100);
 const CONFIRM_CLOSE: u32 = WM_APP + 7;
+const PANE_IPC_ENV: [&str; 4] = [PIPE_ENV, TOKEN_ENV, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV];
 
 #[derive(Clone, Copy)]
 enum Wake {
@@ -478,6 +484,7 @@ impl Host {
             options.command.clone(),
             &options.cwd,
             (cols, rows),
+            renderer.cell_size(),
             proxy.clone(),
             queued.clone(),
         )?;
@@ -508,8 +515,7 @@ impl Host {
         let start_maximized = options.start_maximized;
         let mut host = Host {
             monitor: None,
-            leader_deadline: None,
-            key_tables: Vec::new(),
+            shortcuts: Rc::new(RefCell::new(ShortcutState::new(options.keys.clone()))),
             status_line: crate::status_line::StatusLine::new(
                 &options.command[0],
                 &options.cwd,
@@ -522,6 +528,11 @@ impl Host {
             session,
             webview: None,
             cli_form: None,
+            socket_webviews: SocketWebViews::default(),
+            webview_order: Vec::new(),
+            webview_focus: None,
+            webview_hover: None,
+            webview_capture: None,
             form_listeners,
             webview_error: None,
             web_assets_deadline: None,
@@ -562,6 +573,7 @@ impl Host {
             pointer_position: None,
             pointer_inside: false,
             wheel_remainder: 0.,
+            scroll_pending: false,
             app_button: None,
             options,
             config_error: None,
@@ -609,7 +621,11 @@ impl Host {
         }
         dispatch.window.set_maximized(start_maximized);
         dispatch.window.set_visible(true);
-        dispatch.host.borrow_mut().configure_webview();
+        {
+            let mut host = dispatch.host.borrow_mut();
+            host.update_socket_panes();
+            host.configure_webview();
+        }
         dispatch.drain();
         Ok(dispatch)
     }
@@ -648,24 +664,25 @@ fn spawn_terminal(
     command: Vec<String>,
     cwd: &std::path::Path,
     cells: (u16, u16),
+    cell_size: (u32, u32),
     proxy: EventLoopProxy<Wake>,
     queued: Arc<AtomicBool>,
 ) -> Result<(TerminalSession, Option<PaneForms>)> {
     let forms = PaneForms::start(proxy.clone())
         .map_err(|error| eprintln!("laztty: form IPC unavailable: {error:#}"))
         .ok();
-    let child_env = forms.as_ref().map(PaneForms::child_env);
-    let env = child_env
-        .as_ref()
-        .map_or([(PIPE_ENV, None), (TOKEN_ENV, None)], |variables| {
-            variables
-                .each_ref()
-                .map(|(key, value)| (key.as_str(), Some(value.as_str())))
-        });
-    let session = TerminalSession::spawn_in_with_env(
+    let child_env = forms.as_ref().map(PaneForms::child_env).unwrap_or_default();
+    let env = PANE_IPC_ENV.map(|key| {
+        let value = child_env
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str());
+        (key, value)
+    });
+    let session = TerminalSession::spawn_in_with_geometry(
         command,
-        cells.0,
-        cells.1,
+        cells,
+        cell_size,
         options.color_output,
         cwd,
         &env,
@@ -690,8 +707,7 @@ fn grid_for_client(w: u32, h: u32, (cw, ch): (u32, u32)) -> (u16, u16) {
 
 struct Host {
     monitor: Option<winit::monitor::MonitorHandle>,
-    leader_deadline: Option<Instant>,
-    key_tables: Vec<crate::config::KeyTableActivation>,
+    shortcuts: Rc<RefCell<ShortcutState>>,
     status_line: crate::status_line::StatusLine,
     shell_quoting: dropped_files::Quoting,
     queued: Arc<AtomicBool>,
@@ -701,6 +717,11 @@ struct Host {
     // The controller must close before the renderer and its composition target.
     webview: Option<PaneWebView>,
     cli_form: Option<CliForm>,
+    socket_webviews: SocketWebViews,
+    webview_order: Vec<WebViewTarget>,
+    webview_focus: Option<WebViewTarget>,
+    webview_hover: Option<WebViewTarget>,
+    webview_capture: Option<WebViewTarget>,
     form_listeners: BTreeMap<PaneId, PaneForms>,
     webview_error: Option<String>,
     web_assets_deadline: Option<Instant>,
@@ -733,7 +754,7 @@ struct Host {
     dragging: bool,
     split_drag: Option<pointer::SplitDrag>,
     hover_pane: Option<PaneId>,
-    hover_cell: Option<(u16, u16)>,
+    hover_cell: Option<(u16, i32)>,
     link_cursor: bool,
     pressed_link: Option<String>,
     modifiers: Modifiers,
@@ -741,6 +762,7 @@ struct Host {
     pointer_position: Option<POINT>,
     pointer_inside: bool,
     wheel_remainder: f64,
+    scroll_pending: bool,
     app_button: Option<MouseButton>,
     options: Options,
     config_error: Option<String>,
@@ -801,10 +823,7 @@ impl WindowDispatch {
             if self.error.borrow().is_some() {
                 break;
             }
-            if let Err(error) = host
-                .event(event)
-                .and_then(|()| host.commit_webview_composition())
-            {
+            if let Err(error) = host.event(event) {
                 self.fail(error);
                 break;
             }
@@ -822,6 +841,7 @@ impl WindowDispatch {
 
 impl Host {
     fn prepare_pane_switch(&mut self) -> Result<()> {
+        self.restore_terminal_focus();
         self.cancel_pointer();
         if let Some(search) = self.search.take() {
             self.session.end_search(search);
@@ -845,7 +865,7 @@ impl Host {
         self.link_cursor = false;
         self.wheel_remainder = 0.;
         self.blink.stop();
-        self.leader_deadline = None;
+        self.shortcuts.borrow_mut().leader_deadline = None;
         self.shell_quoting = dropped_files::Quoting::for_program(self.session.active_program());
         self.status_line = crate::status_line::StatusLine::new(
             self.session.active_program(),
@@ -856,6 +876,7 @@ impl Host {
         self.cells = (rect.w.max(2), rect.h.max(1));
         self.session.focus(self.focused)?;
         self.window.set_cursor(CursorIcon::Text);
+        self.update_socket_panes();
         self.place_webview((self.size.0, self.size.1));
         self.invalidate();
         Ok(())
@@ -913,6 +934,7 @@ impl Host {
             command,
             &cwd,
             cells,
+            self.renderer.cell_size(),
             self.output_proxy.clone(),
             self.queued.clone(),
         )?;
@@ -970,10 +992,14 @@ impl Host {
             self.prune_form_panes();
             self.exit = true;
         } else if tabs != self.session.tab_count() || panes != self.session.pane_count() {
+            let active_changed = active != self.session.active_id();
+            if active_changed {
+                self.restore_terminal_focus();
+            }
             self.prune_form_panes();
             self.cancel_pointer();
             self.relayout_sessions()?;
-            if active != self.session.active_id() {
+            if active_changed {
                 self.finish_pane_switch()?;
             }
         }
@@ -1045,6 +1071,9 @@ impl Host {
                     return Ok(());
                 }
                 self.advance_form_anchor(Instant::now());
+                self.drain_socket_placements();
+                self.update_socket_compositing();
+                self.advance_hidden_socket_webview();
                 if self.search.as_ref().is_some_and(|s| !s.query().is_empty()) {
                     // Coalesce live history rescans. Output notifications remain
                     // held until the next snapshot, so input stays responsive.
@@ -1059,7 +1088,7 @@ impl Host {
             WindowEvent::Wake(Wake::WebAssetsChanged) => {
                 self.web_assets_deadline = Some(Instant::now() + WEB_ASSETS_DELAY);
             }
-            WindowEvent::Wake(Wake::WebView) => self.poll_webview(),
+            WindowEvent::Wake(Wake::WebView) => self.poll_webview()?,
             WindowEvent::Wake(Wake::FormRequest) => self.poll_form_requests(),
             WindowEvent::Wake(Wake::ClosePane) => self.close_active_pane()?,
             WindowEvent::Wake(Wake::CloseTab) => self.close_active_tab()?,
@@ -1090,7 +1119,7 @@ impl Host {
                     self.sync_taskbar_order();
                 }
                 if !focused {
-                    self.leader_deadline = None;
+                    self.shortcuts.borrow_mut().leader_deadline = None;
                     self.modifiers = Modifiers::default();
                     self.super_pressed = false;
                     self.cancel_pointer();
@@ -1261,19 +1290,20 @@ impl Host {
         self.status_line.set_options(new.status_line);
         let webview_changed = self.options.webview != new.webview;
         self.options = new;
+        *self.shortcuts.borrow_mut() = ShortcutState::new(self.options.keys.clone());
+        self.refresh_webview_shortcuts();
         if webview_changed {
             self.configure_webview();
         } else if force {
             self.reload_webview();
         }
-        self.leader_deadline = None;
-        self.key_tables.clear();
         Ok(())
     }
 
     fn resize(&mut self, refit: bool) -> Result<()> {
         let (w, h) = self.window.inner_size().into();
         let dpi = self.dpi();
+        self.update_socket_panes();
         if self.window.is_minimized() == Some(true) {
             self.blink.stop();
             self.place_webview((0, 0));
@@ -1292,12 +1322,15 @@ impl Host {
         }
         self.renderer.resize(w, h, dpi)?;
         self.size = (w, h, dpi);
+        let cell_size = self.renderer.cell_size();
         let cells = grid_for_client(
             w,
             h.saturating_sub(self.renderer.reserved_height()),
-            self.renderer.cell_size(),
+            cell_size,
         );
         self.grid_cells = cells;
+        self.session
+            .for_each(|session| session.set_cell_size(cell_size.0, cell_size.1));
         self.session.resize_all(cells)?;
         let rect = self.session.active_rect();
         self.cells = (rect.w.max(2), rect.h.max(1));
@@ -1313,7 +1346,10 @@ impl Host {
         if self.window.is_minimized() == Some(true) {
             return Ok(());
         }
-        self.place_webview((self.size.0, self.size.1));
+        if self.hover_cell.is_some() {
+            self.refresh_hover_position();
+        }
+        let overscan = self.scroll_phase_enabled(self.session.active_id());
         let (mut frame, mut link_cursor) = if let Some(search) = &mut self.search {
             (self.session.search_snapshot(search), false)
         } else if let Some((col, row)) = self.hover_cell
@@ -1322,9 +1358,10 @@ impl Host {
             && !self.copy_mode
             && !self.dragging
         {
-            self.session.snapshot_at_pointer(col, row)
+            self.session
+                .snapshot_at_pointer_with_overscan(col, row, overscan)
         } else {
-            (self.session.snapshot(), false)
+            (self.session.frame_with_overscan(overscan), false)
         };
         if let Some(id) = self.hover_pane.filter(|id| *id != self.session.active_id())
             && let Some((col, row)) = self.hover_cell
@@ -1333,7 +1370,7 @@ impl Host {
             && self.app_button.is_none()
         {
             link_cursor =
-                !session.modes().mouse_reporting && session.link_target(col, row).is_some();
+                !session.modes().mouse_reporting && session.link_target_at(col, row).is_some();
         }
         let tabs = self.session.tab_labels();
         if self.link_cursor != link_cursor {
@@ -1370,14 +1407,7 @@ impl Host {
             };
             self.window.set_title(&title);
         }
-        for range in &frame.selection {
-            for cell in &mut frame.cells[range.clone()] {
-                std::mem::swap(&mut cell.fg, &mut cell.bg);
-                cell.fg = self.options.palette.selection_fg.unwrap_or(cell.fg);
-                cell.bg = self.options.palette.selection_bg.unwrap_or(cell.bg);
-                cell.default_background = false;
-            }
-        }
+        self.color_frame_selection(&mut frame);
         if let Some(palette) = &self.command_palette {
             palette.draw(&mut frame);
         }
@@ -1402,18 +1432,25 @@ impl Host {
                 .unwrap_or(frame.cursor_bg);
             frame.show_preedit_clause(&preedit.text, preedit.caret, preedit.target.clone(), color);
         }
-        let composed = self.compose_panes(frame);
+        let (composed, webview_cells) = self.compose_panes(frame);
+        self.place_webview_in_cells((self.size.0, self.size.1), webview_cells);
         self.renderer.set_pane_focus(composed.focus);
         let mut frame = composed.frame;
         let inactive_cursors = composed.inactive_cursors;
+        let mut scrolled = composed.scrolled;
+        let active_scroll = scrolled
+            .iter()
+            .find(|pane| pane.active)
+            .map_or(0, |pane| pane.offset);
         if let Some((col, row)) = frame.input_position {
-            let (cw, ch) = self.renderer.cell_size();
+            let cells = self.renderer.cell_size();
+            let (x, y) = self
+                .renderer
+                .grid_placement()
+                .cell_pixel((col.into(), row.into()), cells);
             self.window.set_ime_cursor_area(
-                PhysicalPosition::new(
-                    u32::from(col) * cw,
-                    self.renderer.content_top() + u32::from(row) * ch,
-                ),
-                PhysicalSize::new(cw, ch),
+                PhysicalPosition::new(x as u32, y as u32 + active_scroll),
+                PhysicalSize::<u32>::from(cells),
             );
         }
         if let Some(message) = self.config_error.as_ref().or(self.webview_error.as_ref()) {
@@ -1438,7 +1475,11 @@ impl Host {
                 cell.wide_spacer = false;
             }
         }
-        let blink_position = frame
+        let cursor_frame = scrolled
+            .iter_mut()
+            .find(|pane| pane.active)
+            .map_or(&mut frame, |pane| &mut pane.frame);
+        let blink_position = cursor_frame
             .cursor
             .filter(|c| {
                 self.focused && c.blinking && !self.composing && self.options.blink_rate > 0
@@ -1454,16 +1495,21 @@ impl Host {
             },
         );
         if !self.blink.visible {
-            frame.cursor = None;
+            cursor_frame.cursor = None;
         }
         if self.composing
             && let Some(color) = self.options.palette.compose_cursor
         {
-            frame.cursor_bg = color;
-            frame.cursor_border = color;
+            cursor_frame.cursor_bg = color;
+            cursor_frame.cursor_border = color;
         }
-        self.renderer
-            .paint_with_inactive_cursors(&frame, self.focused, &inactive_cursors)?;
+        if self
+            .renderer
+            .paint_with_scroll(&frame, self.focused, &inactive_cursors, &scrolled)?
+        {
+            self.scroll_pending = false;
+        }
+        self.apply_socket_focus();
         Ok(())
     }
 
@@ -1533,20 +1579,9 @@ impl Host {
         Ok(())
     }
 
-    fn cell_under_pointer(&self, pt: POINT) -> Option<(u16, u16)> {
-        let (cw, ch) = self.renderer.cell_size();
-        let rect = self.session.active_rect();
-        let pt = POINT {
-            x: pt.x - i32::from(rect.x) * cw as i32,
-            y: pt.y - i32::from(rect.y) * ch as i32,
-        };
-        let x = u32::try_from(pt.x).ok()?;
-        let y = u32::try_from(pt.y)
-            .ok()?
-            .checked_sub(self.renderer.content_top())?;
-        let (col, row) = (x / cw, y / ch);
-        (col < u32::from(self.cells.0) && row < u32::from(self.cells.1))
-            .then_some((col as u16, row as u16))
+    fn cell_under_pointer(&self, pt: POINT) -> Option<(u16, i32)> {
+        let (pane, cell) = self.pane_at_pointer(pt)?;
+        (pane.id == self.session.active_id()).then_some(cell)
     }
 
     fn refresh_hover_position(&mut self) {
@@ -1558,26 +1593,25 @@ impl Host {
         self.hover_cell = hover.map(|(_, cell)| cell);
     }
 
-    fn pointer_cell(&self, pt: POINT) -> (u16, u16, bool) {
+    fn pointer_cell(&self, pt: POINT) -> (u16, i32, bool) {
         let (cw, ch) = self.renderer.cell_size();
-        let rect = self.session.active_rect();
-        let pt = POINT {
-            x: pt.x - i32::from(rect.x) * cw as i32,
-            y: pt.y - i32::from(rect.y) * ch as i32,
-        };
-        let x = pt.x.max(0) as u32;
-        let right = pt.x >= 0 && (x >= cw * u32::from(self.cells.0) || x % cw >= cw.div_ceil(2));
+        let pane = self.pane_grid(self.session.active_rect());
+        let (x, y) = pane.local_pixel((pt.x, pt.y));
+        let clamped_x = x.max(0) as u32;
+        let right = x >= 0
+            && (clamped_x >= cw * u32::from(self.cells.0) || clamped_x % cw >= cw.div_ceil(2));
+        let y = y.clamp(0, i64::from(self.cells.1) * i64::from(ch) - 1);
+        let row = pointer::shifted_row(y, ch, self.scroll_pixels(self.session.active_id()));
         (
-            (x / cw).min(u32::from(self.cells.0 - 1)) as u16,
-            ((pt.y.max(0) as u32).saturating_sub(self.renderer.content_top()) / ch)
-                .min(u32::from(self.cells.1 - 1)) as u16,
+            (clamped_x / cw).min(u32::from(self.cells.0 - 1)) as u16,
+            row,
             right,
         )
     }
 
     fn extend_drag(&self) {
         let (col, row, right) = self.pointer_cell(self.drag_point);
-        self.session.selection_extend(col, row, right);
+        self.session.selection_extend_at(col, row, right);
     }
 
     fn set_drag_scroll(&mut self, amount: i32) {
@@ -1600,7 +1634,9 @@ impl Host {
         ensure!(cwd.is_dir(), "Directory not found: {}", cwd.display());
         let mut child = std::process::Command::new(std::env::current_exe()?);
         child.args(&self.options.window_args).arg("--cwd").arg(cwd);
-        child.env_remove(PIPE_ENV).env_remove(TOKEN_ENV);
+        for key in PANE_IPC_ENV {
+            child.env_remove(key);
+        }
         if let Some(item) = entry {
             child.arg("--").args(&item.args);
         }
@@ -1648,10 +1684,13 @@ impl Host {
                     self.activate_tab(index)?;
                 }
             }
-            Action::ActivateKeyTable(activation) => self.key_tables.push(activation),
-            Action::PopKeyTable => {
-                self.key_tables.pop();
+            Action::ActivateKeyTable(activation) => {
+                self.shortcuts.borrow_mut().key_tables.push(activation)
             }
+            Action::PopKeyTable => {
+                self.shortcuts.borrow_mut().key_tables.pop();
+            }
+            Action::ReleaseWebViewFocus => self.restore_terminal_focus(),
             Action::CloseCurrentTab(confirm) => {
                 if confirm {
                     unsafe {

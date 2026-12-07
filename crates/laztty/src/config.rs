@@ -206,6 +206,7 @@ pub enum Action {
     CloseCurrentTab(bool),
     ActivateKeyTable(KeyTableActivation),
     PopKeyTable,
+    ReleaseWebViewFocus,
     CloseCurrentPane(bool),
     ReloadConfiguration,
     DisableDefaultAssignment,
@@ -343,7 +344,22 @@ fn modifier_mask(mods: Modifiers) -> u8 {
     u8::from(mods.shift) | (u8::from(mods.alt) << 1) | (u8::from(mods.ctrl) << 2)
 }
 
-#[derive(Default)]
+fn direct_over_webview(action: &Action) -> bool {
+    // Let the focused page handle native clipboard shortcuts.
+    !matches!(
+        action,
+        Action::CopyTo | Action::CopyOrInterrupt | Action::PasteFrom
+    )
+}
+
+pub(crate) enum Shortcut {
+    Pass,
+    Consumed,
+    Leader(std::time::Duration),
+    Action(Action),
+}
+
+#[derive(Clone, Default)]
 pub struct KeyMap {
     bindings: HashMap<Chord, Action>,
     leader: Option<(Vec<Chord>, std::time::Duration)>,
@@ -385,6 +401,11 @@ impl KeyMap {
             );
         }
         map.insert((u16::from(b'9'), 5), Action::ActivateTab(-1));
+        let release_modifiers = if leader.is_some() { LEADER } else { 5 };
+        map.insert(
+            (u16::from(b'U'), release_modifiers),
+            Action::ReleaseWebViewFocus,
+        );
         for binding in bindings {
             let chords = key_chords(&binding.key, &binding.mods)?;
             for chord in chords {
@@ -463,6 +484,36 @@ impl KeyMap {
     }
     pub fn table_lookup(&self, name: &str, vk: u16, mods: Modifiers) -> Option<&Action> {
         self.tables.get(name)?.get(&(vk, modifier_mask(mods)))
+    }
+
+    pub(crate) fn webview_lookup(&self, vk: u16, mods: Modifiers) -> Option<&Action> {
+        self.lookup(vk, mods)
+            .filter(|action| direct_over_webview(action))
+    }
+
+    pub(crate) fn printable_shortcuts(&self, active: &[KeyTableActivation]) -> Vec<(u16, bool)> {
+        let tables = active
+            .iter()
+            .filter_map(|table| self.tables.get(&table.name));
+        let mut keys: Vec<_> = self
+            .bindings
+            .iter()
+            .filter_map(|(key, action)| direct_over_webview(action).then_some(key))
+            .chain(tables.flat_map(HashMap::keys))
+            .filter_map(|&(vk, modifiers)| {
+                // Ctrl and Alt take the native accelerator path.
+                (modifiers & !1 == 0
+                    && matches!(
+                        vk,
+                        0x30..=0x39 | 0x41..=0x5a | VK_SPACE | VK_OEM_PLUS | VK_OEM_MINUS
+                            | VK_ADD | VK_SUBTRACT | VK_NUMPAD0
+                    ))
+                .then_some((vk, modifiers == 1))
+            })
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        keys
     }
 
     pub fn shortcut(&self, action: &Action) -> Option<String> {
@@ -616,6 +667,53 @@ mod tests {
 
     fn evaluate_profile(source: &str, startup: bool) -> Result<Config> {
         evaluate(Path::new("test.ts"), source, startup).map(|(cfg, _)| cfg)
+    }
+
+    #[test]
+    fn direct_clipboard_bindings_remain_terminal_only() {
+        let keys = KeyMap::new(
+            vec![
+                Binding {
+                    key: "c".into(),
+                    mods: "Ctrl".into(),
+                    action: Action::CopyOrInterrupt,
+                },
+                Binding {
+                    key: "p".into(),
+                    mods: String::new(),
+                    action: Action::PasteFrom,
+                },
+                Binding {
+                    key: "g".into(),
+                    mods: String::new(),
+                    action: Action::SendString("!".into()),
+                },
+            ],
+            None,
+        )
+        .unwrap();
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        assert!(matches!(
+            keys.lookup(u16::from(b'C'), ctrl),
+            Some(Action::CopyOrInterrupt)
+        ));
+        assert!(keys.webview_lookup(u16::from(b'C'), ctrl).is_none());
+        assert!(
+            keys.webview_lookup(u16::from(b'P'), Modifiers::default())
+                .is_none()
+        );
+        assert!(
+            keys.printable_shortcuts(&[])
+                .contains(&(u16::from(b'G'), false))
+        );
+        assert!(
+            !keys
+                .printable_shortcuts(&[])
+                .contains(&(u16::from(b'P'), false))
+        );
     }
 
     #[test]

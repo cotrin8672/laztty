@@ -1,19 +1,12 @@
 //! Session ownership around kukaku's existing split/remove/focus/layout engine.
 use crate::config::Direction;
 use anyhow::Result;
+pub(super) use kukaku::Rect as PaneRect;
 use kukaku::{LayoutNode, LeafRemoval, Rect, SplitOrientation};
 use laztty_core::TerminalSession;
 use std::{collections::BTreeMap, ops::Deref, path::PathBuf};
 
 pub(super) type PaneId = u64;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct PaneRect {
-    pub x: u16,
-    pub y: u16,
-    pub w: u16,
-    pub h: u16,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PanePlacement {
@@ -62,7 +55,7 @@ impl<S> Multiplexer<S> {
             id,
             Pane {
                 session,
-                rect: PaneRect::default(),
+                rect: PaneRect::sized(0, 0),
                 pty_size: self.size,
                 directory,
                 program,
@@ -369,14 +362,13 @@ fn placements(layout: &LayoutNode<PaneId>, size: (u16, u16)) -> Vec<PanePlacemen
         .map(|(id, rect)| PanePlacement {
             id,
             rect: PaneRect {
-                x: rect.x,
-                y: rect.y,
                 w: rect
                     .w
                     .saturating_sub(u16::from(rect.right() < u32::from(size.0))),
                 h: rect
                     .h
                     .saturating_sub(u16::from(rect.bottom() < u32::from(size.1))),
+                ..rect
             },
         })
         .collect()

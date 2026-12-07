@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    config::{KeyMap, KeyTableActivation, Shortcut},
+    webview::WebView,
+};
 use std::ops::Range;
 use winit::{
     event::{ElementState, KeyEvent},
@@ -35,6 +39,85 @@ pub(super) struct PendingKey {
     active: bool,
     foreign_text: bool,
     wait_text: bool,
+}
+
+pub(super) struct ShortcutState {
+    keys: KeyMap,
+    pub(super) leader_deadline: Option<Instant>,
+    pub(super) key_tables: Vec<KeyTableActivation>,
+}
+
+impl ShortcutState {
+    pub(super) fn new(keys: KeyMap) -> Self {
+        Self {
+            keys,
+            leader_deadline: None,
+            key_tables: Vec::new(),
+        }
+    }
+
+    pub(super) fn bind_webview(state: &Rc<RefCell<Self>>, view: &WebView) {
+        let keys = state.borrow().printable_shortcuts();
+        view.set_modal_shortcuts(&keys);
+        let state = Rc::clone(state);
+        view.set_shortcuts(Rc::new(move |vk, mods, repeat| {
+            state.borrow_mut().resolve(vk, mods, repeat, true)
+        }));
+    }
+
+    pub(super) fn printable_shortcuts(&self) -> Vec<(u16, bool)> {
+        self.keys.printable_shortcuts(&self.key_tables)
+    }
+
+    fn resolve(&mut self, vk: u16, mods: Modifiers, repeat: bool, webview: bool) -> Shortcut {
+        let vk = match vk {
+            VK_LCONTROL | VK_RCONTROL => VK_CONTROL,
+            VK_LSHIFT | VK_RSHIFT => VK_SHIFT,
+            VK_LMENU | VK_RMENU => VK_MENU,
+            vk => vk,
+        };
+        let modifier = matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN);
+        if !self.key_tables.is_empty() && modifier {
+            return Shortcut::Consumed;
+        }
+        for index in (0..self.key_tables.len()).rev() {
+            let table = &self.key_tables[index];
+            let action = self.keys.table_lookup(&table.name, vk, mods).cloned();
+            if table.one_shot {
+                self.key_tables.remove(index);
+            }
+            if let Some(action) = action {
+                return Shortcut::Action(action);
+            }
+        }
+        let now = Instant::now();
+        let prefix = self.keys.leader_timeout(vk, mods);
+        if prefix.is_some() && repeat {
+            return Shortcut::Consumed;
+        }
+        if self.leader_deadline.is_some_and(|end| now < end) {
+            // A modifier may be pressed between the prefix and the bound key.
+            if modifier {
+                return Shortcut::Consumed;
+            }
+            self.leader_deadline = None;
+            return self
+                .keys
+                .with_leader(vk, mods)
+                .cloned()
+                .map_or(Shortcut::Consumed, Shortcut::Action);
+        }
+        if let Some(timeout) = prefix {
+            self.leader_deadline = Some(now + timeout);
+            return Shortcut::Leader(timeout);
+        }
+        let action = if webview {
+            self.keys.webview_lookup(vk, mods)
+        } else {
+            self.keys.lookup(vk, mods)
+        };
+        action.cloned().map_or(Shortcut::Pass, Shortcut::Action)
+    }
 }
 
 impl Host {
@@ -518,49 +601,14 @@ impl Host {
             self.invalidate();
             return Ok(true);
         }
-        if !self.key_tables.is_empty()
-            && matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN)
-        {
-            return Ok(true);
-        }
-        for index in (0..self.key_tables.len()).rev() {
-            let table = &self.key_tables[index];
-            let action = self
-                .options
-                .keys
-                .table_lookup(&table.name, vk, mods)
-                .cloned();
-            if table.one_shot {
-                self.key_tables.remove(index);
-            }
-            if let Some(action) = action {
+        let shortcut = self.shortcuts.borrow_mut().resolve(vk, mods, repeat, false);
+        match shortcut {
+            Shortcut::Action(action) => {
                 self.perform(action)?;
                 return Ok(true);
             }
-        }
-        let now = Instant::now();
-        let prefix = self.options.keys.leader_timeout(vk, mods);
-        if prefix.is_some() && repeat {
-            return Ok(true);
-        }
-        if self.leader_deadline.is_some_and(|end| now < end) {
-            // A modifier may be pressed between the prefix and the bound key.
-            if matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN) {
-                return Ok(true);
-            }
-            self.leader_deadline = None;
-            if let Some(action) = self.options.keys.with_leader(vk, mods).cloned() {
-                self.perform(action)?;
-            }
-            return Ok(true);
-        }
-        if let Some(timeout) = prefix {
-            self.leader_deadline = Some(now + timeout);
-            return Ok(true);
-        }
-        if let Some(action) = self.options.keys.lookup(vk, mods).cloned() {
-            self.perform(action)?;
-            return Ok(true);
+            Shortcut::Consumed | Shortcut::Leader(_) => return Ok(true),
+            Shortcut::Pass => (),
         }
         if vk == VK_F4 && mods.alt {
             self.exit = true;

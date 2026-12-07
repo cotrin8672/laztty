@@ -26,7 +26,7 @@ keymap.set('<C-S-t>', action.SpawnTab())
 
 設定は `import './keys.ts'` のようにローカルファイルへ分割できます。拡張子 `.ts` を含む相対パスで、設定ディレクトリ内のファイルを指定します。相対パスの基準はインポートを書いたファイルの場所です。`laztty.configDir` はメインの設定ファイルの親ディレクトリです。分割した設定を `tsc` で型検査する場合は `--noEmit --allowImportingTsExtensions` を指定できます。
 
-現在の `opt.show_status_line` と `opt.status_line` は、組み込みステータスバーの表示と見た目を設定します。カスタムタブバーはビルド済みの HTML を設定で指定して WebView2 で表示する設計です。[カスタムタブバーの設定案](architecture.md#カスタムタブバーの設定案)
+`opt.show_status_line` と `opt.status_line` は、組み込みステータスバーの表示と見た目を設定します。
 
 | フィールド | 値と挙動 |
 | --- | --- |
@@ -106,6 +106,8 @@ keymap.set('<Esc>', action.PopKeyTable(), { table: 'resize_mode' })
 
 `{ table: 'resize_mode' }` で登録したキーは、そのキーテーブルが有効な間に使えます。この例では `one_shot: false` を指定しているため、Esc でテーブルを閉じるまで `h` を繰り返し使えます。
 
+WebView2 にフォーカスがある間も、laztty のキーバインドとリーダーを使えます。端末に入力先を戻す操作は、リーダーを設定した場合は `<leader>u`、設定していない場合は Ctrl+Shift+U です。`keymap.set` の `action.ReleaseWebViewFocus()` で割り当てを変更できます。
+
 Ctrl+Shift+P（`ActivateCommandPalette`）で現在のペインとウィンドウのコマンドを検索できます。検索語を空白で区切ると、すべての語を含む操作が残ります。上下キーで選び Enter または項目のクリックで実行し、Esc で入力中のシェルやエディタに戻ります。項目の右には現在の設定で有効なショートカットを表示します。
 
 Ctrl+Shift+X（`ActivateCopyMode`）でキーボードから履歴を選択できます。矢印または `h j k l` でセル、`b w e` で単語、PageUp / PageDown でページ単位に移動します。`g` は履歴の先頭、Shift+G は末尾です。`v` で文字、Shift+V で行、Ctrl+V で矩形の選択を始めます。移動して範囲を決め、`y` でコピーすると入力へ戻ります。Esc または `q` で取り消せます。
@@ -142,6 +144,8 @@ Ctrl+Shift+F（`laztty.action.Search('CurrentSelectionOrEmptyString')`）で端�
 Ctrl+Shift+K（`laztty.action.ClearScrollback('ScrollbackOnly')`）は現在の画面より古い出力を消去します。現在の画面、入力中のコマンド、シェルのコマンド履歴は保持されます。
 
 同梱プロファイルは `opt.report_unmodified_auxiliary_buttons = false` です。修飾キーなしの中・右クリックは端末アプリへのマウス報告から外れます。中・右ボタンをエディタの操作に使う場合は `true` を指定します。設定を省略した場合の値は `true` です。
+
+SGR ピクセルモード（DEC 1016）では、Ghostty の規約に従い、端末ペインの左上を `(0, 0)` とした Windows の物理ピクセル座標を報告します。画面やセルのピクセル寸法への問い合わせには、現在の描画サイズを返します。
 
 既定の割り当ては Ctrl+Shift+C で選択文字列のコピー、Ctrl+Shift+V または Shift+Insert で貼り付け、Shift+PageUp / PageDown でスクロール、Ctrl+Shift+R で再読み込みです。`ScrollByLine(n)` と `ScrollByPage(n)` は負数で履歴側、正数で最新の出力側に移動します。`MinimizeWindow()` でウィンドウを最小化し、`keymap.set('<C-S-c>', action.DisableDefaultAssignment())` で組み込みのコピー割り当てを外せます。
 

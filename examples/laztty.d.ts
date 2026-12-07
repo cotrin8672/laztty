@@ -86,6 +86,7 @@ declare module 'laztty' {
     | 'ActivateCommandPalette'
     | 'ActivateCopyMode'
     | 'PopKeyTable'
+    | 'ReleaseWebViewFocus'
     | 'ReloadConfiguration'
     | 'DisableDefaultAssignment'
     | 'MinimizeWindow'

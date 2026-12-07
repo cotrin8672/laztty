@@ -1,12 +1,17 @@
-use super::{Host, Wake, multiplexer::PaneId, webview::PaneWebView};
-use crate::webview::{Page, WebView};
+use super::{
+    Host, ShortcutState, Wake,
+    multiplexer::PaneId,
+    socket_webview::SocketRegistration,
+    webview::{PaneWebView, WebViewTarget},
+};
+use crate::webview::{AssetSource, Page, WebView};
 use anyhow::Result;
 use laztty_core::InlineAnchor;
-use laztty_surface::{CellSize, Responder, ServerEvent, SurfaceServer};
+use laztty_surface::{CellSize, Responder, ServerEvent, SocketHost, SurfaceServer};
 use serde_json::Value;
 use std::{
     path::PathBuf,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 use winit::event_loop::EventLoopProxy;
@@ -16,6 +21,7 @@ const ANCHOR_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) struct PaneForms {
     receiver: mpsc::Receiver<ServerEvent>,
     server: SurfaceServer,
+    socket_state: Option<(bool, bool)>,
 }
 
 impl PaneForms {
@@ -26,11 +32,35 @@ impl PaneForms {
                 let _ = proxy.send_event(Wake::FormRequest);
             }
         })?;
-        Ok(Self { receiver, server })
+        Ok(Self {
+            receiver,
+            server,
+            socket_state: None,
+        })
     }
 
-    pub(super) fn child_env(&self) -> [(String, String); 2] {
+    pub(super) fn child_env(&self) -> Vec<(String, String)> {
         self.server.child_env()
+    }
+
+    pub(super) fn socket_host(&self) -> Option<&SocketHost> {
+        self.server.socket_host()
+    }
+
+    pub(super) fn update_socket_state(&mut self, active: bool, visible: bool) {
+        let previous = self.socket_state.replace((active, visible));
+        if let Some(socket) = self.socket_host() {
+            if previous.map(|(_, visible)| visible) != Some(visible)
+                && let Err(error) = socket.set_visible(visible)
+            {
+                eprintln!("laztty: update socket pane visibility: {error:#}");
+            }
+            if previous.map(|(active, _)| active) != Some(active)
+                && let Err(error) = socket.set_active(active)
+            {
+                eprintln!("laztty: update socket pane focus: {error:#}");
+            }
+        }
     }
 }
 
@@ -74,9 +104,61 @@ impl Host {
                     {
                         self.finish_form(Err("The form caller disconnected".into()));
                     }
+                    self.socket_webview_disconnected(pane, owner);
                 }
+                ServerEvent::Registered {
+                    owner,
+                    handle,
+                    instance,
+                    directory,
+                    ready,
+                } => {
+                    if ready.is_closed() {
+                        continue;
+                    }
+                    let registration = SocketRegistration {
+                        pane,
+                        owner,
+                        asset: directory
+                            .map(|directory| Arc::new(AssetSource::Directory(directory))),
+                    };
+                    ready.complete(self.register_socket_webview(handle, instance, registration));
+                }
+                ServerEvent::NewInstance {
+                    owner,
+                    handle,
+                    instance,
+                    ready,
+                } => {
+                    if !ready.is_closed() {
+                        ready.complete(self.new_socket_instance(pane, owner, &handle, instance));
+                    }
+                }
+                ServerEvent::Mount {
+                    owner,
+                    instance,
+                    rect,
+                } => self.mount_socket_webview(pane, owner, &instance, rect),
+                ServerEvent::Unmount { owner, instance } => {
+                    self.unmount_socket_webview(pane, owner, &instance);
+                }
+                ServerEvent::Unregister { owner, handle } => {
+                    self.unregister_socket_webview(pane, owner, &handle);
+                }
+                ServerEvent::RemovePlacements { instances } => {
+                    if let Some(session) = self.session.session(pane) {
+                        for instance in instances {
+                            session.unmount_webview(&instance);
+                        }
+                    }
+                    self.drain_socket_placements();
+                    self.invalidate();
+                }
+                ServerEvent::Webview(event) => self.socket_webview_event(pane, event),
+                ServerEvent::SelectPane => self.select_socket_pane(pane),
             }
         }
+        self.update_socket_compositing();
     }
 
     fn register_cli_form(
@@ -164,13 +246,14 @@ impl Host {
         let view = (|| -> Result<WebView> {
             let overlay = self.renderer.add_composition_overlay()?;
             let proxy = self.output_proxy.clone();
-            WebView::start_form(self.hwnd, overlay, page, move || {
+            let view = WebView::start_form(self.hwnd, overlay, page, move || {
                 let _ = proxy.send_event(Wake::WebView);
-            })
+            })?;
+            ShortcutState::bind_webview(&self.shortcuts, &view);
+            Ok(view)
         })();
         match view {
             Ok(view) => {
-                self.pause_configured_webview();
                 self.cli_form.as_mut().unwrap().pane.view = Some(view);
                 self.place_webview((self.size.0, self.size.1));
             }
@@ -178,18 +261,24 @@ impl Host {
         }
     }
 
-    pub(super) fn poll_cli_form(&mut self) {
+    pub(super) fn poll_cli_form(&mut self) -> Result<()> {
         let Some(view) = self
             .cli_form
             .as_mut()
             .and_then(|form| form.pane.view.as_mut())
         else {
-            return;
+            return Ok(());
         };
+        let placement = view.placement();
         match view.poll() {
             Ok(events) => {
                 let submission = view.pop_submission();
-                self.update_webview_focus(events);
+                let shortcuts = view.take_shortcuts();
+                if placement != view.placement() {
+                    self.invalidate();
+                }
+                self.update_webview_focus(&WebViewTarget::Form, events);
+                self.run_webview_shortcuts(&WebViewTarget::Form, shortcuts)?;
                 if let Some(result) = submission {
                     let result = result.map_err(|error| {
                         eprintln!("laztty: WebView2 form submission: {error:#}");
@@ -200,6 +289,7 @@ impl Host {
             }
             Err(error) => self.form_failed(error),
         }
+        Ok(())
     }
 
     pub(super) fn form_failed(&mut self, error: anyhow::Error) {
@@ -213,12 +303,10 @@ impl Host {
             .as_ref()
             .is_some_and(|form| form.pane.view.is_some());
         if mounted {
-            self.restore_terminal_focus();
+            self.forget_webview(&WebViewTarget::Form);
         }
         self.close_registered_form(result);
         if mounted {
-            self.place_webview((self.size.0, self.size.1));
-            self.webview_parent_moved();
             self.invalidate();
         }
     }
@@ -240,12 +328,20 @@ impl Host {
         {
             self.finish_form(Err("The calling terminal pane closed".into()));
         }
-        self.form_listeners
-            .retain(|&pane, _| self.session.session(pane).is_some());
+        self.prune_socket_webview_panes();
+        self.form_listeners.retain(|&pane, forms| {
+            if self.session.session(pane).is_none() {
+                forms.server.pane_closed();
+                false
+            } else {
+                true
+            }
+        });
     }
 
     pub(super) fn close_forms(&mut self) {
         self.close_registered_form(Err("The terminal window closed".into()));
+        self.close_socket_webviews();
         self.form_listeners.clear();
     }
 }

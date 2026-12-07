@@ -1,17 +1,21 @@
 use super::{
-    CellSize, Hello, MAX_EVENT, MAX_OPEN_LINE, Open, PIPE_ENV, PROTOCOL_VERSION, TOKEN_ENV,
-    security,
+    CellRect, CellSize, Hello, MAX_EVENT, MAX_OPEN_LINE, Open, PIPE_ENV, PROTOCOL_VERSION,
+    SocketHost, TOKEN_ENV, WebviewEvent, security, socket,
 };
 use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::windows::named_pipe::NamedPipeServer,
     runtime::Builder,
     sync::oneshot,
@@ -20,9 +24,9 @@ use tokio::{
 };
 
 pub(super) const MAX_CLIENTS: usize = 16;
-const HANDSHAKE: Duration = Duration::from_secs(10);
+pub(super) const HANDSHAKE: Duration = Duration::from_secs(10);
 type Response = std::result::Result<Value, String>;
-type Emit = Arc<dyn Fn(ServerEvent) + Send + Sync>;
+pub(super) type Emit = Arc<dyn Fn(ServerEvent) + Send + Sync>;
 
 pub struct Responder(oneshot::Sender<Response>);
 impl Responder {
@@ -30,6 +34,7 @@ impl Responder {
         let _ = self.0.send(result);
     }
 }
+
 pub struct AnchorReady(pub(super) oneshot::Sender<Result<(), String>>);
 impl AnchorReady {
     /// Whether the client stopped waiting for this request.
@@ -52,15 +57,47 @@ pub enum ServerEvent {
         ready: AnchorReady,
         reply: Responder,
     },
+    Registered {
+        owner: u64,
+        handle: String,
+        instance: String,
+        directory: Option<cap_std::fs::Dir>,
+        ready: AnchorReady,
+    },
+    NewInstance {
+        owner: u64,
+        handle: String,
+        instance: String,
+        ready: AnchorReady,
+    },
+    Mount {
+        owner: u64,
+        instance: String,
+        rect: CellRect,
+    },
+    Unmount {
+        owner: u64,
+        instance: String,
+    },
+    Unregister {
+        owner: u64,
+        handle: String,
+    },
+    Webview(WebviewEvent<()>),
+    RemovePlacements {
+        instances: Vec<String>,
+    },
+    SelectPane,
     Disconnected {
         owner: u64,
     },
 }
 
 pub struct SurfaceServer {
-    path: String,
-    token: String,
+    child_env: Vec<(String, String)>,
+    socket_host: Option<SocketHost>,
     stop: Option<oneshot::Sender<()>>,
+    stop_socket: Option<oneshot::Sender<socket::Shutdown>>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -68,10 +105,18 @@ impl SurfaceServer {
     pub fn start(emit: impl Fn(ServerEvent) + Send + Sync + 'static) -> Result<Self> {
         let (path, token) = security::credentials()?;
         let (stop, stopped) = oneshot::channel();
+        let (stop_socket, socket_stopped) = oneshot::channel();
         let (started, ready) = mpsc::channel::<Result<()>>();
-        let endpoint = path.clone();
         let credential: Arc<str> = Arc::from(token.as_str());
         let emit: Emit = Arc::new(emit);
+        let socket = socket::Endpoint::bind(emit.clone())
+            .map_err(|error| eprintln!("laztty: Orzma socket unavailable: {error:#}"))
+            .ok();
+        let mut child_env = vec![(PIPE_ENV.into(), path.clone()), (TOKEN_ENV.into(), token)];
+        let socket_host = socket.as_ref().map(|socket| {
+            child_env.extend(socket.child_env());
+            socket.host().clone()
+        });
         let thread = thread::Builder::new()
             .name("surface-ipc".into())
             .spawn(move || {
@@ -80,11 +125,24 @@ impl SurfaceServer {
                     let runtime = Builder::new_current_thread().enable_all().build()?;
                     runtime.block_on(async {
                         let acl = security::UserOnly::new()?;
-                        let first = acl.listen(&endpoint, true)?;
+                        let first = acl.listen(&path, true)?;
                         if started.take().unwrap().send(Ok(())).is_err() {
                             return Ok(());
                         }
-                        serve(&endpoint, &acl, first, credential, emit, stopped).await
+                        let owners = AtomicU64::new(0);
+                        let (result, ()) = tokio::join!(
+                            serve(
+                                &path,
+                                &acl,
+                                first,
+                                credential,
+                                emit.clone(),
+                                &owners,
+                                stopped
+                            ),
+                            socket::serve(socket, emit, &owners, socket_stopped),
+                        );
+                        result
                     })
                 })();
                 if let Err(error) = result {
@@ -99,25 +157,48 @@ impl SurfaceServer {
             .recv()
             .context("surface IPC thread stopped during startup")??;
         Ok(Self {
-            path,
-            token,
+            child_env,
+            socket_host,
             stop: Some(stop),
+            stop_socket: Some(stop_socket),
             thread: Some(thread),
         })
     }
 
-    pub fn child_env(&self) -> [(String, String); 2] {
-        [
-            (PIPE_ENV.into(), self.path.clone()),
-            (TOKEN_ENV.into(), self.token.clone()),
-        ]
+    pub fn child_env(&self) -> Vec<(String, String)> {
+        self.child_env.clone()
+    }
+
+    pub fn socket_host(&self) -> Option<&SocketHost> {
+        self.socket_host.as_ref()
+    }
+
+    /// Revoke the pane while allowing its already connected Orzma clients
+    /// to receive teardown notices and `owner_gone` on later registration.
+    pub fn pane_closed(&mut self) {
+        let Some(host) = &self.socket_host else {
+            return;
+        };
+        if let Err(error) = host.pane_closed() {
+            eprintln!("laztty: close Orzma pane: {error:#}");
+        }
+        self.stop(socket::Shutdown::FinishClients);
+        // The runtime exits when the last retired connection closes.
+        let _ = self.thread.take();
+    }
+
+    fn stop(&mut self, shutdown: socket::Shutdown) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(stop) = self.stop_socket.take() {
+            let _ = stop.send(shutdown);
+        }
     }
 }
 impl Drop for SurfaceServer {
     fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
+        self.stop(socket::Shutdown::Stop);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -130,10 +211,10 @@ async fn serve(
     mut listener: NamedPipeServer,
     token: Arc<str>,
     emit: Emit,
+    owners: &AtomicU64,
     mut stopped: oneshot::Receiver<()>,
 ) -> Result<()> {
     let mut clients = JoinSet::new();
-    let mut owner = 0u64;
     loop {
         tokio::select! {
             biased;
@@ -142,7 +223,7 @@ async fn serve(
             accepted = listener.connect(), if clients.len() < MAX_CLIENTS => {
                 let connection = std::mem::replace(&mut listener, acl.listen(path, false)?);
                 if accepted.is_err() { continue; }
-                owner = owner.checked_add(1).context("surface owner IDs exhausted")?;
+                let owner = next_owner(owners)?;
                 clients.spawn(client(connection, owner, token.clone(), emit.clone()));
             }
         }
@@ -151,7 +232,19 @@ async fn serve(
     Ok(())
 }
 
-async fn line(reader: &mut (impl AsyncBufRead + Unpin), limit: usize) -> Result<Vec<u8>> {
+pub(super) fn next_owner(owners: &AtomicU64) -> Result<u64> {
+    owners
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |owner| {
+            owner.checked_add(1)
+        })
+        .map(|owner| owner + 1)
+        .map_err(|_| anyhow!("surface owner IDs exhausted"))
+}
+
+pub(super) async fn line(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    limit: usize,
+) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     loop {
         let bytes = reader.fill_buf().await?;
@@ -167,10 +260,16 @@ async fn line(reader: &mut (impl AsyncBufRead + Unpin), limit: usize) -> Result<
     }
 }
 
-async fn send(reader: &mut BufReader<NamedPipeServer>, value: Value) -> Result<()> {
-    let mut bytes = serde_json::to_vec(&value)?;
+pub(super) async fn send(writer: &mut (impl AsyncWrite + Unpin), value: Value) -> Result<()> {
+    write_line(writer, serde_json::to_vec(&value)?).await
+}
+
+pub(super) async fn write_line(
+    writer: &mut (impl AsyncWrite + Unpin),
+    mut bytes: Vec<u8>,
+) -> Result<()> {
     bytes.push(b'\n');
-    timeout(HANDSHAKE, reader.get_mut().write_all(&bytes)).await??;
+    timeout(HANDSHAKE, writer.write_all(&bytes)).await??;
     Ok(())
 }
 
@@ -182,9 +281,9 @@ async fn wait_for_disconnect(reader: &mut BufReader<NamedPipeServer>) -> Result<
     Ok(())
 }
 
-struct Owner {
-    id: u64,
-    emit: Emit,
+pub(super) struct Owner {
+    pub id: u64,
+    pub emit: Emit,
 }
 impl Drop for Owner {
     fn drop(&mut self) {
@@ -192,7 +291,7 @@ impl Drop for Owner {
     }
 }
 
-fn authenticated(supplied: &str, expected: &str) -> bool {
+pub(super) fn authenticated(supplied: &str, expected: &str) -> bool {
     supplied.len() == expected.len()
         && supplied
             .bytes()

@@ -1,16 +1,18 @@
 use super::{
-    Host, Wake,
+    Host, ShortcutState, Wake,
     multiplexer::{PaneId, PaneRect},
     pointer::PointerInput,
 };
 use crate::{
+    config::Action,
     watch::WebAssetsWatcher,
     webview::{FocusEvent, Page, Placement, WebView},
 };
 use anyhow::Result;
-use laztty_core::{InlineAnchor, MouseButton};
+use laztty_core::{InlineAnchor, Modifiers, MouseButton, WebviewPlacement};
 use laztty_render::GridPlacement;
 use laztty_surface::CellSize;
+use std::rc::Rc;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_CONTROL as CTRL_MASK,
     COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON as LEFT_MASK,
@@ -26,18 +28,27 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetFocus},
         WindowsAndMessaging::{
             IsChild, WHEEL_DELTA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+            WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
         },
     },
 };
-use winit::{event::ElementState, window::CursorIcon};
+use winit::{
+    event::{ElementState, MouseScrollDelta},
+    window::CursorIcon,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum WebViewTarget {
+    Configured,
+    Form,
+    Socket(Rc<str>),
+}
 
 pub(super) struct PaneWebView {
     pub(super) owner: PaneId,
+    pub(super) interactive: bool,
     assets: Option<WebAssetsWatcher>,
     pub(super) view: Option<WebView>,
-    focused: bool,
-    hovering: bool,
     buttons: u32,
 }
 
@@ -45,24 +56,14 @@ impl PaneWebView {
     pub(super) fn new(owner: PaneId) -> Self {
         Self {
             owner,
+            interactive: true,
             assets: None,
             view: None,
-            focused: false,
-            hovering: false,
             buttons: 0,
         }
     }
 
-    fn pointer_left(&mut self) -> Result<()> {
-        if std::mem::take(&mut self.hovering)
-            && let Some(view) = &self.view
-        {
-            view.mouse(WM_MOUSELEAVE, 0, 0, 0, 0)?;
-        }
-        Ok(())
-    }
-
-    fn cancel_pointer(&mut self) -> Result<()> {
+    fn cancel_buttons(&mut self) -> Result<()> {
         let mut buttons = std::mem::take(&mut self.buttons);
         if let Some(view) = &self.view {
             for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
@@ -74,34 +75,47 @@ impl PaneWebView {
                 }
             }
         }
-        self.pointer_left()
+        Ok(())
     }
 }
 
+pub(super) struct WebViewCells {
+    target: WebViewTarget,
+    owner: PaneId,
+    origin: (i32, i32),
+    displacement: u32,
+    size: CellSize,
+}
+
 impl Host {
-    fn mounted_cli_form(&self) -> Option<&super::forms::CliForm> {
-        self.cli_form
-            .as_ref()
-            .filter(|form| form.pane.view.is_some())
-    }
-
-    fn active_webview(&self) -> Option<&PaneWebView> {
-        self.mounted_cli_form()
-            .map(|form| &form.pane)
-            .or(self.webview.as_ref())
-    }
-
-    fn active_webview_mut(&mut self) -> Option<&mut PaneWebView> {
-        match &mut self.cli_form {
-            Some(form) if form.pane.view.is_some() => Some(&mut form.pane),
-            _ => self.webview.as_mut(),
+    fn pane_webview(&self, target: &WebViewTarget) -> Option<&PaneWebView> {
+        match target {
+            WebViewTarget::Configured => self.webview.as_ref(),
+            WebViewTarget::Form => self.cli_form.as_ref().map(|form| &form.pane),
+            WebViewTarget::Socket(id) => {
+                self.socket_webviews.instances.get(id).map(|web| &web.pane)
+            }
         }
+    }
+
+    fn pane_webview_mut(&mut self, target: &WebViewTarget) -> Option<&mut PaneWebView> {
+        match target {
+            WebViewTarget::Configured => self.webview.as_mut(),
+            WebViewTarget::Form => self.cli_form.as_mut().map(|form| &mut form.pane),
+            WebViewTarget::Socket(id) => self
+                .socket_webviews
+                .instances
+                .get_mut(id)
+                .map(|web| &mut web.pane),
+        }
+    }
+
+    pub(super) fn webview_for(&self, target: &WebViewTarget) -> Option<&WebView> {
+        self.pane_webview(target)?.view.as_ref()
     }
 
     pub(super) fn configure_webview(&mut self) {
-        if self.mounted_cli_form().is_none() {
-            self.restore_terminal_focus();
-        }
+        self.forget_webview(&WebViewTarget::Configured);
         self.webview = None;
         self.webview_error = None;
         self.web_assets_deadline = None;
@@ -115,12 +129,8 @@ impl Host {
         .map_err(|error| eprintln!("laztty: watch WebView2 assets: {error:#}"))
         .ok();
         self.webview = Some(PaneWebView {
-            owner: self.session.active_id(),
             assets,
-            view: None,
-            focused: false,
-            hovering: false,
-            buttons: 0,
+            ..PaneWebView::new(self.session.active_id())
         });
         self.load_webview();
     }
@@ -145,13 +155,15 @@ impl Host {
             let page = Page::new(&config.html)?;
             let overlay = self.renderer.add_composition_overlay()?;
             let proxy = self.output_proxy.clone();
-            web.view = Some(WebView::start(self.hwnd, overlay, page, move || {
+            let view = WebView::start(self.hwnd, overlay, page, move || {
                 let _ = proxy.send_event(Wake::WebView);
-            })?);
+            })?;
+            ShortcutState::bind_webview(&self.shortcuts, &view);
+            web.view = Some(view);
             Ok(())
         })();
         if let Err(error) = result {
-            self.configured_webview_failed(error);
+            self.webview_failed(&WebViewTarget::Configured, error);
             return;
         }
         if self.webview_error.take().is_some() {
@@ -160,193 +172,578 @@ impl Host {
         self.place_webview((self.size.0, self.size.1));
     }
 
-    pub(super) fn poll_webview(&mut self) {
-        if let Some(view) = self.webview.as_mut().and_then(|web| web.view.as_mut()) {
-            match view.poll() {
-                Ok(events) if self.mounted_cli_form().is_none() => {
-                    self.update_webview_focus(events)
-                }
-                Ok(_) => (),
-                Err(error) => self.configured_webview_failed(error),
-            }
-        }
-        self.poll_cli_form();
+    fn socket_controllers(&self) -> impl Iterator<Item = WebViewTarget> + '_ {
+        self.socket_webviews
+            .instances
+            .iter()
+            .filter(|(_, web)| web.pane.view.is_some())
+            .map(|(id, _)| WebViewTarget::Socket(id.clone()))
     }
 
-    pub(super) fn update_webview_focus(&mut self, events: Vec<FocusEvent>) {
+    pub(super) fn poll_webview(&mut self) -> Result<()> {
+        self.poll_cli_form()?;
+        let targets: Vec<_> = std::iter::once(WebViewTarget::Configured)
+            .chain(self.socket_controllers())
+            .collect();
+        for target in targets {
+            if let Some(view) = self
+                .pane_webview_mut(&target)
+                .and_then(|web| web.view.as_mut())
+            {
+                let placement = view.placement();
+                match view.poll() {
+                    Ok(events) => {
+                        let redraw = placement != view.placement();
+                        let shortcuts = view.take_shortcuts();
+                        if redraw {
+                            self.invalidate();
+                        }
+                        self.update_webview_focus(&target, events);
+                        if let WebViewTarget::Socket(id) = &target {
+                            self.poll_socket_page(id);
+                        }
+                        self.run_webview_shortcuts(&target, shortcuts)?;
+                    }
+                    Err(error) => self.webview_failed(&target, error),
+                }
+            }
+        }
+        self.apply_socket_focus();
+        Ok(())
+    }
+
+    pub(super) fn run_webview_shortcuts(
+        &mut self,
+        target: &WebViewTarget,
+        shortcuts: Vec<(Action, u16, bool)>,
+    ) -> Result<()> {
+        let changed = !shortcuts.is_empty();
+        for (action, _, _) in shortcuts {
+            // An earlier shortcut in this batch can change the focus target.
+            if !self.webview_accepts_keyboard(target) {
+                break;
+            }
+            self.perform(action)?;
+        }
+        if changed {
+            self.refresh_webview_shortcuts();
+        }
+        Ok(())
+    }
+
+    pub(super) fn refresh_webview_shortcuts(&self) {
+        let keys = self.shortcuts.borrow().printable_shortcuts();
+        for target in &self.webview_order {
+            if let Some(view) = self.webview_for(target) {
+                view.set_modal_shortcuts(&keys);
+            }
+        }
+    }
+
+    pub(super) fn update_webview_focus(&mut self, target: &WebViewTarget, events: Vec<FocusEvent>) {
         for event in events {
             match event {
-                FocusEvent::GotFocus => {
-                    // A queued event can arrive after focus has already returned.
-                    if unsafe { GetFocus() } != self.hwnd
-                        && let Some(web) = self.active_webview_mut()
+                FocusEvent::GotFocus
+                    if self.webview_focus.is_none()
+                        && self.webview_focused()
+                        && self
+                            .webview_for(target)
+                            .is_some_and(WebView::has_native_focus) =>
+                {
+                    if self.pane_webview(target).is_some_and(|web| web.interactive)
+                        && self
+                            .webview_for(target)
+                            .and_then(WebView::placement)
+                            .is_some()
                     {
-                        web.focused = true;
+                        self.set_webview_focus_target(Some(target));
+                        self.notify_socket_focus(target, true);
+                    } else {
+                        self.restore_terminal_focus();
                     }
                 }
-                FocusEvent::LostFocus => {
-                    if let Some(web) = self.active_webview_mut() {
-                        web.focused = false;
-                    }
+                FocusEvent::LostFocus
+                    if self.webview_focus.as_ref() == Some(target)
+                        && unsafe { GetFocus() } == self.hwnd =>
+                {
+                    self.restore_terminal_focus();
                 }
-                FocusEvent::MoveFocusRequested => self.restore_terminal_focus(),
+                FocusEvent::MoveFocusRequested if self.webview_focus.as_ref() == Some(target) => {
+                    self.restore_terminal_focus();
+                }
+                _ => (),
             }
-        }
-    }
-
-    pub(super) fn pause_configured_webview(&mut self) {
-        self.restore_terminal_focus();
-        if self.cancel_webview_pointer()
-            && let Some(view) = self.webview.as_mut().and_then(|web| web.view.as_mut())
-            && let Err(error) = view.place(None)
-        {
-            self.configured_webview_failed(error);
         }
     }
 
     pub(super) fn webview_parent_moved(&mut self) {
-        if let Some(view) = self.active_webview().and_then(|web| web.view.as_ref())
-            && let Err(error) = view.parent_moved()
-        {
-            self.webview_failed(error);
+        let targets: Vec<_> = [WebViewTarget::Configured, WebViewTarget::Form]
+            .into_iter()
+            .chain(self.socket_controllers())
+            .collect();
+        for target in targets {
+            if let Some(view) = self.webview_for(&target)
+                && let Err(error) = view.parent_moved()
+            {
+                self.webview_failed(&target, error);
+            }
         }
     }
 
     pub(super) fn place_webview(&mut self, client: (u32, u32)) {
+        let mut cells = Vec::new();
+        for pane in self.session.visible() {
+            let Some(session) = self.session.session(pane.id) else {
+                continue;
+            };
+            let displacement = self.scroll_pixels(pane.id);
+            let anchors = session.webview_placements_with_overscan(displacement != 0);
+            let form_anchor = self
+                .cli_form
+                .as_ref()
+                .filter(|form| form.pane.owner == pane.id)
+                .and_then(|_| self.form_anchor());
+            self.append_webview_cells(pane.id, &anchors, form_anchor, displacement, &mut cells);
+        }
+        self.place_webview_in_cells(client, cells);
+        self.invalidate();
+    }
+
+    pub(super) fn append_webview_cells(
+        &self,
+        pane: PaneId,
+        anchors: &[WebviewPlacement],
+        form_anchor: Option<InlineAnchor>,
+        displacement: u32,
+        cells: &mut Vec<WebViewCells>,
+    ) {
+        for anchor in anchors {
+            if let Some((id, web)) = self
+                .socket_webviews
+                .instances
+                .get_key_value(anchor.id.as_str())
+                && web.pane.owner == pane
+            {
+                cells.push(WebViewCells {
+                    target: WebViewTarget::Socket(id.clone()),
+                    owner: pane,
+                    origin: (i32::from(anchor.col), anchor.row),
+                    displacement,
+                    size: CellSize {
+                        rows: anchor.rows,
+                        cols: anchor.cols,
+                    },
+                });
+            }
+        }
+        if let Some(form) = self
+            .cli_form
+            .as_ref()
+            .filter(|form| form.pane.owner == pane)
+            && form.pane.view.is_some()
+            && let Some(InlineAnchor::Positioned { row, col }) = form_anchor
+        {
+            cells.push(WebViewCells {
+                target: WebViewTarget::Form,
+                owner: pane,
+                origin: (i32::from(col), row),
+                displacement,
+                size: form.size,
+            });
+        }
+    }
+
+    pub(super) fn place_webview_in_cells(
+        &mut self,
+        client: (u32, u32),
+        mut cells: Vec<WebViewCells>,
+    ) {
         if self
             .webview
             .as_ref()
             .is_some_and(|web| self.session.session(web.owner).is_none())
         {
-            if self.mounted_cli_form().is_none() {
-                self.restore_terminal_focus();
-            }
+            self.forget_webview(&WebViewTarget::Configured);
             self.webview = None;
             self.webview_error = None;
             self.web_assets_deadline = None;
         }
-        let Some(web) = self.active_webview() else {
-            return;
-        };
-        if web.view.is_none() {
-            return;
-        }
-        let placement = if self.window.is_minimized() == Some(true)
+        if self.window.is_minimized() == Some(true)
             || self.command_palette.is_some()
             || self.search.is_some()
             || self.copy_mode
-            || (self.mounted_cli_form().is_none() && self.config_error.is_some())
         {
-            None
-        } else {
-            let top = self.renderer.content_top();
-            let footer = self.renderer.reserved_height().saturating_sub(top);
-            let cells = if let Some(form) = self.mounted_cli_form() {
-                match self.form_anchor() {
-                    Some(InlineAnchor::Positioned { row, col }) => {
-                        Some(((i32::from(col), row), form.size))
-                    }
-                    _ => None,
-                }
-            } else {
-                self.options.webview.as_ref().map(|config| {
-                    (
-                        (i32::from(config.column), i32::from(config.row)),
-                        CellSize {
-                            rows: config.rows.get(),
-                            cols: config.columns.get(),
-                        },
-                    )
-                })
-            };
-            let grid = GridPlacement {
-                origin: (0, i32::try_from(top).unwrap_or(i32::MAX)),
-                viewport: (client.0, client.1.saturating_sub(footer)),
-            };
-            self.session
-                .visible_rect(web.owner)
-                .zip(cells)
-                .and_then(|(pane, (at, size))| {
-                    placement(at, size, pane, self.renderer.cell_size(), grid, 0)
-                })
+            cells.clear();
+        } else if let (Some(web), Some(config), None) =
+            (&self.webview, &self.options.webview, &self.config_error)
+            && web.view.is_some()
+        {
+            cells.push(WebViewCells {
+                target: WebViewTarget::Configured,
+                owner: web.owner,
+                origin: (i32::from(config.column), i32::from(config.row)),
+                displacement: 0,
+                size: CellSize {
+                    rows: config.rows.get(),
+                    cols: config.columns.get(),
+                },
+            });
+        }
+        if let Some(index) = cells
+            .iter()
+            .position(|cells| cells.target == WebViewTarget::Form)
+        {
+            let form = cells.remove(index);
+            cells.push(form);
+        }
+        let top = self.renderer.content_top();
+        let footer = self.renderer.reserved_height().saturating_sub(top);
+        let body = (client.0, client.1.saturating_sub(footer));
+        let body = GridPlacement {
+            viewport: body,
+            ..self.renderer.grid_placement()
         };
-        if placement.is_none() {
-            self.restore_terminal_focus();
-            if !self.cancel_webview_pointer() {
-                return;
+        let cell_size = self.renderer.cell_size();
+        let placements: Vec<_> = cells
+            .into_iter()
+            .filter_map(|cells| {
+                let pane = self.session.visible_rect(cells.owner)?;
+                let rect = placement(
+                    cells.origin,
+                    cells.size,
+                    pane,
+                    cell_size,
+                    body,
+                    cells.displacement,
+                )?;
+                Some((cells.target, rect))
+            })
+            .collect();
+
+        for target in self.webview_order.clone() {
+            if !placements.iter().any(|(visible, _)| *visible == target) {
+                self.clear_webview_focus(&target);
+                self.clear_webview_pointer(&target);
+                if let Err(error) = self.place_webview_target(&target, None) {
+                    self.webview_failed(&target, error);
+                }
             }
         }
-        if let Some(view) = self.active_webview_mut().and_then(|web| web.view.as_mut())
-            && let Err(error) = view.place(placement)
+        let mut order = Vec::with_capacity(placements.len());
+        for (target, rect) in placements {
+            if let WebViewTarget::Socket(id) = &target {
+                if let Err(error) = self.start_socket_webview(id) {
+                    self.webview_failed(&target, error);
+                    continue;
+                }
+                if self.webview_for(&target).and_then(WebView::placement) != Some(rect) {
+                    self.clear_webview_pointer(&target);
+                }
+            }
+            if let Err(error) = self.place_webview_target(&target, Some(rect)) {
+                self.webview_failed(&target, error);
+            } else if self.webview_for(&target).is_some() {
+                order.push(target);
+            }
+        }
+        self.set_webview_order(order);
+        self.update_socket_compositing();
+        if self.window.is_minimized() == Some(true)
+            && let Err(error) = self.renderer.commit_composition()
         {
-            self.webview_failed(error);
+            eprintln!("laztty: hide WebView2 visuals: {error}");
         }
     }
 
+    fn place_webview_target(
+        &mut self,
+        target: &WebViewTarget,
+        rect: Option<Placement>,
+    ) -> Result<()> {
+        if let Some(view) = self
+            .pane_webview_mut(target)
+            .and_then(|web| web.view.as_mut())
+        {
+            view.place(rect)?;
+        }
+        Ok(())
+    }
+
+    fn set_webview_order(&mut self, order: Vec<WebViewTarget>) {
+        if self.webview_order == order {
+            return;
+        }
+        let mut ordered = Vec::with_capacity(order.len());
+        for target in order {
+            if let Some((view, sibling)) = self
+                .webview_for(&target)
+                .zip(ordered.last().and_then(|below| self.webview_for(below)))
+                && let Err(error) = view.place_above(sibling)
+            {
+                self.webview_failed(&target, error);
+                continue;
+            }
+            ordered.push(target);
+        }
+        self.webview_order = ordered;
+    }
+
     pub(super) fn webview_focused(&self) -> bool {
-        let Some(web) = self.active_webview().filter(|web| web.view.is_some()) else {
-            return false;
-        };
         unsafe {
             let focus = GetFocus();
             focus != self.hwnd
                 && (IsChild(self.hwnd, focus) != 0
-                    || (web.focused && GetActiveWindow() == self.hwnd))
+                    || (self.webview_focus.is_some() && GetActiveWindow() == self.hwnd))
+        }
+    }
+
+    pub(super) fn webview_accepts_keyboard(&self, target: &WebViewTarget) -> bool {
+        self.webview_focus.as_ref() == Some(target)
+            && self.webview_focused()
+            && self
+                .webview_for(target)
+                .is_some_and(|view| view.has_native_focus() && view.placement().is_some())
+    }
+
+    fn set_webview_focus_target(&mut self, target: Option<&WebViewTarget>) {
+        if self.webview_focus.as_ref() == target {
+            return;
+        }
+        if let Some(previous) = self.webview_focus.take()
+            && let Some(view) = self.webview_for(&previous)
+        {
+            self.shortcuts.borrow_mut().leader_deadline = None;
+            view.set_input_focus(false);
+        }
+        self.webview_focus = target.cloned();
+        if let Some(view) = target.and_then(|target| self.webview_for(target)) {
+            view.set_input_focus(true);
         }
     }
 
     pub(super) fn restore_terminal_focus(&mut self) {
-        if self.webview_focused() {
+        let previous = self.webview_focus.clone();
+        let pending = self
+            .socket_webviews
+            .requested_focus
+            .take()
+            .and_then(|mount| {
+                self.socket_webviews
+                    .mounts
+                    .get(&mount)
+                    .cloned()
+                    .map(WebViewTarget::Socket)
+            });
+        self.restore_terminal_focus_native();
+        if let Some(target) = previous.or(pending) {
+            self.notify_socket_focus(&target, false);
+        }
+    }
+
+    pub(super) fn restore_terminal_focus_native(&mut self) {
+        let had_focus = self.webview_focused();
+        self.set_webview_focus_target(None);
+        if had_focus {
             // From this window's browser child to the terminal HWND. Do not
             // activate a background window if the user switched applications.
             unsafe { SetFocus(self.hwnd) };
         }
-        if let Some(web) = self.active_webview_mut() {
-            web.focused = false;
+    }
+
+    fn clear_webview_focus(&mut self, target: &WebViewTarget) {
+        if self.webview_focus.as_ref() == Some(target) {
+            self.restore_terminal_focus();
         }
     }
 
-    pub(super) fn webview_pointer(&mut self, input: PointerInput, point: POINT) -> Result<bool> {
-        let pressed = matches!(input, PointerInput::Button(ElementState::Pressed, _));
-        if pressed && self.active_webview().is_some_and(|web| web.view.is_some()) {
-            self.flush_keyboard(true)?;
-        }
-        let Some(placement) = self
-            .active_webview()
-            .and_then(|web| web.view.as_ref())
-            .and_then(WebView::placement)
-        else {
-            return Ok(false);
-        };
-        let (point, inside) = pointer_in_viewport(placement, point);
-        if pressed
-            && inside
-            && let Some(form) = self.mounted_cli_form()
-        {
-            self.activate_pane(form.pane.owner)?;
-            if self.mounted_cli_form().is_none() {
-                return Ok(true);
+    fn focus_webview(&mut self, target: &WebViewTarget) -> Result<()> {
+        let previous = self.webview_focus.clone();
+        self.focus_webview_native(target)?;
+        if self.webview_focus != previous {
+            if let Some(previous) = previous
+                && self.socket_focus_pane(&previous) != self.socket_focus_pane(target)
+            {
+                self.notify_socket_focus(&previous, false);
             }
+            self.notify_socket_focus(target, true);
         }
-        if !inside && !self.webview_pointer_left() {
+        Ok(())
+    }
+
+    fn socket_focus_pane(&self, target: &WebViewTarget) -> Option<PaneId> {
+        if let WebViewTarget::Socket(id) = target {
+            self.socket_webviews
+                .instances
+                .get(id)
+                .map(|web| web.pane.owner)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn focus_webview_native(&mut self, target: &WebViewTarget) -> Result<()> {
+        if (self.webview_focus.as_ref() != Some(target) || !self.webview_focused())
+            && let Some(view) = self
+                .webview_for(target)
+                .filter(|view| view.placement().is_some())
+        {
+            let keys = self.shortcuts.borrow().printable_shortcuts();
+            view.set_modal_shortcuts(&keys);
+            view.focus()?;
+            self.set_webview_focus_target(Some(target));
+            self.preedit = None;
+            self.composing = false;
+            self.legacy_surrogate = None;
+            self.suppressed_char_scans.fill(false);
+        }
+        Ok(())
+    }
+
+    fn locate_webview(&self, target: &WebViewTarget, point: POINT) -> Option<(POINT, bool)> {
+        let web = self.pane_webview(target)?;
+        if !web.interactive {
+            return None;
+        }
+        let rect = web.view.as_ref()?.placement()?;
+        Some(pointer_in_viewport(rect, point))
+    }
+
+    fn webview_hit(&self, point: POINT) -> Option<(WebViewTarget, POINT, bool)> {
+        if let Some(target) = &self.webview_capture
+            && let Some((local, inside)) = self.locate_webview(target, point)
+        {
+            return Some((target.clone(), local, inside));
+        }
+        self.webview_hit_at(point)
+            .map(|(target, local)| (target, local, true))
+    }
+
+    fn webview_hit_at(&self, point: POINT) -> Option<(WebViewTarget, POINT)> {
+        self.webview_order.iter().rev().find_map(|target| {
+            let (local, inside) = self.locate_webview(target, point)?;
+            inside.then(|| (target.clone(), local))
+        })
+    }
+
+    fn prepare_webview_hit_geometry(&mut self) -> Result<bool> {
+        if self.scroll_pending || self.renderer.composition_pending() {
+            self.paint()?;
+        }
+        Ok(!self.scroll_pending && !self.renderer.composition_pending())
+    }
+
+    pub(super) fn webview_wheel(&mut self, delta: MouseScrollDelta, point: POINT) -> Result<bool> {
+        if self.webview_focus.is_none() {
             return Ok(false);
         }
-        let should_focus = pressed && !self.webview_focused();
-        // Input state and the terminal IME state are updated together below.
-        let web = match &mut self.cli_form {
-            Some(form) if form.pane.view.is_some() => Some(&mut form.pane),
-            _ => self.webview.as_mut(),
+        if !self.prepare_webview_hit_geometry()? {
+            return Ok(true);
+        }
+        let Some((target, local)) = self.webview_hit_at(point) else {
+            return Ok(false);
         };
-        let Some(web) = web else {
+        if !self.webview_accepts_keyboard(&target) {
+            return Ok(false);
+        }
+        let Some(web) = self.pane_webview(&target) else {
             return Ok(false);
         };
         let Some(view) = &web.view else {
             return Ok(false);
         };
-        let routed = inside || web.buttons != 0;
+        let keys = mouse_keys(web.buttons, self.modifiers);
+        let (horizontal, vertical) = wheel_deltas(delta);
+        for (message, data) in [(WM_MOUSEHWHEEL, horizontal), (WM_MOUSEWHEEL, vertical)] {
+            if data != 0
+                && let Err(error) = view.mouse(message, keys, data as u32, local.x, local.y)
+            {
+                self.webview_failed(&target, error);
+                break;
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) fn webview_pointer(&mut self, input: PointerInput, point: POINT) -> Result<bool> {
+        let pressed = matches!(input, PointerInput::Button(ElementState::Pressed, _));
+        if pressed {
+            if !self.webview_order.is_empty() {
+                self.flush_keyboard(true)?;
+            }
+            if !self.prepare_webview_hit_geometry()? {
+                return Ok(true);
+            }
+        } else if (self.scroll_pending || self.renderer.composition_pending())
+            && self.webview_capture.is_none()
+        {
+            return Ok(false);
+        }
+        let Some((target, mut local, mut inside)) = self.webview_hit(point) else {
+            self.webview_pointer_left();
+            if pressed {
+                self.restore_terminal_focus();
+            }
+            return Ok(false);
+        };
+        if pressed
+            && inside
+            && target != WebViewTarget::Configured
+            && let Some(owner) = self.pane_webview(&target).map(|web| web.owner)
+            && owner != self.session.active_id()
+        {
+            self.activate_pane(owner)?;
+            let Some((current, new_local, new_inside)) = self.webview_hit(point) else {
+                return Ok(true);
+            };
+            if current != target {
+                return Ok(true);
+            }
+            local = new_local;
+            inside = new_inside;
+        }
+        let hover = inside.then_some(&target);
+        if self.webview_hover.as_ref() != hover {
+            self.webview_pointer_left();
+            self.webview_hover = hover.cloned();
+            if inside {
+                self.hover_cell = None;
+                self.hover_pane = None;
+                self.link_cursor = false;
+                self.window.set_cursor(CursorIcon::Default);
+                self.invalidate();
+            }
+        }
+
+        let result = self.send_webview_pointer(&target, input, local, pressed);
+        match result {
+            Ok(handled) => Ok(handled),
+            Err(error) => {
+                self.webview_failed(&target, error);
+                Ok(true)
+            }
+        }
+    }
+
+    fn send_webview_pointer(
+        &mut self,
+        target: &WebViewTarget,
+        input: PointerInput,
+        point: POINT,
+        pressed: bool,
+    ) -> Result<bool> {
+        if pressed {
+            self.focus_webview(target)?;
+        }
+        let modifiers = self.modifiers;
+        let Some(web) = self.pane_webview_mut(target) else {
+            return Ok(false);
+        };
+        let Some(view) = &web.view else {
+            return Ok(false);
+        };
         let (message, data) = match input {
-            PointerInput::Move if routed => (WM_MOUSEMOVE, 0),
-            PointerInput::Button(ElementState::Pressed, button) if routed => {
+            PointerInput::Move => (WM_MOUSEMOVE, 0),
+            PointerInput::Button(ElementState::Pressed, button) => {
                 let (mask, down, _) = button_message(button);
                 web.buttons |= mask;
                 (down, 0)
@@ -359,108 +756,90 @@ impl Host {
                 web.buttons &= !mask;
                 (up, 0)
             }
-            PointerInput::Wheel(ticks) if routed => (
-                WM_MOUSEWHEEL,
-                ticks.saturating_mul(WHEEL_DELTA as i32) as u32,
-            ),
-            _ => {
-                if pressed {
-                    self.restore_terminal_focus();
-                }
-                return Ok(false);
-            }
+            PointerInput::Wheel(_) => return Ok(false),
         };
-        let keys = web.buttons
-            | (u32::from(self.modifiers.shift) * SHIFT_MASK.0 as u32)
-            | (u32::from(self.modifiers.ctrl) * CTRL_MASK.0 as u32);
-        let entered = inside && !web.hovering;
-        let result = (|| {
-            if should_focus {
-                view.focus()?;
-                web.focused = true;
-                self.preedit = None;
-                self.composing = false;
-                self.legacy_surrogate = None;
-                self.suppressed_char_scans.fill(false);
-            }
-            if entered {
-                web.hovering = true;
-                self.hover_cell = None;
-                self.hover_pane = None;
-                self.link_cursor = false;
-                self.window.set_cursor(CursorIcon::Default);
-            }
-            view.mouse(message, keys, data, point.x, point.y)
-        })();
-        if let Err(error) = result {
-            self.webview_failed(error);
-        }
-        if entered {
-            self.invalidate();
-        }
-        Ok(true)
+        let buttons = web.buttons;
+        let keys = mouse_keys(buttons, modifiers);
+        let sent = view.mouse(message, keys, data, point.x, point.y);
+        self.webview_capture = (buttons != 0).then(|| target.clone());
+        sent.map(|()| true)
     }
 
-    pub(super) fn webview_pointer_left(&mut self) -> bool {
-        if let Some(web) = self.active_webview_mut()
-            && let Err(error) = web.pointer_left()
+    pub(super) fn webview_pointer_left(&mut self) {
+        if let Some(target) = self.webview_hover.take()
+            && let Some(view) = self.webview_for(&target)
+            && let Err(error) = view.mouse(WM_MOUSELEAVE, 0, 0, 0, 0)
         {
-            self.webview_failed(error);
-            return false;
+            self.webview_failed(&target, error);
         }
-        true
     }
 
     pub(super) fn webview_capture_lost(&mut self) {
-        // Winit releases capture before sending a normal button-up event.
-        if self.active_webview().is_some_and(|web| web.buttons != 0) {
-            self.cancel_webview_pointer();
+        if let Some(target) = self.webview_capture.clone() {
+            self.clear_webview_pointer(&target);
         }
     }
 
-    fn cancel_webview_pointer(&mut self) -> bool {
-        if let Some(web) = self.active_webview_mut()
-            && let Err(error) = web.cancel_pointer()
-        {
-            self.webview_failed(error);
-            return false;
-        }
-        true
-    }
-
-    pub(super) fn commit_webview_composition(&mut self) -> Result<()> {
-        if let Err(error) = self.renderer.commit_composition() {
-            if self.active_webview().is_some_and(|web| web.view.is_some()) {
-                self.webview_failed(error.into());
-            } else {
-                return Err(error.into());
+    fn clear_webview_pointer(&mut self, target: &WebViewTarget) {
+        if self.webview_capture.as_ref() == Some(target) {
+            self.webview_capture = None;
+            if let Some(web) = self.pane_webview_mut(target)
+                && let Err(error) = web.cancel_buttons()
+            {
+                eprintln!("laztty: cancel WebView2 mouse input: {error:#}");
             }
         }
-        Ok(())
-    }
-
-    fn webview_failed(&mut self, error: anyhow::Error) {
-        if self.mounted_cli_form().is_some() {
-            self.form_failed(error);
-        } else {
-            self.configured_webview_failed(error);
+        if self.webview_hover.as_ref() == Some(target) {
+            self.webview_hover = None;
+            if let Some(view) = self.webview_for(target)
+                && let Err(error) = view.mouse(WM_MOUSELEAVE, 0, 0, 0, 0)
+            {
+                eprintln!("laztty: leave WebView2: {error:#}");
+            }
         }
     }
 
-    fn configured_webview_failed(&mut self, error: anyhow::Error) {
-        if self.mounted_cli_form().is_none() {
-            self.restore_terminal_focus();
-        }
-        if let Some(web) = &mut self.webview {
-            web.view = None;
-            web.hovering = false;
-            web.buttons = 0;
-        }
-        let message = format!("WebView2: {error:#}").replace(['\r', '\n'], " ");
-        eprintln!("laztty: {message}");
-        self.webview_error = Some(message);
-        self.invalidate();
+    pub(super) fn forget_webview(&mut self, target: &WebViewTarget) {
+        self.clear_webview_focus(target);
+        self.clear_webview_pointer(target);
+        self.webview_order.retain(|current| current != target);
     }
+
+    fn webview_failed(&mut self, target: &WebViewTarget, error: anyhow::Error) {
+        match target {
+            WebViewTarget::Configured => {
+                self.forget_webview(target);
+                if let Some(web) = &mut self.webview {
+                    web.view = None;
+                    web.buttons = 0;
+                }
+                let message = format!("WebView2: {error:#}").replace(['\r', '\n'], " ");
+                eprintln!("laztty: {message}");
+                self.webview_error = Some(message);
+                self.invalidate();
+            }
+            WebViewTarget::Form => self.form_failed(error),
+            WebViewTarget::Socket(id) => self.socket_webview_failed(id, error),
+        }
+    }
+}
+
+fn mouse_keys(buttons: u32, modifiers: Modifiers) -> u32 {
+    buttons
+        | (u32::from(modifiers.shift) * SHIFT_MASK.0 as u32)
+        | (u32::from(modifiers.ctrl) * CTRL_MASK.0 as u32)
+}
+
+fn wheel_deltas(delta: MouseScrollDelta) -> (i32, i32) {
+    let (x, y) = match delta {
+        MouseScrollDelta::LineDelta(x, y) => {
+            let notch = f64::from(WHEEL_DELTA);
+            (f64::from(x) * notch, f64::from(y) * notch)
+        }
+        MouseScrollDelta::PixelDelta(pixels) => (pixels.x, pixels.y),
+    };
+    // Winit reverses WM_MOUSEHWHEEL to report positive travel to the left.
+    ((-x).round() as i32, y.round() as i32)
 }
 
 fn button_message(button: MouseButton) -> (u32, u32, u32) {
@@ -530,6 +909,44 @@ mod tests {
             origin: (0, 1),
             viewport,
         }
+    }
+
+    #[test]
+    fn pixel_displacement_reveals_a_clipped_view_without_resizing_it() {
+        let pane = PaneRect {
+            x: 2,
+            y: 3,
+            w: 12,
+            h: 6,
+        };
+        let size = CellSize { cols: 4, rows: 1 };
+        let metrics = (10, 20);
+        let body = body((180, 220));
+        assert!(placement((1, -1), size, pane, metrics, body, 0).is_none());
+        let shown = placement((1, -1), size, pane, metrics, body, 7).unwrap();
+        assert_eq!((shown.bounds.top, shown.bounds.bottom), (48, 68));
+        assert_eq!((shown.clip.top, shown.clip.bottom), (13, 20));
+        let (local, hit) = pointer_in_viewport(shown, POINT { x: 31, y: 67 });
+        assert_eq!((local.x, local.y, hit), (1, 19, true));
+        assert!(!pointer_in_viewport(shown, POINT { x: 31, y: 68 }).1);
+        let grid = body.at_cell((pane.x, pane.y), metrics);
+        let row = |y| {
+            let (_, y) = grid.local_pixel((31, y));
+            super::super::pointer::shifted_row(y, metrics.1, 7)
+        };
+        assert_eq!(row(61), -1);
+        assert_eq!(row(67), -1);
+        assert_eq!(row(68), 0);
+    }
+
+    #[test]
+    fn webview_wheel_preserves_both_axes_and_partial_notches() {
+        assert_eq!(
+            wheel_deltas(MouseScrollDelta::LineDelta(0.25, -0.5)),
+            (-30, -60)
+        );
+        let pixels = winit::dpi::PhysicalPosition::new(-7., 12.);
+        assert_eq!(wheel_deltas(MouseScrollDelta::PixelDelta(pixels)), (7, 12));
     }
 
     #[test]
