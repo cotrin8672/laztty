@@ -16,7 +16,19 @@ use windows_sys::Win32::{
 };
 
 pub(super) fn credentials() -> Result<(String, String)> {
-    let mut random = [0u8; 48];
+    let random = random_bytes::<48>()?;
+    Ok((
+        format!("{}{}", crate::PIPE_PREFIX, hex(&random[..16])),
+        hex(&random[16..]),
+    ))
+}
+
+pub(super) fn anchor_ticket() -> Result<String> {
+    Ok(hex(&random_bytes::<16>()?))
+}
+
+pub(super) fn random_bytes<const N: usize>() -> Result<[u8; N]> {
+    let mut random = [0u8; N];
     let status = unsafe {
         BCryptGenRandom(
             ptr::null_mut(),
@@ -26,22 +38,20 @@ pub(super) fn credentials() -> Result<(String, String)> {
         )
     };
     ensure!(status >= 0, "system random generator failed ({status:#x})");
-    fn hex(bytes: &[u8]) -> String {
-        const DIGITS: &[u8; 16] = b"0123456789abcdef";
-        bytes
-            .iter()
-            .flat_map(|b| {
-                [
-                    char::from(DIGITS[(b >> 4) as usize]),
-                    char::from(DIGITS[(b & 15) as usize]),
-                ]
-            })
-            .collect()
-    }
-    Ok((
-        format!("{}{}", crate::PIPE_PREFIX, hex(&random[..16])),
-        hex(&random[16..]),
-    ))
+    Ok(random)
+}
+
+pub(super) fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    bytes
+        .iter()
+        .flat_map(|b| {
+            [
+                char::from(DIGITS[(b >> 4) as usize]),
+                char::from(DIGITS[(b & 15) as usize]),
+            ]
+        })
+        .collect()
 }
 
 struct Local(*mut c_void);

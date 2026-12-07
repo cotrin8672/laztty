@@ -3,7 +3,7 @@ mod cli {
     use anyhow::{Context, Result, ensure};
     use clap::{Parser, value_parser};
     use laztty_surface::{
-        CellRect, Hello, MAX_EVENT, MAX_OPEN_LINE, Open, PIPE_ENV, PIPE_PREFIX, PROTOCOL_VERSION,
+        CellSize, Hello, MAX_EVENT, MAX_OPEN_LINE, Open, PIPE_ENV, PIPE_PREFIX, PROTOCOL_VERSION,
         TOKEN_ENV,
     };
     use serde::Serialize;
@@ -11,29 +11,27 @@ mod cli {
     use std::{
         env,
         fs::{File, OpenOptions},
-        io::{BufRead, BufReader, Read, Write},
-        os::windows::fs::OpenOptionsExt,
+        io::{self, BufRead, BufReader, Read, Write},
+        os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
         path::{PathBuf, absolute},
-        thread,
+        ptr, thread,
         time::{Duration, Instant},
     };
     use windows_sys::Win32::{
-        Foundation::ERROR_PIPE_BUSY, Storage::FileSystem::SECURITY_IDENTIFICATION,
-        System::Console::SetConsoleCtrlHandler,
+        Foundation::ERROR_PIPE_BUSY,
+        Storage::FileSystem::SECURITY_IDENTIFICATION,
+        System::Console::{
+            ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
+            SetConsoleCtrlHandler, SetConsoleMode, WriteConsoleW,
+        },
     };
 
     #[derive(Parser)]
     #[command(
         name = "laztty-view",
-        about = "Open local HTML in a laztty pane and print the first JSON value the page sends."
+        about = "Open local HTML inline in a laztty pane and print the first JSON value the page sends."
     )]
     struct Args {
-        /// Zero-based row in the current pane.
-        #[arg(long, value_name = "N", default_value_t = 0)]
-        row: u16,
-        /// Zero-based column in the current pane.
-        #[arg(long, value_name = "N", default_value_t = 0)]
-        col: u16,
         /// Height in terminal rows.
         #[arg(long, value_name = "N", default_value_t = 8, value_parser = value_parser!(u16).range(1..))]
         rows: u16,
@@ -51,9 +49,7 @@ mod cli {
                 v: PROTOCOL_VERSION,
                 op: "open".into(),
                 html: absolute(&self.html).context("resolve HTML file path")?,
-                rect: CellRect {
-                    row: self.row,
-                    col: self.col,
+                size: CellSize {
                     rows: self.rows,
                     cols: self.cols,
                 },
@@ -117,12 +113,83 @@ mod cli {
         }
     }
 
+    fn console_mode(console: &File) -> io::Result<u32> {
+        let mut mode = 0;
+        if unsafe { GetConsoleMode(console.as_raw_handle(), &mut mode) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(mode)
+    }
+
+    fn set_console_mode(console: &File, mode: u32) -> io::Result<()> {
+        if unsafe { SetConsoleMode(console.as_raw_handle(), mode) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn reserve_rows(console: &File, ticket: &str, rows: u16) -> Result<()> {
+        ensure!(
+            ticket.len() == 32
+                && ticket
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+            "invalid inline surface ticket"
+        );
+        // Advance past the current line. ConPTY forwards OSC 633 independently of its text
+        // buffer, so the terminal sees the ticket at column zero on the first reserved row.
+        let newlines = "\r\n".repeat(usize::from(rows));
+        let reservation: Vec<u16> = format!("\r\n\x1b]633;P;LazttyInline={ticket}\x1b\\{newlines}")
+            .encode_utf16()
+            .collect();
+        let original = console_mode(console).context("read the pane's console output mode")?;
+        let mode = original | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+        if mode != original {
+            set_console_mode(console, mode).context("enable virtual terminal output")?;
+        }
+        let mut written = 0;
+        let count = reservation.len() as u32;
+        let ok = unsafe {
+            WriteConsoleW(
+                console.as_raw_handle(),
+                reservation.as_ptr().cast(),
+                count,
+                &mut written,
+                ptr::null(),
+            )
+        };
+        let write = if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else if written != count {
+            Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "console accepted a partial reservation",
+            ))
+        } else {
+            Ok(())
+        };
+        let restore = if mode == original {
+            Ok(())
+        } else {
+            set_console_mode(console, original).context("restore the pane's console output mode")
+        };
+        write.context("reserve inline rows in the pane")?;
+        restore
+    }
+
     pub fn run() -> Result<()> {
         let request = Args::parse().request()?;
         let path = env::var(PIPE_ENV)
             .ok()
             .context("no surface pipe; run inside a laztty pane")?;
         let token = env::var(TOKEN_ENV).ok().context("missing pane token")?;
+        // Open the console explicitly so placement also works when stdout is redirected.
+        let console = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("CONOUT$")
+            .context("open the pane's console output")?;
+        console_mode(&console).context("read the pane's console output mode")?;
         // Clear an inherited ignore setting so Ctrl+C exits and closes the pipe.
         unsafe {
             SetConsoleCtrlHandler(None, 0);
@@ -138,6 +205,11 @@ mod cli {
         )?;
         receive(&mut pipe)?;
         send(pipe.get_mut(), &request)?;
+        let ready = receive(&mut pipe)?;
+        let ticket = ready["ticket"]
+            .as_str()
+            .context("missing inline surface ticket")?;
+        reserve_rows(&console, ticket, request.size.rows)?;
         let reply = receive(&mut pipe)?;
         let event = reply
             .get("event")

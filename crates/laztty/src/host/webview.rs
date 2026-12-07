@@ -8,8 +8,9 @@ use crate::{
     webview::{FocusEvent, Page, Placement, WebView},
 };
 use anyhow::Result;
-use laztty_core::MouseButton;
-use laztty_surface::CellRect;
+use laztty_core::{InlineAnchor, MouseButton};
+use laztty_render::GridPlacement;
+use laztty_surface::CellSize;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_CONTROL as CTRL_MASK,
     COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON as LEFT_MASK,
@@ -41,11 +42,11 @@ pub(super) struct PaneWebView {
 }
 
 impl PaneWebView {
-    pub(super) fn form(owner: PaneId, view: WebView) -> Self {
+    pub(super) fn new(owner: PaneId) -> Self {
         Self {
             owner,
             assets: None,
-            view: Some(view),
+            view: None,
             focused: false,
             hovering: false,
             buttons: 0,
@@ -78,22 +79,27 @@ impl PaneWebView {
 }
 
 impl Host {
-    fn active_webview(&self) -> Option<&PaneWebView> {
+    fn mounted_cli_form(&self) -> Option<&super::forms::CliForm> {
         self.cli_form
             .as_ref()
+            .filter(|form| form.pane.view.is_some())
+    }
+
+    fn active_webview(&self) -> Option<&PaneWebView> {
+        self.mounted_cli_form()
             .map(|form| &form.pane)
             .or(self.webview.as_ref())
     }
 
     fn active_webview_mut(&mut self) -> Option<&mut PaneWebView> {
         match &mut self.cli_form {
-            Some(form) => Some(&mut form.pane),
-            None => self.webview.as_mut(),
+            Some(form) if form.pane.view.is_some() => Some(&mut form.pane),
+            _ => self.webview.as_mut(),
         }
     }
 
     pub(super) fn configure_webview(&mut self) {
-        if self.cli_form.is_none() {
+        if self.mounted_cli_form().is_none() {
             self.restore_terminal_focus();
         }
         self.webview = None;
@@ -157,7 +163,9 @@ impl Host {
     pub(super) fn poll_webview(&mut self) {
         if let Some(view) = self.webview.as_mut().and_then(|web| web.view.as_mut()) {
             match view.poll() {
-                Ok(events) if self.cli_form.is_none() => self.update_webview_focus(events),
+                Ok(events) if self.mounted_cli_form().is_none() => {
+                    self.update_webview_focus(events)
+                }
                 Ok(_) => (),
                 Err(error) => self.configured_webview_failed(error),
             }
@@ -210,7 +218,7 @@ impl Host {
             .as_ref()
             .is_some_and(|web| self.session.session(web.owner).is_none())
         {
-            if self.cli_form.is_none() {
+            if self.mounted_cli_form().is_none() {
                 self.restore_terminal_focus();
             }
             self.webview = None;
@@ -227,31 +235,39 @@ impl Host {
             || self.command_palette.is_some()
             || self.search.is_some()
             || self.copy_mode
-            || (self.cli_form.is_none() && self.config_error.is_some())
+            || (self.mounted_cli_form().is_none() && self.config_error.is_some())
         {
             None
         } else {
             let top = self.renderer.content_top();
             let footer = self.renderer.reserved_height().saturating_sub(top);
-            let rect = self.cli_form.as_ref().map(|form| form.rect).or_else(|| {
-                self.options.webview.as_ref().map(|config| CellRect {
-                    row: config.row,
-                    col: config.column,
-                    rows: config.rows.get(),
-                    cols: config.columns.get(),
+            let cells = if let Some(form) = self.mounted_cli_form() {
+                match self.form_anchor() {
+                    Some(InlineAnchor::Positioned { row, col }) => {
+                        Some(((i32::from(col), row), form.size))
+                    }
+                    _ => None,
+                }
+            } else {
+                self.options.webview.as_ref().map(|config| {
+                    (
+                        (i32::from(config.column), i32::from(config.row)),
+                        CellSize {
+                            rows: config.rows.get(),
+                            cols: config.columns.get(),
+                        },
+                    )
                 })
-            });
+            };
+            let grid = GridPlacement {
+                origin: (0, i32::try_from(top).unwrap_or(i32::MAX)),
+                viewport: (client.0, client.1.saturating_sub(footer)),
+            };
             self.session
                 .visible_rect(web.owner)
-                .zip(rect)
-                .and_then(|(pane, rect)| {
-                    placement(
-                        rect,
-                        pane,
-                        self.renderer.cell_size(),
-                        top,
-                        (client.0, client.1.saturating_sub(footer)),
-                    )
+                .zip(cells)
+                .and_then(|(pane, (at, size))| {
+                    placement(at, size, pane, self.renderer.cell_size(), grid, 0)
                 })
         };
         if placement.is_none() {
@@ -305,10 +321,10 @@ impl Host {
         let (point, inside) = pointer_in_viewport(placement, point);
         if pressed
             && inside
-            && let Some(form) = &self.cli_form
+            && let Some(form) = self.mounted_cli_form()
         {
             self.activate_pane(form.pane.owner)?;
-            if self.cli_form.is_none() {
+            if self.mounted_cli_form().is_none() {
                 return Ok(true);
             }
         }
@@ -318,8 +334,8 @@ impl Host {
         let should_focus = pressed && !self.webview_focused();
         // Input state and the terminal IME state are updated together below.
         let web = match &mut self.cli_form {
-            Some(form) => Some(&mut form.pane),
-            None => self.webview.as_mut(),
+            Some(form) if form.pane.view.is_some() => Some(&mut form.pane),
+            _ => self.webview.as_mut(),
         };
         let Some(web) = web else {
             return Ok(false);
@@ -424,7 +440,7 @@ impl Host {
     }
 
     fn webview_failed(&mut self, error: anyhow::Error) {
-        if self.cli_form.is_some() {
+        if self.mounted_cli_form().is_some() {
             self.form_failed(error);
         } else {
             self.configured_webview_failed(error);
@@ -432,7 +448,7 @@ impl Host {
     }
 
     fn configured_webview_failed(&mut self, error: anyhow::Error) {
-        if self.cli_form.is_none() {
+        if self.mounted_cli_form().is_none() {
             self.restore_terminal_focus();
         }
         if let Some(web) = &mut self.webview {
@@ -466,24 +482,27 @@ fn pointer_in_viewport(placement: Placement, point: POINT) -> (POINT, bool) {
 }
 
 fn placement(
-    rect: CellRect,
+    (column, row): (i32, i32),
+    size: CellSize,
     pane: PaneRect,
-    (cell_width, cell_height): (u32, u32),
-    content_top: u32,
-    (body_right, body_bottom): (u32, u32),
+    cell_size: (u32, u32),
+    body: GridPlacement,
+    displacement: u32,
 ) -> Option<Placement> {
-    let cell_width = u64::from(cell_width);
-    let cell_height = u64::from(cell_height);
-    let content_top = u64::from(content_top);
-    let left = (u64::from(pane.x) + u64::from(rect.col)) * cell_width;
-    let top = content_top + (u64::from(pane.y) + u64::from(rect.row)) * cell_height;
-    let right = left + u64::from(rect.cols) * cell_width;
-    let bottom = top + u64::from(rect.rows) * cell_height;
-    let pane_right = (u64::from(pane.x) + u64::from(pane.w)) * cell_width;
-    let pane_bottom = content_top + (u64::from(pane.y) + u64::from(pane.h)) * cell_height;
-    let clipped_right = right.min(pane_right).min(u64::from(body_right));
-    let clipped_bottom = bottom.min(pane_bottom).min(u64::from(body_bottom));
-    if clipped_right <= left || clipped_bottom <= top {
+    let grid = body.at_cell((pane.x, pane.y), cell_size);
+    let [pane_left, pane_top, pane_width, pane_height] =
+        grid.clip_grid((pane.w, pane.h), cell_size)?;
+    let pane_right = i64::from(pane_left) + i64::from(pane_width);
+    let pane_bottom = i64::from(pane_top) + i64::from(pane_height);
+    let (left, top) = grid.cell_pixel((column, row), cell_size);
+    let top = top.checked_add(i64::from(displacement))?;
+    let right = left.checked_add(i64::from(size.cols) * i64::from(cell_size.0))?;
+    let bottom = top.checked_add(i64::from(size.rows) * i64::from(cell_size.1))?;
+    let clip_left = left.max(i64::from(pane_left));
+    let clip_top = top.max(i64::from(pane_top));
+    let clip_right = right.min(pane_right);
+    let clip_bottom = bottom.min(pane_bottom);
+    if clip_right <= clip_left || clip_bottom <= clip_top {
         return None;
     }
     Some(Placement {
@@ -494,10 +513,10 @@ fn placement(
             bottom: i32::try_from(bottom).ok()?,
         },
         clip: RECT {
-            left: 0,
-            top: 0,
-            right: i32::try_from(clipped_right - left).ok()?,
-            bottom: i32::try_from(clipped_bottom - top).ok()?,
+            left: i32::try_from(clip_left - left).ok()?,
+            top: i32::try_from(clip_top - top).ok()?,
+            right: i32::try_from(clip_right - left).ok()?,
+            bottom: i32::try_from(clip_bottom - top).ok()?,
         },
     })
 }
@@ -506,21 +525,23 @@ fn placement(
 mod tests {
     use super::*;
 
+    fn body(viewport: (u32, u32)) -> GridPlacement {
+        GridPlacement {
+            origin: (0, 1),
+            viewport,
+        }
+    }
+
     #[test]
     fn clip_respects_pane_and_body_without_resizing_the_viewport() {
-        let rect = CellRect {
-            col: 6,
-            row: 2,
-            cols: 8,
-            rows: 5,
-        };
+        let size = CellSize { cols: 8, rows: 5 };
         let pane = PaneRect {
             x: 4,
             y: 2,
             w: 8,
             h: 5,
         };
-        let clipped = placement(rect, pane, (10, 20), 1, (185, 125)).unwrap();
+        let clipped = placement((6, 2), size, pane, (10, 20), body((185, 125)), 0).unwrap();
         assert_eq!(
             clipped.bounds,
             RECT {
@@ -545,7 +566,7 @@ mod tests {
             h: 7,
             ..pane
         };
-        let restored = placement(rect, wider, (10, 20), 1, (200, 200)).unwrap();
+        let restored = placement((6, 2), size, wider, (10, 20), body((200, 200)), 0).unwrap();
         assert_eq!(restored.bounds, clipped.bounds);
         assert_eq!(
             restored.clip,
@@ -556,10 +577,48 @@ mod tests {
                 bottom: 100
             }
         );
-        assert!(placement(rect, pane, (10, 20), 1, (99, 125)).is_none());
+        assert!(placement((6, 2), size, pane, (10, 20), body((99, 125)), 0).is_none());
         let (inside_point, inside) = pointer_in_viewport(clipped, POINT { x: 119, y: 124 });
         assert_eq!((inside_point.x, inside_point.y, inside), (19, 43, true));
         assert!(!pointer_in_viewport(clipped, POINT { x: 120, y: 124 }).1);
         assert!(!pointer_in_viewport(clipped, POINT { x: 119, y: 125 }).1);
+    }
+
+    #[test]
+    fn scrolled_anchor_keeps_its_negative_origin_and_only_routes_visible_pixels() {
+        let size = CellSize { cols: 4, rows: 4 };
+        let pane = PaneRect {
+            x: 2,
+            y: 1,
+            w: 8,
+            h: 8,
+        };
+        let placed = |row| placement((1, row), size, pane, (10, 20), body((120, 180)), 0);
+        let initial = placed(1).unwrap();
+        let clipped = placed(-2).unwrap();
+        assert_eq!(initial.bounds.top, 41);
+        assert_eq!(
+            clipped.bounds,
+            RECT {
+                left: 30,
+                top: -19,
+                right: 70,
+                bottom: 61
+            }
+        );
+        assert_eq!(
+            clipped.clip,
+            RECT {
+                left: 0,
+                top: 40,
+                right: 40,
+                bottom: 80
+            }
+        );
+        assert!(!pointer_in_viewport(clipped, POINT { x: 30, y: 20 }).1);
+        let (point, inside) = pointer_in_viewport(clipped, POINT { x: 30, y: 21 });
+        assert_eq!((point.x, point.y, inside), (0, 40, true));
+        assert!(placed(-4).is_none());
+        assert_eq!(placed(1), Some(initial));
     }
 }

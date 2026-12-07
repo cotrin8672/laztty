@@ -4,15 +4,19 @@
 
 ## laztty-view のフォーム往復
 
-`laztty-view` は laztty 内のシェルから実行する。コマンドを呼び出したペインにローカル HTML を開く。HTML の相対パスは呼び出し元シェルの作業フォルダーが基準。
+`laztty-view` は laztty 内のシェルから実行する。呼び出し元の出力に新しい行を確保し、そこからローカル HTML を表示する。HTML の相対パスは呼び出し元シェルの作業フォルダーが基準。
 
 ```powershell
-laztty-view --col 0 --row 0 --cols 36 --rows 8 .\examples\webview-form.html
+laztty-view --cols 36 --rows 8 .\examples\webview-form.html
 ```
 
-`--col` と `--row` はペイン左上を 0 とするセル座標で、既定値はどちらも 0。`--cols` と `--rows` は正のセル数で、既定値はそれぞれ 40 と 8。
+`--cols` と `--rows` は正のセル数で、既定値はそれぞれ 40 と 8。出力が増えるとフォームも上へ流れる。フォームを開いたままスクロール履歴を戻すと同じ出力行に再表示される。
 
 ページは `window.chrome.webview.postMessage()` で JSON に変換できる値を送る。フォーム例では `{ text: field.value }` を送る。最初の値を受け取ると、コマンドはその値を UTF-8 の JSON 1 行として標準出力に書く。フォームが閉じ、フォーカスは端末へ戻る。失敗時は標準エラーへ理由を書き、終了コードは非 0 になる。[WebView2 の JavaScript API](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/javascript/webview#postmessagemessage) · [起動例](../README.md#cli-からフォームを開いて-json-を受け取る)
+
+### 配置の順序
+
+ホストは認証済みの名前付きパイプに、ペイン内で一度だけ使える配置用チケットを返す。CLI は `CONOUT$` に `OSC 633;P;LazttyInline=<ticket> ST` とフォーム用の空行を書き、ホストはマーカーを処理した時点のカーソル位置を Ghostty のグリッドに結び付ける。フォームの JSON は標準出力をリダイレクトしてもそのまま受け取れる。[実ウィンドウでの検証](validation.md#cli-フォームのインライン表示)
 
 ## オブジェクトと所有者
 

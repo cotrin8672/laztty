@@ -1044,6 +1044,7 @@ impl Host {
                 if self.exit {
                     return Ok(());
                 }
+                self.advance_form_anchor(Instant::now());
                 if self.search.as_ref().is_some_and(|s| !s.query().is_empty()) {
                     // Coalesce live history rescans. Output notifications remain
                     // held until the next snapshot, so input stays responsive.
@@ -1132,6 +1133,7 @@ impl Host {
         [
             self.config_deadline,
             self.web_assets_deadline,
+            self.form_anchor_deadline(),
             self.search_deadline,
             self.drag_deadline,
             self.blink.next_deadline(),
@@ -1147,6 +1149,12 @@ impl Host {
         }
         if take_due(&mut self.web_assets_deadline, now) {
             self.reload_webview();
+        }
+        if self
+            .form_anchor_deadline()
+            .is_some_and(|deadline| deadline <= now)
+        {
+            self.advance_form_anchor(now);
         }
         let search_due = take_due(&mut self.search_deadline, now);
         let blink_changed = self.blink.tick(now);

@@ -1,4 +1,4 @@
-//! One authenticated, local viewport surface per client connection.
+//! Authenticated IPC for local panes and their inline surfaces.
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -8,16 +8,15 @@ mod security;
 #[cfg(windows)]
 mod server;
 #[cfg(windows)]
-pub use server::{Responder, ServerEvent, SurfaceServer};
+pub use server::{AnchorReady, Responder, ServerEvent, SurfaceServer};
 
 pub const PIPE_ENV: &str = "LAZTTY_SURFACE_PIPE";
 pub const TOKEN_ENV: &str = "LAZTTY_SURFACE_TOKEN";
 pub const PIPE_PREFIX: &str = r"\\.\pipe\laztty-surface-";
 pub const MAX_EVENT: usize = 64 * 1024;
 pub const MAX_OPEN_LINE: usize = 256 * 1024;
-// Version 1 used inline HTML. Fail the handshake when a stale executable
-// would otherwise interpret a file path as HTML.
-pub const PROTOCOL_VERSION: u8 = 2;
+// Version 2 used pane-relative coordinates and had no placement handshake.
+pub const PROTOCOL_VERSION: u8 = 3;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +28,23 @@ pub struct CellRect {
 }
 
 impl CellRect {
+    pub fn validate(self) -> Result<()> {
+        CellSize {
+            rows: self.rows,
+            cols: self.cols,
+        }
+        .validate()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CellSize {
+    pub rows: u16,
+    pub cols: u16,
+}
+
+impl CellSize {
     pub fn validate(self) -> Result<()> {
         ensure!(
             self.rows > 0 && self.cols > 0,
@@ -52,7 +68,7 @@ pub struct Open {
     pub v: u8,
     pub op: String,
     pub html: PathBuf,
-    pub rect: CellRect,
+    pub size: CellSize,
 }
 
 impl Open {
@@ -61,7 +77,7 @@ impl Open {
             self.v == PROTOCOL_VERSION && self.op == "open",
             "expected version {PROTOCOL_VERSION} open request"
         );
-        self.rect.validate()?;
+        self.size.validate()?;
         ensure!(
             self.html.is_absolute(),
             "expected an absolute HTML file path"

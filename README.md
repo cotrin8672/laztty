@@ -66,10 +66,10 @@ TypeScript 設定の `opt.webview` で、ビルド済みのローカル HTML を
 
 ### CLI からフォームを開いて JSON を受け取る
 
-リポジトリのルートで開いた laztty 内のシェルから次を実行します。呼び出したペインの左上 36 列 × 8 行にフォームが開きます。
+リポジトリのルートで開いた laztty 内のシェルから次を実行します。コマンドの出力位置に 36 列 × 8 行のフォームが開き、端末の出力と一緒にスクロールします。フォームが開いている間は、その行まで履歴を戻すと再表示されます。
 
 ```powershell
-.\target\windows-x64\daily\laztty-view.exe --col 0 --row 0 --cols 36 --rows 8 .\examples\webview-form.html
+.\target\windows-x64\daily\laztty-view.exe --cols 36 --rows 8 .\examples\webview-form.html
 ```
 
 「日本語テキスト」をクリックし、Windows の日本語 IME で「にほん」を「日本」に変換して Enter で確定します。「送信」をクリックするとフォームが閉じ、コマンドは UTF-8 の JSON を標準出力に 1 行書き、同じペインのシェルに戻ります。

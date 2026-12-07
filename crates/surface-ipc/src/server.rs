@@ -1,8 +1,8 @@
 use super::{
-    CellRect, Hello, MAX_EVENT, MAX_OPEN_LINE, Open, PIPE_ENV, PROTOCOL_VERSION, TOKEN_ENV,
+    CellSize, Hello, MAX_EVENT, MAX_OPEN_LINE, Open, PIPE_ENV, PROTOCOL_VERSION, TOKEN_ENV,
     security,
 };
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -30,11 +30,26 @@ impl Responder {
         let _ = self.0.send(result);
     }
 }
+pub struct AnchorReady(pub(super) oneshot::Sender<Result<(), String>>);
+impl AnchorReady {
+    /// Whether the client stopped waiting for this request.
+    pub fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
+
+    /// Acknowledge that the owning pane has accepted the registration.
+    pub fn complete(self, result: Result<(), String>) {
+        let _ = self.0.send(result);
+    }
+}
+
 pub enum ServerEvent {
     Open {
         owner: u64,
         html: PathBuf,
-        rect: CellRect,
+        size: CellSize,
+        ticket: String,
+        ready: AnchorReady,
         reply: Responder,
     },
     Disconnected {
@@ -159,6 +174,14 @@ async fn send(reader: &mut BufReader<NamedPipeServer>, value: Value) -> Result<(
     Ok(())
 }
 
+async fn wait_for_disconnect(reader: &mut BufReader<NamedPipeServer>) -> Result<()> {
+    ensure!(
+        reader.fill_buf().await?.is_empty(),
+        "one open per connection"
+    );
+    Ok(())
+}
+
 struct Owner {
     id: u64,
     emit: Emit,
@@ -204,24 +227,36 @@ async fn request(
     let open: Open = serde_json::from_slice(&timeout(HANDSHAKE, line(io, MAX_OPEN_LINE)).await??)
         .map_err(|_| anyhow!("invalid open request"))?;
     open.validate()?;
-    let (sender, response) = oneshot::channel();
+    let ticket = security::anchor_ticket()?;
+    let (ready, registered) = oneshot::channel();
+    let (reply, response) = oneshot::channel();
     let owner = Owner { id, emit };
     (owner.emit)(ServerEvent::Open {
         owner: id,
         html: open.html,
-        rect: open.rect,
-        reply: Responder(sender),
+        size: open.size,
+        ticket: ticket.clone(),
+        ready: AnchorReady(ready),
+        reply: Responder(reply),
     });
+    let ready = tokio::select! {
+        biased;
+        disconnected = wait_for_disconnect(io) => return disconnected,
+        ready = timeout(HANDSHAKE, registered) => ready,
+    };
+    ready
+        .context("timed out preparing the inline surface")?
+        .context("surface was closed before placement")?
+        .map_err(anyhow::Error::msg)?;
+    send(io, json!({"ok":true,"ticket":ticket})).await?;
+
     tokio::select! {
         biased;
-        input = io.fill_buf() => {
-            if !input?.is_empty() { bail!("one open per connection"); }
-        }
+        disconnected = wait_for_disconnect(io) => disconnected,
         result = response => {
             let event = result.context("surface was closed")?.map_err(anyhow::Error::msg)?;
             ensure!(serde_json::to_vec(&event)?.len() <= MAX_EVENT, "page event exceeds 64 KiB");
-            send(io, json!({"ok":true,"event":event})).await?;
+            send(io, json!({"ok":true,"event":event})).await
         }
     }
-    Ok(())
 }
