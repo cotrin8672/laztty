@@ -215,6 +215,11 @@ impl SugarGrid {
     }
 
     pub(crate) fn draw(&mut self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_background(pass);
+        self.draw_text(pass, None);
+    }
+
+    pub(crate) fn draw_background(&mut self, pass: &mut wgpu::RenderPass<'_>) {
         if self.pane_mode {
             let placement = GridPlacement {
                 viewport: self.viewport,
@@ -231,19 +236,35 @@ impl SugarGrid {
                 pass.set_scissor_rect(x, y, width, height);
                 self.gpu.render_bg(pass, &self.uniforms);
             }
-            pass.set_scissor_rect(0, 0, self.viewport.0, self.viewport.1);
         } else {
+            self.set_clip(pass, None);
             self.gpu.render_bg(pass, &self.uniforms);
         }
-        self.gpu.render_text(pass, &self.uniforms);
     }
 
     pub(crate) fn draw_scrolled(&mut self, pass: &mut wgpu::RenderPass<'_>, clip: [u32; 4]) {
-        let [x, y, width, height] = clip;
-        pass.set_scissor_rect(x, y, width, height);
-        self.gpu.render_bg_over(pass, &self.uniforms);
+        self.draw_background_over(pass, Some(clip));
         self.gpu.render_text(pass, &self.uniforms);
-        pass.set_scissor_rect(0, 0, self.viewport.0, self.viewport.1);
+        self.set_clip(pass, None);
+    }
+
+    pub(crate) fn draw_background_over(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'_>,
+        clip: Option<[u32; 4]>,
+    ) {
+        self.set_clip(pass, clip);
+        self.gpu.render_bg_over(pass, &self.uniforms);
+    }
+
+    pub(crate) fn draw_text(&mut self, pass: &mut wgpu::RenderPass<'_>, clip: Option<[u32; 4]>) {
+        self.set_clip(pass, clip);
+        self.gpu.render_text(pass, &self.uniforms);
+    }
+
+    fn set_clip(&self, pass: &mut wgpu::RenderPass<'_>, clip: Option<[u32; 4]>) {
+        let [x, y, width, height] = clip.unwrap_or([0, 0, self.viewport.0, self.viewport.1]);
+        pass.set_scissor_rect(x, y, width, height);
     }
 
     fn prepare_rows(

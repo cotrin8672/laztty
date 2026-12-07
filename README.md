@@ -132,7 +132,7 @@ cargo test --locked --workspace
 | [端末描画](docs/rendering.md) | 現在の Sugarloaf 描画と過去の実機比較 |
 | [VT エンジン](docs/vt-engines.md) | Ghostty への移行と端末コアの測定 |
 | [Surface プロトコル](docs/protocol.md) | HTML の登録、APC とソケットでの配置、フォームの JSON 応答 |
-| [Kitty Graphics Protocol](docs/kitty-graphics.md) | Windows の APC 転送試験と画像描画の検証項目 |
+| [Kitty Graphics Protocol](docs/kitty-graphics.md) | ConPTY 同梱版で画像を表示する例、転送媒体、描画順と検証結果 |
 | [今後の検証項目](docs/roadmap.md) | Kitty Graphics Protocol とスクロールの時間補間 |
 
 設計の起点は [「枝分かれ · CLIとGUIの統合 envision」](https://chatgpt.com/c/6b105c0d-15c8-83ee-b045-eaf468afafd7) です。

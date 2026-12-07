@@ -211,8 +211,8 @@ impl TerminalSession {
         include_preceding: bool,
     ) -> (Frame, bool) {
         self.acknowledge_redraw();
-        let screen = self.shared.screen.lock().unwrap();
-        let mut frame = screen.frame_with_overscan(include_preceding);
+        let mut screen = self.shared.screen.lock().unwrap();
+        let mut frame = screen.frame_for_display(include_preceding);
         let is_link = screen.decorate_link(&mut frame, col, row);
         (frame, is_link)
     }

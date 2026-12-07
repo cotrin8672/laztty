@@ -76,6 +76,13 @@ impl NativeTerminal {
         self.effects().events.take()
     }
 
+    pub(in crate::ghostty) fn reset_event_pending(&self) -> bool {
+        matches!(
+            self.effects().events.borrow().last(),
+            Some(NativeEvent::ResetTitle)
+        )
+    }
+
     pub(in crate::ghostty) fn win32_input(&self) -> bool {
         self.effects().win32_input.get()
     }

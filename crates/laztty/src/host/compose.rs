@@ -1,20 +1,35 @@
+mod images;
+
 use super::Host;
 use super::multiplexer::{PaneId, PanePlacement, PaneRect};
 use super::pointer::fraction_pixels;
 use super::webview::WebViewCells;
+use images::ComposedImages;
 use laztty_core::{Cell, Cursor, Frame, Rgb};
-use laztty_render::{PaneBackground, PaneFocus, ScrolledPane};
+use laztty_render::{GridPlacement, PaneBackground, PaneFocus, ScrolledPane};
 
 pub(super) struct ComposedFrame {
     pub frame: Frame,
     pub inactive_cursors: Vec<(Cursor, Rgb)>,
     pub focus: Option<PaneFocus>,
     pub scrolled: Vec<ScrolledPane>,
+    pub images: ComposedImages,
 }
 
 impl Host {
     pub(super) fn status_line_visible(&self) -> bool {
         self.options.show_status_line || self.session.tab_count() > 1
+    }
+
+    pub(super) fn body_grid(&self, (width, height): (u32, u32)) -> GridPlacement {
+        let footer = self
+            .renderer
+            .reserved_height()
+            .saturating_sub(self.renderer.content_top());
+        GridPlacement {
+            viewport: (width, height.saturating_sub(footer)),
+            ..self.renderer.grid_placement()
+        }
     }
 
     /// Active-pane overlays are applied before stitching, so they stay inside
@@ -51,23 +66,36 @@ impl Host {
         let mut webview_cells = Vec::new();
         let mut frames = frames;
         let mut scrolled = Vec::new();
-        let cell_height = self.renderer.cell_size().1;
+        let mut images = ComposedImages::default();
+        let cell_size = self.renderer.cell_size();
+        let body = self.body_grid((self.size.0, self.size.1));
         for (placement, frame) in &mut frames {
+            let pane_images = std::mem::take(&mut frame.images);
+            let next_image_frame = frame.next_image_frame.take();
             let displacement =
                 if frame.preceding.is_some() && self.scroll_phase_enabled(placement.id) {
-                    fraction_pixels(frame.scroll_fraction, cell_height)
+                    fraction_pixels(frame.scroll_fraction, cell_size.1)
                 } else {
                     0
                 };
             let moving = (displacement != 0)
                 .then(|| scroll_pane(*placement, frame, displacement, placement.id == active_id))
                 .flatten();
+            let displacement = moving.as_ref().map_or(0, |pane| pane.offset);
             self.append_webview_cells(
                 placement.id,
                 &frame.webviews,
                 frame.inline_anchor,
-                moving.as_ref().map_or(0, |pane| pane.offset),
+                displacement,
                 &mut webview_cells,
+            );
+            images.append_pane(
+                body,
+                cell_size,
+                *placement,
+                displacement,
+                pane_images,
+                next_image_frame,
             );
             if let Some(pane) = moving {
                 scrolled.push(pane);
@@ -80,6 +108,7 @@ impl Host {
             self.options.palette.split,
         );
         composed.scrolled = scrolled;
+        composed.images = images;
         (composed, webview_cells)
     }
 
@@ -183,6 +212,7 @@ fn compose_frames(
             inactive_cursors: Vec::new(),
             focus: None,
             scrolled: Vec::new(),
+            images: ComposedImages::default(),
         };
     }
     let grid = (grid.0.max(1), grid.1.max(1));
@@ -282,6 +312,7 @@ fn compose_frames(
             backgrounds,
         }),
         scrolled: Vec::new(),
+        images: ComposedImages::default(),
     }
 }
 
@@ -389,6 +420,8 @@ mod tests {
             preceding: None,
             inline_anchor: None,
             webviews: Vec::new(),
+            images: Vec::new(),
+            next_image_frame: None,
             default_fg: white,
             default_bg: black,
             modes: Modes::default(),

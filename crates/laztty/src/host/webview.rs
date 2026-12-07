@@ -410,13 +410,7 @@ impl Host {
             let form = cells.remove(index);
             cells.push(form);
         }
-        let top = self.renderer.content_top();
-        let footer = self.renderer.reserved_height().saturating_sub(top);
-        let body = (client.0, client.1.saturating_sub(footer));
-        let body = GridPlacement {
-            viewport: body,
-            ..self.renderer.grid_placement()
-        };
+        let body = self.body_grid(client);
         let cell_size = self.renderer.cell_size();
         let placements: Vec<_> = cells
             .into_iter()

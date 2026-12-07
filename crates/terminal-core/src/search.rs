@@ -311,7 +311,7 @@ impl TerminalSession {
             screen.scroll_fraction = 0.0;
             screen.ghostty.scroll(Scroll::Delta(dest - offset));
         }
-        screen.frame()
+        screen.frame_for_display(false)
     }
 
     pub fn end_search(&self, search: HistorySearch) {

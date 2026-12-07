@@ -7,6 +7,9 @@ use super::{
 use ghostty_vt_rs_sys as vt;
 use std::ops::Range;
 
+mod kitty_guard;
+pub(super) use kitty_guard::KittyApcPrefix;
+
 pub(crate) enum SearchCapture {
     Snapshot(Snapshot),
     Rendered(TextHistory),
@@ -16,16 +19,26 @@ impl Terminal {
     pub(crate) fn search_capture(&self) -> Option<SearchCapture> {
         let scrollback = self.history_rows();
         let (cols, rows) = self.grid_size();
-        // For short histories the render projection is already cheap. Alternate
-        // screens have no scrollback and don't need to serialize the primary.
+        // The snapshot includes both screens and can serialize an unfinished
+        // Kitty transfer even at VT ground, before image memory is reported.
+        // Retain any uncertainty about partial transfers until a full reset.
         if scrollback >= u32::from(rows)
             && !self.alternate()
+            && !self.kitty_apc.may_have_partial_image()
             && self.at_ground()
             && let Some(snapshot) = Snapshot::capture(self, cols, rows, scrollback)
         {
             return Some(SearchCapture::Snapshot(snapshot));
         }
         self.text_history().map(SearchCapture::Rendered)
+    }
+
+    pub(crate) fn reset_search_capture_after_ris(&mut self) {
+        // The observer isolated RIS's final byte and collected prior events.
+        // Ghostty has destroyed both screens' graphics state at this point.
+        if self.native.reset_event_pending() {
+            self.kitty_apc = KittyApcPrefix::default();
+        }
     }
 }
 

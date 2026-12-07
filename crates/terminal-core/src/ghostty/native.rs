@@ -1,7 +1,11 @@
 mod clipboard;
 mod events;
+mod graphics_png;
 mod input;
 mod snapshot;
+
+#[cfg(test)]
+mod graphics_conformance;
 
 use super::{HISTORY_BYTES, HISTORY_LINES, check, hold::SYNCHRONIZED_OUTPUT_MODE};
 use crate::{
@@ -22,7 +26,7 @@ use std::{
 
 pub(crate) use events::NativeEvent;
 
-const KITTY_IMAGE_LIMIT_BYTES: u64 = 0;
+const KITTY_IMAGE_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Default)]
 struct Effects {
@@ -43,10 +47,12 @@ pub(super) struct NativeTerminal {
     handle: NonNull<vt::TerminalImpl>,
     effects: NonNull<Effects>,
     encoders: input::Encoders,
+    applied_cell_size: (u32, u32),
 }
 
 impl NativeTerminal {
     pub(super) fn new(size: Size) -> Result<Self> {
+        graphics_png::install()?;
         let mut handle = null_mut();
         // SAFETY: Pass a live out pointer and use Ghostty's default allocator.
         check(
@@ -58,6 +64,7 @@ impl NativeTerminal {
             handle,
             effects: NonNull::from(Box::leak(Box::new(Effects::default()))),
             encoders: input::Encoders::default(),
+            applied_cell_size: (0, 0),
         };
         terminal.install_callbacks()?;
         terminal.configure();
@@ -113,7 +120,7 @@ impl NativeTerminal {
 
     fn configure(&mut self) {
         // SAFETY: Pass uint64_t for image storage, size_t for history, and
-        // TerminalModeConfig for DEC modes. No image renderer is installed.
+        // TerminalModeConfig for DEC modes.
         unsafe {
             self.set(
                 vt::TerminalOption::KITTY_IMAGE_STORAGE_LIMIT,
@@ -204,7 +211,13 @@ impl NativeTerminal {
                 )
             },
             "resize terminal",
-        )
+        )?;
+        self.applied_cell_size = (cell_width, cell_height);
+        Ok(())
+    }
+
+    pub(super) fn cell_size_changed(&self) -> bool {
+        self.effects().cell_size.get() != self.applied_cell_size
     }
 
     pub(super) fn render_held(&self) -> bool {

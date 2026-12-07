@@ -149,7 +149,9 @@ impl RenderCell<'_> {
             }
             _ => return String::new(),
         };
-        if bytes == b" " {
+        // Kitty's virtual placement marker and combining marks are image
+        // metadata. The cell still contributes its background and selection.
+        if bytes == b" " || bytes.starts_with("\u{10eeee}".as_bytes()) {
             String::new()
         } else {
             String::from_utf8_lossy(bytes).into_owned()
@@ -245,6 +247,8 @@ impl Terminal {
             modes,
             inline_anchor: self.inline_anchor_for_frame(),
             webviews: self.placements_with_overscan(preceding),
+            images: snapshot.images(),
+            next_image_frame: None,
         })
     }
 }

@@ -303,6 +303,10 @@ impl Terminal {
             });
     }
 
+    pub(crate) fn cell_size_changed(&self) -> bool {
+        self.native.cell_size_changed()
+    }
+
     pub(crate) fn focus_bytes(&self, focused: bool) -> Result<Vec<u8>> {
         if !self.native.mode(FOCUS_REPORTING) {
             return Ok(Vec::new());

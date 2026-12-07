@@ -1,5 +1,6 @@
 use super::Screen;
 use std::ops::{Mul, RangeInclusive};
+use std::{sync::Arc, time::Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rgb {
@@ -53,6 +54,44 @@ pub struct Frame {
     pub inline_anchor: Option<crate::InlineAnchor>,
     /// Visible Orzma placements, back to front, projected against the same viewport as `cells`.
     pub webviews: Vec<crate::WebviewPlacement>,
+    /// Image placements in back-to-front order within each image layer.
+    pub images: Vec<ImagePlacement>,
+    /// When to capture another frame for an active graphics animation.
+    pub next_image_frame: Option<Instant>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Image {
+    pub id: u32,
+    /// A globally unique generation of this image's contents from Ghostty.
+    pub generation: u64,
+    pub width: u32,
+    pub height: u32,
+    /// Packed rows of straight RGBA pixels, starting at the top left.
+    pub rgba: Arc<[u8]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ImageLayer {
+    BelowBackground,
+    BelowText,
+    AboveText,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImagePlacement {
+    pub image: Image,
+    pub layer: ImageLayer,
+    pub z: i32,
+    /// Top-left cell relative to the viewport. An image may start offscreen.
+    pub col: i32,
+    pub row: i32,
+    /// X/Y offset from that cell's origin in physical pixels.
+    pub offset: [u32; 2],
+    /// Destination width and height in physical pixels.
+    pub size: [u32; 2],
+    /// Source x, y, width and height in image pixels.
+    pub source: [u32; 4],
 }
 
 #[derive(Clone, Debug)]
@@ -260,8 +299,16 @@ impl ConfiguredColors {
 }
 
 impl Screen {
+    #[cfg(test)]
     pub(crate) fn frame(&self) -> Frame {
         self.frame_with_overscan(false)
+    }
+
+    pub(crate) fn frame_for_display(&mut self, include_preceding: bool) -> Frame {
+        let next_image_frame = self.ghostty.tick_image_animation(Instant::now());
+        let mut frame = self.frame_with_overscan(include_preceding);
+        frame.next_image_frame = next_image_frame;
+        frame
     }
 
     pub(crate) fn frame_with_overscan(&self, include_preceding: bool) -> Frame {
@@ -304,6 +351,8 @@ impl Screen {
                     modes: self.ghostty.modes(),
                     inline_anchor: None,
                     webviews: Vec::new(),
+                    images: Vec::new(),
+                    next_image_frame: None,
                 }
             })
     }

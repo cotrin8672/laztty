@@ -259,7 +259,16 @@ fn split_pane_cursor_pixels() -> Result<()> {
             .as_ref()
             .unwrap()
             .create_view(&Default::default());
-        renderer.render_with_cursors(&frame, focused, &view, None, &inactive, &[])?;
+        renderer.render_with_cursors(
+            &frame,
+            focused,
+            &view,
+            None,
+            FrameOverlays {
+                inactive: &inactive,
+                ..Default::default()
+            },
+        )?;
         let pixels = crate::audit::read_pixels(&renderer)?;
         let at = |x, y| pixels[(y * width + x) as usize];
         for (x, y, color) in [
@@ -375,6 +384,8 @@ pub(super) fn fixture() -> Frame {
         modes: Modes::default(),
         inline_anchor: None,
         webviews: Vec::new(),
+        images: Vec::new(),
+        next_image_frame: None,
     }
 }
 
@@ -546,8 +557,7 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
             true,
             &foreground.create_view(&Default::default()),
             Some(&background.create_view(&Default::default())),
-            &[],
-            &[],
+            FrameOverlays::default(),
         )?;
         renderer.last_texture = Some(foreground);
         let pixels = crate::audit::read_pixels(&renderer)?;

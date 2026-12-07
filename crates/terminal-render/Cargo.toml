@@ -7,7 +7,7 @@ publish.workspace = true
 [target.'cfg(windows)'.dependencies]
 image = { version = "0.25", default-features = false }
 laztty-core = { path = "../terminal-core" }
-bytemuck = "1"
+bytemuck = { version = "1", features = ["derive"] }
 sugarloaf = { path = "../../vendor/sugarloaf-0.5.32", version = "=0.5.32", features = ["wgpu"] }
 wgpu = "=30.0.2"
 pollster = "0.4"

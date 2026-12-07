@@ -63,6 +63,7 @@ const CONFIG_DELAY: Duration = Duration::from_millis(150);
 const WEB_ASSETS_DELAY: Duration = Duration::from_millis(150);
 const DRAG_INTERVAL: Duration = Duration::from_millis(50);
 const SEARCH_DELAY: Duration = Duration::from_millis(100);
+const DEFAULT_REFRESH_RATE: u32 = 60;
 const CONFIRM_CLOSE: u32 = WM_APP + 7;
 const PANE_IPC_ENV: [&str; 4] = [PIPE_ENV, TOKEN_ENV, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV];
 
@@ -550,6 +551,7 @@ impl Host {
         let start_maximized = options.start_maximized;
         let mut host = Host {
             monitor: None,
+            refresh_rate: DEFAULT_REFRESH_RATE,
             shortcuts: Rc::new(RefCell::new(ShortcutState::new(options.keys.clone()))),
             status_line: crate::status_line::StatusLine::new(
                 &options.command[0],
@@ -586,6 +588,7 @@ impl Host {
             drag_scroll: 0,
             config_deadline: None,
             search_deadline: None,
+            image_deadline: None,
             drag_deadline: None,
             blink: Blink::default(),
             focused: false,
@@ -756,6 +759,7 @@ fn grid_for_client(w: u32, h: u32, (cw, ch): (u32, u32)) -> (u16, u16) {
 
 struct Host {
     monitor: Option<winit::monitor::MonitorHandle>,
+    refresh_rate: u32,
     shortcuts: Rc<RefCell<ShortcutState>>,
     status_line: crate::status_line::StatusLine,
     file_drag: dropped_files::FileDrag,
@@ -789,6 +793,7 @@ struct Host {
     drag_scroll: i32,
     config_deadline: Option<Instant>,
     search_deadline: Option<Instant>,
+    image_deadline: Option<Instant>,
     drag_deadline: Option<Instant>,
     blink: Blink,
     focused: bool,
@@ -907,6 +912,7 @@ impl Host {
     fn finish_pane_switch(&mut self) -> Result<()> {
         self.search = None;
         self.search_deadline = None;
+        self.image_deadline = None;
         self.copy_mode = false;
         self.copy_exit_key = None;
         self.preedit = None;
@@ -989,12 +995,7 @@ impl Host {
             self.output_proxy.clone(),
             self.notifications.clone(),
         )?;
-        session.set_output_refresh_rate(
-            self.window
-                .current_monitor()
-                .and_then(|monitor| monitor.refresh_rate_millihertz())
-                .map_or(60, |mhz| mhz.div_ceil(1000)),
-        );
+        session.set_output_refresh_rate(self.refresh_rate);
         self.prepare_pane_switch()?;
         if let Some(direction) = direction {
             self.session.split(session, cwd, program, direction);
@@ -1011,7 +1012,9 @@ impl Host {
 
     fn close_active_pane(&mut self) -> Result<()> {
         self.prepare_pane_switch()?;
-        let remaining = self.session.remove(self.session.active_id());
+        let active = self.session.active_id();
+        self.renderer.forget_pane_images(active);
+        let remaining = self.session.remove(active);
         self.prune_form_panes();
         if !remaining {
             self.exit = true;
@@ -1024,6 +1027,7 @@ impl Host {
     fn close_active_tab(&mut self) -> Result<()> {
         self.prepare_pane_switch()?;
         for id in self.session.active_tab_panes() {
+            self.renderer.forget_pane_images(id);
             if !self.session.remove(id) {
                 self.prune_form_panes();
                 self.exit = true;
@@ -1039,7 +1043,9 @@ impl Host {
         let active = self.session.active_id();
         let tabs = self.session.tab_count();
         let panes = self.session.pane_count();
-        let closed = self.session.reap_exited();
+        let closed = self
+            .session
+            .reap_exited(|id| self.renderer.forget_pane_images(id));
         self.notifications.apply_clipboard(self.hwnd);
         if closed {
             self.prune_form_panes();
@@ -1199,6 +1205,7 @@ impl Host {
             self.web_assets_deadline,
             self.form_anchor_deadline(),
             self.search_deadline,
+            self.image_deadline,
             self.drag_deadline,
             self.blink.next_deadline(),
         ]
@@ -1221,8 +1228,9 @@ impl Host {
             self.advance_form_anchor(now);
         }
         let search_due = take_due(&mut self.search_deadline, now);
+        let image_due = take_due(&mut self.image_deadline, now);
         let blink_changed = self.blink.tick(now);
-        if search_due || blink_changed {
+        if search_due || image_due || blink_changed {
             self.invalidate();
         }
         if take_due(&mut self.drag_deadline, now) && self.dragging && self.drag_scroll != 0 {
@@ -1234,6 +1242,10 @@ impl Host {
 
     fn invalidate(&self) {
         self.window.request_redraw();
+    }
+
+    fn frame_interval(&self) -> Duration {
+        Duration::from_secs_f64(1. / f64::from(self.refresh_rate))
     }
 
     fn dpi(&self) -> u32 {
@@ -1249,8 +1261,10 @@ impl Host {
             .as_ref()
             .and_then(|m| m.refresh_rate_millihertz())
             .map(|mhz| mhz.div_ceil(1000))
-            .unwrap_or(60);
+            .filter(|&hz| hz != 0)
+            .unwrap_or(DEFAULT_REFRESH_RATE);
         self.monitor = monitor;
+        self.refresh_rate = hz;
         self.session
             .for_each(|session| session.set_output_refresh_rate(hz));
     }
@@ -1341,6 +1355,7 @@ impl Host {
         self.update_socket_panes();
         if self.window.is_minimized() == Some(true) {
             self.blink.stop();
+            self.image_deadline = None;
             self.place_webview((0, 0));
             return Ok(());
         }
@@ -1379,6 +1394,7 @@ impl Host {
 
     fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
+            self.image_deadline = None;
             return Ok(());
         }
         if self.hover_cell.is_some() {
@@ -1536,12 +1552,22 @@ impl Host {
             cursor_frame.cursor_bg = color;
             cursor_frame.cursor_border = color;
         }
-        if self
-            .renderer
-            .paint_with_scroll(&frame, self.focused, &inactive_cursors, &scrolled)?
-        {
+        let presented = self.renderer.paint_with_scroll_and_images(
+            &frame,
+            self.focused,
+            &inactive_cursors,
+            &scrolled,
+            &composed.images.placements,
+        )?;
+        if presented {
             self.scroll_pending = false;
         }
+        let now = Instant::now();
+        let interval = self.frame_interval();
+        self.image_deadline = composed
+            .images
+            .next_frame
+            .map(|deadline| deadline.max(now + interval));
         self.apply_socket_focus();
         Ok(())
     }

@@ -17,7 +17,6 @@ pub(super) struct PanePlacement {
 struct Pane<S> {
     session: S,
     rect: PaneRect,
-    pty_size: (u16, u16),
     directory: PathBuf,
     program: String,
 }
@@ -56,7 +55,6 @@ impl<S> Multiplexer<S> {
             Pane {
                 session,
                 rect: PaneRect::sized(0, 0),
-                pty_size: self.size,
                 directory,
                 program,
             },
@@ -284,12 +282,9 @@ impl<S> Multiplexer<S> {
 impl Multiplexer {
     pub fn resize_all(&mut self, size: (u16, u16)) -> Result<()> {
         self.layout(size);
-        for pane in self.panes.values_mut() {
-            let size = (pane.rect.w.max(2), pane.rect.h.max(1));
-            if pane.pty_size != size {
-                pane.session.resize(size.0, size.1)?;
-                pane.pty_size = size;
-            }
+        for pane in self.panes.values() {
+            pane.session
+                .resize(pane.rect.w.max(2), pane.rect.h.max(1))?;
         }
         Ok(())
     }
@@ -338,13 +333,14 @@ impl Multiplexer {
         }
     }
 
-    pub fn reap_exited(&mut self) -> bool {
+    pub fn reap_exited(&mut self, mut before_remove: impl FnMut(PaneId)) -> bool {
         let exited: Vec<_> = self
             .panes
             .iter()
             .filter_map(|(&id, pane)| pane.session.exited().then_some(id))
             .collect();
         for id in exited {
+            before_remove(id);
             if !self.remove(id) {
                 return true;
             }

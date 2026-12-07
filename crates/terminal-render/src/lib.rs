@@ -7,6 +7,7 @@ mod background;
 mod geometry;
 mod gpu_surface;
 mod grid;
+mod images;
 #[cfg(test)]
 mod ligature_gpu;
 mod ligatures;
@@ -22,7 +23,9 @@ use background::{BackgroundStyle, WindowBackground};
 pub use geometry::GridPlacement;
 pub use gpu_surface::CompositionOverlay;
 use gpu_surface::GpuSurface;
-use laztty_core::{Cell, Cursor, Frame, Rgb};
+use images::ImageRenderer;
+pub use images::PaneImage;
+use laztty_core::{Cell, Cursor, Frame, ImageLayer, Rgb};
 use sugar_grid::{GridCursor, GridCursors, SugarGrid};
 use sugar_text::GlyphRasterizer;
 use windows::{
@@ -59,10 +62,18 @@ pub struct ScrolledPane {
     pub frame: Frame,
 }
 
+#[derive(Default)]
+struct FrameOverlays<'a> {
+    inactive: &'a [(Cursor, Rgb)],
+    scrolled: &'a [ScrolledPane],
+    images: &'a [PaneImage],
+}
+
 pub struct Renderer {
     body: SugarGrid,
     footer: Option<SugarGrid>,
     scrolled: Vec<SugarGrid>,
+    images: Option<ImageRenderer>,
     background: WindowBackground,
     surface: GpuSurface,
     glyphs: GlyphRasterizer,
@@ -122,6 +133,7 @@ impl Renderer {
             body,
             footer: None,
             scrolled: Vec::new(),
+            images: None,
             background: WindowBackground::default(),
             surface,
             glyphs,
@@ -273,9 +285,37 @@ impl Renderer {
         inactive: &[(Cursor, Rgb)],
         scrolled: &[ScrolledPane],
     ) -> Result<bool> {
+        self.paint_with_scroll_and_images(frame, focused, inactive, scrolled, &[])
+    }
+
+    /// Render graphics in each pane's native back-to-front order within each layer.
+    /// The pane clips are disjoint.
+    pub fn paint_with_scroll_and_images(
+        &mut self,
+        frame: &Frame,
+        focused: bool,
+        inactive: &[(Cursor, Rgb)],
+        scrolled: &[ScrolledPane],
+        images: &[PaneImage],
+    ) -> Result<bool> {
         self.with_device_recovery(|renderer| {
-            renderer.present_frame(frame, focused, inactive, scrolled)
+            renderer.present_frame(
+                frame,
+                focused,
+                FrameOverlays {
+                    inactive,
+                    scrolled,
+                    images,
+                },
+            )
         })
+    }
+
+    /// Release cached image textures when a pane is removed.
+    pub fn forget_pane_images(&mut self, pane_id: u64) {
+        if let Some(images) = &mut self.images {
+            images.forget_pane(pane_id);
+        }
     }
 
     fn with_device_recovery<T>(
@@ -300,6 +340,7 @@ impl Renderer {
 
     fn rebuild(&mut self) -> Result<()> {
         self.background = WindowBackground::default();
+        self.images = None;
         self.surface.rebuild()?;
         self.body = SugarGrid::new(
             &self.surface.device,
@@ -315,8 +356,7 @@ impl Renderer {
         &mut self,
         frame: &Frame,
         focused: bool,
-        inactive: &[(Cursor, Rgb)],
-        scrolled: &[ScrolledPane],
+        overlays: FrameOverlays<'_>,
     ) -> Result<bool> {
         let Some(output) = self.surface.acquire()? else {
             return Ok(false);
@@ -337,14 +377,7 @@ impl Renderer {
         let default_bg = background
             .as_ref()
             .map(|output| output.texture.create_view(&Default::default()));
-        self.render_with_cursors(
-            frame,
-            focused,
-            &target,
-            default_bg.as_ref(),
-            inactive,
-            scrolled,
-        )?;
+        self.render_with_cursors(frame, focused, &target, default_bg.as_ref(), overlays)?;
         self.surface.present(output, background)?;
         if default_bg.is_some() {
             self.background.remember(style, self.pane_focus.as_ref());
@@ -355,7 +388,7 @@ impl Renderer {
 
     #[cfg(test)]
     fn render_to(&mut self, frame: &Frame, focused: bool, view: &wgpu::TextureView) -> Result<()> {
-        self.render_with_cursors(frame, focused, view, None, &[], &[])
+        self.render_with_cursors(frame, focused, view, None, FrameOverlays::default())
     }
 
     fn background_style(&self, frame: &Frame) -> BackgroundStyle {
@@ -381,12 +414,29 @@ impl Renderer {
         focused: bool,
         view: &wgpu::TextureView,
         default_bg: Option<&wgpu::TextureView>,
-        inactive: &[(Cursor, Rgb)],
-        scrolled: &[ScrolledPane],
+        FrameOverlays {
+            inactive,
+            scrolled,
+            images,
+        }: FrameOverlays<'_>,
     ) -> Result<()> {
         let style = self.background_style(frame);
         let layered = self.surface.has_background();
-        let pane_opacity = if layered { 0. } else { self.opacity };
+        if !images.is_empty() {
+            self.images.get_or_insert_with(|| {
+                ImageRenderer::new(&self.surface.device, self.surface.format)
+            });
+        }
+        let images = self.images.as_mut().and_then(|renderer| {
+            renderer.prepare(&self.surface.device, &self.surface.queue, self.size, images);
+            renderer.has_draws().then_some(&*renderer)
+        });
+        let images_under_bg = images.is_some_and(ImageRenderer::draws_below_background);
+        let pane_opacity = if layered || images_under_bg {
+            0.
+        } else {
+            self.opacity
+        };
         let cursor = frame.cursor.as_ref().map(|cursor| GridCursor {
             cursor: *cursor,
             foreground: frame.cursor_fg,
@@ -411,7 +461,7 @@ impl Renderer {
                 }),
             },
         )?;
-        let (cw, ch) = self.cell_size();
+        let (cw, ch) = style.cell_size;
         let visible_panes = self
             .pane_focus
             .as_ref()
@@ -520,12 +570,47 @@ impl Renderer {
                 style.clear_color()
             };
             let mut pass = color_pass(&mut encoder, "terminal cells", view, clear);
-            self.body.draw(&mut pass);
-            for (grid, pane) in self.scrolled.iter_mut().zip(scrolled) {
+            let clips = scrolled.iter().map(|pane| {
                 let [x, y, cols, rows] = pane.rect;
-                let placement = style.placement.at_cell((x, y), (cw, ch));
-                if let Some(clip) = placement.clip_grid((cols, rows), (cw, ch)) {
-                    grid.draw_scrolled(&mut pass, clip);
+                style
+                    .placement
+                    .at_cell((x, y), (cw, ch))
+                    .clip_grid((cols, rows), (cw, ch))
+            });
+            if let Some(images) = images {
+                if images_under_bg {
+                    if !layered {
+                        self.background.draw(
+                            &mut pass,
+                            &self.surface,
+                            style,
+                            self.pane_focus.as_ref(),
+                        );
+                    }
+                    images.draw(&mut pass, self.size, ImageLayer::BelowBackground);
+                    self.body.draw_background_over(&mut pass, None);
+                } else {
+                    self.body.draw_background(&mut pass);
+                }
+                for (grid, clip) in self.scrolled.iter_mut().zip(clips.clone()) {
+                    if let Some(clip) = clip {
+                        grid.draw_background_over(&mut pass, Some(clip));
+                    }
+                }
+                images.draw(&mut pass, self.size, ImageLayer::BelowText);
+                self.body.draw_text(&mut pass, None);
+                for (grid, clip) in self.scrolled.iter_mut().zip(clips) {
+                    if let Some(clip) = clip {
+                        grid.draw_text(&mut pass, Some(clip));
+                    }
+                }
+                images.draw(&mut pass, self.size, ImageLayer::AboveText);
+            } else {
+                self.body.draw(&mut pass);
+                for (grid, clip) in self.scrolled.iter_mut().zip(clips) {
+                    if let Some(clip) = clip {
+                        grid.draw_scrolled(&mut pass, clip);
+                    }
                 }
             }
             if let Some(footer) = &mut self.footer {

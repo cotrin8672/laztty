@@ -3,6 +3,7 @@ mod formatter;
 mod grid;
 mod history;
 mod hold;
+mod images;
 mod inline_forms;
 mod native;
 mod pin;
@@ -52,6 +53,7 @@ pub(crate) struct Terminal {
     mouse_selection: Option<selection::MouseSelection>,
     selection_contents: Option<Vec<u8>>,
     copy: Option<copy::CopyMode>,
+    kitty_apc: search_capture::KittyApcPrefix,
     // Drop the render state and all tracked pins before their native terminal.
     native: NativeTerminal,
 }
@@ -178,6 +180,7 @@ impl Terminal {
             mouse_selection: None,
             selection_contents: None,
             copy: None,
+            kitty_apc: Default::default(),
             native: NativeTerminal::new(size)?,
         };
         terminal.set_colors(&Default::default());
@@ -208,6 +211,7 @@ impl Terminal {
         if data.is_empty() {
             return;
         }
+        self.kitty_apc.observe(data);
         let might_write_selection = self.selection_intersects_active();
         self.write_vt(data);
         self.invalidate_changed_selection(might_write_selection);

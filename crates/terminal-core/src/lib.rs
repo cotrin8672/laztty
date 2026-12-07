@@ -331,6 +331,9 @@ impl TerminalSession {
         let size = Size::new(grid.0, grid.1)?;
         let mut screen = Screen::new(size)?;
         screen.ghostty.set_cell_size(cell_size.0, cell_size.1);
+        if screen.ghostty.cell_size_changed() {
+            screen.ghostty.resize(size)?;
+        }
         let pair = native_pty_system()
             .openpty(size.pty())
             .context("open pseudoterminal")?;
@@ -464,7 +467,7 @@ impl TerminalSession {
             .screen
             .lock()
             .unwrap()
-            .frame_with_overscan(include_preceding)
+            .frame_for_display(include_preceding)
     }
 
     /// Allow the next notification even when a hidden pane wasn't drawn.
@@ -670,10 +673,15 @@ impl TerminalSession {
         let master = self.master.lock().unwrap();
         let mut screen = self.shared.screen.lock().unwrap();
         let (cols, rows) = screen.ghostty.grid_size();
-        if (cols, rows) == (size.cols, size.rows) {
+        let grid_changed = (cols, rows) != (size.cols, size.rows);
+        if !grid_changed && !screen.ghostty.cell_size_changed() {
             return Ok(());
         }
-        let pty = master.as_ref().context("terminal closed")?;
+        let pty = if grid_changed {
+            Some(master.as_ref().context("terminal closed")?)
+        } else {
+            None
+        };
         let previous = Size { cols, rows };
         screen.collect_native_events();
         let pending = screen.pty_replies.len();
@@ -685,7 +693,10 @@ impl TerminalSession {
         drop(screen);
         // ResizePseudoConsole can wait for the output pipe. Keep the parser
         // free to drain it, including while the foreground program is flooding it.
-        let resized = pty.resize(size.pty());
+        let resized = match pty {
+            Some(pty) => pty.resize(size.pty()),
+            None => Ok(()),
+        };
         if resized.is_ok() {
             replies.extend(resize_replies);
         } else {

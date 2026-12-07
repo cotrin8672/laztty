@@ -1,4 +1,5 @@
-use super::{Terminal, check, vt};
+use super::{Terminal, check, images::RenderImages, native::NativeTerminal, vt};
+use crate::ImagePlacement;
 use anyhow::Result;
 use std::{
     cell::{RefCell, RefMut},
@@ -6,7 +7,7 @@ use std::{
     slice,
 };
 
-/// Owns a render state and its two reusable native iterators.
+/// Owns a render state and its reusable native iterators.
 pub(super) struct RenderState(RefCell<Handles>);
 
 // SAFETY: The pinned Ghostty rendering API permits access from the renderer
@@ -18,11 +19,13 @@ struct Handles {
     state: vt::RenderState,
     rows: vt::RenderStateRowIterator,
     cells: vt::RenderStateRowCells,
+    images: RenderImages,
     overscan: Option<(u16, u16)>,
 }
 
 impl Drop for Handles {
     fn drop(&mut self) {
+        self.images = RenderImages::default();
         // A failed allocation leaves a null handle, which each free accepts.
         unsafe {
             vt::ghostty_render_state_row_cells_free(self.cells);
@@ -38,6 +41,7 @@ impl RenderState {
             state: null_mut(),
             rows: null_mut(),
             cells: null_mut(),
+            images: RenderImages::default(),
             overscan: None,
         };
         check(
@@ -55,11 +59,11 @@ impl RenderState {
         Ok(Self(RefCell::new(handles)))
     }
 
-    fn snapshot(
-        &self,
-        terminal: &Terminal,
+    fn snapshot<'a>(
+        &'a self,
+        terminal: &'a Terminal,
         overscan: Option<vt::RenderStateOverscan>,
-    ) -> Option<RenderSnapshot<'_>> {
+    ) -> Option<RenderSnapshot<'a>> {
         let mut handles = self.0.try_borrow_mut().ok()?;
         let requested = overscan.map(|value| (value.above, value.below));
         if handles.overscan != requested {
@@ -72,7 +76,10 @@ impl RenderState {
             })?;
             handles.overscan = requested;
         }
-        let snapshot = RenderSnapshot { handles };
+        let snapshot = RenderSnapshot {
+            handles,
+            terminal: &terminal.native,
+        };
         // SAFETY: The pane lock serializes the live terminal; the snapshot
         // holds exclusive access to the destination render state.
         success(unsafe {
@@ -93,9 +100,17 @@ impl Terminal {
 
 pub(super) struct RenderSnapshot<'a> {
     handles: RefMut<'a, Handles>,
+    terminal: &'a NativeTerminal,
 }
 
 impl RenderSnapshot<'_> {
+    pub(super) fn images(&mut self) -> Vec<ImagePlacement> {
+        let state = self.handles.state;
+        // SAFETY: This snapshot keeps the render state and its terminal live
+        // and excludes a concurrent update.
+        unsafe { self.handles.images.capture(state, self.terminal) }.unwrap_or_default()
+    }
+
     pub(super) fn overscan(&self) -> Option<vt::RenderStateOverscan> {
         let mut value = vt::RenderStateOverscan::default();
         // SAFETY: OVERSCAN writes a RenderStateOverscan to initialized storage.

@@ -11,6 +11,7 @@ ghostty-vt-rs-sys = "=0.3.1"
 linkify = "0.12"
 portable-pty = "0.9"
 percent-encoding = "2.3"
+png = "0.18"
 regex = "1"
 unicode-segmentation = "1"
 unicode-width = "0.2"
@@ -19,6 +20,7 @@ vte = "0.15"
 
 [dev-dependencies]
 serde_json = "1"
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

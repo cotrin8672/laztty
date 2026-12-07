@@ -1,6 +1,21 @@
 # Kitty Graphics Protocol の対応状況
 
-現在の laztty は Ghostty の Kitty 画像ストレージ上限を 0 に設定している。画像描画は今後の対象で、Windows での APC 転送は下記の単独試験で確認できる。[端末の初期化](../crates/terminal-core/src/ghostty/native.rs) · [アーキテクチャ](architecture.md)
+配布用 ConPTY が受け取った KGP の APC を libghostty-vt が処理し、配置を Sugarloaf と同じ wgpu 描画先に合成する。通常画面と代替画面は独立した画像ストレージを持ち、上限はそれぞれ 64 MiB。転送媒体は直接転送（`t=d`）を使う。[端末の初期化](../crates/terminal-core/src/ghostty/native.rs) · [画像の描画](../crates/terminal-render/src/images.rs)
+
+## 配布版での表示確認
+
+ConPTY 同梱の laztty で PowerShell を開き、次の行を実行する。直接転送で 2 × 2 ピクセルの RGB 画像を送り、左上が赤、右上が緑、左下が青、右下が白の 4 区画を表示する。
+
+```powershell
+$esc = [char]27
+[Console]::Write("${esc}_Ga=T,t=d,f=24,s=2,v=2,c=12,r=6,i=7501,q=2;/wAAAP8AAAD/////${esc}\")
+```
+
+同じペインで次を実行すると、この画像とその配置を削除する。
+
+```powershell
+[Console]::Write("${esc}_Ga=d,d=I,i=7501,q=2${esc}\")
+```
 
 ## Windows の転送試験
 
@@ -37,11 +52,37 @@ Copy-Item -LiteralPath $files -Destination $probe
 
 DLL の比較はテスト用の別ディレクトリで実施した。試験当時の標準構成はシステムの ConPTY を使用した。[portable-pty の Windows 実装](https://docs.rs/crate/portable-pty/0.9.0/source/src/win/psuedocon.rs)
 
-## 再開時の合格条件
+## 実装
 
-1. 配布用 ConPTY で転送試験を通し、対応するクライアントからの検出、問い合わせと応答、画像描画を実ウィンドウで照合する。
-2. 分割受信、圧縮、画像形式、直接転送とローカル転送媒体、静粛化と失敗応答、画像の寿命、容量上限、削除を検証する。
-3. セル・ピクセル寸法、切り出し、重なり順、複数配置、履歴スクロールと再折り返し、仮想配置、Unicode プレースホルダー、親子配置を確認する。
-4. アニメーションのフレーム転送・合成・再生制御をクライアントから確認する。[kitty 公式 Graphics Protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/)
+製品の転送媒体は直接転送のみ。Windows 上のネイティブ試験では、明示的に有効化したファイル転送（`t=f`）と一時ファイル転送（`t=t`）が動いた。共有メモリ（`t=s`）は固定版ライブラリで未対応。圧縮・分割転送、エラーの返答、PNG、親子配置は `cargo test --locked -p laztty-core ghostty::native::graphics --lib` で再検証できる。[プロトコル仕様](https://sw.kovidgoyal.net/kitty/graphics-protocol/)
 
-今回のプローブは転送可否を判定する。アプリケーションに画像対応を通知するのは、ホスト側で対応範囲を実装して検証してからにする。
+libghostty-vt 1.0.2 が通常配置、Unicode プレースホルダー、親子配置を描画矩形に解決する。端末コアは画面のロック中にその矩形と画素を取得する。PNG はプロセス初期化時に登録した Rust の `png` デコーダーで RGBA に展開する。保持中の配置で画像世代が同じなら画素を共有する。アニメーションは Ghostty が返す次のフレーム期限で更新する。[画像取得](../crates/terminal-core/src/ghostty/images.rs) · [PNG デコーダー](../crates/terminal-core/src/ghostty/native/graphics_png.rs) · [固定版の画像 API](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/dist/doxygen/pages/guides/images.md)
+
+ペイン内 WebView の上に端末の画像・セルを合成する。端末内の順序は下から「背景の下の画像 → 明示セル背景 → 文字の下の画像 → 文字 → 手前の画像」。画像は所属ペインでクリップし、履歴の部分行スクロールでは文字と同じピクセル量だけ移動する。削除した配置は次の描画から消える。GPU テクスチャは画面外へのスクロールやタブ切替に備えて有界キャッシュに保持し、ペインを閉じると解放する。[ペイン座標の換算](../crates/laztty/src/host/compose/images.rs) · [描画順](../crates/terminal-render/src/lib.rs)
+
+## Windows 実画面での結果
+
+2026-12-07、Windows build 26300 と ConPTY 1.25.261109001 の配布版で確認した。
+
+- 子プロセスが KGP 照会の `OK` を DA1 より先に受信した。RGB・RGBA・PNG の色と境界、画像の削除、通常画面と代替画面の独立性、分割ペインと WebView2 の重なりを画素で照合した。
+- セル高 22 px で履歴を 11 px 移動し、上端の部分表示を確認した。8 列 × 10 行のままセル寸法を 9 × 22 から 10 × 24 px に変えると、2 セル幅の画像は 18 × 22 から 20 × 24 px になった。
+- Unicode プレースホルダーと 2 段の親子配置が一緒にスクロールし、親の削除で消えた。アニメーションの自動更新と停止を確認した。
+- Windows 版 Yazi 26.9.1 が通常の `TERM=xterm-256color` で画像を検出し、日本語名の PNG をプレビューした。下キーで次の PNG に切り替わった。MIME 判定には Yazi の `YAZI_FILE_ONE` に Git for Windows の `file.exe` を指定した。
+
+## 履歴検索
+
+履歴検索は、通常・代替画面の画像バイト数と分割転送の可能性を確認する。照会だけのペインや、単発転送した画像を削除したペインは従来の高速スナップショットを使える。保存中の画素がある場合は描画 API からテキストを取得する。分割転送が始まった可能性がある場合も同じ経路を使い、端末の完全リセット（RIS）まで保つ。固定版の使用量 API に未完了の転送バッファが含まれないためである。[検索経路](../crates/terminal-core/src/ghostty/search_capture.rs)
+
+同じ日本語ログを使った Windows release ビルドで初回と 1 行追記後を別々に測定し、各試行で 9,702 件の一致を確認した。下表は OS 付属 ConPTY、KGP 入力前のペイン、変更前後を交互に 6 周測った中央値。通常ペインの初回は試行間のばらつきが大きかった。[条件と再計測手順](vt-engines.md#再計測)
+
+| ペイン | 初回（変更前 → 変更後） | 追記後（変更前 → 変更後） |
+| --- | --- | --- |
+| 通常 | 24.41 → 17.56 ms | 13.35 → 14.29 ms |
+| WebView 登録済み | 11.84 → 12.44 ms | 11.94 → 12.92 ms |
+
+配布用 ConPTY では、最終実装で 3 条件を交互に 4 周測った。各セルは初回／追記後の中央値（ms）。照会への応答と単発転送画像の削除も確認した。
+
+| ペイン | KGP 入力前 | 照会のみ | 単発転送画像を削除後 |
+| --- | --- | --- | --- |
+| 通常 | 11.49／11.88 | 12.39／12.38 | 11.48／11.35 |
+| WebView 登録済み | 14.17／12.24 | 11.74／11.94 | 11.71／11.60 |

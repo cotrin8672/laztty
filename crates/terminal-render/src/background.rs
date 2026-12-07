@@ -29,6 +29,7 @@ impl BackgroundStyle {
 #[derive(Default)]
 pub(crate) struct WindowBackground {
     last: Option<(BackgroundStyle, Option<PaneFocus>)>,
+    prepared: Option<(BackgroundStyle, PaneFocus)>,
     grid: Option<WgpuGridRenderer>,
 }
 
@@ -55,26 +56,32 @@ impl WindowBackground {
         let grid = self.grid.get_or_insert_with(|| {
             WgpuGridRenderer::new_from_device(&surface.device, &surface.queue, surface.format, 1, 1)
         });
-        grid.resize(cols.into(), rows.into());
-
-        // Sugarloaf encodes the divider in alpha 1 and regular default cells
-        // in alpha 0. It replaces both with the configured window opacity and
-        // applies the existing inactive-pane dimming only to regular cells.
-        let mut row_colors = vec![CellBg::TRANSPARENT; usize::from(cols)];
-        let cell_color = |rgb: Rgb, divider| CellBg {
-            rgba: [rgb.r, rgb.g, rgb.b, divider],
-        };
-        for row in 0..rows {
-            row_colors.fill(cell_color(style.color, 1));
-            for background in &pane.backgrounds {
-                let [left, top, width, height] = background.rect;
-                let right = left.saturating_add(width).min(cols);
-                if top <= row && row < top.saturating_add(height) && left < right {
-                    row_colors[usize::from(left)..usize::from(right)]
-                        .fill(cell_color(background.color, 0));
+        if self
+            .prepared
+            .as_ref()
+            .is_none_or(|(previous, focus)| *previous != style || focus != pane)
+        {
+            grid.resize(cols.into(), rows.into());
+            // Sugarloaf encodes the divider in alpha 1 and regular default cells
+            // in alpha 0. It replaces both with the configured window opacity and
+            // applies the existing inactive-pane dimming only to regular cells.
+            let mut row_colors = vec![CellBg::TRANSPARENT; usize::from(cols)];
+            let cell_color = |rgb: Rgb, divider| CellBg {
+                rgba: [rgb.r, rgb.g, rgb.b, divider],
+            };
+            for row in 0..rows {
+                row_colors.fill(cell_color(style.color, 1));
+                for background in &pane.backgrounds {
+                    let [left, top, width, height] = background.rect;
+                    let right = left.saturating_add(width).min(cols);
+                    if top <= row && row < top.saturating_add(height) && left < right {
+                        row_colors[usize::from(left)..usize::from(right)]
+                            .fill(cell_color(background.color, 0));
+                    }
                 }
+                grid.write_row(row.into(), &row_colors, &[]);
             }
-            grid.write_row(row.into(), &row_colors, &[]);
+            self.prepared = Some((style, pane.clone()));
         }
 
         pass.set_scissor_rect(x, y, width, height);

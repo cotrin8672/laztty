@@ -247,6 +247,7 @@ impl ControlStrings {
                         screen.scroll_fraction = 0.0;
                     }
                     if ris {
+                        screen.ghostty.reset_search_capture_after_ris();
                         screen.kitty_drop.reset_transfer();
                         KittyDrop::discard_unwritten_data(&mut screen.pty_replies);
                     }
