@@ -10,6 +10,12 @@ Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++
 
 `uv run --script tools/build_windows.py` は Release ビルドを行い、実行ファイルのアーキテクチャに合わせて Microsoft 製の `conpty.dll` と `OpenConsole.exe` をコピーする。初回は公式 NuGet の固定バージョンを取得する。以後は SHA-256 が一致するローカルキャッシュを使用する。出力先の exe はスクリプトの最終行で確認できる。別の場所に置く場合はライセンスを含む出力フォルダーごとコピーする。通常の Cargo ビルドと Windows 内蔵 ConPTY も利用できる。[Microsoft.Windows.Console.ConPTY](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
 
+## Windows CI
+
+開発時の検査と配布 ZIP の Scoop インストール試験は並行で実行する。両方が成功すると `check` が通り、リリースタグから検証済みの ZIP とマニフェストを公開できる。[Windows ワークフロー](../.github/workflows/windows.yml)
+
+Cargo の依存関係と Ghostty のリンク成果物は開発・配布ジョブごとにキャッシュする。両ジョブで共有するキャッシュは固定版の Zig ZIP と Ghostty パッケージのアーカイブで、展開前に毎回 SHA-256 を照合する。[共通の準備処理](../.github/actions/windows-build/action.yml)
+
 ## 開発時のコマンド
 
 型検査は `cargo check --locked -p laztty`、ウィンドウを起動して確認するときは `cargo run --locked -p laztty` を使う。端末の挙動だけを変更した場合は `cargo test --locked -p laztty-core` で ConPTY と VT のテストを実行できる。Nushell、Neovim、bat をインストールした環境では `cargo test --locked -p laztty-core --test conpty -- --include-ignored` でシェルへの記号入力と貼り付け、エディターでの編集・終了、実際の CLI の色出力も確認できる。

@@ -14,48 +14,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  debug:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Prepare Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
-      - name: Prepare Zig for libghostty-vt
-        shell: pwsh
-        run: |
-          $zigVersion = '0.17.1'
-          $zigArchive = "zig-x86_64-windows-$zigVersion"
-          $zigZip = Join-Path $env:RUNNER_TEMP "$zigArchive.zip"
-          $zigUrl = "https://ziglang.org/download/$zigVersion/$zigArchive.zip"
-          curl.exe --fail --silent --show-error --location --retry 3 --retry-all-errors --speed-limit 1024 --speed-time 60 --output $zigZip $zigUrl
-          if ($LASTEXITCODE -ne 0) {
-            throw "Unable to download Zig $zigVersion"
-          }
-          $zigHash = (Get-FileHash -LiteralPath $zigZip -Algorithm SHA256).Hash
-          if ($zigHash -ne 'b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e') {
-            throw "Zig $zigVersion archive SHA-256 mismatch ($zigHash)"
-          }
-          Expand-Archive -LiteralPath $zigZip -DestinationPath $env:RUNNER_TEMP
-          Join-Path $env:RUNNER_TEMP $zigArchive | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: Prepare offline Zig packages for libghostty-vt
-        shell: pwsh
-        run: |
-          $version = '1.0.2'
-          $name = "libghostty-vt-$version-deps"
-          $archive = Join-Path $env:RUNNER_TEMP "$name.tar.gz"
-          curl.exe --fail --silent --show-error --location --retry 3 --output $archive "https://release.files.ghostty.org/libghostty-vt/$version/$name.tar.gz"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne 'c56156dbea82fdf71f13bf0d704cdf4393b6a04208d7f9691e0d7f60c7f9ca4d') {
-            throw "libghostty-vt $version dependency archive SHA-256 mismatch"
-          }
-          tar.exe -xf $archive -C $env:RUNNER_TEMP
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "ZIG_LOCAL_PKG_DIR=$(Join-Path $env:RUNNER_TEMP $name)" >> $env:GITHUB_ENV
-      - uses: actions/cache@v6
         with:
-          path: ~/.cargo/registry/cache
-          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-registry-${{ runner.os }}-
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build
+        with:
+          save-downloads: 'true'
       - run: cargo +stable fmt --all --check
       - name: Check the Windows host's terminal dependencies
         shell: pwsh
@@ -72,7 +39,7 @@ jobs:
         run: |
           cargo +stable build --locked -p laztty-core --example history_probe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $probe = './target/debug/examples/history_probe.exe'
+          $probe = Join-Path $env:CARGO_TARGET_DIR 'debug/examples/history_probe.exe'
           $fixture = Join-Path $env:RUNNER_TEMP 'japanese-cjk-log-v1.vt'
           & $probe --write-fixture $fixture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -85,6 +52,14 @@ jobs:
             & $probe $mode
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+
+  distribution:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build
       - name: Build the Windows distribution
         run: python tools/build_windows.py --output-dir target/distribution
       - name: Package release and Scoop manifest
@@ -113,6 +88,19 @@ jobs:
           name: windows-x64
           path: target/package/
           if-no-files-found: error
+
+  check:
+    if: ${{ always() }}
+    needs: [debug, distribution]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both Windows jobs to pass
+        env:
+          DEBUG_RESULT: ${{ needs.debug.result }}
+          DISTRIBUTION_RESULT: ${{ needs.distribution.result }}
+        run: |
+          printf 'Windows debug: %s\nWindows distribution: %s\n' "$DEBUG_RESULT" "$DISTRIBUTION_RESULT"
+          test "$DEBUG_RESULT" = success && test "$DISTRIBUTION_RESULT" = success
 
   release:
     if: github.ref_type == 'tag' && github.event_name == 'push'
