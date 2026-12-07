@@ -12,6 +12,7 @@ mod render_state;
 mod rows;
 mod search_capture;
 mod selection;
+mod writer;
 
 pub(crate) use native::NativeEvent;
 

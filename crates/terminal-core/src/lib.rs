@@ -429,15 +429,28 @@ impl TerminalSession {
         self.shared.screen.lock().unwrap().ghostty.modes()
     }
     pub fn write(&self, bytes: &[u8]) -> Result<()> {
+        self.write_input(bytes.to_vec())
+    }
+
+    fn write_input(&self, bytes: Vec<u8>) -> Result<()> {
         if bytes.is_empty() {
             return Ok(());
         }
         self.scroll_to_bottom();
         self.shared.user_input.store(true, Ordering::Release);
         self.writer
-            .send(bytes.to_vec())
+            .send(bytes)
             .map_err(|_| anyhow!("terminal input closed"))
     }
+
+    fn encode_input(
+        &self,
+        encode: impl FnOnce(&mut ghostty::Terminal) -> Result<Vec<u8>>,
+    ) -> Result<()> {
+        let bytes = encode(&mut self.shared.screen.lock().unwrap().ghostty)?;
+        self.write_input(bytes)
+    }
+
     pub fn focus(&self, focused: bool) -> Result<()> {
         let bytes = self
             .shared
@@ -455,34 +468,18 @@ impl TerminalSession {
             .map_err(|_| anyhow!("terminal input closed"))
     }
     pub fn key(&self, key: Key, mods: Modifiers) -> Result<()> {
-        let bytes = self
-            .shared
-            .screen
-            .lock()
-            .unwrap()
-            .ghostty
-            .key_bytes(key, mods)?;
-        self.write(&bytes)
+        self.encode_input(|terminal| terminal.key_bytes(key, mods))
     }
     pub fn text(&self, text: &str) -> Result<()> {
-        let bytes = self.shared.screen.lock().unwrap().ghostty.text_bytes(text);
-        self.write(&bytes)
+        self.encode_input(|terminal| Ok(terminal.text_bytes(text)))
     }
     pub fn paste(&self, text: &str) -> Result<()> {
-        let bytes = self.shared.screen.lock().unwrap().ghostty.paste_bytes(text);
-        self.write(&bytes)
+        self.encode_input(|terminal| Ok(terminal.paste_bytes(text)))
     }
     /// Send a pointer event in cell coordinates. If the application requests
     /// pixels, use the center of the cell when its physical size is known.
     pub fn mouse(&self, event: MouseEvent, col: u16, row: u16, mods: Modifiers) -> Result<()> {
-        let bytes = self
-            .shared
-            .screen
-            .lock()
-            .unwrap()
-            .ghostty
-            .mouse_bytes(event, col, row, mods)?;
-        self.write(&bytes)
+        self.encode_input(|terminal| terminal.mouse_bytes(event, col, row, mods, None))
     }
 
     /// Send a pointer event with the exact physical position in the pane.
@@ -494,14 +491,7 @@ impl TerminalSession {
         mods: Modifiers,
         pixels: MousePixels,
     ) -> Result<()> {
-        let bytes = self.shared.screen.lock().unwrap().ghostty.mouse_bytes_at(
-            event,
-            col,
-            row,
-            mods,
-            Some(pixels),
-        )?;
-        self.write(&bytes)
+        self.encode_input(|terminal| terminal.mouse_bytes(event, col, row, mods, Some(pixels)))
     }
 
     pub fn set_cell_size(&self, width: u32, height: u32) {

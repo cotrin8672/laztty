@@ -396,16 +396,6 @@ impl Terminal {
         col: u16,
         row: u16,
         mods: Modifiers,
-    ) -> Result<Vec<u8>> {
-        self.mouse_bytes_at(event, col, row, mods, None)
-    }
-
-    pub(crate) fn mouse_bytes_at(
-        &mut self,
-        event: MouseEvent,
-        col: u16,
-        row: u16,
-        mods: Modifiers,
         pixels: Option<MousePixels>,
     ) -> Result<Vec<u8>> {
         if !self.native.mouse_reporting() {
@@ -547,38 +537,38 @@ mod tests {
         let left = MouseButton::Left;
         assert!(
             terminal
-                .mouse_bytes(MouseEvent::Press(left), 4, 2, plain)
+                .mouse_bytes(MouseEvent::Press(left), 4, 2, plain, None)
                 .unwrap()
                 .is_empty()
         );
         terminal.write(b"\x1b[?1002;1006h");
         assert_eq!(
             terminal
-                .mouse_bytes(MouseEvent::Press(left), 4, 2, plain)
+                .mouse_bytes(MouseEvent::Press(left), 4, 2, plain, None)
                 .unwrap(),
             b"\x1b[<0;5;3M"
         );
         assert_eq!(
             terminal
-                .mouse_bytes(MouseEvent::Release(left), 4, 2, plain)
+                .mouse_bytes(MouseEvent::Release(left), 4, 2, plain, None)
                 .unwrap(),
             b"\x1b[<0;5;3m"
         );
         assert!(
             terminal
-                .mouse_bytes(MouseEvent::Move(None), 4, 2, plain)
+                .mouse_bytes(MouseEvent::Move(None), 4, 2, plain, None)
                 .unwrap()
                 .is_empty()
         );
         assert_eq!(
             terminal
-                .mouse_bytes(MouseEvent::Move(Some(left)), 4, 2, plain)
+                .mouse_bytes(MouseEvent::Move(Some(left)), 4, 2, plain, None)
                 .unwrap(),
             b"\x1b[<32;5;3M"
         );
         assert_eq!(
             terminal
-                .mouse_bytes(MouseEvent::WheelDown, 4, 2, plain)
+                .mouse_bytes(MouseEvent::WheelDown, 4, 2, plain, None)
                 .unwrap(),
             b"\x1b[<65;5;3M"
         );
@@ -599,7 +589,7 @@ mod tests {
         terminal.write(b"\x1b[?1002;1006h");
         assert_eq!(
             terminal
-                .mouse_bytes_at(event, 4, 2, plain, Some(pixels))
+                .mouse_bytes(event, 4, 2, plain, Some(pixels))
                 .unwrap(),
             b"\x1b[<0;5;3M"
         );
@@ -607,15 +597,20 @@ mod tests {
         assert!(terminal.modes().mouse_reporting);
         assert_eq!(
             terminal
-                .mouse_bytes_at(event, 4, 2, plain, Some(pixels))
+                .mouse_bytes(event, 4, 2, plain, Some(pixels))
                 .unwrap(),
             b"\x1b[<0;38;41M"
         );
 
-        assert!(terminal.mouse_bytes(event, 4, 2, plain).unwrap().is_empty());
+        assert!(
+            terminal
+                .mouse_bytes(event, 4, 2, plain, None)
+                .unwrap()
+                .is_empty()
+        );
         terminal.set_cell_size(8, 16);
         assert_eq!(
-            terminal.mouse_bytes(event, 4, 2, plain).unwrap(),
+            terminal.mouse_bytes(event, 4, 2, plain, None).unwrap(),
             b"\x1b[<0;36;40M"
         );
     }

@@ -1,9 +1,6 @@
-use super::{Terminal, grid::GridSpace, selection::SelectionSnapshot};
+use super::{Terminal, grid::GridSpace, selection::SelectionSnapshot, writer::collect_bytes};
 use ghostty_vt_rs_sys as vt;
-use std::{
-    mem::MaybeUninit,
-    ptr::{NonNull, from_ref, null, null_mut},
-};
+use std::ptr::{NonNull, from_ref, null, null_mut};
 
 struct Formatter<'terminal> {
     handle: NonNull<vt::FormatterImpl>,
@@ -78,41 +75,13 @@ impl<'terminal> Formatter<'terminal> {
         }
     }
 
-    fn write_into(&self, output: &mut [MaybeUninit<u8>]) -> (vt::Result::Type, usize) {
-        let mut written = 0;
-        let buffer = if output.is_empty() {
-            null_mut()
-        } else {
-            output.as_mut_ptr().cast()
-        };
-        // SAFETY: The provided buffer is writable for its stated capacity.
-        // Passing NULL with capacity zero queries the required size.
-        let status = unsafe {
-            vt::ghostty_formatter_format_buf(
-                self.handle.as_ptr(),
-                buffer,
-                output.len(),
-                &mut written,
-            )
-        };
-        (status, written)
-    }
-
     fn bytes(&self) -> Option<Vec<u8>> {
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(256).ok()?;
-        let (mut status, mut written) = self.write_into(bytes.spare_capacity_mut());
-        if status == vt::Result::OUT_OF_SPACE && written > bytes.capacity() {
-            bytes.try_reserve_exact(written).ok()?;
-            (status, written) = self.write_into(bytes.spare_capacity_mut());
+        // SAFETY: The formatter and terminal stay live during this synchronous write.
+        unsafe {
+            collect_bytes(0, isize::MAX as usize, |writer| {
+                vt::ghostty_formatter_format(self.handle.as_ptr(), writer)
+            })
         }
-        if status != vt::Result::SUCCESS || written > bytes.capacity() {
-            return None;
-        }
-        // SAFETY: On success the formatter initialized exactly `written`
-        // bytes, and the count was checked against the buffer capacity.
-        unsafe { bytes.set_len(written) };
-        Some(bytes)
     }
 }
 
@@ -144,22 +113,23 @@ mod tests {
     use crate::{SelectionKind, Size};
 
     #[test]
-    fn formatter_retries_with_the_required_utf8_byte_length() {
-        let mut terminal = Terminal::new(Size::new(180, 3).unwrap()).unwrap();
-        let text = "é".repeat(160);
+    fn formatter_streams_a_selection_larger_than_the_native_buffer() {
+        let mut terminal = Terminal::new(Size::new(80, 30).unwrap()).unwrap();
+        let text = "é".repeat(80 * 30);
         terminal.write(text.as_bytes());
         terminal.selection_start(0, 0, false, SelectionKind::Simple);
-        terminal.selection_extend(159, 0, true);
+        terminal.selection_extend(79, 29, true);
         let selection = terminal.native_selection().unwrap();
         let formatter = Formatter::new(&terminal).unwrap();
         formatter.selection(&selection).unwrap();
 
-        for buffer in [&mut [][..], &mut [MaybeUninit::uninit(); 16][..]] {
-            assert_eq!(
-                formatter.write_into(buffer),
-                (vt::Result::OUT_OF_SPACE, text.len())
-            );
-        }
+        // SAFETY: The formatter writes synchronously through the live callback.
+        let limited = unsafe {
+            collect_bytes(0, 4096, |writer| {
+                vt::ghostty_formatter_format(formatter.handle.as_ptr(), writer)
+            })
+        };
+        assert!(limited.is_none());
         assert_eq!(formatter.bytes().as_deref(), Some(text.as_bytes()));
     }
 
@@ -172,7 +142,6 @@ mod tests {
         let selection = terminal.native_selection().unwrap();
         let formatter = Formatter::new(&terminal).unwrap();
         formatter.selection(&selection).unwrap();
-        assert_eq!(formatter.write_into(&mut []), (vt::Result::SUCCESS, 0));
         assert_eq!(formatter.bytes(), Some(Vec::new()));
 
         let other = Terminal::new(size).unwrap();
