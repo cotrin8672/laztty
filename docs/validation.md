@@ -235,6 +235,19 @@ uv run --script tools/check_colors.py
 uv run --script tools/check_ime.py
 ```
 
+### Kitty キーボード入力
+
+Windows 11 x64 build 26300 の専用 Win32 デスクトップで、SHA-256 が `ea032913` で始まる `laztty.exe` を起動した。同じディレクトリに置いた `conpty.dll` が読み込まれ、`OpenConsole.exe` が起動した。両方のファイルバージョンは `1.25.2611.09001`。
+
+子プロセスの `ReadConsoleW` で入力を採取し、Kitty のフラグを 0 → 3 → 31 → 0 と切り替えた。通常時は英字・Tab・Ctrl+C が従来どおり届き、フラグ 3 では Ctrl+I と Tab を区別できた。Ctrl+Space と Esc は 1 回の押下、2 回のリピート、1 回の解放を返した。フラグ 31 では英字の付随テキスト、Shift+A の代替キー、Tab の解放も一致した。フォーカス喪失時は押下中の英字を一度だけ解放し、復帰後に新しい押下と解放が届いた。
+
+キーとフォーカスのイベントは検証用ウィンドウに Win32 メッセージとして送った。IME の検証範囲は `WM_IME_CHAR` で送った変換済みの `日本語`。フラグ 3 では文字列、フラグ 31 ではキーコード 0 の付随テキストとして受信した。[検証コード](../tools/check_kitty_keyboard_windows.py) ・ [Kitty キーボードプロトコル](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
+
+```powershell
+uv run --script tools/build_windows.py
+uv run --script tools/check_kitty_keyboard_windows.py
+```
+
 ## 背景の透過と Acrylic
 
 赤・緑・4 px 幅の白黒の縞を描いたテストウィンドウに端末を重ね、デスクトップ合成後のピクセルを採取した。下地の縞の明暗差は 255。端末を重ねた結果は不透明で 0、通常透過（不透明度 0.35）で 166、アクティブな Acrylic（同 0.35）で 0 だった。Acrylic では下地が赤の位置と緑の位置で測定色が異なり、細かい縞はぼけていた。他のウィンドウにフォーカスすると同じ Acrylic 面を Windows が単色 RGB(62, 63, 64) で描画した。四つの状態すべてでシアンの文字は 913 ピクセル、明示的なマゼンタのセル背景は 5,377 ピクセルが元の色から各成分 ±5 以内に収まった。

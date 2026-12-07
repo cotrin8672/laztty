@@ -18,7 +18,10 @@ pub use search::{HistorySearch, MatchType};
 
 pub use frame::*;
 pub use inline_anchors::InlineAnchor;
-pub use input::{Key, Modifiers, MouseButton, MouseEvent, MousePixels};
+pub use input::{
+    Key, KeyAction, KeyDispatch, KeyModifiers, KittyKeyboardFlags, Modifiers, MouseButton,
+    MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent,
+};
 pub use selection::SelectionKind;
 pub use webview_placement::{WebviewChange, WebviewPlacement, WebviewState};
 
@@ -438,6 +441,10 @@ impl TerminalSession {
         }
         self.scroll_to_bottom();
         self.shared.user_input.store(true, Ordering::Release);
+        self.queue_input(bytes)
+    }
+
+    fn queue_input(&self, bytes: Vec<u8>) -> Result<()> {
         self.writer
             .send(bytes)
             .map_err(|_| anyhow!("terminal input closed"))
@@ -463,13 +470,51 @@ impl TerminalSession {
             return Ok(());
         }
         // Focus replies leave the user's scrollback position in place.
-        self.writer
-            .send(bytes)
-            .map_err(|_| anyhow!("terminal input closed"))
+        self.queue_input(bytes)
     }
     pub fn key(&self, key: Key, mods: Modifiers) -> Result<()> {
         self.encode_input(|terminal| terminal.key_bytes(key, mods))
     }
+
+    /// Keyboard flags for this pane's currently active screen.
+    pub fn kitty_keyboard_flags(&self) -> KittyKeyboardFlags {
+        self.shared
+            .screen
+            .lock()
+            .unwrap()
+            .ghostty
+            .kitty_keyboard_flags()
+    }
+
+    /// Send a physical event using the negotiated keyboard protocol. Pair a
+    /// release with its press by calling this on the press's terminal session.
+    pub fn physical_key(&self, event: PhysicalKeyEvent<'_>) -> Result<KeyDispatch> {
+        let encoded = self
+            .shared
+            .screen
+            .lock()
+            .unwrap()
+            .ghostty
+            .physical_key_bytes(event)?;
+        let Some((bytes, report_release)) = encoded else {
+            return Ok(KeyDispatch::Legacy);
+        };
+        if event.action == KeyAction::Release {
+            // A release after scrolling back should leave the viewport in place.
+            if !bytes.is_empty() {
+                self.queue_input(bytes)?;
+            }
+        } else {
+            self.write_input(bytes)?;
+        }
+        Ok(KeyDispatch::Handled { report_release })
+    }
+
+    /// Send committed IME text, which has no physical key identity.
+    pub fn ime_commit(&self, text: &str) -> Result<()> {
+        self.encode_input(|terminal| Ok(terminal.ime_commit_bytes(text)))
+    }
+
     pub fn text(&self, text: &str) -> Result<()> {
         self.encode_input(|terminal| Ok(terminal.text_bytes(text)))
     }

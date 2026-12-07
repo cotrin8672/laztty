@@ -1,4 +1,5 @@
 use super::{Terminal, selection::SelectionSnapshot, vt};
+use crate::KittyKeyboardFlags;
 use std::{marker::PhantomData, ptr::from_mut};
 
 struct Property<T> {
@@ -39,6 +40,8 @@ const CURSOR_X: Property<u16> = unsafe { Property::new(vt::TerminalData::CURSOR_
 const CURSOR_Y: Property<u16> = unsafe { Property::new(vt::TerminalData::CURSOR_Y) };
 const ACTIVE_SCREEN: Property<vt::TerminalScreen::Type> =
     unsafe { Property::new(vt::TerminalData::ACTIVE_SCREEN) };
+const KITTY_KEYBOARD_FLAGS: Property<vt::KittyKeyFlags> =
+    unsafe { Property::new(vt::TerminalData::KITTY_KEYBOARD_FLAGS) };
 const SCROLLBAR: Property<vt::TerminalScrollbar> =
     unsafe { Property::new(vt::TerminalData::SCROLLBAR) };
 const SELECTION: Property<vt::Selection> = unsafe { Property::new(vt::TerminalData::SELECTION) };
@@ -77,6 +80,10 @@ impl Terminal {
 
     pub(super) fn alternate(&self) -> bool {
         ACTIVE_SCREEN.required(self) == vt::TerminalScreen::ALTERNATE
+    }
+
+    pub(crate) fn kitty_keyboard_flags(&self) -> KittyKeyboardFlags {
+        KittyKeyboardFlags(KITTY_KEYBOARD_FLAGS.required(self))
     }
 
     pub(super) fn scrollbar(&self) -> vt::TerminalScrollbar {

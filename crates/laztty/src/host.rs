@@ -543,6 +543,7 @@ impl Host {
             title: String::new(),
             legacy_surrogate: None,
             pending_input: VecDeque::new(),
+            held_kitty_keys: Default::default(),
             suppressed_char_scans: [false; 256],
             preedit: None,
             clicks: Clicks::default(),
@@ -732,6 +733,7 @@ struct Host {
     title: String,
     legacy_surrogate: Option<u16>,
     pending_input: VecDeque<keyboard::PendingInput>,
+    held_kitty_keys: keyboard::HeldKeys,
     suppressed_char_scans: [bool; 256],
     preedit: Option<keyboard::Preedit>,
     clicks: Clicks,
@@ -1119,6 +1121,8 @@ impl Host {
                     self.sync_taskbar_order();
                 }
                 if !focused {
+                    self.flush_keyboard(true)?;
+                    self.release_kitty_keys()?;
                     self.shortcuts.borrow_mut().leader_deadline = None;
                     self.modifiers = Modifiers::default();
                     self.super_pressed = false;
@@ -1745,8 +1749,7 @@ impl Host {
             }
             Action::CopyOrInterrupt => {
                 if !self.copy() {
-                    self.clear_selection();
-                    self.session.write(&[3])?;
+                    self.interrupt()?;
                 }
             }
             Action::PasteFrom => {

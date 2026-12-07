@@ -1,11 +1,14 @@
+mod keyboard;
+
 use super::NativeTerminal;
 use crate::{
-    Key, Modes, Modifiers, MouseButton, MouseEvent, MousePixels,
+    KeyModifiers, Modes, Modifiers, MouseButton, MouseEvent, MousePixels,
     ghostty::{Terminal, check},
-    input::{modified_space, paste_bytes, text_bytes, win32_key},
+    input::{paste_bytes, text_bytes},
 };
 use anyhow::{Context, Result, ensure};
 use ghostty_vt_rs_sys as vt;
+use keyboard::Keyboard;
 use std::ptr::{NonNull, from_mut, from_ref, null, null_mut};
 
 const BRACKETED_PASTE: u16 = 2004;
@@ -49,110 +52,6 @@ impl<T> Drop for Handle<T> {
         // SAFETY: The handle has one owner and was created by the constructor
         // paired with this destructor.
         unsafe { (self.free)(self.raw()) };
-    }
-}
-
-struct Keyboard {
-    encoder: Handle<vt::KeyEncoderImpl>,
-    event: Handle<vt::KeyEventImpl>,
-}
-
-impl Keyboard {
-    fn new() -> Result<Self> {
-        Ok(Self {
-            encoder: Handle::new(
-                vt::ghostty_key_encoder_new,
-                vt::ghostty_key_encoder_free,
-                "create key encoder",
-            )?,
-            event: Handle::new(
-                vt::ghostty_key_event_new,
-                vt::ghostty_key_event_free,
-                "create key event",
-            )?,
-        })
-    }
-
-    fn encode(&mut self, terminal: vt::Terminal, key: Key, mut mods: Modifiers) -> Result<Vec<u8>> {
-        let (key, unshifted, text) = match key {
-            Key::Up => (vt::Key::ARROW_UP, 0, &[][..]),
-            Key::Down => (vt::Key::ARROW_DOWN, 0, &[][..]),
-            Key::Left => (vt::Key::ARROW_LEFT, 0, &[][..]),
-            Key::Right => (vt::Key::ARROW_RIGHT, 0, &[][..]),
-            Key::Home => (vt::Key::HOME, 0, &[][..]),
-            Key::End => (vt::Key::END, 0, &[][..]),
-            Key::Insert => (vt::Key::INSERT, 0, &[][..]),
-            Key::Delete => (vt::Key::DELETE, 0, &[][..]),
-            Key::PageUp => (vt::Key::PAGE_UP, 0, &[][..]),
-            Key::PageDown => (vt::Key::PAGE_DOWN, 0, &[][..]),
-            Key::Function(n @ 1..=12) => (vt::Key::F1 + u32::from(n - 1), 0, &[][..]),
-            Key::Function(_) => return Ok(Vec::new()),
-            Key::Enter => (vt::Key::ENTER, 0, &[][..]),
-            Key::Tab => (vt::Key::TAB, 0, &[][..]),
-            Key::Backspace => (vt::Key::BACKSPACE, 0, &[][..]),
-            Key::Escape => (vt::Key::ESCAPE, 0, &[][..]),
-            Key::Space => (vt::Key::SPACE, u32::from(b' '), &b" "[..]),
-            Key::ControlLetter { letter, .. } if letter.is_ascii_uppercase() => {
-                let index = usize::from(letter - b'A');
-                let letters = if mods.shift {
-                    b"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                } else {
-                    b"abcdefghijklmnopqrstuvwxyz"
-                };
-                mods.ctrl = true;
-                (
-                    vt::Key::A + index as u32,
-                    u32::from(letter.to_ascii_lowercase()),
-                    &letters[index..=index],
-                )
-            }
-            Key::ControlLetter { .. } => return Ok(Vec::new()),
-        };
-        let encoder = self.encoder.raw();
-        let event = self.event.raw();
-        // SAFETY: Both handles are owned here and the borrowed terminal is
-        // live for this call. Event text is one of the static byte literals.
-        unsafe {
-            check(
-                vt::ghostty_key_encoder_set_from_terminal(encoder, terminal),
-                "sync key modes",
-            )?;
-            check(
-                vt::ghostty_key_event_set_action(event, vt::KeyAction::PRESS),
-                "set key action",
-            )?;
-            check(vt::ghostty_key_event_set_key(event, key), "set key")?;
-            check(
-                vt::ghostty_key_event_set_mods(event, native_modifiers(mods)),
-                "set key modifiers",
-            )?;
-            check(
-                vt::ghostty_key_event_set_unshifted_codepoint(event, unshifted),
-                "set key codepoint",
-            )?;
-            check(
-                vt::ghostty_key_event_set_utf8(
-                    event,
-                    vt::String {
-                        ptr: text.as_ptr(),
-                        len: text.len(),
-                    },
-                ),
-                "set key text",
-            )?;
-        }
-        encode_bytes("encode key", |buffer, written| {
-            // SAFETY: The reusable handles are live and the buffer is writable.
-            unsafe {
-                vt::ghostty_key_encoder_encode(
-                    encoder,
-                    event,
-                    buffer.as_mut_ptr(),
-                    buffer.len(),
-                    written,
-                )
-            }
-        })
     }
 }
 
@@ -259,7 +158,7 @@ impl Mouse {
                 "set mouse button",
             )?;
             check(
-                vt::ghostty_mouse_event_set_mods(event, native_modifiers(mods)),
+                vt::ghostty_mouse_event_set_mods(event, KeyModifiers::from(mods).native()),
                 "set mouse modifiers",
             )?;
             check(
@@ -282,18 +181,12 @@ impl Mouse {
     }
 }
 
-fn native_modifiers(mods: Modifiers) -> vt::Mods {
-    (u16::from(mods.shift) * vt::MODS_SHIFT)
-        | (u16::from(mods.alt) * vt::MODS_ALT)
-        | (u16::from(mods.ctrl) * vt::MODS_CTRL)
-}
-
 fn encode_bytes(
     context: &str,
     encode: impl FnOnce(&mut [u8], &mut usize) -> vt::Result::Type,
 ) -> Result<Vec<u8>> {
-    // Both native encoders document a 128-byte buffer for normal events.
-    // These events carry no text beyond one ASCII character or key code.
+    // Focus and mouse reports contain only fixed delimiters and bounded
+    // numbers, so they fit without a buffer resize.
     let mut buffer = [0; 128];
     let mut length = 0;
     check(encode(&mut buffer, &mut length), context)?;
@@ -334,19 +227,6 @@ impl NativeTerminal {
         };
         status == vt::Result::SUCCESS && enabled
     }
-
-    fn disambiguates_keys(&self) -> bool {
-        let mut flags: vt::KittyKeyFlags = 0;
-        // SAFETY: KITTY_KEYBOARD_FLAGS writes a GhosttyKittyKeyFlags byte.
-        let status = unsafe {
-            vt::ghostty_terminal_get(
-                self.raw(),
-                vt::TerminalData::KITTY_KEYBOARD_FLAGS,
-                from_mut(&mut flags).cast(),
-            )
-        };
-        status == vt::Result::SUCCESS && flags & vt::KITTY_KEY_DISAMBIGUATE != 0
-    }
 }
 
 impl Terminal {
@@ -367,27 +247,6 @@ impl Terminal {
 
     pub(crate) fn take_events(&mut self) -> Vec<super::NativeEvent> {
         self.native.take_events()
-    }
-
-    pub(crate) fn key_bytes(&mut self, key: Key, mods: Modifiers) -> Result<Vec<u8>> {
-        let win32 = self.native.win32_input();
-        // ConPTY drops a Ctrl+Space NUL in VT input mode. Preserve the
-        // disambiguated chord for full-screen apps and console input otherwise.
-        if matches!(key, Key::Space)
-            && mods.ctrl
-            && (self.native.disambiguates_keys() || (win32 && self.alternate()))
-        {
-            return Ok(modified_space(mods));
-        }
-        if win32 {
-            return Ok(win32_key(key, mods));
-        }
-        let handle = self.native.raw();
-        let encoder = match &mut self.native.encoders.key {
-            Some(encoder) => encoder,
-            slot => slot.insert(Keyboard::new()?),
-        };
-        encoder.encode(handle, key, mods)
     }
 
     pub(crate) fn mouse_bytes(
@@ -475,7 +334,7 @@ impl Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Size;
+    use crate::{Key, Size};
 
     #[test]
     fn keys_focus_and_paste_read_ghostty_mode_state() {

@@ -604,6 +604,7 @@ impl Host {
             let keys = self.shortcuts.borrow().printable_shortcuts();
             view.set_modal_shortcuts(&keys);
             view.focus()?;
+            self.release_kitty_keys()?;
             self.set_webview_focus_target(Some(target));
             self.preedit = None;
             self.composing = false;
