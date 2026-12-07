@@ -1,0 +1,424 @@
+use super::{Host, KeyEvent, KeyEventExtModifierSupplement, NamedKey, PendingKey, WinitKey};
+use super::{KeyModifiers, Modifiers, PaneId, Result, WinitPhysicalKey};
+use laztty_core::{KeyAction, KeyDispatch, PhysicalKey, PhysicalKeyEvent};
+use std::collections::HashMap;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use winit::keyboard::KeyCode;
+
+#[derive(Default)]
+pub(in crate::host) struct HeldKeys(HashMap<WinitPhysicalKey, HeldKey>);
+
+struct HeldKey {
+    pane: PaneId,
+    key: PhysicalKey::Type,
+    unshifted: Option<char>,
+    text: Option<String>,
+    report_release: bool,
+}
+
+impl HeldKeys {
+    pub(super) fn forget(&mut self, physical: WinitPhysicalKey) {
+        self.0.remove(&physical);
+    }
+}
+
+impl Host {
+    pub(super) fn dispatch_kitty_key(
+        &mut self,
+        pending: &PendingKey,
+        event: &KeyEvent,
+        late_text: Option<&str>,
+        remapped_interrupt: bool,
+    ) -> Result<bool> {
+        let active = self.session.active_id();
+        let held = self.held_kitty_keys.0.get(&event.physical_key);
+        if event.repeat && held.is_none() {
+            // A key held across a focus or mode change may have been used by
+            // a shortcut, a modal UI, or the legacy input path.
+            return Ok(!self.session.kitty_keyboard_flags().is_empty());
+        }
+        let pane = held.map_or(active, |held| held.pane);
+        let Some(session) = self.session.session(pane) else {
+            return Ok(true);
+        };
+        let action = if event.repeat {
+            KeyAction::Repeat
+        } else {
+            KeyAction::Press
+        };
+        let modifiers = filter_alt_graph(pending.physical_mods, pending.mods);
+        let mut key = if remapped_interrupt {
+            PhysicalKeyEvent {
+                key: PhysicalKey::C,
+                action,
+                modifiers: KeyModifiers {
+                    ctrl: true,
+                    caps_lock: modifiers.caps_lock,
+                    num_lock: modifiers.num_lock,
+                    ..Default::default()
+                },
+                consumed_modifiers: KeyModifiers::default(),
+                unshifted: Some('c'),
+                text: None,
+                composing: false,
+            }
+        } else {
+            let text = key_text(event, late_text);
+            PhysicalKeyEvent {
+                key: physical_key(event.physical_key, &event.logical_key),
+                action,
+                modifiers,
+                consumed_modifiers: KeyModifiers {
+                    shift: modifiers.shift && text.is_some(),
+                    ..Default::default()
+                },
+                unshifted: event
+                    .key_without_modifiers()
+                    .to_text()
+                    .and_then(single_printable),
+                text,
+                composing: pending.composing || matches!(event.logical_key, WinitKey::Dead(_)),
+            }
+        };
+        if let Some(held) = held {
+            key.key = held.key;
+            key.unshifted = held.unshifted;
+        }
+        let KeyDispatch::Handled { report_release } = session.physical_key(key)? else {
+            return Ok(pane != active);
+        };
+        for _ in 1..pending.repeats {
+            key.action = KeyAction::Repeat;
+            session.physical_key(key)?;
+        }
+        if !event.repeat {
+            self.held_kitty_keys.0.insert(
+                event.physical_key,
+                HeldKey {
+                    pane,
+                    key: key.key,
+                    unshifted: key.unshifted,
+                    text: key.text.filter(|_| report_release).map(str::to_owned),
+                    report_release,
+                },
+            );
+        }
+        if !key.composing && !is_modifier(key.key) {
+            if pane == active {
+                self.clear_selection();
+            } else {
+                session.clear_selection();
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) fn release_kitty_key(
+        &mut self,
+        physical: WinitPhysicalKey,
+        modifiers: KeyModifiers,
+    ) -> Result<()> {
+        if let Some(held) = self.held_kitty_keys.0.remove(&physical) {
+            self.send_kitty_release(held, modifiers)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::host) fn release_kitty_keys(&mut self) -> Result<()> {
+        let held = std::mem::take(&mut self.held_kitty_keys.0);
+        if !held.is_empty() {
+            let locks = key_modifiers();
+            let modifiers = KeyModifiers {
+                caps_lock: locks.caps_lock,
+                num_lock: locks.num_lock,
+                ..Default::default()
+            };
+            for key in held.into_values() {
+                self.send_kitty_release(key, modifiers)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn send_kitty_release(&self, held: HeldKey, modifiers: KeyModifiers) -> Result<()> {
+        if held.report_release
+            && let Some(session) = self.session.session(held.pane)
+        {
+            session.physical_key(PhysicalKeyEvent {
+                key: held.key,
+                action: KeyAction::Release,
+                modifiers,
+                consumed_modifiers: KeyModifiers::default(),
+                unshifted: held.unshifted,
+                text: held.text.as_deref(),
+                composing: false,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn key_modifiers() -> KeyModifiers {
+    // Winit's Windows modifier event omits lock states and modifier sides.
+    let mut state = [0; 256];
+    unsafe { GetKeyboardState(state.as_mut_ptr()) };
+    let pressed = |key| state[usize::from(key)] & 0x80 != 0;
+    let locked = |key| state[usize::from(key)] & 1 != 0;
+    KeyModifiers {
+        shift: pressed(VK_SHIFT),
+        alt: pressed(VK_MENU),
+        ctrl: pressed(VK_CONTROL),
+        super_key: pressed(VK_LWIN) || pressed(VK_RWIN),
+        caps_lock: locked(VK_CAPITAL),
+        num_lock: locked(VK_NUMLOCK),
+        right_shift: pressed(VK_RSHIFT),
+        right_alt: pressed(VK_RMENU),
+        right_ctrl: pressed(VK_RCONTROL),
+        right_super: pressed(VK_RWIN),
+    }
+}
+
+pub(super) fn filter_alt_graph(mut native: KeyModifiers, winit: Modifiers) -> KeyModifiers {
+    // Windows represents AltGr as Ctrl+Alt. Winit filters that pair using
+    // its layout data before it reports aggregate modifier state.
+    if native.right_alt && !winit.ctrl && !winit.alt {
+        native.ctrl = false;
+        native.alt = false;
+        native.right_ctrl = false;
+        native.right_alt = false;
+    }
+    native
+}
+
+fn key_text<'a>(event: &'a KeyEvent, late_text: Option<&'a str>) -> Option<&'a str> {
+    // A late CHAR belongs to this scan even if winit attached another
+    // scan's text to the key event. Controls are encoded from key and mods.
+    let printable = |text: &&str| !text.is_empty() && !text.chars().any(char::is_control);
+    if let Some(text) = late_text {
+        return Some(text).filter(printable);
+    }
+    event.text.as_deref().filter(printable).or_else(|| {
+        if let WinitKey::Character(text) = &event.logical_key {
+            Some(text.as_str()).filter(printable)
+        } else {
+            None
+        }
+    })
+}
+
+fn single_printable(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    let character = chars.next()?;
+    (chars.next().is_none() && !character.is_control()).then_some(character)
+}
+
+fn is_modifier(key: PhysicalKey::Type) -> bool {
+    matches!(
+        key,
+        PhysicalKey::ALT_LEFT
+            | PhysicalKey::ALT_RIGHT
+            | PhysicalKey::CONTROL_LEFT
+            | PhysicalKey::CONTROL_RIGHT
+            | PhysicalKey::SHIFT_LEFT
+            | PhysicalKey::SHIFT_RIGHT
+            | PhysicalKey::META_LEFT
+            | PhysicalKey::META_RIGHT
+            | PhysicalKey::CAPS_LOCK
+            | PhysicalKey::NUM_LOCK
+            | PhysicalKey::SCROLL_LOCK
+            | PhysicalKey::FN
+            | PhysicalKey::FN_LOCK
+    )
+}
+
+fn physical_key(physical: WinitPhysicalKey, logical: &WinitKey) -> PhysicalKey::Type {
+    use KeyCode::*;
+
+    let WinitPhysicalKey::Code(code) = physical else {
+        return PhysicalKey::UNIDENTIFIED;
+    };
+    // The keypad aliases keep their own protocol codes when NumLock is off.
+    if let WinitKey::Named(named) = logical {
+        match (code, named) {
+            (Numpad0, NamedKey::Insert) => return PhysicalKey::NUMPAD_INSERT,
+            (Numpad1, NamedKey::End) => return PhysicalKey::NUMPAD_END,
+            (Numpad2, NamedKey::ArrowDown) => return PhysicalKey::NUMPAD_DOWN,
+            (Numpad3, NamedKey::PageDown) => return PhysicalKey::NUMPAD_PAGE_DOWN,
+            (Numpad4, NamedKey::ArrowLeft) => return PhysicalKey::NUMPAD_LEFT,
+            (Numpad5, NamedKey::Clear) => return PhysicalKey::NUMPAD_BEGIN,
+            (Numpad6, NamedKey::ArrowRight) => return PhysicalKey::NUMPAD_RIGHT,
+            (Numpad7, NamedKey::Home) => return PhysicalKey::NUMPAD_HOME,
+            (Numpad8, NamedKey::ArrowUp) => return PhysicalKey::NUMPAD_UP,
+            (Numpad9, NamedKey::PageUp) => return PhysicalKey::NUMPAD_PAGE_UP,
+            (NumpadDecimal, NamedKey::Delete) => return PhysicalKey::NUMPAD_DELETE,
+            _ => (),
+        }
+    }
+    // Both libraries use the W3C physical key names and independent enum values.
+    match code {
+        Backquote => PhysicalKey::BACKQUOTE,
+        Backslash => PhysicalKey::BACKSLASH,
+        BracketLeft => PhysicalKey::BRACKET_LEFT,
+        BracketRight => PhysicalKey::BRACKET_RIGHT,
+        Comma => PhysicalKey::COMMA,
+        Digit0 => PhysicalKey::DIGIT_0,
+        Digit1 => PhysicalKey::DIGIT_1,
+        Digit2 => PhysicalKey::DIGIT_2,
+        Digit3 => PhysicalKey::DIGIT_3,
+        Digit4 => PhysicalKey::DIGIT_4,
+        Digit5 => PhysicalKey::DIGIT_5,
+        Digit6 => PhysicalKey::DIGIT_6,
+        Digit7 => PhysicalKey::DIGIT_7,
+        Digit8 => PhysicalKey::DIGIT_8,
+        Digit9 => PhysicalKey::DIGIT_9,
+        Equal => PhysicalKey::EQUAL,
+        IntlBackslash => PhysicalKey::INTL_BACKSLASH,
+        IntlRo => PhysicalKey::INTL_RO,
+        IntlYen => PhysicalKey::INTL_YEN,
+        KeyA => PhysicalKey::A,
+        KeyB => PhysicalKey::B,
+        KeyC => PhysicalKey::C,
+        KeyD => PhysicalKey::D,
+        KeyE => PhysicalKey::E,
+        KeyF => PhysicalKey::F,
+        KeyG => PhysicalKey::G,
+        KeyH => PhysicalKey::H,
+        KeyI => PhysicalKey::I,
+        KeyJ => PhysicalKey::J,
+        KeyK => PhysicalKey::K,
+        KeyL => PhysicalKey::L,
+        KeyM => PhysicalKey::M,
+        KeyN => PhysicalKey::N,
+        KeyO => PhysicalKey::O,
+        KeyP => PhysicalKey::P,
+        KeyQ => PhysicalKey::Q,
+        KeyR => PhysicalKey::R,
+        KeyS => PhysicalKey::S,
+        KeyT => PhysicalKey::T,
+        KeyU => PhysicalKey::U,
+        KeyV => PhysicalKey::V,
+        KeyW => PhysicalKey::W,
+        KeyX => PhysicalKey::X,
+        KeyY => PhysicalKey::Y,
+        KeyZ => PhysicalKey::Z,
+        Minus => PhysicalKey::MINUS,
+        Period => PhysicalKey::PERIOD,
+        Quote => PhysicalKey::QUOTE,
+        Semicolon => PhysicalKey::SEMICOLON,
+        Slash => PhysicalKey::SLASH,
+        AltLeft => PhysicalKey::ALT_LEFT,
+        AltRight => PhysicalKey::ALT_RIGHT,
+        Backspace => PhysicalKey::BACKSPACE,
+        CapsLock => PhysicalKey::CAPS_LOCK,
+        ContextMenu => PhysicalKey::CONTEXT_MENU,
+        ControlLeft => PhysicalKey::CONTROL_LEFT,
+        ControlRight => PhysicalKey::CONTROL_RIGHT,
+        Enter => PhysicalKey::ENTER,
+        SuperLeft => PhysicalKey::META_LEFT,
+        SuperRight => PhysicalKey::META_RIGHT,
+        ShiftLeft => PhysicalKey::SHIFT_LEFT,
+        ShiftRight => PhysicalKey::SHIFT_RIGHT,
+        Space => PhysicalKey::SPACE,
+        Tab => PhysicalKey::TAB,
+        Convert => PhysicalKey::CONVERT,
+        KanaMode => PhysicalKey::KANA_MODE,
+        NonConvert => PhysicalKey::NON_CONVERT,
+        Delete => PhysicalKey::DELETE,
+        End => PhysicalKey::END,
+        Help => PhysicalKey::HELP,
+        Home => PhysicalKey::HOME,
+        Insert => PhysicalKey::INSERT,
+        PageDown => PhysicalKey::PAGE_DOWN,
+        PageUp => PhysicalKey::PAGE_UP,
+        ArrowDown => PhysicalKey::ARROW_DOWN,
+        ArrowLeft => PhysicalKey::ARROW_LEFT,
+        ArrowRight => PhysicalKey::ARROW_RIGHT,
+        ArrowUp => PhysicalKey::ARROW_UP,
+        NumLock => PhysicalKey::NUM_LOCK,
+        Numpad0 => PhysicalKey::NUMPAD_0,
+        Numpad1 => PhysicalKey::NUMPAD_1,
+        Numpad2 => PhysicalKey::NUMPAD_2,
+        Numpad3 => PhysicalKey::NUMPAD_3,
+        Numpad4 => PhysicalKey::NUMPAD_4,
+        Numpad5 => PhysicalKey::NUMPAD_5,
+        Numpad6 => PhysicalKey::NUMPAD_6,
+        Numpad7 => PhysicalKey::NUMPAD_7,
+        Numpad8 => PhysicalKey::NUMPAD_8,
+        Numpad9 => PhysicalKey::NUMPAD_9,
+        NumpadAdd => PhysicalKey::NUMPAD_ADD,
+        NumpadBackspace => PhysicalKey::NUMPAD_BACKSPACE,
+        NumpadClear => PhysicalKey::NUMPAD_CLEAR,
+        NumpadClearEntry => PhysicalKey::NUMPAD_CLEAR_ENTRY,
+        NumpadComma => PhysicalKey::NUMPAD_SEPARATOR,
+        NumpadDecimal => PhysicalKey::NUMPAD_DECIMAL,
+        NumpadDivide => PhysicalKey::NUMPAD_DIVIDE,
+        NumpadEnter => PhysicalKey::NUMPAD_ENTER,
+        NumpadEqual => PhysicalKey::NUMPAD_EQUAL,
+        NumpadMemoryAdd => PhysicalKey::NUMPAD_MEMORY_ADD,
+        NumpadMemoryClear => PhysicalKey::NUMPAD_MEMORY_CLEAR,
+        NumpadMemoryRecall => PhysicalKey::NUMPAD_MEMORY_RECALL,
+        NumpadMemoryStore => PhysicalKey::NUMPAD_MEMORY_STORE,
+        NumpadMemorySubtract => PhysicalKey::NUMPAD_MEMORY_SUBTRACT,
+        NumpadMultiply => PhysicalKey::NUMPAD_MULTIPLY,
+        NumpadParenLeft => PhysicalKey::NUMPAD_PAREN_LEFT,
+        NumpadParenRight => PhysicalKey::NUMPAD_PAREN_RIGHT,
+        NumpadSubtract => PhysicalKey::NUMPAD_SUBTRACT,
+        Escape => PhysicalKey::ESCAPE,
+        F1 => PhysicalKey::F1,
+        F2 => PhysicalKey::F2,
+        F3 => PhysicalKey::F3,
+        F4 => PhysicalKey::F4,
+        F5 => PhysicalKey::F5,
+        F6 => PhysicalKey::F6,
+        F7 => PhysicalKey::F7,
+        F8 => PhysicalKey::F8,
+        F9 => PhysicalKey::F9,
+        F10 => PhysicalKey::F10,
+        F11 => PhysicalKey::F11,
+        F12 => PhysicalKey::F12,
+        F13 => PhysicalKey::F13,
+        F14 => PhysicalKey::F14,
+        F15 => PhysicalKey::F15,
+        F16 => PhysicalKey::F16,
+        F17 => PhysicalKey::F17,
+        F18 => PhysicalKey::F18,
+        F19 => PhysicalKey::F19,
+        F20 => PhysicalKey::F20,
+        F21 => PhysicalKey::F21,
+        F22 => PhysicalKey::F22,
+        F23 => PhysicalKey::F23,
+        F24 => PhysicalKey::F24,
+        F25 => PhysicalKey::F25,
+        Fn => PhysicalKey::FN,
+        FnLock => PhysicalKey::FN_LOCK,
+        PrintScreen => PhysicalKey::PRINT_SCREEN,
+        ScrollLock => PhysicalKey::SCROLL_LOCK,
+        Pause => PhysicalKey::PAUSE,
+        BrowserBack => PhysicalKey::BROWSER_BACK,
+        BrowserFavorites => PhysicalKey::BROWSER_FAVORITES,
+        BrowserForward => PhysicalKey::BROWSER_FORWARD,
+        BrowserHome => PhysicalKey::BROWSER_HOME,
+        BrowserRefresh => PhysicalKey::BROWSER_REFRESH,
+        BrowserSearch => PhysicalKey::BROWSER_SEARCH,
+        BrowserStop => PhysicalKey::BROWSER_STOP,
+        Eject => PhysicalKey::EJECT,
+        LaunchApp1 => PhysicalKey::LAUNCH_APP_1,
+        LaunchApp2 => PhysicalKey::LAUNCH_APP_2,
+        LaunchMail => PhysicalKey::LAUNCH_MAIL,
+        MediaPlayPause => PhysicalKey::MEDIA_PLAY_PAUSE,
+        MediaSelect => PhysicalKey::MEDIA_SELECT,
+        MediaStop => PhysicalKey::MEDIA_STOP,
+        MediaTrackNext => PhysicalKey::MEDIA_TRACK_NEXT,
+        MediaTrackPrevious => PhysicalKey::MEDIA_TRACK_PREVIOUS,
+        Power => PhysicalKey::POWER,
+        Sleep => PhysicalKey::SLEEP,
+        AudioVolumeDown => PhysicalKey::AUDIO_VOLUME_DOWN,
+        AudioVolumeMute => PhysicalKey::AUDIO_VOLUME_MUTE,
+        AudioVolumeUp => PhysicalKey::AUDIO_VOLUME_UP,
+        WakeUp => PhysicalKey::WAKE_UP,
+        Copy => PhysicalKey::COPY,
+        Cut => PhysicalKey::CUT,
+        Paste => PhysicalKey::PASTE,
+        _ => PhysicalKey::UNIDENTIFIED,
+    }
+}

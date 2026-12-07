@@ -1,12 +1,19 @@
+mod images;
+
 use super::Host;
 use super::multiplexer::{PaneId, PanePlacement, PaneRect};
+use super::pointer::fraction_pixels;
+use super::webview::WebViewCells;
+use images::ComposedImages;
 use laztty_core::{Cell, Cursor, Frame, Rgb};
-use laztty_render::PaneFocus;
+use laztty_render::{GridPlacement, PaneBackground, PaneFocus, ScrolledPane};
 
 pub(super) struct ComposedFrame {
     pub frame: Frame,
     pub inactive_cursors: Vec<(Cursor, Rgb)>,
     pub focus: Option<PaneFocus>,
+    pub scrolled: Vec<ScrolledPane>,
+    pub images: ComposedImages,
 }
 
 impl Host {
@@ -14,47 +21,172 @@ impl Host {
         self.options.show_status_line || self.session.tab_count() > 1
     }
 
+    pub(super) fn body_grid(&self, (width, height): (u32, u32)) -> GridPlacement {
+        let footer = self
+            .renderer
+            .reserved_height()
+            .saturating_sub(self.renderer.content_top());
+        GridPlacement {
+            viewport: (width, height.saturating_sub(footer)),
+            ..self.renderer.grid_placement()
+        }
+    }
+
     /// Active-pane overlays are applied before stitching, so they stay inside
     /// that pane. Cursor and IME positions leave this method in window cells.
-    pub(super) fn compose_panes(&self, active: Frame) -> ComposedFrame {
+    pub(super) fn compose_panes(&self, active: Frame) -> (ComposedFrame, Vec<WebViewCells>) {
         let placements = self.session.visible();
         let active_id = self.session.active_id();
         let mut active = Some(active);
-        let frames = placements
+        let frames: Vec<_> = placements
             .into_iter()
             .filter_map(|placement| {
                 let frame = if placement.id == active_id {
                     active.take()?
                 } else {
                     let session = self.session.session(placement.id)?;
+                    let overscan = self.scroll_phase_enabled(placement.id);
                     let mut frame = if self.hover_pane == Some(placement.id)
                         && let Some((col, row)) = self.hover_cell
                         && !self.dragging
                         && self.app_button.is_none()
                     {
-                        session.snapshot_at_pointer(col, row).0
+                        session
+                            .snapshot_at_pointer_with_overscan(col, row, overscan)
+                            .0
                     } else {
-                        session.snapshot()
+                        session.frame_with_overscan(overscan)
                     };
-                    for range in &frame.selection {
-                        for cell in &mut frame.cells[range.clone()] {
-                            std::mem::swap(&mut cell.fg, &mut cell.bg);
-                            cell.fg = self.options.palette.selection_fg.unwrap_or(cell.fg);
-                            cell.bg = self.options.palette.selection_bg.unwrap_or(cell.bg);
-                            cell.default_background = false;
-                        }
-                    }
+                    self.color_frame_selection(&mut frame);
                     frame
                 };
                 Some((placement, frame))
             })
             .collect();
-        compose_frames(
+        let mut webview_cells = Vec::new();
+        let mut frames = frames;
+        let mut scrolled = Vec::new();
+        let mut images = ComposedImages::default();
+        let cell_size = self.renderer.cell_size();
+        let body = self.body_grid((self.size.0, self.size.1));
+        for (placement, frame) in &mut frames {
+            let pane_images = std::mem::take(&mut frame.images);
+            let next_image_frame = frame.next_image_frame.take();
+            let displacement =
+                if frame.preceding.is_some() && self.scroll_phase_enabled(placement.id) {
+                    fraction_pixels(frame.scroll_fraction, cell_size.1)
+                } else {
+                    0
+                };
+            let moving = (displacement != 0)
+                .then(|| scroll_pane(*placement, frame, displacement, placement.id == active_id))
+                .flatten();
+            let displacement = moving.as_ref().map_or(0, |pane| pane.offset);
+            self.append_webview_cells(
+                placement.id,
+                &frame.webviews,
+                frame.inline_anchor,
+                displacement,
+                &mut webview_cells,
+            );
+            images.append_pane(
+                body,
+                cell_size,
+                *placement,
+                displacement,
+                pane_images,
+                next_image_frame,
+            );
+            if let Some(pane) = moving {
+                scrolled.push(pane);
+            }
+        }
+        let mut composed = compose_frames(
             self.grid_cells,
             active_id,
             frames,
             self.options.palette.split,
-        )
+        );
+        composed.scrolled = scrolled;
+        composed.images = images;
+        (composed, webview_cells)
+    }
+
+    pub(super) fn color_frame_selection(&self, frame: &mut Frame) {
+        let palette = &self.options.palette;
+        let color = |cells: &mut [Cell], selection: &[std::ops::RangeInclusive<usize>]| {
+            for range in selection {
+                for cell in &mut cells[range.clone()] {
+                    std::mem::swap(&mut cell.fg, &mut cell.bg);
+                    cell.fg = palette.selection_fg.unwrap_or(cell.fg);
+                    cell.bg = palette.selection_bg.unwrap_or(cell.bg);
+                    cell.default_background = false;
+                }
+            }
+        };
+        color(&mut frame.cells, &frame.selection);
+        if let Some(preceding) = &mut frame.preceding {
+            color(&mut preceding.cells, &preceding.selection);
+        }
+    }
+}
+
+fn scroll_pane(
+    pane: PanePlacement,
+    frame: &mut Frame,
+    offset: u32,
+    active: bool,
+) -> Option<ScrolledPane> {
+    let rows = frame.rows.checked_add(1)?;
+    let preceding = frame.preceding.take()?;
+    let cols = usize::from(frame.cols);
+    if preceding.cells.len() != cols {
+        return None;
+    }
+    let mut cells = preceding.cells;
+    let normal_cells = std::mem::take(&mut frame.cells);
+    let count = normal_cells.len();
+    cells.extend(normal_cells);
+    let mut selection = preceding.selection;
+    selection.extend(
+        frame
+            .selection
+            .drain(..)
+            .map(|range| *range.start() + cols..=*range.end() + cols),
+    );
+    let moving = Frame {
+        cells,
+        rows,
+        selection,
+        cursor: frame.cursor.take().map(|mut cursor| {
+            cursor.row += 1;
+            cursor
+        }),
+        input_position: frame.input_position.map(|(col, row)| (col, row + 1)),
+        ..frame.clone()
+    };
+    // Keep the pane's stationary default background in the main grid.
+    frame.cells = vec![blank_cell(frame.default_fg, frame.default_bg); count];
+    Some(ScrolledPane {
+        rect: [pane.rect.x, pane.rect.y, pane.rect.w, pane.rect.h],
+        offset,
+        active,
+        frame: moving,
+    })
+}
+
+fn blank_cell(fg: Rgb, bg: Rgb) -> Cell {
+    Cell {
+        text: String::new(),
+        fg,
+        bg,
+        default_background: true,
+        bold: false,
+        italic: false,
+        underline: None,
+        strikeout: false,
+        wide: false,
+        wide_spacer: false,
     }
 }
 
@@ -79,21 +211,12 @@ fn compose_frames(
             frame: output,
             inactive_cursors: Vec::new(),
             focus: None,
+            scrolled: Vec::new(),
+            images: ComposedImages::default(),
         };
     }
     let grid = (grid.0.max(1), grid.1.max(1));
-    let blank = Cell {
-        text: String::new(),
-        fg: output.default_fg,
-        bg: output.default_bg,
-        default_background: true,
-        bold: false,
-        italic: false,
-        underline: None,
-        strikeout: false,
-        wide: false,
-        wide_spacer: false,
-    };
+    let blank = blank_cell(output.default_fg, output.default_bg);
     let original_size = (output.cols, output.rows);
     let original_cells = std::mem::replace(
         &mut output.cells,
@@ -117,8 +240,24 @@ fn compose_frames(
         &original_selection,
         placement.rect,
     );
+    let active = [
+        placement.rect.x,
+        placement.rect.y,
+        placement.rect.w,
+        placement.rect.h,
+    ];
+    let mut backgrounds = Vec::with_capacity(frames.len() + 1);
+    backgrounds.push(PaneBackground {
+        rect: active,
+        color: output.default_bg,
+    });
     let mut inactive = Vec::new();
     for (placement, frame) in frames {
+        let PaneRect { x, y, w, h } = placement.rect;
+        backgrounds.push(PaneBackground {
+            rect: [x, y, w, h],
+            color: frame.default_bg,
+        });
         blit(
             &mut output,
             &mut occupied,
@@ -168,14 +307,12 @@ fn compose_frames(
         frame: output,
         inactive_cursors: inactive,
         focus: Some(PaneFocus {
-            active: [
-                placement.rect.x,
-                placement.rect.y,
-                placement.rect.w,
-                placement.rect.h,
-            ],
+            active,
             dividers,
+            backgrounds,
         }),
+        scrolled: Vec::new(),
+        images: ComposedImages::default(),
     }
 }
 
@@ -279,6 +416,12 @@ mod tests {
             title: text.into(),
             directory: None,
             scroll_offset: 0,
+            scroll_fraction: 0.,
+            preceding: None,
+            inline_anchor: None,
+            webviews: Vec::new(),
+            images: Vec::new(),
+            next_image_frame: None,
             default_fg: white,
             default_bg: black,
             modes: Modes::default(),

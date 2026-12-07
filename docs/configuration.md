@@ -26,7 +26,7 @@ keymap.set('<C-S-t>', action.SpawnTab())
 
 設定は `import './keys.ts'` のようにローカルファイルへ分割できます。拡張子 `.ts` を含む相対パスで、設定ディレクトリ内のファイルを指定します。相対パスの基準はインポートを書いたファイルの場所です。`laztty.configDir` はメインの設定ファイルの親ディレクトリです。分割した設定を `tsc` で型検査する場合は `--noEmit --allowImportingTsExtensions` を指定できます。
 
-現在の `opt.show_status_line` と `opt.status_line` は、組み込みステータスバーの表示と見た目を設定します。カスタムタブバーはビルド済みの HTML を設定で指定して WebView2 で表示する設計です。[カスタムタブバーの設定案](architecture.md#カスタムタブバーの設定案)
+`opt.show_status_line` と `opt.status_line` は、組み込みステータスバーの表示と見た目を設定します。
 
 | フィールド | 値と挙動 |
 | --- | --- |
@@ -43,6 +43,7 @@ keymap.set('<C-S-t>', action.SpawnTab())
 | `start_maximized` | true で起動時に最大化。同梱プロファイルで有効。 |
 | `show_status_line` | 下端にモード、作業フォルダー、プロセスアイコン、接続先などを表示する。同梱プロファイルは有効、未指定は無効。設定を保存すると同じシェルで表示と行数が切り替わる。 |
 | `status_line` | `background`、`surface`、`accent` で配色、`tab_max_width` と `directory_max_width` で表示幅を設定します。各項目は個別に省略できます。 |
+| `webview` | WebView2 でローカル HTML を端末のセルに重ねて表示します。既定は無効です。[配置の設定](#セルを基準にした-webview-の配置) |
 | `initial_cols`, `initial_rows` | 起動時の通常ウィンドウの列数・行数。最大化して起動した場合は最初に最大化を解除したときのサイズになる。同梱プロファイルは 80 列 × 25 行、未指定時は 100 列 × 30 行。 |
 | `default_cursor_style`, `cursor_blink_rate` | 点滅の有無と形状を `BlinkingBlock`、`SteadyBlock`、`BlinkingBar`、`SteadyBar`、`BlinkingUnderline`、`SteadyUnderline` から選ぶ。点滅間隔はミリ秒。同梱プロファイルは 500 ms。アプリが指定したカーソル形状も反映。 |
 
@@ -55,6 +56,28 @@ opt.show_status_line = true
 opt.status_line = { background: '#16181a', accent: '#5ea1ff', tab_max_width: 28 }
 opt.backdrop_toggle_opacity = 0.8
 ```
+
+## セルを基準にした WebView の配置
+
+`opt.webview` を指定すると、設定を有効にした時点で選択中のペインに WebView を 1 つ配置します。そのペインの左上が原点です。別のペインを選択しても、表示位置は元のペインを基準にします。WebView はペインの見えている範囲に表示されます。
+
+WebView のフォームの入力欄をクリックすると、キーボードで入力でき、Windows の日本語 IME で変換・確定できます。WebView の外側にある端末本文をクリックすると、入力先が端末に戻ります。[入力を試す手順](../README.md#ローカル-html-をグリッドに表示)
+
+```typescript
+opt.webview = {
+  html: './ui/dist/index.html',
+  column: 0,
+  row: 0,
+  columns: 32,
+  rows: 8,
+}
+```
+
+`column` と `row` は 0〜65535 の整数で、省略時は 0 です。`columns` と `rows` は幅と高さをセル数で指定し、1〜65535 の整数が必要です。`html` にはビルド済みの `.html` または `.htm` のファイルパスを指定します。相対パスの基準はメイン設定ファイルのフォルダーです。
+
+表示には WebView2 Runtime が必要です。Vite を使う場合もビルド出力の `dist/index.html` を指定します。ビルド前に出力先を設定しておけます。HTML の親フォルダー以下の出力が更新されると WebView が再読み込みされます。Ctrl+Shift+R でも再読み込みできます。[サンプル設定](../examples/webview-grid.ts)
+
+シェルから一時的にフォームを開いて送信値を受け取るには `laztty-view` を使います。[フォームを試す手順](../README.md#cli-からフォームを開いて-json-を受け取る)
 
 ## キー操作
 
@@ -82,6 +105,8 @@ keymap.set('<Esc>', action.PopKeyTable(), { table: 'resize_mode' })
 ```
 
 `{ table: 'resize_mode' }` で登録したキーは、そのキーテーブルが有効な間に使えます。この例では `one_shot: false` を指定しているため、Esc でテーブルを閉じるまで `h` を繰り返し使えます。
+
+WebView2 にフォーカスがある間も、laztty のキーバインドとリーダーを使えます。端末に入力先を戻す操作は、リーダーを設定した場合は `<leader>u`、設定していない場合は Ctrl+Shift+U です。`keymap.set` の `action.ReleaseWebViewFocus()` で割り当てを変更できます。
 
 Ctrl+Shift+P（`ActivateCommandPalette`）で現在のペインとウィンドウのコマンドを検索できます。検索語を空白で区切ると、すべての語を含む操作が残ります。上下キーで選び Enter または項目のクリックで実行し、Esc で入力中のシェルやエディタに戻ります。項目の右には現在の設定で有効なショートカットを表示します。
 
@@ -119,6 +144,8 @@ Ctrl+Shift+F（`laztty.action.Search('CurrentSelectionOrEmptyString')`）で端�
 Ctrl+Shift+K（`laztty.action.ClearScrollback('ScrollbackOnly')`）は現在の画面より古い出力を消去します。現在の画面、入力中のコマンド、シェルのコマンド履歴は保持されます。
 
 同梱プロファイルは `opt.report_unmodified_auxiliary_buttons = false` です。修飾キーなしの中・右クリックは端末アプリへのマウス報告から外れます。中・右ボタンをエディタの操作に使う場合は `true` を指定します。設定を省略した場合の値は `true` です。
+
+SGR ピクセルモード（DEC 1016）では、Ghostty の規約に従い、端末ペインの左上を `(0, 0)` とした Windows の物理ピクセル座標を報告します。画面やセルのピクセル寸法への問い合わせには、現在の描画サイズを返します。
 
 既定の割り当ては Ctrl+Shift+C で選択文字列のコピー、Ctrl+Shift+V または Shift+Insert で貼り付け、Shift+PageUp / PageDown でスクロール、Ctrl+Shift+R で再読み込みです。`ScrollByLine(n)` と `ScrollByPage(n)` は負数で履歴側、正数で最新の出力側に移動します。`MinimizeWindow()` でウィンドウを最小化し、`keymap.set('<C-S-c>', action.DisableDefaultAssignment())` で組み込みのコピー割り当てを外せます。
 

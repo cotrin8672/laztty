@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>端末へ日本語を送信</title>
+  <style>
+    body {
+      margin: 0;
+      background: #112736;
+      color: #f2f7fa;
+      font: 0.875rem/1.5 system-ui, sans-serif;
+    }
+
+    main {
+      box-sizing: border-box;
+      min-height: 100vh;
+      padding: 0.75rem;
+      border: 1px solid #537988;
+      border-inline-start: 4px solid #65dbca;
+    }
+
+    h1 {
+      margin: 0 0 0.375rem;
+      font-size: 1rem;
+    }
+
+    label {
+      display: block;
+      margin-bottom: 0.25rem;
+    }
+
+    .controls {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 0.5rem;
+    }
+
+    textarea, button {
+      box-sizing: border-box;
+      padding: 0.25rem 0.5rem;
+      border: 1px solid #7595a2;
+      border-radius: 0.25rem;
+      font: inherit;
+    }
+
+    textarea {
+      width: 100%;
+      resize: none;
+      background: #0b1b27;
+      color: inherit;
+    }
+
+    button {
+      border-color: #65dbca;
+      background: #65dbca;
+      color: #112736;
+      cursor: pointer;
+    }
+
+    textarea:focus, button:focus-visible {
+      outline: 2px solid #65dbca;
+      outline-offset: 2px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>端末へ送信</h1>
+    <form>
+      <label for="text">日本語テキスト</label>
+      <div class="controls">
+        <textarea id="text" name="text" rows="2"></textarea>
+        <button type="submit">送信</button>
+      </div>
+    </form>
+  </main>
+  <script>
+    const form = document.querySelector('form');
+    const field = document.getElementById('text');
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      window.chrome.webview.postMessage({ text: field.value });
+    });
+  </script>
+</body>
+</html>

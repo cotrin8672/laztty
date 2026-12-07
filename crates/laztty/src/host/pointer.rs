@@ -1,14 +1,16 @@
-use super::multiplexer::{PaneId, PanePlacement};
+use super::multiplexer::{PaneId, PanePlacement, PaneRect};
+use super::wheel::is_notched;
 use super::{Host, is_window_drag_chord, open_web_link};
 use crate::config::Direction;
 use anyhow::{Context, Result};
-use laztty_core::{Key, Modifiers, MouseButton, MouseEvent, SelectionKind};
+use laztty_core::{Key, Modes, Modifiers, MouseButton, MouseEvent, MousePixels, SelectionKind};
+use laztty_render::GridPlacement;
 use windows_sys::Win32::Foundation::POINT;
 use winit::event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, WindowEvent};
 use winit::window::CursorIcon;
 
 #[derive(Clone, Copy)]
-enum PointerInput {
+pub(super) enum PointerInput {
     Move,
     Button(ElementState, MouseButton),
     Wheel(i32),
@@ -34,6 +36,7 @@ impl Host {
                 return Ok(());
             }
             WindowEvent::CursorLeft { .. } => {
+                self.webview_pointer_left();
                 self.pointer_inside = false;
                 self.hover_pane = None;
                 self.hover_cell = None;
@@ -51,6 +54,9 @@ impl Host {
                 PointerInput::Move
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if state == ElementState::Pressed {
+                    self.wheel_animation = None;
+                }
                 let button = match button {
                     WinitButton::Left => MouseButton::Left,
                     WinitButton::Middle => MouseButton::Middle,
@@ -63,6 +69,7 @@ impl Host {
                     && self.window.is_resizable()
                     && self.window.fullscreen().is_none()
                 {
+                    self.restore_terminal_focus();
                     self.cancel_pointer();
                     self.window.drag_window().context("drag terminal window")?;
                     return Ok(());
@@ -73,13 +80,31 @@ impl Host {
                 let Some(point) = self.pointer_position else {
                     return Ok(());
                 };
+                let notched = is_notched(delta);
+                if !notched {
+                    // WebView hit testing may flush a pending paint first.
+                    self.wheel_animation = None;
+                }
+                let hovered = self.pane_at_pixel(point).map(|(pane, _, _)| pane.id);
                 if !self.dragging
                     && self.app_button.is_none()
-                    && self.pane_at_pointer(point).is_none()
+                    && hovered.is_none()
                     && self.footer_tab_at(point).is_none()
                 {
                     return Ok(());
                 }
+                if !self.dragging
+                    && self.app_button.is_none()
+                    && self.split_drag.is_none()
+                    && self.webview_wheel(delta, point)?
+                {
+                    self.wheel_animation = None;
+                    return Ok(());
+                }
+                if self.scroll_history_wheel(delta, point, hovered, notched) {
+                    return Ok(());
+                }
+                self.wheel_animation = None;
                 let ticks = wheel_ticks(
                     &mut self.wheel_remainder,
                     delta,
@@ -96,6 +121,7 @@ impl Host {
     }
 
     pub(super) fn cancel_pointer(&mut self) {
+        self.wheel_animation = None;
         self.split_drag = None;
         self.pressed_link = None;
         self.dragging = false;
@@ -103,23 +129,128 @@ impl Host {
         self.app_button = None;
     }
 
-    pub(super) fn pane_at_pointer(&self, point: POINT) -> Option<(PanePlacement, (u16, u16))> {
+    pub(super) fn pane_at_pointer(&self, point: POINT) -> Option<(PanePlacement, (u16, i32))> {
+        let (pane, col, y) = self.pane_at_pixel(point)?;
+        let row = shifted_row(y, self.renderer.cell_size().1, self.scroll_pixels(pane.id));
+        Some((pane, (col, row)))
+    }
+
+    pub(super) fn pane_grid(&self, pane: PaneRect) -> GridPlacement {
+        self.renderer
+            .grid_placement()
+            .at_cell((pane.x, pane.y), self.renderer.cell_size())
+    }
+
+    fn body_cell(&self, point: POINT) -> (i64, i64) {
         let (cw, ch) = self.renderer.cell_size();
-        let col = u16::try_from(u32::try_from(point.x).ok()? / cw).ok()?;
-        let row = u16::try_from(
-            u32::try_from(point.y)
-                .ok()?
-                .checked_sub(self.renderer.content_top())?
-                / ch,
-        )
-        .ok()?;
-        self.session.visible().into_iter().find_map(|pane| {
-            (col >= pane.rect.x
-                && col < pane.rect.x.saturating_add(pane.rect.w)
-                && row >= pane.rect.y
-                && row < pane.rect.y.saturating_add(pane.rect.h))
-            .then(|| (pane, (col - pane.rect.x, row - pane.rect.y)))
-        })
+        let (x, y) = self
+            .renderer
+            .grid_placement()
+            .local_pixel((point.x, point.y));
+        (x.div_euclid(i64::from(cw)), y.div_euclid(i64::from(ch)))
+    }
+
+    fn body_cell_at(&self, point: POINT) -> Option<(u16, u16)> {
+        let (col, row) = self.body_cell(point);
+        Some((col.try_into().ok()?, row.try_into().ok()?))
+    }
+
+    pub(super) fn pane_at_pixel(&self, point: POINT) -> Option<(PanePlacement, u16, i64)> {
+        let (col, row) = self.body_cell_at(point)?;
+        let pane = self
+            .session
+            .visible()
+            .into_iter()
+            .find(|pane| pane.rect.contains(col, row))?;
+        let (_, y) = self.pane_grid(pane.rect).local_pixel((point.x, point.y));
+        Some((pane, col - pane.rect.x, y))
+    }
+
+    pub(super) fn scroll_pixels(&self, pane: PaneId) -> u32 {
+        if !self.scroll_phase_enabled(pane) {
+            return 0;
+        }
+        let fraction = self
+            .session
+            .session(pane)
+            .map_or(0., |session| session.scroll_fraction());
+        fraction_pixels(fraction, self.renderer.cell_size().1)
+    }
+
+    pub(super) fn scroll_phase_enabled(&self, pane: PaneId) -> bool {
+        self.config_error.is_none()
+            && self.webview_error.is_none()
+            && (pane != self.session.active_id()
+                || (self.search.is_none()
+                    && !self.copy_mode
+                    && self.command_palette.is_none()
+                    && !self.composing))
+    }
+
+    fn mouse_position(&self, point: POINT, pane: PaneRect) -> (u16, MousePixels) {
+        let (cell_width, cell_height) = self.renderer.cell_size();
+        let (x, y) = self.pane_grid(pane).local_pixel((point.x, point.y));
+        let pixels = MousePixels {
+            x: x.max(0) as u32,
+            y: y.max(0) as u32,
+            cell_width,
+            cell_height,
+        };
+        let row = (pixels.y / cell_height).min(u32::from(pane.h.saturating_sub(1)));
+        (row as u16, pixels)
+    }
+
+    fn scroll_history_wheel(
+        &mut self,
+        delta: MouseScrollDelta,
+        point: POINT,
+        hovered: Option<PaneId>,
+        notched: bool,
+    ) -> bool {
+        if self.split_drag.is_some() {
+            return false;
+        }
+        let active = self.session.active_id();
+        let target = if self.dragging || self.app_button.is_some() {
+            Some(active)
+        } else if self.footer_tab_at(point).is_some() {
+            None
+        } else {
+            hovered
+        };
+        let Some(pane) = target else { return false };
+        if !self.scroll_phase_enabled(pane) {
+            return false;
+        }
+        let Some(session) = self.session.session(pane) else {
+            return false;
+        };
+        if !history_wheel_allowed(session.modes(), self.modifiers, self.dragging) {
+            return false;
+        }
+
+        let rows = history_wheel_rows(delta, self.renderer.cell_size().1);
+        self.wheel_remainder = 0.;
+        if rows == 0. {
+            return true;
+        }
+        if notched && !self.dragging && self.app_button.is_none() {
+            self.pressed_link = None;
+            self.schedule_wheel(pane, rows);
+            return true;
+        }
+        self.wheel_animation = None;
+        if session.scroll_precise(rows) {
+            self.scroll_pending = true;
+            self.pressed_link = None;
+            self.refresh_hover_position();
+            if self.dragging {
+                self.drag_point = point;
+                self.extend_drag();
+            }
+            self.invalidate();
+        }
+        true
     }
 
     fn footer_tab_at(&self, point: POINT) -> Option<usize> {
@@ -135,26 +266,18 @@ impl Host {
     }
 
     fn split_at_pointer(&self, point: POINT) -> Option<SplitDrag> {
-        let (cw, ch) = self.renderer.cell_size();
-        let col = u16::try_from(u32::try_from(point.x).ok()? / cw).ok()?;
-        let row = u16::try_from(
-            u32::try_from(point.y)
-                .ok()?
-                .checked_sub(self.renderer.content_top())?
-                / ch,
-        )
-        .ok()?;
+        let (col, row) = self.body_cell_at(point)?;
         self.session.visible().into_iter().find_map(|pane| {
-            let direction = if col == pane.rect.x + pane.rect.w
+            let direction = if u32::from(col) == pane.rect.right()
                 && col < self.grid_cells.0
                 && row >= pane.rect.y
-                && row < pane.rect.y + pane.rect.h
+                && u32::from(row) < pane.rect.bottom()
             {
                 Direction::Right
-            } else if row == pane.rect.y + pane.rect.h
+            } else if u32::from(row) == pane.rect.bottom()
                 && row < self.grid_cells.1
                 && col >= pane.rect.x
-                && col < pane.rect.x + pane.rect.w
+                && u32::from(col) < pane.rect.right()
             {
                 Direction::Down
             } else {
@@ -177,16 +300,12 @@ impl Host {
             self.split_drag = None;
             return Ok(());
         };
-        let (cw, ch) = self.renderer.cell_size();
+        let (col, row) = self.body_cell(point);
         let delta = match split.direction {
-            Direction::Right => {
-                point.x.div_euclid(cw as i32) - i32::from(pane.rect.x + pane.rect.w)
-            }
-            _ => {
-                (point.y - self.renderer.content_top() as i32).div_euclid(ch as i32)
-                    - i32::from(pane.rect.y + pane.rect.h)
-            }
+            Direction::Right => col - i64::from(pane.rect.right()),
+            _ => row - i64::from(pane.rect.bottom()),
         };
+        let delta = delta.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
         let mut changed = self.session.adjust(split.pane, split.direction, delta);
         if !changed && delta != 0 {
             for _ in 0..delta
@@ -213,9 +332,10 @@ impl Host {
         if mods.ctrl && !mods.alt && !mods.shift {
             return self.zoom_by(Some(ticks));
         }
-        let Some((_, (col, row))) = self.pane_at_pointer(point) else {
+        let Some((_, (col, _))) = self.pane_at_pointer(point) else {
             return Ok(());
         };
+        let (row, mouse_pixels) = self.mouse_position(point, pane.rect);
         let Some(session) = self.session.session(pane.id) else {
             return Ok(());
         };
@@ -227,7 +347,7 @@ impl Host {
                 MouseEvent::WheelDown
             };
             for _ in 0..ticks.unsigned_abs() {
-                session.mouse(event, col, row, mods)?;
+                session.mouse_at(event, col, row, mods, mouse_pixels)?;
             }
         } else if !mods.shift && modes.alternate_screen && modes.alternate_scroll {
             let key = if ticks > 0 { Key::Up } else { Key::Down };
@@ -246,6 +366,12 @@ impl Host {
         let Some(pt) = self.pointer_position else {
             return Ok(());
         };
+        if self.scroll_pending && matches!(input, PointerInput::Button(..)) {
+            self.paint()?;
+            if self.scroll_pending {
+                return Ok(());
+            }
+        }
         if let Some(split) = self.split_drag {
             match input {
                 PointerInput::Move => self.move_split(pt, split)?,
@@ -254,6 +380,13 @@ impl Host {
                 }
                 _ => (),
             }
+            return Ok(());
+        }
+        if !self.dragging
+            && self.app_button.is_none()
+            && !matches!(input, PointerInput::Wheel(_))
+            && self.webview_pointer(input, pt)?
+        {
             return Ok(());
         }
         if !self.dragging && self.app_button.is_none() {
@@ -308,7 +441,7 @@ impl Host {
                     self.hover_cell = Some(local);
                     let link = self.session.session(pane.id).is_some_and(|session| {
                         !session.modes().mouse_reporting
-                            && session.link_target(local.0, local.1).is_some()
+                            && session.link_target_at(local.0, local.1).is_some()
                     });
                     self.window.set_cursor(if link {
                         CursorIcon::Pointer
@@ -326,10 +459,12 @@ impl Host {
             }
         }
         let rect = self.session.active_rect();
-        let pane_top =
-            self.renderer.content_top() + u32::from(rect.y) * self.renderer.cell_size().1;
-        let pane_end = pane_top + u32::from(self.cells.1) * self.renderer.cell_size().1;
+        let pane = self.pane_grid(rect);
+        let pane_top = i64::from(pane.origin.1);
+        let (_, pane_end) =
+            pane.cell_pixel((0, i32::from(self.cells.1)), self.renderer.cell_size());
         let (col, row, right) = self.pointer_cell(pt);
+        let (mouse_row, mouse_pixels) = self.mouse_position(pt, rect);
         let body_cell = self.cell_under_pointer(pt);
         if matches!(input, PointerInput::Move) && !self.link_cursor {
             self.window.set_cursor(CursorIcon::Text);
@@ -348,13 +483,13 @@ impl Host {
                     && self.command_palette.is_none()
                     && self.search.is_none()
                     && !self.session.modes().mouse_reporting
-                    && self.session.link_target(col, row).is_some())
+                    && self.session.link_target_at(col, row).is_some())
             {
                 self.invalidate();
             }
         }
         if self.status_line_visible()
-            && pt.y >= pane_end as i32
+            && i64::from(pt.y) >= pane_end
             && !self.dragging
             && self.app_button.is_none()
         {
@@ -373,10 +508,10 @@ impl Host {
                     self.invalidate();
                 }
                 PointerInput::Button(ElementState::Pressed, MouseButton::Left) => {
-                    palette.press(col, row, self.cells)
+                    palette.press(col, mouse_row, self.cells)
                 }
                 PointerInput::Button(ElementState::Released, MouseButton::Left) => {
-                    let (dismiss, action) = palette.release(col, row, self.cells);
+                    let (dismiss, action) = palette.release(col, mouse_row, self.cells);
                     if dismiss {
                         self.command_palette = None;
                     }
@@ -404,7 +539,8 @@ impl Host {
                     MouseEvent::WheelDown
                 };
                 for _ in 0..ticks.unsigned_abs() {
-                    self.session.mouse(event, col, row, mods)?;
+                    self.session
+                        .mouse_at(event, col, mouse_row, mods, mouse_pixels)?;
                 }
             } else if forward && modes.alternate_screen && modes.alternate_scroll {
                 let key = if ticks > 0 { Key::Up } else { Key::Down };
@@ -430,26 +566,39 @@ impl Host {
                 && !mods.ctrl => {}
             PointerInput::Button(ElementState::Pressed, button) if report => {
                 self.app_button = Some(button);
-                self.session
-                    .mouse(MouseEvent::Press(button), col, row, mods)?;
+                self.session.mouse_at(
+                    MouseEvent::Press(button),
+                    col,
+                    mouse_row,
+                    mods,
+                    mouse_pixels,
+                )?;
             }
             PointerInput::Button(ElementState::Released, button)
                 if self.app_button == Some(button) =>
             {
-                self.session
-                    .mouse(MouseEvent::Release(button), col, row, mods)?;
+                self.session.mouse_at(
+                    MouseEvent::Release(button),
+                    col,
+                    mouse_row,
+                    mods,
+                    mouse_pixels,
+                )?;
                 self.app_button = None;
             }
-            PointerInput::Move if report => {
-                self.session
-                    .mouse(MouseEvent::Move(self.app_button), col, row, mods)?
-            }
+            PointerInput::Move if report => self.session.mouse_at(
+                MouseEvent::Move(self.app_button),
+                col,
+                mouse_row,
+                mods,
+                mouse_pixels,
+            )?,
             PointerInput::Button(ElementState::Pressed, MouseButton::Left) if !mods.ctrl => {
                 self.dragging = true;
                 self.drag_point = pt;
                 let single = if mods.shift && !modes.mouse_reporting {
                     self.session
-                        .selection_shift_click(col, row, right, mods.alt);
+                        .selection_shift_click_at(col, row, right, mods.alt);
                     true
                 } else {
                     let kind = if mods.alt {
@@ -457,12 +606,12 @@ impl Host {
                     } else {
                         self.clicks.at(pt.x, pt.y)
                     };
-                    self.session.selection_start(col, row, right, kind);
+                    self.session.selection_start_at(col, row, right, kind);
                     kind == SelectionKind::Simple
                 };
                 self.pressed_link =
                     if single && body_cell.is_some() && !mods.alt && !modes.mouse_reporting {
-                        self.session.link_target(col, row)
+                        self.session.link_target_at(col, row)
                     } else {
                         None
                     };
@@ -485,7 +634,7 @@ impl Host {
                             && !mods.alt
                             && !mods.ctrl
                             && !modes.mouse_reporting
-                            && self.session.link_target(col, row).as_ref() == Some(target)
+                            && self.session.link_target_at(col, row).as_ref() == Some(target)
                     });
                     self.dragging = false;
                     self.set_drag_scroll(0);
@@ -493,22 +642,44 @@ impl Host {
                         open_web_link(self.hwnd, &target);
                     }
                 } else {
-                    let ch = self.renderer.cell_size().1 as i32;
-                    let height = pane_end as i32;
-                    let amount = if pt.y < pane_top as i32 {
-                        1 + (pane_top as i32 - pt.y - 1) / ch
-                    } else if pt.y >= height {
-                        -1 - (pt.y - height) / ch
+                    let ch = i64::from(self.renderer.cell_size().1);
+                    let y = i64::from(pt.y);
+                    let amount = if y < pane_top {
+                        1 + (pane_top - y - 1) / ch
+                    } else if y >= pane_end {
+                        -1 - (y - pane_end) / ch
                     } else {
                         0
                     };
-                    self.set_drag_scroll(amount.clamp(-20, 20));
+                    self.set_drag_scroll(amount.clamp(-20, 20) as i32);
                 }
             }
             _ => (),
         }
         Ok(())
     }
+}
+
+pub(super) fn fraction_pixels(fraction: f64, cell_height: u32) -> u32 {
+    (fraction * f64::from(cell_height))
+        .round()
+        .clamp(0., f64::from(cell_height.saturating_sub(1))) as u32
+}
+
+pub(super) fn shifted_row(y: i64, cell_height: u32, displacement: u32) -> i32 {
+    (y - i64::from(displacement)).div_euclid(i64::from(cell_height)) as i32
+}
+
+fn history_wheel_rows(delta: MouseScrollDelta, cell_height: u32) -> f64 {
+    match delta {
+        MouseScrollDelta::LineDelta(_, notches) => f64::from(notches) * 3.,
+        MouseScrollDelta::PixelDelta(pixels) => pixels.y / f64::from(cell_height.max(1)),
+    }
+}
+
+pub(super) fn history_wheel_allowed(modes: Modes, mods: Modifiers, dragging: bool) -> bool {
+    let forward = !mods.shift && !dragging;
+    !modes.alternate_screen && !(forward && (modes.mouse_reporting || (mods.ctrl && !mods.alt)))
 }
 
 fn wheel_ticks(remainder: &mut f64, delta: MouseScrollDelta, cell_height: u32) -> i32 {
@@ -533,6 +704,25 @@ fn wheel_ticks(remainder: &mut f64, delta: MouseScrollDelta, cell_height: u32) -
 mod tests {
     use super::*;
     use winit::dpi::PhysicalPosition;
+
+    #[test]
+    fn history_wheel_maps_physical_pixels_and_partial_notches() {
+        let pixels = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., 7.));
+        let fraction = history_wheel_rows(pixels, 20);
+        assert_eq!(fraction_pixels(fraction, 20), 7);
+        assert_eq!(shifted_row(0, 20, 7), -1);
+        assert_eq!(shifted_row(6, 20, 7), -1);
+        assert_eq!(shifted_row(7, 20, 7), 0);
+        assert_eq!(shifted_row(27, 20, 7), 1);
+        assert_eq!(
+            history_wheel_rows(MouseScrollDelta::LineDelta(0., 1.), 20),
+            3.
+        );
+        assert_eq!(
+            history_wheel_rows(MouseScrollDelta::LineDelta(0., -0.25), 20),
+            -0.75
+        );
+    }
 
     #[test]
     fn fractional_lines_and_physical_pixels_keep_their_remainder() {

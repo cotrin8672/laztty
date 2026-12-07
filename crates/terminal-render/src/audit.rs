@@ -213,8 +213,15 @@ impl Renderer {
     }
 
     pub(super) fn draw_cells_with_cursor(&mut self, frame: &Frame, focused: bool) -> Result<()> {
-        let texture = self
-            .surface
+        let texture = self.readback_texture();
+        let view = texture.create_view(&Default::default());
+        self.render_to(frame, focused, &view)?;
+        self.last_texture = Some(texture);
+        Ok(())
+    }
+
+    pub(super) fn readback_texture(&self) -> wgpu::Texture {
+        self.surface
             .device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("terminal GPU readback fixture"),
@@ -229,11 +236,7 @@ impl Renderer {
                 format: self.surface.format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
-            });
-        let view = texture.create_view(&Default::default());
-        self.render_to(frame, focused, &view)?;
-        self.last_texture = Some(texture);
-        Ok(())
+            })
     }
 }
 

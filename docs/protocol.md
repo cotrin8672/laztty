@@ -1,42 +1,75 @@
-# Surface プロトコル草案
+# Surface プロトコル
 
-対象は、laztty のローカルペインで動く CLI・TUI と、そこで登録された HTML。以下の操作名、フィールド、エラー名は設計案であり、現段階の実装は WebView2 のページからホストへのメッセージ受信まで。通信経路の分担は [orzma のプロトコル](https://not-elm.github.io/orzma/protocol-reference.html) を参考にする。
+対象は、laztty のローカルペインで動く CLI・TUI と、そこで開いた HTML。
 
-## オブジェクトと所有者
+## laztty-view のフォーム往復
 
-| オブジェクト | 内容と寿命 |
-| --- | --- |
-| Resource | 接続が登録した HTML・CSS・JS。複数の Surface が再利用できる |
-| Surface | 一つの Resource から生成した、独立した DOM と実行状態を持つ WebView |
-| Placement | 一つの Surface が占めるペイン内のセル矩形。初期仕様では同時に一つ |
+`laztty-view` は laztty 内のシェルから実行する。呼び出し元の出力に新しい行を確保し、そこからローカル HTML を表示する。HTML の相対パスは呼び出し元シェルの作業フォルダーが基準。
 
-ペインの子プロセスに接続先とペイン単位の認証情報を渡す。ホストは名前付きパイプの接続元を現在のユーザーに制限し、認証済み接続の所有する ID に操作を限定する。HTML には自身の Surface 用のイベントを公開する。パイプへの接続情報やホストのコマンド実行機能はページへ渡さない。ページ遷移では送信元を再評価し、切断時は接続の Placement、Surface、未参照 Resource を回収する。
-
-## 最小の往復
-
-1. CLI がローカル IPC 上の `hello` で認証とバージョン確認を行う。以降は UTF-8 の JSON を 1 行 1 メッセージで送る。応答は要求の `id` を返す。
-2. `resource.register` で HTML を登録し、返された Resource ID で `surface.create` を呼ぶ。ホストが Surface ID と世代番号を割り当てる。
-3. CLI がセル領域を予約して `surface.place` を送る。Viewport 配置なら IPC の往復だけで表示できる。
-4. `surface.send` でデータをページへ送り、ページの操作は WebView2 の Web Message API を介して所有元の CLI に通知する。
-5. `surface.focus` で入力先を変更する。非表示では状態を保持し、`surface.destroy` で破棄する。最後に `resource.release` で登録を解放する。
-
-Viewport 配置の要求例。行・列はペイン左上を 0 とするセル座標、幅と高さは正のセル数。画面外にはみ出した部分はクリップする。
-
-```json
-{"v":1,"id":42,"op":"surface.place","surface":"s17","generation":1,"placement":{"mode":"viewport","row":3,"col":2,"rows":12,"cols":72}}
+```powershell
+laztty-view --cols 36 --rows 8 .\examples\webview-form.html
 ```
 
-## スクロールと順序
+`--cols` と `--rows` は正のセル数で、既定値はそれぞれ 40 と 8。出力が増えるとフォームも上へ流れる。フォームを開いたままスクロール履歴を戻すと同じ出力行に再表示される。
 
-Viewport は表示中のペインに固定する。Scrollback は通常バッファ上の出力行と列に固定し、履歴のスクロールに追従する。どちらも外側は Grid Surface として扱い、後続セルに必要な空間は CLI 側で確保する。HTML の高さに応じて後続出力を押し下げる Flow 配置は将来の検討対象。
+ページは `window.chrome.webview.postMessage()` で JSON に変換できる値を送る。フォーム例では `{ text: field.value }` を送る。最初の値を受け取ると、コマンドはその値を UTF-8 の JSON 1 行として標準出力に書く。フォームが閉じ、フォーカスは端末へ戻る。失敗時は標準エラーへ理由を書き、終了コードは非 0 になる。[WebView2 の JavaScript API](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/javascript/webview#postmessagemessage) · [起動例](../README.md#cli-からフォームを開いて-json-を受け取る)
 
-Scrollback では IPC と PTY の到着順が入れ替わり得る。ホストが一度だけ使えるチケットを発行し、CLI が対象の出力に続けて APC（Application Program Command）マーカーを書く。VT パーサーがそのマーカーを消費した時点で、ペイン・バッファ・行・列にチケットを結び付け、IPC に配置完了を返す。IPC 要求を受け取った瞬間のカーソル座標を使うと、出力の多い場面で別の行に載ってしまう。
+### 配置の順序
 
-リサイズで再折り返しした行は論理行内の位置から再計算する。スクロール履歴から行が消えたら配置を解除する。代替画面への切り替えでは元のバッファの配置を隠す。破棄・切断でチケットを失効させ、古い世代への要求はエラーとして返す。APC を ConPTY が通さない環境では Scrollback を利用不可と通知し、Viewport 経路を維持する。
+ホストは認証済みの名前付きパイプに、ペイン内で一度だけ使える配置用チケットを返す。CLI は `CONOUT$` に `OSC 633;P;LazttyInline=<ticket> ST` とフォーム用の空行を書き、ホストはマーカーを処理した時点のカーソル位置を Ghostty のグリッドに結び付ける。フォームの JSON は標準出力をリダイレクトしてもそのまま受け取れる。[実ウィンドウでの検証](validation.md#cli-フォームのインライン表示)
 
-## 仕様を固定する前に検証すること
+## WebView の登録と配置
 
-- APC の識別子と形式、ConPTY・VT パーサーでの透過性、分割受信されたマーカーの扱い。
-- バージョン不一致、未知の操作、所有者不一致、古い世代、重複・期限切れチケットに対する応答。過大メッセージは長さ制限を超えた時点で読み込みを打ち切る。上限値と所有者あたりの Surface 数は負荷試験で決める。
-- ページの外部遷移、ネットワーク、クリップボードの権限。静的 HTML とメッセージ往復から開始し、外部アクセスを伴う用途は個別に許可する。
-- Rust / TypeScript SDK から、フォームの送信、ペインのリサイズ、クライアントの異常終了を同じライフサイクルで処理できること。
+ペインの子プロセスはローカル HTML を登録し、受け取った `instance` を APC または制御ソケットで配置できる。ここで扱う登録・配置には orzma と同じ形式を使う。[orzma のプロトコル](https://not-elm.github.io/orzma/protocol-reference.html) · [配置の実行例](../README.md#apc-とソケットで-html-を配置する)
+
+### ソケットの接続と登録
+
+接続先は環境変数 `ORZMA_SOCK` に入った Windows AF_UNIX ストリームソケットのパス。ソケットと `ORZMA_TOKEN` はペインごとに発行する。ソケットのファイルと親ディレクトリへのアクセスは laztty の実行ユーザーに限る。最初の行はトークンを含む `hello`。各メッセージは UTF-8 の JSON オブジェクト 1 行で、末尾に LF を付ける。最初の行は 4 KiB、後続の行は 32 MiB まで。正しい `hello` の後は応答を待たずに `register` を送る。ソケット操作はその接続が所有する ID に適用する。
+
+```json
+{"op":"hello","token":"<ORZMA_TOKEN>"}
+{"op":"register","kind":"dir","root":"C:\\project\\examples","entry":"webview-grid.html"}
+```
+
+`root` に既存ディレクトリの絶対パスを指定し、`entry` にその配下の文書の相対パスを指定する。たとえば、HTML や SVG を登録できる。文書は要求時に開くため、登録後、初回表示の前にファイルを生成してもよい。入力を受け付けるかは `interactive` で選べる。既定値は `true`。登録が成功すると `{"ok":true,"handle":"…","instance":"…"}` が返る。失敗時は `{"ok":false,"error":"…"}` が返る。`handle` は登録を識別する値で、`instance` は配置に使う 32 桁の小文字 16 進数。
+
+同じ内容を複数箇所に表示するには、登録した接続から `{"op":"new_instance","handle":"<handle>"}` を送り、返された `instance` を個別に配置する。同じペインの別の接続が所有する `handle` には `not_owner`、そのペインに登録がない ID には `unknown_handle` が返る。異なる内容は同じ接続から追加で `register` できる。同時にマウントできるのはペインごとに通常画面と代替画面を合わせて12件。未配置のインスタンスはこの数に含まれない。
+
+`kind` は `dir` のほか、HTML を直接渡す `inline` と HTTP(S) ページを開く `url` を受け付ける。ローカルページは登録ごとに固有の `orzma://<handle>/` を使う。`dir` のページからは登録ルート配下の CSS、ES モジュール、画像を相対 URL で参照できる。シンボリックリンクを解決した実体が登録ルート内に収まるファイルを配信する。
+
+```json
+{"op":"register","kind":"inline","html":"<button onclick=\"window.orzma.emit('done', 1)\">完了</button>"}
+{"op":"register","kind":"url","url":"https://example.com/"}
+```
+
+### ページとプログラムの通信
+
+ローカルページは `window.orzma.call(method, params)` で登録元に応答を要求し、`emit(event, payload)` でイベントを送る。登録元からの `emit` は同じ `handle` に属するページに届き、ページ側では `window.orzma.on` と `off` で購読する。URL 登録は `bridge: true` を明示するとこの API を使えるため、通信相手として信頼するページで有効にする。
+
+登録元は `focus` の `instance` に対象を指定し、`null` で端末へフォーカスを戻す。`set_forward_keys` で WebView にフォーカスがある間に端末へ渡すキーを設定できる。URL ページには `navigate` で移動先、戻る、進む、再読み込みを指示できる。メッセージ形式と SDK の各操作は [orzma のプロトコルリファレンス](https://not-elm.github.io/orzma/protocol-reference.html) を参照。
+
+### APC の配置
+
+端末出力に `ESC _` で始まり、`ST`（`ESC \`）で終わる列を書く。Ghostty の VT パーサーが APC を処理した時点のカーソル位置を、`mount` の矩形の左上にする。
+
+```text
+ESC _ Omount;n=<instance>,r=8,c=36 ST
+ESC _ Ounmount;n=<instance> ST
+```
+
+APC のペイロードは ASCII で最大 1024 バイト。`r` は 1–200 行、`c` は 1–400 列。`Ounmount` に引数を付けずに送ると、現在のペインの配置を一括解除する。Windows では、子プロセスの端末出力が Ghostty に届く前に ConPTY を通る。検証機の OS 付属版はこの APC を転送せず、laztty に同梱した Microsoft 製 ConPTY 1.25.261109001 は転送した。下記のソケット経路では、同じ配置要求を子プロセスから laztty に直接送れる。
+
+### ソケットの配置
+
+登録を行った接続で `mount` と `unmount` を送る。`row` と `col` はアクティブな端末グリッドの左上を 0 とするセル座標。`rows` と `cols` の範囲は APC と同じ。Windows 標準の ConPTY でもこの経路を使える。
+
+```json
+{"op":"mount","instance":"<instance>","row":2,"col":2,"rows":8,"cols":36}
+{"op":"unmount","instance":"<instance>"}
+```
+
+### 配置と登録の寿命
+
+表示中の `instance` を再度マウントすると、ページの状態を保って位置と大きさを更新する。描画領域はペイン内にクリップされる。スクロールで見えなくなってもページの状態は保たれる。通常画面の配置は行と一緒にスクロールし、行が履歴から破棄されると解除される。代替画面に切り替えると通常画面の配置は隠れ、代替画面で作った配置は元の画面に戻ると解除される。明示的なアンマウントやアンカーの消失で解除された後、同じ `instance` をマウントすると新しいページが開く。
+
+`mount`、`unmount`、`unregister` は送信だけでよい。ブリッジ付きの配置には `op`、`handle`、`instance`、`active` を含む `compositing` 通知が届く。WebView が表示されると `active:true`、表示された配置が解除されると `active:false` が届く。配置を解除しても登録は有効で、同じ `instance` を使って再度配置できる。`{"op":"unregister","handle":"<handle>"}` または接続の終了で登録と配置を解放する。

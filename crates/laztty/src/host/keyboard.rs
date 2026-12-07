@@ -1,12 +1,20 @@
 use super::*;
+use crate::{
+    config::{KeyMap, KeyTableActivation, Shortcut},
+    webview::WebView,
+};
+use laztty_core::KeyModifiers;
 use std::ops::Range;
 use winit::{
     event::{ElementState, KeyEvent},
-    keyboard::{Key as WinitKey, NamedKey},
+    keyboard::{Key as WinitKey, NamedKey, PhysicalKey as WinitPhysicalKey},
     platform::{
         modifier_supplement::KeyEventExtModifierSupplement, scancode::PhysicalKeyExtScancode,
     },
 };
+
+mod kitty;
+pub(super) use kitty::HeldKeys;
 
 pub(super) struct Preedit {
     pub text: String,
@@ -16,7 +24,9 @@ pub(super) struct Preedit {
 
 pub(super) enum PendingInput {
     Key(PendingKey),
+    Release(WinitPhysicalKey, KeyModifiers),
     Text(String, usize, bool),
+    ImeCommit(String),
     AltF4(Modifiers, usize, bool),
 }
 
@@ -31,14 +41,105 @@ pub(super) struct PendingKey {
     repeats: usize,
     system_text: bool,
     mods: Modifiers,
+    physical_mods: KeyModifiers,
+    composing: bool,
     units: Vec<u16>,
     active: bool,
     foreign_text: bool,
     wait_text: bool,
 }
 
+#[derive(Clone, Copy)]
+enum KeyRoute {
+    Forward,
+    Consumed,
+    Interrupt,
+}
+
+pub(super) struct ShortcutState {
+    keys: KeyMap,
+    pub(super) leader_deadline: Option<Instant>,
+    pub(super) key_tables: Vec<KeyTableActivation>,
+}
+
+impl ShortcutState {
+    pub(super) fn new(keys: KeyMap) -> Self {
+        Self {
+            keys,
+            leader_deadline: None,
+            key_tables: Vec::new(),
+        }
+    }
+
+    pub(super) fn bind_webview(state: &Rc<RefCell<Self>>, view: &WebView) {
+        let keys = state.borrow().printable_shortcuts();
+        view.set_modal_shortcuts(&keys);
+        let state = Rc::clone(state);
+        view.set_shortcuts(Rc::new(move |vk, mods, repeat| {
+            state.borrow_mut().resolve(vk, mods, repeat, true)
+        }));
+    }
+
+    pub(super) fn printable_shortcuts(&self) -> Vec<(u16, bool)> {
+        self.keys.printable_shortcuts(&self.key_tables)
+    }
+
+    fn resolve(&mut self, vk: u16, mods: Modifiers, repeat: bool, webview: bool) -> Shortcut {
+        let vk = match vk {
+            VK_LCONTROL | VK_RCONTROL => VK_CONTROL,
+            VK_LSHIFT | VK_RSHIFT => VK_SHIFT,
+            VK_LMENU | VK_RMENU => VK_MENU,
+            vk => vk,
+        };
+        let modifier = matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN);
+        if !self.key_tables.is_empty() && modifier {
+            return Shortcut::Consumed;
+        }
+        for index in (0..self.key_tables.len()).rev() {
+            let table = &self.key_tables[index];
+            let action = self.keys.table_lookup(&table.name, vk, mods).cloned();
+            if table.one_shot {
+                self.key_tables.remove(index);
+            }
+            if let Some(action) = action {
+                return Shortcut::Action(action);
+            }
+        }
+        let now = Instant::now();
+        let prefix = self.keys.leader_timeout(vk, mods);
+        if prefix.is_some() && repeat {
+            return Shortcut::Consumed;
+        }
+        if self.leader_deadline.is_some_and(|end| now < end) {
+            // A modifier may be pressed between the prefix and the bound key.
+            if modifier {
+                return Shortcut::Consumed;
+            }
+            self.leader_deadline = None;
+            return self
+                .keys
+                .with_leader(vk, mods)
+                .cloned()
+                .map_or(Shortcut::Consumed, Shortcut::Action);
+        }
+        if let Some(timeout) = prefix {
+            self.leader_deadline = Some(now + timeout);
+            return Shortcut::Leader(timeout);
+        }
+        let action = if webview {
+            self.keys.webview_lookup(vk, mods)
+        } else {
+            self.keys.lookup(vk, mods)
+        };
+        action.cloned().map_or(Shortcut::Pass, Shortcut::Action)
+    }
+}
+
 impl Host {
     pub(super) fn native_keyboard(&mut self, id: u32, wp: WPARAM, lp: LPARAM) -> Result<()> {
+        if self.webview_focused() {
+            return Ok(());
+        }
         match id {
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let repeats = (lp as usize & 0xffff).max(1);
@@ -75,6 +176,8 @@ impl Host {
                         repeats,
                         system_text: false,
                         mods: self.modifiers,
+                        physical_mods: kitty::key_modifiers(),
+                        composing: self.composing || wp as u16 == VK_PROCESSKEY,
                         units: Vec::new(),
                         active: true,
                         foreign_text: false,
@@ -158,7 +261,7 @@ impl Host {
             && let PendingInput::Key(key) = &mut self.pending_input[index]
         {
             key.units.push(unit);
-            key.repeats = (lp as usize & 0xffff).max(1);
+            key.repeats = key.repeats.max(lp as usize & 0xffff);
             key.system_text |= alt;
             return true;
         }
@@ -166,8 +269,15 @@ impl Host {
     }
 
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
-        if synthetic || event.state != ElementState::Pressed {
+        if synthetic || self.webview_focused() {
             return Ok(());
+        }
+        if event.state == ElementState::Released {
+            self.pending_input.push_back(PendingInput::Release(
+                event.physical_key,
+                kitty::filter_alt_graph(kitty::key_modifiers(), self.modifiers),
+            ));
+            return self.flush_keyboard(false);
         }
         let scan = event.physical_key.to_scancode().unwrap_or(0) as u8;
         let mods = self.modifiers;
@@ -177,7 +287,7 @@ impl Host {
             .is_some_and(|text| text.chars().any(|c| !c.is_control()));
         let late = scan != 0
             && printable
-            && !(mods.ctrl && !mods.alt)
+            && (!mods.ctrl || mods.alt)
             && !matches!(event.logical_key, WinitKey::Dead(_))
             && event.text_with_all_modifiers().is_none()
             && event.text.is_none();
@@ -200,6 +310,8 @@ impl Host {
                 repeats: 1,
                 system_text: mods.alt,
                 mods,
+                physical_mods: kitty::key_modifiers(),
+                composing: self.composing || vk == VK_PROCESSKEY,
                 units: Vec::new(),
                 active: false,
                 foreign_text: false,
@@ -225,10 +337,20 @@ impl Host {
             }
             match self.pending_input.pop_front().unwrap() {
                 PendingInput::Key(key) => self.process_key(key)?,
-                PendingInput::Text(text, repeats, alt) => self.text(&text, repeats, alt)?,
+                PendingInput::Release(physical, mods) => self.release_kitty_key(physical, mods)?,
+                PendingInput::Text(text, repeats, alt) => {
+                    if alt || text.chars().any(char::is_control) {
+                        self.text(&text, repeats, alt)?;
+                    } else {
+                        self.commit_text(&text, repeats)?;
+                    }
+                }
+                PendingInput::ImeCommit(text) => self.commit_text(&text, 1)?,
                 PendingInput::AltF4(mods, repeats, repeat) => {
-                    if !self.key_action(VK_F4, mods, repeats, repeat)? {
-                        self.exit = true;
+                    match self.key_action(VK_F4, mods, repeats, repeat)? {
+                        KeyRoute::Forward => self.exit = true,
+                        KeyRoute::Interrupt => self.interrupt()?,
+                        KeyRoute::Consumed => (),
                     }
                 }
             }
@@ -237,13 +359,16 @@ impl Host {
     }
 
     fn process_key(&mut self, key: PendingKey) -> Result<()> {
-        let Some(event) = key.event else {
+        let Some(event) = &key.event else {
             return Ok(());
         };
+        if !event.repeat {
+            self.held_kitty_keys.forget(event.physical_key);
+        }
         let mods = key.mods;
         let repeats = key.repeats;
         let late_text = (key.wait_text || key.foreign_text).then(|| {
-            char::decode_utf16(key.units)
+            char::decode_utf16(key.units.iter().copied())
                 .filter_map(|c| c.ok())
                 .collect::<String>()
         });
@@ -256,13 +381,33 @@ impl Host {
             0 => key.vk,
             vk => vk,
         };
-        if self.key_action(vk, mods, repeats, event.repeat)? {
+        let route = self.key_action(vk, mods, repeats, event.repeat)?;
+        let text = late_text
+            .as_deref()
+            .or(event.text_with_all_modifiers().or(event.text.as_deref()));
+        if matches!(route, KeyRoute::Consumed) {
             // TranslateMessage may append CHAR behind an already queued key-up.
             // Winit then emits the key first and ignores the later CHAR. Match
             // that physical scan without swallowing standalone scan-zero text.
-            if scan != 0 {
-                self.suppressed_char_scans[(scan & 0xff) as usize] = true;
+            self.suppress_character(scan);
+            return Ok(());
+        }
+        if self.local_keyboard_input() {
+            if let Some(text) = text {
+                self.text(text, repeats, key.system_text)?;
             }
+            self.suppress_character(scan);
+            return Ok(());
+        }
+        let interrupt = matches!(route, KeyRoute::Interrupt);
+        let remapped_interrupt = interrupt && (vk != u16::from(b'C') || !mods.ctrl || mods.alt);
+        if self.dispatch_kitty_key(&key, event, late_text.as_deref(), remapped_interrupt)? {
+            self.suppress_character(scan);
+            return Ok(());
+        }
+        if interrupt {
+            self.suppress_character(scan);
+            self.interrupt()?;
             return Ok(());
         }
         let terminal_key = match &event.logical_key {
@@ -293,20 +438,43 @@ impl Host {
             _ => None,
         };
         if let Some(key) = terminal_key {
-            if scan != 0 {
-                self.suppressed_char_scans[(scan & 0xff) as usize] = true;
-            }
+            self.suppress_character(scan);
             self.clear_selection();
             for _ in 0..repeats {
                 self.session.key(key, mods)?;
             }
-        } else if let Some(text) = late_text
-            .as_deref()
-            .or(event.text_with_all_modifiers().or(event.text.as_deref()))
-        {
+        } else if let Some(text) = text {
             // A key already consumed as a special key or shortcut never also
             // sends its textual representation.
             self.text(text, repeats, key.system_text)?;
+        }
+        Ok(())
+    }
+
+    fn local_keyboard_input(&self) -> bool {
+        self.copy_mode || self.search.is_some() || self.command_palette.is_some()
+    }
+
+    fn suppress_character(&mut self, scan: u32) {
+        if scan != 0 {
+            self.suppressed_char_scans[(scan & 0xff) as usize] = true;
+        }
+    }
+
+    pub(super) fn interrupt(&mut self) -> Result<()> {
+        self.clear_selection();
+        self.session.write(&[3])
+    }
+
+    fn commit_text(&mut self, text: &str, repeats: usize) -> Result<()> {
+        if self.local_keyboard_input() || !self.session.kitty_keyboard_flags().report_all_keys() {
+            return self.text(text, repeats, false);
+        }
+        if !text.is_empty() {
+            self.clear_selection();
+            for _ in 0..repeats {
+                self.session.ime_commit(text)?;
+            }
         }
         Ok(())
     }
@@ -359,6 +527,9 @@ impl Host {
     }
 
     pub(super) fn ime(&mut self, event: Ime) -> Result<()> {
+        if self.webview_focused() {
+            return Ok(());
+        }
         match event {
             Ime::Enabled => {
                 self.composing = true;
@@ -370,7 +541,8 @@ impl Host {
             }
             Ime::Commit(text) => {
                 self.preedit = None;
-                self.queue_text(text, 1, false)?;
+                self.pending_input.push_back(PendingInput::ImeCommit(text));
+                self.flush_keyboard(false)?;
             }
             Ime::Preedit(text, cursor) => {
                 let units = text.encode_utf16().count();
@@ -411,18 +583,22 @@ impl Host {
         mods: Modifiers,
         repeats: usize,
         repeat: bool,
-    ) -> Result<bool> {
+    ) -> Result<KeyRoute> {
         if !repeat {
             self.copy_exit_key = None;
         } else if self.copy_exit_key == Some(vk) {
-            return Ok(true);
+            return Ok(KeyRoute::Consumed);
         }
         if self.copy_mode && !(vk == VK_F4 && mods.alt) {
-            return Ok(self.copy_key(vk, mods, repeats));
+            return Ok(if self.copy_key(vk, mods, repeats) {
+                KeyRoute::Consumed
+            } else {
+                KeyRoute::Forward
+            });
         }
         if let Some(search) = &mut self.search {
             if self.composing {
-                return Ok(false);
+                return Ok(KeyRoute::Forward);
             }
             let ctrl = mods.ctrl && !mods.alt;
             match vk {
@@ -444,7 +620,7 @@ impl Host {
                 ) =>
                 {
                     if let Some(text) = self.session.search_match_text(search) {
-                        set_clipboard(self.hwnd, &text);
+                        set_clipboard(self.notifications.clipboard_hwnd(self.hwnd), &text);
                     }
                 }
                 _ if matches!(self.options.keys.lookup(vk, mods), Some(Action::PasteFrom)) => {
@@ -452,14 +628,14 @@ impl Host {
                         crate::search::append(search, &text);
                     }
                 }
-                _ => return Ok(false),
+                _ => return Ok(KeyRoute::Forward),
             }
             self.invalidate();
-            return Ok(true);
+            return Ok(KeyRoute::Consumed);
         }
         if let Some(palette) = &mut self.command_palette {
             if self.composing {
-                return Ok(false);
+                return Ok(KeyRoute::Forward);
             }
             let binding = self.options.keys.lookup(vk, mods);
             match vk {
@@ -507,59 +683,31 @@ impl Host {
                         palette.type_text(&s);
                     }
                 }
-                _ => return Ok(false),
+                _ => return Ok(KeyRoute::Forward),
             }
             self.invalidate();
-            return Ok(true);
+            return Ok(KeyRoute::Consumed);
         }
-        if !self.key_tables.is_empty()
-            && matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN)
-        {
-            return Ok(true);
-        }
-        for index in (0..self.key_tables.len()).rev() {
-            let table = &self.key_tables[index];
-            let action = self
-                .options
-                .keys
-                .table_lookup(&table.name, vk, mods)
-                .cloned();
-            if table.one_shot {
-                self.key_tables.remove(index);
+        let shortcut = self.shortcuts.borrow_mut().resolve(vk, mods, repeat, false);
+        match shortcut {
+            Shortcut::Action(Action::CopyOrInterrupt) => {
+                return Ok(if self.copy() {
+                    KeyRoute::Consumed
+                } else {
+                    KeyRoute::Interrupt
+                });
             }
-            if let Some(action) = action {
+            Shortcut::Action(action) => {
                 self.perform(action)?;
-                return Ok(true);
+                return Ok(KeyRoute::Consumed);
             }
-        }
-        let now = Instant::now();
-        let prefix = self.options.keys.leader_timeout(vk, mods);
-        if prefix.is_some() && repeat {
-            return Ok(true);
-        }
-        if self.leader_deadline.is_some_and(|end| now < end) {
-            // A modifier may be pressed between the prefix and the bound key.
-            if matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN) {
-                return Ok(true);
-            }
-            self.leader_deadline = None;
-            if let Some(action) = self.options.keys.with_leader(vk, mods).cloned() {
-                self.perform(action)?;
-            }
-            return Ok(true);
-        }
-        if let Some(timeout) = prefix {
-            self.leader_deadline = Some(now + timeout);
-            return Ok(true);
-        }
-        if let Some(action) = self.options.keys.lookup(vk, mods).cloned() {
-            self.perform(action)?;
-            return Ok(true);
+            Shortcut::Consumed | Shortcut::Leader(_) => return Ok(KeyRoute::Consumed),
+            Shortcut::Pass => (),
         }
         if vk == VK_F4 && mods.alt {
             self.exit = true;
-            return Ok(true);
+            return Ok(KeyRoute::Consumed);
         }
-        Ok(false)
+        Ok(KeyRoute::Forward)
     }
 }

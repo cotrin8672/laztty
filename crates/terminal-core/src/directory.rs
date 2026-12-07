@@ -17,6 +17,12 @@ enum Source {
     Remote,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum DirectoryReport {
+    FileUri,
+    WindowsPath,
+}
+
 impl Directory {
     pub fn title(&mut self, title: &str) {
         if self.source == Source::Title
@@ -60,22 +66,10 @@ impl super::TerminalSession {
     }
 }
 
-impl alacritty_terminal::vte::Perform for Directory {
-    fn osc_dispatch(&mut self, params: &[&[u8]], _: bool) {
-        let (is_url, parts) = match params {
-            [b"7", rest @ ..] => (true, rest),
-            [b"9", b"9", rest @ ..] => (false, rest),
-            _ => return,
-        };
-        if parts.is_empty() || parts.iter().map(|p| p.len() + 1).sum::<usize>() > 32768 {
-            return;
-        }
-        let bytes = parts.join(&b';');
-        let Ok(value) = std::str::from_utf8(&bytes) else {
-            return;
-        };
+impl Directory {
+    pub(crate) fn report(&mut self, report: DirectoryReport, value: &str) {
         let mut source = Source::Local;
-        let result = if is_url {
+        let result = if matches!(report, DirectoryReport::FileUri) {
             let Some((host, path)) = value
                 .strip_prefix("file://")
                 .and_then(|s| s.split_once('/'))
@@ -115,17 +109,20 @@ impl alacritty_terminal::vte::Perform for Directory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alacritty_terminal::vte::Perform;
+    use crate::{Screen, Size, control_strings::ControlStrings};
 
     #[test]
     fn invalid_escapes_utf8_and_controls_preserve_the_previous_directory() {
         let mut dir = Directory::default();
-        dir.osc_dispatch(&[b"7", b"file://localhost/C:/a%20b/%E6%97%A5/%25"], false);
+        dir.report(
+            DirectoryReport::FileUri,
+            "file://localhost/C:/a%20b/%E6%97%A5/%25",
+        );
         assert_eq!(dir.display.as_deref(), Some("/C:/a b/日/%"));
         assert!(dir.source == Source::Local);
         for invalid in ["%", "%A", "%GG", "%00", "%0A", "%7F", "%C3%28", "%FF"] {
             let url = format!("file://remote/C:/{invalid}");
-            dir.osc_dispatch(&[b"7", url.as_bytes()], false);
+            dir.report(DirectoryReport::FileUri, &url);
             assert_eq!(dir.display.as_deref(), Some("/C:/a b/日/%"), "{invalid}");
             assert!(dir.source == Source::Local);
         }
@@ -139,10 +136,13 @@ mod tests {
             .chain(std::env::var("COMPUTERNAME").ok())
         {
             let url = format!("file://{host}/C:/local");
-            dir.osc_dispatch(&[b"7", url.as_bytes()], false);
+            dir.report(DirectoryReport::FileUri, &url);
             assert!(dir.source == Source::Local, "{host}");
         }
-        dir.osc_dispatch(&[b"7", b"file://laztty-remote.invalid/home/user"], false);
+        dir.report(
+            DirectoryReport::FileUri,
+            "file://laztty-remote.invalid/home/user",
+        );
         assert_eq!(dir.display.as_deref(), Some("/home/user"));
         assert!(dir.source == Source::Remote);
         dir.title("C:\\local");
@@ -151,21 +151,21 @@ mod tests {
 
     #[test]
     fn reports_work_across_reads_and_invalid_paths_keep_the_previous_directory() {
-        let mut parser = alacritty_terminal::vte::Parser::new();
-        let mut dir = Directory::default();
-        dir.title("~/work");
-        dir.title("Neovim");
-        assert_eq!(dir.display.as_deref(), Some("~/work"));
+        let mut controls = ControlStrings::default();
+        let mut screen = Screen::new(Size::new(8, 2).unwrap()).unwrap();
+        screen.directory.title("~/work");
+        screen.directory.title("Neovim");
+        assert_eq!(screen.directory.display.as_deref(), Some("~/work"));
         for byte in b"\x1b]7;file://host/C:/a%20b/%E6%97%A5\x1b\\" {
-            parser.advance(&mut dir, &[*byte]);
+            controls.advance(&mut screen, &[*byte]);
         }
-        assert_eq!(dir.display.as_deref(), Some("/C:/a b/日"));
-        parser.advance(
-            &mut dir,
-            b"\x1b]9;9;\"C:\\a;b\"\x07\x1b]7;file:///bad%xx\x07",
+        assert_eq!(screen.directory.display.as_deref(), Some("/C:/a b/日"));
+        controls.advance(
+            &mut screen,
+            b"\x1b]9;9;\"C:\\a;b\"\x07\x1b]7;file:///bad%xx\x07\x1b]7;/bare\x07",
         );
-        assert_eq!(dir.display.as_deref(), Some("C:\\a;b"));
-        dir.title("~/other");
-        assert_eq!(dir.display.as_deref(), Some("C:\\a;b"));
+        assert_eq!(screen.directory.display.as_deref(), Some("C:\\a;b"));
+        screen.directory.title("~/other");
+        assert_eq!(screen.directory.display.as_deref(), Some("C:\\a;b"));
     }
 }

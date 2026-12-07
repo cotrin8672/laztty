@@ -1,19 +1,12 @@
 //! Session ownership around kukaku's existing split/remove/focus/layout engine.
 use crate::config::Direction;
 use anyhow::Result;
+pub(super) use kukaku::Rect as PaneRect;
 use kukaku::{LayoutNode, LeafRemoval, Rect, SplitOrientation};
 use laztty_core::TerminalSession;
 use std::{collections::BTreeMap, ops::Deref, path::PathBuf};
 
 pub(super) type PaneId = u64;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct PaneRect {
-    pub x: u16,
-    pub y: u16,
-    pub w: u16,
-    pub h: u16,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PanePlacement {
@@ -24,7 +17,6 @@ pub(super) struct PanePlacement {
 struct Pane<S> {
     session: S,
     rect: PaneRect,
-    pty_size: (u16, u16),
     directory: PathBuf,
     program: String,
 }
@@ -62,8 +54,7 @@ impl<S> Multiplexer<S> {
             id,
             Pane {
                 session,
-                rect: PaneRect::default(),
-                pty_size: self.size,
+                rect: PaneRect::sized(0, 0),
                 directory,
                 program,
             },
@@ -95,8 +86,20 @@ impl<S> Multiplexer<S> {
         &self.panes[&self.active_id()].program
     }
 
+    pub fn program(&self, id: PaneId) -> Option<&str> {
+        self.panes.get(&id).map(|pane| pane.program.as_str())
+    }
+
     pub fn active_rect(&self) -> PaneRect {
         self.panes[&self.active_id()].rect
+    }
+
+    pub fn visible_rect(&self, id: PaneId) -> Option<PaneRect> {
+        let pane = self.panes.get(&id)?;
+        self.tabs[self.active_tab]
+            .layout
+            .contains_pane(id)
+            .then_some(pane.rect)
     }
 
     pub fn activate(&mut self, id: PaneId) -> bool {
@@ -279,12 +282,9 @@ impl<S> Multiplexer<S> {
 impl Multiplexer {
     pub fn resize_all(&mut self, size: (u16, u16)) -> Result<()> {
         self.layout(size);
-        for pane in self.panes.values_mut() {
-            let size = (pane.rect.w.max(2), pane.rect.h.max(1));
-            if pane.pty_size != size {
-                pane.session.resize(size.0, size.1)?;
-                pane.pty_size = size;
-            }
+        for pane in self.panes.values() {
+            pane.session
+                .resize(pane.rect.w.max(2), pane.rect.h.max(1))?;
         }
         Ok(())
     }
@@ -309,6 +309,7 @@ impl Multiplexer {
                         |s| s.to_string(),
                     ),
                     program: pane.program.clone(),
+                    program_status: pane.session.program_status_summary(),
                 }
             })
             .collect()
@@ -332,13 +333,14 @@ impl Multiplexer {
         }
     }
 
-    pub fn reap_exited(&mut self) -> bool {
+    pub fn reap_exited(&mut self, mut before_remove: impl FnMut(PaneId)) -> bool {
         let exited: Vec<_> = self
             .panes
             .iter()
             .filter_map(|(&id, pane)| pane.session.exited().then_some(id))
             .collect();
         for id in exited {
+            before_remove(id);
             if !self.remove(id) {
                 return true;
             }
@@ -361,14 +363,13 @@ fn placements(layout: &LayoutNode<PaneId>, size: (u16, u16)) -> Vec<PanePlacemen
         .map(|(id, rect)| PanePlacement {
             id,
             rect: PaneRect {
-                x: rect.x,
-                y: rect.y,
                 w: rect
                     .w
                     .saturating_sub(u16::from(rect.right() < u32::from(size.0))),
                 h: rect
                     .h
                     .saturating_sub(u16::from(rect.bottom() < u32::from(size.1))),
+                ..rect
             },
         })
         .collect()

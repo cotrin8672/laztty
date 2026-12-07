@@ -1,7 +1,13 @@
 [workspace]
-members = ["crates/composition-probe", "crates/laztty", "crates/terminal-core", "crates/terminal-render"]
+members = [
+    "crates/composition-probe",
+    "crates/laztty",
+    "crates/surface-ipc",
+    "crates/terminal-core",
+    "crates/terminal-render",
+]
 default-members = ["crates/laztty"]
-exclude = ["vendor/sugarloaf-0.5.32"]
+exclude = ["vendor/orzma-vt-host-0.6.1", "vendor/sugarloaf-0.5.32"]
 resolver = "3"
 
 [workspace.package]
@@ -15,3 +21,8 @@ debug = false
 # Swash 0.2.10 can shrink disconnected contours under synthetic bold.
 # Upstream fix: https://github.com/dfrg/swash/pull/135
 swash = { git = "https://github.com/dfrg/swash", rev = "9e63b8c07b242fbca66bc4564a6112b99d5f3a20" }
+
+[patch."https://github.com/not-elm/orzma"]
+# The host uses five VT types. The full VT pins unicode-width 0.2.0,
+# which conflicts with swc_common. See vendor/orzma-vt-host-0.6.1/README.md.
+orzma_vt = { path = "vendor/orzma-vt-host-0.6.1" }
