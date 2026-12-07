@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Outer keyboard frame</title>
+<style>
+  body { margin: 0; background: #183648; }
+  iframe { position: absolute; left: 8px; top: 8px; width: 174px; height: 76px; border: 0; }
+</style>
+<iframe title="Nested keyboard frame"></iframe>
+<script>
+  document.querySelector("iframe").src =
+    new URLSearchParams(location.search).get("leaf") || "./keyboard-input.html";
+</script>
