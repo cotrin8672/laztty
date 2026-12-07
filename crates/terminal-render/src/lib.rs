@@ -89,13 +89,7 @@ impl Renderer {
 
     /// Attach a socket WebView between default backgrounds and terminal cells.
     pub fn add_terminal_webview(&mut self) -> Result<CompositionOverlay> {
-        match self.surface.add_terminal_webview() {
-            Err(error) if Self::device_lost(&error) => {
-                self.rebuild()?;
-                self.surface.add_terminal_webview()
-            }
-            result => result,
-        }
+        self.with_device_recovery(|renderer| renderer.surface.add_terminal_webview())
     }
 
     /// Submit pending composition edits together on the window thread.
@@ -123,7 +117,7 @@ impl Renderer {
         let size = (client.right.max(1) as u32, client.bottom.max(1) as u32);
         let surface = GpuSurface::new(hwnd, size.0, size.1)?;
         let glyphs = GlyphRasterizer::new(dpi, font_family, font_points, false)?;
-        let body = SugarGrid::new(&surface.device, &surface.queue, surface.format, 1, 1);
+        let body = SugarGrid::new(&surface.device, &surface.queue, surface.format);
         Ok(Self {
             body,
             footer: None,
@@ -247,13 +241,7 @@ impl Renderer {
         }
         let size = (width, height);
         if self.size != size {
-            match self.surface.resize(width, height) {
-                Err(e) if Self::device_lost(&e) => {
-                    self.rebuild()?;
-                    self.surface.resize(width, height)?;
-                }
-                result => result?,
-            }
+            self.with_device_recovery(|renderer| renderer.surface.resize(width, height))?;
             self.size = size;
         }
         Ok(())
@@ -285,10 +273,19 @@ impl Renderer {
         inactive: &[(Cursor, Rgb)],
         scrolled: &[ScrolledPane],
     ) -> Result<bool> {
-        match self.present_frame(frame, focused, inactive, scrolled) {
-            Err(err) if Self::device_lost(&err) => {
+        self.with_device_recovery(|renderer| {
+            renderer.present_frame(frame, focused, inactive, scrolled)
+        })
+    }
+
+    fn with_device_recovery<T>(
+        &mut self,
+        mut operation: impl FnMut(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        match operation(self) {
+            Err(error) if Self::device_lost(&error) => {
                 self.rebuild()?;
-                self.present_frame(frame, focused, inactive, scrolled)
+                operation(self)
             }
             result => result,
         }
@@ -308,8 +305,6 @@ impl Renderer {
             &self.surface.device,
             &self.surface.queue,
             self.surface.format,
-            1,
-            1,
         );
         self.footer = None;
         self.scrolled.clear();
@@ -427,8 +422,6 @@ impl Renderer {
                 &self.surface.device,
                 &self.surface.queue,
                 self.surface.format,
-                1,
-                1,
             ));
         }
         for (grid, pane) in self.scrolled.iter_mut().zip(scrolled) {
@@ -476,8 +469,6 @@ impl Renderer {
                     &self.surface.device,
                     &self.surface.queue,
                     self.surface.format,
-                    1,
-                    1,
                 )
             });
             // Paint the status background through the final partial column.

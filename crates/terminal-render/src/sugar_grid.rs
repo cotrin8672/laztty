@@ -113,22 +113,13 @@ impl SugarGrid {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
-        cols: u16,
-        rows: u16,
     ) -> Self {
-        let size = (cols.max(1), rows.max(1));
         Self {
-            gpu: WgpuGridRenderer::new_from_device(
-                device,
-                queue,
-                format,
-                u32::from(size.0),
-                u32::from(size.1),
-            ),
-            size,
+            gpu: WgpuGridRenderer::new_from_device(device, queue, format, 1, 1),
+            size: (1, 1),
             cache: HashMap::new(),
             next_glyph: 1,
-            row_hashes: vec![None; usize::from(size.1)],
+            row_hashes: vec![None],
             uniforms: GridUniforms::zeroed(),
             pane_mode: false,
             viewport: (1, 1),

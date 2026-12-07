@@ -58,7 +58,7 @@ impl Offscreen {
         println!("ligature readback adapter: {:?}", adapter.get_info());
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
-        let grid = SugarGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, 1, 1);
+        let grid = SugarGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
         let raster = GlyphRasterizer::new(96, Some("UDEV Gothic 35NFLG"), 11., true)?;
         assert_eq!(raster.cell_size(), (9, 18));
         Ok(Self {
