@@ -44,8 +44,8 @@ use windows_sys::Win32::{
     Graphics::{
         Dwm::*,
         Gdi::{
-            GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
-            MonitorFromWindow, ScreenToClient,
+            GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+            ScreenToClient,
         },
     },
     UI::{HiDpi::*, Input::Ime::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
@@ -66,6 +66,7 @@ const DRAG_INTERVAL: Duration = Duration::from_millis(50);
 const SEARCH_DELAY: Duration = Duration::from_millis(100);
 const DEFAULT_REFRESH_RATE: u32 = 60;
 const CONFIRM_CLOSE: u32 = WM_APP + 7;
+const NON_RUDE_WINDOW: *const u16 = windows_sys::w!("NonRudeHWND");
 const PANE_IPC_ENV: [&str; 4] = [PIPE_ENV, TOKEN_ENV, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV];
 
 #[derive(Clone, Copy)]
@@ -128,7 +129,18 @@ pub fn show_error(text: &str) {
     }
 }
 
-fn taskbar_work_area(monitor: HMONITOR) -> Option<(RECT, RECT, HWND)> {
+fn mark_windowed(hwnd: HWND) -> Result<()> {
+    // Explorer would otherwise infer fullscreen from a screen-sized client
+    // area. Set this before showing or resizing the window.
+    ensure!(
+        unsafe { SetPropW(hwnd, NON_RUDE_WINDOW, std::ptr::without_provenance_mut(1)) } != 0,
+        "mark window for normal taskbar behavior: {}",
+        std::io::Error::last_os_error()
+    );
+    Ok(())
+}
+
+fn auto_hide_taskbar(monitor: HMONITOR) -> Option<HWND> {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -137,31 +149,27 @@ fn taskbar_work_area(monitor: HMONITOR) -> Option<(RECT, RECT, HWND)> {
         return None;
     }
 
-    let screen = info.rcMonitor;
-    let mut work = info.rcWork;
-    let mut taskbar = None;
-    for (edge, boundary, screen_boundary, inset) in [
-        (ABE_LEFT, &mut work.left, screen.left, 2),
-        (ABE_TOP, &mut work.top, screen.top, 2),
-        (ABE_RIGHT, &mut work.right, screen.right, -2),
-        (ABE_BOTTOM, &mut work.bottom, screen.bottom, -2),
+    for (edge, boundary, screen_boundary) in [
+        (ABE_LEFT, info.rcWork.left, info.rcMonitor.left),
+        (ABE_TOP, info.rcWork.top, info.rcMonitor.top),
+        (ABE_RIGHT, info.rcWork.right, info.rcMonitor.right),
+        (ABE_BOTTOM, info.rcWork.bottom, info.rcMonitor.bottom),
     ] {
-        if *boundary != screen_boundary {
+        if boundary != screen_boundary {
             continue;
         }
         let mut bar = APPBARDATA {
             cbSize: size_of::<APPBARDATA>() as u32,
             uEdge: edge,
-            rc: screen,
+            rc: info.rcMonitor,
             ..Default::default()
         };
         let hwnd = unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut bar) } as HWND;
         if !hwnd.is_null() {
-            *boundary += inset;
-            taskbar.get_or_insert(hwnd);
+            return Some(hwnd);
         }
     }
-    taskbar.map(|hwnd| (work, screen, hwnd))
+    None
 }
 
 // winit owns the HWND, message pump, lifecycle, capture, and pointer tracking.
@@ -194,40 +202,6 @@ unsafe extern "system" fn window_proc(
                     FillRect(wp as _, &rect, GetStockObject(BLACK_BRUSH) as _);
                 }
                 return 1;
-            }
-            WM_GETMINMAXINFO
-                if !dispatch.window.is_decorated() && dispatch.window.fullscreen().is_none() =>
-            {
-                let result = DefSubclassProc(hwnd, id, wp, lp);
-                let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                if let Some((work, screen, _)) = taskbar_work_area(monitor) {
-                    // The resize frame also participates in hit testing. Keep
-                    // the entire maximized HWND clear of the reveal strip.
-                    let limits = &mut *(lp as *mut MINMAXINFO);
-                    limits.ptMaxPosition = POINT {
-                        x: work.left - screen.left,
-                        y: work.top - screen.top,
-                    };
-                    limits.ptMaxSize = POINT {
-                        x: work.right - work.left,
-                        y: work.bottom - work.top,
-                    };
-                }
-                return result;
-            }
-            WM_NCCALCSIZE
-                if wp != 0
-                    && !dispatch.window.is_decorated()
-                    && IsZoomed(hwnd) != 0
-                    && dispatch.window.fullscreen().is_none() =>
-            {
-                let params = lp as *mut NCCALCSIZE_PARAMS;
-                let monitor = MonitorFromRect(&(*params).rgrc[0], MONITOR_DEFAULTTONEAREST);
-                let result = DefSubclassProc(hwnd, id, wp, lp);
-                if let Some((work, _, _)) = taskbar_work_area(monitor) {
-                    (*params).rgrc[0] = work;
-                }
-                return result;
             }
             WM_NCCALCSIZE
                 if !dispatch.window.is_decorated()
@@ -416,6 +390,17 @@ impl ApplicationHandler<Wake> for Application {
 }
 
 impl Host {
+    fn set_fullscreen(&self, fullscreen: Option<Fullscreen>) -> Result<()> {
+        if fullscreen.is_some() {
+            // winit explicitly marks the window fullscreen during the transition.
+            unsafe { RemovePropW(self.hwnd, NON_RUDE_WINDOW) };
+        } else {
+            mark_windowed(self.hwnd)?;
+        }
+        self.window.set_fullscreen(fullscreen);
+        Ok(())
+    }
+
     fn sync_taskbar_order(&mut self) {
         const STACK_ONLY: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         unsafe {
@@ -426,8 +411,7 @@ impl Host {
                 && IsIconic(self.hwnd) == 0
                 && self.window.fullscreen().is_none()
             {
-                taskbar_work_area(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST))
-                    .map(|(_, _, hwnd)| hwnd)
+                auto_hide_taskbar(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST))
                     .filter(|&hwnd| GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0)
             } else {
                 None
@@ -444,8 +428,8 @@ impl Host {
                 }
             }
             if let Some(taskbar) = taskbar {
-                // The auto-hide strip can receive input even when Explorer
-                // still places the revealed taskbar behind this window.
+                // Reconcile the order if Explorer is still above ordinary windows
+                // but below this one after a monitor or focus change.
                 let mut above = GetWindow(taskbar, GW_HWNDPREV);
                 while !above.is_null() {
                     if above == self.hwnd {
@@ -670,6 +654,7 @@ impl Host {
                 ));
             }
         }
+        mark_windowed(hwnd)?;
         dispatch.window.set_maximized(start_maximized);
         dispatch.window.set_visible(true);
         {
@@ -855,6 +840,7 @@ impl Drop for WindowDispatch {
         drop(self.file_drop_target.get_mut().take());
         let host = self.host.get_mut();
         unsafe {
+            RemovePropW(host.hwnd, NON_RUDE_WINDOW);
             RemoveWindowSubclass(host.hwnd, Some(window_proc), 0);
         }
         host.close_forms();
@@ -1869,7 +1855,9 @@ impl Host {
             }
             Action::MinimizeWindow => self.window.set_minimized(true),
             Action::ToggleMaximizeWindow => {
-                self.window.set_fullscreen(None);
+                if self.window.fullscreen().is_some() {
+                    self.set_fullscreen(None)?;
+                }
                 self.window.set_maximized(!self.window.is_maximized());
                 self.resize(true)?;
                 self.taskbar_order_pending = true;
@@ -1880,7 +1868,7 @@ impl Host {
                     .fullscreen()
                     .is_none()
                     .then_some(Fullscreen::Borderless(None));
-                self.window.set_fullscreen(fullscreen);
+                self.set_fullscreen(fullscreen)?;
                 self.resize(true)?;
                 self.taskbar_order_pending = true;
             }
