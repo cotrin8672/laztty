@@ -201,7 +201,7 @@ struct WorkPermit;
 impl WorkPermit {
     fn acquire() -> Option<Self> {
         ASSET_WORK
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
                 (count < MAX_ASSET_WORK).then_some(count + 1)
             })
             .ok()?;

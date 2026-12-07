@@ -234,7 +234,7 @@ async fn serve(
 
 pub(super) fn next_owner(owners: &AtomicU64) -> Result<u64> {
     owners
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |owner| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |owner| {
             owner.checked_add(1)
         })
         .map(|owner| owner + 1)
