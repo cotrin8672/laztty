@@ -10,14 +10,15 @@ laztty は、CLI・TUI が端末のセル領域に操作可能な HTML を表示
 
 ## Windows で試す
 
-初回の GitHub Release は Ghostty 統合後に予定しています。公開後は Windows x64 で次のコマンドを使えます。Scoop が ZIP の SHA-256 を確認してインストールします。
+初回の GitHub Release と bucket のマニフェスト公開後は、Windows x64 で次のコマンドを使えます。bucket の追加は初回だけです。
 
 ```powershell
-scoop install https://github.com/cotrin8672/laztty/releases/latest/download/laztty.json
+scoop bucket add laztty https://github.com/cotrin8672/laztty
+scoop install laztty/laztty
 laztty --help
 ```
 
-公開前のビルドは、成功した Windows workflow の `windows-x64` artifact から ZIP を取得し、展開して起動できます。
+更新は `scoop update` のあとに `scoop update laztty` を実行します。初回公開前のビルドは、成功した Windows workflow の `windows-x64` artifact から ZIP を取得し、展開して起動できます。
 
 ソースからのビルドには Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++ によるデスクトップ開発」、Windows SDK、Git、PATH 上の Zig 0.17.1 が必要です。実行確認環境は Windows 11 x64 のデスクトップです。[ビルドに必要なツール](docs/build.md#必要なツール) · [Rust のセットアップ](https://rustup.rs/)
 
