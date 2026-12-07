@@ -39,7 +39,7 @@ def main():
             scoop_root = args.scoop.resolve().parents[4]
             env = dict(os.environ, SCOOP=str(scoop_root))
             scoop = ["pwsh", "-NoProfile", "-File", str(args.scoop)]
-            subprocess.run([*scoop, "bucket", "add", "laztty", str(repo)],
+            subprocess.run([*scoop, "bucket", "add", "laztty", repo.as_uri()],
                            env=env, check=True, timeout=60)
             subprocess.run([*scoop, "install", "laztty/laztty"],
                            env=env, check=True, timeout=240)
