@@ -1,27 +1,27 @@
-//! A shell attached to a native pseudoterminal and an Alacritty VT grid.
+//! A shell attached to a native pseudoterminal and a Ghostty VT grid.
 mod control_strings;
 mod copy_mode;
 mod directory;
+mod fractional_scroll;
 mod frame;
-mod graphemes;
+mod ghostty;
+mod inline_anchors;
 mod input;
 #[cfg(windows)]
 mod interrupt;
 mod links;
 mod search;
 mod selection;
+mod webview_placement;
 pub use copy_mode::{CopyCommand, CopyMotion};
 pub use search::{HistorySearch, MatchType};
 
 pub use frame::*;
-pub use input::{Key, Modifiers, MouseButton, MouseEvent};
+pub use inline_anchors::InlineAnchor;
+pub use input::{Key, Modifiers, MouseButton, MouseEvent, MousePixels};
 pub use selection::SelectionKind;
+pub use webview_placement::{WebviewChange, WebviewPlacement, WebviewState};
 
-use alacritty_terminal::Term;
-use alacritty_terminal::event::{Event, EventListener, WindowSize};
-use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::term::{Config, Osc52};
-use alacritty_terminal::vte::ansi::Processor;
 use anyhow::{Context, Result, anyhow, ensure};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{ErrorKind, Read, Write};
@@ -52,102 +52,100 @@ impl Size {
         }
     }
 }
-impl Dimensions for Size {
-    fn columns(&self) -> usize {
-        self.cols.into()
-    }
-    fn screen_lines(&self) -> usize {
-        self.rows.into()
-    }
-    fn total_lines(&self) -> usize {
-        self.rows.into()
-    }
-}
-
-#[derive(Clone, Default)]
-struct Events(Arc<Mutex<Vec<Event>>>);
-impl EventListener for Events {
-    fn send_event(&self, event: Event) {
-        self.0.lock().unwrap().push(event);
-    }
+#[derive(Clone, Copy)]
+pub(crate) enum Scroll {
+    Delta(i32),
+    #[cfg(test)]
+    Top,
+    Bottom,
 }
 
 struct Screen {
     revision: u64,
     last_search: (String, MatchType),
-    copy_state: copy_mode::CopyState,
     cursor_foreground: Option<Rgb>,
     cursor_border: Option<Rgb>,
-    configured_colors: alacritty_terminal::term::color::Colors,
-    win32_input: bool,
-    join_previous: bool,
-    cluster: String,
-    term: Term<Events>,
-    events: Events,
+    configured_colors: frame::ConfiguredColors,
+    ghostty: ghostty::Terminal,
     title: String,
     directory: directory::Directory,
+    scroll_fraction: f64,
+    pty_replies: Vec<Vec<u8>>,
 }
+
 impl Screen {
-    fn new(size: Size) -> Self {
-        let events = Events::default();
-        let config = Self::config(CursorShape::Block, true);
-        Self {
+    fn new(size: Size) -> Result<Self> {
+        Ok(Self {
             revision: 0,
             last_search: Default::default(),
-            copy_state: Default::default(),
             cursor_foreground: None,
             cursor_border: None,
-            term: Term::new(config, &size, events.clone()),
             configured_colors: Default::default(),
-            win32_input: false,
-            join_previous: false,
-            cluster: String::new(),
-            events,
+            ghostty: ghostty::Terminal::new(size)?,
             title: String::new(),
             directory: Default::default(),
-        }
+            scroll_fraction: 0.0,
+            pty_replies: Vec::new(),
+        })
     }
-    fn config(shape: CursorShape, blinking: bool) -> Config {
-        use alacritty_terminal::vte::ansi as vt;
-        let shape = match shape {
-            CursorShape::Block => vt::CursorShape::Block,
-            CursorShape::Beam => vt::CursorShape::Beam,
-            CursorShape::Underline => vt::CursorShape::Underline,
+
+    fn apply_ghostty_colors(&mut self) {
+        self.ghostty.set_colors(&self.configured_colors);
+    }
+
+    fn observe_render_hold(&mut self) {
+        let frame = if self.ghostty.needs_hold_frame() {
+            self.collect_native_events();
+            self.ghostty.frame_with_overscan(self, true)
+        } else {
+            None
         };
-        Config {
-            osc52: Osc52::Disabled,
-            default_cursor_style: vt::CursorStyle { shape, blinking },
-            ..Default::default()
-        }
+        self.ghostty.observe_hold(frame);
     }
-    fn handle_events(&mut self, writer: &mpsc::Sender<Vec<u8>>) {
-        for event in self.events.0.lock().unwrap().drain(..) {
-            let reply = match event {
-                Event::Title(title) => {
+
+    fn collect_native_events(&mut self) {
+        self.collect_native_events_for_directory(None);
+    }
+
+    fn collect_native_events_for_directory(&mut self, report: Option<directory::DirectoryReport>) {
+        use ghostty::NativeEvent;
+        for event in self.ghostty.take_events() {
+            match event {
+                NativeEvent::Title(title) => {
                     self.directory.title(&title);
                     self.title = title;
-                    continue;
                 }
-                Event::ResetTitle => {
-                    self.title.clear();
-                    continue;
+                NativeEvent::ResetTitle => self.title.clear(),
+                NativeEvent::Directory(value) => {
+                    if let Some(report) = report {
+                        self.directory.report(report, &value);
+                    }
                 }
-                Event::PtyWrite(text) => text,
-                Event::ColorRequest(i, make) => make(frame::palette(
-                    self.term.colors(),
-                    &self.configured_colors,
-                    i,
-                )),
-                Event::TextAreaSizeRequest(make) => make(WindowSize {
-                    num_cols: self.term.columns() as u16,
-                    num_lines: self.term.screen_lines() as u16,
-                    cell_width: 0,
-                    cell_height: 0,
-                }),
-                _ => continue,
-            };
-            let _ = writer.send(reply.into_bytes());
+                NativeEvent::PtyWrite(bytes) => self.pty_replies.push(bytes),
+                NativeEvent::Bell => {}
+            }
         }
+    }
+
+    fn take_replies(&mut self) -> Vec<Vec<u8>> {
+        self.collect_native_events();
+        std::mem::take(&mut self.pty_replies)
+    }
+
+    #[cfg(test)]
+    fn handle_events(&mut self, writer: &mpsc::Sender<Vec<u8>>) {
+        for reply in self.take_replies() {
+            let _ = writer.send(reply);
+        }
+    }
+
+    #[cfg(test)]
+    fn write_output(&mut self, bytes: &[u8]) {
+        // Most model tests give complete sequences. Tests that feed split
+        // reads use one ControlStrings instance across the whole stream.
+        control_strings::ControlStrings::default().advance(self, bytes);
+        self.revision = self.revision.wrapping_add(1);
+        self.collect_native_events();
     }
 }
 
@@ -233,8 +231,23 @@ impl TerminalSession {
         env: &[(&str, Option<&str>)],
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
+        Self::spawn_in_with_geometry(argv, (cols, rows), (0, 0), color_output, cwd, env, wake)
+    }
+
+    /// Use known physical cell dimensions for size queries from the first PTY read.
+    pub fn spawn_in_with_geometry(
+        argv: Vec<String>,
+        grid: (u16, u16),
+        cell_size: (u32, u32),
+        color_output: ColorOutput,
+        cwd: &std::path::Path,
+        env: &[(&str, Option<&str>)],
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self> {
         let (program, args) = argv.split_first().context("missing shell executable")?;
-        let size = Size::new(cols, rows)?;
+        let size = Size::new(grid.0, grid.1)?;
+        let mut screen = Screen::new(size)?;
+        screen.ghostty.set_cell_size(cell_size.0, cell_size.1);
         let pair = native_pty_system()
             .openpty(size.pty())
             .context("open pseudoterminal")?;
@@ -281,7 +294,7 @@ impl TerminalSession {
             .map(Arc::new);
         let master = Arc::new(Mutex::new(Some(pair.master)));
         let shared = Arc::new(Shared {
-            screen: Mutex::new(Screen::new(size)),
+            screen: Mutex::new(screen),
             wake: Box::new(wake),
             pending: AtomicBool::new(false),
             output_interval_ns: AtomicU32::new(0),
@@ -352,8 +365,16 @@ impl TerminalSession {
     }
 
     pub fn snapshot(&self) -> Frame {
+        self.frame_with_overscan(false)
+    }
+
+    pub fn frame_with_overscan(&self, include_preceding: bool) -> Frame {
         self.acknowledge_redraw();
-        self.shared.screen.lock().unwrap().frame()
+        self.shared
+            .screen
+            .lock()
+            .unwrap()
+            .frame_with_overscan(include_preceding)
     }
 
     /// Allow the next notification even when a hidden pane wasn't drawn.
@@ -376,38 +397,36 @@ impl TerminalSession {
     }
     pub fn set_default_colors(&self, foreground: Option<Rgb>, background: Option<Rgb>) {
         let mut screen = self.shared.screen.lock().unwrap();
-        screen.configured_colors[256] = foreground;
-        screen.configured_colors[257] = background;
+        screen.configured_colors.foreground = foreground;
+        screen.configured_colors.background = background;
+        screen.apply_ghostty_colors();
         drop(screen);
         self.shared.dirty();
     }
     pub fn set_default_cursor(&self, shape: CursorShape, blinking: bool) {
-        self.shared
-            .screen
-            .lock()
-            .unwrap()
-            .term
-            .set_options(Screen::config(shape, blinking));
+        let mut screen = self.shared.screen.lock().unwrap();
+        screen.ghostty.set_default_cursor(shape, blinking);
+        drop(screen);
         self.shared.dirty();
     }
     pub fn set_cursor_colors(&self, fg: Option<Rgb>, bg: Option<Rgb>, border: Option<Rgb>) {
         let mut screen = self.shared.screen.lock().unwrap();
         screen.cursor_foreground = fg;
-        screen.configured_colors[258] = bg;
+        screen.configured_colors.cursor = bg;
         screen.cursor_border = border;
+        screen.apply_ghostty_colors();
         drop(screen);
         self.shared.dirty();
     }
     pub fn set_ansi_palette(&self, palette: [Option<Rgb>; 16]) {
         let mut screen = self.shared.screen.lock().unwrap();
-        for (index, color) in palette.into_iter().enumerate() {
-            screen.configured_colors[index] = color;
-        }
+        screen.configured_colors.ansi = palette;
+        screen.apply_ghostty_colors();
         drop(screen);
         self.shared.dirty();
     }
     pub fn modes(&self) -> Modes {
-        (*self.shared.screen.lock().unwrap().term.mode()).into()
+        self.shared.screen.lock().unwrap().ghostty.modes()
     }
     pub fn write(&self, bytes: &[u8]) -> Result<()> {
         if bytes.is_empty() {
@@ -420,80 +439,118 @@ impl TerminalSession {
             .map_err(|_| anyhow!("terminal input closed"))
     }
     pub fn focus(&self, focused: bool) -> Result<()> {
-        if self.modes().focus_reporting {
-            // Focus notifications are terminal replies. They must not move a
-            // user's scrollback viewport or dismiss an in-progress selection.
-            self.writer
-                .send(if focused { b"\x1b[I" } else { b"\x1b[O" }.to_vec())
-                .map_err(|_| anyhow!("terminal input closed"))?;
+        let bytes = self
+            .shared
+            .screen
+            .lock()
+            .unwrap()
+            .ghostty
+            .focus_bytes(focused)?;
+        if bytes.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        // Focus replies leave the user's scrollback position in place.
+        self.writer
+            .send(bytes)
+            .map_err(|_| anyhow!("terminal input closed"))
     }
     pub fn key(&self, key: Key, mods: Modifiers) -> Result<()> {
-        let screen = self.shared.screen.lock().unwrap();
-        let mode = *screen.term.mode();
-        let win32 = screen.win32_input;
-        drop(screen);
-        // ConPTY drops NUL in VT input mode, including the NUL generated
-        // from a native Ctrl+Space record. Send the disambiguated chord to
-        // full-screen VT clients, retaining console records for line editors.
-        if matches!(key, Key::Space)
-            && mods.ctrl
-            && (mode.contains(alacritty_terminal::term::TermMode::DISAMBIGUATE_ESC_CODES)
-                || (win32 && Modes::from(mode).alternate_screen))
-        {
-            self.write(&input::modified_space(mods))
-        } else if win32 {
-            self.write(&input::win32_key(key, mods))
-        } else {
-            self.write(&input::key_bytes(key, mods, Modes::from(mode).app_cursor))
-        }
+        let bytes = self
+            .shared
+            .screen
+            .lock()
+            .unwrap()
+            .ghostty
+            .key_bytes(key, mods)?;
+        self.write(&bytes)
     }
     pub fn text(&self, text: &str) -> Result<()> {
-        if text.is_ascii() {
-            return self.write(text.as_bytes());
-        }
-        let win32 = self.shared.screen.lock().unwrap().win32_input;
-        self.write(&input::text_bytes(text, win32))
+        let bytes = self.shared.screen.lock().unwrap().ghostty.text_bytes(text);
+        self.write(&bytes)
     }
     pub fn paste(&self, text: &str) -> Result<()> {
-        let screen = self.shared.screen.lock().unwrap();
-        let bracketed = Modes::from(*screen.term.mode()).bracketed_paste;
-        let win32 = screen.win32_input;
-        drop(screen);
-        self.write(&input::paste_bytes(text, bracketed, win32))
+        let bytes = self.shared.screen.lock().unwrap().ghostty.paste_bytes(text);
+        self.write(&bytes)
     }
+    /// Send a pointer event in cell coordinates. If the application requests
+    /// pixels, use the center of the cell when its physical size is known.
     pub fn mouse(&self, event: MouseEvent, col: u16, row: u16, mods: Modifiers) -> Result<()> {
-        let mode = *self.shared.screen.lock().unwrap().term.mode();
-        self.write(&input::mouse_bytes(event, col, row, mods, mode))
+        let bytes = self
+            .shared
+            .screen
+            .lock()
+            .unwrap()
+            .ghostty
+            .mouse_bytes(event, col, row, mods)?;
+        self.write(&bytes)
+    }
+
+    /// Send a pointer event with the exact physical position in the pane.
+    pub fn mouse_at(
+        &self,
+        event: MouseEvent,
+        col: u16,
+        row: u16,
+        mods: Modifiers,
+        pixels: MousePixels,
+    ) -> Result<()> {
+        let bytes = self.shared.screen.lock().unwrap().ghostty.mouse_bytes_at(
+            event,
+            col,
+            row,
+            mods,
+            Some(pixels),
+        )?;
+        self.write(&bytes)
+    }
+
+    pub fn set_cell_size(&self, width: u32, height: u32) {
+        self.shared
+            .screen
+            .lock()
+            .unwrap()
+            .ghostty
+            .set_cell_size(width, height);
     }
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
         let size = Size::new(cols, rows)?;
         let master = self.master.lock().unwrap();
         let mut screen = self.shared.screen.lock().unwrap();
-        if screen.term.columns() == size.columns()
-            && screen.term.screen_lines() == size.screen_lines()
-        {
+        let (cols, rows) = screen.ghostty.grid_size();
+        if (cols, rows) == (size.cols, size.rows) {
             return Ok(());
         }
         let pty = master.as_ref().context("terminal closed")?;
-        let previous = Size {
-            cols: screen.term.columns() as u16,
-            rows: screen.term.screen_lines() as u16,
-        };
-        screen.join_previous = false;
-        screen.term.resize(size);
+        let previous = Size { cols, rows };
+        screen.collect_native_events();
+        let pending = screen.pty_replies.len();
+        screen.ghostty.resize(size)?;
+        screen.normalize_scroll_fraction();
         screen.revision = screen.revision.wrapping_add(1);
+        let mut replies = screen.take_replies();
+        let resize_replies = replies.split_off(pending);
         drop(screen);
         // ResizePseudoConsole can wait for the output pipe. Keep the parser
         // free to drain it, including while the foreground program is flooding it.
-        if let Err(error) = pty.resize(size.pty()) {
+        let resized = pty.resize(size.pty());
+        if resized.is_ok() {
+            replies.extend(resize_replies);
+        } else {
             let mut screen = self.shared.screen.lock().unwrap();
-            screen.term.resize(previous);
+            screen.collect_native_events();
+            let pending = screen.pty_replies.len();
+            let _ = screen.ghostty.resize(previous);
+            screen.normalize_scroll_fraction();
             screen.revision = screen.revision.wrapping_add(1);
-            return Err(error);
+            screen.collect_native_events();
+            // Neither the failed resize nor its rollback changed the PTY size.
+            screen.pty_replies.truncate(pending);
         }
         drop(master);
+        for reply in replies {
+            let _ = self.writer.send(reply);
+        }
+        resized?;
         self.shared.dirty();
         Ok(())
     }
@@ -504,21 +561,21 @@ impl TerminalSession {
         self.set_scroll(Scroll::Bottom);
     }
     pub fn clear_scrollback(&self) {
-        use alacritty_terminal::vte::ansi::{ClearMode, Handler};
         let mut screen = self.shared.screen.lock().unwrap();
-        screen.term.clear_screen(ClearMode::Saved);
+        screen.ghostty.clear_scrollback();
+        screen.normalize_scroll_fraction();
         screen.revision = screen.revision.wrapping_add(1);
         drop(screen);
         self.shared.dirty();
     }
     fn set_scroll(&self, action: Scroll) {
         let mut screen = self.shared.screen.lock().unwrap();
-        let old = screen.term.grid().display_offset();
-        if matches!(action, Scroll::Bottom) && old == 0 {
-            return;
+        let fraction = std::mem::take(&mut screen.scroll_fraction);
+        let old = screen.ghostty.scroll_offset();
+        if !matches!(action, Scroll::Bottom) || old != 0 {
+            screen.ghostty.scroll(action);
         }
-        screen.term.scroll_display(action);
-        let changed = screen.term.grid().display_offset() != old;
+        let changed = fraction != 0.0 || screen.ghostty.scroll_offset() != old;
         drop(screen);
         if changed {
             self.shared.dirty();
@@ -550,19 +607,16 @@ fn parse_output(
     shared: Arc<Shared>,
     replies: mpsc::Sender<Vec<u8>>,
 ) {
-    let mut parser: Processor = Processor::new();
     let mut controls = control_strings::ControlStrings::default();
-    // Publish the first change immediately. During continuous output, leave
-    // a short window for additional PTY reads to share the same repaint.
     let mut next_notify = Instant::now();
     let mut interactive_until = next_notify;
     let mut dirty = false;
+    let mut native_hold = None;
     loop {
-        let sync = parser.sync_timeout().sync_timeout();
         let deadline = if dirty {
-            Some(sync.map_or(next_notify, |t| t.min(next_notify)))
+            Some(native_hold.map_or(next_notify, |deadline: Instant| deadline.min(next_notify)))
         } else {
-            sync
+            native_hold
         };
         let data = match deadline {
             Some(deadline) => {
@@ -577,28 +631,28 @@ fn parse_output(
                 Err(_) => break,
             },
         };
+
         let mut screen = shared.screen.lock().unwrap();
         if let Some(data) = data {
-            controls.advance(&mut parser, &mut screen, &data);
-            dirty |= parser.sync_bytes_count() < data.len();
+            dirty |= controls.advance(&mut screen, &data);
+            screen.normalize_scroll_fraction();
+            screen.revision = screen.revision.wrapping_add(1);
         }
-        if parser
-            .sync_timeout()
-            .sync_timeout()
-            .is_some_and(|t| t <= Instant::now())
-        {
-            parser.stop_sync(&mut *screen);
-            dirty = true;
+        native_hold = screen.ghostty.hold_deadline();
+        if native_hold.is_some_and(|deadline| deadline <= Instant::now()) {
+            dirty |= screen.ghostty.release_render_hold();
+            native_hold = None;
         }
-        screen.revision = screen.revision.wrapping_add(1);
-        screen.handle_events(&replies);
+        let pending = screen.take_replies();
         drop(screen);
+        for reply in pending {
+            let _ = replies.send(reply);
+        }
+
         let now = Instant::now();
         let interval =
             Duration::from_nanos(u64::from(shared.output_interval_ns.load(Ordering::Relaxed)));
         if shared.user_input.swap(false, Ordering::AcqRel) {
-            // A single response may arrive in multiple ConPTY reads. Publish
-            // all of them promptly during the first refresh after user input.
             interactive_until = now + interval;
         }
         if dirty && (now >= next_notify || now < interactive_until) {
@@ -608,9 +662,12 @@ fn parse_output(
         }
     }
     let mut screen = shared.screen.lock().unwrap();
-    parser.stop_sync(&mut *screen);
-    screen.handle_events(&replies);
+    screen.ghostty.release_render_hold();
+    let pending = screen.take_replies();
     drop(screen);
+    for reply in pending {
+        let _ = replies.send(reply);
+    }
     shared.ended.store(true, Ordering::Release);
     (shared.wake)();
 }
@@ -618,14 +675,28 @@ fn parse_output(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control_strings::ControlStrings;
 
     #[test]
     fn repaint_deadline_and_synchronized_update_timeout_wake_without_more_output() {
+        for registered in [false, true] {
+            verify_repaint_deadline(registered);
+        }
+    }
+
+    fn verify_repaint_deadline(registered: bool) {
         let (wake, wakes) = mpsc::channel();
         let (write, reads) = mpsc::sync_channel(2);
         let (replies, _received) = mpsc::channel();
+        let size = Size::new(8, 2).unwrap();
+        let mut screen = Screen::new(size).unwrap();
+        if registered {
+            let id =
+                inline_anchors::InlineTicket::parse(b"0123456789abcdef0123456789abcdef").unwrap();
+            assert!(screen.ghostty.register(id));
+        }
         let shared = Arc::new(Shared {
-            screen: Mutex::new(Screen::new(Size::new(8, 2).unwrap())),
+            screen: Mutex::new(screen),
             wake: Box::new(move || {
                 let _ = wake.send(());
             }),
@@ -665,14 +736,14 @@ mod tests {
 
     #[test]
     fn vt_grid_styles_history_and_replies() {
-        let mut screen = Screen::new(Size::new(10, 3).unwrap());
-        let mut parser: Processor = Processor::new();
+        let mut screen = Screen::new(Size::new(10, 3).unwrap()).unwrap();
+        let mut controls = ControlStrings::default();
         let (tx, rx) = mpsc::channel();
-        parser.advance(&mut screen, b"\x1b]2;test title\x07\x1b[1;3;4;38;2;1;2;3m");
+        controls.advance(&mut screen, b"\x1b]2;test title\x07\x1b[1;3;4;38;2;1;2;3m");
         for slice in "日e\u{301}".as_bytes().chunks(2) {
-            parser.advance(&mut screen, slice);
+            controls.advance(&mut screen, slice);
         }
-        parser.advance(&mut screen, b"\x1b[7mX\x1b[6n\x1b[0;4;8;9mY");
+        controls.advance(&mut screen, b"\x1b[7mX\x1b[6n\x1b[0;4;8;9mY");
         screen.handle_events(&tx);
         let frame = screen.frame();
         assert_eq!(frame.title, "test title");
@@ -692,15 +763,15 @@ mod tests {
             concealed.underline.is_none() && !concealed.strikeout && concealed.default_background
         );
         assert_eq!(rx.try_recv().unwrap(), b"\x1b[1;5R");
-        parser.advance(&mut screen, b"\x1b[?1049h\x1b[?2004hALT");
+        controls.advance(&mut screen, b"\x1b[?1049h\x1b[?2004hALT");
         assert!(screen.frame().modes.alternate_screen && screen.frame().modes.bracketed_paste);
         assert!(screen.frame().modes.alternate_scroll);
-        parser.advance(&mut screen, b"\x1b[?1007l");
+        controls.advance(&mut screen, b"\x1b[?1007l");
         assert!(!screen.frame().modes.alternate_scroll);
-        parser.advance(&mut screen, b"\x1b[?1007h");
+        controls.advance(&mut screen, b"\x1b[?1007h");
         assert!(screen.frame().modes.alternate_scroll);
-        parser.advance(&mut screen, b"\x1b[?1049l\r\n1\r\n2\r\n3\r\n4");
-        screen.term.scroll_display(Scroll::Top);
+        controls.advance(&mut screen, b"\x1b[?1049l\r\n1\r\n2\r\n3\r\n4");
+        screen.ghostty.scroll(Scroll::Top);
         let frame = screen.frame();
         assert!(frame.scroll_offset > 0);
         assert_eq!(frame.cells[0].text, "日");
@@ -708,9 +779,9 @@ mod tests {
 
     #[test]
     fn ime_overlay_handles_hidden_cursor_wide_graphemes_and_right_margin() {
-        let mut screen = Screen::new(Size::new(8, 2).unwrap());
-        let mut parser: Processor = Processor::new();
-        parser.advance(&mut screen, b"abcdefgh\x1b[1;8H\x1b[?25l");
+        let mut screen = Screen::new(Size::new(8, 2).unwrap()).unwrap();
+        let mut controls = ControlStrings::default();
+        controls.advance(&mut screen, b"abcdefgh\x1b[1;8H\x1b[?25l");
         let mut frame = screen.frame();
         assert!(frame.cursor.is_none());
         let bg = frame.cursor_bg;
@@ -728,7 +799,7 @@ mod tests {
 
     #[test]
     fn ime_target_clause_uses_utf16_offsets_and_remains_visible() {
-        let screen = Screen::new(Size::new(8, 2).unwrap());
+        let screen = Screen::new(Size::new(8, 2).unwrap()).unwrap();
         let mut frame = screen.frame();
         let bg = frame.cursor_bg;
         // A surrogate pair occupies two UTF-16 units; the following combining mark
@@ -751,8 +822,8 @@ mod tests {
 
     #[test]
     fn configured_colors_serve_as_defaults_beneath_osc_overrides() {
-        let mut screen = Screen::new(Size::new(10, 3).unwrap());
-        let mut parser: Processor = Processor::new();
+        let mut screen = Screen::new(Size::new(10, 3).unwrap()).unwrap();
+        let mut controls = ControlStrings::default();
         let coral = Rgb {
             r: 230,
             g: 80,
@@ -763,14 +834,15 @@ mod tests {
             g: 30,
             b: 40,
         };
-        screen.configured_colors[257] = Some(background);
-        screen.configured_colors[1] = Some(coral);
-        parser.advance(&mut screen, b"\x1b[31mA\x1b[38;2;1;2;3mB");
+        screen.configured_colors.background = Some(background);
+        screen.configured_colors.ansi[1] = Some(coral);
+        screen.apply_ghostty_colors();
+        controls.advance(&mut screen, b"\x1b[31mA\x1b[38;2;1;2;3mB");
         let frame = screen.frame();
         assert_eq!(frame.cells[0].fg, coral);
         assert_eq!(frame.cells[0].bg, background);
         assert_eq!(frame.cells[1].fg, Rgb { r: 1, g: 2, b: 3 });
-        parser.advance(&mut screen, b"\x1b]4;1;#abcdef\x07");
+        controls.advance(&mut screen, b"\x1b]4;1;#abcdef\x07");
         assert_eq!(
             screen.frame().cells[0].fg,
             Rgb {
@@ -779,8 +851,20 @@ mod tests {
                 b: 0xef
             }
         );
-        parser.advance(&mut screen, b"\x1b]104;1\x07");
+        controls.advance(&mut screen, b"\x1b]104;1\x07");
         assert_eq!(screen.frame().cells[0].fg, coral);
+        assert_eq!(screen.frame().default_bg, background);
+        controls.advance(&mut screen, b"\x1b]11;#102030\x07");
+        assert_eq!(
+            screen.frame().default_bg,
+            Rgb {
+                r: 16,
+                g: 32,
+                b: 48
+            }
+        );
+        controls.advance(&mut screen, b"\x1b]111\x07");
+        assert_eq!(screen.frame().default_bg, background);
     }
 
     #[test]
@@ -801,13 +885,13 @@ mod tests {
             ("Ａ", 2),
         ];
         for (grapheme, width) in cases {
-            let mut screen = Screen::new(Size::new(10, 3).unwrap());
-            let mut parser: Processor = Processor::new();
+            let mut screen = Screen::new(Size::new(10, 3).unwrap()).unwrap();
+            let mut controls = ControlStrings::default();
             let (tx, rx) = mpsc::channel();
             for byte in grapheme.as_bytes() {
-                parser.advance(&mut screen, &[*byte]);
+                controls.advance(&mut screen, &[*byte]);
             }
-            parser.advance(&mut screen, b"X\x1b[6n");
+            controls.advance(&mut screen, b"X\x1b[6n");
             screen.handle_events(&tx);
             let frame = screen.frame();
             assert_eq!(frame.cells[0].text, grapheme, "{grapheme:?}");
@@ -823,10 +907,10 @@ mod tests {
 
     #[test]
     fn wide_grapheme_promoted_at_right_edge_wraps_as_one_cell_pair() {
-        let mut screen = Screen::new(Size::new(5, 3).unwrap());
-        let mut parser: Processor = Processor::new();
-        parser.advance(&mut screen, "abcd☀".as_bytes());
-        parser.advance(&mut screen, "️!".as_bytes());
+        let mut screen = Screen::new(Size::new(5, 3).unwrap()).unwrap();
+        let mut controls = ControlStrings::default();
+        controls.advance(&mut screen, "abcd☀".as_bytes());
+        controls.advance(&mut screen, "️!".as_bytes());
         let frame = screen.frame();
         assert!(frame.cells[4].wide_spacer);
         assert_eq!(frame.cells[5].text, "☀️");
@@ -837,40 +921,17 @@ mod tests {
 
     #[test]
     fn input_respects_negotiated_modes() {
-        let mut mode = Screen::new(Size::new(10, 3).unwrap());
-        let mut parser: Processor = Processor::new();
+        let mut mode = Screen::new(Size::new(10, 3).unwrap()).unwrap();
+        let mut controls = ControlStrings::default();
         for chunk in b"\x1b[?1004;9001h".chunks(2) {
-            parser.advance(&mut mode, chunk);
+            controls.advance(&mut mode, chunk);
         }
-        assert!(mode.win32_input);
-        parser.advance(&mut mode, b"\x1b[?9001l");
-        assert!(!mode.win32_input);
-        parser.advance(&mut mode, b"\x1b[?9001h\x1bc");
-        assert!(!mode.win32_input);
-        use alacritty_terminal::term::TermMode;
-        let plain = Modifiers::default();
-        assert_eq!(input::key_bytes(Key::Up, plain, true), b"\x1bOA");
-        assert_eq!(
-            input::key_bytes(
-                Key::Left,
-                Modifiers {
-                    ctrl: true,
-                    ..plain
-                },
-                false
-            ),
-            b"\x1b[1;5D"
-        );
-        assert_eq!(input::paste_bytes("a\r\nb", false, false), b"a\rb");
-        assert_eq!(
-            input::paste_bytes("a\x1b[201~b", true, false),
-            b"\x1b[200~a[201~b\x1b[201~"
-        );
-        let report = TermMode::MOUSE_DRAG | TermMode::SGR_MOUSE;
-        assert_eq!(
-            input::mouse_bytes(MouseEvent::Release(MouseButton::Left), 4, 2, plain, report),
-            b"\x1b[<0;5;3m"
-        );
-        assert!(input::mouse_bytes(MouseEvent::Move(None), 4, 2, plain, report).is_empty());
+        assert!(mode.ghostty.modes().focus_reporting);
+        controls.advance(&mut mode, b"\x1b[?9001$p");
+        assert_eq!(mode.take_replies(), [b"\x1b[?9001;1$y"]);
+        controls.advance(&mut mode, b"\x1b[?9001l\x1b[?9001$p");
+        assert_eq!(mode.take_replies(), [b"\x1b[?9001;2$y"]);
+        controls.advance(&mut mode, b"\x1b[?9001h\x1bc\x1b[?9001$p");
+        assert_eq!(mode.take_replies(), [b"\x1b[?9001;2$y"]);
     }
 }

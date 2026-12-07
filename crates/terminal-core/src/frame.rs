@@ -1,28 +1,58 @@
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::term::{TermMode, cell::Flags, color::Colors};
-pub use alacritty_terminal::vte::ansi::Rgb;
-use alacritty_terminal::vte::ansi::{Color, CursorShape as VtShape, NamedColor};
-
 use super::Screen;
+use std::ops::{Mul, RangeInclusive};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Mul<f32> for Rgb {
+    type Output = Self;
+
+    fn mul(self, scale: f32) -> Self {
+        let channel = |value| (f32::from(value) * scale).clamp(0.0, 255.0) as u8;
+        Self {
+            r: channel(self.r),
+            g: channel(self.g),
+            b: channel(self.b),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PrecedingRow {
+    pub cells: Vec<Cell>,
+    pub selection: Vec<RangeInclusive<usize>>,
+}
 
 #[derive(Clone, Debug)]
 pub struct Frame {
-    pub selection: Vec<std::ops::RangeInclusive<usize>>,
+    pub selection: Vec<RangeInclusive<usize>>,
     pub cursor_fg: Rgb,
     pub cursor_bg: Rgb,
     pub cursor_border: Rgb,
     pub cols: u16,
     pub rows: u16,
     pub cells: Vec<Cell>,
+    /// The row just above the visible cells, when requested for pixel scrolling.
+    pub preceding: Option<PrecedingRow>,
     pub cursor: Option<Cursor>,
     /// Visible insertion position, including when a TUI hides the cursor shape.
     pub input_position: Option<(u16, u16)>,
     pub title: String,
     pub directory: Option<std::sync::Arc<str>>,
     pub scroll_offset: usize,
+    /// Part of a history row displayed above the first whole viewport row.
+    pub scroll_fraction: f64,
     pub default_fg: Rgb,
     pub default_bg: Rgb,
     pub modes: Modes,
+    /// Placement projected against the same grid and scroll offset as `cells`.
+    pub inline_anchor: Option<crate::InlineAnchor>,
+    /// Visible Orzma placements, back to front, projected against the same viewport as `cells`.
+    pub webviews: Vec<crate::WebviewPlacement>,
 }
 
 #[derive(Clone, Debug)]
@@ -179,17 +209,12 @@ pub struct Modes {
     pub mouse_reporting: bool,
 }
 
-impl From<TermMode> for Modes {
-    fn from(m: TermMode) -> Self {
-        Self {
-            app_cursor: m.contains(TermMode::APP_CURSOR),
-            bracketed_paste: m.contains(TermMode::BRACKETED_PASTE),
-            alternate_screen: m.contains(TermMode::ALT_SCREEN),
-            alternate_scroll: m.contains(TermMode::ALTERNATE_SCROLL),
-            focus_reporting: m.contains(TermMode::FOCUS_IN_OUT),
-            mouse_reporting: m.intersects(TermMode::MOUSE_MODE),
-        }
-    }
+#[derive(Default)]
+pub(crate) struct ConfiguredColors {
+    pub(crate) ansi: [Option<Rgb>; 16],
+    pub(crate) foreground: Option<Rgb>,
+    pub(crate) background: Option<Rgb>,
+    pub(crate) cursor: Option<Rgb>,
 }
 
 const ANSI: [u32; 16] = [
@@ -205,133 +230,81 @@ fn rgb(n: u32) -> Rgb {
     }
 }
 
-pub(crate) fn palette(colors: &Colors, configured: &Colors, i: usize) -> Rgb {
-    if let Some(c) = colors[i].or(configured[i]) {
-        return c;
-    }
-    match i {
-        0..16 => rgb(ANSI[i]),
-        16..232 => {
-            let j = i - 16;
-            let v = [0, 95, 135, 175, 215, 255];
-            Rgb {
-                r: v[j / 36],
-                g: v[(j / 6) % 6],
-                b: v[j % 6],
+impl ConfiguredColors {
+    pub(crate) fn palette(&self, i: usize) -> Rgb {
+        match i {
+            0..16 => self.ansi[i].unwrap_or_else(|| rgb(ANSI[i])),
+            16..232 => {
+                let j = i - 16;
+                let v = [0, 95, 135, 175, 215, 255];
+                Rgb {
+                    r: v[j / 36],
+                    g: v[(j / 6) % 6],
+                    b: v[j % 6],
+                }
+            }
+            _ => {
+                let v = (8 + (i - 232) * 10) as u8;
+                Rgb { r: v, g: v, b: v }
             }
         }
-        232..=255 => {
-            let v = (8 + (i - 232) * 10) as u8;
-            Rgb { r: v, g: v, b: v }
-        }
-        257 => rgb(0x14161a),
-        258 => palette(colors, configured, 256),
-        259..=266 => palette(colors, configured, i - 259) * 0.66,
-        268 => palette(colors, configured, NamedColor::Foreground as usize) * 0.66,
-        _ => rgb(0xd8dbe1),
     }
-}
 
-fn resolve(colors: &Colors, configured: &Colors, color: Color) -> Rgb {
-    match color {
-        Color::Named(n) => palette(colors, configured, n as usize),
-        Color::Indexed(i) => palette(colors, configured, i as usize),
-        Color::Spec(c) => c,
+    pub(crate) fn foreground(&self) -> Rgb {
+        self.foreground.unwrap_or_else(|| rgb(0xd8dbe1))
+    }
+
+    pub(crate) fn background(&self) -> Rgb {
+        self.background.unwrap_or_else(|| rgb(0x14161a))
     }
 }
 
 impl Screen {
     pub(crate) fn frame(&self) -> Frame {
-        let content = self.term.renderable_content();
-        let rows = self.term.screen_lines() as u16;
-        let c = content.cursor;
-        let row = c.point.line.0 + content.display_offset as i32;
-        let cursor =
-            (c.shape != VtShape::Hidden && (0..i32::from(rows)).contains(&row)).then_some(Cursor {
-                row: row as u16,
-                blinking: self.term.cursor_style().blinking,
-                col: c.point.column.0 as u16,
-                shape: match c.shape {
-                    VtShape::Beam => CursorShape::Beam,
-                    VtShape::Underline => CursorShape::Underline,
-                    _ => CursorShape::Block,
-                },
-            });
-        let colors = content.colors;
-        let cells = content
-            .display_iter
-            .map(|c| {
-                let flags = c.flags;
-                let mut fg = resolve(colors, &self.configured_colors, c.fg);
-                let mut bg = resolve(colors, &self.configured_colors, c.bg);
-                if flags.contains(Flags::DIM) {
-                    fg = fg * 0.66;
-                }
-                if flags.contains(Flags::INVERSE) {
-                    std::mem::swap(&mut fg, &mut bg);
-                }
-                let visible = !flags.contains(Flags::HIDDEN);
-                let mut text = String::new();
-                if visible && (c.c != ' ' || c.zerowidth().is_some_and(|s| !s.is_empty())) {
-                    text.push(c.c);
-                    if let Some(extra) = c.zerowidth() {
-                        text.extend(extra);
-                    }
-                }
-                let background = if flags.contains(Flags::INVERSE) {
-                    c.fg
-                } else {
-                    c.bg
+        self.frame_with_overscan(false)
+    }
+
+    pub(crate) fn frame_with_overscan(&self, include_preceding: bool) -> Frame {
+        self.ghostty
+            .frame_with_overscan(self, include_preceding)
+            .unwrap_or_else(|| {
+                let (cols, rows) = self.ghostty.grid_size();
+                let default_fg = self.configured_colors.foreground();
+                let default_bg = self.configured_colors.background();
+                let cursor_bg = self.configured_colors.cursor.unwrap_or(default_fg);
+                let blank = Cell {
+                    text: String::new(),
+                    fg: default_fg,
+                    bg: default_bg,
+                    default_background: true,
+                    bold: false,
+                    italic: false,
+                    underline: None,
+                    strikeout: false,
+                    wide: false,
+                    wide_spacer: false,
                 };
-                Cell {
-                    text,
-                    fg,
-                    bg,
-                    default_background: background == Color::Named(NamedColor::Background),
-                    bold: flags.contains(Flags::BOLD),
-                    italic: flags.contains(Flags::ITALIC),
-                    underline: (visible && flags.intersects(Flags::ALL_UNDERLINES)).then(|| {
-                        let style = match flags & Flags::ALL_UNDERLINES {
-                            Flags::DOUBLE_UNDERLINE => UnderlineStyle::Double,
-                            Flags::UNDERCURL => UnderlineStyle::Curly,
-                            Flags::DOTTED_UNDERLINE => UnderlineStyle::Dotted,
-                            Flags::DASHED_UNDERLINE => UnderlineStyle::Dashed,
-                            _ => UnderlineStyle::Single,
-                        };
-                        Underline {
-                            style,
-                            color: c
-                                .underline_color()
-                                .map(|v| resolve(colors, &self.configured_colors, v)),
-                        }
-                    }),
-                    strikeout: visible && flags.contains(Flags::STRIKEOUT),
-                    wide: flags.contains(Flags::WIDE_CHAR),
-                    wide_spacer: flags
-                        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER),
+                Frame {
+                    selection: Vec::new(),
+                    cursor_fg: self.cursor_foreground.unwrap_or(default_bg),
+                    cursor_bg,
+                    cursor_border: self.cursor_border.unwrap_or(cursor_bg),
+                    cols,
+                    rows,
+                    cells: vec![blank; usize::from(cols) * usize::from(rows)],
+                    preceding: None,
+                    cursor: None,
+                    input_position: None,
+                    title: self.title.clone(),
+                    directory: self.directory.display.clone(),
+                    scroll_offset: self.ghostty.scroll_offset(),
+                    scroll_fraction: 0.0,
+                    default_fg,
+                    default_bg,
+                    modes: self.ghostty.modes(),
+                    inline_anchor: None,
+                    webviews: Vec::new(),
                 }
             })
-            .collect();
-        let cursor_bg = palette(colors, &self.configured_colors, 258);
-        let default_bg = palette(colors, &self.configured_colors, 257);
-        Frame {
-            selection: self.visible_selection(),
-            cursor_fg: self.cursor_foreground.unwrap_or(default_bg),
-            cursor_bg,
-            cursor_border: self.cursor_border.unwrap_or(cursor_bg),
-            cols: self.term.columns() as u16,
-            rows,
-            cells,
-            cursor,
-            input_position: (0..i32::from(rows))
-                .contains(&row)
-                .then_some((c.point.column.0 as u16, row as u16)),
-            title: self.title.clone(),
-            directory: self.directory.display.clone(),
-            scroll_offset: content.display_offset,
-            default_fg: palette(colors, &self.configured_colors, 256),
-            default_bg,
-            modes: content.mode.into(),
-        }
     }
 }

@@ -368,9 +368,13 @@ pub(super) fn fixture() -> Frame {
         title: String::new(),
         directory: None,
         scroll_offset: 0,
+        scroll_fraction: 0.,
+        preceding: None,
         default_fg,
         default_bg,
         modes: Modes::default(),
+        inline_anchor: None,
+        webviews: Vec::new(),
     }
 }
 

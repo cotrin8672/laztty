@@ -93,6 +93,7 @@ def main():
     install(dest / "Rquickjs-LICENSE.txt", (ROOT / "tools" / "Rquickjs-LICENSE.txt").read_bytes())
     install(dest / "QuickJS-NG-LICENSE.txt", (ROOT / "tools" / "QuickJS-NG-LICENSE.txt").read_bytes())
     install(dest / "SWC-LICENSE.txt", (ROOT / "tools" / "SWC-LICENSE.txt").read_bytes())
+    install(dest / "Ghostty-VT-LICENSE.txt", (ROOT / "tools" / "Ghostty-VT-LICENSE.txt").read_bytes())
     sugarloaf = ROOT / "vendor" / "sugarloaf-0.5.32"
     install(dest / "Sugarloaf-LICENSE.txt", (sugarloaf / "LICENSE").read_bytes())
     install(dest / "CascadiaCode-LICENSE.txt", (sugarloaf / "src/font/resources/CascadiaCode/LICENSE").read_bytes())
