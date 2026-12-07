@@ -62,8 +62,8 @@ impl ComposedImages {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::multiplexer::PaneRect;
     use laztty_core::{Image, ImageLayer};
+    use laztty_session::PaneRect;
     use std::{sync::Arc, time::Duration};
 
     fn image(col: i32, row: i32) -> ImagePlacement {

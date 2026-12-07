@@ -2132,9 +2132,9 @@ dependencies = [
  "clipboard-win",
  "dunce",
  "embed-manifest",
- "kukaku",
  "laztty-core",
  "laztty-render",
+ "laztty-session",
  "laztty-surface",
  "mime_guess",
  "notify",
@@ -2192,6 +2192,15 @@ dependencies = [
  "wgpu",
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "laztty-session"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "kukaku",
+ "laztty-core",
 ]
 
 [[package]]

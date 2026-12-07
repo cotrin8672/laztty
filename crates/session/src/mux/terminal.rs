@@ -1,0 +1,75 @@
+use super::{EndOutcome, Multiplexer, TabId};
+use anyhow::Result;
+use laztty_core::TerminalSession;
+use std::{ops::Deref, path::PathBuf};
+
+pub struct TabInfo {
+    pub id: TabId,
+    pub active: bool,
+    pub directory: String,
+    pub program: String,
+    pub program_status: Option<String>,
+}
+
+impl Multiplexer {
+    pub fn resize_all(&mut self, size: (u16, u16), cell_size: (u32, u32)) -> Result<()> {
+        self.for_each(|session| session.set_cell_size(cell_size.0, cell_size.1));
+        self.layout(size);
+        for pane in self.panes.values() {
+            pane.session
+                .resize(pane.rect.w.max(2), pane.rect.h.max(1))?;
+        }
+        Ok(())
+    }
+
+    pub fn for_each(&self, mut visit: impl FnMut(&TerminalSession)) {
+        for pane in self.panes.values() {
+            visit(&pane.session);
+        }
+    }
+
+    pub fn tab_info(&self) -> impl Iterator<Item = TabInfo> + '_ {
+        self.tabs.iter().enumerate().map(|(index, tab)| {
+            let pane = &self.panes[&tab.active];
+            TabInfo {
+                id: tab.id,
+                active: index == self.active_tab,
+                directory: pane.session.display_directory().map_or_else(
+                    || pane.directory.to_string_lossy().into_owned(),
+                    |s| s.to_string(),
+                ),
+                program: pane.program.clone(),
+                program_status: pane.session.program_status_summary(),
+            }
+        })
+    }
+
+    pub fn active_directory(&self) -> PathBuf {
+        let pane = &self.panes[&self.active_id()];
+        pane.session
+            .working_directory()
+            .unwrap_or_else(|| pane.directory.clone())
+    }
+
+    /// Clear inactive sessions' dirty notifications too: otherwise their first
+    /// output would keep later output/exit notifications coalesced indefinitely.
+    pub fn drain_inactive(&self) {
+        let active = self.active_id();
+        for (&id, pane) in &self.panes {
+            if id != active {
+                pane.session.acknowledge_redraw();
+            }
+        }
+    }
+
+    pub fn reap_exited(&mut self) -> EndOutcome {
+        self.reap_where(TerminalSession::exited)
+    }
+}
+
+impl Deref for Multiplexer {
+    type Target = TerminalSession;
+    fn deref(&self) -> &Self::Target {
+        &self.panes[&self.active_id()].session
+    }
+}

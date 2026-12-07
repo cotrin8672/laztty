@@ -20,7 +20,7 @@ Windows 上のセッションに、同じ PC の複数ウィンドウや SSH 経
 | ConPTY の両方向の入出力、Ghostty の VT 状態・画面・履歴・画像・アンカー、検索と選択の端末行参照 | 表示用の行キャッシュ、Sugarloaf、GPU テクスチャ、DirectComposition、スクロールの補間時計、検索 UI |
 | Surface の登録・所有者・配置・応答先。セッションに属する WebView ホストが STA・Controller・DOM を保持 | 表示面の合成・クリップ・ポインターの捕捉、OS クリップボード |
 
-[Multiplexer](../crates/laztty/src/host/multiplexer.rs) は既にペイン内容を型引数に取り、分割操作には kukaku 0.1.55 を使う。レイアウトとフォーカスの計算を移し、ペイン操作を ID 指定にする。[TerminalSession](../crates/terminal-core/src/lib.rs) の portable-pty 0.9.0 と Ghostty バインディング 0.3.1 はサーバー内で使い続ける。端末応答とキーのエンコードは同じ VT を参照する。GUI はショートカットを処理した後、物理キー、確定テキスト、貼り付け、マウスを区別して送る。設定は起動元で一度評価し、シェル・環境・cwd と端末設定を型付きで渡す。再接続で起動フックやシェル起動を繰り返さない。
+[Multiplexer](../crates/session/src/mux.rs) は既にペイン内容を型引数に取り、分割操作には kukaku 0.1.55 を使う。レイアウトとフォーカスの計算を移し、ペイン操作を ID 指定にする。[TerminalSession](../crates/terminal-core/src/lib.rs) の portable-pty 0.9.0 と Ghostty バインディング 0.3.1 はサーバー内で使い続ける。端末応答とキーのエンコードは同じ VT を参照する。GUI はショートカットを処理した後、物理キー、確定テキスト、貼り付け、マウスを区別して送る。設定は起動元で一度評価し、シェル・環境・cwd と端末設定を型付きで渡す。再接続で起動フックやシェル起動を繰り返さない。
 
 ### 状態を書き換える主体と API
 

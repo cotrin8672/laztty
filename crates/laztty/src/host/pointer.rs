@@ -1,10 +1,10 @@
-use super::multiplexer::{PaneId, PanePlacement, PaneRect};
 use super::wheel::is_notched;
 use super::{Host, is_window_drag_chord, open_web_link};
-use crate::config::Direction;
 use anyhow::{Context, Result};
 use laztty_core::{Key, Modes, Modifiers, MouseButton, MouseEvent, MousePixels, SelectionKind};
 use laztty_render::GridPlacement;
+use laztty_session::Direction;
+use laztty_session::{PaneId, PanePlacement, PaneRect};
 use windows_sys::Win32::Foundation::POINT;
 use winit::event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, WindowEvent};
 use winit::window::CursorIcon;
@@ -279,7 +279,7 @@ impl Host {
                 && col >= pane.rect.x
                 && u32::from(col) < pane.rect.right()
             {
-                Direction::Down
+                Direction::Below
             } else {
                 return None;
             };

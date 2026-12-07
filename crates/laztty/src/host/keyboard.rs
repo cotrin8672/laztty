@@ -328,7 +328,9 @@ impl Host {
     }
 
     pub(super) fn flush_keyboard(&mut self, finish_batch: bool) -> Result<()> {
-        while let Some(input) = self.pending_input.front() {
+        while !self.exit
+            && let Some(input) = self.pending_input.front()
+        {
             if !finish_batch
                 && matches!(input, PendingInput::Key(key)
                 if key.event.is_none() || key.wait_text)

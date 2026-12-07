@@ -1,8 +1,9 @@
+use laztty_session::PaneId;
 mod ole;
 #[cfg(test)]
 mod tests;
 
-use super::{Host, multiplexer::PaneId};
+use super::Host;
 use anyhow::Result;
 use laztty_core::{KittyDropPosition, KittyDropStatus};
 use std::{

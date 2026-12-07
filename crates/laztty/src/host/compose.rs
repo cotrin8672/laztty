@@ -1,12 +1,12 @@
 mod images;
 
 use super::Host;
-use super::multiplexer::{PaneId, PanePlacement, PaneRect};
 use super::pointer::fraction_pixels;
 use super::webview::WebViewCells;
 use images::ComposedImages;
 use laztty_core::{Cell, Cursor, Frame, Rgb};
 use laztty_render::{GridPlacement, PaneBackground, PaneFocus, ScrolledPane};
+use laztty_session::{PaneId, PanePlacement, PaneRect};
 
 pub(super) struct ComposedFrame {
     pub frame: Frame,

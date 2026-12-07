@@ -2,6 +2,7 @@
 members = [
     "crates/composition-probe",
     "crates/laztty",
+    "crates/session",
     "crates/surface-ipc",
     "crates/terminal-core",
     "crates/terminal-render",

@@ -12,7 +12,7 @@ mod copy_mode;
 mod dropped_files;
 mod forms;
 mod keyboard;
-mod multiplexer;
+mod panes;
 mod pointer;
 mod socket_protocol;
 mod socket_webview;
@@ -35,8 +35,8 @@ use laztty_core::{
     ClipboardBackend, Key, Modifiers, MouseButton, TerminalEvent, TerminalHooks, TerminalSession,
 };
 use laztty_render::Renderer;
+use laztty_session::{EndOutcome, Multiplexer, PaneId};
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
-use multiplexer::{Multiplexer, PaneId};
 use socket_webview::SocketWebViews;
 use webview::{PaneWebView, WebViewTarget};
 use windows_sys::Win32::{
@@ -548,6 +548,7 @@ impl Host {
             notifications,
             output_proxy: proxy.clone(),
             session,
+            session_end: None,
             webview: None,
             cli_form: None,
             socket_webviews: SocketWebViews::default(),
@@ -754,6 +755,7 @@ struct Host {
     output_proxy: EventLoopProxy<Wake>,
     hwnd: HWND,
     session: Multiplexer,
+    session_end: Option<EndOutcome>,
     // The controller must close before the renderer and its composition target.
     webview: Option<PaneWebView>,
     cli_form: Option<CliForm>,
@@ -844,6 +846,7 @@ impl Drop for WindowDispatch {
             RemoveWindowSubclass(host.hwnd, Some(window_proc), 0);
         }
         host.close_forms();
+        drop(host.session_end.take());
         host.session.for_each(TerminalSession::shutdown);
     }
 }
@@ -862,7 +865,7 @@ impl WindowDispatch {
         let Ok(mut host) = self.host.try_borrow_mut() else {
             return;
         };
-        loop {
+        while !host.exit {
             let Some(event) = self.pending.borrow_mut().pop_front() else {
                 break;
             };
@@ -886,174 +889,6 @@ impl WindowDispatch {
 }
 
 impl Host {
-    fn prepare_pane_switch(&mut self) -> Result<()> {
-        self.restore_terminal_focus();
-        self.cancel_pointer();
-        if let Some(search) = self.search.take() {
-            self.session.end_search(search);
-        }
-        if self.copy_mode {
-            self.session.copy_command(laztty_core::CopyCommand::Close);
-        }
-        self.session.focus(false)
-    }
-
-    fn finish_pane_switch(&mut self) -> Result<()> {
-        self.search = None;
-        self.search_deadline = None;
-        self.image_deadline = None;
-        self.copy_mode = false;
-        self.copy_exit_key = None;
-        self.preedit = None;
-        self.composing = false;
-        self.hover_cell = None;
-        self.hover_pane = None;
-        self.pressed_link = None;
-        self.link_cursor = false;
-        self.wheel_remainder = 0.;
-        self.blink.stop();
-        self.shortcuts.borrow_mut().leader_deadline = None;
-        self.status_line = crate::status_line::StatusLine::new(
-            self.session.active_program(),
-            &self.session.active_directory(),
-            self.options.status_line,
-        );
-        let rect = self.session.active_rect();
-        self.cells = (rect.w.max(2), rect.h.max(1));
-        self.session.focus(self.focused)?;
-        self.window.set_cursor(CursorIcon::Text);
-        self.update_socket_panes();
-        self.place_webview((self.size.0, self.size.1));
-        self.invalidate();
-        Ok(())
-    }
-
-    fn activate_pane(&mut self, id: PaneId) -> Result<()> {
-        if id != self.session.active_id() && self.session.session(id).is_some() {
-            self.prepare_pane_switch()?;
-            self.session.activate(id);
-            self.finish_pane_switch()?;
-        }
-        Ok(())
-    }
-
-    fn activate_tab(&mut self, index: usize) -> Result<()> {
-        if index < self.session.tab_count() && index != self.session.active_tab() {
-            self.prepare_pane_switch()?;
-            self.session.activate_tab(index);
-            self.finish_pane_switch()?;
-        }
-        Ok(())
-    }
-
-    fn relayout_sessions(&mut self) -> Result<()> {
-        self.renderer
-            .show_status_line(self.options.show_status_line || self.session.tab_count() > 1);
-        self.resize(true)
-    }
-
-    fn open_session(
-        &mut self,
-        entry: Option<&crate::config::LaunchCommand>,
-        direction: Option<crate::config::Direction>,
-    ) -> Result<()> {
-        let cells = if let Some(direction) = direction {
-            let Some(size) = self.session.split_size(direction) else {
-                return Ok(());
-            };
-            size
-        } else {
-            self.grid_cells
-        };
-        let base = self.session.active_directory();
-        let cwd = entry
-            .and_then(|item| item.cwd.as_ref())
-            .map_or(base.clone(), |path| base.join(path));
-        ensure!(cwd.is_dir(), "Directory not found: {}", cwd.display());
-        let command = entry.map_or_else(
-            || self.options.default_command.clone(),
-            |item| item.args.clone(),
-        );
-        let program = command.first().context("missing shell executable")?.clone();
-        let (session, forms) = spawn_terminal(
-            &self.options,
-            command,
-            &cwd,
-            cells,
-            self.renderer.cell_size(),
-            self.output_proxy.clone(),
-            self.notifications.clone(),
-        )?;
-        session.set_output_refresh_rate(self.refresh_rate);
-        self.prepare_pane_switch()?;
-        if let Some(direction) = direction {
-            self.session.split(session, cwd, program, direction);
-        } else {
-            self.session.add_tab(session, cwd, program);
-        }
-        if let Some(listener) = forms {
-            self.form_listeners
-                .insert(self.session.active_id(), listener);
-        }
-        self.relayout_sessions()?;
-        self.finish_pane_switch()
-    }
-
-    fn close_active_pane(&mut self) -> Result<()> {
-        self.prepare_pane_switch()?;
-        let active = self.session.active_id();
-        self.renderer.forget_pane_images(active);
-        let remaining = self.session.remove(active);
-        self.prune_form_panes();
-        if !remaining {
-            self.exit = true;
-            return Ok(());
-        }
-        self.relayout_sessions()?;
-        self.finish_pane_switch()
-    }
-
-    fn close_active_tab(&mut self) -> Result<()> {
-        self.prepare_pane_switch()?;
-        for id in self.session.active_tab_panes() {
-            self.renderer.forget_pane_images(id);
-            if !self.session.remove(id) {
-                self.prune_form_panes();
-                self.exit = true;
-                return Ok(());
-            }
-        }
-        self.prune_form_panes();
-        self.relayout_sessions()?;
-        self.finish_pane_switch()
-    }
-
-    fn retire_exited(&mut self) -> Result<()> {
-        let active = self.session.active_id();
-        let tabs = self.session.tab_count();
-        let panes = self.session.pane_count();
-        let closed = self
-            .session
-            .reap_exited(|id| self.renderer.forget_pane_images(id));
-        self.notifications.apply_clipboard(self.hwnd);
-        if closed {
-            self.prune_form_panes();
-            self.exit = true;
-        } else if tabs != self.session.tab_count() || panes != self.session.pane_count() {
-            let active_changed = active != self.session.active_id();
-            if active_changed {
-                self.restore_terminal_focus();
-            }
-            self.prune_form_panes();
-            self.cancel_pointer();
-            self.relayout_sessions()?;
-            if active_changed {
-                self.finish_pane_switch()?;
-            }
-        }
-        Ok(())
-    }
-
     fn status_caption_hit(&self, point: POINT, client: (u32, u32)) -> bool {
         // The tab labels need client input. The rest of the footer can drag the window.
         self.status_line_visible()
@@ -1149,6 +984,9 @@ impl Host {
                 }
                 if !focused {
                     self.flush_keyboard(true)?;
+                    if self.exit {
+                        return Ok(());
+                    }
                     self.release_kitty_keys()?;
                     self.shortcuts.borrow_mut().leader_deadline = None;
                     self.modifiers = Modifiers::default();
@@ -1386,9 +1224,7 @@ impl Host {
             cell_size,
         );
         self.grid_cells = cells;
-        self.session
-            .for_each(|session| session.set_cell_size(cell_size.0, cell_size.1));
-        self.session.resize_all(cells)?;
+        self.session.resize_all(cells, cell_size)?;
         let rect = self.session.active_rect();
         self.cells = (rect.w.max(2), rect.h.max(1));
         if self.hover_cell.is_some() {
@@ -1432,7 +1268,18 @@ impl Host {
             link_cursor =
                 !session.modes().mouse_reporting && session.link_target_at(col, row).is_some();
         }
-        let tabs = self.session.tab_labels();
+        let tabs: Vec<_> = self
+            .session
+            .tab_info()
+            .enumerate()
+            .map(|(index, tab)| crate::status_line::TabLabel {
+                index,
+                active: tab.active,
+                directory: tab.directory,
+                program: tab.program,
+                program_status: tab.program_status,
+            })
+            .collect();
         if self.link_cursor != link_cursor {
             self.link_cursor = link_cursor;
             self.window.set_cursor(if link_cursor {
@@ -1733,14 +1580,14 @@ impl Host {
                 }
             }
             Action::ActivatePaneDirection(direction) => {
-                if let Some(id) = self.session.neighbor(direction) {
+                if let Some(id) = self.session.neighbor(direction.into()) {
                     self.activate_pane(id)?;
                 }
             }
             Action::AdjustPaneSize(direction, amount) => {
                 if self
                     .session
-                    .adjust_active_split(direction, i32::from(amount))
+                    .adjust_active_split(direction.into(), i32::from(amount))
                 {
                     self.relayout_sessions()?;
                     self.invalidate();
