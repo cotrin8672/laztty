@@ -310,6 +310,7 @@ impl Multiplexer {
                         |s| s.to_string(),
                     ),
                     program: pane.program.clone(),
+                    program_status: pane.session.program_status_summary(),
                 }
             })
             .collect()

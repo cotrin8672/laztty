@@ -10,6 +10,7 @@ mod input;
 #[cfg(windows)]
 mod interrupt;
 mod links;
+mod program_status;
 mod search;
 mod selection;
 mod webview_placement;
@@ -74,6 +75,7 @@ struct Screen {
     directory: directory::Directory,
     scroll_fraction: f64,
     pty_replies: Vec<Vec<u8>>,
+    program_status: program_status::ProgramStatuses,
 }
 
 impl Screen {
@@ -89,6 +91,7 @@ impl Screen {
             directory: Default::default(),
             scroll_fraction: 0.0,
             pty_replies: Vec::new(),
+            program_status: Default::default(),
         })
     }
 
@@ -111,22 +114,31 @@ impl Screen {
     }
 
     fn collect_native_events_for_directory(&mut self, report: Option<directory::DirectoryReport>) {
-        use ghostty::NativeEvent;
         for event in self.ghostty.take_events() {
-            match event {
-                NativeEvent::Title(title) => {
-                    self.directory.title(&title);
-                    self.title = title;
-                }
-                NativeEvent::ResetTitle => self.title.clear(),
-                NativeEvent::Directory(value) => {
-                    if let Some(report) = report {
-                        self.directory.report(report, &value);
-                    }
-                }
-                NativeEvent::PtyWrite(bytes) => self.pty_replies.push(bytes),
-                NativeEvent::Bell => {}
+            self.apply_native_event(event, report);
+        }
+    }
+
+    fn apply_native_event(
+        &mut self,
+        event: ghostty::NativeEvent,
+        directory_report: Option<directory::DirectoryReport>,
+    ) {
+        use ghostty::NativeEvent;
+        match event {
+            NativeEvent::Title(title) => {
+                self.directory.title(&title);
+                self.title = title;
             }
+            NativeEvent::ResetTitle => self.title.clear(),
+            NativeEvent::Directory(value) => {
+                if let Some(report) = directory_report {
+                    self.directory.report(report, &value);
+                }
+            }
+            NativeEvent::PtyWrite(bytes) => self.pty_replies.push(bytes),
+            NativeEvent::ProgramStatus(report) => self.program_status.report(report),
+            NativeEvent::Bell => {}
         }
     }
 
@@ -369,6 +381,10 @@ impl TerminalSession {
 
     pub fn snapshot(&self) -> Frame {
         self.frame_with_overscan(false)
+    }
+
+    pub fn program_status_summary(&self) -> Option<String> {
+        self.shared.screen.lock().unwrap().program_status.summary()
     }
 
     pub fn frame_with_overscan(&self, include_preceding: bool) -> Frame {
@@ -699,6 +715,7 @@ fn parse_output(
     let mut screen = shared.screen.lock().unwrap();
     screen.ghostty.release_render_hold();
     let pending = screen.take_replies();
+    screen.program_status.expire_transient();
     drop(screen);
     for reply in pending {
         let _ = replies.send(reply);

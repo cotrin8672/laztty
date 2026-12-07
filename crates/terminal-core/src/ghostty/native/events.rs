@@ -1,5 +1,6 @@
 use super::{Effects, NativeTerminal};
 use crate::ghostty::check;
+use crate::program_status::ProgramStatusReport;
 use anyhow::Result;
 use ghostty_vt_rs_sys as vt;
 use std::{ffi::c_void, ptr::from_mut, slice};
@@ -10,12 +11,14 @@ pub(crate) enum NativeEvent {
     Title(String),
     ResetTitle,
     Directory(String),
+    ProgramStatus(ProgramStatusReport),
     Bell,
 }
 
 const _: vt::TerminalWritePtyFn = Some(write_pty);
 const _: vt::TerminalTitleChangedFn = Some(title_changed);
 const _: vt::TerminalPwdChangedFn = Some(pwd_changed);
+const _: vt::TerminalProgramStatusFn = Some(program_status);
 const _: vt::TerminalResetFn = Some(reset);
 const _: vt::TerminalBellFn = Some(bell);
 const _: vt::TerminalSizeFn = Some(size);
@@ -37,6 +40,11 @@ impl NativeTerminal {
                 vt::TerminalOption::PWD_CHANGED,
                 pwd_changed as *const c_void,
                 "set directory callback",
+            ),
+            (
+                vt::TerminalOption::PROGRAM_STATUS,
+                program_status as *const c_void,
+                "set program status callback",
             ),
             (
                 vt::TerminalOption::RESET,
@@ -155,6 +163,26 @@ unsafe extern "C" fn pwd_changed(terminal: vt::Terminal, userdata: *mut c_void) 
     unsafe { text_event(terminal, userdata, TextProperty::Directory) };
 }
 
+unsafe extern "C" fn program_status(
+    _terminal: vt::Terminal,
+    userdata: *mut c_void,
+    report: *const vt::TerminalProgramStatus,
+) {
+    // SAFETY: Ghostty passes the live Effects and report for this callback.
+    let (Some(effects), Some(report)) =
+        (unsafe { (userdata.cast::<Effects>().as_ref(), report.as_ref()) })
+    else {
+        return;
+    };
+    // SAFETY: Report strings are valid through the callback, and copied now.
+    if let Some(report) = unsafe { ProgramStatusReport::from_native(report) } {
+        effects
+            .events
+            .borrow_mut()
+            .push(NativeEvent::ProgramStatus(report));
+    }
+}
+
 unsafe extern "C" fn bell(_terminal: vt::Terminal, userdata: *mut c_void) {
     // SAFETY: This is the userdata allocation owned by the native terminal.
     if let Some(effects) = unsafe { userdata.cast::<Effects>().as_ref() } {
@@ -213,8 +241,17 @@ mod tests {
         for part in stream.chunks(2) {
             terminal.write(part);
         }
+        let events = terminal.take_events();
+        let [
+            before_reset @ ..,
+            NativeEvent::ProgramStatus(_),
+            NativeEvent::ResetTitle,
+        ] = events.as_slice()
+        else {
+            panic!("expected a status clear before reset, got {events:?}");
+        };
         assert_eq!(
-            terminal.take_events(),
+            before_reset,
             [
                 NativeEvent::Title("test title".into()),
                 NativeEvent::Bell,
@@ -222,7 +259,6 @@ mod tests {
                 NativeEvent::PtyWrite(b"\x1b[8;4;12t".to_vec()),
                 NativeEvent::Directory("file://localhost/C:/a%20b".into()),
                 NativeEvent::Directory("\"C:\\a;b\"".into()),
-                NativeEvent::ResetTitle,
             ]
         );
         assert!(terminal.take_events().is_empty());
@@ -248,13 +284,23 @@ mod tests {
         let mut terminal = NativeTerminal::new(Size::new(12, 4).unwrap()).unwrap();
         terminal.set_win32_input(true);
         terminal.write(b"\x1b[?9001$p\x1bc\x1b[?9001$p");
+        let events = terminal.take_events();
+        let [
+            before_reset,
+            NativeEvent::ProgramStatus(_),
+            NativeEvent::ResetTitle,
+            after_reset,
+        ] = events.as_slice()
+        else {
+            panic!("expected a query reply on each side of reset, got {events:?}");
+        };
         assert_eq!(
-            terminal.take_events(),
-            [
-                NativeEvent::PtyWrite(b"\x1b[?9001;1$y".to_vec()),
-                NativeEvent::ResetTitle,
-                NativeEvent::PtyWrite(b"\x1b[?9001;2$y".to_vec()),
-            ]
+            before_reset,
+            &NativeEvent::PtyWrite(b"\x1b[?9001;1$y".to_vec())
+        );
+        assert_eq!(
+            after_reset,
+            &NativeEvent::PtyWrite(b"\x1b[?9001;2$y".to_vec())
         );
         assert!(!terminal.win32_input());
     }

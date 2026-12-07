@@ -3,7 +3,7 @@
 use crate::{
     Screen,
     directory::DirectoryReport,
-    ghostty::{RowCommand, SYNCHRONIZED_OUTPUT_MODE},
+    ghostty::{NativeEvent, RowCommand, SYNCHRONIZED_OUTPUT_MODE},
 };
 use vte::{Params, Parser, Perform};
 
@@ -16,6 +16,12 @@ pub(crate) struct ControlStrings {
     margin_commands_seen: bool,
     status_request: bool,
     status_waiting_for_st: Vec<Vec<u8>>,
+    program_status_waiting_for_st: Option<DeferredStatus>,
+}
+
+enum DeferredStatus {
+    Event(NativeEvent),
+    PromptStart,
 }
 
 #[derive(Clone, Copy)]
@@ -29,6 +35,8 @@ enum Boundary {
     ScrollbackErase,
     Directory(Option<DirectoryReport>),
     StatusString,
+    ProgramStatus,
+    PromptStart,
 }
 
 struct Receiver<'a> {
@@ -127,6 +135,8 @@ impl Perform for Receiver<'_> {
             [b"7", ..] => Some(Boundary::Directory(Some(DirectoryReport::FileUri))),
             [b"9", b"9", ..] => Some(Boundary::Directory(Some(DirectoryReport::WindowsPath))),
             [b"1337", ..] => Some(Boundary::Directory(None)),
+            [b"7501", ..] => Some(Boundary::ProgramStatus),
+            [b"133", b"A", ..] => Some(Boundary::PromptStart),
             _ => None,
         };
     }
@@ -140,6 +150,14 @@ impl ControlStrings {
     pub(crate) fn advance(&mut self, screen: &mut Screen, mut data: &[u8]) -> bool {
         let mut changed = false;
         while !data.is_empty() {
+            if let Some(status) = self.program_status_waiting_for_st.take()
+                && data[0] == b'\\'
+            {
+                match status {
+                    DeferredStatus::Event(event) => screen.apply_native_event(event, None),
+                    DeferredStatus::PromptStart => Self::expire_program_status(screen),
+                }
+            }
             if !self.status_waiting_for_st.is_empty() {
                 let replies = std::mem::take(&mut self.status_waiting_for_st);
                 if data[0] == b'\\' {
@@ -185,6 +203,10 @@ impl ControlStrings {
                     if let Some(enabled) = win32 {
                         screen.ghostty.set_win32_input(enabled);
                     }
+                    let ris = *final_byte == b'c';
+                    if ris {
+                        screen.collect_native_events();
+                    }
                     screen
                         .ghostty
                         .write_screen_change(std::slice::from_ref(final_byte));
@@ -198,6 +220,19 @@ impl ControlStrings {
                 }
                 Some(Boundary::ScrollbackErase) => screen.ghostty.write_scrollback_erase(chunk),
                 Some(Boundary::StatusString) => self.status_reply(screen, chunk),
+                Some(Boundary::ProgramStatus) if chunk.last() == Some(&0x1b) => {
+                    self.defer_program_status(screen, chunk);
+                }
+                Some(Boundary::PromptStart) => {
+                    screen.ghostty.write(chunk);
+                    match chunk.last() {
+                        Some(0x07) => Self::expire_program_status(screen),
+                        Some(0x1b) => {
+                            self.program_status_waiting_for_st = Some(DeferredStatus::PromptStart);
+                        }
+                        _ => {}
+                    }
+                }
                 _ => screen.ghostty.write(chunk),
             }
             self.preceding = last_parameter_byte(chunk).or(self.preceding);
@@ -206,6 +241,29 @@ impl ControlStrings {
             data = rest;
         }
         changed
+    }
+
+    fn defer_program_status(&mut self, screen: &mut Screen, chunk: &[u8]) {
+        let (escape, prefix) = chunk.split_last().unwrap();
+        screen.ghostty.write(prefix);
+        screen.collect_native_events();
+        screen.ghostty.write(std::slice::from_ref(escape));
+        // Ghostty dispatches OSC at ESC. Only publish the report or feature
+        // reply once the following backslash completes ST.
+        for event in screen.ghostty.take_events() {
+            if matches!(event, NativeEvent::ProgramStatus(_))
+                || matches!(&event, NativeEvent::PtyWrite(reply) if reply.starts_with(b"\x1b]7501;?:"))
+            {
+                self.program_status_waiting_for_st = Some(DeferredStatus::Event(event));
+            } else {
+                screen.apply_native_event(event, None);
+            }
+        }
+    }
+
+    fn expire_program_status(screen: &mut Screen) {
+        screen.collect_native_events();
+        screen.program_status.expire_transient();
     }
 
     fn status_reply(&mut self, screen: &mut Screen, chunk: &[u8]) {
@@ -254,6 +312,117 @@ mod tests {
 
     const INSTANCE: &[u8] = b"0123456789abcdef0123456789abcdef";
     const MOUNT: &[u8] = b"\x1b_Omount;n=0123456789abcdef0123456789abcdef,r=1,c=2\x1b\\";
+
+    #[test]
+    fn program_status_reports_and_queries_wait_for_the_complete_terminator() {
+        let size = Size::new(10, 2).unwrap();
+        for end in [b"\x07".as_slice(), b"\x1b\\"] {
+            let report = [
+                b"\x1b]7501;state=working:app=cargo:progress=42".as_slice(),
+                end,
+            ]
+            .concat();
+            let query = [b"\x1b]7501;?".as_slice(), end].concat();
+            let expected = [
+                b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth"
+                    .as_slice(),
+                end,
+            ]
+            .concat();
+            for split in 0..report.len() {
+                let mut screen = Screen::new(size).unwrap();
+                let mut controls = ControlStrings::default();
+                controls.advance(&mut screen, &report[..split]);
+                assert!(screen.take_replies().is_empty());
+                assert_eq!(screen.program_status.summary(), None, "split {split}");
+                controls.advance(&mut screen, &report[split..]);
+                assert!(screen.take_replies().is_empty());
+                assert_eq!(
+                    screen.program_status.summary().as_deref(),
+                    Some("Working 42% — cargo"),
+                    "split {split}"
+                );
+            }
+            for split in 0..query.len() {
+                let mut screen = Screen::new(size).unwrap();
+                let mut controls = ControlStrings::default();
+                controls.advance(&mut screen, &query[..split]);
+                assert!(screen.take_replies().is_empty(), "split {split}");
+                controls.advance(&mut screen, &query[split..]);
+                assert_eq!(screen.take_replies(), std::slice::from_ref(&expected));
+                controls.advance(&mut screen, &expected);
+                assert!(
+                    screen.take_replies().is_empty(),
+                    "an echoed reply is not a query"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn program_status_prompt_expiry_and_reset_follow_stream_order() {
+        let mut screen = Screen::new(Size::new(20, 4).unwrap()).unwrap();
+        let mut controls = ControlStrings::default();
+        controls.advance(
+            &mut screen,
+            b"\x1b]7501;state=done:id=build\x07\x1b]7501;state=working\x07\x1b[?1049h\x1b[!p\x1b[?1049l\x1b]133;P;k=r\x07\x1b]133;A\x1b",
+        );
+        assert!(screen.take_replies().is_empty());
+        assert_eq!(screen.program_status.summary().as_deref(), Some("Working"));
+        controls.advance(&mut screen, b"\\");
+        assert_eq!(
+            screen.program_status.summary().as_deref(),
+            Some("Done — build")
+        );
+        controls.advance(
+            &mut screen,
+            b"\x1b]7501;state=error:id=before-reset\x07\x1bc\x1b]7501;state=idle:app=shell\x07",
+        );
+        assert!(screen.take_replies().is_empty());
+        assert_eq!(
+            screen.program_status.summary().as_deref(),
+            Some("Idle — shell")
+        );
+        controls.advance(
+            &mut screen,
+            b"\x1b]7501;state=blocked:id=old\x07\x1b]133;A\x07\x1b]7501;state=working:app=next\x07",
+        );
+        assert!(screen.take_replies().is_empty());
+        assert_eq!(
+            screen.program_status.summary().as_deref(),
+            Some("Working — next")
+        );
+    }
+
+    #[test]
+    fn program_status_ignores_cancelled_oversized_and_malformed_sequences() {
+        let mut screen = Screen::new(Size::new(10, 2).unwrap()).unwrap();
+        let mut controls = ControlStrings::default();
+        controls.advance(&mut screen, b"\x1b]7501;state=working\x07");
+        for sequence in [
+            b"\x1b]7501;state=clear\x1b[0m".as_slice(),
+            b"\x1b]7501;state=clear\x18",
+            b"\x1b]7501;state=clear\x1a",
+            b"\x1b]7501;state=clear:msg=Cg==\x07",
+            b"\x1b]7501;?\x1b[0m",
+            b"\x1b]133;A\x1b[0m",
+            b"\x1b]133;A\x18",
+        ] {
+            for byte in sequence {
+                controls.advance(&mut screen, std::slice::from_ref(byte));
+                assert!(screen.take_replies().is_empty(), "{sequence:?}");
+                assert_eq!(screen.program_status.summary().as_deref(), Some("Working"));
+            }
+        }
+        let prefix = "\x1b]7501;state=blocked:future=";
+        let padding = "x".repeat(4096 - prefix.len() - 2);
+        let too_long = format!("{prefix}{padding}x\x1b\\");
+        controls.advance(&mut screen, too_long.as_bytes());
+        assert_eq!(screen.program_status.summary().as_deref(), Some("Working"));
+        let within_limit = format!("{prefix}{padding}\x1b\\");
+        controls.advance(&mut screen, within_limit.as_bytes());
+        assert_eq!(screen.program_status.summary().as_deref(), Some("Blocked"));
+    }
 
     #[test]
     fn alternate_exit_retires_the_mount_before_reentry_across_pty_splits() {

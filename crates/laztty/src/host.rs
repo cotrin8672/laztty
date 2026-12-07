@@ -540,7 +540,7 @@ impl Host {
             size: (w, h, dpi),
             cells: (cols, rows),
             grid_cells: (cols, rows),
-            title: String::new(),
+            title: crate::status_line::WindowTitle::default(),
             legacy_surrogate: None,
             pending_input: VecDeque::new(),
             held_kitty_keys: Default::default(),
@@ -730,7 +730,7 @@ struct Host {
     size: (u32, u32, u32),
     cells: (u16, u16),
     grid_cells: (u16, u16),
-    title: String,
+    title: crate::status_line::WindowTitle,
     legacy_surrogate: Option<u16>,
     pending_input: VecDeque<keyboard::PendingInput>,
     held_kitty_keys: keyboard::HeldKeys,
@@ -1402,13 +1402,11 @@ impl Host {
             self.status_line
                 .update(cells, &self.session, &frame, mode, self.grid_cells.0, &tabs);
         }
-        if frame.title != self.title {
-            self.title.clone_from(&frame.title);
-            let title = if self.title.is_empty() {
-                "laztty".into()
-            } else {
-                format!("{} — laztty", self.title)
-            };
+        let program_status = tabs
+            .iter()
+            .find(|tab| tab.active)
+            .and_then(|tab| tab.program_status.as_deref());
+        if let Some(title) = self.title.update(&frame.title, program_status) {
             self.window.set_title(&title);
         }
         self.color_frame_selection(&mut frame);
