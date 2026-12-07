@@ -462,7 +462,8 @@ impl WebView {
         }
         let visible = placement.is_some_and(Placement::has_visible_area);
         unsafe { live.controller.base.SetIsVisible(ready && visible)? };
-        self.overlay.commit().context("commit the WebView2 visual")
+        self.overlay.mark_changed();
+        Ok(())
     }
 
     pub(crate) fn parent_moved(&self) -> Result<()> {

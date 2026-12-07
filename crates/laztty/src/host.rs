@@ -801,7 +801,10 @@ impl WindowDispatch {
             if self.error.borrow().is_some() {
                 break;
             }
-            if let Err(error) = host.event(event) {
+            if let Err(error) = host
+                .event(event)
+                .and_then(|()| host.commit_webview_composition())
+            {
                 self.fail(error);
                 break;
             }

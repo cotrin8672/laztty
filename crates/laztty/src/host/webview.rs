@@ -412,6 +412,17 @@ impl Host {
         true
     }
 
+    pub(super) fn commit_webview_composition(&mut self) -> Result<()> {
+        if let Err(error) = self.renderer.commit_composition() {
+            if self.active_webview().is_some_and(|web| web.view.is_some()) {
+                self.webview_failed(error.into());
+            } else {
+                return Err(error.into());
+            }
+        }
+        Ok(())
+    }
+
     fn webview_failed(&mut self, error: anyhow::Error) {
         if self.cli_form.is_some() {
             self.form_failed(error);

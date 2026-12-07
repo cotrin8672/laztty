@@ -175,6 +175,7 @@ fn compose_frames(
                 placement.rect.h,
             ],
             dividers,
+            backgrounds: Vec::new(),
         }),
     }
 }

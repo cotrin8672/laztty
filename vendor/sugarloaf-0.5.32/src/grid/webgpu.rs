@@ -458,6 +458,28 @@ impl WgpuGridRenderer {
     /// last flush. Pair with `render_text`, with any
     /// `kitty_below_text` images composited in between.
     pub fn render_bg(&mut self, render_pass: &mut wgpu::RenderPass<'_>, uniforms: &GridUniforms) {
+        self.render_bg_with_blend(
+            render_pass,
+            uniforms,
+            uniforms.flags & GridUniforms::FLAG_PANE_EFFECT == 0,
+        );
+    }
+
+    /// Draw a cell background over an existing grid background, retaining pane dimming.
+    pub fn render_bg_over(
+        &mut self,
+        render_pass: &mut wgpu::RenderPass<'_>,
+        uniforms: &GridUniforms,
+    ) {
+        self.render_bg_with_blend(render_pass, uniforms, true);
+    }
+
+    fn render_bg_with_blend(
+        &mut self,
+        render_pass: &mut wgpu::RenderPass<'_>,
+        uniforms: &GridUniforms,
+        blend: bool,
+    ) {
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
 
@@ -470,10 +492,10 @@ impl WgpuGridRenderer {
             self.bg_dirty = false;
         }
 
-        render_pass.set_pipeline(if uniforms.flags & GridUniforms::FLAG_PANE_EFFECT != 0 {
-            &self.bg_replace_pipeline
-        } else {
+        render_pass.set_pipeline(if blend {
             &self.bg_pipeline
+        } else {
+            &self.bg_replace_pipeline
         });
         render_pass.set_bind_group(0, &self.bg_bind_group, &[]);
         render_pass.draw(0..3, 0..1);

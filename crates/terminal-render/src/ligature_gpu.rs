@@ -1,6 +1,7 @@
 //! Production SugarGrid DX12 readback without an HWND, surface, or desktop input.
 use crate::{
-    sugar_grid::{GridCursors, GridPlacement, SugarGrid},
+    GridPlacement,
+    sugar_grid::{GridCursors, SugarGrid},
     sugar_text::GlyphRasterizer,
 };
 use laztty_core::{Cell, Rgb};
@@ -251,10 +252,12 @@ fn inactive_pane_hsb_focus_and_alpha_gpu() -> TestResult {
     let left = PaneFocus {
         active: [0, 0, 5, 3],
         dividers: dividers.clone(),
+        backgrounds: Vec::new(),
     };
     let right = PaneFocus {
         active: [6, 0, 6, 3],
         dividers,
+        backgrounds: Vec::new(),
     };
     let footer = vec![cell("F"); usize::from(cols)];
     let footer_before = gpu.render(&footer, cols, GridCursors::default())?;
