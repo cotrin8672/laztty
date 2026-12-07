@@ -10,6 +10,15 @@ Ctrl+Shift+T で同じウィンドウに新しいタブを開けます。Ctrl+Q 
 
 ## Windows で試す
 
+初回の GitHub Release は Ghostty 統合後に予定しています。公開後は Windows x64 で次のコマンドを使えます。Scoop が ZIP の SHA-256 を確認してインストールします。
+
+```powershell
+scoop install https://github.com/cotrin8672/laztty/releases/latest/download/laztty.json
+laztty --help
+```
+
+公開前のビルドは、成功した Windows workflow の `windows-x64` artifact から ZIP を取得し、展開して起動できます。
+
 開発には Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++ によるデスクトップ開発」と Windows SDK を使います。実行確認環境は Windows 11 x64 のデスクトップです。[Rust のセットアップ](https://rustup.rs/)
 
 リポジトリのルートから、Microsoft の ConPTY を同梱した日常利用向けのビルドを作れます。スクリプトが最後に表示する `laztty.exe` を起動します。引数なしでは Nushell、UDEV Gothic 35NFLG 11 pt、Cyberdream 配色、Acrylic、最大化で開きます。配布ディレクトリには同一バージョンの `conpty.dll` と `OpenConsole.exe`、設定の型宣言 `laztty.d.ts` が入ります。[Microsoft の ConPTY パッケージ](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)

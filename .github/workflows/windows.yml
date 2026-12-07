@@ -1,5 +1,10 @@
 name: Windows
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,3 +28,47 @@ jobs:
       - run: cargo +stable fmt --all --check
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
+      - name: Build the Windows distribution
+        run: python tools/build_windows.py --output-dir target/distribution
+      - name: Package release and Scoop manifest
+        shell: pwsh
+        run: |
+          $version = "0.0.0-ci.$env:GITHUB_RUN_ID"
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+              throw 'Expected a release tag such as v1.2.3'
+            }
+            $version = $env:GITHUB_REF_NAME.Substring(1)
+          }
+          $base = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/v$version"
+          python tools/package_windows.py target/distribution target/package --version $version --download-base $base
+      - name: Prepare isolated Scoop installation
+        uses: actions/checkout@v6
+        with:
+          repository: ScoopInstaller/Scoop
+          ref: e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f
+          path: target/scoop/apps/scoop/current
+          persist-credentials: false
+      - name: Install ZIP with Scoop and run installed shim
+        run: python tools/test_scoop_package.py target/package target/scoop/apps/scoop/current/bin/scoop.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: target/package/
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag' && github.event_name == 'push'
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: package
+      - name: Publish tested ZIP and manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" package/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

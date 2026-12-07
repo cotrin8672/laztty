@@ -1,0 +1,47 @@
+"""Install the generated manifest on an isolated CI runner, using the staged ZIP."""
+import argparse
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("artifacts", type=Path)
+    parser.add_argument("scoop", type=Path, help="CI checkout of Scoop's bin/scoop.ps1")
+    args = parser.parse_args()
+    artifacts = args.artifacts.resolve()
+    manifest = json.loads((artifacts / "laztty.json").read_text(encoding="utf-8"))
+    handler = partial(SimpleHTTPRequestHandler, directory=str(artifacts))
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, TemporaryDirectory() as tmp:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            arch = manifest["architecture"]["64bit"]
+            archive = arch["url"].rsplit("/", 1)[1]
+            arch["url"] = f"http://127.0.0.1:{server.server_port}/{archive}"
+            local = Path(tmp) / "laztty.json"
+            local.write_text(json.dumps(manifest), encoding="utf-8")
+            scoop_root = args.scoop.resolve().parents[4]
+            env = dict(os.environ, SCOOP=str(scoop_root))
+            subprocess.run(["pwsh", "-NoProfile", "-File", str(args.scoop), "install", str(local)],
+                           env=env, check=True, timeout=240)
+            installed = scoop_root / "apps" / "laztty" / "current"
+            for name in ("conpty.dll", "OpenConsole.exe", *manifest["bin"]):
+                assert (installed / name).is_file(), name
+            cli = scoop_root / "shims" / "laztty.exe"
+            result = subprocess.run([str(cli), "--help"], stdout=subprocess.PIPE,
+                                    check=True, timeout=30)
+            assert b"--help" in result.stdout, result.stdout
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+if __name__ == "__main__":
+    main()

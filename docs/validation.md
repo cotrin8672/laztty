@@ -239,3 +239,19 @@ uv run --script tools/check_output_windows.py --compare --rounds 5 --binary $bin
 ```powershell
 uv run --script tools/bench_windows.py --interactive --rounds 5 --hosts laztty wezterm laztty-acrylic wezterm-acrylic --json target/measurements/hosts.json
 ```
+
+## 継続検証の優先順位
+
+対象は Windows x64。公開 main と開発中の Ghostty 統合では試験の入口が異なるため、以下の Ghostty・WebView 部分は統合時に有効化する。
+
+| 順番・実行契機 | 対象と試験方法 | 合格条件 |
+| --- | --- | --- |
+| 1. 各 PR | fmt、Clippy、workspace テストを実行。Windows PowerShell 子プロセスの入出力を UTF-8 に固定して日本語を2回貼る。配布 ZIP を Scoop でインストールする。 | 子が2行をそれぞれ2回正しく返す。生成された manifest のハッシュで ZIP が展開され、インストール先の CLI が shim 経由でヘルプを返す。Windows の `check` を main の必須チェックにする。 |
+| 2. Ghostty 統合 PR | 既存の日本語履歴 fixture と依存ツリー検査を保持する。APC の fixture を単一入力と任意の分割で比較する property test を追加する。終端 ESC とバックスラッシュの間、連続する配置、途中切断を seed に含める。 | 受理・配置・後続の通常文字が一括処理と一致。失敗時は最小化されたバイト列と分割位置を保存する。 |
+| 3. スクロール・KGP に着手する前 | クリップ矩形、セルとピクセルの変換、スクロール反転・端での端数破棄に対象を絞り、週次で cargo-mutants を実行する。 | 境界の不等号やオフセットの符号変更をテストで検出。生き残った変更には回帰ケースを足すか、等価になる条件を記録する。 |
+| 4. 実機 nightly・リリース候補 | 専用の対話デスクトップで ZIP を展開。標準 ConPTY のソケット経路と同梱 ConPTY の APC・ソケット経路を通常・代替画面で検証する。SDK、別オリジン iframe、再配置後のクリック、半行スクロール途中の座標も既存の実機試験で確認する。 | 使用した ZIP のハッシュ、読み込まれたバイナリ、画面、DOM と PTY の結果を保存。既存の evidence verifier で再測定できる。混在 DPI は実効 DPI の異なるモニターで独立して判定する。 |
+| 5. 履歴検索・レンダラー変更時 | 通常・登録ペインについて固定 Windows 機で Release を計測。毎回新規プロセスで同じ履歴を投入し、初回と反復を分けて交互に各10回採る。 | 結果・座標が一致することを先に確認し、コミット、fixture hash、中央値、遅い側の分布を保存。閾値は基準機の繰り返し誤差を採ってから決める。 |
+
+同じ操作をする試験でも、観測点が違うものは残す。通常の貼り付けテストは PTY の文字列を検証し、private station の試験は Win32 クリップボードの読み書きも検証する。日常操作のズームと専用ズーム試験には重複があるので、PR の短い試験では代表操作を一度、専用試験では各段階の可逆性・リセット・再読み込みを検証する。WezTerm との一致は比較用に分け、製品単体の合否は laztty の期待動作で決める。スクロールバック試験は新着出力が過去の表示を動かさないことも観測するため、WebView の画素・クリック試験と別に残す。
+
+将来のタグ付けには、対象コミットで Windows の `check` が成功したことを確認してから `vX.Y.Z` を使う。タグ workflow は再度検査と Scoop インストールを通し、その実行で検証した ZIP と manifest を GitHub Release に添付する。タグを作成するまで Release は作成されない。
