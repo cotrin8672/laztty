@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::windows::named_pipe::NamedPipeServer,
     runtime::Builder,
     sync::oneshot,
@@ -245,19 +245,16 @@ pub(super) async fn line(
     reader: &mut (impl AsyncBufRead + Unpin),
     limit: usize,
 ) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    loop {
-        let bytes = reader.fill_buf().await?;
-        ensure!(!bytes.is_empty(), "connection closed before newline");
-        let end = bytes.iter().position(|&b| b == b'\n');
-        let n = end.unwrap_or(bytes.len());
-        ensure!(out.len() + n <= limit, "message exceeds byte limit");
-        out.extend_from_slice(&bytes[..n]);
-        reader.consume(n + usize::from(end.is_some()));
-        if end.is_some() {
-            return Ok(out);
-        }
-    }
+    let mut bytes = Vec::new();
+    // The byte beyond the payload limit must be its newline.
+    let read = reader
+        .take(limit.saturating_add(1) as u64)
+        .read_until(b'\n', &mut bytes)
+        .await?;
+    let complete = bytes.pop() == Some(b'\n');
+    ensure!(complete || read <= limit, "message exceeds byte limit");
+    ensure!(complete, "connection closed before newline");
+    Ok(bytes)
 }
 
 pub(super) async fn send(writer: &mut (impl AsyncWrite + Unpin), value: Value) -> Result<()> {
@@ -357,5 +354,26 @@ async fn request(
             ensure!(serde_json::to_vec(&event)?.len() <= MAX_EVENT, "page event exceeds 64 KiB");
             send(io, json!({"ok":true,"event":event})).await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BufReader, line};
+
+    #[tokio::test]
+    async fn bounded_line_excludes_newline_and_preserves_pipelined_input() {
+        let mut reader = BufReader::with_capacity(2, &b"abc\n\nx\n"[..]);
+        assert_eq!(line(&mut reader, 3).await.unwrap(), b"abc");
+        assert!(line(&mut reader, 0).await.unwrap().is_empty());
+        assert_eq!(line(&mut reader, 1).await.unwrap(), b"x");
+        assert_eq!(
+            line(&mut &b"abcd\n"[..], 3).await.unwrap_err().to_string(),
+            "message exceeds byte limit"
+        );
+        assert_eq!(
+            line(&mut &b"abc"[..], 3).await.unwrap_err().to_string(),
+            "connection closed before newline"
+        );
     }
 }

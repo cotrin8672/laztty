@@ -48,6 +48,16 @@ pub(super) struct SocketClient {
 }
 
 impl SocketClient {
+    async fn send_reply(&self, reply: ServerMsg, close_after: bool) -> Result<()> {
+        self.outgoing
+            .send(OutgoingLine {
+                bytes: serde_json::to_vec(&reply)?,
+                close_after,
+            })
+            .await?;
+        Ok(())
+    }
+
     pub(super) fn push(&self, bytes: Vec<u8>) {
         if let Err(mpsc::error::TrySendError::Full(_)) = self.outgoing.try_send(OutgoingLine {
             bytes,
@@ -252,13 +262,8 @@ async fn process(
         let transition = match request {
             ClientMsg::Hello { .. } => continue,
             ClientMsg::Register(page) => {
-                let reply = register(page, connection).await?;
                 client
-                    .outgoing
-                    .send(OutgoingLine {
-                        bytes: serde_json::to_vec(&reply)?,
-                        close_after: false,
-                    })
+                    .send_reply(register(page, connection).await?, false)
                     .await?;
                 continue;
             }
@@ -285,13 +290,7 @@ async fn process(
                 } else {
                     (reply, false)
                 };
-                client
-                    .outgoing
-                    .send(OutgoingLine {
-                        bytes: serde_json::to_vec(&reply)?,
-                        close_after,
-                    })
-                    .await?;
+                client.send_reply(reply, close_after).await?;
                 if close_after {
                     // A minted instance cannot be revoked on its own. Let the
                     // error flush, then disconnect and release this owner's state.
