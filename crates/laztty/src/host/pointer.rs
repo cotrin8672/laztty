@@ -143,7 +143,7 @@ impl Host {
         Some((col.try_into().ok()?, row.try_into().ok()?))
     }
 
-    fn pane_at_pixel(&self, point: POINT) -> Option<(PanePlacement, u16, i64)> {
+    pub(super) fn pane_at_pixel(&self, point: POINT) -> Option<(PanePlacement, u16, i64)> {
         let (col, row) = self.body_cell_at(point)?;
         let pane = self
             .session

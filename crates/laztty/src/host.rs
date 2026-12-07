@@ -131,7 +131,7 @@ fn taskbar_work_area(monitor: HMONITOR) -> Option<(RECT, RECT, HWND)> {
 
 // winit owns the HWND, message pump, lifecycle, capture, and pointer tracking.
 // Keep native handling for terminal input details absent from its public events:
-// physical control-key scans/repeats, IMM target clauses, grouped file drops,
+// physical control-key scans/repeats, IMM target clauses, legacy file drops,
 // and native hit testing for the status row and undecorated resize edges.
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
@@ -145,9 +145,8 @@ unsafe extern "system" fn window_proc(
         let dispatch = &*(reference as *const WindowDispatch);
         match id {
             WM_DROPFILES => {
-                let paths = dropped_files::take_paths(wp as _);
-                if !paths.is_empty() {
-                    dispatch.enqueue(WindowEvent::FilesDropped(paths));
+                if let Some((point, paths)) = dropped_files::take_drop(wp as _) {
+                    dispatch.enqueue(WindowEvent::FilesDropped(point, paths));
                 }
                 return 0;
             }
@@ -318,7 +317,7 @@ pub fn run(options: Options) -> Result<()> {
 
 struct Application {
     options: Option<Options>,
-    state: Option<Box<WindowDispatch>>,
+    state: Option<Rc<WindowDispatch>>,
     proxy: EventLoopProxy<Wake>,
     error: Option<anyhow::Error>,
 }
@@ -430,7 +429,7 @@ impl Host {
         event_loop: &ActiveEventLoop,
         mut options: Options,
         proxy: EventLoopProxy<Wake>,
-    ) -> Result<Box<WindowDispatch>> {
+    ) -> Result<Rc<WindowDispatch>> {
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -521,7 +520,7 @@ impl Host {
                 &options.cwd,
                 options.status_line,
             ),
-            shell_quoting: dropped_files::Quoting::for_program(&options.command[0]),
+            file_drag: dropped_files::FileDrag::default(),
             hwnd,
             queued,
             output_proxy: proxy.clone(),
@@ -583,10 +582,11 @@ impl Host {
             window: window.clone(),
         };
         host.update_refresh_rate(true);
-        let dispatch = Box::new(WindowDispatch {
+        let dispatch = Rc::new(WindowDispatch {
             host: RefCell::new(host),
             pending: RefCell::default(),
             error: RefCell::default(),
+            file_drop_target: RefCell::default(),
             proxy,
             window,
         });
@@ -596,7 +596,16 @@ impl Host {
                 "install terminal input and chrome hook: {}",
                 std::io::Error::last_os_error()
             );
-            DragAcceptFiles(hwnd, 1);
+        }
+        match dropped_files::Registration::register(hwnd, &dispatch) {
+            Ok(registration) => *dispatch.file_drop_target.borrow_mut() = Some(registration),
+            Err(error) => {
+                eprintln!("laztty: register OLE file drops: {error}");
+                // SAFETY: The live window still handles the legacy WM_DROPFILES message.
+                unsafe { DragAcceptFiles(hwnd, 1) };
+            }
+        }
+        unsafe {
             if !dispatch.window.is_decorated() {
                 ensure!(
                     SetWindowPos(
@@ -710,7 +719,7 @@ struct Host {
     monitor: Option<winit::monitor::MonitorHandle>,
     shortcuts: Rc<RefCell<ShortcutState>>,
     status_line: crate::status_line::StatusLine,
-    shell_quoting: dropped_files::Quoting,
+    file_drag: dropped_files::FileDrag,
     queued: Arc<AtomicBool>,
     output_proxy: EventLoopProxy<Wake>,
     hwnd: HWND,
@@ -780,7 +789,7 @@ enum WindowEvent {
     FlushKeyboard,
     CheckDeadlines,
     Message(u32, WPARAM, LPARAM),
-    FilesDropped(Vec<String>),
+    FilesDropped(POINT, Vec<std::path::PathBuf>),
     Winit(WinitEvent),
     Wake(Wake),
 }
@@ -789,12 +798,14 @@ struct WindowDispatch {
     host: RefCell<Host>,
     pending: RefCell<VecDeque<WindowEvent>>,
     error: RefCell<Option<anyhow::Error>>,
+    file_drop_target: RefCell<Option<dropped_files::Registration>>,
     proxy: EventLoopProxy<Wake>,
     window: Arc<Window>,
 }
 
 impl Drop for WindowDispatch {
     fn drop(&mut self) {
+        drop(self.file_drop_target.get_mut().take());
         let host = self.host.get_mut();
         unsafe {
             RemoveWindowSubclass(host.hwnd, Some(window_proc), 0);
@@ -868,7 +879,6 @@ impl Host {
         self.wheel_remainder = 0.;
         self.blink.stop();
         self.shortcuts.borrow_mut().leader_deadline = None;
-        self.shell_quoting = dropped_files::Quoting::for_program(self.session.active_program());
         self.status_line = crate::status_line::StatusLine::new(
             self.session.active_program(),
             &self.session.active_directory(),
@@ -1023,35 +1033,15 @@ impl Host {
             && status_line_contains(point, client, self.renderer.cell_size().1)
     }
 
-    fn drop_files(&mut self, paths: &[String]) -> Result<()> {
-        if self.copy_mode {
-            return Ok(());
-        }
-        if let Some(search) = &mut self.search {
-            crate::search::append(search, &paths.join(" "));
-        } else if let Some(palette) = &mut self.command_palette {
-            palette.type_text(&paths.join(" "));
-        } else {
-            let quoting = if self.session.modes().alternate_screen {
-                dropped_files::Quoting::Windows
-            } else {
-                self.shell_quoting
-            };
-            let text = dropped_files::arguments(paths, quoting);
-            self.clear_selection();
-            self.session.paste(&text)?;
-        }
-        self.invalidate();
-        Ok(())
-    }
-
     fn event(&mut self, event: WindowEvent) -> Result<()> {
         // Native move/resize loops can dispatch events without returning to
         // about_to_wait. Service elapsed work on those events as well.
         self.run_due_timers(Instant::now());
         match event {
             WindowEvent::CheckDeadlines => (),
-            WindowEvent::FilesDropped(paths) => self.drop_files(&paths)?,
+            WindowEvent::FilesDropped(point, paths) => {
+                self.finish_file_drop(point, &paths)?;
+            }
             WindowEvent::FlushKeyboard => self.flush_keyboard(true)?,
             WindowEvent::Wake(Wake::PointerCancelled) => {
                 // ReleaseCapture precedes winit's public button-up event. A new

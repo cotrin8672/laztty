@@ -88,6 +88,10 @@ impl<S> Multiplexer<S> {
         &self.panes[&self.active_id()].program
     }
 
+    pub fn program(&self, id: PaneId) -> Option<&str> {
+        self.panes.get(&id).map(|pane| pane.program.as_str())
+    }
+
     pub fn active_rect(&self) -> PaneRect {
         self.panes[&self.active_id()].rect
     }

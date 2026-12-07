@@ -4,6 +4,7 @@ use crate::{
     Screen,
     directory::DirectoryReport,
     ghostty::{NativeEvent, RowCommand, SYNCHRONIZED_OUTPUT_MODE},
+    kitty_drop::{DropRequest, KittyDrop},
 };
 use vte::{Params, Parser, Perform};
 
@@ -16,6 +17,7 @@ pub(crate) struct ControlStrings {
     margin_commands_seen: bool,
     status_request: bool,
     status_waiting_for_st: Vec<Vec<u8>>,
+    drop_waiting_for_st: Option<DropRequest>,
     program_status_waiting_for_st: Option<DeferredStatus>,
 }
 
@@ -24,7 +26,6 @@ enum DeferredStatus {
     PromptStart,
 }
 
-#[derive(Clone, Copy)]
 enum Boundary {
     Rows(RowCommand),
     Screen {
@@ -35,6 +36,7 @@ enum Boundary {
     ScrollbackErase,
     Directory(Option<DirectoryReport>),
     StatusString,
+    KittyDrop(DropRequest),
     ProgramStatus,
     PromptStart,
 }
@@ -134,6 +136,10 @@ impl Perform for Receiver<'_> {
         self.boundary = match params {
             [b"7", ..] => Some(Boundary::Directory(Some(DirectoryReport::FileUri))),
             [b"9", b"9", ..] => Some(Boundary::Directory(Some(DirectoryReport::WindowsPath))),
+            [b"72", fields] => DropRequest::parse(fields, b"").map(Boundary::KittyDrop),
+            [b"72", fields, payload] => {
+                DropRequest::parse(fields, payload).map(Boundary::KittyDrop)
+            }
             [b"1337", ..] => Some(Boundary::Directory(None)),
             [b"7501", ..] => Some(Boundary::ProgramStatus),
             [b"133", b"A", ..] => Some(Boundary::PromptStart),
@@ -150,6 +156,11 @@ impl ControlStrings {
     pub(crate) fn advance(&mut self, screen: &mut Screen, mut data: &[u8]) -> bool {
         let mut changed = false;
         while !data.is_empty() {
+            if let Some(request) = self.drop_waiting_for_st.take()
+                && data[0] == b'\\'
+            {
+                screen.kitty_drop.respond(request, &mut screen.pty_replies);
+            }
             if let Some(status) = self.program_status_waiting_for_st.take()
                 && data[0] == b'\\'
             {
@@ -213,6 +224,10 @@ impl ControlStrings {
                     if reset_fraction {
                         screen.scroll_fraction = 0.0;
                     }
+                    if ris {
+                        screen.kitty_drop.reset_transfer();
+                        KittyDrop::discard_unwritten_data(&mut screen.pty_replies);
+                    }
                 }
                 Some(Boundary::Directory(report)) => {
                     screen.ghostty.write(chunk);
@@ -220,6 +235,13 @@ impl ControlStrings {
                 }
                 Some(Boundary::ScrollbackErase) => screen.ghostty.write_scrollback_erase(chunk),
                 Some(Boundary::StatusString) => self.status_reply(screen, chunk),
+                Some(Boundary::KittyDrop(request)) => {
+                    screen.ghostty.write(chunk);
+                    screen.collect_native_events();
+                    if chunk.last() == Some(&0x1b) {
+                        self.drop_waiting_for_st = Some(request);
+                    }
+                }
                 Some(Boundary::ProgramStatus) if chunk.last() == Some(&0x1b) => {
                     self.defer_program_status(screen, chunk);
                 }

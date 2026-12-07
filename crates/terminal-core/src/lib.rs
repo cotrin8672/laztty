@@ -9,6 +9,7 @@ mod inline_anchors;
 mod input;
 #[cfg(windows)]
 mod interrupt;
+mod kitty_drop;
 mod links;
 mod program_status;
 mod search;
@@ -23,6 +24,7 @@ pub use input::{
     Key, KeyAction, KeyDispatch, KeyModifiers, KittyKeyboardFlags, Modifiers, MouseButton,
     MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent,
 };
+pub use kitty_drop::{KittyDropPosition, KittyDropStatus};
 pub use selection::SelectionKind;
 pub use webview_placement::{WebviewChange, WebviewPlacement, WebviewState};
 
@@ -75,6 +77,7 @@ struct Screen {
     directory: directory::Directory,
     scroll_fraction: f64,
     pty_replies: Vec<Vec<u8>>,
+    kitty_drop: kitty_drop::KittyDrop,
     program_status: program_status::ProgramStatuses,
 }
 
@@ -91,6 +94,7 @@ impl Screen {
             directory: Default::default(),
             scroll_fraction: 0.0,
             pty_replies: Vec::new(),
+            kitty_drop: Default::default(),
             program_status: Default::default(),
         })
     }
