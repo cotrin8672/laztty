@@ -1,36 +1,24 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pillow>=11.2", "psutil>=6", "websocket-client>=1.8"]
+# dependencies = ["pillow>=11.2", "psutil>=6"]
 # ///
-"""Exercise scrollback search in a shell or on a private Windows desktop."""
+"""Exercise scrollback search in a running shell and verify the command line survives it."""
 
 import argparse
 import ctypes
-import json
 import os
-import socket
 import subprocess
 import sys
 import tempfile
 import time
-import traceback
 from ctypes import wintypes
-from itertools import groupby
 from pathlib import Path
-from uuid import uuid4
 
 from bench_windows import ROOT, activate, capture, executable, find_window, wait_until
 from check_config_windows import close
 from check_daily_windows import chord
 from check_ime import imm, physical_key, user
-from check_webview_private_windows import PrivateWindow, api, input_desktop_name, thread_dpi
-from check_webview_surface_windows import Console, color_bounds, write_json
 from check_windows import wait_file
-from webview_test_artifacts import fingerprint_bundle, verify_loaded_bundle
-
-PRIVATE_QUERY = "workneedle"
-PRIVATE_APPEND_TITLE = "Search fixture appended output"
-HIGHLIGHT = (18, 212, 161)
 
 
 def select_marker_word(hwnd, color):
@@ -234,148 +222,6 @@ def check(host, binary, directory, out):
         close(proc, hwnd)
 
 
-def private_child(case):
-    console = Console()
-
-    def output(start, end):
-        for row in range(start, end + 1):
-            green, blue = divmod(row, 100)
-            label = PRIVATE_QUERY if row in (45, 284, 316) else "plain"
-            console.send(
-                f"\x1b[48;2;139;{green + 31};{blue + 31}m      \x1b[0m row {row:03} {label}\r\n"
-            )
-
-    console.send("\x1b[?25l")
-    output(1, 300)
-    wait_until((case / "append").is_file, 60, "request for more output")
-    output(301, 320)
-    console.send(f"\x1b]2;{PRIVATE_APPEND_TITLE}\x07")
-    wait_until((case / "finished").is_file, 60, "search probe shutdown")
-
-
-def private_markers(image):
-    rows = {}
-    top = 0
-    strip = (image.getpixel((4, y)) for y in range(image.height))
-    for (red, green, blue), run in groupby(strip):
-        bottom = top + sum(1 for _ in run)
-        if red == 139 and 31 <= green <= 34 and 31 <= blue <= 130:
-            rows[(green - 31) * 100 + blue - 31] = (top, bottom)
-        top = bottom
-    return rows
-
-
-def check_private(bundle, case, desktop, report):
-    launch = json.dumps([sys.executable, str(Path(__file__).resolve()), "--private-child", str(case)])
-    config = f"""import {{ laztty }} from 'laztty'
-laztty.opt.default_prog = {launch}
-laztty.opt.font = laztty.font('Consolas')
-laztty.opt.font_size = 12
-laztty.opt.initial_cols = 64
-laztty.opt.initial_rows = 18
-laztty.opt.show_status_line = false
-laztty.opt.start_maximized = false
-laztty.opt.window_background_opacity = 1
-laztty.opt.colors = {{ background: '#17283f', foreground: '#efefef', selection_fg: '#17283f', selection_bg: '#12d4a1' }}
-laztty.keymap.set('<F9>', laztty.action.Search('CurrentSelectionOrEmptyString'))
-"""
-    (case / "laztty.ts").write_text(config, encoding="utf-8")
-    with socket.socket() as reservation:
-        reservation.bind(("127.0.0.1", 0))
-        port = reservation.getsockname()[1]
-    window = PrivateWindow(Path(bundle["laztty.exe"]["path"]), case, port, desktop)
-    report["private_desktop"] = window.desktop_name
-    frames = report["frames"] = {}
-    window_text = api(user, "GetWindowTextW", ctypes.c_int,
-                      wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
-
-    def output_painted():
-        title = ctypes.create_unicode_buffer(100)
-        return window_text(window.hwnd, title, len(title)) and PRIVATE_APPEND_TITLE in title.value
-
-    def painted(name, row, cell_width=None):
-        last = None
-
-        def compare():
-            nonlocal last
-            last = window.capture()
-            rows = private_markers(last)
-            found = color_bounds(last, HIGHLIGHT)
-            expected = None
-            if cell_width and row in rows:
-                top, bottom = rows[row]
-                # Six colored cells, then ` row NNN `, then the search term.
-                expected = (15 * cell_width, top, (15 + len(PRIVATE_QUERY)) * cell_width, bottom)
-            frames[name] = {
-                "row": row, "visible_rows": list(rows), "client_px": last.size,
-                "highlight_px": found, "expected_px": expected,
-            }
-            return last if row in rows and found == expected else None
-
-        try:
-            return window.until(compare, name, timeout=7)
-        finally:
-            if last is not None:
-                last.save(case / f"{name}.png")
-
-    try:
-        initial = painted("live", 300)
-        top, bottom = private_markers(initial)[300]
-        middle = (top + bottom) // 2
-        color = initial.getpixel((4, middle))
-        width, height = initial.size
-        run = next(x for x in range(4, width) if initial.getpixel((x, middle)) != color)
-        assert run % 6 == 0, run
-        cell_width = run // 6
-        report["loaded_modules"] = verify_loaded_bundle(window.process.pid, bundle)
-        window.focus_terminal()
-        window.key(0x78)  # F9 starts search via the fixture keymap.
-        for char in PRIVATE_QUERY:
-            window.message(0x0102, ord(char), 1)  # WM_CHAR
-        painted("latest", 284, cell_width)
-        window.key(0x26)  # Up
-        painted("older", 45, cell_width)
-        (case / "append").touch()
-        window.until(output_painted, "parsed output confirmed by the window title")
-        painted("older-after-output", 45, cell_width)
-        window.resize(width + 6 * cell_width, height)
-        painted("older-after-resize", 45, cell_width)
-        window.key(0x28)  # Down
-        painted("latest-before-append", 284, cell_width)
-        window.key(0x28)
-        painted("latest-after-append", 316, cell_width)
-        window.key(0x1B)  # Escape
-        painted("closed", 316)
-        window.key(0x78)
-        painted("reopened", 316, cell_width)
-    finally:
-        report["terminal_exit"] = window.close()
-        (case / "finished").touch()
-    assert report["terminal_exit"] == 0
-
-
-def private_search(binary_dir):
-    assert thread_dpi(ctypes.c_void_p(-4)), ctypes.WinError(ctypes.get_last_error())
-    bundle = fingerprint_bundle(binary_dir.resolve(strict=True))
-    case = ROOT / "target/measurements/search" / f"private-{uuid4().hex}"
-    case.mkdir(parents=True)
-    desktop = input_desktop_name()
-    report = {"passed": False, "binaries": bundle, "input_desktop_before": desktop}
-    try:
-        check_private(bundle, case, desktop, report)
-        report["passed"] = True
-    except Exception:
-        report["error"] = traceback.format_exc()
-        print(report["error"], file=sys.stderr)
-    finally:
-        report["input_desktop_after"] = input_desktop_name()
-        report["passed"] &= report["input_desktop_after"] == desktop
-        result = case / "result.json"
-        write_json(result, report)
-        print(result, flush=True)
-    return 0 if report["passed"] else 1
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -387,17 +233,8 @@ if __name__ == "__main__":
         choices=["wezterm", "laztty"],
         default=["wezterm", "laztty"],
     )
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--private", type=Path, metavar="BUNDLE_DIR",
-                      help="verify painted matches in a packaged laztty on a private desktop")
-    mode.add_argument("--private-child", type=Path, help=argparse.SUPPRESS)
-    mode.add_argument("--child", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--child", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.private_child:
-        private_child(args.private_child)
-        sys.exit(0)
-    if args.private:
-        sys.exit(private_search(args.private))
     if args.child:
         live_child(args.child)
         sys.exit(0)

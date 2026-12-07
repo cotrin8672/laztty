@@ -2,3 +2,17 @@
 /docs/measurements/history-search*.json
 **/__pycache__/
 /crates/terminal-render/trials/sugarloaf/target/
+
+# Local desktop verification and comparative benchmarks
+/tools/bench_history_search.py
+/tools/check_orzma_sdk_windows.py
+/tools/check_pixel_scroll_windows.py
+/tools/check_search_private_windows.py
+/tools/check_webview_composition_windows.py
+/tools/check_webview_instances_windows.py
+/tools/check_webview_private_windows.py
+/tools/check_webview_surface_windows.py
+/tools/verify_webview_evidence.py
+/tools/verify_webview_instances_evidence.py
+/tools/webview_test_artifacts.py
+/tests/fixtures/orzma-sdk/

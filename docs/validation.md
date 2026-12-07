@@ -4,7 +4,7 @@
 
 ## ピクセル単位の履歴スクロール
 
-`uv run --script tools/check_pixel_scroll_windows.py <bin_dir>` は、専用 Win32 デスクトップの実ウィンドウに符号付き `WM_MOUSEWHEEL` を送る。端末の字形・セル背景と WebView2 の境界を PNG から読み、クリックの WebView 座標を信頼済みの DOM イベントと照合する。結果の JSON、PNG、読み込まれた実行ファイルと ConPTY の記録は `target/measurements/pixel-scroll-windows/` に出力される。Neovim が利用できる環境で、`--case geometry` と `--case tui` による個別実行もできる。
+専用 Win32 デスクトップの実ウィンドウに符号付き `WM_MOUSEWHEEL` を送り、端末の字形・セル背景と WebView2 の境界を PNG から読み、クリック座標をページに届いた DOM イベントと照合した。
 
 旧配布版 `5602c018` では、1/6 目盛りの `+20` で字形・セル背景・WebView2 がいずれも元の座標に留まった。従来の [Neovim ホイール検証](#普段の設定での確認) の操作を専用デスクトップでも再現し、`set mouse=` では半目盛り 2 回と逆 1 目盛りでカーソルが 120 → 123 → 120 行、`set mouse=a` では 7 行移動を割り当てて 120 → 127 → 120 行になった。Shift 付きの操作は画面を維持し、Ctrl 付きの正逆 1 目盛りではカーソルを固定したまま表示幅が 64 → 57 → 64 列になった。
 
@@ -14,7 +14,7 @@ Ghostty 単独版 `df0fe8db` では、9 × 22 px のセルで `+20` 1 回が 11 
 
 検証機は Windows にマウスありと報告し、ポインターデバイス一覧のデジタイザーは 0 台だった。実ウィンドウの試験には符号付きのホイールメッセージを使用した。`PixelDelta` の 7 px が移動量 7 px になることは、Rust の [`history_wheel_maps_physical_pixels_and_partial_notches`](../crates/laztty/src/host/pointer.rs) で照合できる。
 
-同じスクリプトの `--case mouse` は、右側の分割ペインの同じセル内でウィンドウ座標 `(317, 49)` と `(318, 51)` をクリックし、ConPTY 子プロセスが `ReadConsoleW` で受信した SGR の押下と解放を照合する。右ペインの原点は `(288, 0)`。DECSET 1006 は両クリックでセル座標 `(4, 3)` を報告し、DECSET 1016 は Ghostty のペイン基準のピクセル座標 `(29, 49)` と `(30, 51)` を報告した。[Ghostty 1.0.2 のマウスエンコーダー](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/src/input/mouse_encode.zig#L147-L171)
+ピクセル単位のマウス入力の試験では、右側の分割ペインの同じセル内でウィンドウ座標 `(317, 49)` と `(318, 51)` をクリックし、ConPTY 子プロセスが `ReadConsoleW` で受信した SGR の押下と解放を照合した。右ペインの原点は `(288, 0)`。DECSET 1006 は両クリックでセル座標 `(4, 3)` を報告し、DECSET 1016 は Ghostty のペイン基準のピクセル座標 `(29, 49)` と `(30, 51)` を報告した。[Ghostty 1.0.2 のマウスエンコーダー](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/src/input/mouse_encode.zig#L147-L171)
 
 ## Ghostty ペインへの APC・Windows ソケット配置
 
@@ -28,8 +28,6 @@ Ghostty 単独版 `df0fe8db` では、9 × 22 px のセルで `+20` 1 回が 11 
 
 代替画面で x = 216 px に置いた配置は、ウィンドウ本文の幅を 202 px に縮めると隠れた。幅を広げると同じ列に表示され、行の目印、DOM と入力値が維持された。
 
-`uv run --script tools/check_webview_surface_windows.py <bin_dir>` で実行し、表示された結果ファイルを `uv run --script tools/verify_webview_evidence.py <result.json>` に渡す。記録には実行ファイルのハッシュ、ウィンドウのキャプチャ、描画とクリックの座標、DOM の生成・破棄が含まれる。
-
 Ghostty 単独版 `df0fe8db` でも同じ手順を実行し、APC と AF_UNIX の各経路について通常画面・代替画面の 54 枚の画像と 32 回のクリックを照合した。
 
 ## 同一ペインと分割ペインでの複数配置
@@ -38,15 +36,11 @@ Ghostty 単独版 `df0fe8db` でも同じ手順を実行し、APC と AF_UNIX �
 
 左右のペインに同時に表示すると、左の配置は分割線の x = 279 px でクリップされ、分割線へのクリックはどちらのページにも届かなかった。左で一括配置解除を実行しても右の表示と入力値は続き、左の再マウントでは新しい DOM が生成された。登録解除はそのハンドルのインスタンスを、接続終了はその接続が所有するインスタンスを破棄した。
 
-`uv run --script tools/check_webview_instances_windows.py <bin_dir>` で実行し、表示された結果ファイルを `uv run --script tools/verify_webview_instances_evidence.py <result.json>` に渡す。保存画像の矩形と重なり順、クリック先、DOM の生成・破棄を再照合できる。
-
 ## 端末セルと WebView2 の合成
 
 同じ配布版で、既定背景の空白、既定背景に文字と下線を描いたセル、明示した別色の背景、既定色と同じ RGB を明示した背景を一つの WebView に重ねた。各領域は 63 × 110 px。既定背景の空白では HTML が全域に現れ、文字と下線は HTML の手前に描画された。明示背景はどちらも全域を覆った。ページの透明な右下ではペインの既定背景が見えた。
 
 端末出力で文字と背景色を書き換えると、同じ DOM と入力値のまま手前のセルが再描画された。既定背景の空白に戻すと HTML が再び全域に現れた。明示背景の上からクリックしても WebView が領域内の座標で受信した。フォーカスを取得した後は同じ座標のホイールも WebView が受信した。
-
-`uv run --script tools/check_webview_composition_windows.py <bin_dir>` で、端末単体との比較画像、各領域のピクセル数、クリックとホイールの受信座標を記録できる。
 
 WebView2 Runtime からホストへのメッセージ送信を単独で調べる場合は、`cargo run --locked -p composition-probe` で非表示 HWND に接続する。プロファイルは `%LOCALAPPDATA%\laztty\composition-probe` に作成される。
 

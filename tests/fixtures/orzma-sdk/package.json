@@ -1,7 +1,0 @@
-{
-  "name": "orzma-sdk-fixture",
-  "private": true,
-  "dependencies": {
-    "@orzma/web": "0.6.1"
-  }
-}

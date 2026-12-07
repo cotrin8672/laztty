@@ -13,18 +13,9 @@ Ghostty の端末処理では型付きの安全な操作を使う。FFI 境界�
 ## 履歴検索の変更
 
 - セルの取得方法、幅の扱い、検索キャッシュを変更したら `cargo test --locked -p laztty-core search::regression` で一致本文と強調セルを確認する。全角・結合文字、非表示属性、折り返し、リサイズ、履歴破棄には固定の期待値がある。
-- 性能の比較には各版の release の `history_probe` と `tools/bench_history_search.py` を使う。[計測条件と結果](docs/vt-engines.md) に合わせ、通常ペインと WebView 登録済みペインそれぞれで、新規プロセスの初回と追記後の値を報告する。CI は入力ハッシュと検索結果を検査し、速度は同じマシンで比較する。
-- 強調表示や検索中のリサイズを変更したら、`uv run --script tools/check_search_windows.py --private <配布フォルダー>` で実ウィンドウを検証できる。追記・リサイズ・検索の再オープン後に選択行がどこに描かれたかが PNG と JSON に残る。
+- 性能は各版の release の `history_probe` を同じ入力で比較する。新規プロセスの初回と追記後は分けて報告する。[計測条件とコマンド](docs/vt-engines.md#再計測)
 
 ## ペイン内 WebView の検証
 
-- APC の受理条件を変更したら `tests/fixtures/orzma-apc.json` の該当ケースと端末コアのテストを一緒に確認する。PTY の読み取り境界は任意なので、終端の ESC とバックスラッシュの間も分割して試す。
-- GUI の再現には同じ配布フォルダーのホストと ConPTY を使う。実行中のプロセスが読み込んだパスとビルドのハッシュは `tools/check_webview_surface_windows.py` の結果に残る。単一経路の調査には `--case` を使える。
-- 両経路の検証結果を引き継ぐときは、その実行で生成された `result.json` を `uv run --script tools/verify_webview_evidence.py <result.json>` に渡す。保存画像からセル矩形を再計測し、通常画面・代替画面でのクリック結果も照合できる。
-- 重なり順や登録の寿命を変更したら、`uv run --script tools/check_webview_instances_windows.py <配布フォルダー>` を実行し、出力された `result.json` を `uv run --script tools/verify_webview_instances_evidence.py <result.json>` に渡す。同じセルへのクリックが再配置前後で正しいインスタンスに届くことと、片方の接続を閉じても別のペインが操作できることを確認する。
-- ソケットやページ API の互換性は、固定版の公式 SDK を使う `tests/fixtures/orzma-sdk` と `tools/check_orzma_sdk_windows.py` で確認する。キー転送を変更した場合は通常の印字キーを含む `--case full` を使い、ページが `u` を転送登録していない条件でもリーダーから端末に戻れるかを試す。
-- 子 iframe のキー転送は `--case iframe` で再現できる。同一オリジンと別オリジンの入力欄を実際にクリックし、欄に残った文字、所有ペインの PTY に届いた文字、フォーカス解除通知を照合する。
-- Win32 の印字キーを再現するときは `WM_KEYDOWN` の処理と文字の配信を確認してから `WM_KEYUP` を送る。両方を続けてキューに入れると、変換された文字がキーアップより後に届き、実操作にはない二重入力を記録することがある。
-- 合成順を変更したら `uv run --script tools/check_webview_composition_windows.py <配布フォルダー>` で色と文字の画素を照合する。空白セル、文字と下線、明示背景、既定色に等しい明示背景を同じ画面で比較できる。
-- SDK のライフサイクルと入力は `tools/check_orzma_sdk_windows.py <配布フォルダー> --case compatibility` に回帰例がある。特にフラグメント移動後のイベントは、入力したページの DOM で受け取り、後からリロードしたページに遅配されないことまで確認する。
-- 履歴のスクロールや当たり判定を変更したら、`uv run --script tools/check_pixel_scroll_windows.py <配布フォルダー>` で1行未満の移動を確認する。端末の文字、明示背景、WebView の移動量と、上端で一部が隠れたフォームの DOM クリック座標を同じ画面で照合できる。Neovim のホイール転送もこの試験で確認する。
+- APC の受理条件を変更したら、[共有の入力例](tests/fixtures/orzma-apc.json)と端末コアを確認する。PTY の読み取り境界は任意なので、終端の ESC とバックスラッシュの間も分割して試す。
+- ソケットの登録・切断・ペイン所有権は `cargo test --locked -p laztty-surface --test socket` で確認できる。フォーカス・重なり順・部分スクロールは実ウィンドウで確認し、実行ファイルと ConPTY の版、表示セルとクリック先の DOM 座標を記録する。[検証実績](docs/validation.md)

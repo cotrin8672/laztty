@@ -50,7 +50,7 @@ WebView を配置した TUI 入力の中央値は変更前 13.79 ms、変更後 
 
 ### 一本化後の検索とコピー
 
-Windows 11 build 26300、Ryzen 7 5700X の同じ PC で、同一のプローブを各版の保存済み release 端末コアにリンクした。`5602c018`、`df0fe8db`、`cdab2097` は各版の GUI 実行ファイルの SHA-256 の先頭 8 桁。[再計測手順](#再計測)を実行すると、試行順・各回の生データ・プローブのハッシュが `target/measurements/` に出力される。
+Windows 11 build 26300、Ryzen 7 5700X の同じ PC で、同一のプローブを各版の保存済み release 端末コアにリンクした。`5602c018`、`df0fe8db`、`cdab2097` は各版の GUI 実行ファイルの SHA-256 の先頭 8 桁。[再計測手順](#再計測)で両条件の試行ごとの時間と一致件数を確認できる。
 
 Windows 内蔵 ConPTY に同じ日本語ログ 12,000 行を出力した。120 列 × 36 行のペインに出力完了の印が見えた後、準備済みの正規表現 `日本語ログ.*値=[0-9]{5}` で `search_snapshot` を計時した。各条件の最初の検索は新しいプロセスで実行した。その後、vi コピーに入り、1 行を追記して右に 1 セル移動し、改めて検索を開く操作を繰り返した。公開 API の表は 6 周の中央値。追記後は先に各プロセスで 7 回の中央値を求め、その 6 個の中央値を表に載せた。
 
@@ -83,12 +83,11 @@ Windows 内蔵 ConPTY に同じ日本語ログ 12,000 行を出力した。120 �
 
 ```powershell
 rtk proxy cargo build --locked --release -p laztty-core --example history_probe
-rtk proxy uv run --script tools/bench_history_search.py --json target/measurements/history-search.json
+target/release/examples/history_probe.exe --ordinary
+target/release/examples/history_probe.exe --registered
 ```
 
-比較する場合は同じプローブのソースを各版の `laztty-core` にリンクし、release 実行ファイルを `版名=実行ファイルのパス` の形式で渡す。通常ペインが Alacritty の旧版には `--alacritty 版名` を付ける。この測定では旧版の配布ビルド時に保存したライブラリを使った。実行順は開始版をずらしながら交互に反転する。ランナーはログの SHA-256 を既存のトレース記録と照合する。 [プローブのソース](../crates/terminal-core/examples/history_probe.rs) [トレース記録](measurements/vt-engines.json)
-
-隔離計測の試作で、同名の Cargo パッケージに共有の `target` を使ったため旧計測バイナリが再利用された。計測用パッケージの名前を分け、ランナーは同じ SHA-256 のバイナリを複数の版として渡すとエラーにする。
+各コマンドは初回を `first`、追記後の 7 回を `after_output` として出力する。別の版と比較するときは、同じプローブのソースを各版の端末コアにリンクし、実行順を入れ替える。Alacritty を使った旧版の通常ペインは `--ordinary-alacritty` で測る。以前の測定で同名パッケージが共有の `target` から旧バイナリを再利用したため、版ごとに出力先を分け、実行前に SHA-256 を照合する。[プローブのソース](../crates/terminal-core/examples/history_probe.rs) · [入力データの SHA-256](measurements/vt-engines.json)
 
 ### Rust と C の境界
 
