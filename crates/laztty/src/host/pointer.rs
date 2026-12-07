@@ -1,8 +1,9 @@
 use super::multiplexer::{PaneId, PanePlacement, PaneRect};
+use super::wheel::is_notched;
 use super::{Host, is_window_drag_chord, open_web_link};
 use crate::config::Direction;
 use anyhow::{Context, Result};
-use laztty_core::{Key, Modifiers, MouseButton, MouseEvent, MousePixels, SelectionKind};
+use laztty_core::{Key, Modes, Modifiers, MouseButton, MouseEvent, MousePixels, SelectionKind};
 use laztty_render::GridPlacement;
 use windows_sys::Win32::Foundation::POINT;
 use winit::event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, WindowEvent};
@@ -53,6 +54,9 @@ impl Host {
                 PointerInput::Move
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if state == ElementState::Pressed {
+                    self.wheel_animation = None;
+                }
                 let button = match button {
                     WinitButton::Left => MouseButton::Left,
                     WinitButton::Middle => MouseButton::Middle,
@@ -76,6 +80,11 @@ impl Host {
                 let Some(point) = self.pointer_position else {
                     return Ok(());
                 };
+                let notched = is_notched(delta);
+                if !notched {
+                    // WebView hit testing may flush a pending paint first.
+                    self.wheel_animation = None;
+                }
                 let hovered = self.pane_at_pixel(point).map(|(pane, _, _)| pane.id);
                 if !self.dragging
                     && self.app_button.is_none()
@@ -89,11 +98,13 @@ impl Host {
                     && self.split_drag.is_none()
                     && self.webview_wheel(delta, point)?
                 {
+                    self.wheel_animation = None;
                     return Ok(());
                 }
-                if self.scroll_history_wheel(delta, point, hovered) {
+                if self.scroll_history_wheel(delta, point, hovered, notched) {
                     return Ok(());
                 }
+                self.wheel_animation = None;
                 let ticks = wheel_ticks(
                     &mut self.wheel_remainder,
                     delta,
@@ -110,6 +121,7 @@ impl Host {
     }
 
     pub(super) fn cancel_pointer(&mut self) {
+        self.wheel_animation = None;
         self.split_drag = None;
         self.pressed_link = None;
         self.dragging = false;
@@ -193,6 +205,7 @@ impl Host {
         delta: MouseScrollDelta,
         point: POINT,
         hovered: Option<PaneId>,
+        notched: bool,
     ) -> bool {
         if self.split_drag.is_some() {
             return false;
@@ -212,16 +225,21 @@ impl Host {
         let Some(session) = self.session.session(pane) else {
             return false;
         };
-        let mode = session.modes();
-        let mods = self.modifiers;
-        let forward = !mods.shift && !self.dragging;
-        if mode.alternate_screen || (forward && (mode.mouse_reporting || (mods.ctrl && !mods.alt)))
-        {
+        if !history_wheel_allowed(session.modes(), self.modifiers, self.dragging) {
             return false;
         }
 
         let rows = history_wheel_rows(delta, self.renderer.cell_size().1);
         self.wheel_remainder = 0.;
+        if rows == 0. {
+            return true;
+        }
+        if notched && !self.dragging && self.app_button.is_none() {
+            self.pressed_link = None;
+            self.schedule_wheel(pane, rows);
+            return true;
+        }
+        self.wheel_animation = None;
         if session.scroll_precise(rows) {
             self.scroll_pending = true;
             self.pressed_link = None;
@@ -657,6 +675,11 @@ fn history_wheel_rows(delta: MouseScrollDelta, cell_height: u32) -> f64 {
         MouseScrollDelta::LineDelta(_, notches) => f64::from(notches) * 3.,
         MouseScrollDelta::PixelDelta(pixels) => pixels.y / f64::from(cell_height.max(1)),
     }
+}
+
+pub(super) fn history_wheel_allowed(modes: Modes, mods: Modifiers, dragging: bool) -> bool {
+    let forward = !mods.shift && !dragging;
+    !modes.alternate_screen && !(forward && (modes.mouse_reporting || (mods.ctrl && !mods.alt)))
 }
 
 fn wheel_ticks(remainder: &mut f64, delta: MouseScrollDelta, cell_height: u32) -> i32 {

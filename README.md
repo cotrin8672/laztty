@@ -31,7 +31,9 @@ cargo run --locked --release -- --background transparent --opacity 0.75 -- nvim 
 
 下部のステータスバーを左ドラッグするとウィンドウを移動できます。縁をドラッグするとサイズ変更、本文を Ctrl+Shift+左ドラッグすると移動、Alt+F4 で終了します。本文で Alt+左ドラッグすると、表やログから矩形範囲を選択できます。マウスボタンを離すと選択した文字をコピーします。通常起動時に Windows が Acrylic を提供できない場合は、不透明な背景でシェルを開きます。
 
-ホイールでポインター下のペインの履歴をスクロールします。部分入力は 1 行未満の距離にも反映され、出力行に結び付いた WebView も一緒に動きます。Shift+PageUp / PageDown ではページ単位に移動します。ドラッグで範囲、ダブルクリックで単語、トリプルクリックで論理行を選択します。Ctrl+C は選択があればコピーし、なければ実行中のコマンドへ割り込みを送ります。Ctrl+V で貼り付け、Ctrl+プラス・マイナスで文字サイズ変更、Ctrl+0 でリセット、Ctrl+Shift+B で背景ぼかし、Ctrl+Shift+N で全画面を切り替えます。
+通常画面の履歴では、ポインター下のペインを縦ホイール 1 目盛りにつき 3 行、約 120 ms かけてスクロールします。端数の目盛りやピクセル単位の入力は、その移動量をすぐに反映します。出力行に結び付いた画像と WebView も文字と一緒に動きます。Shift+PageUp / PageDown ではページ単位に移動します。[スクロールの検証](docs/validation.md#ホイールの時間補間)
+
+ドラッグで範囲、ダブルクリックで単語、トリプルクリックで論理行を選択します。Ctrl+C は選択があればコピーし、なければ実行中のコマンドへ割り込みを送ります。Ctrl+V で貼り付け、Ctrl+プラス・マイナスで文字サイズ変更、Ctrl+0 でリセット、Ctrl+Shift+B で背景ぼかし、Ctrl+Shift+N で全画面を切り替えます。
 
 キーボードで過去の出力をコピーするときは Ctrl+Shift+X で履歴を開き、矢印で移動します。`v` で文字、Shift+V で行、Ctrl+V で矩形を選択し、`y` でコピーして元の入力に戻ります。
 
@@ -133,6 +135,6 @@ cargo test --locked --workspace
 | [VT エンジン](docs/vt-engines.md) | Ghostty への移行と端末コアの測定 |
 | [Surface プロトコル](docs/protocol.md) | HTML の登録、APC とソケットでの配置、フォームの JSON 応答 |
 | [Kitty Graphics Protocol](docs/kitty-graphics.md) | ConPTY 同梱版で画像を表示する例、転送媒体、描画順と検証結果 |
-| [今後の検証項目](docs/roadmap.md) | Kitty Graphics Protocol とスクロールの時間補間 |
+| [今後の検証項目](docs/roadmap.md) | Kitty Graphics Protocol の転送媒体とスクロール時の描画計測 |
 
 設計の起点は [「枝分かれ · CLIとGUIの統合 envision」](https://chatgpt.com/c/6b105c0d-15c8-83ee-b045-eaf468afafd7) です。

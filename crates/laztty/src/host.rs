@@ -17,6 +17,7 @@ mod pointer;
 mod socket_protocol;
 mod socket_webview;
 mod webview;
+mod wheel;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -612,6 +613,7 @@ impl Host {
             pointer_position: None,
             pointer_inside: false,
             wheel_remainder: 0.,
+            wheel_animation: None,
             scroll_pending: false,
             app_button: None,
             options,
@@ -817,6 +819,7 @@ struct Host {
     pointer_position: Option<POINT>,
     pointer_inside: bool,
     wheel_remainder: f64,
+    wheel_animation: Option<wheel::WheelAnimation>,
     scroll_pending: bool,
     app_button: Option<MouseButton>,
     options: Options,
@@ -1087,6 +1090,7 @@ impl Host {
         match event {
             WindowEvent::CheckDeadlines => (),
             WindowEvent::FilesDropped(point, paths) => {
+                self.wheel_animation = None;
                 self.finish_file_drop(point, &paths)?;
             }
             WindowEvent::FlushKeyboard => self.flush_keyboard(true)?,
@@ -1177,8 +1181,16 @@ impl Host {
                 event,
                 is_synthetic,
                 ..
-            }) => self.keyboard(event, is_synthetic)?,
-            WindowEvent::Winit(WinitEvent::Ime(event)) => self.ime(event)?,
+            }) => {
+                if !is_synthetic && event.state == winit::event::ElementState::Pressed {
+                    self.wheel_animation = None;
+                }
+                self.keyboard(event, is_synthetic)?;
+            }
+            WindowEvent::Winit(WinitEvent::Ime(event)) => {
+                self.wheel_animation = None;
+                self.ime(event)?;
+            }
             WindowEvent::Winit(WinitEvent::Moved(_))
             | WindowEvent::Message(WM_DISPLAYCHANGE, _, _) => {
                 self.update_refresh_rate(matches!(event, WindowEvent::Message(..)));
@@ -1193,7 +1205,10 @@ impl Host {
                     self.invalidate();
                 }
             }
-            WindowEvent::Message(id, wp, lp) => self.native_keyboard(id, wp, lp)?,
+            WindowEvent::Message(id, wp, lp) => {
+                self.wheel_animation = None;
+                self.native_keyboard(id, wp, lp)?;
+            }
             WindowEvent::Winit(_) => (),
         }
         Ok(())
@@ -1208,6 +1223,7 @@ impl Host {
             self.image_deadline,
             self.drag_deadline,
             self.blink.next_deadline(),
+            self.wheel_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -1229,8 +1245,9 @@ impl Host {
         }
         let search_due = take_due(&mut self.search_deadline, now);
         let image_due = take_due(&mut self.image_deadline, now);
+        let wheel_due = self.wheel_due(now);
         let blink_changed = self.blink.tick(now);
-        if search_due || image_due || blink_changed {
+        if search_due || image_due || wheel_due || blink_changed {
             self.invalidate();
         }
         if take_due(&mut self.drag_deadline, now) && self.dragging && self.drag_scroll != 0 {
@@ -1356,10 +1373,14 @@ impl Host {
         if self.window.is_minimized() == Some(true) {
             self.blink.stop();
             self.image_deadline = None;
+            self.wheel_animation = None;
             self.place_webview((0, 0));
             return Ok(());
         }
         let geometry_changed = (w, h, dpi) != self.size;
+        if geometry_changed || refit {
+            self.wheel_animation = None;
+        }
         if w == 0 || h == 0 || (!refit && !geometry_changed) {
             self.place_webview((w, h));
             return Ok(());
@@ -1395,8 +1416,10 @@ impl Host {
     fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
             self.image_deadline = None;
+            self.wheel_animation = None;
             return Ok(());
         }
+        self.advance_wheel_frame(Instant::now());
         if self.hover_cell.is_some() {
             self.refresh_hover_position();
         }
@@ -1564,6 +1587,7 @@ impl Host {
         }
         let now = Instant::now();
         let interval = self.frame_interval();
+        self.finish_wheel_frame(presented, now);
         self.image_deadline = composed
             .images
             .next_frame
@@ -1704,6 +1728,7 @@ impl Host {
     }
 
     fn perform(&mut self, action: Action) -> Result<()> {
+        self.wheel_animation = None;
         match action {
             Action::SpawnTab | Action::SpawnCommandInNewTab(_) => {
                 let entry = match &action {
