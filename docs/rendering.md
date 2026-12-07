@@ -2,7 +2,7 @@
 
 通常起動では Rio の Sugarloaf 0.5.32 の GPU グリッドが端末本文と下部バーを描く。wgpu の DX12 バックエンドでプレマルチプライドαのスワップチェーンを DirectComposition の Visual に接続し、Windows の Acrylic を文字の下に表示する。端末が所有するデバイスと描画先を Sugarloaf に渡すため、同梱版のグリッドには外部デバイスを受け取るコンストラクターを追加している。
 
-作業ツリーでは Sugarloaf の FontLibrary がフォントを探索し、Swash がセル内の文字列と連続する ASCII 記号列を組版してビットマップを生成する。laztty が端末の列幅とベースラインに合わせて配置し、Sugarloaf が字形をアトラスに保持して文字色と背景を合成する。従来の DirectWrite 実装は検査時に独立した比較対象として使う。[字形生成](../crates/terminal-render/src/text.rs)・[選定時の実測](library-choices.md)
+Sugarloaf の FontLibrary がフォントを探索し、Swash がセル内の文字列と連続する ASCII 記号列を組版してビットマップを生成する。laztty が端末の列幅とベースラインに合わせて配置し、Sugarloaf が字形をアトラスに保持して文字色と背景を合成する。DirectWrite は字形検査時にフォントの収録範囲とグリフ列を照合するために使う。[字形生成](../crates/terminal-render/src/text.rs) · [グリフ検査](../crates/terminal-render/src/audit.rs) · [選定時の実測](library-choices.md)
 
 ## 現在の演算子リガチャ
 
@@ -30,7 +30,7 @@ Windows の Release ビルドで wgpu が選んだアダプターは NVIDIA GeFo
 cargo test --locked --release -p laztty-render --lib -- --ignored --test-threads=1
 ```
 
-セルの幅・高さを DPI ごとに物理ピクセルに丸め、全角文字には隣り合う 2 セルを割り当てる。半角のスラッシュとバックスラッシュは指定フォントの字形を使う。主要な罫線と Powerline の三角形はセルの辺まで直接描く。結合文字は基底文字と同じ DirectWrite レイアウトに入る。隣のセルにまたがる合字には対応していない。
+当時はセルの幅・高さを DPI ごとに物理ピクセルに丸め、全角文字に隣り合う 2 セルを割り当てていた。半角のスラッシュとバックスラッシュは指定フォントの字形、主要な罫線と Powerline の三角形はセルの辺まで届く図形で描いていた。結合文字は基底文字と同じ DirectWrite レイアウトに入れていた。
 
 通常起動は UDEV Gothic 35NFLG 11 pt、最小構成の `--no-config` は Cascadia Mono 12 pt。指定書体がなければ Cascadia Mono、Consolas、Courier New の順で試す。`--font` と `--font-size` で変更できる。選んだフォントに私用領域の字形があればそれを使う。欠けている場合はインストール済みの Nerd Font を探す。半透明モードでは既定背景にだけ不透明度を適用し、ANSI で明示した背景・文字・カーソルを上に描く。
 
