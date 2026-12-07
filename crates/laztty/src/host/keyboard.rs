@@ -263,7 +263,7 @@ impl Host {
             .is_some_and(|text| text.chars().any(|c| !c.is_control()));
         let late = scan != 0
             && printable
-            && !(mods.ctrl && !mods.alt)
+            && (!mods.ctrl || mods.alt)
             && !matches!(event.logical_key, WinitKey::Dead(_))
             && event.text_with_all_modifiers().is_none()
             && event.text.is_none();
