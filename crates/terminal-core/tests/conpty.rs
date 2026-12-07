@@ -102,19 +102,42 @@ fn piped_output_resize_and_scrollback_keep_the_shell_responsive() {
     )
     .unwrap();
     session
-        .text("(for /L %i in (1,1,12000) do @echo line-%i) | findstr line-\r")
+        .text("(for /L %i in (1,1,12000) do @echo line-%i) | findstr line- & prompt PIPE-READY$G\r")
         .unwrap();
     wait(&session, &rx, |f| {
         rows(f).iter().any(|s| s.trim().starts_with("line-"))
     });
     session.resize(72, 22).unwrap();
+    // The final numbered row can appear before its newline. Wait for cmd's
+    // next prompt so the pipe cannot add history between the two snapshots.
     wait(&session, &rx, |f| {
-        rows(f).iter().any(|s| s.trim() == "line-12000")
+        rows(f)
+            .iter()
+            .skip_while(|s| s.trim() != "line-12000")
+            .skip(1)
+            .any(|s| s.trim() == "PIPE-READY>")
     });
     session.scroll(20000);
     let old = session.snapshot();
-    assert_eq!(old.scroll_offset, 10000);
-    assert!(rows(&old).iter().any(|s| s.trim().starts_with("line-")));
+    // Ghostty evicts a page at a time. Its reported history depth, rather
+    // than the requested retention limit, determines the oldest visible row.
+    assert!((9000..=10000).contains(&old.scroll_offset));
+    let numbered_line = |line: &str| line.trim().strip_prefix("line-")?.parse::<usize>().ok();
+    let oldest = rows(&old)
+        .first()
+        .and_then(|line| numbered_line(line))
+        .unwrap();
+    assert!(
+        (12000 - old.scroll_offset - usize::from(old.rows)..=12000 - old.scroll_offset)
+            .contains(&oldest)
+    );
+    session.scroll(-1);
+    let next = session.snapshot();
+    assert_eq!(next.scroll_offset, old.scroll_offset - 1);
+    assert_eq!(
+        rows(&next).first().and_then(|line| numbered_line(line)),
+        Some(oldest + 1)
+    );
     session.text("echo READY-%COMPUTERNAME%\r").unwrap();
     let marker = format!("READY-{}", std::env::var("COMPUTERNAME").unwrap());
     let end = wait(&session, &rx, |f| {

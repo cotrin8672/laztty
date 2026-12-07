@@ -60,6 +60,30 @@ pub struct TabLabel {
     pub active: bool,
     pub directory: String,
     pub program: String,
+    pub program_status: Option<String>,
+}
+
+#[derive(Default)]
+pub struct WindowTitle {
+    pane_title: String,
+    program_status: Option<String>,
+}
+
+impl WindowTitle {
+    pub fn update(&mut self, pane_title: &str, program_status: Option<&str>) -> Option<String> {
+        if self.pane_title == pane_title && self.program_status.as_deref() == program_status {
+            return None;
+        }
+        pane_title.clone_into(&mut self.pane_title);
+        self.program_status = program_status.map(str::to_owned);
+        let title = match (program_status, pane_title) {
+            (Some(status), "") => format!("{status} — laztty"),
+            (Some(status), title) => format!("{status} — {title} — laztty"),
+            (None, "") => "laztty".into(),
+            (None, title) => format!("{title} — laztty"),
+        };
+        Some(title)
+    }
 }
 
 pub struct StatusLine {
@@ -280,6 +304,7 @@ impl Labels {
                 active: true,
                 directory: self.directory.clone(),
                 program: self.program.clone(),
+                program_status: None,
             });
         }
         for tab in tabs.iter_mut().filter(|tab| tab.active) {
@@ -311,20 +336,23 @@ impl Labels {
                 background,
                 tab.active,
             );
-            let (glyph, color) = icon(&tab.program);
-            label.glyph(glyph, 2, color, background, false);
-            let directory = tab
-                .directory
-                .trim_end_matches(['/', '\\'])
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or("");
+            let text = if let Some(status) = tab.program_status.as_deref() {
+                status
+            } else {
+                let (glyph, color) = icon(&tab.program);
+                label.glyph(glyph, 2, color, background, false);
+                tab.directory
+                    .trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or("")
+            };
             let limit = width.saturating_sub(label.pos + 2);
             label.push(
-                &format!(" {} ", shorten(directory, limit)),
+                &format!(" {} ", shorten(text, limit)),
                 foreground,
                 background,
-                false,
+                tab.program_status.is_some(),
             );
             if tabs.len() == 1 {
                 label.cells.truncate((label.pos + 1).min(label.cells.len()));
@@ -356,6 +384,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn window_title_reacts_to_pane_status_without_a_title_change() {
+        let mut title = WindowTitle::default();
+        assert_eq!(
+            title.update("shell", None).as_deref(),
+            Some("shell — laztty")
+        );
+        assert_eq!(
+            title.update("shell", Some("Working 42%")).as_deref(),
+            Some("Working 42% — shell — laztty"),
+        );
+        assert_eq!(title.update("shell", Some("Working 42%")), None);
+        assert_eq!(
+            title.update("shell", Some("Blocked")).as_deref(),
+            Some("Blocked — shell — laztty"),
+        );
+        assert_eq!(
+            title.update("shell", None).as_deref(),
+            Some("shell — laztty")
+        );
+        assert_eq!(title.update("", None).as_deref(), Some("laztty"));
+    }
+
+    #[test]
+    fn footer_shows_each_tabs_status_inside_its_own_hit_range() {
+        let mut labels = Labels {
+            cols: 100,
+            mode: "NORMAL",
+            directory: "active-dir".into(),
+            program: "nu".into(),
+            tabs: ["Working 42%", "Blocked (auth)"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, status)| TabLabel {
+                    index,
+                    active: index == 0,
+                    directory: format!("project-{index}"),
+                    program: "nu".into(),
+                    program_status: Some(status.into()),
+                })
+                .collect(),
+        };
+        let text = |cells: &[Cell], range: &std::ops::Range<u16>| {
+            cells[usize::from(range.start)..usize::from(range.end)]
+                .iter()
+                .map(|cell| cell.text.as_str())
+                .collect::<String>()
+        };
+        let options = StatusLineOptions::default();
+        let (cells, ranges) = labels.cells(options);
+        assert!(text(&cells, &ranges[0].0).contains("Working 42%"));
+        assert!(text(&cells, &ranges[1].0).contains("Blocked (auth)"));
+        assert!(!text(&cells, &ranges[0].0).contains("Blocked"));
+        labels.tabs[1].program_status = None;
+        let (cells, updated_ranges) = labels.cells(options);
+        assert_eq!(ranges, updated_ranges);
+        assert!(text(&cells, &ranges[1].0).contains("project-1"));
+        assert!(text(&cells, &ranges[0].0).contains("Working 42%"));
+    }
+
+    #[test]
     fn footer_keeps_the_active_tab_visible_and_hit_ranges_exclude_readouts() {
         let mut labels = Labels {
             cols: 55,
@@ -368,6 +456,7 @@ mod tests {
                     active: index == 9,
                     directory: format!("project-{index}"),
                     program: "nu".into(),
+                    program_status: None,
                 })
                 .collect(),
         };
@@ -406,6 +495,7 @@ mod tests {
                     active: index == 0,
                     directory: format!("project-{index}"),
                     program: "nu".into(),
+                    program_status: None,
                 })
                 .collect(),
         };

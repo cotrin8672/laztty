@@ -1,5 +1,11 @@
 # Windows での開発ビルド
 
+## 必要なツール
+
+Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++ によるデスクトップ開発」と Windows SDK、Git、Zig 0.17.1 を用意する。`zig.exe` のあるディレクトリを `PATH` に追加し、ビルドするシェルで `zig version` が `0.17.1` を返すことを確認する。Windows x64 用の公式 ZIP の SHA-256 は `b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e`。[Zig 公式ダウンロード](https://ziglang.org/download/)
+
+`ghostty-vt-rs-sys` 0.3.1 のビルドスクリプトが libghostty-vt 1.0.2 のソース（`573c4a21e02311ae87844af26b6a7a179f82858e`）と Zig パッケージを取得する。初回のビルドにはネットワーク接続が必要になる。日常利用向けの実行ファイルは libghostty-vt を静的にリンクする。[ghostty-vt-rs-sys 0.3.1](https://crates.io/crates/ghostty-vt-rs-sys/0.3.1)
+
 ## 日常利用向けの実行ファイル
 
 `uv run --script tools/build_windows.py` は Release ビルドを行い、実行ファイルのアーキテクチャに合わせて Microsoft 製の `conpty.dll` と `OpenConsole.exe` をコピーする。初回は公式 NuGet の固定バージョンを取得する。以後は SHA-256 が一致するローカルキャッシュを使用する。出力先の exe はスクリプトの最終行で確認できる。別の場所に置く場合はライセンスを含む出力フォルダーごとコピーする。通常の Cargo ビルドと Windows 内蔵 ConPTY も利用できる。[Microsoft.Windows.Console.ConPTY](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
@@ -7,6 +13,8 @@
 ## 開発時のコマンド
 
 型検査は `cargo check --locked -p laztty`、ウィンドウを起動して確認するときは `cargo run --locked -p laztty` を使う。端末の挙動だけを変更した場合は `cargo test --locked -p laztty-core` で ConPTY と VT のテストを実行できる。Nushell、Neovim、bat をインストールした環境では `cargo test --locked -p laztty-core --test conpty -- --include-ignored` でシェルへの記号入力と貼り付け、エディターでの編集・終了、実際の CLI の色出力も確認できる。
+
+開発ビルドと配布ビルドの両方を行うときは、同じシェルで `$env:GHOSTTY_VT_RS_SYS_CACHE_DIR = Join-Path $PWD 'target/ghostty-vt'` を設定すると、Ghostty のソースと Zig のビルド結果を再利用できる。Git が `Filename too long` を報告する環境では、この変数に書き込める短い絶対パスを指定する。
 
 開発ビルドでは外部クレートのデバッグ情報を省き、端末本体・レンダラー・コアのデバッグ情報とインクリメンタルコンパイルを有効にしている。外部クレート内部をデバッガでステップ実行するときは、ルートの Cargo.toml で `[profile.dev.package."*"]` の `debug` を一時的に `true` にすると、依存関係のデバッグ情報も生成される。
 

@@ -1,0 +1,32 @@
+[package]
+name = "laztty-surface"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "laztty-view"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+cap-std = "4"
+clap = { version = "4.6", features = ["derive"] }
+crossbeam-channel = "0.5"
+orzma_vt = { path = "../../vendor/orzma-vt-host-0.6.1" }
+orzma_webview_host = { git = "https://github.com/not-elm/orzma", rev = "32c3f49e00e9c4cf96bfa41ba1f74a882b3c3a65", features = ["test-support"] }
+tokio = { version = "1", features = ["rt", "net", "io-util", "macros", "sync", "time"] }
+uds-compat = "0.1"
+uds_windows = "1.2"
+url = "2"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+tempfile = "3"

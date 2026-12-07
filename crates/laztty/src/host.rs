@@ -1,6 +1,7 @@
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ptr::{from_ref, null, null_mut};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 #[cfg(test)]
 mod chrome_tests;
@@ -9,30 +10,42 @@ mod clipboard_test;
 mod compose;
 mod copy_mode;
 mod dropped_files;
+mod forms;
 mod keyboard;
 mod multiplexer;
 mod pointer;
+mod socket_protocol;
+mod socket_webview;
+mod webview;
+mod wheel;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
-use crate::clipboard::{get as get_clipboard, set as set_clipboard};
+use crate::clipboard::{ClipboardOwner, get as get_clipboard, set as set_clipboard};
 use crate::input_state::{Blink, Clicks, take_due};
 use crate::options::{Background, Options};
 use crate::palette::CommandPalette;
 use crate::{config::Action, watch::ConfigWatcher};
 use anyhow::{Context, Result, ensure};
-use laztty_core::{Key, Modifiers, MouseButton, TerminalSession};
+use forms::{CliForm, PaneForms};
+use keyboard::ShortcutState;
+use laztty_core::{
+    ClipboardBackend, Key, Modifiers, MouseButton, TerminalEvent, TerminalHooks, TerminalSession,
+};
 use laztty_render::Renderer;
+use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
 use multiplexer::{Multiplexer, PaneId};
+use socket_webview::SocketWebViews;
+use webview::{PaneWebView, WebViewTarget};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::{
         Dwm::*,
         Gdi::{
-            GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
-            MonitorFromWindow, ScreenToClient,
+            GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+            ScreenToClient,
         },
     },
     UI::{HiDpi::*, Input::Ime::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
@@ -48,18 +61,56 @@ use winit::{
 };
 
 const CONFIG_DELAY: Duration = Duration::from_millis(150);
+const WEB_ASSETS_DELAY: Duration = Duration::from_millis(150);
 const DRAG_INTERVAL: Duration = Duration::from_millis(50);
 const SEARCH_DELAY: Duration = Duration::from_millis(100);
+const DEFAULT_REFRESH_RATE: u32 = 60;
 const CONFIRM_CLOSE: u32 = WM_APP + 7;
+const NON_RUDE_WINDOW: *const u16 = windows_sys::w!("NonRudeHWND");
+const PANE_IPC_ENV: [&str; 4] = [PIPE_ENV, TOKEN_ENV, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV];
 
 #[derive(Clone, Copy)]
 enum Wake {
     Output,
     ConfigChanged,
+    WebAssetsChanged,
+    WebView,
+    FormRequest,
     Exit,
     PointerCancelled,
     ClosePane,
     CloseTab,
+}
+
+#[derive(Default)]
+struct TerminalNotifications {
+    queued: AtomicBool,
+    clipboard_write: Mutex<Option<String>>,
+    clipboard_owner: Option<Arc<ClipboardOwner>>,
+}
+
+impl TerminalNotifications {
+    fn notify(&self, proxy: &EventLoopProxy<Wake>, event: TerminalEvent) {
+        if let TerminalEvent::ClipboardWrite(text) = event {
+            *self.clipboard_write.lock().unwrap() = Some(text);
+        }
+        if !self.queued.swap(true, Ordering::AcqRel) {
+            let _ = proxy.send_event(Wake::Output);
+        }
+    }
+
+    fn apply_clipboard(&self, hwnd: HWND) {
+        let text = self.clipboard_write.lock().unwrap().take();
+        if let Some(text) = text {
+            crate::clipboard::write_from_terminal(self.clipboard_hwnd(hwnd), &text);
+        }
+    }
+
+    fn clipboard_hwnd(&self, fallback: HWND) -> HWND {
+        self.clipboard_owner
+            .as_deref()
+            .map_or(fallback, ClipboardOwner::hwnd)
+    }
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -78,7 +129,18 @@ pub fn show_error(text: &str) {
     }
 }
 
-fn taskbar_work_area(monitor: HMONITOR) -> Option<(RECT, RECT, HWND)> {
+fn mark_windowed(hwnd: HWND) -> Result<()> {
+    // Explorer would otherwise infer fullscreen from a screen-sized client
+    // area. Set this before showing or resizing the window.
+    ensure!(
+        unsafe { SetPropW(hwnd, NON_RUDE_WINDOW, std::ptr::without_provenance_mut(1)) } != 0,
+        "mark window for normal taskbar behavior: {}",
+        std::io::Error::last_os_error()
+    );
+    Ok(())
+}
+
+fn auto_hide_taskbar(monitor: HMONITOR) -> Option<HWND> {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -87,36 +149,32 @@ fn taskbar_work_area(monitor: HMONITOR) -> Option<(RECT, RECT, HWND)> {
         return None;
     }
 
-    let screen = info.rcMonitor;
-    let mut work = info.rcWork;
-    let mut taskbar = None;
-    for (edge, boundary, screen_boundary, inset) in [
-        (ABE_LEFT, &mut work.left, screen.left, 2),
-        (ABE_TOP, &mut work.top, screen.top, 2),
-        (ABE_RIGHT, &mut work.right, screen.right, -2),
-        (ABE_BOTTOM, &mut work.bottom, screen.bottom, -2),
+    for (edge, boundary, screen_boundary) in [
+        (ABE_LEFT, info.rcWork.left, info.rcMonitor.left),
+        (ABE_TOP, info.rcWork.top, info.rcMonitor.top),
+        (ABE_RIGHT, info.rcWork.right, info.rcMonitor.right),
+        (ABE_BOTTOM, info.rcWork.bottom, info.rcMonitor.bottom),
     ] {
-        if *boundary != screen_boundary {
+        if boundary != screen_boundary {
             continue;
         }
         let mut bar = APPBARDATA {
             cbSize: size_of::<APPBARDATA>() as u32,
             uEdge: edge,
-            rc: screen,
+            rc: info.rcMonitor,
             ..Default::default()
         };
         let hwnd = unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut bar) } as HWND;
         if !hwnd.is_null() {
-            *boundary += inset;
-            taskbar.get_or_insert(hwnd);
+            return Some(hwnd);
         }
     }
-    taskbar.map(|hwnd| (work, screen, hwnd))
+    None
 }
 
 // winit owns the HWND, message pump, lifecycle, capture, and pointer tracking.
 // Keep native handling for terminal input details absent from its public events:
-// physical control-key scans/repeats, IMM target clauses, grouped file drops,
+// physical control-key scans/repeats, IMM target clauses, legacy file drops,
 // and native hit testing for the status row and undecorated resize edges.
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
@@ -130,9 +188,8 @@ unsafe extern "system" fn window_proc(
         let dispatch = &*(reference as *const WindowDispatch);
         match id {
             WM_DROPFILES => {
-                let paths = dropped_files::take_paths(wp as _);
-                if !paths.is_empty() {
-                    dispatch.enqueue(WindowEvent::FilesDropped(paths));
+                if let Some((point, paths)) = dropped_files::take_drop(wp as _) {
+                    dispatch.enqueue(WindowEvent::FilesDropped(point, paths));
                 }
                 return 0;
             }
@@ -145,40 +202,6 @@ unsafe extern "system" fn window_proc(
                     FillRect(wp as _, &rect, GetStockObject(BLACK_BRUSH) as _);
                 }
                 return 1;
-            }
-            WM_GETMINMAXINFO
-                if !dispatch.window.is_decorated() && dispatch.window.fullscreen().is_none() =>
-            {
-                let result = DefSubclassProc(hwnd, id, wp, lp);
-                let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                if let Some((work, screen, _)) = taskbar_work_area(monitor) {
-                    // The resize frame also participates in hit testing. Keep
-                    // the entire maximized HWND clear of the reveal strip.
-                    let limits = &mut *(lp as *mut MINMAXINFO);
-                    limits.ptMaxPosition = POINT {
-                        x: work.left - screen.left,
-                        y: work.top - screen.top,
-                    };
-                    limits.ptMaxSize = POINT {
-                        x: work.right - work.left,
-                        y: work.bottom - work.top,
-                    };
-                }
-                return result;
-            }
-            WM_NCCALCSIZE
-                if wp != 0
-                    && !dispatch.window.is_decorated()
-                    && IsZoomed(hwnd) != 0
-                    && dispatch.window.fullscreen().is_none() =>
-            {
-                let params = lp as *mut NCCALCSIZE_PARAMS;
-                let monitor = MonitorFromRect(&(*params).rgrc[0], MONITOR_DEFAULTTONEAREST);
-                let result = DefSubclassProc(hwnd, id, wp, lp);
-                if let Some((work, _, _)) = taskbar_work_area(monitor) {
-                    (*params).rgrc[0] = work;
-                }
-                return result;
             }
             WM_NCCALCSIZE
                 if !dispatch.window.is_decorated()
@@ -303,7 +326,7 @@ pub fn run(options: Options) -> Result<()> {
 
 struct Application {
     options: Option<Options>,
-    state: Option<Box<WindowDispatch>>,
+    state: Option<Rc<WindowDispatch>>,
     proxy: EventLoopProxy<Wake>,
     error: Option<anyhow::Error>,
 }
@@ -367,6 +390,17 @@ impl ApplicationHandler<Wake> for Application {
 }
 
 impl Host {
+    fn set_fullscreen(&self, fullscreen: Option<Fullscreen>) -> Result<()> {
+        if fullscreen.is_some() {
+            // winit explicitly marks the window fullscreen during the transition.
+            unsafe { RemovePropW(self.hwnd, NON_RUDE_WINDOW) };
+        } else {
+            mark_windowed(self.hwnd)?;
+        }
+        self.window.set_fullscreen(fullscreen);
+        Ok(())
+    }
+
     fn sync_taskbar_order(&mut self) {
         const STACK_ONLY: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         unsafe {
@@ -377,8 +411,7 @@ impl Host {
                 && IsIconic(self.hwnd) == 0
                 && self.window.fullscreen().is_none()
             {
-                taskbar_work_area(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST))
-                    .map(|(_, _, hwnd)| hwnd)
+                auto_hide_taskbar(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST))
                     .filter(|&hwnd| GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0)
             } else {
                 None
@@ -395,8 +428,8 @@ impl Host {
                 }
             }
             if let Some(taskbar) = taskbar {
-                // The auto-hide strip can receive input even when Explorer
-                // still places the revealed taskbar behind this window.
+                // Reconcile the order if Explorer is still above ordinary windows
+                // but below this one after a monitor or focus change.
                 let mut above = GetWindow(taskbar, GW_HWNDPREV);
                 while !above.is_null() {
                     if above == self.hwnd {
@@ -415,7 +448,7 @@ impl Host {
         event_loop: &ActiveEventLoop,
         mut options: Options,
         proxy: EventLoopProxy<Wake>,
-    ) -> Result<Box<WindowDispatch>> {
+    ) -> Result<Rc<WindowDispatch>> {
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -463,14 +496,18 @@ impl Host {
             h.saturating_sub(renderer.reserved_height()),
             renderer.cell_size(),
         );
-        let queued = Arc::new(AtomicBool::new(false));
-        let session = spawn_terminal(
+        let notifications = Arc::new(TerminalNotifications {
+            clipboard_owner: ClipboardOwner::start().map(Arc::new),
+            ..Default::default()
+        });
+        let (session, forms) = spawn_terminal(
             &options,
             options.command.clone(),
             &options.cwd,
             (cols, rows),
+            renderer.cell_size(),
             proxy.clone(),
-            queued.clone(),
+            notifications.clone(),
         )?;
         let session = Multiplexer::new(
             session,
@@ -478,6 +515,10 @@ impl Host {
             options.cwd.clone(),
             options.command[0].clone(),
         );
+        let form_listeners = forms
+            .into_iter()
+            .map(|listener| (session.active_id(), listener))
+            .collect();
         let config = proxy.clone();
         let watcher = options
             .config_path
@@ -495,25 +536,36 @@ impl Host {
         let start_maximized = options.start_maximized;
         let mut host = Host {
             monitor: None,
-            leader_deadline: None,
-            key_tables: Vec::new(),
+            refresh_rate: DEFAULT_REFRESH_RATE,
+            shortcuts: Rc::new(RefCell::new(ShortcutState::new(options.keys.clone()))),
             status_line: crate::status_line::StatusLine::new(
                 &options.command[0],
                 &options.cwd,
                 options.status_line,
             ),
-            shell_quoting: dropped_files::Quoting::for_program(&options.command[0]),
+            file_drag: dropped_files::FileDrag::default(),
             hwnd,
-            queued,
+            notifications,
             output_proxy: proxy.clone(),
             session,
+            webview: None,
+            cli_form: None,
+            socket_webviews: SocketWebViews::default(),
+            webview_order: Vec::new(),
+            webview_focus: None,
+            webview_hover: None,
+            webview_capture: None,
+            form_listeners,
+            webview_error: None,
+            web_assets_deadline: None,
             renderer,
             size: (w, h, dpi),
             cells: (cols, rows),
             grid_cells: (cols, rows),
-            title: String::new(),
+            title: crate::status_line::WindowTitle::default(),
             legacy_surrogate: None,
             pending_input: VecDeque::new(),
+            held_kitty_keys: Default::default(),
             suppressed_char_scans: [false; 256],
             preedit: None,
             clicks: Clicks::default(),
@@ -521,6 +573,7 @@ impl Host {
             drag_scroll: 0,
             config_deadline: None,
             search_deadline: None,
+            image_deadline: None,
             drag_deadline: None,
             blink: Blink::default(),
             focused: false,
@@ -544,6 +597,8 @@ impl Host {
             pointer_position: None,
             pointer_inside: false,
             wheel_remainder: 0.,
+            wheel_animation: None,
+            scroll_pending: false,
             app_button: None,
             options,
             config_error: None,
@@ -552,10 +607,11 @@ impl Host {
             window: window.clone(),
         };
         host.update_refresh_rate(true);
-        let dispatch = Box::new(WindowDispatch {
+        let dispatch = Rc::new(WindowDispatch {
             host: RefCell::new(host),
             pending: RefCell::default(),
             error: RefCell::default(),
+            file_drop_target: RefCell::default(),
             proxy,
             window,
         });
@@ -565,7 +621,16 @@ impl Host {
                 "install terminal input and chrome hook: {}",
                 std::io::Error::last_os_error()
             );
-            DragAcceptFiles(hwnd, 1);
+        }
+        match dropped_files::Registration::register(hwnd, &dispatch) {
+            Ok(registration) => *dispatch.file_drop_target.borrow_mut() = Some(registration),
+            Err(error) => {
+                eprintln!("laztty: register OLE file drops: {error}");
+                // SAFETY: The live window still handles the legacy WM_DROPFILES message.
+                unsafe { DragAcceptFiles(hwnd, 1) };
+            }
+        }
+        unsafe {
             if !dispatch.window.is_decorated() {
                 ensure!(
                     SetWindowPos(
@@ -589,8 +654,14 @@ impl Host {
                 ));
             }
         }
+        mark_windowed(hwnd)?;
         dispatch.window.set_maximized(start_maximized);
         dispatch.window.set_visible(true);
+        {
+            let mut host = dispatch.host.borrow_mut();
+            host.update_socket_panes();
+            host.configure_webview();
+        }
         dispatch.drain();
         Ok(dispatch)
     }
@@ -629,26 +700,42 @@ fn spawn_terminal(
     command: Vec<String>,
     cwd: &std::path::Path,
     cells: (u16, u16),
+    cell_size: (u32, u32),
     proxy: EventLoopProxy<Wake>,
-    queued: Arc<AtomicBool>,
-) -> Result<TerminalSession> {
-    let session = TerminalSession::spawn_in(
+    notifications: Arc<TerminalNotifications>,
+) -> Result<(TerminalSession, Option<PaneForms>)> {
+    let forms = PaneForms::start(proxy.clone())
+        .map_err(|error| eprintln!("laztty: form IPC unavailable: {error:#}"))
+        .ok();
+    let child_env = forms.as_ref().map(PaneForms::child_env).unwrap_or_default();
+    let env = PANE_IPC_ENV.map(|key| {
+        let value = child_env
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str());
+        (key, value)
+    });
+    let clipboard = notifications
+        .clipboard_owner
+        .clone()
+        .map(|owner| owner as Arc<dyn ClipboardBackend>);
+    let session = TerminalSession::spawn_with_hooks(
         command,
-        cells.0,
-        cells.1,
+        cells,
+        cell_size,
         options.color_output,
         cwd,
-        move || {
-            if !queued.swap(true, Ordering::AcqRel) {
-                let _ = proxy.send_event(Wake::Output);
-            }
+        &env,
+        TerminalHooks {
+            notify: move |event| notifications.notify(&proxy, event),
+            clipboard,
         },
     )
     .context("launch terminal process")?;
     session.set_default_colors(options.palette.foreground, options.palette.background);
     session.set_ansi_palette(options.palette.ansi);
     set_cursor(&session, options);
-    Ok(session)
+    Ok((session, forms))
 }
 fn grid_for_client(w: u32, h: u32, (cw, ch): (u32, u32)) -> (u16, u16) {
     (
@@ -659,21 +746,33 @@ fn grid_for_client(w: u32, h: u32, (cw, ch): (u32, u32)) -> (u16, u16) {
 
 struct Host {
     monitor: Option<winit::monitor::MonitorHandle>,
-    leader_deadline: Option<Instant>,
-    key_tables: Vec<crate::config::KeyTableActivation>,
+    refresh_rate: u32,
+    shortcuts: Rc<RefCell<ShortcutState>>,
     status_line: crate::status_line::StatusLine,
-    shell_quoting: dropped_files::Quoting,
-    queued: Arc<AtomicBool>,
+    file_drag: dropped_files::FileDrag,
+    notifications: Arc<TerminalNotifications>,
     output_proxy: EventLoopProxy<Wake>,
     hwnd: HWND,
     session: Multiplexer,
+    // The controller must close before the renderer and its composition target.
+    webview: Option<PaneWebView>,
+    cli_form: Option<CliForm>,
+    socket_webviews: SocketWebViews,
+    webview_order: Vec<WebViewTarget>,
+    webview_focus: Option<WebViewTarget>,
+    webview_hover: Option<WebViewTarget>,
+    webview_capture: Option<WebViewTarget>,
+    form_listeners: BTreeMap<PaneId, PaneForms>,
+    webview_error: Option<String>,
+    web_assets_deadline: Option<Instant>,
     renderer: Renderer,
     size: (u32, u32, u32),
     cells: (u16, u16),
     grid_cells: (u16, u16),
-    title: String,
+    title: crate::status_line::WindowTitle,
     legacy_surrogate: Option<u16>,
     pending_input: VecDeque<keyboard::PendingInput>,
+    held_kitty_keys: keyboard::HeldKeys,
     suppressed_char_scans: [bool; 256],
     preedit: Option<keyboard::Preedit>,
     clicks: Clicks,
@@ -681,6 +780,7 @@ struct Host {
     drag_scroll: i32,
     config_deadline: Option<Instant>,
     search_deadline: Option<Instant>,
+    image_deadline: Option<Instant>,
     drag_deadline: Option<Instant>,
     blink: Blink,
     focused: bool,
@@ -696,7 +796,7 @@ struct Host {
     dragging: bool,
     split_drag: Option<pointer::SplitDrag>,
     hover_pane: Option<PaneId>,
-    hover_cell: Option<(u16, u16)>,
+    hover_cell: Option<(u16, i32)>,
     link_cursor: bool,
     pressed_link: Option<String>,
     modifiers: Modifiers,
@@ -704,6 +804,8 @@ struct Host {
     pointer_position: Option<POINT>,
     pointer_inside: bool,
     wheel_remainder: f64,
+    wheel_animation: Option<wheel::WheelAnimation>,
+    scroll_pending: bool,
     app_button: Option<MouseButton>,
     options: Options,
     config_error: Option<String>,
@@ -719,7 +821,7 @@ enum WindowEvent {
     FlushKeyboard,
     CheckDeadlines,
     Message(u32, WPARAM, LPARAM),
-    FilesDropped(Vec<String>),
+    FilesDropped(POINT, Vec<std::path::PathBuf>),
     Winit(WinitEvent),
     Wake(Wake),
 }
@@ -728,16 +830,20 @@ struct WindowDispatch {
     host: RefCell<Host>,
     pending: RefCell<VecDeque<WindowEvent>>,
     error: RefCell<Option<anyhow::Error>>,
+    file_drop_target: RefCell<Option<dropped_files::Registration>>,
     proxy: EventLoopProxy<Wake>,
     window: Arc<Window>,
 }
 
 impl Drop for WindowDispatch {
     fn drop(&mut self) {
+        drop(self.file_drop_target.get_mut().take());
         let host = self.host.get_mut();
         unsafe {
+            RemovePropW(host.hwnd, NON_RUDE_WINDOW);
             RemoveWindowSubclass(host.hwnd, Some(window_proc), 0);
         }
+        host.close_forms();
         host.session.for_each(TerminalSession::shutdown);
     }
 }
@@ -781,6 +887,7 @@ impl WindowDispatch {
 
 impl Host {
     fn prepare_pane_switch(&mut self) -> Result<()> {
+        self.restore_terminal_focus();
         self.cancel_pointer();
         if let Some(search) = self.search.take() {
             self.session.end_search(search);
@@ -794,6 +901,7 @@ impl Host {
     fn finish_pane_switch(&mut self) -> Result<()> {
         self.search = None;
         self.search_deadline = None;
+        self.image_deadline = None;
         self.copy_mode = false;
         self.copy_exit_key = None;
         self.preedit = None;
@@ -804,8 +912,7 @@ impl Host {
         self.link_cursor = false;
         self.wheel_remainder = 0.;
         self.blink.stop();
-        self.leader_deadline = None;
-        self.shell_quoting = dropped_files::Quoting::for_program(self.session.active_program());
+        self.shortcuts.borrow_mut().leader_deadline = None;
         self.status_line = crate::status_line::StatusLine::new(
             self.session.active_program(),
             &self.session.active_directory(),
@@ -815,6 +922,8 @@ impl Host {
         self.cells = (rect.w.max(2), rect.h.max(1));
         self.session.focus(self.focused)?;
         self.window.set_cursor(CursorIcon::Text);
+        self.update_socket_panes();
+        self.place_webview((self.size.0, self.size.1));
         self.invalidate();
         Ok(())
     }
@@ -866,25 +975,25 @@ impl Host {
             |item| item.args.clone(),
         );
         let program = command.first().context("missing shell executable")?.clone();
-        let session = spawn_terminal(
+        let (session, forms) = spawn_terminal(
             &self.options,
             command,
             &cwd,
             cells,
+            self.renderer.cell_size(),
             self.output_proxy.clone(),
-            self.queued.clone(),
+            self.notifications.clone(),
         )?;
-        session.set_output_refresh_rate(
-            self.window
-                .current_monitor()
-                .and_then(|monitor| monitor.refresh_rate_millihertz())
-                .map_or(60, |mhz| mhz.div_ceil(1000)),
-        );
+        session.set_output_refresh_rate(self.refresh_rate);
         self.prepare_pane_switch()?;
         if let Some(direction) = direction {
             self.session.split(session, cwd, program, direction);
         } else {
             self.session.add_tab(session, cwd, program);
+        }
+        if let Some(listener) = forms {
+            self.form_listeners
+                .insert(self.session.active_id(), listener);
         }
         self.relayout_sessions()?;
         self.finish_pane_switch()
@@ -892,7 +1001,11 @@ impl Host {
 
     fn close_active_pane(&mut self) -> Result<()> {
         self.prepare_pane_switch()?;
-        if !self.session.remove(self.session.active_id()) {
+        let active = self.session.active_id();
+        self.renderer.forget_pane_images(active);
+        let remaining = self.session.remove(active);
+        self.prune_form_panes();
+        if !remaining {
             self.exit = true;
             return Ok(());
         }
@@ -903,11 +1016,14 @@ impl Host {
     fn close_active_tab(&mut self) -> Result<()> {
         self.prepare_pane_switch()?;
         for id in self.session.active_tab_panes() {
+            self.renderer.forget_pane_images(id);
             if !self.session.remove(id) {
+                self.prune_form_panes();
                 self.exit = true;
                 return Ok(());
             }
         }
+        self.prune_form_panes();
         self.relayout_sessions()?;
         self.finish_pane_switch()
     }
@@ -916,12 +1032,22 @@ impl Host {
         let active = self.session.active_id();
         let tabs = self.session.tab_count();
         let panes = self.session.pane_count();
-        if self.session.reap_exited() {
+        let closed = self
+            .session
+            .reap_exited(|id| self.renderer.forget_pane_images(id));
+        self.notifications.apply_clipboard(self.hwnd);
+        if closed {
+            self.prune_form_panes();
             self.exit = true;
         } else if tabs != self.session.tab_count() || panes != self.session.pane_count() {
+            let active_changed = active != self.session.active_id();
+            if active_changed {
+                self.restore_terminal_focus();
+            }
+            self.prune_form_panes();
             self.cancel_pointer();
             self.relayout_sessions()?;
-            if active != self.session.active_id() {
+            if active_changed {
                 self.finish_pane_switch()?;
             }
         }
@@ -943,40 +1069,22 @@ impl Host {
             && status_line_contains(point, client, self.renderer.cell_size().1)
     }
 
-    fn drop_files(&mut self, paths: &[String]) -> Result<()> {
-        if self.copy_mode {
-            return Ok(());
-        }
-        if let Some(search) = &mut self.search {
-            crate::search::append(search, &paths.join(" "));
-        } else if let Some(palette) = &mut self.command_palette {
-            palette.type_text(&paths.join(" "));
-        } else {
-            let quoting = if self.session.modes().alternate_screen {
-                dropped_files::Quoting::Windows
-            } else {
-                self.shell_quoting
-            };
-            let text = dropped_files::arguments(paths, quoting);
-            self.clear_selection();
-            self.session.paste(&text)?;
-        }
-        self.invalidate();
-        Ok(())
-    }
-
     fn event(&mut self, event: WindowEvent) -> Result<()> {
         // Native move/resize loops can dispatch events without returning to
         // about_to_wait. Service elapsed work on those events as well.
         self.run_due_timers(Instant::now());
         match event {
             WindowEvent::CheckDeadlines => (),
-            WindowEvent::FilesDropped(paths) => self.drop_files(&paths)?,
+            WindowEvent::FilesDropped(point, paths) => {
+                self.wheel_animation = None;
+                self.finish_file_drop(point, &paths)?;
+            }
             WindowEvent::FlushKeyboard => self.flush_keyboard(true)?,
             WindowEvent::Wake(Wake::PointerCancelled) => {
                 // ReleaseCapture precedes winit's public button-up event. A new
                 // gesture may already have captured again before this wake.
                 if unsafe { GetCapture() } != self.hwnd {
+                    self.webview_capture_lost();
                     self.cancel_pointer();
                 }
             }
@@ -985,12 +1093,16 @@ impl Host {
                 self.exit = true
             }
             WindowEvent::Wake(Wake::Output) => {
-                self.queued.store(false, Ordering::Release);
+                self.notifications.queued.store(false, Ordering::Release);
                 self.session.drain_inactive();
                 self.retire_exited()?;
                 if self.exit {
                     return Ok(());
                 }
+                self.advance_form_anchor(Instant::now());
+                self.drain_socket_placements();
+                self.update_socket_compositing();
+                self.advance_hidden_socket_webview();
                 if self.search.as_ref().is_some_and(|s| !s.query().is_empty()) {
                     // Coalesce live history rescans. Output notifications remain
                     // held until the next snapshot, so input stays responsive.
@@ -1002,6 +1114,11 @@ impl Host {
             WindowEvent::Wake(Wake::ConfigChanged) => {
                 self.config_deadline = Some(Instant::now() + CONFIG_DELAY);
             }
+            WindowEvent::Wake(Wake::WebAssetsChanged) => {
+                self.web_assets_deadline = Some(Instant::now() + WEB_ASSETS_DELAY);
+            }
+            WindowEvent::Wake(Wake::WebView) => self.poll_webview()?,
+            WindowEvent::Wake(Wake::FormRequest) => self.poll_form_requests(),
             WindowEvent::Wake(Wake::ClosePane) => self.close_active_pane()?,
             WindowEvent::Wake(Wake::CloseTab) => self.close_active_tab()?,
             WindowEvent::Winit(
@@ -1031,7 +1148,9 @@ impl Host {
                     self.sync_taskbar_order();
                 }
                 if !focused {
-                    self.leader_deadline = None;
+                    self.flush_keyboard(true)?;
+                    self.release_kitty_keys()?;
+                    self.shortcuts.borrow_mut().leader_deadline = None;
                     self.modifiers = Modifiers::default();
                     self.super_pressed = false;
                     self.cancel_pointer();
@@ -1048,11 +1167,20 @@ impl Host {
                 event,
                 is_synthetic,
                 ..
-            }) => self.keyboard(event, is_synthetic)?,
-            WindowEvent::Winit(WinitEvent::Ime(event)) => self.ime(event)?,
+            }) => {
+                if !is_synthetic && event.state == winit::event::ElementState::Pressed {
+                    self.wheel_animation = None;
+                }
+                self.keyboard(event, is_synthetic)?;
+            }
+            WindowEvent::Winit(WinitEvent::Ime(event)) => {
+                self.wheel_animation = None;
+                self.ime(event)?;
+            }
             WindowEvent::Winit(WinitEvent::Moved(_))
             | WindowEvent::Message(WM_DISPLAYCHANGE, _, _) => {
                 self.update_refresh_rate(matches!(event, WindowEvent::Message(..)));
+                self.webview_parent_moved();
                 self.taskbar_order_pending = true;
                 self.invalidate();
                 if self.hover_cell.is_some() {
@@ -1063,7 +1191,10 @@ impl Host {
                     self.invalidate();
                 }
             }
-            WindowEvent::Message(id, wp, lp) => self.native_keyboard(id, wp, lp)?,
+            WindowEvent::Message(id, wp, lp) => {
+                self.wheel_animation = None;
+                self.native_keyboard(id, wp, lp)?;
+            }
             WindowEvent::Winit(_) => (),
         }
         Ok(())
@@ -1072,9 +1203,13 @@ impl Host {
     fn next_deadline(&self) -> Option<Instant> {
         [
             self.config_deadline,
+            self.web_assets_deadline,
+            self.form_anchor_deadline(),
             self.search_deadline,
+            self.image_deadline,
             self.drag_deadline,
             self.blink.next_deadline(),
+            self.wheel_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -1085,9 +1220,20 @@ impl Host {
         if take_due(&mut self.config_deadline, now) {
             self.reload(false);
         }
+        if take_due(&mut self.web_assets_deadline, now) {
+            self.reload_webview();
+        }
+        if self
+            .form_anchor_deadline()
+            .is_some_and(|deadline| deadline <= now)
+        {
+            self.advance_form_anchor(now);
+        }
         let search_due = take_due(&mut self.search_deadline, now);
+        let image_due = take_due(&mut self.image_deadline, now);
+        let wheel_due = self.wheel_due(now);
         let blink_changed = self.blink.tick(now);
-        if search_due || blink_changed {
+        if search_due || image_due || wheel_due || blink_changed {
             self.invalidate();
         }
         if take_due(&mut self.drag_deadline, now) && self.dragging && self.drag_scroll != 0 {
@@ -1099,6 +1245,10 @@ impl Host {
 
     fn invalidate(&self) {
         self.window.request_redraw();
+    }
+
+    fn frame_interval(&self) -> Duration {
+        Duration::from_secs_f64(1. / f64::from(self.refresh_rate))
     }
 
     fn dpi(&self) -> u32 {
@@ -1114,8 +1264,10 @@ impl Host {
             .as_ref()
             .and_then(|m| m.refresh_rate_millihertz())
             .map(|mhz| mhz.div_ceil(1000))
-            .unwrap_or(60);
+            .filter(|&hz| hz != 0)
+            .unwrap_or(DEFAULT_REFRESH_RATE);
         self.monitor = monitor;
+        self.refresh_rate = hz;
         self.session
             .for_each(|session| session.set_output_refresh_rate(hz));
     }
@@ -1132,7 +1284,7 @@ impl Host {
         if !force && self.config_error.is_none() && self.options.config_is_unchanged() {
             return;
         }
-        let result = self.apply_config();
+        let result = self.apply_config(force);
         if result.is_ok()
             && let Some(watcher) = &mut self.config_watcher
         {
@@ -1149,7 +1301,7 @@ impl Host {
         self.invalidate();
     }
 
-    fn apply_config(&mut self) -> Result<()> {
+    fn apply_config(&mut self, force: bool) -> Result<()> {
         let mut new =
             Options::load(std::env::args().skip(1), false)?.context("missing configuration")?;
         if self.options.config_text.is_some() && new.config_text.is_none() {
@@ -1188,21 +1340,35 @@ impl Host {
         self.backdrop_override = None;
         self.renderer.set_synthetic_bold(new.synthetic_bold);
         self.status_line.set_options(new.status_line);
+        let webview_changed = self.options.webview != new.webview;
         self.options = new;
-        self.leader_deadline = None;
-        self.key_tables.clear();
+        *self.shortcuts.borrow_mut() = ShortcutState::new(self.options.keys.clone());
+        self.refresh_webview_shortcuts();
+        if webview_changed {
+            self.configure_webview();
+        } else if force {
+            self.reload_webview();
+        }
         Ok(())
     }
 
     fn resize(&mut self, refit: bool) -> Result<()> {
         let (w, h) = self.window.inner_size().into();
         let dpi = self.dpi();
+        self.update_socket_panes();
         if self.window.is_minimized() == Some(true) {
             self.blink.stop();
+            self.image_deadline = None;
+            self.wheel_animation = None;
+            self.place_webview((0, 0));
             return Ok(());
         }
         let geometry_changed = (w, h, dpi) != self.size;
+        if geometry_changed || refit {
+            self.wheel_animation = None;
+        }
         if w == 0 || h == 0 || (!refit && !geometry_changed) {
+            self.place_webview((w, h));
             return Ok(());
         }
         // When maximize and fullscreen share the same client rectangle, keep
@@ -1213,26 +1379,37 @@ impl Host {
         }
         self.renderer.resize(w, h, dpi)?;
         self.size = (w, h, dpi);
+        let cell_size = self.renderer.cell_size();
         let cells = grid_for_client(
             w,
             h.saturating_sub(self.renderer.reserved_height()),
-            self.renderer.cell_size(),
+            cell_size,
         );
         self.grid_cells = cells;
+        self.session
+            .for_each(|session| session.set_cell_size(cell_size.0, cell_size.1));
         self.session.resize_all(cells)?;
         let rect = self.session.active_rect();
         self.cells = (rect.w.max(2), rect.h.max(1));
         if self.hover_cell.is_some() {
             self.refresh_hover_position();
         }
+        self.place_webview((w, h));
         self.invalidate();
         Ok(())
     }
 
     fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
+            self.image_deadline = None;
+            self.wheel_animation = None;
             return Ok(());
         }
+        self.advance_wheel_frame(Instant::now());
+        if self.hover_cell.is_some() {
+            self.refresh_hover_position();
+        }
+        let overscan = self.scroll_phase_enabled(self.session.active_id());
         let (mut frame, mut link_cursor) = if let Some(search) = &mut self.search {
             (self.session.search_snapshot(search), false)
         } else if let Some((col, row)) = self.hover_cell
@@ -1241,9 +1418,10 @@ impl Host {
             && !self.copy_mode
             && !self.dragging
         {
-            self.session.snapshot_at_pointer(col, row)
+            self.session
+                .snapshot_at_pointer_with_overscan(col, row, overscan)
         } else {
-            (self.session.snapshot(), false)
+            (self.session.frame_with_overscan(overscan), false)
         };
         if let Some(id) = self.hover_pane.filter(|id| *id != self.session.active_id())
             && let Some((col, row)) = self.hover_cell
@@ -1252,7 +1430,7 @@ impl Host {
             && self.app_button.is_none()
         {
             link_cursor =
-                !session.modes().mouse_reporting && session.link_target(col, row).is_some();
+                !session.modes().mouse_reporting && session.link_target_at(col, row).is_some();
         }
         let tabs = self.session.tab_labels();
         if self.link_cursor != link_cursor {
@@ -1280,23 +1458,14 @@ impl Host {
             self.status_line
                 .update(cells, &self.session, &frame, mode, self.grid_cells.0, &tabs);
         }
-        if frame.title != self.title {
-            self.title.clone_from(&frame.title);
-            let title = if self.title.is_empty() {
-                "laztty".into()
-            } else {
-                format!("{} — laztty", self.title)
-            };
+        let program_status = tabs
+            .iter()
+            .find(|tab| tab.active)
+            .and_then(|tab| tab.program_status.as_deref());
+        if let Some(title) = self.title.update(&frame.title, program_status) {
             self.window.set_title(&title);
         }
-        for range in &frame.selection {
-            for cell in &mut frame.cells[range.clone()] {
-                std::mem::swap(&mut cell.fg, &mut cell.bg);
-                cell.fg = self.options.palette.selection_fg.unwrap_or(cell.fg);
-                cell.bg = self.options.palette.selection_bg.unwrap_or(cell.bg);
-                cell.default_background = false;
-            }
-        }
+        self.color_frame_selection(&mut frame);
         if let Some(palette) = &self.command_palette {
             palette.draw(&mut frame);
         }
@@ -1321,21 +1490,28 @@ impl Host {
                 .unwrap_or(frame.cursor_bg);
             frame.show_preedit_clause(&preedit.text, preedit.caret, preedit.target.clone(), color);
         }
-        let composed = self.compose_panes(frame);
+        let (composed, webview_cells) = self.compose_panes(frame);
+        self.place_webview_in_cells((self.size.0, self.size.1), webview_cells);
         self.renderer.set_pane_focus(composed.focus);
         let mut frame = composed.frame;
         let inactive_cursors = composed.inactive_cursors;
+        let mut scrolled = composed.scrolled;
+        let active_scroll = scrolled
+            .iter()
+            .find(|pane| pane.active)
+            .map_or(0, |pane| pane.offset);
         if let Some((col, row)) = frame.input_position {
-            let (cw, ch) = self.renderer.cell_size();
+            let cells = self.renderer.cell_size();
+            let (x, y) = self
+                .renderer
+                .grid_placement()
+                .cell_pixel((col.into(), row.into()), cells);
             self.window.set_ime_cursor_area(
-                PhysicalPosition::new(
-                    u32::from(col) * cw,
-                    self.renderer.content_top() + u32::from(row) * ch,
-                ),
-                PhysicalSize::new(cw, ch),
+                PhysicalPosition::new(x as u32, y as u32 + active_scroll),
+                PhysicalSize::<u32>::from(cells),
             );
         }
-        if let Some(message) = &self.config_error {
+        if let Some(message) = self.config_error.as_ref().or(self.webview_error.as_ref()) {
             let start = frame.cells.len().saturating_sub(usize::from(frame.cols));
             for (cell, c) in frame.cells[start..]
                 .iter_mut()
@@ -1357,7 +1533,11 @@ impl Host {
                 cell.wide_spacer = false;
             }
         }
-        let blink_position = frame
+        let cursor_frame = scrolled
+            .iter_mut()
+            .find(|pane| pane.active)
+            .map_or(&mut frame, |pane| &mut pane.frame);
+        let blink_position = cursor_frame
             .cursor
             .filter(|c| {
                 self.focused && c.blinking && !self.composing && self.options.blink_rate > 0
@@ -1373,16 +1553,32 @@ impl Host {
             },
         );
         if !self.blink.visible {
-            frame.cursor = None;
+            cursor_frame.cursor = None;
         }
         if self.composing
             && let Some(color) = self.options.palette.compose_cursor
         {
-            frame.cursor_bg = color;
-            frame.cursor_border = color;
+            cursor_frame.cursor_bg = color;
+            cursor_frame.cursor_border = color;
         }
-        self.renderer
-            .paint_with_inactive_cursors(&frame, self.focused, &inactive_cursors)?;
+        let presented = self.renderer.paint_with_scroll_and_images(
+            &frame,
+            self.focused,
+            &inactive_cursors,
+            &scrolled,
+            &composed.images.placements,
+        )?;
+        if presented {
+            self.scroll_pending = false;
+        }
+        let now = Instant::now();
+        let interval = self.frame_interval();
+        self.finish_wheel_frame(presented, now);
+        self.image_deadline = composed
+            .images
+            .next_frame
+            .map(|deadline| deadline.max(now + interval));
+        self.apply_socket_focus();
         Ok(())
     }
 
@@ -1390,7 +1586,7 @@ impl Host {
         let Some(text) = self.session.selection_text() else {
             return false;
         };
-        set_clipboard(self.hwnd, &text);
+        set_clipboard(self.notifications.clipboard_hwnd(self.hwnd), &text);
         true
     }
 
@@ -1452,20 +1648,9 @@ impl Host {
         Ok(())
     }
 
-    fn cell_under_pointer(&self, pt: POINT) -> Option<(u16, u16)> {
-        let (cw, ch) = self.renderer.cell_size();
-        let rect = self.session.active_rect();
-        let pt = POINT {
-            x: pt.x - i32::from(rect.x) * cw as i32,
-            y: pt.y - i32::from(rect.y) * ch as i32,
-        };
-        let x = u32::try_from(pt.x).ok()?;
-        let y = u32::try_from(pt.y)
-            .ok()?
-            .checked_sub(self.renderer.content_top())?;
-        let (col, row) = (x / cw, y / ch);
-        (col < u32::from(self.cells.0) && row < u32::from(self.cells.1))
-            .then_some((col as u16, row as u16))
+    fn cell_under_pointer(&self, pt: POINT) -> Option<(u16, i32)> {
+        let (pane, cell) = self.pane_at_pointer(pt)?;
+        (pane.id == self.session.active_id()).then_some(cell)
     }
 
     fn refresh_hover_position(&mut self) {
@@ -1477,26 +1662,25 @@ impl Host {
         self.hover_cell = hover.map(|(_, cell)| cell);
     }
 
-    fn pointer_cell(&self, pt: POINT) -> (u16, u16, bool) {
+    fn pointer_cell(&self, pt: POINT) -> (u16, i32, bool) {
         let (cw, ch) = self.renderer.cell_size();
-        let rect = self.session.active_rect();
-        let pt = POINT {
-            x: pt.x - i32::from(rect.x) * cw as i32,
-            y: pt.y - i32::from(rect.y) * ch as i32,
-        };
-        let x = pt.x.max(0) as u32;
-        let right = pt.x >= 0 && (x >= cw * u32::from(self.cells.0) || x % cw >= cw.div_ceil(2));
+        let pane = self.pane_grid(self.session.active_rect());
+        let (x, y) = pane.local_pixel((pt.x, pt.y));
+        let clamped_x = x.max(0) as u32;
+        let right = x >= 0
+            && (clamped_x >= cw * u32::from(self.cells.0) || clamped_x % cw >= cw.div_ceil(2));
+        let y = y.clamp(0, i64::from(self.cells.1) * i64::from(ch) - 1);
+        let row = pointer::shifted_row(y, ch, self.scroll_pixels(self.session.active_id()));
         (
-            (x / cw).min(u32::from(self.cells.0 - 1)) as u16,
-            ((pt.y.max(0) as u32).saturating_sub(self.renderer.content_top()) / ch)
-                .min(u32::from(self.cells.1 - 1)) as u16,
+            (clamped_x / cw).min(u32::from(self.cells.0 - 1)) as u16,
+            row,
             right,
         )
     }
 
     fn extend_drag(&self) {
         let (col, row, right) = self.pointer_cell(self.drag_point);
-        self.session.selection_extend(col, row, right);
+        self.session.selection_extend_at(col, row, right);
     }
 
     fn set_drag_scroll(&mut self, amount: i32) {
@@ -1519,6 +1703,9 @@ impl Host {
         ensure!(cwd.is_dir(), "Directory not found: {}", cwd.display());
         let mut child = std::process::Command::new(std::env::current_exe()?);
         child.args(&self.options.window_args).arg("--cwd").arg(cwd);
+        for key in PANE_IPC_ENV {
+            child.env_remove(key);
+        }
         if let Some(item) = entry {
             child.arg("--").args(&item.args);
         }
@@ -1527,6 +1714,7 @@ impl Host {
     }
 
     fn perform(&mut self, action: Action) -> Result<()> {
+        self.wheel_animation = None;
         match action {
             Action::SpawnTab | Action::SpawnCommandInNewTab(_) => {
                 let entry = match &action {
@@ -1566,10 +1754,13 @@ impl Host {
                     self.activate_tab(index)?;
                 }
             }
-            Action::ActivateKeyTable(activation) => self.key_tables.push(activation),
-            Action::PopKeyTable => {
-                self.key_tables.pop();
+            Action::ActivateKeyTable(activation) => {
+                self.shortcuts.borrow_mut().key_tables.push(activation)
             }
+            Action::PopKeyTable => {
+                self.shortcuts.borrow_mut().key_tables.pop();
+            }
+            Action::ReleaseWebViewFocus => self.restore_terminal_focus(),
             Action::CloseCurrentTab(confirm) => {
                 if confirm {
                     unsafe {
@@ -1624,12 +1815,19 @@ impl Host {
             }
             Action::CopyOrInterrupt => {
                 if !self.copy() {
-                    self.clear_selection();
-                    self.session.write(&[3])?;
+                    self.interrupt()?;
                 }
             }
             Action::PasteFrom => {
-                if let Some(s) = get_clipboard(self.hwnd) {
+                if self.session.clipboard_paste_events()
+                    && let Some(clipboard) = &self.notifications.clipboard_owner
+                {
+                    let contents = clipboard.snapshot();
+                    if !contents.is_empty() {
+                        self.clear_selection();
+                        self.session.paste_clipboard(contents)?;
+                    }
+                } else if let Some(s) = get_clipboard(self.hwnd) {
                     self.clear_selection();
                     self.session.paste(&s)?;
                 }
@@ -1657,7 +1855,9 @@ impl Host {
             }
             Action::MinimizeWindow => self.window.set_minimized(true),
             Action::ToggleMaximizeWindow => {
-                self.window.set_fullscreen(None);
+                if self.window.fullscreen().is_some() {
+                    self.set_fullscreen(None)?;
+                }
                 self.window.set_maximized(!self.window.is_maximized());
                 self.resize(true)?;
                 self.taskbar_order_pending = true;
@@ -1668,7 +1868,7 @@ impl Host {
                     .fullscreen()
                     .is_none()
                     .then_some(Fullscreen::Borderless(None));
-                self.window.set_fullscreen(fullscreen);
+                self.set_fullscreen(fullscreen)?;
                 self.resize(true)?;
                 self.taskbar_order_pending = true;
             }

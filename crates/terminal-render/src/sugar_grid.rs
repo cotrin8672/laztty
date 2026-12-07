@@ -1,6 +1,6 @@
 //! Persistent Sugarloaf GPU grids fed by cached, per-cluster font masks.
 use crate::{
-    ligatures,
+    GridPlacement, ligatures,
     sugar_text::{GlyphBitmap, GlyphRasterizer},
 };
 use bytemuck::Zeroable;
@@ -18,12 +18,6 @@ use windows::{
 };
 
 const CACHE_LIMIT: usize = 8192;
-
-#[derive(Clone, Copy)]
-pub(crate) struct GridPlacement {
-    pub viewport: (u32, u32),
-    pub origin: (u32, u32),
-}
 
 #[derive(Clone, Copy)]
 pub(crate) struct GridCursor {
@@ -119,22 +113,13 @@ impl SugarGrid {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
-        cols: u16,
-        rows: u16,
     ) -> Self {
-        let size = (cols.max(1), rows.max(1));
         Self {
-            gpu: WgpuGridRenderer::new_from_device(
-                device,
-                queue,
-                format,
-                u32::from(size.0),
-                u32::from(size.1),
-            ),
-            size,
+            gpu: WgpuGridRenderer::new_from_device(device, queue, format, 1, 1),
+            size: (1, 1),
             cache: HashMap::new(),
             next_glyph: 1,
-            row_hashes: vec![None; usize::from(size.1)],
+            row_hashes: vec![None],
             uniforms: GridUniforms::zeroed(),
             pane_mode: false,
             viewport: (1, 1),
@@ -230,22 +215,56 @@ impl SugarGrid {
     }
 
     pub(crate) fn draw(&mut self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_background(pass);
+        self.draw_text(pass, None);
+    }
+
+    pub(crate) fn draw_background(&mut self, pass: &mut wgpu::RenderPass<'_>) {
         if self.pane_mode {
-            let x = self.uniforms.grid_padding[3] as u32;
-            let y = self.uniforms.grid_padding[0] as u32;
-            let w = (u32::from(self.size.0) * self.uniforms.cell_size[0] as u32)
-                .min(self.viewport.0.saturating_sub(x));
-            let h = (u32::from(self.size.1) * self.uniforms.cell_size[1] as u32)
-                .min(self.viewport.1.saturating_sub(y));
-            if w != 0 && h != 0 {
-                pass.set_scissor_rect(x, y, w, h);
+            let placement = GridPlacement {
+                viewport: self.viewport,
+                origin: (
+                    self.uniforms.grid_padding[3] as i32,
+                    self.uniforms.grid_padding[0] as i32,
+                ),
+            };
+            let cell_size = (
+                self.uniforms.cell_size[0] as u32,
+                self.uniforms.cell_size[1] as u32,
+            );
+            if let Some([x, y, width, height]) = placement.clip_grid(self.size, cell_size) {
+                pass.set_scissor_rect(x, y, width, height);
                 self.gpu.render_bg(pass, &self.uniforms);
             }
-            pass.set_scissor_rect(0, 0, self.viewport.0, self.viewport.1);
         } else {
+            self.set_clip(pass, None);
             self.gpu.render_bg(pass, &self.uniforms);
         }
+    }
+
+    pub(crate) fn draw_scrolled(&mut self, pass: &mut wgpu::RenderPass<'_>, clip: [u32; 4]) {
+        self.draw_background_over(pass, Some(clip));
         self.gpu.render_text(pass, &self.uniforms);
+        self.set_clip(pass, None);
+    }
+
+    pub(crate) fn draw_background_over(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'_>,
+        clip: Option<[u32; 4]>,
+    ) {
+        self.set_clip(pass, clip);
+        self.gpu.render_bg_over(pass, &self.uniforms);
+    }
+
+    pub(crate) fn draw_text(&mut self, pass: &mut wgpu::RenderPass<'_>, clip: Option<[u32; 4]>) {
+        self.set_clip(pass, clip);
+        self.gpu.render_text(pass, &self.uniforms);
+    }
+
+    fn set_clip(&self, pass: &mut wgpu::RenderPass<'_>, clip: Option<[u32; 4]>) {
+        let [x, y, width, height] = clip.unwrap_or([0, 0, self.viewport.0, self.viewport.1]);
+        pass.set_scissor_rect(x, y, width, height);
     }
 
     fn prepare_rows(

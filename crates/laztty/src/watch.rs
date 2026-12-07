@@ -14,7 +14,7 @@ pub struct ConfigWatcher {
     watched: Vec<PathBuf>,
 }
 
-fn affects_config(path: &Path, event: &Event) -> bool {
+fn affects_path(path: &Path, event: &Event) -> bool {
     if event.need_rescan() {
         return true;
     }
@@ -46,7 +46,7 @@ impl ConfigWatcher {
                     .lock()
                     .expect("watched paths")
                     .iter()
-                    .any(|path| affects_config(path, event))
+                    .any(|path| affects_path(path, event))
             }) {
                 changed();
             }
@@ -74,23 +74,87 @@ impl ConfigWatcher {
             .map(Path::to_owned)
             .collect::<BTreeSet<_>>();
         *self.paths.lock().expect("watched paths") = paths;
-        for path in self.watched.drain(..) {
-            let _ = self.watcher.unwatch(&path);
-        }
-        for dir in directories {
-            if dir.is_dir() {
-                self.watcher
-                    .watch(&dir, RecursiveMode::NonRecursive)
-                    .with_context(|| format!("watch {}", dir.display()))?;
-                self.watched.push(dir);
-            }
-        }
-        ensure!(
-            !self.watched.is_empty(),
-            "no existing config directory ancestor"
-        );
-        Ok(())
+        watch_directories(
+            &mut self.watcher,
+            &mut self.watched,
+            directories
+                .iter()
+                .map(|dir| (dir.as_path(), RecursiveMode::NonRecursive)),
+        )
     }
+}
+
+pub struct WebAssetsWatcher {
+    watcher: RecommendedWatcher,
+    root: PathBuf,
+    watched: Vec<PathBuf>,
+}
+
+impl WebAssetsWatcher {
+    pub fn new(entry: &Path, changed: impl Fn() + Send + 'static) -> Result<Self> {
+        let root = entry
+            .parent()
+            .context("HTML entry has no parent directory")?
+            .to_owned();
+        let watched_root = root.clone();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
+            if event.as_ref().map_or(true, |event| {
+                affects_path(&watched_root, event)
+                    || (!event.kind.is_access()
+                        && event
+                            .paths
+                            .iter()
+                            .any(|path| path.starts_with(&watched_root)))
+            }) {
+                changed();
+            }
+        })?;
+        let mut result = Self {
+            watcher,
+            root,
+            watched: Vec::new(),
+        };
+        result.refresh()?;
+        Ok(result)
+    }
+
+    pub fn refresh(&mut self) -> Result<()> {
+        let root = self.root.as_path();
+        // The root may be removed or recreated by a build. Watch its ancestors
+        // for replacement and its contents for edits to built assets.
+        watch_directories(
+            &mut self.watcher,
+            &mut self.watched,
+            root.ancestors().map(|dir| {
+                let mode = if dir == root {
+                    RecursiveMode::Recursive
+                } else {
+                    RecursiveMode::NonRecursive
+                };
+                (dir, mode)
+            }),
+        )
+    }
+}
+
+fn watch_directories<'a>(
+    watcher: &mut RecommendedWatcher,
+    watched: &mut Vec<PathBuf>,
+    directories: impl IntoIterator<Item = (&'a Path, RecursiveMode)>,
+) -> Result<()> {
+    for path in watched.drain(..) {
+        let _ = watcher.unwatch(&path);
+    }
+    for (dir, mode) in directories {
+        if dir.is_dir() {
+            watcher
+                .watch(dir, mode)
+                .with_context(|| format!("watch {}", dir.display()))?;
+            watched.push(dir.to_owned());
+        }
+    }
+    ensure!(!watched.is_empty(), "no existing directory to watch");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -103,16 +167,32 @@ mod tests {
         let parent = Path::new("settings");
         let profile = parent.join("laztty.ts");
         let modified = Event::new(EventKind::Modify(ModifyKind::Any));
-        assert!(!affects_config(
+        assert!(!affects_path(
             &profile,
             &modified.clone().add_path(parent.into())
         ));
-        assert!(affects_config(
-            &profile,
-            &modified.add_path(profile.clone())
-        ));
+        assert!(affects_path(&profile, &modified.add_path(profile.clone())));
         let removed = Event::new(EventKind::Remove(notify::event::RemoveKind::Folder));
-        assert!(affects_config(&profile, &removed.add_path(parent.into())));
+        assert!(affects_path(&profile, &removed.add_path(parent.into())));
+    }
+
+    #[test]
+    fn detects_built_assets_below_the_entry_but_ignores_sibling_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("dist");
+        let assets = output.join("assets");
+        fs::create_dir_all(&assets).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _watcher = WebAssetsWatcher::new(&output.join("index.html"), move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+
+        fs::write(temp.path().join("src.ts"), "change source only").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+        fs::write(assets.join("index.js"), "change built asset").unwrap();
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("built asset change");
     }
 
     fn changed(rx: &mpsc::Receiver<()>, watcher: &mut ConfigWatcher) {

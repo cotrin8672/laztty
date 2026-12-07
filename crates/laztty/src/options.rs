@@ -7,6 +7,9 @@ use clap::{
 use std::path::PathBuf;
 
 const AFTER_HELP: &str = "\
+Run laztty test [all|webview|kgp] to try the graphics features.
+Use laztty test --help for more options.
+
 Without a configured opacity, opaque uses 1, transparent 0.85 and acrylic 0.55.
 Use Ctrl+Shift+left drag to move the window, Alt+left drag for block selection, and Alt+F4 to close.
 Without a user file, the bundled profile opens Nu maximized with Acrylic and
@@ -124,6 +127,7 @@ pub struct Options {
     pub start_maximized: bool,
     pub show_status_line: bool,
     pub status_line: crate::status_line::StatusLineOptions,
+    pub webview: Option<config::GridWebViewConfig>,
     pub initial_grid: (u16, u16),
     pub cursor_style: config::CursorStyle,
     pub blink_rate: u32,
@@ -288,6 +292,7 @@ impl Options {
             start_maximized: cfg.start_maximized,
             show_status_line: cfg.show_status_line,
             status_line: cfg.status_line,
+            webview: cfg.webview,
             initial_grid: (
                 cfg.initial_cols.unwrap_or(100),
                 cfg.initial_rows.unwrap_or(30),
@@ -445,6 +450,29 @@ mod tests {
             std::iter::once("--no-config".to_owned()).chain(args.iter().map(|s| (*s).to_owned())),
         )?
         .ok_or_else(|| anyhow::anyhow!("help requested"))
+    }
+
+    #[test]
+    fn webview_resolves_an_unbuilt_html_path_relative_to_the_profile() {
+        assert!(parse(&[]).unwrap().webview.is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("laztty.ts");
+        std::fs::write(
+            &profile,
+            "import { laztty } from 'laztty'; \
+             laztty.opt.webview = { html: './ui/dist/INDEX.HTML', column: 4, columns: 32, rows: 8 };",
+        )
+        .unwrap();
+
+        let config = parse(&["--config-file", profile.to_str().unwrap()])
+            .unwrap()
+            .webview
+            .unwrap();
+        let html = std::path::absolute(dir.path().join("ui/dist/INDEX.HTML")).unwrap();
+        assert_eq!(config.html, html);
+        assert!(!config.html.exists());
+        assert_eq!((config.column, config.row), (4, 0));
+        assert_eq!((config.columns.get(), config.rows.get()), (32, 8));
     }
 
     #[test]

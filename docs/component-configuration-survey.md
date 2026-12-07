@@ -58,4 +58,4 @@ Zebar のウィジェット設定に `"htmlPath": "./dist/index.html"` と書く
 
 「`import 'react'` と書ける」は、ビルドや実行の際に React の実体を解決できるという意味。Zebar の例では、実体は UI の npm 依存または CDN にある。Übersicht の例ではアプリが同梱する。ライブラリの入手先と JSX のビルドを誰が担当するかによって、タブバー作者の手順が変わる。
 
-laztty では、設定からビルド済みのローカル HTML を指定する方式を採用する。TSX はタブバーのプロジェクトで監視ビルドできるようにし、laztty はビルド結果の更新でタブバーを再読み込みする。WebView2 の既存 API でローカル HTML/JS を読み込み、タブ一覧、選択中の ID、更新通知、開く・切り替える・閉じる操作をつなぐ。[ローカルコンテンツ](https://learn.microsoft.com/microsoft-edge/webview2/concepts/working-with-local-content) · [メッセージ交換のサンプル](https://learn.microsoft.com/en-us/microsoft-edge/webview2/samples/webview2apissample) · [laztty の設定案](architecture.md#カスタムタブバーの設定案)
+laztty のカスタムタブバーの案では、設定からビルド済みのローカル HTML を指定する。TSX はタブバーのプロジェクトで監視ビルドし、成果物の更新で再読み込みする。WebView2 の既存 API を通じて、タブ一覧、選択中の ID、更新通知、開く・切り替える・閉じる操作をつなぐ。[ローカルコンテンツ](https://learn.microsoft.com/microsoft-edge/webview2/concepts/working-with-local-content) · [メッセージ交換のサンプル](https://learn.microsoft.com/en-us/microsoft-edge/webview2/samples/webview2apissample) · [laztty の検討項目](roadmap.md#その他の検討項目)

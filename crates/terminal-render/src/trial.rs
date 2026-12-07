@@ -259,7 +259,16 @@ fn split_pane_cursor_pixels() -> Result<()> {
             .as_ref()
             .unwrap()
             .create_view(&Default::default());
-        renderer.render_with_cursors(&frame, focused, &view, &inactive)?;
+        renderer.render_with_cursors(
+            &frame,
+            focused,
+            &view,
+            None,
+            FrameOverlays {
+                inactive: &inactive,
+                ..Default::default()
+            },
+        )?;
         let pixels = crate::audit::read_pixels(&renderer)?;
         let at = |x, y| pixels[(y * width + x) as usize];
         for (x, y, color) in [
@@ -368,9 +377,15 @@ pub(super) fn fixture() -> Frame {
         title: String::new(),
         directory: None,
         scroll_offset: 0,
+        scroll_fraction: 0.,
+        preceding: None,
         default_fg,
         default_bg,
         modes: Modes::default(),
+        inline_anchor: None,
+        webviews: Vec::new(),
+        images: Vec::new(),
+        next_image_frame: None,
     }
 }
 
@@ -456,6 +471,120 @@ fn sugarloaf_body_and_status_pixels() -> Result<()> {
                 );
             }
         }
+        drop(renderer);
+        DestroyWindow(hwnd)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a Windows composition device and DX12 readback"]
+fn layered_default_and_explicit_background_pixels() -> Result<()> {
+    unsafe {
+        let hwnd = CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP,
+            w!("STATIC"),
+            w!("laztty layered readback"),
+            WS_POPUP,
+            0,
+            0,
+            160,
+            90,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        let mut renderer = Renderer::new(hwnd.0 as isize, 96, 0.5, None, 12.)?;
+        let (cw, ch) = renderer.cell_size();
+        renderer.resize(4 * cw, ch, 96)?;
+        let overlay = renderer.add_terminal_webview()?;
+        let gray = |value| Rgb {
+            r: value,
+            g: value,
+            b: value,
+        };
+        renderer.set_pane_focus(Some(PaneFocus {
+            active: [0, 0, 2, 1],
+            dividers: vec![2],
+            backgrounds: vec![
+                PaneBackground {
+                    rect: [0, 0, 2, 1],
+                    color: gray(80),
+                },
+                PaneBackground {
+                    rect: [3, 0, 1, 1],
+                    color: gray(200),
+                },
+            ],
+        }));
+        let mut frame = fixture();
+        frame.cols = 4;
+        frame.rows = 1;
+        frame.default_bg = gray(80);
+        frame.cells.truncate(4);
+        for cell in &mut frame.cells {
+            cell.text.clear();
+            cell.default_background = true;
+            cell.bg = frame.default_bg;
+        }
+        frame.cells[1].default_background = false;
+        frame.cells[3].bg = gray(200);
+
+        let texture = || {
+            renderer
+                .surface
+                .device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width: 4 * cw,
+                        height: ch,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: renderer.surface.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                })
+        };
+        let background = texture();
+        let foreground = texture();
+        renderer.render_with_cursors(
+            &frame,
+            true,
+            &foreground.create_view(&Default::default()),
+            Some(&background.create_view(&Default::default())),
+            FrameOverlays::default(),
+        )?;
+        renderer.last_texture = Some(foreground);
+        let pixels = crate::audit::read_pixels(&renderer)?;
+        assert_eq!(pixels[0], [0; 4]);
+        assert_eq!(pixels[cw as usize], [80, 80, 80, 255]);
+        assert_eq!(pixels[(3 * cw) as usize], [0; 4]);
+        renderer.last_texture = Some(background);
+        let pixels = crate::audit::read_pixels(&renderer)?;
+        let active = pixels[0];
+        assert_eq!(active[..3], [40, 40, 40]);
+        assert!((127..=128).contains(&active[3]));
+        assert_eq!(pixels[(2 * cw) as usize], active);
+        let inactive = pixels[(3 * cw) as usize];
+        assert_eq!(inactive[3], active[3]);
+        assert_eq!(inactive[0], inactive[1]);
+        assert_eq!(inactive[1], inactive[2]);
+        assert!((88..=93).contains(&inactive[0]));
+
+        assert!(renderer.paint_with_scroll(&frame, true, &[], &[])?);
+        overlay.visual().SetOffsetY2(3.)?;
+        overlay.mark_changed();
+        assert!(renderer.paint_with_scroll(&frame, true, &[], &[])?);
+        assert!(!renderer.composition_pending());
+        renderer.resize(5 * cw, ch, 96)?;
+        assert!(renderer.paint_with_scroll(&frame, true, &[], &[])?);
+
+        drop(overlay);
         drop(renderer);
         DestroyWindow(hwnd)?;
     }

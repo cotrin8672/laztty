@@ -1,5 +1,117 @@
-use alacritty_terminal::term::TermMode;
+use ghostty_vt_rs_sys as vt;
 use std::fmt::Write as _;
+
+/// Layout-independent key codes supported by the terminal encoder.
+pub use vt::Key as PhysicalKey;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KittyKeyboardFlags(pub(crate) vt::KittyKeyFlags);
+
+impl KittyKeyboardFlags {
+    pub fn is_empty(self) -> bool {
+        self.0 == vt::KITTY_KEY_DISABLED
+    }
+
+    pub fn report_event_types(self) -> bool {
+        self.0 & vt::KITTY_KEY_REPORT_EVENTS != 0
+    }
+
+    pub fn report_all_keys(self) -> bool {
+        self.0 & vt::KITTY_KEY_REPORT_ALL != 0
+    }
+
+    pub(crate) fn disambiguate(self) -> bool {
+        self.0 & vt::KITTY_KEY_DISAMBIGUATE != 0
+    }
+
+    pub(crate) fn report_associated_text(self) -> bool {
+        self.0 & vt::KITTY_KEY_REPORT_ASSOCIATED != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyAction {
+    #[default]
+    Press,
+    Repeat,
+    Release,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyModifiers {
+    pub shift: bool,
+    pub alt: bool,
+    pub ctrl: bool,
+    pub super_key: bool,
+    pub caps_lock: bool,
+    pub num_lock: bool,
+    pub right_shift: bool,
+    pub right_alt: bool,
+    pub right_ctrl: bool,
+    pub right_super: bool,
+}
+
+impl KeyModifiers {
+    pub(crate) fn native(self) -> vt::Mods {
+        (u16::from(self.shift) * vt::MODS_SHIFT)
+            | (u16::from(self.alt) * vt::MODS_ALT)
+            | (u16::from(self.ctrl) * vt::MODS_CTRL)
+            | (u16::from(self.super_key) * vt::MODS_SUPER)
+            | (u16::from(self.caps_lock) * vt::MODS_CAPS_LOCK)
+            | (u16::from(self.num_lock) * vt::MODS_NUM_LOCK)
+            | (u16::from(self.shift && self.right_shift) * vt::MODS_SHIFT_SIDE)
+            | (u16::from(self.alt && self.right_alt) * vt::MODS_ALT_SIDE)
+            | (u16::from(self.ctrl && self.right_ctrl) * vt::MODS_CTRL_SIDE)
+            | (u16::from(self.super_key && self.right_super) * vt::MODS_SUPER_SIDE)
+    }
+}
+
+impl From<Modifiers> for KeyModifiers {
+    fn from(mods: Modifiers) -> Self {
+        Self {
+            shift: mods.shift,
+            alt: mods.alt,
+            ctrl: mods.ctrl,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PhysicalKeyEvent<'a> {
+    pub key: PhysicalKey::Type,
+    pub action: KeyAction,
+    pub modifiers: KeyModifiers,
+    pub consumed_modifiers: KeyModifiers,
+    /// Printable codepoint in the current keyboard layout without modifiers.
+    pub unshifted: Option<char>,
+    /// Produced text before Ctrl or Alt control sequences are applied.
+    pub text: Option<&'a str>,
+    pub composing: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyDispatch {
+    /// The caller should use its existing legacy input path.
+    Legacy,
+    /// The negotiated protocol handled the key, possibly without emitting bytes.
+    Handled { report_release: bool },
+}
+
+/// Kitty's pure text event. The pinned Ghostty encoder emits raw text when
+/// no key code is available, so only this part of the protocol is encoded here.
+pub(crate) fn associated_text_bytes(text: &str) -> Vec<u8> {
+    let mut codepoints = text.chars().filter(|ch| !ch.is_control());
+    let Some(first) = codepoints.next() else {
+        return Vec::new();
+    };
+    let mut bytes = format!("\x1b[0;;{}", u32::from(first));
+    for ch in codepoints {
+        write!(bytes, ":{}", u32::from(ch)).unwrap();
+    }
+    bytes.push('u');
+    bytes.into_bytes()
+}
 
 /// ConPTY's fallback translation through the keyboard layout loses characters
 /// with no corresponding key (box drawing, Powerline, supplementary planes).
@@ -96,63 +208,6 @@ pub(crate) fn win32_key(key: Key, mods: Modifiers) -> Vec<u8> {
     format!("\x1b[{vk};{scan};{uc};1;{state};1_\x1b[{vk};{scan};{uc};0;{state};1_").into_bytes()
 }
 
-pub(crate) fn key_bytes(key: Key, mods: Modifiers, app_cursor: bool) -> Vec<u8> {
-    let param = 1 + mods.bits();
-    let cursor_key = |code, application| match (param, application) {
-        (1, true) => format!("\x1bO{code}"),
-        (1, false) => format!("\x1b[{code}"),
-        _ => format!("\x1b[1;{param}{code}"),
-    };
-    let numbered = |number| {
-        if param == 1 {
-            format!("\x1b[{number}~")
-        } else {
-            format!("\x1b[{number};{param}~")
-        }
-    };
-    let seq = match key {
-        Key::Up => cursor_key('A', app_cursor),
-        Key::Down => cursor_key('B', app_cursor),
-        Key::Right => cursor_key('C', app_cursor),
-        Key::Left => cursor_key('D', app_cursor),
-        Key::Home => cursor_key('H', app_cursor),
-        Key::End => cursor_key('F', app_cursor),
-        Key::Insert => numbered(2),
-        Key::Delete => numbered(3),
-        Key::PageUp => numbered(5),
-        Key::PageDown => numbered(6),
-        Key::Function(n @ 1..=4) => cursor_key(char::from(b'P' + n - 1), true),
-        Key::Function(n @ 5..=12) => numbered([15, 17, 18, 19, 20, 21, 23, 24][usize::from(n - 5)]),
-        Key::Function(_) => return Vec::new(),
-        Key::Tab if mods.shift => "\x1b[Z".into(),
-        special => {
-            let b = match special {
-                Key::Enter => b'\r',
-                Key::Tab => b'\t',
-                Key::ControlLetter { letter, .. } if letter.is_ascii_uppercase() => letter & 31,
-                Key::ControlLetter { .. } => return Vec::new(),
-                Key::Space => {
-                    if mods.ctrl {
-                        0
-                    } else {
-                        b' '
-                    }
-                }
-                Key::Backspace => {
-                    if mods.ctrl {
-                        8
-                    } else {
-                        127
-                    }
-                }
-                _ => 27,
-            };
-            return if mods.alt { vec![27, b] } else { vec![b] };
-        }
-    };
-    seq.into_bytes()
-}
-
 pub(crate) fn modified_space(mods: Modifiers) -> Vec<u8> {
     format!("\x1b[32;{}u", 1 + mods.bits()).into_bytes()
 }
@@ -173,69 +228,13 @@ pub enum MouseEvent {
     WheelDown,
 }
 
-pub(crate) fn mouse_bytes(
-    event: MouseEvent,
-    col: u16,
-    row: u16,
-    mods: Modifiers,
-    mode: TermMode,
-) -> Vec<u8> {
-    if !mode.intersects(TermMode::MOUSE_MODE) {
-        return vec![];
-    }
-    let sgr = mode.contains(TermMode::SGR_MOUSE);
-    let code = match event {
-        MouseEvent::Press(b) => b as u8,
-        MouseEvent::Release(b) => {
-            if sgr {
-                b as u8
-            } else {
-                3
-            }
-        }
-        MouseEvent::Move(button) => {
-            if !(mode.contains(TermMode::MOUSE_MOTION)
-                || (button.is_some() && mode.contains(TermMode::MOUSE_DRAG)))
-            {
-                return vec![];
-            }
-            32 + button.map_or(3, |b| b as u8)
-        }
-        MouseEvent::WheelUp => 64,
-        MouseEvent::WheelDown => 65,
-    } + (mods.bits() << 2);
-    if sgr {
-        let suffix = if matches!(event, MouseEvent::Release(_)) {
-            'm'
-        } else {
-            'M'
-        };
-        return format!(
-            "\x1b[<{code};{};{}{suffix}",
-            u32::from(col) + 1,
-            u32::from(row) + 1
-        )
-        .into_bytes();
-    }
-    let utf8 = mode.contains(TermMode::UTF8_MOUSE);
-    let max = if utf8 { 2014 } else { 222 };
-    if col > max || row > max {
-        return vec![];
-    }
-    let mut seq = vec![27, b'[', b'M', code + 32];
-    for v in [col + 33, row + 33] {
-        if utf8 {
-            seq.extend_from_slice(
-                char::from_u32(v.into())
-                    .unwrap()
-                    .encode_utf8(&mut [0; 4])
-                    .as_bytes(),
-            );
-        } else {
-            seq.push(v as u8);
-        }
-    }
-    seq
+/// Physical pointer position relative to the pane's text origin, with its cell size.
+#[derive(Clone, Copy, Debug)]
+pub struct MousePixels {
+    pub x: u32,
+    pub y: u32,
+    pub cell_width: u32,
+    pub cell_height: u32,
 }
 
 pub(crate) fn paste_bytes(text: &str, bracketed: bool, win32_input: bool) -> Vec<u8> {
