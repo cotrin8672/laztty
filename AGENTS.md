@@ -8,9 +8,21 @@
 - `debug` が fmt・Clippy・テスト・履歴検索を、`distribution` が配布ビルド・ZIP・Scoop インストールを並行して検査し、`check` が両方の成否を集約する。キャッシュの保存は `main`、PR は復元を利用する。同じ ref の旧実行がキャンセルされたら最新 SHA の結果を確認する。失敗時は最初に失敗したステップを調べる。
 - 通常ビルドの ZIP は Actions の `windows-x64` 成果物から取得する。公開リリースを依頼されたときは、配布対象の `main` コミットに `vX.Y.Z` タグを付け、タグの CI で検証した ZIP と Scoop manifest を公開する。[Windows CI](.github/workflows/windows.yml) · [ビルド手順](docs/build.md)
 
-## 新機能の着手前
+## 依頼に応じた開発手順
 
-新機能や既存機能の置き換えでは、実装前に [既存実装の調査手順](.agents/skills/survey-existing-implementations/SKILL.md)（`$survey-existing-implementations`）を使う。調査担当は「現行経路・採用根拠（版と出典）・自前で補う範囲・実利用での合格条件」を渡し、実装担当はそれを起点に作業する。一人で両方を担当するときも同じ順序で進める。手順の変更はリンク先を正本とし、他プロジェクト用の個人インストールにも反映する。
+新機能は調査結果を実装へ引き継ぐ。調査のみ・レビューのみの依頼は、その工程の成果を返す。小さな変更は該当する手順だけを使う。
+
+| 作業の入口 | 開く手順 | 次に渡すもの |
+| --- | --- | --- |
+| 新機能・既存機能の置き換え | [既存実装を調査する](.agents/skills/survey-existing-implementations/SKILL.md) | 現行経路、固定版の API と出典、自前で補う範囲、利用者の操作での合格条件 |
+| 方針が決まり実装を始める | [設計を実装に移す](.agents/skills/implement-from-design/SKILL.md) | 通常の入口につながった変更と、維持した既存動作の確認結果 |
+| 複数担当で実装を進める | [作業を分担して統合する](.agents/skills/coordinate-implementation/SKILL.md) | 所有範囲と依存順、統合する版、同じ候補での検証結果 |
+| 機能の同等性や実装の穴を調べる | [実装を監査する](.agents/skills/audit-implementation-gaps/SKILL.md) | ユーザーに影響する差分、その根拠と修正順 |
+| 以前より遅い、最適化の効果を知りたい | [性能退行を切り分ける](.agents/skills/investigate-performance-regressions/SKILL.md) | 同条件の基準値と変更後の値、改善した経路と残るコスト |
+| 混在した変更をコミットし統合する | [変更を分割して統合する](.agents/skills/split-and-integrate-changes/SKILL.md) | 追跡可能なコミット列、対象ブランチとリモートの状態 |
+| GitHub Actions に失敗・取消・警告が出た | [CI の原因を特定する](.agents/skills/triage-github-actions/SKILL.md) | 対象 SHA と最初の失敗、修正を検証した run |
+
+担当は手順の前提が現行実装と食い違ったら、実際の入力・結果を根拠に該当手順を直す。手順の正本は `.agents/skills/` に置き、他プロジェクトで使う個人インストールにも更新を反映する。
 
 ## Rust の実装
 
