@@ -1,0 +1,77 @@
+name: Prepare the Windows build
+description: Set up and cache the Windows Rust and Ghostty build inputs.
+inputs:
+  save-downloads:
+    description: Publish the shared cache of verified Zig and Ghostty archives.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Configure build paths
+      shell: pwsh
+      run: |
+        $downloads = Join-Path $env:RUNNER_TEMP 'laztty-downloads'
+        $zigVersion = '0.17.1'
+        $ghosttyVersion = '1.0.2'
+        'RUSTUP_TOOLCHAIN=stable' >> $env:GITHUB_ENV
+        "CARGO_TARGET_DIR=$(Join-Path $env:GITHUB_WORKSPACE 'target/cargo-ci')" >> $env:GITHUB_ENV
+        "GHOSTTY_VT_RS_SYS_CACHE_DIR=$(Join-Path $env:RUNNER_TEMP 'laztty-ghostty')" >> $env:GITHUB_ENV
+        "ZIG_GLOBAL_CACHE_DIR=$(Join-Path $env:RUNNER_TEMP 'laztty-zig-cache')" >> $env:GITHUB_ENV
+        "LAZTTY_CI_ZIG_VERSION=$zigVersion" >> $env:GITHUB_ENV
+        'LAZTTY_CI_ZIG_SHA256=b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e' >> $env:GITHUB_ENV
+        "LAZTTY_CI_ZIG_ZIP=$(Join-Path $downloads "zig-x86_64-windows-$zigVersion.zip")" >> $env:GITHUB_ENV
+        "LAZTTY_CI_GHOSTTY_VERSION=$ghosttyVersion" >> $env:GITHUB_ENV
+        'LAZTTY_CI_GHOSTTY_SHA256=c56156dbea82fdf71f13bf0d704cdf4393b6a04208d7f9691e0d7f60c7f9ca4d' >> $env:GITHUB_ENV
+        "LAZTTY_CI_GHOSTTY_ARCHIVE=$(Join-Path $downloads "libghostty-vt-${ghosttyVersion}-deps.tar.gz")" >> $env:GITHUB_ENV
+    - name: Prepare Rust
+      shell: pwsh
+      run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+    - name: Restore Cargo dependencies and build outputs
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: . -> target/cargo-ci
+        key: windows-native-v1-${{ env.LAZTTY_CI_ZIG_SHA256 }}-${{ env.LAZTTY_CI_GHOSTTY_SHA256 }}
+        cache-bin: 'false'
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    - name: Restore pinned native downloads
+      id: native-downloads
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ env.LAZTTY_CI_ZIG_ZIP }}
+          ${{ env.LAZTTY_CI_GHOSTTY_ARCHIVE }}
+        key: windows-native-inputs-v1-${{ runner.arch }}-${{ env.LAZTTY_CI_ZIG_SHA256 }}-${{ env.LAZTTY_CI_GHOSTTY_SHA256 }}
+    - name: Verify and unpack Zig and offline Ghostty packages
+      shell: pwsh
+      run: |
+        function Get-VerifiedArchive($Url, $Archive, $Sha256) {
+          if ((Test-Path -LiteralPath $Archive -PathType Leaf) -and
+              (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -eq $Sha256) {
+            return
+          }
+          New-Item -ItemType Directory -Path (Split-Path -Parent $Archive) -Force | Out-Null
+          curl.exe --fail --silent --show-error --location --retry 3 --retry-all-errors --speed-limit 1024 --speed-time 60 --output $Archive $Url
+          if ($LASTEXITCODE -ne 0) { throw "Unable to download $Url" }
+          if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne $Sha256) {
+            throw "SHA-256 mismatch for $Archive"
+          }
+        }
+
+        $zig = "zig-x86_64-windows-$env:LAZTTY_CI_ZIG_VERSION"
+        $deps = "libghostty-vt-${env:LAZTTY_CI_GHOSTTY_VERSION}-deps"
+        Get-VerifiedArchive "https://ziglang.org/download/$env:LAZTTY_CI_ZIG_VERSION/$zig.zip" $env:LAZTTY_CI_ZIG_ZIP $env:LAZTTY_CI_ZIG_SHA256
+        Get-VerifiedArchive "https://release.files.ghostty.org/libghostty-vt/$env:LAZTTY_CI_GHOSTTY_VERSION/$deps.tar.gz" $env:LAZTTY_CI_GHOSTTY_ARCHIVE $env:LAZTTY_CI_GHOSTTY_SHA256
+        foreach ($archive in $env:LAZTTY_CI_ZIG_ZIP, $env:LAZTTY_CI_GHOSTTY_ARCHIVE) {
+          tar.exe -xf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw "Unable to unpack $archive" }
+        }
+        Join-Path $env:RUNNER_TEMP $zig >> $env:GITHUB_PATH
+        "ZIG_LOCAL_PKG_DIR=$(Join-Path $env:RUNNER_TEMP $deps)" >> $env:GITHUB_ENV
+    - name: Save verified native downloads
+      if: inputs.save-downloads == 'true' && github.ref == 'refs/heads/main' && steps.native-downloads.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ env.LAZTTY_CI_ZIG_ZIP }}
+          ${{ env.LAZTTY_CI_GHOSTTY_ARCHIVE }}
+        key: ${{ steps.native-downloads.outputs.cache-primary-key }}
