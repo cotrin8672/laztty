@@ -99,6 +99,18 @@ laztty のペインからリポジトリのルートで、次のどちらかを�
 
 Enter を押すと日本語入力欄のある HTML が表示されます。入力欄に文字を書き、上端の案内行をクリックして Enter を押すと、入力値を保ったまま HTML が移動し、表示領域が広がります。次の Enter で表示を解除し、もう一度押すとシェルへ戻ります。途中で終了するときは案内行をクリックして Ctrl+C を押します。[サンプルのソース](crates/surface-ipc/examples/webview_protocol.rs) · [配置の仕様](docs/protocol.md#webview-の登録と配置)
 
+### WebView と画像を試す
+
+ConPTY 同梱の配布フォルダーで次を実行すると、組み込みのプロファイルで確認用ウィンドウが開きます。
+
+```powershell
+.\laztty.exe test
+```
+
+赤・緑・青の画像と、WebView2 の入力フォームが表示されます。フォームに文字を入力して **Verify** を押すと、ページに `Verified:` と入力した値が表示されます。**Close** でフォームを閉じ、端末側にフォーカスを戻して Enter を押すと終了します。ウィンドウを直接閉じることもできます。
+
+`test webview` と `test kgp` で表示するデモを選べます。起動済みの laztty ペインで `laztty test --here` を実行すると、その出力位置に表示されます。同梱の `laztty-view.exe` は `laztty.exe` と同じフォルダーに置き、フォームの表示には WebView2 Runtime を使います。
+
 ### エクスプローラーから対応 TUI にファイルを渡す（OSC 72）
 
 ConPTY 同梱版では、ローカルファイルをドロップ先のペインにドラッグできます。kitty のドロッププロトコルに対応した TUI がコピーを受諾すると、ドロップ後に `text/uri-list` としてファイルの URI を取得できます。通常のシェルでは従来どおりパスを入力します。[kitty の仕様](https://sw.kovidgoyal.net/kitty/dnd-protocol/)

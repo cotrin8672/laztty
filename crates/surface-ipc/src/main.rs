@@ -1,4 +1,7 @@
 #[cfg(windows)]
+mod demo;
+
+#[cfg(windows)]
 mod cli {
     use anyhow::{Context, Result, ensure};
     use clap::{Parser, value_parser};
@@ -139,20 +142,34 @@ mod cli {
         // Advance past the current line. ConPTY forwards OSC 633 independently of its text
         // buffer, so the terminal sees the ticket at column zero on the first reserved row.
         let newlines = "\r\n".repeat(usize::from(rows));
-        let reservation: Vec<u16> = format!("\r\n\x1b]633;P;LazttyInline={ticket}\x1b\\{newlines}")
-            .encode_utf16()
-            .collect();
+        write_console_vt(
+            console,
+            &format!("\r\n\x1b]633;P;LazttyInline={ticket}\x1b\\{newlines}"),
+        )
+        .context("reserve inline rows in the pane")
+    }
+
+    pub(super) fn open_console() -> Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("CONOUT$")
+            .context("open the pane's console output")
+    }
+
+    pub(super) fn write_console_vt(console: &File, text: &str) -> Result<()> {
+        let encoded: Vec<u16> = text.encode_utf16().collect();
+        let count = u32::try_from(encoded.len()).context("console output too large")?;
         let original = console_mode(console).context("read the pane's console output mode")?;
         let mode = original | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
         if mode != original {
             set_console_mode(console, mode).context("enable virtual terminal output")?;
         }
         let mut written = 0;
-        let count = reservation.len() as u32;
         let ok = unsafe {
             WriteConsoleW(
                 console.as_raw_handle(),
-                reservation.as_ptr().cast(),
+                encoded.as_ptr().cast(),
                 count,
                 &mut written,
                 ptr::null(),
@@ -163,7 +180,7 @@ mod cli {
         } else if written != count {
             Err(io::Error::new(
                 io::ErrorKind::WriteZero,
-                "console accepted a partial reservation",
+                "console accepted a partial write",
             ))
         } else {
             Ok(())
@@ -173,22 +190,24 @@ mod cli {
         } else {
             set_console_mode(console, original).context("restore the pane's console output mode")
         };
-        write.context("reserve inline rows in the pane")?;
-        restore
+        write.context("write to the pane's console")?;
+        restore.context("restore the pane's console output mode")
     }
 
     pub fn run() -> Result<()> {
-        let request = Args::parse().request()?;
+        let mut args = env::args_os();
+        let name = args.next().unwrap_or_else(|| "laztty-view".into());
+        let mut args = args.peekable();
+        if args.next_if(|arg| arg == "--test-demo").is_some() {
+            return super::demo::run_args(std::iter::once(name).chain(args));
+        }
+        let request = Args::parse_from(std::iter::once(name).chain(args)).request()?;
         let path = env::var(PIPE_ENV)
             .ok()
             .context("no surface pipe; run inside a laztty pane")?;
         let token = env::var(TOKEN_ENV).ok().context("missing pane token")?;
         // Open the console explicitly so placement also works when stdout is redirected.
-        let console = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open("CONOUT$")
-            .context("open the pane's console output")?;
+        let console = open_console()?;
         console_mode(&console).context("read the pane's console output mode")?;
         // Clear an inherited ignore setting so Ctrl+C exits and closes the pipe.
         unsafe {

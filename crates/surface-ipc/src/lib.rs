@@ -6,6 +6,8 @@ use std::path::PathBuf;
 #[cfg(windows)]
 mod control;
 #[cfg(windows)]
+mod demo_mode;
+#[cfg(windows)]
 mod security;
 #[cfg(windows)]
 mod server;
@@ -16,6 +18,8 @@ pub use control::{
     ForwardChord, MountId, MountSpec, Navigation, PageOutcome, SocketHost, WebviewAsset,
     WebviewCommand, WebviewEvent,
 };
+#[cfg(windows)]
+pub use demo_mode::DemoMode;
 #[cfg(windows)]
 pub use server::{AnchorReady, Responder, ServerEvent, SurfaceServer};
 

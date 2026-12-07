@@ -17,6 +17,8 @@ mod search;
 #[cfg(windows)]
 mod status_line;
 #[cfg(windows)]
+mod test_command;
+#[cfg(windows)]
 mod watch;
 #[cfg(windows)]
 mod webview;
@@ -25,7 +27,11 @@ mod webview;
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
-    let options = match options::Options::parse(std::env::args().skip(1)) {
+    let mut args = std::env::args().skip(1).peekable();
+    if args.next_if(|arg| arg == "test").is_some() {
+        return test_command::run(args);
+    }
+    let options = match options::Options::parse(args) {
         Ok(Some(options)) => options,
         Ok(None) => {
             attach_cli(STD_OUTPUT_HANDLE);
@@ -38,6 +44,11 @@ fn main() -> std::process::ExitCode {
             return ExitCode::from(2);
         }
     };
+    run_window(options)
+}
+
+#[cfg(windows)]
+fn run_window(options: options::Options) -> std::process::ExitCode {
     match host::run(options) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {

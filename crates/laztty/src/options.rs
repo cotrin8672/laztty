@@ -7,6 +7,9 @@ use clap::{
 use std::path::PathBuf;
 
 const AFTER_HELP: &str = "\
+Run laztty test [all|webview|kgp] to try the graphics features.
+Use laztty test --help for more options.
+
 Without a configured opacity, opaque uses 1, transparent 0.85 and acrylic 0.55.
 Use Ctrl+Shift+left drag to move the window, Alt+left drag for block selection, and Alt+F4 to close.
 Without a user file, the bundled profile opens Nu maximized with Acrylic and
