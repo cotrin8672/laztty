@@ -1,0 +1,209 @@
+use super::{HistorySearch, MatchType, TerminalSession};
+use crate::{Screen, SelectionKind, Shared, Size};
+use portable_pty::native_pty_system;
+use std::ops::RangeInclusive;
+use std::sync::{Arc, Mutex, mpsc};
+
+fn terminal(cols: u16, rows: u16) -> TerminalSession {
+    let shared = Arc::new(Shared {
+        screen: Mutex::new(Screen::new(Size::new(cols, rows).unwrap()).unwrap()),
+        wake: Box::new(|| {}),
+        pending: Default::default(),
+        output_interval_ns: Default::default(),
+        user_input: Default::default(),
+        ended: Default::default(),
+    });
+    TerminalSession {
+        #[cfg(windows)]
+        interrupt: None,
+        shared,
+        master: Default::default(),
+        writer: mpsc::channel().0,
+        killer: Default::default(),
+    }
+}
+
+fn write(terminal: &TerminalSession, text: &str) {
+    terminal
+        .shared
+        .screen
+        .lock()
+        .unwrap()
+        .write_output(text.as_bytes());
+}
+
+fn assert_matches(
+    terminal: &TerminalSession,
+    search: &mut HistorySearch,
+    current: Option<&str>,
+    expected: &[(RangeInclusive<usize>, bool)],
+) {
+    let frame = terminal.search_snapshot(search);
+    let visible: Vec<_> = search.visible_matches(&frame).collect();
+    assert_eq!(visible, expected, "query {:?}", search.query());
+    assert_eq!(search.count(), expected.len(), "query {:?}", search.query());
+    assert_eq!(
+        terminal.search_match_text(search).as_deref(),
+        current,
+        "query {:?}",
+        search.query(),
+    );
+}
+
+#[test]
+fn selection_and_regex_matches_keep_grapheme_cell_ranges() {
+    let terminal = terminal(8, 8);
+    write(
+        &terminal,
+        &format!("{}\x1b[2J\x1b[H", "filler\r\n".repeat(24)),
+    );
+    write(
+        &terminal,
+        concat!(
+            "abcdefgh界e\u{301}👩\u{200d}💻!\r\n",
+            "A\x1b[5GB\r\n\x1b]8;id=search;https://example.invalid/url-only-text\x1b\\",
+            "C   D  \x1b]8;;\x1b\\\r\n",
+            "v\x1b[8msecret\x1b[28mz\r\n",
+            "seed 界",
+        ),
+    );
+    terminal.selection_start(5, 5, false, SelectionKind::Simple);
+    terminal.selection_extend(6, 5, true);
+    let mut search = terminal.begin_search();
+    assert_eq!(search.query(), "界");
+    assert_matches(
+        &terminal,
+        &mut search,
+        Some("界"),
+        &[(8..=9, false), (45..=46, true)],
+    );
+    terminal.clear_selection();
+
+    for (query, current, expected) in [
+        ("h界e", "h界e\u{301}", 31..=34),
+        ("\\x{301}", "e\u{301}", 34..=34),
+        ("\\x{200d}", "👩\u{200d}💻", 35..=36),
+        ("^A {3}B$", "A   B", 32..=36),
+        ("^C {3}D {2}$", "C   D  ", 32..=38),
+        ("^v {6}z$", "v      z", 32..=39),
+    ] {
+        search.set_query(query.to_owned(), MatchType::Regex);
+        assert_matches(&terminal, &mut search, Some(current), &[(expected, true)]);
+    }
+    search.set_query("👩|💻".to_owned(), MatchType::Regex);
+    assert_matches(
+        &terminal,
+        &mut search,
+        Some("👩\u{200d}💻"),
+        &[(35..=36, false), (35..=36, true)],
+    );
+    terminal.search_step(&mut search, false, false);
+    assert_matches(
+        &terminal,
+        &mut search,
+        Some("👩\u{200d}💻"),
+        &[(35..=36, true), (35..=36, false)],
+    );
+    for query in ["secret", "url-only-text", "!A", "^"] {
+        search.set_query(query.to_owned(), MatchType::Regex);
+        assert_matches(&terminal, &mut search, None, &[]);
+    }
+}
+
+#[test]
+fn repeated_search_refreshes_after_pty_output_resize_and_alternate_screen() {
+    let terminal = terminal(5, 6);
+    write(&terminal, "abcd界Q\r\nnext CACHE\r\n");
+    let mut search = terminal.begin_search();
+    search.set_query("CACHE".to_owned(), MatchType::CaseSensitive);
+    assert_matches(&terminal, &mut search, Some("CACHE"), &[(15..=19, true)]);
+    write(&terminal, "CACHE");
+    assert_matches(
+        &terminal,
+        &mut search,
+        Some("CACHE"),
+        &[(15..=19, true), (20..=24, false)],
+    );
+    let mut fresh = terminal.begin_search();
+    fresh.set_query("CACHE".to_owned(), MatchType::CaseSensitive);
+    assert_matches(
+        &terminal,
+        &mut fresh,
+        Some("CACHE"),
+        &[(15..=19, false), (20..=24, true)],
+    );
+
+    let mut wrap = terminal.begin_search();
+    wrap.set_query("d界Q".to_owned(), MatchType::CaseSensitive);
+    assert_matches(&terminal, &mut wrap, Some("d界Q"), &[(3..=7, true)]);
+    let pair = native_pty_system()
+        .openpty(Size::new(5, 6).unwrap().pty())
+        .unwrap();
+    *terminal.master.lock().unwrap() = Some(pair.master);
+    terminal.resize(10, 6).unwrap();
+    assert_matches(&terminal, &mut wrap, Some("d界Q"), &[(3..=6, true)]);
+    let mut fresh = terminal.begin_search();
+    fresh.set_query("d界Q".to_owned(), MatchType::CaseSensitive);
+    assert_matches(&terminal, &mut fresh, Some("d界Q"), &[(3..=6, true)]);
+    assert_matches(
+        &terminal,
+        &mut search,
+        Some("CACHE"),
+        &[(15..=19, true), (20..=24, false)],
+    );
+
+    write(&terminal, "\x1b[?1049h\x1b[Halt CACHE");
+    assert_matches(&terminal, &mut wrap, None, &[]);
+    assert_matches(&terminal, &mut search, Some("CACHE"), &[(4..=8, true)]);
+    write(&terminal, "\x1b[?1049l");
+    assert_matches(&terminal, &mut wrap, Some("d界Q"), &[(3..=6, true)]);
+    assert_matches(
+        &terminal,
+        &mut search,
+        Some("CACHE"),
+        &[(15..=19, true), (20..=24, false)],
+    );
+}
+
+#[test]
+fn scrollback_erasure_invalidates_repeated_search_and_highlight() {
+    let terminal = terminal(8, 4);
+    write(&terminal, "early\r\none\r\ntwo\r\nthree\r\nfour");
+    let mut search = terminal.begin_search();
+    search.set_query("early".to_owned(), MatchType::CaseSensitive);
+    assert_matches(&terminal, &mut search, Some("early"), &[(0..=4, true)]);
+    assert_eq!(terminal.snapshot().scroll_offset, 1);
+    write(&terminal, "\x1b[3J");
+    assert_matches(&terminal, &mut search, None, &[]);
+    assert_eq!(terminal.snapshot().scroll_offset, 0);
+}
+
+#[test]
+fn scrollback_page_eviction_drops_cached_matches_and_keeps_recent_rows() {
+    let terminal = terminal(16, 4);
+    write(&terminal, "oldest flag\r\none\r\ntwo\r\nthree\r\nfour");
+    let mut search = terminal.begin_search();
+    search.set_query("oldest flag".to_owned(), MatchType::CaseSensitive);
+    assert_matches(
+        &terminal,
+        &mut search,
+        Some("oldest flag"),
+        &[(0..=10, true)],
+    );
+
+    write(
+        &terminal,
+        &format!("\r\n{}newest flag", "tick\r\n".repeat(13_000)),
+    );
+    assert_matches(&terminal, &mut search, None, &[]);
+    assert!(terminal.snapshot().scroll_offset > 0);
+
+    terminal.scroll_to_bottom();
+    search.set_query("newest flag".to_owned(), MatchType::CaseSensitive);
+    assert_matches(
+        &terminal,
+        &mut search,
+        Some("newest flag"),
+        &[(48..=58, true)],
+    );
+}

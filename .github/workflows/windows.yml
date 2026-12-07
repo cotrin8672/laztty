@@ -48,3 +48,21 @@ jobs:
           }
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
+      - name: Verify the history search workload and both pane modes
+        shell: pwsh
+        run: |
+          cargo +stable build --locked -p laztty-core --example history_probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $probe = './target/debug/examples/history_probe.exe'
+          $fixture = Join-Path $env:RUNNER_TEMP 'japanese-cjk-log-v1.vt'
+          & $probe --write-fixture $fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $protocol = Get-Content -Raw docs/measurements/vt-engines.json | ConvertFrom-Json
+          $expected = $protocol.fixtures | Where-Object id -eq 'japanese-cjk-log-v1'
+          if ((Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash -ne $expected.sha256) {
+            throw 'The generated history workload differs from the measured Japanese log.'
+          }
+          foreach ($mode in '--ordinary', '--registered') {
+            & $probe $mode
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

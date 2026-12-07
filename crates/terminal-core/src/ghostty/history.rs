@@ -124,6 +124,20 @@ impl<'a> TextRow<'a> {
 }
 
 impl<'a> TextGlyph<'a> {
+    pub(super) fn captured(
+        codepoint: u32,
+        width: vt::CellWide::Type,
+        hidden: bool,
+        cluster: Option<&'a str>,
+    ) -> Self {
+        Self {
+            base: char::from_u32(codepoint).filter(|&ch| ch != '\0'),
+            width,
+            hidden,
+            cluster,
+        }
+    }
+
     fn from_packed(raw: PackedCell, special: Option<&'a SpecialCell>) -> Self {
         Self {
             base: char::from_u32(raw.codepoint()).filter(|&ch| ch != '\0'),

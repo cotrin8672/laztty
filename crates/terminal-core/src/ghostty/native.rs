@@ -1,5 +1,6 @@
 mod events;
 mod input;
+mod snapshot;
 
 use super::{HISTORY_BYTES, HISTORY_LINES, check, hold::SYNCHRONIZED_OUTPUT_MODE};
 use crate::{
@@ -17,6 +18,8 @@ use std::{
 };
 
 pub(crate) use events::NativeEvent;
+
+const KITTY_IMAGE_LIMIT_BYTES: u64 = 0;
 
 #[derive(Default)]
 struct Effects {
@@ -105,7 +108,10 @@ impl NativeTerminal {
         // SAFETY: Pass uint64_t for image storage, size_t for history, and
         // TerminalModeConfig for DEC modes. No image renderer is installed.
         unsafe {
-            self.set(vt::TerminalOption::KITTY_IMAGE_STORAGE_LIMIT, &0u64);
+            self.set(
+                vt::TerminalOption::KITTY_IMAGE_STORAGE_LIMIT,
+                &KITTY_IMAGE_LIMIT_BYTES,
+            );
             self.set(vt::TerminalOption::SCROLLBACK_MAX_BYTES, &HISTORY_BYTES);
             self.set(vt::TerminalOption::SCROLLBACK_MAX_LINES, &HISTORY_LINES);
             // Keep grapheme clustering and the existing Alt+key ESC prefix.

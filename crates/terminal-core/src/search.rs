@@ -1,10 +1,13 @@
 #![forbid(unsafe_code)]
 
 use super::{Frame, Screen, Scroll, TerminalSession};
-use crate::ghostty::TextHistory;
+use crate::ghostty::SearchCapture;
 use regex::{Regex, RegexBuilder};
 use std::ops::RangeInclusive;
 use std::sync::{Arc, MutexGuard};
+
+#[cfg(test)]
+mod regression;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum MatchType {
@@ -39,7 +42,7 @@ pub struct HistorySearch {
     kind: MatchType,
     pattern: Option<Regex>,
     revision: Option<u64>,
-    history: Option<(u64, Arc<TextHistory>)>,
+    history: Option<(u64, Arc<SearchCapture>)>,
     matches: Vec<(i64, i64)>,
     current: usize,
     reveal: bool,
@@ -145,17 +148,20 @@ fn match_line(
     }
 }
 
-fn find_matches(history: &TextHistory, pattern: &Regex, hits: &mut Vec<(i64, i64)>) {
-    let total = history.scrollback as usize + usize::from(history.rows);
+fn find_matches(history: &SearchCapture, pattern: &Regex, hits: &mut Vec<(i64, i64)>) {
+    let (cols, rows, scrollback) = history.geometry();
+    let total = scrollback as usize + usize::from(rows);
     let mut text = String::new();
     let mut positions = Vec::new();
-    for (index, row) in history.lines().enumerate() {
+    let mut index = 0;
+    history.visit_rows(|row| {
         let mut end = (text.len(), positions.len());
-        let first = (index as i64 - i64::from(history.scrollback)) * i64::from(history.cols);
-        let continues = index + 1 < total && row.wrap;
-        for (col, cell) in row.search_cells(continues).enumerate() {
+        let first = (index as i64 - i64::from(scrollback)) * i64::from(cols);
+        index += 1;
+        let continues = index < total && row.wraps();
+        row.visit_cells(continues, |col, cell| {
             if cell.spacer() {
-                continue;
+                return;
             }
             cell.append_to(&mut text);
             let index = first + col as i64;
@@ -164,16 +170,16 @@ fn find_matches(history: &TextHistory, pattern: &Regex, hits: &mut Vec<(i64, i64
             if cell.occupied() {
                 end = (text.len(), positions.len());
             }
-        }
+        });
         if continues {
-            continue;
+            return;
         }
         text.truncate(end.0);
         positions.truncate(end.1);
         match_line(pattern, &text, &positions, hits);
         text.clear();
         positions.clear();
-    }
+    });
 }
 
 impl TerminalSession {
@@ -192,7 +198,10 @@ impl TerminalSession {
             };
             let history = match &search.history {
                 Some((version, history)) if *version == revision => Some(Arc::clone(history)),
-                _ => screen.ghostty.text_history().map(Arc::new),
+                _ => {
+                    search.history = None;
+                    screen.ghostty.search_capture().map(Arc::new)
+                }
             };
             drop(screen);
             let mut matches = Vec::new();
@@ -320,7 +329,7 @@ mod tests {
     fn native_search_uses_ghostty_wrap_and_wide_cell_positions() {
         let mut screen = Screen::new(Size::new(5, 4).unwrap()).unwrap();
         screen.write_output("abcd界e\u{301}ZQ\r\nnext".as_bytes());
-        let history = screen.ghostty.text_history().unwrap();
+        let history = screen.ghostty.search_capture().unwrap();
 
         let mut matches = Vec::new();
         find_matches(&history, &Regex::new("d界e\u{301}Z").unwrap(), &mut matches);
@@ -347,7 +356,7 @@ mod tests {
                 .collect::<String>()
         };
         let before = viewport_text();
-        let history = screen.ghostty.text_history().unwrap();
+        let history = screen.ghostty.search_capture().unwrap();
         let mut matches = Vec::new();
         find_matches(
             &history,
@@ -367,7 +376,7 @@ mod tests {
     fn matches_map_to_wide_and_combining_cells_across_soft_wraps_only() {
         let mut screen = Screen::new(Size::new(5, 4).unwrap()).unwrap();
         screen.write_output("abcd界e\u{301}Z\r\nnext".as_bytes());
-        let history = screen.ghostty.text_history().unwrap();
+        let history = screen.ghostty.search_capture().unwrap();
         let found = |query| {
             let mut hits = Vec::new();
             find_matches(&history, &Regex::new(query).unwrap(), &mut hits);
@@ -381,7 +390,7 @@ mod tests {
         assert!(found("^").is_empty());
 
         screen.write_output(b"\r\x1b[8mhide\x1b[0m");
-        let history = screen.ghostty.text_history().unwrap();
+        let history = screen.ghostty.search_capture().unwrap();
         assert_eq!(history.text_for_hit((10, 13)), "    ");
     }
 
@@ -389,7 +398,7 @@ mod tests {
     fn search_trims_only_default_padding_and_hides_styled_graphemes() {
         let mut screen = Screen::new(Size::new(6, 4).unwrap()).unwrap();
         screen.write_output("abc   d\r\nxy  \r\nQ\x1b[8mA\u{301}B\x1b[28mZ".as_bytes());
-        let history = screen.ghostty.text_history().unwrap();
+        let history = screen.ghostty.search_capture().unwrap();
         let mut hits = Vec::new();
         find_matches(
             &history,

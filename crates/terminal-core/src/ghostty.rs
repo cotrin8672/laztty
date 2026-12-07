@@ -10,6 +10,7 @@ mod properties;
 mod render;
 mod render_state;
 mod rows;
+mod search_capture;
 mod selection;
 
 pub(crate) use native::NativeEvent;
@@ -34,6 +35,7 @@ const MAX_PENDING_CHANGES: usize = 4096;
 pub(crate) use history::TextHistory;
 pub(crate) use hold::SYNCHRONIZED_OUTPUT_MODE;
 pub(crate) use rows::RowCommand;
+pub(crate) use search_capture::SearchCapture;
 
 pub(crate) struct Terminal {
     apc_payload_len: Option<usize>,
