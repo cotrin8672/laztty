@@ -102,14 +102,20 @@ fn piped_output_resize_and_scrollback_keep_the_shell_responsive() {
     )
     .unwrap();
     session
-        .text("(for /L %i in (1,1,12000) do @echo line-%i) | findstr line-\r")
+        .text("(for /L %i in (1,1,12000) do @echo line-%i) | findstr line- & prompt PIPE-READY$G\r")
         .unwrap();
     wait(&session, &rx, |f| {
         rows(f).iter().any(|s| s.trim().starts_with("line-"))
     });
     session.resize(72, 22).unwrap();
+    // The final numbered row can appear before its newline. Wait for cmd's
+    // next prompt so the pipe cannot add history between the two snapshots.
     wait(&session, &rx, |f| {
-        rows(f).iter().any(|s| s.trim() == "line-12000")
+        rows(f)
+            .iter()
+            .skip_while(|s| s.trim() != "line-12000")
+            .skip(1)
+            .any(|s| s.trim() == "PIPE-READY>")
     });
     session.scroll(20000);
     let old = session.snapshot();
