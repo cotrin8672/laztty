@@ -213,6 +213,35 @@ impl Terminal {
         self.invalidate_changed_selection(might_write_selection);
     }
 
+    pub(crate) fn write_clipboard_terminator(
+        &mut self,
+        command: crate::clipboard::ClipboardCommand,
+        byte: u8,
+    ) -> Option<String> {
+        self.native.begin_clipboard(command);
+        self.write(&[byte]);
+        self.native.end_clipboard()
+    }
+
+    pub(crate) fn install_clipboard(
+        &mut self,
+        backend: std::sync::Arc<dyn crate::ClipboardBackend>,
+    ) -> Result<()> {
+        self.native.install_clipboard(backend)
+    }
+
+    pub(crate) fn clipboard_paste_events(&self) -> bool {
+        self.native.clipboard_paste_events()
+    }
+
+    pub(crate) fn announce_clipboard(&mut self, contents: &[crate::ClipboardData]) -> Result<()> {
+        self.native.announce_clipboard(contents)
+    }
+
+    pub(crate) fn remember_paste(&mut self, reply: &[u8], contents: Vec<crate::ClipboardData>) {
+        self.native.remember_paste(reply, contents);
+    }
+
     pub(crate) fn write_screen_change(&mut self, data: &[u8]) {
         // Reconcile under the old scrolling region, then observe the new
         // screen or margins before later input can change them again.

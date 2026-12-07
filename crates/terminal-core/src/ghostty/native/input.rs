@@ -198,7 +198,7 @@ fn encode_bytes(
 }
 
 impl NativeTerminal {
-    fn mode(&self, id: u16) -> bool {
+    pub(super) fn mode(&self, id: u16) -> bool {
         // DEC mode identifiers leave the ANSI bit (bit 15) unset.
         let mut mode = vt::TerminalModeConfig {
             mode: id,

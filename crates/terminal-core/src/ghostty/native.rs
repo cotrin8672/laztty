@@ -1,20 +1,23 @@
+mod clipboard;
 mod events;
 mod input;
 mod snapshot;
 
 use super::{HISTORY_BYTES, HISTORY_LINES, check, hold::SYNCHRONIZED_OUTPUT_MODE};
 use crate::{
-    Scroll, Size,
+    ClipboardBackend, Scroll, Size,
+    clipboard::ClipboardCommand,
     inline_anchors::InlineTicket,
     webview_placement::{Command, MAX_APC_BYTES},
 };
 use anyhow::{Context, Result};
 use ghostty_vt_rs_sys as vt;
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     ffi::c_void,
     ptr::{NonNull, from_ref, null, null_mut},
     slice,
+    sync::Arc,
 };
 
 pub(crate) use events::NativeEvent;
@@ -28,6 +31,10 @@ struct Effects {
     render_held: Cell<bool>,
     win32_input: Cell<bool>,
     events: RefCell<Vec<NativeEvent>>,
+    clipboard_write: Cell<Option<String>>,
+    clipboard_backend: OnceCell<Arc<dyn ClipboardBackend>>,
+    clipboard_command: RefCell<Option<ClipboardCommand>>,
+    paste: RefCell<Option<clipboard::PasteSnapshot>>,
     cell_size: Cell<(u32, u32)>,
 }
 

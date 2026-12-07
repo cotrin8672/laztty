@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, mpsc};
 fn terminal(cols: u16, rows: u16) -> TerminalSession {
     let shared = Arc::new(Shared {
         screen: Mutex::new(Screen::new(Size::new(cols, rows).unwrap()).unwrap()),
-        wake: Box::new(|| {}),
+        notify: Box::new(|_| {}),
         pending: Default::default(),
         output_interval_ns: Default::default(),
         user_input: Default::default(),

@@ -2,11 +2,14 @@
 
 use crate::{
     Screen,
+    clipboard::{ClipboardCommand, password},
     directory::DirectoryReport,
     ghostty::{NativeEvent, RowCommand, SYNCHRONIZED_OUTPUT_MODE},
     kitty_drop::{DropRequest, KittyDrop},
 };
 use vte::{Params, Parser, Perform};
+
+pub(crate) const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 
 /// The boundary observer does not own or render a VT grid. It only lets the
 /// pane apply host policy before or after the byte that Ghostty interprets.
@@ -17,6 +20,7 @@ pub(crate) struct ControlStrings {
     margin_commands_seen: bool,
     status_request: bool,
     status_waiting_for_st: Vec<Vec<u8>>,
+    clipboard_waiting_for_st: Option<ClipboardCommand>,
     drop_waiting_for_st: Option<DropRequest>,
     program_status_waiting_for_st: Option<DeferredStatus>,
 }
@@ -36,6 +40,7 @@ enum Boundary {
     ScrollbackErase,
     Directory(Option<DirectoryReport>),
     StatusString,
+    Clipboard(ClipboardCommand),
     KittyDrop(DropRequest),
     ProgramStatus,
     PromptStart,
@@ -136,6 +141,15 @@ impl Perform for Receiver<'_> {
         self.boundary = match params {
             [b"7", ..] => Some(Boundary::Directory(Some(DirectoryReport::FileUri))),
             [b"9", b"9", ..] => Some(Boundary::Directory(Some(DirectoryReport::WindowsPath))),
+            [b"52", _, b"?"] => Some(Boundary::Clipboard(ClipboardCommand::LegacyRead)),
+            [b"52", b"c" | b"", payload]
+                if payload.len() <= MAX_CLIPBOARD_BYTES.div_ceil(3) * 4 =>
+            {
+                Some(Boundary::Clipboard(ClipboardCommand::LegacyWrite))
+            }
+            [b"5522", metadata, ..] => Some(Boundary::Clipboard(ClipboardCommand::Kitty(
+                password(metadata).map(<[u8]>::to_vec),
+            ))),
             [b"72", fields] => DropRequest::parse(fields, b"").map(Boundary::KittyDrop),
             [b"72", fields, payload] => {
                 DropRequest::parse(fields, payload).map(Boundary::KittyDrop)
@@ -167,6 +181,14 @@ impl ControlStrings {
                 match status {
                     DeferredStatus::Event(event) => screen.apply_native_event(event, None),
                     DeferredStatus::PromptStart => Self::expire_program_status(screen),
+                }
+            }
+            if let Some(command) = self.clipboard_waiting_for_st.take() {
+                // Ghostty dispatches at ESC. Wait for ST before accessing the clipboard.
+                if data[0] == b'\\' || matches!(command, ClipboardCommand::LegacyRead) {
+                    apply_clipboard(screen, command, 0x1b);
+                } else {
+                    screen.ghostty.write(&[0x1b]);
                 }
             }
             if !self.status_waiting_for_st.is_empty() {
@@ -235,6 +257,15 @@ impl ControlStrings {
                 }
                 Some(Boundary::ScrollbackErase) => screen.ghostty.write_scrollback_erase(chunk),
                 Some(Boundary::StatusString) => self.status_reply(screen, chunk),
+                Some(Boundary::Clipboard(command)) => {
+                    let (terminator, prefix) = chunk.split_last().unwrap();
+                    screen.ghostty.write(prefix);
+                    match terminator {
+                        0x07 => apply_clipboard(screen, command, *terminator),
+                        0x1b => self.clipboard_waiting_for_st = Some(command),
+                        _ => screen.ghostty.write(std::slice::from_ref(terminator)),
+                    }
+                }
                 Some(Boundary::KittyDrop(request)) => {
                     screen.ghostty.write(chunk);
                     screen.collect_native_events();
@@ -314,6 +345,15 @@ impl ControlStrings {
             0x9c => screen.pty_replies.extend(replies),
             _ => {}
         }
+    }
+}
+
+fn apply_clipboard(screen: &mut Screen, command: ClipboardCommand, terminator: u8) {
+    if let Some(text) = screen
+        .ghostty
+        .write_clipboard_terminator(command, terminator)
+    {
+        screen.clipboard_write = Some(text);
     }
 }
 
@@ -444,6 +484,53 @@ mod tests {
         let within_limit = format!("{prefix}{padding}\x1b\\");
         controls.advance(&mut screen, within_limit.as_bytes());
         assert_eq!(screen.program_status.summary().as_deref(), Some("Blocked"));
+    }
+
+    #[test]
+    fn osc52_delivers_unicode_only_after_a_complete_terminator() {
+        for (sequence, text) in [
+            (b"\x1b]52;c;5pel5pys6Kqe8J+YgA==\x07".as_slice(), "日本語😀"),
+            (
+                b"\x1b]52;;5pel5pys6Kqe8J+YgA==\x1b\\".as_slice(),
+                "日本語😀",
+            ),
+            (b"\x1b]52;c;\x07".as_slice(), ""),
+        ] {
+            for split in 0..sequence.len() {
+                let mut screen = Screen::new(Size::new(10, 2).unwrap()).unwrap();
+                let mut controls = ControlStrings::default();
+                controls.advance(&mut screen, &sequence[..split]);
+                assert_eq!(screen.clipboard_write, None, "split {split}");
+                controls.advance(&mut screen, &sequence[split..]);
+                assert_eq!(
+                    screen.clipboard_write.as_deref(),
+                    Some(text),
+                    "split {split}"
+                );
+                assert!(screen.take_replies().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn osc52_ignores_reads_invalid_text_and_cancelled_writes() {
+        let mut screen = Screen::new(Size::new(10, 2).unwrap()).unwrap();
+        let mut controls = ControlStrings::default();
+        for sequence in [
+            b"\x1b]52;c;?\x07".as_slice(),
+            b"\x1b]52;p;YQ==\x07",
+            b"\x1b]52;c;invalid!\x07",
+            b"\x1b]52;c;/w==\x07",
+            b"\x1b]52;c;YQBi\x07",
+            b"\x1b]52;c;YQ==\x18",
+            b"\x1b]52;c;YQ==\x1b[0m",
+        ] {
+            for byte in sequence {
+                controls.advance(&mut screen, std::slice::from_ref(byte));
+            }
+            assert_eq!(screen.clipboard_write, None, "{sequence:?}");
+            assert!(screen.take_replies().is_empty(), "{sequence:?}");
+        }
     }
 
     #[test]

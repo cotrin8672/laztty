@@ -18,11 +18,11 @@ mod socket_protocol;
 mod socket_webview;
 mod webview;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
-use crate::clipboard::{get as get_clipboard, set as set_clipboard};
+use crate::clipboard::{ClipboardOwner, get as get_clipboard, set as set_clipboard};
 use crate::input_state::{Blink, Clicks, take_due};
 use crate::options::{Background, Options};
 use crate::palette::CommandPalette;
@@ -30,7 +30,9 @@ use crate::{config::Action, watch::ConfigWatcher};
 use anyhow::{Context, Result, ensure};
 use forms::{CliForm, PaneForms};
 use keyboard::ShortcutState;
-use laztty_core::{Key, Modifiers, MouseButton, TerminalSession};
+use laztty_core::{
+    ClipboardBackend, Key, Modifiers, MouseButton, TerminalEvent, TerminalHooks, TerminalSession,
+};
 use laztty_render::Renderer;
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
 use multiplexer::{Multiplexer, PaneId};
@@ -75,6 +77,37 @@ enum Wake {
     PointerCancelled,
     ClosePane,
     CloseTab,
+}
+
+#[derive(Default)]
+struct TerminalNotifications {
+    queued: AtomicBool,
+    clipboard_write: Mutex<Option<String>>,
+    clipboard_owner: Option<Arc<ClipboardOwner>>,
+}
+
+impl TerminalNotifications {
+    fn notify(&self, proxy: &EventLoopProxy<Wake>, event: TerminalEvent) {
+        if let TerminalEvent::ClipboardWrite(text) = event {
+            *self.clipboard_write.lock().unwrap() = Some(text);
+        }
+        if !self.queued.swap(true, Ordering::AcqRel) {
+            let _ = proxy.send_event(Wake::Output);
+        }
+    }
+
+    fn apply_clipboard(&self, hwnd: HWND) {
+        let text = self.clipboard_write.lock().unwrap().take();
+        if let Some(text) = text {
+            crate::clipboard::write_from_terminal(self.clipboard_hwnd(hwnd), &text);
+        }
+    }
+
+    fn clipboard_hwnd(&self, fallback: HWND) -> HWND {
+        self.clipboard_owner
+            .as_deref()
+            .map_or(fallback, ClipboardOwner::hwnd)
+    }
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -477,7 +510,10 @@ impl Host {
             h.saturating_sub(renderer.reserved_height()),
             renderer.cell_size(),
         );
-        let queued = Arc::new(AtomicBool::new(false));
+        let notifications = Arc::new(TerminalNotifications {
+            clipboard_owner: ClipboardOwner::start().map(Arc::new),
+            ..Default::default()
+        });
         let (session, forms) = spawn_terminal(
             &options,
             options.command.clone(),
@@ -485,7 +521,7 @@ impl Host {
             (cols, rows),
             renderer.cell_size(),
             proxy.clone(),
-            queued.clone(),
+            notifications.clone(),
         )?;
         let session = Multiplexer::new(
             session,
@@ -522,7 +558,7 @@ impl Host {
             ),
             file_drag: dropped_files::FileDrag::default(),
             hwnd,
-            queued,
+            notifications,
             output_proxy: proxy.clone(),
             session,
             webview: None,
@@ -676,7 +712,7 @@ fn spawn_terminal(
     cells: (u16, u16),
     cell_size: (u32, u32),
     proxy: EventLoopProxy<Wake>,
-    queued: Arc<AtomicBool>,
+    notifications: Arc<TerminalNotifications>,
 ) -> Result<(TerminalSession, Option<PaneForms>)> {
     let forms = PaneForms::start(proxy.clone())
         .map_err(|error| eprintln!("laztty: form IPC unavailable: {error:#}"))
@@ -689,17 +725,20 @@ fn spawn_terminal(
             .map(|(_, value)| value.as_str());
         (key, value)
     });
-    let session = TerminalSession::spawn_in_with_geometry(
+    let clipboard = notifications
+        .clipboard_owner
+        .clone()
+        .map(|owner| owner as Arc<dyn ClipboardBackend>);
+    let session = TerminalSession::spawn_with_hooks(
         command,
         cells,
         cell_size,
         options.color_output,
         cwd,
         &env,
-        move || {
-            if !queued.swap(true, Ordering::AcqRel) {
-                let _ = proxy.send_event(Wake::Output);
-            }
+        TerminalHooks {
+            notify: move |event| notifications.notify(&proxy, event),
+            clipboard,
         },
     )
     .context("launch terminal process")?;
@@ -720,7 +759,7 @@ struct Host {
     shortcuts: Rc<RefCell<ShortcutState>>,
     status_line: crate::status_line::StatusLine,
     file_drag: dropped_files::FileDrag,
-    queued: Arc<AtomicBool>,
+    notifications: Arc<TerminalNotifications>,
     output_proxy: EventLoopProxy<Wake>,
     hwnd: HWND,
     session: Multiplexer,
@@ -948,7 +987,7 @@ impl Host {
             cells,
             self.renderer.cell_size(),
             self.output_proxy.clone(),
-            self.queued.clone(),
+            self.notifications.clone(),
         )?;
         session.set_output_refresh_rate(
             self.window
@@ -1000,7 +1039,9 @@ impl Host {
         let active = self.session.active_id();
         let tabs = self.session.tab_count();
         let panes = self.session.pane_count();
-        if self.session.reap_exited() {
+        let closed = self.session.reap_exited();
+        self.notifications.apply_clipboard(self.hwnd);
+        if closed {
             self.prune_form_panes();
             self.exit = true;
         } else if tabs != self.session.tab_count() || panes != self.session.pane_count() {
@@ -1056,7 +1097,7 @@ impl Host {
                 self.exit = true
             }
             WindowEvent::Wake(Wake::Output) => {
-                self.queued.store(false, Ordering::Release);
+                self.notifications.queued.store(false, Ordering::Release);
                 self.session.drain_inactive();
                 self.retire_exited()?;
                 if self.exit {
@@ -1509,7 +1550,7 @@ impl Host {
         let Some(text) = self.session.selection_text() else {
             return false;
         };
-        set_clipboard(self.hwnd, &text);
+        set_clipboard(self.notifications.clipboard_hwnd(self.hwnd), &text);
         true
     }
 
@@ -1741,7 +1782,15 @@ impl Host {
                 }
             }
             Action::PasteFrom => {
-                if let Some(s) = get_clipboard(self.hwnd) {
+                if self.session.clipboard_paste_events()
+                    && let Some(clipboard) = &self.notifications.clipboard_owner
+                {
+                    let contents = clipboard.snapshot();
+                    if !contents.is_empty() {
+                        self.clear_selection();
+                        self.session.paste_clipboard(contents)?;
+                    }
+                } else if let Some(s) = get_clipboard(self.hwnd) {
                     self.clear_selection();
                     self.session.paste(&s)?;
                 }

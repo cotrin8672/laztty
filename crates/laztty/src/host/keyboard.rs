@@ -620,7 +620,7 @@ impl Host {
                 ) =>
                 {
                     if let Some(text) = self.session.search_match_text(search) {
-                        set_clipboard(self.hwnd, &text);
+                        set_clipboard(self.notifications.clipboard_hwnd(self.hwnd), &text);
                     }
                 }
                 _ if matches!(self.options.keys.lookup(vk, mods), Some(Action::PasteFrom)) => {

@@ -1,4 +1,5 @@
 //! A shell attached to a native pseudoterminal and a Ghostty VT grid.
+mod clipboard;
 mod control_strings;
 mod copy_mode;
 mod directory;
@@ -15,6 +16,7 @@ mod program_status;
 mod search;
 mod selection;
 mod webview_placement;
+pub use clipboard::{ClipboardBackend, ClipboardData, ClipboardError, ClipboardFormat};
 pub use copy_mode::{CopyCommand, CopyMotion};
 pub use search::{HistorySearch, MatchType};
 
@@ -78,6 +80,7 @@ struct Screen {
     scroll_fraction: f64,
     pty_replies: Vec<Vec<u8>>,
     kitty_drop: kitty_drop::KittyDrop,
+    clipboard_write: Option<String>,
     program_status: program_status::ProgramStatuses,
 }
 
@@ -95,6 +98,7 @@ impl Screen {
             scroll_fraction: 0.0,
             pty_replies: Vec::new(),
             kitty_drop: Default::default(),
+            clipboard_write: None,
             program_status: Default::default(),
         })
     }
@@ -170,7 +174,7 @@ impl Screen {
 
 struct Shared {
     screen: Mutex<Screen>,
-    wake: Box<dyn Fn() + Send + Sync>,
+    notify: Box<dyn Fn(TerminalEvent) + Send + Sync>,
     pending: AtomicBool,
     output_interval_ns: AtomicU32,
     user_input: AtomicBool,
@@ -179,7 +183,7 @@ struct Shared {
 impl Shared {
     fn dirty(&self) {
         if !self.pending.swap(true, Ordering::AcqRel) {
-            (self.wake)();
+            (self.notify)(TerminalEvent::Output);
         }
     }
 }
@@ -192,6 +196,18 @@ pub struct TerminalSession {
     master: Master,
     writer: mpsc::Sender<Vec<u8>>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
+}
+
+/// Events emitted from the PTY output thread.
+pub enum TerminalEvent {
+    Output,
+    /// UTF-8 text from OSC 52. Empty text clears the system clipboard.
+    ClipboardWrite(String),
+}
+
+pub struct TerminalHooks<F> {
+    pub notify: F,
+    pub clipboard: Option<Arc<dyn ClipboardBackend>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -263,6 +279,54 @@ impl TerminalSession {
         env: &[(&str, Option<&str>)],
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
+        Self::spawn_with_events(
+            argv,
+            grid,
+            cell_size,
+            color_output,
+            cwd,
+            env,
+            move |event| {
+                if let TerminalEvent::Output = event {
+                    wake();
+                }
+            },
+        )
+    }
+
+    /// Start a pane with render notifications and OSC 52 clipboard writes.
+    pub fn spawn_with_events(
+        argv: Vec<String>,
+        grid: (u16, u16),
+        cell_size: (u32, u32),
+        color_output: ColorOutput,
+        cwd: &std::path::Path,
+        env: &[(&str, Option<&str>)],
+        notify: impl Fn(TerminalEvent) + Send + Sync + 'static,
+    ) -> Result<Self> {
+        Self::spawn_with_hooks(
+            argv,
+            grid,
+            cell_size,
+            color_output,
+            cwd,
+            env,
+            TerminalHooks {
+                notify,
+                clipboard: None,
+            },
+        )
+    }
+
+    pub fn spawn_with_hooks(
+        argv: Vec<String>,
+        grid: (u16, u16),
+        cell_size: (u32, u32),
+        color_output: ColorOutput,
+        cwd: &std::path::Path,
+        env: &[(&str, Option<&str>)],
+        hooks: TerminalHooks<impl Fn(TerminalEvent) + Send + Sync + 'static>,
+    ) -> Result<Self> {
         let (program, args) = argv.split_first().context("missing shell executable")?;
         let size = Size::new(grid.0, grid.1)?;
         let mut screen = Screen::new(size)?;
@@ -270,6 +334,9 @@ impl TerminalSession {
         let pair = native_pty_system()
             .openpty(size.pty())
             .context("open pseudoterminal")?;
+        if let Some(clipboard) = hooks.clipboard.filter(|backend| backend.supports_kitty()) {
+            screen.ghostty.install_clipboard(clipboard)?;
+        }
         let mut reader = pair.master.try_clone_reader()?;
         let mut output = pair.master.take_writer()?;
         let mut command = CommandBuilder::new(program);
@@ -314,7 +381,7 @@ impl TerminalSession {
         let master = Arc::new(Mutex::new(Some(pair.master)));
         let shared = Arc::new(Shared {
             screen: Mutex::new(screen),
-            wake: Box::new(wake),
+            notify: Box::new(hooks.notify),
             pending: AtomicBool::new(false),
             output_interval_ns: AtomicU32::new(0),
             user_input: AtomicBool::new(false),
@@ -541,6 +608,37 @@ impl TerminalSession {
     pub fn paste(&self, text: &str) -> Result<()> {
         self.encode_input(|terminal| Ok(terminal.paste_bytes(text)))
     }
+
+    pub fn clipboard_paste_events(&self) -> bool {
+        self.shared
+            .screen
+            .lock()
+            .unwrap()
+            .ghostty
+            .clipboard_paste_events()
+    }
+
+    /// Paste formats captured from the system clipboard in response to a user action.
+    pub fn paste_clipboard(&self, contents: Vec<ClipboardData>) -> Result<()> {
+        let mut screen = self.shared.screen.lock().unwrap();
+        let bytes = if screen.ghostty.clipboard_paste_events() {
+            screen.collect_native_events();
+            let first = screen.pty_replies.len();
+            screen.ghostty.announce_clipboard(&contents)?;
+            screen.collect_native_events();
+            let bytes = screen.pty_replies.split_off(first).concat();
+            screen.ghostty.remember_paste(&bytes, contents);
+            bytes
+        } else {
+            contents
+                .iter()
+                .find(|entry| entry.mime == "text/plain")
+                .and_then(|entry| std::str::from_utf8(&entry.bytes).ok())
+                .map_or_else(Vec::new, |text| screen.ghostty.paste_bytes(text))
+        };
+        drop(screen);
+        self.write_input(bytes)
+    }
     /// Send a pointer event in cell coordinates. If the application requests
     /// pixels, use the center of the cell when its physical size is known.
     pub fn mouse(&self, event: MouseEvent, col: u16, row: u16, mods: Modifiers) -> Result<()> {
@@ -699,9 +797,13 @@ fn parse_output(
             native_hold = None;
         }
         let pending = screen.take_replies();
+        let clipboard = screen.clipboard_write.take();
         drop(screen);
         for reply in pending {
             let _ = replies.send(reply);
+        }
+        if let Some(text) = clipboard {
+            (shared.notify)(TerminalEvent::ClipboardWrite(text));
         }
 
         let now = Instant::now();
@@ -725,7 +827,7 @@ fn parse_output(
         let _ = replies.send(reply);
     }
     shared.ended.store(true, Ordering::Release);
-    (shared.wake)();
+    (shared.notify)(TerminalEvent::Output);
 }
 
 #[cfg(test)]
@@ -753,7 +855,7 @@ mod tests {
         }
         let shared = Arc::new(Shared {
             screen: Mutex::new(screen),
-            wake: Box::new(move || {
+            notify: Box::new(move |_| {
                 let _ = wake.send(());
             }),
             pending: AtomicBool::new(false),
