@@ -48,7 +48,13 @@ fn unicode_payload_pastes_twice_into_conpty() {
 
 fn verify_pastes(paste: impl FnOnce(&TerminalSession)) {
     let (tx, rx) = mpsc::channel();
-    let script = "[Console]::WriteLine('READY'); 1..4 | ForEach-Object { $s=[Console]::ReadLine(); [Console]::WriteLine('ACK['+$s+']') }";
+    // Windows PowerShell otherwise inherits a runner-specific OEM code page.
+    let script = concat!(
+        "$utf8=[Text.UTF8Encoding]::new($false); ",
+        "[Console]::InputEncoding=$utf8; [Console]::OutputEncoding=$utf8; ",
+        "[Console]::WriteLine('READY'); 1..4 | ForEach-Object { ",
+        "$s=[Console]::ReadLine(); [Console]::WriteLine('ACK['+$s+']') }"
+    );
     let session = TerminalSession::spawn(
         vec![
             "powershell.exe".into(),
