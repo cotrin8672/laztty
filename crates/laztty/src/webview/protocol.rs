@@ -17,7 +17,7 @@ use url::Url;
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
 use windows::{
     Win32::{Foundation::E_POINTER, System::Com::CoCreateGuid},
-    core::{BOOL, HSTRING, Interface, PWSTR},
+    core::{BOOL, HSTRING, Interface},
 };
 use winit::keyboard::ModifiersState;
 
@@ -27,7 +27,11 @@ use self::{
     assets::ResourceResponses,
     keys::{ForwardKeys, PrintableKey},
 };
-use super::{Inbox, Step, configure_page_settings, read_navigation_status};
+use super::{
+    Inbox, Step, configure_page_settings,
+    messages::{read_json_message, read_string},
+    read_navigation_status,
+};
 pub(crate) use assets::AssetSource;
 pub(super) use frames::KeyboardFrames;
 
@@ -384,23 +388,7 @@ impl ProtocolPage {
             if source != current || !Url::parse(&source).is_ok_and(|url| page.site.allows(&url)) {
                 return Ok(());
             }
-            let mut raw = PWSTR::null();
-            let status = unsafe { args.WebMessageAsJson(&mut raw) };
-            let raw = wv::CoTaskMemPWSTR::from(raw);
-            status?;
-            let reference = raw.as_ref();
-            let wide = reference.as_pcwstr();
-            if wide.is_null() {
-                return Ok(());
-            }
-            let wide = unsafe { wide.as_wide() };
-            if wide.len() > MAX_PAGE_MESSAGE {
-                return Ok(());
-            }
-            let Ok(json) = String::from_utf16(wide) else {
-                return Ok(());
-            };
-            let Ok(frame) = serde_json::from_str::<Value>(&json) else {
+            let Some((frame, bytes)) = read_json_message(&args, MAX_PAGE_MESSAGE)? else {
                 return Ok(());
             };
             if handle_shortcut_message(&frame, Some(&sender), &inbox) {
@@ -418,8 +406,8 @@ impl ProtocolPage {
             let Ok(event) = serde_json::from_value::<NativePageEvent>(frame) else {
                 return Ok(());
             };
-            if page.has_room(json.len()) {
-                page.post(event, json.len(), &inbox);
+            if page.has_room(bytes) {
+                page.post(event, bytes, &inbox);
             } else if let NativePageEvent::Call { page_req, .. } = event {
                 page.send_reply(&sender, &page_req, &Err("overloaded".into()))?;
             }
@@ -437,18 +425,9 @@ impl ProtocolPage {
         let Some(event) = self.forward_keys.borrow().printable(&input) else {
             return;
         };
-        let resolver = inbox.shortcuts.borrow().clone();
-        match resolver.map_or(Shortcut::Pass, |resolve| {
-            resolve(input.vk, input.shortcut_modifiers(), input.repeat)
-        }) {
+        match inbox.resolve_shortcut(input.vk, input.repeat, || input.shortcut_modifiers()) {
             Shortcut::Leader(timeout) => arm_leader(view, inbox, timeout),
-            Shortcut::Action(action) => {
-                inbox
-                    .shortcut_actions
-                    .borrow_mut()
-                    .push((action, 1, input.repeat));
-                (inbox.wake)();
-            }
+            Shortcut::Action(action) => inbox.post_shortcut(action, 1, input.repeat),
             Shortcut::Consumed => {}
             Shortcut::Pass => self.post(event, 0, inbox),
         }
@@ -642,30 +621,17 @@ pub(super) fn handle_shortcut_message(
     {
         return true;
     }
-    if let Some(resolve) = inbox.shortcuts.borrow().clone() {
-        match resolve(
-            input.vk,
-            Modifiers {
-                shift: input.shift,
-                ctrl: false,
-                alt: false,
-            },
-            input.repeat,
-        ) {
-            Shortcut::Leader(timeout) => {
-                if let Some(view) = view {
-                    arm_leader(view, inbox, timeout);
-                }
+    match inbox.resolve_shortcut(input.vk, input.repeat, || Modifiers {
+        shift: input.shift,
+        ..Modifiers::default()
+    }) {
+        Shortcut::Leader(timeout) => {
+            if let Some(view) = view {
+                arm_leader(view, inbox, timeout);
             }
-            Shortcut::Action(action) => {
-                inbox
-                    .shortcut_actions
-                    .borrow_mut()
-                    .push((action, 1, input.repeat));
-                (inbox.wake)();
-            }
-            Shortcut::Consumed | Shortcut::Pass => {}
         }
+        Shortcut::Action(action) => inbox.post_shortcut(action, 1, input.repeat),
+        Shortcut::Consumed | Shortcut::Pass => {}
     }
     true
 }
@@ -742,18 +708,14 @@ pub(super) fn accelerator_handler(
                 if !repeated {
                     captured.remove(&identity);
                 }
-                let resolver = inbox.shortcuts.borrow().clone();
-                let shortcut = if let Some(resolve) = resolver {
+                let shortcut = inbox.resolve_shortcut(vkey as u16, repeated, || {
                     let keys = keys::current_modifiers();
-                    let modifiers = Modifiers {
+                    Modifiers {
                         shift: keys.contains(ModifiersState::SHIFT),
                         ctrl: keys.contains(ModifiersState::CONTROL),
                         alt: keys.contains(ModifiersState::ALT),
-                    };
-                    resolve(vkey as u16, modifiers, repeated)
-                } else {
-                    Shortcut::Pass
-                };
+                    }
+                });
                 if !matches!(shortcut, Shortcut::Pass) || captured.contains(&identity) {
                     unsafe { args.SetHandled(true)? };
                     captured.insert(identity);
@@ -775,11 +737,7 @@ pub(super) fn accelerator_handler(
                     }
                     if let Shortcut::Action(action) = shortcut {
                         let repeats = status.RepeatCount.clamp(1, u32::from(u16::MAX)) as u16;
-                        inbox
-                            .shortcut_actions
-                            .borrow_mut()
-                            .push((action, repeats, repeated));
-                        (inbox.wake)();
+                        inbox.post_shortcut(action, repeats, repeated);
                     }
                     return Ok(());
                 }
@@ -794,14 +752,6 @@ pub(super) fn accelerator_handler(
         }
         Ok(())
     }))
-}
-
-fn read_string(
-    read: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>,
-) -> windows::core::Result<String> {
-    let mut value = PWSTR::null();
-    read(&mut value)?;
-    Ok(wv::CoTaskMemPWSTR::from(value).to_string())
 }
 
 fn post_message(view: &ICoreWebView2, channel: &str, frame: Value) -> windows::core::Result<()> {

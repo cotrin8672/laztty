@@ -181,38 +181,52 @@ impl Host {
     }
 
     pub(super) fn poll_webview(&mut self) -> Result<()> {
-        self.poll_cli_form()?;
+        self.poll_webview_target(&WebViewTarget::Form)?;
         let targets: Vec<_> = std::iter::once(WebViewTarget::Configured)
             .chain(self.socket_controllers())
             .collect();
         for target in targets {
-            if let Some(view) = self
-                .pane_webview_mut(&target)
-                .and_then(|web| web.view.as_mut())
-            {
-                let placement = view.placement();
-                match view.poll() {
-                    Ok(events) => {
-                        let redraw = placement != view.placement();
-                        let shortcuts = view.take_shortcuts();
-                        if redraw {
-                            self.invalidate();
-                        }
-                        self.update_webview_focus(&target, events);
-                        if let WebViewTarget::Socket(id) = &target {
-                            self.poll_socket_page(id);
-                        }
-                        self.run_webview_shortcuts(&target, shortcuts)?;
-                    }
-                    Err(error) => self.webview_failed(&target, error),
-                }
-            }
+            self.poll_webview_target(&target)?;
         }
         self.apply_socket_focus();
         Ok(())
     }
 
-    pub(super) fn run_webview_shortcuts(
+    fn poll_webview_target(&mut self, target: &WebViewTarget) -> Result<()> {
+        let Some(view) = self
+            .pane_webview_mut(target)
+            .and_then(|web| web.view.as_mut())
+        else {
+            return Ok(());
+        };
+        let placement = view.placement();
+        let events = match view.poll() {
+            Ok(events) => events,
+            Err(error) => {
+                self.webview_failed(target, error);
+                return Ok(());
+            }
+        };
+        let submission = match target {
+            WebViewTarget::Form => view.pop_submission(),
+            _ => None,
+        };
+        let shortcuts = view.take_shortcuts();
+        if placement != view.placement() {
+            self.invalidate();
+        }
+        self.update_webview_focus(target, events);
+        if let WebViewTarget::Socket(id) = target {
+            self.poll_socket_page(id);
+        }
+        self.run_webview_shortcuts(target, shortcuts)?;
+        if let Some(result) = submission {
+            self.submit_cli_form(result);
+        }
+        Ok(())
+    }
+
+    fn run_webview_shortcuts(
         &mut self,
         target: &WebViewTarget,
         shortcuts: Vec<(Action, u16, bool)>,
@@ -240,7 +254,7 @@ impl Host {
         }
     }
 
-    pub(super) fn update_webview_focus(&mut self, target: &WebViewTarget, events: Vec<FocusEvent>) {
+    fn update_webview_focus(&mut self, target: &WebViewTarget, events: Vec<FocusEvent>) {
         for event in events {
             match event {
                 FocusEvent::GotFocus

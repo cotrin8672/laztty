@@ -68,11 +68,14 @@ impl PageAction {
         }
     }
 
-    fn apply(self, view: &mut WebView) -> Result<()> {
-        match self {
+    fn apply(self, view: &mut WebView) {
+        let result = match self {
             Self::Reply { request, outcome } => view.send_page_reply(&request, &outcome),
             Self::Event { event, payload } => view.send_page_event(&event, &payload),
             Self::Navigate(navigation) => view.navigate(&navigation),
+        };
+        if let Err(error) = result {
+            eprintln!("laztty: apply WebView2 page command: {error:#}");
         }
     }
 }
@@ -450,9 +453,7 @@ impl Host {
             return;
         };
         if action.ready(view) {
-            if let Err(error) = action.apply(view) {
-                eprintln!("laztty: apply WebView2 page command: {error:#}");
-            }
+            action.apply(view);
         } else {
             let bytes = action.pending_bytes();
             if current.pending.len() < MAX_PENDING_PAGE_ACTIONS
@@ -482,9 +483,7 @@ impl Host {
             && let Some((bytes, action)) = mount.pending.remove(index)
         {
             mount.pending_bytes -= bytes;
-            if let Err(error) = action.apply(view) {
-                eprintln!("laztty: apply WebView2 page command: {error:#}");
-            }
+            action.apply(view);
         }
         let pane = web.pane.owner;
         let mount = mount.id;

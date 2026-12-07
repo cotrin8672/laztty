@@ -1,3 +1,4 @@
+mod messages;
 mod protocol;
 
 use std::{
@@ -11,7 +12,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, ensure};
 use laztty_core::Modifiers;
 use laztty_render::CompositionOverlay;
-use laztty_surface::{ForwardChord, MAX_EVENT, MountSpec, Navigation, PageOutcome};
+use laztty_surface::{ForwardChord, MountSpec, Navigation, PageOutcome};
 use serde_json::Value;
 use url::{Origin, Url};
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
@@ -21,10 +22,11 @@ use windows::{
         Graphics::Direct2D::Common::D2D_RECT_F,
         System::Com::{COINIT_APARTMENTTHREADED, CoCreateGuid, CoInitializeEx, CoUninitialize},
     },
-    core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR},
+    core::{BOOL, HSTRING, Interface, PCWSTR},
 };
 
 use crate::config::{Action, Shortcut};
+use messages::{read_form_submission, read_string};
 pub(crate) use protocol::{AssetSource, NativePageEvent};
 use protocol::{KeyboardFrames, ProtocolPage};
 
@@ -210,6 +212,23 @@ impl Inbox {
 
     fn post_focus(&self, event: FocusEvent) {
         self.focus_events.borrow_mut().push(event);
+        (self.wake)();
+    }
+
+    fn resolve_shortcut(
+        &self,
+        vk: u16,
+        repeated: bool,
+        modifiers: impl FnOnce() -> Modifiers,
+    ) -> Shortcut {
+        let resolver = self.shortcuts.borrow().clone();
+        resolver.map_or(Shortcut::Pass, |resolve| resolve(vk, modifiers(), repeated))
+    }
+
+    fn post_shortcut(&self, action: Action, repeats: u16, repeated: bool) {
+        self.shortcut_actions
+            .borrow_mut()
+            .push((action, repeats, repeated));
         (self.wake)();
     }
 
@@ -628,9 +647,7 @@ impl WebView {
         let navigation_origin = local_origin.clone();
         let navigation = wv::NavigationStartingEventHandler::create(Box::new(move |_, args| {
             let args = args.ok_or(E_POINTER)?;
-            let mut uri = PWSTR::null();
-            unsafe { args.Uri(&mut uri)? };
-            let uri = wv::CoTaskMemPWSTR::from(uri).to_string();
+            let uri = read_string(|value| unsafe { args.Uri(value) })?;
             if !allows_local_page(&uri, &navigation_origin) {
                 unsafe { args.SetCancel(true)? };
             }
@@ -843,9 +860,7 @@ fn form_submission_handler(
             return Ok(());
         };
         let args = args.ok_or(E_POINTER)?;
-        let mut source = PWSTR::null();
-        unsafe { args.Source(&mut source)? };
-        let source = wv::CoTaskMemPWSTR::from(source).to_string();
+        let source = read_string(|value| unsafe { args.Source(value) })?;
         if allows_local_page(&source, &origin) {
             let submission = read_form_submission(&args);
             if submission.as_ref().is_ok_and(|frame| {
@@ -861,31 +876,6 @@ fn form_submission_handler(
         }
         Ok(())
     }))
-}
-
-fn read_form_submission(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Result<Value> {
-    let mut json = PWSTR::null();
-    let status = unsafe { args.WebMessageAsJson(&mut json) };
-    let json = wv::CoTaskMemPWSTR::from(json);
-    status.context("read WebView2 form submission")?;
-    let raw = json.as_ref();
-    let raw = raw.as_pcwstr();
-    ensure!(!raw.is_null(), "WebView2 form submitted no JSON");
-    decode_form_submission(unsafe { raw.as_wide() })
-}
-
-fn decode_form_submission(wide: &[u16]) -> Result<Value> {
-    // UTF-8 is at least as long as UTF-16 measured in code units.
-    ensure!(
-        wide.len() <= MAX_EVENT,
-        "form JSON exceeds {MAX_EVENT} bytes"
-    );
-    let json = String::from_utf16(wide).context("form JSON contains invalid Unicode")?;
-    ensure!(
-        json.len() <= MAX_EVENT,
-        "form JSON exceeds {MAX_EVENT} bytes"
-    );
-    serde_json::from_str(&json).context("invalid form submission JSON")
 }
 
 fn focus_handler(
@@ -943,6 +933,8 @@ fn read_navigation_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use laztty_surface::MAX_EVENT;
+    use messages::decode_form_submission;
 
     #[test]
     fn form_message_origin_matches_local_navigation() {

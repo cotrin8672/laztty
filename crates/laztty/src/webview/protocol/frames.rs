@@ -5,13 +5,16 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 use url::{Origin, Url};
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
-use windows::core::{HSTRING, IUnknown, Interface, PWSTR};
+use windows::core::{HSTRING, IUnknown, Interface};
 
 use super::{
     Inbox, PRINTABLE_KEY_KIND, ProtocolPage, handle_shortcut_message, keys::PrintableKey,
-    read_string, shortcut_capture,
+    shortcut_capture,
 };
-use crate::webview::allows_local_page;
+use crate::webview::{
+    allows_local_page,
+    messages::{read_json_message, read_string},
+};
 
 const READY_KIND: &str = "laztty.keyboard-ready";
 const READY_CHANNEL: &str = "laztty.keyboard-state";
@@ -153,7 +156,7 @@ impl KeyboardFrames {
         if !scope.allows(&source) {
             return Ok(());
         }
-        let Some(message) = read_key_message(args)? else {
+        let Some((message, _)) = read_json_message(args, MAX_KEY_MESSAGE)? else {
             return Ok(());
         };
         let Some(document) = message.get("document").and_then(Value::as_str) else {
@@ -222,27 +225,6 @@ impl KeyboardFrames {
             let _ = post_to_frame(&frame, &document, channel, payload);
         }
     }
-}
-
-fn read_key_message(
-    args: &ICoreWebView2WebMessageReceivedEventArgs,
-) -> windows::core::Result<Option<Value>> {
-    let mut raw = PWSTR::null();
-    let status = unsafe { args.WebMessageAsJson(&mut raw) };
-    let raw = wv::CoTaskMemPWSTR::from(raw);
-    status?;
-    let reference = raw.as_ref();
-    let wide = reference.as_pcwstr();
-    if wide.is_null() {
-        return Ok(None);
-    }
-    let wide = unsafe { wide.as_wide() };
-    if wide.len() > MAX_KEY_MESSAGE {
-        return Ok(None);
-    }
-    Ok(String::from_utf16(wide)
-        .ok()
-        .and_then(|json| serde_json::from_str(&json).ok()))
 }
 
 fn post_to_frame(

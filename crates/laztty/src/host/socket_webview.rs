@@ -6,7 +6,10 @@ use crate::webview::{AssetSource, WebView};
 use anyhow::Result;
 use laztty_core::TerminalSession;
 use laztty_surface::{CellRect, MountId};
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    rc::Rc,
+};
 
 #[derive(Default)]
 pub(super) struct SocketWebViews {
@@ -34,16 +37,6 @@ impl SocketRegistration {
     }
 }
 
-impl SocketInstance {
-    fn new(handle: Rc<str>, registration: &SocketRegistration) -> Self {
-        Self {
-            pane: PaneWebView::new(registration.pane),
-            handle,
-            mount: None,
-        }
-    }
-}
-
 impl Host {
     pub(super) fn register_socket_webview(
         &mut self,
@@ -59,11 +52,7 @@ impl Host {
             return Err("internal".into());
         }
         let handle: Rc<str> = handle.into();
-        self.register_socket_instance(&instance, registration.pane)?;
-        self.socket_webviews.instances.insert(
-            instance.into(),
-            SocketInstance::new(handle.clone(), &registration),
-        );
+        self.register_socket_instance(instance, registration.pane, handle.clone())?;
         self.socket_webviews
             .registrations
             .insert(handle, registration);
@@ -77,29 +66,31 @@ impl Host {
         handle: &str,
         instance: String,
     ) -> std::result::Result<(), String> {
-        let (handle, registration) = self
+        let handle = self
             .socket_webviews
             .registrations
             .get_key_value(handle)
             .filter(|(_, registration)| registration.owns(pane, owner))
+            .map(|(handle, _)| handle.clone())
             .ok_or("unknown_handle")?;
-        self.register_socket_instance(&instance, pane)?;
-        self.socket_webviews.instances.insert(
-            instance.into(),
-            SocketInstance::new(handle.clone(), registration),
-        );
-        Ok(())
+        self.register_socket_instance(instance, pane, handle)
     }
 
     fn register_socket_instance(
-        &self,
-        instance: &str,
+        &mut self,
+        instance: String,
         pane: PaneId,
+        handle: Rc<str>,
     ) -> std::result::Result<(), String> {
         let session = self.session.session(pane).ok_or("owner_gone")?;
-        if !self.socket_webviews.instances.contains_key(instance)
-            && session.register_webview(instance)
+        if let Entry::Vacant(entry) = self.socket_webviews.instances.entry(instance.into())
+            && session.register_webview(entry.key())
         {
+            entry.insert(SocketInstance {
+                pane: PaneWebView::new(pane),
+                handle,
+                mount: None,
+            });
             Ok(())
         } else if session.exited() {
             Err("owner_gone".into())

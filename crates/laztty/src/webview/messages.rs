@@ -1,0 +1,74 @@
+use anyhow::{Context, Result, ensure};
+use laztty_surface::MAX_EVENT;
+use serde_json::Value;
+use webview2_com::{
+    CoTaskMemPWSTR, Microsoft::Web::WebView2::Win32::ICoreWebView2WebMessageReceivedEventArgs,
+};
+use windows::core::PWSTR;
+
+fn read_com_text<T>(
+    read: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>,
+    decode: impl FnOnce(&CoTaskMemPWSTR<'_>) -> T,
+) -> windows::core::Result<T> {
+    let mut raw = PWSTR::null();
+    let status = read(&mut raw);
+    let text = CoTaskMemPWSTR::from(raw);
+    status?;
+    Ok(decode(&text))
+}
+
+pub(super) fn read_string(
+    read: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>,
+) -> windows::core::Result<String> {
+    read_com_text(read, |text| text.to_string())
+}
+
+fn read_web_message<T>(
+    args: &ICoreWebView2WebMessageReceivedEventArgs,
+    decode: impl FnOnce(Option<&[u16]>) -> T,
+) -> windows::core::Result<T> {
+    read_com_text(
+        |raw| unsafe { args.WebMessageAsJson(raw) },
+        |text| {
+            let text = text.as_ref();
+            let text = text.as_pcwstr();
+            // The COM string remains owned by read_com_text during decoding.
+            decode((!text.is_null()).then(|| unsafe { text.as_wide() }))
+        },
+    )
+}
+
+pub(super) fn read_json_message(
+    args: &ICoreWebView2WebMessageReceivedEventArgs,
+    max_units: usize,
+) -> windows::core::Result<Option<(Value, usize)>> {
+    read_web_message(args, |wide| {
+        let wide = wide.filter(|wide| wide.len() <= max_units)?;
+        let json = String::from_utf16(wide).ok()?;
+        let value = serde_json::from_str(&json).ok()?;
+        Some((value, json.len()))
+    })
+}
+
+pub(super) fn read_form_submission(
+    args: &ICoreWebView2WebMessageReceivedEventArgs,
+) -> Result<Value> {
+    read_web_message(args, |wide| {
+        decode_form_submission(wide.context("WebView2 form submitted no JSON")?)
+    })
+    .context("read WebView2 form submission")?
+}
+
+pub(super) fn decode_form_submission(wide: &[u16]) -> Result<Value> {
+    // UTF-8 is at least as long as UTF-16 measured in code units.
+    ensure!(
+        wide.len() <= MAX_EVENT,
+        "form JSON exceeds {MAX_EVENT} bytes"
+    );
+    let json = String::from_utf16(wide).context("form JSON contains invalid Unicode")?;
+    ensure!(
+        json.len() <= MAX_EVENT,
+        "form JSON exceeds {MAX_EVENT} bytes"
+    );
+    serde_json::from_str(&json).context("invalid form submission JSON")
+}

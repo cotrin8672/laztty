@@ -261,35 +261,11 @@ impl Host {
         }
     }
 
-    pub(super) fn poll_cli_form(&mut self) -> Result<()> {
-        let Some(view) = self
-            .cli_form
-            .as_mut()
-            .and_then(|form| form.pane.view.as_mut())
-        else {
-            return Ok(());
-        };
-        let placement = view.placement();
-        match view.poll() {
-            Ok(events) => {
-                let submission = view.pop_submission();
-                let shortcuts = view.take_shortcuts();
-                if placement != view.placement() {
-                    self.invalidate();
-                }
-                self.update_webview_focus(&WebViewTarget::Form, events);
-                self.run_webview_shortcuts(&WebViewTarget::Form, shortcuts)?;
-                if let Some(result) = submission {
-                    let result = result.map_err(|error| {
-                        eprintln!("laztty: WebView2 form submission: {error:#}");
-                        "The WebView2 form response was invalid or too large".to_owned()
-                    });
-                    self.finish_form(result);
-                }
-            }
-            Err(error) => self.form_failed(error),
-        }
-        Ok(())
+    pub(super) fn submit_cli_form(&mut self, result: Result<Value>) {
+        self.finish_form(result.map_err(|error| {
+            eprintln!("laztty: WebView2 form submission: {error:#}");
+            "The WebView2 form response was invalid or too large".to_owned()
+        }));
     }
 
     pub(super) fn form_failed(&mut self, error: anyhow::Error) {
