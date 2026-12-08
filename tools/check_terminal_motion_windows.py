@@ -24,7 +24,7 @@ from distribution_desktop.window import PrivateWindow, check, input_desktop_name
 
 
 CURSOR = (253, 63, 169)
-DIVIDER = (67, 255, 119)
+DIVIDER = (157, 157, 157)  # Default separator at 66% of the configured foreground.
 RULER = (45, 196, 238)
 BAND = (44, 219, 154)
 COLS, ROWS = 60, 18
@@ -58,7 +58,7 @@ def child(case):
                       + fixture.image(height, row=1, col=0, width=SPAN * width))
         control = fixture.connect_control()
         try:
-            fixture.mount(terminal, control, cols=SPAN - fixture.VIEW_COL)
+            fixture.mount(terminal, control, cols=SPAN - fixture.VIEW_COL, rows=ROWS - 7)
             record_sizes(case, 0)
         finally:
             control.close()
@@ -104,22 +104,19 @@ def run(binary, case, output, report):
     report["system_client_area_animation"] = bool(animations.value)
     if not animations.value:
         raise RuntimeError("Windows animation effects must be enabled to measure moving frames")
-    launch = json.dumps([sys.executable, str(Path(__file__).resolve()), "--child", str(case)])
-    (case / "laztty.ts").write_text(f"""import {{ laztty }} from 'laztty'
-laztty.opt.default_prog = {launch}
-laztty.opt.font = laztty.font('Consolas')
-laztty.opt.font_size = 12
-laztty.opt.initial_cols = {COLS}
-laztty.opt.initial_rows = {ROWS}
-laztty.opt.show_status_line = false
-laztty.opt.start_maximized = false
-laztty.opt.window_background_opacity = 1
-laztty.opt.default_cursor_style = 'SteadyBlock'
-laztty.opt.cursor_blink_rate = 0
-laztty.opt.colors = {{background:'#17283f',foreground:'#efefef',cursor_bg:'#fd3fa9',
-    cursor_border:'#fd3fa9',split:'#43ff77'}}
-laztty.keymap.set('<F9>', laztty.action.SplitPane({{ direction: '{"Left" if mirror else "Right"}' }}))
-laztty.keymap.set('<F10>', laztty.action.SplitPane({{ direction: '{"Up" if mirror else "Down"}' }}))
+    launch = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in [sys.executable, str(Path(__file__).resolve()), "--child", str(case)])
+    (case / "laztty.lua").write_text(f"""local laztty = require 'laztty'
+local config = laztty.config_builder()
+config.default_prog = {{{launch}}}
+config.font = laztty.font('Consolas')
+config.font_size = 12
+config.window_background_opacity = 1
+config.default_cursor_style = 'SteadyBlock'
+config.colors = {{background='#17283f',foreground='#efefef',cursor_bg='#fd3fa9',
+    cursor_border='#fd3fa9'}}
+laztty.keymap.set('<F9>', laztty.action.SplitPane({{ direction='{"Left" if mirror else "Right"}' }}))
+laztty.keymap.set('<F10>', laztty.action.SplitPane({{ direction='{"Up" if mirror else "Down"}' }}))
+return config
 """, encoding="utf-8")
     check(set_thread_dpi(ct.c_void_p(-4)))
     before = input_desktop_name()
@@ -134,6 +131,7 @@ laztty.keymap.set('<F10>', laztty.action.SplitPane({{ direction: '{"Up" if mirro
         window.message(0x0007)  # WM_SETFOCUS
         ruler = window.until(lambda: bounds(window.capture(), RULER), "ConPTY ruler")
         cw, ch = (ruler[2] - ruler[0]) // 2, ruler[3] - ruler[1]
+        window.resize_client(COLS * cw, ROWS * ch)
         report.update(cell_px=[cw, ch], client_px=window.size(), runtime=loaded_runtime(window.pid, binaries))
         check_cursor(window, ruler, cw, ch, output, report)
         check_split(window, port, case, cw, ch, output, report)

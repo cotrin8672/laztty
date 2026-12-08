@@ -43,15 +43,8 @@ def check(host, binary, directory, out):
     if host == "wezterm":
         args = wezterm_start(cls, directory, options=("--config", "default_prog={'nu','--no-history'}"))
     else:
-        profile = (ROOT / "examples/laztty.ts").read_text(encoding="utf-8")
-        config = directory / "test.ts"
-        config.write_text(
-            profile + """
-opt.default_prog = ['nu', '--no-history']
-keymap.set('<F8>', action.ShowLauncher())
-opt.launch_menu = [{ label: 'Command Prompt', args: ['cmd.exe', '/d'] }]
-""", encoding="utf-8",
-        )
+        config = directory / "test.lua"
+        config.write_text("return {default_prog={'nu','--no-history'}, keys={{key='F8',action=require('laztty').action.SpawnTab}}}", encoding="utf-8")
         args = [binary, "--config-file", str(config)]
     previous = user.GetForegroundWindow()
     proc = subprocess.Popen(
@@ -65,11 +58,21 @@ opt.launch_menu = [{ label: 'Command Prompt', args: ['cmd.exe', '/d'] }]
         time.sleep(0.5)
         type_keys(hwnd, "source parent.nu")
 
+        if host == "laztty":
+            chord(hwnd, 0x77)
+            time.sleep(.6)
+            type_keys(hwnd, f"source '{script.as_posix()}'")
+            chord(hwnd, 0x0D)
+            assert Path(wait_file(proof)).resolve() == folder.resolve()
+            type_keys(hwnd, "exit")
+            chord(hwnd, 0x0D)
+            time.sleep(.4)
+            chord(hwnd, 0x0D)
+            assert wait_file(folder / "confirmed", "parent") == "parent"
+            return
+
         def launcher():
-            if host == "wezterm":
-                chord(hwnd, 0x11, 0x10, ord("T"))
-            else:
-                chord(hwnd, 0x77)  # F8 in this fixture's launch-menu configuration.
+            chord(hwnd, 0x11, 0x10, ord("T"))
             time.sleep(0.35)
 
         launcher()
@@ -108,25 +111,6 @@ opt.launch_menu = [{ label: 'Command Prompt', args: ['cmd.exe', '/d'] }]
             flush=True,
         )
         assert location.resolve() == folder.resolve()
-        if host == "laztty":
-            chord(child, 0x77)
-            time.sleep(0.2)
-            type_keys(child, "1")
-            grand, grand_pid = wait_until(
-                lambda: f if (f := find_window(pid, cls)) and f[0] != child else None,
-                10,
-                "configured shell",
-            )
-            owned.append(psutil.Process(grand_pid))
-            activate(grand)
-            time.sleep(0.4)
-            type_keys(grand, "echo ok>menu.txt")
-            chord(grand, 0x0D)
-            assert wait_file(folder / "menu.txt") == "ok"
-            type_keys(grand, "exit")
-            chord(grand, 0x0D)
-            wait_until(lambda: not user.IsWindow(grand), 5, "configured shell closed")
-            activate(child)
         type_keys(child, "exit")
         chord(child, 0x0D)
         wait_until(lambda: not user.IsWindow(child), 6, "new window closed")

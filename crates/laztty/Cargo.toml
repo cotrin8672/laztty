@@ -11,6 +11,8 @@ embed-manifest = "1.5.1"
 loom = "0.7.2"
 
 [target.'cfg(windows)'.dev-dependencies]
+# Runs the JavaScript shipped to WebView2 in protocol tests.
+rquickjs = "0.15"
 tempfile = "3"
 windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell_Common"] }
 
@@ -21,14 +23,12 @@ cap-std = "4"
 clap = { version = "4.6", features = ["derive"] }
 clipboard-win = "5.4.3"
 mime_guess = { version = "2.0", default-features = false }
+mlua = { version = "0.12", features = ["lua54", "vendored", "serde", "error-send"] }
 percent-encoding = "2.3"
 rayon = "1"
-rquickjs = { version = "0.15", features = ["loader"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-swc_common = "28"
-swc_ts_fast_strip = "61"
 notify = { version = "9.0.0", default-features = false }
 unicode-segmentation = "1"
 unicode-width = "0.2"
