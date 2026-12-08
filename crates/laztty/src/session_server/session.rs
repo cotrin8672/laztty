@@ -7,7 +7,7 @@ use crate::{
     config::Direction,
     session_frame::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, WireFrame},
     session_wire::{
-        Command, Input, Launch, PaneFrame, Reply, ScrollAck, Snapshot, TabSummary, WheelScroll,
+        Command, Launch, PaneFrame, Reply, ScrollAck, Snapshot, TabSummary, WheelScroll,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -27,7 +27,6 @@ struct Live {
     last: Location,
     views: BTreeMap<u64, View>,
     size_owner: Option<u64>,
-    revision: u64,
     layout_revision: u64,
 }
 
@@ -47,7 +46,6 @@ impl Session {
                 last,
                 views: BTreeMap::new(),
                 size_owner: None,
-                revision: 1,
                 layout_revision: 1,
             })),
         })
@@ -70,6 +68,8 @@ impl Session {
         let Some(live) = guard.as_mut() else { return };
         if let Some(view) = live.views.remove(&id) {
             view.input.release(&live.mux, &live.views);
+            live.mux
+                .for_each(|terminal| terminal.forget_attachment_viewport(id));
         }
         if live.size_owner == Some(id) {
             live.size_owner = live.views.first_key_value().map(|(&owner, _)| owner);
@@ -155,13 +155,13 @@ impl Live {
         let moved = layout == self.layout_revision
             && self.mux.tab_for_pane(scroll.pane) == Some(view.location.tab)
             && self.mux.session(scroll.pane).is_some_and(|terminal| {
-                terminal.scroll_history_for_frame(scroll.rows, scroll.shift)
+                terminal.scroll_attachment_for_frame(id, scroll.rows, scroll.shift)
             });
         if let Some(serial) = scroll.serial {
             view.scroll_ack = Some(ScrollAck { serial, moved });
         }
         if moved || scroll.serial.is_some() {
-            self.changed();
+            view.changed();
         }
         Ok(())
     }
@@ -203,17 +203,15 @@ impl Live {
                 self.size_owner = Some(id);
             }
             Command::Input { pane, input } => {
-                let focus = matches!(input, Input::Focus(_));
-                input::handle(
+                if input::handle(
                     &self.mux,
                     &mut self.views,
                     id,
                     pane,
                     input,
                     self.geometry.cell_px,
-                )?;
-                if focus {
-                    self.changed();
+                )? {
+                    self.views.get_mut(&id).unwrap().changed();
                 }
             }
             Command::FocusPane(pane) => {
@@ -366,7 +364,9 @@ impl Live {
     }
 
     fn changed(&mut self) {
-        self.revision = self.revision.wrapping_add(1);
+        for view in self.views.values_mut() {
+            view.changed();
+        }
     }
 
     fn layout_changed(&mut self) {
@@ -379,11 +379,11 @@ impl Live {
 
     fn capture(&mut self, id: u64, after: Option<u64>) -> Result<Option<Capture>> {
         let view = self.views.get_mut(&id).context("attachment has ended")?;
-        if after == Some(self.revision) {
+        if after == Some(view.revision) {
             if view.image_deadline.is_none_or(|time| time > Instant::now()) {
                 return Ok(None);
             }
-            self.revision = self.revision.wrapping_add(1);
+            view.changed();
         }
         let tab = self
             .mux
@@ -408,8 +408,8 @@ impl Live {
             .into_iter()
             .map(|placement| {
                 let terminal = self.mux.session(placement.id).unwrap();
-                let (frame, history) =
-                    terminal.frame_with_history(usize::from(placement.rect.w) <= overscan_budget);
+                let (frame, history) = terminal
+                    .frame_for_attachment(id, usize::from(placement.rect.w) <= overscan_budget);
                 if let Some(preceding) = &frame.preceding {
                     overscan_budget = overscan_budget.saturating_sub(preceding.cells.len());
                 }
@@ -426,7 +426,7 @@ impl Live {
             .filter_map(|(_, frame, _)| frame.next_image_frame)
             .min();
         Ok(Some(Capture {
-            revision: self.revision,
+            revision: view.revision,
             layout_revision: self.layout_revision,
             grid: self.geometry.grid,
             active: view.location.pane,
@@ -458,11 +458,7 @@ impl Capture {
             // take a valid snapshot past the wire limits.
             let mut trimmed = false;
             for (_, frame, _) in &mut self.panes {
-                if frame.preceding.take().is_some() {
-                    frame.scroll_fraction = 0.;
-                    frame.command_results.retain(|mark| mark.row >= 0);
-                    trimmed = true;
-                }
+                trimmed |= frame.omit_preceding();
             }
             if trimmed {
                 encode_panes(&self.panes)

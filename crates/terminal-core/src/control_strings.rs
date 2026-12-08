@@ -237,6 +237,7 @@ impl ControlStrings {
                     }
                     if ris {
                         screen.ghostty.reset_search_capture_after_ris();
+                        screen.ghostty.reset_attached_history();
                         screen.kitty_drop.reset_transfer();
                         KittyDrop::discard_unwritten_data(&mut screen.pty_replies);
                     }

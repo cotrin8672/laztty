@@ -19,18 +19,10 @@ impl TerminalSession {
     pub fn frame_with_history(&self, include_preceding: bool) -> (Frame, FrameHistory) {
         let mut screen = self.display_screen();
         let frame = screen.frame_for_display(include_preceding);
-        let history = FrameHistory {
-            rows: screen.ghostty.history_rows(),
-            screen_revision: screen
-                .ghostty
-                .hold_deadline()
-                .is_none()
-                .then_some(screen.revision),
-        };
-        (frame, history)
+        (frame, screen.frame_history())
     }
 
-    fn display_screen(&self) -> MutexGuard<'_, Screen> {
+    pub(crate) fn display_screen(&self) -> MutexGuard<'_, Screen> {
         self.acknowledge_redraw();
         self.shared.screen.lock().unwrap()
     }
@@ -113,6 +105,18 @@ pub struct CommandResultMark {
     /// Display row, with -1 for the preceding overscan row when present.
     pub row: i32,
     pub exit_code: i32,
+}
+
+impl Frame {
+    /// Remove the partial history row when there is no room to display it.
+    pub fn omit_preceding(&mut self) -> bool {
+        let removed = self.preceding.take().is_some();
+        self.scroll_fraction = 0.;
+        self.command_results.retain(|mark| mark.row >= 0);
+        self.webviews
+            .retain(|view| view.row + i32::from(view.rows) > 0);
+        removed
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -354,6 +358,17 @@ impl ConfiguredColors {
 }
 
 impl Screen {
+    pub(crate) fn frame_history(&self) -> FrameHistory {
+        FrameHistory {
+            rows: self.ghostty.history_rows(),
+            screen_revision: self
+                .ghostty
+                .hold_deadline()
+                .is_none()
+                .then_some(self.revision),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn frame(&self) -> Frame {
         self.frame_with_overscan(false)

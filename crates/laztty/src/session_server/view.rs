@@ -24,6 +24,7 @@ pub(super) struct View {
     pub input: InputState,
     pub image_deadline: Option<Instant>,
     pub scroll_ack: Option<ScrollAck>,
+    pub revision: u64,
     chosen: BTreeMap<TabId, PaneId>,
 }
 
@@ -35,8 +36,13 @@ impl View {
             input: InputState::default(),
             image_deadline: None,
             scroll_ack: None,
+            revision: 1,
             chosen: BTreeMap::from([(location.tab, location.pane)]),
         }
+    }
+
+    pub fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn select(&mut self, mux: &Multiplexer) {

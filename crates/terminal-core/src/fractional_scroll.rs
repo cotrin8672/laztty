@@ -29,12 +29,11 @@ impl TerminalSession {
     /// Apply a wheel step against the current modes, which may differ from
     /// the most recently displayed frame in an attached GUI.
     pub fn scroll_history_for_frame(&self, rows: f64, shift: bool) -> bool {
-        let mut screen = self.shared.screen.lock().unwrap();
-        let modes = screen.ghostty.modes();
-        if modes.alternate_screen || (modes.mouse_reporting && !shift) {
-            return false;
-        }
-        screen.scroll_precise(rows)
+        self.shared
+            .screen
+            .lock()
+            .unwrap()
+            .scroll_history(rows, shift)
     }
 
     pub fn scroll_fraction(&self) -> f64 {
@@ -43,6 +42,23 @@ impl TerminalSession {
 }
 
 impl Screen {
+    pub(crate) fn scroll_history(&mut self, rows: f64, shift: bool) -> bool {
+        let modes = self.ghostty.modes();
+        if modes.alternate_screen || (modes.mouse_reporting && !shift) {
+            return false;
+        }
+        self.scroll_precise(rows)
+    }
+
+    pub(crate) fn set_scroll(&mut self, action: Scroll) -> bool {
+        let fraction = std::mem::take(&mut self.scroll_fraction);
+        let old = self.ghostty.scroll_offset();
+        if !matches!(action, Scroll::Bottom) || old != 0 {
+            self.ghostty.scroll(action);
+        }
+        fraction != 0.0 || self.ghostty.scroll_offset() != old
+    }
+
     fn scroll_precise(&mut self, rows: f64) -> bool {
         if !rows.is_finite() || rows == 0. {
             return false;
@@ -148,7 +164,7 @@ mod tests {
                 }),
                 pending: Default::default(),
                 output_interval_ns: Default::default(),
-                user_input: Default::default(),
+                input_revision: Default::default(),
                 ended: Default::default(),
             }),
             master: Default::default(),

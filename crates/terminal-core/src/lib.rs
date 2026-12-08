@@ -42,7 +42,7 @@ pub use webview_placement::{WebviewChange, WebviewPlacement, WebviewState};
 use anyhow::{Context, Result, anyhow, ensure};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{ErrorKind, Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -73,6 +73,7 @@ impl Size {
 pub(crate) enum Scroll {
     Delta(i32),
     Prompts(i16),
+    Row(usize),
     #[cfg(test)]
     Top,
     Bottom,
@@ -124,6 +125,7 @@ impl Screen {
     fn observe_render_hold(&mut self) {
         let frame = if self.ghostty.needs_hold_frame() {
             self.collect_native_events();
+            self.capture_attached_hold_frames();
             self.ghostty.frame_with_overscan(self, true)
         } else {
             None
@@ -196,7 +198,7 @@ struct Shared {
     notify: Box<dyn Fn(TerminalEvent) + Send + Sync>,
     pending: AtomicBool,
     output_interval_ns: AtomicU32,
-    user_input: AtomicBool,
+    input_revision: AtomicU64,
     ended: AtomicBool,
 }
 impl Shared {
@@ -411,7 +413,7 @@ impl TerminalSession {
             notify: Box::new(hooks.notify),
             pending: AtomicBool::new(false),
             output_interval_ns: AtomicU32::new(0),
-            user_input: AtomicBool::new(false),
+            input_revision: AtomicU64::new(0),
             ended: AtomicBool::new(false),
         });
         let (writer, writes) = mpsc::channel::<Vec<u8>>();
@@ -541,7 +543,7 @@ impl TerminalSession {
             return Ok(());
         }
         self.scroll_to_bottom();
-        self.shared.user_input.store(true, Ordering::Release);
+        self.shared.input_revision.fetch_add(1, Ordering::Release);
         self.queue_input(bytes)
     }
 
@@ -770,14 +772,7 @@ impl TerminalSession {
         self.shared.dirty();
     }
     fn set_scroll(&self, action: Scroll) {
-        let mut screen = self.shared.screen.lock().unwrap();
-        let fraction = std::mem::take(&mut screen.scroll_fraction);
-        let old = screen.ghostty.scroll_offset();
-        if !matches!(action, Scroll::Bottom) || old != 0 {
-            screen.ghostty.scroll(action);
-        }
-        let changed = fraction != 0.0 || screen.ghostty.scroll_offset() != old;
-        drop(screen);
+        let changed = self.shared.screen.lock().unwrap().set_scroll(action);
         if changed {
             self.shared.dirty();
         }
@@ -811,6 +806,7 @@ fn parse_output(
     let mut controls = control_strings::ControlStrings::default();
     let mut next_notify = Instant::now();
     let mut interactive_until = next_notify;
+    let mut input_revision = 0;
     let mut dirty = false;
     let mut native_hold = None;
     loop {
@@ -857,7 +853,9 @@ fn parse_output(
         let now = Instant::now();
         let interval =
             Duration::from_nanos(u64::from(shared.output_interval_ns.load(Ordering::Relaxed)));
-        if shared.user_input.swap(false, Ordering::AcqRel) {
+        let recent_input = shared.input_revision.load(Ordering::Acquire);
+        if recent_input != input_revision {
+            input_revision = recent_input;
             interactive_until = now + interval;
         }
         if dirty && (now >= next_notify || now < interactive_until) {
@@ -911,7 +909,7 @@ mod tests {
             }),
             pending: AtomicBool::new(false),
             output_interval_ns: AtomicU32::new(16_666_667),
-            user_input: AtomicBool::new(false),
+            input_revision: AtomicU64::new(0),
             ended: AtomicBool::new(false),
         });
         let state = shared.clone();

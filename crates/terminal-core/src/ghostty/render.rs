@@ -182,9 +182,7 @@ impl Terminal {
         if let Some(held) = &self.hold {
             let mut frame = held.frame.clone()?;
             if !include_preceding {
-                frame.preceding = None;
-                frame.scroll_fraction = 0.0;
-                frame.command_results.retain(|mark| mark.row >= 0);
+                frame.omit_preceding();
             }
             frame.webviews = self.placements_with_overscan(frame.preceding.is_some());
             return Some(frame);

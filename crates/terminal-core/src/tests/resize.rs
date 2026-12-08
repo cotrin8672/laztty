@@ -12,7 +12,7 @@ fn resize_keeps_the_grid_while_a_closed_pty_drains() {
             notify: Box::new(|_| panic!("skipped resize produced a redraw")),
             pending: Default::default(),
             output_interval_ns: Default::default(),
-            user_input: Default::default(),
+            input_revision: Default::default(),
             ended: Default::default(),
         }),
         master: Default::default(),

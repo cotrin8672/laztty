@@ -186,6 +186,10 @@ impl NativeTerminal {
             #[cfg(test)]
             Scroll::Top => vt::TerminalScrollViewportTag::TOP,
             Scroll::Bottom => vt::TerminalScrollViewportTag::BOTTOM,
+            Scroll::Row(row) => {
+                viewport.value.row = row;
+                vt::TerminalScrollViewportTag::ROW
+            }
             Scroll::Prompts(prompts) => {
                 viewport.value.delta_prompt = isize::from(prompts);
                 vt::TerminalScrollViewportTag::DELTA_PROMPT
