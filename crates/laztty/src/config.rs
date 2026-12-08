@@ -9,6 +9,7 @@ use std::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
 mod lua;
+pub(crate) use lua::UserVarHandlers;
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -38,6 +39,8 @@ pub struct Config {
     pub initial_rows: Option<u16>,
     pub default_cursor_style: CursorStyle,
     pub cursor_blink_rate: Option<u32>,
+    #[serde(skip)]
+    pub(crate) user_var_handlers: UserVarHandlers,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

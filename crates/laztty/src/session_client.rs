@@ -1,6 +1,8 @@
 use crate::{
     session_pipe,
-    session_wire::{self as wire, Command, Reply, Request, Snapshot, WheelScroll},
+    session_wire::{
+        self as wire, Command, Reply, Request, Snapshot, USER_VAR_QUEUE_CAPACITY, WheelScroll,
+    },
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -14,7 +16,7 @@ use std::{
 pub struct SessionClient(File);
 
 enum QueuedInput {
-    Command(Option<u64>, Command),
+    Command(Request),
     Scroll(u64, WheelScroll),
 }
 
@@ -64,7 +66,7 @@ impl SessionClient {
 
     pub fn start(mut self, wake: impl Fn() + Send + 'static) -> Result<WindowConnection> {
         let (commands, receiver) = mpsc::sync_channel(256);
-        let latest = Arc::new(Mutex::new(None));
+        let latest = Arc::new(Mutex::new(None::<Result<Snapshot>>));
         let notice = Arc::new(Mutex::new(None));
         let copied = Arc::new(Mutex::new(None));
         let clipboard = copied.clone();
@@ -73,8 +75,22 @@ impl SessionClient {
         thread::Builder::new()
             .name("session client".into())
             .spawn(move || {
-                let mut publish = |update| {
-                    *slot.lock().unwrap() = Some(update);
+                let mut publish = |mut update: Result<Snapshot>| {
+                    let mut slot = slot.lock().unwrap();
+                    if let (Some(Ok(previous)), Ok(next)) = (&mut *slot, &mut update)
+                        && !previous.user_var_events.is_empty()
+                    {
+                        // Display frames supersede each other. Keep OSC occurrences in order.
+                        let mut events = std::mem::take(&mut previous.user_var_events);
+                        let new = std::mem::take(&mut next.user_var_events);
+                        events.extend(
+                            new.into_iter()
+                                .take(USER_VAR_QUEUE_CAPACITY.saturating_sub(events.len())),
+                        );
+                        next.user_var_events = events;
+                    }
+                    *slot = Some(update);
+                    drop(slot);
                     wake();
                 };
                 if let Err(error) = self.pump(
@@ -128,6 +144,7 @@ impl SessionClient {
                         labels: Vec::new(),
                         panes: Vec::new(),
                         scroll_ack: None,
+                        user_var_events: Vec::new(),
                     }));
                     return Ok(());
                 }
@@ -147,9 +164,17 @@ impl SessionClient {
                         };
                         break;
                     }
-                    Ok(QueuedInput::Command(layout, command)) => {
-                        let copying = matches!(command, Command::CopyOutput { .. });
-                        match self.exchange(Request::Command { layout, command })? {
+                    Ok(QueuedInput::Command(request)) => {
+                        let copying = matches!(
+                            &request,
+                            Request::Command {
+                                command: Command::CopyOutput { .. },
+                                ..
+                            }
+                        );
+                        let refresh = matches!(&request, Request::PaneCommand { .. });
+                        match self.exchange(request)? {
+                            Reply::Ok if refresh => break,
                             Reply::Ok => {}
                             Reply::CopiedOutput(text) if copying => copied(text),
                             Reply::Error(message) => notice(message),
@@ -196,7 +221,14 @@ impl WindowConnection {
         } else {
             None
         };
-        self.try_send(QueuedInput::Command(layout, command))
+        self.try_send(QueuedInput::Command(Request::Command { layout, command }))
+    }
+
+    pub fn send_from_pane(&self, pane_id: u64, command: Command) -> Result<()> {
+        self.try_send(QueuedInput::Command(Request::PaneCommand {
+            pane_id,
+            command,
+        }))
     }
 
     pub fn scroll(&self, scroll: WheelScroll) -> Result<()> {

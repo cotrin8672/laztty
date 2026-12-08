@@ -1,6 +1,6 @@
 # エディター補完
 
-LuaLS 向けの型定義を読み込むと、`config.` に続く設定項目、アクション名、カーソル形状をエディターから引けます。
+LuaLS 向けの型定義を読み込むと、`config.` に続く設定項目、アクション名、カーソル形状をエディターから引けます。`laztty.on_user_var_set` のコールバック引数も `laztty.UserVarEvent` として補完されます。[使い方](keys.md#user-var-actions)
 
 1. [型定義 laztty.lua](../types/laztty.lua) （配布 ZIP では `types/laztty.lua`）を設定フォルダー内の `types/laztty.lua` に置きます。自分が編集する設定ファイルはフォルダー直下の `laztty.lua` です。
 2. 同じ設定フォルダーの直下に次の `.luarc.json` を置きます。

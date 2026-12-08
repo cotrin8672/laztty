@@ -12,9 +12,25 @@ use std::{collections::BTreeMap, path::PathBuf};
 pub use terminal::TabInfo;
 
 pub type PaneId = u64;
+pub const FIRST_PANE_ID: PaneId = 0;
+
+/// A pane identifier claimed before starting its child process.
+pub struct PaneReservation(PaneId);
+
+impl PaneReservation {
+    pub fn id(&self) -> PaneId {
+        self.0
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TabId(u64);
+
+impl TabId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PanePlacement {
@@ -81,7 +97,7 @@ impl<S> Multiplexer<S> {
             panes: BTreeMap::new(),
             tabs: Vec::new(),
             active_tab: 0,
-            next_pane_id: 0,
+            next_pane_id: FIRST_PANE_ID,
             next_tab_id: 0,
             size,
         };
@@ -89,9 +105,22 @@ impl<S> Multiplexer<S> {
         result
     }
 
-    fn insert(&mut self, session: S, directory: PathBuf, program: String) -> PaneId {
-        let id = self.next_pane_id;
+    pub fn reserve_pane(&mut self) -> PaneReservation {
+        let pane = PaneReservation(self.next_pane_id);
         self.next_pane_id += 1;
+        pane
+    }
+
+    pub fn place_pane(
+        &mut self,
+        pane: PaneReservation,
+        session: S,
+        directory: PathBuf,
+        program: String,
+        split: Option<Direction>,
+    ) -> PaneId {
+        let id = pane.id();
+        assert!(id < self.next_pane_id && !self.panes.contains_key(&id));
         self.panes.insert(
             id,
             Pane {
@@ -101,11 +130,30 @@ impl<S> Multiplexer<S> {
                 program,
             },
         );
+        if let Some(direction) = split {
+            let tab = &mut self.tabs[self.active_tab];
+            tab.layout.split_leaf(tab.active, id, direction, 0.5);
+            tab.active = id;
+        } else {
+            let tab_id = TabId(self.next_tab_id);
+            self.next_tab_id += 1;
+            self.tabs.push(Tab {
+                id: tab_id,
+                layout: LayoutNode::leaf(id),
+                active: id,
+            });
+            self.active_tab = self.tabs.len() - 1;
+        }
+        self.layout(self.size);
         id
     }
 
     pub fn active_id(&self) -> PaneId {
         self.tabs[self.active_tab].active
+    }
+
+    pub fn next_pane_id(&self) -> PaneId {
+        self.next_pane_id
     }
 
     pub fn active_tab(&self) -> usize {
@@ -194,17 +242,8 @@ impl<S> Multiplexer<S> {
     }
 
     pub fn add_tab(&mut self, session: S, directory: PathBuf, program: String) -> PaneId {
-        let id = self.insert(session, directory, program);
-        let tab_id = TabId(self.next_tab_id);
-        self.next_tab_id += 1;
-        self.tabs.push(Tab {
-            id: tab_id,
-            layout: LayoutNode::leaf(id),
-            active: id,
-        });
-        self.active_tab = self.tabs.len() - 1;
-        self.layout(self.size);
-        id
+        let pane = self.reserve_pane();
+        self.place_pane(pane, session, directory, program, None)
     }
 
     pub fn split_size(&self, direction: Direction) -> Option<(u16, u16)> {
@@ -226,12 +265,8 @@ impl<S> Multiplexer<S> {
     }
 
     pub fn split(&mut self, session: S, directory: PathBuf, program: String, direction: Direction) {
-        let origin = self.active_id();
-        let id = self.insert(session, directory, program);
-        let tab = &mut self.tabs[self.active_tab];
-        tab.layout.split_leaf(origin, id, direction, 0.5);
-        tab.active = id;
-        self.layout(self.size);
+        let pane = self.reserve_pane();
+        self.place_pane(pane, session, directory, program, Some(direction));
     }
 
     pub fn neighbor(&self, direction: Direction) -> Option<PaneId> {
@@ -243,11 +278,12 @@ impl<S> Multiplexer<S> {
     }
 
     pub fn adjust(&mut self, id: PaneId, direction: Direction, cells: i32) -> bool {
-        self.resize_divider(id, direction, cells, false)
+        self.resize_divider(id, direction, cells, false).is_some()
     }
 
     pub fn adjust_active_split(&mut self, direction: Direction, cells: i32) -> bool {
         self.resize_divider(self.active_id(), direction, cells, true)
+            .is_some()
     }
 
     fn resize_divider(
@@ -256,14 +292,11 @@ impl<S> Multiplexer<S> {
         direction: Direction,
         cells: i32,
         nearest_axis: bool,
-    ) -> bool {
+    ) -> Option<LayoutNode<PaneId>> {
         let tab = &mut self.tabs[self.active_tab];
         let bounds = Rect::sized(self.size.0, self.size.1);
-        let Some((direction, delta)) =
-            divider_delta(&tab.layout, id, direction, bounds, cells, nearest_axis)
-        else {
-            return false;
-        };
+        let (direction, delta) =
+            divider_delta(&tab.layout, id, direction, bounds, cells, nearest_axis)?;
         let before = tab.layout.clone();
         let changed = tab.layout.resize_leaf(id, direction, delta);
         if placements(&tab.layout, self.size)
@@ -271,10 +304,10 @@ impl<S> Multiplexer<S> {
             .any(|pane| pane.rect.w < 2 || pane.rect.h < 1)
         {
             tab.layout = before;
-            return false;
+            return None;
         }
         self.layout(self.size);
-        changed
+        changed.then_some(before)
     }
 
     pub fn close_pane(&mut self, id: PaneId) -> EndOutcome<S> {

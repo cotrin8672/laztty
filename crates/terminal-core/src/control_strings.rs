@@ -22,6 +22,7 @@ pub(crate) struct ControlStrings {
     status_waiting_for_st: Vec<Vec<u8>>,
     clipboard_waiting_for_st: Option<ClipboardCommand>,
     user_var_waiting_for_st: Option<(String, String)>,
+    user_var_events: Vec<(String, String)>,
     drop_waiting_for_st: Option<DropRequest>,
     program_status_waiting_for_st: Option<DeferredStatus>,
 }
@@ -178,7 +179,7 @@ impl ControlStrings {
             if let Some((name, value)) = self.user_var_waiting_for_st.take()
                 && data[0] == b'\\'
             {
-                crate::UserVars::update(&mut screen.user_vars, name, value);
+                self.record_user_var(screen, name, value);
             }
             if let Some(request) = self.drop_waiting_for_st.take()
                 && data[0] == b'\\'
@@ -265,7 +266,7 @@ impl ControlStrings {
                 Some(Boundary::UserVar(name, value)) => {
                     screen.ghostty.write(chunk);
                     match chunk.last() {
-                        Some(7) => crate::UserVars::update(&mut screen.user_vars, name, value),
+                        Some(7) => self.record_user_var(screen, name, value),
                         Some(0x1b) => self.user_var_waiting_for_st = Some((name, value)),
                         _ => {}
                     }
@@ -313,6 +314,15 @@ impl ControlStrings {
             data = rest;
         }
         changed
+    }
+
+    fn record_user_var(&mut self, screen: &mut Screen, name: String, value: String) {
+        crate::UserVars::update(&mut screen.user_vars, &name, &value);
+        self.user_var_events.push((name, value));
+    }
+
+    pub(crate) fn drain_user_var_events(&mut self) -> impl Iterator<Item = (String, String)> + '_ {
+        self.user_var_events.drain(..)
     }
 
     fn defer_program_status(&mut self, screen: &mut Screen, chunk: &[u8]) {
@@ -513,13 +523,19 @@ mod tests {
             controls.advance(&mut screen, std::slice::from_ref(byte));
         }
         assert!(screen.user_vars.is_empty());
+        assert_eq!(controls.drain_user_var_events().next(), None);
         controls.advance(&mut screen, b"\\");
         assert_eq!(screen.user_vars.iter().next().unwrap().1, "日本");
         controls.advance(&mut screen, b"\x1b]1337;SetUserVar=key=YQ==\x1bX");
         controls.advance(&mut screen, b"\x1b]1337;SetUserVar=key=!!!\x07");
         assert_eq!(screen.user_vars.iter().next().unwrap().1, "日本");
+        controls.advance(&mut screen, b"\x1b]1337;SetUserVar=key=5pel5pys\x07");
         controls.advance(&mut screen, b"\x1b]1337;SetUserVar=key=\x07");
         assert_eq!(screen.user_vars.iter().next().unwrap().1, "");
+        assert_eq!(
+            controls.drain_user_var_events().collect::<Vec<_>>(),
+            ["日本", "日本", ""].map(|value| ("key".to_owned(), value.to_owned()))
+        );
     }
 
     #[test]

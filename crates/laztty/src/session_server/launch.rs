@@ -1,14 +1,16 @@
 use super::Wake;
 use crate::{
     session_frame::MAX_FRAME_CELLS,
-    session_wire::{Launch, LaunchStyle},
+    session_wire::{Launch, LaunchStyle, USER_VAR_QUEUE_CAPACITY, UserVarEvent},
 };
 use anyhow::{Context, Result, ensure};
 use laztty_core::{ColorOutput, TerminalEvent, TerminalHooks, TerminalSession};
+use laztty_session::PaneId;
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::mpsc,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,12 +50,21 @@ pub(super) struct SpawnContext {
     color: ColorOutput,
     style: Option<LaunchStyle>,
     pub default_command: Vec<String>,
+    pub directory: PathBuf,
+    user_var_input: mpsc::SyncSender<UserVarEvent>,
+    pub user_vars: mpsc::Receiver<UserVarEvent>,
 }
 
 impl SpawnContext {
-    pub fn new(wake: Wake, launch: Launch) -> Result<(Self, Vec<String>, PathBuf, Geometry)> {
+    pub fn new(wake: Wake, id: &str, launch: Launch) -> Result<(Self, Vec<String>, Geometry)> {
         let geometry = Geometry::new(launch.grid, launch.cell_px)?;
-        let env = environment(launch.env)?;
+        let mut env = environment(launch.env)?;
+        env.push(("LAZTTY_SESSION".into(), wake.key().name.to_string()));
+        env.push(("LAZTTY_SESSION_ID".into(), id.into()));
+        if let Some(executable) = std::env::current_exe()?.to_str() {
+            env.push(("LAZTTY_EXE".into(), executable.into()));
+        }
+        let (user_var_input, user_vars) = mpsc::sync_channel(USER_VAR_QUEUE_CAPACITY);
         Ok((
             Self {
                 wake,
@@ -61,15 +72,18 @@ impl SpawnContext {
                 color: launch.color,
                 style: launch.style,
                 default_command: launch.default_command,
+                directory: PathBuf::from(launch.cwd),
+                user_var_input,
+                user_vars,
             },
             launch.argv,
-            PathBuf::from(launch.cwd),
             geometry,
         ))
     }
 
     pub fn start(
         &self,
+        pane: PaneId,
         argv: Vec<String>,
         cwd: &Path,
         geometry: Geometry,
@@ -86,18 +100,32 @@ impl SpawnContext {
             "invalid command argument"
         );
         let wake = self.wake.clone();
+        let user_vars = self.user_var_input.clone();
+        let mut env = self.env.clone();
+        env.push(("LAZTTY_PANE_ID".into(), pane.to_string()));
         let terminal = TerminalSession::spawn_from_launcher(
             argv,
             geometry.grid,
             geometry.cell_px,
             self.color,
             cwd,
-            &self.env,
+            &env,
             TerminalHooks {
-                notify: move |event| {
-                    if matches!(event, TerminalEvent::Output) {
-                        wake.ready();
+                notify: move |event| match event {
+                    TerminalEvent::Output => wake.ready(),
+                    TerminalEvent::UserVarSet { name, value } => {
+                        if user_vars
+                            .try_send(UserVarEvent {
+                                pane_id: pane,
+                                name,
+                                value,
+                            })
+                            .is_ok()
+                        {
+                            wake.ready();
+                        }
                     }
+                    _ => {}
                 },
                 clipboard: None,
             },
@@ -127,7 +155,16 @@ fn environment(caller: Vec<(String, String)>) -> Result<Vec<(String, String)>> {
         result.insert(key.to_ascii_uppercase(), (key, value));
     }
     // Inherited Surface credentials belong to the originating pane.
-    for key in [PIPE_ENV, TOKEN_ENV, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV] {
+    for key in [
+        PIPE_ENV,
+        TOKEN_ENV,
+        ORZMA_SOCK_ENV,
+        ORZMA_TOKEN_ENV,
+        "LAZTTY_EXE",
+        "LAZTTY_SESSION",
+        "LAZTTY_SESSION_ID",
+        "LAZTTY_PANE_ID",
+    ] {
         result.remove(&key.to_ascii_uppercase());
     }
     Ok(result.into_values().collect())

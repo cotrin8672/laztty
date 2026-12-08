@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["psutil"]
 # ///
-"""Exercise the Windows session wire against a private bundled server and real ConPTY children."""
+"""Exercise the Windows session wire and CLI with a private server and real ConPTY children."""
 
 from __future__ import annotations
 
@@ -280,6 +280,10 @@ def fixture(label: str, folder: Path):
     print(f"WREADY {label} {pid} !", flush=True)
     for line in sys.stdin:
         parts = line.strip().split()
+        if parts == ["repeat-user-var"]:
+            sequence = "\x1b]1337;SetUserVar=repeat=c2FtZQ==\x07"
+            print(sequence * 2 + "WOSC READY !", flush=True)
+            continue
         if len(parts) != 4 or parts[0] != "measure":
             continue
         _, mark, cols, rows = parts
@@ -401,6 +405,137 @@ def resize(wire, grid):
     wire.command({"Resize": {"grid": grid, "cell_px": CELL_PX}})
 
 
+def check_control_cli(binary, working, submit, admin):
+    name = "mux-cli"
+    caller_cwd = working / "cli invocation"
+    caller_cwd.mkdir()
+
+    def cli(*args):
+        return subprocess.run(
+            [binary, "session", *args], cwd=caller_cwd, stdin=subprocess.DEVNULL,
+            capture_output=True, encoding="utf-8", timeout=TIMEOUT,
+        )
+
+    def cli_json(*args):
+        result = cli(*args)
+        assert result.returncode == 0, (args, result.returncode, result.stdout, result.stderr)
+        return json.loads(result.stdout)
+
+    first = submit({"Create": {"name": name, "launch": launch(working, "CLI")}})
+    second = submit({"Attach": {"name": name}})
+    a, _ = ready(first, "CLI")
+    initial, = cli_json("panes", name)
+    assert initial["pane_id"] == a and initial["rect"] == [0, 0, *START_GRID], initial
+    assert Path(initial["cwd"]).samefile(working), initial
+    assert Path(initial["program"]).samefile(sys._base_executable), initial
+
+    split_cwd = caller_cwd / "pane 日本語"
+    split_cwd.mkdir()
+    split = cli_json("split", name, "--pane-id", str(a), "--right", "--cwd", split_cwd.name,
+                     "--", *fixture_argv("CLI-split", working))
+    b, _ = ready(first, "CLI-split")
+    assert split == {"result": "created", "tab_id": initial["tab_id"], "pane_id": b} and a != b, split
+    tab = cli_json("new-tab", name, "--", *fixture_argv("CLI-tab", working))
+    assert tab["result"] == "created" and tab["tab_id"] != initial["tab_id"], tab
+    for attached in (first, second):
+        require_focus(attached, a)
+        assert attached.last["tab"] == 0 and attached.last["tabs"] == 2, snapshot_summary(attached.last)
+
+    missing = (1 << 64) - 1
+    rejected = cli("split", name, "--pane-id", str(missing), "--left")
+    assert rejected.returncode != 0 and not rejected.stdout, rejected
+    assert f"pane {missing}" in rejected.stderr, rejected
+
+    panes = cli_json("panes", name)
+    by_id = {pane["pane_id"]: pane for pane in panes}
+    assert len(panes) == 3 and by_id.keys() == {a, b, tab["pane_id"]}, panes
+    assert Path(by_id[b]["cwd"]).samefile(split_cwd), by_id[b]
+    assert by_id[b]["rect"][0] > by_id[a]["rect"][0], panes
+    assert by_id[tab["pane_id"]]["tab_id"] == tab["tab_id"], panes
+
+    stale = subprocess.run(
+        [binary, "session", "control", name, "--stdio", "--session-id", "stale"],
+        cwd=working, input='{"op":"panes"}\n', capture_output=True, encoding="utf-8", timeout=TIMEOUT,
+    )
+    assert stale.returncode == 0 and "has been replaced" in json.loads(stale.stdout)["error"], stale
+    first.command({"Input": {"pane": a, "input": {"Focus": True}}})
+
+    # The snapshot carries occurrences separately from the last value in the frame.
+    first.command({"Input": {"pane": a, "input": {"Text": "repeat-user-var"}}})
+    modifiers = {"shift": False, "alt": False, "ctrl": False}
+    first.command({"Input": {"pane": a, "input": {"Key": ["Enter", modifiers]}}})
+    events = []
+
+    def collected(snapshot):
+        events.extend(snapshot.get("user_var_events", []))
+        return len(events) >= 2 and any("WOSC READY !" in line for item in snapshot["panes"]
+                                          if item["id"] == a for line in frame_lines(item))
+
+    snapshot_until(first, collected, "both identical OSC occurrences")
+    assert events == [{"pane_id": a, "name": "repeat", "value": "same"}] * 2, events
+    assert not first.snapshot().get("user_var_events"), "poll must not replay consumed events"
+    assert not second.snapshot().get("user_var_events"), "OSC must target the focused attachment"
+    denied_source = {"PaneCommand": {"pane_id": a, "command": {"FocusDirection": "Right"}}}
+    second.ok(denied_source)
+    require_focus(second, a)
+
+    with ThreadPoolExecutor(max_workers=1) as reader, subprocess.Popen(
+        [binary, "session", "control", name, "--stdio"], cwd=working,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+    ) as bridge:
+        def exchange(operation):
+            bridge.stdin.write(json.dumps(operation) + "\n")
+            bridge.stdin.flush()
+            try:
+                line = reader.submit(bridge.stdout.readline).result(TIMEOUT)
+            except TimeoutError as error:
+                raise TimeoutError(f"stdio reply for {operation!r}") from error
+            assert line.endswith("\n"), (operation, line, bridge.poll())
+            return json.loads(line)
+
+        try:
+            assert exchange({"op": "panes"}) == {"result": "panes", "panes": panes}
+            error = exchange({"op": "focus", "pane_id": missing, "direction": "Right"})
+            assert f"pane {missing}" in error.get("error", ""), error
+            assert exchange({"op": "focus", "pane_id": a, "direction": "Right"}) == {
+                "result": "focused", "moved": True,
+            }
+            require_focus(first, b)
+            require_focus(second, a)
+            assert exchange({"op": "focus", "pane_id": b, "direction": "Right"}) == {
+                "result": "focused", "moved": False,
+            }
+            assert exchange({"op": "resize", "pane_id": a, "direction": "Right", "cells": 3}) == {
+                "result": "resized", "resized": True,
+            }
+            require_focus(first, b)
+            require_focus(second, a)
+            before = by_id[b]["rect"][0]
+            after = next(pane["rect"][0] for pane in first.last["panes"] if pane["id"] == b)
+            assert after == before + 3, (before, after)
+
+            first.close()
+            second.close()
+            detached = exchange({"op": "new-tab", "argv": fixture_argv("CLI-detached", working)})
+            assert detached["result"] == "created" and detached["tab_id"] not in {
+                initial["tab_id"], tab["tab_id"],
+            }, detached
+            assert {pane["pane_id"] for pane in exchange({"op": "panes"})["panes"]} == {
+                a, b, tab["pane_id"], detached["pane_id"],
+            }
+            bridge.stdin.close()
+            assert bridge.wait(TIMEOUT) == 0, bridge.stderr.read()
+            assert not bridge.stdout.read(), "extra reply on EOF"
+        finally:
+            if bridge.poll() is None:
+                bridge.kill()
+            bridge.wait(TIMEOUT)
+
+    admin.ok({"Close": {"name": name}})
+    return {"split": split, "new_tab": tab, "detached_tab": detached,
+            "divider": [before, after], "stdio_pid": bridge.pid}
+
+
 def run_checks(binary: Path, working: Path, report: dict):
     from webview_test_artifacts import fingerprint_bundle, verify_loaded_bundle
 
@@ -491,7 +626,9 @@ def run_checks(binary: Path, working: Path, report: dict):
                 assert dict(pane["frame"].get("user_vars", [])) == {"fixture": "A"}, snapshot_summary(snap)
                 row = frame_lines(pane).index("semantic-output")
                 reply = client.exchange({"Command": {"layout": snap["layout_revision"],
-                    "command": {"CopyOutput": {"pane": a, "col": 2, "row": row}}}})
+                    "command": {"CopyOutput": {"pane": a, "col": 2, "row": row,
+                        "scroll_offset": pane["frame"]["scroll_offset"],
+                        "screen_revision": pane["screen_revision"]}}}})
                 assert reply == {"CopiedOutput": "semantic-output"}, reply
             record("OSC 133 output and OSC 1337 variables retained on attach")
             stale = first.last["layout_revision"]
@@ -554,6 +691,9 @@ def run_checks(binary: Path, working: Path, report: dict):
             record("explicit close ends the attached view and its child")
             again.close()
 
+            record("session CLI and persistent stdio control", **check_control_cli(private, working, submit, admin))
+            assert sessions(admin) == []
+
             drop_client = submit({"Create": {"name": "drop", "launch": launch(working, "D")}})
             _, drop_pid = ready(drop_client, "D")
             drop_process = remember_child(stack, drop_pid)
@@ -572,7 +712,7 @@ def run_checks(binary: Path, working: Path, report: dict):
             record("isolated server drop disconnects and a fresh instance has no old sessions",
                    child_exited_before_cleanup=child_already_exited, **after.hello)
     finally:
-        for label in ("A", "B", "D", "N"):
+        for label in ("A", "B", "D", "N", "CLI", "CLI-split", "CLI-tab", "CLI-detached"):
             (working / f"exit-{label}").touch()
         for wire in all_wires:
             wire.close()

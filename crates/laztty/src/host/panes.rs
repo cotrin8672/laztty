@@ -1,4 +1,4 @@
-use super::{Host, PaneId, spawn_terminal};
+use super::{Host, PaneId, SpawnedTerminal, spawn_terminal};
 use crate::config::Palette;
 use anyhow::{Context, Result, ensure};
 use laztty_core::Frame;
@@ -142,7 +142,11 @@ impl Host {
             self.color_frame_selection(&mut frame);
             (self.session.visible(), id, frame)
         });
-        let (session, forms) = spawn_terminal(
+        let SpawnedTerminal {
+            session,
+            forms,
+            source,
+        } = spawn_terminal(
             &self.options,
             command,
             &cwd,
@@ -173,6 +177,9 @@ impl Host {
         } else {
             self.session.add_tab(session, cwd, program);
         }
+        source
+            .set(self.session.active_id())
+            .expect("new pane source");
         if let Some(listener) = forms {
             self.form_listeners
                 .insert(self.session.active_id(), listener);

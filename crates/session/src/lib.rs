@@ -3,7 +3,8 @@
 mod mux;
 
 pub use mux::{
-    Direction, EndOutcome, EndReason, Multiplexer, PaneId, PanePlacement, PaneRect, TabId, TabInfo,
+    Direction, EndOutcome, EndReason, FIRST_PANE_ID, Multiplexer, PaneId, PanePlacement, PaneRect,
+    PaneReservation, TabId, TabInfo,
 };
 
 /// Negative indices count from the end, saturating at the first tab.

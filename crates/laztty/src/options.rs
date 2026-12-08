@@ -132,6 +132,7 @@ pub struct Options {
     pub initial_grid: (u16, u16),
     pub cursor_style: config::CursorStyle,
     pub blink_rate: u32,
+    pub(crate) user_var_handlers: config::UserVarHandlers,
 }
 
 impl Options {
@@ -292,6 +293,7 @@ impl Options {
             ),
             cursor_style: cfg.default_cursor_style,
             blink_rate: cfg.cursor_blink_rate.unwrap_or(500),
+            user_var_handlers: cfg.user_var_handlers,
         }))
     }
 

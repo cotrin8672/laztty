@@ -8,7 +8,7 @@ mod view;
 
 use crate::{
     session_pipe,
-    session_wire::{self as wire, Launch, Reply, Request, WheelScroll},
+    session_wire::{self as wire, Command, Launch, Reply, Request, WheelScroll},
 };
 use anyhow::{Context, Result, bail, ensure};
 use output_wake::{OutputWake, SessionKey, Wake};
@@ -143,6 +143,18 @@ impl Server {
                 self.remove(session.key());
                 Ok(Reply::Ok)
             }
+            Request::Control {
+                name,
+                session_id,
+                operation,
+            } => {
+                let session = self.get(&name)?;
+                ensure!(
+                    session_id.as_deref().is_none_or(|id| id == session.id()),
+                    "session {name:?} has been replaced"
+                );
+                Ok(Reply::Controlled(session.control(operation)?))
+            }
             Request::Poll { after } => attachment
                 .as_ref()
                 .context("attach to a session before polling")?
@@ -155,17 +167,30 @@ impl Server {
                 .as_ref()
                 .context("attach to a session before scrolling")?
                 .scroll(after, layout, scroll),
-            Request::Command { layout, command } => {
-                let attachment = attachment
-                    .as_ref()
-                    .context("attach to a session before sending commands")?;
-                let (reply, ended) = attachment.session.command(attachment.id, layout, command)?;
-                if ended {
-                    self.remove(attachment.session.key());
-                }
-                Ok(reply)
+            Request::Command { layout, command } => self.command(attachment, layout, None, command),
+            Request::PaneCommand { pane_id, command } => {
+                self.command(attachment, None, Some(pane_id), command)
             }
         }
+    }
+
+    fn command(
+        &self,
+        attachment: &Option<Attachment>,
+        layout: Option<u64>,
+        source: Option<u64>,
+        command: Command,
+    ) -> Result<Reply> {
+        let attachment = attachment
+            .as_ref()
+            .context("attach to a session before sending commands")?;
+        let (reply, ended) = attachment
+            .session
+            .command(attachment.id, layout, source, command)?;
+        if ended {
+            self.remove(attachment.session.key());
+        }
+        Ok(reply)
     }
 
     fn get(&self, name: &str) -> Result<Arc<Session>> {
@@ -197,7 +222,8 @@ impl Server {
         let key = self.reserve(name)?;
         let wake = Wake::new(key.clone(), self.output.clone());
         let opened = (|| {
-            let session = Arc::new(Session::open(wake.clone(), launch)?);
+            let id = format!("{}-{}", self.instance, key.id);
+            let session = Arc::new(Session::open(wake.clone(), id, launch)?);
             let attachment = self.attach(session.clone())?;
             self.sessions
                 .lock()

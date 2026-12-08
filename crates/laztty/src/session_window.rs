@@ -169,7 +169,7 @@ impl AttachedWindow {
         let Some(snapshot) = self.client.take_update() else {
             return Ok(false);
         };
-        let snapshot = snapshot.context("connection to the session server was lost")?;
+        let mut snapshot = snapshot.context("connection to the session server was lost")?;
         if snapshot.panes.is_empty() {
             return Ok(true);
         }
@@ -180,6 +180,7 @@ impl AttachedWindow {
         {
             return Ok(false);
         }
+        let user_var_events = std::mem::take(&mut snapshot.user_var_events);
         let next = Scene::decode(snapshot)?;
         self.wheel_scene_changed(&next);
         self.update_split(&next);
@@ -211,6 +212,23 @@ impl AttachedWindow {
         if footer_changed {
             self.displayed_layout = None;
             self.resize()?;
+        }
+        for event in user_var_events {
+            if self.focused && self.active_pane() == Some(event.pane_id) {
+                match self.options.user_var_handlers.dispatch(
+                    event.pane_id,
+                    &event.name,
+                    &event.value,
+                ) {
+                    Ok(Some(action)) => {
+                        if let Err(error) = self.perform(action, Some(event.pane_id)) {
+                            self.show_notice(format!("User variable handler: {error:#}"));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => self.show_notice(format!("User variable handler: {error:#}")),
+                }
+            }
         }
         self.window.request_redraw();
         Ok(false)

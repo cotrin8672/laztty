@@ -8,11 +8,17 @@ use anyhow::{Context, Result, bail, ensure};
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
 use windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE;
 
+mod control;
+
 const HELP: &str = "\
 laztty session new NAME [GUI options] [-- PROGRAM ARG ...]
 laztty session attach NAME [--take-size] [GUI options]
 laztty session list
 laztty session close NAME
+laztty session panes NAME
+laztty session split NAME --pane-id ID <--left|--right|--up|--down> [--cwd DIR] [-- PROGRAM ARG ...]
+laztty session new-tab NAME [--cwd DIR] [-- PROGRAM ARG ...]
+laztty session control NAME --stdio [--session-id ID]
 
 Closing the window detaches. To terminate the session and its children, use session close.
 ";
@@ -48,6 +54,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             ensure!(args.next().is_none(), "usage: laztty session close NAME");
             SessionClient::connect(false)?.execute(Request::Close { name })?;
         }
+        Some(verb @ ("panes" | "split" | "new-tab" | "control")) => control::run(verb, args)?,
         Some(verb @ ("new" | "attach")) => {
             let name = args.next().context("a session name is required")?;
             let mut args = args.peekable();

@@ -52,6 +52,34 @@ map.set('<C-S-t>', act.SpawnTab)
 return config
 ```
 
+## ペインのユーザー変数でアクションを実行する { #user-var-actions }
+
+`laztty.on_user_var_set(name, handler)` を登録すると、選択中のペインのプログラムが送る `OSC 1337;SetUserVar` でアクションを実行できます。コールバックには `event.pane_id`、`event.name`、Base64 デコード後の `event.value` が渡ります。同じ値の連続通知も個別に扱います。コールバックは、実行するアクションまたは `nil` を返します。
+
+次の設定では、値が `split-right` のときに右へ分割し、それ以外は無視します。
+
+```lua
+local laztty = require 'laztty'
+local config = laztty.config_builder()
+
+laztty.on_user_var_set('laztty_cmd', function(event)
+  if event.value == 'split-right' then
+    return laztty.action.split_pane { direction = 'Right' }
+  end
+  return nil
+end)
+
+return config
+```
+
+選択中のペインの PowerShell で次を実行すると試せます（`c3BsaXQtcmlnaHQ=` は `split-right` の Base64 です）。
+
+```powershell
+[Console]::Write("$([char]27)]1337;SetUserVar=laztty_cmd=c3BsaXQtcmlnaHQ=$([char]7)")
+```
+
+同じ名前を登録し直すと最後の登録が有効になります。通常起動では設定の再読み込みで登録が新しくなり、名前付きセッションでは GUI を接続し直したときに設定を読み込みます。型は [LuaLS の型定義](../types/laztty.lua) の `laztty.UserVarEvent` を参照してください。
+
 ## アクション
 
 全35操作に snake_case の関数と PascalCase の別名があります。引数と補完候補は [LuaLS の型定義](../types/laztty.lua) に掲載しています。
