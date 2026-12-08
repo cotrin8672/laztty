@@ -59,7 +59,7 @@ pub(super) fn append_cards(
         &moving
     };
 
-    let margin = CardStyle::pixels(3, card_style.dpi);
+    let margin = CardStyle::pixels(6, card_style.dpi);
     let gutter = CardStyle::pixels(6, card_style.dpi);
     let separator = [style.cell_size.0, style.cell_size.1];
     let padding: Vec<_> = panes
@@ -74,8 +74,8 @@ pub(super) fn append_cards(
             facing_padding(pane.bounds, neighbors, margin, gutter, separator)
         })
         .collect();
-    let radius = CardStyle::pixels(8, card_style.dpi) as f32;
-    let alpha = 0.60 * style.opacity + 0.40;
+    let radius = CardStyle::pixels(10, card_style.dpi) as f32;
+    let alpha = 0.22 + 0.78 * style.opacity;
     let base = style.clear_color();
     let base = [base.r, base.g, base.b, base.a].map(|v| v as f32);
     for (index, pane) in panes.iter().enumerate() {
@@ -94,7 +94,7 @@ pub(super) fn append_cards(
         // Keep the logical pane's corners inside the rounded shape even as the gap opens.
         let corner_safe = x_pad + y_pad + (2. * x_pad * y_pad).sqrt();
         let half_side = 0.5 * (bounds[2] - bounds[0]).min(bounds[3] - bounds[1]);
-        let [r, g, b] = pane_rgb(pane.color, pane.active).map(|v| (0.80 * v + 0.072) * alpha);
+        let [r, g, b] = pane_rgb(pane.color, pane.active).map(|v| (0.96 * v + 0.025) * alpha);
         cards.push(Card {
             quad: [
                 2. * bounds[0] / width as f32 - 1.,
@@ -114,7 +114,7 @@ pub(super) fn append_cards(
                         f32::from(c.r) / 255.,
                         f32::from(c.g) / 255.,
                         f32::from(c.b) / 255.,
-                        CardStyle::pixels(4, card_style.dpi).max(1) as f32,
+                        card_style.dpi as f32 / 96.,
                     ]
                 }),
             radius: radius.min(half_side).min(corner_safe),

@@ -5,6 +5,7 @@
 """Verify and record Acrylic pane cards in a native window on a private desktop."""
 
 import argparse
+from bisect import bisect_right
 import ctypes as ct
 from ctypes import wintypes as wt
 import json
@@ -299,6 +300,7 @@ def validate(frames, stable, report, output):
     blank_left = x + (left_cols * cw * 3) // 5
     blank_right = right_x + (COLS - left_cols - 3) * cw
     all_plates = []
+    revised = not (report["expect_rim"] or report["uniform_glow"])
     for phase, image in enumerate(stable[:3]):
         gap = image.getpixel((0, 0))
         horizontal = scan(image, blank_row, 0, gap)
@@ -308,7 +310,7 @@ def validate(frames, stable, report, output):
                 ([2, 1] if phase == 2 else [1] * len(cols)),
                 f"Card or gutter missing in {PHASES[phase]}: x={horizontal}, y={vertical}, backdrop={gap}")
         rects = [(a, t, b, d) for (a, b), column in zip(horizontal, vertical) for t, d in column]
-        radius = max(3, (8 * dpi + 48) // 96)
+        radius = max(3, ((10 if revised else 8) * dpi + 48) // 96)
         for l, t, r, b in rects:
             for a, c, sx, sy in ((l, t, 1, 1), (r - 1, t, -1, 1),
                                  (l, b - 1, 1, -1), (r - 1, b - 1, -1, -1)):
@@ -319,9 +321,17 @@ def validate(frames, stable, report, output):
                 require(not plate(0, 0) and plate(radius, radius),
                         f"Square or missing corner in {PHASES[phase]} at {(a, c)}")
         all_plates.append({"backdrop": gap, "cards_px": rects,
+                           "face_rgb": [image.getpixel(((l + r) // 2, b - 2 * ch)) for l, _, r, b in rects],
                            "gap_x_px": None if phase == 0 else horizontal[1][0] - horizontal[0][1],
                            "gap_y_px": vertical[0][1][0] - vertical[0][0][1] if phase == 2 else None})
     report["settled"] = all_plates
+    exterior = (8 * dpi + 48) // 96
+    if revised:
+        within = (exterior, exterior, first.width - exterior, first.height - exterior)
+        for phase in all_plates:
+            l, t, r, b = zip(*phase["cards_px"])
+            actual = (min(l), min(t), max(r), max(b))
+            require(actual == within, f"Expected {exterior} px exterior clearance: {actual}")
     gap_size = (6 * dpi + 48) // 96
     for phase in all_plates[1:]:
         require(phase["gap_x_px"] == gap_size, f"Expected a {gap_size} px horizontal gutter: {phase}")
@@ -411,12 +421,14 @@ def rim_deltas(frame, rect):
             for edge, inside in references]
 
 
-def edge_profile(image, rect, ch, band):
+def edge_profile(image, rect, ch, band, dpi):
     left, top, right, bottom = rect
     # The centre column and the last two terminal rows are blank in each pane.
     x, y = (left + right) // 2, bottom - 2 * ch
+    upper = top + (12 * dpi + 48) // 96
     sides = (((x, top), (0, 1)), ((right - 1, y), (-1, 0)),
-             ((x, bottom - 1), (0, -1)), ((left, y), (1, 0)))
+             ((x, bottom - 1), (0, -1)), ((left, y), (1, 0)),
+             ((right - 1, upper), (-1, 0)), ((left, upper), (1, 0)))
     profiles = []
     for (sx, sy), (dx, dy) in sides:
         baseline = image.getpixel((sx + (band + 4) * dx, sy + (band + 4) * dy))
@@ -425,21 +437,32 @@ def edge_profile(image, rect, ch, band):
     return profiles
 
 
-def check_glow(image, phase, panes, active, ch, band, color):
-    profiles = {pane: edge_profile(image, rect, ch, band) for pane, rect in panes.items()}
+def check_glow(image, phase, panes, active, ch, band, color, uniform, dpi):
+    profiles = {pane: edge_profile(image, rect, ch, band, dpi) for pane, rect in panes.items()}
     hues = [(low, high) for low in range(3) for high in range(3) if color[high] - color[low] >= 30]
     for pane, sides in profiles.items():
+        peaks = []
         for side in sides:
             flat = lambda rgb: all(abs(channel) <= 1 for channel in rgb)
             if pane != active:
                 require(all(flat(rgb) for rgb in side), f"Inactive pane {pane} in {phase} has a lit edge: {side}")
                 continue
             brightest = [max(rgb) for rgb in side]
-            require(2 <= brightest[0] <= 24 and flat(side[-1]) and
-                    all(a >= b for a, b in zip(brightest, brightest[1:])) and 0 < brightest[1] < brightest[0],
-                    f"Focused pane {pane} in {phase} lacks a soft inward falloff: {side}")
-            require(all(side[0][high] > side[0][low] for low, high in hues),
-                    f"Focused pane {pane} in {phase} does not match its configured tint: {side[0]}")
+            peaks.append(brightest[0])
+            if uniform:
+                require(2 <= brightest[0] <= 24 and flat(side[-1]) and
+                        all(a >= b for a, b in zip(brightest, brightest[1:])) and 0 < brightest[1] < brightest[0],
+                        f"Focused pane {pane} in {phase} lacks a soft inward falloff: {side}")
+            else:
+                require(1 <= brightest[0] <= 24 and flat(side[-1]) and
+                        all(a >= b for a, b in zip(brightest, brightest[1:])),
+                        f"Focused pane {pane} in {phase} lacks its narrow inward highlight: {side}")
+        if pane == active:
+            require(all(sides[0][0][high] > sides[0][0][low] for low, high in hues),
+                    f"Focused pane {pane} in {phase} does not match its configured tint: {sides[0][0]}")
+            if not uniform:
+                require(peaks[0] > max(peaks[1:4]) and peaks[4] > peaks[1] and peaks[5] > peaks[3],
+                        f"Focused pane {pane} in {phase} has no brighter top: {peaks}")
     return profiles
 
 
@@ -449,61 +472,92 @@ def validate_focus(frames, stable, report):
     placements = [dict(zip(ids, rects)) for ids, rects in zip(((0,), (1, 0)), cards[:2])] + [final] * 4
     expected = (0, 1, 2, 0, 1, None)
     ch = report["cell_px"][1]
-    band = (4 * report["dpi"] + 48) // 96
+    dpi = report["dpi"]
+    uniform = report["uniform_glow"]
+    band = ((4 if uniform else 2) * dpi + 48) // 96
     color = bytes.fromhex(report["focus_glow_color"][1:])
     states = {}
     for phase, image, panes, active in zip(PHASES, stable, placements, expected):
         if active is not None:
             require(active_markers(image) == [active], f"The expected PTY does not have focus in {phase}")
         states[phase] = {"focused_pane": active,
-                         "side_profiles_rgb": check_glow(image, phase, panes, active, ch, band, color)}
+                         "side_profiles_rgb": check_glow(image, phase, panes, active, ch, band, color, uniform, dpi)}
     for index in (3, 4):
         observed = []
         for ms, image in frames[index]:
             markers = active_markers(image)
             require(len(markers) == 1 and markers[0] in expected[index - 1:index + 1],
                     f"Unexpected active PTY in {PHASES[index]} at {ms} ms: {markers}")
-            check_glow(image, f"{PHASES[index]} at {ms} ms", final, markers[0], ch, band, color)
+            check_glow(image, f"{PHASES[index]} at {ms} ms", final, markers[0], ch, band, color, uniform, dpi)
             observed.append([ms, markers[0]])
         require(any(pane == expected[index] for _, pane in observed), f"No transferred glow in {PHASES[index]}")
         states[PHASES[index]]["capture_active_ms"] = observed
     report["focus_glow_states"] = states
 
 
-def film_frames(batch):
+def phase_timeline(frames, stable, phase):
+    samples = frames[phase]
+    previous = stable[phase - 1] if phase else samples[0][1]
+    return [(0, previous), *samples, (max(samples[-1][0] + 30, 460), stable[phase])]
+
+
+def film_frames(batch, compare):
+    if compare:
+        for phase in range(len(batch[0][1])):
+            timelines = [phase_timeline(frames, stable, phase) for _, frames, stable in batch]
+            times = [[ms for ms, _ in timeline] for timeline in timelines]
+            ticks = sorted(set(times[0] + times[1]))
+            for ms, stop in zip(ticks, ticks[1:] + [ticks[-1] + 850]):
+                images = [timeline[bisect_right(stamps, ms) - 1][1] for timeline, stamps in zip(timelines, times)]
+                yield TITLES[phase], KEYS[phase], stop - ms, images
+        return
     for label, frames, stable in batch:
-        for phase, samples in enumerate(frames):
-            timeline = list(samples)
-            timeline.insert(0, (0, stable[phase - 1] if phase else samples[0][1]))
-            timeline.append((max(samples[-1][0] + 30, 460), stable[phase]))
+        for phase in range(len(frames)):
+            timeline = phase_timeline(frames, stable, phase)
             title = f"{label}　{TITLES[phase]}" if label else TITLES[phase]
             end_times = [tick for tick, _ in timeline[1:]] + [timeline[-1][0] + 850]
             for (ms, image), stop in zip(timeline, end_times):
                 if stop > ms:
-                    yield title, KEYS[phase], stop - ms, image
+                    yield title, KEYS[phase], stop - ms, [image]
 
 
 def encode(batch, output, font_label):
     width, height = batch[-1][2][0].size
-    canvas_size = ((width + 48 + 1) // 2 * 2, (height + 112 + 1) // 2 * 2)
+    compare = len(batch) == 2 and len(batch[0][1]) == len(batch[1][1])
+    comparisons = 2 if compare else 1
+    top = 88 if compare else 64
+    canvas_size = ((width * comparisons + 48 + 16 * (comparisons - 1) + 1) // 2 * 2,
+                   (height + top + 48 + 1) // 2 * 2)
     japanese = ImageFont.truetype("YuGothB.ttc", 23)
     key_font = ImageFont.truetype("consola.ttf", 16)
     target = output.resolve() / "pane-cards.mp4"
+
+    def compose(title, key, images):
+        canvas = Image.new("RGB", canvas_size, "#172332")
+        draw = ImageDraw.Draw(canvas)
+        draw.text((24, 17), title, fill="#eff6ff", font=japanese)
+        if key:
+            draw.text((canvas_size[0] - 78, 24), key, fill="#8fdbc9", font=key_font)
+        for side, image in enumerate(images):
+            x = 24 + side * (width + 16)
+            if compare:
+                draw.text((x, 51), batch[side][0], fill="#c4d3e6", font=japanese)
+            canvas.paste(image, (x, top))
+        draw.text((24, height + top + 12), font_label, fill="#aebfd4", font=key_font)
+        return canvas
+
+    if compare:
+        phase = min(PHASES.index("focus-right"), len(batch[0][2]) - 1)
+        images = [stable[phase] for _, _, stable in batch]
+        compose(TITLES[phase], KEYS[phase], images).save(output / "focus-comparison.png")
     timestamps = []
     video_ms = 0
     with TemporaryDirectory(prefix="laztty-card-video-") as directory:
         work = Path(directory)
         concat = ["ffconcat version 1.0"]
-        for index, (title, key, ms, image) in enumerate(film_frames(batch)):
-            canvas = Image.new("RGB", canvas_size, "#172332")
-            draw = ImageDraw.Draw(canvas)
-            draw.text((24, 18), title, fill="#eff6ff", font=japanese)
-            if key:
-                draw.text((width - 22, 24), key, fill="#8fdbc9", font=key_font)
-            canvas.paste(image, (24, 64))
-            draw.text((24, height + 76), font_label, fill="#aebfd4", font=key_font)
+        for index, (title, key, ms, images) in enumerate(film_frames(batch, compare)):
             name = f"{index:04}.png"
-            canvas.save(work / name, compress_level=1)
+            compose(title, key, images).save(work / name, compress_level=1)
             concat.extend([f"file '{name}'", "option framerate 1000", f"duration {ms / 1000:.3f}"])
             timestamps.append(video_ms)
             video_ms += ms
@@ -527,7 +581,7 @@ def encode(batch, output, font_label):
 def prior_recording(folder, current):
     path = folder / "result.json"
     prior = json.loads(path.read_text(encoding="utf-8"))
-    require(prior["passed"] and prior["expect_rim"], "The reference needs a passing outlined-card recording")
+    require(prior["passed"], "The reference needs a passing native card recording")
     require(all(prior.get(key) == current[key] for key in ("terminal_profile", "dpi", "client_px", "cell_px")),
             "The prior recording used different terminal colors, font or physical dimensions")
     frame = lambda path: Image.open(path).convert("RGB")
@@ -546,8 +600,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path, help="laztty.exe beside its bundled ConPTY and OpenConsole")
     parser.add_argument("output", type=Path, help="new directory for PNGs, MP4 and results")
-    parser.add_argument("--rimmed", action="store_true", help="verify the historical outline baseline")
-    parser.add_argument("--before", type=Path, help="include a previously verified outlined-card recording")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--rimmed", action="store_true", help="verify the historical outline baseline")
+    mode.add_argument("--uniform-glow", action="store_true", help="verify the previous uniform pane glow")
+    parser.add_argument("--before", type=Path, help="compare to a previously verified native card recording")
     parser.add_argument("--focus-color", help="override pane_focus_glow with a six-digit #rrggbb color")
     args = parser.parse_args()
     if args.focus_color:
@@ -559,7 +615,7 @@ def main():
             parser.error("--focus-color must be #rrggbb")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    report = {"passed": False, "expect_rim": args.rimmed,
+    report = {"passed": False, "expect_rim": args.rimmed, "uniform_glow": args.uniform_glow,
               "focus_glow_color": None if args.rimmed else args.focus_color or DEFAULT_GLOW,
               "capture": "PrintWindow client pixels on owned private desktop"}
     try:

@@ -86,30 +86,44 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
     renderer.status_cells().unwrap().push(status);
     let (x, y) = (inset, inset + renderer.content_top());
     let x_mid = x + 2 * cw;
-    for opacity in [0., 0.5, 1.] {
+    for (opacity, base_alpha, card_alpha) in [(0., 199, 56), (0.5, 227, 156), (1., 255, 255)] {
         renderer.reconfigure(96, opacity, None, 12.)?;
         let pixels = single_pixels(&mut renderer, &frame)?;
         let at = |x, y| pixel(&pixels, width, x, y);
         let base = at(0, 0);
         let center = at(x_mid, y + ch);
+        assert_eq!(base[3], base_alpha);
+        assert_eq!(center[3], card_alpha);
         if opacity < 1. {
             lighter_translucent_card(base, center);
-            let partial = at(x - 1, y - 1)[3];
+            let partial = at(x - 4, y - 3)[3];
             assert!(
                 partial > center[3] && partial < base[3],
                 "antialiased corner"
             );
-        } else {
-            assert_eq!(base[3], 255);
-            assert_eq!(center[3], 255);
         }
-        assert_eq!(at(x - 3, y - 3), base, "rounded corner");
-        let edge = at(x_mid, y - 3);
-        let inner = at(x_mid, y - 1);
+        for (outside_x, outside_y) in [
+            (x_mid, y - 7),
+            (x - 7, y + ch),
+            (x + 4 * cw + 6, y + ch),
+            (x_mid, y + 3 * ch + 6),
+        ] {
+            assert_eq!(at(outside_x, outside_y), base, "outside the card padding");
+        }
+        assert_eq!(at(x - 6, y - 6), base, "rounded corner");
+        let edge = at(x_mid, y - 6);
+        let inner = at(x_mid, y - 5);
+        let side = at(x - 6, y + ch);
+        let bottom = at(x_mid, y + 3 * ch + 5);
         assert!(
             edge[1] > inner[1] && inner[1] > center[1],
-            "soft green edge"
+            "narrow focus contour with a soft inner edge"
         );
+        assert!(
+            edge[1] > side[1] && edge[1] > bottom[1] && bottom[1] > center[1],
+            "top edge has the strongest highlight"
+        );
+        assert_eq!(at(x_mid, y - 4), center, "contour ends in the padding");
         assert_eq!(edge[3], center[3], "glow preserves Acrylic transparency");
         assert_eq!(at(x, y), bgra(EXPLICIT), "first cell's corner");
         assert_eq!(at(x + cw - 1, y + ch - 1), bgra(EXPLICIT));
@@ -118,14 +132,22 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
 
     renderer.set_pane_focus_glow(Rgb { r: 255, g: 0, b: 0 });
     let focused = single_pixels(&mut renderer, &frame)?;
-    let red_edge = pixel(&focused, width, x_mid, y - 3);
+    let red_edge = pixel(&focused, width, x_mid, y - 6);
     let face = pixel(&focused, width, x_mid, y + ch);
     assert!(red_edge[2] > face[2] && red_edge[1] <= face[1]);
     let texture = renderer.readback_texture();
     renderer.render_to(&frame, false, &texture.create_view(&Default::default()))?;
     renderer.last_texture = Some(texture);
     let unfocused = read_pixels(&renderer)?;
-    assert_eq!(pixel(&unfocused, width, x_mid, y - 3), face);
+    assert_eq!(pixel(&unfocused, width, x_mid, y - 6), face);
+
+    frame.default_bg = Rgb { r: 0, g: 0, b: 0 };
+    renderer.reconfigure(96, 0., None, 12.)?;
+    let pixels = single_pixels(&mut renderer, &frame)?;
+    lighter_translucent_card(
+        pixel(&pixels, width, 0, 0),
+        pixel(&pixels, width, x_mid, y + ch),
+    );
 
     // A clamped grid can have cells larger than the drawable viewport.
     let visible = (cw / 2, ch / 2);
@@ -201,6 +223,19 @@ fn layered_cards_keep_gutters_clear_at_rest_and_during_split() -> Result<()> {
     let base = pixel(&background, width, 0, 0);
     let gutter = x + 2 * cw + cw / 2;
     let middle = y + ch;
+    let padding = super::CardStyle::pixels(6, dpi);
+    let top = y - padding;
+    let active_at = |row| pixel(&background, width, x + cw, row);
+    let inactive_at = |row| pixel(&background, width, x + 4 * cw, row);
+    assert!(
+        active_at(top)[1] > active_at(middle)[1],
+        "scaled focus contour"
+    );
+    assert_eq!(
+        inactive_at(top),
+        inactive_at(middle),
+        "only the active pane is outlined"
+    );
     let gap = 9; // 6 DIP at 150%.
     let vertical_gutter = (x + 2 * cw..x + 3 * cw)
         .filter(|&col| pixel(&background, width, col, middle) == base)
@@ -269,11 +304,14 @@ fn layered_cards_keep_gutters_clear_at_rest_and_during_split() -> Result<()> {
     assert_eq!(pixel(&ink, width, x + cw, opening_top - 1), [0; 4]);
     assert_eq!(pixel(&moving, width, x + cw, opening_top - 1), base);
     lighter_translucent_card(base, pixel(&moving, width, x + cw, opening_top + 1));
+    let opening_left = opening_clip[0] - padding;
+    let opening_middle = opening_top + ch / 2;
     assert_eq!(
-        pixel(&moving, width, x, opening_top + ch / 2),
+        pixel(&moving, width, opening_left - 1, opening_middle),
         base,
-        "opening pane width"
+        "outside the opening card"
     );
+    lighter_translucent_card(base, pixel(&moving, width, opening_left, opening_middle));
     for row in 0..height {
         let start = (row * width + gutter) as usize;
         let end = ((row + 1) * width) as usize;

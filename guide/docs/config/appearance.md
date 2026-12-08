@@ -50,4 +50,4 @@ config.colors = {
 
 色は `#RRGGBB` 形式で、変更したい項目だけ指定します。`foreground` と `background` は端末の既定の文字色と背景色です。`cursor_bg` はカーソル本体、`cursor_fg` はブロックカーソルに重なる文字、`cursor_border` はカーソルの輪郭に使う色です。
 
-`pane_focus_glow` は Acrylic 使用時のアクティブペインの光彩色です。省略時は `#8edbb4` を使います。
+`pane_focus_glow` は Acrylic 使用時のアクティブペインの光彩色です。省略時は `#8edbb4` を使います。選択したペインの角丸に沿って細い光が付き、ウィンドウからフォーカスを外すと消えます。

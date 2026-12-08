@@ -21,7 +21,7 @@ impl BackgroundStyle {
     pub fn clear_color(self) -> wgpu::Color {
         let opacity = f64::from(self.opacity);
         let (a, tint) = if self.cards.is_some() {
-            (0.68 + 0.32 * opacity, 0.36)
+            (0.78 + 0.22 * opacity, 0.66)
         } else {
             (opacity, 1.)
         };
