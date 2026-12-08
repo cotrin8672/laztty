@@ -4,6 +4,7 @@ use crate::{
         WheelMode, client_point, footer_column, mouse_pixels, terminal_button, wheel_event,
         wheel_key, wheel_mode, wheel_rows, wheel_ticks,
     },
+    host::split_motion::PanePixels,
     session_wire::{Command, Input},
 };
 use anyhow::Result;
@@ -19,6 +20,16 @@ pub(super) struct Pointer {
     position: Option<POINT>,
     press: Option<(MouseButton, Hit)>,
     wheel: Option<(u64, WheelMode, f64)>,
+}
+
+impl Pointer {
+    pub(super) fn layout_changed(&mut self) {
+        // The server releases every held button before announcing its new
+        // layout revision. An up sent after the first new paint would be a
+        // duplicate, and the former pane may already have closed.
+        self.press = None;
+        self.wheel = None;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -78,6 +89,13 @@ impl AttachedWindow {
             return;
         }
         let Some(hit) = self.hit(None) else {
+            if self.layout_displayed()
+                && let (Some(split), Some(point)) = (&self.presented_split, self.pointer.position)
+                && let Some(id) = split.retained_source_at((point.x, point.y))
+                && Some(id) != self.active_pane()
+            {
+                self.send(Command::FocusPane(id));
+            }
             return;
         };
         if self.active_pane() != Some(hit.pane) {
@@ -183,7 +201,19 @@ impl AttachedWindow {
             .filter(|pane| held_pane.is_none_or(|id| id == pane.placement.id))
             .find_map(|pane| {
                 let rect = pane.placement.rect;
-                let grid = body.at_cell((rect.x, rect.y), cell);
+                let pixels = PanePixels::live_terminal(
+                    self.presented_split.as_ref(),
+                    pane.placement,
+                    body,
+                    cell,
+                )?;
+                if held_pane.is_none() && !pixels.contains(point) {
+                    return None;
+                }
+                let grid = laztty_render::GridPlacement {
+                    origin: pixels.origin,
+                    ..body
+                };
                 let (x, y) = grid.local_pixel(point);
                 let w = i64::from(cell.0) * i64::from(rect.w.min(pane.frame.cols));
                 let h = i64::from(cell.1) * i64::from(rect.h.min(pane.frame.rows));

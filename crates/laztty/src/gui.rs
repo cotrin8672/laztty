@@ -45,6 +45,20 @@ pub(crate) fn window_dpi(window: &Window) -> u32 {
     (window.scale_factor() * 96.).round() as u32
 }
 
+pub(crate) fn refresh_rate(monitor: Option<&winit::monitor::MonitorHandle>) -> u32 {
+    monitor
+        .and_then(|monitor| monitor.refresh_rate_millihertz())
+        .map(|rate| rate.div_ceil(1000))
+        .filter(|&rate| rate > 0)
+        .unwrap_or(60)
+}
+
+pub(crate) fn monitor_interval(window: &Window) -> std::time::Duration {
+    std::time::Duration::from_secs_f64(
+        1. / f64::from(refresh_rate(window.current_monitor().as_ref())),
+    )
+}
+
 pub(crate) fn create_gui_window(
     event_loop: &ActiveEventLoop,
     options: &mut Options,

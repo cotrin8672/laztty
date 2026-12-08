@@ -165,7 +165,7 @@ impl Host {
             if let Some(session) = self.session.session(self.session.active_id()) {
                 session.acknowledge_redraw();
             }
-            self.place_webview_in_cells((0, 0), Vec::new());
+            self.place_webview_in_cells((0, 0), Vec::new(), None);
         }
     }
 

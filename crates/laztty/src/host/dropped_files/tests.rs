@@ -161,6 +161,8 @@ impl NativeDropTest {
             let crate::host::Model::Direct(host) = &mut *model else {
                 unreachable!()
             };
+            // Exercise the OLE data object against two settled drop targets.
+            host.animations_enabled = false;
             let left_id = host.session.active_id();
             host.open_session(
                 Some(&LaunchCommand {
@@ -185,7 +187,7 @@ impl NativeDropTest {
                 unreachable!()
             };
             let point = |pane| {
-                let grid = host.pane_grid(host.session.visible_rect(pane).unwrap());
+                let grid = host.pane_grid(pane, host.session.visible_rect(pane).unwrap());
                 let (width, height) = host.renderer.cell_size();
                 let (x, y) = grid.local_pixel((0, 0));
                 let mut point = POINT {

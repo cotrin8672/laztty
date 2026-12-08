@@ -498,7 +498,7 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
         )?;
         let mut renderer = Renderer::new(hwnd.0 as isize, 96, 0.5, None, 12.)?;
         let (cw, ch) = renderer.cell_size();
-        renderer.resize(4 * cw, ch, 96)?;
+        renderer.resize(4 * cw, 2 * ch, 96)?;
         let overlay = renderer.add_terminal_webview()?;
         let gray = |value| Rgb {
             r: value,
@@ -531,28 +531,15 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
         }
         frame.cells[1].default_background = false;
         frame.cells[3].bg = gray(200);
-
-        let texture = || {
-            renderer
-                .surface
-                .device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: None,
-                    size: wgpu::Extent3d {
-                        width: 4 * cw,
-                        height: ch,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: renderer.surface.format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                    view_formats: &[],
-                })
+        let divider_color = Rgb {
+            r: 31,
+            g: 167,
+            b: 225,
         };
-        let background = texture();
-        let foreground = texture();
+        frame.cells[2].text.push('│');
+        frame.cells[2].fg = divider_color;
+        let background = renderer.readback_texture();
+        let foreground = renderer.readback_texture();
         renderer.render_with_cursors(
             &frame,
             true,
@@ -565,6 +552,8 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
         assert_eq!(pixels[0], [0; 4]);
         assert_eq!(pixels[cw as usize], [80, 80, 80, 255]);
         assert_eq!(pixels[(3 * cw) as usize], [0; 4]);
+        let steady_stroke = pixels[(2 * cw) as usize..(3 * cw) as usize].to_vec();
+        assert!(steady_stroke.iter().any(|pixel| pixel[3] == 255));
         renderer.last_texture = Some(background);
         let pixels = crate::audit::read_pixels(&renderer)?;
         let active = pixels[0];
@@ -576,6 +565,61 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
         assert_eq!(inactive[0], inactive[1]);
         assert_eq!(inactive[1], inactive[2]);
         assert!((88..=93).contains(&inactive[0]));
+
+        // Move the separator into the middle of a cell. Replacement must preserve alpha,
+        // match Sugarloaf's inactive tint, and leave the row below the pane untouched.
+        let left = 2 * cw - 3;
+        let right = left + cw;
+        let split = SplitLayers {
+            panes: &[],
+            backgrounds: &[
+                PositionedBackground {
+                    clip: [0, 0, left, ch],
+                    color: gray(80),
+                    active: true,
+                },
+                PositionedBackground {
+                    clip: [left, 0, cw, ch],
+                    color: gray(80),
+                    active: true,
+                },
+                PositionedBackground {
+                    clip: [right, 0, 4 * cw - right, ch],
+                    color: gray(200),
+                    active: false,
+                },
+            ],
+            dividers: &[PositionedDivider {
+                origin: (left as i32, 0),
+                clip: [left, 0, cw, ch],
+                vertical: true,
+                color: divider_color,
+            }],
+        };
+        frame.cells[2].text.clear();
+        let background = renderer.readback_texture();
+        let foreground = renderer.readback_texture();
+        renderer.render_with_cursors(
+            &frame,
+            true,
+            &foreground.create_view(&Default::default()),
+            Some(&background.create_view(&Default::default())),
+            FrameOverlays {
+                split,
+                ..FrameOverlays::default()
+            },
+        )?;
+        renderer.last_texture = Some(background);
+        let moving = crate::audit::read_pixels(&renderer)?;
+        assert_eq!(moving[left as usize - 1], active);
+        assert_eq!(moving[right as usize], inactive);
+        for (&stroke, &pixel) in steady_stroke
+            .iter()
+            .zip(&moving[left as usize..right as usize])
+        {
+            assert_eq!(pixel, if stroke[3] == 255 { stroke } else { active });
+        }
+        assert_eq!(moving[(4 * cw * ch + right) as usize], active);
 
         assert!(renderer.paint_with_scroll(&frame, true, &[], &[])?);
         overlay.visual().SetOffsetY2(3.)?;

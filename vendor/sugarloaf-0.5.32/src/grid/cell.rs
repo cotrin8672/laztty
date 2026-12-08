@@ -66,8 +66,7 @@ pub struct CellText {
     /// 0 = grayscale (sampled as alpha mask, multiplied by `color`)
     /// 1 = color (sampled directly, `color` ignored)
     pub atlas: u8,
-    /// Packed bits. bit 0 = `no_min_contrast`, bit 1 = `is_cursor_glyph`.
-    /// Unused bits reserved for future decoration flags.
+    /// Packed flags for contrast, cursor glyphs, and grid rendering.
     pub bools: u8,
     /// Index of the atlas page this glyph lives in. Used host-side by
     /// the Vulkan backend to bucket cells per-page and bind the right
@@ -83,6 +82,8 @@ impl CellText {
     pub const BOOL_IS_CURSOR_GLYPH: u8 = 1 << 1;
     /// Opt-in pane mode: keep divider glyphs outside the inactive-pane transform.
     pub const BOOL_PANE_DIVIDER: u8 = 1 << 2;
+    /// Wgpu cursor mask positioned by the pixel cursor uniform.
+    pub const BOOL_PIXEL_CURSOR: u8 = 1 << 3;
 
     pub const ATLAS_GRAYSCALE: u8 = 0;
     pub const ATLAS_COLOR: u8 = 1;
@@ -108,7 +109,7 @@ const _: () = {
 /// - Group scalars into 16-byte blocks or add explicit `_pad` fields.
 /// - Struct size must be a multiple of 16 bytes.
 ///
-/// Current layout: 192 bytes, 16-byte aligned.
+/// Current layout: 208 bytes, 16-byte aligned.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct GridUniforms {
@@ -168,6 +169,8 @@ pub struct GridUniforms {
     pub pane_rect: [u32; 4],
     /// Default-background opacity in x, offset 176; other components are reserved.
     pub pane_opacity: [f32; 4],
+    /// Wgpu cursor bounds in physical pixels (left, top, width, height), offset 192.
+    pub pixel_cursor: [f32; 4],
 }
 
 impl GridUniforms {

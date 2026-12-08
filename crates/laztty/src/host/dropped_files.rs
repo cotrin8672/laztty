@@ -69,7 +69,9 @@ pub(super) struct FileDrag {
 impl Host {
     fn file_drop_position(&self, point: POINT) -> Option<(PaneId, KittyDropPosition)> {
         let (pane, col, y) = self.pane_at_pixel(point)?;
-        let (x, _) = self.pane_grid(pane.rect).local_pixel((point.x, point.y));
+        let (x, _) = self
+            .pane_grid(pane.id, pane.rect)
+            .local_pixel((point.x, point.y));
         let (x, y) = (u32::try_from(x).ok()?, u32::try_from(y).ok()?);
         let row = (y / self.renderer.cell_size().1).try_into().ok()?;
         Some((pane.id, KittyDropPosition { col, row, x, y }))

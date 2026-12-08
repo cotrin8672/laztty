@@ -4,6 +4,19 @@ use laztty_session::{EndOutcome, EndReason};
 use winit::window::CursorIcon;
 
 impl Host {
+    pub(super) fn check_split_layout(&mut self) {
+        if let Some(transition) = &self.split_transition
+            && !transition.matches(
+                &self.session.visible(),
+                self.body_grid((self.size.0, self.size.1)),
+                self.renderer.cell_size(),
+            )
+        {
+            self.split_transition = None;
+            self.presented_split = None;
+        }
+    }
+
     fn prepare_pane_switch(&mut self) -> Result<()> {
         self.restore_terminal_focus();
         self.cancel_pointer();
@@ -58,6 +71,7 @@ impl Host {
         if index < self.session.tab_count() && index != self.session.active_tab() {
             self.prepare_pane_switch()?;
             self.session.activate_tab(index);
+            self.check_split_layout();
             self.finish_pane_switch()?;
         }
         Ok(())
@@ -93,6 +107,16 @@ impl Host {
             |item| item.args.clone(),
         );
         let program = command.first().context("missing shell executable")?.clone();
+        // Starting a shell can block the GUI thread while the old PTY keeps
+        // producing output. Retain the source before that wait and reflow.
+        let before = direction.filter(|_| self.animations_enabled).map(|_| {
+            let id = self.session.active_id();
+            let mut frame = self
+                .session
+                .frame_with_overscan(self.scroll_phase_enabled(id));
+            self.color_frame_selection(&mut frame);
+            (self.session.visible(), id, frame)
+        });
         let (session, forms) = spawn_terminal(
             &self.options,
             command,
@@ -106,6 +130,19 @@ impl Host {
         self.prepare_pane_switch()?;
         if let Some(direction) = direction {
             self.session.split(session, cwd, program, direction);
+            self.split_transition = before.and_then(|(before, source, frame)| {
+                super::motion::SplitTransition::new(
+                    &before,
+                    self.session.visible(),
+                    self.body_grid((self.size.0, self.size.1)),
+                    self.renderer.cell_size(),
+                    self.presented_split.as_ref(),
+                    |id| (id == source).then_some(frame),
+                )
+            });
+            if let Some(transition) = &self.split_transition {
+                self.presented_split = transition.sample(std::time::Instant::now());
+            }
         } else {
             self.session.add_tab(session, cwd, program);
         }

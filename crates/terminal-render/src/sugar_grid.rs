@@ -31,6 +31,7 @@ pub(crate) struct GridCursor {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct GridCursors<'a> {
     pub active: Option<GridCursor>,
+    pub active_position: Option<[f32; 2]>,
     pub inactive: &'a [(Cursor, Rgb)],
     pub caret: Option<(u16, u16)>,
     pub selection: &'a [std::ops::RangeInclusive<usize>],
@@ -196,6 +197,10 @@ impl SugarGrid {
         cursors.active = cursors
             .active
             .filter(|c| c.cursor.col < cols && c.cursor.row < rows);
+        cursors.active_position = cursors
+            .active
+            .filter(|c| c.focused)
+            .and(cursors.active_position);
         // Atlas eviction invalidates every row's instances. Rebuild the complete
         // visible grid once; an individually oversized frame returns an error.
         for attempt in 0..2 {
@@ -242,12 +247,6 @@ impl SugarGrid {
         }
     }
 
-    pub(crate) fn draw_scrolled(&mut self, pass: &mut wgpu::RenderPass<'_>, clip: [u32; 4]) {
-        self.draw_background_over(pass, Some(clip));
-        self.gpu.render_text(pass, &self.uniforms);
-        self.set_clip(pass, None);
-    }
-
     pub(crate) fn draw_background_over(
         &mut self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -280,7 +279,7 @@ impl SugarGrid {
             let row_cells = &cells[start..start + usize::from(cols)];
             let row_cursor = cursors
                 .active
-                .filter(|c| c.cursor.row == row && c.cursor.col < cols);
+                .filter(|c| cursors.active_position.is_none() && c.cursor.row == row);
             let boundaries = ligatures::row_boundaries(
                 cols,
                 row,
@@ -400,9 +399,29 @@ impl SugarGrid {
             let cell = &cells[usize::from(cursor.cursor.row) * usize::from(cols)
                 + usize::from(cursor.cursor.col)];
             let width = cw * (1 + u32::from(cell.wide));
+            let (col, row, flags) = if let Some([x, y]) = cursors.active_position {
+                self.uniforms.pixel_cursor = [x, y, width as f32, ch as f32];
+                if cursor.cursor.shape == CursorShape::Block {
+                    let rgba = |color: Rgb| {
+                        [color.r, color.g, color.b, 255].map(|channel| f32::from(channel) / 255.)
+                    };
+                    self.uniforms.cursor_color = rgba(cursor.foreground);
+                    self.uniforms.cursor_bg_color = rgba(cursor.background);
+                }
+                // The atlas instance stays fixed while the uniform moves it each frame.
+                (
+                    0,
+                    0,
+                    CellText::BOOL_PIXEL_CURSOR | CellText::BOOL_IS_CURSOR_GLYPH,
+                )
+            } else {
+                (cursor.cursor.col, cursor.cursor.row, 0)
+            };
             let mut add = |kind| -> std::result::Result<(), BuildError> {
                 let mask = self.mask(kind, width, ch)?;
-                overlay.push(mask.at(cursor.cursor.col, cursor.cursor.row, cursor.border));
+                let mut glyph = mask.at(col, row, cursor.border);
+                glyph.bools |= flags;
+                overlay.push(glyph);
                 Ok(())
             };
             if !cursor.focused

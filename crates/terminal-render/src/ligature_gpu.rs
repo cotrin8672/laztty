@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod cursor;
+
 type TestResult<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const FG: Rgb = Rgb {
     r: 137,

@@ -442,7 +442,7 @@ impl WebView {
                         anyhow::bail!("WebView2 could not load {} (status {})", page, status.0);
                     }
                     if !self.ready {
-                        self.apply_placement(self.placement, true)?;
+                        self.apply_placement(self.placement, true, None)?;
                         self.ready = true;
                     }
                 }
@@ -453,7 +453,7 @@ impl WebView {
                 .protocol()
                 .is_some_and(|page| page.document_available())
         {
-            self.apply_placement(self.placement, true)?;
+            self.apply_placement(self.placement, true, None)?;
             self.ready = true;
         }
         Ok(self.inbox.focus_events.take())
@@ -606,7 +606,7 @@ impl WebView {
         self.configure_focus(&controller.base)
             .context("register WebView2 focus events")?;
         self.live = Some(Live { controller, view });
-        self.apply_placement(self.placement, false)?;
+        self.apply_placement(self.placement, false, None)?;
         self.register_next_script(0)
     }
 
@@ -747,7 +747,7 @@ impl WebView {
 
     pub(crate) fn place(&mut self, placement: Option<Placement>) -> Result<()> {
         if self.placement != placement {
-            self.apply_placement(placement, self.ready)?;
+            self.apply_placement(placement, self.ready, self.placement.map(|old| old.bounds))?;
             self.placement = placement;
         }
         Ok(())
@@ -776,7 +776,12 @@ impl WebView {
             .context("order the WebView2 visual")
     }
 
-    fn apply_placement(&self, placement: Option<Placement>, ready: bool) -> Result<()> {
+    fn apply_placement(
+        &self,
+        placement: Option<Placement>,
+        ready: bool,
+        previous_bounds: Option<RECT>,
+    ) -> Result<()> {
         let Some(live) = &self.live else {
             return Ok(());
         };
@@ -784,8 +789,10 @@ impl WebView {
         let mut visible = false;
         if let Some(placement) = placement {
             let Placement { bounds, clip } = placement;
-            // Layout uses the full bounds, including for a hidden tab.
-            unsafe { live.controller.base.SetBounds(bounds)? };
+            // Clipping a stable viewport during a split only changes its visual.
+            if previous_bounds != Some(bounds) {
+                unsafe { live.controller.base.SetBounds(bounds)? };
+            }
             visible = placement.has_visible_area();
             if visible {
                 let visual = self.overlay.visual();

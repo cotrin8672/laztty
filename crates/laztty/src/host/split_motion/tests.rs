@@ -1,0 +1,171 @@
+use super::*;
+
+pub(crate) fn fixture_frame(cols: u16, rows: u16) -> Frame {
+    crate::host::compose::tests::frame(cols, rows, "old")
+}
+
+fn pane(id: PaneId, x: u16, y: u16, w: u16, h: u16) -> PanePlacement {
+    PanePlacement {
+        id,
+        rect: PaneRect { x, y, w, h },
+    }
+}
+
+const BODY: GridPlacement = GridPlacement {
+    origin: (7, 3),
+    viewport: (200, 150),
+};
+const CELL: (u32, u32) = (9, 16);
+
+fn horizontal() -> SplitAnimation {
+    let before = [pane(1, 2, 1, 10, 6)];
+    let after = [pane(1, 2, 1, 4, 6), pane(2, 7, 1, 5, 6)];
+    SplitAnimation::new(&before, &after, BODY, CELL, None, |id| {
+        assert_eq!(id, 1);
+        Some(fixture_frame(10, 6))
+    })
+    .unwrap()
+}
+
+#[test]
+fn one_subpixel_divider_partitions_the_parent() {
+    let animation = horizontal();
+    let start = animation.sample(0.);
+    assert_eq!(start.pane(1).unwrap().clip, Some([25, 19, 90, 96]));
+    assert_eq!(start.pane(2).unwrap().clip, None);
+    assert_eq!(start.dividers().count(), 0);
+    assert_eq!(start.source_frame(1).unwrap().cols, 10);
+
+    let halfway = animation.sample(0.5);
+    assert_eq!(
+        halfway.pane(1).unwrap(),
+        PanePixels {
+            origin: (25, 19),
+            clip: Some([25, 19, 63, 96])
+        }
+    );
+    assert_eq!(
+        halfway.pane(2).unwrap(),
+        PanePixels {
+            origin: (92, 19),
+            clip: Some([92, 19, 23, 96])
+        }
+    );
+    let divider = halfway.dividers().next().unwrap();
+    assert_eq!(divider.pixels.clip, Some([88, 19, 4, 96]));
+    assert!(!halfway.pane(1).unwrap().contains((88, 30)));
+    assert!(!halfway.pane(2).unwrap().contains((91, 30)));
+    assert!(halfway.contains((91, 30)));
+    assert!(!halfway.contains((115, 30)));
+
+    let end = animation.sample(1.);
+    assert_eq!(end.pane(1).unwrap().clip, Some([25, 19, 36, 96]));
+    assert_eq!(end.pane(2).unwrap().clip, Some([70, 19, 45, 96]));
+}
+
+#[test]
+fn nested_split_retargets_from_last_presented_rectangles() {
+    let prior = horizontal().sample(0.5);
+    let before = [pane(1, 2, 1, 4, 6), pane(2, 7, 1, 5, 6)];
+    let after = [
+        pane(1, 2, 1, 4, 6),
+        pane(2, 7, 4, 5, 3),
+        pane(3, 7, 1, 5, 2),
+    ];
+    let nested = SplitAnimation::new(&before, &after, BODY, CELL, Some(&prior), |id| {
+        assert_eq!(id, 2);
+        Some(fixture_frame(5, 6))
+    })
+    .unwrap();
+    let start = nested.sample(0.);
+    assert_eq!(start.pane(1), prior.pane(1));
+    assert_eq!(start.pane(2), prior.pane(2));
+    assert_eq!(start.pane(3).unwrap().clip, None);
+    assert_eq!(
+        start.dividers().next().unwrap().pixels,
+        prior.dividers().next().unwrap().pixels
+    );
+    assert_eq!(start.source_frame(1).unwrap().cols, 10);
+    assert_eq!(start.source_frame(2).unwrap().rows, 6);
+
+    let halfway = nested.sample(0.5);
+    assert_eq!(halfway.pane(2).unwrap().origin, (81, 43));
+    assert_eq!(halfway.pane(3).unwrap().clip, Some([81, 19, 34, 16]));
+    let joined = halfway
+        .dividers()
+        .find(|divider| !divider.vertical)
+        .unwrap();
+    assert_eq!(joined.pixels.clip.unwrap()[0], 81);
+    assert_eq!(joined.stroke_clip[0], 77);
+    let end = nested.sample(1.);
+    for pane in after {
+        assert_eq!(
+            end.pane(pane.id),
+            Some(PanePixels::for_placement(BODY, pane.rect, CELL))
+        );
+    }
+}
+
+#[test]
+fn moving_border_meets_the_static_divider_on_each_side() {
+    let cases = [
+        // A horizontal border meeting the right or left edge of its parent pane.
+        (
+            [pane(1, 0, 0, 5, 7), pane(2, 6, 0, 5, 7)],
+            [
+                pane(1, 0, 0, 5, 3),
+                pane(2, 6, 0, 5, 7),
+                pane(3, 0, 4, 5, 3),
+            ],
+            false,
+            (7, 57),
+        ),
+        (
+            [pane(1, 6, 0, 5, 7), pane(2, 0, 0, 5, 7)],
+            [
+                pane(1, 6, 0, 5, 3),
+                pane(2, 0, 0, 5, 7),
+                pane(3, 6, 4, 5, 3),
+            ],
+            false,
+            (56, 106),
+        ),
+        // A vertical border meeting the bottom or top edge of its parent pane.
+        (
+            [pane(1, 0, 0, 9, 4), pane(2, 0, 5, 9, 4)],
+            [
+                pane(1, 0, 0, 4, 4),
+                pane(2, 0, 5, 9, 4),
+                pane(3, 5, 0, 4, 4),
+            ],
+            true,
+            (3, 75),
+        ),
+        (
+            [pane(1, 0, 5, 9, 4), pane(2, 0, 0, 9, 4)],
+            [
+                pane(1, 0, 5, 4, 4),
+                pane(2, 0, 0, 9, 4),
+                pane(3, 5, 5, 4, 4),
+            ],
+            true,
+            (75, 147),
+        ),
+    ];
+    for (before, after, vertical, expected_extent) in cases {
+        let old = before[0].rect;
+        let animation = SplitAnimation::new(&before, &after, BODY, CELL, None, |_| {
+            Some(fixture_frame(old.w, old.h))
+        })
+        .unwrap();
+        let frame = animation.sample(0.5);
+        let divider = frame.dividers().next().unwrap();
+        assert_eq!(divider.vertical, vertical);
+        let along = usize::from(vertical);
+        let start = divider.stroke_clip[along];
+        assert_eq!(
+            (start, start + divider.stroke_clip[along + 2]),
+            expected_extent
+        );
+    }
+}

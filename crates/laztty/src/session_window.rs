@@ -3,6 +3,10 @@ mod keyboard;
 mod pointer;
 mod scene;
 
+use crate::host::{
+    motion::{SplitTransition, client_animations_enabled},
+    split_motion::SplitFrame,
+};
 use crate::{
     gui::{hwnd, window_dpi as dpi},
     host::{Wake, WindowEvent as GuiEvent, grid_for_client, keyboard::ShortcutState},
@@ -23,6 +27,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_SETTINGCHANGE};
 use winit::{event::WindowEvent, event_loop::EventLoopProxy, window::Window};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,6 +37,10 @@ struct Geometry {
 }
 
 pub(crate) struct AttachedWindow {
+    animations_enabled: bool,
+    frame_interval: Duration,
+    split_transition: Option<SplitTransition>,
+    presented_split: Option<SplitFrame>,
     queued: Arc<AtomicBool>,
     renderer: Renderer,
     window: Arc<Window>,
@@ -49,6 +58,7 @@ pub(crate) struct AttachedWindow {
     size: (u32, u32, u32),
     last_resize: Option<Geometry>,
     displayed_layout: Option<u64>,
+    retrying_present: bool,
     zoom: i32,
 }
 
@@ -76,6 +86,10 @@ impl AttachedWindow {
             options.status_line,
         );
         let mut state = Self {
+            animations_enabled: client_animations_enabled(),
+            frame_interval: crate::gui::monitor_interval(&window),
+            split_transition: None,
+            presented_split: None,
             queued,
             renderer,
             window,
@@ -93,6 +107,7 @@ impl AttachedWindow {
             size: (w, h, dpi),
             last_resize: None,
             displayed_layout: None,
+            retrying_present: false,
             zoom: 0,
         };
         state.resize()?;
@@ -101,6 +116,19 @@ impl AttachedWindow {
 
     pub(crate) fn dispatch(&mut self, event: GuiEvent) -> Result<(bool, Option<Instant>)> {
         let ended = match event {
+            GuiEvent::Message(WM_SETTINGCHANGE, _, _) => {
+                self.animations_enabled = client_animations_enabled();
+                if !self.animations_enabled {
+                    self.split_transition = None;
+                    self.renderer.reset_cursor_animation();
+                }
+                self.window.request_redraw();
+                false
+            }
+            GuiEvent::Message(WM_DISPLAYCHANGE, _, _) => {
+                self.frame_interval = crate::gui::monitor_interval(&self.window);
+                false
+            }
             GuiEvent::Message(id, wp, lp) => {
                 self.native_key_message(id, wp, lp)?;
                 false
@@ -149,6 +177,7 @@ impl AttachedWindow {
             return Ok(false);
         }
         let next = Scene::decode(snapshot)?;
+        self.update_split(&next);
         let former = self.active_pane();
         if let Some(previous) = &self.scene {
             for pane in &previous.panes {
@@ -184,10 +213,15 @@ impl AttachedWindow {
     fn event(&mut self, event: WindowEvent) -> Result<()> {
         match event {
             WindowEvent::RedrawRequested => self.paint()?,
+            WindowEvent::Occluded(false) => self.window.request_redraw(),
+            WindowEvent::Moved(_) => {
+                self.frame_interval = crate::gui::monitor_interval(&self.window)
+            }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize()?,
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
                 if !focused {
+                    self.renderer.reset_cursor_animation();
                     self.flush_keyboard(true)?;
                     self.release_keys();
                     self.release_pointer();
@@ -218,6 +252,9 @@ impl AttachedWindow {
     fn resize(&mut self) -> Result<()> {
         let (w, h) = self.window.inner_size().into();
         if w == 0 || h == 0 || self.window.is_minimized() == Some(true) {
+            self.split_transition = None;
+            self.presented_split = None;
+            self.renderer.reset_cursor_animation();
             return Ok(());
         }
         let dpi = dpi(&self.window);
@@ -235,6 +272,11 @@ impl AttachedWindow {
             cell_px,
         );
         let desired = Geometry { grid, cell_px };
+        if self.last_resize != Some(desired) || self.displayed_layout.is_none() {
+            self.split_transition = None;
+            self.presented_split = None;
+            self.renderer.reset_cursor_animation();
+        }
         if self.last_resize != Some(desired) && self.send(Command::Resize { grid, cell_px }) {
             self.last_resize = Some(desired);
         }
@@ -304,11 +346,20 @@ impl AttachedWindow {
             self.window.set_title("laztty");
             self.refresh_title();
         }
-        if self.blink.tick(now) {
+        let cursor_due = self.renderer.cursor_animation_due(now);
+        let split_due = self
+            .split_transition
+            .as_mut()
+            .is_some_and(|motion| crate::input_state::take_due(&mut motion.deadline, now));
+        if self.blink.tick(now) || cursor_due || split_due {
             self.window.request_redraw();
         }
         [
             self.blink.next_deadline(),
+            self.renderer.cursor_animation_deadline(),
+            self.split_transition
+                .as_ref()
+                .and_then(|motion| motion.deadline),
             self.notice.as_ref().map(|(_, deadline)| *deadline),
         ]
         .into_iter()

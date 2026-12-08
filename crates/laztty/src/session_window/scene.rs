@@ -129,22 +129,82 @@ impl Scene {
 }
 
 impl AttachedWindow {
+    pub(super) fn update_split(&mut self, next: &Scene) {
+        let Some(previous) = &self.scene else { return };
+        if next.layout_revision == previous.layout_revision {
+            return;
+        }
+        self.pointer.layout_changed();
+        let body = self.body_grid();
+        let cell = self.renderer.cell_size();
+        let after = next.panes.iter().map(|p| p.placement).collect::<Vec<_>>();
+        if self
+            .split_transition
+            .as_ref()
+            .is_some_and(|motion| motion.matches(&after, body, cell))
+        {
+            return;
+        }
+        self.split_transition = None;
+        if self.animations_enabled
+            && self.displayed_layout == Some(previous.layout_revision)
+            && next.tab == previous.tab
+            && next.grid == previous.grid
+        {
+            let before = previous
+                .panes
+                .iter()
+                .map(|p| p.placement)
+                .collect::<Vec<_>>();
+            self.split_transition = super::SplitTransition::new(
+                &before,
+                after,
+                body,
+                cell,
+                self.presented_split.as_ref(),
+                |id| {
+                    let mut frame = previous.pane(id)?.frame.clone();
+                    color_frame_selection(&mut frame, &self.options.palette);
+                    Some(frame)
+                },
+            );
+            if let Some(transition) = &self.split_transition {
+                self.presented_split = transition.sample(std::time::Instant::now());
+            }
+        }
+    }
+
     pub(super) fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
             self.blink.stop();
+            self.renderer.reset_cursor_animation();
+            self.split_transition = None;
+            self.presented_split = None;
             return Ok(());
         }
         self.refresh_title();
         let Some(scene) = &self.scene else {
             return Ok(());
         };
+        let split = self
+            .split_transition
+            .as_ref()
+            .and_then(|motion| motion.sample(std::time::Instant::now()));
         let panes = scene
             .panes
             .iter()
             .map(|pane| {
                 let placement = pane.placement;
-                let mut frame = pane.frame.clone();
-                color_frame_selection(&mut frame, &self.options.palette);
+                let mut frame = if let Some(saved) = split
+                    .as_ref()
+                    .and_then(|motion| motion.source_frame(placement.id))
+                {
+                    saved.clone()
+                } else {
+                    let mut frame = pane.frame.clone();
+                    color_frame_selection(&mut frame, &self.options.palette);
+                    frame
+                };
                 if scene.active == placement.id
                     && self
                         .keys
@@ -176,6 +236,7 @@ impl AttachedWindow {
                 split_color: self.options.palette.split,
             },
             panes,
+            split.as_ref(),
             |_| true,
             |_, _, _| {},
         );
@@ -188,19 +249,32 @@ impl AttachedWindow {
                 &scene.labels,
             );
         }
-        if composite.paint(
+        let presented = composite.paint(
             &mut self.renderer,
             &self.window,
             &mut self.blink,
             PaintCursor {
+                animate: self.animations_enabled && self.split_transition.is_none(),
+                frame_interval: self.frame_interval,
                 focused: self.focused,
                 composing: self.keys.preedit.is_some(),
                 blink_rate: self.options.blink_rate,
                 compose_color: self.options.palette.compose_cursor,
             },
-        )? {
+        )?;
+        super::SplitTransition::after_paint(
+            &mut self.split_transition,
+            &mut self.presented_split,
+            split,
+            std::time::Instant::now(),
+            self.frame_interval,
+            presented,
+        );
+        if presented {
             self.displayed_layout = Some(scene.layout_revision);
-        } else {
+            self.retrying_present = false;
+        } else if !self.retrying_present {
+            self.retrying_present = true;
             self.window.request_redraw();
         }
         Ok(())

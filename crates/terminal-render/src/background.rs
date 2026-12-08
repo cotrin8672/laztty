@@ -2,7 +2,9 @@ use bytemuck::Zeroable;
 use laztty_core::Rgb;
 use sugarloaf::grid::{CellBg, GridUniforms, webgpu::WgpuGridRenderer};
 
-use crate::{GridPlacement, PaneFocus, gpu_surface::GpuSurface};
+mod split;
+
+use crate::{GridPlacement, PaneFocus, SplitLayers, gpu_surface::GpuSurface};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct BackgroundStyle {
@@ -31,13 +33,23 @@ pub(crate) struct WindowBackground {
     last: Option<(BackgroundStyle, Option<PaneFocus>)>,
     prepared: Option<(BackgroundStyle, PaneFocus)>,
     grid: Option<WgpuGridRenderer>,
+    split: Option<split::SplitBackground>,
+    was_split: bool,
 }
 
 impl WindowBackground {
-    pub fn needs_paint(&self, style: BackgroundStyle, focus: Option<&PaneFocus>) -> bool {
-        self.last
-            .as_ref()
-            .is_none_or(|(previous, pane)| *previous != style || pane.as_ref() != focus)
+    pub fn needs_paint(
+        &self,
+        style: BackgroundStyle,
+        focus: Option<&PaneFocus>,
+        split: bool,
+    ) -> bool {
+        split
+            || self.was_split
+            || self
+                .last
+                .as_ref()
+                .is_none_or(|(previous, pane)| *previous != style || pane.as_ref() != focus)
     }
 
     pub fn draw(
@@ -46,6 +58,7 @@ impl WindowBackground {
         surface: &GpuSurface,
         style: BackgroundStyle,
         focus: Option<&PaneFocus>,
+        split: SplitLayers<'_>,
     ) {
         let Some(pane) = focus else { return };
         let (cols, rows) = style.grid_size;
@@ -97,9 +110,15 @@ impl WindowBackground {
                 ..GridUniforms::zeroed()
             },
         );
+        if !split.backgrounds.is_empty() {
+            self.split
+                .get_or_insert_with(|| split::SplitBackground::new(surface))
+                .draw(pass, surface, style, split);
+        }
     }
 
-    pub fn remember(&mut self, style: BackgroundStyle, focus: Option<&PaneFocus>) {
+    pub fn remember(&mut self, style: BackgroundStyle, focus: Option<&PaneFocus>, split: bool) {
         self.last = Some((style, focus.cloned()));
+        self.was_split = split;
     }
 }

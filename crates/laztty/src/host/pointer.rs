@@ -1,5 +1,5 @@
-use super::wheel::is_notched;
 use super::{Host, is_window_drag_chord, open_web_link, status_line_contains};
+use super::{split_motion::PanePixels, wheel::is_notched};
 use anyhow::{Context, Result};
 use laztty_core::{Key, Modes, Modifiers, MouseButton, MouseEvent, MousePixels, SelectionKind};
 use laztty_render::GridPlacement;
@@ -114,20 +114,20 @@ impl Host {
                     // WebView hit testing may flush a pending paint first.
                     self.wheel_animation = None;
                 }
-                let hovered = self.pane_at_pixel(point).map(|(pane, _, _)| pane.id);
-                if !self.dragging
-                    && self.app_button.is_none()
-                    && hovered.is_none()
-                    && self.footer_tab_at(point).is_none()
-                {
-                    return Ok(());
-                }
                 if !self.dragging
                     && self.app_button.is_none()
                     && self.split_drag.is_none()
                     && self.webview_wheel(delta, point)?
                 {
                     self.wheel_animation = None;
+                    return Ok(());
+                }
+                let hovered = self.pane_at_pixel(point).map(|(pane, _, _)| pane.id);
+                if !self.dragging
+                    && self.app_button.is_none()
+                    && hovered.is_none()
+                    && self.footer_tab_at(point).is_none()
+                {
                     return Ok(());
                 }
                 if self.scroll_history_wheel(delta, point, hovered, notched) {
@@ -161,10 +161,20 @@ impl Host {
         Some((pane, (col, row)))
     }
 
-    pub(super) fn pane_grid(&self, pane: PaneRect) -> GridPlacement {
-        self.renderer
-            .grid_placement()
-            .at_cell((pane.x, pane.y), self.renderer.cell_size())
+    pub(super) fn pane_grid(&self, id: PaneId, pane: PaneRect) -> GridPlacement {
+        let body = self.renderer.grid_placement();
+        if let Some(pixels) = self
+            .presented_split
+            .as_ref()
+            .and_then(|split| split.pane(id))
+        {
+            GridPlacement {
+                origin: pixels.origin,
+                ..body
+            }
+        } else {
+            body.at_cell((pane.x, pane.y), self.renderer.cell_size())
+        }
     }
 
     fn body_cell(&self, point: POINT) -> (i64, i64) {
@@ -182,14 +192,23 @@ impl Host {
     }
 
     pub(super) fn pane_at_pixel(&self, point: POINT) -> Option<(PanePlacement, u16, i64)> {
-        let (col, row) = self.body_cell_at(point)?;
-        let pane = self
-            .session
-            .visible()
-            .into_iter()
-            .find(|pane| pane.rect.contains(col, row))?;
-        let (_, y) = self.pane_grid(pane.rect).local_pixel((point.x, point.y));
-        Some((pane, col - pane.rect.x, y))
+        let cell = self.renderer.cell_size();
+        let body = self.body_grid((self.size.0, self.size.1));
+        self.session.visible().into_iter().find_map(|pane| {
+            let pixels =
+                PanePixels::live_terminal(self.presented_split.as_ref(), pane, body, cell)?;
+            let point = (point.x, point.y);
+            if !pixels.contains(point) {
+                return None;
+            }
+            let grid = GridPlacement {
+                origin: pixels.origin,
+                ..body
+            };
+            let (x, y) = grid.local_pixel(point);
+            let col = u16::try_from(x / i64::from(cell.0)).ok()?;
+            Some((pane, col, y))
+        })
     }
 
     pub(super) fn scroll_pixels(&self, pane: PaneId) -> u32 {
@@ -213,8 +232,8 @@ impl Host {
                     && !self.keyboard.composing))
     }
 
-    fn mouse_position(&self, point: POINT, pane: PaneRect) -> (u16, MousePixels) {
-        let point = self.pane_grid(pane).local_pixel((point.x, point.y));
+    fn mouse_position(&self, point: POINT, id: PaneId, pane: PaneRect) -> (u16, MousePixels) {
+        let point = self.pane_grid(id, pane).local_pixel((point.x, point.y));
         let pixels = mouse_pixels(point, self.renderer.cell_size());
         let row = (pixels.y / pixels.cell_height).min(u32::from(pane.h.saturating_sub(1)));
         (row as u16, pixels)
@@ -282,6 +301,13 @@ impl Host {
     }
 
     fn split_at_pointer(&self, point: POINT) -> Option<SplitDrag> {
+        if self
+            .presented_split
+            .as_ref()
+            .is_some_and(|frame| frame.contains((point.x, point.y)))
+        {
+            return None;
+        }
         let (col, row) = self.body_cell_at(point)?;
         self.session.visible().into_iter().find_map(|pane| {
             let direction = if u32::from(col) == pane.rect.right()
@@ -387,7 +413,10 @@ impl Host {
         let Some(pt) = self.pointer_position else {
             return Ok(());
         };
-        if self.scroll_pending && matches!(input, PointerInput::Button(..)) {
+        if self.scroll_pending
+            && self.split_transition.is_none()
+            && matches!(input, PointerInput::Button(..))
+        {
             self.paint()?;
             if self.scroll_pending {
                 return Ok(());
@@ -453,7 +482,7 @@ impl Host {
                     && pane.id != self.session.active_id()
                 {
                     if let PointerInput::Wheel(ticks) = input {
-                        let (row, pixels) = self.mouse_position(pt, pane.rect);
+                        let (row, pixels) = self.mouse_position(pt, pane.id, pane.rect);
                         self.terminal_wheel(pane.id, pt, (local.0, row, pixels), ticks)?;
                     }
                     return Ok(());
@@ -474,6 +503,13 @@ impl Host {
                     return Ok(());
                 }
             } else {
+                if matches!(input, PointerInput::Button(ElementState::Pressed, _))
+                    && let Some(split) = self.presented_split.as_ref()
+                    && let Some(id) = split.retained_source_at((pt.x, pt.y))
+                {
+                    // Reflow can change the text at every source cell.
+                    self.activate_pane(id)?;
+                }
                 self.hover_cell = None;
                 self.hover_pane = None;
                 self.window.set_cursor(CursorIcon::Text);
@@ -481,12 +517,12 @@ impl Host {
             }
         }
         let rect = self.session.active_rect();
-        let pane = self.pane_grid(rect);
+        let pane = self.pane_grid(self.session.active_id(), rect);
         let pane_top = i64::from(pane.origin.1);
         let (_, pane_end) =
             pane.cell_pixel((0, i32::from(self.cells.1)), self.renderer.cell_size());
         let (col, row, right) = self.pointer_cell(pt);
-        let (mouse_row, mouse_pixels) = self.mouse_position(pt, rect);
+        let (mouse_row, mouse_pixels) = self.mouse_position(pt, self.session.active_id(), rect);
         let body_cell = self.cell_under_pointer(pt);
         if matches!(input, PointerInput::Move) && !self.link_cursor {
             self.window.set_cursor(CursorIcon::Text);
@@ -744,47 +780,4 @@ pub(crate) fn wheel_ticks(remainder: &mut f64, rows: f64) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn history_wheel_maps_physical_pixels_and_partial_notches() {
-        let pixels = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., 7.));
-        let fraction = wheel_rows(pixels, 20, true);
-        assert_eq!(fraction_pixels(fraction, 20), 7);
-        assert_eq!(shifted_row(0, 20, 7), -1);
-        assert_eq!(shifted_row(6, 20, 7), -1);
-        assert_eq!(shifted_row(7, 20, 7), 0);
-        assert_eq!(shifted_row(27, 20, 7), 1);
-        assert_eq!(
-            wheel_rows(MouseScrollDelta::LineDelta(0., 1.), 20, true),
-            3.
-        );
-        assert_eq!(
-            wheel_rows(MouseScrollDelta::LineDelta(0., -0.25), 20, true),
-            -0.75
-        );
-    }
-
-    #[test]
-    fn fractional_lines_and_physical_pixels_keep_their_remainder() {
-        let mut remainder = 0.;
-        let lines = |y| wheel_rows(MouseScrollDelta::LineDelta(0., y), 20, false);
-        assert_eq!(wheel_ticks(&mut remainder, lines(0.5)), 0);
-        assert_eq!(wheel_ticks(&mut remainder, lines(0.5)), 1);
-        assert_eq!(wheel_ticks(&mut remainder, lines(19. / 120.)), 0);
-        assert_eq!(wheel_ticks(&mut remainder, lines(101. / 120.)), 1);
-        let pixel = |y| {
-            wheel_rows(
-                MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., y)),
-                20,
-                false,
-            )
-        };
-        assert_eq!(wheel_ticks(&mut remainder, pixel(-7.)), 0);
-        assert_eq!(wheel_ticks(&mut remainder, pixel(-14.)), -1);
-        assert!((remainder + 0.05).abs() < 1e-12);
-        assert_eq!(wheel_ticks(&mut remainder, pixel(-19.)), -1);
-        assert!(remainder.abs() < 1e-12);
-    }
-}
+mod tests;

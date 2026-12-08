@@ -14,7 +14,7 @@
 // come in already sRGB-encoded from the CPU).
 //
 // Bindings:
-// @group(0) @binding(0) Uniforms (192 bytes)
+// @group(0) @binding(0) Uniforms (208 bytes)
 // @group(0) @binding(1) CellBg[] (cols * rows entries)
 //
 // Must match `WgpuGridRenderer`'s bind group layout in
@@ -35,6 +35,7 @@ struct Uniforms {
     input_colorspace: u32,           //       156
     pane_rect:        vec4<u32>,     //       160
     pane_opacity:     vec4<f32>,     //       176
+    pixel_cursor:     vec4<f32>,     //       192
 };
 
 // Color space / transfer curve helpers. Matrices match the Metal
@@ -61,6 +62,17 @@ fn inactive_pane(position: vec2<f32>) -> bool {
     return all(cell >= vec2<i32>(0))
         && all(cell < vec2<i32>(uniforms.grid_size))
         && !(all(cell >= rect.xy) && all(cell < rect.xy + rect.zw));
+}
+
+fn inside_pixel_cursor(position: vec2<f32>) -> bool {
+    let rect = uniforms.pixel_cursor;
+    if !(all(position >= rect.xy) && all(position < rect.xy + rect.zw)) {
+        return false;
+    }
+    let cell = vec2<i32>(floor((position - uniforms.grid_padding.wx) / uniforms.cell_size));
+    return all(cell >= vec2<i32>(0))
+        && all(cell < vec2<i32>(uniforms.grid_size))
+        && !inactive_pane(position);
 }
 
 fn dim_pane(color: vec4<f32>) -> vec4<f32> {
@@ -190,9 +202,9 @@ fn grid_bg_fragment(in: VsOut) -> @location(0) vec4<f32> {
  // Cursor overlay at in-bounds cursor cell only (skip
  // padding-extended fragments so an edge cursor doesn't bleed
  // into the window margin).
-    if (uniforms.cursor_bg_color.a > 0.0
-        && orig_grid_pos.x == i32(uniforms.cursor_pos.x)
-        && orig_grid_pos.y == i32(uniforms.cursor_pos.y)) {
+    let at_cursor_cell = orig_grid_pos.x == i32(uniforms.cursor_pos.x)
+                      && orig_grid_pos.y == i32(uniforms.cursor_pos.y);
+    if uniforms.cursor_bg_color.a > 0.0 && (at_cursor_cell || inside_pixel_cursor(in.position.xy)) {
         let rgb = grid_prepare_output_rgb(
             uniforms.cursor_bg_color.rgb,
             uniforms.input_colorspace,
@@ -233,6 +245,7 @@ const ATLAS_COLOR:     u32 = 1u;
 
 const BOOL_NO_MIN_CONTRAST: u32 = 1u;
 const BOOL_IS_CURSOR_GLYPH: u32 = 2u;
+const BOOL_PIXEL_CURSOR: u32 = 8u;
 
 struct CellTextVertexIn {
  // Per-instance attributes (attribute locations match the wgpu
@@ -287,9 +300,7 @@ fn grid_text_vertex(
 
     var quad = cell_pos + size * corner + offset;
 
- // Shift by grid_padding (top/left).
-    quad.x += uniforms.grid_padding.w;
-    quad.y += uniforms.grid_padding.x;
+    quad += select(uniforms.grid_padding.wx, uniforms.pixel_cursor.xy, (in.bools & BOOL_PIXEL_CURSOR) != 0u);
 
     var out: TextVsOut;
     out.position = uniforms.projection * vec4<f32>(quad, 0.0, 1.0);
@@ -333,10 +344,19 @@ fn grid_text_fragment(in: TextVsOut) -> @location(0) vec4<f32> {
  // Pixel-space tex_coord → integer sample via textureLoad (no
  // sampler filter; matches Metal's `coord::pixel` + `filter::nearest`).
     let ic = vec2<i32>(in.tex_coord);
+    if (in.bools & BOOL_PIXEL_CURSOR) != 0u && !inside_pixel_cursor(in.position.xy) {
+        discard;
+    }
     var color: vec4<f32>;
     if (in.atlas == ATLAS_GRAYSCALE) {
         let a = textureLoad(atlas_grayscale, ic, 0).r;
-        color = in.color * a;
+        var foreground = in.color;
+        if (in.bools & BOOL_IS_CURSOR_GLYPH) == 0u && uniforms.cursor_color.a > 0.0
+            && inside_pixel_cursor(in.position.xy) {
+            let c = uniforms.cursor_color;
+            foreground = vec4<f32>(grid_prepare_output_rgb(c.rgb, uniforms.input_colorspace) * c.a, c.a);
+        }
+        color = foreground * a;
     } else {
         color = textureLoad(atlas_color, ic, 0);
     }
