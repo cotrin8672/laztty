@@ -349,10 +349,13 @@ impl Live {
             }
             self.revision = self.revision.wrapping_add(1);
         }
-        view.restore_tab_choices(&mut self.mux);
+        let tab = self
+            .mux
+            .tab_index_of(view.location.tab)
+            .context("attachment tab has ended")?;
         let labels = self
             .mux
-            .tab_info()
+            .tab_info_for(tab, |index, id| view.pane_for(&self.mux, index, id))
             .map(|tab| TabSummary {
                 directory: tab.directory,
                 program: tab.program,
@@ -361,7 +364,7 @@ impl Live {
             .collect();
         let panes: Vec<_> = self
             .mux
-            .visible()
+            .visible_in(tab)
             .into_iter()
             .map(|placement| {
                 let frame = self.mux.session(placement.id).unwrap().snapshot();
@@ -382,7 +385,7 @@ impl Live {
             layout_revision: self.layout_revision,
             grid: self.geometry.grid,
             active: view.location.pane,
-            tab: self.mux.active_tab(),
+            tab,
             tabs: self.mux.tab_count(),
             labels,
             panes,

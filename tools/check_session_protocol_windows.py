@@ -495,7 +495,9 @@ def run_checks(binary: Path, working: Path, report: dict):
                 assert reply == {"CopiedOutput": "semantic-output"}, reply
             record("OSC 133 output and OSC 1337 variables retained on attach")
             stale = first.last["layout_revision"]
-            first.command({"Open": {"split": "Right", "argv": fixture_argv("B", working), "cwd": None}})
+            split_cwd = working / "pane-b"
+            split_cwd.mkdir()
+            first.command({"Open": {"split": "Right", "argv": fixture_argv("B", working), "cwd": str(split_cwd)}})
             b, b_pid = ready(first, "B")
             b_process = remember_child(stack, b_pid)
             assert a != b
@@ -508,7 +510,10 @@ def run_checks(binary: Path, working: Path, report: dict):
             third.command({"FocusDirection": "Right"})
             require_focus(third, b)
             require_focus(second, a)
-            record("concurrent attach, independent focus and stale layout rejected",
+            for client, cwd in [(third, split_cwd), (second, working), (first, split_cwd)]:
+                snap = client.snapshot()
+                assert Path(snap["labels"][snap["tab"]]["directory"]).samefile(cwd), snapshot_summary(snap)
+            record("concurrent attach, independent focus and tab labels, and stale layout rejected",
                    panes=[a, b], children=[a_pid, b_pid, n_pid])
             third.close()
 

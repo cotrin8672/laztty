@@ -357,8 +357,12 @@ impl<S> Multiplexer<S> {
     }
 
     pub fn visible(&self) -> Vec<PanePlacement> {
+        self.visible_in(self.active_tab)
+    }
+
+    pub fn visible_in(&self, index: usize) -> Vec<PanePlacement> {
         self.tabs
-            .get(self.active_tab)
+            .get(index)
             .map(|tab| placements(&tab.layout, self.size))
             .unwrap_or_default()
     }

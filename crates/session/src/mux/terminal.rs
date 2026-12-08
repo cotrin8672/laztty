@@ -1,4 +1,4 @@
-use super::{EndOutcome, Multiplexer, TabId};
+use super::{EndOutcome, Multiplexer, PaneId, TabId};
 use anyhow::Result;
 use laztty_core::TerminalSession;
 use std::{ops::Deref, path::PathBuf};
@@ -29,11 +29,19 @@ impl Multiplexer {
     }
 
     pub fn tab_info(&self) -> impl Iterator<Item = TabInfo> + '_ {
-        self.tabs.iter().enumerate().map(|(index, tab)| {
-            let pane = &self.panes[&tab.active];
+        self.tab_info_for(self.active_tab, |index, _| self.tabs[index].active)
+    }
+
+    pub fn tab_info_for(
+        &self,
+        active_tab: usize,
+        pane_for: impl Fn(usize, TabId) -> PaneId,
+    ) -> impl Iterator<Item = TabInfo> {
+        self.tabs.iter().enumerate().map(move |(index, tab)| {
+            let pane = &self.panes[&pane_for(index, tab.id)];
             TabInfo {
                 id: tab.id,
-                active: index == self.active_tab,
+                active: index == active_tab,
                 directory: pane.session.display_directory().map_or_else(
                     || pane.directory.to_string_lossy().into_owned(),
                     |s| s.to_string(),

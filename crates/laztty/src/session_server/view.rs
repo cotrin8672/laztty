@@ -44,27 +44,15 @@ impl View {
     pub fn choose_tab(&self, mux: &mut Multiplexer, index: usize) {
         mux.activate_tab(index);
         let tab = mux.active_tab_id().expect("live mux has an active tab");
-        let pane = self
-            .chosen
-            .get(&tab)
-            .copied()
-            .filter(|&pane| mux.visible_rect(pane).is_some())
-            .unwrap_or_else(|| mux.visible()[0].id);
+        let pane = self.pane_for(mux, mux.active_tab(), tab);
         mux.activate(pane);
     }
 
-    pub fn restore_tab_choices(&self, mux: &mut Multiplexer) {
-        for index in 0..mux.tab_count() {
-            mux.activate_tab(index);
-            let tab = mux.active_tab_id().unwrap();
-            let pane = self
-                .chosen
-                .get(&tab)
-                .copied()
-                .unwrap_or_else(|| mux.visible()[0].id);
-            mux.activate(pane);
-        }
-        mux.activate(self.location.pane);
+    pub fn pane_for(&self, mux: &Multiplexer, index: usize, tab: TabId) -> PaneId {
+        self.chosen
+            .get(&tab)
+            .copied()
+            .unwrap_or_else(|| mux.visible_in(index)[0].id)
     }
 
     pub fn repair(&mut self, mux: &mut Multiplexer, previous_tabs: &[TabId]) {
