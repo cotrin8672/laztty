@@ -19,7 +19,9 @@ fn first_instance_is_exclusive_and_the_authenticated_pipe_is_duplex() {
     let endpoint = endpoint();
     let security = endpoint.identity.security().unwrap();
     let mut server = endpoint.create(&security, true).unwrap();
-    let second_first = endpoint.create(&security, true).unwrap_err();
+    let Err(second_first) = endpoint.create(&security, true) else {
+        panic!("a second first pipe instance was created");
+    };
     assert!(win_error(&second_first, ERROR_ACCESS_DENIED));
     let mut client = endpoint.open().unwrap();
     assert!(connected(&server).unwrap());
@@ -82,9 +84,6 @@ fn paused_peer_can_still_send_input_and_cancel_blocked_output() {
     server.cancel();
     client.cancel();
     let written = output_result.recv_timeout(Duration::from_secs(5));
-    output.join().unwrap();
-    input.join().unwrap();
-    receiving.join().unwrap();
     emitted
         .recv_timeout(Duration::from_secs(5))
         .unwrap()
@@ -98,4 +97,7 @@ fn paused_peer_can_still_send_input_and_cancel_blocked_output() {
         written.unwrap().unwrap_err().kind(),
         io::ErrorKind::BrokenPipe
     );
+    output.join().unwrap();
+    input.join().unwrap();
+    receiving.join().unwrap();
 }

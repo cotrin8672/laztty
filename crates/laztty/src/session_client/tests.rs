@@ -7,10 +7,10 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (mut server, _) = listener.accept().unwrap();
-    let timeout = Some(Duration::from_secs(5));
+    let timeout = Duration::from_secs(5);
     for stream in [&peer, &server] {
-        stream.set_read_timeout(timeout).unwrap();
-        stream.set_write_timeout(timeout).unwrap();
+        stream.set_read_timeout(Some(timeout)).unwrap();
+        stream.set_write_timeout(Some(timeout)).unwrap();
     }
 
     let (poll_seen, poll) = mpsc::sync_channel(1);
@@ -79,7 +79,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
         )
         .unwrap();
         clipboard_sent.send(()).unwrap();
-        release_server.recv_timeout(timeout.unwrap()).unwrap();
+        release_server.recv_timeout(timeout).unwrap();
         server.shutdown(Shutdown::Both).unwrap();
     });
 
@@ -104,7 +104,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
             let _ = wake.send(());
         })
         .unwrap();
-    poll.recv_timeout(timeout.unwrap()).unwrap();
+    poll.recv_timeout(timeout).unwrap();
     window.focus(true).unwrap();
     for text in ["first", "second"] {
         window
@@ -114,13 +114,13 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
             })
             .unwrap();
     }
-    sent.recv_timeout(timeout.unwrap()).unwrap();
-    next.recv_timeout(timeout.unwrap()).unwrap();
+    sent.recv_timeout(timeout).unwrap();
+    next.recv_timeout(timeout).unwrap();
     assert_eq!(window.take_clipboard().as_deref(), Some("osc52"));
     assert!(window.take_clipboard().is_none());
 
     release.send(()).unwrap();
-    next.recv_timeout(timeout.unwrap()).unwrap();
+    next.recv_timeout(timeout).unwrap();
     assert!(window.take_update().unwrap().is_err());
     assert!(window.send(Command::TakeSize).is_err());
     mock.join().unwrap();

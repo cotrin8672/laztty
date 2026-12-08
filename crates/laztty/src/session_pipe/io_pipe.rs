@@ -1,6 +1,7 @@
 use std::{
     io::{self, Read, Write},
     os::windows::io::{AsRawHandle, RawHandle},
+    ptr,
     sync::{Arc, OnceLock},
 };
 use tokio::{
@@ -9,6 +10,7 @@ use tokio::{
     runtime::{Builder, EnterGuard, Runtime},
     sync::watch,
 };
+use windows_sys::Win32::System::IO::CancelIoEx;
 
 enum End {
     Client(NamedPipeClient),
@@ -102,6 +104,9 @@ impl Pipe {
 
     pub(crate) fn cancel(&self) {
         self.0.canceled.send_replace(true);
+        // Mio normally lets a submitted write drain after its pipe is dropped.
+        // Cancel that kernel operation when the peer has stopped reading.
+        unsafe { CancelIoEx(self.as_raw_handle(), ptr::null()) };
     }
 
     fn transfer(
@@ -115,12 +120,20 @@ impl Pipe {
             tokio::select! {
                 biased;
                 _ = canceled.wait_for(|canceled| *canceled) => {
-                    Err(io::Error::new(io::ErrorKind::BrokenPipe, "session pipe closed"))
+                    Err(closed())
                 }
                 result = async {
                     loop {
                         end.ready(interest).await?;
-                        match attempt(end) {
+                        // Hold the watch value through submission so CancelIoEx
+                        // always runs after the last possible operation starts.
+                        let canceled = self.0.canceled.borrow();
+                        if *canceled {
+                            break Err(closed());
+                        }
+                        let result = attempt(end);
+                        drop(canceled);
+                        match result {
                             Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
                             result => break result,
                         }
@@ -131,7 +144,11 @@ impl Pipe {
     }
 }
 
-// Use the handle only for Windows peer PID queries.
+fn closed() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "session pipe closed")
+}
+
+// Use the handle for peer PID queries and cancellation.
 impl AsRawHandle for Pipe {
     fn as_raw_handle(&self) -> RawHandle {
         match &self.0.end {
@@ -164,12 +181,5 @@ impl Write for Pipe {
     fn flush(&mut self) -> io::Result<()> {
         // Each write is submitted by Mio without user-space buffering here.
         Ok(())
-    }
-}
-
-// Keep test failures using Result::unwrap_err readable without dumping state.
-impl std::fmt::Debug for Pipe {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("Pipe").finish_non_exhaustive()
     }
 }

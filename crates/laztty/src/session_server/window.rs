@@ -56,7 +56,7 @@ impl Server {
     ) -> Result<()> {
         // Requests arrive in input order while frame capture, encoding and
         // transport writes run on a separate worker. The window asks for one
-        // view at a time and commands don't need a success acknowledgement.
+        // view at a time, carrying command feedback with the next view.
         loop {
             let reply = match wire::read(pipe)? {
                 Request::Poll { after } => {
