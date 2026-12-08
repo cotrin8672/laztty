@@ -2,6 +2,7 @@ use crate::{
     attach_cli,
     config::Direction,
     session_client::SessionClient,
+    session_pipe::Scope,
     session_wire::{Control, ControlReply, Reply, Request},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -144,8 +145,8 @@ fn run_request(name: String, operation: Control) -> Result<()> {
         attach_cli(STD_OUTPUT_HANDLE),
         "standard output is unavailable"
     );
-    let mut client =
-        SessionClient::connect(false).context("could not connect to the session server")?;
+    let mut client = SessionClient::connect(Scope::Logon, false)
+        .context("could not connect to the session server")?;
     let panes_requested = matches!(operation, Control::Panes {});
     let Reply::Controlled(reply) = client.request(control_request(name, None, operation))? else {
         bail!("unexpected session control response");
@@ -163,8 +164,8 @@ fn run_stdio(name: String, session_id: Option<String>) -> Result<()> {
         attach_cli(STD_INPUT_HANDLE) && attach_cli(STD_OUTPUT_HANDLE),
         "session control --stdio requires standard input and output"
     );
-    let mut client =
-        SessionClient::connect(false).context("could not connect to the session server")?;
+    let mut client = SessionClient::connect(Scope::Logon, false)
+        .context("could not connect to the session server")?;
     serve(io::stdin().lock(), io::stdout().lock(), |operation| {
         client
             .exchange(control_request(name.clone(), session_id.clone(), operation))

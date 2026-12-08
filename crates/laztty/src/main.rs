@@ -21,6 +21,8 @@ mod palette;
 #[cfg(windows)]
 mod search;
 #[cfg(windows)]
+mod session_bridge;
+#[cfg(windows)]
 mod session_cli;
 #[cfg(windows)]
 mod session_client;
@@ -51,10 +53,30 @@ fn main() -> std::process::ExitCode {
     use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
     let mut args = std::env::args().skip(1).peekable();
     if args.next_if(|arg| arg == "__session-server").is_some() {
-        return match session_server::run() {
+        let scope = if args.next_if(|arg| arg == "--ssh-share").is_some() {
+            session_pipe::Scope::SshShare
+        } else {
+            session_pipe::Scope::Logon
+        };
+        if args.next().is_some() {
+            return ExitCode::FAILURE;
+        }
+        return match session_server::run(scope) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("laztty session server: {error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.next_if(|arg| arg == "__session-bridge").is_some() {
+        if args.next().is_some() {
+            return ExitCode::FAILURE;
+        }
+        return match session_bridge::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("laztty session bridge: {error:#}");
                 ExitCode::FAILURE
             }
         };
@@ -63,8 +85,12 @@ fn main() -> std::process::ExitCode {
         return match session_cli::run(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                attach_cli(STD_ERROR_HANDLE);
-                eprintln!("laztty session: {error:#}");
+                let message = format!("laztty session: {error:#}");
+                if attach_cli(STD_ERROR_HANDLE) {
+                    eprintln!("{message}");
+                } else {
+                    host::show_error(&message);
+                }
                 ExitCode::FAILURE
             }
         };

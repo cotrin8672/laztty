@@ -46,10 +46,14 @@
 ---@field SpawnTab laztty.UnitAction
 ---@field spawn_command_in_new_tab fun(command: {args: string[], cwd?: string, label?: string}): laztty.Action
 ---@field SpawnCommandInNewTab fun(command: {args: string[], cwd?: string, label?: string}): laztty.Action
+---@field spawn_ssh_in_new_tab fun(profile: {host: string}): laztty.Action
+---@field SpawnSshInNewTab fun(profile: {host: string}): laztty.Action
 ---@field spawn_window fun(): laztty.Action
 ---@field SpawnWindow laztty.UnitAction
 ---@field spawn_command_in_new_window fun(command: {args: string[], cwd?: string, label?: string}): laztty.Action
 ---@field SpawnCommandInNewWindow fun(command: {args: string[], cwd?: string, label?: string}): laztty.Action
+---@field spawn_ssh_in_new_window fun(profile: {host: string}): laztty.Action
+---@field SpawnSshInNewWindow fun(profile: {host: string}): laztty.Action
 ---@field search fun(source: 'CurrentSelectionOrEmptyString'): laztty.Action
 ---@field Search fun(source: 'CurrentSelectionOrEmptyString'): laztty.Action
 ---@field clear_scrollback fun(target: 'ScrollbackOnly'): laztty.Action

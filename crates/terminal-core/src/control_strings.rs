@@ -4,7 +4,7 @@ use crate::{
     Screen,
     clipboard::{ClipboardCommand, password},
     directory::DirectoryReport,
-    ghostty::{NativeEvent, RowCommand, SYNCHRONIZED_OUTPUT_MODE},
+    ghostty::{RowCommand, SYNCHRONIZED_OUTPUT_MODE},
     kitty_drop::{DropRequest, KittyDrop},
 };
 use vte::{Params, Parser, Perform};
@@ -20,16 +20,17 @@ pub(crate) struct ControlStrings {
     margin_commands_seen: bool,
     status_request: bool,
     status_waiting_for_st: Vec<Vec<u8>>,
-    clipboard_waiting_for_st: Option<ClipboardCommand>,
-    user_var_waiting_for_st: Option<(String, String)>,
+    osc_waiting_for_st: Option<OscEffect>,
     user_var_events: Vec<(String, String)>,
-    drop_waiting_for_st: Option<DropRequest>,
-    program_status_waiting_for_st: Option<DeferredStatus>,
 }
 
-enum DeferredStatus {
-    Event(NativeEvent),
-    PromptStart,
+enum OscEffect {
+    Directory(DirectoryReport),
+    UserVar(String, String),
+    Clipboard(ClipboardCommand),
+    KittyDrop(DropRequest),
+    Native,
+    ExpireProgramStatus,
 }
 
 enum Boundary {
@@ -40,13 +41,8 @@ enum Boundary {
     },
     Hold,
     ScrollbackErase,
-    Directory(Option<DirectoryReport>),
-    UserVar(String, String),
     StatusString,
-    Clipboard(ClipboardCommand),
-    KittyDrop(DropRequest),
-    ProgramStatus,
-    PromptStart,
+    Osc(OscEffect),
 }
 
 struct Receiver<'a> {
@@ -142,29 +138,29 @@ impl Perform for Receiver<'_> {
 
     fn osc_dispatch(&mut self, params: &[&[u8]], _: bool) {
         self.boundary = match params {
-            [b"7", ..] => Some(Boundary::Directory(Some(DirectoryReport::FileUri))),
-            [b"9", b"9", ..] => Some(Boundary::Directory(Some(DirectoryReport::WindowsPath))),
-            [b"52", _, b"?"] => Some(Boundary::Clipboard(ClipboardCommand::LegacyRead)),
+            [b"7", ..] => Some(OscEffect::Directory(DirectoryReport::FileUri)),
+            [b"9", b"9", ..] => Some(OscEffect::Directory(DirectoryReport::WindowsPath)),
+            [b"52", _, b"?"] => Some(OscEffect::Clipboard(ClipboardCommand::LegacyRead)),
             [b"52", b"c" | b"", payload]
                 if payload.len() <= MAX_CLIPBOARD_BYTES.div_ceil(3) * 4 =>
             {
-                Some(Boundary::Clipboard(ClipboardCommand::LegacyWrite))
+                Some(OscEffect::Clipboard(ClipboardCommand::LegacyWrite))
             }
-            [b"5522", metadata, ..] => Some(Boundary::Clipboard(ClipboardCommand::Kitty(
+            [b"5522", metadata, ..] => Some(OscEffect::Clipboard(ClipboardCommand::Kitty(
                 password(metadata).map(<[u8]>::to_vec),
             ))),
-            [b"72", fields] => DropRequest::parse(fields, b"").map(Boundary::KittyDrop),
+            [b"72", fields] => DropRequest::parse(fields, b"").map(OscEffect::KittyDrop),
             [b"72", fields, payload] => {
-                DropRequest::parse(fields, payload).map(Boundary::KittyDrop)
+                DropRequest::parse(fields, payload).map(OscEffect::KittyDrop)
             }
             [b"1337", field] if field.starts_with(b"SetUserVar=") => {
-                crate::user_vars::parse(field).map(|(name, value)| Boundary::UserVar(name, value))
+                crate::user_vars::parse(field).map(|(name, value)| OscEffect::UserVar(name, value))
             }
-            [b"1337", ..] => Some(Boundary::Directory(None)),
-            [b"7501", ..] => Some(Boundary::ProgramStatus),
-            [b"133", b"A", ..] => Some(Boundary::PromptStart),
+            [b"133", b"A", ..] => Some(OscEffect::ExpireProgramStatus),
+            [b"9", b"4", ..] | [b"0" | b"2" | b"133" | b"7501", ..] => Some(OscEffect::Native),
             _ => None,
-        };
+        }
+        .map(Boundary::Osc);
     }
 
     fn terminated(&self) -> bool {
@@ -176,30 +172,13 @@ impl ControlStrings {
     pub(crate) fn advance(&mut self, screen: &mut Screen, mut data: &[u8]) -> bool {
         let mut changed = false;
         while !data.is_empty() {
-            if let Some((name, value)) = self.user_var_waiting_for_st.take()
-                && data[0] == b'\\'
-            {
-                self.record_user_var(screen, name, value);
-            }
-            if let Some(request) = self.drop_waiting_for_st.take()
-                && data[0] == b'\\'
-            {
-                screen.kitty_drop.respond(request, &mut screen.pty_replies);
-            }
-            if let Some(status) = self.program_status_waiting_for_st.take()
-                && data[0] == b'\\'
-            {
-                match status {
-                    DeferredStatus::Event(event) => screen.apply_native_event(event, None),
-                    DeferredStatus::PromptStart => Self::expire_program_status(screen),
-                }
-            }
-            if let Some(command) = self.clipboard_waiting_for_st.take() {
-                // Ghostty dispatches at ESC. Wait for ST before accessing the clipboard.
-                if data[0] == b'\\' || matches!(command, ClipboardCommand::LegacyRead) {
-                    apply_clipboard(screen, command, 0x1b);
+            if let Some(effect) = self.osc_waiting_for_st.take() {
+                if data[0] == b'\\' {
+                    self.finish_osc(screen, effect, 0x1b);
                 } else {
-                    screen.ghostty.write(&[0x1b]);
+                    // Ghostty dispatches an OSC at ESC. Cancel the OSC first,
+                    // then give ESC back to the parser for the next sequence.
+                    screen.ghostty.write(b"\x18\x1b");
                 }
             }
             if !self.status_waiting_for_st.is_empty() {
@@ -259,51 +238,20 @@ impl ControlStrings {
                     }
                     if ris {
                         screen.ghostty.reset_search_capture_after_ris();
+                        screen.ghostty.reset_attached_history();
                         screen.kitty_drop.reset_transfer();
                         KittyDrop::discard_unwritten_data(&mut screen.pty_replies);
                     }
                 }
-                Some(Boundary::UserVar(name, value)) => {
-                    screen.ghostty.write(chunk);
-                    match chunk.last() {
-                        Some(7) => self.record_user_var(screen, name, value),
-                        Some(0x1b) => self.user_var_waiting_for_st = Some((name, value)),
-                        _ => {}
-                    }
-                }
-                Some(Boundary::Directory(report)) => {
-                    screen.ghostty.write(chunk);
-                    screen.collect_native_events_for_directory(report);
-                }
                 Some(Boundary::ScrollbackErase) => screen.ghostty.write_scrollback_erase(chunk),
                 Some(Boundary::StatusString) => self.status_reply(screen, chunk),
-                Some(Boundary::Clipboard(command)) => {
+                Some(Boundary::Osc(effect)) => {
                     let (terminator, prefix) = chunk.split_last().unwrap();
                     screen.ghostty.write(prefix);
                     match terminator {
-                        0x07 => apply_clipboard(screen, command, *terminator),
-                        0x1b => self.clipboard_waiting_for_st = Some(command),
+                        0x07 => self.finish_osc(screen, effect, *terminator),
+                        0x1b => self.osc_waiting_for_st = Some(effect),
                         _ => screen.ghostty.write(std::slice::from_ref(terminator)),
-                    }
-                }
-                Some(Boundary::KittyDrop(request)) => {
-                    screen.ghostty.write(chunk);
-                    screen.collect_native_events();
-                    if chunk.last() == Some(&0x1b) {
-                        self.drop_waiting_for_st = Some(request);
-                    }
-                }
-                Some(Boundary::ProgramStatus) if chunk.last() == Some(&0x1b) => {
-                    self.defer_program_status(screen, chunk);
-                }
-                Some(Boundary::PromptStart) => {
-                    screen.ghostty.write(chunk);
-                    match chunk.last() {
-                        Some(0x07) => Self::expire_program_status(screen),
-                        Some(0x1b) => {
-                            self.program_status_waiting_for_st = Some(DeferredStatus::PromptStart);
-                        }
-                        _ => {}
                     }
                 }
                 _ => screen.ghostty.write(chunk),
@@ -316,36 +264,8 @@ impl ControlStrings {
         changed
     }
 
-    fn record_user_var(&mut self, screen: &mut Screen, name: String, value: String) {
-        crate::UserVars::update(&mut screen.user_vars, &name, &value);
-        self.user_var_events.push((name, value));
-    }
-
     pub(crate) fn drain_user_var_events(&mut self) -> impl Iterator<Item = (String, String)> + '_ {
         self.user_var_events.drain(..)
-    }
-
-    fn defer_program_status(&mut self, screen: &mut Screen, chunk: &[u8]) {
-        let (escape, prefix) = chunk.split_last().unwrap();
-        screen.ghostty.write(prefix);
-        screen.collect_native_events();
-        screen.ghostty.write(std::slice::from_ref(escape));
-        // Ghostty dispatches OSC at ESC. Only publish the report or feature
-        // reply once the following backslash completes ST.
-        for event in screen.ghostty.take_events() {
-            if matches!(event, NativeEvent::ProgramStatus(_))
-                || matches!(&event, NativeEvent::PtyWrite(reply) if reply.starts_with(b"\x1b]7501;?:"))
-            {
-                self.program_status_waiting_for_st = Some(DeferredStatus::Event(event));
-            } else {
-                screen.apply_native_event(event, None);
-            }
-        }
-    }
-
-    fn expire_program_status(screen: &mut Screen) {
-        screen.collect_native_events();
-        screen.program_status.expire_transient();
     }
 
     fn status_reply(&mut self, screen: &mut Screen, chunk: &[u8]) {
@@ -375,14 +295,36 @@ impl ControlStrings {
             _ => {}
         }
     }
-}
-
-fn apply_clipboard(screen: &mut Screen, command: ClipboardCommand, terminator: u8) {
-    if let Some(text) = screen
-        .ghostty
-        .write_clipboard_terminator(command, terminator)
-    {
-        screen.clipboard_write = Some(text);
+    fn finish_osc(&mut self, screen: &mut Screen, effect: OscEffect, terminator: u8) {
+        // Keep native callbacks and replies ordered ahead of this OSC's effects.
+        screen.collect_native_events();
+        if let OscEffect::Clipboard(command) = effect {
+            if let Some(text) = screen
+                .ghostty
+                .write_clipboard_terminator(command, terminator)
+            {
+                screen.clipboard_write = Some(text);
+            }
+            screen.collect_native_events();
+            return;
+        }
+        screen.ghostty.write(&[terminator]);
+        let directory = match effect {
+            OscEffect::Directory(report) => Some(report),
+            _ => None,
+        };
+        screen.collect_native_events_for_directory(directory);
+        match effect {
+            OscEffect::UserVar(name, value) => {
+                crate::UserVars::update(&mut screen.user_vars, &name, &value);
+                self.user_var_events.push((name, value));
+            }
+            OscEffect::KittyDrop(request) if terminator == 0x1b => {
+                screen.kitty_drop.respond(request, &mut screen.pty_replies);
+            }
+            OscEffect::ExpireProgramStatus => screen.program_status.expire_transient(),
+            _ => {}
+        }
     }
 }
 

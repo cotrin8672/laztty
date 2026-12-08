@@ -1,3 +1,4 @@
+mod clipboard;
 mod input;
 mod launch;
 mod output_wake;
@@ -5,9 +6,10 @@ mod session;
 #[cfg(test)]
 mod tests;
 mod view;
+mod window;
 
 use crate::{
-    session_pipe,
+    session_pipe::{self, Access, Pipe, Scope},
     session_wire::{self as wire, Command, Launch, Reply, Request, WheelScroll},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -16,7 +18,6 @@ use session::Session;
 use std::sync as output_sync;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
-    io::{Read, Write},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -25,6 +26,8 @@ use std::{
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+const GUEST_REQUEST_DENIED: &str = "this request requires the session server's Windows logon";
 
 enum Slot {
     Starting(u64),
@@ -49,7 +52,7 @@ struct Server {
     output: mpsc::Sender<Arc<OutputWake>>,
 }
 
-pub(crate) fn run() -> Result<()> {
+pub(crate) fn run(scope: Scope) -> Result<()> {
     let build = session_pipe::build_id()?;
     let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let (output, ready) = mpsc::channel();
@@ -70,8 +73,8 @@ pub(crate) fn run() -> Result<()> {
                 server.output_ready(&event);
             }
         })?;
-    session_pipe::listen(move |mut pipe, peer_pid| {
-        let _ = server.serve(&mut pipe, peer_pid);
+    session_pipe::listen(scope, move |mut pipe, access, peer_pid| {
+        let _ = server.serve(&mut pipe, scope, access, peer_pid);
     })
 }
 
@@ -87,10 +90,16 @@ impl Server {
         });
     }
 
-    fn serve(&self, pipe: &mut (impl Read + Write), peer_pid: u32) -> Result<()> {
-        let Request::Hello { version, build } = wire::read(pipe)? else {
-            wire::write(pipe, &Reply::Error("session handshake required".into()))?;
-            return Ok(());
+    fn serve(&self, pipe: &mut Pipe, scope: Scope, access: Access, peer_pid: u32) -> Result<()> {
+        let (version, build, access) = match wire::read(pipe)? {
+            Request::Hello { version, build } => (version, build, access),
+            Request::BridgeHello { version, build } if scope == Scope::SshShare => {
+                (version, build, Access::Guest)
+            }
+            _ => {
+                wire::write(pipe, &Reply::Error("session handshake required".into()))?;
+                return Ok(());
+            }
         };
         if version != wire::VERSION || build != self.build {
             wire::write(pipe, &Reply::Error("incompatible session server".into()))?;
@@ -108,9 +117,18 @@ impl Server {
         let mut attachment = None;
         loop {
             let request = wire::read(pipe)?;
-            let reply = self
-                .request(&mut attachment, request, peer_pid)
-                .unwrap_or_else(|error| Reply::Error(format!("{error:#}")));
+            if matches!(request, Request::StartWindow)
+                && let Some(attachment) = &attachment
+            {
+                wire::write(pipe, &Reply::Ok)?;
+                return self.serve_window(pipe, attachment, access);
+            }
+            let reply = if access == Access::Guest && !guest_can_request(&request) {
+                Reply::Error(GUEST_REQUEST_DENIED.into())
+            } else {
+                self.request(&mut attachment, request, peer_pid)
+                    .unwrap_or_else(|error| Reply::Error(format!("{error:#}")))
+            };
             wire::write(pipe, &reply)?;
         }
     }
@@ -122,7 +140,11 @@ impl Server {
         peer_pid: u32,
     ) -> Result<Reply> {
         match request {
-            Request::Hello { .. } => bail!("session handshake already completed"),
+            Request::Hello { .. } | Request::BridgeHello { .. } => {
+                bail!("session handshake already completed")
+            }
+            Request::StartWindow => bail!("attach to a session before starting a window"),
+            Request::WindowFocus { .. } => bail!("start a session window before sending focus"),
             Request::List => {
                 let names = self
                     .sessions
@@ -188,23 +210,32 @@ impl Server {
                 .as_ref()
                 .context("attach to a session before scrolling")?
                 .scroll(after, layout, scroll),
-            Request::Command { layout, command } => self.command(attachment, layout, None, command),
-            Request::PaneCommand { pane_id, command } => {
-                self.command(attachment, None, Some(pane_id), command)
-            }
+            Request::Command { layout, command } => self.command(
+                attachment
+                    .as_ref()
+                    .context("attach to a session before sending commands")?,
+                layout,
+                None,
+                command,
+            ),
+            Request::PaneCommand { pane_id, command } => self.command(
+                attachment
+                    .as_ref()
+                    .context("attach to a session before sending commands")?,
+                None,
+                Some(pane_id),
+                command,
+            ),
         }
     }
 
     fn command(
         &self,
-        attachment: &Option<Attachment>,
+        attachment: &Attachment,
         layout: Option<u64>,
         source: Option<u64>,
         command: Command,
     ) -> Result<Reply> {
-        let attachment = attachment
-            .as_ref()
-            .context("attach to a session before sending commands")?;
         let (reply, ended) = attachment
             .session
             .command(attachment.id, layout, source, command)?;
@@ -274,6 +305,43 @@ impl Server {
         {
             sessions.remove(&key.name);
         }
+    }
+}
+
+fn guest_can_request(request: &Request) -> bool {
+    match request {
+        Request::List
+        | Request::Attach { .. }
+        | Request::WatchUserVars { .. }
+        | Request::StartWindow
+        | Request::WindowFocus { .. }
+        | Request::Poll { .. }
+        | Request::Scroll { .. } => true,
+        Request::Command {
+            command: Command::Open { argv, cwd, .. },
+            ..
+        }
+        | Request::PaneCommand {
+            command: Command::Open { argv, cwd, .. },
+            ..
+        } => argv.is_empty() && cwd.is_none(),
+        Request::Command { command, .. } | Request::PaneCommand { command, .. } => matches!(
+            command,
+            Command::Resize { .. }
+                | Command::Input { .. }
+                | Command::FocusPane(_)
+                | Command::FocusDirection(_)
+                | Command::FocusTab(_)
+                | Command::RelativeTab(_)
+                | Command::NewTab
+                | Command::Split(_)
+                | Command::Adjust { .. }
+                | Command::ClosePane(_)
+                | Command::CloseTab { .. }
+                | Command::TakeSize
+                | Command::CopyOutput { .. }
+        ),
+        _ => false,
     }
 }
 

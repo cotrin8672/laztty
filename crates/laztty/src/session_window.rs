@@ -15,9 +15,9 @@ use crate::{
     input_state::Blink,
     keyboard::Keyboard,
     options::Options,
-    session_client::{SessionClient, WindowConnection},
+    session_client::{SessionClient, WindowConnection, WindowUpdate},
     session_wire::{
-        Command, Input, Request, SESSION_CHANGED_MESSAGE, USER_VAR_QUEUE_CAPACITY, UserVarEvent,
+        Command, Input, SESSION_CHANGED_MESSAGE, USER_VAR_QUEUE_CAPACITY, UserVarEvent,
     },
     status_line::{StatusLine, WindowTitle},
 };
@@ -71,6 +71,12 @@ pub(crate) struct AttachedWindow {
 }
 
 impl AttachedWindow {
+    pub(crate) fn progress(&self) -> Option<laztty_core::TerminalProgress> {
+        self.scene
+            .as_ref()
+            .and_then(|scene| scene.active_frame().progress)
+    }
+
     pub(crate) fn create(
         window: Arc<Window>,
         renderer: Renderer,
@@ -78,11 +84,7 @@ impl AttachedWindow {
         mut client: SessionClient,
         proxy: &EventLoopProxy<Wake>,
     ) -> Result<Self> {
-        if let Err(error) = client.execute(Request::WatchView {
-            hwnd: hwnd(&window)? as usize as u64,
-        }) {
-            eprintln!("laztty: watch session updates: {error:#}");
-        }
+        let watch_notice = client.watch_view(hwnd(&window)? as usize as u64)?;
         let queued = Arc::new(AtomicBool::new(false));
         let notify_pending = queued.clone();
         let notify_proxy = proxy.clone();
@@ -91,6 +93,10 @@ impl AttachedWindow {
                 let _ = notify_proxy.send_event(Wake::Output);
             }
         })?;
+        let focused = window.has_focus();
+        if focused {
+            client.focus(true)?;
+        }
         let (w, h) = window.inner_size().into();
         let dpi = dpi(&window);
         let status = StatusLine::new(
@@ -118,7 +124,7 @@ impl AttachedWindow {
             notice: None,
             user_var_events: VecDeque::new(),
             blink: Blink::default(),
-            focused: false,
+            focused,
             size: (w, h, dpi),
             last_resize: None,
             displayed_layout: None,
@@ -126,6 +132,9 @@ impl AttachedWindow {
             wheel: wheel::Wheel::default(),
             zoom: 0,
         };
+        if let Some(message) = watch_notice {
+            state.show_notice(format!("Session update notifications: {message}"));
+        }
         state.resize()?;
         Ok(state)
     }
@@ -181,6 +190,11 @@ impl AttachedWindow {
     }
 
     fn update_from_server(&mut self) -> Result<bool> {
+        if let Some(text) = self.client.take_clipboard()
+            && self.window.has_focus()
+        {
+            crate::clipboard::write_from_terminal(hwnd(&self.window)?, &text);
+        }
         if let Some(text) = self.client.take_copied_output() {
             crate::clipboard::set(hwnd(&self.window)?, &text);
         }
@@ -190,10 +204,11 @@ impl AttachedWindow {
         let Some(snapshot) = self.client.take_update() else {
             return Ok(false);
         };
-        let mut snapshot = snapshot.context("connection to the session server was lost")?;
-        if snapshot.panes.is_empty() {
+        let WindowUpdate::Snapshot(mut snapshot) =
+            snapshot.context("connection to the session server was lost")?
+        else {
             return Ok(true);
-        }
+        };
         if self
             .scene
             .as_ref()
@@ -284,6 +299,9 @@ impl AttachedWindow {
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize()?,
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
+                if let Err(error) = self.client.focus(focused) {
+                    self.show_notice(error.to_string());
+                }
                 if !focused {
                     self.cancel_wheel();
                     self.renderer.reset_cursor_animation();
@@ -450,10 +468,11 @@ impl AttachedWindow {
     fn refresh_title(&mut self) {
         if let Some((message, _)) = &self.notice {
             self.window.set_title(&format!("laztty — {message}"));
-        } else if let Some(frame) = self.scene.as_ref().map(Scene::active_frame)
+        } else if let Some(scene) = self.scene.as_ref()
             && let Some(title) = self.title.update(
-                &frame.title,
-                self.scene.as_ref().and_then(Scene::program_status),
+                &scene.active_frame().title,
+                scene.program_status(),
+                scene.ssh_host(),
             )
         {
             self.window.set_title(&title);

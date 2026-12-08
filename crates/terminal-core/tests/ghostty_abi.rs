@@ -33,6 +33,14 @@ _Static_assert(_Generic(&ghostty_terminal_vt_write_until, WriteUntil: 1, default
 typedef void (*UnknownSequence)(GhosttyTerminal, void *, const GhosttyTerminalUnknownSequence *);
 _Static_assert(_Generic((GhosttyTerminalUnknownSequenceFn)0, UnknownSequence: 1, default: 0),
                "GhosttyTerminalUnknownSequenceFn signature differs from Rust");
+
+typedef void (*ProgressReport)(GhosttyTerminal, void *, const GhosttyTerminalProgressReport *);
+_Static_assert(_Generic((GhosttyTerminalProgressReportFn)0, ProgressReport: 1, default: 0),
+               "GhosttyTerminalProgressReportFn signature differs from Rust");
+
+typedef void (*SemanticPrompt)(GhosttyTerminal, void *, const GhosttyTerminalSemanticPrompt *);
+_Static_assert(_Generic((GhosttyTerminalSemanticPromptFn)0, SemanticPrompt: 1, default: 0),
+               "GhosttyTerminalSemanticPromptFn signature differs from Rust");
 "#,
     );
 
@@ -77,6 +85,9 @@ _Static_assert(_Generic((GhosttyTerminalUnknownSequenceFn)0, UnknownSequence: 1,
         truncated, content);
     check_layout!(GhosttyTerminalUnknownOscSequence: vt::TerminalUnknownOscSequence,
         truncated, content, terminator);
+    check_layout!(GhosttyTerminalProgressReport: vt::TerminalProgressReport, state, progress);
+    check_layout!(GhosttyTerminalSemanticPrompt: vt::TerminalSemanticPrompt,
+        kind, prompt_kind, has_exit_code, exit_code, command, error);
     check_layout!(GhosttyClipboardWrite: vt::ClipboardWrite,
         location, contents, contents_len, name, granted, can_remember, ctx, reply);
     check_layout!(GhosttySysImage: vt::SysImage, width, height, data, data_len);
@@ -89,6 +100,14 @@ _Static_assert(_Generic((GhosttyTerminalUnknownSequenceFn)0, UnknownSequence: 1,
     check_value!(
         "GHOSTTY_TERMINAL_DATA_SELECTION",
         vt::TerminalData::SELECTION
+    );
+    check_value!(
+        "GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT",
+        vt::TerminalOption::PROGRESS_REPORT
+    );
+    check_value!(
+        "GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT",
+        vt::TerminalOption::SEMANTIC_PROMPT
     );
     check_value!(
         "GHOSTTY_TERMINAL_BOUNDARY_APC_START",

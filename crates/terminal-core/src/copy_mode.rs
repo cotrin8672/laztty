@@ -134,7 +134,7 @@ mod tests {
                 notify: Box::new(|_| {}),
                 pending: Default::default(),
                 output_interval_ns: Default::default(),
-                user_input: Default::default(),
+                input_revision: Default::default(),
                 ended: Default::default(),
             }),
             master: Default::default(),

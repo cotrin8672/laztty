@@ -1,3 +1,4 @@
+mod command_results;
 mod copy;
 mod formatter;
 mod grid;
@@ -15,6 +16,7 @@ mod render_state;
 mod rows;
 mod search_capture;
 mod selection;
+mod viewport;
 mod writer;
 
 pub(crate) use native::NativeEvent;
@@ -56,6 +58,8 @@ pub(crate) struct Terminal {
     selection_contents: Option<Vec<u8>>,
     copy: Option<copy::CopyMode>,
     kitty_apc: search_capture::KittyApcPrefix,
+    command_results: [command_results::CommandResults; 2],
+    attached_viewports: viewport::AttachedViewports,
     // Drop the render state and all tracked pins before their native terminal.
     native: NativeTerminal,
 }
@@ -183,6 +187,8 @@ impl Terminal {
             selection_contents: None,
             copy: None,
             kitty_apc: Default::default(),
+            command_results: Default::default(),
+            attached_viewports: Default::default(),
             native: NativeTerminal::new(size)?,
         };
         terminal.set_colors(&Default::default());
@@ -587,6 +593,7 @@ impl Terminal {
     pub(crate) fn resize(&mut self, size: Size) -> Result<()> {
         let shorter = size.rows < self.rows();
         self.native.resize(size)?;
+        self.reconcile_attached_viewports_after_resize();
         self.observe_hold(None);
         let mut evicted = Vec::new();
         self.anchors.retain_mut(|anchor| {
@@ -620,7 +627,9 @@ impl Terminal {
         if !self.alternate() {
             let selection = self.selected_history();
             self.native.clear_scrollback();
+            self.reset_attached_history();
             self.invalidate_purged_selection(selection);
+            self.prune_command_results();
             self.reconcile();
         }
     }
@@ -632,7 +641,11 @@ impl Terminal {
         self.write(prefix);
         let selection = self.selected_history();
         self.write(std::slice::from_ref(last));
+        if !self.alternate() && self.history_rows() == 0 {
+            self.reset_attached_history();
+        }
         self.invalidate_purged_selection(selection);
+        self.prune_command_results();
     }
 }
 

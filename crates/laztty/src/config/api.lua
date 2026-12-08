@@ -30,7 +30,8 @@ for _, kind in ipairs({
 end
 
 for _, kind in ipairs({
-  'SpawnCommandInNewTab', 'SpawnCommandInNewWindow', 'ScrollByPrompt', 'ScrollByPage',
+  'SpawnCommandInNewTab', 'SpawnCommandInNewWindow', 'SpawnSshInNewTab', 'SpawnSshInNewWindow',
+  'ScrollByPrompt', 'ScrollByPage',
   'ScrollByLine', 'SendString', 'ActivateTabRelative', 'ActivateTab', 'ActivateKeyTable',
 }) do
   register(kind, function(value) return {kind = kind, value = value} end)

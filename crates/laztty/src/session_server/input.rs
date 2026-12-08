@@ -121,7 +121,7 @@ pub(super) fn handle(
     pane: PaneId,
     input: Input,
     cell_px: (u32, u32),
-) -> Result<()> {
+) -> Result<bool> {
     match input {
         Input::Physical {
             event,
@@ -136,7 +136,7 @@ pub(super) fn handle(
                 let input = std::mem::take(&mut views.get_mut(&id).unwrap().input);
                 input.release(mux, views);
             }
-            Ok(())
+            Ok(true)
         }
         Input::Mouse {
             event,
@@ -151,9 +151,10 @@ pub(super) fn handle(
                 "pointer lies outside the pane"
             );
             let pixels = server_pixels(col, row, pixels, cell_px)?;
-            mux.session(pane)
-                .context("pane has ended")?
-                .mouse_at(event, col, row, mods, pixels)?;
+            let terminal = mux.session(pane).context("pane has ended")?;
+            let ((), followed) = terminal.follow_attachment_after_input(id, || {
+                terminal.mouse_at(event, col, row, mods, pixels)
+            })?;
             let state = &mut views.get_mut(&id).unwrap().input;
             match event {
                 MouseEvent::Press(button) => {
@@ -170,9 +171,9 @@ pub(super) fn handle(
                 MouseEvent::Release(button) => state.buttons.retain(|held| held.button != button),
                 _ => (),
             }
-            Ok(())
+            Ok(followed)
         }
-        input => basic(mux.session(pane).context("pane has ended")?, input),
+        input => basic(mux.session(pane).context("pane has ended")?, id, input),
     }
 }
 
@@ -197,10 +198,20 @@ fn server_pixels(
     })
 }
 
-fn basic(terminal: &TerminalSession, input: Input) -> Result<()> {
+fn basic(terminal: &TerminalSession, attachment: u64, input: Input) -> Result<bool> {
     match input {
-        Input::ScrollByPrompt(prompts) => terminal.scroll_by_prompt(prompts),
-        Input::Scroll(lines) => terminal.scroll(lines),
+        Input::ScrollByPrompt(prompts) => {
+            Ok(terminal.scroll_attachment_by_prompt(attachment, prompts))
+        }
+        Input::Scroll(lines) => Ok(terminal.scroll_attachment_by_lines(attachment, lines)),
+        input => terminal
+            .follow_attachment_after_input(attachment, || write_basic(terminal, input))
+            .map(|((), followed)| followed),
+    }
+}
+
+fn write_basic(terminal: &TerminalSession, input: Input) -> Result<()> {
+    match input {
         Input::Key(key, mods) => {
             terminal.clear_selection();
             terminal.key(key, mods)?;
@@ -221,7 +232,11 @@ fn basic(terminal: &TerminalSession, input: Input) -> Result<()> {
             terminal.clear_selection();
             terminal.ime_commit(&text)?;
         }
-        Input::Physical { .. } | Input::Mouse { .. } | Input::Focus(_) => unreachable!(),
+        Input::Physical { .. }
+        | Input::Mouse { .. }
+        | Input::Focus(_)
+        | Input::ScrollByPrompt(_)
+        | Input::Scroll(_) => unreachable!(),
     }
     Ok(())
 }
@@ -234,7 +249,7 @@ fn physical(
     mut event: Physical,
     legacy: Option<Key>,
     mods: Modifiers,
-) -> Result<()> {
+) -> Result<bool> {
     let index = views[&id].input.key_index(event.key);
     if event.action == KeyAction::Release {
         if let Some(index) = index {
@@ -243,7 +258,7 @@ fn physical(
                 held.release(mux, event.modifiers)?;
             }
         }
-        return Ok(());
+        return Ok(false);
     }
     let pane = if let Some(index) = index.filter(|_| event.action == KeyAction::Repeat) {
         let held = &views[&id].input.keys[index];
@@ -253,8 +268,15 @@ fn physical(
         pane
     };
     let terminal = mux.session(pane).context("pane has ended")?;
-    match terminal.physical_key(event.event())? {
-        KeyDispatch::Legacy => legacy_input(terminal, legacy, mods, event.text.as_deref()),
+    let (dispatch, followed) = terminal.follow_attachment_after_input(id, || {
+        let dispatch = terminal.physical_key(event.event())?;
+        if matches!(dispatch, KeyDispatch::Legacy) {
+            legacy_input(terminal, legacy, mods, event.text.as_deref())?;
+        }
+        Ok(dispatch)
+    })?;
+    match dispatch {
+        KeyDispatch::Legacy => Ok(followed),
         KeyDispatch::Handled { report_release } => {
             if !event.composing && (event.text.is_some() || legacy.is_some()) {
                 terminal.clear_selection();
@@ -270,7 +292,7 @@ fn physical(
                     report_release,
                 });
             }
-            Ok(())
+            Ok(followed)
         }
     }
 }

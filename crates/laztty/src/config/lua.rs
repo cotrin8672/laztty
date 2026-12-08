@@ -251,6 +251,7 @@ mod tests {
             local act = api.action
             local args = {
                 spawn_command_in_new_tab = {{args={'nu'}}}, spawn_command_in_new_window = {{args={'nu'}}},
+                spawn_ssh_in_new_tab = {{host='tab-host'}}, spawn_ssh_in_new_window = {{host='window-host'}},
                 search = {'CurrentSelectionOrEmptyString'}, clear_scrollback = {'ScrollbackOnly'},
                 copy_to = {'Clipboard'}, paste_from = {'Clipboard'}, scroll_by_prompt = {-1},
                 scroll_by_page = {1}, scroll_by_line = {3}, send_string = {'hello'},
@@ -270,11 +271,11 @@ mod tests {
                     count = count + 1
                 end
             end
-            assert(count == 35)
+            assert(count == 37)
             return {key_tables={resize={}}}
         "#;
         let cfg = evaluate(Path::new("actions.lua"), source).unwrap();
-        assert_eq!(cfg.keys.len(), 35);
+        assert_eq!(cfg.keys.len(), 37);
     }
 
     #[test]

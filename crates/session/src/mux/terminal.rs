@@ -1,6 +1,7 @@
 use super::{Direction, EndOutcome, Multiplexer, PaneId, TabId};
+use crate::SshHost;
 use anyhow::Result;
-use laztty_core::TerminalSession;
+use laztty_core::{TerminalProgress, TerminalSession};
 use std::{ops::Deref, path::PathBuf};
 
 pub struct TabInfo {
@@ -9,6 +10,8 @@ pub struct TabInfo {
     pub directory: String,
     pub program: String,
     pub program_status: Option<String>,
+    pub progress: Option<TerminalProgress>,
+    pub ssh_host: Option<String>,
 }
 
 impl Multiplexer {
@@ -63,8 +66,14 @@ impl Multiplexer {
                     || pane.directory.to_string_lossy().into_owned(),
                     |s| s.to_string(),
                 ),
-                program: pane.program.clone(),
+                program: pane.program.as_str().into(),
                 program_status: pane.session.program_status_summary(),
+                progress: pane.session.progress(),
+                ssh_host: pane
+                    .program
+                    .ssh_host()
+                    .map(SshHost::as_str)
+                    .map(str::to_owned),
             }
         })
     }
@@ -76,6 +85,10 @@ impl Multiplexer {
 
     pub fn directory(&self, id: PaneId) -> Option<PathBuf> {
         let pane = self.panes.get(&id)?;
+        // A remote shell's reported path is only for display.
+        if pane.program.ssh_host().is_some() {
+            return Some(pane.directory.clone());
+        }
         Some(
             pane.session
                 .working_directory()

@@ -107,17 +107,18 @@ impl Live {
         argv: Vec<String>,
         cwd: PathBuf,
     ) -> Result<ControlReply> {
-        let argv = if argv.is_empty() {
-            self.launch.default_command.clone()
-        } else {
-            argv
-        };
         let previous = self.mux.active_id();
         let direction = split.map(|(pane, direction)| {
             self.mux.activate(pane);
             direction
         });
-        let result = self.open_pane(argv, cwd, direction);
+        let (argv, ssh_host) = if argv.is_empty() {
+            let ssh_host = direction.and_then(|_| self.mux.active_ssh_host().cloned());
+            (self.launch.default_command.clone(), ssh_host)
+        } else {
+            (argv, None)
+        };
+        let result = self.open_pane(argv, ssh_host, cwd, direction);
         self.mux.activate(previous);
         let pane_id = result?.context("insufficient space to split pane")?;
         let tab_id = self

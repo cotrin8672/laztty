@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use laztty_core::{KeyModifiers, Rgb};
+use laztty_session::SshHost;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -199,13 +200,26 @@ pub struct LaunchCommand {
 }
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SshLaunch {
+    pub host: SshHost,
+}
+
+pub(crate) enum LaunchTarget<'a> {
+    Command(&'a LaunchCommand),
+    Ssh(&'a SshHost),
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", content = "value")]
 pub enum Action {
     ShowLauncher,
     SpawnTab,
     SpawnCommandInNewTab(LaunchCommand),
+    SpawnSshInNewTab(SshLaunch),
     SpawnWindow,
     SpawnCommandInNewWindow(LaunchCommand),
+    SpawnSshInNewWindow(SshLaunch),
     Search,
     ClearScrollback,
     ActivateCommandPalette,
@@ -849,6 +863,27 @@ mod tests {
     }
 
     #[test]
+    fn ssh_profile_actions_keep_the_host_alias_in_keymaps() {
+        let cfg = evaluate(
+            Path::new("ssh.lua"),
+            r#"local l = require 'laztty'
+            l.keymap.set('<F6>', l.action.SpawnSshInNewTab { host = 'tab-host' })
+            l.keymap.set('<F7>', l.action.spawn_ssh_in_new_window { host = 'window-host' })
+            return {}"#,
+        )
+        .unwrap();
+        let keys = KeyMap::new(cfg.keys, cfg.leader).unwrap();
+        assert!(matches!(
+            keys.lookup(VK_F6, KeyModifiers::default()),
+            Some(Action::SpawnSshInNewTab(launch)) if launch.host.as_str() == "tab-host"
+        ));
+        assert!(matches!(
+            keys.lookup(VK_F7, KeyModifiers::default()),
+            Some(Action::SpawnSshInNewWindow(launch)) if launch.host.as_str() == "window-host"
+        ));
+    }
+
+    #[test]
     fn rejects_malformed_settings_and_unsupported_actions() {
         for source in [
             "return { typo=true }",
@@ -862,6 +897,8 @@ mod tests {
             "return {keys={{key='F25',action=require('laztty').action.SpawnTab}}}",
             "return {keys={{key='F8',mods='UNKNOWN',action=require('laztty').action.SpawnTab}}}",
             "return {keys={{key='F8',action=require('laztty').action.SplitPane{direction='Sideways'}}}}",
+            "return {keys={{key='F8',action=require('laztty').action.SpawnSshInNewTab{host='-o'}}}}",
+            "return {keys={{key='F8',action=require('laztty').action.SpawnSshInNewWindow{host='lab',args={}}}}}",
             "return 7",
             "return { default_prog={} }",
             "return { color_output='force' }",

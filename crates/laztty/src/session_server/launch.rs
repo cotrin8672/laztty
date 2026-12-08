@@ -1,11 +1,14 @@
-use super::Wake;
+use super::{
+    Wake,
+    clipboard::{Clipboard, Source},
+};
 use crate::{
     session_frame::MAX_FRAME_CELLS,
     session_wire::{Launch, LaunchStyle, USER_VAR_QUEUE_CAPACITY, UserVarEvent},
 };
 use anyhow::{Context, Result, ensure};
 use laztty_core::{ColorOutput, TerminalEvent, TerminalHooks, TerminalSession};
-use laztty_session::PaneId;
+use laztty_session::{PaneId, PaneProgram, SshHost};
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -46,6 +49,7 @@ impl Geometry {
 
 pub(super) struct SpawnContext {
     wake: Wake,
+    clipboard: Clipboard,
     env: Vec<(String, String)>,
     color: ColorOutput,
     style: Option<LaunchStyle>,
@@ -57,7 +61,12 @@ pub(super) struct SpawnContext {
 }
 
 impl SpawnContext {
-    pub fn new(wake: Wake, id: &str, launch: Launch) -> Result<(Self, Vec<String>, Geometry)> {
+    pub fn new(
+        wake: Wake,
+        id: &str,
+        launch: Launch,
+        clipboard: Clipboard,
+    ) -> Result<(Self, Vec<String>, Geometry)> {
         let geometry = Geometry::new(launch.grid, launch.cell_px)?;
         let mut env = environment(launch.env)?;
         env.push(("LAZTTY_SESSION".into(), wake.key().name.to_string()));
@@ -69,6 +78,7 @@ impl SpawnContext {
         Ok((
             Self {
                 wake,
+                clipboard,
                 env,
                 color: launch.color,
                 style: launch.style,
@@ -91,14 +101,16 @@ impl SpawnContext {
         &self,
         pane: PaneId,
         argv: Vec<String>,
+        ssh_host: Option<SshHost>,
         cwd: &Path,
         geometry: Geometry,
-    ) -> Result<(TerminalSession, String)> {
+    ) -> Result<(TerminalSession, PaneProgram, Source)> {
         ensure!(
             cwd.is_absolute() && cwd.is_dir(),
             "directory not found: {}",
             cwd.display()
         );
+        let argv = ssh_host.as_ref().map_or(argv, SshHost::command);
         let program = argv.first().context("missing shell executable")?.clone();
         ensure!(!program.is_empty(), "missing shell executable");
         ensure!(
@@ -110,6 +122,8 @@ impl SpawnContext {
         let user_var_names = self.user_var_names.clone();
         let mut env = self.env.clone();
         env.push(("LAZTTY_PANE_ID".into(), pane.to_string()));
+        let source = self.clipboard.source();
+        let clipboard = source.clone();
         let terminal = TerminalSession::spawn_from_launcher(
             argv,
             geometry.grid,
@@ -120,6 +134,7 @@ impl SpawnContext {
             TerminalHooks {
                 notify: move |event| match event {
                     TerminalEvent::Output => wake.ready(),
+                    TerminalEvent::ClipboardWrite(text) => clipboard.write(text),
                     TerminalEvent::UserVarSet { name, value }
                         if user_var_names.read().unwrap().contains(&name) =>
                     {
@@ -150,7 +165,8 @@ impl SpawnContext {
                 style.cursor_border,
             );
         }
-        Ok((terminal, program))
+        let program = ssh_host.map_or(PaneProgram::Local(program), PaneProgram::Ssh);
+        Ok((terminal, program, source))
     }
 }
 

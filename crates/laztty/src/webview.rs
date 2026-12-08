@@ -20,12 +20,13 @@ use windows::{
     Win32::{
         Foundation::{E_POINTER, HWND, POINT, RECT},
         Graphics::Direct2D::Common::D2D_RECT_F,
-        System::Com::{COINIT_APARTMENTTHREADED, CoCreateGuid, CoInitializeEx, CoUninitialize},
+        System::Com::CoCreateGuid,
     },
     core::{BOOL, HSTRING, Interface, PCWSTR},
 };
 
 use crate::config::{Action, PrintableShortcut, Shortcut};
+use crate::gui::ComApartment;
 use messages::{read_form_submission, read_string};
 pub(crate) use protocol::{AssetSource, NativePageEvent};
 use protocol::{KeyboardFrames, ProtocolPage};
@@ -117,22 +118,6 @@ pub(crate) enum FocusEvent {
     GotFocus,
     LostFocus,
     MoveFocusRequested,
-}
-
-struct Apartment;
-
-impl Apartment {
-    fn new() -> Result<Self> {
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() }
-            .context("initialize WebView2 COM apartment")?;
-        Ok(Self)
-    }
-}
-
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        unsafe { CoUninitialize() };
-    }
 }
 
 struct Controller {
@@ -303,7 +288,7 @@ pub(crate) struct WebView {
     placement: Option<Placement>,
     ready: bool,
     // COM objects and the visual are released before uninitializing the STA.
-    _apartment: Apartment,
+    _apartment: ComApartment,
 }
 
 impl Drop for WebView {
@@ -357,7 +342,7 @@ impl WebView {
         wake: impl Fn() + Send + Sync + 'static,
         form: Option<FormInbox>,
     ) -> Result<Self> {
-        let apartment = Apartment::new()?;
+        let apartment = ComApartment::new().context("initialize WebView2 COM apartment")?;
         let (profile_name, entry_url, environment_options) = match &source {
             Source::Local(page) => {
                 // Virtual host mappings can be shared by WebViews in one browser process.

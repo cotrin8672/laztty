@@ -32,6 +32,7 @@ pub(super) struct View {
     pub user_var_names: BTreeSet<String>,
     pub user_var_events: Vec<UserVarEvent>,
     pub window: Option<UpdateWindow>,
+    pub revision: u64,
     chosen: BTreeMap<TabId, PaneId>,
 }
 
@@ -46,8 +47,13 @@ impl View {
             user_var_names: BTreeSet::new(),
             user_var_events: Vec::new(),
             window: None,
+            revision: 1,
             chosen: BTreeMap::from([(location.tab, location.pane)]),
         }
+    }
+
+    pub fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn select(&mut self, mux: &Multiplexer) {

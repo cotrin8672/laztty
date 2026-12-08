@@ -49,6 +49,12 @@ impl HeldFrame {
                 .collect()
         })
     }
+
+    pub(super) fn filter_placements(frame: &mut Frame, registrations: &HashSet<InlineTicket>) {
+        frame.webviews.retain(|view| {
+            InlineTicket::parse(view.id.as_bytes()).is_some_and(|id| registrations.contains(&id))
+        });
+    }
 }
 
 impl Terminal {
@@ -67,6 +73,7 @@ impl Terminal {
                 });
             }
         } else if let Some(held) = self.hold.take() {
+            self.clear_attached_hold_frames();
             for change in held.changes {
                 self.changed(change);
             }

@@ -209,6 +209,7 @@ impl AttachedWindow {
     pub(super) fn perform(&mut self, action: Action, source_pane: Option<u64>) -> Result<()> {
         let command = match action {
             Action::SpawnTab => Command::NewTab,
+            Action::SpawnSshInNewTab(entry) => Command::OpenSsh(entry.host),
             Action::SpawnCommandInNewTab(entry) => {
                 let cwd = if let Some(cwd) = &entry.cwd {
                     let Some(cwd) = cwd.to_str() else {
@@ -323,7 +324,9 @@ impl AttachedWindow {
             Action::ActivateCommandPalette | Action::ShowLauncher => {
                 return self.unsupported("The launcher and command palette");
             }
-            Action::SpawnWindow | Action::SpawnCommandInNewWindow(_) => {
+            Action::SpawnWindow
+            | Action::SpawnCommandInNewWindow(_)
+            | Action::SpawnSshInNewWindow(_) => {
                 return self.unsupported("Opening a new window from a shortcut");
             }
             Action::ReloadConfiguration => return self.unsupported("Reloading configuration"),

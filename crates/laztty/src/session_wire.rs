@@ -2,8 +2,9 @@ use crate::{config::Direction, session_frame::WireFrame};
 use anyhow::{Result, ensure};
 use laztty_core::{
     ColorOutput, CursorShape, Key, KeyAction, KeyModifiers, Modifiers, MouseEvent, MousePixels,
-    PhysicalKeyEvent, Rgb,
+    PhysicalKeyEvent, Rgb, TerminalProgress,
 };
+use laztty_session::SshHost;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::BTreeSet,
@@ -19,6 +20,8 @@ const LIMIT: usize = 64 << 20;
 #[derive(Serialize, Deserialize)]
 pub struct Launch {
     pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_host: Option<SshHost>,
     pub default_command: Vec<String>,
     pub cwd: String,
     pub env: Vec<(String, String)>,
@@ -47,6 +50,11 @@ pub enum Request {
         version: u32,
         build: String,
     },
+    // Force attach-only access for a stdio bridge running in the owner's logon.
+    BridgeHello {
+        version: u32,
+        build: String,
+    },
     List,
     Create {
         name: String,
@@ -71,6 +79,12 @@ pub enum Request {
         after: Option<u64>,
         layout: u64,
         scroll: WheelScroll,
+    },
+    /// Switch an attached connection to independent window input and view responses.
+    StartWindow,
+    WindowFocus {
+        focused: bool,
+        epoch: u64,
     },
     Command {
         layout: Option<u64>,
@@ -152,6 +166,23 @@ pub struct PaneInfo {
 }
 
 #[derive(Serialize, Deserialize)]
+pub struct WindowReply {
+    pub view: Reply,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard: Option<ClipboardWrite>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ClipboardWrite {
+    pub epoch: u64,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct Snapshot {
     pub revision: u64,
     pub layout_revision: u64,
@@ -192,6 +223,10 @@ pub struct TabSummary {
     pub directory: String,
     pub program: String,
     pub program_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<TerminalProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_host: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -221,6 +256,7 @@ pub enum Command {
     FocusTab(usize),
     RelativeTab(i32),
     NewTab,
+    OpenSsh(SshHost),
     Split(Direction),
     Open {
         split: Option<Direction>,
@@ -254,6 +290,7 @@ impl Command {
                 ..
             } | Self::CopyOutput { .. }
                 | Self::NewTab
+                | Self::OpenSsh(_)
                 | Self::Split(_)
                 | Self::Open { .. }
                 | Self::Adjust { .. }
