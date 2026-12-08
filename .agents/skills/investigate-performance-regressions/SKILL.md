@@ -20,10 +20,13 @@ description: 報告された体感の遅さや計測上の性能回帰を再現�
 
 測った支配項を一つずつ変え、全体の時間も取り直す。履歴検索は通常ペインと WebView 登録済みペインの一致件数・表示範囲を照合し、履歴保持などの仕様差は理由を記録する。初回と追記後の結果をそれぞれ示し、測定回数と集計方法を添える。改善が確認できた範囲を利用者の操作、内部計測、CI の各結果に結び付ける。
 
-履歴検索の版間比較には同じプローブのソースを各版にリンクする。次は laztty のチェックアウト直下で実行する。`$before` と `$after` は保存したプローブのパス、`$result` は生データの出力先、`$runId` は記録済みの run ID。
+履歴検索の版間比較には同じプローブのソースを各版にリンクする。次は laztty のチェックアウト直下で実行する。`$before` と `$after` は保存したプローブのパス、`$runId` は記録済みの run ID。
 
 ```powershell
 rtk proxy cargo build --locked --release -p laztty-core --example history_probe
-rtk proxy uv run --no-project --python 3.13 python tools/bench_history_search.py "before=$before" "after=$after" --json $result
+foreach ($probe in @($before, $after, $after, $before)) {
+    & $probe --ordinary
+    & $probe --registered
+}
 rtk proxy gh run view $runId --json attempt,headSha,createdAt,startedAt,updatedAt,jobs
 ```
