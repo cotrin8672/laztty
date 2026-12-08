@@ -20,9 +20,11 @@ SCOPES = {
         ("laztty-core", "crates/terminal-core/src/fractional_scroll.rs", ("scroll_position",),
          r"replace <= with > in scroll_position"),
     ),
-    "geometry": (
+    "webview": (
         ("laztty", "crates/laztty/src/host/webview.rs", ("placement", "pointer_in_viewport"),
          r"replace \|\| with && in placement|replace && with \|\| in pointer_in_viewport"),
+    ),
+    "grid": (
         ("laztty-render", "crates/terminal-render/src/geometry.rs", ("clip_grid",),
          r"replace && with \|\| in .*\bclip_grid\b"),
     ),
@@ -31,6 +33,7 @@ SCOPES = {
          r"delete ! in .*::checked|replace && with \|\| in .*::checked"),
     ),
 }
+SCOPES["geometry"] = SCOPES["webview"] + SCOPES["grid"]
 
 
 def list_mutants(command):
@@ -115,7 +118,7 @@ def main():
     parser.add_argument("--in-place", action="store_true", help="Reuse builds in a disposable checkout")
     args = parser.parse_args()
 
-    geometry = args.scope == "geometry"
+    geometry = args.scope in ("geometry", "webview", "grid")
     filters = HOST_FILTERS if geometry else CORE_FILTERS[args.scope]
     if geometry:
         # cargo-mutants 27.1.0 uses the mutated package for its baseline even
@@ -128,7 +131,8 @@ def main():
 
     incomplete = []
     for package, source, functions, sample in SCOPES[args.scope]:
-        output = ROOT / "target" / "quality" / f"{args.scope}-mutation" / package
+        report_scope = "geometry" if geometry else args.scope
+        output = ROOT / "target" / "quality" / f"{report_scope}-mutation" / package
         output.mkdir(parents=True, exist_ok=True)
         pattern = sample if args.mode == "sample" else r"\b(?:" + "|".join(functions) + r")\b"
         command, planned = prepare_scope(package, source, functions, pattern, output)
