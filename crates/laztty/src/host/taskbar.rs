@@ -21,9 +21,17 @@ pub(super) struct TaskbarProgress {
 
 #[derive(Default)]
 struct State {
-    ready: bool,
-    shell: Option<Shell>,
+    connection: ShellConnection,
     shown: Option<Indicator>,
+}
+
+#[derive(Default)]
+enum ShellConnection {
+    #[default]
+    WaitingForButton,
+    WaitingForProgress,
+    Available(Shell),
+    Unavailable,
 }
 
 struct Shell {
@@ -43,6 +51,23 @@ impl Shell {
             _apartment: apartment,
         })
     }
+
+    fn show(&self, hwnd: HWND, indicator: Indicator) -> windows::core::Result<()> {
+        // WindowDispatch retains the HWND and queues synchronous window
+        // messages until the COM calls and state update return.
+        unsafe {
+            if indicator.state == TBPF_INDETERMINATE {
+                // Clear the old value so Explorer leaves its error/paused bar
+                // and starts the animated indicator.
+                self.list.SetProgressState(hwnd, TBPF_NOPROGRESS)?;
+            }
+            self.list.SetProgressState(hwnd, indicator.state)?;
+            if let Some(value) = indicator.value {
+                self.list.SetProgressValue(hwnd, value, 100)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,15 +82,16 @@ impl From<Option<TerminalProgress>> for Indicator {
             None => (TBPF_NOPROGRESS, None),
             Some(progress) => {
                 let percent = progress.percent.map(u64::from);
+                // Explorer needs a visible segment for error/paused progress
+                // even if the pane has never supplied a percentage.
+                let blocked = || Some(percent.filter(|&value| value != 0).unwrap_or(10));
                 match progress.state {
                     ProgressState::Normal if percent.is_some() => (TBPF_NORMAL, percent),
                     ProgressState::Normal | ProgressState::Indeterminate => {
                         (TBPF_INDETERMINATE, None)
                     }
-                    // Use a full bar when no amount is available. Explorer otherwise
-                    // keeps the last value, which could belong to a different pane.
-                    ProgressState::Error => (TBPF_ERROR, Some(percent.unwrap_or(100))),
-                    ProgressState::Paused => (TBPF_PAUSED, Some(percent.unwrap_or(100))),
+                    ProgressState::Error => (TBPF_ERROR, blocked()),
+                    ProgressState::Paused => (TBPF_PAUSED, blocked()),
                 }
             }
         };
@@ -99,41 +125,27 @@ impl TaskbarProgress {
         let mut state = self.state.borrow_mut();
         if button_created {
             // Explorer can recreate the button after a restart.
-            state.ready = true;
-            state.shell = None;
+            state.connection = ShellConnection::WaitingForProgress;
             state.shown = None;
         }
         let indicator = Indicator::from(progress);
-        if !state.ready || state.shown == Some(indicator) {
+        if state.shown == Some(indicator) {
             return;
         }
-        if state.shell.is_none() {
-            if progress.is_none() {
-                return;
-            }
-            state.shell = Shell::new().ok();
+        if progress.is_some() && matches!(state.connection, ShellConnection::WaitingForProgress) {
+            state.connection =
+                Shell::new().map_or(ShellConnection::Unavailable, ShellConnection::Available);
         }
-        let Some(shell) = &state.shell else { return };
-        // The window dispatch holds the model borrow, so synchronous messages
-        // queue until these COM calls and the state update return.
-        let result = unsafe {
-            shell
-                .list
-                .SetProgressState(self.hwnd, indicator.state)
-                .and_then(|()| {
-                    if let Some(value) = indicator.value {
-                        shell.list.SetProgressValue(self.hwnd, value, 100)?;
-                    }
-                    Ok(())
-                })
+        let ShellConnection::Available(shell) = &state.connection else {
+            return;
         };
-        state.shown = result.ok().map(|()| indicator);
+        state.shown = shell.show(self.hwnd, indicator).ok().map(|()| indicator);
     }
 }
 
 impl Drop for TaskbarProgress {
     fn drop(&mut self) {
-        if let Some(shell) = &self.state.get_mut().shell {
+        if let ShellConnection::Available(shell) = &self.state.get_mut().connection {
             // WindowDispatch retains its HWND until after this field drops.
             let _ = unsafe { shell.list.SetProgressState(self.hwnd, TBPF_NOPROGRESS) };
         }
@@ -150,7 +162,8 @@ mod tests {
             (ProgressState::Normal, Some(42), TBPF_NORMAL, Some(42)),
             (ProgressState::Normal, None, TBPF_INDETERMINATE, None),
             (ProgressState::Paused, Some(37), TBPF_PAUSED, Some(37)),
-            (ProgressState::Error, None, TBPF_ERROR, Some(100)),
+            (ProgressState::Error, None, TBPF_ERROR, Some(10)),
+            (ProgressState::Paused, Some(0), TBPF_PAUSED, Some(10)),
             (
                 ProgressState::Indeterminate,
                 Some(1),
