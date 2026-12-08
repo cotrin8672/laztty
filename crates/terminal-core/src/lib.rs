@@ -247,84 +247,19 @@ impl TerminalSession {
         color_output: ColorOutput,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
-        Self::spawn_in(
-            argv,
-            cols,
-            rows,
-            color_output,
-            &std::env::current_dir()?,
-            wake,
-        )
-    }
-
-    pub fn spawn_in(
-        argv: Vec<String>,
-        cols: u16,
-        rows: u16,
-        color_output: ColorOutput,
-        cwd: &std::path::Path,
-        wake: impl Fn() + Send + Sync + 'static,
-    ) -> Result<Self> {
-        Self::spawn_in_with_env(argv, cols, rows, color_output, cwd, &[], wake)
-    }
-
-    /// Override or remove inherited variables for this PTY child. `None` removes a variable.
-    pub fn spawn_in_with_env(
-        argv: Vec<String>,
-        cols: u16,
-        rows: u16,
-        color_output: ColorOutput,
-        cwd: &std::path::Path,
-        env: &[(&str, Option<&str>)],
-        wake: impl Fn() + Send + Sync + 'static,
-    ) -> Result<Self> {
-        Self::spawn_in_with_geometry(argv, (cols, rows), (0, 0), color_output, cwd, env, wake)
-    }
-
-    /// Use known physical cell dimensions for size queries from the first PTY read.
-    pub fn spawn_in_with_geometry(
-        argv: Vec<String>,
-        grid: (u16, u16),
-        cell_size: (u32, u32),
-        color_output: ColorOutput,
-        cwd: &std::path::Path,
-        env: &[(&str, Option<&str>)],
-        wake: impl Fn() + Send + Sync + 'static,
-    ) -> Result<Self> {
-        Self::spawn_with_events(
-            argv,
-            grid,
-            cell_size,
-            color_output,
-            cwd,
-            env,
-            move |event| {
-                if let TerminalEvent::Output = event {
-                    wake();
-                }
-            },
-        )
-    }
-
-    /// Start a pane with render notifications and OSC 52 clipboard writes.
-    pub fn spawn_with_events(
-        argv: Vec<String>,
-        grid: (u16, u16),
-        cell_size: (u32, u32),
-        color_output: ColorOutput,
-        cwd: &std::path::Path,
-        env: &[(&str, Option<&str>)],
-        notify: impl Fn(TerminalEvent) + Send + Sync + 'static,
-    ) -> Result<Self> {
         Self::spawn_with_hooks(
             argv,
-            grid,
-            cell_size,
+            (cols, rows),
+            (0, 0),
             color_output,
-            cwd,
-            env,
+            &std::env::current_dir()?,
+            &[],
             TerminalHooks {
-                notify,
+                notify: move |event| {
+                    if let TerminalEvent::Output = event {
+                        wake();
+                    }
+                },
                 clipboard: None,
             },
         )
