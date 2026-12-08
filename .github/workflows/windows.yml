@@ -37,8 +37,13 @@ jobs:
       check: ${{ inputs.quality_check || 'all' }}
 
   runtime:
-    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'runtime'
+    if: |
+      github.event_name == 'pull_request' || github.event_name == 'merge_group' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.suite == 'runtime')
     uses: ./.github/workflows/runtime-quality.yml
+    with:
+      corpus_only: ${{ github.event_name != 'workflow_dispatch' }}
 
   debug:
     if: github.event_name != 'workflow_dispatch' || inputs.suite == 'windows'
@@ -46,7 +51,32 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - name: Find changes affecting the Ghostty ABI
+        id: ghostty_abi
+        shell: bash
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          MERGE_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          base=''
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) base=$(git rev-parse --verify "$GITHUB_SHA^1" 2>/dev/null || true) ;;
+            merge_group) base="$MERGE_BASE" ;;
+            push) if [[ "$GITHUB_REF_TYPE" == branch ]]; then base="$PUSH_BEFORE"; fi ;;
+          esac
+          # A missing base still needs the ABI check.
+          changed=true
+          if [[ "$base" =~ ^[a-f0-9]{40}$ && "$base" != 0000000000000000000000000000000000000000 ]] &&
+             { git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base"; } &&
+             git diff --quiet "$base" "$GITHUB_SHA" -- \
+               crates/terminal-core Cargo.toml Cargo.lock .cargo rust-toolchain rust-toolchain.toml \
+               .github/actions/windows-build .github/workflows/runtime-quality.yml .github/workflows/windows.yml \
+               tools/build_windows.py; then
+            changed=false
+          fi
+          printf 'changed=%s\n' "$changed" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/windows-build
         with:
           save-downloads: 'true'
@@ -61,6 +91,16 @@ jobs:
           }
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
+      - name: Compile the ABI assertions with the linked Ghostty build's C headers
+        if: steps.ghostty_abi.outputs.changed == 'true'
+        shell: pwsh
+        run: |
+          cargo +stable test --locked --workspace --test ghostty_abi -- --include-ignored --color never |
+            Tee-Object -Variable abiOutput
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($abiOutput -cnotcontains 'test pinned_ghostty_headers_match_the_rust_bindings ... ok') {
+            throw 'The required Ghostty ABI test did not pass.'
+          }
       - name: Verify the history search workload and both pane modes
         shell: pwsh
         run: |
@@ -119,23 +159,25 @@ jobs:
 
   check:
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows') }}
-    needs: [debug, distribution, quality]
+    needs: [debug, distribution, quality, runtime]
     runs-on: ubuntu-latest
     steps:
-      - name: Require Windows tests, distribution, and applicable mutations
+      - name: Require Windows tests, distribution, and applicable quality checks
         shell: bash
         env:
           DEBUG_RESULT: ${{ needs.debug.result }}
           DISTRIBUTION_RESULT: ${{ needs.distribution.result }}
           QUALITY_RESULT: ${{ needs.quality.result }}
-          REQUIRE_MUTATIONS: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+          RUNTIME_RESULT: ${{ needs.runtime.result }}
+          REQUIRE_INTEGRATION_CHECKS: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         run: |
           printf 'Windows debug: %s\nWindows distribution: %s\n' "$DEBUG_RESULT" "$DISTRIBUTION_RESULT"
           test "$DEBUG_RESULT" = success
           test "$DISTRIBUTION_RESULT" = success
-          if [[ "$REQUIRE_MUTATIONS" == 'true' ]]; then
-            printf 'Rust quality: %s\n' "$QUALITY_RESULT"
+          if [[ "$REQUIRE_INTEGRATION_CHECKS" == 'true' ]]; then
+            printf 'Rust quality: %s\nRuntime corpus: %s\n' "$QUALITY_RESULT" "$RUNTIME_RESULT"
             test "$QUALITY_RESULT" = success
+            test "$RUNTIME_RESULT" = success
           fi
 
   release:

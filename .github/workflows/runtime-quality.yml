@@ -2,23 +2,25 @@ name: Runtime quality
 on:
   push:
     branches: [dev]
-    paths: [.github/workflows/runtime-quality.yml]
-  pull_request:
-    branches: [dev, main]
     paths:
       - .github/workflows/runtime-quality.yml
-      - crates/terminal-render/src/geometry.rs
-      - fuzz/**
+      - .github/workflows/windows.yml
+      - .github/actions/windows-build/**
   schedule:
     - cron: '17 18 * * 1'
   workflow_dispatch:
   workflow_call:
+    inputs:
+      corpus_only:
+        description: Replay the saved regression corpora for Windows integration checks
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: runtime-quality-${{ github.ref }}-${{ github.event_name }}
+  group: runtime-quality-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || github.event_name }}
   cancel-in-progress: true
 
 env:
@@ -56,23 +58,29 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
-      - name: Replay the geometry corpus
-        run: cargo +stable test --locked --manifest-path fuzz/Cargo.toml --test corpus
+      - name: Replay the geometry and registered-pane APC corpora
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/corpus-replay.log"
+          cargo +stable test --locked --manifest-path fuzz/Cargo.toml --features apc-stream --test corpus -- --color never 2>&1 | tee "$log"
+          for test in replays_grid_placement_corpus replays_apc_stream_corpus; do
+            if ! grep -Fxq "test $test ... ok" "$log"; then
+              printf '::error::Required corpus test %s did not pass\n' "$test"
+              exit 1
+            fi
+          done
       - name: Model the session server wake
-        if: github.event_name != 'pull_request'
+        if: ${{ !inputs.corpus_only }}
         run: cargo +stable test --locked -p laztty --test output_wake_loom
-      - name: Replay the registered-pane APC corpus
-        if: github.event_name != 'pull_request'
-        run: cargo +stable test --locked --manifest-path fuzz/Cargo.toml --features apc-stream --test corpus replays_apc_stream_corpus
       - name: Prepare cargo-fuzz
-        if: github.event_name != 'pull_request'
+        if: ${{ !inputs.corpus_only }}
         run: |
           rustup toolchain install "$RUNTIME_NIGHTLY" --profile minimal
           cargo "+$RUNTIME_NIGHTLY" install cargo-fuzz --locked --version 0.13.2
           cargo "+$RUNTIME_NIGHTLY" fetch --locked --manifest-path fuzz/Cargo.toml
       - name: Generate bounded geometry cases
         id: grid_fuzz
-        if: github.event_name != 'pull_request'
+        if: ${{ !inputs.corpus_only }}
         shell: bash
         run: |
           corpus=$(mktemp -d)
@@ -81,7 +89,7 @@ jobs:
             -runs=10000 -max_len=20 -seed=1 -max_total_time=30 2>&1 | tee "$RUNNER_TEMP/grid-placement-fuzz.log"
       - name: Vary chunk boundaries for valid registered-pane APC operations
         id: apc_fuzz
-        if: github.event_name != 'pull_request'
+        if: ${{ !inputs.corpus_only }}
         shell: bash
         run: |
           corpus=$(mktemp -d)
@@ -100,7 +108,7 @@ jobs:
           retention-days: 7
 
   ghostty-abi:
-    if: github.event_name != 'pull_request'
+    if: ${{ !inputs.corpus_only }}
     needs: source
     runs-on: windows-latest
     timeout-minutes: 25
@@ -111,10 +119,17 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/windows-build
       - name: Compile the ABI assertions with the linked Ghostty build's C headers
-        run: cargo +stable test --locked -p laztty-core --test ghostty_abi -- --ignored
+        shell: pwsh
+        run: |
+          cargo +stable test --locked -p laztty-core --test ghostty_abi -- --include-ignored --color never |
+            Tee-Object -Variable abiOutput
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($abiOutput -cnotcontains 'test pinned_ghostty_headers_match_the_rust_bindings ... ok') {
+            throw 'The required Ghostty ABI test did not pass.'
+          }
 
   address-sanitizer:
-    if: github.event_name != 'pull_request'
+    if: ${{ !inputs.corpus_only }}
     needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 25

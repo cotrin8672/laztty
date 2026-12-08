@@ -9,6 +9,7 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 | 変更点 | ローカルでの確認 | 期待する結果 |
 | --- | --- | --- |
 | APC と PTY 読み取り | `cargo test --locked -p laztty-core --lib webview_placement::tests` | 同じ制御列を不均等に分割しても、後続文字・配置・イベントが仕様に合う |
+| Ghostty コールバックの借用とコピー | `cargo +nightly-2026-08-10 miri test --locked -p laztty-core --lib ::miri_` | APC の入力判定、writer の上限と追記、クリップボードの読み書きが Rust 側の同期コールバック契約を満たす |
 | スクロール | `cargo test --locked -p laztty-core --lib fractional_scroll::tests` | 1/3 行相当の入力を3回与えると端数ゼロ。履歴端で捨てた移動量が反転時に残らない |
 | 検索キャッシュ | `cargo test --locked -p laztty-core --lib search::regression` | 追記・リサイズ・履歴破棄後の一致本文と強調セルが新規検索と一致する |
 | タブとペインの寿命 | `cargo test --locked -p laztty-session --lib` | 操作列を与えた後の生存 ID、所有タブ、選択と終了がモデルに合う |
@@ -39,9 +40,10 @@ gh workflow run windows.yml --ref dev -f suite=runtime
 ```
 
 - [Rust quality](../.github/workflows/quality.yml) は mutation の対象・結果、Rust のカバレッジ、Windows 依存グラフの advisory・ライセンス・取得元、Rust 側コールバックの Miri 検査を扱う。カバレッジで到達していない場所を調べ、到達済みの条件で誤答を見逃す場合は変異と期待値を調べる。
-- すべての PR と `dev`・`main` への統合で、端数スクロール（Ubuntu）と描画領域（Windows）の変異検査を並列実行する。対象は `scroll_position`、`placement`、`pointer_in_viewport`、`clip_grid`。毎回それぞれの関数で生成した全候補を検査し、生き残った変異はチェックを失敗させる。変異ごとの差分と実行ログは Actions の成果物に残る。
+- すべての PR と `dev`・`main` への統合で、端数スクロール・APC の入力進捗（Ubuntu）と描画領域（Windows）の変異検査を並列実行する。対象は `scroll_position`、`ApcWrite::checked`、`placement`、`pointer_in_viewport`、`clip_grid`。ビルド可能な対象変異が生き残るとチェックが失敗する。変異ごとの差分と実行ログは Actions の成果物に残る。
 - 編集中は `uv run tools/check_quality_mutants.py scroll --mode sample` で代表的な変異を試せる。Windows の描画領域には `geometry` を指定する。`cargo-mutants 27.1.0` が必要で、`--in-place` は CI の使い捨てチェックアウトで使う。ローカルでも全候補を実行するには `--mode full` を指定する。
 - [Runtime quality](../.github/workflows/runtime-quality.yml) は Loom、固定 corpus と時間・回数を制限した fuzz 探索、固定版 Ghostty の C ヘッダーとの ABI 照合、Rust 側を計装した ASan を扱う。ネイティブ版の実呼び出し・描画・ConPTY に関わる変更には Windows 検証も実行する。Miri が通った範囲は、そのテストで実行された Rust コードに限る。
+- 端末コアの Rust コードや依存を変更した PR では、Miri が APC・writer・クリップボードの同期コールバックを実行する。Ghostty の ABI に関係する変更では、Windows の `debug` が同じビルド環境で固定版 C ヘッダーとの照合も実行する。各 PR の runtime 検査は、保存済みの描画領域と APC の corpus を再生する。
 - GitHub の `schedule` は workflow 定義が既定ブランチの `main` に入った時点で有効になる。調べた対象は実行の SHA と成果物で確認する。
 
 ## 行カバレッジの目標
