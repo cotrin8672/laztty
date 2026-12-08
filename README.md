@@ -4,7 +4,7 @@ laztty は、CLI・TUI が端末のセル領域に操作可能な HTML を表示
 
 ## 現在動くもの
 
-各ペインの ConPTY 出力は Ghostty が処理します。文字、履歴、選択範囲、WebView の配置は同じ端末グリッドに基づきます。Sugarloaf と wgpu で描いた端末を WebView2 と合成します。タブと分割ペイン、全画面 TUI、背景透過、Windows 11 の Desktop Acrylic に対応しています。
+各ペインの ConPTY 出力は Ghostty が処理します。文字、履歴、選択範囲、WebView の配置は同じ端末グリッドに基づきます。Rune と wgpu で描いた端末を WebView2 と合成します。タブと分割ペイン、全画面 TUI、背景透過、Windows 11 の Desktop Acrylic に対応しています。
 
 ![laztty で Rust ファイルを編集中の Neovim](docs/images/neovim-rust.png)
 
@@ -142,7 +142,7 @@ cargo test --locked --workspace
 | [アーキテクチャ](docs/architecture.md) | 端末・WebView の合成、入力と座標、設定 |
 | [laztty ドキュメント（GitHub Pages）](https://cotrin8672.github.io/laztty/) | [ガイドのソース](guide/docs/index.md)。 設定例・キー・色・LuaLS 型定義。プレビューは `cd guide` の後に `uvx --from zensical==0.1.5 zensical serve`。同じコマンドの `serve` を `build` に替えると `guide/site/` に静的サイトを生成します。 |
 | [GPU・グリフの検査](docs/glyph-audit.md) | 使用アダプター、2 書体の収録文字のピクセル検査、絵文字とフォールバック |
-| [端末描画](docs/rendering.md) | 現在の Sugarloaf 描画と過去の実機比較 |
+| [端末描画](docs/rendering.md) | Rune の描画経路と過去の実機比較 |
 | [VT エンジン](docs/vt-engines.md) | Ghostty への移行と端末コアの測定 |
 | [Surface プロトコル](docs/protocol.md) | HTML の登録、APC とソケットでの配置、フォームの JSON 応答 |
 | [Kitty Graphics Protocol](docs/kitty-graphics.md) | ConPTY 同梱版で画像を表示する例、転送媒体、描画順と検証結果 |

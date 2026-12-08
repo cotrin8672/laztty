@@ -36,7 +36,28 @@ pub(crate) struct PaintCursor {
     pub blink_rate: u32,
     pub compose_color: Option<Rgb>,
     pub animate: bool,
+    pub copy_mode: bool,
+    pub pin_copy_cursor: bool,
     pub frame_interval: Duration,
+}
+
+impl PaintCursor {
+    fn animation(&self, pane: PaneId, frame: &Frame, positioned: bool) -> Option<CursorAnimation> {
+        frame
+            .cursor
+            .filter(|_| {
+                self.animate
+                    && self.focused
+                    && !self.composing
+                    && (self.copy_mode
+                        || (!positioned && frame.scroll_offset == 0 && frame.scroll_fraction == 0.))
+            })
+            .map(|cursor| CursorAnimation {
+                pane,
+                cursor,
+                frame_interval: self.frame_interval,
+            })
+    }
 }
 
 pub(crate) struct ComposedFrame {
@@ -58,11 +79,15 @@ impl ComposedFrame {
         cursor: PaintCursor,
     ) -> Result<bool> {
         renderer.set_pane_focus(self.focus);
-        let active = self.scrolled.iter_mut().find(|pane| pane.active);
+        let mut active = self.scrolled.iter_mut().find(|pane| pane.active);
         let splitting = !self.split.backgrounds.is_empty();
-        let animate =
-            !splitting && active.is_none() && cursor.focused && cursor.animate && !cursor.composing;
+        let positioned = splitting || active.is_some();
         let mut caret_grid = renderer.grid_placement();
+        if cursor.pin_copy_cursor
+            && let Some(pane) = &mut active
+        {
+            pane.cursor_position = viewport_cursor_position(pane, caret_grid, renderer.cell_size());
+        }
         let (frame, caret, clip) = if let Some(active) = self.split.active {
             let pane = &mut self.split.panes[active];
             caret_grid.origin = pane.origin;
@@ -94,14 +119,11 @@ impl ComposedFrame {
                 );
             }
         }
-        let animation = frame
-            .cursor
-            .filter(|_| animate && frame.scroll_offset == 0 && frame.scroll_fraction == 0.)
-            .map(|logical_cursor| CursorAnimation {
-                pane: self.active,
-                cursor: logical_cursor,
-                frame_interval: cursor.frame_interval,
-            });
+        let animation = if splitting {
+            None
+        } else {
+            cursor.animation(self.active, frame, positioned)
+        };
         let position = frame
             .cursor
             .filter(|c| cursor.focused && c.blinking && !cursor.composing && cursor.blink_rate > 0)
@@ -290,9 +312,14 @@ impl Host {
 
     pub(super) fn paint_panes(
         &mut self,
-        active: Frame,
+        mut active: Frame,
         split: Option<&SplitFrame>,
     ) -> Result<bool> {
+        let active_id = self.session.active_id();
+        let edge = self.copy_scroll_edge(active_id);
+        if let Some(cursor) = edge {
+            active.cursor = Some(cursor);
+        }
         let (mut composed, webview_cells) = self.compose_panes(active, split);
         self.place_webview_in_cells((self.size.0, self.size.1), webview_cells, split);
         let frame = &mut composed.frame;
@@ -320,7 +347,8 @@ impl Host {
         }
         let next_image_frame = composed.images.next_frame;
         let animate = self.animations_enabled
-            && self.scroll_phase_enabled(self.session.active_id())
+            && self.scroll_phase_enabled(active_id)
+            && (!self.copy_mode || !self.wheel_moves_pane(active_id))
             && self.split_transition.is_none();
         let frame_interval = self.frame_interval();
         let presented = composed.paint(
@@ -329,6 +357,8 @@ impl Host {
             &mut self.blink,
             PaintCursor {
                 animate,
+                copy_mode: self.copy_mode,
+                pin_copy_cursor: edge.is_some(),
                 frame_interval,
                 focused: self.focused,
                 composing: self.keyboard.composing,
@@ -397,10 +427,14 @@ fn scroll_pane(
         cells,
         rows,
         selection,
-        cursor: frame.cursor.take().map(|mut cursor| {
-            cursor.row += 1;
-            cursor
-        }),
+        cursor: frame
+            .cursor
+            .take()
+            .map(|mut cursor| {
+                cursor.row += 1;
+                cursor
+            })
+            .or(preceding.cursor),
         input_position: frame.input_position.map(|(col, row)| (col, row + 1)),
         ..frame.clone()
     };
@@ -410,8 +444,25 @@ fn scroll_pane(
         rect: [pane.rect.x, pane.rect.y, pane.rect.w, pane.rect.h],
         offset,
         active,
+        cursor_position: None,
         frame: moving,
     })
+}
+
+fn viewport_cursor_position(
+    pane: &ScrolledPane,
+    body: GridPlacement,
+    cell: (u32, u32),
+) -> Option<[f32; 2]> {
+    let Cursor { col, row, .. } = pane.frame.cursor?;
+    let [x, y, _, _] = pane.rect;
+    // The first row in the moving grid is the preceding history row.
+    let point = (
+        i32::from(x) + i32::from(col),
+        i32::from(y) + i32::from(row) - 1,
+    );
+    let (x, y) = body.cell_pixel(point, cell);
+    Some([x as f32, y as f32])
 }
 
 fn blank_cell(fg: Rgb, bg: Rgb) -> Cell {

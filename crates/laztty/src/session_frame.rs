@@ -176,6 +176,7 @@ impl WireFrame {
         let images = self.images.decode()?;
         let mut cells = self.cells.decode(total_count)?;
         let preceding = preceding_selection.map(|selection| PrecedingRow {
+            cursor: None,
             cells: cells.split_off(viewport_count),
             selection,
         });

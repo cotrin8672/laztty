@@ -33,6 +33,7 @@ impl RenderSnapshot<'_> {
             let mut result = PrecedingRow {
                 cells: Vec::with_capacity(usize::from(cols)),
                 selection: Vec::new(),
+                cursor: None,
             };
             append_row(
                 &mut iterator.next_row()?,
@@ -222,7 +223,11 @@ impl Terminal {
                 },
                 blinking: native_cursor.blinking,
             });
-        let viewport = snapshot.viewport_cells(cols, rows, &colors, preceding)?;
+        let mut viewport = snapshot.viewport_cells(cols, rows, &colors, preceding)?;
+        let (cursor, preceding_cursor) = self.copy_cursor(cursor, preceding);
+        if let Some(row) = &mut viewport.preceding {
+            row.cursor = preceding_cursor;
+        }
         Some(Frame {
             selection: viewport.selection,
             cursor_fg: screen.cursor_foreground.unwrap_or(default_bg),
@@ -232,7 +237,7 @@ impl Terminal {
             rows,
             cells: viewport.cells,
             preceding: viewport.preceding,
-            cursor: self.copy_cursor(cursor),
+            cursor,
             input_position,
             title: screen.title.clone(),
             user_vars: screen.user_vars.clone(),

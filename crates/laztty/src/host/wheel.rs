@@ -1,32 +1,72 @@
 use super::{Host, pointer::history_wheel_allowed};
 use crate::wheel_curve::WheelCurve;
+use laztty_core::{Cursor, Modes};
 use laztty_session::PaneId;
 use std::time::Instant;
 
 pub(super) struct WheelAnimation {
     pane: PaneId,
     curve: WheelCurve,
+    copy_edge: Option<Cursor>,
 }
 
 impl Host {
     pub(super) fn schedule_wheel(&mut self, pane: PaneId, rows: f64) {
+        self.schedule_scroll(pane, rows, None);
+    }
+
+    pub(super) fn schedule_copy_scroll(&mut self, pane: PaneId, rows: f64, edge: Cursor) {
+        self.schedule_scroll(pane, rows, Some(edge));
+    }
+
+    fn schedule_scroll(&mut self, pane: PaneId, rows: f64, copy_edge: Option<Cursor>) {
         let previous = self
             .wheel_animation
             .take()
-            .filter(|motion| motion.pane == pane)
-            .map(|motion| motion.curve);
+            .filter(|motion| motion.pane == pane);
+        let curve = previous.as_ref().map(|motion| &motion.curve);
+        let rows = if copy_edge.is_none()
+            && previous
+                .as_ref()
+                .is_none_or(|motion| motion.copy_edge.is_none())
+        {
+            WheelCurve::requested_distance(rows, curve)
+        } else {
+            rows
+        };
         let Some(session) = self.session.session(pane) else {
             return;
         };
-        let distance =
-            session.clamp_scroll_delta(WheelCurve::requested_distance(rows, previous.as_ref()));
+        let distance = session.clamp_scroll_delta(rows);
         if distance != 0. {
-            let curve = WheelCurve::new(distance, previous.as_ref());
-            self.wheel_animation = Some(WheelAnimation { pane, curve });
+            let curve = WheelCurve::new(distance, curve);
+            self.wheel_animation = Some(WheelAnimation {
+                pane,
+                curve,
+                copy_edge,
+            });
             if curve.deadline.is_none() {
                 self.invalidate();
             }
         }
+    }
+
+    pub(super) fn history_scroll_allowed(&self, pane: PaneId, modes: Modes) -> bool {
+        (self.copy_mode && pane == self.session.active_id())
+            || history_wheel_allowed(modes, self.modifiers, self.dragging)
+    }
+
+    pub(super) fn wheel_moves_pane(&self, pane: PaneId) -> bool {
+        self.wheel_animation
+            .as_ref()
+            .is_some_and(|motion| motion.pane == pane)
+    }
+
+    pub(super) fn copy_scroll_edge(&self, pane: PaneId) -> Option<Cursor> {
+        self.wheel_animation
+            .as_ref()
+            .filter(|motion| motion.pane == pane)?
+            .copy_edge
     }
 
     pub(super) fn wheel_deadline(&self) -> Option<Instant> {
@@ -55,6 +95,18 @@ impl Host {
         }
     }
 
+    pub(super) fn cancel_wheel_animation(&mut self) {
+        if self
+            .wheel_animation
+            .as_ref()
+            .is_some_and(|motion| motion.copy_edge.is_some())
+        {
+            self.settle_wheel_animation();
+        } else {
+            self.wheel_animation = None;
+        }
+    }
+
     pub(super) fn settle_wheel_animation(&mut self) {
         if let Some(motion) = self.wheel_animation.take() {
             self.apply_wheel_frame(motion.pane, motion.curve.remaining());
@@ -68,7 +120,7 @@ impl Host {
                 && !self.dragging
                 && self.app_button.is_none()
                 && self.split_drag.is_none()
-                && history_wheel_allowed(session.modes(), self.modifiers, false)
+                && self.history_scroll_allowed(pane, session.modes())
         });
         let Some(session) = session else {
             return false;
@@ -87,7 +139,12 @@ impl Host {
             && motion.curve.deadline.is_none()
             && !(presented && motion.curve.presented(now, interval))
         {
-            self.wheel_animation = None;
+            if !presented && motion.copy_edge.is_some() {
+                self.settle_wheel_animation();
+                self.invalidate();
+            } else {
+                self.wheel_animation = None;
+            }
         }
     }
 }

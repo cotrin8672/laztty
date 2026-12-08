@@ -19,6 +19,7 @@ struct Space {
     placement: GridPlacement,
     cell_size: (u32, u32),
     alternate_screen: bool,
+    scroll_offset: usize,
     shape: CursorShape,
 }
 
@@ -50,6 +51,7 @@ impl Target {
                 placement,
                 cell_size,
                 alternate_screen: frame.modes.alternate_screen,
+                scroll_offset: frame.scroll_offset,
                 shape,
             },
             position: [x as f32, y as f32],
@@ -136,6 +138,7 @@ mod tests {
                 },
                 cell_size: (10, 20),
                 alternate_screen: false,
+                scroll_offset: 0,
                 shape: CursorShape::Block,
             },
             position: [x, 0.],
@@ -184,5 +187,33 @@ mod tests {
         alternate.position = [80., 0.];
         let next = rebased.sample(alternate, start + INTERVAL, INTERVAL);
         assert_eq!(next.position(), Some([88., 0.]));
+    }
+
+    #[test]
+    fn vertical_caret_tracks_inside_history_and_rebases_when_the_viewport_scrolls() {
+        let start = Instant::now();
+        let mut up = target(10.);
+        up.position[1] = 20.;
+        up.space.scroll_offset = 13;
+        let mut down = up;
+        down.position[1] = 40.;
+
+        let initial = Motion::default().sample(up, start, INTERVAL);
+        let moving = initial.sample(down, start, INTERVAL);
+        assert_eq!(moving.position(), Some([10., 24.]));
+        let reversed = moving.sample(up, start + INTERVAL, INTERVAL);
+        assert_eq!(reversed.position(), Some([10., 23.]));
+
+        let mut scrolled = down;
+        scrolled.space.scroll_offset += 1;
+        let pinned = reversed.sample(scrolled, start + INTERVAL, INTERVAL);
+        assert_eq!(pinned.position(), None);
+        assert_eq!(pinned.shown, [10., 40.]);
+        assert_eq!(pinned.deadline, None);
+        scrolled.space.placement.origin.1 += 8;
+        scrolled.position[1] += 8.;
+        let moved = pinned.sample(scrolled, start + 2 * INTERVAL, INTERVAL);
+        assert_eq!(moved.position(), None);
+        assert_eq!(moved.shown, [10., 48.]);
     }
 }

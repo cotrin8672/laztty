@@ -1,16 +1,18 @@
-//! Production SugarGrid DX12 readback without an HWND, surface, or desktop input.
+//! Production Rune grid DX12 readback without an HWND, surface, or desktop input.
 use crate::{
     GridPlacement,
-    sugar_grid::{GridCursors, SugarGrid},
-    sugar_text::GlyphRasterizer,
+    rune_font::RuneFont,
+    rune_grid::{GridCursors, RuneGrid},
 };
 use laztty_core::{Cell, Rgb};
+use rune::text::{RichLayoutOptions, parley::PositionedLayoutItem};
 use std::{
     error::Error,
     path::{Path, PathBuf},
 };
 
 mod cursor;
+mod pane_focus;
 
 type TestResult<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const FG: Rgb = Rgb {
@@ -42,18 +44,18 @@ fn cell(text: &str) -> Cell {
 struct Offscreen {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    raster: GlyphRasterizer,
-    grid: SugarGrid,
+    font: RuneFont,
+    grid: RuneGrid,
 }
 
 impl Offscreen {
     fn new() -> TestResult<Self> {
-        let raster = GlyphRasterizer::new(96, Some("UDEV Gothic 35NFLG"), 11., true)?;
-        assert_eq!(raster.cell_size(), (9, 18));
-        Self::with_adapter(raster, false)
+        let font = RuneFont::new(96, Some("UDEV Gothic 35NFLG"), 11., true)?;
+        assert_eq!(font.cell_size(), (9, 18));
+        Self::with_adapter(font, false)
     }
 
-    fn with_adapter(raster: GlyphRasterizer, force_fallback_adapter: bool) -> TestResult<Self> {
+    fn with_adapter(font: RuneFont, force_fallback_adapter: bool) -> TestResult<Self> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::DX12;
         let instance = wgpu::Instance::new(descriptor);
@@ -66,11 +68,11 @@ impl Offscreen {
         println!("ligature readback adapter: {:?}", adapter.get_info());
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
-        let grid = SugarGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+        let grid = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
         Ok(Self {
             device,
             queue,
-            raster,
+            font,
             grid,
         })
     }
@@ -81,11 +83,27 @@ impl Offscreen {
         cols: u16,
         cursors: GridCursors<'_>,
     ) -> TestResult<Vec<u8>> {
-        let (cw, ch) = self.raster.cell_size();
+        let clear = wgpu::Color {
+            r: f64::from(BG.r) / 255.,
+            g: f64::from(BG.g) / 255.,
+            b: f64::from(BG.b) / 255.,
+            a: 1.,
+        };
+        self.render_over(cells, cols, cursors, clear)
+    }
+
+    fn render_over(
+        &mut self,
+        cells: &[Cell],
+        cols: u16,
+        cursors: GridCursors<'_>,
+        clear: wgpu::Color,
+    ) -> TestResult<Vec<u8>> {
+        let (cw, ch) = self.font.cell_size();
         let rows = (cells.len() / usize::from(cols)) as u16;
         let (width, height) = (u32::from(cols) * cw, u32::from(rows) * ch);
         self.grid.prepare(
-            &mut self.raster,
+            &mut self.font,
             cells,
             cols,
             rows,
@@ -118,12 +136,7 @@ impl Offscreen {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: f64::from(BG.r) / 255.,
-                            g: f64::from(BG.g) / 255.,
-                            b: f64::from(BG.b) / 255.,
-                            a: 1.,
-                        }),
+                        load: wgpu::LoadOp::Clear(clear),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -185,214 +198,6 @@ fn save(path: &Path, width: u32, height: u32, pixels: &[u8]) -> TestResult {
 
 #[test]
 #[ignore = "actual DX12 GPU readback; requires installed UDEV Gothic 35NFLG"]
-fn inactive_pane_hsb_focus_and_alpha_gpu() -> TestResult {
-    use crate::{PaneFocus, sugar_grid::GridPane};
-    // Independent HSV reference: the production shader uses the reduced
-    // fixed-hue formula, while this follows the upstream RGB/HSV conversion.
-    let reference = |color: [f64; 3]| {
-        let c = color.map(|v| {
-            if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        });
-        let max = c.into_iter().fold(0_f64, f64::max);
-        let min = c.into_iter().fold(1_f64, f64::min);
-        let d = max - min;
-        let hue = if d == 0. {
-            0.
-        } else if max == c[0] {
-            ((c[1] - c[2]) / d).rem_euclid(6.)
-        } else if max == c[1] {
-            (c[2] - c[0]) / d + 2.
-        } else {
-            (c[0] - c[1]) / d + 4.
-        };
-        let value = max * 0.8;
-        let saturation = if max == 0. { 0. } else { d / max * 0.9 };
-        let chroma = value * saturation;
-        let x = chroma * (1. - (hue.rem_euclid(2.) - 1.).abs());
-        let rgb = match hue as u8 {
-            0 => [chroma, x, 0.],
-            1 => [x, chroma, 0.],
-            2 => [0., chroma, x],
-            3 => [0., x, chroma],
-            4 => [x, 0., chroma],
-            _ => [chroma, 0., x],
-        };
-        rgb.map(|v| {
-            let v = v + value - chroma;
-            if v <= 0.0031308 {
-                12.92 * v
-            } else {
-                1.055 * v.powf(1. / 2.4) - 0.055
-            }
-        })
-    };
-    let mut gpu = Offscreen::new()?;
-    let cols = 12_u16;
-    let mut blank = cell("");
-    blank.bg = BG;
-    let mut cells = vec![blank.clone(); usize::from(cols) * 3];
-    let dividers = vec![5, 17, 29];
-    for &index in &dividers {
-        cells[index].text = "│".into();
-    }
-    for origin in [0, 6] {
-        cells[12 + origin + 1].text = "A".into();
-        cells[12 + origin + 2].text = "🙂".into();
-        cells[12 + origin + 2].wide = true;
-        cells[12 + origin + 3].wide_spacer = true;
-        cells[24 + origin + 1].bg = Rgb {
-            r: 180,
-            g: 60,
-            b: 30,
-        };
-        cells[24 + origin + 1].default_background = false;
-    }
-    assert!(
-        gpu.raster.rasterize(&cells[14])?.unwrap().is_color,
-        "exercise actual color atlas"
-    );
-    let left = PaneFocus {
-        active: [0, 0, 5, 3],
-        dividers: dividers.clone(),
-        backgrounds: Vec::new(),
-    };
-    let right = PaneFocus {
-        active: [6, 0, 6, 3],
-        dividers,
-        backgrounds: Vec::new(),
-    };
-    let footer = vec![cell("F"); usize::from(cols)];
-    let footer_before = gpu.render(&footer, cols, GridCursors::default())?;
-    let directory =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/measurements/inactive-panes");
-    std::fs::create_dir_all(&directory)?;
-    let (cw, ch) = gpu.raster.cell_size();
-    let (width, height) = (u32::from(cols) * cw, 3 * ch);
-    let at = |pixels: &[u8], x: u32, y: u32| -> [u8; 4] {
-        pixels[((y * width + x) * 4) as usize..((y * width + x) * 4 + 4) as usize]
-            .try_into()
-            .unwrap()
-    };
-    let close = |actual: [u8; 4], rgb: [f64; 3], alpha: f64| {
-        for (a, expected) in actual.into_iter().zip(
-            rgb.map(|v| (v * alpha * 255.).round())
-                .into_iter()
-                .chain([(alpha * 255.).round()]),
-        ) {
-            assert!(
-                (f64::from(a) - expected).abs() <= 1.,
-                "{actual:?} versus {rgb:?} alpha={alpha}"
-            );
-        }
-    };
-    for opacity in [0., 0.7, 1.] {
-        let before = gpu.render(
-            &cells,
-            cols,
-            GridCursors {
-                pane: Some(GridPane {
-                    focus: &left,
-                    opacity,
-                }),
-                ..Default::default()
-            },
-        )?;
-        let cache = gpu.grid.cache_state();
-        let after = gpu.render(
-            &cells,
-            cols,
-            GridCursors {
-                pane: Some(GridPane {
-                    focus: &right,
-                    opacity,
-                }),
-                ..Default::default()
-            },
-        )?;
-        assert_eq!(
-            cache,
-            gpu.grid.cache_state(),
-            "focus swap must reuse glyph/atlas cache"
-        );
-        assert!(
-            before
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(after.as_chunks::<4>().0)
-                .all(|(a, b)| a[3] == b[3]),
-            "HSB must preserve every pixel alpha"
-        );
-        let bg = [BG.r, BG.g, BG.b].map(|v| f64::from(v) / 255.);
-        close(at(&before, 0, 0), bg, f64::from(opacity));
-        close(at(&before, 6 * cw, 0), reference(bg), f64::from(opacity));
-        close(at(&after, 0, 0), reference(bg), f64::from(opacity));
-        close(at(&after, 6 * cw, 0), bg, f64::from(opacity));
-        close(
-            at(&before, 7 * cw, 2 * ch),
-            reference([180., 60., 30.].map(|v| v / 255.)),
-            1.,
-        );
-        for y in 0..height {
-            for x in 5 * cw..6 * cw {
-                assert_eq!(
-                    at(&before, x, y),
-                    at(&after, x, y),
-                    "divider changed on focus"
-                );
-            }
-        }
-        if opacity == 0. {
-            for (start, end) in [(cw, 2 * cw), (2 * cw, 4 * cw)] {
-                let mut checked = 0;
-                for y in ch..2 * ch {
-                    for x in start..end {
-                        let a = at(&before, x, y);
-                        let b = at(&after, x, y);
-                        if a[3] < 192 {
-                            continue;
-                        }
-                        let alpha = f64::from(a[3]) / 255.;
-                        let rgb =
-                            reference([a[0], a[1], a[2]].map(|v| f64::from(v) / 255. / alpha));
-                        for channel in 0..3 {
-                            assert!(
-                                (f64::from(b[channel]) - rgb[channel] * alpha * 255.).abs() <= 3.
-                            );
-                        }
-                        checked += 1;
-                    }
-                }
-                assert!(
-                    checked > 10,
-                    "monochrome and color-atlas glyph coverage must be tested"
-                );
-            }
-        }
-        for (name, pixels) in [("left", before), ("right", after)] {
-            image::RgbaImage::from_raw(width, height, pixels)
-                .unwrap()
-                .save(directory.join(format!("focus-{name}-opacity-{opacity}.png")))?;
-        }
-    }
-    assert_eq!(
-        footer_before,
-        gpu.render(&footer, cols, GridCursors::default())?,
-        "footer/no-pane rendering must stay unchanged"
-    );
-    std::fs::write(
-        directory.join("result.json"),
-        "{\"passed\":true,\"opacity_cases\":[0,0.7,1],\"focus_swaps\":3,\"alpha_preserved\":true,\"glyph_cache_reused\":true,\"color_atlas_checked\":true,\"footer_unchanged\":true,\"no_hwnd\":true}",
-    )?;
-    Ok(())
-}
-
-#[test]
-#[ignore = "actual DX12 GPU readback; requires installed UDEV Gothic 35NFLG"]
 fn contextual_operators_gpu_pixels_and_boundaries() -> TestResult {
     let mut gpu = Offscreen::new()?;
     let destination =
@@ -404,15 +209,28 @@ fn contextual_operators_gpu_pixels_and_boundaries() -> TestResult {
         .enumerate()
     {
         let run: Vec<_> = operator.chars().map(|ch| cell(&ch.to_string())).collect();
-        let ids = gpu.raster.run_glyph_ids(&run)?;
-        assert!(
-            ids.contains(&expected),
-            "{operator}: {ids:?}, expected WezTerm glyph {expected}"
-        );
         let cols = (run.len() + 4) as u16;
         let mut cells = vec![cell(""); usize::from(cols) * 3];
         cells[usize::from(cols) + 2..usize::from(cols) + 2 + run.len()].clone_from_slice(&run);
         let joined = gpu.render(&cells, cols, GridCursors::default())?;
+        let layout = gpu.grid.text_system().layout_rich_with(
+            operator,
+            &[],
+            gpu.font.ligature_style(false, false),
+            1.,
+            None,
+            RichLayoutOptions::default().byte_order(true),
+        );
+        let mut ids = Vec::new();
+        for item in layout.lines().flat_map(|line| line.items()) {
+            if let PositionedLayoutItem::GlyphRun(run) = item {
+                ids.extend(run.glyphs().map(|glyph| glyph.id));
+            }
+        }
+        assert!(
+            ids.contains(&expected),
+            "{operator}: {ids:?}, expected WezTerm glyph {expected}"
+        );
         let selection =
             std::iter::once(usize::from(cols) + 3..=usize::from(cols) + 3).collect::<Vec<_>>();
         let isolated = gpu.render(
@@ -519,7 +337,7 @@ fn contextual_operators_gpu_pixels_and_boundaries() -> TestResult {
     std::fs::write(
         destination.join("results.json"),
         format!(
-            "{{\"source\":\"production SugarGrid DX12 texture readback, no window\",\"font\":\"UDEV Gothic 35NFLG\",\"points\":11,\"dpi\":96,\"synthetic_bold\":true,\"cases\":[{}],\"non_operator_pixels_unchanged\":true}}\n",
+            "{{\"source\":\"production Rune grid DX12 texture readback, no window\",\"font\":\"UDEV Gothic 35NFLG\",\"points\":11,\"dpi\":96,\"synthetic_bold\":true,\"cases\":[{}],\"non_operator_pixels_unchanged\":true}}\n",
             records.join(",")
         ),
     )?;

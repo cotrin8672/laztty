@@ -1,4 +1,4 @@
-//! Sugarloaf terminal grids presented through a premultiplied wgpu composition surface.
+//! Rune terminal grids presented through a premultiplied wgpu composition surface.
 #![cfg(windows)]
 
 #[cfg(test)]
@@ -9,16 +9,14 @@ mod cursor_animation;
 mod frame_render;
 mod geometry;
 mod gpu_surface;
-mod grid;
 mod images;
 #[cfg(test)]
 mod ligature_gpu;
 mod ligatures;
 #[cfg(test)]
 mod native_text;
-mod sugar_grid;
-mod sugar_text;
-mod text;
+mod rune_font;
+mod rune_grid;
 #[cfg(test)]
 mod trial;
 
@@ -31,9 +29,9 @@ use gpu_surface::GpuSurface;
 use images::ImageRenderer;
 pub use images::PaneImage;
 use laztty_core::{Cell, Cursor, Frame, Rgb};
+use rune_font::RuneFont;
+use rune_grid::RuneGrid;
 use std::time::Instant;
-use sugar_grid::SugarGrid;
-use sugar_text::GlyphRasterizer;
 use windows::{
     Win32::{
         Foundation::{D2DERR_RECREATE_TARGET, HWND, RECT},
@@ -65,7 +63,18 @@ pub struct ScrolledPane {
     pub rect: [u16; 4],
     pub offset: u32,
     pub active: bool,
+    /// Set when the caret is pinned to the viewport as the rows move beneath it.
+    pub cursor_position: Option<[f32; 2]>,
     pub frame: Frame,
+}
+
+impl ScrolledPane {
+    fn placement(&self, body: GridPlacement, cell_size: (u32, u32)) -> GridPlacement {
+        let [x, y, _, _] = self.rect;
+        let mut grid = body.at_cell((x, y), cell_size);
+        grid.origin.1 += self.offset as i32 - cell_size.1 as i32;
+        grid
+    }
 }
 
 /// A split pane (or divider) drawn at a client-pixel origin and clipped to its displayed area.
@@ -106,14 +115,15 @@ struct FrameOverlays<'a> {
 }
 
 pub struct Renderer {
-    body: SugarGrid,
-    footer: Option<SugarGrid>,
-    scrolled: Vec<SugarGrid>,
+    // Rune owns sizeable inline caches. Keep them off the Windows GUI thread stack.
+    body: Box<RuneGrid>,
+    footer: Option<Box<RuneGrid>>,
+    scrolled: Vec<RuneGrid>,
     scrolled_before_split: Option<usize>,
-    images: Option<ImageRenderer>,
+    images: Option<Box<ImageRenderer>>,
     background: WindowBackground,
     surface: GpuSurface,
-    glyphs: GlyphRasterizer,
+    glyphs: RuneFont,
     size: (u32, u32),
     font_family: Option<String>,
     font_points: f32,
@@ -165,8 +175,12 @@ impl Renderer {
         unsafe { GetClientRect(hwnd, &mut client)? };
         let size = (client.right.max(1) as u32, client.bottom.max(1) as u32);
         let surface = GpuSurface::new(hwnd, size.0, size.1)?;
-        let glyphs = GlyphRasterizer::new(dpi, font_family, font_points, false)?;
-        let body = SugarGrid::new(&surface.device, &surface.queue, surface.format);
+        let glyphs = RuneFont::new(dpi, font_family, font_points, false)?;
+        let body = Box::new(RuneGrid::new(
+            &surface.device,
+            &surface.queue,
+            surface.format,
+        ));
         Ok(Self {
             body,
             footer: None,
@@ -214,7 +228,7 @@ impl Renderer {
 
     pub fn content_top(&self) -> u32 {
         if self.status_line.is_some() && !self.fullscreen_layout {
-            self.glyphs.font.dpi.div_ceil(96)
+            self.glyphs.dpi().div_ceil(96)
         } else {
             0
         }
@@ -233,7 +247,7 @@ impl Renderer {
         // cell there becomes usable when a resize or zoom makes it fit.
         let cell_height = self.cell_size().1;
         let gap = if self.status_line.is_some() {
-            ((12 * self.glyphs.font.dpi + 48) / 96).min(cell_height.saturating_sub(1))
+            ((12 * self.glyphs.dpi() + 48) / 96).min(cell_height.saturating_sub(1))
         } else {
             0
         };
@@ -251,8 +265,8 @@ impl Renderer {
     }
 
     pub fn set_synthetic_bold(&mut self, enabled: bool) {
-        if self.glyphs.font.synthetic_bold != enabled {
-            self.glyphs.font.set_synthetic_bold(enabled);
+        if self.glyphs.synthetic_bold() != enabled {
+            self.glyphs.set_synthetic_bold(enabled);
             self.clear_glyph_caches();
         }
     }
@@ -267,12 +281,11 @@ impl Renderer {
         if !points.is_finite() || points <= 0. || !(0.0..=1.0).contains(&opacity) {
             return Err(windows::Win32::Foundation::E_INVALIDARG.into());
         }
-        if dpi != self.glyphs.font.dpi
+        if dpi != self.glyphs.dpi()
             || family != self.font_family.as_deref()
             || points != self.font_points
         {
-            self.glyphs
-                .reconfigure(dpi, family, points, self.glyphs.font.synthetic_bold)?;
+            self.glyphs = RuneFont::new(dpi, family, points, self.glyphs.synthetic_bold())?;
             self.font_family = family.map(str::to_owned);
             self.font_points = points;
             self.clear_glyph_caches();
@@ -282,12 +295,12 @@ impl Renderer {
     }
 
     pub fn resize(&mut self, width: u32, height: u32, dpi: u32) -> Result<()> {
-        if dpi != self.glyphs.font.dpi {
-            self.glyphs.reconfigure(
+        if dpi != self.glyphs.dpi() {
+            self.glyphs = RuneFont::new(
                 dpi,
                 self.font_family.as_deref(),
                 self.font_points,
-                self.glyphs.font.synthetic_bold,
+                self.glyphs.synthetic_bold(),
             )?;
             self.clear_glyph_caches();
         }
@@ -401,13 +414,15 @@ impl Renderer {
                 .pane_focus
                 .as_ref()
                 .map_or([0, 0, frame.cols, frame.rows], |focus| focus.active);
-            let target = Target::new(
-                animation,
-                frame,
-                pane,
-                self.grid_placement(),
-                self.cell_size(),
-            )?;
+            let placement = self.grid_placement();
+            let cells = self.cell_size();
+            let (frame, placement) = scrolled
+                .iter()
+                .find(|scrolled| scrolled.active)
+                .map_or((frame, placement), |scrolled| {
+                    (&scrolled.frame, scrolled.placement(placement, cells))
+                });
+            let target = Target::new(animation, frame, pane, placement, cells)?;
             Some(
                 self.cursor_motion
                     .sample(target, now, animation.frame_interval),
@@ -469,7 +484,7 @@ impl Renderer {
         self.background = WindowBackground::default();
         self.images = None;
         self.surface.rebuild()?;
-        self.body = SugarGrid::new(
+        *self.body = RuneGrid::new(
             &self.surface.device,
             &self.surface.queue,
             self.surface.format,

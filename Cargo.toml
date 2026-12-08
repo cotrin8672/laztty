@@ -8,7 +8,7 @@ members = [
     "crates/terminal-render",
 ]
 default-members = ["crates/laztty"]
-exclude = ["vendor/orzma-vt-host-0.6.1", "vendor/sugarloaf-0.5.32"]
+exclude = ["vendor/orzma-vt-host-0.6.1"]
 resolver = "3"
 
 [workspace.package]
@@ -19,9 +19,12 @@ publish = false
 debug = false
 
 [patch.crates-io]
-# Swash 0.2.10 can shrink disconnected contours under synthetic bold.
-# Upstream fix: https://github.com/dfrg/swash/pull/135
-swash = { git = "https://github.com/dfrg/swash", rev = "9e63b8c07b242fbca66bc4564a6112b99d5f3a20" }
+# Cargo reads patches only from the root. Use Rune's own revision for its
+# GPU shader, window-system and font fixes as well as the renderer.
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
 
 [patch."https://github.com/not-elm/orzma"]
 # The host uses five VT types. The full VT pins unicode-width 0.2.0,

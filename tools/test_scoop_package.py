@@ -15,6 +15,12 @@ def main():
     parser.add_argument("artifacts", type=Path)
     parser.add_argument("scoop", type=Path, help="CI checkout of Scoop's bin/scoop.ps1")
     args = parser.parse_args()
+    # CI checks out Scoop under target. A user-installed shim has a different
+    # path depth and must never determine the install root.
+    scoop_root = Path(__file__).resolve().parents[1] / "target" / "scoop"
+    script = scoop_root / "apps/scoop/current/bin/scoop.ps1"
+    if not script.is_file() or args.scoop.resolve() != script or script.resolve() != script:
+        parser.error(f"expected the isolated Scoop checkout at {script}")
     artifacts = args.artifacts.resolve()
     manifest = json.loads((artifacts / "laztty.json").read_text(encoding="utf-8"))
     handler = partial(SimpleHTTPRequestHandler, directory=str(artifacts))
@@ -27,12 +33,11 @@ def main():
             arch["url"] = f"http://127.0.0.1:{server.server_port}/{archive}"
             local = Path(tmp) / "laztty.json"
             local.write_text(json.dumps(manifest), encoding="utf-8")
-            scoop_root = args.scoop.resolve().parents[4]
             # CI checks out Scoop directly, bypassing its normal root initialization.
             for directory in ("shims", "buckets"):
                 (scoop_root / directory).mkdir(exist_ok=True)
             env = dict(os.environ, SCOOP=str(scoop_root))
-            subprocess.run(["pwsh", "-NoProfile", "-File", str(args.scoop), "install", str(local)],
+            subprocess.run(["pwsh", "-NoProfile", "-File", str(script), "install", str(local)],
                            env=env, check=True, timeout=240)
             installed = scoop_root / "apps" / "laztty" / "current"
             for name in ("conpty.dll", "OpenConsole.exe", *manifest["bin"]):

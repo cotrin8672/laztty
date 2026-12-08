@@ -78,6 +78,7 @@ fn frame() -> Frame {
             blank.clone(),
         ],
         preceding: Some(PrecedingRow {
+            cursor: None,
             cells: vec![decorated, blank.clone(), blank.clone()],
             selection: std::iter::once(0..=0).collect(),
         }),

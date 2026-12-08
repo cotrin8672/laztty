@@ -52,7 +52,7 @@ uv run tools/compare_wheel_motion_windows.py compare target/measurements/wheel-b
 
 途中の 65 ms 試作 `e4662be0` は、66 px のうち最初のフレームで 39 px 進んだ。調整後の配布 ZIP では 0 → 16 → 35 → 53 → 64 → 66 px と動き、単発の往復は約 76 ms で停止した。文字・セル背景・Kitty 画像・WebView の変位が一致し、隣のペインは静止した。端数の ±20 は最初に変化したフレームでそれぞれ 11 px 動いた。名前付きセッションに再接続したウィンドウでも単発は 66 px、3連続は 198 px で停止し、単発で4箇所の行未満の途中位置を採取した。
 
-サンプルログを使った連続操作の録画には `tools/show_wheel_motion_windows.py capture` と `render` を使う。MP4 は各キャプチャが変化した時刻を 1 ms 単位で保持し、エンコード後の時刻を ffprobe で照合する。ローカルの `target/measurements/wheel-show-adjusted/scroll-demo.mp4` は左が 65 ms の試作、右が調整後の版。
+サンプルログを使った連続操作の録画には `tools/show_wheel_motion_windows.py capture` と `render` を使う。レンダラー間の比較では `render --compare-renderers` を指定する。セル寸法と両ペインの履歴開始位置を照合し、行番号 169 を含む背景帯の位置と色を各ピクセル行で確認する。MP4 は各キャプチャが変化した時刻を 1 ms 単位で保持し、エンコード後の時刻を ffprobe で照合する。ローカルの `target/measurements/wheel-show-adjusted/scroll-demo.mp4` は左が 65 ms の試作、右が調整後の版。
 
 ## カーソル移動とペイン分割
 
@@ -422,6 +422,16 @@ uv run --script tools/check_output_windows.py --compare --rounds 5 --binary $bin
 ```powershell
 uv run --script tools/bench_windows.py --interactive --rounds 5 --hosts laztty wezterm laztty-acrylic wezterm-acrylic --json target/measurements/hosts.json
 ```
+
+## コピーモードのカーソルとスクロール
+
+配布フォルダーの実行ファイルに対して次を実行する。専用デスクトップ上の端末で、各フレームのカーソル・行マーカー・選択を物理 px で記録する。
+
+```powershell
+uv run tools/check_copy_motion_windows.py target/windows-x64/daily/laztty.exe --output target/copy-motion
+```
+
+上下キーで画面内を移動するときは文字の位置を保ち、表示端を越えたときは端のカーソルを保ったまま文字と選択を移す。ホイール 1 目盛りは両方向ともカーソルと行マーカーが同じフレームでちょうど 3 行移動する。結果と途中フレームは出力先に保存する。比較元には `--baseline` を指定できる。[実画面テスト](../tools/check_copy_motion_windows.py)
 
 ## 継続検証の優先順位
 

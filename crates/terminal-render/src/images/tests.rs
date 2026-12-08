@@ -95,13 +95,44 @@ fn capture(
 #[test]
 fn kitty_rejects_unsupported_texture_dimensions_and_storage() {
     let mut image = picture(1, [17, 29, 197, 255]).placement.image;
-    assert!(texture_extent(&image, 1).is_some());
-    assert!(texture_extent(&image, 0).is_none());
+    assert_eq!(texture_bytes(&image, 1), Some(4));
+    assert_eq!(texture_bytes(&image, 0), None);
     image.width = 2;
-    assert!(texture_extent(&image, 1).is_none());
-    assert!(texture_extent(&image, 2).is_none());
+    assert_eq!(texture_bytes(&image, 1), None);
+    assert_eq!(texture_bytes(&image, 2), None);
     image.width = u32::MAX;
-    assert!(texture_extent(&image, u32::MAX).is_none());
+    assert_eq!(texture_bytes(&image, u32::MAX), None);
+}
+
+#[test]
+fn cropped_image_tiles_share_a_fractional_destination_edge() {
+    let mut image = picture(1, [0; 4]);
+    let bitmap = &mut image.placement.image;
+    bitmap.width = 5;
+    bitmap.height = 2;
+    bitmap.rgba = (0..10).flat_map(|v| [v, 0, 0, 255]).collect();
+    image.placement.source = [1, 0, 4, 2];
+    image.placement.size = [7, 3];
+    image.origin = (-1, 0);
+    image.clip = [1, 0, 4, 4];
+
+    let tiles = Tile::from_image(&image.placement.image, 3);
+    assert_eq!(tiles.len(), 2);
+    assert_eq!(tiles[0].source, [0, 0, 3, 2]);
+    assert_eq!(tiles[1].source, [3, 0, 2, 2]);
+    assert_eq!(
+        tiles[1].pixels.rgba(),
+        [3, 0, 0, 255, 4, 0, 0, 255, 8, 0, 0, 255, 9, 0, 0, 255]
+    );
+    let projection = Projection::clipped(&image, (8, 4)).unwrap();
+    assert_eq!(
+        projection.tile(tiles[0].source),
+        Some(([1., 0., 1., 3.], [-3.75, 0., 5.25, 3.]))
+    );
+    assert_eq!(
+        projection.tile(tiles[1].source),
+        Some(([2., 0., 3., 3.], [0.5, 0., 3.5, 3.]))
+    );
 }
 
 #[test]
@@ -170,6 +201,7 @@ fn kitty_layers_and_clipped_source_pixels() -> Result<()> {
             rect: [0, 1, 5, 1],
             offset: 3,
             active: true,
+            cursor_position: None,
             frame: preceding,
         }];
         let images = [low, middle, scrolled, top, above_top, translucent];
@@ -196,7 +228,11 @@ fn kitty_layers_and_clipped_source_pixels() -> Result<()> {
             },
             Some(&background.create_view(&Default::default())),
         )?;
-        assert_eq!(renderer.images.as_ref().unwrap().uploads, images.len());
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            renderer.images.as_ref().unwrap().scene.images.copies,
+            images.len() as u64
+        );
         drop(overlay);
 
         let bg = [default.b, default.g, default.r, 255];
@@ -272,7 +308,14 @@ fn kitty_texture_cache_reuses_generations_within_limits() -> Result<()> {
         renderer.resize(cw, ch, 96)?;
         let frame = blank_frame(1, 1);
         let red = [255, 0, 0, 255];
-        let first = [picture(1, red)];
+        let large_picture = || {
+            let mut image = picture(1, red);
+            // A standalone Rune atlas page would normally be retired while hidden.
+            image.placement.image.width = 1025;
+            image.placement.image.rgba = red.repeat(1025).into();
+            image
+        };
+        let first = [large_picture()];
         let initial = capture(
             renderer,
             &frame,
@@ -283,11 +326,18 @@ fn kitty_texture_cache_reuses_generations_within_limits() -> Result<()> {
             None,
         )?;
         assert_eq!(initial[0], [0, 0, 255, 255]);
+        let key = TextureKey {
+            pane: 1,
+            generation: 1,
+        };
+        let original = renderer.images.as_ref().unwrap().textures[&key].tiles[0]
+            .pixels
+            .signature();
         drop(first);
         let hidden = capture(renderer, &frame, FrameOverlays::default(), None)?;
         assert_eq!(hidden[0][..3], [12; 3]);
         assert!((127..=128).contains(&hidden[0][3]));
-        let mut moved = picture(1, red);
+        let mut moved = large_picture();
         moved.origin = (1, 1);
         moved.clip = [1, 1, cw - 1, ch - 1];
         let second = [moved];
@@ -302,7 +352,10 @@ fn kitty_texture_cache_reuses_generations_within_limits() -> Result<()> {
         )?;
         assert_eq!(repositioned[0], hidden[0]);
         assert_eq!(repositioned[(cw + 1) as usize], [0, 0, 255, 255]);
-        assert_eq!(renderer.images.as_ref().unwrap().uploads, 1);
+        let cache = renderer.images.as_ref().unwrap();
+        assert_eq!(cache.textures[&key].tiles[0].pixels.signature(), original);
+        #[cfg(debug_assertions)]
+        assert_eq!(cache.scene.images.copies, 1);
 
         let update = [picture(2, [0, 255, 0, 255])];
         assert_eq!(update[0].placement.image.id, second[0].placement.image.id);
@@ -316,9 +369,24 @@ fn kitty_texture_cache_reuses_generations_within_limits() -> Result<()> {
             None,
         )?;
         assert_eq!(updated[0], [0, 255, 0, 255]);
-        assert_eq!(renderer.images.as_ref().unwrap().uploads, 2);
+        #[cfg(debug_assertions)]
+        assert_eq!(renderer.images.as_ref().unwrap().scene.images.copies, 2);
         renderer.forget_pane_images(1);
         assert!(renderer.images.as_ref().unwrap().textures.is_empty());
+        assert_eq!(
+            capture(renderer, &frame, FrameOverlays::default(), None)?[0],
+            hidden[0]
+        );
+        assert!(
+            renderer
+                .images
+                .as_ref()
+                .unwrap()
+                .scene
+                .images
+                .pages
+                .is_empty()
+        );
 
         let mut images: Vec<_> = (0..=TEXTURE_COUNT as u64)
             .map(|generation| picture(10 + generation, red))
@@ -337,7 +405,8 @@ fn kitty_texture_cache_reuses_generations_within_limits() -> Result<()> {
             None,
         )?;
         let cache = renderer.images.as_ref().unwrap();
-        assert_eq!(cache.uploads, 2 + TEXTURE_COUNT);
+        #[cfg(debug_assertions)]
+        assert_eq!(cache.scene.images.copies, (2 + TEXTURE_COUNT) as u64);
         assert_eq!(cache.textures.len(), TEXTURE_COUNT);
         assert_eq!(cache.bytes, TEXTURE_COUNT * red.len());
         assert_eq!(cache.draws.len(), TEXTURE_COUNT);

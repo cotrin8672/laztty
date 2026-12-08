@@ -213,7 +213,20 @@ def render(args):
     folders = [args.old.resolve(), args.new.resolve()]
     reports = [json.loads((f / "recording.json").read_text()) for f in folders]
     assert reports[0]["events"] == reports[1]["events"] and reports[0]["size"] == reports[1]["size"]
-    if reports[0]["initial_image_sha256"] != reports[1]["initial_image_sha256"]:
+    if args.compare_renderers:
+        # Glyph rasterization differs between renderers. The empty first cell
+        # of each pane records the background of every row, including row 169.
+        if reports[0]["cell"] != reports[1]["cell"] or any(r["preroll_rows"] != [12, 12] for r in reports):
+            raise ValueError("Cell size or initial scroll offsets differ")
+        cw, ch = reports[0]["cell"]
+        columns = [cw // 2, (COLS // 2) * cw + cw // 2]
+        markers = []
+        for folder in folders:
+            with Image.open(folder / "000.png") as frame:
+                markers.append([[frame.getpixel((x, y)) for y in range(ROWS * ch)] for x in columns])
+        if markers[0] != markers[1] or any(len(set(column)) < 3 for column in markers[0]):
+            raise ValueError("Initial numbered history rows differ")
+    elif reports[0]["initial_image_sha256"] != reports[1]["initial_image_sha256"]:
         raise ValueError("The two clips start on different visible terminal content")
     width, height = reports[0]["size"]
     wide, tall = 2 * width + 10, height + 126
@@ -310,6 +323,8 @@ def main():
     compare.add_argument("mp4", type=Path)
     compare.add_argument("--left-label", default="変更前")
     compare.add_argument("--right-label", default="変更後")
+    compare.add_argument("--compare-renderers", action="store_true",
+                         help="compare initial history markers across different glyph rasterizers")
     args = parser.parse_args()
     if args.action == "capture":
         record(args)

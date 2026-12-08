@@ -11,7 +11,7 @@ WezTerm の個人設定は、日常操作・文字描画・ウィンドウ外観
 | HTML | `webview2-com`、`windows`、DirectComposition | 設定で指定した固定表示、`laztty-view` のフォーム、APC と AF_UNIX で配置する WebView を同じ HWND 内で扱う。[Surface プロトコル](protocol.md) |
 | ウィンドウ・入力管理 | `winit` 0.30.13 | 通常起動は `Window` と `ApplicationHandler` を使用。生成・イベントループ・再描画要求・DPI・フォーカス・マウス捕捉・全画面の切り替えを winit に任せる |
 | 合成 | wgpu/DX12、DirectComposition | 端末と WebView2 を同じ HWND に合成する。端末だけの経路はプレマルチプライドαの DXGI スワップチェーンを使う。WebView を配置したウィンドウでは端末のサーフェスと WebView の位置を同じ `Commit` に載せる。背景の透過と Desktop Acrylic を維持する |
-| 文字描画 | Sugarloaf の GPU グリッド | FontLibrary で書体を選び、Swash でセル内の文字列を組版して字形を生成する。GPU グリッドがセル背景、字形アトラス、本文とステータスバーを描く。[字形生成](../crates/terminal-render/src/text.rs) |
+| 文字描画 | Rune の端末グリッド | Ghostty のセルを Rune の行に変換し、本文・カーソル・ステータスバーを既存の DirectComposition 描画先に合成する。[描画](../crates/terminal-render/src/frame_render.rs) |
 | VT・PTY | libghostty-vt、`portable-pty`、Windows ConPTY | ペインごとに Ghostty が通常画面、代替画面、入力モードと履歴を管理する。[VT エンジン比較](vt-engines.md) |
 | IPC | Windows 名前付きパイプと AF_UNIX、NDJSON、`serde` | フォームの往復には名前付きパイプを使う。HTML の登録とソケットによる配置には AF_UNIX を使う。[Surface プロトコル](protocol.md) |
 | 設定 | Lua 5.4（`mlua`） | ファイルを評価して共通の設定に変換し、CLI の上書きと再読み込みを適用。[Lua 設定ガイド](../guide/docs/index.md) |
@@ -27,7 +27,7 @@ Windows 固有の処理には、ConPTY のキー情報の補完、IME の変換�
 ```mermaid
 flowchart LR
     App[CLI / TUI] <-->|ConPTY| VT[Ghostty]
-    VT -->|可視セルとカーソル| Render[Sugarloaf / wgpu]
+    VT -->|可視セルとカーソル| Render[Rune / wgpu]
     VT -->|出力中のアンカー| Host[Surface 管理]
     App <-->|ローカル IPC| Host
     Host <-->|配置・フォーカス・イベント| Web[WebView2]
@@ -40,7 +40,7 @@ flowchart LR
 
 履歴検索は Ghostty からセルを取得し、画面ロックを解除して正規表現を照合する。vi コピーの移動は Ghostty のセルを読み、カーソルと選択範囲を同じ端末の追跡参照で保持する。[VT エンジンと端末コアの計測](vt-engines.md)
 
-ウィンドウに複数のタブを持ち、各タブの分割ツリーと隣接ペインの検索には `kukaku` を使う。各ペインは独立した ConPTY セッションとスクロール履歴を持つ。アクティブなタブのペインだけを一つのセルグリッドに並べ、同じ HWND の Sugarloaf 描画先に表示する。タブを切り替えても元のセッションは動作を続ける。[セッションとレイアウト](../crates/session/src/mux.rs)・[表示グリッドの合成](../crates/laztty/src/host/compose.rs)
+ウィンドウに複数のタブを持ち、各タブの分割ツリーと隣接ペインの検索には `kukaku` を使う。各ペインは独立した ConPTY セッションとスクロール履歴を持つ。アクティブなタブのペインだけを一つのセルグリッドに並べ、同じ HWND の Rune 描画先に表示する。タブを切り替えても元のセッションは動作を続ける。[セッションとレイアウト](../crates/session/src/mux.rs)・[表示グリッドの合成](../crates/laztty/src/host/compose.rs)
 
 ## スレッドと描画
 

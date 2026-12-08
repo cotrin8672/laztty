@@ -268,6 +268,8 @@ impl AttachedWindow {
             &mut self.blink,
             PaintCursor {
                 animate: self.animations_enabled && self.split_transition.is_none(),
+                copy_mode: false,
+                pin_copy_cursor: false,
                 frame_interval: self.frame_interval,
                 focused: self.focused,
                 composing: self.keys.preedit.is_some(),
