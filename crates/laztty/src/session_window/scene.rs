@@ -237,9 +237,9 @@ impl AttachedWindow {
             .collect();
         let mut scroll_offsets = HashMap::new();
         let composite = compose_viewport(
-            &self.renderer,
             Viewport {
-                client: (self.size.0, self.size.1),
+                body: self.body_grid(),
+                cell_size: self.renderer.cell_size(),
                 grid: scene.grid,
                 active: scene.active,
                 split_color: self.options.palette.split,

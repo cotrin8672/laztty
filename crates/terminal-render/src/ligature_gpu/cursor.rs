@@ -1,4 +1,4 @@
-use super::{FG, Offscreen, TestResult, cell};
+use super::{FG, GlyphRasterizer, Offscreen, TestResult, cell};
 use crate::{
     PaneFocus,
     sugar_grid::{GridCursor, GridCursors, GridPane},
@@ -6,9 +6,9 @@ use crate::{
 use laztty_core::{Cursor, CursorShape, Rgb};
 
 #[test]
-#[ignore = "actual DX12 GPU readback; requires installed UDEV Gothic 35NFLG"]
 fn animated_cursor_pixels() -> TestResult {
-    let mut gpu = Offscreen::new()?;
+    let raster = GlyphRasterizer::new(96, Some("Consolas"), 11., true)?;
+    let mut gpu = Offscreen::with_adapter(raster, true)?;
     let (cw, ch) = gpu.raster.cell_size();
     let cols = 5;
     let width = u32::from(cols) * cw;

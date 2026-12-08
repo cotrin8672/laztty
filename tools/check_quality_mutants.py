@@ -10,7 +10,7 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HOST_FILTERS = ("host::pointer::tests", "host::wheel::tests", "host::webview::tests")
+HOST_FILTERS = ("host::pointer::tests", "host::webview::tests", "wheel_curve::tests")
 CORE_FILTERS = {
     "scroll": ("fractional_scroll::tests",),
     "apc": ("ghostty::native::tests::checked_apc",),
