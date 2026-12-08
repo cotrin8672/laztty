@@ -15,7 +15,7 @@ import tempfile
 import time
 
 from PIL import Image, ImageChops, ImageGrab
-from bench_windows import ROOT, activate, executable, find_window, wait_until
+from bench_windows import ROOT, activate, executable, find_window, wait_until, wezterm_start
 
 
 user = ctypes.windll.user32
@@ -193,7 +193,7 @@ def run(binary, evidence, personal=False, wezterm=False, displays=None, resize=F
         filename.write_text("    \n\n\n" + prefix + "\n", encoding="utf-8")
         observed = root / "observed.txt"
         window_class = "LazttyImeCompare" if wezterm else "LazttyWindow"
-        host = ([executable("wezterm-gui"), "start", "--always-new-process", "--class", window_class]
+        host = (wezterm_start(window_class)
                 if wezterm else [str(binary)])
         if resize:
             if wezterm:

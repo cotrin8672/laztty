@@ -14,7 +14,7 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-from bench_windows import ROOT, activate, capture, executable, find_window, wait_until
+from bench_windows import ROOT, activate, capture, find_window, wait_until, nushell_executable, wezterm_start
 from check_config_windows import close
 from check_daily_windows import chord
 from check_ime import imm, physical_key, user
@@ -106,15 +106,7 @@ def check(host, binary, directory, out):
     args = (
         [binary]
         if host == "laztty"
-        else [
-            executable("wezterm-gui"),
-            "start",
-            "--always-new-process",
-            "--class",
-            cls,
-            "--cwd",
-            str(directory),
-        ]
+        else wezterm_start(cls, directory)
     )
     colors = [(162, 48, 54), (50, 159, 68), (55, 84, 173)]
     lines = [f"ordinary line {i}" for i in range(260)]
@@ -129,9 +121,7 @@ def check(host, binary, directory, out):
         "print (open --raw rows.txt); 'ok' | save -f ready", encoding="utf-8"
     )
     (directory / "proof.nu").write_text("'pending command' | save -f proof")
-    nu = subprocess.check_output(
-        [executable("nu"), "-n", "-c", "$nu.current-exe"], encoding="utf-8"
-    ).strip()
+    nu = nushell_executable()
     proc = subprocess.Popen(
         [*args, "--", nu, "--no-history", "-e", "source emit.nu"], cwd=directory
     )

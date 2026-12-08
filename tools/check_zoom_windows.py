@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from bench_windows import ROOT, activate, capture, executable, find_window, wait_until
+from bench_windows import ROOT, activate, capture, executable, find_window, wait_until, wezterm_start
 from check_daily_windows import chord
 from check_ime import geometry, ruler
 
@@ -41,15 +41,7 @@ def measure(host, binary, directory):
     )
     cls = "WezFontZoomCompare" if host == "wezterm" else "LazttyWindow"
     args = (
-        [
-            executable("wezterm-gui"),
-            "start",
-            "--always-new-process",
-            "--class",
-            cls,
-            "--cwd",
-            str(directory),
-        ]
+        wezterm_start(cls, directory)
         if host == "wezterm"
         else [binary]
     )

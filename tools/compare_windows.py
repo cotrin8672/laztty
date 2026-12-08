@@ -19,7 +19,7 @@ import tempfile
 import time
 import unicodedata
 
-from bench_windows import ROOT, activate, executable, find_window, visible_client, wait_until
+from bench_windows import ROOT, activate, find_window, visible_client, wait_until, wezterm_start
 
 user = ctypes.windll.user32
 MARK = (187, 45, 113)
@@ -204,8 +204,7 @@ def run(kind, output, profile, binary, points=None):
         workload = [sys.executable, str(Path(__file__).resolve()), "--child", directory]
         if kind == "wezterm":
             options = ["--config", f"font_size={points}"] if points else []
-            command = [executable("wezterm-gui"), *options, "start", "--always-new-process", "--class", "LazttyCompare",
-                       "--cwd", str(ROOT), "--"]
+            command = [*wezterm_start('LazttyCompare', ROOT, options=options), '--']
             window_class = "LazttyCompare"
         else:
             options = ["--config-file", str(profile.resolve())] if profile else []
@@ -333,7 +332,7 @@ def side_by_side(binary, output):
         directory = Path(tmp)
         windows = []
         for kind, cls in (("wezterm", "LazttyPair"), ("laztty", "LazttyWindow")):
-            host = ([executable("wezterm-gui"), "start", "--always-new-process", "--class", cls, "--cwd", str(ROOT)]
+            host = (wezterm_start(cls, ROOT)
                     if kind == "wezterm" else [str(binary)])
             size = directory / (kind + ".json")
             gate = directory / "go"

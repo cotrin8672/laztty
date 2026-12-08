@@ -13,7 +13,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from bench_windows import ROOT, activate, executable, find_window, wait_until
+from bench_windows import ROOT, activate, executable, find_window, wait_until, nushell_executable, wezterm_start
 from check_daily_windows import chord
 from check_windows import wait_file
 
@@ -56,15 +56,7 @@ def type_words(hwnd, text):
 def window(host, binary, directory, child):
     cls = "LazttyEditKeys" if host == "wezterm" else "LazttyWindow"
     args = (
-        [
-            executable("wezterm-gui"),
-            "start",
-            "--always-new-process",
-            "--class",
-            cls,
-            "--cwd",
-            str(directory),
-        ]
+        wezterm_start(cls, directory)
         if host == "wezterm"
         else [binary]
     )
@@ -92,9 +84,7 @@ def shell_edits(host, binary, directory):
         "'ok' | save -f ready\n",
         encoding="utf-8",
     )
-    nu = subprocess.check_output(
-        [executable("nu"), "-n", "-c", "$nu.current-exe"], encoding="utf-8"
-    ).strip()
+    nu = nushell_executable()
     results = {}
     with window(
         host, binary, directory, [nu, "--no-history", "-e", "source probe.nu"]

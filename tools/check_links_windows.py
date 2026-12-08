@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from bench_windows import (
+    wezterm_start,
     ROOT,
     activate,
     capture,
@@ -63,13 +64,7 @@ def run(kind, binary, directory, server, routes):
     host = (
         [binary]
         if kind == "laztty"
-        else [
-            executable("wezterm-gui"),
-            "start",
-            "--always-new-process",
-            "--class",
-            cls,
-        ]
+        else wezterm_start(cls)
     )
     prefix = "/" + uuid.uuid4().hex
     base = f"http://127.0.0.1:{server.server_port}{prefix}"

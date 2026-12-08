@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 import psutil
-from bench_windows import ROOT, activate, capture, executable, find_window, wait_until
+from bench_windows import ROOT, activate, capture, find_window, wait_until, nushell_executable, wezterm_start
 from check_daily_windows import chord
 from check_windows import wait_file
 
@@ -39,21 +39,9 @@ def check(host, binary, directory, out):
     script = directory / "child.nu"
     script.write_text(f"$env.PWD | save -f '{proof.as_posix()}'", encoding="utf-8")
     cls = "LazttyLaunchCompare" if host == "wezterm" else "LazttyWindow"
-    nu = subprocess.check_output(
-        [executable("nu"), "-n", "-c", "$nu.current-exe"], encoding="utf-8"
-    ).strip()
+    nu = nushell_executable()
     if host == "wezterm":
-        args = [
-            executable("wezterm-gui"),
-            "--config",
-            "default_prog={'nu','--no-history'}",
-            "start",
-            "--always-new-process",
-            "--class",
-            cls,
-            "--cwd",
-            str(directory),
-        ]
+        args = wezterm_start(cls, directory, options=("--config", "default_prog={'nu','--no-history'}"))
     else:
         profile = (ROOT / "examples/laztty.ts").read_text(encoding="utf-8")
         config = directory / "test.ts"

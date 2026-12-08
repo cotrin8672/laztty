@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 
-from bench_windows import ROOT, activate, capture, executable, find_window, wait_until
+from bench_windows import ROOT, activate, capture, find_window, wait_until, wezterm_start
 from compare_windows import window_rect
 
 user = ctypes.windll.user32
@@ -225,7 +225,7 @@ def row_thresholds(hwnd, directory):
 
 def measure(kind, binary, directory):
     cls = "LazttyWindow" if kind == "laztty" else "LazttyResizeCompare"
-    host = [binary] if kind == "laztty" else [executable("wezterm-gui"), "start", "--always-new-process", "--class", cls]
+    host = [binary] if kind == "laztty" else wezterm_start(cls)
     proc = subprocess.Popen([*host, "--", sys.executable, Path(__file__).resolve(), "--child", directory])
     hwnd = None
     held = False

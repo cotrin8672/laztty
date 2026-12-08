@@ -19,7 +19,7 @@ from typing import NamedTuple
 
 import psutil
 
-from bench_windows import ROOT, activate, capture, executable, find_window, wait_until
+from bench_windows import ROOT, activate, capture, executable, find_window, wait_until, nushell_executable
 from check_config_windows import close
 from check_daily_windows import chord
 from check_launcher_windows import type_keys
@@ -270,8 +270,7 @@ def managed(check, name):
     draft = check.cwd / "draft.txt"
     draft.write_text(disk_text + "\n")
     (check.cwd / "startup.nu").write_text("'ready' | save -f shell-ready.txt")
-    nu = subprocess.check_output([executable("nu"), "-n", "-c", "$nu.current-exe"],
-                                 text=True, encoding="utf-8").strip()
+    nu = nushell_executable()
     nvim = executable("nvim")
     assert not check.listed(name), name
     check.report.update(session=name, session_started=True)
