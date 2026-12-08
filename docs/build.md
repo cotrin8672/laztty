@@ -16,6 +16,17 @@ Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++
 
 Cargo の依存関係と Ghostty のリンク成果物は開発・配布ジョブごとにキャッシュする。両ジョブで共有するキャッシュは固定版の Zig ZIP と Ghostty パッケージのアーカイブで、展開前に毎回 SHA-256 を照合する。[共通の準備処理](../.github/actions/windows-build/action.yml)
 
+### Scoop bucket の更新
+
+配布用 bucket はこのリポジトリの `main` に置く。タグの CI が GitHub Release に ZIP と `laztty.json` を公開した後、そのリリースのマニフェストを同じ内容で `bucket/laztty.json` に置く。
+
+```powershell
+New-Item -ItemType Directory -Force bucket | Out-Null
+gh release download vX.Y.Z --pattern laztty.json --output bucket/laztty.json --clobber
+```
+
+マニフェストのバージョンと ZIP のタグが一致することを確認し、`main` 宛ての配布 PR に含める。公開後に `scoop bucket add laztty https://github.com/cotrin8672/laztty` と `scoop install laztty/laztty` で確認する。
+
 ## 開発時のコマンド
 
 型検査は `cargo check --locked -p laztty`、ウィンドウを起動して確認するときは `cargo run --locked -p laztty` を使う。端末の挙動だけを変更した場合は `cargo test --locked -p laztty-core` で ConPTY と VT のテストを実行できる。Nushell、Neovim、bat をインストールした環境では `cargo test --locked -p laztty-core --test conpty -- --include-ignored` でシェルへの記号入力と貼り付け、エディターでの編集・終了、実際の CLI の色出力も確認できる。
