@@ -139,6 +139,7 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
     let shutdown = peer.try_clone().unwrap();
     let (resume, paused) = mpsc::sync_channel(1);
     let client = SessionClient {
+        window_started: false,
         reader: Box::new(peer.try_clone().unwrap()),
         writer: Box::new(PausePollFlush {
             peer,
