@@ -86,10 +86,10 @@ jobs:
           fi
           coverage_paths=$(sed -E '/\.(md|rst|adoc)$/d' <<< "$paths")
           shared='(^|/)Cargo\.(lock|toml)$|^(\.cargo/config(\.toml)?|rust-toolchain(\.toml)?|\.github/workflows/(quality|windows)\.yml|tools/check_line_coverage\.py)$|^tests/fixtures/'
-          if grep -Eq "${shared}|^crates/(terminal-core|session)/.*\.rs$|^crates/(terminal-core|session)/tests/fixtures/|^tools/check_vt_reference\.py$" <<< "$coverage_paths"; then
+          if grep -Eq "${shared}|^crates/(terminal-core|session)/((src|tests)/|.*\.rs$)|^tools/check_vt_reference\.py$" <<< "$coverage_paths"; then
             echo 'core_coverage_changed=true' >> "$GITHUB_OUTPUT"
           fi
-          if grep -Eq "${shared}|^crates/.*\.rs$|^crates/[^/]+/tests/fixtures/|^vendor/|^\.github/actions/windows-build/action\.yml$" <<< "$coverage_paths"; then
+          if grep -Eq "${shared}|^crates/[^/]+/((src|tests)/|.*\.rs$)|^vendor/|^\.github/actions/windows-build/action\.yml$" <<< "$coverage_paths"; then
             echo 'workspace_coverage_changed=true' >> "$GITHUB_OUTPUT"
           fi
 
