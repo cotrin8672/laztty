@@ -1,7 +1,10 @@
 use super::{input::InputState, launch::Geometry};
 use crate::session_wire::{ScrollAck, UserVarEvent};
 use laztty_session::{Multiplexer, PaneId, TabId};
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Instant,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Location {
@@ -24,6 +27,7 @@ pub(super) struct View {
     pub input: InputState,
     pub image_deadline: Option<Instant>,
     pub scroll_ack: Option<ScrollAck>,
+    pub user_var_names: BTreeSet<String>,
     pub user_var_events: Vec<UserVarEvent>,
     chosen: BTreeMap<TabId, PaneId>,
 }
@@ -36,6 +40,7 @@ impl View {
             input: InputState::default(),
             image_deadline: None,
             scroll_ack: None,
+            user_var_names: BTreeSet::new(),
             user_var_events: Vec::new(),
             chosen: BTreeMap::from([(location.tab, location.pane)]),
         }

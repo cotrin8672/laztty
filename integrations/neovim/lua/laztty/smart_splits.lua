@@ -8,11 +8,14 @@ local replies = {
   focus = { result = 'focused', field = 'moved' },
   resize = { result = 'resized', field = 'resized' },
 }
+local first_response_timeout_ms = 1000
 local response_timeout_ms = 100
 local reconnect_interval_ms = 250
+local stderr_limit = 4096
 
 local target
 local bridge
+local last_attempt
 local next_start_ms = 0
 
 local function get_target()
@@ -21,14 +24,14 @@ local function get_target()
   local generation = vim.env.LAZTTY_SESSION_ID
   local pane_id = vim.env.LAZTTY_PANE_ID
   if not (exe and session and generation and pane_id) or session == '' or generation == '' then
-    return nil
+    return nil, 'Missing named-session environment from laztty'
   end
   if not pane_id:match('^[0-9]+$') or (#pane_id > 1 and pane_id:sub(1, 1) == '0')
     or #pane_id > 20 or (#pane_id == 20 and pane_id > '18446744073709551615') then
-    return nil
+    return nil, 'Invalid LAZTTY_PANE_ID in the named-session environment'
   end
   if vim.fn.executable(exe) ~= 1 then
-    return nil
+    return nil, 'LAZTTY_EXE must reference an executable'
   end
   return {
     command = { exe, 'session', 'control', session, '--stdio', '--session-id', generation },
@@ -36,10 +39,11 @@ local function get_target()
   }
 end
 
-local function stop_bridge(current)
+local function stop_bridge(current, failure)
   if bridge == current then
     bridge = nil
-    pcall(vim.fn.chanclose, current.id)
+    current.failure = failure
+    pcall(vim.fn.chanclose, current.id, 'stdin')
     -- EOF normally stops the helper. Keep Windows process termination off the key path.
     vim.defer_fn(function()
       if current.id then
@@ -55,12 +59,12 @@ local function on_stdout(id, data)
     return
   end
   local pending = current.pending
-  if not pending or pending.line ~= nil or (#data == 1 and data[1] == '') then
-    stop_bridge(current)
+  if #data == 1 and data[1] == '' then
+    stop_bridge(current, 'laztty control output closed')
     return
   end
-  if #data > 2 or (#data == 2 and data[2] ~= '') then
-    stop_bridge(current)
+  if not pending or pending.line ~= nil or #data > 2 or (#data == 2 and data[2] ~= '') then
+    stop_bridge(current, 'Unexpected output from laztty control helper')
     return
   end
   -- Neovim splits each chunk at newlines. The first item may continue an earlier chunk.
@@ -76,19 +80,27 @@ local function start_bridge()
     return nil
   end
   next_start_ms = now_ms + reconnect_interval_ms
-  local current = {}
+  local current = { stderr = '' }
+  last_attempt = current
   local ok, id = pcall(vim.fn.jobstart, target.command, {
     on_stdout = on_stdout,
-    on_exit = function()
+    on_stderr = function(_, data)
+      current.stderr = (current.stderr .. table.concat(data, '\n')):sub(-stderr_limit)
+    end,
+    on_exit = function(_, code)
       current.id = nil
+      current.exit_code = code
       if bridge == current then
         bridge = nil
+        current.failure = 'laztty control helper exited'
       end
     end,
   })
   if ok and id > 0 then
     current.id = id
     bridge = current
+  else
+    current.failure = 'Could not start the laztty control helper'
   end
   return bridge
 end
@@ -113,11 +125,13 @@ local function request(operation, direction, cells)
   current.pending = pending
   local sent, bytes = pcall(vim.fn.chansend, current.id, line .. '}\n')
   if not sent or bytes == 0 then
-    stop_bridge(current)
+    stop_bridge(current, 'Could not send a request to the laztty control helper')
     return false
   end
 
-  local ok, completed = pcall(vim.wait, response_timeout_ms, function()
+  -- The first reply also includes executable hashing and the pipe handshake.
+  local timeout_ms = current.replied and response_timeout_ms or first_response_timeout_ms
+  local ok, completed, reason = pcall(vim.wait, timeout_ms, function()
     return pending.line ~= nil or bridge ~= current
   end, 5)
   current.pending = nil
@@ -125,17 +139,31 @@ local function request(operation, direction, cells)
     local decoded, reply = pcall(vim.json.decode, pending.line)
     if decoded and type(reply) == 'table' then
       if type(reply.error) == 'string' then
+        current.replied = true
+        if bridge == current then
+          current.failure = reply.error:sub(1, stderr_limit)
+        end
         return false
       end
       local expected = replies[operation]
       if reply.result == expected.result and type(reply[expected.field]) == 'boolean' then
+        current.replied = true
+        if bridge == current then
+          current.failure = nil
+        end
         return reply[expected.field]
       end
     end
   end
 
   -- Discard this stream so a delayed reply cannot satisfy the next request.
-  stop_bridge(current)
+  local failure = 'Waiting for a laztty control reply was interrupted'
+  if ok and reason == -1 then
+    failure = ('Timed out waiting %d ms for a laztty control reply'):format(timeout_ms)
+  elseif ok and completed then
+    failure = 'Invalid laztty control reply'
+  end
+  stop_bridge(current, failure)
   return nil
 end
 
@@ -150,6 +178,34 @@ function M.activate()
   target = get_target()
   if target then
     start_bridge()
+  end
+end
+
+function M.health()
+  local configured, issue = get_target()
+  if not configured then
+    vim.health.warn(issue)
+    return
+  end
+
+  local current = last_attempt
+  if not current then
+    vim.health.info('laztty named session detected. Control helper is inactive.')
+    return
+  end
+  if current.failure then
+    vim.health.warn(current.failure)
+  elseif current.replied then
+    vim.health.ok('laztty control helper has replied')
+  else
+    vim.health.info('laztty control helper started. First reply pending.')
+  end
+  if current.exit_code then
+    vim.health.info(('laztty control helper exit code %d'):format(current.exit_code))
+  end
+  local stderr = vim.trim(current.stderr)
+  if stderr ~= '' then
+    vim.health.info('Recent laztty stderr\n' .. stderr)
   end
 end
 

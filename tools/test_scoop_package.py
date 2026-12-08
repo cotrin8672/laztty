@@ -40,7 +40,8 @@ def main():
             subprocess.run(["pwsh", "-NoProfile", "-File", str(script), "install", str(local)],
                            env=env, check=True, timeout=240)
             installed = scoop_root / "apps" / "laztty" / "current"
-            for name in ("conpty.dll", "OpenConsole.exe", *manifest["bin"]):
+            for name in ("conpty.dll", "OpenConsole.exe", *manifest["bin"],
+                         "integrations/neovim/README.md", "integrations/neovim/lua/laztty/smart_splits.lua"):
                 assert (installed / name).is_file(), name
             cli = scoop_root / "shims" / "laztty.exe"
             result = subprocess.run([str(cli), "--help"], stdout=subprocess.PIPE,

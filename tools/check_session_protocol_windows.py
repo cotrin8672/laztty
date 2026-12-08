@@ -282,7 +282,8 @@ def fixture(label: str, folder: Path):
         parts = line.strip().split()
         if parts == ["repeat-user-var"]:
             sequence = "\x1b]1337;SetUserVar=repeat=c2FtZQ==\x07"
-            print(sequence * 2 + "WOSC READY !", flush=True)
+            noise = "\x1b]1337;SetUserVar=noise=c2FtZQ==\x07"
+            print(noise * 300 + sequence * 2 + "WOSC READY !", flush=True)
             continue
         if len(parts) != 4 or parts[0] != "measure":
             continue
@@ -405,6 +406,13 @@ def resize(wire, grid):
     wire.command({"Resize": {"grid": grid, "cell_px": CELL_PX}})
 
 
+def start_control(binary, working, name):
+    return subprocess.Popen(
+        [binary, "session", "control", name, "--stdio"], cwd=working,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+    )
+
+
 def check_control_cli(binary, working, submit, admin):
     name = "mux-cli"
     caller_cwd = working / "cli invocation"
@@ -458,9 +466,12 @@ def check_control_cli(binary, working, submit, admin):
         cwd=working, input='{"op":"panes"}\n', capture_output=True, encoding="utf-8", timeout=TIMEOUT,
     )
     assert stale.returncode == 0 and "has been replaced" in json.loads(stale.stdout)["error"], stale
+    require_error(first.exchange({"WatchUserVars": {"names": ["bad;name"]}}), "invalid user variable name")
+    for attachment in (first, second):
+        attachment.ok({"WatchUserVars": {"names": ["repeat"]}})
     first.command({"Input": {"pane": a, "input": {"Focus": True}}})
 
-    # The snapshot carries occurrences separately from the last value in the frame.
+    # Unregistered names cannot crowd out repeated notifications for a registered name.
     first.command({"Input": {"pane": a, "input": {"Text": "repeat-user-var"}}})
     modifiers = {"shift": False, "alt": False, "ctrl": False}
     first.command({"Input": {"pane": a, "input": {"Key": ["Enter", modifiers]}}})
@@ -479,10 +490,7 @@ def check_control_cli(binary, working, submit, admin):
     second.ok(denied_source)
     require_focus(second, a)
 
-    with ThreadPoolExecutor(max_workers=1) as reader, subprocess.Popen(
-        [binary, "session", "control", name, "--stdio"], cwd=working,
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
-    ) as bridge:
+    with ThreadPoolExecutor(max_workers=1) as reader, start_control(binary, working, name) as bridge:
         def exchange(operation):
             bridge.stdin.write(json.dumps(operation) + "\n")
             bridge.stdin.flush()
@@ -497,7 +505,11 @@ def check_control_cli(binary, working, submit, admin):
             assert exchange({"op": "panes"}) == {"result": "panes", "panes": panes}
             error = exchange({"op": "focus", "pane_id": missing, "direction": "Right"})
             assert f"pane {missing}" in error.get("error", ""), error
-            assert exchange({"op": "focus", "pane_id": a, "direction": "Right"}) == {
+            move_right = {"op": "focus", "pane_id": a, "direction": "Right"}
+            second.command({"Input": {"pane": a, "input": {"Focus": True}}})
+            assert exchange(move_right) == {"result": "focused", "moved": False}
+            second.command({"Input": {"pane": a, "input": {"Focus": False}}})
+            assert exchange(move_right) == {
                 "result": "focused", "moved": True,
             }
             require_focus(first, b)
@@ -505,6 +517,12 @@ def check_control_cli(binary, working, submit, admin):
             assert exchange({"op": "focus", "pane_id": b, "direction": "Right"}) == {
                 "result": "focused", "moved": False,
             }
+            assert exchange({"op": "focus", "pane_id": b, "direction": "Left"}) == {
+                "result": "focused", "moved": True,
+            }
+            require_focus(first, a)
+            first.ok(denied_source)
+            require_focus(first, b)
             assert exchange({"op": "resize", "pane_id": a, "direction": "Right", "cells": 3}) == {
                 "result": "resized", "resized": True,
             }
@@ -516,13 +534,14 @@ def check_control_cli(binary, working, submit, admin):
 
             first.close()
             second.close()
-            detached = exchange({"op": "new-tab", "argv": fixture_argv("CLI-detached", working)})
+            detached = exchange({"op": "new-tab", "cwd": caller_cwd.name,
+                                 "argv": fixture_argv("CLI-detached", working)})
             assert detached["result"] == "created" and detached["tab_id"] not in {
                 initial["tab_id"], tab["tab_id"],
             }, detached
-            assert {pane["pane_id"] for pane in exchange({"op": "panes"})["panes"]} == {
-                a, b, tab["pane_id"], detached["pane_id"],
-            }
+            detached_panes = {pane["pane_id"]: pane for pane in exchange({"op": "panes"})["panes"]}
+            assert detached_panes.keys() == {a, b, tab["pane_id"], detached["pane_id"]}, detached_panes
+            assert Path(detached_panes[detached["pane_id"]]["cwd"]).samefile(caller_cwd)
             bridge.stdin.close()
             assert bridge.wait(TIMEOUT) == 0, bridge.stderr.read()
             assert not bridge.stdout.read(), "extra reply on EOF"
@@ -698,8 +717,21 @@ def run_checks(binary: Path, working: Path, report: dict):
             _, drop_pid = ready(drop_client, "D")
             drop_process = remember_child(stack, drop_pid)
             assert server.pid == drop_client.pid and admin.hello["build"] == build
-            server.kill()
-            server.wait(TIMEOUT)
+            with ThreadPoolExecutor(max_workers=1) as reader, start_control(private, working, "drop") as bridge:
+                request = '{"op":"panes"}\n'
+                try:
+                    bridge.stdin.write(request)
+                    bridge.stdin.flush()
+                    line = reader.submit(bridge.stdout.readline).result(TIMEOUT)
+                    assert json.loads(line)["result"] == "panes", line
+                    server.kill()
+                    server.wait(TIMEOUT)
+                    stdout, stderr = bridge.communicate(input=request, timeout=TIMEOUT)
+                    assert bridge.returncode and not stdout and "session" in stderr, (stdout, stderr)
+                finally:
+                    if bridge.poll() is None:
+                        bridge.kill()
+                    bridge.wait(TIMEOUT)
             disconnects(lambda: drop_client.exchange({"Poll": {"after": None}}))
             restarted = start()
             after = open_wire({restarted.pid})

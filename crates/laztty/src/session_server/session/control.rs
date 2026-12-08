@@ -88,7 +88,7 @@ impl Live {
             self.mux
                 .session(pane)
                 .is_some_and(|terminal| !terminal.exited()),
-            "pane {pane} has ended"
+            "pane {pane} is unavailable"
         );
         Ok(())
     }

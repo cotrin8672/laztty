@@ -6,6 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
+use std::collections::BTreeSet;
 use windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE;
 
 mod control;
@@ -75,6 +76,14 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             };
             let mut client = SessionClient::connect(new)?;
             client.execute(request)?;
+            let names: BTreeSet<_> = options
+                .user_var_handlers
+                .names()
+                .map(str::to_owned)
+                .collect();
+            if !names.is_empty() {
+                client.execute(Request::WatchUserVars { names })?;
+            }
             if take_size {
                 client.execute(Request::Command {
                     layout: None,

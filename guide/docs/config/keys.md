@@ -54,7 +54,7 @@ return config
 
 ## ペインのユーザー変数でアクションを実行する { #user-var-actions }
 
-`laztty.on_user_var_set(name, handler)` を登録すると、選択中のペインのプログラムが送る `OSC 1337;SetUserVar` でアクションを実行できます。コールバックには `event.pane_id`、`event.name`、Base64 デコード後の `event.value` が渡ります。同じ値の連続通知も個別に扱います。コールバックは、実行するアクションまたは `nil` を返します。
+設定の読み込み中に `laztty.on_user_var_set(name, handler)` を登録すると、フォーカス中のウィンドウで選択しているペインが送った `OSC 1337;SetUserVar` でアクションを実行できます。コールバックには整数の `event.pane_id`、文字列の `event.name` と Base64 デコード後の `event.value` が渡ります。コールバックは、実行するアクションまたは `nil` を返します。
 
 次の設定では、値が `split-right` のときに右へ分割し、それ以外は無視します。
 
@@ -78,7 +78,7 @@ return config
 [Console]::Write("$([char]27)]1337;SetUserVar=laztty_cmd=c3BsaXQtcmlnaHQ=$([char]7)")
 ```
 
-同じ名前を登録し直すと最後の登録が有効になります。通常起動では設定の再読み込みで登録が新しくなり、名前付きセッションでは GUI を接続し直したときに設定を読み込みます。型は [LuaLS の型定義](../types/laztty.lua) の `laztty.UserVarEvent` を参照してください。
+毎回同じ操作をする場合は、第 2 引数にアクションを直接渡せます。名前は UTF-8 で 1〜128 バイトとし、`;`、`=`、制御文字を含めずに指定します。同じ名前を登録し直すと最後の登録が有効になります。通常起動では設定の再読み込みで登録が新しくなり、名前付きセッションでは GUI を接続し直したときに設定を読み込みます。同じ値の連続通知も個別に扱います。名前付きセッションでは、通知が集中した場合の未処理件数に上限があります。型は [LuaLS の型定義](../types/laztty.lua) の `laztty.UserVarEvent` を参照してください。
 
 ## アクション
 

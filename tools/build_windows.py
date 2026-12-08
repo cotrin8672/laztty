@@ -96,6 +96,10 @@ def main():
         install(dest / name, (ROOT / "tools" / name).read_bytes())
     (dest / "types").mkdir(exist_ok=True)
     install(dest / "types/laztty.lua", (ROOT / "guide/docs/types/laztty.lua").read_bytes())
+    for name in ("integrations/neovim/README.md", "integrations/neovim/lua/laztty/smart_splits.lua"):
+        path = dest / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        install(path, (ROOT / name).read_bytes())
     for obsolete in ("laztty.d.ts", "Rquickjs-LICENSE.txt", "QuickJS-NG-LICENSE.txt", "SWC-LICENSE.txt",
                      "Sugarloaf-LICENSE.txt", "CascadiaCode-LICENSE.txt", "FreeType-LICENSE.txt"):
         (dest / obsolete).unlink(missing_ok=True)

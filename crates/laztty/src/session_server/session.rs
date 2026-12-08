@@ -16,7 +16,12 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use laztty_core::{Frame, FrameHistory, TerminalSession};
 use laztty_session::{EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PanePlacement, TabId};
-use std::{collections::BTreeMap, path::PathBuf, sync::Mutex, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Mutex,
+    time::Instant,
+};
 
 pub(super) struct Session {
     key: SessionKey,
@@ -88,6 +93,9 @@ impl Session {
         let Some(live) = guard.as_mut() else { return };
         if let Some(view) = live.views.remove(&id) {
             view.input.release(&live.mux, &live.views);
+            if !view.user_var_names.is_empty() {
+                live.update_watches();
+            }
         }
         if live.size_owner == Some(id) {
             live.size_owner = live.views.first_key_value().map(|(&owner, _)| owner);
@@ -98,6 +106,23 @@ impl Session {
                 }
             }
         }
+    }
+
+    pub fn watch_user_vars(&self, id: u64, names: BTreeSet<String>) -> Result<()> {
+        ensure!(
+            names
+                .iter()
+                .all(|name| laztty_core::UserVars::valid_name(name)),
+            "invalid user variable name"
+        );
+        let mut guard = self.live.lock().unwrap();
+        let live = guard.as_mut().context("session has ended")?;
+        let view = live.views.get_mut(&id).context("attachment has ended")?;
+        view.user_var_events
+            .retain(|event| names.contains(&event.name));
+        view.user_var_names = names;
+        live.update_watches();
+        Ok(())
     }
 
     pub fn close(&self) {
@@ -175,6 +200,15 @@ impl Session {
 }
 
 impl Live {
+    fn update_watches(&self) {
+        self.launch.watch_user_vars(
+            self.views
+                .values()
+                .flat_map(|view| view.user_var_names.iter().cloned())
+                .collect(),
+        );
+    }
+
     fn collect_user_vars(&mut self) {
         for event in self
             .launch
@@ -183,9 +217,11 @@ impl Live {
             .take(USER_VAR_QUEUE_CAPACITY)
         {
             if let Some(id) = self.focused_view(event.pane_id) {
-                let pending = &mut self.views.get_mut(&id).unwrap().user_var_events;
-                if pending.len() < USER_VAR_QUEUE_CAPACITY {
-                    pending.push(event);
+                let view = self.views.get_mut(&id).unwrap();
+                if view.user_var_names.contains(&event.name)
+                    && view.user_var_events.len() < USER_VAR_QUEUE_CAPACITY
+                {
+                    view.user_var_events.push(event);
                 }
             }
         }

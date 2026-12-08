@@ -51,6 +51,8 @@ impl UserVarRuntime {
         name: &str,
         value: &str,
     ) -> mlua::Result<Option<Action>> {
+        let pane_id = i64::try_from(pane_id)
+            .map_err(|_| mlua::Error::runtime("pane ID exceeds the Lua integer range"))?;
         let lua = &self.lua;
         let event = lua.create_table_with_capacity(0, 3)?;
         event.set("pane_id", pane_id)?;
@@ -203,7 +205,7 @@ mod tests {
             local seen = 0
             l.on_user_var_set('navigate', function(event)
                 assert(event.name == 'navigate')
-                assert(event.pane_id == 27)
+                assert(event.pane_id == 27 and math.type(event.pane_id) == 'integer')
                 if event.value == 'timeout' then while true do end end
                 if event.value == 'invalid' then return true end
                 if event.value == '日本' then
@@ -219,6 +221,8 @@ mod tests {
         let handlers = load();
         assert!(handlers.dispatch(27, "unregistered", "").unwrap().is_none());
         assert!(handlers.dispatch(27, "navigate", "").unwrap().is_none());
+        let error = handlers.dispatch(u64::MAX, "navigate", "").err().unwrap();
+        assert!(format!("{error:#}").contains("Lua integer range"));
         assert!(matches!(
             handlers.dispatch(27, "navigate", "日本").unwrap(),
             Some(Action::AdjustPaneSize(Direction::Right, 1))

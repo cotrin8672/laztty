@@ -5,11 +5,15 @@ use std::{
     collections::HashMap,
     num::NonZeroU16,
     path::{Component, Path, PathBuf},
+    time::Duration,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
 mod lua;
 pub(crate) use lua::UserVarHandlers;
+
+pub(crate) const USER_VAR_CALLBACKS_PER_WAKE: usize = 16;
+pub(crate) const USER_VAR_CALLBACK_BUDGET: Duration = Duration::from_millis(4);
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]

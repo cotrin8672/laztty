@@ -24,7 +24,7 @@ mod user_vars;
 mod webview;
 mod wheel;
 use std::sync::{
-    Arc, Mutex, OnceLock,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
     mpsc::Receiver,
 };
@@ -41,7 +41,7 @@ use laztty_core::{
     ClipboardBackend, Modifiers, MouseButton, TerminalEvent, TerminalHooks, TerminalSession,
 };
 use laztty_render::Renderer;
-use laztty_session::{EndOutcome, Multiplexer, PaneId};
+use laztty_session::{EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId};
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
 use socket_webview::SocketWebViews;
 use user_vars::{UserVarEvent, UserVarNotifications};
@@ -92,6 +92,7 @@ pub(crate) enum Wake {
 }
 
 struct TerminalNotifications {
+    proxy: EventLoopProxy<Wake>,
     queued: AtomicBool,
     clipboard_write: Mutex<Option<String>>,
     clipboard_owner: Option<Arc<ClipboardOwner>>,
@@ -99,29 +100,24 @@ struct TerminalNotifications {
 }
 
 impl TerminalNotifications {
-    fn notify(
-        &self,
-        proxy: &EventLoopProxy<Wake>,
-        source: &Arc<OnceLock<PaneId>>,
-        event: TerminalEvent,
-    ) {
+    fn notify(&self, pane_id: PaneId, event: TerminalEvent) {
         match event {
             TerminalEvent::Output => (),
             TerminalEvent::ClipboardWrite(text) => {
                 *self.clipboard_write.lock().unwrap() = Some(text)
             }
             TerminalEvent::UserVarSet { name, value } => {
-                if !self.user_vars.send(source, name, value) {
+                if !self.user_vars.send(pane_id, name, value) {
                     return;
                 }
             }
         }
-        self.wake(proxy);
+        self.wake();
     }
 
-    fn wake(&self, proxy: &EventLoopProxy<Wake>) {
+    fn wake(&self) {
         if !self.queued.swap(true, Ordering::AcqRel) {
-            let _ = proxy.send_event(Wake::Output);
+            let _ = self.proxy.send_event(Wake::Output);
         }
     }
 
@@ -407,22 +403,19 @@ impl Host {
         let (cols, rows) = grid_for_client(&renderer, w, h);
         let (user_vars, user_var_events) = UserVarNotifications::new(&options.user_var_handlers);
         let notifications = Arc::new(TerminalNotifications {
+            proxy: proxy.clone(),
             queued: AtomicBool::new(false),
             clipboard_write: Mutex::default(),
             clipboard_owner: ClipboardOwner::start().map(Arc::new),
             user_vars,
         });
-        let SpawnedTerminal {
-            session,
-            forms,
-            source,
-        } = spawn_terminal(
+        let (session, forms) = spawn_terminal(
             &options,
             options.command.clone(),
             &options.cwd,
             (cols, rows),
             renderer.cell_size(),
-            proxy.clone(),
+            FIRST_PANE_ID,
             notifications.clone(),
         )?;
         let session = Multiplexer::new(
@@ -431,7 +424,6 @@ impl Host {
             options.cwd.clone(),
             options.command[0].clone(),
         );
-        source.set(session.active_id()).expect("new pane source");
         let form_listeners = forms
             .into_iter()
             .map(|listener| (session.active_id(), listener))
@@ -557,12 +549,6 @@ fn set_cursor(session: &TerminalSession, options: &Options) {
     session.set_cursor_colors(colors.cursor_fg, colors.cursor_bg, colors.cursor_border);
 }
 
-struct SpawnedTerminal {
-    session: TerminalSession,
-    forms: Option<PaneForms>,
-    source: Arc<OnceLock<PaneId>>,
-}
-
 fn inherited_named_pane_env() -> &'static [&'static str] {
     if std::env::var_os("LAZTTY_SESSION_ID").is_some()
         && std::env::var_os("LAZTTY_PANE_ID").is_some()
@@ -579,10 +565,10 @@ fn spawn_terminal(
     cwd: &std::path::Path,
     cells: (u16, u16),
     cell_size: (u32, u32),
-    proxy: EventLoopProxy<Wake>,
+    pane_id: PaneId,
     notifications: Arc<TerminalNotifications>,
-) -> Result<SpawnedTerminal> {
-    let forms = PaneForms::start(proxy.clone())
+) -> Result<(TerminalSession, Option<PaneForms>)> {
+    let forms = PaneForms::start(notifications.proxy.clone())
         .map_err(|error| eprintln!("laztty: form IPC unavailable: {error:#}"))
         .ok();
     let child_env = forms.as_ref().map(PaneForms::child_env).unwrap_or_default();
@@ -601,8 +587,6 @@ fn spawn_terminal(
         .clipboard_owner
         .clone()
         .map(|owner| owner as Arc<dyn ClipboardBackend>);
-    let source = Arc::new(OnceLock::new());
-    let event_source = source.clone();
     let session = TerminalSession::spawn_with_hooks(
         command,
         cells,
@@ -611,7 +595,7 @@ fn spawn_terminal(
         cwd,
         &env,
         TerminalHooks {
-            notify: move |event| notifications.notify(&proxy, &event_source, event),
+            notify: move |event| notifications.notify(pane_id, event),
             clipboard,
         },
     )
@@ -619,11 +603,7 @@ fn spawn_terminal(
     session.set_default_colors(options.palette.foreground, options.palette.background);
     session.set_ansi_palette(options.palette.ansi);
     set_cursor(&session, options);
-    Ok(SpawnedTerminal {
-        session,
-        forms,
-        source,
-    })
+    Ok((session, forms))
 }
 pub(crate) fn grid_for_client(renderer: &Renderer, w: u32, h: u32) -> (u16, u16) {
     let (cw, ch) = renderer.cell_size();

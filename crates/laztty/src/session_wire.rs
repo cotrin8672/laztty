@@ -5,7 +5,10 @@ use laztty_core::{
     PhysicalKeyEvent, Rgb,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::io::{self, Read, Write};
+use std::{
+    collections::BTreeSet,
+    io::{self, Read, Write},
+};
 
 pub const VERSION: u32 = 1;
 pub const USER_VAR_QUEUE_CAPACITY: usize = 256;
@@ -49,6 +52,9 @@ pub enum Request {
     },
     Attach {
         name: String,
+    },
+    WatchUserVars {
+        names: BTreeSet<String>,
     },
     Close {
         name: String,

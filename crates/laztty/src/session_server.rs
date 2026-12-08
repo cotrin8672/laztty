@@ -137,6 +137,13 @@ impl Server {
                 *attachment = Some(self.attach(self.get(&name)?)?);
                 Ok(Reply::Ok)
             }
+            Request::WatchUserVars { names } => {
+                let attachment = attachment
+                    .as_ref()
+                    .context("attach to a session before watching user variables")?;
+                attachment.session.watch_user_vars(attachment.id, names)?;
+                Ok(Reply::Ok)
+            }
             Request::Close { name } => {
                 let session = self.get(&name)?;
                 session.close();

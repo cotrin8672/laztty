@@ -51,7 +51,7 @@ impl SessionClient {
         }
     }
 
-    fn exchange(&mut self, request: Request) -> Result<Reply> {
+    pub(crate) fn exchange(&mut self, request: Request) -> Result<Reply> {
         wire::write(&mut self.0, &request)?;
         wire::read(&mut self.0)
     }

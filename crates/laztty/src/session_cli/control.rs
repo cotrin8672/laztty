@@ -147,7 +147,9 @@ fn run_request(name: String, operation: Control) -> Result<()> {
     let mut client =
         SessionClient::connect(false).context("could not connect to the session server")?;
     let panes_requested = matches!(operation, Control::Panes {});
-    let reply = request(&mut client, name, None, operation)?;
+    let Reply::Controlled(reply) = client.request(control_request(name, None, operation))? else {
+        bail!("unexpected session control response");
+    };
     let mut output = io::stdout().lock();
     match reply {
         ControlReply::Panes { panes } if panes_requested => write_json(&mut output, &panes),
@@ -164,30 +166,24 @@ fn run_stdio(name: String, session_id: Option<String>) -> Result<()> {
     let mut client =
         SessionClient::connect(false).context("could not connect to the session server")?;
     serve(io::stdin().lock(), io::stdout().lock(), |operation| {
-        request(&mut client, name.clone(), session_id.clone(), operation)
+        client
+            .exchange(control_request(name.clone(), session_id.clone(), operation))
+            .context("session control exchange failed")
     })
 }
 
-fn request(
-    client: &mut SessionClient,
-    name: String,
-    session_id: Option<String>,
-    operation: Control,
-) -> Result<ControlReply> {
-    match client.request(Request::Control {
+fn control_request(name: String, session_id: Option<String>, operation: Control) -> Request {
+    Request::Control {
         name,
         session_id,
         operation,
-    })? {
-        Reply::Controlled(reply) => Ok(reply),
-        _ => bail!("unexpected session control response"),
     }
 }
 
 fn serve(
     mut input: impl BufRead,
     mut output: impl Write,
-    mut request: impl FnMut(Control) -> Result<ControlReply>,
+    mut request: impl FnMut(Control) -> Result<Reply>,
 ) -> Result<()> {
     let mut line = Vec::new();
     loop {
@@ -199,10 +195,8 @@ fn serve(
         if bytes == 0 {
             return Ok(());
         }
-        let reply = if line.ends_with(b"\n") {
-            serde_json::from_slice(&line)
-                .context("invalid control request")
-                .and_then(&mut request)
+        let operation = if line.ends_with(b"\n") {
+            serde_json::from_slice(&line).context("invalid control request")
         } else if bytes > MAX_REQUEST_BYTES {
             input
                 .skip_until(b'\n')
@@ -211,12 +205,16 @@ fn serve(
         } else {
             Err(anyhow!("control request ended before its newline"))
         };
+        let reply = match operation {
+            Ok(operation) => request(operation)?,
+            Err(error) => Reply::Error(format!("{error:#}")),
+        };
         match reply {
-            Ok(reply) => write_json(&mut output, &reply)?,
-            Err(error) => write_json(
-                &mut output,
-                &serde_json::json!({ "error": format!("{error:#}") }),
-            )?,
+            Reply::Controlled(reply) => write_json(&mut output, &reply)?,
+            Reply::Error(message) => {
+                write_json(&mut output, &serde_json::json!({ "error": message }))?;
+            }
+            _ => bail!("unexpected session control response"),
         }
     }
 }
@@ -261,9 +259,9 @@ mod tests {
             assert!(matches!(operation, Control::Panes {}));
             count += 1;
             if count == 1 {
-                bail!("session unavailable");
+                return Ok(Reply::Error("session unavailable".into()));
             }
-            Ok(ControlReply::Panes { panes: Vec::new() })
+            Ok(Reply::Controlled(ControlReply::Panes { panes: Vec::new() }))
         })
         .unwrap();
         assert_eq!(count, 2);
@@ -297,6 +295,35 @@ mod tests {
         assert_eq!(
             replies[5],
             serde_json::json!({"error":"control request ended before its newline"})
+        );
+    }
+
+    #[test]
+    fn stdio_stops_after_transport_failure() {
+        let input = b"{\"op\":\"panes\"}\n{\"op\":\"panes\"}\n{\"op\":\"panes\"}\n";
+        let mut count = 0;
+        let mut output = Vec::new();
+        let error = serve(input.as_slice(), &mut output, |operation| {
+            assert!(matches!(operation, Control::Panes {}));
+            count += 1;
+            if count == 2 {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "server disconnected",
+                ))
+                .context("session control exchange failed");
+            }
+            Ok(Reply::Controlled(ControlReply::Panes { panes: Vec::new() }))
+        })
+        .unwrap_err();
+        assert_eq!(count, 2);
+        assert_eq!(
+            format!("{error:#}"),
+            "session control exchange failed: server disconnected"
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output).unwrap(),
+            serde_json::json!({"result":"panes","panes":[]})
         );
     }
 }

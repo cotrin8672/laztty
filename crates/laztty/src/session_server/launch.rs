@@ -8,9 +8,9 @@ use laztty_core::{ColorOutput, TerminalEvent, TerminalHooks, TerminalSession};
 use laztty_session::PaneId;
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, RwLock, mpsc},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +51,7 @@ pub(super) struct SpawnContext {
     style: Option<LaunchStyle>,
     pub default_command: Vec<String>,
     pub directory: PathBuf,
+    user_var_names: Arc<RwLock<BTreeSet<String>>>,
     user_var_input: mpsc::SyncSender<UserVarEvent>,
     pub user_vars: mpsc::Receiver<UserVarEvent>,
 }
@@ -73,12 +74,17 @@ impl SpawnContext {
                 style: launch.style,
                 default_command: launch.default_command,
                 directory: PathBuf::from(launch.cwd),
+                user_var_names: Arc::default(),
                 user_var_input,
                 user_vars,
             },
             launch.argv,
             geometry,
         ))
+    }
+
+    pub fn watch_user_vars(&self, names: BTreeSet<String>) {
+        *self.user_var_names.write().unwrap() = names;
     }
 
     pub fn start(
@@ -101,6 +107,7 @@ impl SpawnContext {
         );
         let wake = self.wake.clone();
         let user_vars = self.user_var_input.clone();
+        let user_var_names = self.user_var_names.clone();
         let mut env = self.env.clone();
         env.push(("LAZTTY_PANE_ID".into(), pane.to_string()));
         let terminal = TerminalSession::spawn_from_launcher(
@@ -113,7 +120,9 @@ impl SpawnContext {
             TerminalHooks {
                 notify: move |event| match event {
                     TerminalEvent::Output => wake.ready(),
-                    TerminalEvent::UserVarSet { name, value } => {
+                    TerminalEvent::UserVarSet { name, value }
+                        if user_var_names.read().unwrap().contains(&name) =>
+                    {
                         if user_vars
                             .try_send(UserVarEvent {
                                 pane_id: pane,

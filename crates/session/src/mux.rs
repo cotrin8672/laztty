@@ -152,10 +152,6 @@ impl<S> Multiplexer<S> {
         self.tabs[self.active_tab].active
     }
 
-    pub fn next_pane_id(&self) -> PaneId {
-        self.next_pane_id
-    }
-
     pub fn active_tab(&self) -> usize {
         self.active_tab
     }

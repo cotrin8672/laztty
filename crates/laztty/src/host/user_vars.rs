@@ -1,17 +1,16 @@
 use super::{Host, PaneId};
-use crate::config::UserVarHandlers;
+use crate::config::{USER_VAR_CALLBACK_BUDGET, USER_VAR_CALLBACKS_PER_WAKE, UserVarHandlers};
 use std::{
     collections::BTreeSet,
     sync::{
-        Arc, OnceLock, RwLock,
+        RwLock,
         mpsc::{self, Receiver, SyncSender},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 pub(super) struct UserVarEvent {
-    // Shell output may arrive before its pane has been inserted into the mux.
-    source: Arc<OnceLock<PaneId>>,
+    pane_id: PaneId,
     name: String,
     value: String,
 }
@@ -32,7 +31,7 @@ impl UserVarNotifications {
         *self.names.write().unwrap() = handlers.names().map(str::to_owned).collect();
     }
 
-    pub(super) fn send(&self, source: &Arc<OnceLock<PaneId>>, name: String, value: String) -> bool {
+    pub(super) fn send(&self, pane_id: PaneId, name: String, value: String) -> bool {
         if !self.names.read().unwrap().contains(&name) {
             return false;
         }
@@ -40,7 +39,7 @@ impl UserVarNotifications {
         // here bounds the queue while preserving separate assignments.
         self.queue
             .send(UserVarEvent {
-                source: source.clone(),
+                pane_id,
                 name,
                 value,
             })
@@ -50,18 +49,16 @@ impl UserVarNotifications {
 
 impl Host {
     pub(super) fn poll_user_vars(&mut self) {
-        let active_until = Instant::now() + Duration::from_millis(4);
-        for _ in 0..16 {
+        let active_until = Instant::now() + USER_VAR_CALLBACK_BUDGET;
+        for _ in 0..USER_VAR_CALLBACKS_PER_WAKE {
             let Ok(event) = self.user_var_events.try_recv() else {
                 return;
             };
-            if let Some(&pane) = event.source.get()
-                && pane == self.session.active_id()
-            {
+            if self.focused && event.pane_id == self.session.active_id() {
                 let result = self
                     .options
                     .user_var_handlers
-                    .dispatch(pane, &event.name, &event.value)
+                    .dispatch(event.pane_id, &event.name, &event.value)
                     .and_then(|action| action.map_or(Ok(()), |action| self.perform(action)));
                 if let Err(error) = result
                     && self.user_var_error.is_none()
@@ -83,6 +80,6 @@ impl Host {
                 break;
             }
         }
-        self.notifications.wake(&self.output_proxy);
+        self.notifications.wake();
     }
 }

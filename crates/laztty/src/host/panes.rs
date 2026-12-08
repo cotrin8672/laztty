@@ -1,4 +1,4 @@
-use super::{Host, PaneId, SpawnedTerminal, spawn_terminal};
+use super::{Host, PaneId, spawn_terminal};
 use crate::config::Palette;
 use anyhow::{Context, Result, ensure};
 use laztty_core::Frame;
@@ -142,23 +142,22 @@ impl Host {
             self.color_frame_selection(&mut frame);
             (self.session.visible(), id, frame)
         });
-        let SpawnedTerminal {
-            session,
-            forms,
-            source,
-        } = spawn_terminal(
+        let reservation = self.session.reserve_pane();
+        let (session, forms) = spawn_terminal(
             &self.options,
             command,
             &cwd,
             cells,
             self.renderer.cell_size(),
-            self.output_proxy.clone(),
+            reservation.id(),
             self.notifications.clone(),
         )?;
         session.set_output_refresh_rate(self.refresh_rate);
         self.prepare_pane_switch()?;
-        if let Some(direction) = direction {
-            self.session.split(session, cwd, program, direction);
+        let pane_id = self
+            .session
+            .place_pane(reservation, session, cwd, program, direction);
+        if direction.is_some() {
             self.split_transition = before.and_then(|(before, source, frame)| {
                 let mut snapshot = Some(frame);
                 super::motion::SplitTransition::new(
@@ -174,15 +173,9 @@ impl Host {
             if let Some(transition) = &self.split_transition {
                 self.presented_split = transition.sample(std::time::Instant::now());
             }
-        } else {
-            self.session.add_tab(session, cwd, program);
         }
-        source
-            .set(self.session.active_id())
-            .expect("new pane source");
         if let Some(listener) = forms {
-            self.form_listeners
-                .insert(self.session.active_id(), listener);
+            self.form_listeners.insert(pane_id, listener);
         }
         self.relayout_sessions()?;
         self.finish_pane_switch()
