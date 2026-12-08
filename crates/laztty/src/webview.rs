@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use laztty_core::Modifiers;
+use laztty_core::KeyModifiers;
 use laztty_render::CompositionOverlay;
 use laztty_surface::{ForwardChord, MountSpec, Navigation, PageOutcome};
 use serde_json::Value;
@@ -25,12 +25,13 @@ use windows::{
     core::{BOOL, HSTRING, Interface, PCWSTR},
 };
 
-use crate::config::{Action, Shortcut};
+use crate::config::{Action, PrintableShortcut, Shortcut};
 use messages::{read_form_submission, read_string};
 pub(crate) use protocol::{AssetSource, NativePageEvent};
 use protocol::{KeyboardFrames, ProtocolPage};
 
-pub(crate) type ShortcutResolver = Rc<dyn Fn(u16, Modifiers, bool) -> Shortcut>;
+pub(crate) type ShortcutResolver =
+    Rc<dyn Fn(u16, KeyModifiers, bool) -> (Shortcut, Option<Vec<PrintableShortcut>>)>;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Page {
@@ -198,7 +199,7 @@ struct Inbox {
     keyboard_frames: KeyboardFrames,
     input_focus: Cell<InputFocus>,
     shortcut_leader_until: Cell<u64>,
-    modal_shortcuts: RefCell<Vec<(u16, bool)>>,
+    modal_shortcuts: RefCell<Vec<PrintableShortcut>>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -219,10 +220,26 @@ impl Inbox {
         &self,
         vk: u16,
         repeated: bool,
-        modifiers: impl FnOnce() -> Modifiers,
+        modifiers: impl FnOnce() -> KeyModifiers,
     ) -> Shortcut {
-        let resolver = self.shortcuts.borrow().clone();
-        resolver.map_or(Shortcut::Pass, |resolve| resolve(vk, modifiers(), repeated))
+        let Some(resolve) = self.shortcuts.borrow().clone() else {
+            return Shortcut::Pass;
+        };
+        let (shortcut, capture) = resolve(vk, modifiers(), repeated);
+        if let Some(keys) = capture {
+            self.set_modal_shortcuts(&keys);
+        }
+        shortcut
+    }
+
+    fn set_modal_shortcuts(&self, keys: &[PrintableShortcut]) {
+        if self.modal_shortcuts.borrow().as_slice() == keys {
+            return;
+        }
+        self.modal_shortcuts.replace(keys.to_vec());
+        if let Some(view) = self.keyboard_frames.view() {
+            protocol::update_shortcut_capture(view, self);
+        }
     }
 
     fn post_shortcut(&self, action: Action, repeats: u16, repeated: bool) {
@@ -442,7 +459,7 @@ impl WebView {
                         anyhow::bail!("WebView2 could not load {} (status {})", page, status.0);
                     }
                     if !self.ready {
-                        self.apply_placement(self.placement, true)?;
+                        self.apply_placement(self.placement, true, None)?;
                         self.ready = true;
                     }
                 }
@@ -453,7 +470,7 @@ impl WebView {
                 .protocol()
                 .is_some_and(|page| page.document_available())
         {
-            self.apply_placement(self.placement, true)?;
+            self.apply_placement(self.placement, true, None)?;
             self.ready = true;
         }
         Ok(self.inbox.focus_events.take())
@@ -512,14 +529,8 @@ impl WebView {
         self.inbox.input_focus.get().native
     }
 
-    pub(crate) fn set_modal_shortcuts(&self, keys: &[(u16, bool)]) {
-        if self.inbox.modal_shortcuts.borrow().as_slice() == keys {
-            return;
-        }
-        self.inbox.modal_shortcuts.replace(keys.to_vec());
-        if let Some(live) = &self.live {
-            protocol::update_shortcut_capture(&live.view, &self.inbox);
-        }
+    pub(crate) fn set_modal_shortcuts(&self, keys: &[PrintableShortcut]) {
+        self.inbox.set_modal_shortcuts(keys);
     }
 
     pub(crate) fn take_shortcuts(&self) -> Vec<(Action, u16, bool)> {
@@ -606,7 +617,7 @@ impl WebView {
         self.configure_focus(&controller.base)
             .context("register WebView2 focus events")?;
         self.live = Some(Live { controller, view });
-        self.apply_placement(self.placement, false)?;
+        self.apply_placement(self.placement, false, None)?;
         self.register_next_script(0)
     }
 
@@ -678,7 +689,8 @@ impl WebView {
 
     fn configure_focus(&self, controller: &ICoreWebView2Controller) -> windows::core::Result<()> {
         let inbox = Rc::downgrade(&self.inbox);
-        let key_input = protocol::accelerator_handler(inbox.clone(), self.protocol().cloned());
+        let key_input =
+            protocol::accelerator_handler(self.hwnd, inbox.clone(), self.protocol().cloned());
         let got_focus = focus_handler(
             inbox.clone(),
             self.protocol().cloned(),
@@ -747,7 +759,7 @@ impl WebView {
 
     pub(crate) fn place(&mut self, placement: Option<Placement>) -> Result<()> {
         if self.placement != placement {
-            self.apply_placement(placement, self.ready)?;
+            self.apply_placement(placement, self.ready, self.placement.map(|old| old.bounds))?;
             self.placement = placement;
         }
         Ok(())
@@ -776,7 +788,12 @@ impl WebView {
             .context("order the WebView2 visual")
     }
 
-    fn apply_placement(&self, placement: Option<Placement>, ready: bool) -> Result<()> {
+    fn apply_placement(
+        &self,
+        placement: Option<Placement>,
+        ready: bool,
+        previous_bounds: Option<RECT>,
+    ) -> Result<()> {
         let Some(live) = &self.live else {
             return Ok(());
         };
@@ -784,8 +801,10 @@ impl WebView {
         let mut visible = false;
         if let Some(placement) = placement {
             let Placement { bounds, clip } = placement;
-            // Layout uses the full bounds, including for a hidden tab.
-            unsafe { live.controller.base.SetBounds(bounds)? };
+            // Clipping a stable viewport during a split only changes its visual.
+            if previous_bounds != Some(bounds) {
+                unsafe { live.controller.base.SetBounds(bounds)? };
+            }
             visible = placement.has_visible_area();
             if visible {
                 let visual = self.overlay.visual();

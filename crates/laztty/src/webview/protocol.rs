@@ -9,19 +9,25 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
-use laztty_core::Modifiers;
+use laztty_core::KeyModifiers;
 use laztty_surface::{ForwardChord, MountSpec, Navigation, PageOutcome};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
 use windows::{
-    Win32::{Foundation::E_POINTER, System::Com::CoCreateGuid},
+    Win32::{
+        Foundation::{E_POINTER, HWND},
+        System::Com::CoCreateGuid,
+    },
     core::{BOOL, HSTRING, Interface},
 };
-use winit::keyboard::ModifiersState;
+use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 
-use crate::config::Shortcut;
+use crate::{
+    config::{PrintableShortcut, Shortcut},
+    keyboard::is_window_close_chord,
+};
 
 use self::{
     assets::ResourceResponses,
@@ -570,8 +576,8 @@ struct ShortcutKey {
     nonce: String,
     input_lease: String,
     leader_until: u64,
-    vk: u16,
-    shift: bool,
+    #[serde(flatten)]
+    chord: PrintableShortcut,
     repeat: bool,
 }
 
@@ -601,7 +607,7 @@ pub(super) fn handle_shortcut_message(
     if input.nonce != inbox.shortcut_nonce {
         return false;
     }
-    if !inbox.accepts_input(&input.input_lease) || input.vk > 255 {
+    if !inbox.accepts_input(&input.input_lease) || input.chord.vk > 255 {
         return true;
     }
     if input.leader_until != 0 {
@@ -614,16 +620,13 @@ pub(super) fn handle_shortcut_message(
         if let Some(view) = view {
             update_shortcut_capture(view, inbox);
         }
-    } else if !inbox
-        .modal_shortcuts
-        .borrow()
-        .contains(&(input.vk, input.shift))
-    {
+    } else if !inbox.modal_shortcuts.borrow().contains(&input.chord) {
         return true;
     }
-    match inbox.resolve_shortcut(input.vk, input.repeat, || Modifiers {
-        shift: input.shift,
-        ..Modifiers::default()
+    match inbox.resolve_shortcut(input.chord.vk, input.repeat, || KeyModifiers {
+        shift: input.chord.shift,
+        super_key: input.chord.super_key,
+        ..KeyModifiers::default()
     }) {
         Shortcut::Leader(timeout) => {
             if let Some(view) = view {
@@ -670,6 +673,7 @@ fn epoch_millis() -> u64 {
 }
 
 pub(super) fn accelerator_handler(
+    hwnd: HWND,
     inbox: Weak<Inbox>,
     page: Option<Rc<ProtocolPage>>,
 ) -> ICoreWebView2AcceleratorKeyPressedEventHandler {
@@ -708,15 +712,18 @@ pub(super) fn accelerator_handler(
                 if !repeated {
                     captured.remove(&identity);
                 }
-                let shortcut = inbox.resolve_shortcut(vkey as u16, repeated, || {
-                    let keys = keys::current_modifiers();
-                    Modifiers {
-                        shift: keys.contains(ModifiersState::SHIFT),
-                        ctrl: keys.contains(ModifiersState::CONTROL),
-                        alt: keys.contains(ModifiersState::ALT),
-                    }
-                });
-                if !matches!(shortcut, Shortcut::Pass) || captured.contains(&identity) {
+                let keys = keys::current_modifiers();
+                let modifiers = KeyModifiers {
+                    shift: keys.shift_key(),
+                    ctrl: keys.control_key(),
+                    alt: keys.alt_key() || status.IsMenuKeyDown.as_bool(),
+                    super_key: keys.super_key(),
+                    ..KeyModifiers::default()
+                };
+                let shortcut = inbox.resolve_shortcut(vkey as u16, repeated, || modifiers);
+                let close = matches!(shortcut, Shortcut::Pass)
+                    && is_window_close_chord(vkey as u16, modifiers);
+                if close || !matches!(shortcut, Shortcut::Pass) || captured.contains(&identity) {
                     unsafe { args.SetHandled(true)? };
                     captured.insert(identity);
                     if let Shortcut::Leader(timeout) = shortcut {
@@ -738,6 +745,11 @@ pub(super) fn accelerator_handler(
                     if let Shortcut::Action(action) = shortcut {
                         let repeats = status.RepeatCount.clamp(1, u32::from(u16::MAX)) as u16;
                         inbox.post_shortcut(action, repeats, repeated);
+                    } else if close
+                        && !repeated
+                        && unsafe { PostMessageW(hwnd.0, WM_CLOSE, 0, 0) } == 0
+                    {
+                        return Err(windows::core::Error::from_thread());
                     }
                     return Ok(());
                 }
@@ -824,9 +836,10 @@ mod tests {
             next: Cell::default(),
             focus_events: RefCell::default(),
             form: None,
-            shortcuts: RefCell::new(Some(Rc::new(move |_, _, _| {
+            shortcuts: RefCell::new(Some(Rc::new(move |_, modifiers, _| {
+                assert!(modifiers.shift && modifiers.super_key);
                 observer.set(observer.get() + 1);
-                Shortcut::Consumed
+                (Shortcut::Consumed, None)
             }))),
             shortcut_actions: RefCell::default(),
             shortcut_nonce: "this-controller".into(),
@@ -837,13 +850,17 @@ mod tests {
                 generation: 1,
             }),
             shortcut_leader_until: Cell::default(),
-            modal_shortcuts: RefCell::new(vec![(b'G' as u16, false)]),
+            modal_shortcuts: RefCell::new(vec![PrintableShortcut {
+                vk: u16::from(b'G'),
+                shift: true,
+                super_key: true,
+            }]),
             wake: Arc::new(|| {}),
         };
         let frame = |nonce, vk: u8, leader_until: u64, input_lease: &str| {
             json!({
                 "kind": SHORTCUT_KEY_KIND, "nonce": nonce, "vk": vk,
-                "leaderUntil": leader_until, "shift": false, "repeat": false,
+                "leaderUntil": leader_until, "shift": true, "superKey": true, "repeat": false,
                 "inputLease": input_lease,
             })
         };
@@ -862,6 +879,9 @@ mod tests {
             None,
             &inbox
         ));
+        let mut without_super = frame("this-controller", b'G', 0, "1");
+        without_super["superKey"] = false.into();
+        assert!(handle_shortcut_message(&without_super, None, &inbox));
         assert_eq!(calls.get(), 0);
         assert!(handle_shortcut_message(
             &frame("this-controller", b'G', 0, "1"),

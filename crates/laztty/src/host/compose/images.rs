@@ -1,6 +1,7 @@
-use super::PanePlacement;
+use super::PanePixels;
 use laztty_core::ImagePlacement;
-use laztty_render::{GridPlacement, PaneImage};
+use laztty_render::PaneImage;
+use laztty_session::PaneId;
 use std::time::Instant;
 
 #[derive(Default)]
@@ -12,9 +13,9 @@ pub(super) struct ComposedImages {
 impl ComposedImages {
     pub(super) fn append_pane(
         &mut self,
-        body: GridPlacement,
+        pixels: PanePixels,
         cell_size: (u32, u32),
-        pane: PanePlacement,
+        pane_id: PaneId,
         scroll: u32,
         images: Vec<ImagePlacement>,
         deadline: Option<Instant>,
@@ -22,9 +23,7 @@ impl ComposedImages {
         if images.is_empty() {
             return;
         }
-        let rect = pane.rect;
-        let grid = body.at_cell((rect.x, rect.y), cell_size);
-        let Some(clip) = grid.clip_grid((rect.w, rect.h), cell_size) else {
+        let Some(clip) = pixels.clip else {
             return;
         };
         let [left, top, width, height] = clip.map(i64::from);
@@ -34,7 +33,10 @@ impl ComposedImages {
             .extend(images.into_iter().filter_map(|placement| {
                 // Native row -1 is already the preceding row. Move the image
                 // by the same phase as the cells and WebViews.
-                let (x, y) = grid.cell_pixel((placement.col, placement.row), cell_size);
+                let x =
+                    i64::from(pixels.origin.0) + i64::from(placement.col) * i64::from(cell_size.0);
+                let y =
+                    i64::from(pixels.origin.1) + i64::from(placement.row) * i64::from(cell_size.1);
                 let origin = (
                     x + i64::from(placement.offset[0]),
                     y + i64::from(placement.offset[1]) + i64::from(scroll),
@@ -47,7 +49,7 @@ impl ComposedImages {
                     && origin.1 < bottom
                     && origin.1 + h > top;
                 visible.then_some(PaneImage {
-                    pane_id: pane.id,
+                    pane_id,
                     placement,
                     origin,
                     clip,
@@ -63,7 +65,8 @@ impl ComposedImages {
 mod tests {
     use super::*;
     use laztty_core::{Image, ImageLayer};
-    use laztty_session::PaneRect;
+    use laztty_render::GridPlacement;
+    use laztty_session::{PanePlacement, PaneRect};
     use std::{sync::Arc, time::Duration};
 
     fn image(col: i32, row: i32) -> ImagePlacement {
@@ -101,13 +104,14 @@ mod tests {
             },
         };
         let cell = (10, 12);
+        let pixels = PanePixels::for_placement(body, pane.rect, cell);
         let deadline = Instant::now();
         let mut output = ComposedImages::default();
-        output.append_pane(body, cell, pane, 0, vec![image(1, -1)], Some(deadline));
+        output.append_pane(pixels, cell, pane.id, 0, vec![image(1, -1)], Some(deadline));
         assert!(output.placements.is_empty());
         assert_eq!(output.next_frame, None);
 
-        output.append_pane(body, cell, pane, 5, vec![image(1, -1)], Some(deadline));
+        output.append_pane(pixels, cell, pane.id, 5, vec![image(1, -1)], Some(deadline));
         assert_eq!(output.placements.len(), 1);
         let image = &output.placements[0];
         assert_eq!(image.origin, (43, 14));
@@ -138,17 +142,34 @@ mod tests {
         let now = Instant::now();
         let earlier = now + Duration::from_millis(30);
         let later = now + Duration::from_millis(80);
+        let cell = (10, 10);
+        let left_pixels = PanePixels::for_placement(body, left.rect, cell);
+        let right_pixels = PanePixels::for_placement(body, right.rect, cell);
         let mut output = ComposedImages::default();
-        output.append_pane(body, (10, 10), left, 0, vec![image(0, 0)], Some(later));
         output.append_pane(
-            body,
-            (10, 10),
-            right,
+            left_pixels,
+            cell,
+            left.id,
+            0,
+            vec![image(0, 0)],
+            Some(later),
+        );
+        output.append_pane(
+            right_pixels,
+            cell,
+            right.id,
             0,
             vec![image(0, 0), image(4, 0)],
             Some(earlier),
         );
-        output.append_pane(body, (10, 10), right, 0, vec![image(4, 0)], Some(now));
+        output.append_pane(
+            right_pixels,
+            cell,
+            right.id,
+            0,
+            vec![image(4, 0)],
+            Some(now),
+        );
         assert_eq!(output.placements.len(), 2);
         assert_eq!(output.placements[0].pane_id, 3);
         assert_eq!(output.placements[1].pane_id, 4);

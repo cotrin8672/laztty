@@ -13,10 +13,13 @@ mod copy_mode;
 mod dropped_files;
 mod forms;
 pub(crate) mod keyboard;
+pub(crate) mod motion;
 mod panes;
 pub(crate) mod pointer;
 mod socket_protocol;
 mod socket_webview;
+pub(crate) mod split_motion;
+mod timers;
 mod webview;
 mod wheel;
 use std::sync::{
@@ -25,7 +28,7 @@ use std::sync::{
 };
 
 use crate::clipboard::{ClipboardOwner, get as get_clipboard, set as set_clipboard};
-use crate::input_state::{Blink, Clicks, take_due};
+use crate::input_state::{Blink, Clicks};
 use crate::options::{Background, Options};
 use crate::palette::CommandPalette;
 use crate::{config::Action, watch::ConfigWatcher};
@@ -62,7 +65,6 @@ const CONFIG_DELAY: Duration = Duration::from_millis(150);
 const WEB_ASSETS_DELAY: Duration = Duration::from_millis(150);
 const DRAG_INTERVAL: Duration = Duration::from_millis(50);
 const SEARCH_DELAY: Duration = Duration::from_millis(100);
-const DEFAULT_REFRESH_RATE: u32 = 60;
 const CONFIRM_CLOSE: u32 = WM_APP + 7;
 const NON_RUDE_WINDOW: *const u16 = windows_sys::w!("NonRudeHWND");
 const PANE_IPC_ENV: [&str; 4] = [PIPE_ENV, TOKEN_ENV, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV];
@@ -283,6 +285,7 @@ unsafe extern "system" fn window_proc(
                 return 0;
             }
             WM_CHAR | WM_SYSCHAR | WM_DISPLAYCHANGE => dispatch.deliver(id, wp, lp),
+            WM_SETTINGCHANGE => dispatch.deliver(id, wp, 0),
             WM_CAPTURECHANGED if lp as HWND != hwnd => {
                 let _ = dispatch.proxy.send_event(Wake::PointerCancelled);
             }
@@ -418,8 +421,11 @@ impl Host {
             let _ = proxy.send_event(Wake::ConfigChanged);
         }
         let mut host = Host {
+            animations_enabled: motion::client_animations_enabled(),
+            split_transition: None,
+            presented_split: None,
             monitor: None,
-            refresh_rate: DEFAULT_REFRESH_RATE,
+            refresh_rate: crate::gui::refresh_rate(window.current_monitor().as_ref()),
             shortcuts: Rc::new(RefCell::new(ShortcutState::new(options.keys.clone()))),
             status_line: crate::status_line::StatusLine::new(
                 &options.command[0],
@@ -436,6 +442,7 @@ impl Host {
             cli_form: None,
             socket_webviews: SocketWebViews::default(),
             webview_order: Vec::new(),
+            presented_webviews: Vec::new(),
             webview_focus: None,
             webview_hover: None,
             webview_capture: None,
@@ -568,6 +575,9 @@ pub(crate) fn grid_for_client(w: u32, h: u32, (cw, ch): (u32, u32)) -> (u16, u16
 }
 
 struct Host {
+    animations_enabled: bool,
+    split_transition: Option<motion::SplitTransition>,
+    presented_split: Option<split_motion::SplitFrame>,
     monitor: Option<winit::monitor::MonitorHandle>,
     refresh_rate: u32,
     shortcuts: Rc<RefCell<ShortcutState>>,
@@ -583,6 +593,7 @@ struct Host {
     cli_form: Option<CliForm>,
     socket_webviews: SocketWebViews,
     webview_order: Vec<WebViewTarget>,
+    presented_webviews: Vec<(WebViewTarget, crate::webview::Placement)>,
     webview_focus: Option<WebViewTarget>,
     webview_hover: Option<WebViewTarget>,
     webview_capture: Option<WebViewTarget>,
@@ -907,6 +918,7 @@ impl Host {
                 self.resize(false)?;
                 self.taskbar_order_pending = true;
             }
+            WindowEvent::Winit(WinitEvent::Occluded(false)) => self.invalidate(),
             WindowEvent::Winit(WinitEvent::Focused(focused)) => {
                 self.focused = focused;
                 self.taskbar_order_pending = focused;
@@ -914,6 +926,7 @@ impl Host {
                     self.sync_taskbar_order();
                 }
                 if !focused {
+                    self.renderer.reset_cursor_animation();
                     self.flush_keyboard(true)?;
                     if self.exit {
                         return Ok(());
@@ -958,6 +971,15 @@ impl Host {
                     self.invalidate();
                 }
             }
+            WindowEvent::Message(WM_SETTINGCHANGE, _, _) => {
+                self.animations_enabled = motion::client_animations_enabled();
+                if !self.animations_enabled {
+                    self.settle_wheel_animation();
+                    self.split_transition = None;
+                    self.renderer.reset_cursor_animation();
+                }
+                self.invalidate();
+            }
             WindowEvent::Message(id, wp, lp) => {
                 self.wheel_animation = None;
                 self.native_keyboard(id, wp, lp)?;
@@ -967,76 +989,12 @@ impl Host {
         Ok(())
     }
 
-    fn next_deadline(&self) -> Option<Instant> {
-        [
-            self.config_deadline,
-            self.web_assets_deadline,
-            self.form_anchor_deadline(),
-            self.search_deadline,
-            self.image_deadline,
-            self.drag_deadline,
-            self.blink.next_deadline(),
-            self.wheel_deadline(),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-    }
-
-    fn run_due_timers(&mut self, now: Instant) {
-        if take_due(&mut self.config_deadline, now) {
-            self.reload(false);
-        }
-        if take_due(&mut self.web_assets_deadline, now) {
-            self.reload_webview();
-        }
-        if self
-            .form_anchor_deadline()
-            .is_some_and(|deadline| deadline <= now)
-        {
-            self.advance_form_anchor(now);
-        }
-        let search_due = take_due(&mut self.search_deadline, now);
-        let image_due = take_due(&mut self.image_deadline, now);
-        let wheel_due = self.wheel_due(now);
-        let blink_changed = self.blink.tick(now);
-        if search_due || image_due || wheel_due || blink_changed {
-            self.invalidate();
-        }
-        if take_due(&mut self.drag_deadline, now) && self.dragging && self.drag_scroll != 0 {
-            self.session.scroll(self.drag_scroll);
-            self.extend_drag();
-            self.drag_deadline = Some(now + DRAG_INTERVAL);
-        }
-    }
-
     fn invalidate(&self) {
         self.window.request_redraw();
     }
 
-    fn frame_interval(&self) -> Duration {
-        Duration::from_secs_f64(1. / f64::from(self.refresh_rate))
-    }
-
     fn dpi(&self) -> u32 {
         (self.window.scale_factor() * 96.).round() as u32
-    }
-
-    fn update_refresh_rate(&mut self, force: bool) {
-        let monitor = self.window.current_monitor();
-        if !force && self.monitor == monitor {
-            return;
-        }
-        let hz = monitor
-            .as_ref()
-            .and_then(|m| m.refresh_rate_millihertz())
-            .map(|mhz| mhz.div_ceil(1000))
-            .filter(|&hz| hz != 0)
-            .unwrap_or(DEFAULT_REFRESH_RATE);
-        self.monitor = monitor;
-        self.refresh_rate = hz;
-        self.session
-            .for_each(|session| session.set_output_refresh_rate(hz));
     }
 
     fn reload(&mut self, force: bool) {
@@ -1124,6 +1082,9 @@ impl Host {
         self.update_socket_panes();
         if self.window.is_minimized() == Some(true) {
             self.blink.stop();
+            self.split_transition = None;
+            self.presented_split = None;
+            self.renderer.reset_cursor_animation();
             self.image_deadline = None;
             self.wheel_animation = None;
             self.place_webview((0, 0));
@@ -1155,6 +1116,7 @@ impl Host {
         self.session.resize_all(cells, cell_size)?;
         let rect = self.session.active_rect();
         self.cells = (rect.w.max(2), rect.h.max(1));
+        self.check_split_layout();
         if self.hover_cell.is_some() {
             self.refresh_hover_position();
         }
@@ -1165,6 +1127,9 @@ impl Host {
 
     fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
+            self.split_transition = None;
+            self.presented_split = None;
+            self.renderer.reset_cursor_animation();
             self.image_deadline = None;
             self.wheel_animation = None;
             return Ok(());
@@ -1265,7 +1230,7 @@ impl Host {
                 .unwrap_or(frame.cursor_bg);
             frame.show_preedit_clause(&preedit.text, preedit.caret, preedit.target.clone(), color);
         }
-        self.paint_panes(frame)
+        self.present_panes(frame)
     }
 
     fn copy(&self) -> bool {
@@ -1335,7 +1300,7 @@ impl Host {
 
     fn pointer_cell(&self, pt: POINT) -> (u16, i32, bool) {
         let (cw, ch) = self.renderer.cell_size();
-        let pane = self.pane_grid(self.session.active_rect());
+        let pane = self.pane_grid(self.session.active_id(), self.session.active_rect());
         let (x, y) = pane.local_pixel((pt.x, pt.y));
         let clamped_x = x.max(0) as u32;
         let right = x >= 0

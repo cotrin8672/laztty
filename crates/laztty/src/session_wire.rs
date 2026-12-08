@@ -55,6 +55,11 @@ pub enum Request {
     Poll {
         after: Option<u64>,
     },
+    Scroll {
+        after: Option<u64>,
+        layout: u64,
+        scroll: WheelScroll,
+    },
     Command {
         layout: Option<u64>,
         command: Command,
@@ -88,6 +93,22 @@ pub struct Snapshot {
     pub tabs: usize,
     pub labels: Vec<TabSummary>,
     pub panes: Vec<PaneFrame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_ack: Option<ScrollAck>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WheelScroll {
+    pub pane: u64,
+    pub rows: f64,
+    pub shift: bool,
+    pub serial: Option<u64>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct ScrollAck {
+    pub serial: u64,
+    pub moved: bool,
 }
 #[derive(Serialize, Deserialize)]
 pub struct TabSummary {
@@ -102,6 +123,10 @@ pub struct PaneFrame {
     /// Column, row, width and height in the common terminal grid.
     pub rect: [u16; 4],
     pub frame: WireFrame,
+    #[serde(default)]
+    pub history_rows: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_revision: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -137,7 +162,9 @@ pub enum Command {
     CopyOutput {
         pane: u64,
         col: u16,
-        row: u16,
+        row: i32,
+        scroll_offset: u32,
+        screen_revision: u64,
     },
 }
 

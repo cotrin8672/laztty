@@ -40,8 +40,8 @@ def mark(row, col, color, columns):
     return cup(row, col) + f"{ESC}[48;2;{red};{green};{blue}m" + " " * columns + f"{ESC}[0m"
 
 
-def image(cell_height):
-    width, height = 15, cell_height + 4
+def image(cell_height, *, width=15, row=MARKER_ROW, col=8):
+    height = cell_height + 4
     pixels = bytes(COLORS["kitty"]) * width * height
     encoded = base64.b64encode(pixels).decode("ascii")
     chunks = [encoded[start:start + 4096] for start in range(0, len(encoded), 4096)]
@@ -49,7 +49,7 @@ def image(cell_height):
     start = f"{ESC}_Ga=T,i=70,t=d,C=1,q=2,f=24,s={width},v={height},m={int(bool(rest))};{first}{ST}"
     continuation = "".join(f"{ESC}_Gm={int(index < len(rest) - 1)};{part}{ST}"
                            for index, part in enumerate(rest))
-    return cup(MARKER_ROW, 8) + start + continuation
+    return cup(row, col) + start + continuation
 
 
 class Console:
@@ -88,7 +88,7 @@ def connect_control():
     return wire
 
 
-def mount(console, control):
+def mount(console, control, *, cols=VIEW_COLS, rows=VIEW_ROWS):
     def send(message):
         control.sendall(json.dumps(message).encode("utf-8") + b"\n")
 
@@ -104,10 +104,10 @@ def mount(console, control):
     if not reply["ok"] or not re.fullmatch(r"[0-9a-f]{32}", reply.get("instance", "")):
         raise RuntimeError(f"The Orzma registration failed: {reply}")
     console.send(cup(MARKER_ROW, VIEW_COL)
-                 + f"{ESC}_Omount;n={reply['instance']},r={VIEW_ROWS},c={VIEW_COLS}{ST}")
+                 + f"{ESC}_Omount;n={reply['instance']},r={rows},c={cols}{ST}")
 
 
-def child(case):
+def child(case, *, history_lines=None):
     for pane in (case / "left", case / "right"):
         try:
             (pane / "claimed").touch(exist_ok=False)
@@ -133,7 +133,7 @@ def child(case):
             height = int(dimensions.read_text(encoding="ascii"))
             red, green, blue = COLORS["glyph"]
             ink = cup(MARKER_ROW, 13) + f"{ESC}[38;2;{red};{green};{blue}mHHH{ESC}[0m"
-            history = cup(ROWS - 1, 0) + "\r\n" * 24
+            history = cup(ROWS - 1, 0) + "\r\n".join(history_lines or [""] * 25)
             console.send(history + mark(MARKER_ROW, 0, COLORS["cell_bg"], 2) + image(height) + ink)
             control = connect_control()
             mount(console, control)

@@ -1,4 +1,4 @@
-use super::{Action, Config};
+use super::Config;
 use anyhow::{Result, ensure};
 use mlua::{HookTriggers, Lua, LuaSerdeExt, Table, Value, VmState, chunk::ChunkMode};
 use std::{
@@ -24,6 +24,8 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
         .load(include_str!("api.lua"))
         .set_name("laztty API")
         .eval()?;
+    let finish: mlua::Function = api.get("finish")?;
+    api.set("finish", Value::Nil)?;
     let env = lua.create_table()?;
     for name in [
         "assert", "error", "ipairs", "pairs", "next", "type", "tonumber", "tostring", "math",
@@ -48,6 +50,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
         .set_name(format!("@{}", path.display()))
         .set_environment(env)
         .eval()?;
+    finish.call::<()>(&data)?;
     check_fields(
         &data,
         "config",
@@ -60,6 +63,8 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
             "default_cursor_style",
             "cursor_blink_rate",
             "keys",
+            "leader",
+            "key_tables",
         ],
     )?;
     if let Some(colors) = data.get::<Option<Table>>("colors")? {
@@ -95,32 +100,8 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
         cfg.cursor_blink_rate != Some(0),
         "cursor_blink_rate must be positive"
     );
-    for binding in &cfg.keys {
-        let key = binding.key.to_ascii_uppercase();
-        ensure!(
-            (key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())
-                || key
-                    .strip_prefix('F')
-                    .and_then(|n| n.parse::<u8>().ok())
-                    .is_some_and(|n| (1..=12).contains(&n)),
-            "unsupported Lua key {key:?}"
-        );
-        ensure!(
-            binding.mods.is_empty()
-                || binding
-                    .mods
-                    .split('|')
-                    .all(|m| matches!(m, "CTRL" | "ALT" | "SHIFT")),
-            "unsupported Lua modifiers {:?}",
-            binding.mods
-        );
-        ensure!(
-            matches!(
-                binding.action,
-                Action::SpawnTab | Action::SplitPane(_) | Action::ReloadConfiguration
-            ),
-            "unsupported Lua key action"
-        );
+    for binding in cfg.keys.iter().chain(cfg.key_tables.values().flatten()) {
+        super::key_chords(&binding.key, &binding.mods)?;
     }
     Ok(cfg)
 }
@@ -139,6 +120,39 @@ fn check_fields(table: &Table, name: &str, allowed: &[&str]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keymap_factories_match_both_spellings_and_decode_every_action() {
+        let source = r#"
+            local api = require 'laztty'
+            local act = api.action
+            local args = {
+                spawn_command_in_new_tab = {{args={'nu'}}}, spawn_command_in_new_window = {{args={'nu'}}},
+                search = {'CurrentSelectionOrEmptyString'}, clear_scrollback = {'ScrollbackOnly'},
+                copy_to = {'Clipboard'}, paste_from = {'Clipboard'}, scroll_by_prompt = {-1},
+                scroll_by_page = {1}, scroll_by_line = {3}, send_string = {'hello'},
+                split_pane = {{direction='right'}}, activate_pane_direction = {'Left'},
+                adjust_pane_size = {'down',2}, activate_tab_relative = {-1}, activate_tab = {-1},
+                close_current_tab = {{confirm=false}}, close_current_pane = {{confirm=true}},
+                activate_key_table = {{name='resize',one_shot=true}},
+            }
+            local count = 0
+            for name, factory in pairs(act) do
+                if name:match('^%l') then
+                    local values = args[name] or {}
+                    local action = factory(table.unpack(values))
+                    local pascal = name:gsub('^%l',string.upper):gsub('_(%l)',string.upper):gsub('Webview','WebView')
+                    assert(action.kind == pascal and act[pascal](table.unpack(values)).kind == pascal)
+                    api.keymap.set('F1', action)
+                    count = count + 1
+                end
+            end
+            assert(count == 35)
+            return {key_tables={resize={}}}
+        "#;
+        let cfg = evaluate(Path::new("actions.lua"), source).unwrap();
+        assert_eq!(cfg.keys.len(), 35);
+    }
 
     #[test]
     fn appearance_recipe_uses_the_terminal_config() {

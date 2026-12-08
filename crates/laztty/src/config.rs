@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use laztty_core::{Modifiers, Rgb};
+use laztty_core::{KeyModifiers, Rgb};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -285,8 +285,23 @@ pub struct Leader {
     timeout_milliseconds: Option<u32>,
 }
 
-const LEADER: u8 = 8;
+// Kitty's modifier bits. Lock state and modifier sides do not affect bindings.
+const SHIFT: u8 = 1;
+const ALT: u8 = 2;
+const CTRL: u8 = 4;
+const SUPER: u8 = 8;
+const HYPER: u8 = 16;
+const META: u8 = 32;
+const LEADER: u8 = 64;
 type Chord = (u16, u8);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PrintableShortcut {
+    pub vk: u16,
+    pub shift: bool,
+    pub super_key: bool,
+}
 
 fn key_chords(name: &str, mods: &str) -> Result<Vec<Chord>> {
     let key = name.to_ascii_uppercase();
@@ -324,9 +339,12 @@ fn key_chords(name: &str, mods: &str) -> Result<Vec<Chord>> {
     for m in mods.split('|') {
         mask |= match m.trim().to_ascii_uppercase().as_str() {
             "" | "NONE" => 0,
-            "SHIFT" => 1,
-            "ALT" => 2,
-            "CTRL" | "CONTROL" => 4,
+            "SHIFT" => SHIFT,
+            "ALT" | "M" => ALT,
+            "CTRL" | "CONTROL" => CTRL,
+            "SUPER" | "WIN" | "WINDOWS" => SUPER,
+            "HYPER" => HYPER,
+            "META" => META,
             "LEADER" => LEADER,
             _ => bail!("unsupported modifier {m:?}"),
         };
@@ -334,7 +352,7 @@ fn key_chords(name: &str, mods: &str) -> Result<Vec<Chord>> {
     let mut chords = vec![(vk, mask)];
     match key.as_str() {
         "+" | "=" => {
-            chords.extend([(VK_ADD, mask), (VK_OEM_PLUS, mask | 1)]);
+            chords.extend([(VK_ADD, mask), (VK_OEM_PLUS, mask | SHIFT)]);
         }
         "-" => chords.push((VK_SUBTRACT, mask)),
         "0" => chords.push((VK_NUMPAD0, mask)),
@@ -352,8 +370,11 @@ fn key_chords(name: &str, mods: &str) -> Result<Vec<Chord>> {
     Ok(chords)
 }
 
-fn modifier_mask(mods: Modifiers) -> u8 {
-    u8::from(mods.shift) | (u8::from(mods.alt) << 1) | (u8::from(mods.ctrl) << 2)
+fn modifier_mask(mods: KeyModifiers) -> u8 {
+    (u8::from(mods.shift) * SHIFT)
+        | (u8::from(mods.alt) * ALT)
+        | (u8::from(mods.ctrl) * CTRL)
+        | (u8::from(mods.super_key) * SUPER)
 }
 
 fn direct_over_webview(action: &Action) -> bool {
@@ -452,29 +473,32 @@ impl KeyMap {
         })
     }
 
-    pub fn leader_timeout(&self, vk: u16, mods: Modifiers) -> Option<std::time::Duration> {
+    pub fn leader_timeout(&self, vk: u16, mods: KeyModifiers) -> Option<std::time::Duration> {
         let (chords, timeout) = self.leader.as_ref()?;
         chords
             .contains(&(vk, modifier_mask(mods)))
             .then_some(*timeout)
     }
 
-    pub fn with_leader(&self, vk: u16, mods: Modifiers) -> Option<&Action> {
+    pub fn with_leader(&self, vk: u16, mods: KeyModifiers) -> Option<&Action> {
         self.bindings.get(&(vk, modifier_mask(mods) | LEADER))
     }
-    pub fn lookup(&self, vk: u16, mods: Modifiers) -> Option<&Action> {
+    pub fn lookup(&self, vk: u16, mods: KeyModifiers) -> Option<&Action> {
         self.bindings.get(&(vk, modifier_mask(mods)))
     }
-    pub fn table_lookup(&self, name: &str, vk: u16, mods: Modifiers) -> Option<&Action> {
+    pub fn table_lookup(&self, name: &str, vk: u16, mods: KeyModifiers) -> Option<&Action> {
         self.tables.get(name)?.get(&(vk, modifier_mask(mods)))
     }
 
-    pub(crate) fn webview_lookup(&self, vk: u16, mods: Modifiers) -> Option<&Action> {
+    pub(crate) fn webview_lookup(&self, vk: u16, mods: KeyModifiers) -> Option<&Action> {
         self.lookup(vk, mods)
             .filter(|action| direct_over_webview(action))
     }
 
-    pub(crate) fn printable_shortcuts(&self, active: &[KeyTableActivation]) -> Vec<(u16, bool)> {
+    pub(crate) fn printable_shortcuts(
+        &self,
+        active: &[KeyTableActivation],
+    ) -> Vec<PrintableShortcut> {
         let tables = active
             .iter()
             .filter_map(|table| self.tables.get(&table.name));
@@ -482,16 +506,21 @@ impl KeyMap {
             .bindings
             .iter()
             .filter_map(|(key, action)| direct_over_webview(action).then_some(key))
+            .chain(self.leader.iter().flat_map(|(chords, _)| chords))
             .chain(tables.flat_map(HashMap::keys))
             .filter_map(|&(vk, modifiers)| {
-                // Ctrl and Alt take the native accelerator path.
-                (modifiers & !1 == 0
+                // Printable keys with Ctrl or Alt take the native accelerator path.
+                (modifiers & !(SHIFT | SUPER) == 0
                     && matches!(
                         vk,
                         0x30..=0x39 | 0x41..=0x5a | VK_SPACE | VK_OEM_PLUS | VK_OEM_MINUS
                             | VK_ADD | VK_SUBTRACT | VK_NUMPAD0
                     ))
-                .then_some((vk, modifiers == 1))
+                .then_some(PrintableShortcut {
+                    vk,
+                    shift: modifiers & SHIFT != 0,
+                    super_key: modifiers & SUPER != 0,
+                })
             })
             .collect();
         keys.sort_unstable();
@@ -508,7 +537,7 @@ impl KeyMap {
             .min_by_key(|&&(vk, mask)| {
                 (
                     mask.count_ones(),
-                    mask & 4 == 0,
+                    mask & CTRL == 0,
                     (VK_NUMPAD0..=VK_DIVIDE).contains(&vk),
                     vk,
                     mask,
@@ -537,7 +566,14 @@ impl KeyMap {
             return None;
         }
         let mut label = String::new();
-        for (flag, prefix) in [(4, "Ctrl+"), (2, "Alt+"), (1, "Shift+")] {
+        for (flag, prefix) in [
+            (CTRL, "Ctrl+"),
+            (ALT, "Alt+"),
+            (SHIFT, "Shift+"),
+            (SUPER, "Super+"),
+            (HYPER, "Hyper+"),
+            (META, "Meta+"),
+        ] {
             if mask & flag != 0 {
                 label.push_str(prefix);
             }
@@ -674,9 +710,9 @@ mod tests {
             None,
         )
         .unwrap();
-        let ctrl = Modifiers {
+        let ctrl = KeyModifiers {
             ctrl: true,
-            ..Modifiers::default()
+            ..KeyModifiers::default()
         };
         assert!(matches!(
             keys.lookup(u16::from(b'C'), ctrl),
@@ -684,18 +720,69 @@ mod tests {
         ));
         assert!(keys.webview_lookup(u16::from(b'C'), ctrl).is_none());
         assert!(
-            keys.webview_lookup(u16::from(b'P'), Modifiers::default())
+            keys.webview_lookup(u16::from(b'P'), KeyModifiers::default())
                 .is_none()
         );
+        let captured = keys.printable_shortcuts(&[]);
+        assert!(captured.iter().any(|chord| chord.vk == u16::from(b'G')));
+        assert!(!captured.iter().any(|chord| chord.vk == u16::from(b'P')));
+    }
+
+    #[test]
+    fn shortcut_modifiers_remain_distinct_from_alt_and_leader() {
+        let cfg = evaluate(
+            Path::new("modifiers.lua"),
+            r#"local laztty = require 'laztty'
+            local opt, keymap, action = {}, laztty.keymap, laztty.action
+            opt.leader = { key = 'g', mods = 'WIN|SHIFT' };
+            keymap.set('x', action.SendString('plain'));
+            keymap.set('<M-x>', action.SendString('alt'));
+            keymap.set('<Meta-x>', action.SendString('meta'));
+            keymap.set('<Hyper-x>', action.SendString('hyper'));
+            keymap.set('<Win-x>', action.SendString('super'));
+            keymap.set('<C-A-S-Super-x>', action.SendString('all'));
+            keymap.set('<leader><Super-x>', action.SendString('leader-super'));
+            return opt
+            "#,
+        )
+        .unwrap();
+        let keys = KeyMap::new(cfg.keys, cfg.leader).unwrap();
+        let plain = KeyModifiers::default();
+        let alt = KeyModifiers { alt: true, ..plain };
+        let win = KeyModifiers {
+            super_key: true,
+            ..plain
+        };
+        let all = KeyModifiers {
+            ctrl: true,
+            alt: true,
+            shift: true,
+            ..win
+        };
+        let x = u16::from(b'X');
+        for (mods, text) in [(plain, "plain"), (alt, "alt"), (win, "super"), (all, "all")] {
+            let result = keys.lookup(x, mods);
+            assert!(matches!(result, Some(Action::SendString(value)) if value == text));
+            assert!(keys.webview_lookup(x, mods) == result);
+        }
+        for (mask, text) in [(META, "meta"), (HYPER, "hyper")] {
+            assert!(
+                matches!(keys.bindings.get(&(x, mask)), Some(Action::SendString(value)) if value == text)
+            );
+        }
+
+        let prefix = u16::from(b'G');
+        let shift_win = KeyModifiers { shift: true, ..win };
+        assert!(keys.leader_timeout(prefix, win).is_none());
+        assert!(keys.leader_timeout(prefix, shift_win).is_some());
         assert!(
-            keys.printable_shortcuts(&[])
-                .contains(&(u16::from(b'G'), false))
+            matches!(keys.with_leader(x, win), Some(Action::SendString(value)) if value == "leader-super")
         );
-        assert!(
-            !keys
-                .printable_shortcuts(&[])
-                .contains(&(u16::from(b'P'), false))
-        );
+        assert!(keys.printable_shortcuts(&[]).contains(&PrintableShortcut {
+            vk: prefix,
+            shift: true,
+            super_key: true,
+        }));
     }
 
     #[test]
@@ -717,20 +804,20 @@ mod tests {
         assert!(matches!(
             map.lookup(
                 u16::from(b'T'),
-                Modifiers {
+                KeyModifiers {
                     ctrl: true,
                     shift: true,
-                    alt: false
+                    ..Default::default()
                 }
             ),
             Some(Action::SpawnTab)
         ));
         assert!(matches!(
-            map.lookup(VK_F8, Modifiers::default()),
+            map.lookup(VK_F8, KeyModifiers::default()),
             Some(Action::SplitPane(Direction::Right))
         ));
         assert!(matches!(
-            map.lookup(VK_F9, Modifiers::default()),
+            map.lookup(VK_F9, KeyModifiers::default()),
             Some(Action::ReloadConfiguration)
         ));
     }
@@ -755,8 +842,8 @@ mod tests {
             "return {cursor_blink_rate=0}",
             "return {colors={accent='#000000'}}",
             "return {keys={[2]={key='F8',action=require('laztty').action.SpawnTab}}}",
-            "return {keys={{key='F13',action=require('laztty').action.SpawnTab}}}",
-            "return {keys={{key='F8',mods='SUPER',action=require('laztty').action.SpawnTab}}}",
+            "return {keys={{key='F25',action=require('laztty').action.SpawnTab}}}",
+            "return {keys={{key='F8',mods='UNKNOWN',action=require('laztty').action.SpawnTab}}}",
             "return {keys={{key='F8',action=require('laztty').action.SplitPane{direction='Sideways'}}}}",
             "return 7",
             "return { default_prog={} }",

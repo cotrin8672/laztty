@@ -16,14 +16,59 @@ config.keys = {
 return config
 ```
 
-`key` は押すキー、`mods` は同時に押す修飾キーです。初版では英字・数字・F1〜F12 を対象にし、修飾キーには `CTRL`、`SHIFT`、`ALT` を使います。複数なら `|` でつなぎ、単独キーなら `mods` を省略します。割り当てを取り消すには該当する行を削除して保存します。
+同じ割り当てを Neovim 形式でも書けます。`<M-x>` は Alt+X、`<Super-y>` は Windows キー+Y です。Alt+F4 は未設定ならウィンドウを閉じ、割り当てればその操作を実行します。
 
-## 初版のアクション
+```lua
+local laztty = require 'laztty'
+local config = laztty.config_builder()
+local act, map = laztty.action, laztty.keymap
+config.leader = { key = 'Space', mods = 'CTRL', timeout_milliseconds = 1000 }
+map.set('<C-S-t>', act.spawn_tab())
+map.set('<leader>h', act.split_pane { direction = 'right' })
+map.set('<Super-y>', act.send_string('hello'))
+map.set('<leader>r', act.activate_key_table { name = 'resize', one_shot = true })
+map.set('h', act.adjust_pane_size('left', 2), { table = 'resize' })
+return config
+```
 
-| 書き方 | 結果 |
-| --- | --- |
-| `act.SpawnTab` | 新しいタブを開く |
-| `act.SplitPane { direction = 'Right' }` | 指定方向にペインを分割する。`Left`、`Right`、`Up`、`Down` から選択 |
-| `act.ReloadConfiguration` | 設定ファイルを再読み込みする |
+`map.set(lhs, action)` は通常の割り当て、第三引数の `{ table = '名前' }` はキーテーブル内の割り当てです。`config.keys` と併用した場合は `map.set` の割り当てが優先します。修飾キーは Ctrl、Shift、Alt、Super、Hyper、Meta を区別します。英数字、F1〜F24、矢印や Enter などの名前付きキーが使えます。
 
-引数のないアクションはそのまま渡します。方向などの引数が必要なアクションは、テーブルを渡して割り当てを作ります。
+## アクション
+
+全35操作に snake_case の関数と PascalCase の別名があります。引数と補完候補は [LuaLS の型定義](../types/laztty.lua) に掲載しています。
+
+- `act.show_launcher()`
+- `act.spawn_tab()`
+- `act.spawn_command_in_new_tab(command)`
+- `act.spawn_window()`
+- `act.spawn_command_in_new_window(command)`
+- `act.search(source)`
+- `act.clear_scrollback(target)`
+- `act.activate_command_palette()`
+- `act.activate_copy_mode()`
+- `act.copy_to(target)`
+- `act.paste_from(target)`
+- `act.scroll_by_prompt(prompts)`
+- `act.scroll_by_page(pages)`
+- `act.scroll_by_line(lines)`
+- `act.send_string(text)`
+- `act.split_pane(options)`
+- `act.activate_pane_direction(direction)`
+- `act.adjust_pane_size(direction, cells)`
+- `act.activate_tab_relative(offset)`
+- `act.activate_tab(index)`
+- `act.close_current_tab(options)`
+- `act.activate_key_table(options)`
+- `act.pop_key_table()`
+- `act.release_webview_focus()`
+- `act.close_current_pane(options)`
+- `act.reload_configuration()`
+- `act.disable_default_assignment()`
+- `act.minimize_window()`
+- `act.toggle_maximize_window()`
+- `act.copy_or_interrupt()`
+- `act.increase_font_size()`
+- `act.decrease_font_size()`
+- `act.reset_font_size()`
+- `act.toggle_full_screen()`
+- `act.toggle_backdrop()`

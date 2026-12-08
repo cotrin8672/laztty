@@ -85,7 +85,7 @@ def configured_window(binary, directory):
         return re.findall(r"```lua\n(.*?)```", (guide / page).read_text(encoding="utf-8"), re.S)
 
     first, = examples("index.md")
-    keymap, = examples("keys.md")
+    keymap = examples("keys.md")[0]
     source = first.replace("return config", "\n".join(examples("appearance.md")) + "\nreturn config")
     config.write_text(source, encoding="utf-8")
     proc = subprocess.Popen([str(binary)], cwd=directory, env=dict(os.environ, XDG_CONFIG_HOME=str(directory)))

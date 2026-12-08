@@ -270,6 +270,15 @@ class PrivateWindow:
         check(client_rect(self.hwnd, ct.byref(rect)))
         return rect.right, rect.bottom
 
+    def resize_client(self, width, height):
+        old_width, old_height = self.size()
+        rect = wt.RECT()
+        check(user32.GetWindowRect(self.hwnd, ct.byref(rect)))
+        check(user32.SetWindowPos(self.hwnd, None, 0, 0,
+                                  rect.right - rect.left + width - old_width,
+                                  rect.bottom - rect.top + height - old_height, 0x16))
+        self.until(lambda: self.size() == (width, height), "requested client size")
+
     def dpi(self):
         return check(window_dpi(self.hwnd))
 

@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod cursor;
+
 type TestResult<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const FG: Rgb = Rgb {
     r: 137,
@@ -46,21 +48,25 @@ struct Offscreen {
 
 impl Offscreen {
     fn new() -> TestResult<Self> {
+        let raster = GlyphRasterizer::new(96, Some("UDEV Gothic 35NFLG"), 11., true)?;
+        assert_eq!(raster.cell_size(), (9, 18));
+        Self::with_adapter(raster, false)
+    }
+
+    fn with_adapter(raster: GlyphRasterizer, force_fallback_adapter: bool) -> TestResult<Self> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::DX12;
         let instance = wgpu::Instance::new(descriptor);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
-            force_fallback_adapter: false,
+            force_fallback_adapter,
             ..Default::default()
         }))?;
         println!("ligature readback adapter: {:?}", adapter.get_info());
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
         let grid = SugarGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
-        let raster = GlyphRasterizer::new(96, Some("UDEV Gothic 35NFLG"), 11., true)?;
-        assert_eq!(raster.cell_size(), (9, 18));
         Ok(Self {
             device,
             queue,

@@ -187,6 +187,84 @@ fn configured_style_remains_on_reattach_and_applies_to_added_panes() {
     check_style(harness.snapshot(&mut next));
 }
 
+#[test]
+fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
+    let harness = Harness::new();
+    let mut launch = fixture();
+    // The prompt follows every log newline and emits no newline of its own.
+    launch.argv[3] = concat!(
+        "0..39 | ForEach-Object { [Console]::WriteLine(('row-{0:00}' -f $_)) }; ",
+        "[Console]::Write('WHEEL-READY>'); [void][Console]::ReadLine()"
+    )
+    .into();
+    let mut view = None;
+    harness.ok(
+        &mut view,
+        Request::Create {
+            name: NAME.into(),
+            launch,
+        },
+    );
+    let (pane, layout, revision) = harness.wait(&mut view, |snapshot| {
+        let ids = (snapshot.active, snapshot.layout_revision, snapshot.revision);
+        screen(snapshot)
+            .iter()
+            .any(|line| line == "WHEEL-READY>")
+            .then_some(ids)
+    });
+    let mut step = |after, layout, serial, rows, moved| {
+        let input = Request::Scroll {
+            after,
+            layout,
+            scroll: WheelScroll {
+                pane,
+                rows,
+                shift: false,
+                serial: Some(serial),
+            },
+        };
+        let Reply::Snapshot(snapshot) = harness.server.request(&mut view, input).unwrap() else {
+            panic!("expected the updated viewport in the wheel poll");
+        };
+        let ack = snapshot.scroll_ack.unwrap();
+        assert_eq!((ack.serial, ack.moved), (serial, moved));
+        let pane = snapshot.panes.into_iter().find(|p| p.id == pane).unwrap();
+        (pane.frame.into_frame().unwrap(), pane.history_rows)
+    };
+    let (fractional, history_rows) = step(Some(revision), layout, 1, 0.5, true);
+    assert!(history_rows > 3);
+    assert_eq!(
+        (fractional.scroll_offset, fractional.scroll_fraction),
+        (0, 0.5)
+    );
+    let preceding = fractional.preceding.unwrap();
+    let row = |cells: &[laztty_core::Cell]| -> u32 {
+        let text: String = cells.iter().map(|cell| cell.text.as_str()).collect();
+        text.strip_prefix("row-").unwrap().parse().unwrap()
+    };
+    assert_eq!(
+        row(&preceding.cells) + 1,
+        row(&fractional.cells[..usize::from(fractional.cols)])
+    );
+
+    let (stale, _) = step(None, layout.wrapping_sub(1), 2, 2., false);
+    assert_eq!((stale.scroll_offset, stale.scroll_fraction), (0, 0.5));
+    let (duplicate, _) = step(None, layout, 2, 2., false);
+    assert_eq!(
+        (duplicate.scroll_offset, duplicate.scroll_fraction),
+        (0, 0.5)
+    );
+    for (serial, rows, moved, offset) in [
+        (3, 1_000., true, history_rows as usize),
+        (4, 1., false, history_rows as usize),
+        (5, -1_000., true, 0),
+    ] {
+        let (edge, _) = step(None, layout, serial, rows, moved);
+        assert_eq!((edge.scroll_offset, edge.scroll_fraction), (offset, 0.));
+        assert!(edge.preceding.is_none());
+    }
+}
+
 fn fixture() -> Launch {
     let script = concat!(
         "$utf8=[Text.UTF8Encoding]::new($false); ",

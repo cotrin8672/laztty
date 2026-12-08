@@ -1,4 +1,8 @@
-use super::{Host, ShortcutState, Wake, pointer::PointerInput};
+use super::{
+    Host, ShortcutState, Wake,
+    pointer::PointerInput,
+    split_motion::{PanePixels, SplitFrame},
+};
 use crate::{
     config::Action,
     watch::WebAssetsWatcher,
@@ -7,7 +11,7 @@ use crate::{
 use anyhow::Result;
 use laztty_core::{InlineAnchor, Modifiers, MouseButton, WebviewPlacement};
 use laztty_render::GridPlacement;
-use laztty_session::{PaneId, PaneRect};
+use laztty_session::{PaneId, PanePlacement, PaneRect};
 use laztty_surface::CellSize;
 use std::rc::Rc;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -82,6 +86,33 @@ pub(super) struct WebViewCells {
     origin: (i32, i32),
     displacement: u32,
     size: CellSize,
+}
+
+impl WebViewCells {
+    fn placement(
+        &self,
+        rect: PaneRect,
+        split: Option<&SplitFrame>,
+        body: GridPlacement,
+        cell_size: (u32, u32),
+    ) -> Option<Placement> {
+        let pane = PanePlacement {
+            id: self.owner,
+            rect,
+        };
+        let pixels = PanePixels::displayed(split, pane, body, cell_size);
+        placement(
+            self.origin,
+            self.size,
+            cell_size,
+            GridPlacement {
+                origin: pixels.origin,
+                ..body
+            },
+            pixels.clip?,
+            self.displacement,
+        )
+    }
 }
 
 impl Host {
@@ -307,6 +338,12 @@ impl Host {
     }
 
     pub(super) fn place_webview(&mut self, client: (u32, u32)) {
+        // The next paint stages the terminal and its HWND-backed overlays in
+        // one composition transaction, including the last frame of a split.
+        if self.split_transition.is_some() && client.0 > 0 && client.1 > 0 {
+            self.invalidate();
+            return;
+        }
         let mut cells = Vec::new();
         for pane in self.session.visible() {
             let Some(session) = self.session.session(pane.id) else {
@@ -321,7 +358,7 @@ impl Host {
                 .and_then(|_| self.form_anchor());
             self.append_webview_cells(pane.id, &anchors, form_anchor, displacement, &mut cells);
         }
-        self.place_webview_in_cells(client, cells);
+        self.place_webview_in_cells(client, cells, None);
         self.invalidate();
     }
 
@@ -373,6 +410,7 @@ impl Host {
         &mut self,
         client: (u32, u32),
         mut cells: Vec<WebViewCells>,
+        split: Option<&SplitFrame>,
     ) {
         if self
             .webview
@@ -417,21 +455,18 @@ impl Host {
         let placements: Vec<_> = cells
             .into_iter()
             .filter_map(|cells| {
-                let pane = self.session.visible_rect(cells.owner)?;
-                let rect = placement(
-                    cells.origin,
-                    cells.size,
-                    pane,
-                    cell_size,
+                let rect = cells.placement(
+                    self.session.visible_rect(cells.owner)?,
+                    split,
                     body,
-                    cells.displacement,
+                    cell_size,
                 )?;
-                Some((cells.target, rect))
+                Some((cells.target, cells.owner, rect))
             })
             .collect();
 
         for target in self.webview_order.clone() {
-            if !placements.iter().any(|(visible, _)| *visible == target) {
+            if !placements.iter().any(|(visible, _, _)| *visible == target) {
                 self.clear_webview_focus(&target);
                 self.clear_webview_pointer(&target);
                 if let Err(error) = self.place_webview_target(&target, None) {
@@ -440,13 +475,20 @@ impl Host {
             }
         }
         let mut order = Vec::with_capacity(placements.len());
-        for (target, rect) in placements {
+        for (target, owner, rect) in placements {
             if let WebViewTarget::Socket(id) = &target {
                 if let Err(error) = self.start_socket_webview(id) {
                     self.webview_failed(&target, error);
                     continue;
                 }
-                if self.webview_for(&target).and_then(WebView::placement) != Some(rect) {
+                // A captured press follows its pane through every displayed
+                // split frame, including the last step to the settled bounds.
+                let pane_moving = split
+                    .or(self.presented_split.as_ref())
+                    .is_some_and(|frame| frame.pane(owner).is_some());
+                if !(pane_moving && self.webview_capture.as_ref() == Some(&target))
+                    && self.webview_for(&target).and_then(WebView::placement) != Some(rect)
+                {
                     self.clear_webview_pointer(&target);
                 }
             }
@@ -458,10 +500,11 @@ impl Host {
         }
         self.set_webview_order(order);
         self.update_socket_compositing();
-        if self.window.is_minimized() == Some(true)
-            && let Err(error) = self.renderer.commit_composition()
-        {
-            eprintln!("laztty: hide WebView2 visuals: {error}");
+        if self.window.is_minimized() == Some(true) {
+            match self.renderer.commit_composition() {
+                Ok(()) => self.publish_webview_hits(),
+                Err(error) => eprintln!("laztty: hide WebView2 visuals: {error}"),
+            }
         }
     }
 
@@ -612,8 +655,24 @@ impl Host {
         if !web.interactive {
             return None;
         }
-        let rect = web.view.as_ref()?.placement()?;
+        let rect = self
+            .presented_webviews
+            .iter()
+            .find(|(id, _)| id == target)?
+            .1;
         Some(pointer_in_viewport(rect, point))
+    }
+
+    pub(super) fn publish_webview_hits(&mut self) {
+        // SetBounds/SetClip have already been staged. The order and bounds
+        // become the hit-test scene only after the raster's successful commit.
+        let mut presented = std::mem::take(&mut self.presented_webviews);
+        presented.clear();
+        presented.extend(self.webview_order.iter().filter_map(|target| {
+            let rect = self.webview_for(target)?.placement()?;
+            Some((target.clone(), rect))
+        }));
+        self.presented_webviews = presented;
     }
 
     fn webview_hit(&self, point: POINT) -> Option<(WebViewTarget, POINT, bool)> {
@@ -627,13 +686,22 @@ impl Host {
     }
 
     fn webview_hit_at(&self, point: POINT) -> Option<(WebViewTarget, POINT)> {
-        self.webview_order.iter().rev().find_map(|target| {
-            let (local, inside) = self.locate_webview(target, point)?;
-            inside.then(|| (target.clone(), local))
-        })
+        self.presented_webviews
+            .iter()
+            .rev()
+            .find_map(|(target, rect)| {
+                let web = self.pane_webview(target)?;
+                let (local, inside) = pointer_in_viewport(*rect, point);
+                (web.interactive && inside).then(|| (target.clone(), local))
+            })
     }
 
     fn prepare_webview_hit_geometry(&mut self) -> Result<bool> {
+        // Split input uses the last displayed frame. Advancing the clock here
+        // can move the divider across the pointer after the physical click.
+        if self.split_transition.is_some() {
+            return Ok(true);
+        }
         if self.scroll_pending || self.renderer.composition_pending() {
             self.paint()?;
         }
@@ -681,7 +749,8 @@ impl Host {
             if self.exit || !self.prepare_webview_hit_geometry()? {
                 return Ok(true);
             }
-        } else if (self.scroll_pending || self.renderer.composition_pending())
+        } else if self.split_transition.is_none()
+            && (self.scroll_pending || self.renderer.composition_pending())
             && self.webview_capture.is_none()
         {
             return Ok(false);
@@ -693,6 +762,17 @@ impl Host {
             }
             return Ok(false);
         };
+        // A failed present can leave the previous frame visible while its
+        // controller has already been hidden. Consume this hit without
+        // synthesizing a press in the controller or the pane underneath.
+        if self
+            .webview_for(&target)
+            .and_then(WebView::placement)
+            .is_none()
+        {
+            self.clear_webview_pointer(&target);
+            return Ok(true);
+        }
         if pressed
             && inside
             && target != WebViewTarget::Configured
@@ -808,6 +888,7 @@ impl Host {
     }
 
     pub(super) fn forget_webview(&mut self, target: &WebViewTarget) {
+        self.presented_webviews.retain(|(id, _)| id != target);
         self.clear_webview_focus(target);
         self.clear_webview_pointer(target);
         self.webview_order.retain(|current| current != target);
@@ -871,14 +952,11 @@ fn pointer_in_viewport(placement: Placement, point: POINT) -> (POINT, bool) {
 fn placement(
     (column, row): (i32, i32),
     size: CellSize,
-    pane: PaneRect,
     cell_size: (u32, u32),
-    body: GridPlacement,
+    grid: GridPlacement,
+    [pane_left, pane_top, pane_width, pane_height]: [u32; 4],
     displacement: u32,
 ) -> Option<Placement> {
-    let grid = body.at_cell((pane.x, pane.y), cell_size);
-    let [pane_left, pane_top, pane_width, pane_height] =
-        grid.clip_grid((pane.w, pane.h), cell_size)?;
     let pane_right = i64::from(pane_left) + i64::from(pane_width);
     let pane_bottom = i64::from(pane_top) + i64::from(pane_height);
     let (left, top) = grid.cell_pixel((column, row), cell_size);
@@ -909,219 +987,4 @@ fn placement(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn body(viewport: (u32, u32)) -> GridPlacement {
-        GridPlacement {
-            origin: (0, 1),
-            viewport,
-        }
-    }
-
-    #[test]
-    fn clipped_pane_grid_has_positive_area_in_window_coordinates() {
-        let clip = |origin| {
-            GridPlacement {
-                origin,
-                viewport: (7, 5),
-            }
-            .clip_grid((3, 2), (2, 2))
-        };
-        assert_eq!(clip((-6, 0)), None);
-        assert_eq!(clip((0, -4)), None);
-        assert_eq!(clip((7, 0)), None);
-        assert_eq!(clip((0, 5)), None);
-        assert_eq!(clip((-5, -3)), Some([0, 0, 1, 1]));
-        assert_eq!(clip((6, 4)), Some([6, 4, 1, 1]));
-        assert_eq!(clip((2, 2)), Some([2, 2, 5, 3]));
-    }
-
-    #[test]
-    fn hit_test_matches_visible_pixels_for_small_grids() {
-        // A pixel belongs to the view exactly when the window, pane, and
-        // unclipped WebView all contain it. Enumerate pixels independently
-        // of the production clip rectangle, including each exclusive edge.
-        let pane = PaneRect {
-            x: 1,
-            y: 1,
-            w: 3,
-            h: 2,
-        };
-        let size = CellSize { cols: 2, rows: 2 };
-        for (cw, ch) in [(1, 1), (2, 3), (3, 2)] {
-            for origin in [(-3, -2), (0, 0), (2, 1)] {
-                let body = GridPlacement {
-                    origin,
-                    viewport: (10, 9),
-                };
-                let px = origin.0 + cw;
-                let py = origin.1 + ch;
-                for (col, row) in [(-2, -1), (-1, 0), (0, 0), (2, 1), (3, 2)] {
-                    for offset in 0..ch {
-                        let left = px + col * cw;
-                        let top = py + row * ch + offset;
-                        let view = placement(
-                            (col, row),
-                            size,
-                            pane,
-                            (cw as u32, ch as u32),
-                            body,
-                            offset as u32,
-                        );
-                        let mut visible = false;
-                        for y in -1..=9 {
-                            for x in -1..=10 {
-                                let expected = (0..10).contains(&x)
-                                    && (0..9).contains(&y)
-                                    && (px..px + 3 * cw).contains(&x)
-                                    && (py..py + 2 * ch).contains(&y)
-                                    && (left..left + 2 * cw).contains(&x)
-                                    && (top..top + 2 * ch).contains(&y);
-                                visible |= expected;
-                                let hit = view.and_then(|v| {
-                                    let (local, inside) = pointer_in_viewport(v, POINT { x, y });
-                                    inside.then_some((local.x, local.y))
-                                });
-                                assert_eq!(
-                                    hit,
-                                    expected.then_some((x - left, y - top)),
-                                    "point=({x},{y}) grid={origin:?} anchor=({col},{row}) offset={offset}"
-                                );
-                            }
-                        }
-                        assert_eq!(view.is_some(), visible);
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn pixel_displacement_reveals_a_clipped_view_without_resizing_it() {
-        let pane = PaneRect {
-            x: 2,
-            y: 3,
-            w: 12,
-            h: 6,
-        };
-        let size = CellSize { cols: 4, rows: 1 };
-        let metrics = (10, 20);
-        let body = body((180, 220));
-        assert!(placement((1, -1), size, pane, metrics, body, 0).is_none());
-        let shown = placement((1, -1), size, pane, metrics, body, 7).unwrap();
-        assert_eq!((shown.bounds.top, shown.bounds.bottom), (48, 68));
-        assert_eq!((shown.clip.top, shown.clip.bottom), (13, 20));
-        let (local, hit) = pointer_in_viewport(shown, POINT { x: 31, y: 67 });
-        assert_eq!((local.x, local.y, hit), (1, 19, true));
-        assert!(!pointer_in_viewport(shown, POINT { x: 31, y: 68 }).1);
-        let grid = body.at_cell((pane.x, pane.y), metrics);
-        let row = |y| {
-            let (_, y) = grid.local_pixel((31, y));
-            super::super::pointer::shifted_row(y, metrics.1, 7)
-        };
-        assert_eq!(row(61), -1);
-        assert_eq!(row(67), -1);
-        assert_eq!(row(68), 0);
-    }
-
-    #[test]
-    fn webview_wheel_preserves_both_axes_and_partial_notches() {
-        assert_eq!(
-            wheel_deltas(MouseScrollDelta::LineDelta(0.25, -0.5)),
-            (-30, -60)
-        );
-        let pixels = winit::dpi::PhysicalPosition::new(-7., 12.);
-        assert_eq!(wheel_deltas(MouseScrollDelta::PixelDelta(pixels)), (7, 12));
-    }
-
-    #[test]
-    fn clip_respects_pane_and_body_without_resizing_the_viewport() {
-        let size = CellSize { cols: 8, rows: 5 };
-        let pane = PaneRect {
-            x: 4,
-            y: 2,
-            w: 8,
-            h: 5,
-        };
-        let clipped = placement((6, 2), size, pane, (10, 20), body((185, 125)), 0).unwrap();
-        assert_eq!(
-            clipped.bounds,
-            RECT {
-                left: 100,
-                top: 81,
-                right: 180,
-                bottom: 181
-            }
-        );
-        assert_eq!(
-            clipped.clip,
-            RECT {
-                left: 0,
-                top: 0,
-                right: 20,
-                bottom: 44
-            }
-        );
-
-        let wider = PaneRect {
-            w: 14,
-            h: 7,
-            ..pane
-        };
-        let restored = placement((6, 2), size, wider, (10, 20), body((200, 200)), 0).unwrap();
-        assert_eq!(restored.bounds, clipped.bounds);
-        assert_eq!(
-            restored.clip,
-            RECT {
-                left: 0,
-                top: 0,
-                right: 80,
-                bottom: 100
-            }
-        );
-        assert!(placement((6, 2), size, pane, (10, 20), body((99, 125)), 0).is_none());
-        let (inside_point, inside) = pointer_in_viewport(clipped, POINT { x: 119, y: 124 });
-        assert_eq!((inside_point.x, inside_point.y, inside), (19, 43, true));
-        assert!(!pointer_in_viewport(clipped, POINT { x: 120, y: 124 }).1);
-        assert!(!pointer_in_viewport(clipped, POINT { x: 119, y: 125 }).1);
-    }
-
-    #[test]
-    fn scrolled_anchor_keeps_its_negative_origin_and_only_routes_visible_pixels() {
-        let size = CellSize { cols: 4, rows: 4 };
-        let pane = PaneRect {
-            x: 2,
-            y: 1,
-            w: 8,
-            h: 8,
-        };
-        let placed = |row| placement((1, row), size, pane, (10, 20), body((120, 180)), 0);
-        let initial = placed(1).unwrap();
-        let clipped = placed(-2).unwrap();
-        assert_eq!(initial.bounds.top, 41);
-        assert_eq!(
-            clipped.bounds,
-            RECT {
-                left: 30,
-                top: -19,
-                right: 70,
-                bottom: 61
-            }
-        );
-        assert_eq!(
-            clipped.clip,
-            RECT {
-                left: 0,
-                top: 40,
-                right: 40,
-                bottom: 80
-            }
-        );
-        assert!(!pointer_in_viewport(clipped, POINT { x: 30, y: 20 }).1);
-        let (point, inside) = pointer_in_viewport(clipped, POINT { x: 30, y: 21 });
-        assert_eq!((point.x, point.y, inside), (0, 40, true));
-        assert!(placed(-4).is_none());
-        assert_eq!(placed(1), Some(initial));
-    }
-}
+mod tests;

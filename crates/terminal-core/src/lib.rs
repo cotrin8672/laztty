@@ -468,21 +468,8 @@ impl TerminalSession {
         })
     }
 
-    pub fn snapshot(&self) -> Frame {
-        self.frame_with_overscan(false)
-    }
-
     pub fn program_status_summary(&self) -> Option<String> {
         self.shared.screen.lock().unwrap().program_status.summary()
-    }
-
-    pub fn frame_with_overscan(&self, include_preceding: bool) -> Frame {
-        self.acknowledge_redraw();
-        self.shared
-            .screen
-            .lock()
-            .unwrap()
-            .frame_for_display(include_preceding)
     }
 
     /// Allow the next notification even when a hidden pane wasn't drawn.

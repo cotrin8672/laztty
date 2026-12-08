@@ -1,8 +1,8 @@
 use crate::{
     session_pipe,
-    session_wire::{self as wire, Command, Reply, Request, Snapshot},
+    session_wire::{self as wire, Command, Reply, Request, Snapshot, WheelScroll},
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{
     cell::Cell,
     fs::File,
@@ -12,6 +12,11 @@ use std::{
 };
 
 pub struct SessionClient(File);
+
+enum QueuedInput {
+    Command(Option<u64>, Command),
+    Scroll(u64, WheelScroll),
+}
 
 impl SessionClient {
     pub fn connect(start: bool) -> Result<Self> {
@@ -98,14 +103,15 @@ impl SessionClient {
 
     fn pump(
         &mut self,
-        commands: mpsc::Receiver<(Option<u64>, Command)>,
+        commands: mpsc::Receiver<QueuedInput>,
         mut publish: impl FnMut(Result<Snapshot>),
         mut notice: impl FnMut(String),
         mut copied: impl FnMut(String),
     ) -> Result<()> {
         let mut after = None;
+        let mut poll = Request::Poll { after };
         loop {
-            match self.request(Request::Poll { after })? {
+            match self.request(poll)? {
                 Reply::Snapshot(snapshot) => {
                     after = Some(snapshot.revision);
                     publish(Ok(snapshot));
@@ -121,15 +127,27 @@ impl SessionClient {
                         tabs: 0,
                         labels: Vec::new(),
                         panes: Vec::new(),
+                        scroll_ack: None,
                     }));
                     return Ok(());
                 }
                 _ => bail!("unexpected session snapshot response"),
             }
+            poll = Request::Poll { after };
             let deadline = Instant::now() + Duration::from_millis(16);
             while Instant::now() < deadline {
                 match commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                    Ok((layout, command)) => {
+                    Ok(QueuedInput::Scroll(layout, scroll)) => {
+                        // Advance the viewport while polling it so a step
+                        // needs only one exchange and keeps input order.
+                        poll = Request::Scroll {
+                            after,
+                            layout,
+                            scroll,
+                        };
+                        break;
+                    }
+                    Ok(QueuedInput::Command(layout, command)) => {
                         let copying = matches!(command, Command::CopyOutput { .. });
                         match self.exchange(Request::Command { layout, command })? {
                             Reply::Ok => {}
@@ -148,7 +166,7 @@ impl SessionClient {
 }
 
 pub struct WindowConnection {
-    commands: mpsc::SyncSender<(Option<u64>, Command)>,
+    commands: mpsc::SyncSender<QueuedInput>,
     latest: Arc<Mutex<Option<Result<Snapshot>>>>,
     notice: Arc<Mutex<Option<String>>>,
     copied: Arc<Mutex<Option<String>>>,
@@ -178,7 +196,19 @@ impl WindowConnection {
         } else {
             None
         };
-        match self.commands.try_send((layout, command)) {
+        self.try_send(QueuedInput::Command(layout, command))
+    }
+
+    pub fn scroll(&self, scroll: WheelScroll) -> Result<()> {
+        let layout = self
+            .displayed_layout
+            .get()
+            .context("the session layout is updating")?;
+        self.try_send(QueuedInput::Scroll(layout, scroll))
+    }
+
+    fn try_send(&self, input: QueuedInput) -> Result<()> {
+        match self.commands.try_send(input) {
             Ok(()) => Ok(()),
             Err(mpsc::TrySendError::Full(_)) => bail!("session input queue is full"),
             Err(mpsc::TrySendError::Disconnected(_)) => bail!("session disconnected"),

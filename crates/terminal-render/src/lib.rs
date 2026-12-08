@@ -5,6 +5,8 @@
 mod audit;
 mod background;
 mod composition_surface;
+mod cursor_animation;
+mod frame_render;
 mod geometry;
 mod gpu_surface;
 mod grid;
@@ -20,14 +22,17 @@ mod text;
 #[cfg(test)]
 mod trial;
 
-use background::{BackgroundStyle, WindowBackground};
+use background::WindowBackground;
+pub use cursor_animation::CursorAnimation;
+use cursor_animation::{Motion, Target};
 pub use geometry::GridPlacement;
 pub use gpu_surface::CompositionOverlay;
 use gpu_surface::GpuSurface;
 use images::ImageRenderer;
 pub use images::PaneImage;
-use laztty_core::{Cell, Cursor, Frame, ImageLayer, Rgb};
-use sugar_grid::{GridCursor, GridCursors, SugarGrid};
+use laztty_core::{Cell, Cursor, Frame, Rgb};
+use std::time::Instant;
+use sugar_grid::SugarGrid;
 use sugar_text::GlyphRasterizer;
 use windows::{
     Win32::{
@@ -63,17 +68,48 @@ pub struct ScrolledPane {
     pub frame: Frame,
 }
 
+/// A split pane (or divider) drawn at a client-pixel origin and clipped to its displayed area.
+pub struct PositionedPane {
+    pub origin: (i32, i32),
+    pub clip: [u32; 4],
+    pub active: bool,
+    pub frame: Frame,
+}
+
+pub struct PositionedBackground {
+    pub clip: [u32; 4],
+    pub color: Rgb,
+    pub active: bool,
+}
+
+pub struct PositionedDivider {
+    pub origin: (i32, i32),
+    pub clip: [u32; 4],
+    pub vertical: bool,
+    pub color: Rgb,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct SplitLayers<'a> {
+    pub panes: &'a [PositionedPane],
+    pub backgrounds: &'a [PositionedBackground],
+    pub dividers: &'a [PositionedDivider],
+}
+
 #[derive(Default)]
 struct FrameOverlays<'a> {
     inactive: &'a [(Cursor, Rgb)],
     scrolled: &'a [ScrolledPane],
     images: &'a [PaneImage],
+    cursor_position: Option<[f32; 2]>,
+    split: SplitLayers<'a>,
 }
 
 pub struct Renderer {
     body: SugarGrid,
     footer: Option<SugarGrid>,
     scrolled: Vec<SugarGrid>,
+    scrolled_before_split: Option<usize>,
     images: Option<ImageRenderer>,
     background: WindowBackground,
     surface: GpuSurface,
@@ -85,6 +121,7 @@ pub struct Renderer {
     status_line: Option<Vec<Cell>>,
     fullscreen_layout: bool,
     pane_focus: Option<PaneFocus>,
+    cursor_motion: Motion,
     #[cfg(test)]
     last_texture: Option<wgpu::Texture>,
 }
@@ -134,6 +171,7 @@ impl Renderer {
             body,
             footer: None,
             scrolled: Vec::new(),
+            scrolled_before_split: None,
             images: None,
             background: WindowBackground::default(),
             surface,
@@ -145,6 +183,7 @@ impl Renderer {
             status_line: None,
             fullscreen_layout: false,
             pane_focus: None,
+            cursor_motion: Motion::default(),
             #[cfg(test)]
             last_texture: None,
         })
@@ -299,6 +338,19 @@ impl Renderer {
         scrolled: &[ScrolledPane],
         images: &[PaneImage],
     ) -> Result<bool> {
+        self.paint_with_animated_cursor(frame, focused, inactive, scrolled, images, None)
+    }
+
+    pub fn paint_with_split(
+        &mut self,
+        frame: &Frame,
+        focused: bool,
+        inactive: &[(Cursor, Rgb)],
+        scrolled: &[ScrolledPane],
+        images: &[PaneImage],
+        split: SplitLayers<'_>,
+    ) -> Result<bool> {
+        self.reset_cursor_animation();
         self.with_device_recovery(|renderer| {
             renderer.present_frame(
                 frame,
@@ -307,9 +359,83 @@ impl Renderer {
                     inactive,
                     scrolled,
                     images,
+                    cursor_position: None,
+                    split,
                 },
             )
         })
+    }
+
+    pub fn cursor_animation_deadline(&self) -> Option<Instant> {
+        self.cursor_motion.deadline
+    }
+
+    pub fn cursor_animation_due(&mut self, now: Instant) -> bool {
+        let deadline = &mut self.cursor_motion.deadline;
+        if deadline.is_some_and(|at| at <= now) {
+            *deadline = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn reset_cursor_animation(&mut self) {
+        self.cursor_motion = Motion::default();
+    }
+
+    /// Paint the active cursor at a pixel position while the logical caret advances immediately.
+    pub fn paint_with_animated_cursor(
+        &mut self,
+        frame: &Frame,
+        focused: bool,
+        inactive: &[(Cursor, Rgb)],
+        scrolled: &[ScrolledPane],
+        images: &[PaneImage],
+        animation: Option<CursorAnimation>,
+    ) -> Result<bool> {
+        let now = Instant::now();
+        let animation = animation.filter(|_| focused);
+        let motion = animation.and_then(|animation| {
+            let pane = self
+                .pane_focus
+                .as_ref()
+                .map_or([0, 0, frame.cols, frame.rows], |focus| focus.active);
+            let target = Target::new(
+                animation,
+                frame,
+                pane,
+                self.grid_placement(),
+                self.cell_size(),
+            )?;
+            Some(
+                self.cursor_motion
+                    .sample(target, now, animation.frame_interval),
+            )
+        });
+        let cursor_position = motion.as_ref().and_then(Motion::position);
+        let presented = self.with_device_recovery(|renderer| {
+            renderer.present_frame(
+                frame,
+                focused,
+                FrameOverlays {
+                    inactive,
+                    scrolled,
+                    images,
+                    cursor_position,
+                    split: SplitLayers::default(),
+                },
+            )
+        })?;
+        if presented {
+            self.cursor_motion = motion.unwrap_or_default();
+        } else if let Some(animation) = animation.filter(|_| motion.is_some()) {
+            self.cursor_motion
+                .retry_present(now, animation.frame_interval);
+        } else {
+            self.reset_cursor_animation();
+        }
+        Ok(presented)
     }
 
     /// Release cached image textures when a pane is removed.
@@ -350,56 +476,8 @@ impl Renderer {
         );
         self.footer = None;
         self.scrolled.clear();
+        self.scrolled_before_split = None;
         Ok(())
-    }
-
-    fn present_frame(
-        &mut self,
-        frame: &Frame,
-        focused: bool,
-        overlays: FrameOverlays<'_>,
-    ) -> Result<bool> {
-        let Some(output) = self.surface.acquire()? else {
-            return Ok(false);
-        };
-        let style = self.background_style(frame);
-        let background = if self.surface.has_background()
-            && (self.surface.background_needs_paint()
-                || self.background.needs_paint(style, self.pane_focus.as_ref()))
-        {
-            let Some(output) = self.surface.acquire_background()? else {
-                return Ok(false);
-            };
-            Some(output)
-        } else {
-            None
-        };
-        let target = output.texture().create_view(&Default::default());
-        let default_bg = background
-            .as_ref()
-            .map(|output| output.texture().create_view(&Default::default()));
-        self.render_with_cursors(frame, focused, &target, default_bg.as_ref(), overlays)?;
-        self.surface.present(output, background)?;
-        if default_bg.is_some() {
-            self.background.remember(style, self.pane_focus.as_ref());
-        }
-        self.commit_composition()?;
-        Ok(true)
-    }
-
-    #[cfg(test)]
-    fn render_to(&mut self, frame: &Frame, focused: bool, view: &wgpu::TextureView) -> Result<()> {
-        self.render_with_cursors(frame, focused, view, None, FrameOverlays::default())
-    }
-
-    fn background_style(&self, frame: &Frame) -> BackgroundStyle {
-        BackgroundStyle {
-            color: frame.default_bg,
-            opacity: self.opacity,
-            placement: self.grid_placement(),
-            grid_size: (frame.cols, frame.rows),
-            cell_size: self.cell_size(),
-        }
     }
 
     pub fn grid_placement(&self) -> GridPlacement {
@@ -408,238 +486,4 @@ impl Renderer {
             origin: (0, self.content_top() as i32),
         }
     }
-
-    fn render_with_cursors(
-        &mut self,
-        frame: &Frame,
-        focused: bool,
-        view: &wgpu::TextureView,
-        default_bg: Option<&wgpu::TextureView>,
-        FrameOverlays {
-            inactive,
-            scrolled,
-            images,
-        }: FrameOverlays<'_>,
-    ) -> Result<()> {
-        let style = self.background_style(frame);
-        let layered = self.surface.has_background();
-        if !images.is_empty() {
-            self.images.get_or_insert_with(|| {
-                ImageRenderer::new(&self.surface.device, self.surface.format)
-            });
-        }
-        let images = self.images.as_mut().and_then(|renderer| {
-            renderer.prepare(&self.surface.device, &self.surface.queue, self.size, images);
-            renderer.has_draws().then_some(&*renderer)
-        });
-        let images_under_bg = images.is_some_and(ImageRenderer::draws_below_background);
-        let pane_opacity = if layered || images_under_bg {
-            0.
-        } else {
-            self.opacity
-        };
-        let cursor = frame.cursor.as_ref().map(|cursor| GridCursor {
-            cursor: *cursor,
-            foreground: frame.cursor_fg,
-            background: frame.cursor_bg,
-            border: frame.cursor_border,
-            focused,
-        });
-        self.body.prepare(
-            &mut self.glyphs,
-            &frame.cells,
-            frame.cols,
-            frame.rows,
-            style.placement,
-            GridCursors {
-                active: cursor,
-                inactive,
-                caret: frame.input_position,
-                selection: &frame.selection,
-                pane: self.pane_focus.as_ref().map(|focus| sugar_grid::GridPane {
-                    focus,
-                    opacity: pane_opacity,
-                }),
-            },
-        )?;
-        let (cw, ch) = style.cell_size;
-        let visible_panes = self
-            .pane_focus
-            .as_ref()
-            .map_or(1, |focus| focus.backgrounds.len());
-        self.scrolled.truncate(visible_panes.max(scrolled.len()));
-        while self.scrolled.len() < scrolled.len() {
-            self.scrolled.push(SugarGrid::new(
-                &self.surface.device,
-                &self.surface.queue,
-                self.surface.format,
-            ));
-        }
-        for (grid, pane) in self.scrolled.iter_mut().zip(scrolled) {
-            let frame = &pane.frame;
-            let [x, y, _, _] = pane.rect;
-            let mut placement = style.placement.at_cell((x, y), (cw, ch));
-            placement.origin.1 += pane.offset as i32 - ch as i32;
-            let focus = PaneFocus {
-                active: [
-                    0,
-                    0,
-                    u16::from(pane.active) * frame.cols,
-                    u16::from(pane.active) * frame.rows,
-                ],
-                dividers: Vec::new(),
-                backgrounds: Vec::new(),
-            };
-            grid.prepare(
-                &mut self.glyphs,
-                &frame.cells,
-                frame.cols,
-                frame.rows,
-                placement,
-                GridCursors {
-                    active: frame.cursor.map(|cursor| GridCursor {
-                        cursor,
-                        foreground: frame.cursor_fg,
-                        background: frame.cursor_bg,
-                        border: frame.cursor_border,
-                        focused: pane.active && focused,
-                    }),
-                    caret: frame.input_position,
-                    selection: &frame.selection,
-                    pane: Some(sugar_grid::GridPane {
-                        focus: &focus,
-                        opacity: 0.,
-                    }),
-                    ..GridCursors::default()
-                },
-            )?;
-        }
-        if let Some(row) = self.status_line.as_mut().filter(|row| !row.is_empty()) {
-            let footer = self.footer.get_or_insert_with(|| {
-                SugarGrid::new(
-                    &self.surface.device,
-                    &self.surface.queue,
-                    self.surface.format,
-                )
-            });
-            // Paint the status background through the final partial column.
-            let cols = self.size.0.div_ceil(cw).min(u32::from(u16::MAX)) as u16;
-            let original_len = row.len();
-            if let Some(last) = row.last().filter(|_| original_len < usize::from(cols)) {
-                let mut fill = last.clone();
-                fill.text.clear();
-                fill.underline = None;
-                fill.strikeout = false;
-                fill.wide = false;
-                fill.wide_spacer = false;
-                row.resize(usize::from(cols), fill);
-            }
-            let result = footer.prepare(
-                &mut self.glyphs,
-                row,
-                cols,
-                1,
-                GridPlacement {
-                    viewport: self.size,
-                    origin: (0, self.size.1.saturating_sub(ch) as i32),
-                },
-                GridCursors::default(),
-            );
-            row.truncate(original_len);
-            result?;
-        } else {
-            self.footer = None;
-        }
-        let mut encoder = self
-            .surface
-            .device
-            .create_command_encoder(&Default::default());
-        if let Some(view) = default_bg {
-            let mut pass = color_pass(
-                &mut encoder,
-                "terminal default background",
-                view,
-                style.clear_color(),
-            );
-            self.background
-                .draw(&mut pass, &self.surface, style, self.pane_focus.as_ref());
-        }
-        {
-            let clear = if layered {
-                wgpu::Color::TRANSPARENT
-            } else {
-                style.clear_color()
-            };
-            let mut pass = color_pass(&mut encoder, "terminal cells", view, clear);
-            let clips = scrolled.iter().map(|pane| {
-                let [x, y, cols, rows] = pane.rect;
-                style
-                    .placement
-                    .at_cell((x, y), (cw, ch))
-                    .clip_grid((cols, rows), (cw, ch))
-            });
-            if let Some(images) = images {
-                if images_under_bg {
-                    if !layered {
-                        self.background.draw(
-                            &mut pass,
-                            &self.surface,
-                            style,
-                            self.pane_focus.as_ref(),
-                        );
-                    }
-                    images.draw(&mut pass, self.size, ImageLayer::BelowBackground);
-                    self.body.draw_background_over(&mut pass, None);
-                } else {
-                    self.body.draw_background(&mut pass);
-                }
-                for (grid, clip) in self.scrolled.iter_mut().zip(clips.clone()) {
-                    if let Some(clip) = clip {
-                        grid.draw_background_over(&mut pass, Some(clip));
-                    }
-                }
-                images.draw(&mut pass, self.size, ImageLayer::BelowText);
-                self.body.draw_text(&mut pass, None);
-                for (grid, clip) in self.scrolled.iter_mut().zip(clips) {
-                    if let Some(clip) = clip {
-                        grid.draw_text(&mut pass, Some(clip));
-                    }
-                }
-                images.draw(&mut pass, self.size, ImageLayer::AboveText);
-            } else {
-                self.body.draw(&mut pass);
-                for (grid, clip) in self.scrolled.iter_mut().zip(clips) {
-                    if let Some(clip) = clip {
-                        grid.draw_scrolled(&mut pass, clip);
-                    }
-                }
-            }
-            if let Some(footer) = &mut self.footer {
-                footer.draw(&mut pass);
-            }
-        }
-        self.surface.queue.submit([encoder.finish()]);
-        Ok(())
-    }
-}
-
-fn color_pass<'a>(
-    encoder: &'a mut wgpu::CommandEncoder,
-    label: &str,
-    view: &wgpu::TextureView,
-    clear: wgpu::Color,
-) -> wgpu::RenderPass<'a> {
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(clear),
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        ..Default::default()
-    })
 }

@@ -6,10 +6,12 @@ use super::{
 use crate::{
     config::Direction,
     session_frame::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, WireFrame},
-    session_wire::{Command, Input, Launch, PaneFrame, Reply, Snapshot, TabSummary},
+    session_wire::{
+        Command, Input, Launch, PaneFrame, Reply, ScrollAck, Snapshot, TabSummary, WheelScroll,
+    },
 };
 use anyhow::{Context, Result, ensure};
-use laztty_core::{Frame, TerminalSession};
+use laztty_core::{Frame, FrameHistory, TerminalSession};
 use laztty_session::{EndOutcome, Multiplexer, PaneId, PanePlacement, TabId};
 use std::{collections::BTreeMap, sync::Mutex, time::Instant};
 
@@ -118,12 +120,20 @@ impl Session {
         Ok((reply, ended))
     }
 
-    pub fn poll(&self, id: u64, after: Option<u64>) -> Result<Reply> {
+    pub fn poll(
+        &self,
+        id: u64,
+        after: Option<u64>,
+        scroll: Option<(u64, WheelScroll)>,
+    ) -> Result<Reply> {
         let capture = {
             let mut guard = self.live.lock().unwrap();
             let Some(live) = guard.as_mut() else {
                 return Ok(Reply::Ended);
             };
+            if let Some((layout, scroll)) = scroll {
+                live.apply_scroll(id, layout, scroll)?;
+            }
             live.capture(id, after)?
         };
         match capture {
@@ -134,6 +144,28 @@ impl Session {
 }
 
 impl Live {
+    fn apply_scroll(&mut self, id: u64, layout: u64, scroll: WheelScroll) -> Result<()> {
+        let view = self.views.get_mut(&id).context("attachment has ended")?;
+        if scroll
+            .serial
+            .is_some_and(|serial| view.scroll_ack.is_some_and(|ack| ack.serial == serial))
+        {
+            return Ok(());
+        }
+        let moved = layout == self.layout_revision
+            && self.mux.tab_for_pane(scroll.pane) == Some(view.location.tab)
+            && self.mux.session(scroll.pane).is_some_and(|terminal| {
+                terminal.scroll_history_for_frame(scroll.rows, scroll.shift)
+            });
+        if let Some(serial) = scroll.serial {
+            view.scroll_ack = Some(ScrollAck { serial, moved });
+        }
+        if moved || scroll.serial.is_some() {
+            self.changed();
+        }
+        Ok(())
+    }
+
     fn apply(&mut self, id: u64, command: Command) -> Result<(Reply, bool)> {
         let location = self
             .views
@@ -151,13 +183,19 @@ impl Live {
                     self.apply_geometry(requested)?;
                 }
             }
-            Command::CopyOutput { pane, col, row } => {
+            Command::CopyOutput {
+                pane,
+                col,
+                row,
+                scroll_offset,
+                screen_revision,
+            } => {
                 ensure!(self.mux.visible_rect(pane).is_some(), "pane is not visible");
                 let output = self
                     .mux
                     .session(pane)
                     .context("pane has ended")?
-                    .command_output_at(col, i32::from(row));
+                    .command_output_from_frame(col, row, scroll_offset, screen_revision);
                 return Ok((output.map_or(Reply::Ok, Reply::CopiedOutput), false));
             }
             Command::TakeSize => {
@@ -360,23 +398,31 @@ impl Live {
                 program_status: tab.program_status,
             })
             .collect();
+        // Keep the established wire cell limit even for very large grids.
+        let mut overscan_budget =
+            MAX_FRAME_CELLS - usize::from(self.geometry.grid.0) * usize::from(self.geometry.grid.1);
         let panes: Vec<_> = self
             .mux
             .visible_in(tab)
             .into_iter()
             .map(|placement| {
-                let frame = self.mux.session(placement.id).unwrap().snapshot();
-                (placement, frame)
+                let terminal = self.mux.session(placement.id).unwrap();
+                let (frame, history) =
+                    terminal.frame_with_history(usize::from(placement.rect.w) <= overscan_budget);
+                if let Some(preceding) = &frame.preceding {
+                    overscan_budget = overscan_budget.saturating_sub(preceding.cells.len());
+                }
+                (placement, frame, history)
             })
             .collect();
-        let cells: usize = panes.iter().map(|(_, frame)| frame.cells.len()).sum();
+        let cells: usize = panes.iter().map(|(_, frame, _)| frame.cells.len()).sum();
         ensure!(
             cells <= MAX_FRAME_CELLS,
             "session snapshot exceeds the cell limit"
         );
         view.image_deadline = panes
             .iter()
-            .filter_map(|(_, frame)| frame.next_image_frame)
+            .filter_map(|(_, frame, _)| frame.next_image_frame)
             .min();
         Ok(Some(Capture {
             revision: self.revision,
@@ -387,6 +433,7 @@ impl Live {
             tabs: self.mux.tab_count(),
             labels,
             panes,
+            scroll_ack: view.scroll_ack,
         }))
     }
 }
@@ -399,33 +446,28 @@ struct Capture {
     tab: usize,
     tabs: usize,
     labels: Vec<TabSummary>,
-    panes: Vec<(PanePlacement, Frame)>,
+    panes: Vec<(PanePlacement, Frame, FrameHistory)>,
+    scroll_ack: Option<ScrollAck>,
 }
 
 impl Capture {
-    fn encode(self) -> Result<Snapshot> {
-        let panes: Vec<_> = self
-            .panes
-            .into_iter()
-            .map(|(pane, frame)| {
-                let rect = pane.rect;
-                Ok(PaneFrame {
-                    id: pane.id,
-                    rect: [rect.x, rect.y, rect.w, rect.h],
-                    frame: WireFrame::from_frame(&frame)?,
-                })
-            })
-            .collect::<Result<_>>()?;
-        let cells: usize = panes.iter().map(|pane| pane.frame.cell_count()).sum();
-        ensure!(
-            cells <= MAX_FRAME_CELLS,
-            "session snapshot exceeds the cell limit"
-        );
-        let text: usize = panes.iter().map(|pane| pane.frame.text_byte_count()).sum();
-        ensure!(
-            text <= MAX_FRAME_TEXT_BYTES,
-            "session snapshot exceeds the text limit"
-        );
+    fn encode(mut self) -> Result<Snapshot> {
+        let panes = encode_panes(&self.panes).or_else(|error| {
+            // Keep the viewport available when its optional preceding rows
+            // take a valid snapshot past the wire limits.
+            let mut trimmed = false;
+            for (_, frame, _) in &mut self.panes {
+                if frame.preceding.take().is_some() {
+                    frame.scroll_fraction = 0.;
+                    trimmed = true;
+                }
+            }
+            if trimmed {
+                encode_panes(&self.panes)
+            } else {
+                Err(error)
+            }
+        })?;
         Ok(Snapshot {
             revision: self.revision,
             layout_revision: self.layout_revision,
@@ -435,6 +477,34 @@ impl Capture {
             tabs: self.tabs,
             labels: self.labels,
             panes,
+            scroll_ack: self.scroll_ack,
         })
     }
+}
+
+fn encode_panes(panes: &[(PanePlacement, Frame, FrameHistory)]) -> Result<Vec<PaneFrame>> {
+    let panes: Vec<_> = panes
+        .iter()
+        .map(|(pane, frame, history)| {
+            let rect = pane.rect;
+            Ok(PaneFrame {
+                id: pane.id,
+                rect: [rect.x, rect.y, rect.w, rect.h],
+                frame: WireFrame::from_frame(frame)?,
+                history_rows: history.rows,
+                screen_revision: history.screen_revision,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let cells: usize = panes.iter().map(|pane| pane.frame.cell_count()).sum();
+    ensure!(
+        cells <= MAX_FRAME_CELLS,
+        "session snapshot exceeds the cell limit"
+    );
+    let text: usize = panes.iter().map(|pane| pane.frame.text_byte_count()).sum();
+    ensure!(
+        text <= MAX_FRAME_TEXT_BYTES,
+        "session snapshot exceeds the text limit"
+    );
+    Ok(panes)
 }
