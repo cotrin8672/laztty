@@ -190,7 +190,8 @@ jobs:
           fi
 
   release:
-    if: github.ref_type == 'tag' && github.event_name == 'push'
+    # Tag runs skip quality and runtime. The aggregate check handles those skips.
+    if: ${{ !cancelled() && needs.check.result == 'success' && github.ref_type == 'tag' && github.event_name == 'push' }}
     needs: check
     runs-on: ubuntu-latest
     permissions:
