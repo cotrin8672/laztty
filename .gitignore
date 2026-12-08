@@ -14,5 +14,4 @@
 /tools/check_webview_surface_windows.py
 /tools/verify_webview_evidence.py
 /tools/verify_webview_instances_evidence.py
-/tools/webview_test_artifacts.py
 /tests/fixtures/orzma-sdk/
