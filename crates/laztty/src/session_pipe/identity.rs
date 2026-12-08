@@ -1,8 +1,9 @@
 use super::{Access, Scope, build::sha256, checked};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{
     ffi::{OsString, c_void},
     fs::File,
+    io,
     mem::size_of,
     os::windows::{
         ffi::OsStringExt,
@@ -11,7 +12,7 @@ use std::{
     ptr, slice,
 };
 use windows_sys::Win32::{
-    Foundation::{HANDLE, LocalFree},
+    Foundation::{ERROR_NOT_FOUND, HANDLE, LocalFree},
     Security::{
         Authorization::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -30,7 +31,7 @@ use windows_sys::Win32::{
 #[derive(PartialEq, Eq)]
 pub(super) struct Identity {
     user: String,
-    logon: String,
+    logon: Option<String>,
     integrity: String,
 }
 
@@ -45,20 +46,15 @@ impl Identity {
             .context("open the Windows process token")?;
         let token = unsafe { OwnedHandle::from_raw_handle(token) };
         let user = token_information(&token, TokenUser)?;
-        let logon = token_information(&token, TokenLogonSid)?;
+        let logon = logon_sid(&token)?;
         let integrity = token_information(&token, TokenIntegrityLevel)?;
 
         // GetTokenInformation wrote these structures and their SID storage
         // into separate aligned allocations, kept alive through sid_string.
         unsafe {
-            let groups = &*logon.as_ptr().cast::<TOKEN_GROUPS>();
-            ensure!(
-                groups.GroupCount == 1,
-                "the process has no unambiguous Windows logon SID"
-            );
             Ok(Self {
                 user: sid_string((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid)?,
-                logon: sid_string(groups.Groups[0].Sid)?,
+                logon,
                 integrity: sid_string(
                     (*integrity.as_ptr().cast::<TOKEN_MANDATORY_LABEL>())
                         .Label
@@ -71,8 +67,7 @@ impl Identity {
     pub(super) fn check_peer(&self, pid: u32, scope: Scope, build: &str) -> Result<Access> {
         let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if process.is_null() {
-            return Err(std::io::Error::last_os_error())
-                .context("open the session pipe peer process");
+            return Err(io::Error::last_os_error()).context("open the session pipe peer process");
         }
         let process = unsafe { OwnedHandle::from_raw_handle(process) };
         let peer = Self::from_process(process.as_raw_handle())?;
@@ -93,7 +88,7 @@ impl Identity {
             self.user == peer.user && self.integrity == peer.integrity,
             "the session pipe peer has a different Windows user or integrity level"
         );
-        if self.logon == peer.logon {
+        if self.logon.is_some() && self.logon == peer.logon {
             Ok(Access::Owner)
         } else {
             ensure!(
@@ -106,14 +101,25 @@ impl Identity {
 
     pub(super) fn pipe_scope(&self, scope: Scope) -> Result<String> {
         let fields = match scope {
-            Scope::Logon => format!("{}\0{}\0{}", self.user, self.logon, self.integrity),
+            Scope::Logon => format!(
+                "{}\0{}\0{}",
+                self.user,
+                self.require_logon()?,
+                self.integrity
+            ),
             Scope::SshShare => format!("{}\0{}", self.user, self.integrity),
         };
         sha256(fields.as_bytes())
     }
 
+    fn require_logon(&self) -> Result<&str> {
+        self.logon
+            .as_deref()
+            .context("the process has no Windows logon SID")
+    }
+
     pub(super) fn security(&self, scope: Scope) -> Result<PipeSecurity> {
-        let mut sddl = format!("D:P(A;;GA;;;{})", self.logon);
+        let mut sddl = format!("D:P(A;;GA;;;{})", self.require_logon()?);
         if scope == Scope::SshShare {
             use windows_sys::Win32::Storage::FileSystem::{
                 FILE_READ_DATA, FILE_WRITE_DATA, SYNCHRONIZE,
@@ -139,6 +145,29 @@ impl Identity {
     }
 }
 
+fn logon_sid(token: &OwnedHandle) -> Result<Option<String>> {
+    let buffer = match token_information(token, TokenLogonSid) {
+        Ok(groups) => groups,
+        // Tokens from network logons can omit this group.
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|error| error.raw_os_error() == Some(ERROR_NOT_FOUND as i32)) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    // GroupCount is the leading DWORD. Only read the first SID when the
+    // kernel reports an entry in the variable-length TOKEN_GROUPS buffer.
+    let groups = buffer.as_ptr().cast::<TOKEN_GROUPS>();
+    match unsafe { (&raw const (*groups).GroupCount).read() } {
+        0 => Ok(None),
+        1 => unsafe { sid_string((*groups).Groups[0].Sid).map(Some) },
+        _ => bail!("the process has multiple Windows logon SIDs"),
+    }
+}
+
 fn image_path(process: &OwnedHandle) -> Result<OsString> {
     // Win32 extended-length paths have a maximum of 32,767 UTF-16 code units.
     let mut path = vec![0; 32_768];
@@ -161,10 +190,10 @@ fn token_information(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Res
             &mut length,
         );
     }
-    ensure!(
-        length != 0,
-        "Windows token information class {class} did not report a buffer size"
-    );
+    if length == 0 {
+        return Err(io::Error::last_os_error())
+            .with_context(|| format!("query Windows token information class {class}"));
+    }
     let mut buffer = vec![0usize; (length as usize).div_ceil(size_of::<usize>())];
     checked(unsafe {
         GetTokenInformation(
@@ -221,7 +250,7 @@ mod tests {
     fn token(user: &str, logon: &str, integrity: &str) -> Identity {
         Identity {
             user: user.into(),
-            logon: logon.into(),
+            logon: Some(logon.into()),
             integrity: integrity.into(),
         }
     }
@@ -257,5 +286,18 @@ mod tests {
                 foreign.pipe_scope(Scope::SshShare).unwrap()
             );
         }
+
+        let mut network_token = token("user", "unused", "medium");
+        network_token.logon = None;
+        assert_eq!(
+            desktop.access_to(&network_token, Scope::SshShare).unwrap(),
+            Access::Guest
+        );
+        assert_eq!(
+            desktop.pipe_scope(Scope::SshShare).unwrap(),
+            network_token.pipe_scope(Scope::SshShare).unwrap()
+        );
+        assert!(network_token.pipe_scope(Scope::Logon).is_err());
+        assert!(network_token.security(Scope::SshShare).is_err());
     }
 }
