@@ -191,9 +191,10 @@ fn configured_style_remains_on_reattach_and_applies_to_added_panes() {
 fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
     let harness = Harness::new();
     let mut launch = fixture();
+    // The prompt follows every log newline and emits no newline of its own.
     launch.argv[3] = concat!(
         "0..39 | ForEach-Object { [Console]::WriteLine(('row-{0:00}' -f $_)) }; ",
-        "[Console]::WriteLine('WHEEL-READY'); [void][Console]::ReadLine()"
+        "[Console]::Write('WHEEL-READY>'); [void][Console]::ReadLine()"
     )
     .into();
     let mut view = None;
@@ -208,7 +209,7 @@ fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
         let ids = (snapshot.active, snapshot.layout_revision, snapshot.revision);
         screen(snapshot)
             .iter()
-            .any(|line| line == "WHEEL-READY")
+            .any(|line| line == "WHEEL-READY>")
             .then_some(ids)
     });
     let mut step = |after, layout, serial, rows, moved| {

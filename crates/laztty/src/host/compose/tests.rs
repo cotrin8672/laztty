@@ -176,3 +176,127 @@ fn nested_dividers_join_and_wide_cells_do_not_bleed_between_panes() {
     assert!(grid.cells[2].text.is_empty() && !grid.cells[2].wide);
     assert_eq!(grid.cells[4].text, "C");
 }
+
+#[test]
+fn split_clips_composed_history_layers_and_hides_the_new_caret_until_visible() {
+    use crate::host::split_motion::SplitAnimation;
+    use laztty_core::{Image, ImageLayer, ImagePlacement, PrecedingRow, WebviewPlacement};
+    use std::sync::Arc;
+
+    let body = GridPlacement {
+        origin: (0, 4),
+        viewport: (93, 52),
+    };
+    let cell_size = (9, 16);
+    let before = [pane(1, 0, 0, 10, 3)];
+    let new = pane(2, 0, 0, 4, 3);
+    let source = pane(1, 5, 0, 5, 3);
+    let source_bg = Rgb {
+        r: 14,
+        g: 29,
+        b: 42,
+    };
+    let mut retained = frame(10, 3, "S");
+    retained.default_bg = source_bg;
+    retained.preceding = Some(PrecedingRow {
+        cells: frame(10, 1, "P").cells,
+        selection: std::iter::once(0..=0).collect(),
+    });
+    retained.selection.push(1..=1);
+    retained.scroll_fraction = 5. / 16.;
+    retained.webviews.push(WebviewPlacement {
+        id: "history-view".into(),
+        col: 2,
+        row: -1,
+        cols: 3,
+        rows: 2,
+    });
+    retained.images.push(ImagePlacement {
+        image: Image {
+            id: 7,
+            generation: 1,
+            width: 1,
+            height: 1,
+            rgba: Arc::from([255, 0, 0, 255]),
+        },
+        layer: ImageLayer::AboveText,
+        z: 0,
+        col: 1,
+        row: 1,
+        offset: [2, 3],
+        size: [8, 9],
+        source: [0, 0, 1, 1],
+    });
+    let split = SplitAnimation::new(&before, &[new, source], body, cell_size, None, |id| {
+        assert_eq!(id, source.id);
+        Some(retained)
+    })
+    .unwrap();
+
+    let compose = |progress| {
+        let motion = split.sample(progress);
+        let mut surface_rows = Vec::new();
+        let composed = compose_viewport(
+            Viewport {
+                body,
+                cell_size,
+                grid: (10, 3),
+                active: new.id,
+                split_color: None,
+            },
+            vec![
+                (new, frame(4, 3, "N")),
+                (source, motion.source_frame(source.id).unwrap().clone()),
+            ],
+            Some(&motion),
+            |_| true,
+            |id, frame, offset| {
+                if let Some(anchor) = frame.webviews.first() {
+                    surface_rows.push((id, anchor.row, offset));
+                }
+            },
+        );
+        (composed, surface_rows)
+    };
+
+    let (initial, _) = compose(0.);
+    assert_eq!(initial.split.layers().panes.len(), 1);
+    assert_eq!(initial.split.layers().panes[0].clip, [0, 4, 90, 48]);
+    assert!(initial.split.layers().dividers.is_empty());
+    assert!(initial.split.active.is_none());
+    assert!(initial.frame.input_position.is_none());
+
+    let (midway, surface_rows) = compose(0.5);
+    let layers = midway.split.layers();
+    let active = &layers.panes[midway.split.active.unwrap()];
+    assert_eq!(active.clip, [0, 4, 18, 48]);
+    assert_eq!(active.frame.cells[0].text, "N");
+    assert_eq!(active.frame.input_position, Some((1, 0)));
+
+    let old = layers.panes.iter().find(|pane| !pane.active).unwrap();
+    assert_eq!(old.clip, [23, 4, 67, 48]);
+    assert_eq!(old.origin, (23, -7));
+    assert_eq!(old.frame.cells[0].text, "P");
+    assert_eq!(old.frame.cells[10].text, "S");
+    assert_eq!(old.frame.selection, [0..=0, 11..=11]);
+    assert_eq!(
+        old.frame.cursor.map(|cursor| (cursor.col, cursor.row)),
+        Some((1, 1))
+    );
+
+    assert_eq!(layers.dividers[0].clip, [18, 4, 5, 48]);
+    let background = layers
+        .backgrounds
+        .iter()
+        .find(|bg| bg.clip == old.clip)
+        .unwrap();
+    assert_eq!(background.color, source_bg);
+    assert!(!background.active);
+    let image = &midway.images.placements[0];
+    assert_eq!(image.clip, old.clip);
+    assert_eq!(image.origin, (34, 28));
+    assert_eq!(surface_rows, [(source.id, -1, 5)]);
+    assert!(midway.scrolled.is_empty());
+    assert!(midway.frame.cursor.is_none());
+    assert!(midway.frame.cells.iter().all(|cell| cell.text.is_empty()));
+}
