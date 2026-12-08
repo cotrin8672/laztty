@@ -49,6 +49,8 @@ jobs:
     needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -59,6 +61,9 @@ jobs:
       - name: Model the session server wake
         if: github.event_name != 'pull_request'
         run: cargo +stable test --locked -p laztty --test output_wake_loom
+      - name: Replay the registered-pane APC corpus
+        if: github.event_name != 'pull_request'
+        run: cargo +stable test --locked --manifest-path fuzz/Cargo.toml --features apc-stream --test corpus replays_apc_stream_corpus
       - name: Prepare cargo-fuzz
         if: github.event_name != 'pull_request'
         run: |
@@ -66,20 +71,32 @@ jobs:
           cargo "+$RUNTIME_NIGHTLY" install cargo-fuzz --locked --version 0.13.2
           cargo "+$RUNTIME_NIGHTLY" fetch --locked --manifest-path fuzz/Cargo.toml
       - name: Generate bounded geometry cases
-        id: fuzz
+        id: grid_fuzz
         if: github.event_name != 'pull_request'
         shell: bash
         run: |
           corpus=$(mktemp -d)
           cp fuzz/corpus/grid_placement/* "$corpus/"
-          CARGO_NET_OFFLINE=true cargo "+$RUNTIME_NIGHTLY" fuzz run --features fuzzing grid_placement "$corpus" -- -runs=10000 -max_len=20 -seed=1 2>&1 | tee "$RUNNER_TEMP/grid-placement-fuzz.log"
+          CARGO_NET_OFFLINE=true cargo "+$RUNTIME_NIGHTLY" fuzz run --features fuzzing grid_placement "$corpus" -- \
+            -runs=10000 -max_len=20 -seed=1 -max_total_time=30 2>&1 | tee "$RUNNER_TEMP/grid-placement-fuzz.log"
+      - name: Vary chunk boundaries for valid registered-pane APC operations
+        id: apc_fuzz
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          corpus=$(mktemp -d)
+          cp fuzz/corpus/apc_stream/* "$corpus/"
+          CARGO_NET_OFFLINE=true cargo "+$RUNTIME_NIGHTLY" fuzz run --features fuzzing,apc-stream apc_stream "$corpus" -- \
+            -runs=2000 -max_len=32 -seed=1 -max_total_time=30 -timeout=10 2>&1 | tee "$RUNNER_TEMP/apc-stream-fuzz.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure() && steps.fuzz.outcome == 'failure'
+        if: failure() && (steps.grid_fuzz.outcome == 'failure' || steps.apc_fuzz.outcome == 'failure')
         with:
-          name: grid-placement-fuzz-failure
+          name: fuzz-failure
           path: |
             fuzz/artifacts/grid_placement/
+            fuzz/artifacts/apc_stream/
             ${{ runner.temp }}/grid-placement-fuzz.log
+            ${{ runner.temp }}/apc-stream-fuzz.log
           retention-days: 7
 
   ghostty-abi:

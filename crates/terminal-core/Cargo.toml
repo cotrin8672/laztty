@@ -4,6 +4,9 @@ version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 
+[features]
+apc-fuzzing = []
+
 [dependencies]
 anyhow = "1"
 base64 = "0.23"

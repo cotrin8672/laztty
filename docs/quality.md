@@ -16,6 +16,7 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 | VT セル・カーソル | `cargo test --locked -p laztty-core --lib common_vt_recordings` | 共通 VT の文字とカーソルが保存した期待値に一致する。fixture を変えたら独立エミュレータでも `uv run tools/check_vt_reference.py` を実行する |
 | 通知の集約・再通知 | `cargo test --locked -p laztty --test output_wake_loom` | 子の終了と drain が競合しても、今回または次回の通知で終了を観測できる |
 | クリップ矩形 | `cargo test --locked --manifest-path fuzz/Cargo.toml --test corpus` | 保存した入力を製品の座標計算へ通し、矩形の内外・変換の性質を検算する |
+| APC の操作列 | `cargo test --locked --manifest-path fuzz/Cargo.toml --target-dir target --features apc-stream --test corpus replays_apc_stream_corpus` | 保存した操作列を一括入力と分割入力で再生し、セル、配置、カーソル、返信を照合する。作業中の Cargo 出力を再利用できる |
 
 生成テストが失敗したら縮小後の入力と seed を記録し、重要な反例は小さい固定テストや corpus としてコミットする。VT の比較範囲は同じ端末サイズでの上書き・折り返し・スクロール領域の可視文字とカーソル。Orzma の配置や、エンジン固有の履歴長には laztty の仕様上の期待値を使う。
 
@@ -32,10 +33,13 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 ```powershell
 gh workflow run windows.yml --ref dev -f suite=windows
 gh workflow run windows.yml --ref dev -f suite=quality
+gh workflow run windows.yml --ref dev -f suite=quality -f quality_check=mutation
+gh workflow run windows.yml --ref dev -f suite=quality -f quality_check=host-coverage
 gh workflow run windows.yml --ref dev -f suite=runtime
 ```
 
 - [Rust quality](../.github/workflows/quality.yml) は mutation の対象・結果、Rust のカバレッジ、Windows 依存グラフの advisory・ライセンス・取得元、Rust 側コールバックの Miri 検査を扱う。カバレッジで到達していない場所を調べ、到達済みの条件で誤答を見逃す場合は変異と期待値を調べる。
+- 対象を変更する PR は関係する短い変異検査を実行する。手動・週次の mutation は関数ごとの全候補を調べる。ローカルでは `uv run tools/check_quality_mutants.py scroll --mode sample` または Windows の `geometry` を使える（`cargo-mutants 27.1.0` が必要）。`--in-place` は CI の使い捨てチェックアウト用。サンプルで狙った変異が生き残ったら失敗、広域探索で見つけた生き残りは差分とログを確認する。
 - [Runtime quality](../.github/workflows/runtime-quality.yml) は Loom、固定 corpus と時間・回数を制限した fuzz 探索、固定版 Ghostty の C ヘッダーとの ABI 照合、Rust 側を計装した ASan を扱う。ネイティブ版の実呼び出し・描画・ConPTY に関わる変更には Windows 検証も実行する。Miri が通った範囲は、そのテストで実行された Rust コードに限る。
 - GitHub の `schedule` は workflow 定義が既定ブランチの `main` に入った時点で有効になる。調べた対象は実行の SHA と成果物で確認する。
 

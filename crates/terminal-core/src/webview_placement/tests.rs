@@ -1,11 +1,8 @@
+use super::stream_observation::{COLS, INSTANCE, OTHER, Observation, observe};
 use super::*;
-use crate::{Screen, Size, control_strings::ControlStrings};
 use proptest::prelude::*;
 use std::collections::BTreeSet;
 
-const INSTANCE: &str = "0123456789abcdef0123456789abcdef";
-const OTHER: &str = "fedcba9876543210fedcba9876543210";
-const COLS: u16 = 12;
 const PREFIX: &str = "前e\u{301}\x1b[3;5H";
 const SUFFIX: &str = "\x1b[4;1H後e\u{301}end\x1b[6n";
 
@@ -51,15 +48,6 @@ fn orzma_apc_conformance() {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Observation {
-    cells: Vec<String>,
-    cursor: Option<(u16, u16)>,
-    placements: Vec<WebviewPlacement>,
-    changes: Vec<WebviewChange>,
-    replies: Vec<Vec<u8>>,
-}
-
 fn placement(id: &str, col: u16, row: i32, cols: u16, rows: u16) -> WebviewPlacement {
     WebviewPlacement {
         id: id.to_owned(),
@@ -67,35 +55,6 @@ fn placement(id: &str, col: u16, row: i32, cols: u16, rows: u16) -> WebviewPlace
         row,
         cols,
         rows,
-    }
-}
-
-fn observe(output: &[u8], cuts: impl IntoIterator<Item = usize>) -> Observation {
-    let mut screen = Screen::new(Size::new(COLS, 6).unwrap()).unwrap();
-    // An existing placement makes each type of unmount observable.
-    for (instance, col) in [(INSTANCE, 0), (OTHER, 2)] {
-        let id = InlineTicket::parse(instance.as_bytes()).unwrap();
-        assert!(screen.ghostty.register(id));
-        screen
-            .ghostty
-            .mount(id, col, 0, Extent::new(2, 1).unwrap())
-            .unwrap();
-    }
-    screen.ghostty.take_changes();
-
-    let mut controls = ControlStrings::default();
-    let mut start = 0;
-    for end in cuts.into_iter().chain([output.len()]) {
-        controls.advance(&mut screen, &output[start..end]);
-        start = end;
-    }
-    let frame = screen.frame();
-    Observation {
-        cells: frame.cells.into_iter().map(|cell| cell.text).collect(),
-        cursor: frame.input_position,
-        placements: frame.webviews,
-        changes: screen.ghostty.take_changes(),
-        replies: screen.take_replies(),
     }
 }
 
@@ -157,7 +116,12 @@ proptest! {
             }
             let whole = observe(bytes, []);
             prop_assert_eq!(&whole, &expected_output, "APC {:?}", payload);
-            let cuts: BTreeSet<_> = offsets.iter().map(|at| at % (bytes.len() - 1) + 1).collect();
+            let terminator_slash = bytes.len() - SUFFIX.len() - 1;
+            let cuts: BTreeSet<_> = offsets
+                .iter()
+                .map(|at| at % (bytes.len() - 1) + 1)
+                .chain([1, terminator_slash])
+                .collect();
             prop_assert_eq!(observe(bytes, cuts.iter().copied()), whole, "APC {:?}, splits {:?}", payload, cuts);
         }
     }

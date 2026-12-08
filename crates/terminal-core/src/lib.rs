@@ -32,6 +32,9 @@ pub use input::{
 };
 pub use kitty_drop::{KittyDropPosition, KittyDropStatus};
 pub use selection::SelectionKind;
+#[cfg(feature = "apc-fuzzing")]
+#[doc(hidden)]
+pub use webview_placement::check_apc_stream;
 pub use webview_placement::{WebviewChange, WebviewPlacement, WebviewState};
 
 use anyhow::{Context, Result, anyhow, ensure};

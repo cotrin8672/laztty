@@ -182,5 +182,12 @@ impl TerminalSession {
     }
 }
 
+#[cfg(feature = "apc-fuzzing")]
+mod apc_fuzz;
+#[cfg(any(test, feature = "apc-fuzzing"))]
+mod stream_observation;
+#[cfg(feature = "apc-fuzzing")]
+pub use apc_fuzz::check_apc_stream;
+
 #[cfg(test)]
 mod tests;

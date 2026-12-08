@@ -48,8 +48,8 @@ struct ModelTab {
     focused: PaneId,
 }
 
-/// Keep only ownership and traversal order. Geometry is checked against
-/// screen bounds and neighboring rectangles without running a second layout engine.
+/// Track ownership, traversal order, and focus. Check geometry against
+/// viewport bounds and neighboring rectangles.
 #[derive(Default)]
 struct Model {
     tabs: Vec<ModelTab>,
