@@ -23,7 +23,8 @@ use winit::{
 };
 
 pub(crate) struct Viewport {
-    pub client: (u32, u32),
+    pub body: GridPlacement,
+    pub cell_size: (u32, u32),
     pub grid: (u16, u16),
     pub active: PaneId,
     pub split_color: Option<Rgb>,
@@ -149,7 +150,6 @@ pub(crate) fn body_grid(renderer: &Renderer, (width, height): (u32, u32)) -> Gri
 /// Compose the same cell, image, cursor and scroll layers for every source of pane frames.
 /// Local surfaces use the same pane snapshot and scroll phase as the renderer.
 pub(crate) fn compose_viewport(
-    renderer: &Renderer,
     viewport: Viewport,
     mut frames: Vec<(PanePlacement, Frame)>,
     split: Option<&SplitFrame>,
@@ -159,8 +159,7 @@ pub(crate) fn compose_viewport(
     let mut images = ComposedImages::default();
     let mut scrolled = Vec::new();
     let mut split_paint = SplitPaint::default();
-    let cell_size = renderer.cell_size();
-    let body = body_grid(renderer, viewport.client);
+    let cell_size = viewport.cell_size;
     for (placement, frame) in &mut frames {
         let pane_images = std::mem::take(&mut frame.images);
         let deadline = frame.next_image_frame.take();
@@ -176,8 +175,8 @@ pub(crate) fn compose_viewport(
         let offset = scrolling.as_ref().map_or(0, |pane| pane.offset);
         place_surfaces(placement.id, frame, offset);
         let moving = split.and_then(|split| split.pane(placement.id));
-        let geometry =
-            moving.unwrap_or_else(|| PanePixels::for_placement(body, placement.rect, cell_size));
+        let geometry = moving
+            .unwrap_or_else(|| PanePixels::for_placement(viewport.body, placement.rect, cell_size));
         images.append_pane(
             geometry,
             cell_size,
@@ -266,9 +265,9 @@ impl Host {
             .collect();
         let mut webview_cells = Vec::new();
         let composed = compose_viewport(
-            &self.renderer,
             Viewport {
-                client: (self.size.0, self.size.1),
+                body: self.body_grid((self.size.0, self.size.1)),
+                cell_size: self.renderer.cell_size(),
                 grid: self.grid_cells,
                 active: active_id,
                 split_color: self.options.palette.split,
