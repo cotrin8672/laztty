@@ -374,6 +374,10 @@ impl Host {
             && (!self.copy_mode || !self.wheel_moves_pane(active_id))
             && self.split_transition.is_none();
         let frame_interval = self.frame_interval();
+        let leader = self.focused
+            && self.options.palette.compose_cursor.is_some()
+            && self.shortcuts.borrow().leader_is_active(Instant::now())
+            && !self.webview_focused();
         let presented = composed.paint(
             &mut self.renderer,
             &self.window,
@@ -384,7 +388,7 @@ impl Host {
                 pin_copy_cursor: edge.is_some(),
                 frame_interval,
                 focused: self.focused,
-                composing: self.keyboard.composing,
+                composing: self.keyboard.composing || leader,
                 blink_rate: self.options.blink_rate,
                 compose_color: self.options.palette.compose_cursor,
             },

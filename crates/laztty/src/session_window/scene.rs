@@ -264,6 +264,9 @@ impl AttachedWindow {
                 &scene.labels,
             );
         }
+        let leader = self.focused
+            && self.options.palette.compose_cursor.is_some()
+            && self.shortcut.leader_is_active(std::time::Instant::now());
         let presented = composite.paint(
             &mut self.renderer,
             &self.window,
@@ -274,7 +277,7 @@ impl AttachedWindow {
                 pin_copy_cursor: false,
                 frame_interval: self.frame_interval,
                 focused: self.focused,
-                composing: self.keys.preedit.is_some(),
+                composing: self.keys.preedit.is_some() || leader,
                 blink_rate: self.options.blink_rate,
                 compose_color: self.options.palette.compose_cursor,
             },

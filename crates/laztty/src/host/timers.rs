@@ -12,6 +12,7 @@ impl Host {
             self.image_deadline,
             self.drag_deadline,
             self.blink.next_deadline(),
+            self.shortcuts.borrow().leader_deadline,
             self.wheel_deadline(),
             self.renderer.cursor_animation_deadline(),
             self.split_transition
@@ -45,7 +46,15 @@ impl Host {
             .as_mut()
             .is_some_and(|motion| take_due(&mut motion.deadline, now));
         let blink_changed = self.blink.tick(now);
-        if search_due || image_due || wheel_due || blink_changed || cursor_due || split_due {
+        let leader_expired = self.shortcuts.borrow_mut().expire_leader(now);
+        if search_due
+            || image_due
+            || wheel_due
+            || blink_changed
+            || cursor_due
+            || split_due
+            || leader_expired
+        {
             self.invalidate();
         }
         if take_due(&mut self.drag_deadline, now) && self.dragging && self.drag_scroll != 0 {

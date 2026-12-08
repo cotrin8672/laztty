@@ -33,6 +33,25 @@ return config
 
 `map.set(lhs, action)` は通常の割り当て、第三引数の `{ table = '名前' }` はキーテーブル内の割り当てです。`config.keys` と併用した場合は `map.set` の割り当てが優先します。修飾キーは Ctrl、Shift、Alt、Super、Hyper、Meta を区別します。英数字、F1〜F24、矢印や Enter などの名前付きキーが使えます。
 
+## Leader で分割し、Alt でペインを移動する
+
+次の設定では Ctrl+Q の後に h / j / k / l を押すと左・下・上・右に分割します。Alt と同じ文字を同時に押すと、その方向のペインへ移動します。Ctrl+Shift+T は新しいタブを開きます。
+
+```lua
+local laztty = require 'laztty'
+local config = laztty.config_builder()
+local act, map = laztty.action, laztty.keymap
+config.leader = { key = 'q', mods = 'CTRL', timeout_milliseconds = 1000 }
+config.colors = { compose_cursor = '#ffbd5e' }
+
+for key, direction in pairs({ h = 'Left', j = 'Down', k = 'Up', l = 'Right' }) do
+  map.set('<leader>' .. key, act.SplitPane { direction = direction })
+  map.set('<M-' .. key .. '>', act.ActivatePaneDirection(direction))
+end
+map.set('<C-S-t>', act.SpawnTab)
+return config
+```
+
 ## アクション
 
 全35操作に snake_case の関数と PascalCase の別名があります。引数と補完候補は [LuaLS の型定義](../types/laztty.lua) に掲載しています。

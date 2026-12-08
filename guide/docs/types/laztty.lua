@@ -9,9 +9,17 @@
 ---@field cursor_fg? string # カーソルに重なる文字
 ---@field cursor_bg? string # カーソル本体
 ---@field cursor_border? string # カーソルの輪郭
+---@field compose_cursor? string # Leader 待機中と IME 変換中のカーソル色
 ---@field pane_focus_glow? string # Acrylic のアクティブペインの光彩色 (#RRGGBB、既定は #8edbb4)
 
 ---@class laztty.Action
+
+---@class laztty.UnitAction: laztty.Action
+---@overload fun(): laztty.Action
+
+---@class (exact) laztty.PaneResize
+---@field [1] laztty.Direction
+---@field [2] integer
 
 ---@class (exact) laztty.KeyBinding
 ---@field key string
@@ -33,13 +41,13 @@
 
 ---@class (exact) laztty.Actions
 ---@field show_launcher fun(): laztty.Action
----@field ShowLauncher fun(): laztty.Action
+---@field ShowLauncher laztty.UnitAction
 ---@field spawn_tab fun(): laztty.Action
----@field SpawnTab laztty.Action|fun(): laztty.Action
+---@field SpawnTab laztty.UnitAction
 ---@field spawn_command_in_new_tab fun(command: {args: string[], cwd?: string, label?: string}): laztty.Action
 ---@field SpawnCommandInNewTab fun(command: {args: string[], cwd?: string, label?: string}): laztty.Action
 ---@field spawn_window fun(): laztty.Action
----@field SpawnWindow fun(): laztty.Action
+---@field SpawnWindow laztty.UnitAction
 ---@field spawn_command_in_new_window fun(command: {args: string[], cwd?: string, label?: string}): laztty.Action
 ---@field SpawnCommandInNewWindow fun(command: {args: string[], cwd?: string, label?: string}): laztty.Action
 ---@field search fun(source: 'CurrentSelectionOrEmptyString'): laztty.Action
@@ -47,9 +55,9 @@
 ---@field clear_scrollback fun(target: 'ScrollbackOnly'): laztty.Action
 ---@field ClearScrollback fun(target: 'ScrollbackOnly'): laztty.Action
 ---@field activate_command_palette fun(): laztty.Action
----@field ActivateCommandPalette fun(): laztty.Action
+---@field ActivateCommandPalette laztty.UnitAction
 ---@field activate_copy_mode fun(): laztty.Action
----@field ActivateCopyMode fun(): laztty.Action
+---@field ActivateCopyMode laztty.UnitAction
 ---@field copy_to fun(target: 'Clipboard'): laztty.Action
 ---@field CopyTo fun(target: 'Clipboard'): laztty.Action
 ---@field paste_from fun(target: 'Clipboard'): laztty.Action
@@ -66,8 +74,8 @@
 ---@field SplitPane fun(options: {direction: laztty.Direction}): laztty.Action
 ---@field activate_pane_direction fun(direction: laztty.Direction): laztty.Action
 ---@field ActivatePaneDirection fun(direction: laztty.Direction): laztty.Action
----@field adjust_pane_size fun(direction: laztty.Direction, cells: integer): laztty.Action
----@field AdjustPaneSize fun(direction: laztty.Direction, cells: integer): laztty.Action
+---@field adjust_pane_size (fun(direction: laztty.Direction, cells: integer): laztty.Action)|(fun(resize: laztty.PaneResize): laztty.Action)
+---@field AdjustPaneSize (fun(direction: laztty.Direction, cells: integer): laztty.Action)|(fun(resize: laztty.PaneResize): laztty.Action)
 ---@field activate_tab_relative fun(offset: integer): laztty.Action
 ---@field ActivateTabRelative fun(offset: integer): laztty.Action
 ---@field activate_tab fun(index: integer): laztty.Action
@@ -77,31 +85,31 @@
 ---@field activate_key_table fun(options: {name: string, one_shot?: boolean}): laztty.Action
 ---@field ActivateKeyTable fun(options: {name: string, one_shot?: boolean}): laztty.Action
 ---@field pop_key_table fun(): laztty.Action
----@field PopKeyTable fun(): laztty.Action
+---@field PopKeyTable laztty.UnitAction
 ---@field release_webview_focus fun(): laztty.Action
----@field ReleaseWebViewFocus fun(): laztty.Action
+---@field ReleaseWebViewFocus laztty.UnitAction
 ---@field close_current_pane fun(options: {confirm: boolean}): laztty.Action
 ---@field CloseCurrentPane fun(options: {confirm: boolean}): laztty.Action
 ---@field reload_configuration fun(): laztty.Action
----@field ReloadConfiguration laztty.Action|fun(): laztty.Action
+---@field ReloadConfiguration laztty.UnitAction
 ---@field disable_default_assignment fun(): laztty.Action
----@field DisableDefaultAssignment fun(): laztty.Action
+---@field DisableDefaultAssignment laztty.UnitAction
 ---@field minimize_window fun(): laztty.Action
----@field MinimizeWindow fun(): laztty.Action
+---@field MinimizeWindow laztty.UnitAction
 ---@field toggle_maximize_window fun(): laztty.Action
----@field ToggleMaximizeWindow fun(): laztty.Action
+---@field ToggleMaximizeWindow laztty.UnitAction
 ---@field copy_or_interrupt fun(): laztty.Action
----@field CopyOrInterrupt fun(): laztty.Action
+---@field CopyOrInterrupt laztty.UnitAction
 ---@field increase_font_size fun(): laztty.Action
----@field IncreaseFontSize fun(): laztty.Action
+---@field IncreaseFontSize laztty.UnitAction
 ---@field decrease_font_size fun(): laztty.Action
----@field DecreaseFontSize fun(): laztty.Action
+---@field DecreaseFontSize laztty.UnitAction
 ---@field reset_font_size fun(): laztty.Action
----@field ResetFontSize fun(): laztty.Action
+---@field ResetFontSize laztty.UnitAction
 ---@field toggle_full_screen fun(): laztty.Action
----@field ToggleFullScreen fun(): laztty.Action
+---@field ToggleFullScreen laztty.UnitAction
 ---@field toggle_backdrop fun(): laztty.Action
----@field ToggleBackdrop fun(): laztty.Action
+---@field ToggleBackdrop laztty.UnitAction
 
 ---@class laztty.Module
 ---@field action laztty.Actions
