@@ -545,6 +545,7 @@ mod tests {
             }),
             input_position: Some((1, 0)),
             title: text.into(),
+            user_vars: Default::default(),
             directory: None,
             scroll_offset: 0,
             scroll_fraction: 0.,

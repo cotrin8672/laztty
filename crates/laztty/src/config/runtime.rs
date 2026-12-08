@@ -27,7 +27,7 @@ pub(super) fn evaluate(
     path: &Path,
     source: &str,
     startup: bool,
-) -> Result<(String, Vec<ConfigModule>)> {
+) -> Result<(String, Vec<ConfigModule>, Option<PaneTitleFormatter>)> {
     let path = std::path::absolute(path)?;
     let directory = path.parent().context("config path has no parent")?;
     let filename = path.to_str().context("config path must be valid UTF-8")?;
@@ -78,7 +78,55 @@ pub(super) fn evaluate(
         bail!("TypeScript configuration evaluation timed out");
     }
     let modules = std::mem::take(&mut *modules.borrow_mut());
-    Ok((result?, modules))
+    let json = result?;
+    let enabled = context.with(|ctx| ctx.globals().contains_key("__lazttyFormatPaneTitle"))?;
+    let formatter = enabled.then(|| PaneTitleFormatter {
+        context,
+        clock,
+        previous: None,
+    });
+    Ok((json, modules, formatter))
+}
+
+pub struct PaneTitleFormatter {
+    context: rquickjs::Context,
+    clock: Arc<Mutex<EvaluationClock>>,
+    previous: Option<(u64, Arc<laztty_core::UserVars>, String, String)>,
+}
+
+impl PaneTitleFormatter {
+    pub fn title(&mut self, pane: u64, frame: &laztty_core::Frame) -> &str {
+        let stale = self.previous.as_ref().is_none_or(|(id, vars, title, _)| {
+            *id != pane
+                || title != &frame.title
+                || (!Arc::ptr_eq(vars, &frame.user_vars) && vars != &frame.user_vars)
+        });
+        if stale {
+            *self.clock.lock().expect("evaluation clock") = EvaluationClock {
+                deadline: Instant::now() + EVALUATION_TIME,
+                interrupted: false,
+            };
+            let formatted = self
+                .context
+                .with(|ctx| -> Result<String> {
+                    let json = serde_json::to_vec(&*frame.user_vars)?;
+                    let vars = ctx.json_parse(json)?;
+                    let callback: Function = ctx.globals().get("__lazttyFormatPaneTitle")?;
+                    callback
+                        .call((vars, frame.title.as_str(), pane.to_string()))
+                        .catch(&ctx)
+                        .map_err(|err| anyhow!("{err}"))
+                })
+                .unwrap_or_else(|_| frame.title.clone());
+            self.previous = Some((
+                pane,
+                frame.user_vars.clone(),
+                frame.title.clone(),
+                formatted,
+            ));
+        }
+        &self.previous.as_ref().unwrap().3
+    }
 }
 
 struct EvaluationClock {

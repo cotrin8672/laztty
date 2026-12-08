@@ -3,6 +3,7 @@ import type {
   Actions,
   ConfigEvent,
   ConfigHandler,
+  UserVarHandler,
   Keymap,
   Options,
 } from 'laztty';
@@ -199,14 +200,23 @@ const keymap: Keymap = {
   },
 };
 
-function on(event: ConfigEvent, handler: ConfigHandler): void {
+const userVarHandlers: UserVarHandler[] = [];
+let titleFormatter: ((vars: Readonly<Record<string, string | undefined>>, title: string) => string) | undefined;
+
+function on(event: 'user-var-changed', handler: UserVarHandler): void;
+function on(event: ConfigEvent, handler: ConfigHandler): void;
+function on(event: ConfigEvent | 'user-var-changed', handler: ConfigHandler | UserVarHandler): void {
+  if (event === 'user-var-changed' && typeof handler === 'function') {
+    userVarHandlers.push(handler as UserVarHandler);
+    return;
+  }
   if (event !== 'config-loaded' && event !== 'gui-startup') {
     throw new TypeError(`Unsupported configuration event '${event}'`);
   }
   if (typeof handler !== 'function') {
     throw new TypeError('A configuration event handler must be a function');
   }
-  handlers[event].push(handler);
+  handlers[event].push(handler as ConfigHandler);
 }
 
 function font(family: string): string {
@@ -226,6 +236,10 @@ export const laztty = Object.freeze({
   keymap: Object.freeze(keymap),
   on,
   configDir,
+  formatPaneTitle(handler: (vars: Readonly<Record<string, string | undefined>>, title: string) => string) {
+    if (typeof handler !== "function") throw new TypeError("formatPaneTitle expects a function");
+    titleFormatter = handler;
+  },
   font,
 });
 
@@ -245,6 +259,24 @@ export function finishConfig(startup: boolean): string {
   }
   if ('keys' in opt || 'key_tables' in opt) {
     throw new TypeError('Use keymap.set to assign keys and key tables');
+  }
+  if (titleFormatter || userVarHandlers.length) {
+    let previousPane = '';
+    let previous: Readonly<Record<string, string | undefined>> = Object.create(null);
+    Object.defineProperty(globalThis, '__lazttyFormatPaneTitle', {value: (
+      values: Record<string, string>, title: string, pane: string
+    ) => {
+      const vars = Object.freeze(Object.assign(Object.create(null), values)) as Readonly<Record<string, string | undefined>>;
+      const old = pane === previousPane ? previous : Object.create(null);
+      previous = vars;
+      previousPane = pane;
+      for (const [name, value] of Object.entries(values)) {
+        if (old[name] !== value) {
+          for (const handler of userVarHandlers) handler(pane, name, value, vars);
+        }
+      }
+      return titleFormatter ? titleFormatter(vars, title) : title;
+    }});
   }
   const config = { ...opt, keys, key_tables: Object.fromEntries(keyTables) };
   return JSON.stringify(config, (key, value: unknown) => {

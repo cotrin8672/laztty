@@ -21,6 +21,13 @@ pub(crate) const MAX_FRAME_TEXT_BYTES: usize = 16 << 20;
 const MAX_SELECTION_RANGES: usize = 32_767;
 const MAX_TITLE_BYTES: usize = 1 << 20;
 const MAX_WEBVIEW_PLACEMENTS: usize = 12;
+type WireUserVars = BoundedVec<
+    (
+        BoundedText<{ laztty_core::UserVars::MAX_NAME }>,
+        BoundedText<{ laztty_core::UserVars::MAX_VALUE }>,
+    ),
+    { laztty_core::UserVars::MAX_KEYS },
+>;
 type Selection = BoundedVec<[u32; 2], MAX_SELECTION_RANGES>;
 
 /// One pane's presentation state, independent of the host's native handles and clock.
@@ -36,6 +43,8 @@ pub(crate) struct WireFrame {
     cursor: Option<Cursor>,
     input_position: Option<(u16, u16)>,
     title: BoundedText<MAX_TITLE_BYTES>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user_vars: Option<WireUserVars>,
     directory: Option<BoundedText<MAX_TITLE_BYTES>>,
     scroll_offset: u32,
     scroll_fraction: f64,
@@ -94,6 +103,15 @@ impl WireFrame {
             cursor: frame.cursor,
             input_position: frame.input_position,
             title: BoundedText(frame.title.clone()),
+            user_vars: (!frame.user_vars.is_empty()).then(|| {
+                BoundedVec(
+                    frame
+                        .user_vars
+                        .iter()
+                        .map(|(k, v)| (BoundedText(k.clone()), BoundedText(v.clone())))
+                        .collect(),
+                )
+            }),
             directory: frame
                 .directory
                 .as_ref()
@@ -173,6 +191,15 @@ impl WireFrame {
             cursor: self.cursor,
             input_position: self.input_position,
             title: self.title.0,
+            user_vars: Arc::new(
+                laztty_core::UserVars::from_entries(
+                    self.user_vars
+                        .into_iter()
+                        .flat_map(|items| items.0)
+                        .map(|(k, v)| (k.0, v.0)),
+                )
+                .context("invalid pane user variables")?,
+            ),
             directory: self.directory.map(|dir| Arc::from(dir.0)),
             scroll_offset: self.scroll_offset as usize,
             scroll_fraction: self.scroll_fraction,

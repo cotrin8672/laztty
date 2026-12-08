@@ -44,7 +44,7 @@ cargo run --locked --release -- --background transparent --opacity 0.75 -- nvim 
 
 ドラッグで範囲、ダブルクリックで単語、トリプルクリックで論理行を選択します。Ctrl+C は選択があればコピーし、なければ実行中のコマンドへ割り込みを送ります。Ctrl+V で貼り付け、Ctrl+プラス・マイナスで文字サイズ変更、Ctrl+0 でリセット、Ctrl+Shift+B で背景ぼかし、Ctrl+Shift+N で全画面を切り替えます。
 
-OSC 133 を送るシェルでは、Ctrl+Shift+PageUp / PageDown で履歴の前後のプロンプトに移動できます。コマンドの出力を Ctrl+Alt+左クリックすると、そのコマンドの出力全体をコピーします。名前付きセッションでも同じ操作を使えます。
+OSC 133 を送るシェルでは、Ctrl+Shift+PageUp / PageDown で履歴の前後のプロンプトに移動できます。コマンドの出力を Ctrl+Alt+左クリックすると、そのコマンドの出力全体をコピーします。名前付きセッションでも同じ操作を使えます。[ペイン変数と TypeScript 設定](docs/configuration.md#ペイン変数osc-1337)
 
 キーボードで過去の出力をコピーするときは Ctrl+Shift+X で履歴を開き、矢印で移動します。`v` で文字、Shift+V で行、Ctrl+V で矩形を選択し、`y` でコピーして元の入力に戻ります。
 

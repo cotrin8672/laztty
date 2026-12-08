@@ -15,6 +15,8 @@ mod kitty_drop;
 mod launcher;
 mod links;
 mod program_status;
+mod user_vars;
+pub use user_vars::UserVars;
 mod search;
 mod selection;
 mod webview_placement;
@@ -80,6 +82,7 @@ struct Screen {
     ghostty: ghostty::Terminal,
     title: String,
     directory: directory::Directory,
+    user_vars: std::sync::Arc<UserVars>,
     scroll_fraction: f64,
     pty_replies: Vec<Vec<u8>>,
     kitty_drop: kitty_drop::KittyDrop,
@@ -98,6 +101,7 @@ impl Screen {
             ghostty: ghostty::Terminal::new(size)?,
             title: String::new(),
             directory: Default::default(),
+            user_vars: Default::default(),
             scroll_fraction: 0.0,
             pty_replies: Vec::new(),
             kitty_drop: Default::default(),

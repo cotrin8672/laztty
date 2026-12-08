@@ -317,11 +317,17 @@ impl AttachedWindow {
     }
 
     fn refresh_title(&mut self) {
+        let pane = self.active_pane();
         if let Some((message, _)) = &self.notice {
             self.window.set_title(&format!("laztty — {message}"));
         } else if let Some(frame) = self.scene.as_ref().map(Scene::active_frame)
             && let Some(title) = self.title.update(
-                &frame.title,
+                self.options
+                    .pane_formatter
+                    .as_mut()
+                    .map_or(frame.title.as_str(), |fmt| {
+                        fmt.title(pane.expect("scene has an active pane"), frame)
+                    }),
                 self.scene.as_ref().and_then(Scene::program_status),
             )
         {

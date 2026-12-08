@@ -21,6 +21,7 @@ pub(crate) struct ControlStrings {
     status_request: bool,
     status_waiting_for_st: Vec<Vec<u8>>,
     clipboard_waiting_for_st: Option<ClipboardCommand>,
+    user_var_waiting_for_st: Option<(String, String)>,
     drop_waiting_for_st: Option<DropRequest>,
     program_status_waiting_for_st: Option<DeferredStatus>,
 }
@@ -39,6 +40,7 @@ enum Boundary {
     Hold,
     ScrollbackErase,
     Directory(Option<DirectoryReport>),
+    UserVar(String, String),
     StatusString,
     Clipboard(ClipboardCommand),
     KittyDrop(DropRequest),
@@ -154,6 +156,9 @@ impl Perform for Receiver<'_> {
             [b"72", fields, payload] => {
                 DropRequest::parse(fields, payload).map(Boundary::KittyDrop)
             }
+            [b"1337", field] if field.starts_with(b"SetUserVar=") => {
+                crate::user_vars::parse(field).map(|(name, value)| Boundary::UserVar(name, value))
+            }
             [b"1337", ..] => Some(Boundary::Directory(None)),
             [b"7501", ..] => Some(Boundary::ProgramStatus),
             [b"133", b"A", ..] => Some(Boundary::PromptStart),
@@ -170,6 +175,11 @@ impl ControlStrings {
     pub(crate) fn advance(&mut self, screen: &mut Screen, mut data: &[u8]) -> bool {
         let mut changed = false;
         while !data.is_empty() {
+            if let Some((name, value)) = self.user_var_waiting_for_st.take()
+                && data[0] == b'\\'
+            {
+                crate::UserVars::update(&mut screen.user_vars, name, value);
+            }
             if let Some(request) = self.drop_waiting_for_st.take()
                 && data[0] == b'\\'
             {
@@ -250,6 +260,14 @@ impl ControlStrings {
                         screen.ghostty.reset_search_capture_after_ris();
                         screen.kitty_drop.reset_transfer();
                         KittyDrop::discard_unwritten_data(&mut screen.pty_replies);
+                    }
+                }
+                Some(Boundary::UserVar(name, value)) => {
+                    screen.ghostty.write(chunk);
+                    match chunk.last() {
+                        Some(7) => crate::UserVars::update(&mut screen.user_vars, name, value),
+                        Some(0x1b) => self.user_var_waiting_for_st = Some((name, value)),
+                        _ => {}
                     }
                 }
                 Some(Boundary::Directory(report)) => {
@@ -485,6 +503,23 @@ mod tests {
         let within_limit = format!("{prefix}{padding}\x1b\\");
         controls.advance(&mut screen, within_limit.as_bytes());
         assert_eq!(screen.program_status.summary().as_deref(), Some("Blocked"));
+    }
+
+    #[test]
+    fn user_var_accepts_complete_bel_or_st_and_rejects_malformed_updates() {
+        let mut screen = Screen::new(crate::Size::new(20, 3).unwrap()).unwrap();
+        let mut controls = ControlStrings::default();
+        for byte in b"\x1b]1337;SetUserVar=key=5pel5pys\x1b" {
+            controls.advance(&mut screen, std::slice::from_ref(byte));
+        }
+        assert!(screen.user_vars.is_empty());
+        controls.advance(&mut screen, b"\\");
+        assert_eq!(screen.user_vars.iter().next().unwrap().1, "日本");
+        controls.advance(&mut screen, b"\x1b]1337;SetUserVar=key=YQ==\x1bX");
+        controls.advance(&mut screen, b"\x1b]1337;SetUserVar=key=!!!\x07");
+        assert_eq!(screen.user_vars.iter().next().unwrap().1, "日本");
+        controls.advance(&mut screen, b"\x1b]1337;SetUserVar=key=\x07");
+        assert_eq!(screen.user_vars.iter().next().unwrap().1, "");
     }
 
     #[test]

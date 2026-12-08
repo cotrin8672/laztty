@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import _winapi as win
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import ctypes as ct
@@ -271,7 +272,9 @@ def fixture(label: str, folder: Path):
 
     threading.Thread(target=exit_gate, daemon=True).start()
     pid = os.getpid()
-    print("\x1b]133;A\x07> \x1b]133;B\x07fixture\r\n"
+    tag = base64.b64encode(label.encode()).decode()
+    print(f"\x1b]1337;SetUserVar=fixture={tag}\x07"
+          "\x1b]133;A\x07> \x1b]133;B\x07fixture\r\n"
           "\x1b]133;C\x07semantic-output\r\n"
           "\x1b]133;D;0\x07\x1b]133;A\x07> \x1b]133;B\x07", flush=True)
     print(f"WREADY {label} {pid} !", flush=True)
@@ -485,11 +488,12 @@ def run_checks(binary: Path, working: Path, report: dict):
             for client in (first, second, third):
                 snap = client.snapshot()
                 pane = next(p for p in snap["panes"] if p["id"] == a)
+                assert dict(pane["frame"].get("user_vars", [])) == {"fixture": "A"}, snapshot_summary(snap)
                 row = frame_lines(pane).index("semantic-output")
                 reply = client.exchange({"Command": {"layout": snap["layout_revision"],
                     "command": {"CopyOutput": {"pane": a, "col": 2, "row": row}}}})
                 assert reply == {"CopiedOutput": "semantic-output"}, reply
-            record("OSC 133 output retained on attach")
+            record("OSC 133 output and OSC 1337 variables retained on attach")
             stale = first.last["layout_revision"]
             first.command({"Open": {"split": "Right", "argv": fixture_argv("B", working), "cwd": None}})
             b, b_pid = ready(first, "B")

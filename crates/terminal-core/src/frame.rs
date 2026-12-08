@@ -44,6 +44,7 @@ pub struct Frame {
     /// Visible insertion position, including when a TUI hides the cursor shape.
     pub input_position: Option<(u16, u16)>,
     pub title: String,
+    pub user_vars: std::sync::Arc<crate::UserVars>,
     pub directory: Option<std::sync::Arc<str>>,
     pub scroll_offset: usize,
     /// Part of a history row displayed above the first whole viewport row.
@@ -344,6 +345,7 @@ impl Screen {
                     cursor: None,
                     input_position: None,
                     title: self.title.clone(),
+                    user_vars: self.user_vars.clone(),
                     directory: self.directory.display.clone(),
                     scroll_offset: self.ghostty.scroll_offset(),
                     scroll_fraction: 0.0,

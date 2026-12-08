@@ -235,6 +235,7 @@ impl Terminal {
             cursor: self.copy_cursor(cursor),
             input_position,
             title: screen.title.clone(),
+            user_vars: screen.user_vars.clone(),
             directory: screen.directory.display.clone(),
             scroll_offset: self.scroll_offset(),
             scroll_fraction: if preceding {

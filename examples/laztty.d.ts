@@ -139,6 +139,7 @@ declare module 'laztty' {
   }
 
   export type ConfigEvent = 'config-loaded' | 'gui-startup';
+  export type UserVarHandler = (paneId: string, name: string, value: string, vars: Readonly<Record<string, string | undefined>>) => void;
   export type ConfigHandler = (options: Options) => void;
 
   export const laztty: {
@@ -146,6 +147,8 @@ declare module 'laztty' {
     readonly action: Readonly<Actions>;
     readonly keymap: Readonly<Keymap>;
     readonly configDir: string;
+    formatPaneTitle(handler: (vars: Readonly<Record<string, string | undefined>>, title: string) => string): void;
+    on(event: 'user-var-changed', handler: UserVarHandler): void;
     on(event: ConfigEvent, handler: ConfigHandler): void;
     font(family: string): string;
   };

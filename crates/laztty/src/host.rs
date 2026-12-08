@@ -1238,7 +1238,14 @@ impl Host {
             .iter()
             .find(|tab| tab.active)
             .and_then(|tab| tab.program_status.as_deref());
-        if let Some(title) = self.title.update(&frame.title, program_status) {
+        let pane_title = self
+            .options
+            .pane_formatter
+            .as_mut()
+            .map_or(frame.title.as_str(), |fmt| {
+                fmt.title(self.session.active_id(), &frame)
+            });
+        if let Some(title) = self.title.update(pane_title, program_status) {
             self.window.set_title(&title);
         }
         self.color_frame_selection(&mut frame);

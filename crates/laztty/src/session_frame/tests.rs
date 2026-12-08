@@ -89,6 +89,7 @@ fn frame() -> Frame {
         }),
         input_position: Some((2, 1)),
         title: "Title 日".into(),
+        user_vars: Default::default(),
         directory: Some(Arc::from("C:\\Users\\shell")),
         scroll_offset: 217,
         scroll_fraction: 0.25,

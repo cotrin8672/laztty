@@ -9,10 +9,13 @@ use std::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
 mod runtime;
+pub use runtime::PaneTitleFormatter;
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    #[serde(skip)]
+    pub pane_formatter: Option<PaneTitleFormatter>,
     pub default_prog: Option<Vec<String>>,
     pub launch_menu: Vec<LaunchCommand>,
     #[serde(deserialize_with = "deserialize_color_output")]
@@ -592,8 +595,9 @@ pub struct ConfigModule {
 }
 
 pub fn evaluate(path: &Path, source: &str, startup: bool) -> Result<(Config, Vec<ConfigModule>)> {
-    let (json, modules) = runtime::evaluate(path, source, startup)?;
+    let (json, modules, formatter) = runtime::evaluate(path, source, startup)?;
     let mut cfg: Config = serde_json::from_str(&json)?;
+    cfg.pane_formatter = formatter;
     if let Some(cols) = cfg.initial_cols {
         ensure!(
             (2..=32767).contains(&cols),

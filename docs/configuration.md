@@ -153,6 +153,24 @@ SGR ピクセルモード（DEC 1016）では、Ghostty の規約に従い、端
 
 OSC 133 を出すシェルでは、`action.ScrollByPrompt(-1)` が前のプロンプト、`action.ScrollByPrompt(1)` が次のプロンプトへの移動です。既定は Ctrl+Shift+PageUp / PageDown です。出力範囲を Ctrl+Alt+左クリックすると、プロンプトと入力を除いたコマンド出力をコピーします。アプリがマウス報告を要求している間はアプリの操作が優先されます。
 
+## ペイン変数（OSC 1337）
+
+CLI は `OSC 1337;SetUserVar=名前=Base64値` で、ペインに UTF-8 の文字列を設定できます。終端は BEL または ST です。たとえば PowerShell で次を実行すると、現在のペインの `PROJECT` が `laztty` になります。
+
+```powershell
+[Console]::Write("$([char]27)]1337;SetUserVar=PROJECT=bGF6dHR5$([char]7)")
+```
+
+```typescript
+import { laztty } from 'laztty'
+
+laztty.formatPaneTitle((vars, title) => vars.PROJECT || title)
+```
+
+各 GUI はアクティブペインを最初に表示するときと、変数または端末タイトルが変わったときにタイトルを評価します。`laztty.on('user-var-changed', (paneId, name, value, vars) => { ... })` はタイトル評価の前に呼ばれます。ペインに切り替えたときや再 attach 時には現在値が渡されます。同じ描画の前に値を複数回更新した場合、GUI が受け取るのは最新値です。変数はセッションサーバーのペインに保持されます。
+
+上限はペインあたり64変数、名前は UTF-8 で128バイト、値は復号後4096バイトです。空の値は空文字列として保持します。不正な Base64、UTF-8、上限を超えた設定は直前の値を保ちます。
+
 ## 再読み込みとイベント
 
 メインの設定ファイルや読み込み済みのローカルモジュールを保存すると、開いているウィンドウにフォント、色、背景、装飾、キー割り当てを反映します。Ctrl+Shift+R で手動でも再読み込みできます。起動済みのシェルと作業内容は維持され、`default_prog` は次に起動するシェルに適用されます。実行中に構文エラーや設定値のエラーがあると、従来の設定で動作を続け、末尾の行にエラーを表示します。再読み込みに成功するとエラー表示が消えます。
