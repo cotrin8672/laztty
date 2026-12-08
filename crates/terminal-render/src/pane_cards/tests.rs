@@ -104,11 +104,28 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
             assert_eq!(center[3], 255);
         }
         assert_eq!(at(x - 3, y - 3), base, "rounded corner");
-        assert_eq!(at(x_mid, y - 3), center, "edge matches the card surface");
+        let edge = at(x_mid, y - 3);
+        let inner = at(x_mid, y - 1);
+        assert!(
+            edge[1] > inner[1] && inner[1] > center[1],
+            "soft green edge"
+        );
+        assert_eq!(edge[3], center[3], "glow preserves Acrylic transparency");
         assert_eq!(at(x, y), bgra(EXPLICIT), "first cell's corner");
         assert_eq!(at(x + cw - 1, y + ch - 1), bgra(EXPLICIT));
         assert_eq!(at(width - 1, height - 1), bgra(footer), "full-width footer");
     }
+
+    renderer.set_pane_focus_glow(Rgb { r: 255, g: 0, b: 0 });
+    let focused = single_pixels(&mut renderer, &frame)?;
+    let red_edge = pixel(&focused, width, x_mid, y - 3);
+    let face = pixel(&focused, width, x_mid, y + ch);
+    assert!(red_edge[2] > face[2] && red_edge[1] <= face[1]);
+    let texture = renderer.readback_texture();
+    renderer.render_to(&frame, false, &texture.create_view(&Default::default()))?;
+    renderer.last_texture = Some(texture);
+    let unfocused = read_pixels(&renderer)?;
+    assert_eq!(pixel(&unfocused, width, x_mid, y - 3), face);
 
     // A clamped grid can have cells larger than the drawable viewport.
     let visible = (cw / 2, ch / 2);

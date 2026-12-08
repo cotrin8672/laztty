@@ -31,6 +31,7 @@ use images::ImageRenderer;
 pub use images::PaneImage;
 use laztty_core::{Cell, Cursor, Frame, Rgb};
 use pane_cards::{CardStyle, PaneCards};
+
 use rune_font::RuneFont;
 use rune_grid::RuneGrid;
 use std::time::Instant;
@@ -41,6 +42,12 @@ use windows::{
         UI::WindowsAndMessaging::GetClientRect,
     },
     core::Result,
+};
+
+pub const DEFAULT_PANE_FOCUS_GLOW: Rgb = Rgb {
+    r: 142,
+    g: 219,
+    b: 180,
 };
 
 /// Body-grid focus metadata; footer rendering remains independent.
@@ -126,6 +133,7 @@ pub struct Renderer {
     background: WindowBackground,
     cards: Option<Box<PaneCards>>,
     pane_cards_enabled: bool,
+    pane_focus_glow: Rgb,
     surface: GpuSurface,
     glyphs: RuneFont,
     size: (u32, u32),
@@ -194,6 +202,7 @@ impl Renderer {
             background: WindowBackground::default(),
             cards: None,
             pane_cards_enabled: false,
+            pane_focus_glow: DEFAULT_PANE_FOCUS_GLOW,
             surface,
             glyphs,
             size,
@@ -217,6 +226,10 @@ impl Renderer {
         if !enabled {
             self.cards = None;
         }
+    }
+
+    pub fn set_pane_focus_glow(&mut self, color: Rgb) {
+        self.pane_focus_glow = color;
     }
 
     pub fn card_inset(&self) -> u32 {

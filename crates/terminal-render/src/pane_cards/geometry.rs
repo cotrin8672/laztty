@@ -106,6 +106,17 @@ pub(super) fn append_cards(
             content,
             fill: [r, g, b, alpha],
             base,
+            glow: card_style
+                .glow
+                .filter(|_| pane.active)
+                .map_or([0.; 4], |c| {
+                    [
+                        f32::from(c.r) / 255.,
+                        f32::from(c.g) / 255.,
+                        f32::from(c.b) / 255.,
+                        CardStyle::pixels(4, card_style.dpi).max(1) as f32,
+                    ]
+                }),
             radius: radius.min(half_side).min(corner_safe),
         });
     }

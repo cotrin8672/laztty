@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import threading
 import time
 
 import psutil
@@ -20,7 +21,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 from check_distribution_desktop import RUNTIME, bounds, loaded_runtime, sha256
 from distribution_desktop import fixture
-from distribution_desktop.window import PrivateWindow, api, check, input_desktop_name, map_key, post, set_thread_dpi, user32
+from distribution_desktop.window import (
+    GuiThreadInfo, PrivateWindow, api, attach_thread, check, current_thread, gui_info,
+    input_desktop_name, map_key, peek, post, set_focus, set_thread_desktop, set_thread_dpi, user32,
+)
 
 
 COLS, ROWS = 100, 30
@@ -31,9 +35,11 @@ CONTENTS = (
     ("", "> rustc --version", "rustc 1.100.1", "", "> cargo --version", "cargo 1.100.1"),
     ("running 3 tests", "test pane_layout ... ok", "test scroll ... ok", "test glyphs ... ok", "", "3 passed"),
 )
-PHASES = ("launch", "left-split", "nested-down")
-TITLES = ("通常起動", "左へ分割", "左ペインを上下に分割")
-KEYS = ("", "F9", "F10")
+PHASES = ("launch", "left-split", "nested-down", "focus-right", "focus-upper", "focus-out")
+TITLES = ("通常起動", "左へ分割", "左ペインを上下に分割", "右ペインへフォーカス移動",
+          "左上ペインへフォーカス移動", "ウィンドウのフォーカス解除")
+KEYS = ("", "F9", "F10", "Click", "Click", "")
+DEFAULT_GLOW = "#8edbb4"
 visible = api(user32, "IsWindowVisible", wt.BOOL, wt.HWND)
 get_dwm_attribute = api(ct.WinDLL("dwmapi"), "DwmGetWindowAttribute", ct.c_long,
                         wt.HWND, wt.DWORD, ct.c_void_p, wt.DWORD)
@@ -78,13 +84,14 @@ def marker(frame, pane):
     return bounds(frame, rgb) or bounds(frame, inactive(rgb))
 
 
-def configure(case):
+def configure(case, focus_color):
     defaults_path = Path(__file__).resolve().parents[1] / "crates/laztty/src/config/defaults.json"
     defaults = json.loads(defaults_path.read_text(encoding="utf-8"))
     profile = {name: defaults[name] for name in ("font", "font_size", "window_background_opacity")}
     profile.update(foreground=defaults["colors"]["foreground"], background=defaults["colors"]["background"])
     command = [sys.executable, str(Path(__file__).resolve()), "--child", str(case)]
     arguments = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in command)
+    glow = f", pane_focus_glow={json.dumps(focus_color)}" if focus_color else ""
     (case / "laztty.lua").write_text(f"""local laztty = require 'laztty'
 local config = laztty.config_builder()
 config.default_prog = {{{arguments}}}
@@ -92,7 +99,7 @@ config.win32_system_backdrop = 'Acrylic'
 config.font = laztty.font({json.dumps(profile['font'])})
 config.font_size = {profile['font_size']}
 config.window_background_opacity = {profile['window_background_opacity']}
-config.colors = {{foreground={json.dumps(profile['foreground'])}, background={json.dumps(profile['background'])}}}
+config.colors = {{foreground={json.dumps(profile['foreground'])}, background={json.dumps(profile['background'])}{glow}}}
 laztty.keymap.set('<F9>', laztty.action.SplitPane({{direction='Left'}}))
 laztty.keymap.set('<F10>', laztty.action.SplitPane({{direction='Down'}}))
 return config
@@ -121,8 +128,48 @@ def capture(window, length, action=None):
             return frames
 
 
-def collect(binary, case, output, report):
-    report["terminal_profile"] = configure(case)
+def release_focus(window):
+    window.require_owner()
+    errors = []
+
+    def unfocus():
+        try:
+            check(set_thread_desktop(window.desktop))
+            peek(ct.byref(wt.MSG()), None, 0, 0, 0)
+            caller = current_thread()
+            check(attach_thread(caller, window.thread_id, True))
+            try:
+                set_focus(None)
+            finally:
+                check(attach_thread(caller, window.thread_id, False))
+            actual = GuiThreadInfo(ct.sizeof(GuiThreadInfo))
+            check(gui_info(window.thread_id, ct.byref(actual)))
+            if actual.focus == window.hwnd:
+                raise RuntimeError("Focus stayed in the private Laztty window")
+        except Exception as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=unfocus, daemon=True)
+    thread.start()
+    thread.join(3)
+    if thread.is_alive():
+        raise RuntimeError("Timed out releasing focus on the private desktop")
+    if errors:
+        raise errors[0]
+
+
+def select_pane(window, pane, image, cell):
+    x, y, _, _ = marker(image, pane)
+    cw, ch = cell
+    window.click((x + 6 * cw, y + 3 * ch))
+
+
+def active_markers(frame):
+    return [pane for pane, color in enumerate(MARKERS) if bounds(frame, color)]
+
+
+def collect(binary, case, output, report, focus_color):
+    report["terminal_profile"] = configure(case, focus_color)
     check(set_thread_dpi(ct.c_void_p(-4)))
     before = input_desktop_name()
     report["binaries"] = {name: {"path": str(binary.parent / name), "sha256": sha256(binary.parent / name)}
@@ -177,7 +224,19 @@ def collect(binary, case, output, report):
         first_visible = raw_launch[0][0]
         launch_frames = [(ms - first_visible, frame) for ms, frame in raw_launch]
         launch_frames.append((launch_frames[-1][0] + 1, first))
-        return (launch_frames, first_left, first_down), (first, left, nested)
+        frames, stable = [launch_frames, first_left, first_down], [first, left, nested]
+        if not report["expect_rim"]:
+            for pane in (0, 1):
+                frames.append(capture(window, 0.45, lambda: select_pane(window, pane, nested, (cw, ch))))
+
+                def newly_focused():
+                    image = window.capture()
+                    return image if active_markers(image) == [pane] else None
+
+                stable.append(window.until(newly_focused, f"effective pane focus {pane}"))
+            frames.append(capture(window, 0.45, lambda: release_focus(window)))
+            stable.append(window.capture())
+        return frames, stable
     finally:
         children = psutil.Process(window.pid).children(recursive=True) if psutil.pid_exists(window.pid) else []
         window.close()
@@ -216,7 +275,7 @@ def require(condition, message):
 
 
 def validate(frames, stable, report, output):
-    first, left, nested = stable
+    first, left, nested = stable[:3]
     cw, ch = report["cell_px"]
     dpi = report["dpi"]
     inset = (14 * dpi + 48) // 96
@@ -240,7 +299,7 @@ def validate(frames, stable, report, output):
     blank_left = x + (left_cols * cw * 3) // 5
     blank_right = right_x + (COLS - left_cols - 3) * cw
     all_plates = []
-    for phase, image in enumerate(stable):
+    for phase, image in enumerate(stable[:3]):
         gap = image.getpixel((0, 0))
         horizontal = scan(image, blank_row, 0, gap)
         cols = [blank_left] if phase == 0 else [blank_left, blank_right]
@@ -250,7 +309,6 @@ def validate(frames, stable, report, output):
                 f"Card or gutter missing in {PHASES[phase]}: x={horizontal}, y={vertical}, backdrop={gap}")
         rects = [(a, t, b, d) for (a, b), column in zip(horizontal, vertical) for t, d in column]
         radius = max(3, (8 * dpi + 48) // 96)
-        rims = []
         for l, t, r, b in rects:
             for a, c, sx, sy in ((l, t, 1, 1), (r - 1, t, -1, 1),
                                  (l, b - 1, 1, -1), (r - 1, b - 1, -1, -1)):
@@ -260,17 +318,10 @@ def validate(frames, stable, report, output):
 
                 require(not plate(0, 0) and plate(radius, radius),
                         f"Square or missing corner in {PHASES[phase]} at {(a, c)}")
-            rims.append(rim_deltas(image, (l, t, r, b)))
-        all_plates.append({"backdrop": gap, "cards_px": rects, "rim_lightening_rgb": rims,
+        all_plates.append({"backdrop": gap, "cards_px": rects,
                            "gap_x_px": None if phase == 0 else horizontal[1][0] - horizontal[0][1],
                            "gap_y_px": vertical[0][1][0] - vertical[0][0][1] if phase == 2 else None})
     report["settled"] = all_plates
-    for phase in all_plates:
-        for rim in phase["rim_lightening_rgb"]:
-            has_rim = all(delta > 3 for delta in rim)
-            flat = all(abs(delta) <= 1 for delta in rim)
-            require(has_rim if report["expect_rim"] else flat,
-                    f"Unexpected straight card edge: {rim}")
     gap_size = (6 * dpi + 48) // 96
     for phase in all_plates[1:]:
         require(phase["gap_x_px"] == gap_size, f"Expected a {gap_size} px horizontal gutter: {phase}")
@@ -323,7 +374,7 @@ def validate(frames, stable, report, output):
         nested_motion.append((ms, column[1][0]))
     require(left_height and lower_width, "Opening cards did not grow on both axes")
     halfway = ((x + right_x) / 2, (final_left[3] + final_gap_y) / 2)
-    for phase, motion, samples, center in zip(PHASES[1:], (left_motion, nested_motion), frames[1:], halfway):
+    for phase, motion, samples, center in zip(PHASES[1:3], (left_motion, nested_motion), frames[1:3], halfway):
         require(len({value for _, value in motion}) >= 2,
                 f"{phase} has fewer than two distinct intermediate positions: {motion}")
         midpoint, _ = min(motion, key=lambda sample: abs(sample[1] - center))
@@ -335,6 +386,13 @@ def validate(frames, stable, report, output):
     report["nested_motion_ms_px"] = nested_motion
     report["opening_cross_axis_ms_px"] = {"left_height": left_height, "lower_width": lower_width}
     report["unchanged_sibling"] = {"rect_px": sibling, "unique_frames": len(frames[2])}
+    if report["expect_rim"]:
+        for image, phase in zip(stable, all_plates):
+            rims = [rim_deltas(image, rect) for rect in phase["cards_px"]]
+            phase["rim_lightening_rgb"] = rims
+            require(all(delta > 3 for rim in rims for delta in rim), f"Historical rim missing: {rims}")
+    else:
+        validate_focus(frames, stable, report)
 
 
 def glyph(frame, ruler, cw, ch):
@@ -351,6 +409,65 @@ def rim_deltas(frame, rect):
                   ((x, bottom - 1), (x, bottom - 4)), ((left, y), (left + 3, y)))
     return [max((a - b for a, b in zip(frame.getpixel(edge), frame.getpixel(inside))), key=abs)
             for edge, inside in references]
+
+
+def edge_profile(image, rect, ch, band):
+    left, top, right, bottom = rect
+    # The centre column and the last two terminal rows are blank in each pane.
+    x, y = (left + right) // 2, bottom - 2 * ch
+    sides = (((x, top), (0, 1)), ((right - 1, y), (-1, 0)),
+             ((x, bottom - 1), (0, -1)), ((left, y), (1, 0)))
+    profiles = []
+    for (sx, sy), (dx, dy) in sides:
+        baseline = image.getpixel((sx + (band + 4) * dx, sy + (band + 4) * dy))
+        profiles.append([tuple(a - b for a, b in zip(image.getpixel((sx + n * dx, sy + n * dy)), baseline))
+                         for n in range(band + 1)])
+    return profiles
+
+
+def check_glow(image, phase, panes, active, ch, band, color):
+    profiles = {pane: edge_profile(image, rect, ch, band) for pane, rect in panes.items()}
+    hues = [(low, high) for low in range(3) for high in range(3) if color[high] - color[low] >= 30]
+    for pane, sides in profiles.items():
+        for side in sides:
+            flat = lambda rgb: all(abs(channel) <= 1 for channel in rgb)
+            if pane != active:
+                require(all(flat(rgb) for rgb in side), f"Inactive pane {pane} in {phase} has a lit edge: {side}")
+                continue
+            brightest = [max(rgb) for rgb in side]
+            require(2 <= brightest[0] <= 24 and flat(side[-1]) and
+                    all(a >= b for a, b in zip(brightest, brightest[1:])) and 0 < brightest[1] < brightest[0],
+                    f"Focused pane {pane} in {phase} lacks a soft inward falloff: {side}")
+            require(all(side[0][high] > side[0][low] for low, high in hues),
+                    f"Focused pane {pane} in {phase} does not match its configured tint: {side[0]}")
+    return profiles
+
+
+def validate_focus(frames, stable, report):
+    cards = [phase["cards_px"] for phase in report["settled"]]
+    final = dict(zip((1, 2, 0), cards[2]))
+    placements = [dict(zip(ids, rects)) for ids, rects in zip(((0,), (1, 0)), cards[:2])] + [final] * 4
+    expected = (0, 1, 2, 0, 1, None)
+    ch = report["cell_px"][1]
+    band = (4 * report["dpi"] + 48) // 96
+    color = bytes.fromhex(report["focus_glow_color"][1:])
+    states = {}
+    for phase, image, panes, active in zip(PHASES, stable, placements, expected):
+        if active is not None:
+            require(active_markers(image) == [active], f"The expected PTY does not have focus in {phase}")
+        states[phase] = {"focused_pane": active,
+                         "side_profiles_rgb": check_glow(image, phase, panes, active, ch, band, color)}
+    for index in (3, 4):
+        observed = []
+        for ms, image in frames[index]:
+            markers = active_markers(image)
+            require(len(markers) == 1 and markers[0] in expected[index - 1:index + 1],
+                    f"Unexpected active PTY in {PHASES[index]} at {ms} ms: {markers}")
+            check_glow(image, f"{PHASES[index]} at {ms} ms", final, markers[0], ch, band, color)
+            observed.append([ms, markers[0]])
+        require(any(pane == expected[index] for _, pane in observed), f"No transferred glow in {PHASES[index]}")
+        states[PHASES[index]]["capture_active_ms"] = observed
+    report["focus_glow_states"] = states
 
 
 def film_frames(batch):
@@ -414,9 +531,10 @@ def prior_recording(folder, current):
     require(all(prior.get(key) == current[key] for key in ("terminal_profile", "dpi", "client_px", "cell_px")),
             "The prior recording used different terminal colors, font or physical dimensions")
     frame = lambda path: Image.open(path).convert("RGB")
-    stable = [frame(folder / f"{phase}.png") for phase in PHASES]
+    phases = [phase for phase in PHASES if phase in prior["capture_times_ms"]]
+    stable = [frame(folder / f"{phase}.png") for phase in phases]
     frames = [[(ms, frame(folder / phase / f"{ms:04}.png")) for ms in prior["capture_times_ms"][phase]]
-              for phase in PHASES]
+              for phase in phases]
     current["comparison_before"] = {"report": str(path), "sha256": prior["binaries"]["laztty.exe"]["sha256"]}
     return ("変更前", frames, stable)
 
@@ -430,14 +548,23 @@ def main():
     parser.add_argument("output", type=Path, help="new directory for PNGs, MP4 and results")
     parser.add_argument("--rimmed", action="store_true", help="verify the historical outline baseline")
     parser.add_argument("--before", type=Path, help="include a previously verified outlined-card recording")
+    parser.add_argument("--focus-color", help="override pane_focus_glow with a six-digit #rrggbb color")
     args = parser.parse_args()
+    if args.focus_color:
+        try:
+            valid_color = args.focus_color.startswith("#") and len(args.focus_color) == 7 and len(bytes.fromhex(args.focus_color[1:])) == 3
+        except ValueError:
+            valid_color = False
+        if not valid_color:
+            parser.error("--focus-color must be #rrggbb")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     report = {"passed": False, "expect_rim": args.rimmed,
+              "focus_glow_color": None if args.rimmed else args.focus_color or DEFAULT_GLOW,
               "capture": "PrintWindow client pixels on owned private desktop"}
     try:
         with TemporaryDirectory(prefix="laztty-card-check-") as directory:
-            frames, stable = collect(args.exe.resolve(), Path(directory), output, report)
+            frames, stable = collect(args.exe.resolve(), Path(directory), output, report, args.focus_color)
         for phase, image, samples in zip(PHASES, stable, frames):
             image.save(output / f"{phase}.png")
             archive = output / phase

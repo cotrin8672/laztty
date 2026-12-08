@@ -111,6 +111,7 @@ pub struct Colors {
     foreground: Option<String>,
     background: Option<String>,
     split: Option<String>,
+    pane_focus_glow: Option<String>,
     ansi: Option<[String; 8]>,
     brights: Option<[String; 8]>,
     cursor_fg: Option<String>,
@@ -126,6 +127,7 @@ pub struct Palette {
     pub foreground: Option<Rgb>,
     pub background: Option<Rgb>,
     pub split: Option<Rgb>,
+    pane_focus_glow: Option<Rgb>,
     pub ansi: [Option<Rgb>; 16],
     pub cursor_fg: Option<Rgb>,
     pub cursor_bg: Option<Rgb>,
@@ -133,6 +135,13 @@ pub struct Palette {
     pub selection_fg: Option<Rgb>,
     pub selection_bg: Option<Rgb>,
     pub compose_cursor: Option<Rgb>,
+}
+
+impl Palette {
+    pub fn pane_focus_glow(&self) -> Rgb {
+        self.pane_focus_glow
+            .unwrap_or(laztty_render::DEFAULT_PANE_FOCUS_GLOW)
+    }
 }
 
 pub(crate) fn parse_rgb(s: &str) -> Result<Rgb> {
@@ -154,6 +163,7 @@ impl Colors {
             foreground: self.foreground.as_deref().map(parse_rgb).transpose()?,
             background: self.background.as_deref().map(parse_rgb).transpose()?,
             split: self.split.as_deref().map(parse_rgb).transpose()?,
+            pane_focus_glow: self.pane_focus_glow.as_deref().map(parse_rgb).transpose()?,
             cursor_fg: self.cursor_fg.as_deref().map(parse_rgb).transpose()?,
             cursor_bg: self.cursor_bg.as_deref().map(parse_rgb).transpose()?,
             cursor_border: self.cursor_border.as_deref().map(parse_rgb).transpose()?,

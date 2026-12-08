@@ -1063,7 +1063,12 @@ impl Host {
         self.renderer
             .show_status_line(new.show_status_line || self.session.tab_count() > 1);
         self.resize(true)?;
-        if new.palette != self.options.palette {
+        self.renderer
+            .set_pane_focus_glow(new.palette.pane_focus_glow());
+        if new.palette.foreground != self.options.palette.foreground
+            || new.palette.background != self.options.palette.background
+            || new.palette.ansi != self.options.palette.ansi
+        {
             self.session.for_each(|session| {
                 session.set_default_colors(new.palette.foreground, new.palette.background);
                 session.set_ansi_palette(new.palette.ansi);

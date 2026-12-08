@@ -78,6 +78,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
                 "cursor_fg",
                 "cursor_bg",
                 "cursor_border",
+                "pane_focus_glow",
             ],
         )?;
     }
@@ -185,5 +186,22 @@ mod tests {
         assert_eq!(palette.cursor_fg, color("#171a20"));
         assert_eq!(palette.cursor_bg, color("#ffd166"));
         assert_eq!(palette.cursor_border, color("#ffd166"));
+        assert_eq!(Some(palette.pane_focus_glow()), color("#9dc7f4"));
+    }
+
+    #[test]
+    fn pane_focus_glow_defaults_and_requires_rgb() {
+        let path = Path::new("laztty.lua");
+        let cfg = super::super::evaluate(path, "return {}").unwrap();
+        let palette = cfg.colors.palette().unwrap();
+        assert_eq!(
+            palette.pane_focus_glow(),
+            super::super::parse_rgb("#8edbb4").unwrap()
+        );
+
+        let cfg = super::super::evaluate(path, "return { colors = { pane_focus_glow = '#1234' } }")
+            .unwrap();
+        let error = cfg.colors.palette().err().unwrap();
+        assert!(error.to_string().contains("expected #RRGGBB"));
     }
 }

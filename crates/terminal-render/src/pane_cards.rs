@@ -11,6 +11,7 @@ mod tests;
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct CardStyle {
     pub dpi: u32,
+    pub glow: Option<laztty_core::Rgb>,
     pub inset: u32,
     pub bottom: u32,
 }
@@ -30,6 +31,7 @@ struct Card {
     fill: [f32; 4],
     base: [f32; 4],
     radius: f32,
+    glow: [f32; 4],
 }
 
 pub(crate) struct PaneCards {
@@ -87,7 +89,7 @@ impl PaneCards {
                         step_mode: wgpu::VertexStepMode::Instance,
                         attributes: &wgpu::vertex_attr_array![
                             0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
-                            4 => Float32x4, 5 => Float32
+                            4 => Float32x4, 5 => Float32, 6 => Float32x4
                         ],
                     })],
                 },

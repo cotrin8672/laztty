@@ -9,6 +9,7 @@
 ---@field cursor_fg? string # カーソルに重なる文字
 ---@field cursor_bg? string # カーソル本体
 ---@field cursor_border? string # カーソルの輪郭
+---@field pane_focus_glow? string # Acrylic のアクティブペインの光彩色 (#RRGGBB、既定は #8edbb4)
 
 ---@class laztty.Action
 

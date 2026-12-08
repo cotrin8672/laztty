@@ -18,7 +18,7 @@ impl Renderer {
         let Some(output) = self.surface.acquire()? else {
             return Ok(false);
         };
-        let style = self.background_style(frame);
+        let style = self.background_style(frame, focused);
         let splitting = !overlays.split.backgrounds.is_empty();
         let background = if self.surface.has_background()
             && (self.surface.background_needs_paint()
@@ -57,7 +57,7 @@ impl Renderer {
         self.render_with_cursors(frame, focused, view, None, FrameOverlays::default())
     }
 
-    fn background_style(&self, frame: &Frame) -> BackgroundStyle {
+    fn background_style(&self, frame: &Frame, focused: bool) -> BackgroundStyle {
         BackgroundStyle {
             color: frame.default_bg,
             opacity: self.opacity,
@@ -66,6 +66,7 @@ impl Renderer {
             cell_size: self.cell_size(),
             cards: self.pane_cards_enabled.then(|| CardStyle {
                 dpi: self.glyphs.dpi(),
+                glow: focused.then_some(self.pane_focus_glow),
                 inset: self.card_inset(),
                 bottom: self
                     .size
@@ -89,7 +90,7 @@ impl Renderer {
             split,
         }: FrameOverlays<'_>,
     ) -> Result<()> {
-        let style = self.background_style(frame);
+        let style = self.background_style(frame, focused);
         let layered = self.surface.has_background();
         let cards = style.cards.map(|card_style| {
             let cards = self

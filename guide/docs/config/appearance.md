@@ -35,7 +35,7 @@ config.cursor_blink_rate = 500
 
 `default_cursor_style` は端末の初期形状です。アプリが形状を指定したときはそちらを使います。`cursor_blink_rate` は点滅の切り替え間隔（ミリ秒、初版では正の整数、既定は 500）です。常時点灯にするには上の表から `Steady` で始まる値を選びます。
 
-## 端末とカーソルの色
+## 端末・カーソル・ペインの色
 
 ```lua
 config.colors = {
@@ -44,7 +44,10 @@ config.colors = {
   cursor_bg = '#ffd166',
   cursor_fg = '#171a20',
   cursor_border = '#ffd166',
+  pane_focus_glow = '#9dc7f4',
 }
 ```
 
 色は `#RRGGBB` 形式で、変更したい項目だけ指定します。`foreground` と `background` は端末の既定の文字色と背景色です。`cursor_bg` はカーソル本体、`cursor_fg` はブロックカーソルに重なる文字、`cursor_border` はカーソルの輪郭に使う色です。
+
+`pane_focus_glow` は Acrylic 使用時のアクティブペインの光彩色です。省略時は `#8edbb4` を使います。
