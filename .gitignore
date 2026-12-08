@@ -1,4 +1,6 @@
 /target/
+/guide/site/
+/guide/.cache/
 /docs/measurements/history-search*.json
 **/__pycache__/
 /crates/terminal-render/trials/sugarloaf/target/

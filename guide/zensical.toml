@@ -1,0 +1,19 @@
+[project]
+site_name = "laztty ドキュメント"
+site_description = "Windows ターミナル laztty のドキュメント"
+site_url = "https://cotrin8672.github.io/laztty/"
+docs_dir = "docs"
+site_dir = "site"
+nav = [
+  { "ホーム" = "index.md" },
+  { "設定 API" = [
+    { "はじめての設定" = "config/index.md" },
+    { "フォント・背景・カーソル" = "config/appearance.md" },
+    { "キーマップ" = "config/keys.md" },
+    { "エディター補完" = "config/editor.md" },
+  ] },
+]
+
+[project.theme]
+language = "ja"
+features = ["content.code.copy"]
