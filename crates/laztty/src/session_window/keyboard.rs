@@ -376,15 +376,13 @@ impl AttachedWindow {
         match crate::gui::toggle_backdrop(
             &mut self.renderer,
             &self.options,
-            self.zoom,
-            dpi(&self.window),
             hwnd(&self.window)?,
             self.options.background,
         ) {
             Ok((background, opacity)) => {
                 self.options.background = background;
                 self.options.opacity = opacity;
-                self.resize()?;
+                self.window.request_redraw();
             }
             Err(error) => self.show_notice(error.to_string()),
         }

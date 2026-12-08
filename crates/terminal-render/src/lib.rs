@@ -228,6 +228,11 @@ impl Renderer {
         }
     }
 
+    pub fn set_background_opacity(&mut self, opacity: f32) {
+        debug_assert!((0.0..=1.0).contains(&opacity));
+        self.opacity = opacity;
+    }
+
     pub fn set_pane_focus_glow(&mut self, color: Rgb) {
         self.pane_focus_glow = color;
     }

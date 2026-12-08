@@ -1281,17 +1281,14 @@ impl Host {
     }
 
     fn toggle_backdrop(&mut self) -> Result<()> {
-        let dpi = self.dpi();
         let current = self.backdrop().0;
         self.backdrop_override = Some(crate::gui::toggle_backdrop(
             &mut self.renderer,
             &self.options,
-            self.zoom_steps,
-            dpi,
             self.hwnd,
             current,
         )?);
-        self.resize(true)?;
+        self.invalidate();
         Ok(())
     }
 

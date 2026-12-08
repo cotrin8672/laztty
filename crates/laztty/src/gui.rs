@@ -127,8 +127,6 @@ pub(crate) fn zoom_font(
 pub(crate) fn toggle_backdrop(
     renderer: &mut Renderer,
     options: &Options,
-    zoom: i32,
-    dpi: u32,
     hwnd: HWND,
     background: Background,
 ) -> Result<(Background, f32)> {
@@ -139,16 +137,7 @@ pub(crate) fn toggle_backdrop(
         (Background::Acrylic, 0.)
     };
     set_acrylic(hwnd, !was_acrylic)?;
-    if let Err(error) = renderer.reconfigure(
-        dpi,
-        next.1,
-        options.font.as_deref(),
-        crate::host::scaled_font_size(options.font_size, zoom, options.font_zoom_factor).1,
-    ) {
-        let _ = set_acrylic(hwnd, was_acrylic);
-        return Err(error.into());
-    }
-    renderer.set_pane_cards(!was_acrylic);
+    renderer.set_background_opacity(next.1);
     Ok(next)
 }
 
