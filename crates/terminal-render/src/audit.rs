@@ -409,15 +409,21 @@ fn scan(
             if !c.blank && ink == 0 {
                 report.entry("empty").or_default().push(c.label.clone())
             }
+            if c.text == "🇯🇵" && colored == 0 {
+                report
+                    .entry("missing flag color")
+                    .or_default()
+                    .push(c.label.clone());
+            }
             if runs.missing > 0 {
                 report
-                    .entry("layout .notdef")
+                    .entry("DirectWrite .notdef")
                     .or_default()
                     .push(c.label.clone())
             }
             if sample.missing {
                 report
-                    .entry("provider .notdef")
+                    .entry("Rune .notdef")
                     .or_default()
                     .push(c.label.clone());
             }
@@ -445,14 +451,14 @@ fn scan(
             }
             if verbose {
                 println!(
-                    "{} cells={} glyphs={} missing={} ink={} color={} crop={:.1}% faces={:?}",
+                    "{} cells={} ink={} color={} crop={:.1}% DirectWrite glyphs={} missing={} faces={:?}",
                     c.label,
                     c.span,
-                    runs.count,
-                    runs.missing,
                     ink,
                     colored,
                     100. * lost as f64 / total.max(1) as f64,
+                    runs.count,
+                    runs.missing,
                     runs.faces
                 );
             }
@@ -487,8 +493,9 @@ fn scan(
     }
     for regression in [
         "empty",
-        "layout .notdef",
-        "provider .notdef",
+        "missing flag color",
+        "DirectWrite .notdef",
+        "Rune .notdef",
         "unchanged base",
         "any crop",
     ] {

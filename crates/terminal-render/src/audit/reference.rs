@@ -88,7 +88,7 @@ impl Reference {
             let style = if icon {
                 font.symbol_style(cell.bold, cell.italic)
             } else {
-                font.style(cell.bold, cell.italic)
+                font.cell_style(&cell.text, cell.bold, cell.italic)
             };
             let stroke = (font.synthetic_bold() && cell.bold).then(|| Stroke {
                 text: &cell.text,
@@ -187,6 +187,11 @@ impl Reference {
         let view = texture.create_view(&Default::default());
         let mut encoder = surface.device.create_command_encoder(&Default::default());
         let runtime = &mut self.runtime;
+        for instance in &mut runtime.instances {
+            if instance.params[1] == rune::render::KIND_GLYPH {
+                instance.params[3] = 1.;
+            }
+        }
         self.pipeline
             .upload_images(&surface.device, &surface.queue, &mut runtime.images);
         let draw = self.pipeline.prepare_lists(
@@ -220,7 +225,6 @@ impl Reference {
         let clip = [0., 0., size.0 as f32, size.1 as f32];
         let text = &mut self.runtime.text;
         text.set_glyph_inks(Color::WHITE, &[]);
-        let exponent = text.coverage_exponent([1.; 4]);
         for stroke in strokes {
             let layout = text.layout_rich_with(
                 stroke.text,
@@ -245,12 +249,7 @@ impl Reference {
                             rect: glyph.rect,
                             clip,
                             fill: [1.; 4],
-                            params: [
-                                0.,
-                                Kind::Glyph.as_f32(),
-                                glyph.atlas_page() as f32,
-                                exponent,
-                            ],
+                            params: [0., Kind::Glyph.as_f32(), glyph.atlas_page() as f32, 1.],
                             uv: [u, v, 0., 0.],
                             ..Instance::zeroed()
                         }
@@ -302,7 +301,7 @@ pub(super) fn unbounded_cpu_masks(
             let style = if icon(&cell.text) {
                 font.symbol_style(cell.bold, cell.italic)
             } else {
-                font.style(cell.bold, cell.italic)
+                font.cell_style(&cell.text, cell.bold, cell.italic)
             };
             let left = ((col - PAD_X) as u32 * cw) as f32;
             let top = ((row - PAD_Y) as u32 * ch) as f32;
