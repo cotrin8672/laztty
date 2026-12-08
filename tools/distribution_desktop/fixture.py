@@ -107,7 +107,7 @@ def mount(console, control, *, cols=VIEW_COLS):
                  + f"{ESC}_Omount;n={reply['instance']},r={VIEW_ROWS},c={cols}{ST}")
 
 
-def child(case):
+def child(case, *, history_lines=None):
     for pane in (case / "left", case / "right"):
         try:
             (pane / "claimed").touch(exist_ok=False)
@@ -133,7 +133,7 @@ def child(case):
             height = int(dimensions.read_text(encoding="ascii"))
             red, green, blue = COLORS["glyph"]
             ink = cup(MARKER_ROW, 13) + f"{ESC}[38;2;{red};{green};{blue}mHHH{ESC}[0m"
-            history = cup(ROWS - 1, 0) + "\r\n" * 24
+            history = cup(ROWS - 1, 0) + "\r\n".join(history_lines or [""] * 25)
             console.send(history + mark(MARKER_ROW, 0, COLORS["cell_bg"], 2) + image(height) + ink)
             control = connect_control()
             mount(console, control)

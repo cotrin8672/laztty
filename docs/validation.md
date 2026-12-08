@@ -12,7 +12,9 @@ Ghostty 単独版 `df0fe8db` では、9 × 22 px のセルで `+20` 1 回が 11 
 
 ウィンドウ上端に先行行の下半分が現れた状態で、WebView2 の見える高さは 110 px から 121 px に増えた。ウィンドウ上の `(72, 4)` を押すと、入力欄にページ座標 `(27, 15)` が届いた。入力値と DOM は維持された。左右分割で `+10` を送ると、ポインター下のペインだけが 6 px 動き、左の WebView2 は左ペインのセルと同じだけ動いた。Neovim のカーソル移動、Shift 付きの画面維持、Ctrl 付きのズーム幅は旧配布版と一致した。
 
-検証機は Windows にマウスありと報告し、ポインターデバイス一覧のデジタイザーは 0 台だった。実ウィンドウの試験には符号付きのホイールメッセージを使用した。`PixelDelta` の 7 px が移動量 7 px になることは、Rust の [`history_wheel_maps_physical_pixels_and_partial_notches`](../crates/laztty/src/host/pointer/tests.rs) で照合できる。
+2026-12-08 に同じ Windows 11 build 26300 でタッチパッドの有無を再確認した。検査用スレッドを `RegisterTouchpadCapableThread(TRUE)` で登録した後も、`GetPointerDevices` の列挙結果は 0 台だった。接続中の HID デバイス 25 件にもタッチパッドの Usage Page/Usage（`0D/05`）は見つからなかった。検査用の合成タッチパッドを作成すると列挙結果は 1 台になり、確認後に破棄した。[Microsoft のタッチパッド対応スレッド登録仕様](https://learn.microsoft.com/en-us/windows/win32/input-precisiontouchpad/registertouchpadcapable)
+
+合成タッチパッドのジェスチャーはマウスポインターの位置に届く。専用デスクトップでは `GetCursorPos` がアクセス拒否（エラー 5）を返し、入力先を検証用ウィンドウに限定できなかったため、ジェスチャーの注入は見送った。指を離した後の慣性を含む実タッチパッドの操作は未検証。上記の実ウィンドウ試験には符号付き `WM_MOUSEWHEEL` を使用した。`PixelDelta` の 7 px が移動量 7 px になることは Rust のテストで照合している。[Microsoft の合成タッチパッド仕様](https://learn.microsoft.com/en-us/windows/win32/input-precisiontouchpad/createsyntheticpointerdevice2) · [ピクセル入力の変換テスト](../crates/laztty/src/host/pointer/tests.rs)
 
 ピクセル単位のマウス入力の試験では、右側の分割ペインの同じセル内でウィンドウ座標 `(317, 49)` と `(318, 51)` をクリックし、ConPTY 子プロセスが `ReadConsoleW` で受信した SGR の押下と解放を照合した。右ペインの原点は `(288, 0)`。DECSET 1006 は両クリックでセル座標 `(4, 3)` を報告し、DECSET 1016 は Ghostty のペイン基準のピクセル座標 `(29, 49)` と `(30, 51)` を報告した。[Ghostty 1.0.2 のマウスエンコーダー](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/src/input/mouse_encode.zig#L147-L171)
 
@@ -34,7 +36,23 @@ uv run tools/check_distribution_desktop.py target/package/laztty-windows-x64.zip
 
 専用デスクトップで分割ペインを開き、両方向の途中フレームと停止位置、隣のペインの静止、下端でクリップされた WebView の DOM クリックを照合する。実行・読み込みを確認した `laztty.exe`、`conpty.dll`、`OpenConsole.exe` の SHA-256 を ZIP のエントリと照合する。`target/desktop-verification/` に `result.json`、採取画像、プロセスログを保存する。別の保存先には `--output` で新規ディレクトリを指定できる。
 
-補間の開始フレームと追加入力・逆方向の入力は `cargo test --locked -p laztty host::wheel` で照合できる。Neovim の代替画面での矢印転送とマウス報告は、Neovim と WezTerm を PATH に置き、`tools/check_wheel_windows.py` の `--binary` に同じ実行ファイルを指定する。[再検証コマンド](#普段の設定での確認)
+補間の開始フレームと追加入力・逆方向の入力は `cargo test --locked -p laztty --bin laztty wheel_curve` で照合できる。Neovim の代替画面での矢印転送とマウス報告は、Neovim と WezTerm を PATH に置き、`tools/check_wheel_windows.py` の `--binary` に同じ実行ファイルを指定する。[再検証コマンド](#普段の設定での確認)
+
+### 連続入力と反転の比較
+
+同じ画面寸法とセル高で、比較元と変更版を順番に起動する。各版に対して単発、36 ms 間隔の3連続、36 ms 間隔の2連続と反転、15 ms 間隔の3連続と反転をそれぞれ3回実行する。どの操作も履歴の同じ位置から始める。各出力ディレクトリには採取画像、送信時刻、画像ごとの座標と取得時刻が残る。
+
+```powershell
+uv run tools/compare_wheel_motion_windows.py capture path/to/before/laztty.exe target/measurements/wheel-before --policy accumulate
+uv run tools/compare_wheel_motion_windows.py capture path/to/after/laztty.exe target/measurements/wheel-after --policy cancel
+uv run tools/compare_wheel_motion_windows.py compare target/measurements/wheel-before target/measurements/wheel-after target/measurements/wheel-comparison.gif
+```
+
+2026-12-08 の実測は Windows build 26300、セル 9 × 22 px。旧版 `e156b532` と調整後 `58eb18a2` に同じ入力を送った。単発の停止は中央値 118 → 83 ms、36 ms 間隔の3連続では最後の入力から 130 → 111 ms。15 ms 間隔で3目盛り進めて1目盛り戻すと、旧版は3回とも前進したまま停止した。調整後は3回とも折り返し、逆入力から最初に逆方向の変位を採取するまでの中央値は 25 ms。36 ms 間隔の反転では同じ値が旧版 14 ms、調整後 42 ms だった。時刻は `PrintWindow` の取得完了で測り、1回の採取に約 17–33 ms かかった。GPU の表示時刻は測っていない。
+
+途中の 65 ms 試作 `e4662be0` は、66 px のうち最初のフレームで 39 px 進んだ。調整後の配布 ZIP では 0 → 16 → 35 → 53 → 64 → 66 px と動き、単発の往復は約 76 ms で停止した。文字・セル背景・Kitty 画像・WebView の変位が一致し、隣のペインは静止した。端数の ±20 は最初に変化したフレームでそれぞれ 11 px 動いた。名前付きセッションに再接続したウィンドウでも単発は 66 px、3連続は 198 px で停止し、単発で4箇所の行未満の途中位置を採取した。
+
+サンプルログを使った連続操作の録画には `tools/show_wheel_motion_windows.py capture` と `render` を使う。MP4 は各キャプチャが変化した時刻を 1 ms 単位で保持し、エンコード後の時刻を ffprobe で照合する。ローカルの `target/measurements/wheel-show-adjusted/scroll-demo.mp4` は左が 65 ms の試作、右が調整後の版。
 
 ## カーソル移動とペイン分割
 

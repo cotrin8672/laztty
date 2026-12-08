@@ -208,9 +208,9 @@ class Motion:
         return {name: rect if name == "stationary_sibling" else translated(rect, offset, self.height)
                 for name, rect in self.baseline.items()}
 
-    def wheel(self, name, delta, offset):
+    def wheel(self, name, delta, offset, *, animated=True):
         window = self.window
-        target = offset + self.cell_height * (3 if delta == 120 else -3)
+        target = offset + int(self.cell_height * 3 * delta / 120 + (0.5 if delta > 0 else -0.5))
         before = window.capture()
         before.save(self.output / f"{name}-before.png")
         if observe(before, self.colors) != self.expected(offset):
@@ -259,8 +259,10 @@ class Motion:
         intermediate = list(dict.fromkeys(moved for moved in offsets if moved not in (offset, target)))
         event.update(end_px=target, intermediate_offsets_px=intermediate, first_target_ms=next(
             sample["capture_end_ms"] for sample in event["samples"] if sample["offset_px"] == target))
-        if len(intermediate) < 2:
+        if animated and len(intermediate) < 2:
             raise RuntimeError(f"{name}: expected at least two intermediate frames, observed {intermediate}")
+        if not animated and intermediate:
+            raise RuntimeError(f"{name}: fractional input interpolated through {intermediate}")
         print(f"{name}: {offset} -> {intermediate} -> {target} px", flush=True)
         return target
 
@@ -320,7 +322,14 @@ class Motion:
             self.window.click(self.point)
             restored = self.wheel("down", -120, moved)
             self.click(browser, "restored-webview", restored)
-            if len(browser.state()["clicks"]) != 2:
+            self.window.focus_terminal()
+            self.window.click(self.point)
+            fractional = self.wheel("fractional", 20, restored, animated=False)
+            self.click(browser, "fractional-webview", fractional)
+            self.window.focus_terminal()
+            self.window.click(self.point)
+            self.wheel("fractional-return", -20, fractional, animated=False)
+            if len(browser.state()["clicks"]) != 3:
                 raise RuntimeError("The WebView received an extra click")
         finally:
             browser.wire.close()
