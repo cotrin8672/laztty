@@ -8,3 +8,6 @@ publish.workspace = true
 anyhow = "1"
 kukaku = "=0.1.55"
 laztty-core = { path = "../terminal-core" }
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }

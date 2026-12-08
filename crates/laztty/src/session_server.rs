@@ -1,5 +1,6 @@
 mod input;
 mod launch;
+mod output_wake;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -10,53 +11,20 @@ use crate::{
     session_wire::{self as wire, Launch, Reply, Request},
 };
 use anyhow::{Context, Result, bail, ensure};
+use output_wake::{OutputWake, SessionKey, Wake};
 use session::Session;
+use std::sync as output_sync;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     io::{Read, Write},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         mpsc,
     },
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
-
-#[derive(Clone)]
-struct SessionKey {
-    name: Arc<str>,
-    id: u64,
-}
-
-#[derive(Clone)]
-struct Wake {
-    event: Arc<OutputWake>,
-    output: mpsc::Sender<Arc<OutputWake>>,
-}
-
-struct OutputWake {
-    key: SessionKey,
-    pending: AtomicBool,
-}
-
-impl Wake {
-    fn new(key: SessionKey, output: mpsc::Sender<Arc<OutputWake>>) -> Self {
-        Self {
-            event: Arc::new(OutputWake {
-                key,
-                pending: AtomicBool::new(false),
-            }),
-            output,
-        }
-    }
-
-    fn ready(&self) {
-        if !self.event.pending.swap(true, Ordering::AcqRel) {
-            let _ = self.output.send(Arc::clone(&self.event));
-        }
-    }
-}
 
 enum Slot {
     Starting(u64),
@@ -109,16 +77,14 @@ pub(crate) fn run() -> Result<()> {
 
 impl Server {
     fn output_ready(&self, event: &OutputWake) {
-        // A final wake racing the drain either queues a new notification or
-        // publishes the child's ended flag before this drain examines it.
-        event.pending.swap(false, Ordering::AcqRel);
-        let key = &event.key;
-        if let Ok(session) = self.get(&key.name)
-            && session.key().id == key.id
-            && session.output_ready()
-        {
-            self.remove(key);
-        }
+        event.drain(|key| {
+            if let Ok(session) = self.get(&key.name)
+                && session.key().id == key.id
+                && session.output_ready()
+            {
+                self.remove(key);
+            }
+        });
     }
 
     fn serve(&self, pipe: &mut (impl Read + Write)) -> Result<()> {

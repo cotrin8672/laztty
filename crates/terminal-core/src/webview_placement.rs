@@ -183,22 +183,4 @@ impl TerminalSession {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn orzma_apc_conformance() {
-        let corpus: serde_json::Value =
-            serde_json::from_str(include_str!("../../../tests/fixtures/orzma-apc.json")).unwrap();
-        for case in corpus.as_array().unwrap() {
-            let payload = case["payload"].as_str().unwrap();
-            let actual = match Command::parse(payload.as_bytes()) {
-                Some(Command::Mount(..)) => "mount",
-                Some(Command::Unmount(Some(_))) => "unmount",
-                Some(Command::Unmount(None)) => "unmount_all",
-                None => "ignore",
-            };
-            assert_eq!(actual, case["expected"].as_str().unwrap(), "{payload:?}");
-        }
-    }
-}
+mod tests;

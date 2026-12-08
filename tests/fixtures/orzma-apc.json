@@ -1,6 +1,6 @@
 [
-  {"payload":"Omount;n=0123456789abcdef0123456789abcdef,r=1,c=1","expected":"mount"},
-  {"payload":"Omount;c=400,r=200,n=0123456789abcdef0123456789abcdef","expected":"mount"},
+  {"payload":"Omount;n=0123456789abcdef0123456789abcdef,r=1,c=1","expected":"mount","rows":1,"cols":1},
+  {"payload":"Omount;c=400,r=200,n=0123456789abcdef0123456789abcdef","expected":"mount","rows":200,"cols":400},
   {"payload":"Ounmount;n=0123456789abcdef0123456789abcdef","expected":"unmount"},
   {"payload":"Ounmount","expected":"unmount_all"},
   {"payload":"Ounmount;","expected":"ignore"},

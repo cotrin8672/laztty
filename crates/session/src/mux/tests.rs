@@ -1,3 +1,5 @@
+mod model;
+
 use super::*;
 fn mux() -> Multiplexer<()> {
     Multiplexer::new((), (81, 25), PathBuf::from("C:/first"), "nu".into())

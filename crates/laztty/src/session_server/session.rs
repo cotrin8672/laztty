@@ -31,7 +31,7 @@ struct Live {
 
 impl Session {
     pub fn open(wake: Wake, launch: Launch) -> Result<Self> {
-        let key = wake.event.key.clone();
+        let key = wake.key().clone();
         let (launch, argv, cwd, geometry) = SpawnContext::new(wake, launch)?;
         let (terminal, program) = launch.start(argv, &cwd, geometry)?;
         let mux = Multiplexer::new(terminal, geometry.grid, cwd, program);

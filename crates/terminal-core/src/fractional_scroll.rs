@@ -92,6 +92,32 @@ mod tests {
     }
 
     #[test]
+    fn thirds_from_winit_accumulate_to_exact_rows_in_both_directions() {
+        let third = f64::from(1_f32 / 3.);
+        let mut position = (2, 0.);
+        for _ in 0..3 {
+            position = scroll_position(position.0, 5, position.1, third);
+        }
+        assert_eq!(position, (3, 0.));
+        for _ in 0..3 {
+            position = scroll_position(position.0, 5, position.1, -third);
+        }
+        assert_eq!(position, (2, 0.));
+    }
+
+    #[test]
+    fn scroll_snaps_at_the_precision_limit_and_scales_it_for_multiple_rows() {
+        let epsilon = f64::from(f32::EPSILON);
+        assert_eq!(scroll_position(2, 10, 0., 1. - epsilon), (3, 0.));
+        assert_eq!(
+            scroll_position(2, 10, 0., 1. - 2. * epsilon),
+            (2, 1. - 2. * epsilon),
+        );
+        assert_eq!(scroll_position(2, 10, 0., 3. + 2. * epsilon), (5, 0.));
+        assert_eq!(scroll_position(5, 10, 0., -3. - 2. * epsilon), (2, 0.));
+    }
+
+    #[test]
     fn in_frame_scroll_clamps_at_fractional_edges_and_reuses_the_current_paint() {
         let mut screen = Screen::new(Size::new(8, 2).unwrap()).unwrap();
         screen.write_output(b"A\r\nB\r\nC\r\nD\r\nE");
