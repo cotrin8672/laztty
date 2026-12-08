@@ -59,7 +59,7 @@ def write_scope_diff(path, source, mutants):
     path.write_text("\n".join(diff) + "\n", encoding="utf-8", newline="\n")
 
 
-def prepare_scope(package, source, functions, pattern, output):
+def prepare_scope(package, source, functions, pattern, output, *, shard=None):
     command = ["cargo", "mutants", "--package", package, "--file", source,
                "--re", pattern, "--cargo-arg=--locked"]
     discovered = list_mutants(command)
@@ -75,6 +75,12 @@ def prepare_scope(package, source, functions, pattern, output):
         command.extend(["--in-diff", str(selection)])
         if list_mutants(command) != selected:
             raise SystemExit(f"cargo-mutants did not apply the function ranges in {selection}")
+    if shard:
+        # Check the full function scope above, since a shard can omit an entire function.
+        command.extend(["--shard", shard])
+        selected = list_mutants(command)
+        if not selected:
+            raise SystemExit(f"No mutation candidates in {source} for shard {shard}")
     (output / "selection.json").write_text(json.dumps(selected, indent=2) + "\n", encoding="utf-8")
     return command, len(selected)
 
@@ -115,6 +121,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scope", choices=SCOPES)
     parser.add_argument("--mode", choices=("sample", "full"), default="full")
+    parser.add_argument("--shard", help="Run a cargo-mutants shard as zero-based INDEX/COUNT")
     parser.add_argument("--in-place", action="store_true", help="Reuse builds in a disposable checkout")
     args = parser.parse_args()
 
@@ -135,7 +142,7 @@ def main():
         output = ROOT / "target" / "quality" / f"{report_scope}-mutation" / package
         output.mkdir(parents=True, exist_ok=True)
         pattern = sample if args.mode == "sample" else r"\b(?:" + "|".join(functions) + r")\b"
-        command, planned = prepare_scope(package, source, functions, pattern, output)
+        command, planned = prepare_scope(package, source, functions, pattern, output, shard=args.shard)
         if args.in_place:
             command.extend(["--in-place", "--cap-lints=false"])
         else:
