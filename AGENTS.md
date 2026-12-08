@@ -5,7 +5,7 @@
 - 開発の起点・統合先は `dev`。作業前に `git status -sb` とリモートの先端を確認する。小さな変更は最新の `dev` で行い、独立した機能・修正・並行作業は `git fetch origin` 後に `git switch --no-track -c codex/<topic> origin/dev` で始める。トピックの PR は `--base dev` を指定する。
 - `main` は配布基準。配布に進める変更をまとめて `dev` → `main` の PR を作り、対象コミットの必須チェック `check` が成功してからマージする。統合後は `main` のマージ結果を `dev` に取り込む。双方に変更があれば履歴を保って統合する。
 - Windows CI は PR、`main` への push、`v*` タグ、手動実行で起動する。`dev` への直接 push を単独で検証したい場合は `gh workflow run windows.yml --ref dev` を使う。通常はトピック PR の検査結果を使う。
-- PR・マージキュー・`main` への統合では `check` が `debug`（fmt・Clippy・テスト・履歴検索）、`distribution`（配布 ZIP・Scoop）、Rust の品質検査の成否を集約する。すべての PR と `main` への push で端数スクロール・APC の入力進捗・描画領域の全対象変異を独立したランナーで検査する。`dev` への push は検査済み PR と同じ両親・ツリーのマージなら成功結果を再利用し、それ以外は通常どおり検査する。変異検査の依存ビルドは `dev`・`main` でキャッシュし、PR は復元して自分の SHA のテストを実行する。失敗時は最初に失敗したステップと変異の差分を調べる。[実行手順](docs/quality.md)
+- PR・マージキュー・`main` への統合では `check` が `debug`（fmt・Clippy・テスト・履歴検索）、`distribution`（配布 ZIP・Scoop）、Rust の品質検査の成否を集約する。すべての PR と `main` への push で端数スクロール・APC の入力進捗・描画領域の全対象変異を独立したランナーで検査する。`dev` への push は検査済み PR と同じ両親・ツリーのマージなら成功結果を再利用し、それ以外は通常どおり検査する。依存ビルドは検査ごとにキャッシュし、PR でもその ref 用に不足分を保存する。テストは毎回対象 SHA で実行する。失敗時は最初に失敗したステップと変異の差分を調べる。[実行手順](docs/quality.md)
 - 通常ビルドの ZIP は Actions の `windows-x64` 成果物から取得する。公開リリースを依頼されたときは、配布対象の `main` コミットに `vX.Y.Z` タグを付け、タグの CI で検証した ZIP と Scoop manifest を公開する。[Windows CI](.github/workflows/windows.yml) · [ビルド手順](docs/build.md)
 
 ## 依頼に応じた開発手順
