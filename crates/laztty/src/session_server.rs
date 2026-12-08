@@ -257,9 +257,16 @@ impl Server {
 }
 
 fn next_id(counter: &AtomicU64) -> Result<u64> {
-    counter
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-        .map_err(|_| anyhow::anyhow!("session identifier space exhausted"))
+    let mut id = counter.load(Ordering::Relaxed);
+    loop {
+        let next = id
+            .checked_add(1)
+            .context("session identifier space exhausted")?;
+        match counter.compare_exchange_weak(id, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return Ok(id),
+            Err(current) => id = current,
+        }
+    }
 }
 
 struct Attachment {
