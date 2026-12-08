@@ -550,9 +550,9 @@ def run_checks(binary: Path, working: Path, report: dict):
             assert bottom["labels"][bottom["tab"]].get("progress") is None
             history = first.exchange({"Scroll": {
                 "after": None, "layout": bottom["layout_revision"],
-                "scroll": {"pane": a, "rows": -8.0, "shift": True, "serial": 1},
+                "scroll": {"pane": a, "rows": 8.0, "shift": True, "serial": 1},
             }})["Snapshot"]
-            assert history["scroll_ack"] == {"serial": 1, "moved": True}
+            assert history["scroll_ack"] == {"serial": 1, "moved": True}, history["scroll_ack"]
             assert history["panes"][0]["frame"]["scroll_offset"] > 0
             assert bottom_marker not in frame_lines(history["panes"][0])
             live = second.snapshot()["panes"][0]
