@@ -23,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.workflow }}-${{ github.ref }}-${{ inputs.suite || 'windows' }}-${{ inputs.quality_check || 'all' }}
+  group: windows-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || github.event_name }}-${{ inputs.suite || 'windows' }}-${{ inputs.quality_check || 'all' }}
   cancel-in-progress: true
 
 jobs:

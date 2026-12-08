@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: quality-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.check || 'all' }}
+  group: quality-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || github.event_name }}-${{ inputs.check || 'all' }}
   cancel-in-progress: true
 
 defaults:
