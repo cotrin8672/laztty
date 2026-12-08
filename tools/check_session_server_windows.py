@@ -129,6 +129,8 @@ return {{
   keys = {{
     {{ key = 'F2', action = act.SplitPane {{ direction = 'Right' }} }},
     {{ key = 'F4', action = act.SpawnTab }},
+    {{ key = 'F5', action = act.activate_tab(0) }},
+    {{ key = 'F6', action = act.activate_tab(1) }},
   }}
 }}
 """, encoding="utf-8")
@@ -257,11 +259,11 @@ def assert_shell(current, original, columns):
     assert current["grid"]["columns"] == columns, (current, columns)
 
 
-def click_fraction(client, fraction, footer=False):
+def click_fraction(client, fraction):
     rect = wintypes.RECT()
     USER.GetClientRect(client.hwnd, ctypes.byref(rect))
     x = int(rect.right * fraction)
-    y = rect.bottom - 10 if footer else rect.bottom // 2
+    y = rect.bottom // 2
     point = x | (y << 16)
     screen = wintypes.POINT(x, y)
     USER.ClientToScreen(client.hwnd, ctypes.byref(screen))
@@ -342,7 +344,7 @@ def managed(check, name):
     second = attach(check, name, "attach-after-close")
     show_color(second, READY["C"], "restored selected tab")
     check.hit(second, "C", 2)
-    click_fraction(second, .30, footer=True)
+    chord(second.hwnd, 0x74)  # F5 selects the first tab
     click_fraction(second, .75)
     show_color(second, TAIL, "last detached output").save(check.output / "detached-tail.png")
     scroll_history(second, 10)
@@ -376,7 +378,7 @@ def managed(check, name):
            f"| call matchadd('SessionProof', '{editor_text}')")
     show_color(second, EDITOR, "painted unsaved editor buffer before disconnect")
     assert draft.read_text().strip() == disk_text
-    click_fraction(second, .54, footer=True)
+    chord(second.hwnd, 0x75)  # F6 selects the second tab
     check.hit(second, "C", 3)
     check.detach(second, force=True)
     assert all(p.is_running() for p in (shell, b, c, editor))
@@ -389,7 +391,7 @@ def managed(check, name):
     third = attach(check, name, "attach-after-kill")
     show_color(third, READY["C"], "second tab after forced disconnect")
     check.hit(third, "C", 4)
-    click_fraction(third, .30, footer=True)
+    chord(third.hwnd, 0x74)  # F5 selects the first tab
     show_color(third, EDITOR, "painted unsaved editor buffer after reconnect").save(
         check.output / "reattached-editor.png"
     )
