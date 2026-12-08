@@ -53,6 +53,11 @@ impl Screen {
 }
 
 impl TerminalSession {
+    pub fn command_output_at(&self, col: u16, row: i32) -> Option<String> {
+        let screen = self.shared.screen.lock().unwrap();
+        screen.ghostty.command_output(col, screen.pointer_row(row)?)
+    }
+
     /// Extend from the existing mouse anchor or start an anchor at this cell.
     pub fn selection_shift_click(&self, col: u16, row: u16, right_half: bool, block: bool) {
         self.selection_shift_click_at(col, i32::from(row), right_half, block);

@@ -110,11 +110,11 @@ impl Session {
             !command.needs_layout() || layout == Some(live.layout_revision),
             "session layout has changed"
         );
-        let ended = live.apply(id, command)?;
+        let (reply, ended) = live.apply(id, command)?;
         if ended {
             *guard = None;
         }
-        Ok((Reply::Ok, ended))
+        Ok((reply, ended))
     }
 
     pub fn poll(&self, id: u64, after: Option<u64>) -> Result<Reply> {
@@ -133,7 +133,7 @@ impl Session {
 }
 
 impl Live {
-    fn apply(&mut self, id: u64, command: Command) -> Result<bool> {
+    fn apply(&mut self, id: u64, command: Command) -> Result<(Reply, bool)> {
         let location = self
             .views
             .get(&id)
@@ -149,6 +149,15 @@ impl Live {
                 if self.size_owner == Some(id) {
                     self.apply_geometry(requested)?;
                 }
+            }
+            Command::CopyOutput { pane, col, row } => {
+                ensure!(self.mux.visible_rect(pane).is_some(), "pane is not visible");
+                let output = self
+                    .mux
+                    .session(pane)
+                    .context("pane has ended")?
+                    .command_output_at(col, i32::from(row));
+                return Ok((output.map_or(Reply::Ok, Reply::CopiedOutput), false));
             }
             Command::TakeSize => {
                 self.apply_geometry(self.views[&id].preferred)?;
@@ -204,17 +213,17 @@ impl Live {
             Command::ClosePane(pane) => {
                 let previous_tabs = tab_order(&self.mux);
                 let outcome = self.mux.close_pane(pane);
-                return Ok(self.finish_removal(outcome, &previous_tabs));
+                return Ok((Reply::Ok, self.finish_removal(outcome, &previous_tabs)));
             }
             Command::CloseTab { pane } => {
                 if let Some(tab) = self.mux.tab_for_pane(pane) {
                     let previous_tabs = tab_order(&self.mux);
                     let outcome = self.mux.close_tab(tab);
-                    return Ok(self.finish_removal(outcome, &previous_tabs));
+                    return Ok((Reply::Ok, self.finish_removal(outcome, &previous_tabs)));
                 }
             }
         }
-        Ok(false)
+        Ok((Reply::Ok, false))
     }
 
     fn apply_geometry(&mut self, geometry: Geometry) -> Result<()> {

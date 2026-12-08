@@ -1511,6 +1511,7 @@ impl Host {
             Action::ScrollByLine(lines) => {
                 self.session.scroll(-i32::from(lines));
             }
+            Action::ScrollByPrompt(prompts) => self.session.scroll_by_prompt(prompts),
             Action::ScrollByPage(pages) => {
                 self.session
                     .scroll(-i32::from(pages) * i32::from(self.cells.1));

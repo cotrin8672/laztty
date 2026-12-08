@@ -65,6 +65,7 @@ impl Size {
 #[derive(Clone, Copy)]
 pub(crate) enum Scroll {
     Delta(i32),
+    Prompts(i16),
     #[cfg(test)]
     Top,
     Bottom,
@@ -815,6 +816,9 @@ impl TerminalSession {
     }
     pub fn scroll(&self, lines: i32) {
         self.set_scroll(Scroll::Delta(lines));
+    }
+    pub fn scroll_by_prompt(&self, prompts: i16) {
+        self.set_scroll(Scroll::Prompts(prompts));
     }
     pub fn scroll_to_bottom(&self) {
         self.set_scroll(Scroll::Bottom);

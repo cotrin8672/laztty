@@ -30,6 +30,8 @@ const COMMANDS: &[(&str, Action)] = &[
     ),
     ("Copy selection to clipboard", Action::CopyTo),
     ("Paste from clipboard", Action::PasteFrom),
+    ("Previous shell prompt", Action::ScrollByPrompt(-1)),
+    ("Next shell prompt", Action::ScrollByPrompt(1)),
     ("Scroll up one page", Action::ScrollByPage(-1)),
     ("Scroll down one page", Action::ScrollByPage(1)),
     ("Search scrollback", Action::Search),

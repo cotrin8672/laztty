@@ -151,6 +151,8 @@ SGR ピクセルモード（DEC 1016）では、Ghostty の規約に従い、端
 
 同梱プロファイルは `CopyOrInterrupt` を Ctrl+C、貼り付けを Ctrl+V、LF を Shift+Enter に割り当てます。`IncreaseFontSize`、`DecreaseFontSize`、`ResetFontSize` は Ctrl+プラス、マイナス、0。`ToggleFullScreen` は Ctrl+Shift+N、`ToggleBackdrop` は Ctrl+Shift+B です。ズームしてもウィンドウの外寸を保ち、シェルと TUI に新しい列数・行数を通知します。
 
+OSC 133 を出すシェルでは、`action.ScrollByPrompt(-1)` が前のプロンプト、`action.ScrollByPrompt(1)` が次のプロンプトへの移動です。既定は Ctrl+Shift+PageUp / PageDown です。出力範囲を Ctrl+Alt+左クリックすると、プロンプトと入力を除いたコマンド出力をコピーします。アプリがマウス報告を要求している間はアプリの操作が優先されます。
+
 ## 再読み込みとイベント
 
 メインの設定ファイルや読み込み済みのローカルモジュールを保存すると、開いているウィンドウにフォント、色、背景、装飾、キー割り当てを反映します。Ctrl+Shift+R で手動でも再読み込みできます。起動済みのシェルと作業内容は維持され、`default_prog` は次に起動するシェルに適用されます。実行中に構文エラーや設定値のエラーがあると、従来の設定で動作を続け、末尾の行にエラーを表示します。再読み込みに成功するとエラー表示が消えます。

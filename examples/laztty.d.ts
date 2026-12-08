@@ -110,6 +110,7 @@ declare module 'laztty' {
     ClearScrollback(target: 'ScrollbackOnly'): UnitAction<'ClearScrollback'>;
     CopyTo(target: 'Clipboard'): UnitAction<'CopyTo'>;
     PasteFrom(target: 'Clipboard'): UnitAction<'PasteFrom'>;
+    ScrollByPrompt(prompts: number): ValueAction<'ScrollByPrompt', number>;
     ScrollByPage(pages: number): ValueAction<'ScrollByPage', number>;
     ScrollByLine(lines: number): ValueAction<'ScrollByLine', number>;
     SendString(text: string): ValueAction<'SendString', string>;

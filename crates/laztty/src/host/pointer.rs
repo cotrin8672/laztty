@@ -595,6 +595,15 @@ impl Host {
                 mods,
                 mouse_pixels,
             )?,
+            PointerInput::Button(ElementState::Pressed, MouseButton::Left)
+                if mods.ctrl && mods.alt && !mods.shift && !modes.mouse_reporting =>
+            {
+                if let Some((col, row)) = body_cell
+                    && let Some(text) = self.session.command_output_at(col, row)
+                {
+                    crate::clipboard::set(self.notifications.clipboard_hwnd(self.hwnd), &text);
+                }
+            }
             PointerInput::Button(ElementState::Pressed, MouseButton::Left) if !mods.ctrl => {
                 self.dragging = true;
                 self.drag_point = pt;

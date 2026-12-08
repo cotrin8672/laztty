@@ -297,6 +297,23 @@ impl Terminal {
         }
     }
 
+    pub(crate) fn command_output(&self, col: u16, row: u32) -> Option<String> {
+        let cell = self.grid_ref(GridSpace::Screen, col, row)?;
+        // SAFETY: The reference and returned selection borrow this unchanged grid.
+        let selection = unsafe {
+            let reference = cell.native_for(self)?;
+            let mut native = vt::Selection::default();
+            if vt::ghostty_terminal_select_output(self.handle(), &reference, &mut native)
+                != vt::Result::SUCCESS
+            {
+                return None;
+            }
+            SelectionSnapshot::from_native(self, native)
+        };
+        let text = String::from_utf8(self.selection_bytes(&selection)?).ok()?;
+        (!text.is_empty()).then(|| text.replace('\n', "\r\n"))
+    }
+
     pub(crate) fn selected_text(&self) -> Option<String> {
         let mut text = String::from_utf8(self.selection_contents.clone()?).ok()?;
         if self
@@ -334,6 +351,24 @@ mod tests {
         }));
         assert!(terminal.native_selection().is_none());
         assert!(terminal.selected_text().is_none());
+    }
+
+    #[test]
+    fn osc133_navigates_and_copies_command_output_in_history() {
+        let mut terminal = Terminal::new(Size::new(20, 3).unwrap()).unwrap();
+        for _ in 0..4 {
+            terminal.write(b"\x1b]133;A\x07> \x1b]133;B\x07run\r\n\x1b]133;C\x07one\r\ntwo\r\n\x1b]133;D;0\x07");
+        }
+        terminal.write(b"\x1b]133;A\x07> ");
+        assert_eq!(terminal.command_output(1, 1).as_deref(), Some("one\r\ntwo"));
+        assert_eq!(terminal.command_output(0, 0), None);
+        terminal.scroll(crate::Scroll::Prompts(-1));
+        let offset = terminal.scroll_offset();
+        assert!(offset > 0);
+        terminal.scroll(crate::Scroll::Prompts(-1));
+        assert!(terminal.scroll_offset() > offset);
+        terminal.scroll(crate::Scroll::Prompts(1));
+        assert_eq!(terminal.scroll_offset(), offset);
     }
 
     #[test]

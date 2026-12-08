@@ -65,6 +65,9 @@ const action: Actions = {
     }
     return { kind: 'PasteFrom' };
   },
+  ScrollByPrompt(prompts) {
+    return withValue('ScrollByPrompt', prompts);
+  },
   ScrollByPage(pages) {
     return withValue('ScrollByPage', pages);
   },

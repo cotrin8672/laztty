@@ -83,6 +83,19 @@ impl AttachedWindow {
         if self.active_pane() != Some(hit.pane) {
             self.send(Command::FocusPane(hit.pane));
         }
+        if button == MouseButton::Left
+            && mods.ctrl
+            && mods.alt
+            && !mods.shift
+            && !hit.modes.mouse_reporting
+        {
+            self.send(Command::CopyOutput {
+                pane: hit.pane,
+                col: hit.col,
+                row: hit.row,
+            });
+            return;
+        }
         if mods.shift
             || !hit.modes.mouse_reporting
             || (!self.options.report_unmodified_auxiliary_buttons

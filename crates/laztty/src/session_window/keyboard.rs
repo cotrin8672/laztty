@@ -243,6 +243,10 @@ impl AttachedWindow {
                 }
             }
             Action::ScrollByLine(lines) => return self.scroll_shortcut(-i32::from(lines)),
+            Action::ScrollByPrompt(prompts) => {
+                self.input(Input::ScrollByPrompt(prompts));
+                return Ok(());
+            }
             Action::ScrollByPage(pages) => {
                 let rows = self
                     .scene

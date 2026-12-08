@@ -70,6 +70,7 @@ pub enum Reply {
         instance: String,
     },
     Sessions(Vec<String>),
+    CopiedOutput(String),
     Ok,
     Snapshot(Snapshot),
     Unchanged,
@@ -141,6 +142,11 @@ pub enum Command {
         pane: u64,
     },
     TakeSize,
+    CopyOutput {
+        pane: u64,
+        col: u16,
+        row: u16,
+    },
 }
 
 impl Command {
@@ -150,7 +156,8 @@ impl Command {
             Self::Input {
                 input: Input::Mouse { .. },
                 ..
-            } | Self::NewTab
+            } | Self::CopyOutput { .. }
+                | Self::NewTab
                 | Self::Split(_)
                 | Self::Open { .. }
                 | Self::Adjust { .. }
@@ -184,6 +191,7 @@ pub enum Input {
     },
     Focus(bool),
     Scroll(i32),
+    ScrollByPrompt(i16),
 }
 
 #[derive(Serialize, Deserialize)]

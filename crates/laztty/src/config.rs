@@ -195,6 +195,7 @@ pub enum Action {
     ActivateCopyMode,
     CopyTo,
     PasteFrom,
+    ScrollByPrompt(i16),
     ScrollByPage(i16),
     ScrollByLine(i16),
     SendString(String),
@@ -401,6 +402,8 @@ impl KeyMap {
             ((u16::from(b'C'), 5), Action::CopyTo),
             ((u16::from(b'V'), 5), Action::PasteFrom),
             ((VK_INSERT, 1), Action::PasteFrom),
+            ((VK_PRIOR, 5), Action::ScrollByPrompt(-1)),
+            ((VK_NEXT, 5), Action::ScrollByPrompt(1)),
             ((VK_PRIOR, 1), Action::ScrollByPage(-1)),
             ((VK_NEXT, 1), Action::ScrollByPage(1)),
             ((u16::from(b'R'), 5), Action::ReloadConfiguration),
@@ -798,7 +801,9 @@ mod tests {
             assert!(
                 matches!(keys.lookup(vk, Modifiers {shift:true,..Default::default()}), Some(Action::ScrollByPage(found)) if i32::from(*found) == direction)
             );
-            assert!(keys.lookup(vk, shifted).is_none()); // WezTerm assigns tab reordering here.
+            assert!(
+                matches!(keys.lookup(vk, shifted), Some(Action::ScrollByPrompt(count)) if i32::from(*count) == direction)
+            );
         }
         assert!(matches!(
             keys.lookup(u16::from(b'T'), shifted),

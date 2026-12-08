@@ -61,6 +61,8 @@ impl SessionClient {
         let (commands, receiver) = mpsc::sync_channel(256);
         let latest = Arc::new(Mutex::new(None));
         let notice = Arc::new(Mutex::new(None));
+        let copied = Arc::new(Mutex::new(None));
+        let clipboard = copied.clone();
         let slot = latest.clone();
         let message = notice.clone();
         thread::Builder::new()
@@ -70,10 +72,18 @@ impl SessionClient {
                     *slot.lock().unwrap() = Some(update);
                     wake();
                 };
-                if let Err(error) = self.pump(receiver, &mut publish, |text| {
-                    *message.lock().unwrap() = Some(text);
-                    wake();
-                }) {
+                if let Err(error) = self.pump(
+                    receiver,
+                    &mut publish,
+                    |text| {
+                        *message.lock().unwrap() = Some(text);
+                        wake();
+                    },
+                    |text| {
+                        *clipboard.lock().unwrap() = Some(text);
+                        wake();
+                    },
+                ) {
                     publish(Err(error));
                 }
             })?;
@@ -81,6 +91,7 @@ impl SessionClient {
             commands,
             latest,
             notice,
+            copied,
             displayed_layout: Cell::new(None),
         })
     }
@@ -90,6 +101,7 @@ impl SessionClient {
         commands: mpsc::Receiver<(Option<u64>, Command)>,
         mut publish: impl FnMut(Result<Snapshot>),
         mut notice: impl FnMut(String),
+        mut copied: impl FnMut(String),
     ) -> Result<()> {
         let mut after = None;
         loop {
@@ -118,8 +130,10 @@ impl SessionClient {
             while Instant::now() < deadline {
                 match commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                     Ok((layout, command)) => {
+                        let copying = matches!(command, Command::CopyOutput { .. });
                         match self.exchange(Request::Command { layout, command })? {
                             Reply::Ok => {}
+                            Reply::CopiedOutput(text) if copying => copied(text),
                             Reply::Error(message) => notice(message),
                             Reply::Ended => break,
                             _ => bail!("unexpected session input response"),
@@ -137,10 +151,15 @@ pub struct WindowConnection {
     commands: mpsc::SyncSender<(Option<u64>, Command)>,
     latest: Arc<Mutex<Option<Result<Snapshot>>>>,
     notice: Arc<Mutex<Option<String>>>,
+    copied: Arc<Mutex<Option<String>>>,
     displayed_layout: Cell<Option<u64>>,
 }
 
 impl WindowConnection {
+    pub fn take_copied_output(&self) -> Option<String> {
+        self.copied.lock().unwrap().take()
+    }
+
     pub fn take_notice(&self) -> Option<String> {
         self.notice.lock().unwrap().take()
     }

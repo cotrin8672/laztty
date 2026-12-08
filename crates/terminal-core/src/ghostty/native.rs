@@ -186,6 +186,10 @@ impl NativeTerminal {
             #[cfg(test)]
             Scroll::Top => vt::TerminalScrollViewportTag::TOP,
             Scroll::Bottom => vt::TerminalScrollViewportTag::BOTTOM,
+            Scroll::Prompts(prompts) => {
+                viewport.value.delta_prompt = isize::from(prompts);
+                vt::TerminalScrollViewportTag::DELTA_PROMPT
+            }
             Scroll::Delta(lines) => {
                 viewport.value.delta = (lines as isize).saturating_neg();
                 vt::TerminalScrollViewportTag::DELTA

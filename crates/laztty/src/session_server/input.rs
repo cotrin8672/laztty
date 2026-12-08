@@ -195,6 +195,7 @@ fn server_pixels(
 
 fn basic(terminal: &TerminalSession, input: Input) -> Result<()> {
     match input {
+        Input::ScrollByPrompt(prompts) => terminal.scroll_by_prompt(prompts),
         Input::Scroll(lines) => terminal.scroll(lines),
         Input::Key(key, mods) => {
             terminal.clear_selection();

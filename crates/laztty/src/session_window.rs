@@ -128,6 +128,9 @@ impl AttachedWindow {
     }
 
     fn update_from_server(&mut self) -> Result<bool> {
+        if let Some(text) = self.client.take_copied_output() {
+            crate::clipboard::set(hwnd(&self.window)?, &text);
+        }
         if let Some(message) = self.client.take_notice() {
             self.show_notice(message);
         }
