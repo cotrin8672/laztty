@@ -75,7 +75,12 @@ pub(super) fn append_cards(
         })
         .collect();
     let radius = CardStyle::pixels(10, card_style.dpi) as f32;
-    let alpha = 0.22 + 0.78 * style.opacity;
+    // Composite a single darker tint over the pane's themed workspace color.
+    // At zero opacity the gutters reveal DWM directly and the pane only adds the tint.
+    const TINT_OPACITY: f32 = 0.16;
+    const TINT_SHADE: f32 = 0.75;
+    let alpha = TINT_OPACITY + (1. - TINT_OPACITY) * style.opacity;
+    let color_weight = TINT_OPACITY * TINT_SHADE + (1. - TINT_OPACITY) * style.opacity;
     let base = style.clear_color();
     let base = [base.r, base.g, base.b, base.a].map(|v| v as f32);
     for (index, pane) in panes.iter().enumerate() {
@@ -94,7 +99,7 @@ pub(super) fn append_cards(
         // Keep the logical pane's corners inside the rounded shape even as the gap opens.
         let corner_safe = x_pad + y_pad + (2. * x_pad * y_pad).sqrt();
         let half_side = 0.5 * (bounds[2] - bounds[0]).min(bounds[3] - bounds[1]);
-        let [r, g, b] = pane_rgb(pane.color, pane.active).map(|v| (0.96 * v + 0.025) * alpha);
+        let [r, g, b] = pane_rgb(pane.color, pane.active).map(|v| v * color_weight);
         cards.push(Card {
             quad: [
                 2. * bounds[0] / width as f32 - 1.,

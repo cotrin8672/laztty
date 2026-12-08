@@ -7,6 +7,8 @@ use crate::{
 use laztty_core::{Frame, Rgb};
 use windows::core::{Result, w};
 
+mod material;
+
 type Pixels = Vec<[u8; 4]>;
 
 const EXPLICIT: Rgb = Rgb {
@@ -41,12 +43,13 @@ fn pixel(pixels: &[[u8; 4]], width: u32, x: u32, y: u32) -> [u8; 4] {
     pixels[(y * width + x) as usize]
 }
 
-fn lighter_translucent_card(base: [u8; 4], card: [u8; 4]) {
-    assert!(card[3] > 0 && card[3] < base[3] && base[3] < 255);
+fn darker_translucent_card(base: [u8; 4], card: [u8; 4]) {
+    assert!(base[3] < card[3] && card[3] < 255);
     for channel in 0..3 {
+        assert!(card[channel] <= card[3]);
         assert!(
             u32::from(card[channel]) * u32::from(base[3])
-                > u32::from(base[channel]) * u32::from(card[3])
+                <= u32::from(base[channel]) * u32::from(card[3])
         );
     }
 }
@@ -63,7 +66,16 @@ fn single_pixels(renderer: &mut Renderer, frame: &Frame) -> Result<Pixels> {
 fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
     let window = HiddenWindow::new(w!("single pane card readback"))?;
     let mut renderer = unsafe { Renderer::new(window.0.0 as isize, 96, 0., None, 12.)? };
-    assert_eq!(renderer.card_inset(), 0);
+    let classic = empty(1, 1);
+    for (opacity, expected) in [
+        (1., [24, 24, 24, 255]),
+        (0., [0; 4]),
+        (1., [24, 24, 24, 255]),
+    ] {
+        renderer.set_background_opacity(opacity);
+        assert_eq!(renderer.card_inset(), 0);
+        assert_eq!(single_pixels(&mut renderer, &classic)?[0], expected);
+    }
     renderer.set_pane_cards(true);
     renderer.show_status_line(true);
     let inset = renderer.card_inset();
@@ -86,21 +98,28 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
     renderer.status_cells().unwrap().push(status);
     let (x, y) = (inset, inset + renderer.content_top());
     let x_mid = x + 2 * cw;
-    for (opacity, base_alpha, card_alpha) in [(0., 199, 56), (0.5, 227, 156), (1., 255, 255)] {
-        renderer.reconfigure(96, opacity, None, 12.)?;
+    for (opacity, base_alpha, card_alpha) in
+        [(0., 0, 41), (0.5, 128, 148), (1., 255, 255), (0., 0, 41)]
+    {
+        renderer.set_background_opacity(opacity);
+        assert_eq!(renderer.grid_placement().origin, (x as i32, y as i32));
         let pixels = single_pixels(&mut renderer, &frame)?;
         let at = |x, y| pixel(&pixels, width, x, y);
         let base = at(0, 0);
         let center = at(x_mid, y + ch);
-        assert_eq!(base[3], base_alpha);
+        // Hardware clear conversion can round the half-alpha tie either way.
+        assert!(base[3].abs_diff(base_alpha) <= u8::from(opacity == 0.5));
         assert_eq!(center[3], card_alpha);
         if opacity < 1. {
-            lighter_translucent_card(base, center);
+            darker_translucent_card(base, center);
             let partial = at(x - 4, y - 3)[3];
             assert!(
-                partial > center[3] && partial < base[3],
+                partial > base[3] && partial < center[3],
                 "antialiased corner"
             );
+        } else {
+            assert_eq!(base, bgra(frame.default_bg));
+            assert!(center[0] < base[0] && center[1] < base[1] && center[2] < base[2]);
         }
         for (outside_x, outside_y) in [
             (x_mid, y - 7),
@@ -144,10 +163,8 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
     frame.default_bg = Rgb { r: 0, g: 0, b: 0 };
     renderer.reconfigure(96, 0., None, 12.)?;
     let pixels = single_pixels(&mut renderer, &frame)?;
-    lighter_translucent_card(
-        pixel(&pixels, width, 0, 0),
-        pixel(&pixels, width, x_mid, y + ch),
-    );
+    assert_eq!(pixel(&pixels, width, 0, 0), [0; 4]);
+    assert_eq!(pixel(&pixels, width, x_mid, y + ch), [0, 0, 0, 41]);
 
     // A clamped grid can have cells larger than the drawable viewport.
     let visible = (cw / 2, ch / 2);
@@ -245,8 +262,8 @@ fn layered_cards_keep_gutters_clear_at_rest_and_during_split() -> Result<()> {
         .count();
     assert_eq!(vertical_gutter, gap.min(cw as usize));
     assert_eq!(horizontal_gutter, gap.min(ch as usize));
-    lighter_translucent_card(base, pixel(&background, width, x + cw, middle));
-    lighter_translucent_card(base, pixel(&background, width, x + 4 * cw, middle));
+    darker_translucent_card(base, pixel(&background, width, x + cw, middle));
+    darker_translucent_card(base, pixel(&background, width, x + 4 * cw, middle));
     assert_eq!(pixel(&background, width, gutter, middle), base);
     assert_eq!(pixel(&ink, width, gutter, y), [0; 4]);
     assert_eq!(
@@ -303,7 +320,7 @@ fn layered_cards_keep_gutters_clear_at_rest_and_during_split() -> Result<()> {
     );
     assert_eq!(pixel(&ink, width, x + cw, opening_top - 1), [0; 4]);
     assert_eq!(pixel(&moving, width, x + cw, opening_top - 1), base);
-    lighter_translucent_card(base, pixel(&moving, width, x + cw, opening_top + 1));
+    darker_translucent_card(base, pixel(&moving, width, x + cw, opening_top + 1));
     let opening_left = opening_clip[0] - padding;
     let opening_middle = opening_top + ch / 2;
     assert_eq!(
@@ -311,7 +328,7 @@ fn layered_cards_keep_gutters_clear_at_rest_and_during_split() -> Result<()> {
         base,
         "outside the opening card"
     );
-    lighter_translucent_card(base, pixel(&moving, width, opening_left, opening_middle));
+    darker_translucent_card(base, pixel(&moving, width, opening_left, opening_middle));
     for row in 0..height {
         let start = (row * width + gutter) as usize;
         let end = ((row + 1) * width) as usize;

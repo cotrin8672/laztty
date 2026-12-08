@@ -85,7 +85,7 @@ def marker(frame, pane):
     return bounds(frame, rgb) or bounds(frame, inactive(rgb))
 
 
-def configure(case, focus_color):
+def configure(case, focus_color, *, key_bindings=''):
     defaults_path = Path(__file__).resolve().parents[1] / "crates/laztty/src/config/defaults.json"
     defaults = json.loads(defaults_path.read_text(encoding="utf-8"))
     profile = {name: defaults[name] for name in ("font", "font_size", "window_background_opacity")}
@@ -103,6 +103,7 @@ config.window_background_opacity = {profile['window_background_opacity']}
 config.colors = {{foreground={json.dumps(profile['foreground'])}, background={json.dumps(profile['background'])}{glow}}}
 laztty.keymap.set('<F9>', laztty.action.SplitPane({{direction='Left'}}))
 laztty.keymap.set('<F10>', laztty.action.SplitPane({{direction='Down'}}))
+{key_bindings}
 return config
 """, encoding="utf-8")
     return profile
@@ -501,7 +502,7 @@ def phase_timeline(frames, stable, phase):
     return [(0, previous), *samples, (max(samples[-1][0] + 30, 460), stable[phase])]
 
 
-def film_frames(batch, compare):
+def film_frames(batch, compare, titles=TITLES, keys=KEYS):
     if compare:
         for phase in range(len(batch[0][1])):
             timelines = [phase_timeline(frames, stable, phase) for _, frames, stable in batch]
@@ -509,19 +510,20 @@ def film_frames(batch, compare):
             ticks = sorted(set(times[0] + times[1]))
             for ms, stop in zip(ticks, ticks[1:] + [ticks[-1] + 850]):
                 images = [timeline[bisect_right(stamps, ms) - 1][1] for timeline, stamps in zip(timelines, times)]
-                yield TITLES[phase], KEYS[phase], stop - ms, images
+                yield titles[phase], keys[phase], stop - ms, images
         return
     for label, frames, stable in batch:
         for phase in range(len(frames)):
             timeline = phase_timeline(frames, stable, phase)
-            title = f"{label}　{TITLES[phase]}" if label else TITLES[phase]
+            title = f"{label}　{titles[phase]}" if label else titles[phase]
             end_times = [tick for tick, _ in timeline[1:]] + [timeline[-1][0] + 850]
             for (ms, image), stop in zip(timeline, end_times):
                 if stop > ms:
-                    yield title, KEYS[phase], stop - ms, [image]
+                    yield title, keys[phase], stop - ms, [image]
 
 
-def encode(batch, output, font_label):
+def encode(batch, output, font_label, *, titles=TITLES, keys=KEYS, still_phase=None,
+           video_name="pane-cards.mp4", still_name="focus-comparison.png"):
     width, height = batch[-1][2][0].size
     compare = len(batch) == 2 and len(batch[0][1]) == len(batch[1][1])
     comparisons = 2 if compare else 1
@@ -530,14 +532,14 @@ def encode(batch, output, font_label):
                    (height + top + 48 + 1) // 2 * 2)
     japanese = ImageFont.truetype("YuGothB.ttc", 23)
     key_font = ImageFont.truetype("consola.ttf", 16)
-    target = output.resolve() / "pane-cards.mp4"
+    target = output.resolve() / video_name
 
     def compose(title, key, images):
         canvas = Image.new("RGB", canvas_size, "#172332")
         draw = ImageDraw.Draw(canvas)
         draw.text((24, 17), title, fill="#eff6ff", font=japanese)
         if key:
-            draw.text((canvas_size[0] - 78, 24), key, fill="#8fdbc9", font=key_font)
+            draw.text((canvas_size[0] - 24, 24), key, fill="#8fdbc9", font=key_font, anchor="ra")
         for side, image in enumerate(images):
             x = 24 + side * (width + 16)
             if compare:
@@ -547,15 +549,15 @@ def encode(batch, output, font_label):
         return canvas
 
     if compare:
-        phase = min(PHASES.index("focus-right"), len(batch[0][2]) - 1)
+        phase = min(PHASES.index("focus-right") if still_phase is None else still_phase, len(batch[0][2]) - 1)
         images = [stable[phase] for _, _, stable in batch]
-        compose(TITLES[phase], KEYS[phase], images).save(output / "focus-comparison.png")
+        compose(titles[phase], keys[phase], images).save(output / still_name)
     timestamps = []
     video_ms = 0
     with TemporaryDirectory(prefix="laztty-card-video-") as directory:
         work = Path(directory)
         concat = ["ffconcat version 1.0"]
-        for index, (title, key, ms, images) in enumerate(film_frames(batch, compare)):
+        for index, (title, key, ms, images) in enumerate(film_frames(batch, compare, titles, keys)):
             name = f"{index:04}.png"
             compose(title, key, images).save(work / name, compress_level=1)
             concat.extend([f"file '{name}'", "option framerate 1000", f"duration {ms / 1000:.3f}"])

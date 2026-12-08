@@ -15,10 +15,10 @@ config.window_background_opacity = 0.85
 | --- | --- | --- |
 | `font` | `laztty.font('ファミリー名')` | インストール済みのフォントを指定。省略時は端末の既定フォント |
 | `font_size` | 0 より大きく 256 以下の数値 | ポイント単位。省略時は 12 pt |
-| `win32_system_backdrop` | `'Acrylic'`、`'Disable'` | Windows 11 の Desktop Acrylic を使うと、濃い背景と角丸のペインを表示 |
+| `win32_system_backdrop` | `'Acrylic'`、`'Disable'` | Windows 11 の Desktop Acrylic を使うと、背景が外周とペイン間の余白に透け、角丸ペインには薄い色が重なる |
 | `window_background_opacity` | 0〜1 の数値 | 低いほどデスクトップが透け、1 で不透明。Acrylic 使用時は 0 でもカードの色が残る |
 
-背景透過は既定背景に適用します。文字色やアプリがセルに指定した背景色は維持します。
+Acrylic で起動したウィンドウでは、`ToggleBackdrop` で背景を切り替えても、角丸ペインの位置と端末の行数・列数は維持されます。背景透過は既定背景に適用します。文字色やアプリがセルに指定した背景色は維持します。
 
 ## カーソルの形と点滅
 

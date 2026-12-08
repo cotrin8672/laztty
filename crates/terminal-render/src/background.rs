@@ -19,13 +19,8 @@ pub(crate) struct BackgroundStyle {
 
 impl BackgroundStyle {
     pub fn clear_color(self) -> wgpu::Color {
-        let opacity = f64::from(self.opacity);
-        let (a, tint) = if self.cards.is_some() {
-            (0.78 + 0.22 * opacity, 0.66)
-        } else {
-            (opacity, 1.)
-        };
-        let channel = |value: u8| f64::from(value) / 255. * tint * a;
+        let a = f64::from(self.opacity);
+        let channel = |value: u8| f64::from(value) / 255. * a;
         wgpu::Color {
             r: channel(self.color.r),
             g: channel(self.color.g),
