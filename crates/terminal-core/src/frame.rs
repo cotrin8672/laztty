@@ -19,18 +19,10 @@ impl TerminalSession {
     pub fn frame_with_history(&self, include_preceding: bool) -> (Frame, FrameHistory) {
         let mut screen = self.display_screen();
         let frame = screen.frame_for_display(include_preceding);
-        let history = FrameHistory {
-            rows: screen.ghostty.history_rows(),
-            screen_revision: screen
-                .ghostty
-                .hold_deadline()
-                .is_none()
-                .then_some(screen.revision),
-        };
-        (frame, history)
+        (frame, screen.frame_history())
     }
 
-    fn display_screen(&self) -> MutexGuard<'_, Screen> {
+    pub(crate) fn display_screen(&self) -> MutexGuard<'_, Screen> {
         self.acknowledge_redraw();
         self.shared.screen.lock().unwrap()
     }
@@ -87,6 +79,9 @@ pub struct Frame {
     pub title: String,
     pub user_vars: std::sync::Arc<crate::UserVars>,
     pub directory: Option<std::sync::Arc<str>>,
+    pub progress: Option<crate::TerminalProgress>,
+    /// Results anchored to the command starts visible in this frame.
+    pub command_results: Vec<CommandResultMark>,
     pub scroll_offset: usize,
     /// Part of a history row displayed above the first whole viewport row.
     pub scroll_fraction: f64,
@@ -101,6 +96,27 @@ pub struct Frame {
     pub images: Vec<ImagePlacement>,
     /// When to capture another frame for an active graphics animation.
     pub next_image_frame: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandResultMark {
+    /// Left edge of the pane. Composed frames offset this by the pane's origin.
+    pub col: u16,
+    /// Display row, with -1 for the preceding overscan row when present.
+    pub row: i32,
+    pub exit_code: i32,
+}
+
+impl Frame {
+    /// Remove the partial history row when there is no room to display it.
+    pub fn omit_preceding(&mut self) -> bool {
+        let removed = self.preceding.take().is_some();
+        self.scroll_fraction = 0.;
+        self.command_results.retain(|mark| mark.row >= 0);
+        self.webviews
+            .retain(|view| view.row + i32::from(view.rows) > 0);
+        removed
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -342,6 +358,17 @@ impl ConfiguredColors {
 }
 
 impl Screen {
+    pub(crate) fn frame_history(&self) -> FrameHistory {
+        FrameHistory {
+            rows: self.ghostty.history_rows(),
+            screen_revision: self
+                .ghostty
+                .hold_deadline()
+                .is_none()
+                .then_some(self.revision),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn frame(&self) -> Frame {
         self.frame_with_overscan(false)
@@ -388,6 +415,8 @@ impl Screen {
                     title: self.title.clone(),
                     user_vars: self.user_vars.clone(),
                     directory: self.directory.display.clone(),
+                    progress: self.displayed_progress(),
+                    command_results: Vec::new(),
                     scroll_offset: self.ghostty.scroll_offset(),
                     scroll_fraction: 0.0,
                     default_fg,

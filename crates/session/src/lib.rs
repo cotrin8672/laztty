@@ -1,10 +1,13 @@
 //! Terminal pane ownership and tab layout for a local session.
 
 mod mux;
+mod ssh;
 
 pub use mux::{
-    Direction, EndOutcome, EndReason, Multiplexer, PaneId, PanePlacement, PaneRect, TabId, TabInfo,
+    Direction, EndOutcome, EndReason, Multiplexer, PaneId, PanePlacement, PaneProgram, PaneRect,
+    TabId, TabInfo,
 };
+pub use ssh::SshHost;
 
 /// Negative indices count from the end, saturating at the first tab.
 pub fn resolve_tab_index(index: isize, tab_count: usize) -> Option<usize> {

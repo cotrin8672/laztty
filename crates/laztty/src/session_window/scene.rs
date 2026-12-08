@@ -1,7 +1,7 @@
 use super::AttachedWindow;
 use crate::{
     host::compose::{PaintCursor, Viewport, color_frame_selection, compose_viewport},
-    session_frame::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES},
+    session_frame::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, validate_progress},
     session_wire::{ScrollAck, Snapshot},
     status_line::TabLabel,
 };
@@ -71,14 +71,19 @@ impl Scene {
         let labels = labels
             .into_iter()
             .enumerate()
-            .map(|(index, label)| TabLabel {
-                index,
-                active: index == tab,
-                directory: label.directory,
-                program: label.program,
-                program_status: label.program_status,
+            .map(|(index, label)| {
+                validate_progress(label.progress)?;
+                Ok(TabLabel {
+                    index,
+                    active: index == tab,
+                    directory: label.directory,
+                    program: label.program,
+                    program_status: label.program_status,
+                    progress: label.progress,
+                    ssh_host: label.ssh_host,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
         let mut ids = HashSet::with_capacity(panes.len());
         let panes = panes
             .into_iter()
@@ -128,6 +133,10 @@ impl Scene {
 
     pub fn program_status(&self) -> Option<&str> {
         self.labels[self.tab].program_status.as_deref()
+    }
+
+    pub fn ssh_host(&self) -> Option<&str> {
+        self.labels[self.tab].ssh_host.as_deref()
     }
 
     pub fn active_frame(&self) -> &Frame {

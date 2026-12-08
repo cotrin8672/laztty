@@ -1,30 +1,93 @@
 use crate::{
-    session_pipe,
-    session_wire::{self as wire, Command, Reply, Request, Snapshot, WheelScroll},
+    session_pipe::{self, Scope},
+    session_wire::{
+        self as wire, ClipboardWrite, Command, Reply, Request, Snapshot, WheelScroll, WindowReply,
+    },
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     cell::Cell,
-    fs::File,
-    sync::{Arc, Mutex, mpsc},
+    io::{Read, Write},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
 
-pub struct SessionClient(File);
+#[cfg(test)]
+mod tests;
 
-enum QueuedInput {
-    Command(Option<u64>, Command),
-    Scroll(u64, WheelScroll),
+const POLL_INTERVAL: Duration = Duration::from_millis(16);
+const INPUT_QUEUE_CAPACITY: usize = 256;
+
+pub struct SessionClient {
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+    lifetime: ConnectionLifetime,
+    window_started: bool,
+}
+
+struct ConnectionLifetime(Arc<Disconnect>);
+
+impl Drop for ConnectionLifetime {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+struct Disconnect {
+    stopped: AtomicBool,
+    cancel: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Disconnect {
+    fn closed(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    fn close(&self) -> bool {
+        if self.stopped.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        (self.cancel)();
+        true
+    }
 }
 
 impl SessionClient {
-    pub fn connect(start: bool) -> Result<Self> {
-        let mut client = Self(session_pipe::connect(start)?);
+    pub fn connect(scope: Scope, start: bool) -> Result<Self> {
+        let pipe = session_pipe::connect(scope, start)?;
         let expected = session_pipe::build_id()?;
+        let shutdown = pipe.clone();
+        Self::from_stream(
+            pipe.clone(),
+            pipe,
+            move || shutdown.cancel(),
+            Some(&expected),
+        )
+    }
+
+    pub fn from_stream(
+        reader: impl Read + Send + 'static,
+        writer: impl Write + Send + 'static,
+        cancel: impl Fn() + Send + Sync + 'static,
+        expected_build: Option<&str>,
+    ) -> Result<Self> {
+        let mut client = Self {
+            reader: Box::new(reader),
+            writer: Box::new(writer),
+            lifetime: ConnectionLifetime(Arc::new(Disconnect {
+                stopped: AtomicBool::new(false),
+                cancel: Box::new(cancel),
+            })),
+            window_started: false,
+        };
         match client.request(Request::Hello {
             version: wire::VERSION,
-            build: expected.clone(),
+            build: expected_build.unwrap_or_default().into(),
         })? {
             Reply::Hello {
                 version,
@@ -32,7 +95,8 @@ impl SessionClient {
                 instance,
                 server_pid,
             } if version == wire::VERSION
-                && build == expected
+                && expected_build.is_none_or(|expected| build == expected)
+                && !build.is_empty()
                 && !instance.is_empty()
                 && server_pid != 0 =>
             {
@@ -43,15 +107,11 @@ impl SessionClient {
     }
 
     pub fn request(&mut self, request: Request) -> Result<Reply> {
-        match self.exchange(request)? {
+        wire::write(&mut self.writer, &request)?;
+        match wire::read(&mut self.reader)? {
             Reply::Error(message) => bail!("{message}"),
             reply => Ok(reply),
         }
-    }
-
-    fn exchange(&mut self, request: Request) -> Result<Reply> {
-        wire::write(&mut self.0, &request)?;
-        wire::read(&mut self.0)
     }
 
     pub fn execute(&mut self, request: Request) -> Result<()> {
@@ -62,132 +122,223 @@ impl SessionClient {
         Ok(())
     }
 
-    pub fn start(mut self, wake: impl Fn() + Send + 'static) -> Result<WindowConnection> {
-        let (commands, receiver) = mpsc::sync_channel(256);
-        let latest = Arc::new(Mutex::new(None));
-        let notice = Arc::new(Mutex::new(None));
-        let copied = Arc::new(Mutex::new(None));
-        let clipboard = copied.clone();
-        let slot = latest.clone();
-        let message = notice.clone();
-        thread::Builder::new()
-            .name("session client".into())
-            .spawn(move || {
-                let mut publish = |update| {
-                    *slot.lock().unwrap() = Some(update);
-                    wake();
-                };
-                if let Err(error) = self.pump(
-                    receiver,
-                    &mut publish,
-                    |text| {
-                        *message.lock().unwrap() = Some(text);
-                        wake();
-                    },
-                    |text| {
-                        *clipboard.lock().unwrap() = Some(text);
-                        wake();
-                    },
-                ) {
-                    publish(Err(error));
-                }
-            })?;
-        Ok(WindowConnection {
-            commands,
-            latest,
-            notice,
-            copied,
-            displayed_layout: Cell::new(None),
-        })
+    pub fn prepare_window(&mut self) -> Result<()> {
+        self.execute(Request::StartWindow)?;
+        self.window_started = true;
+        Ok(())
     }
 
-    fn pump(
-        &mut self,
-        commands: mpsc::Receiver<QueuedInput>,
-        mut publish: impl FnMut(Result<Snapshot>),
-        mut notice: impl FnMut(String),
-        mut copied: impl FnMut(String),
-    ) -> Result<()> {
-        let mut after = None;
-        let mut poll = Request::Poll { after };
+    pub fn start(self, wake: impl Fn() + Send + Sync + 'static) -> Result<WindowConnection> {
+        let Self {
+            reader,
+            writer,
+            lifetime,
+            window_started,
+        } = self;
+        let (commands, pending) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
+        let window = Arc::new(WindowWorker {
+            state: Mutex::default(),
+            disconnect: lifetime.0.clone(),
+            wake: Box::new(wake),
+        });
+        let receiving = window.clone();
+        thread::Builder::new()
+            .name("session window receive".into())
+            .spawn(move || receiving.finish(receiving.read(reader, window_started)))?;
+        let sending = window.clone();
+        thread::Builder::new()
+            .name("session window send".into())
+            .spawn(move || sending.finish(sending.write(writer, pending, window_started)))?;
+        Ok(WindowConnection {
+            commands,
+            window,
+            displayed_layout: Cell::new(None),
+            _lifetime: lifetime,
+        })
+    }
+}
+
+pub(crate) enum WindowUpdate {
+    Snapshot(Snapshot),
+    Ended,
+}
+
+#[derive(Default)]
+struct WindowState {
+    after: Option<u64>,
+    polling: bool,
+    focus: (bool, u64),
+    latest: Option<Result<WindowUpdate>>,
+    notice: Option<String>,
+    copied: Option<String>,
+    clipboard: Option<ClipboardWrite>,
+}
+
+struct WindowWorker {
+    state: Mutex<WindowState>,
+    disconnect: Arc<Disconnect>,
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
+impl WindowWorker {
+    fn read(&self, mut reader: impl Read, window_started: bool) -> Result<()> {
+        if !window_started {
+            match wire::read(&mut reader)? {
+                Reply::Ok => (),
+                Reply::Error(message) => bail!("{message}"),
+                _ => bail!("unexpected session window handshake response"),
+            }
+        }
         loop {
-            match self.request(poll)? {
-                Reply::Snapshot(snapshot) => {
-                    after = Some(snapshot.revision);
-                    publish(Ok(snapshot));
-                }
-                Reply::Unchanged => {}
-                Reply::Ended => {
-                    publish(Ok(Snapshot {
-                        revision: 0,
-                        layout_revision: 0,
-                        grid: (0, 0),
-                        active: 0,
-                        tab: 0,
-                        tabs: 0,
-                        labels: Vec::new(),
-                        panes: Vec::new(),
-                        scroll_ack: None,
-                    }));
-                    return Ok(());
-                }
-                _ => bail!("unexpected session snapshot response"),
-            }
-            poll = Request::Poll { after };
-            let deadline = Instant::now() + Duration::from_millis(16);
-            while Instant::now() < deadline {
-                match commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                    Ok(QueuedInput::Scroll(layout, scroll)) => {
-                        // Advance the viewport while polling it so a step
-                        // needs only one exchange and keeps input order.
-                        poll = Request::Scroll {
-                            after,
-                            layout,
-                            scroll,
-                        };
-                        break;
+            let WindowReply {
+                view,
+                clipboard,
+                copied,
+                notice,
+            } = wire::read(&mut reader)?;
+            let update = match view {
+                Reply::Snapshot(snapshot) => Some(WindowUpdate::Snapshot(snapshot)),
+                Reply::Unchanged => None,
+                Reply::Ended => Some(WindowUpdate::Ended),
+                Reply::Error(message) => bail!("{message}"),
+                _ => bail!("unexpected session window view"),
+            };
+            let ended = matches!(update, Some(WindowUpdate::Ended));
+            let notify =
+                update.is_some() || clipboard.is_some() || copied.is_some() || notice.is_some();
+            {
+                let mut state = self.state.lock().unwrap();
+                ensure!(state.polling, "unexpected session window poll response");
+                state.polling = false;
+                if let Some(update) = update {
+                    if let WindowUpdate::Snapshot(snapshot) = &update {
+                        state.after = Some(snapshot.revision);
                     }
-                    Ok(QueuedInput::Command(layout, command)) => {
-                        let copying = matches!(command, Command::CopyOutput { .. });
-                        match self.exchange(Request::Command { layout, command })? {
-                            Reply::Ok => {}
-                            Reply::CopiedOutput(text) if copying => copied(text),
-                            Reply::Error(message) => notice(message),
-                            Reply::Ended => break,
-                            _ => bail!("unexpected session input response"),
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => break,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                    state.latest = Some(Ok(update));
+                }
+                if let Some(clipboard) = clipboard {
+                    state.clipboard = Some(clipboard);
+                }
+                if let Some(copied) = copied {
+                    state.copied = Some(copied);
+                }
+                if let Some(notice) = notice {
+                    state.notice = Some(notice);
                 }
             }
+            if notify {
+                (self.wake)();
+            }
+            if ended {
+                return Ok(());
+            }
+        }
+    }
+
+    fn write(
+        &self,
+        mut writer: impl Write,
+        commands: mpsc::Receiver<Request>,
+        window_started: bool,
+    ) -> Result<()> {
+        if !window_started {
+            wire::write(&mut writer, &Request::StartWindow)?;
+        }
+        let mut deadline = Instant::now();
+        let mut sent_focus_epoch = 0;
+        while !self.disconnect.closed() {
+            let now = Instant::now();
+            if now >= deadline {
+                self.write_focus(&mut writer, &mut sent_focus_epoch)?;
+                let poll = {
+                    let mut state = self.state.lock().unwrap();
+                    if state.polling {
+                        None
+                    } else {
+                        state.polling = true;
+                        Some(Request::Poll { after: state.after })
+                    }
+                };
+                if let Some(poll) = poll {
+                    wire::write(&mut writer, &poll)?;
+                }
+                deadline = now + POLL_INTERVAL;
+            }
+            match commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(request) => {
+                    self.write_focus(&mut writer, &mut sent_focus_epoch)?;
+                    if matches!(request, Request::Scroll { .. }) {
+                        deadline = Instant::now();
+                    }
+                    wire::write(&mut writer, &request)?;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+        }
+        Ok(())
+    }
+
+    fn write_focus(&self, writer: &mut impl Write, sent_epoch: &mut u64) -> Result<()> {
+        let (focused, epoch) = self.state.lock().unwrap().focus;
+        if epoch != *sent_epoch {
+            wire::write(writer, &Request::WindowFocus { focused, epoch })?;
+            *sent_epoch = epoch;
+        }
+        Ok(())
+    }
+
+    fn finish(&self, result: Result<()>) {
+        if self.disconnect.close()
+            && let Err(error) = result
+        {
+            self.state.lock().unwrap().latest = Some(Err(error));
+            (self.wake)();
         }
     }
 }
 
 pub struct WindowConnection {
-    commands: mpsc::SyncSender<QueuedInput>,
-    latest: Arc<Mutex<Option<Result<Snapshot>>>>,
-    notice: Arc<Mutex<Option<String>>>,
-    copied: Arc<Mutex<Option<String>>>,
+    commands: mpsc::SyncSender<Request>,
+    window: Arc<WindowWorker>,
     displayed_layout: Cell<Option<u64>>,
+    _lifetime: ConnectionLifetime,
 }
 
 impl WindowConnection {
     pub fn take_copied_output(&self) -> Option<String> {
-        self.copied.lock().unwrap().take()
+        self.window.state.lock().unwrap().copied.take()
+    }
+
+    pub fn take_clipboard(&self) -> Option<String> {
+        let mut state = self.window.state.lock().unwrap();
+        let clipboard = state.clipboard.take()?;
+        let (focused, epoch) = state.focus;
+        (focused && epoch == clipboard.epoch).then_some(clipboard.text)
     }
 
     pub fn take_notice(&self) -> Option<String> {
-        self.notice.lock().unwrap().take()
+        self.window.state.lock().unwrap().notice.take()
     }
 
-    pub fn take_update(&self) -> Option<Result<Snapshot>> {
-        let update = self.latest.lock().unwrap().take();
-        if let Some(Ok(snapshot)) = &update {
+    pub fn take_update(&self) -> Option<Result<WindowUpdate>> {
+        let update = self.window.state.lock().unwrap().latest.take();
+        if let Some(Ok(WindowUpdate::Snapshot(snapshot))) = &update {
             self.displayed_layout.set(Some(snapshot.layout_revision));
         }
         update
+    }
+
+    pub fn focus(&self, focused: bool) -> Result<()> {
+        // The current focus guards received clipboard writes immediately. The
+        // writer sends this same state when it reaches the next poll or input.
+        let mut state = self.window.state.lock().unwrap();
+        let (was_focused, epoch) = state.focus;
+        if was_focused != focused {
+            state.focus = (focused, epoch.wrapping_add(1));
+        }
+        ensure!(!self.window.disconnect.closed(), "session disconnected");
+        Ok(())
     }
 
     pub fn send(&self, command: Command) -> Result<()> {
@@ -196,7 +347,7 @@ impl WindowConnection {
         } else {
             None
         };
-        self.try_send(QueuedInput::Command(layout, command))
+        self.try_send(Request::Command { layout, command })
     }
 
     pub fn scroll(&self, scroll: WheelScroll) -> Result<()> {
@@ -204,11 +355,16 @@ impl WindowConnection {
             .displayed_layout
             .get()
             .context("the session layout is updating")?;
-        self.try_send(QueuedInput::Scroll(layout, scroll))
+        self.try_send(Request::Scroll {
+            after: None,
+            layout,
+            scroll,
+        })
     }
 
-    fn try_send(&self, input: QueuedInput) -> Result<()> {
-        match self.commands.try_send(input) {
+    fn try_send(&self, request: Request) -> Result<()> {
+        ensure!(!self.window.disconnect.closed(), "session disconnected");
+        match self.commands.try_send(request) {
             Ok(()) => Ok(()),
             Err(mpsc::TrySendError::Full(_)) => bail!("session input queue is full"),
             Err(mpsc::TrySendError::Disconnected(_)) => bail!("session disconnected"),

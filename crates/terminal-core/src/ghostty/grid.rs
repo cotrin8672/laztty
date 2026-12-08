@@ -8,6 +8,7 @@ use std::ptr::null_mut;
 #[derive(Clone, Copy)]
 pub(super) enum GridSpace {
     Active,
+    Viewport,
     Screen,
 }
 
@@ -15,6 +16,7 @@ impl GridSpace {
     pub(super) fn native(self) -> vt::PointTag::Type {
         match self {
             Self::Active => vt::PointTag::ACTIVE,
+            Self::Viewport => vt::PointTag::VIEWPORT,
             Self::Screen => vt::PointTag::SCREEN,
         }
     }

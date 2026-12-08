@@ -1,5 +1,7 @@
 use super::{
-    SessionKey, Wake, input,
+    SessionKey, Wake,
+    clipboard::Clipboard,
+    input,
     launch::{Geometry, SpawnContext},
     view::{Location, View, fallback_index, tab_order},
 };
@@ -7,12 +9,13 @@ use crate::{
     config::Direction,
     session_frame::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, WireFrame},
     session_wire::{
-        Command, Input, Launch, PaneFrame, Reply, ScrollAck, Snapshot, TabSummary, WheelScroll,
+        ClipboardWrite, Command, Launch, PaneFrame, Reply, ScrollAck, Snapshot, TabSummary,
+        WheelScroll,
     },
 };
 use anyhow::{Context, Result, ensure};
 use laztty_core::{Frame, FrameHistory, TerminalSession};
-use laztty_session::{EndOutcome, Multiplexer, PaneId, PanePlacement, TabId};
+use laztty_session::{EndOutcome, Multiplexer, PaneId, PanePlacement, SshHost, TabId};
 use std::{collections::BTreeMap, sync::Mutex, time::Instant};
 
 pub(super) struct Session {
@@ -23,31 +26,34 @@ pub(super) struct Session {
 struct Live {
     mux: Multiplexer,
     launch: SpawnContext,
+    clipboard: Clipboard,
     geometry: Geometry,
     last: Location,
     views: BTreeMap<u64, View>,
     size_owner: Option<u64>,
-    revision: u64,
     layout_revision: u64,
 }
 
 impl Session {
-    pub fn open(wake: Wake, launch: Launch) -> Result<Self> {
+    pub fn open(wake: Wake, mut launch: Launch) -> Result<Self> {
         let key = wake.key().clone();
-        let (launch, argv, cwd, geometry) = SpawnContext::new(wake, launch)?;
-        let (terminal, program) = launch.start(argv, &cwd, geometry)?;
+        let ssh_host = launch.ssh_host.take();
+        let clipboard = Clipboard::default();
+        let (launch, argv, cwd, geometry) = SpawnContext::new(wake, launch, clipboard.clone())?;
+        let (terminal, program, source) = launch.start(argv, ssh_host, &cwd, geometry)?;
         let mux = Multiplexer::new(terminal, geometry.grid, cwd, program);
+        source.bind(mux.active_id());
         let last = Location::current(&mux);
         Ok(Self {
             key,
             live: Mutex::new(Some(Live {
                 mux,
                 launch,
+                clipboard,
                 geometry,
                 last,
                 views: BTreeMap::new(),
                 size_owner: None,
-                revision: 1,
                 layout_revision: 1,
             })),
         })
@@ -68,8 +74,11 @@ impl Session {
     pub fn detach(&self, id: u64) {
         let mut guard = self.live.lock().unwrap();
         let Some(live) = guard.as_mut() else { return };
+        live.clipboard.detach(id);
         if let Some(view) = live.views.remove(&id) {
             view.input.release(&live.mux, &live.views);
+            live.mux
+                .for_each(|terminal| terminal.forget_attachment_viewport(id));
         }
         if live.size_owner == Some(id) {
             live.size_owner = live.views.first_key_value().map(|(&owner, _)| owner);
@@ -80,6 +89,25 @@ impl Session {
                 }
             }
         }
+    }
+
+    pub fn focus_window(&self, id: u64, focused: bool, epoch: u64) -> Result<()> {
+        let guard = self.live.lock().unwrap();
+        let live = guard.as_ref().context("session has ended")?;
+        let view = live.views.get(&id).context("attachment has ended")?;
+        live.clipboard
+            .focus(id, view.location.pane, focused.then_some(epoch));
+        Ok(())
+    }
+
+    pub fn take_clipboard(&self, id: u64) -> Option<ClipboardWrite> {
+        self.live.lock().unwrap().as_ref()?.clipboard.take(id)
+    }
+
+    pub fn scroll(&self, id: u64, layout: u64, scroll: WheelScroll) -> Result<()> {
+        let mut guard = self.live.lock().unwrap();
+        let live = guard.as_mut().context("session has ended")?;
+        live.apply_scroll(id, layout, scroll)
     }
 
     pub fn close(&self) {
@@ -155,13 +183,13 @@ impl Live {
         let moved = layout == self.layout_revision
             && self.mux.tab_for_pane(scroll.pane) == Some(view.location.tab)
             && self.mux.session(scroll.pane).is_some_and(|terminal| {
-                terminal.scroll_history_for_frame(scroll.rows, scroll.shift)
+                terminal.scroll_attachment_for_frame(id, scroll.rows, scroll.shift)
             });
         if let Some(serial) = scroll.serial {
             view.scroll_ack = Some(ScrollAck { serial, moved });
         }
         if moved || scroll.serial.is_some() {
-            self.changed();
+            view.changed();
         }
         Ok(())
     }
@@ -203,17 +231,15 @@ impl Live {
                 self.size_owner = Some(id);
             }
             Command::Input { pane, input } => {
-                let focus = matches!(input, Input::Focus(_));
-                input::handle(
+                if input::handle(
                     &self.mux,
                     &mut self.views,
                     id,
                     pane,
                     input,
                     self.geometry.cell_px,
-                )?;
-                if focus {
-                    self.changed();
+                )? {
+                    self.views.get_mut(&id).unwrap().changed();
                 }
             }
             Command::FocusPane(pane) => {
@@ -229,16 +255,23 @@ impl Live {
             }
             Command::FocusTab(index) => self.focus_tab(id, index)?,
             Command::RelativeTab(delta) => self.focus_tab(id, self.mux.relative_tab(delta))?,
-            Command::NewTab => self.open(id, self.launch.default_command.clone(), None, None)?,
+            Command::NewTab => {
+                self.open(id, self.launch.default_command.clone(), None, None, None)?;
+            }
+            Command::OpenSsh(host) => self.open(id, Vec::new(), Some(host), None, None)?,
             Command::Split(direction) => {
+                let ssh_host = self.mux.active_ssh_host().cloned();
                 self.open(
                     id,
                     self.launch.default_command.clone(),
+                    ssh_host,
                     None,
                     Some(direction),
                 )?;
             }
-            Command::Open { split, argv, cwd } => self.open(id, argv, cwd.as_deref(), split)?,
+            Command::Open { split, argv, cwd } => {
+                self.open(id, argv, None, cwd.as_deref(), split)?
+            }
             Command::Adjust { direction, cells } => {
                 if self.mux.adjust_active_split(direction.into(), cells) {
                     self.layout_changed();
@@ -280,6 +313,7 @@ impl Live {
         &mut self,
         id: u64,
         argv: Vec<String>,
+        ssh_host: Option<SshHost>,
         requested: Option<&str>,
         split: Option<Direction>,
     ) -> Result<()> {
@@ -294,7 +328,9 @@ impl Live {
         };
         let cwd = self.mux.active_directory();
         let cwd = requested.map(|path| cwd.join(path)).unwrap_or(cwd);
-        let (terminal, program) = self.launch.start(argv, &cwd, self.geometry.pane(grid))?;
+        let (terminal, program, source) =
+            self.launch
+                .start(argv, ssh_host, &cwd, self.geometry.pane(grid))?;
         let previous = self.mux.active_id();
         if let Some(direction) = split {
             ensure!(!self.mux.exited(), "split parent has exited");
@@ -313,6 +349,7 @@ impl Live {
                 .resize_all(self.geometry.grid, self.geometry.cell_px);
             return Err(error);
         }
+        source.bind(self.mux.active_id());
         self.remember(id);
         self.layout_changed();
         Ok(())
@@ -323,8 +360,9 @@ impl Live {
             return true;
         }
         if !outcome.panes().is_empty() {
-            for view in self.views.values_mut() {
+            for (&id, view) in &mut self.views {
                 view.repair(&mut self.mux, previous_tabs);
+                self.clipboard.select(id, view.location.pane);
             }
             let ids: Vec<_> = self.views.keys().copied().collect();
             for id in ids {
@@ -361,12 +399,15 @@ impl Live {
             view.input.release_buttons(&self.mux);
         }
         self.last = view.location;
+        self.clipboard.select(id, view.location.pane);
         input::align_focus(&self.mux, &mut self.views, id);
         self.changed();
     }
 
     fn changed(&mut self) {
-        self.revision = self.revision.wrapping_add(1);
+        for view in self.views.values_mut() {
+            view.changed();
+        }
     }
 
     fn layout_changed(&mut self) {
@@ -379,11 +420,11 @@ impl Live {
 
     fn capture(&mut self, id: u64, after: Option<u64>) -> Result<Option<Capture>> {
         let view = self.views.get_mut(&id).context("attachment has ended")?;
-        if after == Some(self.revision) {
+        if after == Some(view.revision) {
             if view.image_deadline.is_none_or(|time| time > Instant::now()) {
                 return Ok(None);
             }
-            self.revision = self.revision.wrapping_add(1);
+            view.changed();
         }
         let tab = self
             .mux
@@ -396,6 +437,8 @@ impl Live {
                 directory: tab.directory,
                 program: tab.program,
                 program_status: tab.program_status,
+                progress: tab.progress,
+                ssh_host: tab.ssh_host,
             })
             .collect();
         // Keep the established wire cell limit even for very large grids.
@@ -407,8 +450,8 @@ impl Live {
             .into_iter()
             .map(|placement| {
                 let terminal = self.mux.session(placement.id).unwrap();
-                let (frame, history) =
-                    terminal.frame_with_history(usize::from(placement.rect.w) <= overscan_budget);
+                let (frame, history) = terminal
+                    .frame_for_attachment(id, usize::from(placement.rect.w) <= overscan_budget);
                 if let Some(preceding) = &frame.preceding {
                     overscan_budget = overscan_budget.saturating_sub(preceding.cells.len());
                 }
@@ -425,7 +468,7 @@ impl Live {
             .filter_map(|(_, frame, _)| frame.next_image_frame)
             .min();
         Ok(Some(Capture {
-            revision: self.revision,
+            revision: view.revision,
             layout_revision: self.layout_revision,
             grid: self.geometry.grid,
             active: view.location.pane,
@@ -457,10 +500,7 @@ impl Capture {
             // take a valid snapshot past the wire limits.
             let mut trimmed = false;
             for (_, frame, _) in &mut self.panes {
-                if frame.preceding.take().is_some() {
-                    frame.scroll_fraction = 0.;
-                    trimmed = true;
-                }
+                trimmed |= frame.omit_preceding();
             }
             if trimmed {
                 encode_panes(&self.panes)

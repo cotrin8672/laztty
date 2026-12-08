@@ -4,6 +4,7 @@ use anyhow::{Result, ensure};
 use clap::{
     CommandFactory, FromArgMatches, Parser, ValueEnum, error::ErrorKind, parser::ValueSource,
 };
+use laztty_session::SshHost;
 use std::path::PathBuf;
 
 const AFTER_HELP: &str = "\
@@ -50,6 +51,9 @@ struct Cli {
     /// Use built-in settings and CLI options
     #[arg(long, overrides_with = "config_file")]
     no_config: bool,
+    /// Open an SSH pane using this OpenSSH host alias
+    #[arg(long = "ssh", value_name = "ALIAS", conflicts_with = "command")]
+    ssh_host: Option<SshHost>,
     /// Child program followed by its arguments
     #[arg(trailing_var_arg = true, num_args = 0.., value_name = "PROGRAM")]
     command: Vec<String>,
@@ -110,6 +114,7 @@ pub struct Options {
     pub opacity: f32,
     pub backdrop_toggle_opacity: f32,
     pub command: Vec<String>,
+    pub ssh_host: Option<SshHost>,
     pub default_command: Vec<String>,
     pub cwd: PathBuf,
     pub window_args: Vec<String>,
@@ -153,10 +158,9 @@ impl Options {
         // Inherit the effective explicit options from clap's declarations. CWD
         // is supplied from the active session when a new window is spawned.
         let mut window_args = Vec::new();
-        for arg in parser
-            .get_arguments()
-            .filter(|arg| arg.get_long().is_some() && arg.get_id() != "cwd")
-        {
+        for arg in parser.get_arguments().filter(|arg| {
+            arg.get_long().is_some() && arg.get_id() != "cwd" && arg.get_id() != "ssh_host"
+        }) {
             if matches.value_source(arg.get_id().as_str()) != Some(ValueSource::CommandLine) {
                 continue;
             }
@@ -182,6 +186,7 @@ impl Options {
             config_file,
             cwd,
             no_config,
+            ssh_host,
             mut command,
         } = Cli::from_arg_matches(&matches)?;
         let cwd = cwd.unwrap_or(std::env::current_dir()?);
@@ -243,7 +248,9 @@ impl Options {
         {
             default_command = system_shell();
         }
-        if command.is_empty() {
+        if let Some(host) = &ssh_host {
+            command = host.command();
+        } else if command.is_empty() {
             command.clone_from(&default_command);
         }
         let location = || {
@@ -261,6 +268,7 @@ impl Options {
             opacity,
             backdrop_toggle_opacity: cfg.backdrop_toggle_opacity.unwrap_or(0.7),
             command,
+            ssh_host,
             default_command,
             cwd,
             window_args,
@@ -351,6 +359,37 @@ fn nu_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_profile_is_explicit_and_is_not_inherited_by_new_windows() {
+        let profile = parse(&["--no-config", "--ssh", "lab-1.example"]).unwrap();
+        assert_eq!(profile.command, ["ssh.exe", "lab-1.example"]);
+        assert_eq!(
+            profile.ssh_host.as_ref().map(SshHost::as_str),
+            Some("lab-1.example"),
+        );
+        assert_eq!(profile.window_args, ["--no-config"]);
+        let local = parse(&["--no-config"]).unwrap();
+        assert_eq!(profile.default_command, local.command);
+        for args in [
+            &["ssh", "lab-1.example", "-v"][..],
+            &["--", "ssh", "lab-1.example", "-v"],
+        ] {
+            let command = parse(args).unwrap();
+            assert_eq!(command.command, ["ssh", "lab-1.example", "-v"]);
+            assert_eq!(command.ssh_host, None);
+        }
+        for args in [
+            &["--ssh"][..],
+            &["--ssh="],
+            &["--ssh=-o"],
+            &["--ssh", "host with spaces"],
+            &["--ssh", "user@host"],
+            &["--ssh", "lab-1.example", "--", "pwsh"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
 
     #[test]
     fn effective_options_round_trip_without_inheriting_cwd_or_child_arguments() {

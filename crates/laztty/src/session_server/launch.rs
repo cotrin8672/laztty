@@ -1,10 +1,14 @@
-use super::Wake;
+use super::{
+    Wake,
+    clipboard::{Clipboard, Source},
+};
 use crate::{
     session_frame::MAX_FRAME_CELLS,
     session_wire::{Launch, LaunchStyle},
 };
 use anyhow::{Context, Result, ensure};
 use laztty_core::{ColorOutput, TerminalEvent, TerminalHooks, TerminalSession};
+use laztty_session::{PaneProgram, SshHost};
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
 use std::{
     collections::BTreeMap,
@@ -44,6 +48,7 @@ impl Geometry {
 
 pub(super) struct SpawnContext {
     wake: Wake,
+    clipboard: Clipboard,
     env: Vec<(String, String)>,
     color: ColorOutput,
     style: Option<LaunchStyle>,
@@ -51,12 +56,17 @@ pub(super) struct SpawnContext {
 }
 
 impl SpawnContext {
-    pub fn new(wake: Wake, launch: Launch) -> Result<(Self, Vec<String>, PathBuf, Geometry)> {
+    pub fn new(
+        wake: Wake,
+        launch: Launch,
+        clipboard: Clipboard,
+    ) -> Result<(Self, Vec<String>, PathBuf, Geometry)> {
         let geometry = Geometry::new(launch.grid, launch.cell_px)?;
         let env = environment(launch.env)?;
         Ok((
             Self {
                 wake,
+                clipboard,
                 env,
                 color: launch.color,
                 style: launch.style,
@@ -71,14 +81,16 @@ impl SpawnContext {
     pub fn start(
         &self,
         argv: Vec<String>,
+        ssh_host: Option<SshHost>,
         cwd: &Path,
         geometry: Geometry,
-    ) -> Result<(TerminalSession, String)> {
+    ) -> Result<(TerminalSession, PaneProgram, Source)> {
         ensure!(
             cwd.is_absolute() && cwd.is_dir(),
             "directory not found: {}",
             cwd.display()
         );
+        let argv = ssh_host.as_ref().map_or(argv, SshHost::command);
         let program = argv.first().context("missing shell executable")?.clone();
         ensure!(!program.is_empty(), "missing shell executable");
         ensure!(
@@ -86,6 +98,8 @@ impl SpawnContext {
             "invalid command argument"
         );
         let wake = self.wake.clone();
+        let source = self.clipboard.source();
+        let clipboard = source.clone();
         let terminal = TerminalSession::spawn_from_launcher(
             argv,
             geometry.grid,
@@ -94,10 +108,9 @@ impl SpawnContext {
             cwd,
             &self.env,
             TerminalHooks {
-                notify: move |event| {
-                    if matches!(event, TerminalEvent::Output) {
-                        wake.ready();
-                    }
+                notify: move |event| match event {
+                    TerminalEvent::Output => wake.ready(),
+                    TerminalEvent::ClipboardWrite(text) => clipboard.write(text),
                 },
                 clipboard: None,
             },
@@ -113,7 +126,8 @@ impl SpawnContext {
                 style.cursor_border,
             );
         }
-        Ok((terminal, program))
+        let program = ssh_host.map_or(PaneProgram::Local(program), PaneProgram::Ssh);
+        Ok((terminal, program, source))
     }
 }
 

@@ -1,8 +1,8 @@
 use super::{Host, PaneId, spawn_terminal};
-use crate::config::Palette;
+use crate::config::{LaunchTarget, Palette};
 use anyhow::{Context, Result, ensure};
 use laztty_core::Frame;
-use laztty_session::{EndOutcome, EndReason, Multiplexer, PanePlacement};
+use laztty_session::{EndOutcome, EndReason, Multiplexer, PanePlacement, PaneProgram};
 use winit::window::CursorIcon;
 
 struct ClosingPane {
@@ -110,7 +110,7 @@ impl Host {
 
     pub(super) fn open_session(
         &mut self,
-        entry: Option<&crate::config::LaunchCommand>,
+        entry: Option<LaunchTarget<'_>>,
         direction: Option<crate::config::Direction>,
     ) -> Result<()> {
         let direction = direction.map(laztty_session::Direction::from);
@@ -123,15 +123,27 @@ impl Host {
             self.grid_cells
         };
         let base = self.session.active_directory();
+        let (entry, ssh_host) = match entry {
+            Some(LaunchTarget::Command(item)) => (Some(item), None),
+            Some(LaunchTarget::Ssh(host)) => (None, Some(host)),
+            None if direction.is_some() => (None, self.session.active_ssh_host()),
+            None => (None, None),
+        };
         let cwd = entry
             .and_then(|item| item.cwd.as_ref())
-            .map_or(base.clone(), |path| base.join(path));
+            .map(|path| base.join(path))
+            .unwrap_or(base);
         ensure!(cwd.is_dir(), "Directory not found: {}", cwd.display());
-        let command = entry.map_or_else(
-            || self.options.default_command.clone(),
-            |item| item.args.clone(),
-        );
-        let program = command.first().context("missing shell executable")?.clone();
+        let (command, program) = if let Some(host) = ssh_host {
+            (host.command(), PaneProgram::Ssh(host.clone()))
+        } else {
+            let command = entry.map_or_else(
+                || self.options.default_command.clone(),
+                |item| item.args.clone(),
+            );
+            let program = command.first().context("missing shell executable")?.clone();
+            (command, PaneProgram::Local(program))
+        };
         // Starting a shell can block the GUI thread while the old PTY keeps
         // producing output. Retain the source before that wait and reflow.
         let before = direction.filter(|_| self.animations_enabled).map(|_| {

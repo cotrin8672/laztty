@@ -15,7 +15,9 @@ mod kitty_drop;
 mod launcher;
 mod links;
 mod program_status;
+mod progress;
 mod user_vars;
+pub use progress::{ProgressState, TerminalProgress};
 pub use user_vars::UserVars;
 mod search;
 mod selection;
@@ -40,7 +42,7 @@ pub use webview_placement::{WebviewChange, WebviewPlacement, WebviewState};
 use anyhow::{Context, Result, anyhow, ensure};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{ErrorKind, Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -71,6 +73,7 @@ impl Size {
 pub(crate) enum Scroll {
     Delta(i32),
     Prompts(i16),
+    Row(usize),
     #[cfg(test)]
     Top,
     Bottom,
@@ -91,6 +94,7 @@ struct Screen {
     kitty_drop: kitty_drop::KittyDrop,
     clipboard_write: Option<String>,
     program_status: program_status::ProgramStatuses,
+    progress: Option<TerminalProgress>,
 }
 
 impl Screen {
@@ -110,6 +114,7 @@ impl Screen {
             kitty_drop: Default::default(),
             clipboard_write: None,
             program_status: Default::default(),
+            progress: None,
         })
     }
 
@@ -120,6 +125,7 @@ impl Screen {
     fn observe_render_hold(&mut self) {
         let frame = if self.ghostty.needs_hold_frame() {
             self.collect_native_events();
+            self.capture_attached_hold_frames();
             self.ghostty.frame_with_overscan(self, true)
         } else {
             None
@@ -148,7 +154,10 @@ impl Screen {
                 self.directory.title(&title);
                 self.title = title;
             }
-            NativeEvent::ResetTitle => self.title.clear(),
+            NativeEvent::Reset => {
+                self.title.clear();
+                self.ghostty.reset_command_results();
+            }
             NativeEvent::Directory(value) => {
                 if let Some(report) = directory_report {
                     self.directory.report(report, &value);
@@ -156,6 +165,8 @@ impl Screen {
             }
             NativeEvent::PtyWrite(bytes) => self.pty_replies.push(bytes),
             NativeEvent::ProgramStatus(report) => self.program_status.report(report),
+            NativeEvent::Progress(report) => self.update_progress(report),
+            NativeEvent::SemanticPrompt(prompt) => self.ghostty.semantic_prompt(prompt),
             NativeEvent::Bell => {}
         }
     }
@@ -187,7 +198,7 @@ struct Shared {
     notify: Box<dyn Fn(TerminalEvent) + Send + Sync>,
     pending: AtomicBool,
     output_interval_ns: AtomicU32,
-    user_input: AtomicBool,
+    input_revision: AtomicU64,
     ended: AtomicBool,
 }
 impl Shared {
@@ -402,7 +413,7 @@ impl TerminalSession {
             notify: Box::new(hooks.notify),
             pending: AtomicBool::new(false),
             output_interval_ns: AtomicU32::new(0),
-            user_input: AtomicBool::new(false),
+            input_revision: AtomicU64::new(0),
             ended: AtomicBool::new(false),
         });
         let (writer, writes) = mpsc::channel::<Vec<u8>>();
@@ -532,7 +543,7 @@ impl TerminalSession {
             return Ok(());
         }
         self.scroll_to_bottom();
-        self.shared.user_input.store(true, Ordering::Release);
+        self.shared.input_revision.fetch_add(1, Ordering::Release);
         self.queue_input(bytes)
     }
 
@@ -761,14 +772,7 @@ impl TerminalSession {
         self.shared.dirty();
     }
     fn set_scroll(&self, action: Scroll) {
-        let mut screen = self.shared.screen.lock().unwrap();
-        let fraction = std::mem::take(&mut screen.scroll_fraction);
-        let old = screen.ghostty.scroll_offset();
-        if !matches!(action, Scroll::Bottom) || old != 0 {
-            screen.ghostty.scroll(action);
-        }
-        let changed = fraction != 0.0 || screen.ghostty.scroll_offset() != old;
-        drop(screen);
+        let changed = self.shared.screen.lock().unwrap().set_scroll(action);
         if changed {
             self.shared.dirty();
         }
@@ -802,6 +806,7 @@ fn parse_output(
     let mut controls = control_strings::ControlStrings::default();
     let mut next_notify = Instant::now();
     let mut interactive_until = next_notify;
+    let mut input_revision = 0;
     let mut dirty = false;
     let mut native_hold = None;
     loop {
@@ -848,7 +853,9 @@ fn parse_output(
         let now = Instant::now();
         let interval =
             Duration::from_nanos(u64::from(shared.output_interval_ns.load(Ordering::Relaxed)));
-        if shared.user_input.swap(false, Ordering::AcqRel) {
+        let recent_input = shared.input_revision.load(Ordering::Acquire);
+        if recent_input != input_revision {
+            input_revision = recent_input;
             interactive_until = now + interval;
         }
         if dirty && (now >= next_notify || now < interactive_until) {
@@ -861,6 +868,7 @@ fn parse_output(
     screen.ghostty.release_render_hold();
     let pending = screen.take_replies();
     screen.program_status.expire_transient();
+    screen.update_progress(None);
     drop(screen);
     for reply in pending {
         let _ = replies.send(reply);
@@ -871,6 +879,7 @@ fn parse_output(
 
 #[cfg(test)]
 mod tests {
+    mod osc_effects;
     mod resize;
 
     use super::*;
@@ -901,7 +910,7 @@ mod tests {
             }),
             pending: AtomicBool::new(false),
             output_interval_ns: AtomicU32::new(16_666_667),
-            user_input: AtomicBool::new(false),
+            input_revision: AtomicU64::new(0),
             ended: AtomicBool::new(false),
         });
         let state = shared.clone();

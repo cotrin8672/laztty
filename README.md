@@ -48,7 +48,18 @@ cargo run --locked --release -- --background transparent --opacity 0.75 -- nvim 
 
 出力やスクロール履歴の HTTP・HTTPS リンクは、ポインターを重ねて左クリックすると既定のブラウザーで開きます。画面端で折り返した URL と、CLI が OSC 8 で設定した表示名付きリンクに対応します。リンク上をドラッグすると文字を選択できます。
 
-OSC 133 を送るシェルでは、出力を Ctrl+Alt+左クリックするとコマンドの出力全体をコピーできます。
+OSC 133 を送るシェルでは、出力を Ctrl+Alt+左クリックするとコマンドの出力全体をコピーできます。終了コードを受け取ると、コマンドの行頭に成功・失敗の印が付きます。[シェル統合の設定](guide/docs/config/index.md#シェル統合)
+
+### SSH プロファイルで開く
+
+```powershell
+laztty --ssh devbox
+laztty session new dev --ssh devbox
+```
+
+`devbox` は OpenSSH の `Host` 名です。Windows の OpenSSH クライアントが `%USERPROFILE%\.ssh\config` を読み、接続先、認証、踏み台などを決めます。タブに alias が表示され、ペインを分割すると同じ alias で新しい SSH シェルが開きます。新しいシェルの作業場所は通常の SSH ログインどおりです。[Windows の OpenSSH 設定](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration)
+
+設定でキーから開くには [SSH プロファイルのキーマップ](guide/docs/config/keys.md#ssh-プロファイルを開く)を使えます。SSH オプションやリモートコマンドを渡す場合は、通常のプログラム起動として `laztty -- ssh -v devbox` のように実行できます。
 
 ### GUI を閉じても端末を残す
 
@@ -61,9 +72,30 @@ laztty session list
 laztty session attach work
 ```
 
-`session list` は生きている名前を JSON 配列で表示します。別の GUI から同じ名前に attach することもできます。最初の GUI が端末サイズを決めます。別のウィンドウにサイズを合わせるには `laztty session attach work --take-size` を使います。個々のペインやタブを明示的に閉じるとその子は終了します。セッション内の全プログラムを終了するには `laztty session close work` を使います。サーバープロセスの停止や Windows の再起動でセッションは終了します。
+`session list` は生きている名前を JSON 配列で表示します。別の GUI から同じ名前に attach することもできます。同じペインを開いていても、各 GUI は独立して履歴をスクロールできます。ペインが OSC 52 で送ったテキストは、そのペインを選択してフォーカスしている GUI のクリップボードに届きます。
 
-名前付きセッションの GUI はキー入力、貼り付け、マウス入力、タブ、ペイン分割に対応します。複数の GUI で同じペインを見るとスクロール位置を共有します。履歴検索、選択コピー、コマンドパレット、ペイン内 WebView が必要なときは通常起動の `laztty` を使ってください。
+最初の GUI が端末サイズを決めます。別のウィンドウにサイズを合わせるには `laztty session attach work --take-size` を使います。個々のペインやタブを明示的に閉じるとその子は終了します。セッション内の全プログラムを終了するには `laztty session close work` を使います。サーバープロセスの停止や Windows の再起動でセッションは終了します。
+
+### 別の Windows PC から名前付きセッションに接続する
+
+セッションを動かす Windows PC で共有を指定します。
+
+```powershell
+laztty session new work --ssh-share
+```
+
+手元の Windows PC から、OpenSSH で接続できるホスト名または SSH 設定のエイリアスを指定します。
+
+```powershell
+laztty session list --ssh desktop-home
+laztty session attach work --ssh desktop-home --take-size
+```
+
+手元の OpenSSH クライアントには確認済みのホスト鍵と非対話で使える認証を設定してください。接続先では Windows OpenSSH Server のコマンド実行環境から、セッションを作った版と同じ `laztty.exe` を PATH で起動できる必要があります。接続先のデスクトップと SSH では同じ Windows ユーザーと同じ整合性レベルを使います。手元の laztty は同じプロトコル版に対応していれば接続できます。[Windows OpenSSH の設定](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration)
+
+手元の GUI を閉じても接続先の端末は動き続けます。セッションを作ったログオンからは、`laztty session attach work --ssh-share` で開き、`laztty session close work --ssh-share` で終了できます。共有セッションのローカル一覧は `laztty session list --ssh-share` で確認できます。
+
+名前付きセッションの GUI はキー入力、貼り付け、マウス入力、タブ、ペイン分割に対応します。履歴検索、選択コピー、コマンドパレット、ペイン内 WebView が必要なときは通常起動の `laztty` を使ってください。
 
 ### CLI からフォームを開いて JSON を受け取る
 
@@ -113,6 +145,15 @@ ConPTY 同梱の配布フォルダーで次を実行すると、組み込みの�
 ### エクスプローラーから対応 TUI にファイルを渡す（OSC 72）
 
 ConPTY 同梱版では、ローカルファイルをドロップ先のペインにドラッグできます。kitty のドロッププロトコルに対応した TUI がコピーを受諾すると、ドロップ後に `text/uri-list` としてファイルの URI を取得できます。通常のシェルでは従来どおりパスを入力します。[kitty の仕様](https://sw.kovidgoyal.net/kitty/dnd-protocol/)
+
+### 進捗を表示する（OSC 9;4）
+
+対応する CLI の進捗はタブに表示され、アクティブなペインの進捗は Windows のタスクバーにも反映されます。PowerShell から次のように表示と消去を試せます。
+
+```powershell
+[Console]::Write("`e]9;4;1;40`a")
+[Console]::Write("`e]9;4;0`a")
+```
 
 ### プログラムの状態を表示する（OSC 7501）
 
