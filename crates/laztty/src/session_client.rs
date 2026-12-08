@@ -21,6 +21,7 @@ use std::{
 mod tests;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(16);
+const INPUT_QUEUE_CAPACITY: usize = 256;
 
 pub struct SessionClient {
     reader: Box<dyn Read + Send>,
@@ -125,7 +126,7 @@ impl SessionClient {
             writer,
             lifetime,
         } = self;
-        let (commands, pending) = mpsc::sync_channel(256);
+        let (commands, pending) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
         let window = Arc::new(WindowWorker {
             state: Mutex::default(),
             disconnect: lifetime.0.clone(),
@@ -143,7 +144,6 @@ impl SessionClient {
             commands,
             window,
             displayed_layout: Cell::new(None),
-            focus: Cell::new((false, 0)),
             _lifetime: lifetime,
         })
     }
@@ -158,6 +158,7 @@ pub(crate) enum WindowUpdate {
 struct WindowState {
     after: Option<u64>,
     polling: bool,
+    focus: (bool, u64),
     latest: Option<Result<WindowUpdate>>,
     notice: Option<String>,
     copied: Option<String>,
@@ -226,9 +227,11 @@ impl WindowWorker {
     fn write(&self, mut writer: impl Write, commands: mpsc::Receiver<Request>) -> Result<()> {
         wire::write(&mut writer, &Request::StartWindow)?;
         let mut deadline = Instant::now();
+        let mut sent_focus_epoch = 0;
         while !self.disconnect.closed() {
             let now = Instant::now();
             if now >= deadline {
+                self.write_focus(&mut writer, &mut sent_focus_epoch)?;
                 let poll = {
                     let mut state = self.state.lock().unwrap();
                     if state.polling {
@@ -245,6 +248,7 @@ impl WindowWorker {
             }
             match commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(request) => {
+                    self.write_focus(&mut writer, &mut sent_focus_epoch)?;
                     if matches!(request, Request::Scroll { .. }) {
                         deadline = Instant::now();
                     }
@@ -253,6 +257,15 @@ impl WindowWorker {
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             }
+        }
+        Ok(())
+    }
+
+    fn write_focus(&self, writer: &mut impl Write, sent_epoch: &mut u64) -> Result<()> {
+        let (focused, epoch) = self.state.lock().unwrap().focus;
+        if epoch != *sent_epoch {
+            wire::write(writer, &Request::WindowFocus { focused, epoch })?;
+            *sent_epoch = epoch;
         }
         Ok(())
     }
@@ -271,7 +284,6 @@ pub struct WindowConnection {
     commands: mpsc::SyncSender<Request>,
     window: Arc<WindowWorker>,
     displayed_layout: Cell<Option<u64>>,
-    focus: Cell<(bool, u64)>,
     _lifetime: ConnectionLifetime,
 }
 
@@ -281,8 +293,9 @@ impl WindowConnection {
     }
 
     pub fn take_clipboard(&self) -> Option<String> {
-        let clipboard = self.window.state.lock().unwrap().clipboard.take()?;
-        let (focused, epoch) = self.focus.get();
+        let mut state = self.window.state.lock().unwrap();
+        let clipboard = state.clipboard.take()?;
+        let (focused, epoch) = state.focus;
         (focused && epoch == clipboard.epoch).then_some(clipboard.text)
     }
 
@@ -299,13 +312,15 @@ impl WindowConnection {
     }
 
     pub fn focus(&self, focused: bool) -> Result<()> {
-        let (was_focused, epoch) = self.focus.get();
-        if was_focused == focused {
-            return Ok(());
+        // The current focus guards received clipboard writes immediately. The
+        // writer sends this same state when it reaches the next poll or input.
+        let mut state = self.window.state.lock().unwrap();
+        let (was_focused, epoch) = state.focus;
+        if was_focused != focused {
+            state.focus = (focused, epoch.wrapping_add(1));
         }
-        let epoch = epoch.wrapping_add(1);
-        self.focus.set((focused, epoch));
-        self.try_send(Request::WindowFocus { focused, epoch })
+        ensure!(!self.window.disconnect.closed(), "session disconnected");
+        Ok(())
     }
 
     pub fn send(&self, command: Command) -> Result<()> {
