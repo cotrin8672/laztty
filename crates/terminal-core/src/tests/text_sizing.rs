@@ -129,3 +129,22 @@ fn osc66_narrowing_preserves_ordinary_text_when_a_block_is_cut() {
     let xy: String = frame.cells.iter().map(|cell| cell.text.as_str()).collect();
     assert_eq!(xy, "XY");
 }
+
+#[test]
+fn osc66_grows_storage_and_keeps_the_text_in_history_across_pages() {
+    let mut screen = Screen::new(Size::new(80, 6).unwrap()).unwrap();
+    let payload = "AB".repeat(2_048);
+    screen.write_output(format!("\x1b]66;s=2:w=2;{payload}\x07\x1b[3;1H").as_bytes());
+    assert_eq!(screen.frame().sized_text[0].text, payload);
+    screen.write_output("history\r\n".repeat(1_500).as_bytes());
+    assert!(screen.frame().sized_text.is_empty());
+
+    screen.ghostty.resize(Size::new(72, 6).unwrap()).unwrap();
+    screen.ghostty.scroll(crate::Scroll::Top);
+    let frame = screen.frame();
+    let [block] = frame.sized_text.as_slice() else {
+        panic!("sized block lost in history")
+    };
+    assert_eq!(block.text, payload);
+    assert_eq!(block.size, [4, 2]);
+}

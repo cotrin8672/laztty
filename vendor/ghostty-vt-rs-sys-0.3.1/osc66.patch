@@ -61,7 +61,7 @@ index 440031a2e6a255ce26bf0775da7df7d5278651e2..1e386ba3f492342997fa5bbae0ec5793
          @export(&c.grid_ref_style, .{ .name = "ghostty_grid_ref_style" });
          @export(&c.tracked_grid_ref_free, .{ .name = "ghostty_tracked_grid_ref_free" });
 diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
-index 122a3e6dc4772fa946a1176792551bbd954cb641..981a17b79c5e31c0051cf2e83ff903c151a612a0 100644
+index 122a3e6dc4772fa946a1176792551bbd954cb641..c569a1fc90d6a248be8bdd3e684aafb380a2fc8a 100644
 --- a/src/terminal/PageList.zig
 +++ b/src/terminal/PageList.zig
 @@ -4,6 +4,7 @@
@@ -169,8 +169,8 @@ index 122a3e6dc4772fa946a1176792551bbd954cb641..981a17b79c5e31c0051cf2e83ff903c1
  
 +        if (src_page.sizedValue(cell)) |value| {
 +            const id = while (true) {
-+                break self.page.internSized(value) catch {
-+                    try self.increaseCapacity(list, .string_bytes);
++                break self.page.internSized(value) catch |err| {
++                    try self.increaseCapacity(list, IncreaseCapacity.forCloneError(err));
 +                    continue;
 +                };
 +            };
@@ -180,6 +180,52 @@ index 122a3e6dc4772fa946a1176792551bbd954cb641..981a17b79c5e31c0051cf2e83ff903c1
          // Copy grapheme data.
          if (cell.content_tag == .codepoint_grapheme) {
              // Copy the graphemes
+@@ -4823,6 +4867,7 @@ pub const IncreaseCapacity = enum {
+     hyperlink_bytes,
+     hyperlink_cells,
+     string_bytes,
++    sized_entries,
+ 
+     /// Returns the capacity dimension that must be increased for the
+     /// given row clone error to succeed on retry, or null if the page
+@@ -4842,6 +4887,9 @@ pub const IncreaseCapacity = enum {
+             error.StringAllocOutOfMemory,
+             => .string_bytes,
+ 
++            error.SizedTextOutOfMemory,
++            => .sized_entries,
++
+             // Increase hyperlink set memory
+             error.HyperlinkSetOutOfMemory,
+             => .hyperlink_bytes,
+@@ -4910,7 +4958,10 @@ pub fn increaseCapacity(
+                 // enough room for their pending allocation.
+                 if (old == 0) {
+                     const default: Capacity = .{ .cols = 0, .rows = 0 };
+-                    break :new @field(default, field_name);
++                    break :new if (comptime tag == .sized_entries)
++                        32
++                    else
++                        @field(default, field_name);
+                 }
+ 
+                 // We use checked math to prevent overflow. If there is
+@@ -4964,6 +5015,7 @@ pub fn increaseCapacity(
+                 const used: u64 = switch (comptime tag) {
+                     .grapheme_bytes => usage.grapheme_bytes.used,
+                     .string_bytes => usage.string_bytes.used,
++                    .sized_entries => page.sized_set.count(),
+ 
+                     // Living item count. Note the capacity field is a
+                     // requested item count that Layout.init rounds in
+@@ -5021,6 +5073,7 @@ pub fn increaseCapacity(
+                     // One URI of up to 64 bytes on every row. Most URIs
+                     // are about 40 to 80 bytes.
+                     .string_bytes => @as(u64, cap.rows) * 64,
++                    .sized_entries => cap.rows,
+                 };
+                 const projected = @min(
+                     projected_raw,
 diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
 index a6f846938a8c2f829712e2a29c3c44266fde2894..9d5befbe79d73b9583c99d6f0448f0bfe6ab7da2 100644
 --- a/src/terminal/Screen.zig
@@ -297,7 +343,7 @@ index a6f846938a8c2f829712e2a29c3c44266fde2894..9d5befbe79d73b9583c99d6f0448f0bf
  }
  
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 286227347c5a57690d2188ee3e8917ca332558ed..f6a48c959049ff98634ae32edd03ac70383bccfd 100644
+index 286227347c5a57690d2188ee3e8917ca332558ed..5eeb31793acbbca62ca96967a06a7625b641dc68 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
 @@ -13,6 +13,7 @@ const Allocator = std.mem.Allocator;
@@ -334,7 +380,7 @@ index 286227347c5a57690d2188ee3e8917ca332558ed..f6a48c959049ff98634ae32edd03ac70
  
          const right_limit: usize = if (cursor.x > self.scrolling_region.right)
              self.cols
-@@ -1890,6 +1896,273 @@ inline fn printSliceCheckExpected(style_id: style.Id) u64 {
+@@ -1890,6 +1896,276 @@ inline fn printSliceCheckExpected(style_id: style.Id) u64 {
      return @bitCast(e);
  }
  
@@ -496,8 +542,11 @@ index 286227347c5a57690d2188ee3e8917ca332558ed..f6a48c959049ff98634ae32edd03ac70
 +            self.writeCell(' ', .narrow);
 +            var page = cursor.page_pin.node.page();
 +            const id = while (true) {
-+                break page.internSized(value) catch {
-+                    page = (try screen.increaseCapacity(cursor.page_pin.node, .string_bytes)).page();
++                break page.internSized(value) catch |err| {
++                    page = (try screen.increaseCapacity(
++                        cursor.page_pin.node,
++                        PageList.IncreaseCapacity.forCloneError(err),
++                    )).page();
 +                    continue;
 +                };
 +            };
@@ -608,7 +657,7 @@ index 286227347c5a57690d2188ee3e8917ca332558ed..f6a48c959049ff98634ae32edd03ac70
  pub fn print(self: *Terminal, c: u21) !void {
      // log.debug("print={x} y={} x={}", .{ c, self.screens.active.cursor.y, self.screens.active.cursor.x });
  
-@@ -1902,6 +2175,7 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -1902,6 +2178,7 @@ pub fn print(self: *Terminal, c: u21) !void {
      // After doing any printing, wrapping, scrolling, etc. we want to ensure
      // that our screen remains in a consistent state.
      defer self.screens.active.assertIntegrity();
@@ -616,7 +665,7 @@ index 286227347c5a57690d2188ee3e8917ca332558ed..f6a48c959049ff98634ae32edd03ac70
  
      // The charset this character is printed with. A single shift applies to
      // exactly one character, so it is used up here, whether the character
-@@ -2196,6 +2470,15 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -2196,6 +2473,15 @@ pub fn print(self: *Terminal, c: u21) !void {
          }
      }
  
@@ -632,7 +681,7 @@ index 286227347c5a57690d2188ee3e8917ca332558ed..f6a48c959049ff98634ae32edd03ac70
      // If we have insert mode enabled then we need to handle that. We
      // only do insert mode if we're not at the end of the line.
      if (self.modes.get(.insert) and
-@@ -2241,6 +2524,7 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -2241,6 +2527,7 @@ pub fn print(self: *Terminal, c: u21) !void {
                  }
                  try self.printWrap();
                  right_limit = self.scrolling_region.right + 1;
@@ -640,7 +689,7 @@ index 286227347c5a57690d2188ee3e8917ca332558ed..f6a48c959049ff98634ae32edd03ac70
              }
  
              self.printCell(c, .wide, charset);
-@@ -2375,6 +2659,11 @@ fn writeCell(
+@@ -2375,6 +2662,11 @@ fn writeCell(
          }
      }
  
@@ -652,7 +701,7 @@ index 286227347c5a57690d2188ee3e8917ca332558ed..f6a48c959049ff98634ae32edd03ac70
      // If the prior value had graphemes, clear those
      if (cell.hasGrapheme()) {
          const page = self.screens.active.cursor.page_pin.node.page();
-@@ -3767,6 +4056,8 @@ pub fn insertLines(self: *Terminal, count: usize) void {
+@@ -3767,6 +4059,8 @@ pub fn insertLines(self: *Terminal, count: usize) void {
      // We can only insert lines up to our remaining lines in the scroll
      // region. So we take whichever is smaller.
      const adjusted_count = @min(count, rem);
@@ -661,7 +710,7 @@ index 286227347c5a57690d2188ee3e8917ca332558ed..f6a48c959049ff98634ae32edd03ac70
  
      // Create a new tracked pin which we'll use to navigate the page list
      // so that if we need to adjust capacity it will be properly tracked.
-@@ -3952,6 +4243,8 @@ pub fn deleteLines(self: *Terminal, count: usize) void {
+@@ -3952,6 +4246,8 @@ pub fn deleteLines(self: *Terminal, count: usize) void {
      // We can only insert lines up to our remaining lines in the scroll
      // region. So we take whichever is smaller.
      const adjusted_count = @min(count, rem);
@@ -670,7 +719,7 @@ index 286227347c5a57690d2188ee3e8917ca332558ed..f6a48c959049ff98634ae32edd03ac70
  
      // Create a new tracked pin which we'll use to navigate the page list
      // so that if we need to adjust capacity it will be properly tracked.
-@@ -4148,6 +4441,8 @@ pub fn insertBlanks(self: *Terminal, count: usize) void {
+@@ -4148,6 +4444,8 @@ pub fn insertBlanks(self: *Terminal, count: usize) void {
      // that will NOT be blank, so we need to shift the correct cols right.
      // "scroll_amount" is the number of such cols.
      const scroll_amount = rem - adjusted_count;
@@ -679,7 +728,7 @@ index 286227347c5a57690d2188ee3e8917ca332558ed..f6a48c959049ff98634ae32edd03ac70
      if (scroll_amount > 0) {
          page.pauseIntegrityChecks(true);
          defer page.pauseIntegrityChecks(false);
-@@ -4207,6 +4502,7 @@ pub fn deleteChars(self: *Terminal, count_req: usize) void {
+@@ -4207,6 +4505,7 @@ pub fn deleteChars(self: *Terminal, count_req: usize) void {
  
      // We can only insert blanks up to our remaining cols
      const count = @min(count_req, rem);
@@ -687,7 +736,7 @@ index 286227347c5a57690d2188ee3e8917ca332558ed..f6a48c959049ff98634ae32edd03ac70
  
      self.screens.active.splitCellBoundary(self.screens.active.cursor.x);
      self.screens.active.splitCellBoundary(self.screens.active.cursor.x + count);
-@@ -5030,10 +5326,12 @@ pub fn resize(
+@@ -5030,10 +5329,12 @@ pub fn resize(
      // and alt fails than the reverse.
      try tw.check(.primary_screen);
      const primary = self.screens.get(.primary).?;
@@ -701,7 +750,7 @@ index 286227347c5a57690d2188ee3e8917ca332558ed..f6a48c959049ff98634ae32edd03ac70
          .prompt_redraw = self.flags.shell_redraws_prompt,
          .pull_scrollback = self.flags.resize_pull_scrollback,
      });
-@@ -5045,6 +5343,7 @@ pub fn resize(
+@@ -5045,6 +5346,7 @@ pub fn resize(
      if (self.screens.get(.alternate)) |alt| alt: {
          const err: ResizeError = resize: {
              tw.check(.alternate_screen) catch |err| break :resize err;
@@ -709,7 +758,7 @@ index 286227347c5a57690d2188ee3e8917ca332558ed..f6a48c959049ff98634ae32edd03ac70
              alt.resize(.{
                  .cols = opts.cols,
                  .rows = opts.rows,
-@@ -5934,6 +6233,7 @@ pub fn fullReset(self: *Terminal) void {
+@@ -5934,6 +6236,7 @@ pub fn fullReset(self: *Terminal) void {
  
      // Reset primary screen
      self.screens.active.reset();
@@ -717,6 +766,32 @@ index 286227347c5a57690d2188ee3e8917ca332558ed..f6a48c959049ff98634ae32edd03ac70
  
      // Reset our basic state
      self.flags = .{
+diff --git a/src/terminal/bitmap_allocator.zig b/src/terminal/bitmap_allocator.zig
+index eed0bdd86eb89d5610b32583106de55837cf07fa..918532fbe351e912a88f18634b949aa12897b65f 100644
+--- a/src/terminal/bitmap_allocator.zig
++++ b/src/terminal/bitmap_allocator.zig
+@@ -317,6 +317,8 @@ fn findFreeChunks(bitmaps: []u64, n: usize) ?usize {
+                 rem -= 64;
+             }
+ 
++            if (i >= bitmaps.len) return null;
++
+             // If the number of available chunks at the start of this bitmap
+             // is less than the remaining required, we have to try again.
+             if (@ctz(bitmaps[i]) < rem) continue;
+@@ -371,6 +373,12 @@ fn findFreeChunks(bitmaps: []u64, n: usize) ?usize {
+     return null;
+ }
+ 
++test "findFreeChunks contiguous span ends outside the bitmap" {
++    var bitmaps = [_]u64{0};
++    try std.testing.expectEqual(null, findFreeChunks(&bitmaps, 128));
++    try std.testing.expectEqual(0, bitmaps[0]);
++}
++
+ test "findFreeChunks single found" {
+     const testing = std.testing;
+ 
 diff --git a/src/terminal/c/grid_ref.zig b/src/terminal/c/grid_ref.zig
 index bdf9654e18ed9cce585a561cce0b905157c05987..be398c38308faa02cd448a7923563ac0b0e69cc7 100644
 --- a/src/terminal/c/grid_ref.zig
@@ -988,7 +1063,7 @@ index fe5e027fb094d0618ea044ffcc32a78683561fbc..03feda9dca277f2a7444e63d363b6b68
                      error.UnknownKey => log.warn("unknown key: '{c}'", .{k[0]}),
                      error.InvalidValue => log.warn("invalid value for key '{c}': {}", .{ k[0], err }),
 diff --git a/src/terminal/page.zig b/src/terminal/page.zig
-index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af03e36ef7 100644
+index f72606e19f8776d5fdd31ac13227d20dd28fe841..7121e0e6c8015862c7c06efaf950fcbe6767021f 100644
 --- a/src/terminal/page.zig
 +++ b/src/terminal/page.zig
 @@ -11,6 +11,7 @@ const windows = @import("../os/windows.zig");
@@ -1015,7 +1090,47 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
              .hyperlink_map = .initAssumeZeroed(
                  buf.add(l.hyperlink_map_start),
                  l.hyperlink_map_layout,
-@@ -937,6 +940,7 @@ pub const Page = struct {
+@@ -728,7 +731,8 @@ pub const Page = struct {
+     pub const CloneFromError =
+         StyleSetError ||
+         HyperlinkError ||
+-        GraphemeError;
++        GraphemeError ||
++        error{SizedTextOutOfMemory};
+ 
+     /// Compute the exact capacity required to store a range of rows from
+     /// this page.
+@@ -811,6 +815,21 @@ pub const Page = struct {
+         }
+ 
+         const hyperlink_bytes = hyperlinkBytesForCount(id_set.count());
++        id_set = .empty;
++        if (self.sized_set.count() != 0) for (rows) |*row| {
++            if (!row.sized) continue;
++            for (row.cells.ptr(self.memory)[0..self.size.cols]) |cell| {
++                const id = cell.sized_id;
++                if (id == 0 or id_set.isSet(id)) continue;
++                id_set.set(id);
++                const item = self.sized_set.get(self.memory, id);
++                string_bytes += StringAlloc.bytesRequired(u8, item.text.len);
++            }
++        };
++        const sized_entries = @min(
++            self.capacity.sized_entries,
++            sizing.Set.capacityForCount(id_set.count()),
++        );
+ 
+         // All the intCasts below are safe because we should have a
+         // capacity strictly less than or equal to this page's capacity.
+@@ -831,6 +850,7 @@ pub const Page = struct {
+                 std.math.maxInt(size.HyperlinkCountInt),
+             )),
+             .string_bytes = @intCast(string_bytes),
++            .sized_entries = @intCast(sized_entries),
+         };
+     }
+ 
+@@ -937,6 +957,7 @@ pub const Page = struct {
                  copy.wrap_continuation = dst_row.wrap_continuation;
                  copy.grapheme = dst_row.grapheme;
                  copy.hyperlink = dst_row.hyperlink;
@@ -1023,7 +1138,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
                  copy.styled = dst_row.styled;
  
                  // Empty only if both the copied and kept parts were.
-@@ -970,6 +974,7 @@ pub const Page = struct {
+@@ -970,6 +991,7 @@ pub const Page = struct {
                  for (other_cells) |cell| {
                      assert(!cell.hasGrapheme());
                      assert(!cell.hyperlink);
@@ -1031,7 +1146,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
                      assert(cell.style_id == stylepkg.default_id);
                  }
              }
-@@ -985,11 +990,20 @@ pub const Page = struct {
+@@ -985,11 +1007,20 @@ pub const Page = struct {
                  // hit an integrity check if we have to return an error because
                  // the page can't fit the new memory.
                  dst_cell.hyperlink = false;
@@ -1052,7 +1167,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
                  if (src_cell.hasGrapheme()) {
                      // Copy the grapheme codepoints
                      const cps = other.lookupGrapheme(src_cell).?;
-@@ -1206,6 +1220,8 @@ pub const Page = struct {
+@@ -1206,6 +1237,8 @@ pub const Page = struct {
              }
          }
  
@@ -1061,7 +1176,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
          // The destination row has styles if any of the cells are styled
          if (!dst_row.styled) dst_row.styled = styled: for (dst_cells) |c| {
              if (c.style_id != stylepkg.default_id) break :styled true;
-@@ -1220,6 +1236,7 @@ pub const Page = struct {
+@@ -1220,6 +1253,7 @@ pub const Page = struct {
          @memset(@as([]u64, @ptrCast(src_cells)), 0);
          if (src_cells.len == self.size.cols) {
              src_row.grapheme = false;
@@ -1069,7 +1184,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
              src_row.hyperlink = false;
              src_row.styled = false;
              if (comptime build_options.kitty_graphics) {
-@@ -1347,6 +1364,11 @@ pub const Page = struct {
+@@ -1347,6 +1381,11 @@ pub const Page = struct {
      /// the row's flags. This is out of line so that clearCells stays small
      /// for rows without managed memory.
      fn releaseCells(self: *Page, row: *Row, cells: []Cell, full_row: bool) void {
@@ -1081,7 +1196,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
          // Clearing a grapheme or hyperlink also clears the cell's flag,
          // so the scans see the cleared cells as empty.
          if (row.grapheme) {
-@@ -1394,6 +1416,46 @@ pub const Page = struct {
+@@ -1394,6 +1433,47 @@ pub const Page = struct {
          }
      }
  
@@ -1093,7 +1208,8 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
 +    }
 +
 +    /// Takes one reference, to be installed in a cell or released by the caller.
-+    pub fn internSized(self: *Page, value: sizing.Value) error{StringAllocOutOfMemory}!sizing.Id {
++    pub fn internSized(self: *Page, value: sizing.Value) error{ StringAllocOutOfMemory, SizedTextOutOfMemory }!sizing.Id {
++        if (self.capacity.sized_entries == 0) return error.SizedTextOutOfMemory;
 +        const key: sizing.Entry = .{ .metrics = value.metrics, .text = undefined };
 +        if (self.sized_set.lookupContext(self.memory, key, .{ .page = self, .candidate = value.text })) |id| {
 +            self.sized_set.use(self.memory, id);
@@ -1105,7 +1221,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
 +        return self.sized_set.addContext(self.memory, .{
 +            .metrics = value.metrics,
 +            .text = .{ .offset = getOffset(u8, self.memory, &bytes[0]), .len = bytes.len },
-+        }, .{ .page = self }) catch return error.StringAllocOutOfMemory;
++        }, .{ .page = self }) catch return error.SizedTextOutOfMemory;
 +    }
 +
 +    pub fn setSized(self: *Page, row: *Row, cell: *Cell, id: sizing.Id, pos: sizing.OffsetInBlock) void {
@@ -1128,7 +1244,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
      /// Reset the given row to the default state: all cells zeroed and
      /// all row metadata reset, as if the row was never used. This
      /// reclaims memory used by graphemes, styles, etc. like clearCells.
-@@ -1944,6 +2006,8 @@ pub const Page = struct {
+@@ -1944,6 +2024,8 @@ pub const Page = struct {
          hyperlink_map_layout: hyperlink.Map.Layout,
          hyperlink_set_start: usize,
          hyperlink_set_layout: hyperlink.Set.Layout,
@@ -1137,7 +1253,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
          capacity: Capacity,
      };
  
-@@ -1994,6 +2058,8 @@ pub const Page = struct {
+@@ -1994,6 +2076,8 @@ pub const Page = struct {
              .hyperlink_map_layout = meta.hyperlink_map_layout,
              .hyperlink_set_start = meta_start + meta.hyperlink_set_start,
              .hyperlink_set_layout = meta.hyperlink_set_layout,
@@ -1146,7 +1262,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
              .capacity = cap,
          };
      }
-@@ -2015,6 +2081,8 @@ pub const Page = struct {
+@@ -2015,6 +2099,8 @@ pub const Page = struct {
          hyperlink_set_layout: hyperlink.Set.Layout,
          hyperlink_map_start: usize,
          hyperlink_map_layout: hyperlink.Map.Layout,
@@ -1155,7 +1271,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
  
          /// The alignment of the block's start: the largest alignment any
          /// member requires, so that the member offsets above don't depend
-@@ -2026,6 +2094,7 @@ pub const Page = struct {
+@@ -2026,6 +2112,7 @@ pub const Page = struct {
              StringAlloc.base_align.toByteUnits(),
              hyperlink.Set.base_align.toByteUnits(),
              hyperlink.Map.base_align.toByteUnits(),
@@ -1163,15 +1279,21 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
          );
  
          /// Compute the layout of the block for the given capacity.
-@@ -2067,8 +2136,15 @@ pub const Page = struct {
+@@ -2067,8 +2154,21 @@ pub const Page = struct {
              const hyperlink_map_start = alignForward(usize, hyperlink_set_end, hyperlink.Map.base_align.toByteUnits());
              const hyperlink_map_end = hyperlink_map_start + hyperlink_map_layout.total_size;
  
-+            // Every distinct sized value owns one or more chunks of strings.
-+            const slots = @min(@divFloor(cap.string_bytes, string_chunk), 16_384);
-+            const sized_set_layout: sizing.Set.Layout = .init(@intCast(slots));
-+            const sized_set_start = alignForward(usize, hyperlink_map_end, sizing.Set.base_align.toByteUnits());
-+            const sized_set_end = sized_set_start + sized_set_layout.total_size;
++            // Leave the ordinary page layout unchanged until OSC 66 needs
++            // storage, including its scrollback capacity in rows.
++            const sized_set_layout: sizing.Set.Layout = .init(cap.sized_entries);
++            const sized_set_start = if (cap.sized_entries == 0)
++                0
++            else
++                alignForward(usize, hyperlink_map_end, sizing.Set.base_align.toByteUnits());
++            const sized_set_end = if (cap.sized_entries == 0)
++                hyperlink_map_end
++            else
++                sized_set_start + sized_set_layout.total_size;
              return .{
 -                .total_size = hyperlink_map_end,
 +                .total_size = sized_set_end,
@@ -1180,7 +1302,17 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
                  .styles_start = styles_start,
                  .styles_layout = styles_layout,
                  .grapheme_alloc_start = grapheme_alloc_start,
-@@ -2360,7 +2436,9 @@ pub const Row = packed struct(u64) {
+@@ -2139,6 +2239,9 @@ pub const Capacity = struct {
+     /// Number of bytes to allocate for strings.
+     string_bytes: size.StringBytesInt = string_bytes_default,
+ 
++    /// Requested capacity of the optional OSC 66 entry table.
++    sized_entries: sizing.Id = 0,
++
+     /// The changes to make in `adjust`. Fields left as null are unchanged.
+     pub const Adjustment = struct {
+         /// The new number of columns. The number of rows changes to fit.
+@@ -2360,7 +2463,9 @@ pub const Row = packed struct(u64) {
      /// `PageList.trimTrailingBlankRows` don't read them.
      blank: bool = false,
  
@@ -1191,7 +1323,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
  
      /// The semantic prompt state of the row. See `semantic_prompt`.
      pub const SemanticPrompt = enum(u2) {
-@@ -2440,7 +2518,7 @@ pub const Row = packed struct(u64) {
+@@ -2440,7 +2545,7 @@ pub const Row = packed struct(u64) {
      /// row structure (graphemes, styles, etc.)
      pub inline fn managedMemory(self: Row) bool {
          // Ordered on purpose for likelihood.
@@ -1200,7 +1332,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
      }
  
      /// Reset all row metadata to the default state, preserving only
-@@ -2493,6 +2571,7 @@ pub const Cell = packed struct(u64) {
+@@ -2493,6 +2598,7 @@ pub const Cell = packed struct(u64) {
              _pad: u16 = 0,
          },
          color_rgb: RGB,
@@ -1208,7 +1340,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
      } = .{ .codepoint = .{ .data = 0 } },
  
      /// The style ID to use for this cell within the style map. Zero
-@@ -2518,7 +2597,7 @@ pub const Cell = packed struct(u64) {
+@@ -2518,7 +2624,7 @@ pub const Cell = packed struct(u64) {
      /// boundary points for content.
      semantic_content: SemanticContent = .output,
  
@@ -1217,7 +1349,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
  
      pub const ContentTag = enum(u2) {
          /// A single codepoint, could be zero to be empty cell.
-@@ -2612,7 +2691,7 @@ pub const Cell = packed struct(u64) {
+@@ -2612,7 +2718,7 @@ pub const Cell = packed struct(u64) {
          .style_id = .{ .type_name = "GhosttyStyleId" },
          .wide = .{ .type_name = "GhosttyCellWide" },
          .semantic_content = .{ .type_name = "GhosttyCellSemanticContent" },
@@ -1226,7 +1358,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
      } });
  
      /// The backing integer of this packed struct. Prefer this over
-@@ -2650,6 +2729,7 @@ pub const Cell = packed struct(u64) {
+@@ -2650,6 +2756,7 @@ pub const Cell = packed struct(u64) {
      ///   - Cell is styled but only with a background color and no text
      ///   - Cell has a unicode placeholder for Kitty graphics protocol
      pub inline fn hasText(self: Cell) bool {
@@ -1234,7 +1366,7 @@ index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af
          return switch (self.content_tag) {
              .codepoint,
              .codepoint_grapheme,
-@@ -2662,6 +2742,7 @@ pub const Cell = packed struct(u64) {
+@@ -2662,6 +2769,7 @@ pub const Cell = packed struct(u64) {
      }
  
      pub inline fn codepoint(self: Cell) u21 {
