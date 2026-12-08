@@ -57,6 +57,22 @@ impl NativeInput {
     pub fn is_character(&self) -> bool {
         matches!(self.message, WM_CHAR | WM_SYSCHAR | WM_UNICHAR)
     }
+
+    pub fn is_system_close(&self) -> bool {
+        self.message == WM_SYSKEYDOWN
+            && is_window_close_chord(self.wp as u16, self.system_modifiers())
+    }
+
+    fn system_modifiers(&self) -> KeyModifiers {
+        KeyModifiers {
+            alt: self.physical_mods.alt || self.lp & (1 << 29) != 0,
+            ..self.physical_mods
+        }
+    }
+}
+
+pub(crate) fn is_window_close_chord(vk: u16, mods: KeyModifiers) -> bool {
+    vk == VK_F4 && mods.alt && !mods.super_key
 }
 
 enum Pending {
@@ -152,21 +168,21 @@ impl Keyboard {
                 // Winit suppresses system F4 presses. Keep the native key
                 // available for mappings and for forwarding to the terminal.
                 if message == WM_SYSKEYDOWN && vk == VK_F4 {
-                    let alt = physical_mods.alt || lp & (1 << 29) != 0;
+                    let physical_mods = input.system_modifiers();
                     self.pending.push_back(Pending::SystemF4(KeyPress {
                         event: None,
                         vk,
-                        mods: Modifiers { alt, ..mods },
+                        mods: Modifiers {
+                            alt: physical_mods.alt,
+                            ..mods
+                        },
                         repeats,
                         repeat: lp & (1 << 30) != 0,
                         system_text: false,
                         scan: u32::from(scan),
                         original_vk: vk,
                         raw_scan,
-                        physical_mods: KeyModifiers {
-                            alt,
-                            ..physical_mods
-                        },
+                        physical_mods,
                         composing: self.composing,
                         late_text: None,
                     }));

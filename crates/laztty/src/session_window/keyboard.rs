@@ -3,7 +3,10 @@ use super::{AttachedWindow, hwnd};
 use crate::{
     clipboard::get as get_clipboard,
     config::{Action, Shortcut},
-    keyboard::{HeldKey, KeyPress, KeyboardEvent, NativeInput, append_text, uses_ime_commit},
+    keyboard::{
+        HeldKey, KeyPress, KeyboardEvent, NativeInput, append_text, is_window_close_chord,
+        uses_ime_commit,
+    },
     session_wire::{Command, Input, Physical},
 };
 use anyhow::{Result, ensure};
@@ -85,7 +88,7 @@ impl AttachedWindow {
                 KeyboardEvent::SystemF4(key) => {
                     self.send_standalone_text(&mut text, commit);
                     let mods = key.shortcut_modifiers();
-                    if !mods.alt || mods.super_key {
+                    if !is_window_close_chord(VK_F4, mods) {
                         self.process_key(key)?;
                         continue;
                     }

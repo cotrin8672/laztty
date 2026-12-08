@@ -1,7 +1,9 @@
 use super::*;
 use crate::{
     config::{KeyMap, KeyTableActivation, PrintableShortcut, Shortcut},
-    keyboard::{KeyPress, KeyboardEvent, NativeInput, append_text, uses_ime_commit},
+    keyboard::{
+        KeyPress, KeyboardEvent, NativeInput, append_text, is_window_close_chord, uses_ime_commit,
+    },
     webview::WebView,
 };
 use laztty_core::KeyModifiers;
@@ -36,8 +38,20 @@ impl ShortcutState {
         view.set_modal_shortcuts(&keys);
         let state = Rc::clone(state);
         view.set_shortcuts(Rc::new(move |vk, mods, repeat| {
-            state.borrow_mut().resolve(vk, mods, repeat, true)
+            state.borrow_mut().resolve_webview(vk, mods, repeat)
         }));
+    }
+
+    fn resolve_webview(
+        &mut self,
+        vk: u16,
+        mods: KeyModifiers,
+        repeat: bool,
+    ) -> (Shortcut, Option<Vec<PrintableShortcut>>) {
+        let table_count = self.key_tables.len();
+        let shortcut = self.resolve(vk, mods, repeat, true);
+        let capture = (self.key_tables.len() != table_count).then(|| self.printable_shortcuts());
+        (shortcut, capture)
     }
 
     pub(super) fn printable_shortcuts(&self) -> Vec<PrintableShortcut> {
@@ -103,8 +117,8 @@ impl ShortcutState {
 
 impl Host {
     pub(super) fn native_keyboard(&mut self, id: u32, wp: WPARAM, lp: LPARAM) -> Result<()> {
-        if !self.webview_focused()
-            && let Some(input) = NativeInput::capture(id, wp, lp)
+        if let Some(input) = NativeInput::capture(id, wp, lp)
+            && (!self.webview_focused() || input.is_system_close())
         {
             self.keyboard.push_native(input, self.modifiers, false);
             self.flush_keyboard(false)?;
@@ -125,7 +139,23 @@ impl Host {
             && let Some(input) = self.keyboard.next(finish_batch)
         {
             match input {
-                KeyboardEvent::Key(key) | KeyboardEvent::SystemF4(key) => self.process_key(key)?,
+                KeyboardEvent::Key(key) => self.process_key(key)?,
+                KeyboardEvent::SystemF4(key) => {
+                    let mods = key.shortcut_modifiers();
+                    if is_window_close_chord(VK_F4, mods) {
+                        if matches!(
+                            self.configured_key(VK_F4, mods, key.repeat())?,
+                            KeyRoute::Interrupt
+                        ) {
+                            self.interrupt()?;
+                        }
+                        if self.webview_focused() {
+                            self.refresh_webview_shortcuts();
+                        }
+                    } else {
+                        self.process_key(key)?;
+                    }
+                }
                 KeyboardEvent::Release(held, mods) => self.send_kitty_release(&held, mods)?,
                 KeyboardEvent::Text(text, repeats, alt) => {
                     if uses_ime_commit(&text, alt) {
@@ -376,7 +406,11 @@ impl Host {
     }
 
     fn configured_key(&mut self, vk: u16, mods: KeyModifiers, repeat: bool) -> Result<KeyRoute> {
-        let shortcut = self.shortcuts.borrow_mut().resolve(vk, mods, repeat, false);
+        let webview = self.webview_focused();
+        let shortcut = self
+            .shortcuts
+            .borrow_mut()
+            .resolve(vk, mods, repeat, webview);
         match shortcut {
             Shortcut::Action(Action::CopyOrInterrupt) => {
                 return Ok(if self.copy() {
@@ -392,10 +426,48 @@ impl Host {
             Shortcut::Consumed | Shortcut::Leader(_) => return Ok(KeyRoute::Consumed),
             Shortcut::Pass => (),
         }
-        if vk == VK_F4 && mods.alt && !mods.super_key {
+        if is_window_close_chord(vk, mods) {
             self.exit = true;
             return Ok(KeyRoute::Consumed);
         }
         Ok(KeyRoute::Forward)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_shot_webview_capture_expires_without_a_queued_action() {
+        let (config, _) = crate::config::evaluate(
+            std::path::Path::new("one-shot.ts"),
+            r#"import { laztty } from 'laztty';
+            laztty.opt.leader = { key: 'F8' };
+            laztty.keymap.set('z', laztty.action.send_string('z'), { table: 'once' });"#,
+            false,
+        )
+        .unwrap();
+        let keys = KeyMap::new_with_tables(config.keys, config.leader, config.key_tables).unwrap();
+        let chord = PrintableShortcut {
+            vk: u16::from(b'Z'),
+            shift: false,
+            super_key: false,
+        };
+        for (vk, repeated) in [(VK_F9, false), (VK_F8, true)] {
+            let mut state = ShortcutState::new(keys.clone());
+            state.key_tables.push(KeyTableActivation {
+                name: "once".into(),
+                one_shot: true,
+            });
+            assert!(state.printable_shortcuts().contains(&chord));
+            let (outcome, capture) = state.resolve_webview(vk, KeyModifiers::default(), repeated);
+            assert!(matches!(
+                (outcome, repeated),
+                (Shortcut::Pass, false) | (Shortcut::Consumed, true)
+            ));
+            assert!(!capture.expect("changed capture").contains(&chord));
+            assert!(state.key_tables.is_empty());
+        }
     }
 }

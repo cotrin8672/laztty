@@ -16,11 +16,18 @@ use serde_json::{Value, json};
 use url::Url;
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
 use windows::{
-    Win32::{Foundation::E_POINTER, System::Com::CoCreateGuid},
+    Win32::{
+        Foundation::{E_POINTER, HWND},
+        System::Com::CoCreateGuid,
+    },
     core::{BOOL, HSTRING, Interface},
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 
-use crate::config::{PrintableShortcut, Shortcut};
+use crate::{
+    config::{PrintableShortcut, Shortcut},
+    keyboard::is_window_close_chord,
+};
 
 use self::{
     assets::ResourceResponses,
@@ -666,6 +673,7 @@ fn epoch_millis() -> u64 {
 }
 
 pub(super) fn accelerator_handler(
+    hwnd: HWND,
     inbox: Weak<Inbox>,
     page: Option<Rc<ProtocolPage>>,
 ) -> ICoreWebView2AcceleratorKeyPressedEventHandler {
@@ -704,17 +712,18 @@ pub(super) fn accelerator_handler(
                 if !repeated {
                     captured.remove(&identity);
                 }
-                let shortcut = inbox.resolve_shortcut(vkey as u16, repeated, || {
-                    let keys = keys::current_modifiers();
-                    KeyModifiers {
-                        shift: keys.shift_key(),
-                        ctrl: keys.control_key(),
-                        alt: keys.alt_key(),
-                        super_key: keys.super_key(),
-                        ..KeyModifiers::default()
-                    }
-                });
-                if !matches!(shortcut, Shortcut::Pass) || captured.contains(&identity) {
+                let keys = keys::current_modifiers();
+                let modifiers = KeyModifiers {
+                    shift: keys.shift_key(),
+                    ctrl: keys.control_key(),
+                    alt: keys.alt_key() || status.IsMenuKeyDown.as_bool(),
+                    super_key: keys.super_key(),
+                    ..KeyModifiers::default()
+                };
+                let shortcut = inbox.resolve_shortcut(vkey as u16, repeated, || modifiers);
+                let close = matches!(shortcut, Shortcut::Pass)
+                    && is_window_close_chord(vkey as u16, modifiers);
+                if close || !matches!(shortcut, Shortcut::Pass) || captured.contains(&identity) {
                     unsafe { args.SetHandled(true)? };
                     captured.insert(identity);
                     if let Shortcut::Leader(timeout) = shortcut {
@@ -736,6 +745,11 @@ pub(super) fn accelerator_handler(
                     if let Shortcut::Action(action) = shortcut {
                         let repeats = status.RepeatCount.clamp(1, u32::from(u16::MAX)) as u16;
                         inbox.post_shortcut(action, repeats, repeated);
+                    } else if close
+                        && !repeated
+                        && unsafe { PostMessageW(hwnd.0, WM_CLOSE, 0, 0) } == 0
+                    {
+                        return Err(windows::core::Error::from_thread());
                     }
                     return Ok(());
                 }
@@ -825,7 +839,7 @@ mod tests {
             shortcuts: RefCell::new(Some(Rc::new(move |_, modifiers, _| {
                 assert!(modifiers.shift && modifiers.super_key);
                 observer.set(observer.get() + 1);
-                Shortcut::Consumed
+                (Shortcut::Consumed, None)
             }))),
             shortcut_actions: RefCell::default(),
             shortcut_nonce: "this-controller".into(),
