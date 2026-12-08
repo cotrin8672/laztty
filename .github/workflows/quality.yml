@@ -39,6 +39,8 @@ jobs:
       check: ${{ steps.commit.outputs.check }}
       quality_changed: ${{ steps.commit.outputs.quality_changed }}
       dependencies_changed: ${{ steps.commit.outputs.dependencies_changed }}
+      core_coverage_changed: ${{ steps.commit.outputs.core_coverage_changed }}
+      workspace_coverage_changed: ${{ steps.commit.outputs.workspace_coverage_changed }}
     steps:
       - if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -81,6 +83,14 @@ jobs:
           fi
           if grep -Eq '^\.github/workflows/quality\.yml$|^deny\.toml$|(^|/)Cargo\.(lock|toml)$' <<< "$paths"; then
             echo 'dependencies_changed=true' >> "$GITHUB_OUTPUT"
+          fi
+          coverage_paths=$(sed -E '/\.(md|rst|adoc)$/d' <<< "$paths")
+          shared='(^|/)Cargo\.(lock|toml)$|^(\.cargo/config(\.toml)?|rust-toolchain(\.toml)?|\.github/workflows/(quality|windows)\.yml|tools/check_line_coverage\.py)$|^tests/fixtures/'
+          if grep -Eq "${shared}|^crates/(terminal-core|session)/.*\.rs$|^crates/(terminal-core|session)/tests/fixtures/|^tools/check_vt_reference\.py$" <<< "$coverage_paths"; then
+            echo 'core_coverage_changed=true' >> "$GITHUB_OUTPUT"
+          fi
+          if grep -Eq "${shared}|^crates/.*\.rs$|^crates/[^/]+/tests/fixtures/|^vendor/|^\.github/actions/windows-build/action\.yml$" <<< "$coverage_paths"; then
+            echo 'workspace_coverage_changed=true' >> "$GITHUB_OUTPUT"
           fi
 
   mutation:
@@ -175,7 +185,7 @@ jobs:
     name: Core and session coverage
     if: |
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
-       (github.event_name == 'push' && needs.source.outputs.quality_changed == 'true')) &&
+       needs.source.outputs.core_coverage_changed == 'true') &&
       (needs.source.outputs.check == 'all' || needs.source.outputs.check == 'coverage')
     needs: source
     runs-on: ubuntu-latest
@@ -198,11 +208,14 @@ jobs:
           cargo +stable llvm-cov "${scope[@]}" --lib --html --output-dir target/quality/coverage
           cargo +stable llvm-cov report "${scope[@]}" --json --summary-only \
             --output-path target/quality/coverage/summary.json
+      - name: Check core and session line coverage
+        run: python tools/check_line_coverage.py core target/quality/coverage/summary.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
         with:
           name: rust-coverage-${{ needs.source.outputs.sha }}
           path: target/quality/coverage/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
       - name: Replay the shared fixtures with pyte
         run: |
@@ -212,36 +225,50 @@ jobs:
           "$python" tools/check_vt_reference.py
 
   host-coverage:
-    name: Windows host coverage
+    name: Windows workspace coverage
     if: |
-      github.event_name == 'workflow_dispatch' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
+       needs.source.outputs.workspace_coverage_changed == 'true') &&
       (needs.source.outputs.check == 'all' || needs.source.outputs.check == 'host-coverage')
     needs: source
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - uses: ./.github/actions/windows-build
+        with:
+          cargo-cache-key: windows-workspace-llvm-cov-0.9.4-v1
+          save-on-dev-push: 'true'
       - run: rustup component add --toolchain stable llvm-tools-preview
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: cargo-llvm-cov@0.9.4
           fallback: none
-      - name: Generate Windows host coverage reports
+      - name: Generate Windows workspace coverage reports
+        id: report
         shell: pwsh
         run: |
-          cargo +stable llvm-cov --locked -p laztty --bin laztty --html --output-dir target/quality/host-coverage
+          cargo +stable llvm-cov --locked --workspace --html --output-dir target/quality/host-coverage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable llvm-cov report --locked -p laztty --json --summary-only `
+          cargo +stable llvm-cov report --locked --json --summary-only `
             --output-path target/quality/host-coverage/summary.json
+      - name: Check Windows host line coverage
+        if: ${{ !cancelled() && steps.report.outcome == 'success' }}
+        shell: pwsh
+        run: python tools/check_line_coverage.py host target/quality/host-coverage/summary.json
+      - name: Check Windows workspace line coverage
+        if: ${{ !cancelled() && steps.report.outcome == 'success' }}
+        shell: pwsh
+        run: python tools/check_line_coverage.py workspace target/quality/host-coverage/summary.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
         with:
-          name: windows-host-coverage-${{ needs.source.outputs.sha }}
+          name: windows-workspace-coverage-${{ needs.source.outputs.sha }}
           path: target/quality/host-coverage/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
 
   dependencies:

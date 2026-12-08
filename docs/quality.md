@@ -44,6 +44,14 @@ gh workflow run windows.yml --ref dev -f suite=runtime
 - [Runtime quality](../.github/workflows/runtime-quality.yml) は Loom、固定 corpus と時間・回数を制限した fuzz 探索、固定版 Ghostty の C ヘッダーとの ABI 照合、Rust 側を計装した ASan を扱う。ネイティブ版の実呼び出し・描画・ConPTY に関わる変更には Windows 検証も実行する。Miri が通った範囲は、そのテストで実行された Rust コードに限る。
 - GitHub の `schedule` は workflow 定義が既定ブランチの `main` に入った時点で有効になる。調べた対象は実行の SHA と成果物で確認する。
 
+## 行カバレッジの目標
+
+Windows のワークスペース、Windows ホスト、Linux のコア・セッションはそれぞれ **80%以上** を目指す。分母は各ターゲットで LLVM が計測した `crates/*/src` 配下の実行可能行、分子はそのうち1回以上実行した行。ワークスペース全体は行数を合算し、ホストは `crates/laztty/src` を個別に集計する。異なる OS の結果は別々に読む。
+
+Linux のコア・セッションは既に 8,575 / 9,888 行（86.72%）に到達しているため、80%を必須にする。Windows ホストは 4,891 / 14,216 行（34.40%）から開始する。目標に達するまで現在の下限を守り、テストで確認できる経路を増やしたら、再計測して下限を引き上げる。優先するのは変更した機能の正常系、失敗後の状態、境界値。HTML で未実行行を探し、テストにはユーザーに影響する誤りを検出できる期待値を置く。[コア・セッションの初期値](https://github.com/cotrin8672/laztty/actions/runs/48018802317) · [ホストの初期値](https://github.com/cotrin8672/laztty/actions/runs/48015729405)
+
+Rust の関連ファイルを変更した PR・統合および週次・手動の CI は、対象別のカバレッジをジョブの要約に表示し、HTML と JSON を成果物として保存する。ローカルでも `uv run tools/check_line_coverage.py host path/to/summary.json` の `host` を `core`、`workspace` に切り替えて同じ計測範囲と基準を適用できる。
+
 ## 配布候補
 
 Windows の `windows-x64` 成果物から ZIP と同じ run の Scoop manifest を取得し、対話デスクトップのある Windows 機で次を実行する。

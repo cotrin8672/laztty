@@ -57,6 +57,8 @@ GitHub Actions の run 作成から必須 `check` の完了までを計測した
 
 Windows の `00d78cc` の初回は無変異のテストビルドに 8 分 43 秒、ホストの変異24件に 185 秒、レンダラーの変異14件に 110 秒かかった。37件はテストが検出し、`placement` の戻り値を `Some(Default::default())` にする変異1件は `Placement` が `Default` を実装していないためコンパイラが拒否した。ビルドできた変異の生き残りとタイムアウトはいずれも0件だった。[Windows の全候補の結果](https://github.com/cotrin8672/laztty/actions/runs/48016164913/job/147305682304)
 
+Windows の専用依存キャッシュ導入後、初回の `393a23e` と、同じ依存・変異対象でキャッシュが完全一致した `b912ee7` を比較した。無変異テストのビルドは 8 分 18 秒から 1 分、Windows 変異ジョブ全体は 14 分 52 秒から 6 分 30 秒になった。両方で実行可能な37件すべてを検出した。GitHub-hosted ランナーの観測値であり、ランナーの割当やキャッシュの転送時間で変動する。[Windows 初回](https://github.com/cotrin8672/laztty/actions/runs/48018802317/job/147314609857) · [完全一致時](https://github.com/cotrin8672/laztty/actions/runs/48021306039/job/147322924730)
+
 ## GitHub-hosted Ubuntu と WSL
 
 コミット `00d78cc`、Rust 1.100.1、Proptest の seed 37、8 テストスレッドで、両環境とも `search::regression` の 5 件が成功した。`Cargo.lock` の LF 正規化後の SHA-256 は両環境で `a7213c4b025da05286d5ae633c8fd090e20a72ecb78080e4adb0ba57d3b57d3e` だった。 [Ubuntu の比較ログ](https://github.com/cotrin8672/laztty/actions/runs/48015715809/job/147304181691)
