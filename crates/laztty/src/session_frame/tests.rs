@@ -114,6 +114,7 @@ fn frame() -> Frame {
             cols: 2,
             rows: 2,
         }],
+        sized_text: Vec::new(),
         images: vec![
             image.clone(),
             ImagePlacement {
@@ -277,4 +278,35 @@ fn deserialization_enforces_sequence_and_string_limits() {
     assert!(serde_json::from_str::<BoundedVec<u16, 2>>("[1,2,3]").is_err());
     assert!(serde_json::from_str::<BoundedText<3>>("\"日\"").is_ok());
     assert!(serde_json::from_str::<BoundedText<3>>("\"日本\"").is_err());
+}
+
+#[test]
+fn sized_text_transfers_visible_parts_and_validates_clip_bounds() {
+    use laztty_core::{SizedText, SizedTextClip};
+    let mut original = frame();
+    original.sized_text.push(SizedText {
+        origin: [-1, -1],
+        size: [2, 2],
+        fraction: [2, 3],
+        align: [2, 1],
+        text: "AB".into(),
+        clips: vec![SizedTextClip {
+            offset: [1, 1],
+            size: [1, 1],
+        }],
+    });
+    let wire = WireFrame::from_frame(&original).unwrap();
+    let mut json = serde_json::to_value(&wire).unwrap();
+    assert_eq!(
+        decode(json.clone()).unwrap().sized_text,
+        original.sized_text
+    );
+
+    json["sized_text"][0]["clips"][0]["offset"] = json!([0, 1]);
+    assert!(
+        decode(json)
+            .unwrap_err()
+            .to_string()
+            .contains("clip outside frame")
+    );
 }

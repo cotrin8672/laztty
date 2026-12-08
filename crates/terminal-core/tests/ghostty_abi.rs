@@ -13,6 +13,12 @@ type UnknownSequence =
     unsafe extern "C" fn(vt::Terminal, *mut c_void, *const vt::TerminalUnknownSequence);
 const _: vt::TerminalUnknownSequenceFn = None::<UnknownSequence>;
 
+const _: unsafe extern "C" fn(*const vt::GridRef, *mut vt::SizedText) -> vt::Result::Type =
+    vt::ghostty_grid_ref_sized_text;
+const _: unsafe extern "C" fn(vt::Row) -> bool = vt::ghostty_row_has_sized_text;
+const _: unsafe extern "C" fn(vt::Terminal, bool) = vt::ghostty_terminal_set_text_sizing;
+const _: unsafe extern "C" fn(vt::Terminal) -> bool = vt::ghostty_terminal_used_text_sizing;
+
 #[test]
 #[ignore = "requires Clang to compile the pinned C header"]
 fn pinned_ghostty_headers_match_the_rust_bindings() {
@@ -41,6 +47,19 @@ _Static_assert(_Generic((GhosttyTerminalProgressReportFn)0, ProgressReport: 1, d
 typedef void (*SemanticPrompt)(GhosttyTerminal, void *, const GhosttyTerminalSemanticPrompt *);
 _Static_assert(_Generic((GhosttyTerminalSemanticPromptFn)0, SemanticPrompt: 1, default: 0),
                "GhosttyTerminalSemanticPromptFn signature differs from Rust");
+
+typedef GhosttyResult (*SizedText)(const GhosttyGridRef *, GhosttySizedText *);
+typedef bool (*HasSizedText)(GhosttyRow);
+typedef void (*SetTextSizing)(GhosttyTerminal, bool);
+typedef bool (*UsedTextSizing)(GhosttyTerminal);
+_Static_assert(_Generic(&ghostty_grid_ref_sized_text, SizedText: 1, default: 0),
+               "ghostty_grid_ref_sized_text signature differs from Rust");
+_Static_assert(_Generic(&ghostty_row_has_sized_text, HasSizedText: 1, default: 0),
+               "ghostty_row_has_sized_text signature differs from Rust");
+_Static_assert(_Generic(&ghostty_terminal_set_text_sizing, SetTextSizing: 1, default: 0),
+               "ghostty_terminal_set_text_sizing signature differs from Rust");
+_Static_assert(_Generic(&ghostty_terminal_used_text_sizing, UsedTextSizing: 1, default: 0),
+               "ghostty_terminal_used_text_sizing signature differs from Rust");
 "#,
     );
 
@@ -70,6 +89,8 @@ _Static_assert(_Generic((GhosttyTerminalSemanticPromptFn)0, SemanticPrompt: 1, d
     check_layout!(GhosttyPoint: vt::Point, tag, value);
     check_layout!(GhosttyPointCoordinate: vt::PointCoordinate, x, y);
     check_layout!(GhosttyGridRef: vt::GridRef, node, x, y);
+    check_layout!(GhosttySizedText: vt::SizedText,
+        text, len, cols, rows, x, y, numerator, denominator, valign, halign, text_span);
     check_layout!(GhosttySelection: vt::Selection, start, end, rectangle);
     check_layout!(GhosttyStyle: vt::Style, fg_color, bg_color, underline_color, flags, reserved);
     check_layout!(GhosttyTerminalScrollbar: vt::TerminalScrollbar, total, offset, len);

@@ -210,6 +210,26 @@ impl Overlays {
         let box_at = |col: u16, row: u16| {
             let x = origin[0] + f32::from(col) * cw;
             let y = origin[1] + f32::from(row) * ch;
+            if let Some(block) = cursors
+                .sized_text
+                .iter()
+                .find(|block| block.contains(col, row))
+                && let Some([left, top, right, bottom]) = block.rectangles().reduce(|a, b| {
+                    [
+                        a[0].min(b[0]),
+                        a[1].min(b[1]),
+                        a[2].max(b[2]),
+                        a[3].max(b[3]),
+                    ]
+                })
+            {
+                return [
+                    origin[0] + left as f32 * cw,
+                    origin[1] + top as f32 * ch,
+                    (right - left) as f32 * cw,
+                    (bottom - top) as f32 * ch,
+                ];
+            }
             let wide = cells[usize::from(row) * usize::from(cols) + usize::from(col)].wide;
             [x, y, cw * (1. + u8::from(wide) as f32), ch]
         };
@@ -233,8 +253,8 @@ impl Overlays {
         if c.focused
             && let Some([x, y]) = cursors.active_position
         {
-            bounds[0] = x;
-            bounds[1] = y;
+            bounds[0] += x - (origin[0] + f32::from(c.cursor.col) * cw);
+            bounds[1] += y - (origin[1] + f32::from(c.cursor.row) * ch);
         }
         let [x, y, w, h] = bounds;
         let mut scope = clip;

@@ -143,6 +143,16 @@ laztty のペインからリポジトリのルートで、次のどちらかを�
 
 Enter を押すと日本語入力欄のある HTML が表示されます。入力欄に文字を書き、上端の案内行をクリックして Enter を押すと、入力値を保ったまま HTML が移動し、表示領域が広がります。次の Enter で表示を解除し、もう一度押すとシェルへ戻ります。途中で終了するときは案内行をクリックして Ctrl+C を押します。[サンプルのソース](crates/surface-ipc/examples/webview_protocol.rs) · [配置の仕様](docs/protocol.md#webview-の登録と配置)
 
+### Kitty Text Sizing
+
+ConPTY 同梱版では OSC 66 の文字サイズと幅の指定が使えます。ペイン内で PowerShell の次の行を実行すると、`Hello` が 2 倍の高さで表示されます。
+
+```powershell
+[Console]::Write("`e]66;s=2;Hello`a`r`n`r`n")
+```
+
+明示幅、分数倍率と位置合わせ、部分描画に対応しています。`w=0` の文字幅は Ghostty の Unicode テーブルに従います。画面を縮めて複数行の文字が途中で分断される場合は、その文字を消去します。対応確認には、プログラムからのカーソル位置照会（CPR）を使えます。[Kitty Text Sizing の仕様](https://sw.kovidgoyal.net/kitty/text-sizing-protocol/)
+
 ### WebView と画像を試す
 
 ConPTY 同梱の配布フォルダーで次を実行すると、組み込みのプロファイルで確認用ウィンドウが開きます。

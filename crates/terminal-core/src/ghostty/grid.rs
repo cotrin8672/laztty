@@ -91,6 +91,41 @@ impl GridRef<'_> {
     }
 }
 
+pub(super) struct SizedCell<'term> {
+    pub text: &'term str,
+    pub text_span: u8,
+    pub size: [u8; 2],
+    pub offset: [u8; 2],
+    pub fraction: [u8; 2],
+    pub align: [u8; 2],
+}
+
+impl<'term> GridRef<'term> {
+    pub(super) fn sized_text(&self) -> Option<SizedCell<'term>> {
+        let mut raw = std::mem::MaybeUninit::uninit();
+        // SAFETY: The reference belongs to a live, borrowed terminal and the
+        // out pointer has the type declared by the fixed Ghostty header.
+        if unsafe { vt::ghostty_grid_ref_sized_text(&self.native, raw.as_mut_ptr()) }
+            != vt::Result::SUCCESS
+        {
+            return None;
+        }
+        // SAFETY: Success initializes the descriptor. Ghostty owns the text
+        // in this page until a mutation, excluded by the terminal borrow.
+        let raw = unsafe { raw.assume_init() };
+        let text =
+            std::str::from_utf8(unsafe { std::slice::from_raw_parts(raw.text, raw.len) }).ok()?;
+        Some(SizedCell {
+            text,
+            text_span: raw.text_span,
+            size: [raw.cols, raw.rows],
+            offset: [raw.x, raw.y],
+            fraction: [raw.numerator, raw.denominator],
+            align: [raw.halign, raw.valign],
+        })
+    }
+}
+
 pub(crate) struct TextCell {
     pub text: String,
     pub hyperlink: Option<String>,

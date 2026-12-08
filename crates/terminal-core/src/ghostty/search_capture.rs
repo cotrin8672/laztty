@@ -24,6 +24,7 @@ impl Terminal {
         // Retain any uncertainty about partial transfers until a full reset.
         if scrollback >= u32::from(rows)
             && !self.alternate()
+            && !self.used_text_sizing()
             && !self.kitty_apc.may_have_partial_image()
             && self.at_ground()
             && let Some(snapshot) = Snapshot::capture(self, cols, rows, scrollback)

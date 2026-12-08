@@ -2,10 +2,12 @@
 
 use super::{
     Terminal,
+    grid::GridSpace,
     render_state::{GraphemeRead, RenderCell, RenderRow, RenderSnapshot, style_color},
 };
 use crate::{
-    Cell, Cursor, CursorShape, Frame, PrecedingRow, Rgb, Screen, Underline, UnderlineStyle,
+    Cell, Cursor, CursorShape, Frame, PrecedingRow, Rgb, Screen, SizedText, SizedTextClip,
+    Underline, UnderlineStyle,
 };
 use ghostty_vt_rs_sys as vt;
 use std::ops::RangeInclusive;
@@ -14,6 +16,7 @@ struct Viewport {
     cells: Vec<Cell>,
     selection: Vec<RangeInclusive<usize>>,
     preceding: Option<PrecedingRow>,
+    sized_rows: Vec<i32>,
 }
 
 impl RenderSnapshot<'_> {
@@ -29,14 +32,19 @@ impl RenderSnapshot<'_> {
         let mut viewport = Vec::with_capacity(len);
         let mut selection = Vec::new();
         let mut text_buffer = Vec::new();
+        let mut sized_rows = Vec::new();
         let preceding = if preceding {
             let mut result = PrecedingRow {
                 cells: Vec::with_capacity(usize::from(cols)),
                 selection: Vec::new(),
                 cursor: None,
             };
+            let mut row = iterator.next_row()?;
+            if row.raw().is_some_and(|raw| raw.has_sized_text()) {
+                sized_rows.push(-1);
+            }
             append_row(
-                &mut iterator.next_row()?,
+                &mut row,
                 &mut result.cells,
                 &mut result.selection,
                 colors,
@@ -47,6 +55,9 @@ impl RenderSnapshot<'_> {
             None
         };
         while let Some(mut row) = iterator.next_row() {
+            if row.raw().is_some_and(|raw| raw.has_sized_text()) {
+                sized_rows.push((viewport.len() / usize::from(cols)) as i32);
+            }
             append_row(
                 &mut row,
                 &mut viewport,
@@ -59,6 +70,7 @@ impl RenderSnapshot<'_> {
             cells: viewport,
             selection,
             preceding,
+            sized_rows,
         })
     }
 }
@@ -152,7 +164,7 @@ impl RenderCell<'_> {
         };
         // Kitty's virtual placement marker and combining marks are image
         // metadata. The cell still contributes its background and selection.
-        if bytes == b" " || bytes.starts_with("\u{10eeee}".as_bytes()) {
+        if bytes == b" " || bytes == b"\0" || bytes.starts_with("\u{10eeee}".as_bytes()) {
             String::new()
         } else {
             String::from_utf8_lossy(bytes).into_owned()
@@ -169,6 +181,56 @@ pub(super) fn to_vt_rgb(Rgb { r, g, b }: Rgb) -> vt::ColorRgb {
 }
 
 impl Terminal {
+    fn collect_sized_text(&self, rows: &[i32]) -> Vec<SizedText> {
+        let mut blocks: Vec<SizedText> = Vec::new();
+        let mut index = std::collections::HashMap::new();
+        for &y in rows {
+            let viewport_start = i64::from(self.history_rows()) - self.scroll_offset() as i64;
+            let Some(screen_row) = u32::try_from(viewport_start + i64::from(y)).ok() else {
+                continue;
+            };
+            for x in 0..self.cols() {
+                let Some(reference) = self.grid_ref(GridSpace::Screen, x, screen_row) else {
+                    continue;
+                };
+                let Some(cell) = reference.sized_text() else {
+                    continue;
+                };
+                if reference.style().flags & vt::STYLE_FLAG_INVISIBLE != 0 {
+                    continue;
+                }
+                let [dx, dy] = cell.offset;
+                let origin = [i32::from(x) - i32::from(dx), y - i32::from(dy)];
+                let key = (origin, cell.size, cell.fraction, cell.align, cell.text);
+                let block = *index.entry(key).or_insert_with(|| {
+                    let i = blocks.len();
+                    blocks.push(SizedText {
+                        origin,
+                        size: cell.size,
+                        fraction: cell.fraction,
+                        align: cell.align,
+                        text: cell.text.to_owned(),
+                        clips: Vec::new(),
+                    });
+                    i
+                });
+                let clips = &mut blocks[block].clips;
+                if let Some(last) = clips.last_mut()
+                    && last.offset[1] == dy
+                    && last.offset[0] + last.size[0] == dx
+                {
+                    last.size[0] += 1;
+                } else {
+                    clips.push(SizedTextClip {
+                        offset: [dx, dy],
+                        size: [1, 1],
+                    });
+                }
+            }
+        }
+        blocks
+    }
+
     #[cfg(test)]
     pub(crate) fn frame(&self, screen: &Screen) -> Option<Frame> {
         self.frame_with_overscan(screen, false)
@@ -255,6 +317,7 @@ impl Terminal {
             inline_anchor: self.inline_anchor_for_frame(),
             webviews: self.placements_with_overscan(preceding),
             images: snapshot.images(),
+            sized_text: self.collect_sized_text(&viewport.sized_rows),
             next_image_frame: None,
         })
     }

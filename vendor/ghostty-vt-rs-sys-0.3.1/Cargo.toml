@@ -1,0 +1,32 @@
+[package]
+name = "ghostty-vt-rs-sys"
+description = "Raw FFI bindings for libghostty-vt, Ghostty's terminal emulation library, with the laztty OSC 66 patch"
+version = "0.3.1"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/nklmilojevic/ghostty-vt-rs"
+readme = "README.md"
+keywords = ["ghostty", "terminal", "vt", "ffi"]
+categories = ["external-ffi-bindings", "command-line-interface"]
+rust-version = "1.90"
+links = "ghostty-vt"
+build = "build.rs"
+
+[package.metadata.ghostty]
+# The libghostty-vt release (Ghostty tag vt-<version>) and its commit, which these bindings and
+# the prebuilt libraries are built from (build.rs's GHOSTTY_COMMIT); read by dependents' tooling.
+version = "1.0.2"
+commit = "573c4a21e02311ae87844af26b6a7a179f82858e"
+
+[package.metadata.docs.rs]
+# build.rs skips the native library on docs.rs; the checked-in bindings are enough.
+all-features = false
+
+[lib]
+doctest = false
+
+[features]
+link-dynamic = []
+
+[build-dependencies]
+sha2 = "0.11"

@@ -3,6 +3,7 @@ mod cells;
 mod images;
 #[cfg(test)]
 mod tests;
+mod text_sizing;
 
 use anyhow::{Context, Result, ensure};
 use bounds::{BoundedText, BoundedVec};
@@ -63,6 +64,8 @@ pub(crate) struct WireFrame {
     webviews: BoundedVec<WebviewPlacement, MAX_WEBVIEW_PLACEMENTS>,
     cells: CellRuns,
     images: FrameImages,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sized_text: Option<text_sizing::SizedTextList>,
     next_image_delay_ns: Option<u64>,
 }
 
@@ -152,6 +155,12 @@ impl WireFrame {
                 total_count,
             )?,
             images: FrameImages::encode(&frame.images)?,
+            sized_text: text_sizing::encode(
+                &frame.sized_text,
+                frame.cols,
+                frame.rows,
+                preceding.is_some(),
+            )?,
             next_image_delay_ns,
         })
     }
@@ -164,7 +173,9 @@ impl WireFrame {
 
     /// The decoded text size, verified against the runs before allocating cells.
     pub(crate) fn text_byte_count(&self) -> usize {
-        self.cells.text_byte_count()
+        self.cells
+            .text_byte_count()
+            .saturating_add(text_sizing::text_byte_count(self.sized_text.as_ref()))
     }
 
     pub(crate) fn into_frame(self) -> Result<Frame> {
@@ -179,6 +190,16 @@ impl WireFrame {
             &self.webviews.0,
         )?;
         validate_progress(self.progress)?;
+        text_sizing::validate(
+            self.sized_text.as_ref(),
+            self.cols,
+            self.rows,
+            self.preceding_selection.is_some(),
+        )?;
+        ensure!(
+            self.text_byte_count() <= MAX_FRAME_TEXT_BYTES,
+            "terminal frame exceeds text limit"
+        );
         let command_results = self.command_results.map_or_else(Vec::new, |marks| marks.0);
         validate_command_results(
             self.cols,
@@ -199,6 +220,7 @@ impl WireFrame {
                     .context("invalid image animation delay")
             })
             .transpose()?;
+        let sized_text = text_sizing::decode(self.sized_text);
         let images = self.images.decode()?;
         let mut cells = self.cells.decode(total_count)?;
         let preceding = preceding_selection.map(|selection| PrecedingRow {
@@ -238,6 +260,7 @@ impl WireFrame {
             inline_anchor: self.inline_anchor,
             webviews: self.webviews.0,
             images,
+            sized_text,
             next_image_frame,
         })
     }

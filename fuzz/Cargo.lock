@@ -207,8 +207,6 @@ dependencies = [
 [[package]]
 name = "ghostty-vt-rs-sys"
 version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05204e27a53dae7b0a6aa1a7d231c3b1b75e1f3c645367bdc7704ad1c5ec826c"
 dependencies = [
  "sha2",
 ]

@@ -10,7 +10,7 @@ apc-fuzzing = []
 [dependencies]
 anyhow = "1"
 base64 = "0.23"
-ghostty-vt-rs-sys = "=0.3.1"
+ghostty-vt-rs-sys = { version = "=0.3.1", path = "../../vendor/ghostty-vt-rs-sys-0.3.1" }
 linkify = "0.12"
 portable-pty = "0.9"
 percent-encoding = "2.3"
@@ -30,5 +30,5 @@ tempfile = "3"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_Threading",
+    "Win32_System_LibraryLoader", "Win32_System_Threading",
 ] }

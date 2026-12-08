@@ -45,6 +45,7 @@ pub(crate) fn frame(cols: u16, rows: u16, text: &str) -> Frame {
         preceding: None,
         inline_anchor: None,
         webviews: Vec::new(),
+        sized_text: Vec::new(),
         images: Vec::new(),
         next_image_frame: None,
         default_fg: white,

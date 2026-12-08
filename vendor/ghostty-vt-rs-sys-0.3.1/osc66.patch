@@ -1,0 +1,1496 @@
+diff --git a/include/ghostty/vt/grid_ref.h b/include/ghostty/vt/grid_ref.h
+index 5bbe41b3c6569072f88ba6fa857f6fd04038a992..d40022c1b5f18448705f4cb849a5c90a47006d55 100644
+--- a/include/ghostty/vt/grid_ref.h
++++ b/include/ghostty/vt/grid_ref.h
+@@ -136,6 +136,19 @@ GHOSTTY_API GhosttyResult ghostty_grid_ref_cell(const GhosttyGridRef *ref,
+ GHOSTTY_API GhosttyResult ghostty_grid_ref_row(const GhosttyGridRef *ref,
+                                    GhosttyRow *out_row);
+ 
++/** Metadata for an occupied OSC 66 cell. Offsets are into the complete
++ * block; the text is borrowed from the terminal until its next mutation. */
++typedef struct {
++  const uint8_t *text;
++  size_t len;
++  uint8_t cols, rows, x, y, numerator, denominator, valign, halign;
++  uint8_t text_span; /* 0 on continuations, otherwise occupied columns in this row. */
++} GhosttySizedText;
++
++GHOSTTY_API GhosttyResult ghostty_grid_ref_sized_text(const GhosttyGridRef *ref,
++    GhosttySizedText *out);
++GHOSTTY_API bool ghostty_row_has_sized_text(GhosttyRow row);
++
+ /**
+  * Get the grapheme cluster codepoints for the cell at the grid reference's
+  * position.
+diff --git a/include/ghostty/vt/terminal.h b/include/ghostty/vt/terminal.h
+index bb887c01bc9f76febce9d4d1650cfc544f700949..4db832d1b431d11df5fe9c88a38538a31d2ac292 100644
+--- a/include/ghostty/vt/terminal.h
++++ b/include/ghostty/vt/terminal.h
+@@ -3128,6 +3128,11 @@ GHOSTTY_API GhosttyResult ghostty_terminal_new(const GhosttyAllocator* allocator
+  */
+ GHOSTTY_API void ghostty_terminal_free(GhosttyTerminal terminal);
+ 
++/** Enable OSC 66 when the PTY preserves VT stream ordering. */
++GHOSTTY_API void ghostty_terminal_set_text_sizing(GhosttyTerminal terminal, bool enabled);
++/** Whether OSC 66 has created cells since the last hard reset. */
++GHOSTTY_API bool ghostty_terminal_used_text_sizing(GhosttyTerminal terminal);
++
+ /**
+  * Perform a full reset of the terminal (RIS).
+  *
+diff --git a/src/lib_vt.zig b/src/lib_vt.zig
+index 440031a2e6a255ce26bf0775da7df7d5278651e2..1e386ba3f492342997fa5bbae0ec5793c6c3fbeb 100644
+--- a/src/lib_vt.zig
++++ b/src/lib_vt.zig
+@@ -314,6 +314,8 @@ comptime {
+         @export(&c.terminal_reset, .{ .name = "ghostty_terminal_reset" });
+         @export(&c.terminal_resize, .{ .name = "ghostty_terminal_resize" });
+         @export(&c.terminal_set, .{ .name = "ghostty_terminal_set" });
++        @export(&c.terminal_set_text_sizing, .{ .name = "ghostty_terminal_set_text_sizing" });
++        @export(&c.terminal_used_text_sizing, .{ .name = "ghostty_terminal_used_text_sizing" });
+         @export(&c.terminal_vt_write, .{ .name = "ghostty_terminal_vt_write" });
+         @export(&c.terminal_vt_write_until, .{ .name = "ghostty_terminal_vt_write_until" });
+         @export(&c.terminal_scroll_viewport, .{ .name = "ghostty_terminal_scroll_viewport" });
+@@ -388,6 +390,8 @@ comptime {
+         @export(&c.grid_ref_cell, .{ .name = "ghostty_grid_ref_cell" });
+         @export(&c.grid_ref_row, .{ .name = "ghostty_grid_ref_row" });
+         @export(&c.grid_ref_graphemes, .{ .name = "ghostty_grid_ref_graphemes" });
++        @export(&c.grid_ref_sized_text, .{ .name = "ghostty_grid_ref_sized_text" });
++        @export(&c.row_has_sized_text, .{ .name = "ghostty_row_has_sized_text" });
+         @export(&c.grid_ref_hyperlink_uri, .{ .name = "ghostty_grid_ref_hyperlink_uri" });
+         @export(&c.grid_ref_style, .{ .name = "ghostty_grid_ref_style" });
+         @export(&c.tracked_grid_ref_free, .{ .name = "ghostty_tracked_grid_ref_free" });
+diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
+index 122a3e6dc4772fa946a1176792551bbd954cb641..981a17b79c5e31c0051cf2e83ff903c151a612a0 100644
+--- a/src/terminal/PageList.zig
++++ b/src/terminal/PageList.zig
+@@ -4,6 +4,7 @@
+ const PageList = @This();
+ 
+ const std = @import("std");
++const sizing = @import("text_sizing.zig");
+ const builtin = @import("builtin");
+ const build_options = @import("terminal_options");
+ const Allocator = std.mem.Allocator;
+@@ -1754,6 +1755,20 @@ const ReflowCursor = struct {
+         const src_y = row.y;
+         const cells = src_row.cells.ptr(src_page.memory)[0..src_page.size.cols];
+ 
++        // A multi-row block needs a shared column origin across its rows.
++        // Keep those rows together when the surrounding text is reflowed.
++        const fixed = src_row.sized and fixed: {
++            for (cells) |*cell| {
++                if (src_page.sizedValue(cell)) |value| {
++                    if (value.metrics.rows > 1) break :fixed true;
++                }
++            }
++            break :fixed false;
++        };
++        if (fixed and self.new_rows == 0 and (self.x > 0 or self.pending_wrap)) {
++            self.new_rows = 1;
++        }
++
+         // Calculate the columns in this row. First up we trim non-semantic
+         // rightmost blanks.
+         var cols_len = src_page.size.cols;
+@@ -1776,6 +1791,7 @@ const ReflowCursor = struct {
+         // is cheaper and avoids `page()` restoring unrelated
+         // compressed nodes purely for a comparison.
+         var row_has_pins = false;
++        const clamp_pins = fixed and cols_len <= self.page.size.cols;
+         {
+             // Deferred line breaks and pending wrap reset the destination column.
+             const dst_x = if (self.new_rows > 0 or self.pending_wrap) 0 else self.x;
+@@ -1787,6 +1803,7 @@ const ReflowCursor = struct {
+                 // This row has pins
+                 row_has_pins = true;
+ 
++                if (clamp_pins) p.x = @min(p.x, self.page.size.cols - 1);
+                 if (cursor_pin != null and p == cursor_pin.?) continue;
+ 
+                 // If this pin is in the blanks on the right and past the end
+@@ -1881,6 +1898,18 @@ const ReflowCursor = struct {
+                 }
+             }
+ 
++            if (src_row.sized and src_page.sizedValue(&cells[x]) != null) {
++                var cell_pin = row;
++                cell_pin.x = @intCast(x);
++                const value = src_page.sizedValue(&cells[x]).?;
++                const part = cells[x].content.sized;
++                const span = sizing.rowSpan(cell_pin, value, part);
++                if (span <= self.page.size.cols and self.x + @as(usize, span) > self.page.size.cols) {
++                    self.pending_wrap = true;
++                    continue;
++                }
++            }
++
+             // Fast path: bulk-copy a run of simple cells directly
+             // into the destination row. The vast majority of cells
+             // are narrow cells or complete wide pairs, have no
+@@ -1970,7 +1999,8 @@ const ReflowCursor = struct {
+         }
+ 
+         // If the source row isn't wrapped then we should scroll afterwards.
+-        if (!src_row.wrap) {
++        if (fixed) self.page_row.wrap = false;
++        if (fixed or !src_row.wrap) {
+             self.new_rows += 1;
+         }
+     }
+@@ -2063,6 +2093,7 @@ const ReflowCursor = struct {
+     /// these cells writeCell reduces to a copy of the raw cell plus
+     /// a style ref count adjustment.
+     inline fn bulkCopyable(cell: pagepkg.Cell) bool {
++        if (cell.sized_id != 0) return false;
+         return switch (cell.content_tag) {
+             .codepoint => copyable: {
+                 if (cell.wide != .narrow) break :copyable false;
+@@ -2113,6 +2144,7 @@ const ReflowCursor = struct {
+         "style_id",
+         "wide",
+         "hyperlink",
++        "sized_id",
+     }, bulk_group_len);
+ 
+     /// Masked compare helper for detecting the Kitty virtual
+@@ -2412,6 +2444,8 @@ const ReflowCursor = struct {
+             self.page_cell.content_tag = .codepoint;
+             self.page_cell.hyperlink = false;
+             self.page_cell.style_id = stylepkg.default_id;
++            self.page_cell.sized_id = 0;
++            if (cell.sized_id != 0) self.page_cell.content = .{ .codepoint = .{ .data = 0 } };
+ 
+             if (comptime build_options.kitty_graphics) {
+                 // Copy Kitty virtual placeholder status
+@@ -2437,6 +2471,16 @@ const ReflowCursor = struct {
+         // not leave dangling memory but otherwise we gracefully degrade
+         // into some functional but not strictly correct cell.
+ 
++        if (src_page.sizedValue(cell)) |value| {
++            const id = while (true) {
++                break self.page.internSized(value) catch {
++                    try self.increaseCapacity(list, .string_bytes);
++                    continue;
++                };
++            };
++            self.page.setSized(self.page_row, self.page_cell, id, cell.content.sized);
++        }
++
+         // Copy grapheme data.
+         if (cell.content_tag == .codepoint_grapheme) {
+             // Copy the graphemes
+diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
+index a6f846938a8c2f829712e2a29c3c44266fde2894..9d5befbe79d73b9583c99d6f0448f0bfe6ab7da2 100644
+--- a/src/terminal/Screen.zig
++++ b/src/terminal/Screen.zig
+@@ -12,6 +12,7 @@ const lib = @import("lib.zig");
+ const sgr = @import("sgr.zig");
+ const tripwire = @import("../tripwire.zig");
+ const unicode = @import("../unicode/main.zig");
++const sizing = @import("text_sizing.zig");
+ const Selection = @import("Selection.zig");
+ const PageList = @import("PageList.zig");
+ const selection_codepoints = @import("selection_codepoints.zig");
+@@ -1887,6 +1888,86 @@ pub fn clearRows(
+     }
+ }
+ 
++/// Remove whole components when narrowing would cut their cells or
++/// reflow would insert a line between two of their rows. Remaining rows
++/// reflow normally, preserving the ordinary text alongside a block.
++pub fn prepareSizedResize(self: *Screen, cols: size.CellCountInt, rows: size.CellCountInt, reflow: bool) void {
++    if (cols >= self.pages.cols and rows >= self.pages.rows) return;
++    var it = self.pages.rowIterator(.right_down, .{ .screen = .{} }, null);
++    while (it.next()) |row_pin| {
++        if (!row_pin.rowAndCell().row.sized) continue;
++        const page = row_pin.node.page();
++        const cells = page.getCells(row_pin.rowAndCell().row);
++        for (cells, 0..) |*cell, x| {
++            if (cell.sized_id == 0) continue;
++            var pin = row_pin;
++            pin.x = @intCast(x);
++            if (!sizing.firstCell(pin)) continue;
++            const block = sizing.component(pin);
++            if (!sizedBlockFits(block.pins[0..block.len], cols, rows, reflow)) {
++                self.clearSizedAt(pin, false);
++            }
++        }
++    }
++}
++
++fn sizedBlockFits(pins: []const PageList.Pin, cols: size.CellCountInt, rows: size.CellCountInt, reflow: bool) bool {
++    var left: size.CellCountInt = std.math.maxInt(size.CellCountInt);
++    var right: size.CellCountInt = 0;
++    var top: u3 = 7;
++    var bottom: u3 = 0;
++    for (pins) |p| {
++        left = @min(left, p.x);
++        right = @max(right, p.x);
++        const y = p.rowAndCell().cell.content.sized.y;
++        top = @min(top, y);
++        bottom = @max(bottom, y);
++    }
++    if (right - left >= cols or bottom - top >= rows) return false;
++    if (!reflow or bottom != top) {
++        if (right >= cols) return false;
++    }
++    if (!reflow or bottom == top) return true;
++    for (pins) |p| {
++        const rc = p.rowAndCell();
++        const page = p.node.page();
++        if (rc.cell.content.sized.y == bottom or cols >= page.size.cols) continue;
++        if (rc.row.wrap) return false;
++        for (page.getCells(rc.row)[cols..]) |cell| {
++            if (!cell.isEmpty()) return false;
++        }
++    }
++    return true;
++}
++
++pub fn sizedRowPin(self: *Screen, target: *Page, row: *Row) ?PageList.Pin {
++    // The common case is editing the cursor's row. Operations on other
++    // rows use the same node lookup as the scrollback grid.
++    var node = self.pages.pages.last;
++    while (node) |current| : (node = current.prev) {
++        if (current.page() != target) continue;
++        const header = target.rows.ptr(target.memory);
++        const y = (@intFromPtr(row) - @intFromPtr(header)) / @sizeOf(Row);
++        return .{ .node = current, .y = @intCast(y) };
++    }
++    return null;
++}
++
++pub fn clearSizedAt(self: *Screen, pin: PageList.Pin, spaces: bool) void {
++    const block = sizing.component(pin);
++    for (block.pins[0..block.len]) |part| {
++        const page = part.node.page();
++        const rac = part.rowAndCell();
++        if (spaces) {
++            page.releaseSized(rac.cell);
++            rac.cell.content = .{ .codepoint = .{ .data = ' ' } };
++        } else {
++            page.clearCells(rac.row, part.x, @as(usize, part.x) + 1, self.blankCell());
++        }
++        rac.row.dirty = true;
++    }
++}
++
+ /// Clear the cells with the blank cell. See `Page.clearCells`.
+ pub fn clearCells(
+     self: *Screen,
+@@ -1902,6 +1983,16 @@ pub fn clearCells(
+         assert(@intFromPtr(&cells[0]) >= @intFromPtr(&row_cells[0]));
+     }
+     const left = (@intFromPtr(cells.ptr) - @intFromPtr(row_cells.ptr)) / @sizeOf(Cell);
++    if (row.sized) {
++        if (self.sizedRowPin(page, row)) |pin| {
++            for (cells, left..) |cell, col| {
++                if (cell.sized_id == 0) continue;
++                var at = pin;
++                at.x = @intCast(col);
++                self.clearSizedAt(at, false);
++            }
++        }
++    }
+     page.clearCells(row, left, left + cells.len, self.blankCell());
+ }
+ 
+diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
+index 286227347c5a57690d2188ee3e8917ca332558ed..f6a48c959049ff98634ae32edd03ac70383bccfd 100644
+--- a/src/terminal/Terminal.zig
++++ b/src/terminal/Terminal.zig
+@@ -13,6 +13,7 @@ const Allocator = std.mem.Allocator;
+ const simd = @import("../simd/main.zig");
+ const unicode = @import("../unicode/main.zig");
+ const uucode = @import("uucode");
++const sizing = @import("text_sizing.zig");
+ 
+ const ansi = @import("ansi.zig");
+ const modespkg = @import("modes.zig");
+@@ -58,6 +59,9 @@ tabstops: Tabstops,
+ 
+ /// The size of the terminal.
+ rows: size.CellCountInt,
++text_sizing: bool = true,
++text_sizing_used: bool = false,
++
+ cols: size.CellCountInt,
+ 
+ /// The size of the screen in pixels. This is used for pty events and images
+@@ -1084,6 +1088,7 @@ fn printSliceFill(
+         // If we're soft-wrapping, handle that first so that our cursor
+         // is in the row/column that will receive the next codepoint.
+         if (screen.cursor.pending_wrap) try self.printWrap();
++        if (screen.cursor.page_row.sized) break;
+ 
+         // Our right margin depends on where our cursor is now,
+         // matching the logic in print().
+@@ -1462,6 +1467,7 @@ fn printSliceMixed(
+         // wrap here is followed by an eligible codepoint: print()
+         // would wrap for it.
+         if (cursor.pending_wrap) try self.printWrap();
++        if (cursor.page_row.sized) break;
+ 
+         const right_limit: usize = if (cursor.x > self.scrolling_region.right)
+             self.cols
+@@ -1890,6 +1896,273 @@ inline fn printSliceCheckExpected(style_id: style.Id) u64 {
+     return @bitCast(e);
+ }
+ 
++fn prepareSizedRowEdit(
++    self: *Terminal,
++    top: usize,
++    bottom: usize,
++    moved: [2]usize,
++    clip_bottom: bool,
++) void {
++    if (!self.text_sizing_used) return;
++    const screen = self.screens.active;
++    const left = self.scrolling_region.left;
++    const right = self.scrolling_region.right;
++    for (top..bottom) |y| {
++        var pin = screen.pages.pin(.{ .active = .{ .x = left, .y = @intCast(y) } }).?;
++        if (!pin.rowAndCell().row.sized) continue;
++        for (left..@as(usize, right) + 1) |x| {
++            pin.x = @intCast(x);
++            if (pin.rowAndCell().cell.sized_id == 0) continue;
++            const block = sizing.component(pin);
++            for (block.pins[0..block.len]) |part| {
++                const location = screen.pages.pointFromPin(.active, part) orelse break;
++                if (location.active.x < left or location.active.x > right) break;
++                const py = location.active.y;
++                if (py >= moved[0] and py < moved[1]) continue;
++                if (clip_bottom and py >= moved[1] and py < bottom) continue;
++                break;
++            } else continue;
++            screen.clearSizedAt(pin, false);
++        }
++    }
++}
++
++fn prepareSizedColumnEdit(self: *Terminal, start: usize, end: usize) void {
++    const screen = self.screens.active;
++    if (!screen.cursor.page_row.sized) return;
++    var pin = screen.cursor.page_pin.*;
++    for (screen.cursor.x..@as(usize, self.scrolling_region.right) + 1) |x| {
++        pin.x = @intCast(x);
++        if (pin.rowAndCell().cell.sized_id == 0) continue;
++        const block = sizing.component(pin);
++        for (block.pins[0..block.len]) |part| {
++            if (part.node != pin.node or part.y != pin.y or part.x < start or part.x >= end) break;
++        } else continue;
++        screen.clearSizedAt(pin, false);
++    }
++}
++
++/// Draw the text using the same cursor, rendition, scroll region and pages
++/// as ordinary printing. Fractional scale affects ink, not occupied cells.
++pub fn printSized(self: *Terminal, command: sizing.Command) !void {
++    if (!self.text_sizing or self.status_display != .main or command.text.len == 0) return;
++    if (command.width != 0) {
++        const value = sizing.fromCommand(command, command.width, command.text);
++        const part = sizing.part(command, value.metrics) orelse return;
++        return self.writeSized(value, part, command.has_part);
++    }
++    if (command.has_part) return;
++    if (command.scale == 1 and !(command.numerator > 0 and command.numerator < command.denominator)) {
++        return self.printString(command.text);
++    }
++
++    var utf8 = (std.unicode.Utf8View.init(command.text) catch unreachable).iterator();
++    var start: usize = 0;
++    var end: usize = 0;
++    var previous: ?u21 = null;
++    var width: u3 = 0;
++    var state: uucode.grapheme.BreakState = .default;
++    while (utf8.nextCodepointSlice()) |bytes| {
++        const cp = std.unicode.utf8Decode(bytes) catch unreachable;
++        const props = unicode.table.get(cp);
++        if (previous) |prev| {
++            if (unicode.graphemeBreak(unicode.table.get(prev).grapheme_break, props.grapheme_break, &state)) {
++                if (width > 0) try self.writeNaturalSized(command, width, command.text[start..end]);
++                start = end;
++                width = 0;
++            } else switch (unicode.graphemeWidthEffect(prev, cp)) {
++                .wide => width = 2,
++                .narrow => width = 1,
++                else => {},
++            }
++        }
++        if (width == 0) width = props.width;
++        previous = cp;
++        end += bytes.len;
++    }
++    if (width > 0) try self.writeNaturalSized(command, width, command.text[start..end]);
++}
++
++fn writeNaturalSized(self: *Terminal, command: sizing.Command, width: u3, text: []const u8) !void {
++    const value = sizing.fromCommand(command, width, text);
++    const part = sizing.part(command, value.metrics).?;
++    try self.writeSized(value, part, false);
++}
++
++fn writeSized(self: *Terminal, value: sizing.Value, part: sizing.Part, partial: bool) !void {
++    if (part.cols > self.cols or part.rows > self.rows) return;
++    const screen = self.screens.active;
++    const wrap = self.modes.get(.wraparound);
++    if (screen.cursor.pending_wrap and wrap) try self.printWrap();
++    screen.cursor.pending_wrap = false;
++
++    var right: size.CellCountInt = if (screen.cursor.x > self.scrolling_region.right) self.cols else self.scrolling_region.right + 1;
++    const left = if (screen.cursor.x > self.scrolling_region.right) self.scrolling_region.right + 1 else self.scrolling_region.left;
++    if (part.cols > right - left) return;
++    if (@as(u32, screen.cursor.x) + part.cols > right) {
++        if (wrap) {
++            try self.printWrap();
++            right = self.scrolling_region.right + 1;
++        } else {
++            screen.cursorAbsolute(right - part.cols, screen.cursor.y);
++        }
++    }
++    if (@as(u32, screen.cursor.x) + part.cols > right) return;
++    if (!partial and screen.cursor.page_row.sized) {
++        if (!try self.skipSizedRows(part.cols)) return;
++        right = if (screen.cursor.x > self.scrolling_region.right) self.cols else self.scrolling_region.right + 1;
++    }
++
++    const x = screen.cursor.x;
++    var y = screen.cursor.y;
++    const top = self.scrolling_region.top;
++    const bottom = self.scrolling_region.bottom + 1;
++    if (y >= top and y < bottom and @as(u32, y) + part.rows > bottom) {
++        if (part.rows > bottom - top) return;
++        const scroll = y - (bottom - part.rows);
++        try self.scrollUp(scroll);
++        y -= scroll;
++    }
++    if (@as(u32, y) + part.rows > self.rows) return;
++
++    var written: usize = 0;
++    errdefer {
++        for (0..written) |i| {
++            const col = x + @as(size.CellCountInt, @intCast(i % part.cols));
++            const row = y + @as(size.CellCountInt, @intCast(i / part.cols));
++            const p = screen.pages.pin(.{ .active = .{ .x = col, .y = row } }).?;
++            const rac = p.rowAndCell();
++            p.node.page().clearCells(rac.row, col, @as(usize, col) + 1, screen.blankCell());
++        }
++        screen.cursorAbsolute(x, y);
++    }
++    for (0..part.rows) |dy| {
++        screen.cursorAbsolute(x, y + @as(size.CellCountInt, @intCast(dy)));
++        for (0..part.cols) |dx| {
++            const cursor = &screen.cursor;
++            const pos: sizing.OffsetInBlock = .{
++                .x = part.offset.x + @as(u6, @intCast(dx)),
++                .y = part.offset.y + @as(u3, @intCast(dy)),
++            };
++            if (cursor.page_cell.sized_id != 0) {
++                if (sizing.matches(cursor.page_pin.*, value, pos)) {
++                    cursor.page_pin.node.page().releaseSized(cursor.page_cell);
++                } else {
++                    screen.clearSizedAt(cursor.page_pin.*, false);
++                }
++            }
++            self.writeCell(' ', .narrow);
++            var page = cursor.page_pin.node.page();
++            const id = while (true) {
++                break page.internSized(value) catch {
++                    page = (try screen.increaseCapacity(cursor.page_pin.node, .string_bytes)).page();
++                    continue;
++                };
++            };
++            page.setSized(cursor.page_row, cursor.page_cell, id, pos);
++            self.text_sizing_used = true;
++            written += 1;
++            if (dx + 1 < part.cols) screen.cursorRight(1);
++        }
++    }
++    const end = x + part.cols;
++    screen.cursorAbsolute(if (end == right) end - 1 else end, y);
++    screen.cursor.pending_wrap = end == right;
++}
++
++/// Lower rows of a multicell block are passed over even in no-wrap mode.
++fn skipSizedRows(self: *Terminal, width: size.CellCountInt) !bool {
++    const screen = self.screens.active;
++    while (screen.cursor.page_row.sized) {
++        const cursor = &screen.cursor;
++        const right: size.CellCountInt = if (cursor.x > self.scrolling_region.right) self.cols else self.scrolling_region.right + 1;
++        const cells = cursor.page_pin.node.page().getCells(cursor.page_row);
++        const x = cursor.x;
++        const end = @min(@as(u32, x) + width, right);
++        var next = x;
++        for (x..end) |col| {
++            const cell = cells[col];
++            if (cell.sized_id != 0 and cell.content.sized.y != 0) next = @intCast(col + 1);
++        }
++        if (next == x) break;
++        if (@as(u32, next) + width > right) {
++            try self.printWrap();
++        } else {
++            screen.cursorAbsolute(next, cursor.y);
++        }
++    }
++    const right: size.CellCountInt = if (screen.cursor.x > self.scrolling_region.right) self.cols else self.scrolling_region.right + 1;
++    return @as(u32, screen.cursor.x) + width <= right;
++}
++
++fn appendSizedMark(self: *Terminal, cp: u21) bool {
++    const screen = self.screens.active;
++    const cursor = &screen.cursor;
++    var pin = cursor.page_pin.*;
++    if (!cursor.pending_wrap) {
++        if (cursor.x == 0) {
++            pin = pin.up(1) orelse return false;
++            if (!pin.rowAndCell().row.wrap) return false;
++            pin.x = self.cols - 1;
++        } else {
++            pin.x -= 1;
++        }
++    }
++    const cell = pin.rowAndCell().cell;
++    const value = pin.node.page().sizedValue(cell) orelse return false;
++    if (cell.content.sized.y != 0) return false;
++    var utf8 = (std.unicode.Utf8View.init(value.text) catch unreachable).iterator();
++    var previous = utf8.nextCodepoint() orelse return false;
++    var state: uucode.grapheme.BreakState = .default;
++    while (utf8.nextCodepoint()) |next| {
++        _ = unicode.graphemeBreak(
++            unicode.table.get(previous).grapheme_break,
++            unicode.table.get(next).grapheme_break,
++            &state,
++        );
++        previous = next;
++    }
++    const props = unicode.table.get(cp);
++    if (props.width != 0 and unicode.graphemeBreak(
++        unicode.table.get(previous).grapheme_break,
++        props.grapheme_break,
++        &state,
++    )) return false;
++
++    var bytes: [4096]u8 = undefined;
++    if (value.text.len > bytes.len - 4) return true;
++    @memcpy(bytes[0..value.text.len], value.text);
++    const count = std.unicode.utf8Encode(cp, bytes[value.text.len..]) catch return true;
++    const updated: sizing.Value = .{ .metrics = value.metrics, .text = bytes[0 .. value.text.len + count] };
++    const block = sizing.component(pin);
++
++    // Reserve one reference per page before editing any part. If the page
++    // cannot hold the new text, the previous grapheme remains intact.
++    var reserved: [7]struct { page: *pagepkg.Page, id: sizing.Id } = undefined;
++    var len: usize = 0;
++    defer for (reserved[0..len]) |r| r.page.sized_set.release(r.page.memory, r.id);
++    for (block.pins[0..block.len]) |part| {
++        const page = part.node.page();
++        for (reserved[0..len]) |r| {
++            if (r.page == page) break;
++        } else {
++            reserved[len] = .{ .page = page, .id = page.internSized(updated) catch return true };
++            len += 1;
++        }
++    }
++    for (block.pins[0..block.len]) |part| {
++        const page = part.node.page();
++        const target = part.rowAndCell();
++        for (reserved[0..len]) |r| {
++            if (r.page != page) continue;
++            page.sized_set.use(page.memory, r.id);
++            page.setSized(target.row, target.cell, r.id, target.cell.content.sized);
++            break;
++        }
++    }
++    return true;
++}
++
+ pub fn print(self: *Terminal, c: u21) !void {
+     // log.debug("print={x} y={} x={}", .{ c, self.screens.active.cursor.y, self.screens.active.cursor.x });
+ 
+@@ -1902,6 +2175,7 @@ pub fn print(self: *Terminal, c: u21) !void {
+     // After doing any printing, wrapping, scrolling, etc. we want to ensure
+     // that our screen remains in a consistent state.
+     defer self.screens.active.assertIntegrity();
++    if (c > 255 and self.text_sizing_used and self.appendSizedMark(c)) return;
+ 
+     // The charset this character is printed with. A single shift applies to
+     // exactly one character, so it is used up here, whether the character
+@@ -2196,6 +2470,15 @@ pub fn print(self: *Terminal, c: u21) !void {
+         }
+     }
+ 
++    const cursor = &self.screens.active.cursor;
++    if (cursor.page_row.sized and
++        (@as(u32, cursor.x) + width <= right_limit or
++            (cursor.page_cell.sized_id != 0 and cursor.page_cell.content.sized.y != 0)))
++    {
++        if (!try self.skipSizedRows(@intCast(width))) return;
++        right_limit = if (self.screens.active.cursor.x > self.scrolling_region.right) self.cols else self.scrolling_region.right + 1;
++    }
++
+     // If we have insert mode enabled then we need to handle that. We
+     // only do insert mode if we're not at the end of the line.
+     if (self.modes.get(.insert) and
+@@ -2241,6 +2524,7 @@ pub fn print(self: *Terminal, c: u21) !void {
+                 }
+                 try self.printWrap();
+                 right_limit = self.scrolling_region.right + 1;
++                if (cursor.page_row.sized and !try self.skipSizedRows(2)) return;
+             }
+ 
+             self.printCell(c, .wide, charset);
+@@ -2375,6 +2659,11 @@ fn writeCell(
+         }
+     }
+ 
++    if (cell.sized_id != 0) self.screens.active.clearSizedAt(
++        self.screens.active.cursor.page_pin.*,
++        cell.content.sized.x != 0,
++    );
++
+     // If the prior value had graphemes, clear those
+     if (cell.hasGrapheme()) {
+         const page = self.screens.active.cursor.page_pin.node.page();
+@@ -3767,6 +4056,8 @@ pub fn insertLines(self: *Terminal, count: usize) void {
+     // We can only insert lines up to our remaining lines in the scroll
+     // region. So we take whichever is smaller.
+     const adjusted_count = @min(count, rem);
++    const bottom: usize = @as(usize, self.scrolling_region.bottom) + 1;
++    self.prepareSizedRowEdit(start_y, bottom, .{ start_y, bottom - adjusted_count }, !left_right and bottom == self.rows);
+ 
+     // Create a new tracked pin which we'll use to navigate the page list
+     // so that if we need to adjust capacity it will be properly tracked.
+@@ -3952,6 +4243,8 @@ pub fn deleteLines(self: *Terminal, count: usize) void {
+     // We can only insert lines up to our remaining lines in the scroll
+     // region. So we take whichever is smaller.
+     const adjusted_count = @min(count, rem);
++    const bottom: usize = @as(usize, self.scrolling_region.bottom) + 1;
++    self.prepareSizedRowEdit(start_y, bottom, .{ start_y + adjusted_count, bottom }, false);
+ 
+     // Create a new tracked pin which we'll use to navigate the page list
+     // so that if we need to adjust capacity it will be properly tracked.
+@@ -4148,6 +4441,8 @@ pub fn insertBlanks(self: *Terminal, count: usize) void {
+     // that will NOT be blank, so we need to shift the correct cols right.
+     // "scroll_amount" is the number of such cols.
+     const scroll_amount = rem - adjusted_count;
++    const col = self.screens.active.cursor.x;
++    self.prepareSizedColumnEdit(col, @as(usize, col) + scroll_amount);
+     if (scroll_amount > 0) {
+         page.pauseIntegrityChecks(true);
+         defer page.pauseIntegrityChecks(false);
+@@ -4207,6 +4502,7 @@ pub fn deleteChars(self: *Terminal, count_req: usize) void {
+ 
+     // We can only insert blanks up to our remaining cols
+     const count = @min(count_req, rem);
++    self.prepareSizedColumnEdit(@as(usize, self.screens.active.cursor.x) + count, @as(usize, self.scrolling_region.right) + 1);
+ 
+     self.screens.active.splitCellBoundary(self.screens.active.cursor.x);
+     self.screens.active.splitCellBoundary(self.screens.active.cursor.x + count);
+@@ -5030,10 +5326,12 @@ pub fn resize(
+     // and alt fails than the reverse.
+     try tw.check(.primary_screen);
+     const primary = self.screens.get(.primary).?;
++    const reflow = self.modes.get(.wraparound);
++    if (self.text_sizing_used) primary.prepareSizedResize(opts.cols, opts.rows, reflow);
+     try primary.resize(.{
+         .cols = opts.cols,
+         .rows = opts.rows,
+-        .reflow = self.modes.get(.wraparound),
++        .reflow = reflow,
+         .prompt_redraw = self.flags.shell_redraws_prompt,
+         .pull_scrollback = self.flags.resize_pull_scrollback,
+     });
+@@ -5045,6 +5343,7 @@ pub fn resize(
+     if (self.screens.get(.alternate)) |alt| alt: {
+         const err: ResizeError = resize: {
+             tw.check(.alternate_screen) catch |err| break :resize err;
++            if (self.text_sizing_used) alt.prepareSizedResize(opts.cols, opts.rows, false);
+             alt.resize(.{
+                 .cols = opts.cols,
+                 .rows = opts.rows,
+@@ -5934,6 +6233,7 @@ pub fn fullReset(self: *Terminal) void {
+ 
+     // Reset primary screen
+     self.screens.active.reset();
++    self.text_sizing_used = false;
+ 
+     // Reset our basic state
+     self.flags = .{
+diff --git a/src/terminal/c/grid_ref.zig b/src/terminal/c/grid_ref.zig
+index bdf9654e18ed9cce585a561cce0b905157c05987..be398c38308faa02cd448a7923563ac0b0e69cc7 100644
+--- a/src/terminal/c/grid_ref.zig
++++ b/src/terminal/c/grid_ref.zig
+@@ -2,6 +2,7 @@ const std = @import("std");
+ const testing = std.testing;
+ const lib = @import("../lib.zig");
+ const page = @import("../page.zig");
++const sizing = @import("../text_sizing.zig");
+ const PageList = @import("../PageList.zig");
+ const point = @import("../point.zig");
+ const size = @import("../size.zig");
+@@ -74,6 +75,48 @@ pub fn grid_ref_row(
+     return .success;
+ }
+ 
++pub const SizedText = extern struct {
++    text: [*]const u8,
++    len: usize,
++    cols: u8,
++    rows: u8,
++    x: u8,
++    y: u8,
++    numerator: u8,
++    denominator: u8,
++    valign: u8,
++    halign: u8,
++    text_span: u8,
++};
++
++pub fn grid_ref_sized_text(ref_: ?*const CGridRef, out: ?*SizedText) callconv(lib.calling_conv) Result {
++    if (comptime !lib.feature(.grid_introspection)) return .unsupported;
++    const ref = ref_ orelse return .invalid_value;
++    const p = ref.toPin() orelse return .invalid_value;
++    const result = out orelse return .invalid_value;
++    const c = p.rowAndCell().cell;
++    const value = p.node.page().sizedValue(c) orelse return .no_value;
++    result.* = .{
++        .text = value.text.ptr,
++        .len = value.text.len,
++        .cols = value.metrics.cols,
++        .rows = value.metrics.rows,
++        .x = c.content.sized.x,
++        .y = c.content.sized.y,
++        .numerator = value.metrics.numerator,
++        .denominator = value.metrics.denominator,
++        .valign = value.metrics.valign,
++        .halign = value.metrics.halign,
++        .text_span = if (sizing.firstCell(p)) sizing.rowSpan(p, value, c.content.sized) else 0,
++    };
++    return .success;
++}
++
++pub fn row_has_sized_text(raw: row_c.CRow) callconv(lib.calling_conv) bool {
++    const row: page.Row = @bitCast(raw);
++    return row.sized;
++}
++
+ pub fn grid_ref_graphemes(
+     ref_: ?*const CGridRef,
+     buf_: ?[*]u32,
+diff --git a/src/terminal/c/main.zig b/src/terminal/c/main.zig
+index 3c32b58b17ea79287a13884a74a0fb45eae5689d..bbe55e9a189569eaa0044a2c0c4c87eda8cbac00 100644
+--- a/src/terminal/c/main.zig
++++ b/src/terminal/c/main.zig
+@@ -197,6 +197,8 @@ pub const terminal_free = terminal.free;
+ pub const terminal_reset = terminal.reset;
+ pub const terminal_resize = terminal.resize;
+ pub const terminal_set = terminal.set;
++pub const terminal_set_text_sizing = terminal.set_text_sizing;
++pub const terminal_used_text_sizing = terminal.used_text_sizing;
+ pub const terminal_vt_write = terminal.vt_write;
+ pub const terminal_vt_write_until = terminal.vt_write_until;
+ pub const terminal_scroll_viewport = terminal.scroll_viewport;
+@@ -262,6 +264,8 @@ pub const unicode_grapheme_width = unicode.grapheme_width;
+ pub const grid_ref_cell = grid_ref.grid_ref_cell;
+ pub const grid_ref_row = grid_ref.grid_ref_row;
+ pub const grid_ref_graphemes = grid_ref.grid_ref_graphemes;
++pub const grid_ref_sized_text = grid_ref.grid_ref_sized_text;
++pub const row_has_sized_text = grid_ref.row_has_sized_text;
+ pub const grid_ref_hyperlink_uri = grid_ref.grid_ref_hyperlink_uri;
+ pub const grid_ref_style = grid_ref.grid_ref_style;
+ pub const tracked_grid_ref_free = grid_ref_tracked.tracked_grid_ref_free;
+diff --git a/src/terminal/c/terminal.zig b/src/terminal/c/terminal.zig
+index 035b0cfa8cf7feffbd1d1c19cd1fadc3b87a1207..858c07ee41045d187e9bca83052bbc2ed280b8c9 100644
+--- a/src/terminal/c/terminal.zig
++++ b/src/terminal/c/terminal.zig
+@@ -1861,6 +1861,16 @@ pub fn resize(
+     return .success;
+ }
+ 
++pub fn used_text_sizing(terminal_: Terminal) callconv(lib.calling_conv) bool {
++    const wrapper = terminal_ orelse return false;
++    return wrapper.terminal.text_sizing_used;
++}
++
++pub fn set_text_sizing(terminal_: Terminal, enabled: bool) callconv(lib.calling_conv) void {
++    const wrapper = terminal_ orelse return;
++    wrapper.terminal.text_sizing = enabled;
++}
++
+ pub fn reset(terminal_: Terminal) callconv(lib.calling_conv) void {
+     const wrapper = terminal_ orelse return;
+     const t: *ZigTerminal = wrapper.terminal;
+diff --git a/src/terminal/formatter.zig b/src/terminal/formatter.zig
+index 3ba5173c8b3a3651f967d74eda924a9adebb76d9..7330af554bacacee363c93fd770912f67694acaf 100644
+--- a/src/terminal/formatter.zig
++++ b/src/terminal/formatter.zig
+@@ -16,6 +16,7 @@ const Coordinate = @import("point.zig").Coordinate;
+ const Page = @import("page.zig").Page;
+ const PageList = @import("PageList.zig");
+ const Pin = PageList.Pin;
++const sizing = @import("text_sizing.zig");
+ const Row = @import("page.zig").Row;
+ const Selection = @import("Selection.zig");
+ const Style = @import("style.zig").Style;
+@@ -965,6 +966,7 @@ pub const PageListFormatter = struct {
+             assert(chunk.end > 0);
+ 
+             var formatter: PageFormatter = .init(chunk.node.page(), self.opts);
++            formatter.sized_selection = .{ .node = chunk.node, .first = tl, .last = br, .rectangle = self.rectangle };
+             formatter.start_y = chunk.start;
+             formatter.end_y = chunk.end - 1;
+             formatter.trailing_state = page_state;
+@@ -1035,6 +1037,24 @@ pub const PageListFormatter = struct {
+ pub const PageFormatter = struct {
+     /// The page to format.
+     page: *const Page,
++    sized_selection: ?struct {
++        node: *PageList.List.Node,
++        first: Pin,
++        last: Pin,
++        rectangle: bool,
++
++        fn contains(self: @This(), member: Pin) bool {
++            if (!self.rectangle) return !member.before(self.first) and !self.last.before(member);
++            if (member.x < self.first.x or member.x > self.last.x) return false;
++            var row = member;
++            row.x = 0;
++            var first = self.first;
++            first.x = 0;
++            var last = self.last;
++            last.x = 0;
++            return !row.before(first) and !last.before(row);
++        }
++    } = null,
+ 
+     /// The common options
+     opts: Options,
+@@ -1645,13 +1665,13 @@ pub const PageFormatter = struct {
+                     // We combine codepoint and graphemes because both have
+                     // shared style handling. We use comptime to dup it.
+                     inline .codepoint, .codepoint_grapheme => |tag| {
+-                        try self.writeCell(tag, emit, writer, cell);
++                        try self.writeCell(tag, emit, writer, cell, x, y);
+ 
+                         // If we have a point map, all codepoints map to this
+                         // cell.
+                         if (self.point_map) |*map| {
+                             var discarding: std.Io.Writer.Discarding = .init(&.{});
+-                            try self.writeCell(tag, emit, &discarding.writer, cell);
++                            try self.writeCell(tag, emit, &discarding.writer, cell, x, y);
+                             map.map.appendNTimes(
+                                 map.alloc,
+                                 .{ .x = x, .y = y },
+@@ -1788,6 +1808,7 @@ pub const PageFormatter = struct {
+         var i: usize = 0;
+         while (i < cells.len) : (i += 1) {
+             const cell = &cells[i];
++            if (cell.sized_id != 0) break;
+ 
+             // Spacers produce no output, matching the slow path which
+             // skips them before any blank/style handling.
+@@ -2090,7 +2111,36 @@ pub const PageFormatter = struct {
+         comptime emit: Format,
+         writer: *std.Io.Writer,
+         cell: *const Cell,
++        x: size.CellCountInt,
++        y: size.CellCountInt,
+     ) !void {
++        if (self.page.sizedValue(cell)) |value| {
++            const pos = cell.content.sized;
++            const metrics = value.metrics;
++            if (emit == .vt) {
++                // A VT capture must write this slice at this cell, including
++                // when the top or left part lies outside a captured region.
++                try writer.print("\x1b]66;s={d}:w={d}:n={d}:d={d}:v={d}:h={d}:x={d}:y={d}:c=1:r=1;{s}\x1b\\", .{
++                    metrics.rows,      metrics.cols / @as(u6, metrics.rows),
++                    metrics.numerator, metrics.denominator,
++                    metrics.valign,    metrics.halign,
++                    pos.x,             pos.y,
++                    value.text,
++                });
++                return;
++            }
++            if (self.sized_selection) |selection| {
++                const pin: Pin = .{ .node = selection.node, .x = x, .y = y };
++                const block = sizing.component(pin);
++                for (block.pins[0..block.len]) |member| {
++                    if (member.before(pin) and selection.contains(member)) return;
++                }
++            } else if (pos.x != 0 or pos.y != 0) return;
++            var chars = (std.unicode.Utf8View.init(value.text) catch unreachable).iterator();
++            while (chars.nextCodepoint()) |cp| try self.writeCodepointWithReplacement(emit, writer, cp);
++            return;
++        }
++
+         // Blank cells get an empty space that isn't replaced by anything
+         // because it isn't really a space. We do this so that formatting
+         // is preserved if we're emitting styles.
+diff --git a/src/terminal/osc/parsers/kitty_text_sizing.zig b/src/terminal/osc/parsers/kitty_text_sizing.zig
+index fe5e027fb094d0618ea044ffcc32a78683561fbc..03feda9dca277f2a7444e63d363b6b68f6614028 100644
+--- a/src/terminal/osc/parsers/kitty_text_sizing.zig
++++ b/src/terminal/osc/parsers/kitty_text_sizing.zig
+@@ -34,6 +34,11 @@ pub const OSC = struct {
+     valign: VAlign = .top,
+     halign: HAlign = .left,
+     text: [:0]const u8,
++    has_part: bool = false,
++    part_x: u6 = 0,
++    part_y: u3 = 0,
++    part_cols: u6 = 0,
++    part_rows: u3 = 0,
+ 
+     /// We don't currently support encoding this to C in any way.
+     pub const C = void;
+@@ -48,7 +53,7 @@ pub const OSC = struct {
+     }!void {
+         // All values are numeric, so we can do a small hack here
+         const v = lib.parseInt(
+-            u4,
++            u6,
+             value,
+             10,
+         ) catch return error.InvalidValue;
+@@ -59,8 +64,18 @@ pub const OSC = struct {
+                 self.scale = std.math.cast(u3, v) orelse return error.InvalidValue;
+             },
+             'w' => self.width = std.math.cast(u3, v) orelse return error.InvalidValue,
+-            'n' => self.numerator = v,
+-            'd' => self.denominator = v,
++            'n' => self.numerator = std.math.cast(u4, v) orelse return error.InvalidValue,
++            'd' => self.denominator = std.math.cast(u4, v) orelse return error.InvalidValue,
++            'x', 'y', 'c', 'r' => {
++                self.has_part = true;
++                switch (key) {
++                    'x' => self.part_x = v,
++                    'y' => self.part_y = std.math.cast(u3, v) orelse return error.InvalidValue,
++                    'c' => self.part_cols = v,
++                    'r' => self.part_rows = std.math.cast(u3, v) orelse return error.InvalidValue,
++                    else => unreachable,
++                }
++            },
+             'v' => self.valign = std.enums.fromInt(VAlign, v) orelse return error.InvalidValue,
+             'h' => self.halign = std.enums.fromInt(HAlign, v) orelse return error.InvalidValue,
+             else => return error.UnknownKey,
+@@ -133,6 +148,13 @@ pub fn parse(parser: *Parser, _: ?u8) ?*Command {
+             };
+ 
+             cmd.update(k[0], value) catch |err| {
++                switch (k[0]) {
++                    'x', 'y', 'c', 'r' => {
++                        parser.state = .invalid;
++                        return null;
++                    },
++                    else => {},
++                }
+                 switch (err) {
+                     error.UnknownKey => log.warn("unknown key: '{c}'", .{k[0]}),
+                     error.InvalidValue => log.warn("invalid value for key '{c}': {}", .{ k[0], err }),
+diff --git a/src/terminal/page.zig b/src/terminal/page.zig
+index f72606e19f8776d5fdd31ac13227d20dd28fe841..abc62a7110362b4376c4c71f7430a2af03e36ef7 100644
+--- a/src/terminal/page.zig
++++ b/src/terminal/page.zig
+@@ -11,6 +11,7 @@ const windows = @import("../os/windows.zig");
+ const fastmem = @import("../fastmem.zig");
+ const color = @import("color.zig");
+ const hyperlink = @import("hyperlink.zig");
++const sizing = @import("text_sizing.zig");
+ const kitty = @import("kitty.zig");
+ const stylepkg = @import("style.zig");
+ const Style = stylepkg.Style;
+@@ -221,6 +222,7 @@ pub const Page = struct {
+     /// are allocated in the string allocator.
+     hyperlink_map: hyperlink.Map,
+     hyperlink_set: hyperlink.Set,
++    sized_set: sizing.Set,
+ 
+     /// The current dimensions of the page. The capacity may be larger
+     /// than this. This allows us to allocate a larger page than necessary
+@@ -307,6 +309,7 @@ pub const Page = struct {
+                 buf.add(l.grapheme_map_start),
+                 l.grapheme_map_layout,
+             ),
++            .sized_set = .initAssumeZeroed(buf.add(l.sized_set_start), l.sized_set_layout, .{}),
+             .hyperlink_map = .initAssumeZeroed(
+                 buf.add(l.hyperlink_map_start),
+                 l.hyperlink_map_layout,
+@@ -937,6 +940,7 @@ pub const Page = struct {
+                 copy.wrap_continuation = dst_row.wrap_continuation;
+                 copy.grapheme = dst_row.grapheme;
+                 copy.hyperlink = dst_row.hyperlink;
++                copy.sized = dst_row.sized;
+                 copy.styled = dst_row.styled;
+ 
+                 // Empty only if both the copied and kept parts were.
+@@ -970,6 +974,7 @@ pub const Page = struct {
+                 for (other_cells) |cell| {
+                     assert(!cell.hasGrapheme());
+                     assert(!cell.hyperlink);
++                    assert(cell.sized_id == 0);
+                     assert(cell.style_id == stylepkg.default_id);
+                 }
+             }
+@@ -985,11 +990,20 @@ pub const Page = struct {
+                 // hit an integrity check if we have to return an error because
+                 // the page can't fit the new memory.
+                 dst_cell.hyperlink = false;
++                if (src_cell.sized_id != 0) dst_cell.content = .{ .codepoint = .{ .data = 0 } };
++                dst_cell.sized_id = 0;
+                 dst_cell.style_id = stylepkg.default_id;
+                 if (dst_cell.content_tag == .codepoint_grapheme) {
+                     dst_cell.content_tag = .codepoint;
+                 }
+ 
++                if (other.sizedValue(src_cell)) |value| {
++                    const id = if (self == other) same: {
++                        self.sized_set.use(self.memory, src_cell.sized_id);
++                        break :same src_cell.sized_id;
++                    } else try self.internSized(value);
++                    self.setSized(dst_row, dst_cell, id, src_cell.content.sized);
++                }
+                 if (src_cell.hasGrapheme()) {
+                     // Copy the grapheme codepoints
+                     const cps = other.lookupGrapheme(src_cell).?;
+@@ -1206,6 +1220,8 @@ pub const Page = struct {
+             }
+         }
+ 
++        dst_row.sized = dst_row.sized or src_row.sized;
++
+         // The destination row has styles if any of the cells are styled
+         if (!dst_row.styled) dst_row.styled = styled: for (dst_cells) |c| {
+             if (c.style_id != stylepkg.default_id) break :styled true;
+@@ -1220,6 +1236,7 @@ pub const Page = struct {
+         @memset(@as([]u64, @ptrCast(src_cells)), 0);
+         if (src_cells.len == self.size.cols) {
+             src_row.grapheme = false;
++            src_row.sized = false;
+             src_row.hyperlink = false;
+             src_row.styled = false;
+             if (comptime build_options.kitty_graphics) {
+@@ -1347,6 +1364,11 @@ pub const Page = struct {
+     /// the row's flags. This is out of line so that clearCells stays small
+     /// for rows without managed memory.
+     fn releaseCells(self: *Page, row: *Row, cells: []Cell, full_row: bool) void {
++        if (row.sized) {
++            for (cells) |*cell| self.releaseSized(cell);
++            if (full_row) row.sized = false;
++        }
++
+         // Clearing a grapheme or hyperlink also clears the cell's flag,
+         // so the scans see the cleared cells as empty.
+         if (row.grapheme) {
+@@ -1394,6 +1416,46 @@ pub const Page = struct {
+         }
+     }
+ 
++    /// The borrowed value is valid while the page is unchanged.
++    pub fn sizedValue(self: *const Page, cell: *const Cell) ?sizing.Value {
++        if (cell.sized_id == 0) return null;
++        const entry = self.sized_set.get(self.memory, cell.sized_id);
++        return .{ .metrics = entry.metrics, .text = entry.bytes(self) };
++    }
++
++    /// Takes one reference, to be installed in a cell or released by the caller.
++    pub fn internSized(self: *Page, value: sizing.Value) error{StringAllocOutOfMemory}!sizing.Id {
++        const key: sizing.Entry = .{ .metrics = value.metrics, .text = undefined };
++        if (self.sized_set.lookupContext(self.memory, key, .{ .page = self, .candidate = value.text })) |id| {
++            self.sized_set.use(self.memory, id);
++            return id;
++        }
++        const bytes = self.string_alloc.alloc(u8, self.memory, value.text.len) catch return error.StringAllocOutOfMemory;
++        errdefer self.string_alloc.free(self.memory, bytes);
++        @memcpy(bytes, value.text);
++        return self.sized_set.addContext(self.memory, .{
++            .metrics = value.metrics,
++            .text = .{ .offset = getOffset(u8, self.memory, &bytes[0]), .len = bytes.len },
++        }, .{ .page = self }) catch return error.StringAllocOutOfMemory;
++    }
++
++    pub fn setSized(self: *Page, row: *Row, cell: *Cell, id: sizing.Id, pos: sizing.OffsetInBlock) void {
++        self.releaseSized(cell);
++        cell.content_tag = .codepoint;
++        cell.content = .{ .sized = pos };
++        cell.sized_id = id;
++        row.sized = true;
++        row.dirty = true;
++        row.markWritten();
++    }
++
++    pub fn releaseSized(self: *Page, cell: *Cell) void {
++        if (cell.sized_id == 0) return;
++        self.sized_set.releaseAndDelete(self.memory, cell.sized_id, .{ .page = self });
++        cell.sized_id = 0;
++        cell.content = .{ .codepoint = .{ .data = 0 } };
++    }
++
+     /// Reset the given row to the default state: all cells zeroed and
+     /// all row metadata reset, as if the row was never used. This
+     /// reclaims memory used by graphemes, styles, etc. like clearCells.
+@@ -1944,6 +2006,8 @@ pub const Page = struct {
+         hyperlink_map_layout: hyperlink.Map.Layout,
+         hyperlink_set_start: usize,
+         hyperlink_set_layout: hyperlink.Set.Layout,
++        sized_set_start: usize,
++        sized_set_layout: sizing.Set.Layout,
+         capacity: Capacity,
+     };
+ 
+@@ -1994,6 +2058,8 @@ pub const Page = struct {
+             .hyperlink_map_layout = meta.hyperlink_map_layout,
+             .hyperlink_set_start = meta_start + meta.hyperlink_set_start,
+             .hyperlink_set_layout = meta.hyperlink_set_layout,
++            .sized_set_start = meta_start + meta.sized_set_start,
++            .sized_set_layout = meta.sized_set_layout,
+             .capacity = cap,
+         };
+     }
+@@ -2015,6 +2081,8 @@ pub const Page = struct {
+         hyperlink_set_layout: hyperlink.Set.Layout,
+         hyperlink_map_start: usize,
+         hyperlink_map_layout: hyperlink.Map.Layout,
++        sized_set_start: usize,
++        sized_set_layout: sizing.Set.Layout,
+ 
+         /// The alignment of the block's start: the largest alignment any
+         /// member requires, so that the member offsets above don't depend
+@@ -2026,6 +2094,7 @@ pub const Page = struct {
+             StringAlloc.base_align.toByteUnits(),
+             hyperlink.Set.base_align.toByteUnits(),
+             hyperlink.Map.base_align.toByteUnits(),
++            sizing.Set.base_align.toByteUnits(),
+         );
+ 
+         /// Compute the layout of the block for the given capacity.
+@@ -2067,8 +2136,15 @@ pub const Page = struct {
+             const hyperlink_map_start = alignForward(usize, hyperlink_set_end, hyperlink.Map.base_align.toByteUnits());
+             const hyperlink_map_end = hyperlink_map_start + hyperlink_map_layout.total_size;
+ 
++            // Every distinct sized value owns one or more chunks of strings.
++            const slots = @min(@divFloor(cap.string_bytes, string_chunk), 16_384);
++            const sized_set_layout: sizing.Set.Layout = .init(@intCast(slots));
++            const sized_set_start = alignForward(usize, hyperlink_map_end, sizing.Set.base_align.toByteUnits());
++            const sized_set_end = sized_set_start + sized_set_layout.total_size;
+             return .{
+-                .total_size = hyperlink_map_end,
++                .total_size = sized_set_end,
++                .sized_set_start = sized_set_start,
++                .sized_set_layout = sized_set_layout,
+                 .styles_start = styles_start,
+                 .styles_layout = styles_layout,
+                 .grapheme_alloc_start = grapheme_alloc_start,
+@@ -2360,7 +2436,9 @@ pub const Row = packed struct(u64) {
+     /// `PageList.trimTrailingBlankRows` don't read them.
+     blank: bool = false,
+ 
+-    _padding: u22 = 0,
++    /// A row with OSC 66 cells has page-local managed text.
++    sized: bool = false,
++    _padding: u21 = 0,
+ 
+     /// The semantic prompt state of the row. See `semantic_prompt`.
+     pub const SemanticPrompt = enum(u2) {
+@@ -2440,7 +2518,7 @@ pub const Row = packed struct(u64) {
+     /// row structure (graphemes, styles, etc.)
+     pub inline fn managedMemory(self: Row) bool {
+         // Ordered on purpose for likelihood.
+-        return self.styled or self.hyperlink or self.grapheme;
++        return self.styled or self.hyperlink or self.grapheme or self.sized;
+     }
+ 
+     /// Reset all row metadata to the default state, preserving only
+@@ -2493,6 +2571,7 @@ pub const Cell = packed struct(u64) {
+             _pad: u16 = 0,
+         },
+         color_rgb: RGB,
++        sized: sizing.OffsetInBlock,
+     } = .{ .codepoint = .{ .data = 0 } },
+ 
+     /// The style ID to use for this cell within the style map. Zero
+@@ -2518,7 +2597,7 @@ pub const Cell = packed struct(u64) {
+     /// boundary points for content.
+     semantic_content: SemanticContent = .output,
+ 
+-    _padding: u16 = 0,
++    sized_id: sizing.Id = 0,
+ 
+     pub const ContentTag = enum(u2) {
+         /// A single codepoint, could be zero to be empty cell.
+@@ -2612,7 +2691,7 @@ pub const Cell = packed struct(u64) {
+         .style_id = .{ .type_name = "GhosttyStyleId" },
+         .wide = .{ .type_name = "GhosttyCellWide" },
+         .semantic_content = .{ .type_name = "GhosttyCellSemanticContent" },
+-        ._padding = .{ .omit = true },
++        .sized_id = .{ .omit = true },
+     } });
+ 
+     /// The backing integer of this packed struct. Prefer this over
+@@ -2650,6 +2729,7 @@ pub const Cell = packed struct(u64) {
+     ///   - Cell is styled but only with a background color and no text
+     ///   - Cell has a unicode placeholder for Kitty graphics protocol
+     pub inline fn hasText(self: Cell) bool {
++        if (self.sized_id != 0) return true;
+         return switch (self.content_tag) {
+             .codepoint,
+             .codepoint_grapheme,
+@@ -2662,6 +2742,7 @@ pub const Cell = packed struct(u64) {
+     }
+ 
+     pub inline fn codepoint(self: Cell) u21 {
++        if (self.sized_id != 0) return 0;
+         return switch (self.content_tag) {
+             .codepoint,
+             .codepoint_grapheme,
+diff --git a/src/terminal/ref_counted_set.zig b/src/terminal/ref_counted_set.zig
+index 9697888c7bed818ff4fb9381c5b502906856858d..fc53d7d21a879b9b6fd0940255b4d974d4bdd41b 100644
+--- a/src/terminal/ref_counted_set.zig
++++ b/src/terminal/ref_counted_set.zig
+@@ -505,6 +505,12 @@ pub fn RefCountedSet(
+             if (item.meta.ref == 0) self.living -= 1;
+         }
+ 
++        /// Release an entry and reclaim its resources when the last cell leaves.
++        pub fn releaseAndDelete(self: *Self, base: anytype, id: Id, ctx: Context) void {
++            self.release(base, id);
++            if (self.refCount(base, id) == 0) self.deleteItem(base, id, ctx);
++        }
++
+         /// Release a specified number of references to an item by its ID.
+         ///
+         /// Asserts that `n` is greater than 0 and that the item's
+diff --git a/src/terminal/snapshot/grid.zig b/src/terminal/snapshot/grid.zig
+index e2923849c987adb8afdf71269f952bfda6d8ce38..ac400e41956cfe5b8defbab0cabe4b0ce81fc780 100644
+--- a/src/terminal/snapshot/grid.zig
++++ b/src/terminal/snapshot/grid.zig
+@@ -385,7 +385,6 @@ const native_matches_wire = native: {
+                 .style_id = 0xBEEF,
+                 .wide = .spacer_tail,
+                 .protected = true,
+-                ._padding = 0x1D2C,
+             },
+             .wire = .{
+                 .kind = 1,
+diff --git a/src/terminal/stream.zig b/src/terminal/stream.zig
+index fba8383ccabf1633223755087463c9d55ebfbca3..d33eb1288a511a608196383a55905ad980bdd936 100644
+--- a/src/terminal/stream.zig
++++ b/src/terminal/stream.zig
+@@ -3043,6 +3043,10 @@ pub fn Stream(comptime H: type) type {
+                     });
+                 },
+ 
++                .kitty_text_sizing => |v| {
++                    if (@hasDecl(Handler, "kittyTextSizing")) self.handler.kittyTextSizing(v);
++                },
++
+                 .kitty_color_protocol => |v| {
+                     self.handler.vt(.kitty_color_report, v);
+                 },
+@@ -3097,7 +3101,6 @@ pub fn Stream(comptime H: type) type {
+                 .conemu_xterm_emulation,
+                 .conemu_output_environment_variable,
+                 .conemu_run_process,
+-                .kitty_text_sizing,
+                 .kitty_desktop_notification,
+                 .hierarchical_context,
+                 => {
+diff --git a/src/terminal/stream_terminal.zig b/src/terminal/stream_terminal.zig
+index eed9c74e69d322b479da48bb910a5ea237bb6676..9f0fd59720ac51a3c7dea38a672b9fde759847cc 100644
+--- a/src/terminal/stream_terminal.zig
++++ b/src/terminal/stream_terminal.zig
+@@ -162,6 +162,12 @@ pub const Handler = struct {
+     terminfo_name: ?[]const u8 = null,
+ 
+     /// Maximum byte length accepted for `terminfo_name`.
++    pub fn kittyTextSizing(self: *Handler, command: @import("text_sizing.zig").Command) void {
++        self.terminal.printSized(command) catch |err| {
++            log.warn("failed to place OSC 66 text: {}", .{err});
++        };
++    }
++
+     pub const max_terminfo_name_bytes = 128;
+ 
+     pub const Effects = struct {
+diff --git a/src/terminal/text_sizing.zig b/src/terminal/text_sizing.zig
+new file mode 100644
+index 0000000000000000000000000000000000000000..ce03846a426bf593fa7bbc63caa6ecd7583e6e50
+--- /dev/null
++++ b/src/terminal/text_sizing.zig
+@@ -0,0 +1,177 @@
++//! Page-local storage for Kitty OSC 66 text. Each occupied cell refers to
++//! interned text and records its offset in the complete glyph block.
++const std = @import("std");
++const pagepkg = @import("page.zig");
++const Offset = @import("size.zig").Offset;
++pub const Command = @import("osc/parsers/kitty_text_sizing.zig").OSC;
++const RefCountedSet = @import("ref_counted_set.zig").RefCountedSet;
++
++pub const Id = u16;
++
++pub const Metrics = packed struct(u32) {
++    cols: u6,
++    rows: u3,
++    numerator: u4,
++    denominator: u4,
++    valign: u2,
++    halign: u2,
++    _padding: u11 = 0,
++};
++
++pub const OffsetInBlock = packed struct(u24) {
++    x: u6,
++    y: u3,
++    _padding: u15 = 0,
++};
++
++pub const Value = struct {
++    metrics: Metrics,
++    text: []const u8,
++};
++
++pub const Part = struct {
++    offset: OffsetInBlock,
++    cols: u6,
++    rows: u3,
++};
++
++pub const Entry = struct {
++    metrics: Metrics,
++    text: Offset(u8).Slice,
++
++    pub fn bytes(self: Entry, page: *const pagepkg.Page) []const u8 {
++        return self.text.slice(page.memory);
++    }
++};
++
++pub const Set = RefCountedSet(Entry, Id, u32, struct {
++    page: ?*pagepkg.Page = null,
++    candidate: ?[]const u8 = null,
++
++    pub fn hash(self: *const @This(), entry: Entry) u64 {
++        const text = self.candidate orelse entry.bytes(self.page.?);
++        return std.hash.Wyhash.hash(@as(u32, @bitCast(entry.metrics)), text);
++    }
++
++    pub fn eql(self: *const @This(), a: Entry, b: Entry) bool {
++        return @as(u32, @bitCast(a.metrics)) == @as(u32, @bitCast(b.metrics)) and
++            std.mem.eql(u8, self.candidate orelse a.bytes(self.page.?), b.bytes(self.page.?));
++    }
++
++    pub fn deleted(self: *const @This(), entry: Entry) void {
++        const page = self.page.?;
++        page.string_alloc.free(page.memory, entry.text.slice(page.memory));
++    }
++});
++
++pub fn fromCommand(command: Command, width: u3, text: []const u8) Value {
++    const fractional = command.numerator > 0 and command.numerator < command.denominator;
++    return .{
++        .metrics = .{
++            .cols = @as(u6, command.scale) * width,
++            .rows = command.scale,
++            .numerator = if (fractional) command.numerator else 0,
++            .denominator = if (fractional) command.denominator else 0,
++            .valign = if (fractional) @intCast(@backingInt(command.valign)) else 0,
++            .halign = if (fractional) @intCast(@backingInt(command.halign)) else 0,
++        },
++        .text = text,
++    };
++}
++
++pub fn part(command: Command, metrics: Metrics) ?Part {
++    if (command.part_x >= metrics.cols or command.part_y >= metrics.rows) return null;
++    const remain_cols = metrics.cols - command.part_x;
++    const remain_rows = metrics.rows - command.part_y;
++    const cols = if (command.part_cols == 0) remain_cols else command.part_cols;
++    const rows = if (command.part_rows == 0) remain_rows else command.part_rows;
++    if (cols > remain_cols or rows > remain_rows) return null;
++    return .{ .offset = .{ .x = command.part_x, .y = command.part_y }, .cols = cols, .rows = rows };
++}
++
++const Pin = @import("PageList.zig").Pin;
++
++pub const Component = struct {
++    pins: [49 * 7]Pin = undefined,
++    len: usize = 0,
++};
++
++pub fn matches(pin: Pin, value: Value, pos: OffsetInBlock) bool {
++    const cell = pin.rowAndCell().cell;
++    const other = pin.node.page().sizedValue(cell) orelse return false;
++    return std.meta.eql(cell.content.sized, pos) and
++        std.meta.eql(other.metrics, value.metrics) and std.mem.eql(u8, other.text, value.text);
++}
++
++/// Find exactly the connected occupied cells with the same source origin
++/// and payload, including pieces joined across page or screen boundaries.
++pub fn component(start: Pin) Component {
++    const head = start.rowAndCell().cell;
++    const value = start.node.page().sizedValue(head) orelse return .{};
++    const source = head.content.sized;
++    var result: Component = .{};
++    result.pins[0] = start;
++    result.len = 1;
++    var visited: std.StaticBitSet(49 * 7) = .empty;
++    visited.set(@as(usize, source.y) * 49 + source.x);
++    var i: usize = 0;
++    while (i < result.len) : (i += 1) {
++        const pin = result.pins[i];
++        const pos = pin.rowAndCell().cell.content.sized;
++        for ([_][2]i8{ .{ -1, 0 }, .{ 1, 0 }, .{ 0, -1 }, .{ 0, 1 } }) |step| {
++            const x = @as(i16, pos.x) + step[0];
++            const y = @as(i16, pos.y) + step[1];
++            if (x < 0 or x >= value.metrics.cols or y < 0 or y >= value.metrics.rows) continue;
++            const bit = @as(usize, @intCast(y)) * 49 + @as(usize, @intCast(x));
++            if (visited.isSet(bit)) continue;
++            visited.set(bit);
++            var next = switch (step[1]) {
++                -1 => pin.up(1) orelse continue,
++                1 => pin.down(1) orelse continue,
++                else => pin,
++            };
++            const col = @as(i32, pin.x) + step[0];
++            if (col < 0 or col >= next.node.page().size.cols) continue;
++            next.x = @intCast(col);
++            if (!matches(next, value, .{ .x = @intCast(x), .y = @intCast(y) })) continue;
++            result.pins[result.len] = next;
++            result.len += 1;
++        }
++    }
++    return result;
++}
++
++/// Whether this cell is the first surviving part in logical row order.
++pub fn firstCell(pin: Pin) bool {
++    const pos = pin.rowAndCell().cell.content.sized;
++    if (pos.x == 0 and pos.y == 0) return true;
++    const value = pin.node.page().sizedValue(pin.rowAndCell().cell).?;
++    if (pos.x > 0 and pin.x > 0) {
++        var left = pin;
++        left.x -= 1;
++        if (matches(left, value, .{ .x = pos.x - 1, .y = pos.y })) return false;
++    }
++    if (pos.y > 0) {
++        if (pin.up(1)) |above| {
++            if (matches(above, value, .{ .x = pos.x, .y = pos.y - 1 })) return false;
++        }
++    }
++    const block = component(pin);
++    for (block.pins[0..block.len]) |member| {
++        const other = member.rowAndCell().cell.content.sized;
++        if (other.y < pos.y or (other.y == pos.y and other.x < pos.x)) return false;
++    }
++    return true;
++}
++
++pub fn rowSpan(pin: Pin, value: Value, pos: OffsetInBlock) u8 {
++    var len: u8 = 1;
++    while (@as(u8, pos.x) + len < value.metrics.cols and
++        @as(u32, pin.x) + len < pin.node.page().size.cols) : (len += 1)
++    {
++        var next = pin;
++        next.x += len;
++        if (!matches(next, value, .{ .x = pos.x + @as(u6, @intCast(len)), .y = pos.y })) break;
++    }
++    return len;
++}

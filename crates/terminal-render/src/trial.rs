@@ -362,6 +362,7 @@ pub(super) fn fixture() -> Frame {
         modes: Modes::default(),
         inline_anchor: None,
         webviews: Vec::new(),
+        sized_text: Vec::new(),
         images: Vec::new(),
         next_image_frame: None,
     }

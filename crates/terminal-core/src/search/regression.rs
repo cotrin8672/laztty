@@ -281,3 +281,17 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn sized_text_can_be_copied_from_a_lower_cell_and_is_found_once() {
+    let terminal = terminal(12, 5);
+    write(&terminal, "X\x1b]66;s=2:w=2;AB\x07Y");
+    terminal.selection_start(2, 1, false, SelectionKind::Simple);
+    terminal.selection_extend(2, 1, true);
+    let mut search = terminal.begin_search();
+    assert_eq!(search.query(), "AB");
+    assert_matches(&terminal, &mut search, Some("AB"), &[(1..=4, true)]);
+
+    search.set_query("XABY".into(), MatchType::CaseSensitive);
+    assert_matches(&terminal, &mut search, Some("XABY"), &[(0..=5, true)]);
+}

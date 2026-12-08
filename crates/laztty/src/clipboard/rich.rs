@@ -5,11 +5,10 @@ use clipboard_win::{
     raw,
 };
 use laztty_core::{ClipboardBackend, ClipboardData, ClipboardError, ClipboardFormat};
-use std::{os::windows::ffi::OsStrExt, ptr::null_mut, sync::mpsc, thread};
+use std::{ptr::null_mut, sync::mpsc, thread};
 use windows_sys::{
     Win32::{
         Foundation::HWND,
-        System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
             PostMessageW, WM_CLOSE,
@@ -110,13 +109,7 @@ impl ClipboardBackend for ClipboardOwner {
     fn supports_kitty(&self) -> bool {
         // portable-pty has already opened the PTY. In the tested system
         // ConPTY the OSC 5522 reply is swallowed on the way to the child.
-        let Ok(executable) = std::env::current_exe() else {
-            return false;
-        };
-        let dll = executable.with_file_name("conpty.dll");
-        let path: Vec<_> = dll.as_os_str().encode_wide().chain([0]).collect();
-        // SAFETY: GetModuleHandleW reads a terminated string and does not load a DLL.
-        unsafe { !GetModuleHandleW(path.as_ptr()).is_null() }
+        laztty_core::bundled_conpty_loaded()
     }
 
     fn formats(&self) -> Vec<&'static str> {

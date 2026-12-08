@@ -450,6 +450,11 @@ enum RowFlag {
 }
 
 impl PackedRow {
+    pub(super) fn has_sized_text(self) -> bool {
+        // SAFETY: The raw row value came from the fixed Ghostty library.
+        unsafe { vt::ghostty_row_has_sized_text(self.0) }
+    }
+
     /// # Safety
     /// `reference` must refer to the current, unmodified grid of a live terminal.
     pub(super) unsafe fn from_grid(reference: &vt::GridRef) -> Option<Self> {

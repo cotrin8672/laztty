@@ -2,6 +2,7 @@
 
 use super::{
     Terminal,
+    grid::GridSpace,
     render_state::{GraphemeRead, PackedCell, RenderCell, RenderRow, RenderSnapshot},
 };
 use ghostty_vt_rs_sys as vt;
@@ -26,6 +27,7 @@ struct SpecialCell {
     col: usize,
     hidden: bool,
     cluster: Option<Box<str>>,
+    sized_span: Option<u8>,
 }
 
 pub(crate) struct TextRow<'a> {
@@ -38,6 +40,7 @@ pub(crate) struct TextRow<'a> {
 pub(crate) struct TextGlyph<'a> {
     pub(crate) base: Option<char>,
     pub(crate) width: vt::CellWide::Type,
+    pub(crate) columns: u8,
     pub(crate) hidden: bool,
     cluster: Option<&'a str>,
 }
@@ -133,17 +136,32 @@ impl<'a> TextGlyph<'a> {
         Self {
             base: char::from_u32(codepoint).filter(|&ch| ch != '\0'),
             width,
+            columns: if width == vt::CellWide::WIDE { 2 } else { 1 },
             hidden,
             cluster,
         }
     }
 
     fn from_packed(raw: PackedCell, special: Option<&'a SpecialCell>) -> Self {
+        let span = special.and_then(|cell| cell.sized_span);
+        let cluster = special.and_then(|cell| cell.cluster.as_deref());
         Self {
-            base: char::from_u32(raw.codepoint()).filter(|&ch| ch != '\0'),
-            width: raw.width(),
+            base: cluster
+                .and_then(|text| text.chars().next())
+                .or_else(|| char::from_u32(raw.codepoint()))
+                .filter(|&ch| ch != '\0'),
+            width: if span == Some(0) {
+                vt::CellWide::SPACER_TAIL
+            } else {
+                raw.width()
+            },
+            columns: span.unwrap_or(if raw.width() == vt::CellWide::WIDE {
+                2
+            } else {
+                1
+            }),
             hidden: special.is_some_and(|cell| cell.hidden),
-            cluster: special.and_then(|cell| cell.cluster.as_deref()),
+            cluster,
         }
     }
 
@@ -184,12 +202,18 @@ impl Terminal {
         // forces the next viewport update to rebuild its visible rows.
         let mut snapshot = self.render_snapshot(Some(overscan))?;
         let (cols, rows) = self.grid_size();
-        snapshot.text_history(cols, rows, scrollback as u32)
+        snapshot.text_history(self, cols, rows, scrollback as u32)
     }
 }
 
 impl RenderSnapshot<'_> {
-    fn text_history(&mut self, cols: u16, rows: u16, scrollback: u32) -> Option<TextHistory> {
+    fn text_history(
+        &mut self,
+        terminal: &Terminal,
+        cols: u16,
+        rows: u16,
+        scrollback: u32,
+    ) -> Option<TextHistory> {
         let row_count = rows as usize + scrollback as usize;
         let mut history = TextHistory {
             cols,
@@ -212,7 +236,7 @@ impl RenderSnapshot<'_> {
                     .rposition(|&cell| cell != padding)
                     .map_or(0, |last| last + 1)
             });
-            let special = if styled || graphemes {
+            let mut special = if styled || graphemes {
                 read_special_cells(
                     &mut row,
                     &cells[..nondefault_cols],
@@ -223,6 +247,28 @@ impl RenderSnapshot<'_> {
             } else {
                 Vec::new()
             };
+            if raw.has_sized_text() {
+                let y = history.lines.len() as u32;
+                for col in 0..cols {
+                    let Some(reference) = terminal.grid_ref(GridSpace::Screen, col, y) else {
+                        continue;
+                    };
+                    let Some(sized) = reference.sized_text() else {
+                        continue;
+                    };
+                    let hidden = reference.style().flags & vt::STYLE_FLAG_INVISIBLE != 0;
+                    let value = SpecialCell {
+                        col: usize::from(col),
+                        hidden,
+                        cluster: (sized.text_span > 0 && !hidden).then(|| sized.text.into()),
+                        sized_span: Some(sized.text_span),
+                    };
+                    match special.binary_search_by_key(&value.col, |cell| cell.col) {
+                        Ok(i) => special[i] = value,
+                        Err(i) => special.insert(i, value),
+                    }
+                }
+            }
             history.lines.push(Line {
                 wrap,
                 nondefault_cols,
@@ -267,6 +313,7 @@ fn read_special_cells(
                 col,
                 hidden,
                 cluster,
+                sized_span: None,
             });
         }
     }

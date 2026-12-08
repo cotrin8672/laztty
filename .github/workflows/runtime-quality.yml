@@ -51,13 +51,12 @@ jobs:
     needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
+      - uses: ./.github/actions/ghostty-linux
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: linux-corpus-${{ inputs.corpus_only && 'replay' || 'full' }}
@@ -140,13 +139,12 @@ jobs:
     needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
+      - uses: ./.github/actions/ghostty-linux
       - run: rustup toolchain install "$RUNTIME_NIGHTLY" --profile minimal --component rust-src
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:

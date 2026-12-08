@@ -4,7 +4,7 @@
 
 Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++ によるデスクトップ開発」と Windows SDK、Git、Zig 0.17.1 を用意する。`zig.exe` のあるディレクトリを `PATH` に追加し、ビルドするシェルで `zig version` が `0.17.1` を返すことを確認する。Windows x64 用の公式 ZIP の SHA-256 は `b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e`。[Zig 公式ダウンロード](https://ziglang.org/download/)
 
-`ghostty-vt-rs-sys` 0.3.1 のビルドスクリプトが libghostty-vt 1.0.2 のソース（`573c4a21e02311ae87844af26b6a7a179f82858e`）と Zig パッケージを取得する。初回のビルドにはネットワーク接続が必要になる。日常利用向けの実行ファイルは libghostty-vt を静的にリンクする。[ghostty-vt-rs-sys 0.3.1](https://crates.io/crates/ghostty-vt-rs-sys/0.3.1)
+`ghostty-vt-rs-sys` 0.3.1 のビルドスクリプトが libghostty-vt 1.0.2 のソース（`573c4a21e02311ae87844af26b6a7a179f82858e`）と Zig パッケージを取得する。取得したソースに [OSC 66 パッチ](../vendor/ghostty-vt-rs-sys-0.3.1/osc66.patch)を適用してビルドする。初回のビルドにはネットワーク接続が必要になる。日常利用向けの実行ファイルは libghostty-vt を静的にリンクする。[ghostty-vt-rs-sys 0.3.1](https://crates.io/crates/ghostty-vt-rs-sys/0.3.1)
 
 ## 日常利用向けの実行ファイル
 

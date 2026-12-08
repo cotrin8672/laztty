@@ -117,13 +117,13 @@ jobs:
     timeout-minutes: 20
     env:
       RUSTUP_TOOLCHAIN: stable
-      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
+      - uses: ./.github/actions/ghostty-linux
       - name: Restore Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -230,13 +230,12 @@ jobs:
     needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
+      - uses: ./.github/actions/ghostty-linux
       - run: rustup component add --toolchain stable llvm-tools-preview
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
@@ -397,13 +396,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
       PROPTEST_RNG_SEED: '37'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
+      - uses: ./.github/actions/ghostty-linux
       - run: rustup toolchain install 1.100.1 --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

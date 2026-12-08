@@ -172,6 +172,17 @@ impl Terminal {
         self.native.raw()
     }
 
+    fn used_text_sizing(&self) -> bool {
+        // SAFETY: The handle is alive for the shared borrow.
+        unsafe { vt::ghostty_terminal_used_text_sizing(self.handle()) }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_text_sizing(&mut self, enabled: bool) {
+        // SAFETY: The terminal handle is live and exclusively borrowed.
+        unsafe { vt::ghostty_terminal_set_text_sizing(self.handle(), enabled) };
+    }
+
     pub(crate) fn new(size: Size) -> Result<Self> {
         let mut terminal = Self {
             apc_payload_len: None,
