@@ -200,6 +200,7 @@ fn inventory(font: &Font) -> Result<Vec<Case>> {
 
 // A 4x3-cell slot has guard cells around a one- or two-cell grapheme.
 mod reference;
+mod typography;
 
 const TILE_COLS: usize = 24;
 const TILE_ROWS: usize = 12;
