@@ -1,5 +1,6 @@
 use super::{Host, is_window_drag_chord, open_web_link, status_line_contains};
-use super::{split_motion::PanePixels, wheel::is_notched};
+use super::split_motion::PanePixels;
+use crate::wheel_curve::is_notched;
 use anyhow::{Context, Result};
 use laztty_core::{Key, Modes, Modifiers, MouseButton, MouseEvent, MousePixels, SelectionKind};
 use laztty_render::GridPlacement;
@@ -273,7 +274,7 @@ impl Host {
         if rows == 0. {
             return true;
         }
-        if notched && !self.dragging && self.app_button.is_none() {
+        if notched && self.animations_enabled && !self.dragging && self.app_button.is_none() {
             self.pressed_link = None;
             self.schedule_wheel(pane, rows);
             return true;
@@ -713,7 +714,7 @@ pub(super) fn fraction_pixels(fraction: f64, cell_height: u32) -> u32 {
         .clamp(0., f64::from(cell_height.saturating_sub(1))) as u32
 }
 
-pub(super) fn shifted_row(y: i64, cell_height: u32, displacement: u32) -> i32 {
+pub(crate) fn shifted_row(y: i64, cell_height: u32, displacement: u32) -> i32 {
     (y - i64::from(displacement)).div_euclid(i64::from(cell_height)) as i32
 }
 

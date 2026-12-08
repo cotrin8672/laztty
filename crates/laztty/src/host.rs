@@ -974,6 +974,7 @@ impl Host {
             WindowEvent::Message(WM_SETTINGCHANGE, _, _) => {
                 self.animations_enabled = motion::client_animations_enabled();
                 if !self.animations_enabled {
+                    self.settle_wheel_animation();
                     self.split_transition = None;
                     self.renderer.reset_cursor_animation();
                 }
