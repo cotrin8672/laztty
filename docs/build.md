@@ -12,7 +12,7 @@ Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++
 
 ## Windows CI
 
-開発時の検査と配布 ZIP の Scoop インストール試験は並行で実行する。両方が成功すると `check` が通り、リリースタグから検証済みの ZIP とマニフェストを公開できる。[Windows ワークフロー](../.github/workflows/windows.yml)
+開発時の検査と配布 ZIP の Scoop インストール試験は並行で実行する。リリースタグでは `check` の成功後に `release` が実行され、そのタグの CI が検証した ZIP とマニフェストを GitHub Release に公開する。配布用 bucket の更新に進む前に、公開ジョブと両方の添付ファイルを確認する。[Windows ワークフロー](../.github/workflows/windows.yml)
 
 Cargo の依存関係と Ghostty のリンク成果物は開発・配布ジョブごとにキャッシュする。両ジョブで共有するキャッシュは固定版の Zig ZIP と Ghostty パッケージのアーカイブで、展開前に毎回 SHA-256 を照合する。[共通の準備処理](../.github/actions/windows-build/action.yml)
 
