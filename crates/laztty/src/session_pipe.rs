@@ -29,8 +29,8 @@ use windows_sys::Win32::{
         ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
     },
     Storage::FileSystem::{
-        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
-        SECURITY_IDENTIFICATION,
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_READ_DATA, FILE_WRITE_DATA,
+        PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SYNCHRONIZE,
     },
     System::Pipes::{
         CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
@@ -41,41 +41,67 @@ use windows_sys::Win32::{
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 const RETRY_DELAY: Duration = Duration::from_millis(25);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Scope {
+    #[default]
+    Logon,
+    SshShare,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Access {
+    Owner,
+    Guest,
+}
+
 struct Endpoint {
     name: String,
     wide_name: Vec<u16>,
     identity: Identity,
+    scope: Scope,
+    build: String,
 }
 
 impl Endpoint {
-    fn current() -> Result<Self> {
+    fn current(scope: Scope) -> Result<Self> {
         let identity = Identity::current()?;
-        Self::new(identity, &build_id()?)
+        Self::new(identity, build_id()?, scope)
     }
 
-    fn new(identity: Identity, build_id: &str) -> Result<Self> {
+    fn new(identity: Identity, build: String, scope: Scope) -> Result<Self> {
         // Hashing the SID tuple keeps the path below Windows's pipe-name limit,
         // including when the user SID has many subauthorities.
-        let scope = identity.pipe_scope()?;
-        let name = format!(r"\\.\pipe\laztty-session-{build_id}-{scope}");
+        let identity_key = identity.pipe_scope(scope)?;
+        let prefix = match scope {
+            Scope::Logon => "laztty-session",
+            Scope::SshShare => "laztty-session-ssh",
+        };
+        let name = format!(r"\\.\pipe\{prefix}-{build}-{identity_key}");
         let wide_name = name.encode_utf16().chain([0]).collect();
         Ok(Self {
             name,
             wide_name,
             identity,
+            scope,
+            build,
         })
     }
 
     fn open(&self) -> io::Result<Pipe> {
         let (runtime, _entered) = io_pipe::enter()?;
-        let file = OpenOptions::new()
+        let mut options = OpenOptions::new();
+        options
             .read(true)
             .write(true)
             .share_mode(0)
             .custom_flags(FILE_FLAG_OVERLAPPED)
             // The server may identify this client, but must not impersonate it.
-            .security_qos_flags(SECURITY_IDENTIFICATION)
-            .open(&self.name)?;
+            .security_qos_flags(SECURITY_IDENTIFICATION);
+        if self.scope == Scope::SshShare {
+            // GENERIC_WRITE would grant FILE_CREATE_PIPE_INSTANCE as well.
+            options.access_mode(FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE);
+        }
+        let file = options.open(&self.name)?;
         // The handle was opened for overlapped I/O and is transferred once.
         unsafe { Pipe::from_client(runtime, file.into_raw_handle()) }
     }
@@ -109,19 +135,20 @@ impl Endpoint {
         let mut pid = 0;
         checked(unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) })
             .context("identify the session server")?;
-        self.identity.check_peer(pid)
+        self.identity.check_peer(pid, self.scope, &self.build)?;
+        Ok(())
     }
 
-    fn client(&self, pipe: &Pipe) -> Result<()> {
+    fn client(&self, pipe: &Pipe) -> Result<Access> {
         let mut pid = 0;
         checked(unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) })
             .context("identify the session client")?;
-        self.identity.check_peer(pid)
+        self.identity.check_peer(pid, self.scope, &self.build)
     }
 }
 
-pub(crate) fn connect(start: bool) -> Result<Pipe> {
-    let endpoint = Endpoint::current()?;
+pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
+    let endpoint = Endpoint::current(scope)?;
     let deadline = Instant::now() + START_TIMEOUT;
     let mut launched = None;
     loop {
@@ -136,10 +163,13 @@ pub(crate) fn connect(start: bool) -> Result<Pipe> {
         };
         if win_error(&error, ERROR_FILE_NOT_FOUND) {
             if !start {
-                return Err(error).context("the local session server is not running");
+                return Err(error).context(match scope {
+                    Scope::Logon => "the local session server is not running",
+                    Scope::SshShare => "no SSH-shared session server for this laztty build and Windows user/integrity level",
+                });
             }
             if launched.is_none() {
-                match launch::start() {
+                match launch::start(scope) {
                     Ok(child) => launched = Some(child),
                     Err(error) => {
                         // Another caller can start a server between open and
@@ -172,9 +202,12 @@ pub(crate) fn connect(start: bool) -> Result<Pipe> {
     }
 }
 
-pub(crate) fn listen(accept: impl Fn(Pipe) + Send + Sync + 'static) -> Result<()> {
-    let endpoint = Endpoint::current()?;
-    let security = endpoint.identity.security()?;
+pub(crate) fn listen(
+    scope: Scope,
+    accept: impl Fn(Pipe, Access) + Send + Sync + 'static,
+) -> Result<()> {
+    let endpoint = Endpoint::current(scope)?;
+    let security = endpoint.identity.security(scope)?;
     let mut pending = match endpoint.create(&security, true) {
         Ok(pipe) => pipe,
         Err(error) => {
@@ -201,11 +234,11 @@ pub(crate) fn listen(accept: impl Fn(Pipe) + Send + Sync + 'static) -> Result<()
                 Err(error) => return Err(error).context("prepare the next local session pipe"),
             }
         };
-        if connected && endpoint.client(&pending).is_ok() {
+        if connected && let Ok(access) = endpoint.client(&pending) {
             let accept = Arc::clone(&accept);
             if let Err(error) = thread::Builder::new()
                 .name("laztty-session-client".to_owned())
-                .spawn(move || accept(pending))
+                .spawn(move || accept(pending, access))
             {
                 eprintln!("laztty: start a session connection: {error}");
             }

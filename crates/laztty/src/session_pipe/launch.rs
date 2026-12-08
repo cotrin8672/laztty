@@ -1,4 +1,4 @@
-use super::{checked, win_error};
+use super::{Scope, checked, win_error};
 use anyhow::{Context, Result, ensure};
 use std::{
     io,
@@ -25,17 +25,21 @@ use windows_sys::Win32::{
     },
 };
 
-pub(super) fn start() -> Result<OwnedHandle> {
+pub(super) fn start(scope: Scope) -> Result<OwnedHandle> {
     let exe = std::env::current_exe().context("resolve the local session server executable")?;
     let cwd = exe
         .parent()
         .context("resolve the session server's executable directory")?;
     let application: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
     let directory: Vec<_> = cwd.as_os_str().encode_wide().chain([0]).collect();
+    let arguments = match scope {
+        Scope::Logon => "\" __session-server",
+        Scope::SshShare => "\" __session-server --ssh-share",
+    };
     let command: Vec<_> = [b'"' as u16]
         .into_iter()
         .chain(exe.as_os_str().encode_wide())
-        .chain("\" __session-server".encode_utf16())
+        .chain(arguments.encode_utf16())
         .chain([0])
         .collect();
     let flags = CREATE_SUSPENDED | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;

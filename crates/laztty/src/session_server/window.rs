@@ -1,6 +1,6 @@
-use super::{Attachment, Server};
+use super::{Attachment, GUEST_REQUEST_DENIED, Server, guest_can_request};
 use crate::{
-    session_pipe::Pipe,
+    session_pipe::{Access, Pipe},
     session_wire::{self as wire, Reply, Request, WindowReply},
 };
 use anyhow::{Context, Result, bail};
@@ -16,7 +16,12 @@ struct Feedback {
 }
 
 impl Server {
-    pub(super) fn serve_window(&self, pipe: &mut Pipe, attachment: &Attachment) -> Result<()> {
+    pub(super) fn serve_window(
+        &self,
+        pipe: &mut Pipe,
+        attachment: &Attachment,
+        access: Access,
+    ) -> Result<()> {
         let (polls, pending) = mpsc::sync_channel(1);
         let feedback = Arc::new(Mutex::new(Feedback::default()));
         let updates = Arc::clone(&feedback);
@@ -42,7 +47,7 @@ impl Server {
                 }
             })?;
 
-        let result = self.receive_window(pipe, attachment, &polls, &feedback);
+        let result = self.receive_window(pipe, attachment, access, &polls, &feedback);
         pipe.cancel();
         result
     }
@@ -51,6 +56,7 @@ impl Server {
         &self,
         pipe: &mut Pipe,
         attachment: &Attachment,
+        access: Access,
         polls: &mpsc::SyncSender<Option<u64>>,
         feedback: &Mutex<Feedback>,
     ) -> Result<()> {
@@ -58,7 +64,12 @@ impl Server {
         // transport writes run on a separate worker. The window asks for one
         // view at a time, carrying command feedback with the next view.
         loop {
-            let reply = match wire::read(pipe)? {
+            let request = wire::read(pipe)?;
+            if access == Access::Guest && !guest_can_request(&request) {
+                feedback.lock().unwrap().notice = Some(GUEST_REQUEST_DENIED.into());
+                continue;
+            }
+            let reply = match request {
                 Request::Poll { after } => {
                     polls
                         .try_send(after)

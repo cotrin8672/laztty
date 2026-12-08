@@ -74,6 +74,25 @@ laztty session attach work
 
 `session list` は生きている名前を JSON 配列で表示します。別の GUI から同じ名前に attach することもできます。最初の GUI が端末サイズを決めます。別のウィンドウにサイズを合わせるには `laztty session attach work --take-size` を使います。個々のペインやタブを明示的に閉じるとその子は終了します。セッション内の全プログラムを終了するには `laztty session close work` を使います。サーバープロセスの停止や Windows の再起動でセッションは終了します。
 
+### 別の Windows PC から名前付きセッションに接続する
+
+セッションを動かす Windows PC で共有を指定します。
+
+```powershell
+laztty session new work --ssh-share
+```
+
+手元の Windows PC から、OpenSSH で接続できるホスト名または SSH 設定のエイリアスを指定します。
+
+```powershell
+laztty session list --ssh desktop-home
+laztty session attach work --ssh desktop-home --take-size
+```
+
+手元の OpenSSH クライアントには確認済みのホスト鍵と非対話で使える認証を設定してください。接続先では Windows OpenSSH Server のコマンド実行環境から、セッションを作った版と同じ `laztty.exe` を PATH で起動できる必要があります。接続先のデスクトップと SSH では同じ Windows ユーザーと同じ整合性レベルを使います。手元の laztty は同じプロトコル版に対応していれば接続できます。[Windows OpenSSH の設定](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration)
+
+手元の GUI を閉じても接続先の端末は動き続けます。セッションを作ったログオンからは、`laztty session attach work --ssh-share` で開き、`laztty session close work --ssh-share` で終了できます。共有セッションのローカル一覧は `laztty session list --ssh-share` で確認できます。
+
 名前付きセッションの GUI はキー入力、貼り付け、マウス入力、タブ、ペイン分割に対応します。複数の GUI で同じペインを見るとスクロール位置を共有します。履歴検索、選択コピー、コマンドパレット、ペイン内 WebView が必要なときは通常起動の `laztty` を使ってください。
 
 ### CLI からフォームを開いて JSON を受け取る

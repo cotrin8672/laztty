@@ -4,20 +4,29 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-fn endpoint() -> Endpoint {
+fn endpoint(scope: Scope) -> Endpoint {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let mut endpoint = Endpoint::current(scope).unwrap();
     let unique = format!(
-        "test-{}-{}",
+        "-test-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     );
-    Endpoint::new(Identity::current().unwrap(), &unique).unwrap()
+    endpoint.name.push_str(&unique);
+    endpoint.wide_name = endpoint.name.encode_utf16().chain([0]).collect();
+    endpoint
 }
 
 #[test]
 fn first_instance_is_exclusive_and_the_authenticated_pipe_is_duplex() {
-    let endpoint = endpoint();
-    let security = endpoint.identity.security().unwrap();
+    for scope in [Scope::Logon, Scope::SshShare] {
+        check_duplex(scope);
+    }
+}
+
+fn check_duplex(scope: Scope) {
+    let endpoint = endpoint(scope);
+    let security = endpoint.identity.security(scope).unwrap();
     let mut server = endpoint.create(&security, true).unwrap();
     let Err(second_first) = endpoint.create(&security, true) else {
         panic!("a second first pipe instance was created");
@@ -26,7 +35,7 @@ fn first_instance_is_exclusive_and_the_authenticated_pipe_is_duplex() {
     let mut client = endpoint.open().unwrap();
     assert!(connected(&server).unwrap());
     endpoint.server(&client).unwrap();
-    endpoint.client(&server).unwrap();
+    assert_eq!(endpoint.client(&server).unwrap(), Access::Owner);
 
     client.write_all(b"hello").unwrap();
     let mut bytes = [0; 5];
@@ -46,8 +55,8 @@ fn build_digest_matches_the_windows_sha256_provider() {
 }
 #[test]
 fn paused_peer_can_still_send_input_and_cancel_blocked_output() {
-    let endpoint = endpoint();
-    let security = endpoint.identity.security().unwrap();
+    let endpoint = endpoint(Scope::Logon);
+    let security = endpoint.identity.security(Scope::Logon).unwrap();
     let server = endpoint.create(&security, true).unwrap();
     let client = endpoint.open().unwrap();
     assert!(connected(&server).unwrap());

@@ -1,5 +1,5 @@
 use crate::{
-    session_pipe,
+    session_pipe::{self, Scope},
     session_wire::{
         self as wire, ClipboardWrite, Command, Reply, Request, Snapshot, WheelScroll, WindowReply,
     },
@@ -56,8 +56,8 @@ impl Disconnect {
 }
 
 impl SessionClient {
-    pub fn connect(start: bool) -> Result<Self> {
-        let pipe = session_pipe::connect(start)?;
+    pub fn connect(scope: Scope, start: bool) -> Result<Self> {
+        let pipe = session_pipe::connect(scope, start)?;
         let expected = session_pipe::build_id()?;
         let shutdown = pipe.clone();
         Self::from_stream(

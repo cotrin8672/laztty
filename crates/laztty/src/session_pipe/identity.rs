@@ -1,9 +1,13 @@
-use super::{build::sha256, checked};
+use super::{Access, Scope, build::sha256, checked};
 use anyhow::{Context, Result, ensure};
 use std::{
-    ffi::c_void,
+    ffi::{OsString, c_void},
+    fs::File,
     mem::size_of,
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::{
+        ffi::OsStringExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
     ptr, slice,
 };
 use windows_sys::Win32::{
@@ -19,6 +23,7 @@ use windows_sys::Win32::{
     },
     System::Threading::{
         GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
     },
 };
 
@@ -63,35 +68,63 @@ impl Identity {
         }
     }
 
-    pub(super) fn check_peer(&self, pid: u32) -> Result<()> {
+    pub(super) fn check_peer(&self, pid: u32, scope: Scope, build: &str) -> Result<Access> {
         let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if process.is_null() {
             return Err(std::io::Error::last_os_error())
                 .context("open the session pipe peer process");
         }
         let process = unsafe { OwnedHandle::from_raw_handle(process) };
-        ensure!(
-            Self::from_process(process.as_raw_handle())? == *self,
-            "the session pipe peer has a different Windows user, logon, or integrity level"
-        );
-        Ok(())
+        let peer = Self::from_process(process.as_raw_handle())?;
+        let access = self.access_to(&peer, scope)?;
+        if scope == Scope::SshShare {
+            let image = image_path(&process)?;
+            let file = File::open(image).context("open the session pipe peer's executable")?;
+            ensure!(
+                sha256(file)? == build,
+                "the SSH-shared session pipe peer is from a different laztty build"
+            );
+        }
+        Ok(access)
     }
 
-    pub(super) fn pipe_scope(&self) -> Result<String> {
-        let fields = format!("{}\0{}\0{}", self.user, self.logon, self.integrity);
+    fn access_to(&self, peer: &Self, scope: Scope) -> Result<Access> {
+        ensure!(
+            self.user == peer.user && self.integrity == peer.integrity,
+            "the session pipe peer has a different Windows user or integrity level"
+        );
+        if self.logon == peer.logon {
+            Ok(Access::Owner)
+        } else {
+            ensure!(
+                scope == Scope::SshShare,
+                "the session pipe peer has a different Windows logon SID"
+            );
+            Ok(Access::Guest)
+        }
+    }
+
+    pub(super) fn pipe_scope(&self, scope: Scope) -> Result<String> {
+        let fields = match scope {
+            Scope::Logon => format!("{}\0{}\0{}", self.user, self.logon, self.integrity),
+            Scope::SshShare => format!("{}\0{}", self.user, self.integrity),
+        };
         sha256(fields.as_bytes())
     }
 
-    pub(super) fn security(&self) -> Result<PipeSecurity> {
-        // A user can have several simultaneous logons. Access is granted to
-        // this logon SID, with a no-read/write-up integrity label on the pipe.
-        let sddl: Vec<_> = format!(
-            "D:P(A;;GA;;;{})S:(ML;;NWNR;;;{})",
-            self.logon, self.integrity
-        )
-        .encode_utf16()
-        .chain([0])
-        .collect();
+    pub(super) fn security(&self, scope: Scope) -> Result<PipeSecurity> {
+        let mut sddl = format!("D:P(A;;GA;;;{})", self.logon);
+        if scope == Scope::SshShare {
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_READ_DATA, FILE_WRITE_DATA, SYNCHRONIZE,
+            };
+            // Other logons can open the client end, but only the owner's
+            // logon can create server instances.
+            let client_rights = FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE;
+            sddl.push_str(&format!("(A;;{client_rights:#x};;;{})", self.user));
+        }
+        sddl.push_str(&format!("S:(ML;;NWNR;;;{})", self.integrity));
+        let sddl: Vec<_> = sddl.encode_utf16().chain([0]).collect();
         let mut descriptor = ptr::null_mut();
         checked(unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -101,9 +134,20 @@ impl Identity {
                 ptr::null_mut(),
             )
         })
-        .context("create the logon-scoped session pipe security descriptor")?;
+        .context("create the session pipe security descriptor")?;
         Ok(PipeSecurity(LocalAllocation(descriptor)))
     }
+}
+
+fn image_path(process: &OwnedHandle) -> Result<OsString> {
+    // Win32 extended-length paths have a maximum of 32,767 UTF-16 code units.
+    let mut path = vec![0; 32_768];
+    let mut length = path.len() as u32;
+    checked(unsafe {
+        QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut length)
+    })
+    .context("query the session pipe peer's executable path")?;
+    Ok(OsString::from_wide(&path[..length as usize]))
 }
 
 fn token_information(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<usize>> {
@@ -167,5 +211,51 @@ struct LocalAllocation(*mut c_void);
 impl Drop for LocalAllocation {
     fn drop(&mut self) {
         unsafe { LocalFree(self.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn token(user: &str, logon: &str, integrity: &str) -> Identity {
+        Identity {
+            user: user.into(),
+            logon: logon.into(),
+            integrity: integrity.into(),
+        }
+    }
+
+    #[test]
+    fn ssh_share_admits_another_logon_as_guest_only_for_the_same_user_and_integrity() {
+        let desktop = token("user", "desktop", "medium");
+        let ssh = token("user", "ssh", "medium");
+        assert_eq!(
+            desktop.access_to(&desktop, Scope::SshShare).unwrap(),
+            Access::Owner
+        );
+        assert_eq!(
+            desktop.access_to(&ssh, Scope::SshShare).unwrap(),
+            Access::Guest
+        );
+        assert!(desktop.access_to(&ssh, Scope::Logon).is_err());
+        assert_ne!(
+            desktop.pipe_scope(Scope::Logon).unwrap(),
+            ssh.pipe_scope(Scope::Logon).unwrap()
+        );
+        assert_eq!(
+            desktop.pipe_scope(Scope::SshShare).unwrap(),
+            ssh.pipe_scope(Scope::SshShare).unwrap()
+        );
+        for foreign in [
+            token("other", "ssh", "medium"),
+            token("user", "ssh", "high"),
+        ] {
+            assert!(desktop.access_to(&foreign, Scope::SshShare).is_err());
+            assert_ne!(
+                desktop.pipe_scope(Scope::SshShare).unwrap(),
+                foreign.pipe_scope(Scope::SshShare).unwrap()
+            );
+        }
     }
 }

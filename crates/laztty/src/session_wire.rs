@@ -44,6 +44,11 @@ pub enum Request {
         version: u32,
         build: String,
     },
+    // Force attach-only access for a stdio bridge running in the owner's logon.
+    BridgeHello {
+        version: u32,
+        build: String,
+    },
     List,
     Create {
         name: String,

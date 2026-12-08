@@ -9,7 +9,7 @@ mod view;
 mod window;
 
 use crate::{
-    session_pipe::{self, Pipe},
+    session_pipe::{self, Access, Pipe, Scope},
     session_wire::{self as wire, Command, Launch, Reply, Request, WheelScroll},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -26,6 +26,8 @@ use std::{
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+const GUEST_REQUEST_DENIED: &str = "this request requires the session server's Windows logon";
 
 enum Slot {
     Starting(u64),
@@ -50,7 +52,7 @@ struct Server {
     output: mpsc::Sender<Arc<OutputWake>>,
 }
 
-pub(crate) fn run() -> Result<()> {
+pub(crate) fn run(scope: Scope) -> Result<()> {
     let build = session_pipe::build_id()?;
     let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let (output, ready) = mpsc::channel();
@@ -71,8 +73,8 @@ pub(crate) fn run() -> Result<()> {
                 server.output_ready(&event);
             }
         })?;
-    session_pipe::listen(move |mut pipe| {
-        let _ = server.serve(&mut pipe);
+    session_pipe::listen(scope, move |mut pipe, access| {
+        let _ = server.serve(&mut pipe, scope, access);
     })
 }
 
@@ -88,10 +90,16 @@ impl Server {
         });
     }
 
-    fn serve(&self, pipe: &mut Pipe) -> Result<()> {
-        let Request::Hello { version, build } = wire::read(pipe)? else {
-            wire::write(pipe, &Reply::Error("session handshake required".into()))?;
-            return Ok(());
+    fn serve(&self, pipe: &mut Pipe, scope: Scope, access: Access) -> Result<()> {
+        let (version, build, access) = match wire::read(pipe)? {
+            Request::Hello { version, build } => (version, build, access),
+            Request::BridgeHello { version, build } if scope == Scope::SshShare => {
+                (version, build, Access::Guest)
+            }
+            _ => {
+                wire::write(pipe, &Reply::Error("session handshake required".into()))?;
+                return Ok(());
+            }
         };
         if version != wire::VERSION || build != self.build {
             wire::write(pipe, &Reply::Error("incompatible session server".into()))?;
@@ -113,18 +121,23 @@ impl Server {
                 && let Some(attachment) = &attachment
             {
                 wire::write(pipe, &Reply::Ok)?;
-                return self.serve_window(pipe, attachment);
+                return self.serve_window(pipe, attachment, access);
             }
-            let reply = self
-                .request(&mut attachment, request)
-                .unwrap_or_else(|error| Reply::Error(format!("{error:#}")));
+            let reply = if access == Access::Guest && !guest_can_request(&request) {
+                Reply::Error(GUEST_REQUEST_DENIED.into())
+            } else {
+                self.request(&mut attachment, request)
+                    .unwrap_or_else(|error| Reply::Error(format!("{error:#}")))
+            };
             wire::write(pipe, &reply)?;
         }
     }
 
     fn request(&self, attachment: &mut Option<Attachment>, request: Request) -> Result<Reply> {
         match request {
-            Request::Hello { .. } => bail!("session handshake already completed"),
+            Request::Hello { .. } | Request::BridgeHello { .. } => {
+                bail!("session handshake already completed")
+            }
             Request::StartWindow => bail!("attach to a session before starting a window"),
             Request::WindowFocus { .. } => bail!("start a session window before sending focus"),
             Request::List => {
@@ -245,6 +258,38 @@ impl Server {
         {
             sessions.remove(&key.name);
         }
+    }
+}
+
+fn guest_can_request(request: &Request) -> bool {
+    match request {
+        Request::List
+        | Request::Attach { .. }
+        | Request::StartWindow
+        | Request::WindowFocus { .. }
+        | Request::Poll { .. }
+        | Request::Scroll { .. } => true,
+        Request::Command {
+            command: Command::Open { argv, cwd, .. },
+            ..
+        } => argv.is_empty() && cwd.is_none(),
+        Request::Command { command, .. } => matches!(
+            command,
+            Command::Resize { .. }
+                | Command::Input { .. }
+                | Command::FocusPane(_)
+                | Command::FocusDirection(_)
+                | Command::FocusTab(_)
+                | Command::RelativeTab(_)
+                | Command::NewTab
+                | Command::Split(_)
+                | Command::Adjust { .. }
+                | Command::ClosePane(_)
+                | Command::CloseTab { .. }
+                | Command::TakeSize
+                | Command::CopyOutput { .. }
+        ),
+        _ => false,
     }
 }
 
