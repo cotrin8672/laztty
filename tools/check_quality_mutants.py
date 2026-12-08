@@ -147,8 +147,11 @@ def main():
             return result.returncode
         if outcomes["total_mutants"] != planned or outcomes["caught"] + outcomes["missed"] == 0:
             raise SystemExit(f"Mutation results for {package} did not test the planned viable scope")
-        if outcomes["caught"] != planned:
-            incomplete.append(f"{package}: {outcomes['caught']} of {planned} selected mutations caught")
+        # A generated change that Rust rejects cannot produce a testable binary.
+        # The small hand-picked sample also checks that its sentinels still compile.
+        required = planned if args.mode == "sample" else planned - outcomes["unviable"]
+        if outcomes["caught"] != required:
+            incomplete.append(f"{package}: {outcomes['caught']} of {required} required mutations caught")
     if incomplete:
         raise SystemExit("\n".join(incomplete))
     return 0
