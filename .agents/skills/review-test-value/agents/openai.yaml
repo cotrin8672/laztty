@@ -1,0 +1,4 @@
+interface:
+  display_name: "テストの必要性を判断する"
+  short_description: "検出できる回帰と残る観測点を比べ、テストの追加・統合・置換・削除を判断する"
+  default_prompt: "$review-test-value を使い、この変更で提案されたテストと既存テストを照合し、追加するもの、残すもの、整理できるものと根拠を示してください。"

@@ -17,6 +17,7 @@
 | 新機能・既存機能の置き換え | [既存実装を調査する](.agents/skills/survey-existing-implementations/SKILL.md) | 現行経路、固定版の API と出典、自前で補う範囲、利用者の操作での合格条件 |
 | 方針が決まり実装を始める | [設計を実装に移す](.agents/skills/implement-from-design/SKILL.md) | 通常の入口につながった変更と、維持した既存動作の確認結果 |
 | Rust の変更に合う検証を選ぶ | [Rust の品質検証を選ぶ](.agents/skills/select-rust-quality-checks/SKILL.md) | 故障ごとの合格条件、実行範囲と頻度、[現行の検証手順](docs/quality.md)に沿った結果 |
+| 新しいテストの要否を判断する、既存テストを棚卸しする | [テストの必要性を判断する](.agents/skills/review-test-value/SKILL.md) | 追加・維持・統合・置換・削除の判断と、その後も検出できる回帰の根拠 |
 | 複数担当で実装を進める | [作業を分担して統合する](.agents/skills/coordinate-implementation/SKILL.md) | 所有範囲と依存順、統合する版、同じ候補での検証結果 |
 | 機能の同等性や実装の穴を調べる | [実装を監査する](.agents/skills/audit-implementation-gaps/SKILL.md) | ユーザーに影響する差分、その根拠と修正順 |
 | 以前より遅い、最適化の効果を知りたい | [性能退行を切り分ける](.agents/skills/investigate-performance-regressions/SKILL.md) | 同条件の基準値と変更後の値、改善した経路と残るコスト |

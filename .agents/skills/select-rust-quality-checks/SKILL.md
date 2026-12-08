@@ -5,6 +5,8 @@ description: Rust の実装・修正やテスト監査で、変更に伴う故�
 
 # Rust の品質検証を選ぶ
 
+新しいケースが既存テストで足りるか、既存テストを統合・削除できるかを判断する場合は [テストの必要性を判断する](../review-test-value/SKILL.md) を使う。
+
 ## 故障と合格条件を決める
 
 1. 差分、通常の入口と呼び出し元、既存テスト、CI を読む。対象 crate、サポートする target と feature のうち差分が届く構成、実際に使う依存の版を押さえる。ドキュメントだけの変更ならリンクやコマンド例など、変更した内容を確認する。
@@ -25,8 +27,8 @@ description: Rust の実装・修正やテスト監査で、変更に伴う故�
 | OS・GUI・外部プロセス・配布 ZIP でだけ壊れる | 本来の入口から入力し、実際の表示、イベント、読み込んだ依存を確認する。配布を検証するときは展開・インストールした候補で確かめる | 対応 OS、必要なデスクトップや機材、配布候補 |
 | ホットパスや応答時間の性能が落ちる | release ビルドで同一入力・同一機材の基準版と比較し、結果の正しさも照合する | 関数の計測はローカル、性能回帰の判定は条件を固定できる環境 |
 
-- 性質・差分・golden・fuzz・mutation の判定と失敗の扱いは [入力・出力とテストの検出力](references/behavior.md) を参照する。
-- `unsafe`・ABI・同期・実機・配布・計測の境界は [実行環境に依存する検証](references/runtime.md) を参照する。
+- 入力と期待値を設計するときは [性質・差分・golden](references/behavior.md#性質差分golden-の選び方)、[fuzzing](references/behavior.md#fuzzing)、[mutation testing](references/behavior.md#mutation-testing) の該当手順を開く。
+- 実行環境に依存する場合は [ABI・Miri](references/runtime.md#abi-と-unsafe)、[並行処理・Loom](references/runtime.md#並行処理)、[実機と配布物](references/runtime.md#実機と配布物)、[性能回帰](references/runtime.md#性能回帰) の該当手順を開く。
 
 ## 実行順と結果を残す
 
