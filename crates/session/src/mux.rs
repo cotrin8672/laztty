@@ -116,6 +116,21 @@ impl<S> Multiplexer<S> {
         self.tabs.get(self.active_tab).map(|tab| tab.id)
     }
 
+    pub fn tab_at(&self, index: usize) -> Option<TabId> {
+        self.tabs.get(index).map(|tab| tab.id)
+    }
+
+    pub fn tab_index_of(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
+    pub fn tab_for_pane(&self, id: PaneId) -> Option<TabId> {
+        self.tabs
+            .iter()
+            .find(|tab| tab.layout.contains_pane(id))
+            .map(|tab| tab.id)
+    }
+
     pub fn tab_count(&self) -> usize {
         self.tabs.len()
     }

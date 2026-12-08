@@ -15,6 +15,14 @@ mod palette;
 #[cfg(windows)]
 mod search;
 #[cfg(windows)]
+mod session_frame;
+#[cfg(windows)]
+mod session_pipe;
+#[cfg(windows)]
+mod session_server;
+#[cfg(windows)]
+mod session_wire;
+#[cfg(windows)]
 mod status_line;
 #[cfg(windows)]
 mod test_command;
@@ -28,6 +36,15 @@ fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
     let mut args = std::env::args().skip(1).peekable();
+    if args.next_if(|arg| arg == "__session-server").is_some() {
+        return match session_server::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("laztty session server: {error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.next_if(|arg| arg == "test").is_some() {
         return test_command::run(args);
     }
