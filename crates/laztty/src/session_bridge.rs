@@ -5,7 +5,7 @@ use crate::{
     session_pipe::{self, Pipe, Scope},
     session_wire::{self as wire, Reply, Request},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs::File,
     io::{self, Read},
@@ -22,6 +22,8 @@ use windows_sys::Win32::{
         Threading::CREATE_NO_WINDOW,
     },
 };
+
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 
 struct Process {
     child: Mutex<Option<Child>>,
@@ -112,7 +114,10 @@ fn ssh_command(host: &str) -> Result<Command> {
     Ok(command)
 }
 
-pub(crate) fn connect(host: &str) -> Result<SessionClient> {
+pub(crate) fn with_connection<T: Send + 'static>(
+    host: &str,
+    prepare: impl FnOnce(SessionClient) -> Result<T> + Send + 'static,
+) -> Result<T> {
     let mut child = ssh_command(host)?
         .spawn()
         .context("start the OpenSSH client (ssh.exe)")?;
@@ -143,19 +148,21 @@ pub(crate) fn connect(host: &str) -> Result<SessionClient> {
     let cancel = process.clone();
     let (done, result) = mpsc::sync_channel(1);
     thread::Builder::new()
-        .name("session SSH handshake".into())
+        .name("session SSH startup".into())
         .spawn(move || {
             let connected =
                 SessionClient::from_stream(reader, writer, move || cancel.cancel(), None)
+                    .and_then(prepare)
                     .map_err(|error| detail.diagnose(error));
             let _ = done.send(connected);
         })?;
-    match result.recv_timeout(Duration::from_secs(20)) {
+    match result.recv_timeout(STARTUP_TIMEOUT) {
         Ok(result) => result,
-        Err(error) => {
+        Err(mpsc::RecvTimeoutError::Timeout) => {
             process.cancel();
-            Err(error).context("did not receive the SSH session bridge handshake")
+            bail!("timed out preparing the SSH session")
         }
+        Err(error) => Err(error).context("prepare the SSH session"),
     }
 }
 

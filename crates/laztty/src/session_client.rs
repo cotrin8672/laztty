@@ -27,6 +27,7 @@ pub struct SessionClient {
     reader: Box<dyn Read + Send>,
     writer: Box<dyn Write + Send>,
     lifetime: ConnectionLifetime,
+    window_started: bool,
 }
 
 struct ConnectionLifetime(Arc<Disconnect>);
@@ -82,6 +83,7 @@ impl SessionClient {
                 stopped: AtomicBool::new(false),
                 cancel: Box::new(cancel),
             })),
+            window_started: false,
         };
         match client.request(Request::Hello {
             version: wire::VERSION,
@@ -120,11 +122,18 @@ impl SessionClient {
         Ok(())
     }
 
+    pub fn prepare_window(&mut self) -> Result<()> {
+        self.execute(Request::StartWindow)?;
+        self.window_started = true;
+        Ok(())
+    }
+
     pub fn start(self, wake: impl Fn() + Send + Sync + 'static) -> Result<WindowConnection> {
         let Self {
             reader,
             writer,
             lifetime,
+            window_started,
         } = self;
         let (commands, pending) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
         let window = Arc::new(WindowWorker {
@@ -135,11 +144,11 @@ impl SessionClient {
         let receiving = window.clone();
         thread::Builder::new()
             .name("session window receive".into())
-            .spawn(move || receiving.finish(receiving.read(reader)))?;
+            .spawn(move || receiving.finish(receiving.read(reader, window_started)))?;
         let sending = window.clone();
         thread::Builder::new()
             .name("session window send".into())
-            .spawn(move || sending.finish(sending.write(writer, pending)))?;
+            .spawn(move || sending.finish(sending.write(writer, pending, window_started)))?;
         Ok(WindowConnection {
             commands,
             window,
@@ -172,11 +181,13 @@ struct WindowWorker {
 }
 
 impl WindowWorker {
-    fn read(&self, mut reader: impl Read) -> Result<()> {
-        match wire::read(&mut reader)? {
-            Reply::Ok => (),
-            Reply::Error(message) => bail!("{message}"),
-            _ => bail!("unexpected session window handshake response"),
+    fn read(&self, mut reader: impl Read, window_started: bool) -> Result<()> {
+        if !window_started {
+            match wire::read(&mut reader)? {
+                Reply::Ok => (),
+                Reply::Error(message) => bail!("{message}"),
+                _ => bail!("unexpected session window handshake response"),
+            }
         }
         loop {
             let WindowReply {
@@ -224,8 +235,15 @@ impl WindowWorker {
         }
     }
 
-    fn write(&self, mut writer: impl Write, commands: mpsc::Receiver<Request>) -> Result<()> {
-        wire::write(&mut writer, &Request::StartWindow)?;
+    fn write(
+        &self,
+        mut writer: impl Write,
+        commands: mpsc::Receiver<Request>,
+        window_started: bool,
+    ) -> Result<()> {
+        if !window_started {
+            wire::write(&mut writer, &Request::StartWindow)?;
+        }
         let mut deadline = Instant::now();
         let mut sent_focus_epoch = 0;
         while !self.disconnect.closed() {

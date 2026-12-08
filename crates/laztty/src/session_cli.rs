@@ -34,21 +34,20 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 args.next().is_none(),
                 "usage: laztty session list [--ssh HOST | --ssh-share]"
             );
-            let names = match target.connect(false) {
-                Ok(mut client) => match client.request(Request::List)? {
-                    Reply::Sessions(names) => names,
-                    _ => bail!("unexpected session list response"),
-                },
-                Err(error)
-                    if matches!(target, Target::Local(_))
-                        && error
-                            .downcast_ref::<std::io::Error>()
-                            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
-                {
-                    Vec::new()
-                }
-                Err(error) => return Err(error),
-            };
+            let names =
+                match target.with_connection(false, |mut client| client.request(Request::List)) {
+                    Ok(Reply::Sessions(names)) => names,
+                    Ok(_) => bail!("unexpected session list response"),
+                    Err(error)
+                        if matches!(target, Target::Local(_))
+                            && error
+                                .downcast_ref::<std::io::Error>()
+                                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+                    {
+                        Vec::new()
+                    }
+                    Err(error) => return Err(error),
+                };
             attach_cli(STD_OUTPUT_HANDLE);
             println!("{}", serde_json::to_string(&names)?);
         }
@@ -60,7 +59,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 args.next().is_none(),
                 "usage: laztty session close NAME [--ssh-share]"
             );
-            target.connect(false)?.execute(Request::Close { name })?;
+            target.with_connection(false, move |mut client| {
+                client.execute(Request::Close { name })
+            })?;
         }
         Some(verb @ ("new" | "attach")) => {
             let name = args.next().context("a session name is required")?;
@@ -84,14 +85,20 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             } else {
                 Request::Attach { name }
             };
-            let mut client = target.connect(new)?;
-            client.execute(request)?;
-            if take_size {
-                client.execute(Request::Command {
-                    layout: None,
-                    command: crate::session_wire::Command::TakeSize,
-                })?;
-            }
+            let ssh = matches!(target, Target::Ssh(_));
+            let client = target.with_connection(new, move |mut client| {
+                client.execute(request)?;
+                if take_size {
+                    client.execute(Request::Command {
+                        layout: None,
+                        command: crate::session_wire::Command::TakeSize,
+                    })?;
+                }
+                if ssh {
+                    client.prepare_window()?;
+                }
+                Ok(client)
+            })?;
             gui::run(options, Some(client))?;
         }
         Some(other) => bail!("unknown session command {other:?}\n{HELP}"),
@@ -106,12 +113,16 @@ enum Target {
 }
 
 impl Target {
-    fn connect(&self, start: bool) -> Result<SessionClient> {
+    fn with_connection<T: Send + 'static>(
+        &self,
+        start: bool,
+        prepare: impl FnOnce(SessionClient) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         match self {
-            Self::Local(scope) => SessionClient::connect(*scope, start),
+            Self::Local(scope) => prepare(SessionClient::connect(*scope, start)?),
             Self::Ssh(host) => {
                 ensure!(!start, "start shared sessions on the Windows host");
-                session_bridge::connect(host)
+                session_bridge::with_connection(host, prepare)
             }
         }
     }
