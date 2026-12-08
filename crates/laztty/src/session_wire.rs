@@ -63,6 +63,12 @@ pub enum Request {
         layout: u64,
         scroll: WheelScroll,
     },
+    /// Switch an attached connection to independent window input and view responses.
+    StartWindow,
+    WindowFocus {
+        focused: bool,
+        epoch: u64,
+    },
     Command {
         layout: Option<u64>,
         command: Command,
@@ -84,6 +90,23 @@ pub enum Reply {
     Unchanged,
     Ended,
     Error(String),
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WindowReply {
+    pub view: Reply,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard: Option<ClipboardWrite>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ClipboardWrite {
+    pub epoch: u64,
+    pub text: String,
 }
 
 #[derive(Serialize, Deserialize)]

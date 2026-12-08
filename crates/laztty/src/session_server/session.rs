@@ -1,5 +1,7 @@
 use super::{
-    SessionKey, Wake, input,
+    SessionKey, Wake,
+    clipboard::Clipboard,
+    input,
     launch::{Geometry, SpawnContext},
     view::{Location, View, fallback_index, tab_order},
 };
@@ -7,7 +9,8 @@ use crate::{
     config::Direction,
     session_frame::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, WireFrame},
     session_wire::{
-        Command, Launch, PaneFrame, Reply, ScrollAck, Snapshot, TabSummary, WheelScroll,
+        ClipboardWrite, Command, Launch, PaneFrame, Reply, ScrollAck, Snapshot, TabSummary,
+        WheelScroll,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -23,6 +26,7 @@ pub(super) struct Session {
 struct Live {
     mux: Multiplexer,
     launch: SpawnContext,
+    clipboard: Clipboard,
     geometry: Geometry,
     last: Location,
     views: BTreeMap<u64, View>,
@@ -34,15 +38,18 @@ impl Session {
     pub fn open(wake: Wake, mut launch: Launch) -> Result<Self> {
         let key = wake.key().clone();
         let ssh_host = launch.ssh_host.take();
-        let (launch, argv, cwd, geometry) = SpawnContext::new(wake, launch)?;
-        let (terminal, program) = launch.start(argv, ssh_host, &cwd, geometry)?;
+        let clipboard = Clipboard::default();
+        let (launch, argv, cwd, geometry) = SpawnContext::new(wake, launch, clipboard.clone())?;
+        let (terminal, program, source) = launch.start(argv, ssh_host, &cwd, geometry)?;
         let mux = Multiplexer::new(terminal, geometry.grid, cwd, program);
+        source.bind(mux.active_id());
         let last = Location::current(&mux);
         Ok(Self {
             key,
             live: Mutex::new(Some(Live {
                 mux,
                 launch,
+                clipboard,
                 geometry,
                 last,
                 views: BTreeMap::new(),
@@ -67,6 +74,7 @@ impl Session {
     pub fn detach(&self, id: u64) {
         let mut guard = self.live.lock().unwrap();
         let Some(live) = guard.as_mut() else { return };
+        live.clipboard.detach(id);
         if let Some(view) = live.views.remove(&id) {
             view.input.release(&live.mux, &live.views);
             live.mux
@@ -81,6 +89,25 @@ impl Session {
                 }
             }
         }
+    }
+
+    pub fn focus_window(&self, id: u64, focused: bool, epoch: u64) -> Result<()> {
+        let guard = self.live.lock().unwrap();
+        let live = guard.as_ref().context("session has ended")?;
+        let view = live.views.get(&id).context("attachment has ended")?;
+        live.clipboard
+            .focus(id, view.location.pane, focused.then_some(epoch));
+        Ok(())
+    }
+
+    pub fn take_clipboard(&self, id: u64) -> Option<ClipboardWrite> {
+        self.live.lock().unwrap().as_ref()?.clipboard.take(id)
+    }
+
+    pub fn scroll(&self, id: u64, layout: u64, scroll: WheelScroll) -> Result<()> {
+        let mut guard = self.live.lock().unwrap();
+        let live = guard.as_mut().context("session has ended")?;
+        live.apply_scroll(id, layout, scroll)
     }
 
     pub fn close(&self) {
@@ -301,7 +328,7 @@ impl Live {
         };
         let cwd = self.mux.active_directory();
         let cwd = requested.map(|path| cwd.join(path)).unwrap_or(cwd);
-        let (terminal, program) =
+        let (terminal, program, source) =
             self.launch
                 .start(argv, ssh_host, &cwd, self.geometry.pane(grid))?;
         let previous = self.mux.active_id();
@@ -322,6 +349,7 @@ impl Live {
                 .resize_all(self.geometry.grid, self.geometry.cell_px);
             return Err(error);
         }
+        source.bind(self.mux.active_id());
         self.remember(id);
         self.layout_changed();
         Ok(())
@@ -332,8 +360,9 @@ impl Live {
             return true;
         }
         if !outcome.panes().is_empty() {
-            for view in self.views.values_mut() {
+            for (&id, view) in &mut self.views {
                 view.repair(&mut self.mux, previous_tabs);
+                self.clipboard.select(id, view.location.pane);
             }
             let ids: Vec<_> = self.views.keys().copied().collect();
             for id in ids {
@@ -370,6 +399,7 @@ impl Live {
             view.input.release_buttons(&self.mux);
         }
         self.last = view.location;
+        self.clipboard.select(id, view.location.pane);
         input::align_focus(&self.mux, &mut self.views, id);
         self.changed();
     }

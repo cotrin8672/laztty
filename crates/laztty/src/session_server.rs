@@ -1,3 +1,4 @@
+mod clipboard;
 mod input;
 mod launch;
 mod output_wake;
@@ -5,10 +6,11 @@ mod session;
 #[cfg(test)]
 mod tests;
 mod view;
+mod window;
 
 use crate::{
-    session_pipe,
-    session_wire::{self as wire, Launch, Reply, Request, WheelScroll},
+    session_pipe::{self, Pipe},
+    session_wire::{self as wire, Command, Launch, Reply, Request, WheelScroll},
 };
 use anyhow::{Context, Result, bail, ensure};
 use output_wake::{OutputWake, SessionKey, Wake};
@@ -16,7 +18,6 @@ use session::Session;
 use std::sync as output_sync;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
-    io::{Read, Write},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -87,7 +88,7 @@ impl Server {
         });
     }
 
-    fn serve(&self, pipe: &mut (impl Read + Write)) -> Result<()> {
+    fn serve(&self, pipe: &mut Pipe) -> Result<()> {
         let Request::Hello { version, build } = wire::read(pipe)? else {
             wire::write(pipe, &Reply::Error("session handshake required".into()))?;
             return Ok(());
@@ -108,6 +109,12 @@ impl Server {
         let mut attachment = None;
         loop {
             let request = wire::read(pipe)?;
+            if matches!(request, Request::StartWindow)
+                && let Some(attachment) = &attachment
+            {
+                wire::write(pipe, &Reply::Ok)?;
+                return self.serve_window(pipe, attachment);
+            }
             let reply = self
                 .request(&mut attachment, request)
                 .unwrap_or_else(|error| Reply::Error(format!("{error:#}")));
@@ -118,6 +125,8 @@ impl Server {
     fn request(&self, attachment: &mut Option<Attachment>, request: Request) -> Result<Reply> {
         match request {
             Request::Hello { .. } => bail!("session handshake already completed"),
+            Request::StartWindow => bail!("attach to a session before starting a window"),
+            Request::WindowFocus { .. } => bail!("start a session window before sending focus"),
             Request::List => {
                 let names = self
                     .sessions
@@ -159,13 +168,22 @@ impl Server {
                 let attachment = attachment
                     .as_ref()
                     .context("attach to a session before sending commands")?;
-                let (reply, ended) = attachment.session.command(attachment.id, layout, command)?;
-                if ended {
-                    self.remove(attachment.session.key());
-                }
-                Ok(reply)
+                self.command(attachment, layout, command)
             }
         }
+    }
+
+    fn command(
+        &self,
+        attachment: &Attachment,
+        layout: Option<u64>,
+        command: Command,
+    ) -> Result<Reply> {
+        let (reply, ended) = attachment.session.command(attachment.id, layout, command)?;
+        if ended {
+            self.remove(attachment.session.key());
+        }
+        Ok(reply)
     }
 
     fn get(&self, name: &str) -> Result<Arc<Session>> {

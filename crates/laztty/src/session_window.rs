@@ -14,7 +14,7 @@ use crate::{
     input_state::Blink,
     keyboard::Keyboard,
     options::Options,
-    session_client::{SessionClient, WindowConnection},
+    session_client::{SessionClient, WindowConnection, WindowUpdate},
     session_wire::{Command, Input},
     status_line::{StatusLine, WindowTitle},
 };
@@ -86,6 +86,10 @@ impl AttachedWindow {
                 let _ = notify_proxy.send_event(Wake::Output);
             }
         })?;
+        let focused = window.has_focus();
+        if focused {
+            client.focus(true)?;
+        }
         let (w, h) = window.inner_size().into();
         let dpi = dpi(&window);
         let status = StatusLine::new(
@@ -111,7 +115,7 @@ impl AttachedWindow {
             title: WindowTitle::default(),
             notice: None,
             blink: Blink::default(),
-            focused: false,
+            focused,
             size: (w, h, dpi),
             last_resize: None,
             displayed_layout: None,
@@ -166,6 +170,9 @@ impl AttachedWindow {
     }
 
     fn update_from_server(&mut self) -> Result<bool> {
+        if let Some(text) = self.client.take_clipboard() {
+            crate::clipboard::write_from_terminal(hwnd(&self.window)?, &text);
+        }
         if let Some(text) = self.client.take_copied_output() {
             crate::clipboard::set(hwnd(&self.window)?, &text);
         }
@@ -175,10 +182,11 @@ impl AttachedWindow {
         let Some(snapshot) = self.client.take_update() else {
             return Ok(false);
         };
-        let snapshot = snapshot.context("connection to the session server was lost")?;
-        if snapshot.panes.is_empty() {
+        let WindowUpdate::Snapshot(snapshot) =
+            snapshot.context("connection to the session server was lost")?
+        else {
             return Ok(true);
-        }
+        };
         if self
             .scene
             .as_ref()
@@ -232,6 +240,9 @@ impl AttachedWindow {
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize()?,
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
+                if let Err(error) = self.client.focus(focused) {
+                    self.show_notice(error.to_string());
+                }
                 if !focused {
                     self.cancel_wheel();
                     self.renderer.reset_cursor_animation();

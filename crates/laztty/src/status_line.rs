@@ -500,6 +500,7 @@ mod tests {
                     state: ProgressState::Paused,
                     percent: Some(17),
                 }),
+                ssh_host: None,
             })
             .collect();
         let mut frame = crate::host::compose::tests::frame(100, 2, "");

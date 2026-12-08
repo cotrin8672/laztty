@@ -42,3 +42,60 @@ fn build_digest_matches_the_windows_sha256_provider() {
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
 }
+#[test]
+fn paused_peer_can_still_send_input_and_cancel_blocked_output() {
+    let endpoint = endpoint();
+    let security = endpoint.identity.security().unwrap();
+    let server = endpoint.create(&security, true).unwrap();
+    let client = endpoint.open().unwrap();
+    assert!(connected(&server).unwrap());
+
+    let (finished, output_result) = std::sync::mpsc::channel();
+    let mut writer = server.clone();
+    let output = thread::spawn(move || {
+        let result = writer.write_all(&vec![b'x'; 2 * 1024 * 1024]);
+        let _ = finished.send(result);
+    });
+
+    let (sent, emitted) = std::sync::mpsc::channel();
+    let mut peer = client.clone();
+    let input = thread::spawn(move || {
+        let mut prefix = [0];
+        peer.read_exact(&mut prefix).unwrap();
+        assert_eq!(prefix, [b'x']);
+        sent.send(peer.write_all(b"input")).unwrap();
+    });
+
+    let (seen, read) = std::sync::mpsc::channel();
+    let mut reader = server.clone();
+    let receiving = thread::spawn(move || {
+        let mut bytes = [0; 5];
+        seen.send(reader.read_exact(&mut bytes).map(|()| bytes))
+            .unwrap();
+    });
+
+    let received = read.recv_timeout(Duration::from_secs(5));
+    let still_blocked = matches!(
+        output_result.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    );
+    server.cancel();
+    client.cancel();
+    let written = output_result.recv_timeout(Duration::from_secs(5));
+    output.join().unwrap();
+    input.join().unwrap();
+    receiving.join().unwrap();
+    emitted
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert_eq!(received.unwrap().unwrap(), *b"input");
+    assert!(
+        still_blocked,
+        "the peer must stop reading while a write is in flight"
+    );
+    assert_eq!(
+        written.unwrap().unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+}
