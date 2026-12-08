@@ -164,9 +164,6 @@ default-features = false
 version = "0.12"
 optional = true
 
-[dependencies.lru]
-version = "0.16.1"
-
 [dependencies.num-traits]
 version = "0.2.19"
 
