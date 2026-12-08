@@ -393,10 +393,14 @@ def main():
         print(f"{artifact.name} SHA-256 {sha256(artifact.read_bytes()).hexdigest()}", flush=True)
     print(f"Windows build {sys.getwindowsversion().build}", flush=True)
     session = ["session", "new", f"keyboard-{uuid4().hex}"] if args.named else []
-    command = [str(binary), *session, "--no-config", "--", sys._base_executable, str(Path(__file__).resolve())]
     with tempfile.TemporaryDirectory(prefix="laztty-keyboard-") as temp, private_desktop() as desktop:
         directory = Path(temp)
-        command += ["--console-child", temp]
+        config = directory / "keyboard.ts"
+        config.write_text("import { laztty } from 'laztty';\n"
+                          "laztty.keymap.set('<A-F4>', laztty.action.ToggleMaximizeWindow());\n",
+                          encoding="utf-8")
+        command = [str(binary), *session, "--config-file", str(config), "--", sys._base_executable,
+                   str(Path(__file__).resolve()), "--console-child", temp]
         name, handle = desktop
         with launch(command, name, directory) as proc:
             try:
@@ -414,6 +418,12 @@ def main():
                     kernel.CloseHandle(process)
                 with attached_keyboard(thread):
                     verify(directory, hwnd)
+                    maximized = signature(user, "IsZoomed", w.BOOL, w.HWND)
+                    is_window = signature(user, "IsWindow", w.BOOL, w.HWND)
+                    before = maximized(hwnd)
+                    post(hwnd, 0x0104, 0x73, 0x203E0001)  # WM_SYSKEYDOWN, Alt+F4
+                    wait_until(lambda: is_window(hwnd) and maximized(hwnd) != before, 5,
+                               "Alt+F4 executes its configured action")
             finally:
                 (directory / "finish").touch()
 

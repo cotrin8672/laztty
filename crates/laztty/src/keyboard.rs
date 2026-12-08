@@ -64,7 +64,7 @@ enum Pending {
     Release(WinitPhysicalKey, KeyModifiers),
     Text(String, usize, bool),
     ImeCommit(Option<PaneId>, String),
-    AltF4(Modifiers, usize, bool),
+    AltF4(Modifiers, bool),
 }
 
 /// Winit can publish a textless key before its translated CHAR and omits
@@ -90,7 +90,7 @@ pub(crate) enum KeyboardEvent {
     Release(HeldKey, KeyModifiers),
     Text(String, usize, bool),
     ImeCommit(Option<PaneId>, String),
-    AltF4(Modifiers, usize, bool),
+    AltF4(Modifiers, bool),
 }
 
 pub(crate) struct Keyboard {
@@ -140,7 +140,6 @@ impl Keyboard {
                 if message == WM_SYSKEYDOWN && vk == VK_F4 {
                     self.pending.push_back(Pending::AltF4(
                         Modifiers { alt: true, ..mods },
-                        repeats,
                         lp & (1 << 30) != 0,
                     ));
                     return;
@@ -321,8 +320,8 @@ impl Keyboard {
                 Pending::ImeCommit(pane, text) => {
                     return Some(KeyboardEvent::ImeCommit(pane, text));
                 }
-                Pending::AltF4(mods, repeats, repeat) => {
-                    return Some(KeyboardEvent::AltF4(mods, repeats, repeat));
+                Pending::AltF4(mods, repeat) => {
+                    return Some(KeyboardEvent::AltF4(mods, repeat));
                 }
             }
         }

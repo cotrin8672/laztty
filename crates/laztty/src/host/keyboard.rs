@@ -134,8 +134,9 @@ impl Host {
                     }
                 }
                 KeyboardEvent::ImeCommit(_, text) => self.commit_text(&text, 1)?,
-                KeyboardEvent::AltF4(mods, repeats, repeat) => {
-                    match self.key_action(VK_F4, mods, repeats, repeat)? {
+                KeyboardEvent::AltF4(mods, repeat) => {
+                    // A native window shortcut also applies over terminal modal UI.
+                    match self.configured_key(VK_F4, mods, repeat)? {
                         KeyRoute::Forward => self.exit = true,
                         KeyRoute::Interrupt => self.interrupt()?,
                         KeyRoute::Consumed => (),
@@ -370,6 +371,10 @@ impl Host {
             self.invalidate();
             return Ok(KeyRoute::Consumed);
         }
+        self.configured_key(vk, mods, repeat)
+    }
+
+    fn configured_key(&mut self, vk: u16, mods: Modifiers, repeat: bool) -> Result<KeyRoute> {
         let shortcut = self.shortcuts.borrow_mut().resolve(vk, mods, repeat, false);
         match shortcut {
             Shortcut::Action(Action::CopyOrInterrupt) => {

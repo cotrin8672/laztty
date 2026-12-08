@@ -11,6 +11,7 @@ use laztty_core::{KeyAction, KeyModifiers, Modifiers, PhysicalKeyEvent};
 use std::time::Instant;
 use windows_sys::Win32::{
     Foundation::{LPARAM, WPARAM},
+    UI::Input::KeyboardAndMouse::VK_F4,
     UI::WindowsAndMessaging::{
         IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW, PostMessageW, WM_CLOSE,
     },
@@ -81,8 +82,11 @@ impl AttachedWindow {
                         self.blink.on_input(Instant::now());
                     }
                 }
-                KeyboardEvent::AltF4(..) => {
+                KeyboardEvent::AltF4(mods, repeat) => {
                     self.send_standalone_text(&mut text, commit);
+                    if self.handle_shortcut(VK_F4, mods, repeat)? {
+                        continue;
+                    }
                     let handle = hwnd(&self.window)?;
                     ensure!(
                         (unsafe { PostMessageW(handle, WM_CLOSE, 0, 0) }) != 0,
@@ -116,11 +120,8 @@ impl AttachedWindow {
             held.retarget(&mut physical)
         } else {
             self.keys.suppress_character(&key);
-            match self.shortcut.resolve(key.vk, key.mods, key.repeat(), false) {
-                Shortcut::Action(action) => return self.perform(action),
-                Shortcut::Leader(_) | Shortcut::Consumed => return Ok(()),
-                Shortcut::Pass if key.repeat() => return Ok(()),
-                Shortcut::Pass => (),
+            if self.handle_shortcut(key.vk, key.mods, key.repeat())? || key.repeat() {
+                return Ok(());
             }
             let Some(pane) = self.active_pane() else {
                 return Ok(());
@@ -146,6 +147,15 @@ impl AttachedWindow {
             self.note_key_input();
         }
         Ok(())
+    }
+
+    fn handle_shortcut(&mut self, vk: u16, mods: Modifiers, repeat: bool) -> Result<bool> {
+        match self.shortcut.resolve(vk, mods, repeat, false) {
+            Shortcut::Action(action) => self.perform(action)?,
+            Shortcut::Leader(_) | Shortcut::Consumed => (),
+            Shortcut::Pass => return Ok(false),
+        }
+        Ok(true)
     }
 
     fn note_key_input(&mut self) {
