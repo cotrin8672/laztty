@@ -10,6 +10,7 @@ use windows::{
 use std::cell::RefCell;
 
 mod bounds;
+mod emoji;
 use bounds::RasterBounds;
 
 const MONO_FALLBACKS: &str = "Cascadia Mono, Consolas, Courier New, ui-monospace";
@@ -61,6 +62,7 @@ impl RuneFont {
                 |family| format!("{family}, {MONO_FALLBACKS}"),
             );
         let symbols = with_nerd_families(&mono);
+        emoji::register();
         let mut text = TextSystem::new(&[], (&symbols, &mono));
         // Measure the face Rune actually resolves, at scale 1 because the
         // terminal already supplies its geometry in physical pixels.
@@ -93,6 +95,24 @@ impl RuneFont {
         let height = line_height.ceil().max(1.0) as f32;
 
         let regular = regular.lh(height).tracking(width - advance);
+        // Round the descender and bottom half of the leading within the
+        // integer cell. A regular line layout rounds its baseline separately.
+        let baseline = height - (metrics.descent + metrics.leading).ceil();
+        let shaped = text.layout_rich_with(
+            "M",
+            &[],
+            regular,
+            1.,
+            None,
+            RichLayoutOptions::default().byte_order(true),
+        );
+        let shaped_baseline = shaped
+            .lines()
+            .next()
+            .map_or(baseline, |line| line.metrics().baseline);
+        // Rune distributes line-height changes above and below the baseline.
+        // Keep top-aligned ink inside the cell when the adjustment is upward.
+        let regular = regular.lh(height + 2. * (baseline - shaped_baseline).max(0.));
         let fixed_pitch = lend(&mut text, || {
             [(false, false), (false, true), (true, false), (true, true)].map(|(bold, italic)| {
                 let style = styled(regular, bold, italic);
@@ -138,6 +158,10 @@ impl RuneFont {
 
     pub(crate) fn style(&self, bold: bool, italic: bool) -> TextStyle {
         styled(self.regular, bold && !self.synthetic_bold, italic)
+    }
+
+    pub(crate) fn cell_style(&self, text: &str, bold: bool, italic: bool) -> TextStyle {
+        emoji::flag_style(text, self.style(bold, italic))
     }
 
     pub(crate) fn ligature_style(&self, bold: bool, italic: bool) -> TextStyle {
@@ -347,13 +371,21 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the Windows UDEV Gothic 35NFLG audit font"]
-    fn udev_retains_migrated_cell_metrics_at_both_dpis() -> Result<()> {
-        let family = "UDEV Gothic 35NFLG";
-        for (dpi, expected) in [(96, (9, 18)), (144, (13, 26))] {
+    #[ignore = "requires the UDEV Gothic 35NFLG and MS Gothic audit fonts"]
+    fn terminal_baselines_keep_cell_metrics_and_top_edges() -> Result<()> {
+        for (family, dpi, expected, baseline) in [
+            ("UDEV Gothic 35NFLG", 96, (9, 18), 15.),
+            ("UDEV Gothic 35NFLG", 144, (13, 26), 21.),
+            ("MS Gothic", 96, (7, 15), 13.),
+        ] {
             let font = RuneFont::new(dpi, Some(family), 11.0, true)?;
             let mut text = TextSystem::new(&[], (&font.mono, &font.mono));
             let layout = text.layout_rich("M", &[], font.style(false, false), 1.0, None);
+            assert_eq!(
+                layout.lines().next().unwrap().metrics().baseline,
+                baseline,
+                "{family} at {dpi} DPI"
+            );
             assert_eq!(
                 resolved_family_of(&TextLayout::Single(layout)).as_deref(),
                 Some(family)
