@@ -9,7 +9,7 @@ import re
 
 GOAL = 80
 # Hundredths of a percent. Raise a floor after validating the new baseline in CI.
-FLOORS = {"core": 8000, "host": 3440, "workspace": None}
+FLOORS = {"core": 8000, "host": 3440, "workspace": 5080}
 
 
 def line_counts(report, scope):
@@ -42,13 +42,12 @@ def main():
     goal_status = "met" if covered * 100 >= total * GOAL else "below target"
     message = (f"{args.scope}: {covered}/{total} lines covered ({100 * covered / total:.2f}%). "
                f"Target {GOAL}% ({goal_status}).")
-    if floor is not None:
-        message += f" Required minimum: {floor / 100:.2f}%."
+    message += f" Required minimum: {floor / 100:.2f}%."
     print(message)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(summary).open("a", encoding="utf-8") as stream:
             stream.write(message + "\n\n")
-    if floor is not None and covered * 10000 < total * floor:
+    if covered * 10000 < total * floor:
         raise SystemExit(1)
 
 
