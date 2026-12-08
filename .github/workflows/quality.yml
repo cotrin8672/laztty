@@ -153,13 +153,25 @@ jobs:
           retention-days: 14
 
   geometry:
-    name: Windows geometry mutations (${{ matrix.scope }})
+    name: Windows geometry mutations (${{ matrix.label }})
     if: needs.source.outputs.check == 'all' || needs.source.outputs.check == 'geometry'
     needs: source
     strategy:
       fail-fast: false
       matrix:
-        scope: [webview, grid]
+        include:
+          - label: webview-1
+            scope: webview
+            shard: '0/2'
+            cache_writer: true
+          - label: webview-2
+            scope: webview
+            shard: '1/2'
+            cache_writer: false
+          - label: grid
+            scope: grid
+            shard: ''
+            cache_writer: false
     runs-on: windows-latest
     timeout-minutes: 35
     env:
@@ -172,27 +184,30 @@ jobs:
       - uses: ./.github/actions/windows-build
         with:
           cargo-cache-key: windows-geometry-mutation-v1
-          save-cargo-cache: ${{ matrix.scope == 'webview' && 'true' || 'false' }}
-          save-downloads: ${{ matrix.scope == 'webview' && 'true' || 'false' }}
+          save-cargo-cache: ${{ matrix.cache_writer && 'true' || 'false' }}
+          save-downloads: ${{ matrix.cache_writer && 'true' || 'false' }}
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
-      - name: Run the host baseline and mutate ${{ matrix.scope }} calculations
+      - name: Run the host baseline and mutate ${{ matrix.label }} calculations
         shell: pwsh
+        env:
+          MUTATION_SCOPE: ${{ matrix.scope }}
+          MUTATION_SHARD: ${{ matrix.shard }}
         run: |
           $env:CARGO_INCREMENTAL = '1'
-          python tools/check_quality_mutants.py ${{ matrix.scope }} --in-place
+          python tools/check_quality_mutants.py $env:MUTATION_SCOPE --in-place "--shard=$env:MUTATION_SHARD"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: host-geometry-mutations-${{ matrix.scope }}-${{ needs.source.outputs.sha }}
+          name: host-geometry-mutations-${{ matrix.label }}-${{ needs.source.outputs.sha }}
           path: target/quality/geometry-mutation/
           if-no-files-found: warn
           retention-days: 14
 
   mutation-check:
-    name: Require both mutation jobs
+    name: Require all mutation jobs
     if: ${{ always() && needs.source.outputs.check != 'reused' && (github.event_name != 'workflow_dispatch' || !inputs.check || inputs.check == 'all') }}
     needs: [source, mutation, geometry]
     runs-on: ubuntu-latest
