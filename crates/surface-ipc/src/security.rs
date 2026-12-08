@@ -13,8 +13,8 @@ use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::{
-        Authorization::*, Cryptography::*, GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-        TOKEN_USER, TokenUser,
+        Authorization::*, GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+        TokenUser,
     },
     Storage::FileSystem::CreateDirectoryW,
     System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -34,15 +34,7 @@ pub(super) fn anchor_ticket() -> Result<String> {
 
 pub(super) fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     let mut random = [0u8; N];
-    let status = unsafe {
-        BCryptGenRandom(
-            ptr::null_mut(),
-            random.as_mut_ptr(),
-            random.len() as u32,
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
-    };
-    ensure!(status >= 0, "system random generator failed ({status:#x})");
+    getrandom::fill(&mut random).context("fill random bytes from the system")?;
     Ok(random)
 }
 

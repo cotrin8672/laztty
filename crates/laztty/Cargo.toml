@@ -23,6 +23,7 @@ rayon = "1"
 rquickjs = { version = "0.15", features = ["loader"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 swc_common = "28"
 swc_ts_fast_strip = "61"
 notify = { version = "9.0.0", default-features = false }
@@ -53,7 +54,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Console",
     "Win32_Security",
     "Win32_Security_Authorization",
-    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_JobObjects",

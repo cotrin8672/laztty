@@ -1,9 +1,6 @@
-use anyhow::{Context, Result, ensure};
-use std::{fs::File, io::Read, ptr, sync::OnceLock};
-use windows_sys::Win32::Security::Cryptography::{
-    BCRYPT_HASH_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCryptCreateHash, BCryptDestroyHash,
-    BCryptFinishHash, BCryptHashData,
-};
+use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
+use std::{fs::File, io::Read, sync::OnceLock};
 
 static BUILD_ID: OnceLock<String> = OnceLock::new();
 
@@ -19,39 +16,18 @@ pub(crate) fn build_id() -> Result<String> {
 }
 
 pub(super) fn sha256(mut source: impl Read) -> Result<String> {
-    let mut handle = ptr::null_mut();
-    let status = unsafe {
-        BCryptCreateHash(
-            BCRYPT_SHA256_ALG_HANDLE,
-            &mut handle,
-            ptr::null_mut(),
-            0,
-            ptr::null(),
-            0,
-            0,
-        )
-    };
-    ensure!(status >= 0, "create SHA-256 hash ({status:#x})");
-    let hash = Hash(handle);
+    let mut hash = Sha256::new();
     let mut buffer = [0; 64 * 1024];
     loop {
         let count = source.read(&mut buffer)?;
         if count == 0 {
             break;
         }
-        let status = unsafe { BCryptHashData(hash.0, buffer.as_ptr(), count as u32, 0) };
-        ensure!(status >= 0, "update SHA-256 hash ({status:#x})");
+        hash.update(&buffer[..count]);
     }
-    let mut digest = [0; 32];
-    let status = unsafe { BCryptFinishHash(hash.0, digest.as_mut_ptr(), digest.len() as u32, 0) };
-    ensure!(status >= 0, "finish SHA-256 hash ({status:#x})");
-    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
-}
-
-struct Hash(BCRYPT_HASH_HANDLE);
-
-impl Drop for Hash {
-    fn drop(&mut self) {
-        unsafe { BCryptDestroyHash(self.0) };
-    }
+    Ok(hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
