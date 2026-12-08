@@ -1,0 +1,308 @@
+name: Rust quality
+on:
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/quality.yml
+      - deny.toml
+      - tools/check_quality_mutants.py
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - .github/workflows/quality.yml
+      - '**/Cargo.lock'
+      - '**/Cargo.toml'
+      - deny.toml
+      - crates/terminal-core/src/fractional_scroll.rs
+      - crates/laztty/src/host/pointer.rs
+      - crates/laztty/src/host/webview.rs
+      - crates/laztty/src/host/wheel.rs
+      - crates/terminal-render/src/geometry.rs
+      - tools/check_quality_mutants.py
+  schedule:
+    - cron: '17 2 * * 2'
+  workflow_dispatch:
+    inputs:
+      check:
+        description: Check to run
+        type: choice
+        default: all
+        options: [all, mutation, geometry, coverage, host-coverage, dependencies, miri, timings]
+  workflow_call:
+    inputs:
+      check:
+        description: Check to run
+        type: string
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.ref }}-${{ github.event_name }}-${{ inputs.check || 'all' }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  source:
+    name: Resolve source commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      pr_mutation: ${{ steps.commit.outputs.pr_mutation }}
+      pr_geometry: ${{ steps.commit.outputs.pr_geometry }}
+      pr_dependencies: ${{ steps.commit.outputs.pr_dependencies }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == 'schedule' ]]; then
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev" --jq '.object.sha')
+          fi
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+          printf 'Source commit `%s`\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$GITHUB_EVENT_NAME" == 'pull_request' ]]; then
+            paths=$(git diff --name-only "$sha^1" "$sha")
+            config='^\.github/workflows/quality\.yml$'
+            mutants="${config}|^tools/check_quality_mutants\.py$"
+            if grep -Eq "${mutants}|^crates/terminal-core/src/fractional_scroll\.rs$" <<< "$paths"; then
+              echo 'pr_mutation=true' >> "$GITHUB_OUTPUT"
+            fi
+            if grep -Eq "${mutants}|^crates/laztty/src/host/(pointer|webview|wheel)\.rs$|^crates/terminal-render/src/geometry\.rs$" <<< "$paths"; then
+              echo 'pr_geometry=true' >> "$GITHUB_OUTPUT"
+            fi
+            if grep -Eq "${config}|^deny\.toml$|(^|/)Cargo\.(lock|toml)$" <<< "$paths"; then
+              echo 'pr_dependencies=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+  mutation:
+    name: Fractional scroll mutations
+    if: |
+      (github.event_name != 'pull_request' || needs.source.outputs.pr_mutation == 'true') &&
+      (github.event_name != 'workflow_dispatch' || inputs.check == 'all' || inputs.check == 'mutation')
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      MUTATION_MODE: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && 'sample' || 'full' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      - name: Run mutations against the fractional scroll tests
+        run: |
+          export RUSTUP_TOOLCHAIN=stable
+          export GHOSTTY_VT_RS_SYS_CACHE_DIR="$RUNNER_TEMP/ghostty-vt"
+          python tools/check_quality_mutants.py scroll --mode "$MUTATION_MODE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: fractional-scroll-mutations-${{ needs.source.outputs.sha }}
+          path: target/quality/scroll-mutation/
+          if-no-files-found: warn
+          retention-days: 14
+
+  geometry:
+    name: Windows host geometry mutations
+    if: |
+      (github.event_name != 'pull_request' || needs.source.outputs.pr_geometry == 'true') &&
+      (github.event_name != 'workflow_dispatch' || inputs.check == 'all' || inputs.check == 'geometry')
+    needs: source
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      MUTATION_MODE: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && 'sample' || 'full' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      - name: Run the host baseline and mutate viewport and clip calculations
+        shell: pwsh
+        run: |
+          python tools/check_quality_mutants.py geometry --mode $env:MUTATION_MODE --in-place
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: host-geometry-mutations-${{ needs.source.outputs.sha }}
+          path: target/quality/geometry-mutation/
+          if-no-files-found: warn
+          retention-days: 14
+
+  coverage:
+    name: Core and session coverage
+    if: |
+      github.event_name != 'pull_request' &&
+      (github.event_name != 'workflow_dispatch' || inputs.check == 'all' || inputs.check == 'coverage')
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - run: rustup component add --toolchain stable llvm-tools-preview
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: cargo-llvm-cov@0.9.4
+          fallback: none
+      - name: Generate Rust coverage reports
+        run: |
+          scope=(--locked --package laztty-core --package laztty-session)
+          cargo +stable llvm-cov "${scope[@]}" --lib --html --output-dir target/quality/coverage
+          cargo +stable llvm-cov report "${scope[@]}" --json --summary-only \
+            --output-path target/quality/coverage/summary.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-coverage-${{ needs.source.outputs.sha }}
+          path: target/quality/coverage/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Replay the shared fixtures with pyte
+        run: |
+          python -m venv "$RUNNER_TEMP/vt-reference"
+          python="$RUNNER_TEMP/vt-reference/bin/python"
+          "$python" -m pip install 'pyte==0.8.2' 'wcwidth==0.2.13'
+          "$python" tools/check_vt_reference.py
+
+  host-coverage:
+    name: Windows host coverage
+    if: github.event_name == 'workflow_dispatch' && (inputs.check == 'all' || inputs.check == 'host-coverage')
+    needs: source
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build
+      - run: rustup component add --toolchain stable llvm-tools-preview
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: cargo-llvm-cov@0.9.4
+          fallback: none
+      - name: Generate Windows host coverage reports
+        shell: pwsh
+        run: |
+          cargo +stable llvm-cov --locked -p laztty --bin laztty --html --output-dir target/quality/host-coverage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable llvm-cov report --locked -p laztty --json --summary-only `
+            --output-path target/quality/host-coverage/summary.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-host-coverage-${{ needs.source.outputs.sha }}
+          path: target/quality/host-coverage/
+          if-no-files-found: error
+          retention-days: 14
+
+  dependencies:
+    name: Windows Cargo dependency policy
+    if: |
+      (github.event_name != 'pull_request' || needs.source.outputs.pr_dependencies == 'true') &&
+      (github.event_name != 'workflow_dispatch' || inputs.check == 'all' || inputs.check == 'dependencies')
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: cargo-deny@0.22.3
+          fallback: none
+      - name: Check advisories, licenses, and sources
+        run: |
+          mkdir -p target/quality
+          cargo +stable metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc \
+            > target/quality/windows-dependencies.json
+          cargo +stable deny --locked --manifest-path crates/laztty/Cargo.toml check \
+            --metadata-path target/quality/windows-dependencies.json advisories licenses sources \
+            2>&1 | tee target/quality/dependencies.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: dependency-policy-${{ needs.source.outputs.sha }}
+          path: target/quality/dependencies.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  miri:
+    name: Miri APC callback
+    if: |
+      github.event_name != 'pull_request' &&
+      (github.event_name != 'workflow_dispatch' || inputs.check == 'all' || inputs.check == 'miri')
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      MIRI_TOOLCHAIN: nightly-2026-08-10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install "$MIRI_TOOLCHAIN" --profile minimal --component miri --component rust-src
+      - name: Interpret the Rust APC callback using its in-process test
+        run: |
+          cargo +"$MIRI_TOOLCHAIN" miri test --locked -p laztty-core --lib \
+            ghostty::native::tests::invalid_or_null_callback_content_cannot_record_a_command -- --exact \
+            2>&1 | tee "$RUNNER_TEMP/miri.log"
+          grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/miri.log"
+
+  timings:
+    name: Ubuntu core test timings
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.check == 'all' || inputs.check == 'timings'))
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Time initial and warm core tests
+        run: |
+          mkdir -p target/quality
+          python -u tools/bench_rust_tests.py --toolchain 1.100.1 --test-threads 8 \
+            2>&1 | tee target/quality/core-test-timings.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ubuntu-core-test-timings-${{ needs.source.outputs.sha }}
+          path: target/quality/core-test-timings.log
+          if-no-files-found: warn
+          retention-days: 14

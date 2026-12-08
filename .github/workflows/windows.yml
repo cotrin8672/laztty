@@ -5,16 +5,31 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Checks to run on the selected ref
+        type: choice
+        default: windows
+        options: [windows, quality, runtime]
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.workflow }}-${{ github.ref }}
+  group: windows-${{ github.workflow }}-${{ github.ref }}-${{ inputs.suite || 'windows' }}
   cancel-in-progress: true
 
 jobs:
+  quality:
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'quality'
+    uses: ./.github/workflows/quality.yml
+
+  runtime:
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'runtime'
+    uses: ./.github/workflows/runtime-quality.yml
+
   debug:
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'windows'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
@@ -54,6 +69,7 @@ jobs:
           }
 
   distribution:
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'windows'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
@@ -90,7 +106,7 @@ jobs:
           if-no-files-found: error
 
   check:
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows') }}
     needs: [debug, distribution]
     runs-on: ubuntu-latest
     steps:
