@@ -198,6 +198,58 @@ fn save(path: &Path, width: u32, height: u32, pixels: &[u8]) -> TestResult {
 
 #[test]
 #[ignore = "actual DX12 GPU readback; requires installed UDEV Gothic 35NFLG"]
+fn terminal_blocks_and_double_rules_reach_cell_edges() -> TestResult {
+    let mut gpu = Offscreen::new()?;
+    let cells = ["▐", "▛", "▎", "═", "═", "▐", "▗", "▎", " ", " "].map(cell);
+    let pixels = gpu.render(&cells, 5, GridCursors::default())?;
+    assert_eq!(pixels.len(), 45 * 36 * 4);
+    let (foreground, background) = ([FG.r, FG.g, FG.b, 255], [BG.r, BG.g, BG.b, 255]);
+    for (index, rgba) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        let (column, y) = (index % 45, index / 45);
+        let x = column % 9;
+        let painted = match column / 9 {
+            0 => x >= 5,
+            1 if y < 18 => y < 9 || x < 5,
+            1 => y >= 27 && x >= 5,
+            2 => x < 2,
+            _ => y == 7 || y == 9,
+        };
+        let expected = if painted { foreground } else { background };
+        assert_eq!(*rgba, expected, "cell graphic pixel at ({column}, {y})");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "actual DX12 GPU readback; requires installed UDEV Gothic 35NFLG"]
+fn regional_flag_uses_color_and_does_not_move_the_following_cell() -> TestResult {
+    let mut gpu = Offscreen::new()?;
+    let mut cells = [cell("🇯🇵"), cell(""), cell("X")];
+    cells[0].wide = true;
+    cells[1].wide_spacer = true;
+    let with_flag = gpu.render(&cells, 3, GridCursors::default())?;
+    cells[0].text = "　".into();
+    let blank = gpu.render(&cells, 3, GridCursors::default())?;
+
+    let mut red_pixels = 0;
+    const ROW_BYTES: usize = 27 * 4;
+    let (actual_rows, _) = with_flag.as_chunks::<ROW_BYTES>();
+    let (background_rows, _) = blank.as_chunks::<ROW_BYTES>();
+    for (actual, background) in actual_rows.iter().zip(background_rows) {
+        red_pixels += actual[..18 * 4]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[0] > 140 && pixel[0] > pixel[1].saturating_add(70))
+            .count();
+        assert_eq!(&actual[18 * 4..], &background[18 * 4..]);
+    }
+    assert!(red_pixels >= 4, "the Japanese flag needs its red disc");
+    Ok(())
+}
+
+#[test]
+#[ignore = "actual DX12 GPU readback; requires installed UDEV Gothic 35NFLG"]
 fn contextual_operators_gpu_pixels_and_boundaries() -> TestResult {
     let mut gpu = Offscreen::new()?;
     let destination =

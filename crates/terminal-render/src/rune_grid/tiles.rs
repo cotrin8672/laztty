@@ -55,10 +55,9 @@ pub(super) fn append(
             } else {
                 tint.dim_fill(original)
             };
-            let (scale, impression, exponent) = match tile.fit.raster {
-                CellRaster::Glyph { .. } => (None, None, runtime.text.coverage_exponent(original)),
-                // Use the outline mask's coverage for fitted hairlines.
-                CellRaster::FittedOutline { scale, impression } => (Some(scale), impression, 1.),
+            let (scale, impression) = match tile.fit.raster {
+                CellRaster::Glyph { .. } => (None, None),
+                CellRaster::FittedOutline { scale, impression } => (Some(scale), impression),
             };
             let emit = |text: &mut TextSystem, at: [f32; 2], quads: &mut Vec<GlyphQuad>| {
                 quads.clear();
@@ -82,7 +81,7 @@ pub(super) fn append(
                     quads
                         .iter()
                         .filter(|q| q.color == 0)
-                        .map(|q| mask(q, clip, fill, exponent)),
+                        .map(|q| mask(q, clip, fill)),
                 );
                 runtime.text.set_glyph_effect(None);
             }
@@ -90,7 +89,7 @@ pub(super) fn append(
             emit(&mut runtime.text, origin, quads);
             for q in quads.iter() {
                 if q.color == 0 {
-                    output.push(mask(q, clip, fill, exponent));
+                    output.push(mask(q, clip, fill));
                 } else if let Some(source) = runtime.text.color_glyph_opt(q.color).cloned() {
                     let source = if active {
                         source
@@ -124,21 +123,21 @@ pub(super) fn append(
                     quads
                         .iter()
                         .filter(|q| q.color == 0)
-                        .map(|q| mask(q, clip, fill, exponent)),
+                        .map(|q| mask(q, clip, fill)),
                 );
             }
         }
     }
 }
 
-pub(super) fn mask(q: &GlyphQuad, clip: [f32; 4], fill: [f32; 4], exponent: f32) -> Instance {
+pub(super) fn mask(q: &GlyphQuad, clip: [f32; 4], fill: [f32; 4]) -> Instance {
     let [u, v] = q.atlas_uv();
     Instance {
         rect: q.rect,
         clip,
         fill,
         radii: [f32::from(u8::from(q.lcd)), 0., 0., 0.],
-        params: [0., Kind::Glyph.as_f32(), q.atlas_page() as f32, exponent],
+        params: [0., Kind::Glyph.as_f32(), q.atlas_page() as f32, 1.],
         uv: [u, v, 0., 0.],
         ..Instance::zeroed()
     }

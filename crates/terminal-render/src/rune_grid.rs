@@ -1,7 +1,7 @@
 //! Retained Rune cell rows, drawn into the host's existing composition passes.
 use crate::{GridPlacement, PaneFocus, rune_font::RuneFont};
 use laztty_core::{Cell, CommandResultMark, Cursor, Rgb};
-use rune::render::{Instance, Renderer};
+use rune::render::{Instance, KIND_GLYPH, Renderer};
 use rune::{Cx, El, Env, Runtime, grid};
 use std::{ops::Range, rc::Rc};
 use windows::{Win32::Foundation::E_INVALIDARG, core::Result};
@@ -168,6 +168,13 @@ impl RuneGrid {
         }
         self.runtime.frame(0.);
         let rt = &mut self.runtime;
+        // Use Rune's glyph mask coverage directly when compositing terminal text.
+        // Its default Chromium correction lightens the edges of light text.
+        for item in &mut rt.instances {
+            if item.params[1] == KIND_GLYPH {
+                item.params[3] = 1.;
+            }
+        }
         let has_tiles = rt
             .state
             .narrow

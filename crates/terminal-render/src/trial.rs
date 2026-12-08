@@ -39,24 +39,11 @@ impl Drop for HiddenWindow {
 
 #[test]
 #[ignore = "offscreen GPU readback; requires the installed UDEV audit font"]
-fn adjacent_font_slashes_keep_native_margins() -> Result<()> {
-    let window = HiddenWindow::new(w!("font slash regression"))?;
+fn powerline_diagonals_reach_cell_edges_without_leaking() -> Result<()> {
+    let window = HiddenWindow::new(w!("Powerline diagonal regression"))?;
     assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
-    let cases: [(u32, &[u8], &[u8], f64); 2] = [
-        (
-            96,
-            include_bytes!("../tests/fixtures/e0b9-96-false.alpha"),
-            include_bytes!("../tests/fixtures/e0b9-96-true.alpha"),
-            4.,
-        ),
-        (
-            144,
-            include_bytes!("../tests/fixtures/e0b9-144-false.alpha"),
-            include_bytes!("../tests/fixtures/e0b9-144-true.alpha"),
-            6.,
-        ),
-    ];
-    for (dpi, regular, bold, limit) in cases {
+    let background = [0, 0, 0, 255];
+    for dpi in [96, 144] {
         let mut renderer = unsafe {
             Renderer::new(
                 window.0.0 as isize,
@@ -68,7 +55,6 @@ fn adjacent_font_slashes_keep_native_margins() -> Result<()> {
         };
         renderer.set_synthetic_bold(true);
         let (cw, ch) = renderer.cell_size();
-        assert_eq!(regular.len(), (cw * ch) as usize);
         let width = 5 * cw;
         renderer.resize(width, ch, dpi)?;
         let mut frame = fixture();
@@ -83,13 +69,19 @@ fn adjacent_font_slashes_keep_native_margins() -> Result<()> {
             cell.text = "\u{e0b9}".into();
         }
         frame.cells[3].text = "A".into();
-        for (weight, reference) in [(false, regular), (true, bold)] {
+        let mut regular = Vec::new();
+        for bold in [false, true] {
             for cell in &mut frame.cells {
-                cell.bold = weight;
+                cell.bold = bold;
             }
             renderer.draw_cells(&frame)?;
             let pixels = crate::audit::read_pixels(&renderer)?;
-            let mut sum = 0_u64;
+            for y in [0, ch - 1] {
+                assert!(
+                    (0..cw).any(|x| pixels[(y * width + x) as usize] != background),
+                    "diagonal stopped short of the cell edge at row {y}"
+                );
+            }
             for y in 0..ch {
                 for x in 0..cw {
                     let first = pixels[(y * width + x) as usize];
@@ -97,26 +89,21 @@ fn adjacent_font_slashes_keep_native_margins() -> Result<()> {
                         assert_eq!(
                             first,
                             pixels[(y * width + col * cw + x) as usize],
-                            "adjacent font slash changed column"
+                            "adjacent diagonals have different shapes"
                         );
                     }
-                    sum += u64::from(first[0].abs_diff(reference[(y * cw + x) as usize]));
-                    if y == 0 || y == ch - 1 {
-                        assert_eq!(first, [0, 0, 0, 255], "font slash touched row edge");
+                    if bold {
+                        assert_eq!(first, regular[(y * cw + x) as usize]);
+                    } else {
+                        regular.push(first);
                     }
                     assert_eq!(
                         pixels[(y * width + 4 * cw + x) as usize],
-                        [0, 0, 0, 255],
-                        "font slash leaked into blank cell"
+                        background,
+                        "diagonal leaked into blank cell"
                     );
                 }
             }
-            let mae = sum as f64 / f64::from(cw * ch);
-            println!("E0B9 dpi={dpi} bold={weight} native reference MAE={mae:.3}/255");
-            assert!(
-                mae < limit,
-                "font slash lost native shape or margins: {mae}"
-            );
         }
         assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
     }
