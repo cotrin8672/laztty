@@ -1,5 +1,5 @@
 use super::*;
-use crate::session_wire::Input;
+use crate::session_wire::{Input, UserVarEvent};
 use std::net::{Shutdown, TcpListener, TcpStream};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -71,6 +71,13 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
                 command: Command::Input { pane: 7, input: Input::Text(text) },
             } if text == expected));
         }
+        assert!(matches!(
+            wire::read(&mut server).unwrap(),
+            Request::PaneCommand {
+                pane_id: 7,
+                command: Command::NewTab
+            }
+        ));
         wire::write(
             &mut server,
             &WindowReply {
@@ -99,6 +106,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
         Some("test"),
     )
     .unwrap();
+    assert!(client.watch_view(123).unwrap().is_none());
     client
         .execute(Request::Attach {
             name: "test".into(),
@@ -121,6 +129,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
             })
             .unwrap();
     }
+    window.send_from_pane(7, Command::NewTab).unwrap();
     sent.recv_timeout(TIMEOUT).unwrap();
     next.recv_timeout(TIMEOUT).unwrap();
     assert_eq!(window.take_clipboard().as_deref(), Some("osc52"));
@@ -134,12 +143,84 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
 }
 
 #[test]
+fn coalesced_window_snapshots_keep_bounded_ordered_user_var_events() {
+    let (peer, mut server) = connected_streams();
+    let shutdown = peer.try_clone().unwrap();
+    let client = SessionClient {
+        window_started: true,
+        local_pipe: false,
+        reader: Box::new(peer.try_clone().unwrap()),
+        writer: Box::new(peer),
+        lifetime: ConnectionLifetime(Arc::new(Disconnect {
+            stopped: AtomicBool::new(false),
+            cancel: Box::new(move || {
+                let _ = shutdown.shutdown(Shutdown::Both);
+            }),
+        })),
+    };
+    let (wake, ready) = mpsc::channel();
+    let window = client
+        .start(move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
+
+    let mut expected_after = None;
+    let split = USER_VAR_QUEUE_CAPACITY / 2;
+    for (revision, events) in [(1, 0..split), (2, split..USER_VAR_QUEUE_CAPACITY + 1)] {
+        assert!(matches!(
+            wire::read(&mut server).unwrap(),
+            Request::Poll { after } if after == expected_after
+        ));
+        let snapshot = Snapshot {
+            revision,
+            layout_revision: revision,
+            grid: (80, 24),
+            active: 7,
+            tab: 0,
+            tabs: 1,
+            labels: Vec::new(),
+            panes: Vec::new(),
+            scroll_ack: None,
+            user_var_events: events
+                .map(|index| UserVarEvent {
+                    pane_id: 7,
+                    name: "same-variable".into(),
+                    value: index.to_string(),
+                })
+                .collect(),
+        };
+        wire::write(
+            &mut server,
+            &WindowReply {
+                view: Reply::Snapshot(snapshot),
+                clipboard: None,
+                copied: None,
+                notice: None,
+            },
+        )
+        .unwrap();
+        ready.recv_timeout(TIMEOUT).unwrap();
+        expected_after = Some(revision);
+    }
+    let WindowUpdate::Snapshot(latest) = window.take_update().unwrap().unwrap() else {
+        panic!("expected the latest window snapshot");
+    };
+    assert_eq!(latest.revision, 2);
+    assert_eq!(latest.user_var_events.len(), USER_VAR_QUEUE_CAPACITY);
+    for (index, event) in latest.user_var_events.iter().enumerate() {
+        assert_eq!(event.value, index.to_string());
+    }
+}
+
+#[test]
 fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
     let (peer, mut server) = connected_streams();
     let shutdown = peer.try_clone().unwrap();
     let (resume, paused) = mpsc::sync_channel(1);
     let client = SessionClient {
         window_started: false,
+        local_pipe: false,
         reader: Box::new(peer.try_clone().unwrap()),
         writer: Box::new(PausePollFlush {
             peer,

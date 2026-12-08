@@ -8,14 +8,20 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
-use std::iter::Peekable;
+use std::{collections::BTreeSet, iter::Peekable};
 use windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE;
+
+mod control;
 
 const HELP: &str = "\
 laztty session new NAME [--ssh-share] [GUI options] [-- PROGRAM ARG ...]
 laztty session attach NAME [--take-size] [--ssh HOST | --ssh-share] [GUI options]
 laztty session list [--ssh HOST | --ssh-share]
 laztty session close NAME [--ssh-share]
+laztty session panes NAME
+laztty session split NAME --pane-id ID <--left|--right|--up|--down> [--cwd DIR] [-- PROGRAM ARG ...]
+laztty session new-tab NAME [--cwd DIR] [-- PROGRAM ARG ...]
+laztty session control NAME --stdio [--session-id ID]
 
 Closing the window detaches. To terminate the session and its children, use session close.
 ";
@@ -63,6 +69,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 client.execute(Request::Close { name })
             })?;
         }
+        Some(verb @ ("panes" | "split" | "new-tab" | "control")) => control::run(verb, args)?,
         Some(verb @ ("new" | "attach")) => {
             let name = args.next().context("a session name is required")?;
             let mut args = args.peekable();
@@ -85,9 +92,17 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             } else {
                 Request::Attach { name }
             };
+            let names: BTreeSet<_> = options
+                .user_var_handlers
+                .names()
+                .map(str::to_owned)
+                .collect();
             let ssh = matches!(target, Target::Ssh(_));
             let client = target.with_connection(new, move |mut client| {
                 client.execute(request)?;
+                if !names.is_empty() {
+                    client.execute(Request::WatchUserVars { names })?;
+                }
                 if take_size {
                     client.execute(Request::Command {
                         layout: None,

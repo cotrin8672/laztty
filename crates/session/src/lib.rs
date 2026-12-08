@@ -4,8 +4,8 @@ mod mux;
 mod ssh;
 
 pub use mux::{
-    Direction, EndOutcome, EndReason, Multiplexer, PaneId, PanePlacement, PaneProgram, PaneRect,
-    TabId, TabInfo,
+    Direction, EndOutcome, EndReason, FIRST_PANE_ID, Multiplexer, PaneId, PanePlacement,
+    PaneProgram, PaneRect, PaneReservation, TabId, TabInfo,
 };
 pub use ssh::SshHost;
 

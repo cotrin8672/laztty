@@ -41,6 +41,7 @@ impl Scene {
             panes,
             labels,
             scroll_ack,
+            ..
         } = snapshot;
         ensure!(
             grid.0 >= 2

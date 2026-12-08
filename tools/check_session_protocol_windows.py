@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["psutil"]
 # ///
-"""Exercise the Windows session wire against a private bundled server and real ConPTY children."""
+"""Exercise the Windows session wire and CLI with a private server and real ConPTY children."""
 
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ SECURITY_IDENTIFICATION = 0x0001_0000
 SECURITY_SQOS_PRESENT = 0x0010_0000
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PIPE_DISCONNECTS = {win.ERROR_BROKEN_PIPE, win.ERROR_NO_DATA, 233}
+SESSION_CHANGED_MESSAGE = 0x8008
 
 
 def bind(dll, name, result, *args):
@@ -52,6 +53,7 @@ def bind(dll, name, result, *args):
 
 KERNEL = ct.WinDLL("kernel32", use_last_error=True)
 ADVAPI = ct.WinDLL("advapi32", use_last_error=True)
+USER = ct.WinDLL("user32", use_last_error=True)
 
 open_token = bind(ADVAPI, "OpenProcessToken", wt.BOOL, wt.HANDLE, wt.DWORD, ct.POINTER(wt.HANDLE))
 token_info = bind(ADVAPI, "GetTokenInformation", wt.BOOL, wt.HANDLE, ct.c_int, ct.c_void_p,
@@ -59,6 +61,10 @@ token_info = bind(ADVAPI, "GetTokenInformation", wt.BOOL, wt.HANDLE, ct.c_int, c
 string_sid = bind(ADVAPI, "ConvertSidToStringSidW", wt.BOOL, ct.c_void_p, ct.POINTER(wt.LPWSTR))
 local_free = bind(KERNEL, "LocalFree", ct.c_void_p, ct.c_void_p)
 pipe_server_pid = bind(KERNEL, "GetNamedPipeServerProcessId", wt.BOOL, wt.HANDLE, ct.POINTER(wt.ULONG))
+create_window = bind(USER, "CreateWindowExW", wt.HWND, wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD,
+                     ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, ct.c_void_p)
+destroy_window = bind(USER, "DestroyWindow", wt.BOOL, wt.HWND)
+peek_message = bind(USER, "PeekMessageW", wt.BOOL, ct.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT)
 
 
 class SidAndAttributes(ct.Structure):
@@ -288,6 +294,11 @@ def fixture(label: str, folder: Path):
     print(f"WREADY {label} {pid} !", flush=True)
     for line in sys.stdin:
         parts = line.strip().split()
+        if parts == ["repeat-user-var"]:
+            sequence = "\x1b]1337;SetUserVar=repeat=c2FtZQ==\x07"
+            noise = "\x1b]1337;SetUserVar=noise=c2FtZQ==\x07"
+            print(noise * 300 + sequence * 2 + "WOSC READY !", flush=True)
+            continue
         if parts == ["history"]:
             history = "".join(f"WLOG {label} {index:03d}\n" for index in range(96))
             print(f"\x1b]9;4;0\x07{history}WVIEWPORT {label} {pid} !", flush=True)
@@ -436,6 +447,176 @@ def require_focus(wire, pane):
 
 def resize(wire, grid):
     wire.command({"Resize": {"grid": grid, "cell_px": CELL_PX}})
+
+
+def start_control(binary, working, name):
+    return subprocess.Popen(
+        [binary, "session", "control", name, "--stdio"], cwd=working,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+    )
+
+
+def check_control_cli(binary, working, submit, admin, stack):
+    name = "mux-cli"
+    caller_cwd = working / "cli invocation"
+    caller_cwd.mkdir()
+
+    def cli(*args):
+        return subprocess.run(
+            [binary, "session", *args], cwd=caller_cwd, stdin=subprocess.DEVNULL,
+            capture_output=True, encoding="utf-8", timeout=TIMEOUT,
+        )
+
+    def cli_json(*args):
+        result = cli(*args)
+        assert result.returncode == 0, (args, result.returncode, result.stdout, result.stderr)
+        return json.loads(result.stdout)
+
+    first = submit({"Create": {"name": name, "launch": launch(working, "CLI")}})
+    second = submit({"Attach": {"name": name}})
+    a, _ = ready(first, "CLI")
+    initial, = cli_json("panes", name)
+    assert initial["pane_id"] == a and initial["rect"] == [0, 0, *START_GRID], initial
+    assert Path(initial["cwd"]).samefile(working), initial
+    assert Path(initial["program"]).samefile(sys._base_executable), initial
+
+    split_cwd = caller_cwd / "pane 日本語"
+    split_cwd.mkdir()
+    split = cli_json("split", name, "--pane-id", str(a), "--right", "--cwd", split_cwd.name,
+                     "--", *fixture_argv("CLI-split", working))
+    b, _ = ready(first, "CLI-split")
+    assert split == {"result": "created", "tab_id": initial["tab_id"], "pane_id": b} and a != b, split
+    tab = cli_json("new-tab", name, "--", *fixture_argv("CLI-tab", working))
+    assert tab["result"] == "created" and tab["tab_id"] != initial["tab_id"], tab
+    for attached in (first, second):
+        require_focus(attached, a)
+        assert attached.last["tab"] == 0 and attached.last["tabs"] == 2, snapshot_summary(attached.last)
+
+    # A message-only window lets the regular distribution test check the wakeup
+    # without a foreground window or a wall-clock latency assertion.
+    hwnd_message = wt.HWND(-3)
+    hwnd = create_window(0, "Static", None, 0, 0, 0, 0, 0, hwnd_message, None, None, None)
+    checked(hwnd)
+    stack.callback(destroy_window, hwnd)
+    require_error(first.exchange({"WatchView": {"hwnd": 0}}), "update window")
+    first.ok({"WatchView": {"hwnd": hwnd}})
+
+    def update_posted():
+        message = wt.MSG()
+        return peek_message(ct.byref(message), hwnd, SESSION_CHANGED_MESSAGE, SESSION_CHANGED_MESSAGE, 1)
+
+    missing = (1 << 64) - 1
+    rejected = cli("split", name, "--pane-id", str(missing), "--left")
+    assert rejected.returncode != 0 and not rejected.stdout, rejected
+    assert f"pane {missing}" in rejected.stderr, rejected
+
+    panes = cli_json("panes", name)
+    by_id = {pane["pane_id"]: pane for pane in panes}
+    assert len(panes) == 3 and by_id.keys() == {a, b, tab["pane_id"]}, panes
+    assert Path(by_id[b]["cwd"]).samefile(split_cwd), by_id[b]
+    assert by_id[b]["rect"][0] > by_id[a]["rect"][0], panes
+    assert by_id[tab["pane_id"]]["tab_id"] == tab["tab_id"], panes
+
+    stale = subprocess.run(
+        [binary, "session", "control", name, "--stdio", "--session-id", "stale"],
+        cwd=working, input='{"op":"panes"}\n', capture_output=True, encoding="utf-8", timeout=TIMEOUT,
+    )
+    assert stale.returncode == 0 and "has been replaced" in json.loads(stale.stdout)["error"], stale
+    require_error(first.exchange({"WatchUserVars": {"names": ["bad;name"]}}), "invalid user variable name")
+    for attachment in (first, second):
+        attachment.ok({"WatchUserVars": {"names": ["repeat"]}})
+    first.command({"Input": {"pane": a, "input": {"Focus": True}}})
+
+    # Unregistered names cannot crowd out repeated notifications for a registered name.
+    first.command({"Input": {"pane": a, "input": {"Text": "repeat-user-var"}}})
+    modifiers = {"shift": False, "alt": False, "ctrl": False}
+    first.command({"Input": {"pane": a, "input": {"Key": ["Enter", modifiers]}}})
+    events = []
+
+    def collected(snapshot):
+        events.extend(snapshot.get("user_var_events", []))
+        return len(events) >= 2 and any("WOSC READY !" in line for item in snapshot["panes"]
+                                          if item["id"] == a for line in frame_lines(item))
+
+    snapshot_until(first, collected, "both identical OSC occurrences")
+    assert events == [{"pane_id": a, "name": "repeat", "value": "same"}] * 2, events
+    assert not first.snapshot().get("user_var_events"), "poll must not replay consumed events"
+    assert not second.snapshot().get("user_var_events"), "OSC must target the focused attachment"
+    denied_source = {"PaneCommand": {"pane_id": a, "command": {"FocusDirection": "Right"}}}
+    second.ok(denied_source)
+    require_focus(second, a)
+
+    with ThreadPoolExecutor(max_workers=1) as reader, start_control(binary, working, name) as bridge:
+        def exchange(operation):
+            bridge.stdin.write(json.dumps(operation) + "\n")
+            bridge.stdin.flush()
+            try:
+                line = reader.submit(bridge.stdout.readline).result(TIMEOUT)
+            except TimeoutError as error:
+                raise TimeoutError(f"stdio reply for {operation!r}") from error
+            assert line.endswith("\n"), (operation, line, bridge.poll())
+            return json.loads(line)
+
+        try:
+            assert exchange({"op": "panes"}) == {"result": "panes", "panes": panes}
+            error = exchange({"op": "focus", "pane_id": missing, "direction": "Right"})
+            assert f"pane {missing}" in error.get("error", ""), error
+            move_right = {"op": "focus", "pane_id": a, "direction": "Right"}
+            move_left = {"op": "focus", "pane_id": b, "direction": "Left"}
+            second.command({"Input": {"pane": a, "input": {"Focus": True}}})
+            assert exchange(move_right) == {"result": "focused", "moved": False}
+            assert not update_posted(), "a refusal should not trigger a GUI wake"
+            second.command({"Input": {"pane": a, "input": {"Focus": False}}})
+            assert exchange(move_right) == {
+                "result": "focused", "moved": True,
+            }
+            assert update_posted(), "focus should wake the attached GUI before the caller receives its response"
+            assert exchange(move_left) == {"result": "focused", "moved": True}
+            assert not update_posted(), "changes before the next poll share one wake"
+            require_focus(first, a)
+            assert exchange(move_right) == {"result": "focused", "moved": True}
+            assert update_posted(), "poll arms the next wake"
+            require_focus(first, b)
+            require_focus(second, a)
+            assert exchange({"op": "focus", "pane_id": b, "direction": "Right"}) == {
+                "result": "focused", "moved": False,
+            }
+            assert exchange(move_left) == {
+                "result": "focused", "moved": True,
+            }
+            require_focus(first, a)
+            first.ok(denied_source)
+            require_focus(first, b)
+            assert exchange({"op": "resize", "pane_id": a, "direction": "Right", "cells": 3}) == {
+                "result": "resized", "resized": True,
+            }
+            require_focus(first, b)
+            require_focus(second, a)
+            before = by_id[b]["rect"][0]
+            after = next(pane["rect"][0] for pane in first.last["panes"] if pane["id"] == b)
+            assert after == before + 3, (before, after)
+
+            first.close()
+            second.close()
+            detached = exchange({"op": "new-tab", "cwd": caller_cwd.name,
+                                 "argv": fixture_argv("CLI-detached", working)})
+            assert detached["result"] == "created" and detached["tab_id"] not in {
+                initial["tab_id"], tab["tab_id"],
+            }, detached
+            detached_panes = {pane["pane_id"]: pane for pane in exchange({"op": "panes"})["panes"]}
+            assert detached_panes.keys() == {a, b, tab["pane_id"], detached["pane_id"]}, detached_panes
+            assert Path(detached_panes[detached["pane_id"]]["cwd"]).samefile(caller_cwd)
+            bridge.stdin.close()
+            assert bridge.wait(TIMEOUT) == 0, bridge.stderr.read()
+            assert not bridge.stdout.read(), "extra reply on EOF"
+        finally:
+            if bridge.poll() is None:
+                bridge.kill()
+            bridge.wait(TIMEOUT)
+
+    admin.ok({"Close": {"name": name}})
+    return {"split": split, "new_tab": tab, "detached_tab": detached,
+            "divider": [before, after], "stdio_pid": bridge.pid}
 
 
 def run_checks(binary: Path, working: Path, report: dict):
@@ -645,12 +826,28 @@ def run_checks(binary: Path, working: Path, report: dict):
             record("explicit close ends the attached view and its child")
             again.close()
 
+            record("session CLI and persistent stdio control", **check_control_cli(private, working, submit, admin, stack))
+            assert sessions(admin) == []
+
             drop_client = submit({"Create": {"name": "drop", "launch": launch(working, "D")}})
             _, drop_pid = ready(drop_client, "D")
             drop_process = remember_child(stack, drop_pid)
             assert server.pid == drop_client.pid and admin.hello["build"] == build
-            server.kill()
-            server.wait(TIMEOUT)
+            with ThreadPoolExecutor(max_workers=1) as reader, start_control(private, working, "drop") as bridge:
+                request = '{"op":"panes"}\n'
+                try:
+                    bridge.stdin.write(request)
+                    bridge.stdin.flush()
+                    line = reader.submit(bridge.stdout.readline).result(TIMEOUT)
+                    assert json.loads(line)["result"] == "panes", line
+                    server.kill()
+                    server.wait(TIMEOUT)
+                    stdout, stderr = bridge.communicate(input=request, timeout=TIMEOUT)
+                    assert bridge.returncode and not stdout and "session" in stderr, (stdout, stderr)
+                finally:
+                    if bridge.poll() is None:
+                        bridge.kill()
+                    bridge.wait(TIMEOUT)
             disconnects(lambda: drop_client.exchange({"Poll": {"after": None}}))
             restarted = start()
             after = open_wire({restarted.pid})
@@ -663,7 +860,7 @@ def run_checks(binary: Path, working: Path, report: dict):
             record("isolated server drop disconnects and a fresh instance has no old sessions",
                    child_exited_before_cleanup=child_already_exited, **after.hello)
     finally:
-        for label in ("A", "B", "D", "N"):
+        for label in ("A", "B", "D", "N", "CLI", "CLI-split", "CLI-tab", "CLI-detached"):
             (working / f"exit-{label}").touch()
         for wire in all_wires:
             wire.close()

@@ -66,6 +66,7 @@ fn detached_session_keeps_its_children_and_reaps_the_last_pane() {
                 layout: Some(initial.layout_revision),
                 command: Command::ClosePane(b),
             },
+            std::process::id(),
         )
         .err()
         .unwrap();
@@ -305,7 +306,11 @@ fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
                 serial: Some(serial),
             },
         };
-        let Reply::Snapshot(snapshot) = harness.server.request(&mut view, input).unwrap() else {
+        let Reply::Snapshot(snapshot) = harness
+            .server
+            .request(&mut view, input, std::process::id())
+            .unwrap()
+        else {
             panic!("expected the updated viewport in the wheel poll");
         };
         let ack = snapshot.scroll_ack.unwrap();
@@ -399,7 +404,9 @@ impl Harness {
 
     fn ok(&self, view: &mut Option<Attachment>, request: Request) {
         assert!(matches!(
-            self.server.request(view, request).unwrap(),
+            self.server
+                .request(view, request, std::process::id())
+                .unwrap(),
             Reply::Ok
         ));
     }
@@ -411,7 +418,7 @@ impl Harness {
     fn snapshot(&self, view: &mut Option<Attachment>) -> Snapshot {
         match self
             .server
-            .request(view, Request::Poll { after: None })
+            .request(view, Request::Poll { after: None }, std::process::id())
             .unwrap()
         {
             Reply::Snapshot(snapshot) => snapshot,

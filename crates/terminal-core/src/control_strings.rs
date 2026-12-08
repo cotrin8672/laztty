@@ -21,6 +21,7 @@ pub(crate) struct ControlStrings {
     status_request: bool,
     status_waiting_for_st: Vec<Vec<u8>>,
     osc_waiting_for_st: Option<OscEffect>,
+    user_var_events: Vec<(String, String)>,
 }
 
 enum OscEffect {
@@ -173,7 +174,7 @@ impl ControlStrings {
         while !data.is_empty() {
             if let Some(effect) = self.osc_waiting_for_st.take() {
                 if data[0] == b'\\' {
-                    finish_osc(screen, effect, 0x1b);
+                    self.finish_osc(screen, effect, 0x1b);
                 } else {
                     // Ghostty dispatches an OSC at ESC. Cancel the OSC first,
                     // then give ESC back to the parser for the next sequence.
@@ -248,7 +249,7 @@ impl ControlStrings {
                     let (terminator, prefix) = chunk.split_last().unwrap();
                     screen.ghostty.write(prefix);
                     match terminator {
-                        0x07 => finish_osc(screen, effect, *terminator),
+                        0x07 => self.finish_osc(screen, effect, *terminator),
                         0x1b => self.osc_waiting_for_st = Some(effect),
                         _ => screen.ghostty.write(std::slice::from_ref(terminator)),
                     }
@@ -261,6 +262,10 @@ impl ControlStrings {
             data = rest;
         }
         changed
+    }
+
+    pub(crate) fn drain_user_var_events(&mut self) -> impl Iterator<Item = (String, String)> + '_ {
+        self.user_var_events.drain(..)
     }
 
     fn status_reply(&mut self, screen: &mut Screen, chunk: &[u8]) {
@@ -290,36 +295,36 @@ impl ControlStrings {
             _ => {}
         }
     }
-}
-
-fn finish_osc(screen: &mut Screen, effect: OscEffect, terminator: u8) {
-    // Keep native callbacks and replies ordered ahead of this OSC's effects.
-    screen.collect_native_events();
-    if let OscEffect::Clipboard(command) = effect {
-        if let Some(text) = screen
-            .ghostty
-            .write_clipboard_terminator(command, terminator)
-        {
-            screen.clipboard_write = Some(text);
-        }
+    fn finish_osc(&mut self, screen: &mut Screen, effect: OscEffect, terminator: u8) {
+        // Keep native callbacks and replies ordered ahead of this OSC's effects.
         screen.collect_native_events();
-        return;
-    }
-    screen.ghostty.write(&[terminator]);
-    let directory = match effect {
-        OscEffect::Directory(report) => Some(report),
-        _ => None,
-    };
-    screen.collect_native_events_for_directory(directory);
-    match effect {
-        OscEffect::UserVar(name, value) => {
-            crate::UserVars::update(&mut screen.user_vars, name, value)
+        if let OscEffect::Clipboard(command) = effect {
+            if let Some(text) = screen
+                .ghostty
+                .write_clipboard_terminator(command, terminator)
+            {
+                screen.clipboard_write = Some(text);
+            }
+            screen.collect_native_events();
+            return;
         }
-        OscEffect::KittyDrop(request) if terminator == 0x1b => {
-            screen.kitty_drop.respond(request, &mut screen.pty_replies);
+        screen.ghostty.write(&[terminator]);
+        let directory = match effect {
+            OscEffect::Directory(report) => Some(report),
+            _ => None,
+        };
+        screen.collect_native_events_for_directory(directory);
+        match effect {
+            OscEffect::UserVar(name, value) => {
+                crate::UserVars::update(&mut screen.user_vars, &name, &value);
+                self.user_var_events.push((name, value));
+            }
+            OscEffect::KittyDrop(request) if terminator == 0x1b => {
+                screen.kitty_drop.respond(request, &mut screen.pty_replies);
+            }
+            OscEffect::ExpireProgramStatus => screen.program_status.expire_transient(),
+            _ => {}
         }
-        OscEffect::ExpireProgramStatus => screen.program_status.expire_transient(),
-        _ => {}
     }
 }
 
@@ -460,13 +465,19 @@ mod tests {
             controls.advance(&mut screen, std::slice::from_ref(byte));
         }
         assert!(screen.user_vars.is_empty());
+        assert_eq!(controls.drain_user_var_events().next(), None);
         controls.advance(&mut screen, b"\\");
         assert_eq!(screen.user_vars.iter().next().unwrap().1, "日本");
         controls.advance(&mut screen, b"\x1b]1337;SetUserVar=key=YQ==\x1bX");
         controls.advance(&mut screen, b"\x1b]1337;SetUserVar=key=!!!\x07");
         assert_eq!(screen.user_vars.iter().next().unwrap().1, "日本");
+        controls.advance(&mut screen, b"\x1b]1337;SetUserVar=key=5pel5pys\x07");
         controls.advance(&mut screen, b"\x1b]1337;SetUserVar=key=\x07");
         assert_eq!(screen.user_vars.iter().next().unwrap().1, "");
+        assert_eq!(
+            controls.drain_user_var_events().collect::<Vec<_>>(),
+            ["日本", "日本", ""].map(|value| ("key".to_owned(), value.to_owned()))
+        );
     }
 
     #[test]

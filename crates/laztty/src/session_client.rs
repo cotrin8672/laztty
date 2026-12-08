@@ -1,7 +1,8 @@
 use crate::{
     session_pipe::{self, Scope},
     session_wire::{
-        self as wire, ClipboardWrite, Command, Reply, Request, Snapshot, WheelScroll, WindowReply,
+        self as wire, ClipboardWrite, Command, Reply, Request, Snapshot, USER_VAR_QUEUE_CAPACITY,
+        WheelScroll, WindowReply,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -28,6 +29,7 @@ pub struct SessionClient {
     writer: Box<dyn Write + Send>,
     lifetime: ConnectionLifetime,
     window_started: bool,
+    local_pipe: bool,
 }
 
 struct ConnectionLifetime(Arc<Disconnect>);
@@ -62,12 +64,14 @@ impl SessionClient {
         let pipe = session_pipe::connect(scope, start)?;
         let expected = session_pipe::build_id()?;
         let shutdown = pipe.clone();
-        Self::from_stream(
+        let mut client = Self::from_stream(
             pipe.clone(),
             pipe,
             move || shutdown.cancel(),
             Some(&expected),
-        )
+        )?;
+        client.local_pipe = true;
+        Ok(client)
     }
 
     pub fn from_stream(
@@ -84,6 +88,7 @@ impl SessionClient {
                 cancel: Box::new(cancel),
             })),
             window_started: false,
+            local_pipe: false,
         };
         match client.request(Request::Hello {
             version: wire::VERSION,
@@ -107,11 +112,15 @@ impl SessionClient {
     }
 
     pub fn request(&mut self, request: Request) -> Result<Reply> {
-        wire::write(&mut self.writer, &request)?;
-        match wire::read(&mut self.reader)? {
+        match self.exchange(request)? {
             Reply::Error(message) => bail!("{message}"),
             reply => Ok(reply),
         }
+    }
+
+    pub(crate) fn exchange(&mut self, request: Request) -> Result<Reply> {
+        wire::write(&mut self.writer, &request)?;
+        wire::read(&mut self.reader)
     }
 
     pub fn execute(&mut self, request: Request) -> Result<()> {
@@ -128,12 +137,28 @@ impl SessionClient {
         Ok(())
     }
 
+    pub fn watch_view(&mut self, hwnd: u64) -> Result<Option<String>> {
+        if !self.local_pipe {
+            return Ok(None);
+        }
+        ensure!(
+            !self.window_started,
+            "the session window connection is already streaming"
+        );
+        match self.exchange(Request::WatchView { hwnd })? {
+            Reply::Ok => Ok(None),
+            Reply::Error(message) => Ok(Some(message)),
+            _ => bail!("unexpected session update watch response"),
+        }
+    }
+
     pub fn start(self, wake: impl Fn() + Send + Sync + 'static) -> Result<WindowConnection> {
         let Self {
             reader,
             writer,
             lifetime,
             window_started,
+            ..
         } = self;
         let (commands, pending) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
         let window = Arc::new(WindowWorker {
@@ -142,9 +167,10 @@ impl SessionClient {
             wake: Box::new(wake),
         });
         let receiving = window.clone();
+        let refresh = commands.clone();
         thread::Builder::new()
             .name("session window receive".into())
-            .spawn(move || receiving.finish(receiving.read(reader, window_started)))?;
+            .spawn(move || receiving.finish(receiving.read(reader, window_started, refresh)))?;
         let sending = window.clone();
         thread::Builder::new()
             .name("session window send".into())
@@ -167,6 +193,7 @@ pub(crate) enum WindowUpdate {
 struct WindowState {
     after: Option<u64>,
     polling: bool,
+    refresh_after_poll: bool,
     focus: (bool, u64),
     latest: Option<Result<WindowUpdate>>,
     notice: Option<String>,
@@ -181,7 +208,12 @@ struct WindowWorker {
 }
 
 impl WindowWorker {
-    fn read(&self, mut reader: impl Read, window_started: bool) -> Result<()> {
+    fn read(
+        &self,
+        mut reader: impl Read,
+        window_started: bool,
+        commands: mpsc::SyncSender<Request>,
+    ) -> Result<()> {
         if !window_started {
             match wire::read(&mut reader)? {
                 Reply::Ok => (),
@@ -206,13 +238,25 @@ impl WindowWorker {
             let ended = matches!(update, Some(WindowUpdate::Ended));
             let notify =
                 update.is_some() || clipboard.is_some() || copied.is_some() || notice.is_some();
-            {
+            let refresh = {
                 let mut state = self.state.lock().unwrap();
                 ensure!(state.polling, "unexpected session window poll response");
                 state.polling = false;
-                if let Some(update) = update {
-                    if let WindowUpdate::Snapshot(snapshot) = &update {
+                if let Some(mut update) = update {
+                    if let WindowUpdate::Snapshot(snapshot) = &mut update {
                         state.after = Some(snapshot.revision);
+                        if let Some(Ok(WindowUpdate::Snapshot(previous))) = &mut state.latest {
+                            // Frames supersede each other. Keep pending OSC occurrences in order.
+                            let mut events = std::mem::take(&mut previous.user_var_events);
+                            events.extend(
+                                std::mem::take(&mut snapshot.user_var_events)
+                                    .into_iter()
+                                    .take(USER_VAR_QUEUE_CAPACITY.saturating_sub(events.len())),
+                            );
+                            snapshot.user_var_events = events;
+                        } else {
+                            snapshot.user_var_events.truncate(USER_VAR_QUEUE_CAPACITY);
+                        }
                     }
                     state.latest = Some(Ok(update));
                 }
@@ -225,12 +269,17 @@ impl WindowWorker {
                 if let Some(notice) = notice {
                     state.notice = Some(notice);
                 }
-            }
+                std::mem::take(&mut state.refresh_after_poll)
+            };
             if notify {
                 (self.wake)();
             }
             if ended {
                 return Ok(());
+            }
+            if refresh {
+                // The notification arrived while the previous poll was in flight.
+                let _ = commands.try_send(Request::Poll { after: None });
             }
         }
     }
@@ -265,9 +314,21 @@ impl WindowWorker {
                 deadline = now + POLL_INTERVAL;
             }
             match commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Request::Poll { .. }) => {
+                    // A queued refresh takes the latest revision when it is sent.
+                    let mut state = self.state.lock().unwrap();
+                    if state.polling {
+                        state.refresh_after_poll = true;
+                    } else {
+                        deadline = Instant::now();
+                    }
+                }
                 Ok(request) => {
                     self.write_focus(&mut writer, &mut sent_focus_epoch)?;
-                    if matches!(request, Request::Scroll { .. }) {
+                    if matches!(
+                        request,
+                        Request::Scroll { .. } | Request::PaneCommand { .. }
+                    ) {
                         deadline = Instant::now();
                     }
                     wire::write(&mut writer, &request)?;
@@ -306,6 +367,11 @@ pub struct WindowConnection {
 }
 
 impl WindowConnection {
+    pub fn refresh(&self) {
+        // A full queue still reaches the next scheduled poll.
+        let _ = self.commands.try_send(Request::Poll { after: None });
+    }
+
     pub fn take_copied_output(&self) -> Option<String> {
         self.window.state.lock().unwrap().copied.take()
     }
@@ -348,6 +414,10 @@ impl WindowConnection {
             None
         };
         self.try_send(Request::Command { layout, command })
+    }
+
+    pub fn send_from_pane(&self, pane_id: u64, command: Command) -> Result<()> {
+        self.try_send(Request::PaneCommand { pane_id, command })
     }
 
     pub fn scroll(&self, scroll: WheelScroll) -> Result<()> {

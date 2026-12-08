@@ -6,9 +6,15 @@ use laztty_core::{
 };
 use laztty_session::SshHost;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::io::{self, Read, Write};
+use std::{
+    collections::BTreeSet,
+    io::{self, Read, Write},
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
 pub const VERSION: u32 = 1;
+pub const USER_VAR_QUEUE_CAPACITY: usize = 256;
+pub const SESSION_CHANGED_MESSAGE: u32 = WM_APP + 8;
 const LIMIT: usize = 64 << 20;
 
 #[derive(Serialize, Deserialize)]
@@ -57,6 +63,12 @@ pub enum Request {
     Attach {
         name: String,
     },
+    WatchUserVars {
+        names: BTreeSet<String>,
+    },
+    WatchView {
+        hwnd: u64,
+    },
     Close {
         name: String,
     },
@@ -78,6 +90,15 @@ pub enum Request {
         layout: Option<u64>,
         command: Command,
     },
+    PaneCommand {
+        pane_id: u64,
+        command: Command,
+    },
+    Control {
+        name: String,
+        session_id: Option<String>,
+        operation: Control,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -89,12 +110,59 @@ pub enum Reply {
         instance: String,
     },
     Sessions(Vec<String>),
+    Controlled(ControlReply),
     CopiedOutput(String),
     Ok,
     Snapshot(Snapshot),
     Unchanged,
     Ended,
     Error(String),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Control {
+    Panes {},
+    Split {
+        pane_id: u64,
+        direction: Direction,
+        cwd: Option<String>,
+        #[serde(default)]
+        argv: Vec<String>,
+    },
+    NewTab {
+        cwd: Option<String>,
+        #[serde(default)]
+        argv: Vec<String>,
+    },
+    Focus {
+        pane_id: u64,
+        direction: Direction,
+    },
+    Resize {
+        pane_id: u64,
+        direction: Direction,
+        cells: i32,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "kebab-case")]
+pub enum ControlReply {
+    Panes { panes: Vec<PaneInfo> },
+    Created { tab_id: u64, pane_id: u64 },
+    Focused { moved: bool },
+    Resized { resized: bool },
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PaneInfo {
+    pub tab_id: u64,
+    pub pane_id: u64,
+    pub cwd: String,
+    pub program: String,
+    /// Column, row, width and height in the common terminal grid.
+    pub rect: [u16; 4],
 }
 
 #[derive(Serialize, Deserialize)]
@@ -126,6 +194,15 @@ pub struct Snapshot {
     pub panes: Vec<PaneFrame>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scroll_ack: Option<ScrollAck>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_var_events: Vec<UserVarEvent>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct UserVarEvent {
+    pub pane_id: u64,
+    pub name: String,
+    pub value: String,
 }
 
 #[derive(Serialize, Deserialize)]

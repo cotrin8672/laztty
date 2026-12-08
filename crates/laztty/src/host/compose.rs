@@ -370,7 +370,12 @@ impl Host {
         let (mut composed, webview_cells) = self.compose_panes(active, split);
         self.place_webview_in_cells((self.size.0, self.size.1), webview_cells, split);
         let frame = &mut composed.frame;
-        if let Some(message) = self.config_error.as_ref().or(self.webview_error.as_ref()) {
+        if let Some(message) = self
+            .config_error
+            .as_ref()
+            .or(self.webview_error.as_ref())
+            .or(self.user_var_error.as_ref())
+        {
             let start = frame.cells.len().saturating_sub(usize::from(frame.cols));
             for (cell, c) in frame.cells[start..]
                 .iter_mut()

@@ -1,25 +1,35 @@
+mod control;
+
 use super::{
     SessionKey, Wake,
     clipboard::Clipboard,
     input,
     launch::{Geometry, SpawnContext},
-    view::{Location, View, fallback_index, tab_order},
+    view::{Location, UpdateWindow, View, fallback_index, tab_order},
 };
 use crate::{
     config::Direction,
     session_frame::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, WireFrame},
     session_wire::{
-        ClipboardWrite, Command, Launch, PaneFrame, Reply, ScrollAck, Snapshot, TabSummary,
-        WheelScroll,
+        ClipboardWrite, Command, Control, ControlReply, Launch, PaneFrame, Reply, ScrollAck,
+        Snapshot, TabSummary, USER_VAR_QUEUE_CAPACITY, UserVarEvent, WheelScroll,
     },
 };
 use anyhow::{Context, Result, ensure};
 use laztty_core::{Frame, FrameHistory, TerminalSession};
-use laztty_session::{EndOutcome, Multiplexer, PaneId, PanePlacement, SshHost, TabId};
-use std::{collections::BTreeMap, sync::Mutex, time::Instant};
+use laztty_session::{
+    EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PanePlacement, SshHost, TabId,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Mutex,
+    time::Instant,
+};
 
 pub(super) struct Session {
     key: SessionKey,
+    id: String,
     live: Mutex<Option<Live>>,
 }
 
@@ -35,17 +45,20 @@ struct Live {
 }
 
 impl Session {
-    pub fn open(wake: Wake, mut launch: Launch) -> Result<Self> {
+    pub fn open(wake: Wake, id: String, mut launch: Launch) -> Result<Self> {
         let key = wake.key().clone();
         let ssh_host = launch.ssh_host.take();
         let clipboard = Clipboard::default();
-        let (launch, argv, cwd, geometry) = SpawnContext::new(wake, launch, clipboard.clone())?;
-        let (terminal, program, source) = launch.start(argv, ssh_host, &cwd, geometry)?;
+        let (launch, argv, geometry) = SpawnContext::new(wake, &id, launch, clipboard.clone())?;
+        let cwd = launch.directory.clone();
+        let (terminal, program, source) =
+            launch.start(FIRST_PANE_ID, argv, ssh_host, &cwd, geometry)?;
         let mux = Multiplexer::new(terminal, geometry.grid, cwd, program);
         source.bind(mux.active_id());
         let last = Location::current(&mux);
         Ok(Self {
             key,
+            id,
             live: Mutex::new(Some(Live {
                 mux,
                 launch,
@@ -63,6 +76,31 @@ impl Session {
         &self.key
     }
 
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn control(&self, operation: Control) -> Result<ControlReply> {
+        let mut guard = self.live.lock().unwrap();
+        let live = guard.as_mut().context("session has ended")?;
+        let reply = live.control(operation)?;
+        if matches!(
+            &reply,
+            ControlReply::Created { .. }
+                | ControlReply::Focused { moved: true }
+                | ControlReply::Resized { resized: true }
+        ) {
+            for window in live
+                .views
+                .values_mut()
+                .filter_map(|view| view.window.as_mut())
+            {
+                window.notify();
+            }
+        }
+        Ok(reply)
+    }
+
     pub fn attach(&self, id: u64) -> Result<()> {
         let mut guard = self.live.lock().unwrap();
         let live = guard.as_mut().context("session has ended")?;
@@ -77,6 +115,9 @@ impl Session {
         live.clipboard.detach(id);
         if let Some(view) = live.views.remove(&id) {
             view.input.release(&live.mux, &live.views);
+            if !view.user_var_names.is_empty() {
+                live.update_watches();
+            }
             live.mux
                 .for_each(|terminal| terminal.forget_attachment_viewport(id));
         }
@@ -110,6 +151,32 @@ impl Session {
         live.apply_scroll(id, layout, scroll)
     }
 
+    pub fn watch_user_vars(&self, id: u64, names: BTreeSet<String>) -> Result<()> {
+        ensure!(
+            names
+                .iter()
+                .all(|name| laztty_core::UserVars::valid_name(name)),
+            "invalid user variable name"
+        );
+        let mut guard = self.live.lock().unwrap();
+        let live = guard.as_mut().context("session has ended")?;
+        let view = live.views.get_mut(&id).context("attachment has ended")?;
+        view.user_var_events
+            .retain(|event| names.contains(&event.name));
+        view.user_var_names = names;
+        live.update_watches();
+        Ok(())
+    }
+
+    pub fn watch_view(&self, id: u64, hwnd: u64, peer_pid: u32) -> Result<()> {
+        let window = UpdateWindow::new(hwnd, peer_pid)?;
+        let mut guard = self.live.lock().unwrap();
+        let live = guard.as_mut().context("session has ended")?;
+        let view = live.views.get_mut(&id).context("attachment has ended")?;
+        view.window = Some(window);
+        Ok(())
+    }
+
     pub fn close(&self) {
         let ended = self.live.lock().unwrap().take();
         drop(ended);
@@ -120,6 +187,7 @@ impl Session {
         let Some(live) = guard.as_mut() else {
             return true;
         };
+        live.collect_user_vars();
         live.mux.for_each(TerminalSession::acknowledge_redraw);
         let previous_tabs = tab_order(&live.mux);
         let outcome = live.mux.reap_exited();
@@ -132,15 +200,27 @@ impl Session {
         ended
     }
 
-    pub fn command(&self, id: u64, layout: Option<u64>, command: Command) -> Result<(Reply, bool)> {
+    pub fn command(
+        &self,
+        id: u64,
+        layout: Option<u64>,
+        source: Option<PaneId>,
+        command: Command,
+    ) -> Result<(Reply, bool)> {
         let mut guard = self.live.lock().unwrap();
         let Some(live) = guard.as_mut() else {
             return Ok((Reply::Ended, true));
         };
-        ensure!(
-            !command.needs_layout() || layout == Some(live.layout_revision),
-            "session layout has changed"
-        );
+        if let Some(pane) = source {
+            if live.focused_view(pane) != Some(id) {
+                return Ok((Reply::Ok, false));
+            }
+        } else {
+            ensure!(
+                !command.needs_layout() || layout == Some(live.layout_revision),
+                "session layout has changed"
+            );
+        }
         let (reply, ended) = live.apply(id, command)?;
         if ended {
             *guard = None;
@@ -172,6 +252,33 @@ impl Session {
 }
 
 impl Live {
+    fn update_watches(&self) {
+        self.launch.watch_user_vars(
+            self.views
+                .values()
+                .flat_map(|view| view.user_var_names.iter().cloned())
+                .collect(),
+        );
+    }
+
+    fn collect_user_vars(&mut self) {
+        for event in self
+            .launch
+            .user_vars
+            .try_iter()
+            .take(USER_VAR_QUEUE_CAPACITY)
+        {
+            if let Some(id) = self.focused_view(event.pane_id) {
+                let view = self.views.get_mut(&id).unwrap();
+                if view.user_var_names.contains(&event.name)
+                    && view.user_var_events.len() < USER_VAR_QUEUE_CAPACITY
+                {
+                    view.user_var_events.push(event);
+                }
+            }
+        }
+    }
+
     fn apply_scroll(&mut self, id: u64, layout: u64, scroll: WheelScroll) -> Result<()> {
         let view = self.views.get_mut(&id).context("attachment has ended")?;
         if scroll
@@ -248,10 +355,7 @@ impl Live {
                 self.remember(id);
             }
             Command::FocusDirection(direction) => {
-                if let Some(pane) = self.mux.neighbor(direction.into()) {
-                    self.mux.activate(pane);
-                    self.remember(id);
-                }
+                self.focus_neighbor(id, direction);
             }
             Command::FocusTab(index) => self.focus_tab(id, index)?,
             Command::RelativeTab(delta) => self.focus_tab(id, self.mux.relative_tab(delta))?,
@@ -273,11 +377,7 @@ impl Live {
                 self.open(id, argv, None, cwd.as_deref(), split)?
             }
             Command::Adjust { direction, cells } => {
-                if self.mux.adjust_active_split(direction.into(), cells) {
-                    self.layout_changed();
-                    self.mux
-                        .resize_all(self.geometry.grid, self.geometry.cell_px)?;
-                }
+                self.adjust(direction, cells)?;
             }
             Command::ClosePane(pane) => {
                 let previous_tabs = tab_order(&self.mux);
@@ -317,27 +417,41 @@ impl Live {
         requested: Option<&str>,
         split: Option<Direction>,
     ) -> Result<()> {
+        let cwd = resolve_cwd(self.mux.active_directory(), requested);
+        if self.open_pane(argv, ssh_host, cwd, split)?.is_some() {
+            self.remember(id);
+            self.layout_changed();
+        }
+        Ok(())
+    }
+
+    fn open_pane(
+        &mut self,
+        argv: Vec<String>,
+        ssh_host: Option<SshHost>,
+        cwd: PathBuf,
+        split: Option<Direction>,
+    ) -> Result<Option<PaneId>> {
         let split = split.map(Into::into);
         let grid = if let Some(direction) = split {
             let Some(grid) = self.mux.split_size(direction) else {
-                return Ok(());
+                return Ok(None);
             };
             grid
         } else {
             self.geometry.grid
         };
-        let cwd = self.mux.active_directory();
-        let cwd = requested.map(|path| cwd.join(path)).unwrap_or(cwd);
+        let reservation = self.mux.reserve_pane();
+        let pane_id = reservation.id();
         let (terminal, program, source) =
             self.launch
-                .start(argv, ssh_host, &cwd, self.geometry.pane(grid))?;
+                .start(pane_id, argv, ssh_host, &cwd, self.geometry.pane(grid))?;
         let previous = self.mux.active_id();
-        if let Some(direction) = split {
+        if split.is_some() {
             ensure!(!self.mux.exited(), "split parent has exited");
-            self.mux.split(terminal, cwd, program, direction);
-        } else {
-            self.mux.add_tab(terminal, cwd, program);
         }
+        self.mux
+            .place_pane(reservation, terminal, cwd, program, split);
         if let Err(error) = self
             .mux
             .resize_all(self.geometry.grid, self.geometry.cell_px)
@@ -349,10 +463,29 @@ impl Live {
                 .resize_all(self.geometry.grid, self.geometry.cell_px);
             return Err(error);
         }
-        source.bind(self.mux.active_id());
+        source.bind(pane_id);
+        Ok(Some(pane_id))
+    }
+
+    fn focus_neighbor(&mut self, id: u64, direction: Direction) -> bool {
+        let Some(pane) = self.mux.neighbor(direction.into()).filter(|&pane| {
+            self.mux
+                .session(pane)
+                .is_some_and(|terminal| !terminal.exited())
+        }) else {
+            return false;
+        };
+        self.mux.activate(pane);
         self.remember(id);
-        self.layout_changed();
-        Ok(())
+        true
+    }
+
+    fn adjust(&mut self, direction: Direction, cells: i32) -> Result<bool> {
+        let resized = self.mux.adjust_and_resize(direction.into(), cells)?;
+        if resized {
+            self.layout_changed();
+        }
+        Ok(resized)
     }
 
     fn finish_removal(&mut self, outcome: EndOutcome, previous_tabs: &[TabId]) -> bool {
@@ -400,8 +533,8 @@ impl Live {
         }
         self.last = view.location;
         self.clipboard.select(id, view.location.pane);
+        view.changed();
         input::align_focus(&self.mux, &mut self.views, id);
-        self.changed();
     }
 
     fn changed(&mut self) {
@@ -420,6 +553,9 @@ impl Live {
 
     fn capture(&mut self, id: u64, after: Option<u64>) -> Result<Option<Capture>> {
         let view = self.views.get_mut(&id).context("attachment has ended")?;
+        if let Some(window) = &mut view.window {
+            window.pending = false;
+        }
         if after == Some(view.revision) {
             if view.image_deadline.is_none_or(|time| time > Instant::now()) {
                 return Ok(None);
@@ -477,7 +613,15 @@ impl Live {
             labels,
             panes,
             scroll_ack: view.scroll_ack,
+            user_var_events: std::mem::take(&mut view.user_var_events),
         }))
+    }
+}
+
+fn resolve_cwd(directory: PathBuf, requested: Option<&str>) -> PathBuf {
+    match requested {
+        Some(path) => directory.join(path),
+        None => directory,
     }
 }
 
@@ -491,6 +635,7 @@ struct Capture {
     labels: Vec<TabSummary>,
     panes: Vec<(PanePlacement, Frame, FrameHistory)>,
     scroll_ack: Option<ScrollAck>,
+    user_var_events: Vec<UserVarEvent>,
 }
 
 impl Capture {
@@ -518,6 +663,7 @@ impl Capture {
             labels: self.labels,
             panes,
             scroll_ack: self.scroll_ack,
+            user_var_events: self.user_var_events,
         })
     }
 }

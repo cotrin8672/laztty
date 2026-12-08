@@ -224,6 +224,11 @@ pub enum TerminalEvent {
     Output,
     /// UTF-8 text from OSC 52. Empty text clears the system clipboard.
     ClipboardWrite(String),
+    /// An accepted OSC 1337 SetUserVar, including assignments of the same value.
+    UserVarSet {
+        name: String,
+        value: String,
+    },
 }
 
 pub struct TerminalHooks<F> {
@@ -848,6 +853,9 @@ fn parse_output(
         }
         if let Some(text) = clipboard {
             (shared.notify)(TerminalEvent::ClipboardWrite(text));
+        }
+        for (name, value) in controls.drain_user_var_events() {
+            (shared.notify)(TerminalEvent::UserVarSet { name, value });
         }
 
         let now = Instant::now();

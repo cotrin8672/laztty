@@ -84,7 +84,12 @@ impl Server {
                     .session
                     .focus_window(attachment.id, focused, epoch)
                     .map(|()| Reply::Ok),
-                Request::Command { layout, command } => self.command(attachment, layout, command),
+                Request::Command { layout, command } => {
+                    self.command(attachment, layout, None, command)
+                }
+                Request::PaneCommand { pane_id, command } => {
+                    self.command(attachment, None, Some(pane_id), command)
+                }
                 _ => bail!("unexpected request on a session window connection"),
             };
             match reply.unwrap_or_else(error_reply) {

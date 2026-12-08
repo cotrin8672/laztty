@@ -21,11 +21,13 @@ mod socket_webview;
 pub(crate) mod split_motion;
 mod taskbar;
 mod timers;
+mod user_vars;
 mod webview;
 mod wheel;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
+    mpsc::Receiver,
 };
 
 use crate::clipboard::{ClipboardOwner, get as get_clipboard, set as set_clipboard};
@@ -43,9 +45,10 @@ use laztty_core::{
     ClipboardBackend, Modifiers, MouseButton, TerminalEvent, TerminalHooks, TerminalSession,
 };
 use laztty_render::Renderer;
-use laztty_session::{EndOutcome, Multiplexer, PaneId, PaneProgram, SshHost};
+use laztty_session::{EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PaneProgram, SshHost};
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
 use socket_webview::SocketWebViews;
+use user_vars::{UserVarEvent, UserVarNotifications};
 use webview::{PaneWebView, WebViewTarget};
 use windows_sys::Win32::{
     Foundation::*,
@@ -72,6 +75,12 @@ const SEARCH_DELAY: Duration = Duration::from_millis(100);
 const CONFIRM_CLOSE: u32 = WM_APP + 7;
 const NON_RUDE_WINDOW: *const u16 = windows_sys::w!("NonRudeHWND");
 const PANE_IPC_ENV: [&str; 4] = [PIPE_ENV, TOKEN_ENV, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV];
+const NAMED_PANE_ENV: [&str; 4] = [
+    "LAZTTY_EXE",
+    "LAZTTY_SESSION",
+    "LAZTTY_SESSION_ID",
+    "LAZTTY_PANE_ID",
+];
 
 #[derive(Clone, Copy)]
 pub(crate) enum Wake {
@@ -86,20 +95,33 @@ pub(crate) enum Wake {
     CloseTab,
 }
 
-#[derive(Default)]
 struct TerminalNotifications {
+    proxy: EventLoopProxy<Wake>,
     queued: AtomicBool,
     clipboard_write: Mutex<Option<String>>,
     clipboard_owner: Option<Arc<ClipboardOwner>>,
+    user_vars: UserVarNotifications,
 }
 
 impl TerminalNotifications {
-    fn notify(&self, proxy: &EventLoopProxy<Wake>, event: TerminalEvent) {
-        if let TerminalEvent::ClipboardWrite(text) = event {
-            *self.clipboard_write.lock().unwrap() = Some(text);
+    fn notify(&self, pane_id: PaneId, event: TerminalEvent) {
+        match event {
+            TerminalEvent::Output => (),
+            TerminalEvent::ClipboardWrite(text) => {
+                *self.clipboard_write.lock().unwrap() = Some(text)
+            }
+            TerminalEvent::UserVarSet { name, value } => {
+                if !self.user_vars.send(pane_id, name, value) {
+                    return;
+                }
+            }
         }
+        self.wake();
+    }
+
+    fn wake(&self) {
         if !self.queued.swap(true, Ordering::AcqRel) {
-            let _ = proxy.send_event(Wake::Output);
+            let _ = self.proxy.send_event(Wake::Output);
         }
     }
 
@@ -293,6 +315,10 @@ unsafe extern "system" fn window_proc(
             }
             WM_CHAR | WM_SYSCHAR | WM_DISPLAYCHANGE => dispatch.deliver(id, wp, lp),
             WM_SETTINGCHANGE => dispatch.deliver(id, wp, 0),
+            crate::session_wire::SESSION_CHANGED_MESSAGE => {
+                dispatch.deliver(id, 0, 0);
+                return 0;
+            }
             WM_CAPTURECHANGED if lp as HWND != hwnd => {
                 let _ = dispatch.proxy.send_event(Wake::PointerCancelled);
             }
@@ -386,9 +412,13 @@ impl Host {
         let dpi = window_dpi(&window);
         let (w, h) = window.inner_size().into();
         let (cols, rows) = grid_for_client(&renderer, w, h);
+        let (user_vars, user_var_events) = UserVarNotifications::new(&options.user_var_handlers);
         let notifications = Arc::new(TerminalNotifications {
+            proxy: proxy.clone(),
+            queued: AtomicBool::new(false),
+            clipboard_write: Mutex::default(),
             clipboard_owner: ClipboardOwner::start().map(Arc::new),
-            ..Default::default()
+            user_vars,
         });
         let (session, forms) = spawn_terminal(
             &options,
@@ -396,7 +426,7 @@ impl Host {
             &options.cwd,
             (cols, rows),
             renderer.cell_size(),
-            proxy.clone(),
+            FIRST_PANE_ID,
             notifications.clone(),
         )?;
         let program = options.ssh_host.clone().map_or_else(
@@ -437,6 +467,8 @@ impl Host {
             file_drag: dropped_files::FileDrag::default(),
             hwnd,
             notifications,
+            user_var_events,
+            user_var_error: None,
             output_proxy: proxy.clone(),
             session,
             session_end: None,
@@ -527,16 +559,26 @@ fn set_cursor(session: &TerminalSession, options: &Options) {
     session.set_cursor_colors(colors.cursor_fg, colors.cursor_bg, colors.cursor_border);
 }
 
+fn inherited_named_pane_env() -> &'static [&'static str] {
+    if std::env::var_os("LAZTTY_SESSION_ID").is_some()
+        && std::env::var_os("LAZTTY_PANE_ID").is_some()
+    {
+        &NAMED_PANE_ENV
+    } else {
+        &[]
+    }
+}
+
 fn spawn_terminal(
     options: &Options,
     command: Vec<String>,
     cwd: &std::path::Path,
     cells: (u16, u16),
     cell_size: (u32, u32),
-    proxy: EventLoopProxy<Wake>,
+    pane_id: PaneId,
     notifications: Arc<TerminalNotifications>,
 ) -> Result<(TerminalSession, Option<PaneForms>)> {
-    let forms = PaneForms::start(proxy.clone())
+    let forms = PaneForms::start(notifications.proxy.clone())
         .map_err(|error| eprintln!("laztty: form IPC unavailable: {error:#}"))
         .ok();
     let child_env = forms.as_ref().map(PaneForms::child_env).unwrap_or_default();
@@ -547,6 +589,10 @@ fn spawn_terminal(
             .map(|(_, value)| value.as_str());
         (key, value)
     });
+    let env: Vec<_> = env
+        .into_iter()
+        .chain(inherited_named_pane_env().iter().map(|&key| (key, None)))
+        .collect();
     let clipboard = notifications
         .clipboard_owner
         .clone()
@@ -559,7 +605,7 @@ fn spawn_terminal(
         cwd,
         &env,
         TerminalHooks {
-            notify: move |event| notifications.notify(&proxy, event),
+            notify: move |event| notifications.notify(pane_id, event),
             clipboard,
         },
     )
@@ -592,6 +638,8 @@ struct Host {
     status_line: crate::status_line::StatusLine,
     file_drag: dropped_files::FileDrag,
     notifications: Arc<TerminalNotifications>,
+    user_var_events: Receiver<UserVarEvent>,
+    user_var_error: Option<String>,
     output_proxy: EventLoopProxy<Wake>,
     hwnd: HWND,
     session: Multiplexer,
@@ -898,6 +946,10 @@ impl Host {
             }
             WindowEvent::Wake(Wake::Output) => {
                 self.notifications.queued.store(false, Ordering::Release);
+                self.poll_user_vars();
+                if self.exit {
+                    return Ok(());
+                }
                 self.session.drain_inactive();
                 self.retire_exited()?;
                 if self.exit {
@@ -1012,6 +1064,7 @@ impl Host {
                 }
                 self.invalidate();
             }
+            WindowEvent::Message(crate::session_wire::SESSION_CHANGED_MESSAGE, _, _) => (),
             WindowEvent::Message(id, wp, lp) => {
                 if !self.copy_mode {
                     self.wheel_animation = None;
@@ -1106,6 +1159,10 @@ impl Host {
         self.status_line.set_options(new.status_line);
         let webview_changed = self.options.webview != new.webview;
         self.options = new;
+        self.notifications
+            .user_vars
+            .update(&self.options.user_var_handlers);
+        self.user_var_error = None;
         *self.shortcuts.borrow_mut() = ShortcutState::new(self.options.keys.clone());
         self.refresh_webview_shortcuts();
         if webview_changed {
@@ -1379,7 +1436,10 @@ impl Host {
         ensure!(cwd.is_dir(), "Directory not found: {}", cwd.display());
         let mut child = std::process::Command::new(std::env::current_exe()?);
         child.args(&self.options.window_args).arg("--cwd").arg(cwd);
-        for key in PANE_IPC_ENV {
+        for key in PANE_IPC_ENV
+            .into_iter()
+            .chain(inherited_named_pane_env().iter().copied())
+        {
             child.env_remove(key);
         }
         match entry {

@@ -1,4 +1,4 @@
-use super::{EndOutcome, Multiplexer, PaneId, TabId};
+use super::{Direction, EndOutcome, Multiplexer, PaneId, TabId};
 use crate::SshHost;
 use anyhow::Result;
 use laztty_core::{TerminalProgress, TerminalSession};
@@ -18,11 +18,28 @@ impl Multiplexer {
     pub fn resize_all(&mut self, size: (u16, u16), cell_size: (u32, u32)) -> Result<()> {
         self.for_each(|session| session.set_cell_size(cell_size.0, cell_size.1));
         self.layout(size);
+        self.resize_terminals()
+    }
+
+    fn resize_terminals(&self) -> Result<()> {
         for pane in self.panes.values() {
             pane.session
                 .resize(pane.rect.w.max(2), pane.rect.h.max(1))?;
         }
         Ok(())
+    }
+
+    pub fn adjust_and_resize(&mut self, direction: Direction, cells: i32) -> Result<bool> {
+        let Some(before) = self.resize_divider(self.active_id(), direction, cells, true) else {
+            return Ok(false);
+        };
+        if let Err(error) = self.resize_terminals() {
+            self.tabs[self.active_tab].layout = before;
+            self.layout(self.size);
+            let _ = self.resize_terminals();
+            return Err(error);
+        }
+        Ok(true)
     }
 
     pub fn for_each(&self, mut visit: impl FnMut(&TerminalSession)) {
@@ -62,14 +79,21 @@ impl Multiplexer {
     }
 
     pub fn active_directory(&self) -> PathBuf {
-        let pane = &self.panes[&self.active_id()];
+        self.directory(self.active_id())
+            .expect("active pane exists")
+    }
+
+    pub fn directory(&self, id: PaneId) -> Option<PathBuf> {
+        let pane = self.panes.get(&id)?;
         // A remote shell's reported path is only for display.
         if pane.program.ssh_host().is_some() {
-            return pane.directory.clone();
+            return Some(pane.directory.clone());
         }
-        pane.session
-            .working_directory()
-            .unwrap_or_else(|| pane.directory.clone())
+        Some(
+            pane.session
+                .working_directory()
+                .unwrap_or_else(|| pane.directory.clone()),
+        )
     }
 
     /// Clear inactive sessions' dirty notifications too: otherwise their first

@@ -73,8 +73,8 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
                 server.output_ready(&event);
             }
         })?;
-    session_pipe::listen(scope, move |mut pipe, access| {
-        let _ = server.serve(&mut pipe, scope, access);
+    session_pipe::listen(scope, move |mut pipe, access, peer_pid| {
+        let _ = server.serve(&mut pipe, scope, access, peer_pid);
     })
 }
 
@@ -90,7 +90,7 @@ impl Server {
         });
     }
 
-    fn serve(&self, pipe: &mut Pipe, scope: Scope, access: Access) -> Result<()> {
+    fn serve(&self, pipe: &mut Pipe, scope: Scope, access: Access, peer_pid: u32) -> Result<()> {
         let (version, build, access) = match wire::read(pipe)? {
             Request::Hello { version, build } => (version, build, access),
             Request::BridgeHello { version, build } if scope == Scope::SshShare => {
@@ -126,14 +126,19 @@ impl Server {
             let reply = if access == Access::Guest && !guest_can_request(&request) {
                 Reply::Error(GUEST_REQUEST_DENIED.into())
             } else {
-                self.request(&mut attachment, request)
+                self.request(&mut attachment, request, peer_pid)
                     .unwrap_or_else(|error| Reply::Error(format!("{error:#}")))
             };
             wire::write(pipe, &reply)?;
         }
     }
 
-    fn request(&self, attachment: &mut Option<Attachment>, request: Request) -> Result<Reply> {
+    fn request(
+        &self,
+        attachment: &mut Option<Attachment>,
+        request: Request,
+        peer_pid: u32,
+    ) -> Result<Reply> {
         match request {
             Request::Hello { .. } | Request::BridgeHello { .. } => {
                 bail!("session handshake already completed")
@@ -159,11 +164,39 @@ impl Server {
                 *attachment = Some(self.attach(self.get(&name)?)?);
                 Ok(Reply::Ok)
             }
+            Request::WatchUserVars { names } => {
+                let attachment = attachment
+                    .as_ref()
+                    .context("attach to a session before watching user variables")?;
+                attachment.session.watch_user_vars(attachment.id, names)?;
+                Ok(Reply::Ok)
+            }
+            Request::WatchView { hwnd } => {
+                let attachment = attachment
+                    .as_ref()
+                    .context("attach to a session before watching its updates")?;
+                attachment
+                    .session
+                    .watch_view(attachment.id, hwnd, peer_pid)?;
+                Ok(Reply::Ok)
+            }
             Request::Close { name } => {
                 let session = self.get(&name)?;
                 session.close();
                 self.remove(session.key());
                 Ok(Reply::Ok)
+            }
+            Request::Control {
+                name,
+                session_id,
+                operation,
+            } => {
+                let session = self.get(&name)?;
+                ensure!(
+                    session_id.as_deref().is_none_or(|id| id == session.id()),
+                    "session {name:?} has been replaced"
+                );
+                Ok(Reply::Controlled(session.control(operation)?))
             }
             Request::Poll { after } => attachment
                 .as_ref()
@@ -177,12 +210,22 @@ impl Server {
                 .as_ref()
                 .context("attach to a session before scrolling")?
                 .scroll(after, layout, scroll),
-            Request::Command { layout, command } => {
-                let attachment = attachment
+            Request::Command { layout, command } => self.command(
+                attachment
                     .as_ref()
-                    .context("attach to a session before sending commands")?;
-                self.command(attachment, layout, command)
-            }
+                    .context("attach to a session before sending commands")?,
+                layout,
+                None,
+                command,
+            ),
+            Request::PaneCommand { pane_id, command } => self.command(
+                attachment
+                    .as_ref()
+                    .context("attach to a session before sending commands")?,
+                None,
+                Some(pane_id),
+                command,
+            ),
         }
     }
 
@@ -190,9 +233,12 @@ impl Server {
         &self,
         attachment: &Attachment,
         layout: Option<u64>,
+        source: Option<u64>,
         command: Command,
     ) -> Result<Reply> {
-        let (reply, ended) = attachment.session.command(attachment.id, layout, command)?;
+        let (reply, ended) = attachment
+            .session
+            .command(attachment.id, layout, source, command)?;
         if ended {
             self.remove(attachment.session.key());
         }
@@ -228,7 +274,8 @@ impl Server {
         let key = self.reserve(name)?;
         let wake = Wake::new(key.clone(), self.output.clone());
         let opened = (|| {
-            let session = Arc::new(Session::open(wake.clone(), launch)?);
+            let id = format!("{}-{}", self.instance, key.id);
+            let session = Arc::new(Session::open(wake.clone(), id, launch)?);
             let attachment = self.attach(session.clone())?;
             self.sessions
                 .lock()
@@ -265,6 +312,7 @@ fn guest_can_request(request: &Request) -> bool {
     match request {
         Request::List
         | Request::Attach { .. }
+        | Request::WatchUserVars { .. }
         | Request::StartWindow
         | Request::WindowFocus { .. }
         | Request::Poll { .. }
@@ -272,8 +320,12 @@ fn guest_can_request(request: &Request) -> bool {
         Request::Command {
             command: Command::Open { argv, cwd, .. },
             ..
+        }
+        | Request::PaneCommand {
+            command: Command::Open { argv, cwd, .. },
+            ..
         } => argv.is_empty() && cwd.is_none(),
-        Request::Command { command, .. } => matches!(
+        Request::Command { command, .. } | Request::PaneCommand { command, .. } => matches!(
             command,
             Command::Resize { .. }
                 | Command::Input { .. }

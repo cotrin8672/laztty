@@ -166,7 +166,7 @@ impl AttachedWindow {
             self.window.request_redraw();
         }
         match shortcut {
-            Shortcut::Action(action) => self.perform(action)?,
+            Shortcut::Action(action) => self.perform(action, None)?,
             Shortcut::Leader(_) | Shortcut::Consumed => (),
             Shortcut::Pass => return Ok(false),
         }
@@ -206,7 +206,7 @@ impl AttachedWindow {
         Ok(())
     }
 
-    fn perform(&mut self, action: Action) -> Result<()> {
+    pub(super) fn perform(&mut self, action: Action, source_pane: Option<u64>) -> Result<()> {
         let command = match action {
             Action::SpawnTab => Command::NewTab,
             Action::SpawnSshInNewTab(entry) => Command::OpenSsh(entry.host),
@@ -333,7 +333,11 @@ impl AttachedWindow {
             Action::ReleaseWebViewFocus => return self.unsupported("WebView controls"),
             Action::DisableDefaultAssignment => return Ok(()),
         };
-        self.send(command);
+        if let Some(pane) = source_pane {
+            self.client.send_from_pane(pane, command)?;
+        } else {
+            self.send(command);
+        }
         Ok(())
     }
 

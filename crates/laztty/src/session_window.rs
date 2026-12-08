@@ -9,19 +9,23 @@ use crate::host::{
     split_motion::SplitFrame,
 };
 use crate::{
+    config::{USER_VAR_CALLBACK_BUDGET, USER_VAR_CALLBACKS_PER_WAKE},
     gui::{hwnd, window_dpi as dpi},
     host::{Wake, WindowEvent as GuiEvent, grid_for_client, keyboard::ShortcutState},
     input_state::Blink,
     keyboard::Keyboard,
     options::Options,
     session_client::{SessionClient, WindowConnection, WindowUpdate},
-    session_wire::{Command, Input},
+    session_wire::{
+        Command, Input, SESSION_CHANGED_MESSAGE, USER_VAR_QUEUE_CAPACITY, UserVarEvent,
+    },
     status_line::{StatusLine, WindowTitle},
 };
 use anyhow::{Context, Result};
 use laztty_render::{GridPlacement, Renderer};
 use scene::Scene;
 use std::{
+    collections::VecDeque,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -43,6 +47,7 @@ pub(crate) struct AttachedWindow {
     split_transition: Option<SplitTransition>,
     presented_split: Option<SplitFrame>,
     queued: Arc<AtomicBool>,
+    output_proxy: EventLoopProxy<Wake>,
     renderer: Renderer,
     window: Arc<Window>,
     client: WindowConnection,
@@ -54,6 +59,7 @@ pub(crate) struct AttachedWindow {
     status: StatusLine,
     title: WindowTitle,
     notice: Option<(String, Instant)>,
+    user_var_events: VecDeque<UserVarEvent>,
     blink: Blink,
     focused: bool,
     size: (u32, u32, u32),
@@ -75,9 +81,10 @@ impl AttachedWindow {
         window: Arc<Window>,
         renderer: Renderer,
         options: Options,
-        client: SessionClient,
+        mut client: SessionClient,
         proxy: &EventLoopProxy<Wake>,
     ) -> Result<Self> {
+        let watch_notice = client.watch_view(hwnd(&window)? as usize as u64)?;
         let queued = Arc::new(AtomicBool::new(false));
         let notify_pending = queued.clone();
         let notify_proxy = proxy.clone();
@@ -103,6 +110,7 @@ impl AttachedWindow {
             split_transition: None,
             presented_split: None,
             queued,
+            output_proxy: proxy.clone(),
             renderer,
             window,
             client,
@@ -114,6 +122,7 @@ impl AttachedWindow {
             status,
             title: WindowTitle::default(),
             notice: None,
+            user_var_events: VecDeque::new(),
             blink: Blink::default(),
             focused,
             size: (w, h, dpi),
@@ -123,12 +132,19 @@ impl AttachedWindow {
             wheel: wheel::Wheel::default(),
             zoom: 0,
         };
+        if let Some(message) = watch_notice {
+            state.show_notice(format!("Session update notifications: {message}"));
+        }
         state.resize()?;
         Ok(state)
     }
 
     pub(crate) fn dispatch(&mut self, event: GuiEvent) -> Result<(bool, Option<Instant>)> {
         let ended = match event {
+            GuiEvent::Message(SESSION_CHANGED_MESSAGE, _, _) => {
+                self.client.refresh();
+                false
+            }
             GuiEvent::Message(WM_SETTINGCHANGE, _, _) => {
                 self.animations_enabled = client_animations_enabled();
                 if !self.animations_enabled {
@@ -157,7 +173,11 @@ impl AttachedWindow {
             }
             GuiEvent::Wake(Wake::Output) => {
                 self.queued.store(false, Ordering::Release);
-                self.update_from_server()?
+                let ended = self.update_from_server()?;
+                if !ended {
+                    self.poll_user_vars();
+                }
+                ended
             }
             GuiEvent::Winit(WindowEvent::CloseRequested | WindowEvent::Destroyed) => true,
             GuiEvent::Winit(event) => {
@@ -184,7 +204,7 @@ impl AttachedWindow {
         let Some(snapshot) = self.client.take_update() else {
             return Ok(false);
         };
-        let WindowUpdate::Snapshot(snapshot) =
+        let WindowUpdate::Snapshot(mut snapshot) =
             snapshot.context("connection to the session server was lost")?
         else {
             return Ok(true);
@@ -196,6 +216,12 @@ impl AttachedWindow {
         {
             return Ok(false);
         }
+        let remaining = USER_VAR_QUEUE_CAPACITY - self.user_var_events.len();
+        self.user_var_events.extend(
+            std::mem::take(&mut snapshot.user_var_events)
+                .into_iter()
+                .take(remaining),
+        );
         let next = Scene::decode(snapshot)?;
         self.wheel_scene_changed(&next);
         self.update_split(&next);
@@ -230,6 +256,37 @@ impl AttachedWindow {
         }
         self.window.request_redraw();
         Ok(false)
+    }
+
+    fn poll_user_vars(&mut self) {
+        if !self.focused {
+            self.user_var_events.clear();
+            return;
+        }
+        let deadline = Instant::now() + USER_VAR_CALLBACK_BUDGET;
+        for _ in 0..USER_VAR_CALLBACKS_PER_WAKE {
+            let Some(event) = self.user_var_events.pop_front() else {
+                return;
+            };
+            if self.active_pane() == Some(event.pane_id) {
+                let result = self
+                    .options
+                    .user_var_handlers
+                    .dispatch(event.pane_id, &event.name, &event.value)
+                    .and_then(|action| {
+                        action.map_or(Ok(()), |action| self.perform(action, Some(event.pane_id)))
+                    });
+                if let Err(error) = result {
+                    self.show_notice(format!("User variable handler: {error:#}"));
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+        }
+        if !self.user_var_events.is_empty() && !self.queued.swap(true, Ordering::AcqRel) {
+            let _ = self.output_proxy.send_event(Wake::Output);
+        }
     }
 
     fn event(&mut self, event: WindowEvent) -> Result<()> {

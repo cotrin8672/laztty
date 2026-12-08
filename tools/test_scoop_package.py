@@ -1,4 +1,4 @@
-"""Install the generated manifest on an isolated CI runner, using the staged ZIP."""
+"""Install the staged ZIP from a test bucket on an isolated CI runner."""
 import argparse
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -31,16 +31,31 @@ def main():
             arch = manifest["architecture"]["64bit"]
             archive = arch["url"].rsplit("/", 1)[1]
             arch["url"] = f"http://127.0.0.1:{server.server_port}/{archive}"
-            local = Path(tmp) / "laztty.json"
+            repo = Path(tmp)
+            local = repo / "bucket" / "laztty.json"
+            local.parent.mkdir()
             local.write_text(json.dumps(manifest), encoding="utf-8")
+            subprocess.run(["git", "init", "--initial-branch=main", str(repo)], check=True, timeout=30)
+            subprocess.run(["git", "-C", str(repo), "add", "bucket/laztty.json"], check=True, timeout=30)
+            subprocess.run(
+                ["git", "-C", str(repo), "-c", "user.name=Scoop test", "-c",
+                 "user.email=scoop-test@example.invalid", "commit", "-m", "Add test manifest"],
+                check=True, timeout=30,
+            )
             # CI checks out Scoop directly, bypassing its normal root initialization.
             for directory in ("shims", "buckets"):
                 (scoop_root / directory).mkdir(exist_ok=True)
-            env = dict(os.environ, SCOOP=str(scoop_root))
-            subprocess.run(["pwsh", "-NoProfile", "-File", str(script), "install", str(local)],
+            env = dict(os.environ, SCOOP=str(scoop_root),
+                       SCOOP_GLOBAL=str(scoop_root / "global"), SCOOP_CACHE=str(scoop_root / "cache"),
+                       XDG_CONFIG_HOME=str(scoop_root / "config"))
+            scoop = ["pwsh", "-NoProfile", "-File", str(script)]
+            subprocess.run([*scoop, "bucket", "add", "laztty", repo.as_uri()],
+                           env=env, check=True, timeout=60)
+            subprocess.run([*scoop, "install", "--no-update-scoop", "laztty/laztty"],
                            env=env, check=True, timeout=240)
             installed = scoop_root / "apps" / "laztty" / "current"
-            for name in ("conpty.dll", "OpenConsole.exe", *manifest["bin"]):
+            for name in ("conpty.dll", "OpenConsole.exe", "Noto-Emoji-LICENSE.txt", *manifest["bin"],
+                         "integrations/neovim/README.md", "integrations/neovim/lua/laztty/smart_splits.lua"):
                 assert (installed / name).is_file(), name
             cli = scoop_root / "shims" / "laztty.exe"
             result = subprocess.run([str(cli), "--help"], stdout=subprocess.PIPE,

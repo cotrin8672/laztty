@@ -115,6 +115,11 @@
 ---@field toggle_backdrop fun(): laztty.Action
 ---@field ToggleBackdrop laztty.UnitAction
 
+---@class (exact) laztty.UserVarEvent
+---@field pane_id integer # 送信元ペインの ID
+---@field name string
+---@field value string # Base64 デコード後の UTF-8
+
 ---@class laztty.Module
 ---@field action laztty.Actions
 ---@field keymap {set: fun(lhs: string, action: laztty.Action, options?: {table: string})}
@@ -126,5 +131,9 @@ function laztty.config_builder() end
 ---@param family string
 ---@return string
 function laztty.font(family) end
+
+---@param name string
+---@param handler laztty.Action|fun(event: laztty.UserVarEvent): laztty.Action?
+function laztty.on_user_var_set(name, handler) end
 
 return laztty

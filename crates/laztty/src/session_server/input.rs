@@ -63,6 +63,10 @@ impl HeldButton {
 }
 
 impl InputState {
+    pub fn focused_on(&self, pane: PaneId) -> bool {
+        self.focused == Some(pane)
+    }
+
     pub fn prune(&mut self, mux: &Multiplexer) {
         self.keys.retain(|held| mux.session(held.pane).is_some());
         self.buttons.retain(|held| mux.session(held.pane).is_some());

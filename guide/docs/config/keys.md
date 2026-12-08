@@ -52,6 +52,34 @@ map.set('<C-S-t>', act.SpawnTab)
 return config
 ```
 
+## ペインのユーザー変数でアクションを実行する { #user-var-actions }
+
+設定の読み込み中に `laztty.on_user_var_set(name, handler)` を登録すると、フォーカス中のウィンドウで選択しているペインが送った `OSC 1337;SetUserVar` でアクションを実行できます。コールバックには整数の `event.pane_id`、文字列の `event.name` と Base64 デコード後の `event.value` が渡ります。コールバックは、実行するアクションまたは `nil` を返します。
+
+次の設定では、値が `split-right` のときに右へ分割し、それ以外は無視します。
+
+```lua
+local laztty = require 'laztty'
+local config = laztty.config_builder()
+
+laztty.on_user_var_set('laztty_cmd', function(event)
+  if event.value == 'split-right' then
+    return laztty.action.split_pane { direction = 'Right' }
+  end
+  return nil
+end)
+
+return config
+```
+
+選択中のペインの PowerShell で次を実行すると試せます（`c3BsaXQtcmlnaHQ=` は `split-right` の Base64 です）。
+
+```powershell
+[Console]::Write("$([char]27)]1337;SetUserVar=laztty_cmd=c3BsaXQtcmlnaHQ=$([char]7)")
+```
+
+毎回同じ操作をする場合は、第 2 引数にアクションを直接渡せます。名前は UTF-8 で 1〜128 バイトとし、`;`、`=`、制御文字を含めずに指定します。同じ名前を登録し直すと最後の登録が有効になります。通常起動では設定の再読み込みで登録が新しくなり、名前付きセッションでは GUI を接続し直したときに設定を読み込みます。同じ値の連続通知も個別に扱います。名前付きセッションでは、通知が集中した場合の未処理件数に上限があります。型は [LuaLS の型定義](../types/laztty.lua) の `laztty.UserVarEvent` を参照してください。
+
 ## SSH プロファイルを開く
 
 ```lua

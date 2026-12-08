@@ -1,31 +1,130 @@
-use super::Config;
-use anyhow::{Result, ensure};
-use mlua::{HookTriggers, Lua, LuaSerdeExt, Table, Value, VmState, chunk::ChunkMode};
+use super::{Action, Config};
+use anyhow::{Context, Result, ensure};
+use mlua::{Function, HookTriggers, Lua, LuaSerdeExt, Table, Value, VmState, chunk::ChunkMode};
 use std::{
+    cell::RefCell,
+    collections::BTreeMap,
     path::Path,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
-pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
-    let lua = Lua::new();
-    lua.set_memory_limit(32 * 1024 * 1024)?;
-    let deadline = Instant::now() + Duration::from_millis(500);
+#[derive(Default)]
+pub(crate) struct UserVarHandlers(Option<UserVarRuntime>);
+
+struct UserVarRuntime {
+    handlers: BTreeMap<String, UserVarHandler>,
+    lua: Lua,
+}
+
+enum UserVarHandler {
+    Action(Action),
+    Callback(Function),
+}
+
+impl UserVarHandlers {
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .flat_map(|runtime| runtime.handlers.keys().map(String::as_str))
+    }
+
+    pub(crate) fn dispatch(&self, pane_id: u64, name: &str, value: &str) -> Result<Option<Action>> {
+        let Some(runtime) = &self.0 else {
+            return Ok(None);
+        };
+        match runtime.handlers.get(name) {
+            Some(UserVarHandler::Action(action)) => Ok(Some(action.clone())),
+            Some(UserVarHandler::Callback(callback)) => runtime
+                .call(callback, pane_id, name, value)
+                .with_context(|| format!("Lua handler for user variable {name:?}")),
+            None => Ok(None),
+        }
+    }
+}
+
+impl UserVarRuntime {
+    fn call(
+        &self,
+        callback: &Function,
+        pane_id: u64,
+        name: &str,
+        value: &str,
+    ) -> mlua::Result<Option<Action>> {
+        let pane_id = i64::try_from(pane_id)
+            .map_err(|_| mlua::Error::runtime("pane ID exceeds the Lua integer range"))?;
+        let lua = &self.lua;
+        let event = lua.create_table_with_capacity(0, 3)?;
+        event.set("pane_id", pane_id)?;
+        event.set("name", name)?;
+        event.set("value", value)?;
+        set_deadline(lua, 10, "Lua user variable handler timed out")?;
+        let result = callback.call::<Value>(event);
+        lua.remove_hook();
+        match result? {
+            Value::Nil => Ok(None),
+            action => lua.from_value(action).map(Some),
+        }
+    }
+}
+
+fn set_deadline(lua: &Lua, milliseconds: u64, message: &'static str) -> mlua::Result<()> {
+    let deadline = Instant::now() + Duration::from_millis(milliseconds);
     lua.set_hook(
         HookTriggers::new().every_nth_instruction(10_000),
         move |_, _| {
             if Instant::now() >= deadline {
-                return Err(mlua::Error::runtime("Lua configuration timed out"));
+                return Err(mlua::Error::runtime(message));
             }
             Ok(VmState::Continue)
         },
-    )?;
+    )
+}
+
+pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
+    let lua = Lua::new();
+    lua.set_memory_limit(32 * 1024 * 1024)?;
+    set_deadline(&lua, 500, "Lua configuration timed out")?;
 
     let api: Table = lua
         .load(include_str!("api.lua"))
         .set_name("laztty API")
         .eval()?;
-    let finish: mlua::Function = api.get("finish")?;
+    let finish: Function = api.get("finish")?;
     api.set("finish", Value::Nil)?;
+    let handlers = Rc::new(RefCell::new(Some(BTreeMap::new())));
+    api.set(
+        "on_user_var_set",
+        lua.create_function({
+            let handlers = handlers.clone();
+            move |lua, (name, handler): (Value, Value)| {
+                let mut handlers = handlers.borrow_mut();
+                let handlers = handlers.as_mut().ok_or_else(|| {
+                    mlua::Error::runtime(
+                        "on_user_var_set must be called while loading the configuration",
+                    )
+                })?;
+                let Value::String(name) = name else {
+                    return Err(mlua::Error::runtime("expected a user variable name string"));
+                };
+                let name = name.to_str()?;
+                if !laztty_core::UserVars::valid_name(name.as_ref()) {
+                    return Err(mlua::Error::runtime("invalid OSC 1337 user variable name"));
+                }
+                let handler = match handler {
+                    Value::Function(callback) => UserVarHandler::Callback(callback),
+                    Value::Table(_) => UserVarHandler::Action(lua.from_value(handler)?),
+                    _ => {
+                        return Err(mlua::Error::runtime(
+                            "expected a Lua function or laztty action",
+                        ));
+                    }
+                };
+                handlers.insert(name.to_owned(), handler);
+                Ok(())
+            }
+        })?,
+    )?;
     let env = lua.create_table()?;
     for name in [
         "assert", "error", "ipairs", "pairs", "next", "type", "tonumber", "tostring", "math",
@@ -67,7 +166,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
         }
     }
     // Config and its nested settings reject unknown fields during deserialization.
-    let cfg: Config = lua.from_value(Value::Table(data))?;
+    let mut cfg: Config = lua.from_value(Value::Table(data))?;
     ensure!(
         cfg.cursor_blink_rate != Some(0),
         "cursor_blink_rate must be positive"
@@ -75,12 +174,75 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
     for binding in cfg.keys.iter().chain(cfg.key_tables.values().flatten()) {
         super::key_chords(&binding.key, &binding.mods)?;
     }
+    let handlers = handlers.borrow_mut().take().unwrap();
+    if !handlers.is_empty() {
+        lua.remove_hook();
+        cfg.user_var_handlers = UserVarHandlers(Some(UserVarRuntime { handlers, lua }));
+    }
     Ok(cfg)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_var_handlers_receive_each_event_and_reload_from_config() {
+        use crate::{config::Direction, options::Options};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("laztty.lua");
+        let load = || {
+            Options::parse(["--config-file".into(), path.display().to_string()].into_iter())
+                .unwrap()
+                .unwrap()
+                .user_var_handlers
+        };
+        std::fs::write(
+            &path,
+            r#"
+            local l = require 'laztty'
+            local seen = 0
+            l.on_user_var_set('navigate', function(event)
+                assert(event.name == 'navigate')
+                assert(event.pane_id == 27 and math.type(event.pane_id) == 'integer')
+                if event.value == 'timeout' then while true do end end
+                if event.value == 'invalid' then return true end
+                if event.value == '日本' then
+                    seen = seen + 1
+                    return l.action.adjust_pane_size('Right', seen)
+                end
+            end)
+            l.on_user_var_set('fallback', l.action.activate_pane_direction('Left'))
+            return {}
+            "#,
+        )
+        .unwrap();
+        let handlers = load();
+        assert!(handlers.dispatch(27, "unregistered", "").unwrap().is_none());
+        assert!(handlers.dispatch(27, "navigate", "").unwrap().is_none());
+        let error = handlers.dispatch(u64::MAX, "navigate", "").err().unwrap();
+        assert!(format!("{error:#}").contains("Lua integer range"));
+        assert!(matches!(
+            handlers.dispatch(27, "navigate", "日本").unwrap(),
+            Some(Action::AdjustPaneSize(Direction::Right, 1))
+        ));
+        assert!(handlers.dispatch(27, "navigate", "invalid").is_err());
+        let error = handlers.dispatch(27, "navigate", "timeout").err().unwrap();
+        assert!(format!("{error:#}").contains("timed out"));
+        assert!(matches!(
+            handlers.dispatch(27, "navigate", "日本").unwrap(),
+            Some(Action::AdjustPaneSize(Direction::Right, 2))
+        ));
+        assert!(matches!(
+            handlers.dispatch(27, "fallback", "set").unwrap(),
+            Some(Action::ActivatePaneDirection(Direction::Left))
+        ));
+        std::fs::write(&path, "return {}").unwrap();
+        let handlers = load();
+        assert!(handlers.names().next().is_none());
+        assert!(handlers.dispatch(27, "navigate", "日本").unwrap().is_none());
+    }
 
     #[test]
     fn keymap_factories_match_both_spellings_and_decode_every_action() {
@@ -264,6 +426,14 @@ mod tests {
             (
                 "local a = require('laztty').action; a.AdjustPaneSize {'Left', 1, 2}; return {}",
                 "adjust_pane_size expects direction and cell count",
+            ),
+            (
+                "require('laztty').on_user_var_set('bad;name', function() end); return {}",
+                "invalid OSC 1337 user variable name",
+            ),
+            (
+                "require('laztty').on_user_var_set('test', 1); return {}",
+                "expected a Lua function or laztty action",
             ),
         ] {
             let error = super::super::evaluate(path, source).err().expect(source);
