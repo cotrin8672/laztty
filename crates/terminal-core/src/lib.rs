@@ -212,7 +212,7 @@ pub struct TerminalHooks<F> {
     pub clipboard: Option<Arc<dyn ClipboardBackend>>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ColorOutput {
     #[default]
     Auto,
@@ -675,6 +675,24 @@ impl TerminalSession {
     /// Send committed IME text, which has no physical key identity.
     pub fn ime_commit(&self, text: &str) -> Result<()> {
         self.encode_input(|terminal| Ok(terminal.ime_commit_bytes(text)))
+    }
+
+    /// Batch standalone character messages, retaining one text event per
+    /// character when the application requests Kitty associated text.
+    pub fn commit_characters(&self, text: &str) -> Result<()> {
+        self.encode_input(|terminal| {
+            let flags = terminal.kitty_keyboard_flags();
+            if !flags.report_all_keys() || !flags.report_associated_text() {
+                return Ok(terminal.text_bytes(text));
+            }
+            let mut bytes = Vec::new();
+            for character in text.chars() {
+                let mut utf8 = [0; 4];
+                let text = character.encode_utf8(&mut utf8);
+                bytes.extend(input::associated_text_bytes(text));
+            }
+            Ok(bytes)
+        })
     }
 
     pub fn text(&self, text: &str) -> Result<()> {

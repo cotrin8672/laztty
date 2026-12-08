@@ -8,12 +8,12 @@ publish.workspace = true
 embed-manifest = "1.5.1"
 
 [target.'cfg(windows)'.dev-dependencies]
-base64 = "0.23"
 tempfile = "3"
 windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell_Common"] }
 
 [target.'cfg(windows)'.dependencies]
 anyhow = "1"
+base64 = "0.23"
 cap-std = "4"
 clap = { version = "4.6", features = ["derive"] }
 clipboard-win = "5.4.3"

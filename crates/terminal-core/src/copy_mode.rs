@@ -2,7 +2,7 @@
 
 use crate::TerminalSession;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum CopyMotion {
     Up,
     Down,
@@ -27,7 +27,7 @@ pub enum CopyMotion {
     ParagraphDown,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum CopyCommand {
     Start,
     Close,
