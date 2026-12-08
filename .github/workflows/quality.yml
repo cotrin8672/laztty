@@ -130,7 +130,6 @@ jobs:
           shared-key: scroll-mutation-v1
           cache-bin: 'false'
           cache-workspace-crates: 'false'
-          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') }}
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: cargo-mutants@27.1.0
@@ -173,7 +172,7 @@ jobs:
       - uses: ./.github/actions/windows-build
         with:
           cargo-cache-key: windows-geometry-mutation-v1
-          save-on-dev-push: ${{ matrix.scope == 'webview' && 'true' || 'false' }}
+          save-cargo-cache: ${{ matrix.scope == 'webview' && 'true' || 'false' }}
           save-downloads: ${{ matrix.scope == 'webview' && 'true' || 'false' }}
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
@@ -272,7 +271,6 @@ jobs:
       - uses: ./.github/actions/windows-build
         with:
           cargo-cache-key: windows-workspace-llvm-cov-0.9.4-v1
-          save-on-dev-push: 'true'
       - run: rustup component add --toolchain stable llvm-tools-preview
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
