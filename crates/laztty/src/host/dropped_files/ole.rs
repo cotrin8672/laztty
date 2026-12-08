@@ -88,9 +88,12 @@ impl FileDropTarget {
 
     fn with_host<T>(&self, update: impl FnOnce(&mut Host) -> anyhow::Result<T>) -> Option<T> {
         let dispatch = self.dispatch.upgrade()?;
-        let mut host = dispatch.host.try_borrow_mut().ok()?;
-        let result = update(&mut host);
-        drop(host);
+        let mut model = dispatch.model.try_borrow_mut().ok()?;
+        let crate::host::Model::Direct(host) = &mut *model else {
+            return None;
+        };
+        let result = update(host);
+        drop(model);
         dispatch.drain();
         match result {
             Ok(value) => Some(value),

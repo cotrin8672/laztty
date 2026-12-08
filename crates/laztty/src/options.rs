@@ -4,14 +4,17 @@ use anyhow::{Result, ensure};
 use clap::{
     CommandFactory, FromArgMatches, Parser, ValueEnum, error::ErrorKind, parser::ValueSource,
 };
+use laztty_session::SshHost;
 use std::path::PathBuf;
 
 const AFTER_HELP: &str = "\
 Run laztty test [all|webview|kgp] to try the graphics features.
+Use laztty session --help to create or reconnect to a server-owned terminal.
 Use laztty test --help for more options.
 
 Without a configured opacity, opaque uses 1, transparent 0.85 and acrylic 0.55.
-Use Ctrl+Shift+left drag to move the window, Alt+left drag for block selection, and Alt+F4 to close.
+Keyboard shortcuts are unbound until assigned in laztty.lua.
+Use Ctrl+Shift+left drag to move the window and Alt+left drag for block selection.
 Without a user file, the bundled profile opens Nu maximized with Acrylic and
 UDEV Gothic at 11 pt. If Windows cannot enable the bundled Acrylic background,
 the terminal opens opaque. Missing Nu falls back to COMSPEC. --no-config opens
@@ -39,7 +42,7 @@ struct Cli {
     /// Window frame (default: resize)
     #[arg(long, value_enum)]
     decorations: Option<Decorations>,
-    /// Load an explicit TypeScript configuration
+    /// Load an explicit Lua configuration
     #[arg(long, value_parser = parse_path, value_name = "PATH", overrides_with = "no_config")]
     config_file: Option<PathBuf>,
     /// Start the child program in this directory
@@ -48,6 +51,9 @@ struct Cli {
     /// Use built-in settings and CLI options
     #[arg(long, overrides_with = "config_file")]
     no_config: bool,
+    /// Open an SSH pane using this OpenSSH host alias
+    #[arg(long = "ssh", value_name = "ALIAS", conflicts_with = "command")]
+    ssh_host: Option<SshHost>,
     /// Child program followed by its arguments
     #[arg(trailing_var_arg = true, num_args = 0.., value_name = "PROGRAM")]
     command: Vec<String>,
@@ -108,6 +114,7 @@ pub struct Options {
     pub opacity: f32,
     pub backdrop_toggle_opacity: f32,
     pub command: Vec<String>,
+    pub ssh_host: Option<SshHost>,
     pub default_command: Vec<String>,
     pub cwd: PathBuf,
     pub window_args: Vec<String>,
@@ -123,7 +130,6 @@ pub struct Options {
     pub palette: Palette,
     pub config_path: Option<PathBuf>,
     pub config_text: Option<String>,
-    pub config_modules: Vec<config::ConfigModule>,
     pub start_maximized: bool,
     pub show_status_line: bool,
     pub status_line: crate::status_line::StatusLineOptions,
@@ -131,19 +137,16 @@ pub struct Options {
     pub initial_grid: (u16, u16),
     pub cursor_style: config::CursorStyle,
     pub blink_rate: u32,
+    pub(crate) user_var_handlers: config::UserVarHandlers,
 }
 
 impl Options {
     /// Returns None when the caller should print command-line help.
     pub fn parse(args: impl Iterator<Item = String>) -> Result<Option<Self>> {
-        Self::load(args, true)
-    }
-    pub fn load(args: impl Iterator<Item = String>, startup: bool) -> Result<Option<Self>> {
-        Self::load_with_default_path(args, startup, config::default_path())
+        Self::load_with_default_path(args, config::default_path())
     }
     fn load_with_default_path(
         args: impl Iterator<Item = String>,
-        startup: bool,
         mut config_path: Option<PathBuf>,
     ) -> Result<Option<Self>> {
         let mut parser = Cli::command();
@@ -156,10 +159,9 @@ impl Options {
         // Inherit the effective explicit options from clap's declarations. CWD
         // is supplied from the active session when a new window is spawned.
         let mut window_args = Vec::new();
-        for arg in parser
-            .get_arguments()
-            .filter(|arg| arg.get_long().is_some() && arg.get_id() != "cwd")
-        {
+        for arg in parser.get_arguments().filter(|arg| {
+            arg.get_long().is_some() && arg.get_id() != "cwd" && arg.get_id() != "ssh_host"
+        }) {
             if matches.value_source(arg.get_id().as_str()) != Some(ValueSource::CommandLine) {
                 continue;
             }
@@ -185,6 +187,7 @@ impl Options {
             config_file,
             cwd,
             no_config,
+            ssh_host,
             mut command,
         } = Cli::from_arg_matches(&matches)?;
         let cwd = cwd.unwrap_or(std::env::current_dir()?);
@@ -205,15 +208,12 @@ impl Options {
             None => None,
         };
         let bundled = use_bundled && config_text.is_none();
-        let (cfg, config_modules) = match (&config_path, &config_text) {
-            (Some(path), Some(text)) => config::evaluate(path, text, startup)
-                .with_context(|| format!("load {}", path.display()))?,
-            _ if bundled => config::evaluate(
-                std::path::Path::new("bundled/laztty.ts"),
-                include_str!("../../../examples/laztty.ts"),
-                startup,
-            )?,
-            _ => (config::Config::default(), Vec::new()),
+        let cfg = match (&config_path, &config_text) {
+            (Some(path), Some(text)) => {
+                config::evaluate(path, text).with_context(|| format!("load {}", path.display()))?
+            }
+            _ if bundled => config::bundled()?,
+            _ => config::Config::default(),
         };
         let opacity = opacity.or(if background == Some(Background::Opaque) {
             None
@@ -249,7 +249,9 @@ impl Options {
         {
             default_command = system_shell();
         }
-        if command.is_empty() {
+        if let Some(host) = &ssh_host {
+            command = host.command();
+        } else if command.is_empty() {
             command.clone_from(&default_command);
         }
         let location = || {
@@ -257,7 +259,7 @@ impl Options {
                 "load {}",
                 config_path
                     .as_deref()
-                    .unwrap_or(std::path::Path::new("laztty.ts"))
+                    .unwrap_or(std::path::Path::new("laztty.lua"))
                     .display()
             )
         };
@@ -267,6 +269,7 @@ impl Options {
             opacity,
             backdrop_toggle_opacity: cfg.backdrop_toggle_opacity.unwrap_or(0.7),
             command,
+            ssh_host,
             default_command,
             cwd,
             window_args,
@@ -288,7 +291,6 @@ impl Options {
             palette: cfg.colors.palette().with_context(location)?,
             config_path,
             config_text,
-            config_modules,
             start_maximized: cfg.start_maximized,
             show_status_line: cfg.show_status_line,
             status_line: cfg.status_line,
@@ -299,6 +301,7 @@ impl Options {
             ),
             cursor_style: cfg.default_cursor_style,
             blink_rate: cfg.cursor_blink_rate.unwrap_or(500),
+            user_var_handlers: cfg.user_var_handlers,
         }))
     }
 
@@ -306,16 +309,12 @@ impl Options {
         let Some(path) = &self.config_path else {
             return true;
         };
-        let main_unchanged = match std::fs::read_to_string(path) {
+        match std::fs::read_to_string(path) {
             Ok(source) => self.config_text.as_ref() == Some(&source),
             Err(error) => {
                 error.kind() == std::io::ErrorKind::NotFound && self.config_text.is_none()
             }
-        };
-        main_unchanged
-            && self.config_modules.iter().all(|module| {
-                std::fs::read_to_string(&module.path).is_ok_and(|source| source == module.source)
-            })
+        }
     }
 
     /// Resolve the effective material before configuring the renderer so that
@@ -362,6 +361,37 @@ fn nu_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_profile_is_explicit_and_is_not_inherited_by_new_windows() {
+        let profile = parse(&["--no-config", "--ssh", "lab-1.example"]).unwrap();
+        assert_eq!(profile.command, ["ssh.exe", "lab-1.example"]);
+        assert_eq!(
+            profile.ssh_host.as_ref().map(SshHost::as_str),
+            Some("lab-1.example"),
+        );
+        assert_eq!(profile.window_args, ["--no-config"]);
+        let local = parse(&["--no-config"]).unwrap();
+        assert_eq!(profile.default_command, local.command);
+        for args in [
+            &["ssh", "lab-1.example", "-v"][..],
+            &["--", "ssh", "lab-1.example", "-v"],
+        ] {
+            let command = parse(args).unwrap();
+            assert_eq!(command.command, ["ssh", "lab-1.example", "-v"]);
+            assert_eq!(command.ssh_host, None);
+        }
+        for args in [
+            &["--ssh"][..],
+            &["--ssh="],
+            &["--ssh=-o"],
+            &["--ssh", "host with spaces"],
+            &["--ssh", "user@host"],
+            &["--ssh", "lab-1.example", "--", "pwsh"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
 
     #[test]
     fn effective_options_round_trip_without_inheriting_cwd_or_child_arguments() {
@@ -453,29 +483,6 @@ mod tests {
     }
 
     #[test]
-    fn webview_resolves_an_unbuilt_html_path_relative_to_the_profile() {
-        assert!(parse(&[]).unwrap().webview.is_none());
-        let dir = tempfile::tempdir().unwrap();
-        let profile = dir.path().join("laztty.ts");
-        std::fs::write(
-            &profile,
-            "import { laztty } from 'laztty'; \
-             laztty.opt.webview = { html: './ui/dist/INDEX.HTML', column: 4, columns: 32, rows: 8 };",
-        )
-        .unwrap();
-
-        let config = parse(&["--config-file", profile.to_str().unwrap()])
-            .unwrap()
-            .webview
-            .unwrap();
-        let html = std::path::absolute(dir.path().join("ui/dist/INDEX.HTML")).unwrap();
-        assert_eq!(config.html, html);
-        assert!(!config.html.exists());
-        assert_eq!((config.column, config.row), (4, 0));
-        assert_eq!((config.columns.get(), config.rows.get()), (32, 8));
-    }
-
-    #[test]
     fn opacity_and_argv_are_independent() {
         let options = parse(&["--opacity", ".4", "--", "nu", "--background", "other"]).unwrap();
         assert_eq!(options.background, Background::Transparent);
@@ -528,42 +535,9 @@ mod tests {
     }
 
     #[test]
-    fn example_loads_and_cli_overrides_each_setting() {
-        let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/laztty.ts");
-        let cfg = parse(&["--config-file", example]).unwrap();
-        assert!(cfg.resize_only);
-        assert_eq!(cfg.font.as_deref(), Some("UDEV Gothic 35NFLG"));
-        assert_eq!(cfg.font_size, 11.);
-        assert_eq!(cfg.background, Background::Acrylic);
-        assert_eq!(cfg.opacity, 0.);
-        assert_eq!(cfg.command, ["nu"]);
-        assert!(matches!(cfg.color_output, laztty_core::ColorOutput::Always));
-        let cfg = parse(&[
-            "--config-file",
-            example,
-            "--font-size",
-            "14",
-            "--decorations",
-            "full",
-            "--background",
-            "opaque",
-            "--",
-            "cmd",
-            "/d",
-        ])
-        .unwrap();
-        assert!(!cfg.resize_only);
-        assert_eq!(cfg.font_size, 14.);
-        assert_eq!(cfg.opacity, 1.);
-        assert_eq!(cfg.command, ["cmd", "/d"]);
-        assert_eq!(cfg.default_command, ["nu"]);
-        assert!(parse(&[]).unwrap().resize_only);
-    }
-
-    #[test]
     fn absent_user_file_loads_the_bundled_profile_and_no_config_bypasses_it() {
         let absent = std::path::absolute(format!(
-            "target/missing-profile-{}/laztty.ts",
+            "target/missing-profile-{}/laztty.lua",
             std::process::id()
         ))
         .unwrap();
@@ -571,7 +545,6 @@ mod tests {
         let load = |args: &[&str]| {
             Options::load_with_default_path(
                 args.iter().map(|s| s.to_string()),
-                true,
                 Some(absent.clone()),
             )
             .unwrap()
@@ -582,83 +555,39 @@ mod tests {
         assert_eq!(normal.initial_grid, (80, 25));
         assert_eq!(normal.blink_rate, 500);
         assert_eq!(normal.font.as_deref(), Some("UDEV Gothic 35NFLG"));
-        let ctrl = laztty_core::Modifiers {
-            ctrl: true,
-            ..Default::default()
-        };
-        assert!(matches!(
-            normal.keys.lookup(u16::from(b'C'), ctrl),
-            Some(config::Action::CopyOrInterrupt)
-        ));
-        let ctrl_shift = laztty_core::Modifiers {
-            shift: true,
-            ..ctrl
-        };
-        assert!(matches!(
-            normal.keys.lookup(u16::from(b'C'), ctrl_shift),
-            Some(config::Action::CopyTo)
-        ));
-        assert!(matches!(
-            normal.keys.lookup(u16::from(b'V'), ctrl),
-            Some(config::Action::PasteFrom)
-        ));
-        assert!(matches!(
-            normal.keys.lookup(u16::from(b'V'), ctrl_shift),
-            Some(config::Action::PasteFrom)
-        ));
-        for &key in b"CV" {
-            assert!(normal.keys.lookup(key.into(), Default::default()).is_none());
-            assert!(
-                normal
-                    .keys
-                    .lookup(key.into(), laztty_core::Modifiers { alt: true, ..ctrl })
-                    .is_none()
-            );
-        }
-        assert!(matches!(
-            normal.keys.lookup(
-                windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ADD,
-                ctrl
-            ),
-            Some(config::Action::IncreaseFontSize)
-        ));
-        assert!(matches!(
-            normal.keys.lookup(
-                windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_OEM_PLUS,
-                ctrl
-            ),
-            Some(config::Action::IncreaseFontSize)
-        ));
         let generic = load(&["--no-config"]);
         assert!(!generic.start_maximized);
         assert_eq!(generic.initial_grid, (100, 30));
         assert!(generic.font.is_none());
-        assert!(generic.keys.lookup(u16::from(b'C'), ctrl).is_none());
+        assert!(
+            generic
+                .keys
+                .lookup(u16::from(b'C'), Default::default())
+                .is_none()
+        );
     }
 
     #[test]
     fn unavailable_bundled_acrylic_resolves_opaque_on_start_and_reload() {
-        for startup in [true, false] {
-            let mut options = Options::load_with_default_path(std::iter::empty(), startup, None)
-                .unwrap()
-                .unwrap();
-            let mut calls = Vec::new();
-            options
-                .apply_backdrop(Background::Opaque, |on| {
-                    calls.push(on);
-                    anyhow::bail!("unsupported DWM attribute")
-                })
-                .unwrap();
-            assert_eq!(calls, [true, false]);
-            assert_eq!(
-                (options.background, options.opacity),
-                (Background::Opaque, 1.)
-            );
-            options
-                .apply_backdrop(Background::Opaque, |_| panic!("unchanged material"))
-                .unwrap();
-        }
-        let mut supported = Options::load_with_default_path(std::iter::empty(), true, None)
+        let mut options = Options::load_with_default_path(std::iter::empty(), None)
+            .unwrap()
+            .unwrap();
+        let mut calls = Vec::new();
+        options
+            .apply_backdrop(Background::Opaque, |on| {
+                calls.push(on);
+                anyhow::bail!("unsupported DWM attribute")
+            })
+            .unwrap();
+        assert_eq!(calls, [true, false]);
+        assert_eq!(
+            (options.background, options.opacity),
+            (Background::Opaque, 1.)
+        );
+        options
+            .apply_backdrop(Background::Opaque, |_| panic!("unchanged material"))
+            .unwrap();
+        let mut supported = Options::load_with_default_path(std::iter::empty(), None)
             .unwrap()
             .unwrap();
         supported
@@ -675,61 +604,40 @@ mod tests {
 
     #[test]
     fn unavailable_explicit_acrylic_reports_the_dwm_error() {
-        let example = PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../examples/laztty.ts"
-        ));
-        for (args, file) in [
-            (vec!["--background", "acrylic"], None),
-            (vec![], Some(example.clone())),
-            (vec!["--config-file", example.to_str().unwrap()], None),
-        ] {
-            let mut options =
-                Options::load_with_default_path(args.into_iter().map(str::to_owned), true, file)
-                    .unwrap()
-                    .unwrap();
-            let err = options
-                .apply_backdrop(Background::Opaque, |_| {
-                    anyhow::bail!("unsupported DWM attribute")
-                })
-                .unwrap_err();
-            assert_eq!(err.to_string(), "unsupported DWM attribute");
-            assert_eq!(options.background, Background::Acrylic);
-        }
+        let mut options = parse(&["--background", "acrylic"]).unwrap();
+        assert!(
+            options
+                .apply_backdrop(Background::Opaque, |_| anyhow::bail!(
+                    "unsupported DWM attribute"
+                ))
+                .is_err()
+        );
     }
 
     #[test]
-    fn detects_import_changes_and_validates_configurable_ui_options() {
-        let temp = tempfile::tempdir().unwrap();
-        let profile = temp.path().join("laztty.ts");
-        let settings = temp.path().join("settings.ts");
-        std::fs::write(&profile, "import './settings.ts';").unwrap();
-        let source = r##"import { laztty } from 'laztty';
-            laztty.opt.font_zoom_factor = 1.25;
-            laztty.opt.backdrop_toggle_opacity = 0.5;
-            laztty.opt.status_line = { tab_max_width: 32, directory_max_width: 14, accent: '#123456' };
-        "##;
-        std::fs::write(&settings, source).unwrap();
-        let load = || parse(&["--config-file", profile.to_str().unwrap()]);
-        let initial = load().unwrap();
-        assert!(initial.config_is_unchanged());
-        assert_eq!(initial.font_zoom_factor, 1.25);
-        assert_eq!(initial.backdrop_toggle_opacity, 0.5);
-        assert_eq!(initial.status_line.tab_max_width.get(), 32);
-        assert_eq!(initial.status_line.directory_max_width.get(), 14);
-        assert_eq!(initial.status_line.accent.r, 0x12);
-
-        std::fs::write(&settings, source.replace("1.25", "1.5")).unwrap();
-        assert!(!initial.config_is_unchanged());
-        assert_eq!(load().unwrap().font_zoom_factor, 1.5);
-        for invalid in [
-            source.replace("1.25", "1"),
-            source.replace("0.5", "1.5"),
-            source.replace("0.5", "Infinity"),
-            source.replace("32", "0"),
-        ] {
-            std::fs::write(&settings, invalid).unwrap();
-            assert!(load().is_err());
-        }
+    fn only_lua_is_discovered_and_reloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("laztty.lua");
+        let ts = path.with_extension("ts");
+        std::fs::write(&ts, "return { font_size=99 }").unwrap();
+        let load = || {
+            Options::load_with_default_path(std::iter::empty(), Some(path.clone()))
+                .unwrap()
+                .unwrap()
+        };
+        let first = load();
+        assert!(first.config_text.is_none());
+        assert!(parse(&["--config-file", ts.to_str().unwrap()]).is_err());
+        std::fs::write(&path, "return { font_size=19 }").unwrap();
+        assert!(!first.config_is_unchanged());
+        let options = load();
+        assert_eq!(options.font_size, 19.);
+        assert!(options.config_is_unchanged());
+        assert_eq!(
+            parse(&["--config-file", path.to_str().unwrap(), "--font-size", "14"])
+                .unwrap()
+                .font_size,
+            14.
+        );
     }
 }

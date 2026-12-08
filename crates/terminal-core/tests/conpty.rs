@@ -45,6 +45,56 @@ fn rows(frame: &Frame) -> Vec<String> {
 }
 
 #[test]
+fn server_launch_uses_the_creators_path_and_environment() {
+    use laztty_core::{ColorOutput, TerminalHooks};
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let shell = std::env::var_os("COMSPEC").unwrap();
+    std::fs::copy(shell, bin.join("fixture-shell.exe")).unwrap();
+    let env = vec![
+        ("Path".into(), "bin".into()),
+        ("PATHEXT".into(), ".EXE".into()),
+        ("SystemRoot".into(), std::env::var("SystemRoot").unwrap()),
+        ("LAZTTY_FIXTURE".into(), "CALLER".into()),
+        ("TERM".into(), "dumb".into()),
+    ];
+    let (tx, rx) = mpsc::channel();
+    let spawn = |program: &str| {
+        let tx = tx.clone();
+        TerminalSession::spawn_from_launcher(
+            vec![
+                program.into(),
+                "/d".into(),
+                "/c".into(),
+                "if not defined USERPROFILE echo %LAZTTY_FIXTURE%-%TERM%".into(),
+            ],
+            (80, 6),
+            (8, 16),
+            ColorOutput::Auto,
+            root.path(),
+            &env,
+            TerminalHooks {
+                notify: move |_| {
+                    let _ = tx.send(());
+                },
+                clipboard: None,
+            },
+        )
+    };
+    let session = spawn("fixture-shell").unwrap();
+    wait(&session, &rx, |frame| {
+        rows(frame)
+            .iter()
+            .any(|row| row.contains("CALLER-xterm-256color"))
+    });
+    assert!(
+        spawn("cmd.exe").is_err(),
+        "server PATH leaked into command resolution"
+    );
+}
+
+#[test]
 #[ignore = "requires nvim.exe"]
 fn neovim_receives_alt_letter_and_control_space() {
     let (tx, rx) = mpsc::channel();
@@ -171,21 +221,52 @@ fn shell_input_resize_and_clean_exit() {
     wait(&session, &rx, |_| session.exited());
 }
 
+const INTERRUPT_FIXTURE: &str = "LAZTTY_TEST_INTERRUPT_FIXTURE";
+
+#[test]
+#[ignore = "launched by the foreground interrupt test"]
+fn interrupt_foreground_fixture() {
+    if std::env::var_os(INTERRUPT_FIXTURE).is_some() {
+        // The leading newline separates the readiness line from libtest's prefix.
+        println!("\nBUSYCHILD");
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
 #[test]
 fn ctrl_c_interrupts_a_foreground_program_and_shell_remains_usable() {
+    use laztty_core::{ColorOutput, TerminalEvent, TerminalHooks};
+
     let (tx, rx) = mpsc::channel();
-    let session = TerminalSession::spawn(
-        vec!["cmd.exe".into(), "/d".into(), "/q".into()],
-        100,
-        24,
-        move || {
-            let _ = tx.send(());
+    let executable = std::env::current_exe().unwrap();
+    let session = TerminalSession::spawn_with_hooks(
+        ["cmd.exe", "/d", "/q", "/k", "prompt INTERRUPT$G"]
+            .map(str::to_owned)
+            .into(),
+        (100, 24),
+        (0, 0),
+        ColorOutput::Auto,
+        &std::env::current_dir().unwrap(),
+        &[(INTERRUPT_FIXTURE, Some(executable.to_str().unwrap()))],
+        TerminalHooks {
+            notify: move |event| {
+                if matches!(event, TerminalEvent::Output) {
+                    let _ = tx.send(());
+                }
+            },
+            clipboard: None,
         },
     )
     .unwrap();
+    wait(&session, &rx, |f| {
+        rows(f).iter().any(|s| s.trim() == "INTERRUPT>")
+    });
     session
-        .text("powershell -NoProfile -Command \"Write-Host ('BUSY' + 'CHILD'); Start-Sleep 60\"\r")
+        .text(&format!(
+            "\"%{INTERRUPT_FIXTURE}%\" --ignored --exact interrupt_foreground_fixture --nocapture"
+        ))
         .unwrap();
+    session.key(Key::Enter, Modifiers::default()).unwrap();
     wait(&session, &rx, |f| {
         rows(f).iter().any(|s| s.trim() == "BUSYCHILD")
     });
@@ -195,7 +276,7 @@ fn ctrl_c_interrupts_a_foreground_program_and_shell_remains_usable() {
             .iter()
             .skip_while(|s| s.trim() != "BUSYCHILD")
             .skip(1)
-            .any(|s| s.trim_end().ends_with('>'))
+            .any(|s| s.trim() == "INTERRUPT>")
     });
     session.text("echo DONE-%COMPUTERNAME%\r").unwrap();
     let marker = format!("DONE-{}", std::env::var("COMPUTERNAME").unwrap());

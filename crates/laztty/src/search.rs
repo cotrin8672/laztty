@@ -1,4 +1,5 @@
-use laztty_core::{Cell, Cursor, CursorShape, Frame, HistorySearch, Rgb};
+use crate::cell_row::{blank, write_text};
+use laztty_core::{Cursor, CursorShape, Frame, HistorySearch, Rgb};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -42,18 +43,7 @@ pub fn draw(search: &HistorySearch, frame: &mut Frame, foreground: Rgb, backgrou
     let fg = frame.default_bg;
     let bg = frame.default_fg;
     let cells = &mut frame.cells[bar..bar + cols];
-    cells.fill(Cell {
-        text: String::new(),
-        fg,
-        bg,
-        default_background: false,
-        bold: false,
-        italic: false,
-        underline: None,
-        strikeout: false,
-        wide: false,
-        wide_spacer: false,
-    });
+    cells.fill(blank(fg, bg, false));
     let prefix = if cols >= 12 { "Search: " } else { "/" };
     let available = cols.saturating_sub(prefix.len() + 1);
     let mut width = 0;
@@ -78,19 +68,7 @@ pub fn draw(search: &HistorySearch, frame: &mut Frame, foreground: Rgb, backgrou
         )
     };
     let label = format!("{prefix}{query} ({status})");
-    let mut pos = 0;
-    for glyph in label.graphemes(true) {
-        let w = glyph.width().clamp(1, 2);
-        if pos + w > cols {
-            break;
-        }
-        cells[pos].text.push_str(glyph);
-        cells[pos].wide = w == 2;
-        if w == 2 {
-            cells[pos + 1].wide_spacer = true;
-        }
-        pos += w;
-    }
+    write_text(cells, &label, |_| {});
     let col = (prefix.len() + width).min(cols - 1) as u16;
     let row = (bar / cols) as u16;
     frame.input_position = Some((col, row));

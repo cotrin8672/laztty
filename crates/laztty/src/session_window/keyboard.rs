@@ -1,0 +1,410 @@
+use super::dpi;
+use super::{AttachedWindow, hwnd};
+use crate::{
+    clipboard::get as get_clipboard,
+    config::{Action, Shortcut},
+    keyboard::{
+        HeldKey, KeyPress, KeyboardEvent, NativeInput, append_text, is_window_close_chord,
+        uses_ime_commit,
+    },
+    session_wire::{Command, Input, Physical},
+};
+use anyhow::{Result, ensure};
+use laztty_core::{KeyAction, KeyModifiers, Modifiers, PhysicalKeyEvent};
+use std::time::Instant;
+use windows_sys::Win32::{
+    Foundation::{LPARAM, WPARAM},
+    UI::Input::KeyboardAndMouse::VK_F4,
+    UI::WindowsAndMessaging::{
+        IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW, PostMessageW, WM_CLOSE,
+    },
+};
+use winit::{
+    event::{Ime, KeyEvent},
+    keyboard::ModifiersState,
+    window::Fullscreen,
+};
+
+impl AttachedWindow {
+    pub(super) fn set_modifiers(&mut self, state: ModifiersState) {
+        self.keys.mods = Modifiers {
+            shift: state.shift_key(),
+            alt: state.alt_key(),
+            ctrl: state.control_key(),
+        };
+    }
+
+    pub(super) fn native_key_message(&mut self, id: u32, wp: WPARAM, lp: LPARAM) -> Result<()> {
+        if let Some(input) = NativeInput::capture(id, wp, lp) {
+            let character = input.is_character();
+            self.keys.push_native(input, self.keys.mods, true);
+            // Accumulate consecutive character messages for a single pipe
+            // request. A physical key drains earlier text before its key event.
+            if !character {
+                self.flush_keyboard(false)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
+        if !synthetic {
+            self.keys.push_key(event, self.keys.mods);
+            self.flush_keyboard(false)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn flush_keyboard(&mut self, finish_batch: bool) -> Result<()> {
+        let mut text = String::new();
+        let mut commit = false;
+        while let Some(input) = self.keys.next(finish_batch) {
+            match input {
+                KeyboardEvent::Text(chunk, repeats, alt) => {
+                    let next = uses_ime_commit(&chunk, alt);
+                    if commit != next {
+                        self.send_standalone_text(&mut text, commit);
+                        commit = next;
+                    }
+                    append_text(&mut text, &chunk, repeats, alt);
+                }
+                KeyboardEvent::Key(key) => {
+                    self.send_standalone_text(&mut text, commit);
+                    self.process_key(key)?;
+                }
+                KeyboardEvent::Release(held, mods) => {
+                    self.send_standalone_text(&mut text, commit);
+                    self.release_key(&held, mods);
+                }
+                KeyboardEvent::ImeCommit(pane, ime_text) => {
+                    self.send_standalone_text(&mut text, commit);
+                    if let Some(pane) = pane
+                        && !ime_text.is_empty()
+                    {
+                        self.input_at(pane, Input::ImeCommit(ime_text));
+                        self.blink.on_input(Instant::now());
+                    }
+                }
+                KeyboardEvent::SystemF4(key) => {
+                    self.send_standalone_text(&mut text, commit);
+                    let mods = key.shortcut_modifiers();
+                    if !is_window_close_chord(VK_F4, mods) {
+                        self.process_key(key)?;
+                        continue;
+                    }
+                    if self.handle_shortcut(VK_F4, mods, key.repeat())? {
+                        continue;
+                    }
+                    let handle = hwnd(&self.window)?;
+                    ensure!(
+                        (unsafe { PostMessageW(handle, WM_CLOSE, 0, 0) }) != 0,
+                        "close attached window: {}",
+                        std::io::Error::last_os_error()
+                    );
+                    break;
+                }
+            }
+        }
+        self.send_standalone_text(&mut text, commit);
+        Ok(())
+    }
+
+    fn send_standalone_text(&mut self, text: &mut String, commit: bool) {
+        if !text.is_empty() {
+            let text = std::mem::take(text);
+            let input = if commit {
+                Input::CommitCharacters(text)
+            } else {
+                Input::Text(text)
+            };
+            self.input(input);
+            self.note_key_input();
+        }
+    }
+
+    fn process_key(&mut self, key: KeyPress) -> Result<()> {
+        let mut physical = key.physical(false);
+        let pane = if let Some(held) = self.keys.held(&key) {
+            held.retarget(&mut physical)
+        } else {
+            self.keys.suppress_character(&key);
+            if self.handle_shortcut(key.vk, key.shortcut_modifiers(), key.repeat())? || key.repeat()
+            {
+                return Ok(());
+            }
+            let Some(pane) = self.active_pane() else {
+                return Ok(());
+            };
+            self.keys.clear_surrogate();
+            pane
+        };
+        self.keys.suppress_character(&key);
+        self.keys.remember(&key, pane, physical, true);
+        let legacy = key.legacy_key(self.keys.composing);
+        for _ in 0..key.repeats {
+            self.input_at(
+                pane,
+                Input::Physical {
+                    event: wire_event(physical),
+                    legacy,
+                    mods: key.mods,
+                },
+            );
+            physical.action = KeyAction::Repeat;
+        }
+        if !key.repeat() {
+            self.note_key_input();
+        }
+        Ok(())
+    }
+
+    fn handle_shortcut(&mut self, vk: u16, mods: KeyModifiers, repeat: bool) -> Result<bool> {
+        let (shortcut, leader_changed) =
+            self.shortcut
+                .resolve(vk, mods, repeat, false, Instant::now());
+        if leader_changed {
+            self.window.request_redraw();
+        }
+        match shortcut {
+            Shortcut::Action(action) => self.perform(action, None)?,
+            Shortcut::Leader(_) | Shortcut::Consumed => (),
+            Shortcut::Pass => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn note_key_input(&mut self) {
+        if self.blink.on_input(Instant::now()) {
+            self.window.request_redraw();
+        }
+    }
+
+    pub(super) fn release_keys(&mut self) {
+        for held in self.keys.release_all() {
+            self.release_key(&held, KeyModifiers::default());
+        }
+        self.keys.reset_focus();
+    }
+
+    fn release_key(&mut self, held: &HeldKey, modifiers: KeyModifiers) {
+        self.input_at(
+            held.pane,
+            Input::Physical {
+                event: wire_event(held.release(modifiers)),
+                legacy: None,
+                mods: self.keys.mods,
+            },
+        );
+    }
+
+    pub(super) fn ime(&mut self, event: Ime) -> Result<()> {
+        let pane = self.active_pane();
+        let handle = hwnd(&self.window)?;
+        self.keys.push_ime(event, handle, pane);
+        self.flush_keyboard(false)?;
+        self.window.request_redraw();
+        Ok(())
+    }
+
+    pub(super) fn perform(&mut self, action: Action, source_pane: Option<u64>) -> Result<()> {
+        let command = match action {
+            Action::SpawnTab => Command::NewTab,
+            Action::SpawnSshInNewTab(entry) => Command::OpenSsh(entry.host),
+            Action::SpawnCommandInNewTab(entry) => {
+                let cwd = if let Some(cwd) = &entry.cwd {
+                    let Some(cwd) = cwd.to_str() else {
+                        self.show_notice(
+                            "The launch directory cannot be sent to the session server",
+                        );
+                        return Ok(());
+                    };
+                    Some(cwd.to_owned())
+                } else {
+                    None
+                };
+                Command::Open {
+                    split: None,
+                    argv: entry.args,
+                    cwd,
+                }
+            }
+            Action::SplitPane(direction) => Command::Split(direction),
+            Action::ActivatePaneDirection(direction) => Command::FocusDirection(direction),
+            Action::AdjustPaneSize(direction, cells) => Command::Adjust {
+                direction,
+                cells: i32::from(cells),
+            },
+            Action::ActivateTabRelative(delta) => Command::RelativeTab(delta),
+            Action::ActivateTab(index) => {
+                let tabs = self.scene.as_ref().map_or(0, |scene| scene.tabs);
+                let Some(index) = laztty_session::resolve_tab_index(index, tabs) else {
+                    return Ok(());
+                };
+                Command::FocusTab(index)
+            }
+            Action::CloseCurrentPane(confirm) | Action::CloseCurrentTab(confirm) => {
+                let Some(pane) = self.active_pane() else {
+                    return Ok(());
+                };
+                let tab = matches!(action, Action::CloseCurrentTab(_));
+                let label = if tab {
+                    "Close this tab and end its programs?"
+                } else {
+                    "Close this pane and end its program?"
+                };
+                if confirm && !self.confirm_close(label)? {
+                    return Ok(());
+                }
+                if tab {
+                    Command::CloseTab { pane }
+                } else {
+                    Command::ClosePane(pane)
+                }
+            }
+            Action::ScrollByLine(lines) => return self.scroll_shortcut(-i32::from(lines)),
+            Action::ScrollByPrompt(prompts) => {
+                self.input(Input::ScrollByPrompt(prompts));
+                return Ok(());
+            }
+            Action::ScrollByPage(pages) => {
+                let rows = self
+                    .scene
+                    .as_ref()
+                    .map_or(1, |scene| scene.active_frame().rows);
+                return self.scroll_shortcut(-i32::from(pages) * i32::from(rows));
+            }
+            Action::PasteFrom => {
+                if let Some(text) = get_clipboard(hwnd(&self.window)?) {
+                    self.input(Input::Paste(text));
+                }
+                return Ok(());
+            }
+            Action::SendString(text) => {
+                self.input(Input::Text(text));
+                return Ok(());
+            }
+            Action::CopyOrInterrupt => {
+                self.input(Input::Text("\x03".into()));
+                return Ok(());
+            }
+            Action::ActivateKeyTable(table) => {
+                self.shortcut.key_tables.push(table);
+                return Ok(());
+            }
+            Action::PopKeyTable => {
+                self.shortcut.key_tables.pop();
+                return Ok(());
+            }
+            Action::MinimizeWindow => {
+                self.window.set_minimized(true);
+                return Ok(());
+            }
+            Action::ToggleMaximizeWindow => {
+                self.window.set_maximized(!self.window.is_maximized());
+                return Ok(());
+            }
+            Action::ToggleFullScreen => {
+                let full = self
+                    .window
+                    .fullscreen()
+                    .is_none()
+                    .then_some(Fullscreen::Borderless(None));
+                self.window.set_fullscreen(full);
+                return self.resize();
+            }
+            Action::IncreaseFontSize => return self.zoom_by(Some(1)),
+            Action::DecreaseFontSize => return self.zoom_by(Some(-1)),
+            Action::ResetFontSize => return self.zoom_by(None),
+            Action::ToggleBackdrop => return self.toggle_backdrop(),
+            Action::Search => return self.unsupported("Search"),
+            Action::ActivateCopyMode | Action::CopyTo => {
+                return self.unsupported("Copy and selection");
+            }
+            Action::ClearScrollback => return self.unsupported("Clear scrollback"),
+            Action::ActivateCommandPalette | Action::ShowLauncher => {
+                return self.unsupported("The launcher and command palette");
+            }
+            Action::SpawnWindow
+            | Action::SpawnCommandInNewWindow(_)
+            | Action::SpawnSshInNewWindow(_) => {
+                return self.unsupported("Opening a new window from a shortcut");
+            }
+            Action::ReloadConfiguration => return self.unsupported("Reloading configuration"),
+            Action::ReleaseWebViewFocus => return self.unsupported("WebView controls"),
+            Action::DisableDefaultAssignment => return Ok(()),
+        };
+        if let Some(pane) = source_pane {
+            self.client.send_from_pane(pane, command)?;
+        } else {
+            self.send(command);
+        }
+        Ok(())
+    }
+
+    fn confirm_close(&self, label: &str) -> Result<bool> {
+        let label: Vec<_> = label.encode_utf16().chain(Some(0)).collect();
+        let hwnd = hwnd(&self.window)?;
+        Ok(unsafe {
+            MessageBoxW(
+                hwnd,
+                label.as_ptr(),
+                windows_sys::w!("laztty"),
+                MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+            )
+        } == IDYES)
+    }
+
+    fn scroll_shortcut(&mut self, rows: i32) -> Result<()> {
+        self.input(Input::Scroll(rows));
+        Ok(())
+    }
+
+    fn unsupported(&mut self, name: &str) -> Result<()> {
+        self.show_notice(format!("{name} is unavailable in attached sessions"));
+        Ok(())
+    }
+
+    pub(super) fn zoom_by(&mut self, delta: Option<i32>) -> Result<()> {
+        if crate::gui::zoom_font(
+            &mut self.renderer,
+            &self.options,
+            &mut self.zoom,
+            delta,
+            dpi(&self.window),
+            self.options.opacity,
+        )? {
+            self.displayed_layout = None;
+            self.resize()?;
+        }
+        Ok(())
+    }
+
+    fn toggle_backdrop(&mut self) -> Result<()> {
+        match crate::gui::toggle_backdrop(
+            &mut self.renderer,
+            &self.options,
+            hwnd(&self.window)?,
+            self.options.background,
+        ) {
+            Ok((background, opacity)) => {
+                self.options.background = background;
+                self.options.opacity = opacity;
+                self.window.request_redraw();
+            }
+            Err(error) => self.show_notice(error.to_string()),
+        }
+        Ok(())
+    }
+}
+
+fn wire_event(event: PhysicalKeyEvent<'_>) -> Physical {
+    Physical {
+        key: event.key,
+        action: event.action,
+        modifiers: event.modifiers,
+        consumed_modifiers: event.consumed_modifiers,
+        unshifted: event.unshifted,
+        text: event.text.map(str::to_owned),
+        composing: event.composing,
+    }
+}

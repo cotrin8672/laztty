@@ -1,7 +1,8 @@
-use super::{Host, multiplexer::PaneId, webview::WebViewTarget};
+use super::{Host, webview::WebViewTarget};
 use crate::webview::{AssetSource, NativePageEvent, WebView};
 use anyhow::Result;
 use laztty_core::{Key, Modifiers, WebviewChange};
+use laztty_session::PaneId;
 use laztty_surface::{
     CellSize, ForwardChord, MountId, MountSpec, Navigation, PageOutcome, SocketHost, WebviewAsset,
     WebviewCommand, WebviewEvent,

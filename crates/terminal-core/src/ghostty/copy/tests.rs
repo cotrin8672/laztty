@@ -187,11 +187,11 @@ fn keyboard_selection_keeps_wide_cells_and_restores_hidden_shell_cursor() {
         terminal.selected_text().as_deref(),
         Some("a界bc\r\n01234\r\n")
     );
-    assert!(terminal.copy_cursor(None).is_some());
+    assert!(terminal.copy_cursor(None, false).0.is_some());
     let shell = terminal.cursor_position();
     terminal.copy_command(Close);
     assert!(terminal.selected_text().is_none());
-    assert!(terminal.copy_cursor(None).is_none());
+    assert!(terminal.copy_cursor(None, false).0.is_none());
     assert_eq!(terminal.scroll_offset(), 0);
     assert_eq!(terminal.cursor_position(), shell);
 }

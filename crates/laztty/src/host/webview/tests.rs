@@ -1,0 +1,275 @@
+use super::*;
+
+fn pane_placement(
+    (column, row): (i32, i32),
+    size: CellSize,
+    pane: PaneRect,
+    cell_size: (u32, u32),
+    body: GridPlacement,
+    displacement: u32,
+) -> Option<Placement> {
+    let grid = body.at_cell((pane.x, pane.y), cell_size);
+    let clip = grid.clip_grid((pane.w, pane.h), cell_size)?;
+    placement((column, row), size, cell_size, grid, clip, displacement)
+}
+
+fn body(viewport: (u32, u32)) -> GridPlacement {
+    GridPlacement {
+        origin: (0, 1),
+        viewport,
+    }
+}
+
+#[test]
+fn clipped_pane_grid_has_positive_area_in_window_coordinates() {
+    let clip = |origin| {
+        GridPlacement {
+            origin,
+            viewport: (7, 5),
+        }
+        .clip_grid((3, 2), (2, 2))
+    };
+    assert_eq!(clip((-6, 0)), None);
+    assert_eq!(clip((0, -4)), None);
+    assert_eq!(clip((7, 0)), None);
+    assert_eq!(clip((0, 5)), None);
+    assert_eq!(clip((-5, -3)), Some([0, 0, 1, 1]));
+    assert_eq!(clip((6, 4)), Some([6, 4, 1, 1]));
+    assert_eq!(clip((2, 2)), Some([2, 2, 5, 3]));
+}
+
+#[test]
+fn hit_test_matches_visible_pixels_for_small_grids() {
+    // A pixel belongs to the view exactly when the window, pane, and
+    // unclipped WebView all contain it. Enumerate pixels independently
+    // of the production clip rectangle, including each exclusive edge.
+    let pane = PaneRect {
+        x: 1,
+        y: 1,
+        w: 3,
+        h: 2,
+    };
+    let size = CellSize { cols: 2, rows: 2 };
+    for (cw, ch) in [(1, 1), (2, 3), (3, 2)] {
+        for origin in [(-3, -2), (0, 0), (2, 1)] {
+            let body = GridPlacement {
+                origin,
+                viewport: (10, 9),
+            };
+            let px = origin.0 + cw;
+            let py = origin.1 + ch;
+            for (col, row) in [(-2, -1), (-1, 0), (0, 0), (2, 1), (3, 2)] {
+                for offset in 0..ch {
+                    let left = px + col * cw;
+                    let top = py + row * ch + offset;
+                    let view = pane_placement(
+                        (col, row),
+                        size,
+                        pane,
+                        (cw as u32, ch as u32),
+                        body,
+                        offset as u32,
+                    );
+                    let mut visible = false;
+                    for y in -1..=9 {
+                        for x in -1..=10 {
+                            let expected = (0..10).contains(&x)
+                                && (0..9).contains(&y)
+                                && (px..px + 3 * cw).contains(&x)
+                                && (py..py + 2 * ch).contains(&y)
+                                && (left..left + 2 * cw).contains(&x)
+                                && (top..top + 2 * ch).contains(&y);
+                            visible |= expected;
+                            let hit = view.and_then(|v| {
+                                let (local, inside) = pointer_in_viewport(v, POINT { x, y });
+                                inside.then_some((local.x, local.y))
+                            });
+                            assert_eq!(
+                                hit,
+                                expected.then_some((x - left, y - top)),
+                                "point=({x},{y}) grid={origin:?} anchor=({col},{row}) offset={offset}"
+                            );
+                        }
+                    }
+                    assert_eq!(view.is_some(), visible);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_split_reveals_only_visible_dom_pixels_without_resizing_the_view() {
+    let cell = (10, 20);
+    use super::super::split_motion::{SplitAnimation, tests::fixture_frame};
+    let pane = |id, x, w| PanePlacement {
+        id,
+        rect: PaneRect { x, y: 0, w, h: 4 },
+    };
+    let before = [pane(1, 0, 15)];
+    let after = [pane(1, 0, 7), pane(2, 8, 7)];
+    let body = GridPlacement {
+        origin: (0, 20),
+        viewport: (150, 100),
+    };
+    let motion = SplitAnimation::new(&before, &after, body, cell, None, |_| {
+        Some(fixture_frame(15, 4))
+    })
+    .unwrap();
+    let cells = WebViewCells {
+        owner: 2,
+        target: WebViewTarget::Configured,
+        origin: (0, -1),
+        displacement: 7,
+        size: CellSize { cols: 8, rows: 3 },
+    };
+    let view = cells
+        .placement(after[1].rect, Some(&motion.sample(0.5)), body, cell)
+        .unwrap();
+    assert_eq!((view.bounds.left, view.bounds.top), (115, 7));
+    assert_eq!(
+        (
+            view.bounds.right - view.bounds.left,
+            view.bounds.bottom - view.bounds.top
+        ),
+        (80, 60)
+    );
+    let hit = |x, y| {
+        let (local, inside) = pointer_in_viewport(view, POINT { x, y });
+        inside.then_some((local.x, local.y))
+    };
+    assert_eq!(hit(114, 25), None);
+    assert_eq!(hit(115, 19), None);
+    assert_eq!(hit(115, 20), Some((0, 13)));
+    assert_eq!(hit(149, 66), Some((34, 59)));
+    assert_eq!(hit(150, 66), None);
+    assert_eq!(hit(149, 67), None);
+}
+
+#[test]
+fn pixel_displacement_reveals_a_clipped_view_without_resizing_it() {
+    let pane = PaneRect {
+        x: 2,
+        y: 3,
+        w: 12,
+        h: 6,
+    };
+    let size = CellSize { cols: 4, rows: 1 };
+    let metrics = (10, 20);
+    let body = body((180, 220));
+    assert!(pane_placement((1, -1), size, pane, metrics, body, 0).is_none());
+    let shown = pane_placement((1, -1), size, pane, metrics, body, 7).unwrap();
+    assert_eq!((shown.bounds.top, shown.bounds.bottom), (48, 68));
+    assert_eq!((shown.clip.top, shown.clip.bottom), (13, 20));
+    let (local, hit) = pointer_in_viewport(shown, POINT { x: 31, y: 67 });
+    assert_eq!((local.x, local.y, hit), (1, 19, true));
+    assert!(!pointer_in_viewport(shown, POINT { x: 31, y: 68 }).1);
+    let grid = body.at_cell((pane.x, pane.y), metrics);
+    let row = |y| {
+        let (_, y) = grid.local_pixel((31, y));
+        super::super::pointer::shifted_row(y, metrics.1, 7)
+    };
+    assert_eq!(row(61), -1);
+    assert_eq!(row(67), -1);
+    assert_eq!(row(68), 0);
+}
+
+#[test]
+fn webview_wheel_preserves_both_axes_and_partial_notches() {
+    assert_eq!(
+        wheel_deltas(MouseScrollDelta::LineDelta(0.25, -0.5)),
+        (-30, -60)
+    );
+    let pixels = winit::dpi::PhysicalPosition::new(-7., 12.);
+    assert_eq!(wheel_deltas(MouseScrollDelta::PixelDelta(pixels)), (7, 12));
+}
+
+#[test]
+fn clip_respects_pane_and_body_without_resizing_the_viewport() {
+    let size = CellSize { cols: 8, rows: 5 };
+    let pane = PaneRect {
+        x: 4,
+        y: 2,
+        w: 8,
+        h: 5,
+    };
+    let clipped = pane_placement((6, 2), size, pane, (10, 20), body((185, 125)), 0).unwrap();
+    assert_eq!(
+        clipped.bounds,
+        RECT {
+            left: 100,
+            top: 81,
+            right: 180,
+            bottom: 181
+        }
+    );
+    assert_eq!(
+        clipped.clip,
+        RECT {
+            left: 0,
+            top: 0,
+            right: 20,
+            bottom: 44
+        }
+    );
+
+    let wider = PaneRect {
+        w: 14,
+        h: 7,
+        ..pane
+    };
+    let restored = pane_placement((6, 2), size, wider, (10, 20), body((200, 200)), 0).unwrap();
+    assert_eq!(restored.bounds, clipped.bounds);
+    assert_eq!(
+        restored.clip,
+        RECT {
+            left: 0,
+            top: 0,
+            right: 80,
+            bottom: 100
+        }
+    );
+    assert!(pane_placement((6, 2), size, pane, (10, 20), body((99, 125)), 0).is_none());
+    let (inside_point, inside) = pointer_in_viewport(clipped, POINT { x: 119, y: 124 });
+    assert_eq!((inside_point.x, inside_point.y, inside), (19, 43, true));
+    assert!(!pointer_in_viewport(clipped, POINT { x: 120, y: 124 }).1);
+    assert!(!pointer_in_viewport(clipped, POINT { x: 119, y: 125 }).1);
+}
+
+#[test]
+fn scrolled_anchor_keeps_its_negative_origin_and_only_routes_visible_pixels() {
+    let size = CellSize { cols: 4, rows: 4 };
+    let pane = PaneRect {
+        x: 2,
+        y: 1,
+        w: 8,
+        h: 8,
+    };
+    let placed = |row| pane_placement((1, row), size, pane, (10, 20), body((120, 180)), 0);
+    let initial = placed(1).unwrap();
+    let clipped = placed(-2).unwrap();
+    assert_eq!(initial.bounds.top, 41);
+    assert_eq!(
+        clipped.bounds,
+        RECT {
+            left: 30,
+            top: -19,
+            right: 70,
+            bottom: 61
+        }
+    );
+    assert_eq!(
+        clipped.clip,
+        RECT {
+            left: 0,
+            top: 40,
+            right: 40,
+            bottom: 80
+        }
+    );
+    assert!(!pointer_in_viewport(clipped, POINT { x: 30, y: 20 }).1);
+    let (point, inside) = pointer_in_viewport(clipped, POINT { x: 30, y: 21 });
+    assert_eq!((point.x, point.y, inside), (0, 40, true));
+    assert!(placed(-4).is_none());
+    assert_eq!(placed(1), Some(initial));
+}

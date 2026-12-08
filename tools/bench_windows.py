@@ -97,6 +97,19 @@ def executable(name):
     return str(path)
 
 
+def nushell_executable():
+    return subprocess.check_output(
+        [executable("nu"), "-n", "-c", "$nu.current-exe"], encoding="utf-8"
+    ).strip()
+
+
+def wezterm_start(window_class, cwd=None, options=(), binary=None):
+    command = [binary or executable("wezterm-gui"), *options, "start", "--always-new-process", "--class", window_class]
+    if cwd is not None:
+        command.extend(["--cwd", str(cwd)])
+    return command
+
+
 def find_window(pid, window_class=None):
     import psutil
     try:
@@ -170,25 +183,25 @@ def capture(hwnd):
     return ImageGrab.grab(bbox=visible_client(hwnd), all_screens=True)
 
 
-def run_host(kind, command, lines, directory, personal=False):
+def run_host(kind, binary, lines, directory, personal=False):
     import mss
     import psutil
     path = Path(directory)
     child = [sys.executable, str(Path(__file__).resolve()), "--child", str(path), "--lines", str(lines)]
     if personal and kind == "wezterm":
-        command += ["start", "--always-new-process", "--class", "LazttyBenchWezTerm", "--"]
+        command = [*wezterm_start("LazttyBenchWezTerm", binary=binary), "--"]
     elif personal:
-        command += ["--"]
+        command = [binary, "--"]
     elif kind.startswith("wezterm"):
-        command += ["--skip-config", "--config", "initial_cols=100", "--config", "initial_rows=30",
+        options = ["--skip-config", "--config", "initial_cols=100", "--config", "initial_rows=30",
                     "--config", "enable_tab_bar=false", "--config", "window_close_confirmation='NeverPrompt'",
                     "--config", "font=wezterm.font('Cascadia Mono')", "--config", "font_size=12.0",
                     "--config", "window_decorations='RESIZE'"]
         if kind == "wezterm-acrylic":
-            command += ["--config", "window_background_opacity=0.55", "--config", "win32_system_backdrop='Acrylic'"]
-        command += ["start", "--always-new-process", "--class", "LazttyBenchWezTerm"]
+            options += ["--config", "window_background_opacity=0.55", "--config", "win32_system_backdrop='Acrylic'"]
+        command = wezterm_start("LazttyBenchWezTerm", binary=binary, options=options)
     else:
-        command += ["--no-config"]
+        command = [binary, "--no-config"]
         if kind != "laztty":
             command += ["--background", kind.removeprefix("laztty-")]
         command += ["--"]
@@ -314,7 +327,7 @@ def main():
         for kind in args.hosts[::1 if i % 2 == 0 else -1]:
             with tempfile.TemporaryDirectory(prefix="laztty-bench-") as directory:
                 binary = args.wezterm if kind.startswith("wezterm") else args.laztty
-                row = run_host(kind, [executable(binary)], args.lines, directory, args.personal_profile)
+                row = run_host(kind, executable(binary), args.lines, directory, args.personal_profile)
                 print(json.dumps(row), flush=True)
                 rows.append(row)
     for kind in args.hosts:

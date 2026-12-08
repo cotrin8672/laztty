@@ -1,0 +1,33 @@
+use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
+use std::{fs::File, io::Read, sync::OnceLock};
+
+static BUILD_ID: OnceLock<String> = OnceLock::new();
+
+pub(crate) fn build_id() -> Result<String> {
+    if let Some(id) = BUILD_ID.get() {
+        return Ok(id.clone());
+    }
+    let executable = std::env::current_exe().context("resolve the laztty executable")?;
+    let file =
+        File::open(executable).context("open the laztty executable for build identification")?;
+    let id = sha256(file).context("calculate the laztty build ID")?;
+    Ok(BUILD_ID.get_or_init(|| id).clone())
+}
+
+pub(super) fn sha256(mut source: impl Read) -> Result<String> {
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let count = source.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    Ok(hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}

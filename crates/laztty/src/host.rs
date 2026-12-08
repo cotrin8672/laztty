@@ -1,4 +1,5 @@
-use std::cell::RefCell;
+use crate::gui::{create_gui_window, hwnd, window_dpi};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::ptr::{from_ref, null, null_mut};
 use std::rc::Rc;
@@ -7,37 +8,47 @@ use std::time::{Duration, Instant};
 mod chrome_tests;
 #[cfg(test)]
 mod clipboard_test;
-mod compose;
+pub(crate) mod compose;
 mod copy_mode;
 mod dropped_files;
 mod forms;
-mod keyboard;
-mod multiplexer;
-mod pointer;
+pub(crate) mod keyboard;
+pub(crate) mod motion;
+mod panes;
+pub(crate) mod pointer;
 mod socket_protocol;
 mod socket_webview;
+pub(crate) mod split_motion;
+mod taskbar;
+mod timers;
+mod user_vars;
 mod webview;
 mod wheel;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
+    mpsc::Receiver,
 };
 
 use crate::clipboard::{ClipboardOwner, get as get_clipboard, set as set_clipboard};
-use crate::input_state::{Blink, Clicks, take_due};
+use crate::input_state::{Blink, Clicks};
 use crate::options::{Background, Options};
 use crate::palette::CommandPalette;
-use crate::{config::Action, watch::ConfigWatcher};
+use crate::{
+    config::{Action, LaunchTarget},
+    watch::ConfigWatcher,
+};
 use anyhow::{Context, Result, ensure};
 use forms::{CliForm, PaneForms};
 use keyboard::ShortcutState;
 use laztty_core::{
-    ClipboardBackend, Key, Modifiers, MouseButton, TerminalEvent, TerminalHooks, TerminalSession,
+    ClipboardBackend, Modifiers, MouseButton, TerminalEvent, TerminalHooks, TerminalSession,
 };
 use laztty_render::Renderer;
+use laztty_session::{EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PaneProgram, SshHost};
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
-use multiplexer::{Multiplexer, PaneId};
 use socket_webview::SocketWebViews;
+use user_vars::{UserVarEvent, UserVarNotifications};
 use webview::{PaneWebView, WebViewTarget};
 use windows_sys::Win32::{
     Foundation::*,
@@ -48,29 +59,31 @@ use windows_sys::Win32::{
             ScreenToClient,
         },
     },
-    UI::{HiDpi::*, Input::Ime::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+    UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 use winit::{
-    application::ApplicationHandler,
-    dpi::{PhysicalPosition, PhysicalSize},
-    event::{Ime, StartCause, WindowEvent as WinitEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    platform::windows::WindowAttributesExtWindows,
-    raw_window_handle::{HasWindowHandle, RawWindowHandle},
-    window::{CursorIcon, Fullscreen, Theme, Window, WindowId},
+    dpi::PhysicalSize,
+    event::WindowEvent as WinitEvent,
+    event_loop::{ActiveEventLoop, EventLoopProxy},
+    window::{CursorIcon, Fullscreen, Window},
 };
 
 const CONFIG_DELAY: Duration = Duration::from_millis(150);
 const WEB_ASSETS_DELAY: Duration = Duration::from_millis(150);
 const DRAG_INTERVAL: Duration = Duration::from_millis(50);
 const SEARCH_DELAY: Duration = Duration::from_millis(100);
-const DEFAULT_REFRESH_RATE: u32 = 60;
 const CONFIRM_CLOSE: u32 = WM_APP + 7;
 const NON_RUDE_WINDOW: *const u16 = windows_sys::w!("NonRudeHWND");
 const PANE_IPC_ENV: [&str; 4] = [PIPE_ENV, TOKEN_ENV, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV];
+const NAMED_PANE_ENV: [&str; 4] = [
+    "LAZTTY_EXE",
+    "LAZTTY_SESSION",
+    "LAZTTY_SESSION_ID",
+    "LAZTTY_PANE_ID",
+];
 
 #[derive(Clone, Copy)]
-enum Wake {
+pub(crate) enum Wake {
     Output,
     ConfigChanged,
     WebAssetsChanged,
@@ -82,20 +95,33 @@ enum Wake {
     CloseTab,
 }
 
-#[derive(Default)]
 struct TerminalNotifications {
+    proxy: EventLoopProxy<Wake>,
     queued: AtomicBool,
     clipboard_write: Mutex<Option<String>>,
     clipboard_owner: Option<Arc<ClipboardOwner>>,
+    user_vars: UserVarNotifications,
 }
 
 impl TerminalNotifications {
-    fn notify(&self, proxy: &EventLoopProxy<Wake>, event: TerminalEvent) {
-        if let TerminalEvent::ClipboardWrite(text) = event {
-            *self.clipboard_write.lock().unwrap() = Some(text);
+    fn notify(&self, pane_id: PaneId, event: TerminalEvent) {
+        match event {
+            TerminalEvent::Output => (),
+            TerminalEvent::ClipboardWrite(text) => {
+                *self.clipboard_write.lock().unwrap() = Some(text)
+            }
+            TerminalEvent::UserVarSet { name, value } => {
+                if !self.user_vars.send(pane_id, name, value) {
+                    return;
+                }
+            }
         }
+        self.wake();
+    }
+
+    fn wake(&self) {
         if !self.queued.swap(true, Ordering::AcqRel) {
-            let _ = proxy.send_event(Wake::Output);
+            let _ = self.proxy.send_event(Wake::Output);
         }
     }
 
@@ -187,6 +213,9 @@ unsafe extern "system" fn window_proc(
     unsafe {
         let dispatch = &*(reference as *const WindowDispatch);
         match id {
+            id if dispatch.taskbar.is_button_created(id) => {
+                dispatch.enqueue(WindowEvent::TaskbarButtonCreated);
+            }
             WM_DROPFILES => {
                 if let Some((point, paths)) = dropped_files::take_drop(wp as _) {
                     dispatch.enqueue(WindowEvent::FilesDropped(point, paths));
@@ -242,14 +271,15 @@ unsafe extern "system" fn window_proc(
                     y: (lp >> 16) as i16 as i32,
                 };
                 ScreenToClient(hwnd, &mut point);
-                if let Ok(host) = dispatch.host.try_borrow() {
-                    let size = host.window.inner_size();
-                    if !host.window.is_decorated()
-                        && host.window.is_resizable()
+                if let Ok(model) = dispatch.model.try_borrow() {
+                    let window = &dispatch.window;
+                    let size = window.inner_size();
+                    if !window.is_decorated()
+                        && window.is_resizable()
                         && IsZoomed(hwnd) == 0
-                        && host.window.fullscreen().is_none()
+                        && window.fullscreen().is_none()
                     {
-                        let dpi = host.dpi();
+                        let dpi = window_dpi(window);
                         let top = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi);
                         if (0..top).contains(&point.y) {
                             let side = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
@@ -263,7 +293,10 @@ unsafe extern "system" fn window_proc(
                             } as isize;
                         }
                     }
-                    if host.status_caption_hit(point, size.into()) {
+                    if match &*model {
+                        Model::Direct(host) => host.status_caption_hit(point, size.into()),
+                        Model::Attached(host) => host.status_caption_hit(point, size.into()),
+                    } {
                         return HTCAPTION as isize;
                     }
                 }
@@ -281,6 +314,11 @@ unsafe extern "system" fn window_proc(
                 return 0;
             }
             WM_CHAR | WM_SYSCHAR | WM_DISPLAYCHANGE => dispatch.deliver(id, wp, lp),
+            WM_SETTINGCHANGE => dispatch.deliver(id, wp, 0),
+            crate::session_wire::SESSION_CHANGED_MESSAGE => {
+                dispatch.deliver(id, 0, 0);
+                return 0;
+            }
             WM_CAPTURECHANGED if lp as HWND != hwnd => {
                 let _ = dispatch.proxy.send_event(Wake::PointerCancelled);
             }
@@ -304,88 +342,6 @@ unsafe extern "system" fn window_proc(
         }
         // Keep winit's key bookkeeping, capture, and leave tracking synchronized.
         DefSubclassProc(hwnd, id, wp, lp)
-    }
-}
-
-pub fn run(options: Options) -> Result<()> {
-    let event_loop = EventLoop::<Wake>::with_user_event()
-        .build()
-        .context("create winit event loop")?;
-    event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = Application {
-        options: Some(options),
-        state: None,
-        proxy: event_loop.create_proxy(),
-        error: None,
-    };
-    event_loop
-        .run_app(&mut app)
-        .context("run winit event loop")?;
-    app.error.map_or(Ok(()), Err)
-}
-
-struct Application {
-    options: Option<Options>,
-    state: Option<Rc<WindowDispatch>>,
-    proxy: EventLoopProxy<Wake>,
-    error: Option<anyhow::Error>,
-}
-
-impl Application {
-    fn dispatch(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
-        let Some(state) = &self.state else { return };
-        state.enqueue(event);
-        if state.error.borrow().is_some() || state.host.try_borrow().is_ok_and(|host| host.exit) {
-            self.error = state.error.take();
-            // Drop renderer and session before the Window destroys its HWND.
-            self.state = None;
-            event_loop.exit();
-        }
-        self.update_control_flow(event_loop);
-    }
-
-    fn update_control_flow(&self, event_loop: &ActiveEventLoop) {
-        let deadline = self
-            .state
-            .as_ref()
-            .and_then(|state| state.host.try_borrow().ok()?.next_deadline());
-        event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
-    }
-}
-
-impl ApplicationHandler<Wake> for Application {
-    fn new_events(&mut self, event_loop: &ActiveEventLoop, _: StartCause) {
-        self.dispatch(event_loop, WindowEvent::CheckDeadlines);
-    }
-
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(options) = self.options.take() else {
-            return;
-        };
-        match Host::create(event_loop, options, self.proxy.clone()) {
-            Ok(state) => self.state = Some(state),
-            Err(error) => {
-                self.error = Some(error);
-                event_loop.exit();
-            }
-        }
-    }
-
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Wake) {
-        self.dispatch(event_loop, WindowEvent::Wake(event));
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WinitEvent) {
-        self.dispatch(event_loop, WindowEvent::Winit(event));
-    }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.dispatch(event_loop, WindowEvent::FlushKeyboard);
-        self.dispatch(event_loop, WindowEvent::CheckDeadlines);
-    }
-
-    fn exiting(&mut self, _: &ActiveEventLoop) {
-        self.state = None;
     }
 }
 
@@ -443,62 +399,26 @@ impl Host {
             }
         }
     }
+}
 
-    fn create(
-        event_loop: &ActiveEventLoop,
-        mut options: Options,
+impl Host {
+    fn open(
+        window: Arc<Window>,
+        renderer: Renderer,
+        options: Options,
         proxy: EventLoopProxy<Wake>,
-    ) -> Result<Rc<WindowDispatch>> {
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    Window::default_attributes()
-                        .with_title("laztty")
-                        .with_class_name("LazttyWindow")
-                        .with_visible(false)
-                        .with_decorations(!options.resize_only)
-                        .with_theme(Some(Theme::Dark))
-                        .with_cursor(CursorIcon::Text)
-                        .with_drag_and_drop(false)
-                        .with_transparent(true),
-                )
-                .context("create winit window")?,
-        );
-        let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
-            anyhow::bail!("winit did not create a Win32 window");
-        };
-        let hwnd = handle.hwnd.get() as HWND;
-        window.set_ime_allowed(true);
-        options.apply_backdrop(Background::Opaque, |enable| set_acrylic(hwnd, enable))?;
-        let dpi = (window.scale_factor() * 96.).round() as u32;
-        // The owned Window outlives the renderer, including initialization failures.
-        let mut renderer = unsafe {
-            Renderer::new(
-                hwnd as isize,
-                dpi,
-                options.opacity,
-                options.font.as_deref(),
-                options.font_size,
-            )?
-        };
-        renderer.set_synthetic_bold(options.synthetic_bold);
-        renderer.show_status_line(options.show_status_line);
-        let (cw, _) = renderer.cell_size();
-        let (cols, rows) = options.initial_grid;
-        let _ = window.request_inner_size(PhysicalSize::new(
-            cw * u32::from(cols),
-            renderer.initial_client_height(rows),
-        ));
+    ) -> Result<Self> {
+        let hwnd = hwnd(&window)?;
+        let dpi = window_dpi(&window);
         let (w, h) = window.inner_size().into();
-        renderer.resize(w, h, dpi)?;
-        let (cols, rows) = grid_for_client(
-            w,
-            h.saturating_sub(renderer.reserved_height()),
-            renderer.cell_size(),
-        );
+        let (cols, rows) = grid_for_client(&renderer, w, h);
+        let (user_vars, user_var_events) = UserVarNotifications::new(&options.user_var_handlers);
         let notifications = Arc::new(TerminalNotifications {
+            proxy: proxy.clone(),
+            queued: AtomicBool::new(false),
+            clipboard_write: Mutex::default(),
             clipboard_owner: ClipboardOwner::start().map(Arc::new),
-            ..Default::default()
+            user_vars,
         });
         let (session, forms) = spawn_terminal(
             &options,
@@ -506,15 +426,14 @@ impl Host {
             &options.cwd,
             (cols, rows),
             renderer.cell_size(),
-            proxy.clone(),
+            FIRST_PANE_ID,
             notifications.clone(),
         )?;
-        let session = Multiplexer::new(
-            session,
-            (cols, rows),
-            options.cwd.clone(),
-            options.command[0].clone(),
+        let program = options.ssh_host.clone().map_or_else(
+            || PaneProgram::Local(options.command[0].clone()),
+            PaneProgram::Ssh,
         );
+        let session = Multiplexer::new(session, (cols, rows), options.cwd.clone(), program);
         let form_listeners = forms
             .into_iter()
             .map(|listener| (session.active_id(), listener))
@@ -524,7 +443,7 @@ impl Host {
             .config_path
             .as_deref()
             .map(|path| {
-                ConfigWatcher::new(path, &options.config_modules, move || {
+                ConfigWatcher::new(path, move || {
                     let _ = config.send_event(Wake::ConfigChanged);
                 })
             })
@@ -533,10 +452,12 @@ impl Host {
         if watcher.is_some() {
             let _ = proxy.send_event(Wake::ConfigChanged);
         }
-        let start_maximized = options.start_maximized;
         let mut host = Host {
+            animations_enabled: motion::client_animations_enabled(),
+            split_transition: None,
+            presented_split: None,
             monitor: None,
-            refresh_rate: DEFAULT_REFRESH_RATE,
+            refresh_rate: crate::gui::refresh_rate(window.current_monitor().as_ref()),
             shortcuts: Rc::new(RefCell::new(ShortcutState::new(options.keys.clone()))),
             status_line: crate::status_line::StatusLine::new(
                 &options.command[0],
@@ -546,12 +467,16 @@ impl Host {
             file_drag: dropped_files::FileDrag::default(),
             hwnd,
             notifications,
+            user_var_events,
+            user_var_error: None,
             output_proxy: proxy.clone(),
             session,
+            session_end: None,
             webview: None,
             cli_form: None,
             socket_webviews: SocketWebViews::default(),
             webview_order: Vec::new(),
+            presented_webviews: Vec::new(),
             webview_focus: None,
             webview_hover: None,
             webview_capture: None,
@@ -563,11 +488,7 @@ impl Host {
             cells: (cols, rows),
             grid_cells: (cols, rows),
             title: crate::status_line::WindowTitle::default(),
-            legacy_surrogate: None,
-            pending_input: VecDeque::new(),
-            held_kitty_keys: Default::default(),
-            suppressed_char_scans: [false; 256],
-            preedit: None,
+            keyboard: Default::default(),
             clicks: Clicks::default(),
             drag_point: POINT { x: 0, y: 0 },
             drag_scroll: 0,
@@ -579,7 +500,6 @@ impl Host {
             focused: false,
             stacked_under_taskbar: None,
             taskbar_order_pending: true,
-            composing: false,
             command_palette: None,
             search: None,
             copy_mode: false,
@@ -607,67 +527,11 @@ impl Host {
             window: window.clone(),
         };
         host.update_refresh_rate(true);
-        let dispatch = Rc::new(WindowDispatch {
-            host: RefCell::new(host),
-            pending: RefCell::default(),
-            error: RefCell::default(),
-            file_drop_target: RefCell::default(),
-            proxy,
-            window,
-        });
-        unsafe {
-            ensure!(
-                SetWindowSubclass(hwnd, Some(window_proc), 0, from_ref(&*dispatch) as usize) != 0,
-                "install terminal input and chrome hook: {}",
-                std::io::Error::last_os_error()
-            );
-        }
-        match dropped_files::Registration::register(hwnd, &dispatch) {
-            Ok(registration) => *dispatch.file_drop_target.borrow_mut() = Some(registration),
-            Err(error) => {
-                eprintln!("laztty: register OLE file drops: {error}");
-                // SAFETY: The live window still handles the legacy WM_DROPFILES message.
-                unsafe { DragAcceptFiles(hwnd, 1) };
-            }
-        }
-        unsafe {
-            if !dispatch.window.is_decorated() {
-                ensure!(
-                    SetWindowPos(
-                        hwnd,
-                        null_mut(),
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
-                    ) != 0,
-                    "apply native resize frame: {}",
-                    std::io::Error::last_os_error()
-                );
-                // winit assumes undecorated windows have no nonclient margins.
-                let outer = dispatch.window.outer_size();
-                let inner = dispatch.window.inner_size();
-                let _ = dispatch.window.request_inner_size(PhysicalSize::new(
-                    w + outer.width.saturating_sub(inner.width),
-                    h + outer.height.saturating_sub(inner.height),
-                ));
-            }
-        }
-        mark_windowed(hwnd)?;
-        dispatch.window.set_maximized(start_maximized);
-        dispatch.window.set_visible(true);
-        {
-            let mut host = dispatch.host.borrow_mut();
-            host.update_socket_panes();
-            host.configure_webview();
-        }
-        dispatch.drain();
-        Ok(dispatch)
+        Ok(host)
     }
 }
 
-fn set_acrylic(hwnd: HWND, enabled: bool) -> Result<()> {
+pub(crate) fn set_acrylic(hwnd: HWND, enabled: bool) -> Result<()> {
     let backdrop = if enabled {
         DWMSBT_TRANSIENTWINDOW
     } else {
@@ -695,16 +559,26 @@ fn set_cursor(session: &TerminalSession, options: &Options) {
     session.set_cursor_colors(colors.cursor_fg, colors.cursor_bg, colors.cursor_border);
 }
 
+fn inherited_named_pane_env() -> &'static [&'static str] {
+    if std::env::var_os("LAZTTY_SESSION_ID").is_some()
+        && std::env::var_os("LAZTTY_PANE_ID").is_some()
+    {
+        &NAMED_PANE_ENV
+    } else {
+        &[]
+    }
+}
+
 fn spawn_terminal(
     options: &Options,
     command: Vec<String>,
     cwd: &std::path::Path,
     cells: (u16, u16),
     cell_size: (u32, u32),
-    proxy: EventLoopProxy<Wake>,
+    pane_id: PaneId,
     notifications: Arc<TerminalNotifications>,
 ) -> Result<(TerminalSession, Option<PaneForms>)> {
-    let forms = PaneForms::start(proxy.clone())
+    let forms = PaneForms::start(notifications.proxy.clone())
         .map_err(|error| eprintln!("laztty: form IPC unavailable: {error:#}"))
         .ok();
     let child_env = forms.as_ref().map(PaneForms::child_env).unwrap_or_default();
@@ -715,6 +589,10 @@ fn spawn_terminal(
             .map(|(_, value)| value.as_str());
         (key, value)
     });
+    let env: Vec<_> = env
+        .into_iter()
+        .chain(inherited_named_pane_env().iter().map(|&key| (key, None)))
+        .collect();
     let clipboard = notifications
         .clipboard_owner
         .clone()
@@ -727,7 +605,7 @@ fn spawn_terminal(
         cwd,
         &env,
         TerminalHooks {
-            notify: move |event| notifications.notify(&proxy, event),
+            notify: move |event| notifications.notify(pane_id, event),
             clipboard,
         },
     )
@@ -737,7 +615,13 @@ fn spawn_terminal(
     set_cursor(&session, options);
     Ok((session, forms))
 }
-fn grid_for_client(w: u32, h: u32, (cw, ch): (u32, u32)) -> (u16, u16) {
+pub(crate) fn grid_for_client(renderer: &Renderer, w: u32, h: u32) -> (u16, u16) {
+    let (cw, ch) = renderer.cell_size();
+    let margins = renderer.card_inset() * 2;
+    let w = w.saturating_sub(margins);
+    let h = h
+        .saturating_sub(renderer.reserved_height())
+        .saturating_sub(margins);
     (
         (w / cw).clamp(2, i16::MAX as u32) as u16,
         (h / ch).clamp(1, i16::MAX as u32) as u16,
@@ -745,20 +629,27 @@ fn grid_for_client(w: u32, h: u32, (cw, ch): (u32, u32)) -> (u16, u16) {
 }
 
 struct Host {
+    animations_enabled: bool,
+    split_transition: Option<motion::SplitTransition>,
+    presented_split: Option<split_motion::SplitFrame>,
     monitor: Option<winit::monitor::MonitorHandle>,
     refresh_rate: u32,
     shortcuts: Rc<RefCell<ShortcutState>>,
     status_line: crate::status_line::StatusLine,
     file_drag: dropped_files::FileDrag,
     notifications: Arc<TerminalNotifications>,
+    user_var_events: Receiver<UserVarEvent>,
+    user_var_error: Option<String>,
     output_proxy: EventLoopProxy<Wake>,
     hwnd: HWND,
     session: Multiplexer,
+    session_end: Option<EndOutcome>,
     // The controller must close before the renderer and its composition target.
     webview: Option<PaneWebView>,
     cli_form: Option<CliForm>,
     socket_webviews: SocketWebViews,
     webview_order: Vec<WebViewTarget>,
+    presented_webviews: Vec<(WebViewTarget, crate::webview::Placement)>,
     webview_focus: Option<WebViewTarget>,
     webview_hover: Option<WebViewTarget>,
     webview_capture: Option<WebViewTarget>,
@@ -770,11 +661,7 @@ struct Host {
     cells: (u16, u16),
     grid_cells: (u16, u16),
     title: crate::status_line::WindowTitle,
-    legacy_surrogate: Option<u16>,
-    pending_input: VecDeque<keyboard::PendingInput>,
-    held_kitty_keys: keyboard::HeldKeys,
-    suppressed_char_scans: [bool; 256],
-    preedit: Option<keyboard::Preedit>,
+    keyboard: crate::keyboard::Keyboard,
     clicks: Clicks,
     drag_point: POINT,
     drag_scroll: i32,
@@ -786,7 +673,6 @@ struct Host {
     focused: bool,
     stacked_under_taskbar: Option<HWND>,
     taskbar_order_pending: bool,
-    composing: bool,
     command_palette: Option<CommandPalette>,
     search: Option<laztty_core::HistorySearch>,
     copy_mode: bool,
@@ -817,38 +703,151 @@ struct Host {
 
 /// Windows may deliver another event synchronously inside a clipboard, IME
 /// or sizing call. Queue owned scalar events while the host is borrowed.
-enum WindowEvent {
+pub(crate) enum WindowEvent {
     FlushKeyboard,
     CheckDeadlines,
+    TaskbarButtonCreated,
     Message(u32, WPARAM, LPARAM),
     FilesDropped(POINT, Vec<std::path::PathBuf>),
     Winit(WinitEvent),
     Wake(Wake),
 }
 
-struct WindowDispatch {
-    host: RefCell<Host>,
+enum Model {
+    Direct(Box<Host>),
+    Attached(Box<crate::session_window::AttachedWindow>),
+}
+
+pub(crate) struct WindowDispatch {
+    model: RefCell<Model>,
+    outcome: Cell<(bool, Option<Instant>)>,
     pending: RefCell<VecDeque<WindowEvent>>,
     error: RefCell<Option<anyhow::Error>>,
     file_drop_target: RefCell<Option<dropped_files::Registration>>,
     proxy: EventLoopProxy<Wake>,
+    taskbar: taskbar::TaskbarProgress,
     window: Arc<Window>,
 }
 
 impl Drop for WindowDispatch {
     fn drop(&mut self) {
         drop(self.file_drop_target.get_mut().take());
-        let host = self.host.get_mut();
-        unsafe {
-            RemovePropW(host.hwnd, NON_RUDE_WINDOW);
-            RemoveWindowSubclass(host.hwnd, Some(window_proc), 0);
+        if let Ok(hwnd) = hwnd(&self.window) {
+            unsafe {
+                RemovePropW(hwnd, NON_RUDE_WINDOW);
+                RemoveWindowSubclass(hwnd, Some(window_proc), 0);
+            }
         }
-        host.close_forms();
-        host.session.for_each(TerminalSession::shutdown);
+        if let Model::Direct(host) = self.model.get_mut() {
+            host.close_forms();
+            drop(host.session_end.take());
+            host.session.for_each(TerminalSession::shutdown);
+        }
     }
 }
 
 impl WindowDispatch {
+    pub(crate) fn create(
+        event_loop: &ActiveEventLoop,
+        mut options: Options,
+        client: Option<crate::session_client::SessionClient>,
+        proxy: EventLoopProxy<Wake>,
+    ) -> Result<Rc<Self>> {
+        let maximized = options.start_maximized;
+        let (renderer, window) = create_gui_window(event_loop, &mut options)?;
+        let window = Arc::new(window);
+        let (w, h) = window.inner_size().into();
+        let hwnd = hwnd(&window)?;
+        let direct = client.is_none();
+        let model = match client {
+            Some(client) => {
+                Model::Attached(Box::new(crate::session_window::AttachedWindow::create(
+                    window.clone(),
+                    renderer,
+                    options,
+                    client,
+                    &proxy,
+                )?))
+            }
+            None => Model::Direct(Box::new(Host::open(
+                window.clone(),
+                renderer,
+                options,
+                proxy.clone(),
+            )?)),
+        };
+        let dispatch = Rc::new(WindowDispatch {
+            model: RefCell::new(model),
+            outcome: Cell::new((false, None)),
+            pending: RefCell::default(),
+            error: RefCell::default(),
+            file_drop_target: RefCell::default(),
+            proxy,
+            taskbar: taskbar::TaskbarProgress::new(hwnd),
+            window,
+        });
+        unsafe {
+            ensure!(
+                SetWindowSubclass(hwnd, Some(window_proc), 0, from_ref(&*dispatch) as usize) != 0,
+                "install terminal input and chrome hook: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        if direct {
+            match dropped_files::Registration::register(hwnd, &dispatch) {
+                Ok(registration) => *dispatch.file_drop_target.borrow_mut() = Some(registration),
+                Err(error) => {
+                    eprintln!("laztty: register OLE file drops: {error}");
+                    unsafe { DragAcceptFiles(hwnd, 1) };
+                }
+            }
+        }
+        dispatch.show(maximized, w, h)?;
+        if let Model::Direct(host) = &mut *dispatch.model.borrow_mut() {
+            host.update_socket_panes();
+            host.configure_webview();
+        }
+        dispatch.drain();
+        Ok(dispatch)
+    }
+
+    fn show(&self, start_maximized: bool, w: u32, h: u32) -> Result<()> {
+        let hwnd = hwnd(&self.window)?;
+        unsafe {
+            if !self.window.is_decorated() {
+                ensure!(
+                    SetWindowPos(
+                        hwnd,
+                        null_mut(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+                    ) != 0,
+                    "apply native resize frame: {}",
+                    std::io::Error::last_os_error()
+                );
+                // winit assumes undecorated windows have no nonclient margins.
+                let outer = self.window.outer_size();
+                let inner = self.window.inner_size();
+                let _ = self.window.request_inner_size(PhysicalSize::new(
+                    w + outer.width.saturating_sub(inner.width),
+                    h + outer.height.saturating_sub(inner.height),
+                ));
+            }
+        }
+        mark_windowed(hwnd)?;
+        self.window.set_maximized(start_maximized);
+        self.window.set_visible(true);
+        Ok(())
+    }
+
+    pub(crate) fn dispatch(&self, event: WindowEvent) -> Result<(bool, Option<Instant>)> {
+        self.enqueue(event);
+        self.error.take().map_or(Ok(self.outcome.get()), Err)
+    }
+
     fn deliver(&self, id: u32, wp: WPARAM, lp: LPARAM) {
         self.enqueue(WindowEvent::Message(id, wp, lp));
     }
@@ -859,22 +858,47 @@ impl WindowDispatch {
     }
 
     fn drain(&self) {
-        let Ok(mut host) = self.host.try_borrow_mut() else {
+        let Ok(mut model) = self.model.try_borrow_mut() else {
             return;
         };
-        loop {
+        while !self.outcome.get().0 {
             let Some(event) = self.pending.borrow_mut().pop_front() else {
                 break;
             };
             if self.error.borrow().is_some() {
                 break;
             }
-            if let Err(error) = host.event(event) {
-                self.fail(error);
-                break;
+            let button_created = matches!(event, WindowEvent::TaskbarButtonCreated);
+            let refresh_progress = button_created
+                || matches!(
+                    event,
+                    WindowEvent::Wake(Wake::Output)
+                        | WindowEvent::Winit(WinitEvent::RedrawRequested)
+                );
+            let outcome = match &mut *model {
+                Model::Direct(host) => host
+                    .event(event)
+                    .map(|()| (host.exit, host.next_deadline())),
+                Model::Attached(host) => host.dispatch(event),
+            };
+            match outcome {
+                Ok(next) => {
+                    self.outcome.set(next);
+                    if refresh_progress && !next.0 {
+                        let progress = match &*model {
+                            Model::Direct(host) => host.session.progress(),
+                            Model::Attached(host) => host.progress(),
+                        };
+                        self.taskbar.update(progress, button_created);
+                    }
+                }
+                Err(error) => {
+                    self.fail(error);
+                    break;
+                }
             }
         }
-        if host.exit {
+        if self.outcome.get().0 {
             let _ = self.proxy.send_event(Wake::Exit);
         }
     }
@@ -886,174 +910,6 @@ impl WindowDispatch {
 }
 
 impl Host {
-    fn prepare_pane_switch(&mut self) -> Result<()> {
-        self.restore_terminal_focus();
-        self.cancel_pointer();
-        if let Some(search) = self.search.take() {
-            self.session.end_search(search);
-        }
-        if self.copy_mode {
-            self.session.copy_command(laztty_core::CopyCommand::Close);
-        }
-        self.session.focus(false)
-    }
-
-    fn finish_pane_switch(&mut self) -> Result<()> {
-        self.search = None;
-        self.search_deadline = None;
-        self.image_deadline = None;
-        self.copy_mode = false;
-        self.copy_exit_key = None;
-        self.preedit = None;
-        self.composing = false;
-        self.hover_cell = None;
-        self.hover_pane = None;
-        self.pressed_link = None;
-        self.link_cursor = false;
-        self.wheel_remainder = 0.;
-        self.blink.stop();
-        self.shortcuts.borrow_mut().leader_deadline = None;
-        self.status_line = crate::status_line::StatusLine::new(
-            self.session.active_program(),
-            &self.session.active_directory(),
-            self.options.status_line,
-        );
-        let rect = self.session.active_rect();
-        self.cells = (rect.w.max(2), rect.h.max(1));
-        self.session.focus(self.focused)?;
-        self.window.set_cursor(CursorIcon::Text);
-        self.update_socket_panes();
-        self.place_webview((self.size.0, self.size.1));
-        self.invalidate();
-        Ok(())
-    }
-
-    fn activate_pane(&mut self, id: PaneId) -> Result<()> {
-        if id != self.session.active_id() && self.session.session(id).is_some() {
-            self.prepare_pane_switch()?;
-            self.session.activate(id);
-            self.finish_pane_switch()?;
-        }
-        Ok(())
-    }
-
-    fn activate_tab(&mut self, index: usize) -> Result<()> {
-        if index < self.session.tab_count() && index != self.session.active_tab() {
-            self.prepare_pane_switch()?;
-            self.session.activate_tab(index);
-            self.finish_pane_switch()?;
-        }
-        Ok(())
-    }
-
-    fn relayout_sessions(&mut self) -> Result<()> {
-        self.renderer
-            .show_status_line(self.options.show_status_line || self.session.tab_count() > 1);
-        self.resize(true)
-    }
-
-    fn open_session(
-        &mut self,
-        entry: Option<&crate::config::LaunchCommand>,
-        direction: Option<crate::config::Direction>,
-    ) -> Result<()> {
-        let cells = if let Some(direction) = direction {
-            let Some(size) = self.session.split_size(direction) else {
-                return Ok(());
-            };
-            size
-        } else {
-            self.grid_cells
-        };
-        let base = self.session.active_directory();
-        let cwd = entry
-            .and_then(|item| item.cwd.as_ref())
-            .map_or(base.clone(), |path| base.join(path));
-        ensure!(cwd.is_dir(), "Directory not found: {}", cwd.display());
-        let command = entry.map_or_else(
-            || self.options.default_command.clone(),
-            |item| item.args.clone(),
-        );
-        let program = command.first().context("missing shell executable")?.clone();
-        let (session, forms) = spawn_terminal(
-            &self.options,
-            command,
-            &cwd,
-            cells,
-            self.renderer.cell_size(),
-            self.output_proxy.clone(),
-            self.notifications.clone(),
-        )?;
-        session.set_output_refresh_rate(self.refresh_rate);
-        self.prepare_pane_switch()?;
-        if let Some(direction) = direction {
-            self.session.split(session, cwd, program, direction);
-        } else {
-            self.session.add_tab(session, cwd, program);
-        }
-        if let Some(listener) = forms {
-            self.form_listeners
-                .insert(self.session.active_id(), listener);
-        }
-        self.relayout_sessions()?;
-        self.finish_pane_switch()
-    }
-
-    fn close_active_pane(&mut self) -> Result<()> {
-        self.prepare_pane_switch()?;
-        let active = self.session.active_id();
-        self.renderer.forget_pane_images(active);
-        let remaining = self.session.remove(active);
-        self.prune_form_panes();
-        if !remaining {
-            self.exit = true;
-            return Ok(());
-        }
-        self.relayout_sessions()?;
-        self.finish_pane_switch()
-    }
-
-    fn close_active_tab(&mut self) -> Result<()> {
-        self.prepare_pane_switch()?;
-        for id in self.session.active_tab_panes() {
-            self.renderer.forget_pane_images(id);
-            if !self.session.remove(id) {
-                self.prune_form_panes();
-                self.exit = true;
-                return Ok(());
-            }
-        }
-        self.prune_form_panes();
-        self.relayout_sessions()?;
-        self.finish_pane_switch()
-    }
-
-    fn retire_exited(&mut self) -> Result<()> {
-        let active = self.session.active_id();
-        let tabs = self.session.tab_count();
-        let panes = self.session.pane_count();
-        let closed = self
-            .session
-            .reap_exited(|id| self.renderer.forget_pane_images(id));
-        self.notifications.apply_clipboard(self.hwnd);
-        if closed {
-            self.prune_form_panes();
-            self.exit = true;
-        } else if tabs != self.session.tab_count() || panes != self.session.pane_count() {
-            let active_changed = active != self.session.active_id();
-            if active_changed {
-                self.restore_terminal_focus();
-            }
-            self.prune_form_panes();
-            self.cancel_pointer();
-            self.relayout_sessions()?;
-            if active_changed {
-                self.finish_pane_switch()?;
-            }
-        }
-        Ok(())
-    }
-
     fn status_caption_hit(&self, point: POINT, client: (u32, u32)) -> bool {
         // The tab labels need client input. The rest of the footer can drag the window.
         self.status_line_visible()
@@ -1061,12 +917,8 @@ impl Host {
             && !self.dragging
             && self.app_button.is_none()
             && self.split_drag.is_none()
-            && (point.x < 0
-                || self
-                    .status_line
-                    .tab_at((point.x as u32 / self.renderer.cell_size().0) as u16)
-                    .is_none())
-            && status_line_contains(point, client, self.renderer.cell_size().1)
+            && pointer::footer_column(point, client, self.renderer.cell_size())
+                .is_some_and(|col| self.status_line.tab_at(col).is_none())
     }
 
     fn event(&mut self, event: WindowEvent) -> Result<()> {
@@ -1074,9 +926,9 @@ impl Host {
         // about_to_wait. Service elapsed work on those events as well.
         self.run_due_timers(Instant::now());
         match event {
-            WindowEvent::CheckDeadlines => (),
+            WindowEvent::CheckDeadlines | WindowEvent::TaskbarButtonCreated => (),
             WindowEvent::FilesDropped(point, paths) => {
-                self.wheel_animation = None;
+                self.cancel_wheel_animation();
                 self.finish_file_drop(point, &paths)?;
             }
             WindowEvent::FlushKeyboard => self.flush_keyboard(true)?,
@@ -1094,6 +946,10 @@ impl Host {
             }
             WindowEvent::Wake(Wake::Output) => {
                 self.notifications.queued.store(false, Ordering::Release);
+                self.poll_user_vars();
+                if self.exit {
+                    return Ok(());
+                }
                 self.session.drain_inactive();
                 self.retire_exited()?;
                 if self.exit {
@@ -1141,6 +997,7 @@ impl Host {
                 self.resize(false)?;
                 self.taskbar_order_pending = true;
             }
+            WindowEvent::Winit(WinitEvent::Occluded(false)) => self.invalidate(),
             WindowEvent::Winit(WinitEvent::Focused(focused)) => {
                 self.focused = focused;
                 self.taskbar_order_pending = focused;
@@ -1148,33 +1005,40 @@ impl Host {
                     self.sync_taskbar_order();
                 }
                 if !focused {
+                    self.renderer.reset_cursor_animation();
                     self.flush_keyboard(true)?;
+                    if self.exit {
+                        return Ok(());
+                    }
                     self.release_kitty_keys()?;
                     self.shortcuts.borrow_mut().leader_deadline = None;
                     self.modifiers = Modifiers::default();
                     self.super_pressed = false;
                     self.cancel_pointer();
-                    self.composing = false;
-                    self.preedit = None;
-                    self.suppressed_char_scans.fill(false);
+                    self.keyboard.reset_focus();
                 }
                 self.blink.stop();
                 self.invalidate();
                 self.session.focus(focused)?;
-                self.legacy_surrogate = None;
+                self.keyboard.clear_surrogate();
             }
             WindowEvent::Winit(WinitEvent::KeyboardInput {
                 event,
                 is_synthetic,
                 ..
             }) => {
-                if !is_synthetic && event.state == winit::event::ElementState::Pressed {
+                if !self.copy_mode
+                    && !is_synthetic
+                    && event.state == winit::event::ElementState::Pressed
+                {
                     self.wheel_animation = None;
                 }
                 self.keyboard(event, is_synthetic)?;
             }
             WindowEvent::Winit(WinitEvent::Ime(event)) => {
-                self.wheel_animation = None;
+                if !self.copy_mode {
+                    self.wheel_animation = None;
+                }
                 self.ime(event)?;
             }
             WindowEvent::Winit(WinitEvent::Moved(_))
@@ -1187,12 +1051,24 @@ impl Host {
                     self.refresh_hover_position();
                     self.invalidate();
                 }
-                if self.composing {
+                if self.keyboard.composing {
                     self.invalidate();
                 }
             }
+            WindowEvent::Message(WM_SETTINGCHANGE, _, _) => {
+                self.animations_enabled = motion::client_animations_enabled();
+                if !self.animations_enabled {
+                    self.settle_wheel_animation();
+                    self.split_transition = None;
+                    self.renderer.reset_cursor_animation();
+                }
+                self.invalidate();
+            }
+            WindowEvent::Message(crate::session_wire::SESSION_CHANGED_MESSAGE, _, _) => (),
             WindowEvent::Message(id, wp, lp) => {
-                self.wheel_animation = None;
+                if !self.copy_mode {
+                    self.wheel_animation = None;
+                }
                 self.native_keyboard(id, wp, lp)?;
             }
             WindowEvent::Winit(_) => (),
@@ -1200,81 +1076,17 @@ impl Host {
         Ok(())
     }
 
-    fn next_deadline(&self) -> Option<Instant> {
-        [
-            self.config_deadline,
-            self.web_assets_deadline,
-            self.form_anchor_deadline(),
-            self.search_deadline,
-            self.image_deadline,
-            self.drag_deadline,
-            self.blink.next_deadline(),
-            self.wheel_deadline(),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-    }
-
-    fn run_due_timers(&mut self, now: Instant) {
-        if take_due(&mut self.config_deadline, now) {
-            self.reload(false);
-        }
-        if take_due(&mut self.web_assets_deadline, now) {
-            self.reload_webview();
-        }
-        if self
-            .form_anchor_deadline()
-            .is_some_and(|deadline| deadline <= now)
-        {
-            self.advance_form_anchor(now);
-        }
-        let search_due = take_due(&mut self.search_deadline, now);
-        let image_due = take_due(&mut self.image_deadline, now);
-        let wheel_due = self.wheel_due(now);
-        let blink_changed = self.blink.tick(now);
-        if search_due || image_due || wheel_due || blink_changed {
-            self.invalidate();
-        }
-        if take_due(&mut self.drag_deadline, now) && self.dragging && self.drag_scroll != 0 {
-            self.session.scroll(self.drag_scroll);
-            self.extend_drag();
-            self.drag_deadline = Some(now + DRAG_INTERVAL);
-        }
-    }
-
     fn invalidate(&self) {
         self.window.request_redraw();
-    }
-
-    fn frame_interval(&self) -> Duration {
-        Duration::from_secs_f64(1. / f64::from(self.refresh_rate))
     }
 
     fn dpi(&self) -> u32 {
         (self.window.scale_factor() * 96.).round() as u32
     }
 
-    fn update_refresh_rate(&mut self, force: bool) {
-        let monitor = self.window.current_monitor();
-        if !force && self.monitor == monitor {
-            return;
-        }
-        let hz = monitor
-            .as_ref()
-            .and_then(|m| m.refresh_rate_millihertz())
-            .map(|mhz| mhz.div_ceil(1000))
-            .filter(|&hz| hz != 0)
-            .unwrap_or(DEFAULT_REFRESH_RATE);
-        self.monitor = monitor;
-        self.refresh_rate = hz;
-        self.session
-            .for_each(|session| session.set_output_refresh_rate(hz));
-    }
-
     fn reload(&mut self, force: bool) {
         if let Some(watcher) = &mut self.config_watcher
-            && let Err(error) = watcher.refresh(&self.options.config_modules)
+            && let Err(error) = watcher.refresh()
         {
             eprintln!("laztty: {error:#}");
         }
@@ -1288,7 +1100,7 @@ impl Host {
         if result.is_ok()
             && let Some(watcher) = &mut self.config_watcher
         {
-            if let Err(error) = watcher.refresh(&self.options.config_modules) {
+            if let Err(error) = watcher.refresh() {
                 eprintln!("laztty: {error:#}");
             } else if !self.options.config_is_unchanged() {
                 self.config_deadline = Some(Instant::now() + CONFIG_DELAY);
@@ -1302,8 +1114,7 @@ impl Host {
     }
 
     fn apply_config(&mut self, force: bool) -> Result<()> {
-        let mut new =
-            Options::load(std::env::args().skip(1), false)?.context("missing configuration")?;
+        let mut new = Options::parse(std::env::args().skip(1))?.context("missing configuration")?;
         if self.options.config_text.is_some() && new.config_text.is_none() {
             anyhow::bail!("configuration file disappeared");
         }
@@ -1326,10 +1137,16 @@ impl Host {
         if self.options.resize_only != new.resize_only {
             self.window.set_decorations(!new.resize_only);
         }
+        self.renderer.set_pane_cards(acrylic);
         self.renderer
             .show_status_line(new.show_status_line || self.session.tab_count() > 1);
         self.resize(true)?;
-        if new.palette != self.options.palette {
+        self.renderer
+            .set_pane_focus_glow(new.palette.pane_focus_glow());
+        if new.palette.foreground != self.options.palette.foreground
+            || new.palette.background != self.options.palette.background
+            || new.palette.ansi != self.options.palette.ansi
+        {
             self.session.for_each(|session| {
                 session.set_default_colors(new.palette.foreground, new.palette.background);
                 session.set_ansi_palette(new.palette.ansi);
@@ -1342,6 +1159,10 @@ impl Host {
         self.status_line.set_options(new.status_line);
         let webview_changed = self.options.webview != new.webview;
         self.options = new;
+        self.notifications
+            .user_vars
+            .update(&self.options.user_var_handlers);
+        self.user_var_error = None;
         *self.shortcuts.borrow_mut() = ShortcutState::new(self.options.keys.clone());
         self.refresh_webview_shortcuts();
         if webview_changed {
@@ -1358,14 +1179,17 @@ impl Host {
         self.update_socket_panes();
         if self.window.is_minimized() == Some(true) {
             self.blink.stop();
+            self.split_transition = None;
+            self.presented_split = None;
+            self.renderer.reset_cursor_animation();
             self.image_deadline = None;
-            self.wheel_animation = None;
+            self.cancel_wheel_animation();
             self.place_webview((0, 0));
             return Ok(());
         }
         let geometry_changed = (w, h, dpi) != self.size;
         if geometry_changed || refit {
-            self.wheel_animation = None;
+            self.cancel_wheel_animation();
         }
         if w == 0 || h == 0 || (!refit && !geometry_changed) {
             self.place_webview((w, h));
@@ -1380,17 +1204,12 @@ impl Host {
         self.renderer.resize(w, h, dpi)?;
         self.size = (w, h, dpi);
         let cell_size = self.renderer.cell_size();
-        let cells = grid_for_client(
-            w,
-            h.saturating_sub(self.renderer.reserved_height()),
-            cell_size,
-        );
+        let cells = grid_for_client(&self.renderer, w, h);
         self.grid_cells = cells;
-        self.session
-            .for_each(|session| session.set_cell_size(cell_size.0, cell_size.1));
-        self.session.resize_all(cells)?;
+        self.session.resize_all(cells, cell_size)?;
         let rect = self.session.active_rect();
         self.cells = (rect.w.max(2), rect.h.max(1));
+        self.check_split_layout();
         if self.hover_cell.is_some() {
             self.refresh_hover_position();
         }
@@ -1401,8 +1220,11 @@ impl Host {
 
     fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
+            self.split_transition = None;
+            self.presented_split = None;
+            self.renderer.reset_cursor_animation();
             self.image_deadline = None;
-            self.wheel_animation = None;
+            self.cancel_wheel_animation();
             return Ok(());
         }
         self.advance_wheel_frame(Instant::now());
@@ -1432,7 +1254,20 @@ impl Host {
             link_cursor =
                 !session.modes().mouse_reporting && session.link_target_at(col, row).is_some();
         }
-        let tabs = self.session.tab_labels();
+        let tabs: Vec<_> = self
+            .session
+            .tab_info()
+            .enumerate()
+            .map(|(index, tab)| crate::status_line::TabLabel {
+                index,
+                active: tab.active,
+                directory: tab.directory,
+                program: tab.program,
+                program_status: tab.program_status,
+                progress: tab.progress,
+                ssh_host: tab.ssh_host,
+            })
+            .collect();
         if self.link_cursor != link_cursor {
             self.link_cursor = link_cursor;
             self.window.set_cursor(if link_cursor {
@@ -1462,7 +1297,8 @@ impl Host {
             .iter()
             .find(|tab| tab.active)
             .and_then(|tab| tab.program_status.as_deref());
-        if let Some(title) = self.title.update(&frame.title, program_status) {
+        let ssh_host = self.session.active_ssh_host().map(SshHost::as_str);
+        if let Some(title) = self.title.update(&frame.title, program_status, ssh_host) {
             self.window.set_title(&title);
         }
         self.color_frame_selection(&mut frame);
@@ -1482,7 +1318,7 @@ impl Host {
                 .unwrap_or(frame.default_fg);
             crate::search::draw(search, &mut frame, fg, bg);
         }
-        if let Some(preedit) = &self.preedit {
+        if let Some(preedit) = &self.keyboard.preedit {
             let color = self
                 .options
                 .palette
@@ -1490,96 +1326,7 @@ impl Host {
                 .unwrap_or(frame.cursor_bg);
             frame.show_preedit_clause(&preedit.text, preedit.caret, preedit.target.clone(), color);
         }
-        let (composed, webview_cells) = self.compose_panes(frame);
-        self.place_webview_in_cells((self.size.0, self.size.1), webview_cells);
-        self.renderer.set_pane_focus(composed.focus);
-        let mut frame = composed.frame;
-        let inactive_cursors = composed.inactive_cursors;
-        let mut scrolled = composed.scrolled;
-        let active_scroll = scrolled
-            .iter()
-            .find(|pane| pane.active)
-            .map_or(0, |pane| pane.offset);
-        if let Some((col, row)) = frame.input_position {
-            let cells = self.renderer.cell_size();
-            let (x, y) = self
-                .renderer
-                .grid_placement()
-                .cell_pixel((col.into(), row.into()), cells);
-            self.window.set_ime_cursor_area(
-                PhysicalPosition::new(x as u32, y as u32 + active_scroll),
-                PhysicalSize::<u32>::from(cells),
-            );
-        }
-        if let Some(message) = self.config_error.as_ref().or(self.webview_error.as_ref()) {
-            let start = frame.cells.len().saturating_sub(usize::from(frame.cols));
-            for (cell, c) in frame.cells[start..]
-                .iter_mut()
-                .zip(message.chars().chain(std::iter::repeat(' ')))
-            {
-                cell.text.clear();
-                cell.text.push(c);
-                cell.fg = laztty_core::Rgb {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                };
-                cell.bg = laztty_core::Rgb {
-                    r: 115,
-                    g: 37,
-                    b: 46,
-                };
-                cell.default_background = false;
-                cell.wide_spacer = false;
-            }
-        }
-        let cursor_frame = scrolled
-            .iter_mut()
-            .find(|pane| pane.active)
-            .map_or(&mut frame, |pane| &mut pane.frame);
-        let blink_position = cursor_frame
-            .cursor
-            .filter(|c| {
-                self.focused && c.blinking && !self.composing && self.options.blink_rate > 0
-            })
-            .map(|c| (c.col, c.row));
-        self.blink.sync(
-            Instant::now(),
-            blink_position,
-            if blink_position.is_some() {
-                self.options.blink_rate
-            } else {
-                0
-            },
-        );
-        if !self.blink.visible {
-            cursor_frame.cursor = None;
-        }
-        if self.composing
-            && let Some(color) = self.options.palette.compose_cursor
-        {
-            cursor_frame.cursor_bg = color;
-            cursor_frame.cursor_border = color;
-        }
-        let presented = self.renderer.paint_with_scroll_and_images(
-            &frame,
-            self.focused,
-            &inactive_cursors,
-            &scrolled,
-            &composed.images.placements,
-        )?;
-        if presented {
-            self.scroll_pending = false;
-        }
-        let now = Instant::now();
-        let interval = self.frame_interval();
-        self.finish_wheel_frame(presented, now);
-        self.image_deadline = composed
-            .images
-            .next_frame
-            .map(|deadline| deadline.max(now + interval));
-        self.apply_socket_focus();
-        Ok(())
+        self.present_panes(frame)
     }
 
     fn copy(&self) -> bool {
@@ -1603,47 +1350,29 @@ impl Host {
     }
 
     fn zoom_by(&mut self, delta: Option<i32>) -> Result<()> {
-        let base = self.options.font_size;
-        let step = delta.map_or(0, |change| self.zoom_steps.saturating_add(change));
-        let (step, next) = scaled_font_size(base, step, self.options.font_zoom_factor);
-        if step == self.zoom_steps {
-            return Ok(());
-        }
         let dpi = self.dpi();
         let opacity = self.backdrop().1;
-        self.renderer
-            .reconfigure(dpi, opacity, self.options.font.as_deref(), next)?;
-        self.zoom_steps = step;
-        self.resize(true)
+        if crate::gui::zoom_font(
+            &mut self.renderer,
+            &self.options,
+            &mut self.zoom_steps,
+            delta,
+            dpi,
+            opacity,
+        )? {
+            self.resize(true)?;
+        }
+        Ok(())
     }
 
     fn toggle_backdrop(&mut self) -> Result<()> {
-        let was_acrylic = self.backdrop().0 == Background::Acrylic;
-        let next = if was_acrylic {
-            (
-                Background::Transparent,
-                self.options.backdrop_toggle_opacity,
-            )
-        } else {
-            (Background::Acrylic, 0.)
-        };
-        set_acrylic(self.hwnd, !was_acrylic)?;
-        let dpi = self.dpi();
-        if let Err(error) = self.renderer.reconfigure(
-            dpi,
-            next.1,
-            self.options.font.as_deref(),
-            scaled_font_size(
-                self.options.font_size,
-                self.zoom_steps,
-                self.options.font_zoom_factor,
-            )
-            .1,
-        ) {
-            let _ = set_acrylic(self.hwnd, was_acrylic);
-            return Err(error.into());
-        }
-        self.backdrop_override = Some(next);
+        let current = self.backdrop().0;
+        self.backdrop_override = Some(crate::gui::toggle_backdrop(
+            &mut self.renderer,
+            &self.options,
+            self.hwnd,
+            current,
+        )?);
         self.invalidate();
         Ok(())
     }
@@ -1664,7 +1393,7 @@ impl Host {
 
     fn pointer_cell(&self, pt: POINT) -> (u16, i32, bool) {
         let (cw, ch) = self.renderer.cell_size();
-        let pane = self.pane_grid(self.session.active_rect());
+        let pane = self.pane_grid(self.session.active_id(), self.session.active_rect());
         let (x, y) = pane.local_pixel((pt.x, pt.y));
         let clamped_x = x.max(0) as u32;
         let right = x >= 0
@@ -1695,30 +1424,44 @@ impl Host {
         self.drag_scroll = amount;
     }
 
-    fn spawn_window(&self, entry: Option<&crate::config::LaunchCommand>) -> Result<()> {
+    fn spawn_window(&self, entry: Option<LaunchTarget<'_>>) -> Result<()> {
         let base = self.session.active_directory();
-        let cwd = entry
-            .and_then(|item| item.cwd.as_ref())
-            .map_or_else(|| base.clone(), |path| base.join(path));
+        let cwd = match entry {
+            Some(LaunchTarget::Command(item)) => item
+                .cwd
+                .as_ref()
+                .map_or_else(|| base.clone(), |path| base.join(path)),
+            _ => base,
+        };
         ensure!(cwd.is_dir(), "Directory not found: {}", cwd.display());
         let mut child = std::process::Command::new(std::env::current_exe()?);
         child.args(&self.options.window_args).arg("--cwd").arg(cwd);
-        for key in PANE_IPC_ENV {
+        for key in PANE_IPC_ENV
+            .into_iter()
+            .chain(inherited_named_pane_env().iter().copied())
+        {
             child.env_remove(key);
         }
-        if let Some(item) = entry {
-            child.arg("--").args(&item.args);
+        match entry {
+            Some(LaunchTarget::Command(item)) => {
+                child.arg("--").args(&item.args);
+            }
+            Some(LaunchTarget::Ssh(host)) => {
+                child.arg("--ssh").arg(host.as_str());
+            }
+            None => {}
         }
         child.spawn().context("start new terminal window")?;
         Ok(())
     }
 
     fn perform(&mut self, action: Action) -> Result<()> {
-        self.wheel_animation = None;
+        self.cancel_wheel_animation();
         match action {
-            Action::SpawnTab | Action::SpawnCommandInNewTab(_) => {
+            Action::SpawnTab | Action::SpawnCommandInNewTab(_) | Action::SpawnSshInNewTab(_) => {
                 let entry = match &action {
-                    Action::SpawnCommandInNewTab(entry) => Some(entry),
+                    Action::SpawnCommandInNewTab(entry) => Some(LaunchTarget::Command(entry)),
+                    Action::SpawnSshInNewTab(entry) => Some(LaunchTarget::Ssh(&entry.host)),
                     _ => None,
                 };
                 if let Err(error) = self.open_session(entry, None) {
@@ -1733,14 +1476,14 @@ impl Host {
                 }
             }
             Action::ActivatePaneDirection(direction) => {
-                if let Some(id) = self.session.neighbor(direction) {
+                if let Some(id) = self.session.neighbor(direction.into()) {
                     self.activate_pane(id)?;
                 }
             }
             Action::AdjustPaneSize(direction, amount) => {
                 if self
                     .session
-                    .adjust_active_split(direction, i32::from(amount))
+                    .adjust_active_split(direction.into(), i32::from(amount))
                 {
                     self.relayout_sessions()?;
                     self.invalidate();
@@ -1772,6 +1515,7 @@ impl Host {
             }
             Action::ActivateCopyMode => {
                 if !self.dragging && self.app_button.is_none() {
+                    self.renderer.reset_cursor_animation();
                     self.copy_mode = true;
                     self.wheel_remainder = 0.;
                     self.session.copy_command(laztty_core::CopyCommand::Start);
@@ -1789,9 +1533,14 @@ impl Host {
                     self.invalidate();
                 }
             }
-            Action::SpawnWindow | Action::SpawnCommandInNewWindow(_) => {
+            Action::SpawnWindow
+            | Action::SpawnCommandInNewWindow(_)
+            | Action::SpawnSshInNewWindow(_) => {
                 let command = match &action {
-                    Action::SpawnCommandInNewWindow(command) => Some(command),
+                    Action::SpawnCommandInNewWindow(command) => {
+                        Some(LaunchTarget::Command(command))
+                    }
+                    Action::SpawnSshInNewWindow(entry) => Some(LaunchTarget::Ssh(&entry.host)),
                     _ => None,
                 };
                 if let Err(error) = self.spawn_window(command) {
@@ -1839,6 +1588,7 @@ impl Host {
             Action::ScrollByLine(lines) => {
                 self.session.scroll(-i32::from(lines));
             }
+            Action::ScrollByPrompt(prompts) => self.session.scroll_by_prompt(prompts),
             Action::ScrollByPage(pages) => {
                 self.session
                     .scroll(-i32::from(pages) * i32::from(self.cells.1));
@@ -1909,7 +1659,7 @@ fn open_web_link(hwnd: HWND, url: &str) {
     }
 }
 
-fn scaled_font_size(base: f32, step: i32, factor: f64) -> (i32, f32) {
+pub(crate) fn scaled_font_size(base: f32, step: i32, factor: f64) -> (i32, f32) {
     let base = f64::from(base);
     let min = base.min(1.);
     let max = 256.;

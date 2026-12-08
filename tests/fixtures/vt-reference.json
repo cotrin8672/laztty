@@ -1,0 +1,26 @@
+[
+  {
+    "name": "cursor overwrite and erase to end of line",
+    "cols": 8,
+    "rows": 3,
+    "stream": "abcdef\r\nsecond\u001b[1;3HZ\u001b[K",
+    "display": ["abZ     ", "second  ", "        "],
+    "cursor": [3, 0]
+  },
+  {
+    "name": "delayed wrap followed by carriage return",
+    "cols": 5,
+    "rows": 3,
+    "stream": "ABCDEfgh\rXY",
+    "display": ["ABCDE", "XYh  ", "     "],
+    "cursor": [2, 1]
+  },
+  {
+    "name": "scroll within margins preserves the header and footer",
+    "cols": 6,
+    "rows": 4,
+    "stream": "HEADER\r\none\r\ntwo\r\nFOOTER\u001b[2;3r\u001b[3;1H\nnext",
+    "display": ["HEADER", "two   ", "next  ", "FOOTER"],
+    "cursor": [4, 2]
+  }
+]

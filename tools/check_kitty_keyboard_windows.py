@@ -4,6 +4,7 @@
 # ///
 """Check a laztty distribution's Kitty keyboard input on a private Windows desktop."""
 import argparse
+import os
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes as w
@@ -225,6 +226,7 @@ def read_capture(directory):
 
 
 def console_child(directory):
+    (directory / "pty-owner").write_text(str(os.getppid()), encoding="ascii")
     set_mode = signature(kernel, "SetConsoleMode", w.BOOL, w.HANDLE, w.DWORD)
     stdout = signature(kernel, "GetStdHandle", w.HANDLE, w.DWORD)(-11)
     stdin = kernel.GetStdHandle(-10)
@@ -332,6 +334,11 @@ def run_checks(directory, hwnd, alternate):
         check_input("Legacy Ctrl+C", "\x03", lambda: tap(hwnd, ord("C")))
     check_input("Legacy Tab", "\t", lambda: tap(hwnd, VK_TAB))
     query(1, 3)
+    with hold_modifier(hwnd, 0x5B, 0x5B):  # VK_LWIN is kitty Super.
+        check_input("Configured Super+Y is handled by laztty", "bound-super",
+                    lambda: tap(hwnd, ord("Y")))
+        check_input("Unbound Super+V preserves the modifier and bypasses plain V",
+                    CSI + "118;9u" + CSI + "118;9:3u", lambda: tap(hwnd, ord("V")))
     with hold_modifier(hwnd, VK_CONTROL, VK_LCONTROL):
         check_input("Ctrl+I press and release", CSI + "105;5u" + CSI + "105;5:3u",
                     lambda: tap(hwnd, ord("I")))
@@ -374,6 +381,7 @@ def run_checks(directory, hwnd, alternate):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/windows-x64/daily/laztty.exe"))
+    parser.add_argument("--named", action="store_true", help="exercise a named session through its GUI")
     parser.add_argument("--console-child", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.console_child:
@@ -389,19 +397,42 @@ def main():
     for artifact in (binary, bundled, binary.parent / "OpenConsole.exe"):
         print(f"{artifact.name} SHA-256 {sha256(artifact.read_bytes()).hexdigest()}", flush=True)
     print(f"Windows build {sys.getwindowsversion().build}", flush=True)
-    command = [str(binary), "--no-config", "--", sys.executable, str(Path(__file__).resolve())]
+    session = ["session", "new", f"keyboard-{uuid4().hex}"] if args.named else []
     with tempfile.TemporaryDirectory(prefix="laztty-keyboard-") as temp, private_desktop() as desktop:
         directory = Path(temp)
-        command += ["--console-child", temp]
+        config = directory / "keyboard.lua"
+        config.write_text("""local laztty = require 'laztty'
+local act, keymap = laztty.action, laztty.keymap
+keymap.set('<A-F4>', act.toggle_maximize_window())
+keymap.set('<Super-y>', act.send_string('bound-super'))
+keymap.set('v', act.send_string('bound-plain'))
+return {}
+""", encoding="utf-8")
+        command = [str(binary), *session, "--config-file", str(config), "--", sys._base_executable,
+                   str(Path(__file__).resolve()), "--console-child", temp]
         name, handle = desktop
         with launch(command, name, directory) as proc:
             try:
                 hwnd, thread = wait_until(lambda: find_window(handle, proc.dwProcessId), 12,
                                           "test window on the private desktop")
-                wait_until(lambda: loaded_conpty(proc.hProcess, bundled), 10,
-                           f"the test process to load {bundled}")
+                owner = directory / "pty-owner"
+                wait_until(lambda: owner.exists() and owner.stat().st_size, 10, "PTY child startup")
+                pid = int(owner.read_text(encoding="ascii"))
+                assert (pid != proc.dwProcessId) == args.named, (pid, proc.dwProcessId)
+                open_process = signature(kernel, "OpenProcess", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
+                process = checked(open_process(0x0410, False, pid), "Open PTY owner")
+                try:
+                    assert loaded_conpty(process, bundled), (pid, bundled)
+                finally:
+                    kernel.CloseHandle(process)
                 with attached_keyboard(thread):
                     verify(directory, hwnd)
+                    maximized = signature(user, "IsZoomed", w.BOOL, w.HWND)
+                    is_window = signature(user, "IsWindow", w.BOOL, w.HWND)
+                    before = maximized(hwnd)
+                    post(hwnd, 0x0104, 0x73, 0x203E0001)  # WM_SYSKEYDOWN, Alt+F4
+                    wait_until(lambda: is_window(hwnd) and maximized(hwnd) != before, 5,
+                               "Alt+F4 executes its configured action")
             finally:
                 (directory / "finish").touch()
 

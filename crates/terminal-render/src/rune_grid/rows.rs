@@ -1,0 +1,272 @@
+//! Fixed-column row adaptation. Narrow text and anchored glyphs retain independent shaped rows.
+use super::{GridCursors, RuneFont, Scene, symbols, tiles::Tile};
+use crate::{
+    ligatures,
+    rune_font::{CellFit, CellRaster},
+};
+use laztty_core::{Cell, Rgb};
+use rune::{Color, GridRow, Shape, Span};
+use std::{
+    collections::{HashMap, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
+    rc::Rc,
+};
+
+pub(super) fn active(cursors: GridCursors<'_>, col: u16, row: u16, index: usize) -> bool {
+    cursors.pane.is_none_or(|pane| {
+        let [x, y, w, h] = pane.focus.active;
+        (col >= x && col - x < w && row >= y && row - y < h)
+            || pane.focus.dividers.binary_search(&index).is_ok()
+    })
+}
+pub(super) fn color(rgb: Rgb, active: bool) -> Color {
+    let [r, g, b] = crate::background::pane_rgb(rgb, active).map(rune::color::srgb_decode);
+    Color { r, g, b, a: 1. }
+}
+
+#[derive(Default)]
+pub(super) struct Cache {
+    narrow: HashMap<u64, Rc<Row>>,
+    pinned: HashMap<u64, Rc<Row>>,
+}
+
+pub(super) struct Row {
+    pub(super) grid: Rc<GridRow>,
+    pub(super) tiles: Vec<Tile>,
+}
+
+fn punctuation(cell: &Cell) -> bool {
+    cell.text.len() == 1 && cell.text.as_bytes()[0].is_ascii_punctuation()
+}
+
+fn pinned(font: &RuneFont, cell: &Cell) -> bool {
+    cell.wide
+        || cell.wide_spacer
+        || !cell.text.is_ascii()
+        || cell.text.len() > 1
+        || (!punctuation(cell) && font.needs_positioned_cell(cell.bold, cell.italic))
+}
+
+impl Cache {
+    pub(super) fn update(
+        &mut self,
+        scene: &mut Scene,
+        font: &RuneFont,
+        cells: &[Cell],
+        cols: u16,
+        rows: u16,
+        cursors: GridCursors<'_>,
+    ) -> bool {
+        let mut next = Cache::default();
+        let mut changed = false;
+        for (row, line) in cells
+            .chunks_exact(usize::from(cols))
+            .take(usize::from(rows))
+            .enumerate()
+        {
+            let boundaries = ligatures::row_boundaries(
+                cols,
+                row as u16,
+                cursors.caret,
+                cursors.selection,
+                cursors.inactive,
+            );
+            let mut narrow = DefaultHasher::new();
+            let mut wide = DefaultHasher::new();
+            cols.hash(&mut narrow);
+            cols.hash(&mut wide);
+            boundaries.hash(&mut narrow);
+            for (col, c) in line.iter().enumerate() {
+                let owner = if pinned(font, c) {
+                    &mut wide
+                } else {
+                    &mut narrow
+                };
+                if !c.text.is_empty() && c.text != " " && !c.wide_spacer {
+                    col.hash(owner);
+                    c.text.hash(owner);
+                    c.fg.hash(owner);
+                    c.bold.hash(owner);
+                    c.italic.hash(owner);
+                    c.wide.hash(owner);
+                    if c.text
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_punctuation)
+                    {
+                        c.bg.hash(owner);
+                        c.default_background.hash(owner);
+                        c.underline.hash(owner);
+                        c.strikeout.hash(owner);
+                    }
+                }
+            }
+            let key = narrow.finish();
+            let r = next.narrow.entry(key).or_insert_with(|| {
+                self.narrow
+                    .remove(&key)
+                    .unwrap_or_else(|| Rc::new(narrow_row(font, line, &boundaries)))
+            });
+            changed |= replace(&mut scene.narrow, row, r);
+            let key = wide.finish();
+            let r = next.pinned.entry(key).or_insert_with(|| {
+                self.pinned
+                    .remove(&key)
+                    .unwrap_or_else(|| Rc::new(pinned_row(font, line)))
+            });
+            changed |= replace(&mut scene.pinned, row, r);
+        }
+        changed |= scene.narrow.len() != usize::from(rows);
+        scene.narrow.truncate(rows.into());
+        scene.pinned.truncate(rows.into());
+        *self = next;
+        changed
+    }
+}
+
+fn replace(rows: &mut Vec<Rc<Row>>, index: usize, row: &Rc<Row>) -> bool {
+    if let Some(old) = rows.get_mut(index) {
+        if Rc::ptr_eq(old, row) {
+            return false;
+        }
+        *old = Rc::clone(row);
+    } else {
+        rows.push(Rc::clone(row));
+    }
+    true
+}
+
+fn narrow_row(font: &RuneFont, cells: &[Cell], boundaries: &[u8]) -> Row {
+    let style = font.style(false, false);
+    let mut line = String::with_capacity(cells.len());
+    let mut spans: Vec<Span> = Vec::new();
+    let mut last = None;
+    let mut anchored = Vec::new();
+    let mut tiles = Vec::new();
+    let mut eligible = ligatures::candidates(cells, boundaries, font.cell_size().0)
+        .into_iter()
+        .peekable();
+    let mut end = 0;
+    for (col, cell) in cells.iter().enumerate() {
+        if col >= end && punctuation(cell) && !pinned(font, cell) {
+            end = if eligible.peek().is_some_and(|r| r.start == col) {
+                eligible.next().unwrap().end
+            } else {
+                col + 1
+            };
+            let text = cells[col..end]
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<String>();
+            let columns = (end - col) as u16;
+            let color = color(cell.fg, true);
+            let style = if columns > 1 {
+                font.ligature_style(cell.bold, cell.italic)
+            } else {
+                font.style(cell.bold, cell.italic)
+            };
+            if let Some(fit) = font.fit(&text, columns, style, cell.bold) {
+                tiles.push(Tile {
+                    col: col as u16,
+                    columns,
+                    text,
+                    fit,
+                    color,
+                });
+            } else {
+                anchored.push((col as u16, columns, text, style, color));
+            }
+        }
+        if col < end || pinned(font, cell) || cell.text.is_empty() || cell.text == " " {
+            line.push(' ');
+            continue;
+        }
+        if let Some(fit) = font.fit(&cell.text, 1, font.style(cell.bold, cell.italic), cell.bold) {
+            tiles.push(Tile {
+                col: col as u16,
+                columns: 1,
+                text: cell.text.clone(),
+                fit,
+                color: color(cell.fg, true),
+            });
+            line.push(' ');
+            continue;
+        }
+        line.push_str(&cell.text);
+        let style_key = (cell.fg, cell.bold, cell.italic);
+        if last == Some(style_key) {
+            spans.last_mut().unwrap().end = line.len() as u32;
+        } else {
+            let mut span = Span::new(col, line.len()).color(color(cell.fg, true));
+            if cell.bold {
+                span = span.weight(font.style(true, false).weight);
+            }
+            if cell.italic {
+                span = span.italic();
+            }
+            spans.push(span);
+            last = Some(style_key);
+        }
+    }
+    let mut r = GridRow::new(line, spans, style).byte_order(true);
+    for (c, w, text, style, color) in anchored {
+        r = r.cell(c, w, text, style, color);
+    }
+    Row {
+        grid: Rc::new(r),
+        tiles,
+    }
+}
+
+fn private_icon(text: &str) -> bool {
+    let mut chars = text.chars();
+    matches!(
+        chars.next(),
+        Some(
+            '\u{e000}'..='\u{e09f}'
+            | '\u{e0d8}'..='\u{f8ff}'
+            | '\u{f0000}'..='\u{ffffd}'
+            | '\u{100000}'..='\u{10fffd}',
+        )
+    ) && chars.next().is_none()
+}
+
+fn pinned_row(font: &RuneFont, cells: &[Cell]) -> Row {
+    let r = GridRow::new("", Vec::new(), font.style(false, false)).byte_order(true);
+    let mut shape = Shape::new();
+    let mut tiles = Vec::new();
+    for (col, c) in cells
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| pinned(font, c) && !c.wide_spacer && !c.text.is_empty() && c.text != " ")
+    {
+        let tint = color(c.fg, true);
+        if !symbols::add_symbol(&mut shape, &c.text, col as u16, font.cell_size(), tint) {
+            let icon = private_icon(&c.text);
+            let columns = 1 + u16::from(c.wide || icon);
+            let style = if icon {
+                font.symbol_style(c.bold, c.italic)
+            } else {
+                font.cell_style(&c.text, c.bold, c.italic)
+            };
+            let fit = font
+                .fit(&c.text, columns, style, c.bold)
+                .unwrap_or(CellFit {
+                    style,
+                    offset: [0.; 2],
+                    raster: CellRaster::Glyph { stroke: 0. },
+                });
+            tiles.push(Tile {
+                col: col as u16,
+                columns,
+                text: c.text.clone(),
+                fit,
+                color: tint,
+            });
+        }
+    }
+    Row {
+        grid: Rc::new(r.shape(shape)),
+        tiles,
+    }
+}

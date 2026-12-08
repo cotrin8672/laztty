@@ -1,3 +1,4 @@
+use crate::cell_row::{blank, write_text};
 use crate::config::{Action, Direction, KeyMap, LaunchCommand};
 use laztty_core::{Cell, Cursor, CursorShape, Frame, Rgb};
 use unicode_segmentation::UnicodeSegmentation;
@@ -30,6 +31,8 @@ const COMMANDS: &[(&str, Action)] = &[
     ),
     ("Copy selection to clipboard", Action::CopyTo),
     ("Paste from clipboard", Action::PasteFrom),
+    ("Previous shell prompt", Action::ScrollByPrompt(-1)),
+    ("Next shell prompt", Action::ScrollByPrompt(1)),
     ("Scroll up one page", Action::ScrollByPage(-1)),
     ("Scroll down one page", Action::ScrollByPage(1)),
     ("Search scrollback", Action::Search),
@@ -277,18 +280,7 @@ impl CommandPalette {
             suffix_width = suffix_width.saturating_sub(glyph.width());
         }
         let prompt = format!("{prefix}{suffix}");
-        let blank = Cell {
-            text: String::new(),
-            fg: light,
-            bg: dark,
-            default_background: launcher,
-            bold: false,
-            italic: false,
-            underline: None,
-            strikeout: false,
-            wide: false,
-            wide_spacer: false,
-        };
+        let blank = blank(light, dark, launcher);
         if launcher {
             frame.cells.fill(blank.clone());
         }
@@ -339,26 +331,16 @@ impl CommandPalette {
             } else {
                 "No matching commands".into()
             };
-            let mut pos = usize::from(!launcher && line > 0);
-            for glyph in text.graphemes(true) {
-                let w = glyph.width().clamp(1, 2);
-                if pos + w > width {
-                    break;
-                }
+            let offset = usize::from(!launcher && line > 0);
+            write_text(&mut cells[offset..], &text, |span| {
                 if selected && launcher {
-                    for cell in &mut cells[pos..pos + w] {
+                    for cell in span {
                         cell.fg = fg;
                         cell.bg = bg;
                         cell.default_background = false;
                     }
                 }
-                cells[pos].text.push_str(glyph);
-                if w == 2 {
-                    cells[pos].wide = true;
-                    cells[pos + 1].wide_spacer = true;
-                }
-                pos += w;
-            }
+            });
         }
         if self.mode == Mode::Launcher {
             frame.input_position = None;

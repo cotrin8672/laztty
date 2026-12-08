@@ -1,5 +1,9 @@
 use laztty_core::{Image, ImageLayer, ImagePlacement};
+use rune::{Cx, El, Env, ImageFilter, Pixels, PixelsWrap, Runtime, el, image::pixels::max_side};
 use std::collections::HashMap;
+
+mod placement;
+use placement::Projection;
 
 /// Image placement projected into the window's physical pixels.
 pub struct PaneImage {
@@ -11,11 +15,16 @@ pub struct PaneImage {
     pub clip: [u32; 4],
 }
 
-// Match Sugarloaf's per-window texture budget. Also bound tiny texture and
-// placement counts independently of their RGBA storage size.
+// Bound source storage as well as the number of tiny textures and placements.
 const TEXTURE_BYTES: usize = 256 << 20;
 const TEXTURE_COUNT: usize = 512;
 const PLACEMENT_COUNT: usize = 16_384;
+
+const LAYERS: [ImageLayer; 3] = [
+    ImageLayer::BelowBackground,
+    ImageLayer::BelowText,
+    ImageLayer::AboveText,
+];
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 struct TextureKey {
@@ -24,111 +33,93 @@ struct TextureKey {
 }
 
 struct CachedTexture {
-    bind_group: wgpu::BindGroup,
+    tiles: Vec<Tile>,
     bytes: usize,
     last_drawn: u64,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct ImageQuad {
-    dest: [f32; 4],
-    uv: [f32; 4],
+struct Tile {
+    source: [u32; 4],
+    pixels: Pixels,
+}
+
+#[derive(PartialEq)]
+struct ImageDraw {
+    layer: ImageLayer,
+    key: TextureKey,
+    projection: Projection,
+}
+
+#[derive(Default)]
+struct ImageScene {
+    viewport: (f32, f32),
+    tiles: Vec<PaintTile>,
+}
+
+struct PaintTile {
+    pixels: Pixels,
+    rect: [f32; 4],
+    whole: [f32; 4],
+    layer: ImageLayer,
+}
+
+fn image_scene(scene: &ImageScene, _: &mut Cx<ImageScene>) -> El {
+    el().size(scene.viewport.0, scene.viewport.1)
+        .children(scene.tiles.iter().map(|tile| {
+            let [x, y, width, height] = tile.rect;
+            el().absolute(x, y)
+                .size(width, height)
+                .mark(mark(tile.layer))
+                .pixels_wrap(&tile.pixels, tile.whole, PixelsWrap::Extend)
+                .image_filter(ImageFilter::Nearest)
+        }))
+}
+
+fn mark(layer: ImageLayer) -> u32 {
+    // Rune reserves zero for unmarked instances.
+    layer as u32 + 1
 }
 
 pub(crate) struct ImageRenderer {
-    pipeline: wgpu::RenderPipeline,
-    sampler: wgpu::Sampler,
-    texture_layout: wgpu::BindGroupLayout,
+    gpu: rune::render::Renderer,
+    scene: Runtime<ImageScene>,
     textures: HashMap<TextureKey, CachedTexture>,
     bytes: usize,
     frame: u64,
-    draws: Vec<(ImageLayer, TextureKey)>,
-    quads: Vec<ImageQuad>,
-    vertices: Option<wgpu::Buffer>,
-    #[cfg(test)]
-    uploads: usize,
+    draws: Vec<ImageDraw>,
+    next_draws: Vec<ImageDraw>,
+    viewport: (u32, u32),
+    tile_side: u32,
+    cache_changed: bool,
 }
 
 impl ImageRenderer {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Kitty image texture layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
-                    count: None,
-                },
-            ],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Kitty image pipeline layout"),
-            bind_group_layouts: &[Some(&texture_layout)],
-            immediate_size: 0,
-        });
-        let shader = device.create_shader_module(wgpu::include_wgsl!("images.wgsl"));
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Kitty image pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<ImageQuad>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        // The default sampler uses nearest pixels and clamps at the image edges.
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let gpu = rune::render::Renderer::new(device, format);
+        let mut scene = Runtime::new(
+            ImageScene::default(),
+            image_scene,
+            (1., 1.),
+            Env::new(true, 1.),
+        );
+        scene.set_transparent(true);
+        scene.track_marks = true;
         Self {
-            pipeline,
-            sampler,
-            texture_layout,
+            gpu,
+            scene,
             textures: HashMap::new(),
             bytes: 0,
             frame: 0,
             draws: Vec::new(),
-            quads: Vec::new(),
-            vertices: None,
-            #[cfg(test)]
-            uploads: 0,
+            next_draws: Vec::new(),
+            viewport: (0, 0),
+            tile_side: max_side(),
+            cache_changed: false,
         }
     }
 
     pub(crate) fn forget_pane(&mut self, pane: u64) {
+        let count = self.textures.len();
         self.textures.retain(|key, texture| {
             if key.pane == pane {
                 self.bytes -= texture.bytes;
@@ -137,6 +128,7 @@ impl ImageRenderer {
                 true
             }
         });
+        self.cache_changed |= self.textures.len() != count;
     }
 
     pub(crate) fn prepare(
@@ -146,67 +138,110 @@ impl ImageRenderer {
         viewport: (u32, u32),
         images: &[PaneImage],
     ) {
+        let tile_side = max_side();
+        if tile_side != self.tile_side {
+            self.textures.clear();
+            self.bytes = 0;
+            self.tile_side = tile_side;
+            self.cache_changed = true;
+        }
         self.frame += 1;
-        self.draws.clear();
-        self.quads.clear();
-        // Preserve the native ordering inside each pane and layer. Admission
-        // starts at the top so a crowded frame keeps its foreground images.
-        'layers: for layer in [
-            ImageLayer::AboveText,
-            ImageLayer::BelowText,
-            ImageLayer::BelowBackground,
-        ] {
+        let mut draws = std::mem::take(&mut self.next_draws);
+        draws.clear();
+        let max_dimension = device.limits().max_texture_dimension_2d;
+
+        // Preserve Ghostty's order within each pane and layer. Admit the
+        // foreground first so it stays visible when a frame reaches a limit.
+        'layers: for layer in LAYERS.into_iter().rev() {
             for image in images
                 .iter()
                 .rev()
                 .filter(|image| image.placement.layer == layer)
             {
-                if self.draws.len() == PLACEMENT_COUNT {
+                if draws.len() == PLACEMENT_COUNT {
                     break 'layers;
                 }
-                let Some(quad) = ImageQuad::clipped(image, viewport) else {
+                let Some(projection) = Projection::clipped(image, viewport) else {
                     continue;
                 };
+                let bitmap = &image.placement.image;
                 let key = TextureKey {
                     pane: image.pane_id,
-                    generation: image.placement.image.generation,
+                    generation: bitmap.generation,
                 };
-                if self.cache_texture(device, queue, key, &image.placement.image) {
-                    self.draws.push((layer, key));
-                    self.quads.push(quad);
+                if self.cache_texture(key, bitmap, max_dimension) {
+                    draws.push(ImageDraw {
+                        layer,
+                        key,
+                        projection,
+                    });
                 }
             }
         }
-        if self.draws.is_empty() {
-            return;
+        draws.reverse();
+        if self.cache_changed || self.draws != draws || self.viewport != viewport {
+            self.viewport = viewport;
+            std::mem::swap(&mut self.draws, &mut draws);
+            self.prepare_scene(device, queue);
+            self.cache_changed = false;
         }
-        self.draws.reverse();
-        self.quads.reverse();
-        let data = bytemuck::cast_slice(&self.quads);
-        let bytes = data.len() as u64;
-        if self
-            .vertices
-            .as_ref()
-            .is_none_or(|buffer| buffer.size() < bytes)
-        {
-            self.vertices = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Kitty image placements"),
-                size: bytes.next_power_of_two(),
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
+        self.next_draws = draws;
+    }
+
+    fn prepare_scene(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let viewport = (self.viewport.0 as f32, self.viewport.1 as f32);
+        self.scene.set_viewport(viewport, 1.);
+        self.scene.update(|scene, tx| {
+            scene.viewport = viewport;
+            scene.tiles.clear();
+            for draw in &self.draws {
+                scene
+                    .tiles
+                    .extend(self.textures[&draw.key].tiles.iter().filter_map(|tile| {
+                        let (rect, whole) = draw.projection.tile(tile.source)?;
+                        Some(PaintTile {
+                            pixels: tile.pixels.clone(),
+                            rect,
+                            whole,
+                            layer: draw.layer,
+                        })
+                    }));
+            }
+            tx.instant();
+        });
+
+        // Retain the admitted generations even when they scroll off screen
+        // or their tab is hidden. Rune handles dirty uploads and atlas storage.
+        for tile in self.textures.values().flat_map(|texture| &texture.tiles) {
+            let [_, _, width, height] = tile.source;
+            self.scene.images.place_at_filtered(
+                &tile.pixels,
+                [width as f32, height as f32],
+                None,
+                ImageFilter::Nearest,
+            );
         }
-        queue.write_buffer(self.vertices.as_ref().unwrap(), 0, data);
+        self.scene.frame(0.);
+        let runtime = &mut self.scene;
+        if self.cache_changed {
+            runtime.images.rest();
+        }
+        self.gpu.prepare(
+            device,
+            queue,
+            &mut runtime.text.atlas,
+            &runtime.instances,
+            self.viewport,
+        );
+        self.gpu.upload_images(device, queue, &mut runtime.images);
     }
 
     pub(crate) fn has_draws(&self) -> bool {
-        !self.draws.is_empty()
+        !self.scene.instances.is_empty()
     }
 
     pub(crate) fn draws_below_background(&self) -> bool {
-        self.draws
-            .first()
-            .is_some_and(|(layer, _)| *layer == ImageLayer::BelowBackground)
+        self.scene.marks.first() == Some(&mark(ImageLayer::BelowBackground))
     }
 
     pub(crate) fn draw(
@@ -215,37 +250,28 @@ impl ImageRenderer {
         viewport: (u32, u32),
         layer: ImageLayer,
     ) {
-        let first = self.draws.partition_point(|(current, _)| *current < layer);
-        let end = self.draws.partition_point(|(current, _)| *current <= layer);
-        let Some(vertices) = self.vertices.as_ref().filter(|_| first < end) else {
-            return;
-        };
-        pass.set_scissor_rect(0, 0, viewport.0, viewport.1);
-        pass.set_pipeline(&self.pipeline);
-        pass.set_vertex_buffer(0, vertices.slice(..));
-        for (i, (_, key)) in (first as u32..).zip(&self.draws[first..end]) {
-            pass.set_bind_group(0, &self.textures[key].bind_group, &[]);
-            pass.draw(0..4, i..i + 1);
+        let mark = mark(layer);
+        let first = self.scene.marks.partition_point(|&current| current < mark);
+        let end = self.scene.marks.partition_point(|&current| current <= mark);
+        if first < end {
+            pass.set_scissor_rect(0, 0, viewport.0, viewport.1);
+            // The image scene emits only flat pixel primitives. Each range
+            // is drawn in the matching terminal composition band.
+            self.gpu
+                .draw_range(pass, self.gpu.format(), first as u32..end as u32);
         }
     }
 
-    fn cache_texture(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        key: TextureKey,
-        image: &Image,
-    ) -> bool {
+    fn cache_texture(&mut self, key: TextureKey, image: &Image, max_dimension: u32) -> bool {
         // Ghostty's generations are process-wide and aren't reused. The
         // corresponding decoded Arc can be rebuilt when it scrolls into view.
         if let Some(texture) = self.textures.get_mut(&key) {
             texture.last_drawn = self.frame;
             return true;
         }
-        let Some(extent) = texture_extent(image, device.limits().max_texture_dimension_2d) else {
+        let Some(bytes) = texture_bytes(image, max_dimension) else {
             return false;
         };
-        let bytes = image.rgba.len();
         while self.bytes > TEXTURE_BYTES - bytes || self.textures.len() == TEXTURE_COUNT {
             let Some((&oldest, _)) = self
                 .textures
@@ -257,122 +283,57 @@ impl ImageRenderer {
             };
             self.bytes -= self.textures.remove(&oldest).unwrap().bytes;
         }
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Kitty image"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        queue.write_texture(
-            texture.as_image_copy(),
-            &image.rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(image.width * 4),
-                rows_per_image: Some(image.height),
-            },
-            extent,
-        );
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Kitty image texture"),
-            layout: &self.texture_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(
-                        &texture.create_view(&Default::default()),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
         self.textures.insert(
             key,
             CachedTexture {
-                bind_group,
+                tiles: Tile::from_image(image, self.tile_side),
                 bytes,
                 last_drawn: self.frame,
             },
         );
         self.bytes += bytes;
-        #[cfg(test)]
-        {
-            self.uploads += 1;
-        }
         true
     }
 }
 
-fn texture_extent(image: &Image, max_dimension: u32) -> Option<wgpu::Extent3d> {
-    let width = image.width;
-    let height = image.height;
-    if width == 0 || height == 0 || width > max_dimension || height > max_dimension {
+fn texture_bytes(image: &Image, max_dimension: u32) -> Option<usize> {
+    let (w, h) = (image.width, image.height);
+    if w == 0 || h == 0 || w > max_dimension || h > max_dimension {
         return None;
     }
-    let stride = width.checked_mul(4)? as usize;
-    let bytes = stride.checked_mul(height as usize)?;
-    (bytes <= TEXTURE_BYTES && bytes == image.rgba.len()).then_some(wgpu::Extent3d {
-        width,
-        height,
-        depth_or_array_layers: 1,
-    })
+    let bytes = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    (bytes <= TEXTURE_BYTES && bytes == image.rgba.len()).then_some(bytes)
 }
 
-impl ImageQuad {
-    fn clipped(image: &PaneImage, (width, height): (u32, u32)) -> Option<Self> {
-        let [sw, sh] = image.placement.size;
-        let [sx, sy, crop_w, crop_h] = image.placement.source;
-        let bitmap = &image.placement.image;
-        if sw == 0
-            || sh == 0
-            || crop_w == 0
-            || crop_h == 0
-            || sx.checked_add(crop_w)? > bitmap.width
-            || sy.checked_add(crop_h)? > bitmap.height
-        {
-            return None;
+impl Tile {
+    fn from_image(image: &Image, tile_side: u32) -> Vec<Self> {
+        let (w, h) = (image.width, image.height);
+        if w <= tile_side && h <= tile_side {
+            return vec![Self {
+                source: [0, 0, w, h],
+                pixels: Pixels::from_shared(w, h, image.rgba.clone()),
+            }];
         }
-        let [x, y, w, h] = image.clip;
-        let (ox, oy) = image.origin;
-        let left = ox.max(i64::from(x));
-        let top = oy.max(i64::from(y));
-        let right = ox
-            .saturating_add(i64::from(sw))
-            .min(i64::from(x) + i64::from(w))
-            .min(i64::from(width));
-        let bottom = oy
-            .saturating_add(i64::from(sh))
-            .min(i64::from(y) + i64::from(h))
-            .min(i64::from(height));
-        if left >= right || top >= bottom {
-            return None;
+        // Rune's atlas side limit can be smaller than DX12's. Retain the
+        // complete native image by sharing a handle for each atlas-size tile.
+        let stride = w as usize * 4;
+        let mut tiles = Vec::new();
+        for y in (0..h).step_by(tile_side as usize) {
+            let height = tile_side.min(h - y);
+            for x in (0..w).step_by(tile_side as usize) {
+                let width = tile_side.min(w - x);
+                let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+                for row in y..y + height {
+                    let start = row as usize * stride + x as usize * 4;
+                    rgba.extend_from_slice(&image.rgba[start..start + width as usize * 4]);
+                }
+                tiles.push(Self {
+                    source: [x, y, width, height],
+                    pixels: Pixels::from_rgba(width, height, rgba),
+                });
+            }
         }
-        let dest_x = |x| (2. * x as f64 / f64::from(width) - 1.) as f32;
-        let dest_y = |y| (1. - 2. * y as f64 / f64::from(height)) as f32;
-        let source_x = |x| {
-            ((f64::from(sx) + (x - ox) as f64 * f64::from(crop_w) / f64::from(sw))
-                / f64::from(bitmap.width)) as f32
-        };
-        let source_y = |y| {
-            ((f64::from(sy) + (y - oy) as f64 * f64::from(crop_h) / f64::from(sh))
-                / f64::from(bitmap.height)) as f32
-        };
-        Some(Self {
-            dest: [dest_x(left), dest_y(top), dest_x(right), dest_y(bottom)],
-            uv: [
-                source_x(left),
-                source_y(top),
-                source_x(right),
-                source_y(bottom),
-            ],
-        })
+        tiles
     }
 }
 

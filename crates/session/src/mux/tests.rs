@@ -1,0 +1,256 @@
+mod model;
+
+use super::*;
+fn mux() -> Multiplexer<()> {
+    Multiplexer::new((), (81, 25), PathBuf::from("C:/first"), "nu".into())
+}
+
+#[test]
+fn keyboard_moves_nearest_divider_in_both_directions() {
+    let mut mux = mux();
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
+    let original = mux.active_rect();
+    assert!(mux.adjust_active_split(Direction::Right, 1));
+    assert_eq!(mux.active_rect().x, original.x + 1);
+    assert_eq!(mux.active_rect().w, original.w - 1);
+    assert!(mux.adjust_active_split(Direction::Left, 1));
+    assert_eq!(mux.active_rect(), original);
+}
+
+#[test]
+fn repeated_resize_moves_exactly_one_cell_in_odd_width_windows() {
+    let mut mux = mux();
+    mux.layout((213, 58));
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
+    let right = mux.active_id();
+    for _ in 0..10 {
+        let before = mux.active_rect();
+        assert!(mux.adjust(right, Direction::Left, 1));
+        assert_eq!(mux.active_rect().w, before.w + 1);
+        assert_eq!(mux.active_rect().x, before.x - 1);
+    }
+}
+
+#[test]
+fn tab_switch_preserves_original_identity_and_closing_active_selects_survivor() {
+    let mut mux = mux();
+    let first = mux.active_id();
+    let second = mux.add_tab((), PathBuf::from("C:/second"), "cmd".into());
+    assert_ne!(first, second);
+    assert_eq!(mux.tab_count(), 2);
+    assert!(mux.activate_tab(0));
+    assert_eq!(mux.active_id(), first);
+    assert_eq!(mux.relative_tab(-1), 1);
+    assert_eq!(mux.close_pane(first).panes(), &[first]);
+    assert_eq!(mux.active_id(), second);
+    let outcome = mux.close_pane(second);
+    assert_eq!(outcome.panes(), &[second]);
+    assert_eq!(outcome.last_pane(), Some(second));
+    assert!(mux.session(second).is_none());
+    assert_eq!(mux.active_tab_id(), None);
+}
+
+#[test]
+fn signed_tab_indices_match_wezterm_without_wrapping_positive_overflow() {
+    let mut mux = mux();
+    mux.add_tab((), PathBuf::new(), "nu".into());
+    mux.add_tab((), PathBuf::new(), "nu".into());
+    for (requested, expected) in [
+        (0, Some(0)),
+        (2, Some(2)),
+        (3, None),
+        (-1, Some(2)),
+        (-2, Some(1)),
+        (-3, Some(0)),
+        (-4, Some(0)),
+        (isize::MIN, Some(0)),
+        (isize::MAX, None),
+    ] {
+        assert_eq!(mux.tab_index(requested), expected, "index {requested}");
+    }
+    assert_eq!(mux.active_tab(), 2);
+    assert_eq!(mux.close_pane(mux.active_id()).last_pane(), None);
+    assert_eq!(mux.tab_index(-1), Some(1));
+    assert_eq!(mux.relative_tab(-1), 0);
+    assert_eq!(mux.relative_tab(1), 0);
+}
+
+#[test]
+fn nested_split_has_distinct_geometry_separator_focus_and_collapse() {
+    let mut mux = mux();
+    let left = mux.active_id();
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
+    let right = mux.active_id();
+    assert_eq!(mux.visible()[0].rect.w, 40);
+    assert_eq!(
+        mux.active_rect(),
+        PaneRect {
+            x: 41,
+            y: 0,
+            w: 40,
+            h: 25
+        }
+    );
+    assert_eq!(mux.neighbor(Direction::Left), Some(left));
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Below);
+    let bottom = mux.active_id();
+    assert_eq!(mux.neighbor(Direction::Above), Some(right));
+    assert_eq!(mux.close_pane(right).panes(), &[right]);
+    assert_eq!(
+        mux.active_rect(),
+        PaneRect {
+            x: 41,
+            y: 0,
+            w: 40,
+            h: 25
+        }
+    );
+    assert_eq!(mux.active_id(), bottom);
+    mux.activate(left);
+    assert_eq!(mux.neighbor(Direction::Right), Some(bottom));
+}
+
+#[test]
+fn resizing_one_cell_and_tiny_window_never_erases_the_tree() {
+    let mut mux = mux();
+    let left = mux.active_id();
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
+    let before = mux.visible()[0].rect.w;
+    assert!(mux.adjust(left, Direction::Right, 1));
+    assert_eq!(mux.visible()[0].rect.w, before + 1);
+    mux.layout((2, 1));
+    assert_eq!(mux.visible().len(), 2);
+    assert!(mux.split_size(Direction::Below).is_none());
+}
+
+#[test]
+fn closing_background_tabs_drops_only_their_owned_sessions() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Owned(Arc<AtomicUsize>);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let mut mux = Multiplexer::new(
+        Owned(dropped.clone()),
+        (80, 25),
+        PathBuf::new(),
+        "nu".into(),
+    );
+    let first = mux.active_id();
+    let background = mux.active_tab_id().unwrap();
+    mux.split(
+        Owned(dropped.clone()),
+        PathBuf::new(),
+        "nu".into(),
+        Direction::Right,
+    );
+    let split = mux.active_id();
+    let second = mux.add_tab(Owned(dropped.clone()), PathBuf::new(), "nu".into());
+    let foreground = mux.active_tab_id().unwrap();
+    assert_ne!(background, foreground);
+    let outcome = mux.close_tab(background);
+    assert_eq!(outcome.reason(), EndReason::CloseTab);
+    assert_eq!(outcome.panes(), &[first, split]);
+    assert_eq!(outcome.last_pane(), None);
+    assert_eq!(mux.active_id(), second);
+    assert_eq!(mux.active_tab_id(), Some(foreground));
+    assert_eq!(mux.active_tab(), 0);
+    assert_eq!(dropped.load(Ordering::SeqCst), 2);
+    let last = mux.close_pane(second);
+    assert_eq!(last.reason(), EndReason::ClosePane);
+    assert_eq!(last.last_pane(), Some(second));
+    assert_eq!(mux.pane_count(), 0);
+    assert_eq!(mux.tab_count(), 0);
+    drop(mux);
+    assert_eq!(dropped.load(Ordering::SeqCst), 2);
+    drop(last);
+    assert_eq!(dropped.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn nested_resizes_move_the_nearest_divider_by_the_requested_cell_count() {
+    let mut mux = mux();
+    let left = mux.active_id();
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
+    mux.activate(left);
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
+    let before = mux.visible()[0].rect.w;
+    assert!(mux.adjust(left, Direction::Right, 1));
+    assert_eq!(mux.visible()[0].rect.w, before + 1);
+    let before = mux.visible();
+    assert!(!mux.adjust(left, Direction::Left, 1));
+    assert_eq!(mux.visible(), before);
+}
+
+#[test]
+fn duplicate_close_leaves_survivor_and_is_not_reported_as_natural_exit() {
+    let mut mux = Multiplexer::new(true, (80, 24), PathBuf::new(), "nu".into());
+    let exited = mux.active_id();
+    let old_tab = mux.active_tab_id().unwrap();
+    let survivor = mux.add_tab(false, PathBuf::new(), "cmd".into());
+    let new_tab = mux.active_tab_id().unwrap();
+    let outcome = mux.close_pane(exited);
+    assert_eq!(outcome.reason(), EndReason::ClosePane);
+    assert_eq!(outcome.panes(), &[exited]);
+    assert!(mux.close_pane(exited).panes().is_empty());
+    assert!(mux.close_tab(old_tab).panes().is_empty());
+    assert!(mux.reap_where(|exited| *exited).panes().is_empty());
+    assert_eq!(mux.active_id(), survivor);
+    assert_eq!(mux.active_tab_id(), Some(new_tab));
+    assert_eq!(mux.pane_count(), 1);
+}
+
+#[test]
+fn simultaneous_exits_preserve_surviving_pane_identity_and_metadata() {
+    let mut mux = Multiplexer::new(true, (80, 24), PathBuf::new(), "nu".into());
+    let hidden = mux.active_id();
+    mux.split(true, PathBuf::new(), "nu".into(), Direction::Right);
+    let hidden_split = mux.active_id();
+    let directory = PathBuf::from("C:/survivor");
+    let survivor = mux.add_tab(false, directory.clone(), "cmd".into());
+    let survivor_tab = mux.active_tab_id();
+    mux.split(true, PathBuf::new(), "nu".into(), Direction::Below);
+    let foreground = mux.active_id();
+
+    let before = mux.visible();
+    let outcome = mux.reap_where_with(
+        |exited| *exited,
+        |mux, panes| {
+            assert_eq!(panes, &[hidden, hidden_split, foreground]);
+            assert_eq!(mux.visible(), before);
+            assert!(panes.iter().all(|&pane| mux.session(pane).is_some()));
+        },
+    );
+    assert_eq!(outcome.reason(), EndReason::ChildExited);
+    assert_eq!(outcome.panes(), &[hidden, hidden_split, foreground]);
+    assert_eq!(outcome.last_pane(), None);
+    assert_eq!(mux.tab_count(), 1);
+    assert_eq!(mux.pane_count(), 1);
+    assert_eq!(mux.active_id(), survivor);
+    assert_eq!(mux.active_tab_id(), survivor_tab);
+    assert_eq!(mux.active_rect(), PaneRect::sized(80, 24));
+    assert_eq!(mux.panes[&survivor].directory, directory);
+    assert_eq!(mux.active_program(), "cmd");
+}
+
+#[test]
+fn simultaneous_final_exits_empty_the_mux_once() {
+    let mut mux = Multiplexer::new(true, (80, 24), PathBuf::new(), "nu".into());
+    let first = mux.active_id();
+    let last = mux.add_tab(true, PathBuf::new(), "cmd".into());
+    let outcome = mux.reap_where(|exited| *exited);
+    assert_eq!(outcome.reason(), EndReason::ChildExited);
+    assert_eq!(outcome.panes(), &[first, last]);
+    assert_eq!(outcome.last_pane(), Some(last));
+    assert_eq!(mux.pane_count(), 0);
+    assert!(mux.visible().is_empty());
+    assert_eq!(mux.active_tab_id(), None);
+    assert!(mux.reap_where(|exited| *exited).panes().is_empty());
+}

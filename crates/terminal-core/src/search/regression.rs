@@ -1,6 +1,7 @@
 use super::{HistorySearch, MatchType, TerminalSession};
 use crate::{Screen, SelectionKind, Shared, Size};
 use portable_pty::native_pty_system;
+use proptest::{prelude::*, test_runner::TestCaseResult};
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -10,7 +11,7 @@ fn terminal(cols: u16, rows: u16) -> TerminalSession {
         notify: Box::new(|_| {}),
         pending: Default::default(),
         output_interval_ns: Default::default(),
-        user_input: Default::default(),
+        input_revision: Default::default(),
         ended: Default::default(),
     });
     TerminalSession {
@@ -206,4 +207,77 @@ fn scrollback_page_eviction_drops_cached_matches_and_keeps_recent_rows() {
         Some("newest flag"),
         &[(48..=58, true)],
     );
+}
+
+fn compare_with_fresh_search(
+    terminal: &TerminalSession,
+    cached: &mut HistorySearch,
+) -> TestCaseResult {
+    let frame = terminal.search_snapshot(cached);
+    let mut fresh = terminal.begin_search();
+    fresh.set_query(cached.query().to_owned(), cached.kind());
+    terminal.search_match_text(&mut fresh);
+    prop_assert_eq!(
+        &cached.matches,
+        &fresh.matches,
+        "query {:?}",
+        cached.query()
+    );
+
+    // A new search starts at the newest match. Align the selected match while
+    // retaining the cached search across writes and query changes.
+    for _ in 1..cached.number() {
+        terminal.search_step(&mut fresh, false, false);
+    }
+    prop_assert_eq!(
+        terminal.search_match_text(cached),
+        terminal.search_match_text(&mut fresh),
+        "query {:?}",
+        cached.query(),
+    );
+    prop_assert_eq!(
+        cached.visible_matches(&frame).collect::<Vec<_>>(),
+        fresh.visible_matches(&frame).collect::<Vec<_>>(),
+        "query {:?}",
+        cached.query(),
+    );
+    Ok(())
+}
+
+proptest! {
+    #[test]
+    fn cached_and_fresh_searches_agree_across_history_revisions(
+        lines in proptest::collection::vec(
+            proptest::sample::select(vec![
+                "wrapTAG界e\u{301}Z\r\n",
+                "tag \x1b[8mtag\x1b[28m\r\n",
+                "no hit\r\n",
+                "界 tag\r\n",
+            ]),
+            2..8,
+        ),
+    ) {
+        let terminal = terminal(8, 5);
+        write(&terminal, &"old tag\r\n".repeat(6));
+        let mut cached = terminal.begin_search();
+        cached.set_query("tag".to_owned(), MatchType::IgnoreCase);
+        compare_with_fresh_search(&terminal, &mut cached)?;
+        prop_assert_eq!(cached.count(), 6);
+
+        for line in lines {
+            write(&terminal, line);
+            compare_with_fresh_search(&terminal, &mut cached)?;
+        }
+        cached.set_query("界|e\u{301}|tag".to_owned(), MatchType::Regex);
+        compare_with_fresh_search(&terminal, &mut cached)?;
+
+        for output in [
+            "\x1b[?1049h\x1b[Halt tag",
+            "\x1b[?1049l",
+            "\x1b[3J",
+        ] {
+            write(&terminal, output);
+            compare_with_fresh_search(&terminal, &mut cached)?;
+        }
+    }
 }

@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from bench_windows import ROOT, activate, executable, find_window, wait_until
+from bench_windows import ROOT, activate, executable, find_window, wait_until, wezterm_start
 
 
 def measure(host, command, window_class, directory):
@@ -101,8 +101,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     ctypes.windll.user32.SetProcessDPIAware()
     hosts = [
-        ("WezTerm", [executable("wezterm-gui"), "start", "--always-new-process",
-                     "--class", "LazttyWheelCompare"], "LazttyWheelCompare"),
+        ("WezTerm", wezterm_start('LazttyWheelCompare'), "LazttyWheelCompare"),
         ("laztty", [args.binary.resolve()], "LazttyWindow"),
         ("laztty --no-config", [args.binary.resolve(), "--no-config"], "LazttyWindow"),
     ]

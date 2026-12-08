@@ -1,5 +1,9 @@
 # 実装計画
 
+## 名前付きセッションの CLI
+
+`panes`、`split`、`new-tab` は外部シェルから既存の名前付きセッションに対して実行できる。[CLI の例](../README.md#gui-を閉じても端末を残す)と[Neovim からの操作](../integrations/neovim/README.md)を参照。個別のペイン・タブを閉じる CLI と、GUI を開かずにセッションを初めて作る入口は後続の対象。
+
 ## Kitty Graphics Protocol
 
 同梱 ConPTY からの直接転送を実装した。Windows でのファイル・一時ファイル転送の製品設定と、共有メモリ転送は今後の対象。[画像の表示例と媒体ごとの対応状況](kitty-graphics.md)
@@ -8,10 +12,14 @@
 
 通常画面の履歴では、縦ホイールの整数目盛りを時間補間し、端数の目盛りとピクセル単位の入力を即時に反映する。[Windows での検証](validation.md#ホイールの時間補間)
 
-連続入力時は表示のフレーム間隔と入力から描画までの遅延を計測し、動きが収まった後は再描画頻度を計測する。補間の無効化と Reduced Motion を扱う際は、端末の移動と WebView 内のアニメーションの設定を照合する。
+同じ方向に回すと、表示済みの位置と速度を引き継ぎ、目標をさらに 3 行先へ延ばす。止めた後に長く滑らないよう、最後の入力から目標までの補間時間には短い上限を設ける。入力後に慣性で目標距離が伸びることはない。逆に回すと前方向に残っていた移動を取り消し、その時点の位置から逆へ 3 行進む。Windows のアニメーション効果をオフにすると目盛り分の移動は即座に反映される。[Chromium のスクロール目標更新](https://github.com/chromium/chromium/blob/main/cc/animation/scroll_offset_animation_curve.cc)
+
+タッチパッドは指の変位を直接反映し、指を離した後の慣性を一度だけ適用する。Windows の winit 0.30.13 は `WM_MOUSEWHEEL` を回転量に応じた `LineDelta` として渡すため、端数だけでは入力機器や慣性区間を識別できない。物理タッチパッドで実際のイベントを採取し、必要なら Chromium が使う Direct Manipulation の入力経路を試す。アプリがホイールを処理する TUI と WebView への転送も確認する。[winit の Windows 入力処理](https://github.com/rust-windowing/winit/blob/v0.30.13/src/platform_impl/windows/event_loop.rs) · [Chromium の Windows ジェスチャー処理](https://chromium.googlesource.com/chromium/src/+/main/content/browser/renderer_host/direct_manipulation_event_handler_win.cc)
+
+名前付きセッションでも GUI が同じ曲線を使い、行未満の変位を送る。サーバーは最新の端末モードとレイアウトを確認し、その接続の履歴位置を更新する。次のスナップショットには移動後の表示行と上端の一つ前の行が入る。
 
 ## その他の検討項目
 
-- ワークスペース、セッション永続化、OSC 133 によるシェル統合。
-- TypeScript からの Surface 操作、SSH 先からの Surface 操作、Flow 配置、他 OS の HTML バックエンド。現行の配置と SDK 互換性は [Surface プロトコル](protocol.md) を参照。
+- ワークスペース復元と旧セッションを維持する更新は [セッションサーバーの計画と担当別仕様](session-server.md) に従う。GUI 切断中の実行、複数 GUI と SSH からの接続の実装状況は [名前付きセッションの実装と検証](session-server/delivery.md#名前付きセッションの実装と検証) を参照。
+- 設定 API からの Surface 操作、SSH 先からの Surface 操作、Flow 配置、他 OS の HTML バックエンド。現行の配置と SDK 互換性は [Surface プロトコル](protocol.md) を参照。
 - カスタムタブバーでは、ビルド済み HTML にウィンドウごとのタブ状態と作成・切り替え・終了を公開する構成を検討する。購読はページの寿命に合わせ、開発時の再読み込みはビルド成果物を使う。[既存アプリの調査](component-configuration-survey.md)

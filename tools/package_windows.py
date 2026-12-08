@@ -14,7 +14,10 @@ def main():
     parser.add_argument("--version", required=True)
     parser.add_argument("--download-base", required=True)
     args = parser.parse_args()
-    for name in ("laztty.exe", "OpenConsole.exe", "conpty.dll", "laztty.d.ts"):
+    for name in ("laztty.exe", "OpenConsole.exe", "conpty.dll", "types/laztty.lua", "Lua-LICENSE.txt",
+                 "mlua-LICENSE.txt", "Rune-LICENSE.txt", "Inter-LICENSE.txt", "Qwertty-Term-Sprite-LICENSE.txt",
+                 "Noto-Emoji-LICENSE.txt", "integrations/neovim/README.md",
+                 "integrations/neovim/lua/laztty/smart_splits.lua"):
         if not (args.source / name).is_file():
             parser.error(f"missing distribution file {name}")
     for name in ("laztty.exe", "OpenConsole.exe", "conpty.dll"):

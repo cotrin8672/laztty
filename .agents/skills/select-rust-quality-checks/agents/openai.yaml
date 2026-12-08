@@ -1,0 +1,3 @@
+interface:
+  display_name: "Rust の品質検証を選ぶ"
+  short_description: "Rust の変更と故障の種類から検証方法、実行範囲、頻度を選ぶ"

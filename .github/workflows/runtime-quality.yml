@@ -1,0 +1,161 @@
+name: Runtime quality
+on:
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/runtime-quality.yml
+      - .github/workflows/windows.yml
+      - .github/actions/windows-build/**
+  schedule:
+    - cron: '17 18 * * 1'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      corpus_only:
+        description: Replay the saved regression corpora for Windows integration checks
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-quality-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || github.event_name }}
+  cancel-in-progress: true
+
+env:
+  RUNTIME_NIGHTLY: nightly-2026-08-10
+
+jobs:
+  source:
+    name: Resolve source commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          sha="$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev" --jq '.object.sha')
+          fi
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+          printf 'Source commit `%s`\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
+
+  loom-and-fuzz:
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-corpus-${{ inputs.corpus_only && 'replay' || 'full' }}
+          cache-bin: 'false'
+          workspaces: |
+            .
+            fuzz
+      - name: Replay the geometry and registered-pane APC corpora
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/corpus-replay.log"
+          cargo +stable test --locked --manifest-path fuzz/Cargo.toml --features apc-stream --test corpus -- --color never 2>&1 | tee "$log"
+          for test in replays_grid_placement_corpus replays_apc_stream_corpus; do
+            if ! grep -Fxq "test $test ... ok" "$log"; then
+              printf '::error::Required corpus test %s did not pass\n' "$test"
+              exit 1
+            fi
+          done
+      - name: Model the session server wake
+        if: ${{ !inputs.corpus_only }}
+        run: cargo +stable test --locked -p laztty --test output_wake_loom
+      - name: Prepare cargo-fuzz
+        if: ${{ !inputs.corpus_only }}
+        run: |
+          rustup toolchain install "$RUNTIME_NIGHTLY" --profile minimal
+          cargo "+$RUNTIME_NIGHTLY" install cargo-fuzz --locked --version 0.13.2
+          cargo "+$RUNTIME_NIGHTLY" fetch --locked --manifest-path fuzz/Cargo.toml
+      - name: Generate bounded geometry cases
+        id: grid_fuzz
+        if: ${{ !inputs.corpus_only }}
+        shell: bash
+        run: |
+          corpus=$(mktemp -d)
+          cp fuzz/corpus/grid_placement/* "$corpus/"
+          CARGO_NET_OFFLINE=true cargo "+$RUNTIME_NIGHTLY" fuzz run --features fuzzing grid_placement "$corpus" -- \
+            -runs=10000 -max_len=20 -seed=1 -max_total_time=30 2>&1 | tee "$RUNNER_TEMP/grid-placement-fuzz.log"
+      - name: Vary chunk boundaries for valid registered-pane APC operations
+        id: apc_fuzz
+        if: ${{ !inputs.corpus_only }}
+        shell: bash
+        run: |
+          corpus=$(mktemp -d)
+          cp fuzz/corpus/apc_stream/* "$corpus/"
+          CARGO_NET_OFFLINE=true cargo "+$RUNTIME_NIGHTLY" fuzz run --features fuzzing,apc-stream apc_stream "$corpus" -- \
+            -runs=2000 -max_len=32 -seed=1 -max_total_time=30 -timeout=10 2>&1 | tee "$RUNNER_TEMP/apc-stream-fuzz.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && (steps.grid_fuzz.outcome == 'failure' || steps.apc_fuzz.outcome == 'failure')
+        with:
+          name: fuzz-failure
+          path: |
+            fuzz/artifacts/grid_placement/
+            fuzz/artifacts/apc_stream/
+            ${{ runner.temp }}/grid-placement-fuzz.log
+            ${{ runner.temp }}/apc-stream-fuzz.log
+          retention-days: 7
+
+  ghostty-abi:
+    if: ${{ !inputs.corpus_only }}
+    needs: source
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build
+      - name: Compile the ABI assertions with the linked Ghostty build's C headers
+        shell: pwsh
+        run: |
+          cargo +stable test --locked -p laztty-core --test ghostty_abi -- --include-ignored --color never |
+            Tee-Object -Variable abiOutput
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($abiOutput -cnotcontains 'test pinned_ghostty_headers_match_the_rust_bindings ... ok') {
+            throw 'The required Ghostty ABI test did not pass.'
+          }
+
+  address-sanitizer:
+    if: ${{ !inputs.corpus_only }}
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install "$RUNTIME_NIGHTLY" --profile minimal --component rust-src
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.RUNTIME_NIGHTLY }}
+        with:
+          shared-key: linux-asan
+          cache-bin: 'false'
+      - name: Test terminal-core with Rust AddressSanitizer
+        # The pinned native libghostty-vt archive keeps its upstream build flags.
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+        run: cargo "+$RUNTIME_NIGHTLY" test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p laztty-core --lib

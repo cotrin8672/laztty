@@ -50,11 +50,11 @@ pub(super) struct PrintableKey {
 }
 
 impl PrintableKey {
-    pub(super) fn shortcut_modifiers(&self) -> laztty_core::Modifiers {
-        laztty_core::Modifiers {
+    pub(super) fn shortcut_modifiers(&self) -> laztty_core::KeyModifiers {
+        laztty_core::KeyModifiers {
             shift: self.shift,
-            alt: false,
-            ctrl: false,
+            super_key: self.meta,
+            ..Default::default()
         }
     }
 }
@@ -128,17 +128,12 @@ impl ForwardKeys {
     pub(super) fn handle(
         &mut self,
         args: &ICoreWebView2AcceleratorKeyPressedEventArgs,
+        kind: COREWEBVIEW2_KEY_EVENT_KIND,
+        status: COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+        vkey: u32,
     ) -> windows::core::Result<Option<NativePageEvent>> {
         if self.chords.is_empty() && self.captured.is_empty() {
             return Ok(None);
-        }
-        let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
-        let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
-        let mut vkey = 0;
-        unsafe {
-            args.KeyEventKind(&mut kind)?;
-            args.PhysicalKeyStatus(&mut status)?;
-            args.VirtualKey(&mut vkey)?;
         }
         let code = status.ScanCode
             | if status.IsExtendedKey.as_bool() {

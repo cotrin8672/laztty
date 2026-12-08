@@ -51,20 +51,20 @@ def child(directory):
 
 def check(kind, binary, directory):
     import mss
-    from bench_windows import activate, executable, find_window, visible_client, wait_until
+    from bench_windows import activate, find_window, visible_client, wait_until, nushell_executable, wezterm_start
     from check_config_windows import close
     from check_daily_windows import chord
     from check_windows import wait_file
 
     cls = "LazttyWindow" if kind == "laztty" else "LazttyOutputCompare"
     host = ([binary] if kind == "laztty" else
-            [executable("wezterm-gui"), "start", "--always-new-process", "--class", cls, "--cwd", str(directory)])
+            wezterm_start(cls, directory))
     run_child = f"^'{sys.executable}' '{Path(__file__).resolve()}' --child '{directory}'"
     (directory / "load.nu").write_text(run_child, encoding="utf-8")
     (directory / "proof.nu").write_text("'resumed' | save -f resumed")
     # Use the same shell executable for both GUIs. A PATH shim can itself
     # exit on Ctrl+C, independently of how quickly the GUI handles input.
-    nu = subprocess.check_output([executable("nu"), "-n", "-c", "$nu.current-exe"], encoding="utf-8").strip()
+    nu = nushell_executable()
     proc = subprocess.Popen([*host, "--", nu, "--no-history"], cwd=directory)
     hwnd = None
     try:

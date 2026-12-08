@@ -1,8 +1,12 @@
 # 既存クレートで引き取れる処理
 
-## Sugarloaf の移行範囲
+## Rune の端末描画
 
-通常描画は Sugarloaf の FontLibrary と Swash を使う。端末の列幅、ベースライン、アイコンのはみ出しを扱うコードは laztty にある。図形として描く罫線・Powerline には Sugarloaf の sprite を使い、U+E0B9 は選択フォントの字形を使う。[フォント処理](../crates/terminal-render/src/text.rs) · [図形の対象](../crates/terminal-render/src/grid.rs)
+Rune の公開 API を既存の Windows ホストから使用する。端末のカーソル・選択・画像・フォーカスは laztty の状態を使い、Rune に書体・組版・GPU 描画を渡す。Rune が保守する依存パッチは Cargo で固定する。[依存定義](../Cargo.toml) · [描画経路](rendering.md)
+
+## 以前の Sugarloaf 版の選定記録
+
+通常描画は Sugarloaf の FontLibrary と Swash を使う。端末の列幅、ベースライン、アイコンのはみ出しを扱うコードは laztty にある。図形として描く罫線・Powerline には Sugarloaf の sprite を使い、U+E0B9 は選択フォントの字形を使う。[フォント処理](https://github.com/cotrin8672/laztty/blob/abfb218/crates/terminal-render/src/text.rs) · [図形の対象](https://github.com/cotrin8672/laztty/blob/abfb218/crates/terminal-render/src/grid.rs)
 
 ### 移行前の実装と比較測定
 
@@ -10,9 +14,9 @@
 
 | 同梱版の API | 引き取れる部分 | 固定セル端末で確認すること |
 | --- | --- | --- |
-| `FontLibrary` と再公開された `swash` | 書体の探索・フォールバック、シェーピング、ビットマップ生成。既存のグリッドは生成済みの字形と描画位置を受け取れる | UDEV Gothic 35NFLG のセル寸法とベースライン、合成太字、結合列、カラー絵文字、私用領域のアイコン。まず字形生成層だけを同じグリッドにつないで比較できる。[FontLibrary](../vendor/sugarloaf-0.5.32/src/font/mod.rs)・[アトラスの入力型](../vendor/sugarloaf-0.5.32/src/grid/atlas.rs) |
-| `Text` | 文字列の組版、字形生成、アトラスと描画をまとめて提供する | 比例幅で字を進め、文字列の先頭の文字で書体を解決する。全角セルやフォールバックをまたぐ行をそのまま一度の `draw` に渡すと、端末の列境界・書体選択と異なり得る。[Text の実装](../vendor/sugarloaf-0.5.32/src/text.rs) |
-| `sprite::rasterize` | 当時 Direct2D で作っていた罫線と Powerline 図形を、追加の依存関係なしで描ける | 対象を図形の集合に絞り、セル端と隣接行の接続を比較した。選択書体で描く細い斜線 U+E0B9 の画素も照合した。[現在の図形](../crates/terminal-render/src/grid.rs) · [Sugarloaf の Powerline](../vendor/sugarloaf-0.5.32/src/sprite/powerline.rs) |
+| `FontLibrary` と再公開された `swash` | 書体の探索・フォールバック、シェーピング、ビットマップ生成。既存のグリッドは生成済みの字形と描画位置を受け取れる | UDEV Gothic 35NFLG のセル寸法とベースライン、合成太字、結合列、カラー絵文字、私用領域のアイコン。まず字形生成層だけを同じグリッドにつないで比較できる。[FontLibrary](https://github.com/cotrin8672/laztty/blob/abfb218/vendor/sugarloaf-0.5.32/src/font/mod.rs)・[アトラスの入力型](https://github.com/cotrin8672/laztty/blob/abfb218/vendor/sugarloaf-0.5.32/src/grid/atlas.rs) |
+| `Text` | 文字列の組版、字形生成、アトラスと描画をまとめて提供する | 比例幅で字を進め、文字列の先頭の文字で書体を解決する。全角セルやフォールバックをまたぐ行をそのまま一度の `draw` に渡すと、端末の列境界・書体選択と異なり得る。[Text の実装](https://github.com/cotrin8672/laztty/blob/abfb218/vendor/sugarloaf-0.5.32/src/text.rs) |
+| `sprite::rasterize` | 当時 Direct2D で作っていた罫線と Powerline 図形を、追加の依存関係なしで描ける | 対象を図形の集合に絞り、セル端と隣接行の接続を比較した。選択書体で描く細い斜線 U+E0B9 の画素も照合した。[現在の図形](https://github.com/cotrin8672/laztty/blob/abfb218/crates/terminal-render/src/grid.rs) · [Sugarloaf の Powerline](https://github.com/cotrin8672/laztty/blob/abfb218/vendor/sugarloaf-0.5.32/src/sprite/powerline.rs) |
 
 UDEV Gothic 35NFLG を 11 pt・96 DPI で描き、移行前の laztty と Sugarloaf `Text` の CPU 描画を同じ背景上で比較した。比較時の端末セルは 9 × 18 px、Sugarloaf の `compute_cell_metrics` に行高倍率と表示倍率をともに 1 として渡した結果は 9 × 17 px だった。画像の枠は比較時の端末セルの寸法に合わせている。
 
@@ -27,7 +31,7 @@ UDEV Gothic 35NFLG を 11 pt・96 DPI で描き、移行前の laztty と Sugarl
 
 Rio 自身の端末本文は `rio-grid` を通す。同じ書体・スタイルが続く範囲をまとめて組版し、端末グリッド上に字形を置く。上の画像は移行前の laztty と Sugarloaf の汎用 `Text` の比較である。
 
-この PC の個人設定で `wezterm ls-fonts --text '=> != -> === fi'` を実行すると、UDEV Gothic 35NFLG の `=>` は各列を 9 px に保ったまま `SPC` と `equal_greater.liga` に、`!=` は `SPC` と `exclam_equal.liga` に置き換わった。`fi` は独立した 2 字形だった。移行前の laztty は各セル内だけを組版していた。現在は既存の Swash 公開 API で同じ属性の ASCII 記号列をまとめて組版し、従来の字形生成・Sugarloaf アトラスへ渡す。11 pt・96 DPI の実 GPU 読み戻しで `=>`・`!=`・`->`・`===` の字形 ID 1610・1538・1507・1608 が WezTerm の結果と一致し、単独文字とは異なる画素になった。キャレット、部分選択、色の境界では独立した字形へ戻り、E0B9・全角文字・VS16 絵文字の隣接画素は変わらなかった。[現在の経路と GPU 検証](rendering.md#現在の演算子リガチャ)
+この PC の個人設定で `wezterm ls-fonts --text '=> != -> === fi'` を実行すると、UDEV Gothic 35NFLG の `=>` は各列を 9 px に保ったまま `SPC` と `equal_greater.liga` に、`!=` は `SPC` と `exclam_equal.liga` に置き換わった。`fi` は独立した 2 字形だった。移行前の laztty は各セル内だけを組版していた。Sugarloaf 版では Swash の公開 API で同じ属性の ASCII 記号列をまとめて組版し、従来の字形生成・Sugarloaf アトラスへ渡す。11 pt・96 DPI の実 GPU 読み戻しで `=>`・`!=`・`->`・`===` の字形 ID 1610・1538・1507・1608 が WezTerm の結果と一致し、単独文字とは異なる画素になった。キャレット、部分選択、色の境界では独立した字形へ戻り、E0B9・全角文字・VS16 絵文字の隣接画素は変わらなかった。[Sugarloaf 版の経路と GPU 検証](rendering.md#sugarloaf-版の演算子リガチャ)
 
 Windows で `rio-grid = "=0.5.32"` を単独の検証用 Cargo パッケージに追加し、同梱の Sugarloaf を指定して `cargo check --offline` が成功した。ここで確認したのは両クレートを一緒にビルドできることまでである。
 
@@ -57,8 +61,6 @@ WezTerm と同じ字形処理を使う案では `wezterm-font` の `blocking_sha
 
 Nushell 0.114.1 を実際の ConPTY で起動し、同じ入力を両エンコーダーで送った。比較時の laztty は `┌────┐🙂🙂🙂é𠮷👩🏽‍💻` をそのまま保存した。`termwiz::KeyCode::encode` の Win32 モードでは `🙂🙂🙂e𠮷👩🏽💻` になり、Shift+Enter でコマンドが即座に実行された。比較時の laztty の検索では、結合文字単体や絵文字列の一部からセル全体を選択できた。[Ghostty への移行と再検証](vt-engines.md)
 
-## TypeScript 設定
+## Lua 設定
 
-`swc_ts_fast_strip::operate` で型構文を除去し、TypeScript の設定モジュールを JavaScript に変換する。`rquickjs` は Windows MSVC 向けのバインディングで QuickJS-NG を組み込み、モジュールローダー、実行時間・メモリ・スタックの上限を設定できる。評価結果のデコードは既存の Serde 型と `serde_json` を使う。laztty 側には設定ディレクトリ内でのモジュール解決、設定 API、値の検証を残す。[SWC の変換 API](https://github.com/swc-project/swc/blob/main/crates/swc_ts_fast_strip/src/lib.rs)・[rquickjs の Runtime](https://docs.rs/rquickjs/0.15.0/rquickjs/struct.Runtime.html)・[実装](../crates/laztty/src/config/runtime.rs)
-
-Oxc も TypeScript を変換できる。Rust から使う場合は、パース、変換、コード生成をつなぐ構成になる。V8 の組み込みはプリビルドの静的ライブラリか V8 自体のビルドが必要で、Deno CLI を子プロセスで起動する構成では別のランタイム実行ファイルが加わる。WebView2 はペイン内の HTML 表示を検証するために引き続き使う。[Oxc の変換](https://oxc.rs/docs/guide/usage/transformer)・[Rusty V8 のビルド](https://github.com/denoland/rusty_v8#binary-build)・[Deno の TypeScript 実行](https://docs.deno.com/runtime/fundamentals/typescript/)・[WebView2 統合](architecture.md)
+`mlua` の vendored Lua 5.4 と Serde を使い、設定用の Lua インストールを不要にしている。[設定 API](../guide/docs/config/index.md)

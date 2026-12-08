@@ -1,0 +1,492 @@
+use super::{Action, Config};
+use anyhow::{Context, Result, ensure};
+use mlua::{Function, HookTriggers, Lua, LuaSerdeExt, Table, Value, VmState, chunk::ChunkMode};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::Path,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+#[derive(Default)]
+pub(crate) struct UserVarHandlers(Option<UserVarRuntime>);
+
+struct UserVarRuntime {
+    handlers: BTreeMap<String, UserVarHandler>,
+    lua: Lua,
+}
+
+enum UserVarHandler {
+    Action(Action),
+    Callback(Function),
+}
+
+impl UserVarHandlers {
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .flat_map(|runtime| runtime.handlers.keys().map(String::as_str))
+    }
+
+    pub(crate) fn dispatch(&self, pane_id: u64, name: &str, value: &str) -> Result<Option<Action>> {
+        let Some(runtime) = &self.0 else {
+            return Ok(None);
+        };
+        match runtime.handlers.get(name) {
+            Some(UserVarHandler::Action(action)) => Ok(Some(action.clone())),
+            Some(UserVarHandler::Callback(callback)) => runtime
+                .call(callback, pane_id, name, value)
+                .with_context(|| format!("Lua handler for user variable {name:?}")),
+            None => Ok(None),
+        }
+    }
+}
+
+impl UserVarRuntime {
+    fn call(
+        &self,
+        callback: &Function,
+        pane_id: u64,
+        name: &str,
+        value: &str,
+    ) -> mlua::Result<Option<Action>> {
+        let pane_id = i64::try_from(pane_id)
+            .map_err(|_| mlua::Error::runtime("pane ID exceeds the Lua integer range"))?;
+        let lua = &self.lua;
+        let event = lua.create_table_with_capacity(0, 3)?;
+        event.set("pane_id", pane_id)?;
+        event.set("name", name)?;
+        event.set("value", value)?;
+        set_deadline(lua, 10, "Lua user variable handler timed out")?;
+        let result = callback.call::<Value>(event);
+        lua.remove_hook();
+        match result? {
+            Value::Nil => Ok(None),
+            action => lua.from_value(action).map(Some),
+        }
+    }
+}
+
+fn set_deadline(lua: &Lua, milliseconds: u64, message: &'static str) -> mlua::Result<()> {
+    let deadline = Instant::now() + Duration::from_millis(milliseconds);
+    lua.set_hook(
+        HookTriggers::new().every_nth_instruction(10_000),
+        move |_, _| {
+            if Instant::now() >= deadline {
+                return Err(mlua::Error::runtime(message));
+            }
+            Ok(VmState::Continue)
+        },
+    )
+}
+
+pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
+    let lua = Lua::new();
+    lua.set_memory_limit(32 * 1024 * 1024)?;
+    set_deadline(&lua, 500, "Lua configuration timed out")?;
+
+    let api: Table = lua
+        .load(include_str!("api.lua"))
+        .set_name("laztty API")
+        .eval()?;
+    let finish: Function = api.get("finish")?;
+    api.set("finish", Value::Nil)?;
+    let handlers = Rc::new(RefCell::new(Some(BTreeMap::new())));
+    api.set(
+        "on_user_var_set",
+        lua.create_function({
+            let handlers = handlers.clone();
+            move |lua, (name, handler): (Value, Value)| {
+                let mut handlers = handlers.borrow_mut();
+                let handlers = handlers.as_mut().ok_or_else(|| {
+                    mlua::Error::runtime(
+                        "on_user_var_set must be called while loading the configuration",
+                    )
+                })?;
+                let Value::String(name) = name else {
+                    return Err(mlua::Error::runtime("expected a user variable name string"));
+                };
+                let name = name.to_str()?;
+                if !laztty_core::UserVars::valid_name(name.as_ref()) {
+                    return Err(mlua::Error::runtime("invalid OSC 1337 user variable name"));
+                }
+                let handler = match handler {
+                    Value::Function(callback) => UserVarHandler::Callback(callback),
+                    Value::Table(_) => UserVarHandler::Action(lua.from_value(handler)?),
+                    _ => {
+                        return Err(mlua::Error::runtime(
+                            "expected a Lua function or laztty action",
+                        ));
+                    }
+                };
+                handlers.insert(name.to_owned(), handler);
+                Ok(())
+            }
+        })?,
+    )?;
+    let env = lua.create_table()?;
+    for name in [
+        "assert", "error", "ipairs", "pairs", "next", "type", "tonumber", "tostring", "math",
+        "string", "table", "utf8",
+    ] {
+        env.set(name, lua.globals().get::<Value>(name)?)?;
+    }
+    env.set(
+        "require",
+        lua.create_function(move |_, name: String| {
+            if name != "laztty" {
+                return Err(mlua::Error::runtime(format!(
+                    "unknown configuration module {name:?}"
+                )));
+            }
+            Ok(api.clone())
+        })?,
+    )?;
+    let data: Table = lua
+        .load(source.trim_start_matches('\u{feff}'))
+        .set_mode(ChunkMode::Text)
+        .set_name(format!("@{}", path.display()))
+        .set_environment(env)
+        .eval()?;
+    finish.call::<()>(&data)?;
+    for field in ["keys", "default_prog"] {
+        if let Some(items) = data.get::<Option<Table>>(field)? {
+            let length = items.raw_len();
+            let mut count = 0;
+            for pair in items.pairs::<Value, Value>() {
+                let (index, _) = pair?;
+                ensure!(
+                    matches!(index, Value::Integer(i) if i >= 1 && i as usize <= length),
+                    "{field} must be a list"
+                );
+                count += 1;
+            }
+            ensure!(count == length, "{field} must be a list without gaps");
+        }
+    }
+    // Config and its nested settings reject unknown fields during deserialization.
+    let mut cfg: Config = lua.from_value(Value::Table(data))?;
+    ensure!(
+        cfg.cursor_blink_rate != Some(0),
+        "cursor_blink_rate must be positive"
+    );
+    for binding in cfg.keys.iter().chain(cfg.key_tables.values().flatten()) {
+        super::key_chords(&binding.key, &binding.mods)?;
+    }
+    let handlers = handlers.borrow_mut().take().unwrap();
+    if !handlers.is_empty() {
+        lua.remove_hook();
+        cfg.user_var_handlers = UserVarHandlers(Some(UserVarRuntime { handlers, lua }));
+    }
+    Ok(cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_var_handlers_receive_each_event_and_reload_from_config() {
+        use crate::{config::Direction, options::Options};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("laztty.lua");
+        let load = || {
+            Options::parse(["--config-file".into(), path.display().to_string()].into_iter())
+                .unwrap()
+                .unwrap()
+                .user_var_handlers
+        };
+        std::fs::write(
+            &path,
+            r#"
+            local l = require 'laztty'
+            local seen = 0
+            l.on_user_var_set('navigate', function(event)
+                assert(event.name == 'navigate')
+                assert(event.pane_id == 27 and math.type(event.pane_id) == 'integer')
+                if event.value == 'timeout' then while true do end end
+                if event.value == 'invalid' then return true end
+                if event.value == '日本' then
+                    seen = seen + 1
+                    return l.action.adjust_pane_size('Right', seen)
+                end
+            end)
+            l.on_user_var_set('fallback', l.action.activate_pane_direction('Left'))
+            return {}
+            "#,
+        )
+        .unwrap();
+        let handlers = load();
+        assert!(handlers.dispatch(27, "unregistered", "").unwrap().is_none());
+        assert!(handlers.dispatch(27, "navigate", "").unwrap().is_none());
+        let error = handlers.dispatch(u64::MAX, "navigate", "").err().unwrap();
+        assert!(format!("{error:#}").contains("Lua integer range"));
+        assert!(matches!(
+            handlers.dispatch(27, "navigate", "日本").unwrap(),
+            Some(Action::AdjustPaneSize(Direction::Right, 1))
+        ));
+        assert!(handlers.dispatch(27, "navigate", "invalid").is_err());
+        let error = handlers.dispatch(27, "navigate", "timeout").err().unwrap();
+        assert!(format!("{error:#}").contains("timed out"));
+        assert!(matches!(
+            handlers.dispatch(27, "navigate", "日本").unwrap(),
+            Some(Action::AdjustPaneSize(Direction::Right, 2))
+        ));
+        assert!(matches!(
+            handlers.dispatch(27, "fallback", "set").unwrap(),
+            Some(Action::ActivatePaneDirection(Direction::Left))
+        ));
+        std::fs::write(&path, "return {}").unwrap();
+        let handlers = load();
+        assert!(handlers.names().next().is_none());
+        assert!(handlers.dispatch(27, "navigate", "日本").unwrap().is_none());
+    }
+
+    #[test]
+    fn keymap_factories_match_both_spellings_and_decode_every_action() {
+        let source = r#"
+            local api = require 'laztty'
+            local act = api.action
+            local args = {
+                spawn_command_in_new_tab = {{args={'nu'}}}, spawn_command_in_new_window = {{args={'nu'}}},
+                spawn_ssh_in_new_tab = {{host='tab-host'}}, spawn_ssh_in_new_window = {{host='window-host'}},
+                search = {'CurrentSelectionOrEmptyString'}, clear_scrollback = {'ScrollbackOnly'},
+                copy_to = {'Clipboard'}, paste_from = {'Clipboard'}, scroll_by_prompt = {-1},
+                scroll_by_page = {1}, scroll_by_line = {3}, send_string = {'hello'},
+                split_pane = {{direction='right'}}, activate_pane_direction = {'Left'},
+                adjust_pane_size = {'down',2}, activate_tab_relative = {-1}, activate_tab = {-1},
+                close_current_tab = {{confirm=false}}, close_current_pane = {{confirm=true}},
+                activate_key_table = {{name='resize',one_shot=true}},
+            }
+            local count = 0
+            for name, factory in pairs(act) do
+                if name:match('^%l') then
+                    local values = args[name] or {}
+                    local action = factory(table.unpack(values))
+                    local pascal = name:gsub('^%l',string.upper):gsub('_(%l)',string.upper):gsub('Webview','WebView')
+                    assert(action.kind == pascal and act[pascal](table.unpack(values)).kind == pascal)
+                    api.keymap.set('F1', action)
+                    count = count + 1
+                end
+            end
+            assert(count == 37)
+            return {key_tables={resize={}}}
+        "#;
+        let cfg = evaluate(Path::new("actions.lua"), source).unwrap();
+        assert_eq!(cfg.keys.len(), 37);
+    }
+
+    #[test]
+    fn lua_profile_applies_settings_and_legacy_bindings() {
+        use crate::{
+            config::{Action, Direction},
+            options::{Background, Options},
+        };
+        use laztty_core::{ColorOutput, KeyModifiers};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            VK_ESCAPE, VK_F9, VK_F12, VK_LEFT, VK_RIGHT,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("laztty.lua");
+        let source = r#"
+            local laztty = require 'laztty'
+            local config = laztty.config_builder()
+            local act = laztty.action
+            config.default_prog = {'cmd.exe'}
+            config.launch_menu = {{label='Shell', args={'cmd.exe'}}}
+            config.color_output = 'always'
+            config.font = laztty.font('Consolas')
+            config.font_size = 11
+            config.font_zoom_factor = 1.125
+            config.synthetic_bold = true
+            config.win32_system_backdrop = 'Acrylic'
+            config.window_decorations = 'FULL'
+            config.window_background_opacity = 0.625
+            config.backdrop_toggle_opacity = 0.75
+            config.colors = {
+                split = '#7b8496', pane_focus_glow = '#9dc7f4',
+                selection_fg = '#ffffff', selection_bg = '#3c4048', compose_cursor = '#ffbd5e',
+                ansi = {'#101010', '#202020', '#303030', '#404040', '#505050', '#606060', '#707070', '#808080'},
+                brights = {'#909090', '#a0a0a0', '#b0b0b0', '#c0c0c0', '#d0d0d0', '#e0e0e0', '#f0f0f0', '#ffffff'},
+            }
+            config.report_unmodified_auxiliary_buttons = false
+            config.start_maximized = true
+            config.show_status_line = true
+            config.status_line = {accent='#123456', tab_max_width=30}
+            config.initial_cols = 92
+            config.initial_rows = 34
+            config.default_cursor_style = 'SteadyBar'
+            config.cursor_blink_rate = 420
+            config.webview = {html='probe.html', columns=10, rows=6}
+            config.leader = {key='Space', mods='CTRL', timeout_milliseconds=1000}
+            config.keys = {
+                {key='F12', action=act.ToggleFullScreen},
+                {key='C', mods='CTRL', action=act.CopyOrInterrupt},
+            }
+            config.key_tables = {resize={
+                {key='LeftArrow', action=act.AdjustPaneSize {'Left', 1}},
+                {key='RightArrow', action=act.adjust_pane_size('right', 2)},
+                {key='Escape', action=act.PopKeyTable},
+            }}
+            laztty.keymap.set('<F9>', act.ActivateKeyTable {name='resize', one_shot=false})
+            return config
+        "#;
+        std::fs::write(&path, source).unwrap();
+        let options =
+            Options::parse(["--config-file".to_owned(), path.display().to_string()].into_iter())
+                .unwrap()
+                .unwrap();
+        let rgb = |hex| super::super::parse_rgb(hex).unwrap();
+
+        assert_eq!(options.default_command, ["cmd.exe"]);
+        assert_eq!(options.launch_menu[0].args, ["cmd.exe"]);
+        assert_eq!(options.color_output, ColorOutput::Always);
+        assert_eq!(options.font.as_deref(), Some("Consolas"));
+        assert_eq!(options.font_size, 11.);
+        assert_eq!(options.font_zoom_factor, 1.125);
+        assert!(matches!(options.background, Background::Acrylic));
+        assert_eq!(
+            (options.opacity, options.backdrop_toggle_opacity),
+            (0.625, 0.75)
+        );
+        assert!(options.synthetic_bold && options.start_maximized && options.show_status_line);
+        assert!(!options.resize_only && !options.report_unmodified_auxiliary_buttons);
+        assert_eq!(options.initial_grid, (92, 34));
+        assert_eq!(options.blink_rate, 420);
+        assert_eq!(
+            options.cursor_style.terminal(),
+            (laztty_core::CursorShape::Beam, false)
+        );
+        assert_eq!(options.status_line.accent, rgb("#123456"));
+        assert_eq!(options.status_line.tab_max_width.get(), 30);
+        assert_eq!(options.webview.unwrap().html, dir.path().join("probe.html"));
+        assert_eq!(options.palette.split, Some(rgb("#7b8496")));
+        assert_eq!(options.palette.pane_focus_glow(), rgb("#9dc7f4"));
+        assert_eq!(options.palette.selection_fg, Some(rgb("#ffffff")));
+        assert_eq!(options.palette.selection_bg, Some(rgb("#3c4048")));
+        assert_eq!(options.palette.compose_cursor, Some(rgb("#ffbd5e")));
+        assert_eq!(options.palette.ansi[0], Some(rgb("#101010")));
+        assert_eq!(options.palette.ansi[15], Some(rgb("#ffffff")));
+
+        let plain = KeyModifiers::default();
+        let ctrl = KeyModifiers {
+            ctrl: true,
+            ..plain
+        };
+        assert!(matches!(
+            options.keys.lookup(VK_F12, plain),
+            Some(Action::ToggleFullScreen)
+        ));
+        assert!(matches!(
+            options.keys.lookup(u16::from(b'C'), ctrl),
+            Some(Action::CopyOrInterrupt)
+        ));
+        assert!(
+            matches!(options.keys.lookup(VK_F9, plain), Some(Action::ActivateKeyTable(table))
+            if table.name == "resize" && !table.one_shot)
+        );
+        for (key, direction, cells) in [
+            (VK_LEFT, Direction::Left, 1),
+            (VK_RIGHT, Direction::Right, 2),
+        ] {
+            assert!(matches!(options.keys.table_lookup("resize", key, plain),
+                Some(Action::AdjustPaneSize(got, count)) if *got == direction && *count == cells));
+        }
+        assert!(matches!(
+            options.keys.table_lookup("resize", VK_ESCAPE, plain),
+            Some(Action::PopKeyTable)
+        ));
+    }
+
+    #[test]
+    fn lua_profiles_still_reject_unknown_fields_and_invalid_values() {
+        let path = Path::new("laztty.lua");
+        for (source, expected) in [
+            ("return {initial_row=30}", "unknown field"),
+            ("return {colors={split_line='#ffffff'}}", "unknown field"),
+            (
+                "return {status_line={accent_tint='#ffffff'}}",
+                "unknown field",
+            ),
+            (
+                "return {default_prog={[1]='cmd.exe', name='Shell'}}",
+                "default_prog must be a list",
+            ),
+            (
+                "return {initial_cols=1}",
+                "initial_cols must be between 2 and 32767",
+            ),
+            (
+                "local a = require('laztty').action; a.AdjustPaneSize {'Left', 0}; return {}",
+                "expected positive cell count",
+            ),
+            (
+                "local a = require('laztty').action; a.AdjustPaneSize {'Left', 1, 2}; return {}",
+                "adjust_pane_size expects direction and cell count",
+            ),
+            (
+                "require('laztty').on_user_var_set('bad;name', function() end); return {}",
+                "invalid OSC 1337 user variable name",
+            ),
+            (
+                "require('laztty').on_user_var_set('test', 1); return {}",
+                "expected a Lua function or laztty action",
+            ),
+        ] {
+            let error = super::super::evaluate(path, source).err().expect(source);
+            assert!(error.to_string().contains(expected), "{source}: {error:#}");
+        }
+    }
+
+    #[test]
+    fn appearance_recipe_uses_the_terminal_config() {
+        let guide = include_str!("../../../../guide/docs/config/appearance.md");
+        let mut source = String::from(
+            "local laztty = require 'laztty'\nlocal config = laztty.config_builder()\n",
+        );
+        for block in guide.split("```lua").skip(1) {
+            source.push_str(block.split_once("```").unwrap().0);
+        }
+        source.push_str("return config");
+        let cfg = super::super::evaluate(Path::new("laztty.lua"), &source).unwrap();
+        assert_eq!(cfg.font.as_deref(), Some("Cascadia Mono"));
+        assert_eq!(cfg.font_size, Some(13.5));
+        assert_eq!(cfg.window_background_opacity, Some(0.85));
+        assert!(matches!(
+            cfg.win32_system_backdrop,
+            Some(super::super::Backdrop::Acrylic)
+        ));
+        assert_eq!(
+            cfg.default_cursor_style.terminal(),
+            (laztty_core::CursorShape::Beam, true)
+        );
+        assert_eq!(cfg.cursor_blink_rate, Some(500));
+        let palette = cfg.colors.palette().unwrap();
+        let color = |hex| Some(super::super::parse_rgb(hex).unwrap());
+        assert_eq!(palette.foreground, color("#e6e8eb"));
+        assert_eq!(palette.background, color("#171a20"));
+        assert_eq!(palette.cursor_fg, color("#171a20"));
+        assert_eq!(palette.cursor_bg, color("#ffd166"));
+        assert_eq!(palette.cursor_border, color("#ffd166"));
+        assert_eq!(Some(palette.pane_focus_glow()), color("#9dc7f4"));
+    }
+
+    #[test]
+    fn pane_focus_glow_defaults_and_requires_rgb() {
+        let path = Path::new("laztty.lua");
+        let cfg = super::super::evaluate(path, "return {}").unwrap();
+        let palette = cfg.colors.palette().unwrap();
+        assert_eq!(
+            palette.pane_focus_glow(),
+            super::super::parse_rgb("#8edbb4").unwrap()
+        );
+
+        let cfg = super::super::evaluate(path, "return { colors = { pane_focus_glow = '#1234' } }")
+            .unwrap();
+        let error = cfg.colors.palette().err().unwrap();
+        assert!(error.to_string().contains("expected #RRGGBB"));
+    }
+}

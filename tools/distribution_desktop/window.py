@@ -1,0 +1,328 @@
+"""Launch, drive and capture the owned window on a separate Windows desktop."""
+
+import ctypes as ct
+import msvcrt
+import os
+import subprocess
+import threading
+import time
+from ctypes import wintypes as wt
+from uuid import uuid4
+
+from PIL import Image
+
+
+def api(dll, name, result, *params):
+    function = getattr(dll, name)
+    function.restype = result
+    function.argtypes = params
+    return function
+
+
+def check(value):
+    if not value:
+        raise ct.WinError(ct.get_last_error())
+    return value
+
+
+class StartupInfo(ct.Structure):
+    _fields_ = [("size", wt.DWORD), ("reserved", wt.LPWSTR), ("desktop", wt.LPWSTR),
+                ("title", wt.LPWSTR)]
+    _fields_ += [(name, wt.DWORD) for name in
+                 ("x", "y", "width", "height", "columns", "rows", "fill", "flags")]
+    _fields_ += [("show", wt.WORD), ("reserved_count", wt.WORD), ("reserved_bytes", ct.c_void_p),
+                 ("stdin", wt.HANDLE), ("stdout", wt.HANDLE), ("stderr", wt.HANDLE)]
+
+
+class ProcessInfo(ct.Structure):
+    _fields_ = [("process", wt.HANDLE), ("thread", wt.HANDLE), ("pid", wt.DWORD), ("tid", wt.DWORD)]
+
+
+class GuiThreadInfo(ct.Structure):
+    _fields_ = [("size", wt.DWORD), ("flags", wt.DWORD)]
+    _fields_ += [(name, wt.HWND) for name in ("active", "focus", "capture", "menu", "move", "caret")]
+    _fields_ += [("caret_rect", wt.RECT)]
+
+
+class BitmapInfo(ct.Structure):
+    _fields_ = [("size", wt.DWORD), ("width", wt.LONG), ("height", wt.LONG),
+                ("planes", wt.WORD), ("bits", wt.WORD)]
+    _fields_ += [(name, wt.DWORD) for name in
+                 ("compression", "image_size", "xppm", "yppm", "used", "important")]
+
+
+user32 = ct.WinDLL("user32", use_last_error=True)
+kernel32 = ct.WinDLL("kernel32", use_last_error=True)
+gdi32 = ct.WinDLL("gdi32", use_last_error=True)
+WindowEnum = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+create_process = api(kernel32, "CreateProcessW", wt.BOOL, wt.LPCWSTR, wt.LPWSTR, ct.c_void_p,
+                     ct.c_void_p, wt.BOOL, wt.DWORD, ct.c_void_p, wt.LPCWSTR,
+                     ct.POINTER(StartupInfo), ct.POINTER(ProcessInfo))
+wait_process = api(kernel32, "WaitForSingleObject", wt.DWORD, wt.HANDLE, wt.DWORD)
+get_exit_code = api(kernel32, "GetExitCodeProcess", wt.BOOL, wt.HANDLE, ct.POINTER(wt.DWORD))
+terminate = api(kernel32, "TerminateProcess", wt.BOOL, wt.HANDLE, wt.UINT)
+close_handle = api(kernel32, "CloseHandle", wt.BOOL, wt.HANDLE)
+current_thread = api(kernel32, "GetCurrentThreadId", wt.DWORD)
+create_desktop = api(user32, "CreateDesktopW", wt.HANDLE, wt.LPCWSTR, ct.c_void_p, ct.c_void_p,
+                     wt.DWORD, wt.DWORD, ct.c_void_p)
+close_desktop = api(user32, "CloseDesktop", wt.BOOL, wt.HANDLE)
+open_input_desktop = api(user32, "OpenInputDesktop", wt.HANDLE, wt.DWORD, wt.BOOL, wt.DWORD)
+set_thread_desktop = api(user32, "SetThreadDesktop", wt.BOOL, wt.HANDLE)
+window_station = api(user32, "GetProcessWindowStation", wt.HANDLE)
+user_object = api(user32, "GetUserObjectInformationW", wt.BOOL, wt.HANDLE, ct.c_int, ct.c_void_p,
+                  wt.DWORD, ct.POINTER(wt.DWORD))
+enum_desktop = api(user32, "EnumDesktopWindows", wt.BOOL, wt.HANDLE, WindowEnum, wt.LPARAM)
+owner = api(user32, "GetWindowThreadProcessId", wt.DWORD, wt.HWND, ct.POINTER(wt.DWORD))
+window_class = api(user32, "GetClassNameW", ct.c_int, wt.HWND, wt.LPWSTR, ct.c_int)
+set_thread_dpi = api(user32, "SetThreadDpiAwarenessContext", wt.HANDLE, wt.HANDLE)
+window_dpi = api(user32, "GetDpiForWindow", wt.UINT, wt.HWND)
+client_to_screen = api(user32, "ClientToScreen", wt.BOOL, wt.HWND, ct.POINTER(wt.POINT))
+client_rect = api(user32, "GetClientRect", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT))
+map_key = api(user32, "MapVirtualKeyW", wt.UINT, wt.UINT, wt.UINT)
+gui_info = api(user32, "GetGUIThreadInfo", wt.BOOL, wt.DWORD, ct.POINTER(GuiThreadInfo))
+attach_thread = api(user32, "AttachThreadInput", wt.BOOL, wt.DWORD, wt.DWORD, wt.BOOL)
+set_active = api(user32, "SetActiveWindow", wt.HWND, wt.HWND)
+set_focus = api(user32, "SetFocus", wt.HWND, wt.HWND)
+peek = api(user32, "PeekMessageW", wt.BOOL, ct.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT)
+post = api(user32, "PostMessageW", wt.BOOL, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+send = api(user32, "SendMessageTimeoutW", ct.c_ssize_t, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM,
+           wt.UINT, wt.UINT, ct.POINTER(ct.c_size_t))
+print_window = api(user32, "PrintWindow", wt.BOOL, wt.HWND, wt.HDC, wt.UINT)
+create_dc = api(gdi32, "CreateCompatibleDC", wt.HDC, wt.HDC)
+delete_dc = api(gdi32, "DeleteDC", wt.BOOL, wt.HDC)
+create_dib = api(gdi32, "CreateDIBSection", wt.HANDLE, wt.HDC, ct.POINTER(BitmapInfo), wt.UINT,
+                 ct.POINTER(ct.c_void_p), wt.HANDLE, wt.DWORD)
+select_object = api(gdi32, "SelectObject", wt.HANDLE, wt.HDC, wt.HANDLE)
+delete_object = api(gdi32, "DeleteObject", wt.BOOL, wt.HANDLE)
+
+DESKTOP_RIGHTS = 0x00C7  # Excludes DESKTOP_SWITCHDESKTOP.
+WAIT_TIMEOUT = 258
+WM_MOUSEMOVE = 0x0200
+WM_LBUTTONDOWN = 0x0201
+WM_LBUTTONUP = 0x0202
+WM_MOUSEWHEEL = 0x020A
+
+
+def object_name(handle):
+    name = ct.create_unicode_buffer(128)
+    check(user_object(handle, 2, name, ct.sizeof(name), None))
+    return name.value
+
+
+def input_desktop_name():
+    handle = check(open_input_desktop(0, False, 1))
+    try:
+        return object_name(handle)
+    finally:
+        close_desktop(handle)
+
+
+def file_version(path):
+    version = ct.WinDLL("version", use_last_error=True)
+    size = api(version, "GetFileVersionInfoSizeW", wt.DWORD, wt.LPCWSTR, ct.POINTER(wt.DWORD))
+    read = api(version, "GetFileVersionInfoW", wt.BOOL, wt.LPCWSTR, wt.DWORD, wt.DWORD, ct.c_void_p)
+    query = api(version, "VerQueryValueW", wt.BOOL, ct.c_void_p, wt.LPCWSTR,
+                ct.POINTER(ct.c_void_p), ct.POINTER(wt.UINT))
+    count = check(size(str(path), None))
+    data = ct.create_string_buffer(count)
+    check(read(str(path), 0, count, data))
+    fixed = ct.c_void_p()
+    length = wt.UINT()
+    check(query(data, "\\", ct.byref(fixed), ct.byref(length)))
+    signature, _, ms, ls = (wt.DWORD * 4).from_address(fixed.value)
+    if signature != 0xFEEF04BD:
+        raise RuntimeError(f"Invalid fixed version resource in {path}")
+    return f"{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}.{ls & 0xFFFF}"
+
+
+def pack_point(x, y):
+    return (x & 0xFFFF) | ((y & 0xFFFF) << 16)
+
+
+class PrivateWindow:
+    def __init__(self, binary, case, log_path, port):
+        self.process = ProcessInfo()
+        self.hwnd = None
+        self.desktop_name = f"laztty_verification_{uuid4().hex}"
+        self.desktop = check(create_desktop(self.desktop_name, None, None, 0, DESKTOP_RIGHTS, None))
+        try:
+            startup = StartupInfo(ct.sizeof(StartupInfo))
+            startup.desktop = f"{object_name(window_station())}\\{self.desktop_name}"
+            startup.flags = 0x100  # STARTF_USESTDHANDLES
+            inherited_ipc = {"ORZMA_SOCK", "ORZMA_TOKEN", "LAZTTY_SURFACE_PIPE", "LAZTTY_SURFACE_TOKEN"}
+            env = {key: value for key, value in os.environ.items()
+                   if key.upper() not in inherited_ipc and not key.upper().startswith("WEBVIEW2_")}
+            env.update(LOCALAPPDATA=str(case), WEBVIEW2_USER_DATA_FOLDER=str(case / "profile"),
+                       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=
+                       f"--remote-debugging-port={port} --remote-debugging-address=127.0.0.1")
+            entries = (f"{key}={env[key]}" for key in sorted(env, key=str.upper))
+            environment = ct.create_unicode_buffer("\0".join(entries) + "\0\0")
+            launch = [str(binary), "--config-file", str(case / "laztty.lua")]
+            command = ct.create_unicode_buffer(subprocess.list2cmdline(launch))
+            with log_path.open("wb") as log, open(os.devnull, "rb") as null:
+                startup.stdin = msvcrt.get_osfhandle(null.fileno())
+                startup.stdout = startup.stderr = msvcrt.get_osfhandle(log.fileno())
+                os.set_handle_inheritable(startup.stdin, True)
+                os.set_handle_inheritable(startup.stdout, True)
+                # CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
+                check(create_process(str(binary), command, None, None, True, 0x08000400,
+                                     environment, str(case), ct.byref(startup), ct.byref(self.process)))
+            self.hwnd = self.until(self.owned_window, "LazttyWindow on the private desktop")
+            self.thread_id = check(owner(self.hwnd, None))
+        except BaseException:
+            self.close()
+            raise
+
+    @property
+    def pid(self):
+        return self.process.pid
+
+    def owned_window(self):
+        windows = []
+
+        @WindowEnum
+        def visit(candidate, _):
+            pid = wt.DWORD()
+            owner(candidate, ct.byref(pid))
+            if pid.value == self.pid:
+                name = ct.create_unicode_buffer(128)
+                window_class(candidate, name, len(name))
+                if name.value == "LazttyWindow":
+                    windows.append(candidate)
+            return True
+
+        ct.set_last_error(0)
+        if not enum_desktop(self.desktop, visit, 0) and ct.get_last_error():
+            raise ct.WinError(ct.get_last_error())
+        return windows[0] if len(windows) == 1 else None
+
+    def until(self, predicate, description, timeout=12):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if wait_process(self.process.process, 0) != WAIT_TIMEOUT:
+                raise RuntimeError(f"Laztty exited before {description}")
+            result = predicate()
+            if result:
+                return result
+            time.sleep(0.02)
+        raise RuntimeError(f"Timed out waiting for {description}")
+
+    def require_owner(self):
+        if self.owned_window() != self.hwnd:
+            raise RuntimeError("The test no longer owns its Laztty window")
+
+    def focus_terminal(self):
+        self.require_owner()
+        errors = []
+
+        def focus():
+            try:
+                check(set_thread_desktop(self.desktop))
+                # AttachThreadInput requires an initialized message queue in both threads.
+                peek(ct.byref(wt.MSG()), None, 0, 0, 0)
+                caller = current_thread()
+                check(attach_thread(caller, self.thread_id, True))
+                try:
+                    set_active(self.hwnd)
+                    set_focus(self.hwnd)
+                finally:
+                    check(attach_thread(caller, self.thread_id, False))
+                state = GuiThreadInfo(ct.sizeof(GuiThreadInfo))
+                check(gui_info(self.thread_id, ct.byref(state)))
+                if state.focus != self.hwnd:
+                    raise RuntimeError("Focus did not reach the owned window on the private desktop")
+            except Exception as error:
+                errors.append(error)
+
+        thread = threading.Thread(target=focus, daemon=True)
+        thread.start()
+        thread.join(3)
+        if thread.is_alive():
+            raise RuntimeError("Timed out focusing the private desktop window")
+        if errors:
+            raise errors[0]
+
+    def message(self, message, wparam=0, lparam=0):
+        self.require_owner()
+        check(send(self.hwnd, message, wparam, lparam, 2, 1000, None))
+
+    def click(self, point):
+        messages = (WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP)
+        for message in messages:
+            self.message(message, int(message == WM_LBUTTONDOWN), pack_point(*point))
+        return messages
+
+    def key(self, vk):
+        scan = check(map_key(vk, 0))
+        self.message(0x0100, vk, 1 | (scan << 16))
+        self.message(0x0101, vk, 1 | (scan << 16) | (3 << 30))
+
+    def wheel(self, point, delta):
+        self.message(WM_MOUSEMOVE, 0, pack_point(*point))
+        screen = wt.POINT(*point)
+        check(client_to_screen(self.hwnd, ct.byref(screen)))
+        self.message(WM_MOUSEWHEEL, (delta & 0xFFFF) << 16, pack_point(screen.x, screen.y))
+        return (WM_MOUSEMOVE, WM_MOUSEWHEEL)
+
+    def size(self):
+        self.require_owner()
+        rect = wt.RECT()
+        check(client_rect(self.hwnd, ct.byref(rect)))
+        return rect.right, rect.bottom
+
+    def resize_client(self, width, height):
+        old_width, old_height = self.size()
+        rect = wt.RECT()
+        check(user32.GetWindowRect(self.hwnd, ct.byref(rect)))
+        check(user32.SetWindowPos(self.hwnd, None, 0, 0,
+                                  rect.right - rect.left + width - old_width,
+                                  rect.bottom - rect.top + height - old_height, 0x16))
+        self.until(lambda: self.size() == (width, height), "requested client size")
+
+    def dpi(self):
+        return check(window_dpi(self.hwnd))
+
+    def capture(self):
+        width, height = self.size()
+        info = BitmapInfo(ct.sizeof(BitmapInfo), width, -height, 1, 32, 0)
+        memory = ct.c_void_p()
+        dc = check(create_dc(None))
+        try:
+            bitmap = check(create_dib(dc, ct.byref(info), 0, ct.byref(memory), None, 0))
+            try:
+                previous = check(select_object(dc, bitmap))
+                try:
+                    # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+                    check(print_window(self.hwnd, dc, 3))
+                    return Image.frombytes("RGB", (width, height),
+                                           ct.string_at(memory, width * height * 4), "raw", "BGRX")
+                finally:
+                    select_object(dc, previous)
+            finally:
+                delete_object(bitmap)
+        finally:
+            delete_dc(dc)
+
+    def close(self):
+        status = None
+        try:
+            if self.process.process:
+                if wait_process(self.process.process, 0) == WAIT_TIMEOUT:
+                    if self.hwnd and self.owned_window() == self.hwnd:
+                        post(self.hwnd, 0x0010, 0, 0)  # WM_CLOSE
+                    if wait_process(self.process.process, 3000) == WAIT_TIMEOUT:
+                        # The process can exit between the wait and TerminateProcess.
+                        if not terminate(self.process.process, 1):
+                            error = ct.get_last_error()
+                            if wait_process(self.process.process, 0) == WAIT_TIMEOUT:
+                                raise ct.WinError(error)
+                        wait_process(self.process.process, 3000)
+                code = wt.DWORD()
+                check(get_exit_code(self.process.process, ct.byref(code)))
+                status = code.value
+        finally:
+            for handle in (self.process.thread, self.process.process):
+                if handle:
+                    close_handle(handle)
+            close_desktop(self.desktop)
+        return status

@@ -4,7 +4,7 @@ laztty は、CLI・TUI が端末のセル領域に操作可能な HTML を表示
 
 ## 現在動くもの
 
-各ペインの ConPTY 出力は Ghostty が処理します。文字、履歴、選択範囲、WebView の配置は同じ端末グリッドに基づきます。Sugarloaf と wgpu で描いた端末を WebView2 と合成します。タブと分割ペイン、全画面 TUI、背景透過、Windows 11 の Desktop Acrylic に対応しています。
+各ペインの ConPTY 出力は Ghostty が処理します。文字、履歴、選択範囲、WebView の配置は同じ端末グリッドに基づきます。Rune と wgpu で描いた端末を WebView2 と合成します。タブと分割ペイン、全画面 TUI、背景透過、Windows 11 の Desktop Acrylic に対応しています。Acrylic 使用時は、外周とペイン間の余白に背後の色が透け、角丸のペイン面には端末の背景色が薄く重なります。分割すると既存のペインが縮みながら新しいペインが開き、閉じると残るペインがその場所へ広がります。
 
 ![laztty で Rust ファイルを編集中の Neovim](docs/images/neovim-rust.png)
 
@@ -22,7 +22,7 @@ laztty --help
 
 ソースからのビルドには Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++ によるデスクトップ開発」、Windows SDK、Git、PATH 上の Zig 0.17.1 が必要です。実行確認環境は Windows 11 x64 のデスクトップです。[ビルドに必要なツール](docs/build.md#必要なツール) · [Rust のセットアップ](https://rustup.rs/)
 
-リポジトリのルートから、Microsoft の ConPTY を同梱した日常利用向けのビルドを作れます。スクリプトが最後に表示する `laztty.exe` を起動します。引数なしでは Nushell、UDEV Gothic 35NFLG 11 pt、Cyberdream 配色、Acrylic、最大化で開きます。配布ディレクトリには CLI 用の `laztty-view.exe`、同一バージョンの `conpty.dll` と `OpenConsole.exe`、設定の型宣言 `laztty.d.ts` が入ります。[Microsoft の ConPTY パッケージ](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
+リポジトリのルートから、Microsoft の ConPTY を同梱した日常利用向けのビルドを作れます。スクリプトが最後に表示する `laztty.exe` を起動します。引数なしでは Nushell、UDEV Gothic 35NFLG 11 pt、Cyberdream 配色、Acrylic、最大化で開きます。配布ディレクトリには CLI 用の `laztty-view.exe`、同一バージョンの `conpty.dll` と `OpenConsole.exe`、LuaLS の型宣言 `types/laztty.lua` が入ります。[Microsoft の ConPTY パッケージ](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
 
 ```powershell
 uv run --script tools/build_windows.py
@@ -37,44 +37,78 @@ cargo run --locked --release -- --background acrylic --opacity 0.55 -- pwsh
 cargo run --locked --release -- --background transparent --opacity 0.75 -- nvim --clean
 ```
 
-通常起動は `%USERPROFILE%\.config\laztty\laztty.ts` を読みます。設定ファイルがないときは [同梱の TypeScript プロファイル](examples/laztty.ts) を使い、Nushell を検出できない場合は `COMSPEC`（通常は `cmd.exe`）を起動します。設定を実行する JavaScript エンジンは `laztty.exe` に含まれます。`--no-config` は標準の配色・不透明背景・COMSPEC を使う最小構成です。`--opacity` は背景の不透明度で、0 は透明、1 は不透明です。文字、カーソル、アプリが明示したセル背景の色を保ちます。Acrylic は Windows 11 build 22621 以降で Windows の「透明効果」を有効にして使います。
+通常起動では `%USERPROFILE%\.config\laztty\laztty.lua` を読みます。ファイルがなければ組み込み設定を使います。[Lua 設定ガイド](guide/docs/config/index.md)
 
-下部のステータスバーを左ドラッグするとウィンドウを移動できます。縁をドラッグするとサイズ変更、本文を Ctrl+Shift+左ドラッグすると移動、Alt+F4 で終了します。本文で Alt+左ドラッグすると、表やログから矩形範囲を選択できます。マウスボタンを離すと選択した文字をコピーします。通常起動時に Windows が Acrylic を提供できない場合は、不透明な背景でシェルを開きます。
+下部のステータスバーを左ドラッグするとウィンドウを移動できます。縁をドラッグするとサイズ変更、本文を Ctrl+Shift+左ドラッグすると移動できます。本文で Alt+左ドラッグすると、表やログから矩形範囲を選択できます。マウスボタンを離すと選択した文字をコピーします。通常起動時に Windows が Acrylic を提供できない場合は、不透明な背景でシェルを開きます。
 
-通常画面の履歴では、ポインター下のペインを縦ホイール 1 目盛りにつき 3 行、約 120 ms かけてスクロールします。端数の目盛りやピクセル単位の入力は、その移動量をすぐに反映します。出力行に結び付いた画像と WebView も文字と一緒に動きます。Shift+PageUp / PageDown ではページ単位に移動します。[スクロールの検証](docs/validation.md#ホイールの時間補間)
+通常画面の履歴では、ポインター下のペインを縦ホイール 1 目盛りにつき 3 行、約 120 ms かけてスクロールします。端数の目盛りやピクセル単位の入力は、その移動量をすぐに反映します。出力行に結び付いた画像と WebView も文字と一緒に動きます。[スクロールの検証](docs/validation.md#ホイールの時間補間)
 
-ドラッグで範囲、ダブルクリックで単語、トリプルクリックで論理行を選択します。Ctrl+C は選択があればコピーし、なければ実行中のコマンドへ割り込みを送ります。Ctrl+V で貼り付け、Ctrl+プラス・マイナスで文字サイズ変更、Ctrl+0 でリセット、Ctrl+Shift+B で背景ぼかし、Ctrl+Shift+N で全画面を切り替えます。
-
-キーボードで過去の出力をコピーするときは Ctrl+Shift+X で履歴を開き、矢印で移動します。`v` で文字、Shift+V で行、Ctrl+V で矩形を選択し、`y` でコピーして元の入力に戻ります。
+ドラッグで範囲、ダブルクリックで単語、トリプルクリックで論理行を選択します。キーボードでタブやペインを操作するには [Lua のキーマップ](guide/docs/config/keys.md) を設定します。
 
 エクスプローラーからファイルやフォルダーをドロップすると、編集中の行にパスを挿入します。複数選択にも対応し、続けて引数を入力できます。パスの引用形式は起動したシェルに合わせます。Neovim などの代替画面では Windows 形式を使います。
 
-親環境の `TERM=dumb` と `NO_COLOR=1` を引き継いで起動した場合も、既定では子シェルの `NO_COLOR` を取り除き、CLI が端末向けの色を使えるようにします。`opt.color_output` でこの動作を選べます。[TypeScript 設定](docs/configuration.md)
-
-Ctrl+Shift+F で画面とスクロール履歴を検索します。単語を選択して開くとその語で検索し、選択がなければ前回の検索を再開します。Enter / Ctrl+P で古い一致へ、Ctrl+N で新しい一致へ移動します。Esc を押すと見つけた行をそのまま読めます。文字を入力するとプロンプトへ戻ります。Ctrl+Shift+K で、現在の画面と入力途中のコマンドを保ったままスクロール履歴を消去します。
-
 出力やスクロール履歴の HTTP・HTTPS リンクは、ポインターを重ねて左クリックすると既定のブラウザーで開きます。画面端で折り返した URL と、CLI が OSC 8 で設定した表示名付きリンクに対応します。リンク上をドラッグすると文字を選択できます。
 
-Ctrl+Shift+T で同じウィンドウに新しいタブを開きます。新しいシェルは選択中のペインの作業フォルダーで起動し、すぐに入力できます。元のタブに戻ると入力途中のコマンドを続けられます。シェルが作業場所を通知しない場合は起動時のフォルダーを使います。Ctrl+Q を離してから h/j/k/l を押すと左・下・上・右にペインを分割し、Alt+h/j/k/l で移動します。
+OSC 133 を送るシェルでは、出力を Ctrl+Alt+左クリックするとコマンドの出力全体をコピーできます。終了コードを受け取ると、コマンドの行頭に成功・失敗の印が付きます。[シェル統合の設定](guide/docs/config/index.md#シェル統合)
 
-### ローカル HTML をグリッドに表示
-
-TypeScript 設定の `opt.webview` で、ビルド済みのローカル HTML をペイン内のセル矩形に表示できます。WebView2 Evergreen Runtime が必要です。[WebView2 Runtime の配布](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
-
-上の手順でビルドしたあと、リポジトリのルートから次を実行します。
+### SSH プロファイルで開く
 
 ```powershell
-.\target\windows-x64\daily\laztty.exe --config-file .\examples\webview-grid.ts -- `
-  powershell.exe -NoLogo -NoProfile -NoExit -Command "1..8 | ForEach-Object { Write-Host }; Write-Host 'ConPTY output'"
+laztty --ssh devbox
+laztty session new dev --ssh devbox
 ```
 
-ペインの左上 32 列 × 8 行に日本語入力欄のある HTML が開き、その下に `ConPTY output` と PowerShell のプロンプトが表示されます。
+`devbox` は OpenSSH の `Host` 名です。Windows の OpenSSH クライアントが `%USERPROFILE%\.ssh\config` を読み、接続先、認証、踏み台などを決めます。タブに alias が表示され、ペインを分割すると同じ alias で新しい SSH シェルが開きます。新しいシェルの作業場所は通常の SSH ログインどおりです。[Windows の OpenSSH 設定](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration)
 
-1. HTML の「日本語入力」欄をクリックし、Windows の日本語 IME をオンにします。
-2. 「にほん」と入力し、スペースで変換して候補から「日本」を選び、Enter で確定します。
-3. HTML の下にある PowerShell のプロンプトをクリックし、英数入力で `echo OK` を実行します。プロンプトに `OK` が表示されます。
+設定でキーから開くには [SSH プロファイルのキーマップ](guide/docs/config/keys.md#ssh-プロファイルを開く)を使えます。SSH オプションやリモートコマンドを渡す場合は、通常のプログラム起動として `laztty -- ssh -v devbox` のように実行できます。
 
-`html` の相対パスは、`--config-file` で選んだ設定ファイルのあるフォルダーが基準です。絶対パスも指定できます。[設定例](examples/webview-grid.ts) · [HTML](examples/webview-grid.html)
+### GUI を閉じても端末を残す
+
+名前付きセッションでは、同じ Windows ログオンの独立した laztty プロセスが mux、ConPTY、端末の画面と履歴を所有します。たとえば `work` で Neovim を使っている途中でウィンドウを閉じても、同じビルドから次のように戻れます。
+
+```powershell
+laztty session new work -- nvim
+# ウィンドウを閉じた後、別のシェルから実行
+laztty session list
+laztty session attach work
+```
+
+`session list` は生きている名前を JSON 配列で表示します。別の GUI から同じ名前に attach することもできます。同じペインを開いていても、各 GUI は独立して履歴をスクロールできます。ペインが OSC 52 で送ったテキストは、そのペインを選択してフォーカスしている GUI のクリップボードに届きます。
+
+キーマップや GUI の接続なしでも、別のシェルからペインを調べ、分割やタブ作成ができます。
+
+```powershell
+laztty session panes work
+laztty session split work --pane-id 0 --right
+laztty session new-tab work -- nvim
+```
+
+`panes` はタブとペインの ID、作業ディレクトリ、プログラム、セル位置を JSON で返します。`split` と `new-tab` は `--cwd` と `-- PROGRAM ARG...` を受け取り、作ったタブとペインの ID を返します。コマンドを省略するとセッションの既定プログラムを起動します。作業ディレクトリを省略すると分割は元ペイン、タブ作成はセッションの開始時のディレクトリを使います。
+
+[smart-splits.nvim との連携](integrations/neovim/README.md)では、Neovim の起動時に開いた接続を使って、フォーカス移動とサイズ変更をサーバーに送ります。
+
+最初の GUI が端末サイズを決めます。別のウィンドウにサイズを合わせるには `laztty session attach work --take-size` を使います。個々のペインやタブを明示的に閉じるとその子は終了します。セッション内の全プログラムを終了するには `laztty session close work` を使います。サーバープロセスの停止や Windows の再起動でセッションは終了します。
+
+### 別の Windows PC から名前付きセッションに接続する
+
+セッションを動かす Windows PC で共有を指定します。
+
+```powershell
+laztty session new work --ssh-share
+```
+
+手元の Windows PC から、OpenSSH で接続できるホスト名または SSH 設定のエイリアスを指定します。
+
+```powershell
+laztty session list --ssh desktop-home
+laztty session attach work --ssh desktop-home --take-size
+```
+
+手元の OpenSSH クライアントには確認済みのホスト鍵と非対話で使える認証を設定してください。接続先では Windows OpenSSH Server のコマンド実行環境から、セッションを作った版と同じ `laztty.exe` を PATH で起動できる必要があります。接続先のデスクトップと SSH では同じ Windows ユーザーと同じ整合性レベルを使います。手元の laztty は同じプロトコル版に対応していれば接続できます。[Windows OpenSSH の設定](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration)
+
+手元の GUI を閉じても接続先の端末は動き続けます。セッションを作ったログオンからは、`laztty session attach work --ssh-share` で開き、`laztty session close work --ssh-share` で終了できます。共有セッションのローカル一覧は `laztty session list --ssh-share` で確認できます。
+
+名前付きセッションの GUI はキー入力、貼り付け、マウス入力、タブ、ペイン分割に対応します。履歴検索、選択コピー、コマンドパレット、ペイン内 WebView が必要なときは通常起動の `laztty` を使ってください。
 
 ### CLI からフォームを開いて JSON を受け取る
 
@@ -125,6 +159,15 @@ ConPTY 同梱の配布フォルダーで次を実行すると、組み込みの�
 
 ConPTY 同梱版では、ローカルファイルをドロップ先のペインにドラッグできます。kitty のドロッププロトコルに対応した TUI がコピーを受諾すると、ドロップ後に `text/uri-list` としてファイルの URI を取得できます。通常のシェルでは従来どおりパスを入力します。[kitty の仕様](https://sw.kovidgoyal.net/kitty/dnd-protocol/)
 
+### 進捗を表示する（OSC 9;4）
+
+対応する CLI の進捗はタブに表示され、アクティブなペインの進捗は Windows のタスクバーにも反映されます。PowerShell から次のように表示と消去を試せます。
+
+```powershell
+[Console]::Write("`e]9;4;1;40`a")
+[Console]::Write("`e]9;4;0`a")
+```
+
 ### プログラムの状態を表示する（OSC 7501）
 
 ペイン内のプログラムは、進行状況や承認待ちをウィンドウタイトルとタブに表示できます。たとえば PowerShell で次の 2 行を順番に実行すると、完了したビルドの表示を確認してから消せます。
@@ -151,9 +194,9 @@ cargo test --locked --workspace
 | 資料 | 内容 |
 | --- | --- |
 | [アーキテクチャ](docs/architecture.md) | 端末・WebView の合成、入力と座標、設定 |
-| [TypeScript 設定](docs/configuration.md) | フォント、配色、キー、Acrylic、ステータスバー、ホットリロード。[設定例](examples/laztty.ts) |
+| [laztty ドキュメント（GitHub Pages）](https://cotrin8672.github.io/laztty/) | [ガイドのソース](guide/docs/index.md)。 設定例・キー・色・LuaLS 型定義。プレビューは `cd guide` の後に `uvx --from zensical==0.1.5 zensical serve`。同じコマンドの `serve` を `build` に替えると `guide/site/` に静的サイトを生成します。 |
 | [GPU・グリフの検査](docs/glyph-audit.md) | 使用アダプター、2 書体の収録文字のピクセル検査、絵文字とフォールバック |
-| [端末描画](docs/rendering.md) | 現在の Sugarloaf 描画と過去の実機比較 |
+| [端末描画](docs/rendering.md) | Rune の描画経路と過去の実機比較 |
 | [VT エンジン](docs/vt-engines.md) | Ghostty への移行と端末コアの測定 |
 | [Surface プロトコル](docs/protocol.md) | HTML の登録、APC とソケットでの配置、フォームの JSON 応答 |
 | [Kitty Graphics Protocol](docs/kitty-graphics.md) | ConPTY 同梱版で画像を表示する例、転送媒体、描画順と検証結果 |

@@ -5,12 +5,12 @@ edition.workspace = true
 publish.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-image = { version = "0.25", default-features = false }
 laztty-core = { path = "../terminal-core" }
 bytemuck = { version = "1", features = ["derive"] }
-sugarloaf = { path = "../../vendor/sugarloaf-0.5.32", version = "=0.5.32", features = ["wgpu"] }
-wgpu = "=30.0.2"
+rune = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b", default-features = false, features = ["embedded-fonts", "png"] }
+wgpu = "=30.0.1"
 pollster = "0.4"
+qwertty-term-sprite = "=0.4.0"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_DirectComposition",
@@ -23,6 +23,7 @@ windows = { version = "0.62", features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 windows = { version = "0.62", features = ["Win32_Graphics_DirectWrite"] }
 unicode-width = "0.2"
 unicode-general-category = "1"

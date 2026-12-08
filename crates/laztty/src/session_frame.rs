@@ -1,0 +1,354 @@
+mod bounds;
+mod cells;
+mod images;
+#[cfg(test)]
+mod tests;
+
+use anyhow::{Context, Result, ensure};
+use bounds::{BoundedText, BoundedVec};
+use cells::CellRuns;
+use images::FrameImages;
+use laztty_core::{
+    CommandResultMark, Cursor, Frame, InlineAnchor, Modes, PrecedingRow, Rgb, TerminalProgress,
+    WebviewPlacement,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    ops::RangeInclusive,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+pub(crate) const MAX_FRAME_CELLS: usize = 1_000_000;
+pub(crate) const MAX_FRAME_TEXT_BYTES: usize = 16 << 20;
+const MAX_SELECTION_RANGES: usize = 32_767;
+const MAX_TITLE_BYTES: usize = 1 << 20;
+const MAX_WEBVIEW_PLACEMENTS: usize = 12;
+const MAX_COMMAND_RESULTS: usize = u16::MAX as usize + 1;
+type WireUserVars = BoundedVec<
+    (
+        BoundedText<{ laztty_core::UserVars::MAX_NAME }>,
+        BoundedText<{ laztty_core::UserVars::MAX_VALUE }>,
+    ),
+    { laztty_core::UserVars::MAX_KEYS },
+>;
+type Selection = BoundedVec<[u32; 2], MAX_SELECTION_RANGES>;
+
+/// One pane's presentation state, independent of the host's native handles and clock.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct WireFrame {
+    cols: u16,
+    rows: u16,
+    selection: Selection,
+    preceding_selection: Option<Selection>,
+    cursor_fg: Rgb,
+    cursor_bg: Rgb,
+    cursor_border: Rgb,
+    cursor: Option<Cursor>,
+    input_position: Option<(u16, u16)>,
+    title: BoundedText<MAX_TITLE_BYTES>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user_vars: Option<WireUserVars>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    progress: Option<TerminalProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command_results: Option<BoundedVec<CommandResultMark, MAX_COMMAND_RESULTS>>,
+    directory: Option<BoundedText<MAX_TITLE_BYTES>>,
+    scroll_offset: u32,
+    scroll_fraction: f64,
+    default_fg: Rgb,
+    default_bg: Rgb,
+    modes: Modes,
+    inline_anchor: Option<InlineAnchor>,
+    webviews: BoundedVec<WebviewPlacement, MAX_WEBVIEW_PLACEMENTS>,
+    cells: CellRuns,
+    images: FrameImages,
+    next_image_delay_ns: Option<u64>,
+}
+
+impl WireFrame {
+    pub(crate) fn from_frame(frame: &Frame) -> Result<Self> {
+        let (viewport_count, total_count) =
+            grid_lengths(frame.cols, frame.rows, frame.preceding.is_some())?;
+        let preceding = frame.preceding.as_ref();
+        ensure!(
+            frame.cells.len() == viewport_count
+                && preceding.is_none_or(|row| row.cells.len() == usize::from(frame.cols)),
+            "terminal frame cells do not match its dimensions"
+        );
+        ensure!(
+            frame.title.len() <= MAX_TITLE_BYTES
+                && frame
+                    .directory
+                    .as_ref()
+                    .is_none_or(|dir| dir.len() <= MAX_TITLE_BYTES),
+            "terminal title or directory exceeds wire limit"
+        );
+        let next_image_delay_ns = frame.next_image_frame.map(|deadline| {
+            deadline
+                .saturating_duration_since(Instant::now())
+                .as_nanos()
+                .min(u128::from(u64::MAX)) as u64
+        });
+        validate_view(
+            frame.cols,
+            frame.rows,
+            frame.cursor,
+            frame.input_position,
+            frame.scroll_fraction,
+            &frame.webviews,
+        )?;
+        validate_progress(frame.progress)?;
+        validate_command_results(
+            frame.cols,
+            frame.rows,
+            preceding.is_some(),
+            &frame.command_results,
+        )?;
+        Ok(Self {
+            cols: frame.cols,
+            rows: frame.rows,
+            selection: encode_selection(&frame.selection, viewport_count)?,
+            preceding_selection: preceding
+                .map(|row| encode_selection(&row.selection, usize::from(frame.cols)))
+                .transpose()?,
+            cursor_fg: frame.cursor_fg,
+            cursor_bg: frame.cursor_bg,
+            cursor_border: frame.cursor_border,
+            cursor: frame.cursor,
+            input_position: frame.input_position,
+            title: BoundedText(frame.title.clone()),
+            user_vars: (!frame.user_vars.is_empty()).then(|| {
+                BoundedVec(
+                    frame
+                        .user_vars
+                        .iter()
+                        .map(|(k, v)| (BoundedText(k.clone()), BoundedText(v.clone())))
+                        .collect(),
+                )
+            }),
+            progress: frame.progress,
+            command_results: (!frame.command_results.is_empty())
+                .then(|| BoundedVec(frame.command_results.clone())),
+            directory: frame
+                .directory
+                .as_ref()
+                .map(|dir| BoundedText(dir.to_string())),
+            scroll_offset: frame
+                .scroll_offset
+                .try_into()
+                .context("terminal scroll offset exceeds wire limit")?,
+            scroll_fraction: frame.scroll_fraction,
+            default_fg: frame.default_fg,
+            default_bg: frame.default_bg,
+            modes: frame.modes,
+            inline_anchor: frame.inline_anchor,
+            webviews: BoundedVec(frame.webviews.clone()),
+            cells: CellRuns::encode(
+                frame
+                    .cells
+                    .iter()
+                    .chain(preceding.into_iter().flat_map(|row| &row.cells)),
+                total_count,
+            )?,
+            images: FrameImages::encode(&frame.images)?,
+            next_image_delay_ns,
+        })
+    }
+
+    /// Includes the preceding row because it is allocated by the recipient as well.
+    pub(crate) fn cell_count(&self) -> usize {
+        usize::from(self.cols) * usize::from(self.rows)
+            + usize::from(self.cols) * usize::from(self.preceding_selection.is_some())
+    }
+
+    /// The decoded text size, verified against the runs before allocating cells.
+    pub(crate) fn text_byte_count(&self) -> usize {
+        self.cells.text_byte_count()
+    }
+
+    pub(crate) fn into_frame(self) -> Result<Frame> {
+        let (viewport_count, total_count) =
+            grid_lengths(self.cols, self.rows, self.preceding_selection.is_some())?;
+        validate_view(
+            self.cols,
+            self.rows,
+            self.cursor,
+            self.input_position,
+            self.scroll_fraction,
+            &self.webviews.0,
+        )?;
+        validate_progress(self.progress)?;
+        let command_results = self.command_results.map_or_else(Vec::new, |marks| marks.0);
+        validate_command_results(
+            self.cols,
+            self.rows,
+            self.preceding_selection.is_some(),
+            &command_results,
+        )?;
+        let selection = decode_selection(self.selection, viewport_count)?;
+        let preceding_selection = self
+            .preceding_selection
+            .map(|ranges| decode_selection(ranges, usize::from(self.cols)))
+            .transpose()?;
+        let next_image_frame = self
+            .next_image_delay_ns
+            .map(|delay| {
+                Instant::now()
+                    .checked_add(Duration::from_nanos(delay))
+                    .context("invalid image animation delay")
+            })
+            .transpose()?;
+        let images = self.images.decode()?;
+        let mut cells = self.cells.decode(total_count)?;
+        let preceding = preceding_selection.map(|selection| PrecedingRow {
+            cursor: None,
+            cells: cells.split_off(viewport_count),
+            selection,
+        });
+        Ok(Frame {
+            selection,
+            cursor_fg: self.cursor_fg,
+            cursor_bg: self.cursor_bg,
+            cursor_border: self.cursor_border,
+            cols: self.cols,
+            rows: self.rows,
+            cells,
+            preceding,
+            cursor: self.cursor,
+            input_position: self.input_position,
+            title: self.title.0,
+            user_vars: Arc::new(
+                laztty_core::UserVars::from_entries(
+                    self.user_vars
+                        .into_iter()
+                        .flat_map(|items| items.0)
+                        .map(|(k, v)| (k.0, v.0)),
+                )
+                .context("invalid pane user variables")?,
+            ),
+            progress: self.progress,
+            command_results,
+            directory: self.directory.map(|dir| Arc::from(dir.0)),
+            scroll_offset: self.scroll_offset as usize,
+            scroll_fraction: self.scroll_fraction,
+            default_fg: self.default_fg,
+            default_bg: self.default_bg,
+            modes: self.modes,
+            inline_anchor: self.inline_anchor,
+            webviews: self.webviews.0,
+            images,
+            next_image_frame,
+        })
+    }
+}
+
+pub(crate) fn validate_progress(progress: Option<TerminalProgress>) -> Result<()> {
+    ensure!(
+        progress.is_none_or(|progress| progress.percent.is_none_or(|percent| percent <= 100)),
+        "invalid terminal progress percentage"
+    );
+    Ok(())
+}
+
+fn validate_command_results(
+    cols: u16,
+    rows: u16,
+    preceding: bool,
+    marks: &[CommandResultMark],
+) -> Result<()> {
+    let first = -i32::from(preceding);
+    ensure!(
+        marks.len() <= usize::from(rows) + usize::from(preceding)
+            && marks
+                .iter()
+                .all(|mark| mark.col < cols && (first..i32::from(rows)).contains(&mark.row)),
+        "invalid terminal command result coordinates"
+    );
+    Ok(())
+}
+
+fn grid_lengths(cols: u16, rows: u16, preceding: bool) -> Result<(usize, usize)> {
+    let viewport = usize::from(cols) * usize::from(rows);
+    let total = viewport + usize::from(cols) * usize::from(preceding);
+    ensure!(
+        viewport > 0 && total <= MAX_FRAME_CELLS,
+        "invalid terminal frame dimensions"
+    );
+    Ok((viewport, total))
+}
+
+fn validate_view(
+    cols: u16,
+    rows: u16,
+    cursor: Option<Cursor>,
+    input_position: Option<(u16, u16)>,
+    scroll_fraction: f64,
+    webviews: &[WebviewPlacement],
+) -> Result<()> {
+    ensure!(
+        cursor.is_none_or(|cursor| cursor.col < cols && cursor.row < rows)
+            && input_position.is_none_or(|(col, row)| col < cols && row < rows),
+        "terminal frame has an out-of-grid cursor"
+    );
+    ensure!(
+        (0.0..1.0).contains(&scroll_fraction),
+        "invalid terminal scroll fraction"
+    );
+    ensure!(
+        webviews.len() <= MAX_WEBVIEW_PLACEMENTS
+            && webviews.iter().all(|view| {
+                view.id.len() == 32
+                    && view.id.bytes().all(|b| b.is_ascii_hexdigit())
+                    && view.col < cols
+                    && view.cols != 0
+                    && view.rows != 0
+            }),
+        "invalid terminal WebView placements"
+    );
+    Ok(())
+}
+
+fn encode_selection(ranges: &[RangeInclusive<usize>], cells: usize) -> Result<Selection> {
+    ensure!(
+        ranges.len() <= MAX_SELECTION_RANGES,
+        "terminal selection range limit exceeded"
+    );
+    validate_selection(
+        ranges.iter().map(|range| (*range.start(), *range.end())),
+        cells,
+    )?;
+    Ok(BoundedVec(
+        ranges
+            .iter()
+            .map(|range| [*range.start() as u32, *range.end() as u32])
+            .collect(),
+    ))
+}
+
+fn decode_selection(ranges: Selection, cells: usize) -> Result<Vec<RangeInclusive<usize>>> {
+    validate_selection(
+        ranges
+            .0
+            .iter()
+            .map(|&[start, end]| (start as usize, end as usize)),
+        cells,
+    )?;
+    Ok(ranges
+        .0
+        .into_iter()
+        .map(|[start, end]| start as usize..=end as usize)
+        .collect())
+}
+
+fn validate_selection(ranges: impl Iterator<Item = (usize, usize)>, cells: usize) -> Result<()> {
+    let mut next_start = 0;
+    for (start, end) in ranges {
+        ensure!(
+            next_start <= start && start <= end && end < cells,
+            "invalid terminal selection range"
+        );
+        next_start = end + 1;
+    }
+    Ok(())
+}

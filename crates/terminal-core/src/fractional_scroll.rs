@@ -23,26 +23,17 @@ impl TerminalSession {
 
     /// Move during an existing paint, which presents the changed viewport.
     pub fn scroll_precise_for_frame(&self, rows: f64) -> bool {
-        if !rows.is_finite() || rows == 0. {
-            return false;
-        }
-        let mut screen = self.shared.screen.lock().unwrap();
-        let before = screen.ghostty.scroll_offset();
-        let max = screen.ghostty.max_scroll_offset();
-        let old_fraction = screen.scroll_fraction;
-        let (requested, fraction) = scroll_position(before, max, old_fraction, rows);
-        let whole = requested as i64 - before as i64;
-        if whole != 0 {
-            let delta = whole.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-            screen.ghostty.scroll(Scroll::Delta(delta));
-        }
-        let offset = screen.ghostty.scroll_offset();
-        screen.scroll_fraction = if offset == requested { fraction } else { 0. };
-        let changed = before != offset || old_fraction != screen.scroll_fraction;
-        if changed {
-            screen.ghostty.release_render_hold();
-        }
-        changed
+        self.shared.screen.lock().unwrap().scroll_precise(rows)
+    }
+
+    /// Apply a wheel step against the current modes, which may differ from
+    /// the most recently displayed frame in an attached GUI.
+    pub fn scroll_history_for_frame(&self, rows: f64, shift: bool) -> bool {
+        self.shared
+            .screen
+            .lock()
+            .unwrap()
+            .scroll_history(rows, shift)
     }
 
     pub fn scroll_fraction(&self) -> f64 {
@@ -51,6 +42,45 @@ impl TerminalSession {
 }
 
 impl Screen {
+    pub(crate) fn scroll_history(&mut self, rows: f64, shift: bool) -> bool {
+        let modes = self.ghostty.modes();
+        if modes.alternate_screen || (modes.mouse_reporting && !shift) {
+            return false;
+        }
+        self.scroll_precise(rows)
+    }
+
+    pub(crate) fn set_scroll(&mut self, action: Scroll) -> bool {
+        let fraction = std::mem::take(&mut self.scroll_fraction);
+        let old = self.ghostty.scroll_offset();
+        if !matches!(action, Scroll::Bottom) || old != 0 {
+            self.ghostty.scroll(action);
+        }
+        fraction != 0.0 || self.ghostty.scroll_offset() != old
+    }
+
+    fn scroll_precise(&mut self, rows: f64) -> bool {
+        if !rows.is_finite() || rows == 0. {
+            return false;
+        }
+        let before = self.ghostty.scroll_offset();
+        let max = self.ghostty.max_scroll_offset();
+        let old_fraction = self.scroll_fraction;
+        let (requested, fraction) = scroll_position(before, max, old_fraction, rows);
+        let whole = requested as i64 - before as i64;
+        if whole != 0 {
+            let delta = whole.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            self.ghostty.scroll(Scroll::Delta(delta));
+        }
+        let offset = self.ghostty.scroll_offset();
+        self.scroll_fraction = if offset == requested { fraction } else { 0. };
+        let changed = before != offset || old_fraction != self.scroll_fraction;
+        if changed {
+            self.ghostty.release_render_hold();
+        }
+        changed
+    }
+
     pub(crate) fn normalize_scroll_fraction(&mut self) {
         if self.scroll_fraction != 0.
             && self.ghostty.scroll_offset() >= self.ghostty.max_scroll_offset()
@@ -92,6 +122,32 @@ mod tests {
     }
 
     #[test]
+    fn thirds_from_winit_accumulate_to_exact_rows_in_both_directions() {
+        let third = f64::from(1_f32 / 3.);
+        let mut position = (2, 0.);
+        for _ in 0..3 {
+            position = scroll_position(position.0, 5, position.1, third);
+        }
+        assert_eq!(position, (3, 0.));
+        for _ in 0..3 {
+            position = scroll_position(position.0, 5, position.1, -third);
+        }
+        assert_eq!(position, (2, 0.));
+    }
+
+    #[test]
+    fn scroll_snaps_at_the_precision_limit_and_scales_it_for_multiple_rows() {
+        let epsilon = f64::from(f32::EPSILON);
+        assert_eq!(scroll_position(2, 10, 0., 1. - epsilon), (3, 0.));
+        assert_eq!(
+            scroll_position(2, 10, 0., 1. - 2. * epsilon),
+            (2, 1. - 2. * epsilon),
+        );
+        assert_eq!(scroll_position(2, 10, 0., 3. + 2. * epsilon), (5, 0.));
+        assert_eq!(scroll_position(5, 10, 0., -3. - 2. * epsilon), (2, 0.));
+    }
+
+    #[test]
     fn in_frame_scroll_clamps_at_fractional_edges_and_reuses_the_current_paint() {
         let mut screen = Screen::new(Size::new(8, 2).unwrap()).unwrap();
         screen.write_output(b"A\r\nB\r\nC\r\nD\r\nE");
@@ -108,7 +164,7 @@ mod tests {
                 }),
                 pending: Default::default(),
                 output_interval_ns: Default::default(),
-                user_input: Default::default(),
+                input_revision: Default::default(),
                 ended: Default::default(),
             }),
             master: Default::default(),
@@ -125,5 +181,27 @@ mod tests {
         assert!(session.scroll_precise(-0.5));
         assert_eq!(events.try_recv(), Ok(()));
         assert_eq!(session.scroll_fraction(), 0.5);
+
+        session
+            .shared
+            .screen
+            .lock()
+            .unwrap()
+            .write_output(b"\x1b[?1000h");
+        assert!(session.modes().mouse_reporting);
+        assert!(!session.scroll_history_for_frame(-0.25, false));
+        assert_eq!(session.scroll_fraction(), 0.5);
+        assert!(session.scroll_history_for_frame(-0.25, true));
+        assert_eq!(session.scroll_fraction(), 0.25);
+
+        session
+            .shared
+            .screen
+            .lock()
+            .unwrap()
+            .write_output(b"\x1b[?1000l\x1b[?1049h");
+        assert!(session.modes().alternate_screen);
+        assert!(!session.scroll_history_for_frame(1., true));
+        assert_eq!(session.scroll_fraction(), 0.);
     }
 }

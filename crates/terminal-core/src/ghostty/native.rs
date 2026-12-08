@@ -186,6 +186,14 @@ impl NativeTerminal {
             #[cfg(test)]
             Scroll::Top => vt::TerminalScrollViewportTag::TOP,
             Scroll::Bottom => vt::TerminalScrollViewportTag::BOTTOM,
+            Scroll::Row(row) => {
+                viewport.value.row = row;
+                vt::TerminalScrollViewportTag::ROW
+            }
+            Scroll::Prompts(prompts) => {
+                viewport.value.delta_prompt = isize::from(prompts);
+                vt::TerminalScrollViewportTag::DELTA_PROMPT
+            }
             Scroll::Delta(lines) => {
                 viewport.value.delta = (lines as isize).saturating_neg();
                 vt::TerminalScrollViewportTag::DELTA
@@ -467,23 +475,45 @@ mod tests {
     }
 
     #[test]
-    fn rejects_zero_and_out_of_bounds_progress() {
+    fn checked_apc_distinguishes_rejection_from_invalid_progress() {
         let input = b"abc";
         let mut stop = vt::sized!(vt::TerminalWriteStop);
+        assert_eq!(
+            ApcWrite::checked(input, vt::Result::INVALID_VALUE, stop, None, None).err(),
+            Some(ApcWriteError::Rejected)
+        );
         stop.reached = vt::TerminalBoundary::APC_END;
         for invalid in [0, input.len() + 1, usize::MAX] {
             stop.consumed = invalid;
-            assert!(matches!(
-                ApcWrite::checked(input, vt::Result::SUCCESS, stop, None, None),
-                Err(ApcWriteError::InvalidProgress)
-            ));
+            assert_eq!(
+                ApcWrite::checked(input, vt::Result::SUCCESS, stop, None, None).err(),
+                Some(ApcWriteError::InvalidProgress),
+                "consumed {invalid} bytes"
+            );
         }
-        stop.reached = 0;
+        stop.consumed = input.len();
+        for (status, reached) in [
+            (vt::Result::SUCCESS, 0),
+            (vt::Result::NO_VALUE, vt::TerminalBoundary::APC_START),
+        ] {
+            stop.reached = reached;
+            assert_eq!(
+                ApcWrite::checked(input, status, stop, None, None).err(),
+                Some(ApcWriteError::InvalidProgress),
+                "status {status}, reached {reached}"
+            );
+        }
+    }
+
+    #[test]
+    fn checked_apc_requires_full_progress_without_a_boundary() {
+        let input = b"abc";
+        let mut stop = vt::sized!(vt::TerminalWriteStop);
         stop.consumed = input.len() - 1;
-        assert!(matches!(
-            ApcWrite::checked(input, vt::Result::NO_VALUE, stop, None, None),
-            Err(ApcWriteError::InvalidProgress)
-        ));
+        assert_eq!(
+            ApcWrite::checked(input, vt::Result::NO_VALUE, stop, None, None).err(),
+            Some(ApcWriteError::InvalidProgress)
+        );
         stop.consumed = input.len();
         let report = ApcWrite::checked(input, vt::Result::NO_VALUE, stop, None, None).unwrap();
         assert_eq!(report.consumed, input);
@@ -492,7 +522,118 @@ mod tests {
     }
 
     #[test]
-    fn invalid_or_null_callback_content_cannot_record_a_command() {
+    fn checked_apc_recognizes_only_the_escape_apc_start() {
+        let mut stop = vt::sized!(vt::TerminalWriteStop);
+        stop.reached = vt::TerminalBoundary::APC_START;
+        stop.consumed = 1;
+        for (introducer, byte, starts_apc) in [
+            (vt::TerminalStringIntroducer::ESC, b'_', true),
+            (vt::TerminalStringIntroducer::ESC, b'X', false),
+            (vt::TerminalStringIntroducer::C1, 0x9f, false),
+        ] {
+            stop.introducer = introducer;
+            stop.byte = byte;
+            let input = [byte, b'a'];
+            let report = ApcWrite::checked(&input, vt::Result::SUCCESS, stop, None, None).unwrap();
+            assert_eq!(report.consumed, &[byte]);
+            assert_eq!(report.payload, &[byte]);
+            assert!(
+                matches!(
+                    (starts_apc, report.boundary),
+                    (true, ApcBoundary::Start) | (false, ApcBoundary::None)
+                ),
+                "introducer {introducer}, byte {byte:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn checked_apc_excludes_the_end_byte_and_only_forwards_a_command_at_escape_st() {
+        let mut stop = vt::sized!(vt::TerminalWriteStop);
+        stop.reached = vt::TerminalBoundary::APC_END;
+        let command = Some(Command::Unmount(None));
+        for (end, prefix, input, forwards_command) in [
+            (
+                vt::TerminalStringEnd::ST_ESC,
+                b"Ounmount\x1b",
+                &b"Ounmount\x1b\\tail"[..],
+                true,
+            ),
+            (
+                vt::TerminalStringEnd::CANCELLED,
+                b"Ounmount\x18",
+                &b"Ounmount\x18tail"[..],
+                false,
+            ),
+        ] {
+            stop.end = end;
+            stop.byte = prefix[prefix.len() - 1];
+            stop.consumed = prefix.len();
+            let report =
+                ApcWrite::checked(input, vt::Result::SUCCESS, stop, command, None).unwrap();
+            assert_eq!(report.consumed, prefix);
+            assert_eq!(report.payload, b"Ounmount");
+            assert!(
+                matches!(
+                    (forwards_command, report.boundary),
+                    (true, ApcBoundary::End(Some(Command::Unmount(None))))
+                        | (false, ApcBoundary::End(None))
+                ),
+                "end {end}"
+            );
+        }
+    }
+
+    #[test]
+    fn checked_apc_distinguishes_osc_terminators_for_inline_anchors() {
+        let ticket = InlineTicket::parse(b"0123456789abcdef0123456789abcdef").unwrap();
+        let mut stop = vt::sized!(vt::TerminalWriteStop);
+        stop.reached = vt::TerminalBoundary::OSC_END;
+        stop.consumed = 1;
+        for (end, byte, inline, expected_needs_st) in [
+            (
+                vt::TerminalStringEnd::ST_ESC,
+                b'\x1b',
+                Some(ticket),
+                Some(true),
+            ),
+            (
+                vt::TerminalStringEnd::BEL,
+                b'\x07',
+                Some(ticket),
+                Some(false),
+            ),
+            (
+                vt::TerminalStringEnd::CANCELLED,
+                b'\x18',
+                Some(ticket),
+                None,
+            ),
+            (vt::TerminalStringEnd::BEL, b'\x07', None, None),
+        ] {
+            stop.end = end;
+            stop.byte = byte;
+            let input = [byte, b'a'];
+            let report =
+                ApcWrite::checked(&input, vt::Result::SUCCESS, stop, None, inline).unwrap();
+            assert_eq!(report.consumed, &[byte]);
+            assert_eq!(report.payload, &[byte]);
+            match report.boundary {
+                ApcBoundary::InlineEnd {
+                    ticket: actual,
+                    needs_st,
+                } => {
+                    assert_eq!(actual, ticket);
+                    assert_eq!(Some(needs_st), expected_needs_st, "end {end}");
+                }
+                ApcBoundary::None => assert_eq!(expected_needs_st, None, "end {end}"),
+                _ => panic!("unexpected OSC boundary for end {end}"),
+            }
+        }
+    }
+
+    #[test]
+    fn miri_apc_callback_accepts_valid_and_rejects_invalid_content() {
         let effects = Effects::default();
         let userdata = from_ref(&effects).cast_mut().cast();
         let bytes = b"Ounmount";

@@ -1,19 +1,41 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod cell_row;
+#[cfg(windows)]
 mod clipboard;
 #[cfg(windows)]
 mod config;
 #[cfg(windows)]
+mod gui;
+#[cfg(windows)]
 mod host;
 #[cfg(windows)]
 mod input_state;
+#[cfg(windows)]
+mod keyboard;
 #[cfg(windows)]
 mod options;
 #[cfg(windows)]
 mod palette;
 #[cfg(windows)]
 mod search;
+#[cfg(windows)]
+mod session_bridge;
+#[cfg(windows)]
+mod session_cli;
+#[cfg(windows)]
+mod session_client;
+#[cfg(windows)]
+mod session_frame;
+#[cfg(windows)]
+mod session_pipe;
+#[cfg(windows)]
+mod session_server;
+#[cfg(windows)]
+mod session_window;
+#[cfg(windows)]
+mod session_wire;
 #[cfg(windows)]
 mod status_line;
 #[cfg(windows)]
@@ -22,12 +44,57 @@ mod test_command;
 mod watch;
 #[cfg(windows)]
 mod webview;
+#[cfg(windows)]
+mod wheel_curve;
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
     let mut args = std::env::args().skip(1).peekable();
+    if args.next_if(|arg| arg == "__session-server").is_some() {
+        let scope = if args.next_if(|arg| arg == "--ssh-share").is_some() {
+            session_pipe::Scope::SshShare
+        } else {
+            session_pipe::Scope::Logon
+        };
+        if args.next().is_some() {
+            return ExitCode::FAILURE;
+        }
+        return match session_server::run(scope) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("laztty session server: {error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.next_if(|arg| arg == "__session-bridge").is_some() {
+        if args.next().is_some() {
+            return ExitCode::FAILURE;
+        }
+        return match session_bridge::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("laztty session bridge: {error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.next_if(|arg| arg == "session").is_some() {
+        return match session_cli::run(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                let message = format!("laztty session: {error:#}");
+                if attach_cli(STD_ERROR_HANDLE) {
+                    eprintln!("{message}");
+                } else {
+                    host::show_error(&message);
+                }
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.next_if(|arg| arg == "test").is_some() {
         return test_command::run(args);
     }
@@ -39,8 +106,12 @@ fn main() -> std::process::ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            attach_cli(STD_ERROR_HANDLE);
-            eprintln!("laztty: {error:#}\nRun laztty --help for usage.");
+            let message = format!("{error:#}\nRun laztty --help for usage.");
+            if attach_cli(STD_ERROR_HANDLE) {
+                eprintln!("laztty: {message}");
+            } else {
+                host::show_error(&message);
+            }
             return ExitCode::from(2);
         }
     };
@@ -49,7 +120,7 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(windows)]
 fn run_window(options: options::Options) -> std::process::ExitCode {
-    match host::run(options) {
+    match gui::run(options, None) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             host::show_error(&format!("{error:#}"));
@@ -59,16 +130,17 @@ fn run_window(options: options::Options) -> std::process::ExitCode {
 }
 
 #[cfg(windows)]
-fn attach_cli(stream: u32) {
+fn attach_cli(stream: u32) -> bool {
     use windows_sys::Win32::{
         Foundation::INVALID_HANDLE_VALUE,
         System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle},
     };
     unsafe {
-        let handle = GetStdHandle(stream);
-        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-        }
+        let has_stream = || {
+            let handle = GetStdHandle(stream);
+            !handle.is_null() && handle != INVALID_HANDLE_VALUE
+        };
+        has_stream() || (AttachConsole(ATTACH_PARENT_PROCESS) != 0 && has_stream())
     }
 }
 

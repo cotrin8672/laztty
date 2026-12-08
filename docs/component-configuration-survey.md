@@ -48,7 +48,7 @@ Zebar のウィジェット設定に `"htmlPath": "./dist/index.html"` と書く
 
 ## laztty の設定設計への含意
 
-現行の `laztty.ts` は QuickJS が起動と再読み込み時に評価する。モジュールとして公開するのは `laztty` と設定ディレクトリ内の相対 `.ts`。ステータスバーの設定は表示・色・幅を指定する。元の設計も、タブバーの表示・配置・スタイルを設定対象として挙げていた。[現在の設定](configuration.md) · [モジュール解決](../crates/laztty/src/config/runtime.rs)
+調査時点では QuickJS が TypeScript 設定を評価していた。現在は [Lua 設定 API](../guide/docs/config/index.md) を使用する。
 
 | 目指す使い方 | laztty が提供するもの | UI を書く人が用意するもの |
 | --- | --- | --- |

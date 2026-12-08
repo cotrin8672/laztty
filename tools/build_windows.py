@@ -89,16 +89,20 @@ def main():
         install(dest / "conpty.dll", archive.read(f"runtimes/win-{arch}/native/conpty.dll"))
         install(dest / "OpenConsole.exe", archive.read(f"build/native/runtimes/{arch}/OpenConsole.exe"))
     install(dest / "ConPTY-LICENSE.txt", (ROOT / "tools" / "ConPTY-LICENSE.txt").read_bytes())
-    install(dest / "FreeType-LICENSE.txt", (ROOT / "tools" / "FreeType-LICENSE.txt").read_bytes())
-    install(dest / "Rquickjs-LICENSE.txt", (ROOT / "tools" / "Rquickjs-LICENSE.txt").read_bytes())
-    install(dest / "QuickJS-NG-LICENSE.txt", (ROOT / "tools" / "QuickJS-NG-LICENSE.txt").read_bytes())
-    install(dest / "SWC-LICENSE.txt", (ROOT / "tools" / "SWC-LICENSE.txt").read_bytes())
     install(dest / "Ghostty-VT-LICENSE.txt", (ROOT / "tools" / "Ghostty-VT-LICENSE.txt").read_bytes())
     install(dest / "Orzma-LICENSE.txt", (ROOT / "tools" / "Orzma-LICENSE.txt").read_bytes())
-    sugarloaf = ROOT / "vendor" / "sugarloaf-0.5.32"
-    install(dest / "Sugarloaf-LICENSE.txt", (sugarloaf / "LICENSE").read_bytes())
-    install(dest / "CascadiaCode-LICENSE.txt", (sugarloaf / "src/font/resources/CascadiaCode/LICENSE").read_bytes())
-    install(dest / "laztty.d.ts", (ROOT / "examples" / "laztty.d.ts").read_bytes())
+    for name in ("Rune-LICENSE.txt", "Inter-LICENSE.txt", "Qwertty-Term-Sprite-LICENSE.txt",
+                 "Lua-LICENSE.txt", "mlua-LICENSE.txt", "Noto-Emoji-LICENSE.txt"):
+        install(dest / name, (ROOT / "tools" / name).read_bytes())
+    (dest / "types").mkdir(exist_ok=True)
+    install(dest / "types/laztty.lua", (ROOT / "guide/docs/types/laztty.lua").read_bytes())
+    for name in ("integrations/neovim/README.md", "integrations/neovim/lua/laztty/smart_splits.lua"):
+        path = dest / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        install(path, (ROOT / name).read_bytes())
+    for obsolete in ("laztty.d.ts", "Rquickjs-LICENSE.txt", "QuickJS-NG-LICENSE.txt", "SWC-LICENSE.txt",
+                     "Sugarloaf-LICENSE.txt", "CascadiaCode-LICENSE.txt", "FreeType-LICENSE.txt"):
+        (dest / obsolete).unlink(missing_ok=True)
     for name, data in binaries.items():
         install(dest / name, data)
     print(dest / "laztty.exe")

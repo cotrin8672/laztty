@@ -1,51 +1,49 @@
 use super::*;
 use laztty_core::{Cell, CursorShape, Modes, Rgb};
 use std::time::Instant;
-use windows::{Win32::UI::WindowsAndMessaging::*, core::w};
+use windows::{
+    Win32::UI::WindowsAndMessaging::*,
+    core::{PCWSTR, w},
+};
+
+pub(super) struct HiddenWindow(pub(super) HWND);
+
+impl HiddenWindow {
+    pub(super) fn new(title: PCWSTR) -> Result<Self> {
+        Ok(Self(unsafe {
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP,
+                w!("STATIC"),
+                title,
+                WS_POPUP,
+                0,
+                0,
+                160,
+                160,
+                None,
+                None,
+                None,
+                None,
+            )?
+        }))
+    }
+}
+
+impl Drop for HiddenWindow {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
 
 #[test]
 #[ignore = "offscreen GPU readback; requires the installed UDEV audit font"]
-fn adjacent_font_slashes_keep_native_margins() -> Result<()> {
-    struct HiddenWindow(HWND);
-    impl Drop for HiddenWindow {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = DestroyWindow(self.0);
-            }
-        }
-    }
-    let window = HiddenWindow(unsafe {
-        CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP,
-            w!("STATIC"),
-            w!("font slash regression"),
-            WS_POPUP,
-            0,
-            0,
-            160,
-            160,
-            None,
-            None,
-            None,
-            None,
-        )?
-    });
+fn powerline_diagonals_reach_cell_edges_without_leaking() -> Result<()> {
+    let window = HiddenWindow::new(w!("Powerline diagonal regression"))?;
     assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
-    let cases: [(u32, &[u8], &[u8], f64); 2] = [
-        (
-            96,
-            include_bytes!("../tests/fixtures/e0b9-96-false.alpha"),
-            include_bytes!("../tests/fixtures/e0b9-96-true.alpha"),
-            4.,
-        ),
-        (
-            144,
-            include_bytes!("../tests/fixtures/e0b9-144-false.alpha"),
-            include_bytes!("../tests/fixtures/e0b9-144-true.alpha"),
-            6.,
-        ),
-    ];
-    for (dpi, regular, bold, limit) in cases {
+    let background = [0, 0, 0, 255];
+    for dpi in [96, 144] {
         let mut renderer = unsafe {
             Renderer::new(
                 window.0.0 as isize,
@@ -57,7 +55,6 @@ fn adjacent_font_slashes_keep_native_margins() -> Result<()> {
         };
         renderer.set_synthetic_bold(true);
         let (cw, ch) = renderer.cell_size();
-        assert_eq!(regular.len(), (cw * ch) as usize);
         let width = 5 * cw;
         renderer.resize(width, ch, dpi)?;
         let mut frame = fixture();
@@ -72,13 +69,19 @@ fn adjacent_font_slashes_keep_native_margins() -> Result<()> {
             cell.text = "\u{e0b9}".into();
         }
         frame.cells[3].text = "A".into();
-        for (weight, reference) in [(false, regular), (true, bold)] {
+        let mut regular = Vec::new();
+        for bold in [false, true] {
             for cell in &mut frame.cells {
-                cell.bold = weight;
+                cell.bold = bold;
             }
             renderer.draw_cells(&frame)?;
             let pixels = crate::audit::read_pixels(&renderer)?;
-            let mut sum = 0_u64;
+            for y in [0, ch - 1] {
+                assert!(
+                    (0..cw).any(|x| pixels[(y * width + x) as usize] != background),
+                    "diagonal stopped short of the cell edge at row {y}"
+                );
+            }
             for y in 0..ch {
                 for x in 0..cw {
                     let first = pixels[(y * width + x) as usize];
@@ -86,26 +89,21 @@ fn adjacent_font_slashes_keep_native_margins() -> Result<()> {
                         assert_eq!(
                             first,
                             pixels[(y * width + col * cw + x) as usize],
-                            "adjacent font slash changed column"
+                            "adjacent diagonals have different shapes"
                         );
                     }
-                    sum += u64::from(first[0].abs_diff(reference[(y * cw + x) as usize]));
-                    if y == 0 || y == ch - 1 {
-                        assert_eq!(first, [0, 0, 0, 255], "font slash touched row edge");
+                    if bold {
+                        assert_eq!(first, regular[(y * cw + x) as usize]);
+                    } else {
+                        regular.push(first);
                     }
                     assert_eq!(
                         pixels[(y * width + 4 * cw + x) as usize],
-                        [0, 0, 0, 255],
-                        "font slash leaked into blank cell"
+                        background,
+                        "diagonal leaked into blank cell"
                     );
                 }
             }
-            let mae = sum as f64 / f64::from(cw * ch);
-            println!("E0B9 dpi={dpi} bold={weight} native reference MAE={mae:.3}/255");
-            assert!(
-                mae < limit,
-                "font slash lost native shape or margins: {mae}"
-            );
         }
         assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
     }
@@ -170,30 +168,7 @@ fn focused_and_inactive_cursor_pixels() -> Result<()> {
 #[test]
 #[ignore = "offscreen GPU readback; requires the installed UDEV audit font"]
 fn split_pane_cursor_pixels() -> Result<()> {
-    struct HiddenWindow(HWND);
-    impl Drop for HiddenWindow {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = DestroyWindow(self.0);
-            }
-        }
-    }
-    let window = HiddenWindow(unsafe {
-        CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP,
-            w!("STATIC"),
-            w!("laztty pane GPU fixture"),
-            WS_POPUP,
-            0,
-            0,
-            160,
-            160,
-            None,
-            None,
-            None,
-            None,
-        )?
-    });
+    let window = HiddenWindow::new(w!("laztty pane GPU fixture"))?;
     assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
     let mut renderer =
         unsafe { Renderer::new(window.0.0 as isize, 96, 1., Some("UDEV Gothic 35NFLG"), 11.)? };
@@ -375,6 +350,9 @@ pub(super) fn fixture() -> Frame {
         cursor_border: default_fg,
         selection: Vec::new(),
         title: String::new(),
+        user_vars: Default::default(),
+        progress: None,
+        command_results: Vec::new(),
         directory: None,
         scroll_offset: 0,
         scroll_fraction: 0.,
@@ -391,7 +369,7 @@ pub(super) fn fixture() -> Frame {
 
 #[test]
 #[ignore = "requires a Windows composition device"]
-fn sugarloaf_body_and_status_pixels() -> Result<()> {
+fn rune_body_and_status_pixels() -> Result<()> {
     unsafe {
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,
@@ -428,6 +406,18 @@ fn sugarloaf_body_and_status_pixels() -> Result<()> {
         frame.cells[2].text = "日".into();
         frame.cells[2].wide = true;
         frame.cells[3].wide_spacer = true;
+        frame.command_results = vec![
+            laztty_core::CommandResultMark {
+                col: 0,
+                row: 1,
+                exit_code: 0,
+            },
+            laztty_core::CommandResultMark {
+                col: 0,
+                row: 2,
+                exit_code: 7,
+            },
+        ];
         blank.bg = Rgb {
             r: 40,
             g: 80,
@@ -464,6 +454,16 @@ fn sugarloaf_body_and_status_pixels() -> Result<()> {
                 "partial status column"
             );
             assert_eq!(at(width - 1, height - h - 1)[3], 0, "transparent gap");
+            assert_eq!(
+                at(0, body_y + h + h / 2),
+                [148, 215, 154, 255],
+                "success marker"
+            );
+            assert_eq!(
+                at(0, body_y + 2 * h + h / 2),
+                [120, 120, 240, 255],
+                "failure marker"
+            );
             for (left, right) in [(0, w), (2 * w, 4 * w)] {
                 assert!(
                     (body_y..body_y + h).any(|y| (left..right).any(|x| at(x, y)[3] > 0)),
@@ -497,7 +497,7 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
         )?;
         let mut renderer = Renderer::new(hwnd.0 as isize, 96, 0.5, None, 12.)?;
         let (cw, ch) = renderer.cell_size();
-        renderer.resize(4 * cw, ch, 96)?;
+        renderer.resize(4 * cw, 2 * ch, 96)?;
         let overlay = renderer.add_terminal_webview()?;
         let gray = |value| Rgb {
             r: value,
@@ -530,28 +530,15 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
         }
         frame.cells[1].default_background = false;
         frame.cells[3].bg = gray(200);
-
-        let texture = || {
-            renderer
-                .surface
-                .device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: None,
-                    size: wgpu::Extent3d {
-                        width: 4 * cw,
-                        height: ch,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: renderer.surface.format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                    view_formats: &[],
-                })
+        let divider_color = Rgb {
+            r: 31,
+            g: 167,
+            b: 225,
         };
-        let background = texture();
-        let foreground = texture();
+        frame.cells[2].text.push('│');
+        frame.cells[2].fg = divider_color;
+        let background = renderer.readback_texture();
+        let foreground = renderer.readback_texture();
         renderer.render_with_cursors(
             &frame,
             true,
@@ -564,6 +551,8 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
         assert_eq!(pixels[0], [0; 4]);
         assert_eq!(pixels[cw as usize], [80, 80, 80, 255]);
         assert_eq!(pixels[(3 * cw) as usize], [0; 4]);
+        let steady_stroke = pixels[(2 * cw) as usize..(3 * cw) as usize].to_vec();
+        assert!(steady_stroke.iter().any(|pixel| pixel[3] == 255));
         renderer.last_texture = Some(background);
         let pixels = crate::audit::read_pixels(&renderer)?;
         let active = pixels[0];
@@ -575,6 +564,62 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
         assert_eq!(inactive[0], inactive[1]);
         assert_eq!(inactive[1], inactive[2]);
         assert!((88..=93).contains(&inactive[0]));
+
+        // Move the separator into the middle of a cell. Replacement must preserve alpha,
+        // match the steady inactive tint, and leave the row below the pane untouched.
+        let left = 2 * cw - 3;
+        let right = left + cw;
+        let split = SplitLayers {
+            panes: &[],
+            backgrounds: &[
+                PositionedBackground {
+                    clip: [0, 0, left, ch],
+                    color: gray(80),
+                    active: true,
+                },
+                PositionedBackground {
+                    clip: [left, 0, cw, ch],
+                    color: gray(80),
+                    active: true,
+                },
+                PositionedBackground {
+                    clip: [right, 0, 4 * cw - right, ch],
+                    color: gray(200),
+                    active: false,
+                },
+            ],
+            dividers: &[PositionedDivider {
+                origin: (left as i32, 0),
+                clip: [left, 0, cw, ch],
+                vertical: true,
+                color: divider_color,
+            }],
+            fading: None,
+        };
+        frame.cells[2].text.clear();
+        let background = renderer.readback_texture();
+        let foreground = renderer.readback_texture();
+        renderer.render_with_cursors(
+            &frame,
+            true,
+            &foreground.create_view(&Default::default()),
+            Some(&background.create_view(&Default::default())),
+            FrameOverlays {
+                split,
+                ..FrameOverlays::default()
+            },
+        )?;
+        renderer.last_texture = Some(background);
+        let moving = crate::audit::read_pixels(&renderer)?;
+        assert_eq!(moving[left as usize - 1], active);
+        assert_eq!(moving[right as usize], inactive);
+        for (&stroke, &pixel) in steady_stroke
+            .iter()
+            .zip(&moving[left as usize..right as usize])
+        {
+            assert_eq!(pixel, if stroke[3] == 255 { stroke } else { active });
+        }
+        assert_eq!(moving[(4 * cw * ch + right) as usize], active);
 
         assert!(renderer.paint_with_scroll(&frame, true, &[], &[])?);
         overlay.visual().SetOffsetY2(3.)?;
@@ -624,7 +669,7 @@ fn render_trial() -> Result<()> {
         }
         samples.sort_unstable();
         println!(
-            "Sugarloaf/wgpu {w}x{h}px cells, 120x36, draw + present: p50 {} us, p95 {} us",
+            "Rune/wgpu {w}x{h}px cells, 120x36, draw + present: p50 {} us, p95 {} us",
             samples[49], samples[94]
         );
         // Read real GPU-produced BGRA, including the translucent clear and an explicit

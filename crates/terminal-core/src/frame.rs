@@ -1,8 +1,40 @@
-use super::Screen;
+use super::{Screen, TerminalSession};
+use serde::{Deserialize, Serialize};
 use std::ops::{Mul, RangeInclusive};
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::{Arc, MutexGuard},
+    time::Instant,
+};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+impl TerminalSession {
+    pub fn snapshot(&self) -> Frame {
+        self.frame_with_overscan(false)
+    }
+
+    pub fn frame_with_overscan(&self, include_preceding: bool) -> Frame {
+        self.display_screen().frame_for_display(include_preceding)
+    }
+
+    /// Read the display and its history state under the same lock.
+    pub fn frame_with_history(&self, include_preceding: bool) -> (Frame, FrameHistory) {
+        let mut screen = self.display_screen();
+        let frame = screen.frame_for_display(include_preceding);
+        (frame, screen.frame_history())
+    }
+
+    pub(crate) fn display_screen(&self) -> MutexGuard<'_, Screen> {
+        self.acknowledge_redraw();
+        self.shared.screen.lock().unwrap()
+    }
+}
+
+pub struct FrameHistory {
+    pub rows: u32,
+    /// Held output can show older cells and has no live copy coordinate.
+    pub screen_revision: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Rgb {
     pub r: u8,
     pub g: u8,
@@ -26,6 +58,8 @@ impl Mul<f32> for Rgb {
 pub struct PrecedingRow {
     pub cells: Vec<Cell>,
     pub selection: Vec<RangeInclusive<usize>>,
+    /// A copy caret on this row, with a row index relative to the overscan.
+    pub cursor: Option<Cursor>,
 }
 
 #[derive(Clone, Debug)]
@@ -43,7 +77,11 @@ pub struct Frame {
     /// Visible insertion position, including when a TUI hides the cursor shape.
     pub input_position: Option<(u16, u16)>,
     pub title: String,
+    pub user_vars: std::sync::Arc<crate::UserVars>,
     pub directory: Option<std::sync::Arc<str>>,
+    pub progress: Option<crate::TerminalProgress>,
+    /// Results anchored to the command starts visible in this frame.
+    pub command_results: Vec<CommandResultMark>,
     pub scroll_offset: usize,
     /// Part of a history row displayed above the first whole viewport row.
     pub scroll_fraction: f64,
@@ -60,6 +98,27 @@ pub struct Frame {
     pub next_image_frame: Option<Instant>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandResultMark {
+    /// Left edge of the pane. Composed frames offset this by the pane's origin.
+    pub col: u16,
+    /// Display row, with -1 for the preceding overscan row when present.
+    pub row: i32,
+    pub exit_code: i32,
+}
+
+impl Frame {
+    /// Remove the partial history row when there is no room to display it.
+    pub fn omit_preceding(&mut self) -> bool {
+        let removed = self.preceding.take().is_some();
+        self.scroll_fraction = 0.;
+        self.command_results.retain(|mark| mark.row >= 0);
+        self.webviews
+            .retain(|view| view.row + i32::from(view.rows) > 0);
+        removed
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Image {
     pub id: u32,
@@ -71,7 +130,7 @@ pub struct Image {
     pub rgba: Arc<[u8]>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ImageLayer {
     BelowBackground,
     BelowText,
@@ -94,7 +153,7 @@ pub struct ImagePlacement {
     pub source: [u32; 4],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Cell {
     /// UTF-8 glyph and combining marks. An empty string occupies a blank cell.
     pub text: String,
@@ -110,7 +169,7 @@ pub struct Cell {
     pub wide_spacer: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UnderlineStyle {
     Single,
     Double,
@@ -119,20 +178,20 @@ pub enum UnderlineStyle {
     Dashed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Underline {
     pub style: UnderlineStyle,
     pub color: Option<Rgb>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CursorShape {
     Block,
     Beam,
     Underline,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Cursor {
     pub blinking: bool,
     pub col: u16,
@@ -238,7 +297,7 @@ impl Frame {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct Modes {
     pub app_cursor: bool,
     pub bracketed_paste: bool,
@@ -299,6 +358,17 @@ impl ConfiguredColors {
 }
 
 impl Screen {
+    pub(crate) fn frame_history(&self) -> FrameHistory {
+        FrameHistory {
+            rows: self.ghostty.history_rows(),
+            screen_revision: self
+                .ghostty
+                .hold_deadline()
+                .is_none()
+                .then_some(self.revision),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn frame(&self) -> Frame {
         self.frame_with_overscan(false)
@@ -343,7 +413,10 @@ impl Screen {
                     cursor: None,
                     input_position: None,
                     title: self.title.clone(),
+                    user_vars: self.user_vars.clone(),
                     directory: self.directory.display.clone(),
+                    progress: self.displayed_progress(),
+                    command_results: Vec::new(),
                     scroll_offset: self.ghostty.scroll_offset(),
                     scroll_fraction: 0.0,
                     default_fg,

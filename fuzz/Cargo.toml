@@ -1,0 +1,34 @@
+[package]
+name = "laztty-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[features]
+apc-stream = ["dep:laztty-core"]
+fuzzing = ["dep:libfuzzer-sys"]
+
+[dependencies]
+laztty-core = { path = "../crates/terminal-core", optional = true, features = ["apc-fuzzing"] }
+libfuzzer-sys = { version = "0.4", optional = true }
+
+[[bin]]
+name = "grid_placement"
+path = "fuzz_targets/grid_placement.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "apc_stream"
+path = "fuzz_targets/apc_stream.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing", "apc-stream"]

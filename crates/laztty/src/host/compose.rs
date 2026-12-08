@@ -1,19 +1,284 @@
 mod images;
+mod split;
 
-use super::Host;
-use super::multiplexer::{PaneId, PanePlacement, PaneRect};
-use super::pointer::fraction_pixels;
-use super::webview::WebViewCells;
+use super::{
+    Host,
+    pointer::fraction_pixels,
+    split_motion::{PanePixels, SplitFrame},
+    webview::WebViewCells,
+};
+use crate::input_state::Blink;
+use anyhow::Result;
 use images::ComposedImages;
-use laztty_core::{Cell, Cursor, Frame, Rgb};
-use laztty_render::{GridPlacement, PaneBackground, PaneFocus, ScrolledPane};
+use laztty_core::{Cell, CommandResultMark, Cursor, Frame, Rgb};
+use laztty_render::{
+    CursorAnimation, GridPlacement, PaneBackground, PaneFocus, PositionedBackground, Renderer,
+    ScrolledPane,
+};
+use laztty_session::{PaneId, PanePlacement, PaneRect};
+use split::SplitPaint;
+use std::time::{Duration, Instant};
+use winit::{
+    dpi::{PhysicalPosition, PhysicalSize},
+    window::Window,
+};
 
-pub(super) struct ComposedFrame {
-    pub frame: Frame,
-    pub inactive_cursors: Vec<(Cursor, Rgb)>,
-    pub focus: Option<PaneFocus>,
-    pub scrolled: Vec<ScrolledPane>,
-    pub images: ComposedImages,
+pub(crate) struct Viewport {
+    pub body: GridPlacement,
+    pub cell_size: (u32, u32),
+    pub grid: (u16, u16),
+    pub active: PaneId,
+    pub split_color: Option<Rgb>,
+    pub cards: bool,
+}
+
+pub(crate) struct PaintCursor {
+    pub focused: bool,
+    pub composing: bool,
+    pub blink_rate: u32,
+    pub compose_color: Option<Rgb>,
+    pub animate: bool,
+    pub copy_mode: bool,
+    pub pin_copy_cursor: bool,
+    pub frame_interval: Duration,
+}
+
+impl PaintCursor {
+    fn animation(&self, pane: PaneId, frame: &Frame, positioned: bool) -> Option<CursorAnimation> {
+        frame
+            .cursor
+            .filter(|_| {
+                self.animate
+                    && self.focused
+                    && !self.composing
+                    && (self.copy_mode
+                        || (!positioned && frame.scroll_offset == 0 && frame.scroll_fraction == 0.))
+            })
+            .map(|cursor| CursorAnimation {
+                pane,
+                cursor,
+                frame_interval: self.frame_interval,
+            })
+    }
+}
+
+pub(crate) struct ComposedFrame {
+    frame: Frame,
+    active: PaneId,
+    inactive_cursors: Vec<(Cursor, Rgb)>,
+    focus: Option<PaneFocus>,
+    scrolled: Vec<ScrolledPane>,
+    images: ComposedImages,
+    split: SplitPaint,
+}
+
+impl ComposedFrame {
+    pub(crate) fn paint(
+        mut self,
+        renderer: &mut Renderer,
+        window: &Window,
+        blink: &mut Blink,
+        cursor: PaintCursor,
+    ) -> Result<bool> {
+        renderer.set_pane_focus(self.focus);
+        let mut active = self.scrolled.iter_mut().find(|pane| pane.active);
+        let splitting = !self.split.backgrounds.is_empty();
+        let positioned = splitting || active.is_some();
+        let mut caret_grid = renderer.grid_placement();
+        if cursor.pin_copy_cursor
+            && let Some(pane) = &mut active
+        {
+            pane.cursor_position = viewport_cursor_position(pane, caret_grid, renderer.cell_size());
+        }
+        let (frame, caret, clip) = if let Some(active) = self.split.active {
+            let pane = &mut self.split.panes[active];
+            caret_grid.origin = pane.origin;
+            let caret = pane.frame.input_position;
+            (&mut pane.frame, caret, Some(pane.clip))
+        } else {
+            caret_grid.origin.1 += active.as_ref().map_or(0, |pane| pane.offset as i32);
+            let caret = self.frame.input_position;
+            (
+                active.map_or(&mut self.frame, |pane| &mut pane.frame),
+                caret,
+                None,
+            )
+        };
+        if let Some((col, row)) = caret {
+            let cells = renderer.cell_size();
+            let (x, y) = caret_grid.cell_pixel((col.into(), row.into()), cells);
+            let point = (x as i32, y as i32);
+            if clip.is_none()
+                || (PanePixels {
+                    origin: caret_grid.origin,
+                    clip,
+                })
+                .contains(point)
+            {
+                window.set_ime_cursor_area(
+                    PhysicalPosition::new(point.0, point.1),
+                    PhysicalSize::<u32>::from(cells),
+                );
+            }
+        }
+        let animation = if splitting {
+            None
+        } else {
+            cursor.animation(self.active, frame, positioned)
+        };
+        let position = frame
+            .cursor
+            .filter(|c| cursor.focused && c.blinking && !cursor.composing && cursor.blink_rate > 0)
+            .map(|c| (c.col, c.row));
+        blink.sync(Instant::now(), position, cursor.blink_rate);
+        if !blink.visible {
+            frame.cursor = None;
+        }
+        if cursor.composing
+            && let Some(color) = cursor.compose_color
+        {
+            frame.cursor_bg = color;
+            frame.cursor_border = color;
+        }
+        if splitting {
+            return Ok(renderer.paint_with_split(
+                &self.frame,
+                cursor.focused,
+                &self.inactive_cursors,
+                &self.scrolled,
+                &self.images.placements,
+                self.split.layers(),
+            )?);
+        }
+        Ok(renderer.paint_with_animated_cursor(
+            &self.frame,
+            cursor.focused,
+            &self.inactive_cursors,
+            &self.scrolled,
+            &self.images.placements,
+            animation,
+        )?)
+    }
+}
+
+pub(crate) fn body_grid(renderer: &Renderer, (width, height): (u32, u32)) -> GridPlacement {
+    let footer = renderer
+        .reserved_height()
+        .saturating_sub(renderer.content_top());
+    GridPlacement {
+        viewport: (
+            width.saturating_sub(renderer.card_inset()),
+            height
+                .saturating_sub(footer)
+                .saturating_sub(renderer.card_inset()),
+        ),
+        ..renderer.grid_placement()
+    }
+}
+
+/// Compose the same cell, image, cursor and scroll layers for every source of pane frames.
+/// Local surfaces use the same pane snapshot and scroll phase as the renderer.
+pub(crate) fn compose_viewport(
+    viewport: Viewport,
+    mut frames: Vec<(PanePlacement, Frame)>,
+    split: Option<&SplitFrame>,
+    scroll_enabled: impl Fn(PaneId) -> bool,
+    mut place_surfaces: impl FnMut(PaneId, &Frame, u32),
+) -> ComposedFrame {
+    let mut images = ComposedImages::default();
+    let mut scrolled = Vec::new();
+    let mut split_paint = SplitPaint::default();
+    let cell_size = viewport.cell_size;
+    let mut retiring = split
+        .and_then(SplitFrame::retiring_pane)
+        .map(|(pane, frame, opacity)| {
+            let mut frame = frame.clone();
+            frame.cursor = None;
+            frame.input_position = None;
+            frame.next_image_frame = None;
+            ((pane, frame), opacity)
+        });
+    let panes = frames.iter_mut().map(|pane| (pane, None)).chain(
+        retiring
+            .as_mut()
+            .map(|(pane, opacity)| (pane, Some(*opacity))),
+    );
+    for ((placement, frame), fade) in panes {
+        let pane_images = std::mem::take(&mut frame.images);
+        let deadline = frame.next_image_frame.take();
+        let offset =
+            if frame.preceding.is_some() && (fade.is_some() || scroll_enabled(placement.id)) {
+                fraction_pixels(frame.scroll_fraction, cell_size.1)
+            } else {
+                0
+            };
+        let active = placement.id == viewport.active;
+        let scrolling = (offset != 0)
+            .then(|| scroll_pane(*placement, frame, offset, active))
+            .flatten();
+        let offset = scrolling.as_ref().map_or(0, |pane| pane.offset);
+        if fade.is_none() {
+            place_surfaces(placement.id, frame, offset);
+        }
+        let moving = split.and_then(|split| split.pane(placement.id));
+        let geometry = moving
+            .unwrap_or_else(|| PanePixels::for_placement(viewport.body, placement.rect, cell_size));
+        if let Some(opacity) = fade {
+            split_paint.fading = geometry.clip.map(|clip| laztty_render::PaneFade {
+                pane: placement.id,
+                clip,
+                opacity,
+            });
+        }
+        images.append_pane(
+            geometry,
+            cell_size,
+            placement.id,
+            offset,
+            pane_images,
+            deadline,
+        );
+        if let Some(pixels) = moving {
+            split_paint.push_pane(frame, scrolling, pixels, active, cell_size.1);
+        } else {
+            // The card compositor needs the complete set of visible surfaces,
+            // including siblings whose text remains in the stationary grid.
+            if viewport.cards
+                && split.is_some()
+                && let Some(clip) = geometry.clip
+            {
+                split_paint.backgrounds.push(PositionedBackground {
+                    clip,
+                    color: frame.default_bg,
+                    active,
+                });
+            }
+            if let Some(pane) = scrolling {
+                scrolled.push(pane);
+            }
+        }
+    }
+    let mut composed = compose_frames(
+        viewport.grid,
+        viewport.active,
+        frames,
+        viewport.split_color,
+        split,
+        viewport.cards,
+    );
+    if let Some(split) = split.filter(|_| !viewport.cards) {
+        split_paint.push_dividers(
+            split,
+            composed.frame.default_bg,
+            viewport
+                .split_color
+                .unwrap_or(composed.frame.default_fg * 0.66),
+        );
+    }
+    composed.scrolled = scrolled;
+    composed.images = images;
+    composed.split = split_paint;
+    composed
 }
 
 impl Host {
@@ -21,27 +286,30 @@ impl Host {
         self.options.show_status_line || self.session.tab_count() > 1
     }
 
-    pub(super) fn body_grid(&self, (width, height): (u32, u32)) -> GridPlacement {
-        let footer = self
-            .renderer
-            .reserved_height()
-            .saturating_sub(self.renderer.content_top());
-        GridPlacement {
-            viewport: (width, height.saturating_sub(footer)),
-            ..self.renderer.grid_placement()
-        }
+    pub(super) fn body_grid(&self, client: (u32, u32)) -> GridPlacement {
+        body_grid(&self.renderer, client)
     }
 
-    /// Active-pane overlays are applied before stitching, so they stay inside
-    /// that pane. Cursor and IME positions leave this method in window cells.
-    pub(super) fn compose_panes(&self, active: Frame) -> (ComposedFrame, Vec<WebViewCells>) {
+    /// Active-pane overlays have already been applied before stitching.
+    fn compose_panes(
+        &self,
+        active: Frame,
+        split: Option<&SplitFrame>,
+    ) -> (ComposedFrame, Vec<WebViewCells>) {
         let placements = self.session.visible();
         let active_id = self.session.active_id();
         let mut active = Some(active);
-        let frames: Vec<_> = placements
+        let frames = placements
             .into_iter()
             .filter_map(|placement| {
-                let frame = if placement.id == active_id {
+                let frame = if let Some(source) =
+                    split.and_then(|split| split.source_frame(placement.id))
+                {
+                    if placement.id != active_id {
+                        self.session.session(placement.id)?.acknowledge_redraw();
+                    }
+                    source.clone()
+                } else if placement.id == active_id {
                     active.take()?
                 } else {
                     let session = self.session.session(placement.id)?;
@@ -64,70 +332,127 @@ impl Host {
             })
             .collect();
         let mut webview_cells = Vec::new();
-        let mut frames = frames;
-        let mut scrolled = Vec::new();
-        let mut images = ComposedImages::default();
-        let cell_size = self.renderer.cell_size();
-        let body = self.body_grid((self.size.0, self.size.1));
-        for (placement, frame) in &mut frames {
-            let pane_images = std::mem::take(&mut frame.images);
-            let next_image_frame = frame.next_image_frame.take();
-            let displacement =
-                if frame.preceding.is_some() && self.scroll_phase_enabled(placement.id) {
-                    fraction_pixels(frame.scroll_fraction, cell_size.1)
-                } else {
-                    0
-                };
-            let moving = (displacement != 0)
-                .then(|| scroll_pane(*placement, frame, displacement, placement.id == active_id))
-                .flatten();
-            let displacement = moving.as_ref().map_or(0, |pane| pane.offset);
-            self.append_webview_cells(
-                placement.id,
-                &frame.webviews,
-                frame.inline_anchor,
-                displacement,
-                &mut webview_cells,
-            );
-            images.append_pane(
-                body,
-                cell_size,
-                *placement,
-                displacement,
-                pane_images,
-                next_image_frame,
-            );
-            if let Some(pane) = moving {
-                scrolled.push(pane);
-            }
-        }
-        let mut composed = compose_frames(
-            self.grid_cells,
-            active_id,
+        let composed = compose_viewport(
+            Viewport {
+                cards: self.renderer.card_inset() != 0,
+                body: self.body_grid((self.size.0, self.size.1)),
+                cell_size: self.renderer.cell_size(),
+                grid: self.grid_cells,
+                active: active_id,
+                split_color: self.options.palette.split,
+            },
             frames,
-            self.options.palette.split,
+            split,
+            |pane| self.scroll_phase_enabled(pane),
+            |pane, frame, offset| {
+                self.append_webview_cells(
+                    pane,
+                    &frame.webviews,
+                    frame.inline_anchor,
+                    offset,
+                    &mut webview_cells,
+                );
+            },
         );
-        composed.scrolled = scrolled;
-        composed.images = images;
         (composed, webview_cells)
     }
 
-    pub(super) fn color_frame_selection(&self, frame: &mut Frame) {
-        let palette = &self.options.palette;
-        let color = |cells: &mut [Cell], selection: &[std::ops::RangeInclusive<usize>]| {
-            for range in selection {
-                for cell in &mut cells[range.clone()] {
-                    std::mem::swap(&mut cell.fg, &mut cell.bg);
-                    cell.fg = palette.selection_fg.unwrap_or(cell.fg);
-                    cell.bg = palette.selection_bg.unwrap_or(cell.bg);
-                    cell.default_background = false;
-                }
-            }
-        };
-        color(&mut frame.cells, &frame.selection);
-        if let Some(preceding) = &mut frame.preceding {
-            color(&mut preceding.cells, &preceding.selection);
+    pub(super) fn paint_panes(
+        &mut self,
+        mut active: Frame,
+        split: Option<&SplitFrame>,
+    ) -> Result<bool> {
+        let active_id = self.session.active_id();
+        let edge = self.copy_scroll_edge(active_id);
+        if let Some(cursor) = edge {
+            active.cursor = Some(cursor);
         }
+        let (mut composed, webview_cells) = self.compose_panes(active, split);
+        self.place_webview_in_cells((self.size.0, self.size.1), webview_cells, split);
+        let frame = &mut composed.frame;
+        if let Some(message) = self
+            .config_error
+            .as_ref()
+            .or(self.webview_error.as_ref())
+            .or(self.user_var_error.as_ref())
+        {
+            let start = frame.cells.len().saturating_sub(usize::from(frame.cols));
+            for (cell, c) in frame.cells[start..]
+                .iter_mut()
+                .zip(message.chars().chain(std::iter::repeat(' ')))
+            {
+                cell.text.clear();
+                cell.text.push(c);
+                cell.fg = laztty_core::Rgb {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                };
+                cell.bg = laztty_core::Rgb {
+                    r: 115,
+                    g: 37,
+                    b: 46,
+                };
+                cell.default_background = false;
+                cell.wide_spacer = false;
+            }
+        }
+        let next_image_frame = composed.images.next_frame;
+        let animate = self.animations_enabled
+            && self.scroll_phase_enabled(active_id)
+            && (!self.copy_mode || !self.wheel_moves_pane(active_id))
+            && self.split_transition.is_none();
+        let frame_interval = self.frame_interval();
+        let leader = self.focused
+            && self.options.palette.compose_cursor.is_some()
+            && self.shortcuts.borrow().leader_is_active(Instant::now())
+            && !self.webview_focused();
+        let presented = composed.paint(
+            &mut self.renderer,
+            &self.window,
+            &mut self.blink,
+            PaintCursor {
+                animate,
+                copy_mode: self.copy_mode,
+                pin_copy_cursor: edge.is_some(),
+                frame_interval,
+                focused: self.focused,
+                composing: self.keyboard.composing || leader,
+                blink_rate: self.options.blink_rate,
+                compose_color: self.options.palette.compose_cursor,
+            },
+        )?;
+        if presented {
+            self.publish_webview_hits();
+            self.scroll_pending = false;
+        }
+        let now = Instant::now();
+        let interval = self.frame_interval();
+        self.finish_wheel_frame(presented, now);
+        self.image_deadline = next_image_frame.map(|deadline| deadline.max(now + interval));
+        self.apply_socket_focus();
+        Ok(presented)
+    }
+
+    pub(super) fn color_frame_selection(&self, frame: &mut Frame) {
+        color_frame_selection(frame, &self.options.palette);
+    }
+}
+
+pub(crate) fn color_frame_selection(frame: &mut Frame, palette: &crate::config::Palette) {
+    let color = |cells: &mut [Cell], selection: &[std::ops::RangeInclusive<usize>]| {
+        for range in selection {
+            for cell in &mut cells[range.clone()] {
+                std::mem::swap(&mut cell.fg, &mut cell.bg);
+                cell.fg = palette.selection_fg.unwrap_or(cell.fg);
+                cell.bg = palette.selection_bg.unwrap_or(cell.bg);
+                cell.default_background = false;
+            }
+        }
+    };
+    color(&mut frame.cells, &frame.selection);
+    if let Some(preceding) = &mut frame.preceding {
+        color(&mut preceding.cells, &preceding.selection);
     }
 }
 
@@ -154,14 +479,23 @@ fn scroll_pane(
             .drain(..)
             .map(|range| *range.start() + cols..=*range.end() + cols),
     );
+    let mut command_results = std::mem::take(&mut frame.command_results);
+    for mark in &mut command_results {
+        mark.row += 1;
+    }
     let moving = Frame {
         cells,
         rows,
         selection,
-        cursor: frame.cursor.take().map(|mut cursor| {
-            cursor.row += 1;
-            cursor
-        }),
+        command_results,
+        cursor: frame
+            .cursor
+            .take()
+            .map(|mut cursor| {
+                cursor.row += 1;
+                cursor
+            })
+            .or(preceding.cursor),
         input_position: frame.input_position.map(|(col, row)| (col, row + 1)),
         ..frame.clone()
     };
@@ -171,8 +505,25 @@ fn scroll_pane(
         rect: [pane.rect.x, pane.rect.y, pane.rect.w, pane.rect.h],
         offset,
         active,
+        cursor_position: None,
         frame: moving,
     })
+}
+
+fn viewport_cursor_position(
+    pane: &ScrolledPane,
+    body: GridPlacement,
+    cell: (u32, u32),
+) -> Option<[f32; 2]> {
+    let Cursor { col, row, .. } = pane.frame.cursor?;
+    let [x, y, _, _] = pane.rect;
+    // The first row in the moving grid is the preceding history row.
+    let point = (
+        i32::from(x) + i32::from(col),
+        i32::from(y) + i32::from(row) - 1,
+    );
+    let (x, y) = body.cell_pixel(point, cell);
+    Some([x as f32, y as f32])
 }
 
 fn blank_cell(fg: Rgb, bg: Rgb) -> Cell {
@@ -195,6 +546,8 @@ fn compose_frames(
     active_id: PaneId,
     mut frames: Vec<(PanePlacement, Frame)>,
     split_color: Option<Rgb>,
+    split: Option<&SplitFrame>,
+    cards: bool,
 ) -> ComposedFrame {
     let active = frames
         .iter()
@@ -209,10 +562,12 @@ fn compose_frames(
     {
         return ComposedFrame {
             frame: output,
+            active: active_id,
             inactive_cursors: Vec::new(),
             focus: None,
             scrolled: Vec::new(),
             images: ComposedImages::default(),
+            split: SplitPaint::default(),
         };
     }
     let grid = (grid.0.max(1), grid.1.max(1));
@@ -223,6 +578,12 @@ fn compose_frames(
         vec![blank; usize::from(grid.0) * usize::from(grid.1)],
     );
     let original_selection = std::mem::take(&mut output.selection);
+    output.command_results = place_command_results(
+        std::mem::take(&mut output.command_results),
+        placement.rect,
+        grid,
+    )
+    .collect();
     output.cols = grid.0;
     output.rows = grid.1;
     output.cursor = output
@@ -266,6 +627,11 @@ fn compose_frames(
             &frame.selection,
             placement.rect,
         );
+        output.command_results.extend(place_command_results(
+            frame.command_results,
+            placement.rect,
+            grid,
+        ));
         if let Some(cursor) = frame
             .cursor
             .and_then(|cursor| place_cursor(cursor, placement.rect, grid))
@@ -281,9 +647,17 @@ fn compose_frames(
             if occupied[index] {
                 continue;
             }
+            if split.is_some_and(|split| split.divider_cell(col, row)) {
+                continue;
+            }
             dividers.push(index);
-            let line =
-                |x: u16, y: u16| !occupied[usize::from(y) * usize::from(grid.0) + usize::from(x)];
+            if cards {
+                continue;
+            }
+            let line = |x: u16, y: u16| {
+                !occupied[usize::from(y) * usize::from(grid.0) + usize::from(x)]
+                    && !split.is_some_and(|split| split.divider_cell(x, y))
+            };
             let left = col > 0 && line(col - 1, row);
             let right = col + 1 < grid.0 && line(col + 1, row);
             let up = row > 0 && line(col, row - 1);
@@ -305,6 +679,7 @@ fn compose_frames(
     }
     ComposedFrame {
         frame: output,
+        active: active_id,
         inactive_cursors: inactive,
         focus: Some(PaneFocus {
             active,
@@ -313,6 +688,7 @@ fn compose_frames(
         }),
         scrolled: Vec::new(),
         images: ComposedImages::default(),
+        split: SplitPaint::default(),
     }
 }
 
@@ -329,6 +705,19 @@ fn place_cursor(mut cursor: Cursor, rect: PaneRect, grid: (u16, u16)) -> Option<
     cursor.col = col;
     cursor.row = row;
     Some(cursor)
+}
+
+fn place_command_results(
+    marks: Vec<CommandResultMark>,
+    rect: PaneRect,
+    grid: (u16, u16),
+) -> impl Iterator<Item = CommandResultMark> {
+    marks.into_iter().filter_map(move |mut mark| {
+        let (col, row) = place_cell(mark.col, mark.row.try_into().ok()?, rect, grid)?;
+        mark.col = col;
+        mark.row = i32::from(row);
+        Some(mark)
+    })
 }
 
 fn blit(
@@ -375,112 +764,4 @@ fn blit(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use laztty_core::{CursorShape, Modes};
-
-    fn frame(cols: u16, rows: u16, text: &str) -> Frame {
-        let white = Rgb {
-            r: 255,
-            g: 255,
-            b: 255,
-        };
-        let black = Rgb { r: 0, g: 0, b: 0 };
-        let cell = Cell {
-            text: text.into(),
-            fg: white,
-            bg: black,
-            default_background: true,
-            bold: false,
-            italic: false,
-            underline: None,
-            strikeout: false,
-            wide: false,
-            wide_spacer: false,
-        };
-        Frame {
-            selection: Vec::new(),
-            cursor_fg: black,
-            cursor_bg: white,
-            cursor_border: white,
-            cols,
-            rows,
-            cells: vec![cell; usize::from(cols) * usize::from(rows)],
-            cursor: Some(Cursor {
-                blinking: true,
-                col: 1,
-                row: 0,
-                shape: CursorShape::Block,
-            }),
-            input_position: Some((1, 0)),
-            title: text.into(),
-            directory: None,
-            scroll_offset: 0,
-            scroll_fraction: 0.,
-            preceding: None,
-            inline_anchor: None,
-            webviews: Vec::new(),
-            images: Vec::new(),
-            next_image_frame: None,
-            default_fg: white,
-            default_bg: black,
-            modes: Modes::default(),
-        }
-    }
-
-    fn pane(id: PaneId, x: u16, y: u16, w: u16, h: u16) -> PanePlacement {
-        PanePlacement {
-            id,
-            rect: PaneRect { x, y, w, h },
-        }
-    }
-
-    #[test]
-    fn panes_share_one_grid_with_local_cursor_and_selection_offsets() {
-        let left = frame(3, 2, "L");
-        let mut right = frame(4, 2, "R");
-        right.selection.push(0..=2);
-        let composed = compose_frames(
-            (8, 2),
-            2,
-            vec![(pane(1, 0, 0, 3, 2), left), (pane(2, 4, 0, 4, 2), right)],
-            None,
-        );
-        let grid = composed.frame;
-        let inactive = composed.inactive_cursors;
-        assert_eq!(composed.focus.as_ref().unwrap().active, [4, 0, 4, 2]);
-        assert_eq!(composed.focus.as_ref().unwrap().dividers, [3, 11]);
-        assert_eq!((grid.cols, grid.rows), (8, 2));
-        assert_eq!(grid.cells[0].text, "L");
-        assert_eq!(grid.cells[3].text, "│");
-        assert_eq!(grid.cells[4].text, "R");
-        assert_eq!(grid.cursor.map(|c| (c.col, c.row)), Some((5, 0)));
-        assert_eq!(grid.input_position, Some((5, 0)));
-        assert_eq!(grid.selection.len(), 1);
-        assert_eq!(grid.selection[0], 4..=6);
-        assert_eq!(inactive.len(), 1);
-        assert_eq!((inactive[0].0.col, inactive[0].0.row), (1, 0));
-    }
-
-    #[test]
-    fn nested_dividers_join_and_wide_cells_do_not_bleed_between_panes() {
-        let mut top = frame(4, 1, "日");
-        top.cells[2].wide = true;
-        let composed = compose_frames(
-            (8, 3),
-            1,
-            vec![
-                (pane(1, 0, 0, 3, 1), top),
-                (pane(2, 0, 2, 3, 1), frame(3, 1, "B")),
-                (pane(3, 4, 0, 4, 3), frame(4, 3, "C")),
-            ],
-            None,
-        );
-        let grid = composed.frame;
-        assert_eq!(grid.cells[8].text, "─");
-        assert_eq!(grid.cells[11].text, "┤");
-        assert_eq!(grid.cells[3].text, "│");
-        assert!(grid.cells[2].text.is_empty() && !grid.cells[2].wide);
-        assert_eq!(grid.cells[4].text, "C");
-    }
-}
+pub(crate) mod tests;

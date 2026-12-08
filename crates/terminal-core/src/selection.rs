@@ -12,19 +12,38 @@ pub enum SelectionKind {
 
 impl Screen {
     pub(crate) fn pointer_row(&self, row: i32) -> Option<u32> {
+        self.row_at_scroll_offset(
+            row,
+            self.ghostty.scroll_offset() as u32,
+            self.scroll_fraction > 0.0,
+        )
+    }
+
+    fn row_at_scroll_offset(&self, row: i32, offset: u32, preceding: bool) -> Option<u32> {
         if self.ghostty.hold_deadline().is_some() {
             return None;
         }
         let (_, rows) = self.ghostty.grid_size();
-        let top = self
-            .ghostty
-            .history_rows()
-            .saturating_sub(self.ghostty.scroll_offset() as u32);
+        let top = self.ghostty.history_rows().checked_sub(offset)?;
         match row {
-            -1 if self.scroll_fraction > 0.0 => top.checked_sub(1),
-            row if (0..i32::from(rows)).contains(&row) => Some(top + row as u32),
+            -1 if preceding => top.checked_sub(1),
+            row if (0..i32::from(rows)).contains(&row) => top.checked_add(row as u32),
             _ => None,
         }
+    }
+
+    fn command_output_from_frame(
+        &self,
+        col: u16,
+        row: i32,
+        scroll_offset: u32,
+        screen_revision: u64,
+    ) -> Option<String> {
+        if self.revision != screen_revision {
+            return None;
+        }
+        let row = self.row_at_scroll_offset(row, scroll_offset, true)?;
+        self.ghostty.command_output(col, row)
     }
 
     fn selection_row(&self, row: i32) -> Option<u32> {
@@ -53,6 +72,27 @@ impl Screen {
 }
 
 impl TerminalSession {
+    pub fn command_output_at(&self, col: u16, row: i32) -> Option<String> {
+        let screen = self.shared.screen.lock().unwrap();
+        screen.ghostty.command_output(col, screen.pointer_row(row)?)
+    }
+
+    /// Resolve the hit in the displayed viewport even if a wheel step has moved it.
+    /// The revision is required because output and reflow can change row identity.
+    pub fn command_output_from_frame(
+        &self,
+        col: u16,
+        row: i32,
+        scroll_offset: u32,
+        screen_revision: u64,
+    ) -> Option<String> {
+        self.shared
+            .screen
+            .lock()
+            .unwrap()
+            .command_output_from_frame(col, row, scroll_offset, screen_revision)
+    }
+
     /// Extend from the existing mouse anchor or start an anchor at this cell.
     pub fn selection_shift_click(&self, col: u16, row: u16, right_half: bool, block: bool) {
         self.selection_shift_click_at(col, i32::from(row), right_half, block);

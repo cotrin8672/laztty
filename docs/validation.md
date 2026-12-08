@@ -12,7 +12,9 @@ Ghostty 単独版 `df0fe8db` では、9 × 22 px のセルで `+20` 1 回が 11 
 
 ウィンドウ上端に先行行の下半分が現れた状態で、WebView2 の見える高さは 110 px から 121 px に増えた。ウィンドウ上の `(72, 4)` を押すと、入力欄にページ座標 `(27, 15)` が届いた。入力値と DOM は維持された。左右分割で `+10` を送ると、ポインター下のペインだけが 6 px 動き、左の WebView2 は左ペインのセルと同じだけ動いた。Neovim のカーソル移動、Shift 付きの画面維持、Ctrl 付きのズーム幅は旧配布版と一致した。
 
-検証機は Windows にマウスありと報告し、ポインターデバイス一覧のデジタイザーは 0 台だった。実ウィンドウの試験には符号付きのホイールメッセージを使用した。`PixelDelta` の 7 px が移動量 7 px になることは、Rust の [`history_wheel_maps_physical_pixels_and_partial_notches`](../crates/laztty/src/host/pointer.rs) で照合できる。
+2026-12-08 に同じ Windows 11 build 26300 でタッチパッドの有無を再確認した。検査用スレッドを `RegisterTouchpadCapableThread(TRUE)` で登録した後も、`GetPointerDevices` の列挙結果は 0 台だった。接続中の HID デバイス 25 件にもタッチパッドの Usage Page/Usage（`0D/05`）は見つからなかった。検査用の合成タッチパッドを作成すると列挙結果は 1 台になり、確認後に破棄した。[Microsoft のタッチパッド対応スレッド登録仕様](https://learn.microsoft.com/en-us/windows/win32/input-precisiontouchpad/registertouchpadcapable)
+
+合成タッチパッドのジェスチャーはマウスポインターの位置に届く。専用デスクトップでは `GetCursorPos` がアクセス拒否（エラー 5）を返し、入力先を検証用ウィンドウに限定できなかったため、ジェスチャーの注入は見送った。指を離した後の慣性を含む実タッチパッドの操作は未検証。上記の実ウィンドウ試験には符号付き `WM_MOUSEWHEEL` を使用した。`PixelDelta` の 7 px が移動量 7 px になることは Rust のテストで照合している。[Microsoft の合成タッチパッド仕様](https://learn.microsoft.com/en-us/windows/win32/input-precisiontouchpad/createsyntheticpointerdevice2) · [ピクセル入力の変換テスト](../crates/laztty/src/host/pointer/tests.rs)
 
 ピクセル単位のマウス入力の試験では、右側の分割ペインの同じセル内でウィンドウ座標 `(317, 49)` と `(318, 51)` をクリックし、ConPTY 子プロセスが `ReadConsoleW` で受信した SGR の押下と解放を照合した。右ペインの原点は `(288, 0)`。DECSET 1006 は両クリックでセル座標 `(4, 3)` を報告し、DECSET 1016 は Ghostty のペイン基準のピクセル座標 `(29, 49)` と `(30, 51)` を報告した。[Ghostty 1.0.2 のマウスエンコーダー](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/src/input/mouse_encode.zig#L147-L171)
 
@@ -24,7 +26,60 @@ Ghostty 単独版 `df0fe8db` では、9 × 22 px のセルで `+20` 1 回が 11 
 
 通常のシェルで履歴を作り、上下端から離れた位置で、同じ `laztty.exe` の実ウィンドウに `WM_MOUSEWHEEL` の `+120` と `-120` をそれぞれ 1 回送る。入力前、互いに位置の異なる中間フレームを複数枚、停止後を記録する。停止後にセル高の 3 倍だけ移動し、逆方向で元の位置に戻ることを物理 px で照合する。文字、セル背景、Kitty 画像、WebView の座標は同じフレームから読み取る。`+20` などの端数入力では、最初に位置が変わったフレームで指定の移動距離に達することも確認する。
 
-補間の開始フレームと追加入力・逆方向の入力は `cargo test --locked -p laztty host::wheel` で照合できる。Neovim の代替画面での矢印転送とマウス報告は、Neovim と WezTerm を PATH に置き、`tools/check_wheel_windows.py` の `--binary` に同じ実行ファイルを指定する。[再検証コマンド](#普段の設定での確認)
+配布 ZIP は `windows-x64` 成果物から ZIP と Scoop manifest を取り出し、WebView2 Runtime がある Windows のログオン済みセッションで検証する。
+
+2026-12-08 に `00d78cc` の配布 ZIP（SHA-256 `edbd4190ed7f4d258e2734198a3dff2973b6e02eddad4c5f6531b0894d6c6061`）で実行した。Windows build 26300、96 DPI、セル 9 × 22 px、同梱 ConPTY 1.25.2611.9001 で、`+120` と `-120` の各操作について異なる中間位置を5つ観測し、停止位置はそれぞれ 66 px 移動した。同一フレームの文字・背景・Kitty 画像・WebView が揃い、隣のペインは静止した。往復のクリックはいずれも DOM 座標 `(24, 13)` に届き、移動前の座標へのクリックではイベントが発生しなかった。実行中の `laztty.exe`、`conpty.dll`、`OpenConsole.exe` も ZIP 内の実体と一致した。[配布物を生成した Windows CI](https://github.com/cotrin8672/laztty/actions/runs/48015716386)
+
+```powershell
+uv run tools/check_distribution_desktop.py target/package/laztty-windows-x64.zip --manifest target/package/laztty.json
+```
+
+専用デスクトップで分割ペインを開き、両方向の途中フレームと停止位置、隣のペインの静止、下端でクリップされた WebView の DOM クリックを照合する。実行・読み込みを確認した `laztty.exe`、`conpty.dll`、`OpenConsole.exe` の SHA-256 を ZIP のエントリと照合する。`target/desktop-verification/` に `result.json`、採取画像、プロセスログを保存する。別の保存先には `--output` で新規ディレクトリを指定できる。
+
+補間の開始フレームと追加入力・逆方向の入力は `cargo test --locked -p laztty --bin laztty wheel_curve` で照合できる。Neovim の代替画面での矢印転送とマウス報告は、Neovim と WezTerm を PATH に置き、`tools/check_wheel_windows.py` の `--binary` に同じ実行ファイルを指定する。[再検証コマンド](#普段の設定での確認)
+
+### 連続入力と反転の比較
+
+同じ画面寸法とセル高で、比較元と変更版を順番に起動する。各版に対して単発、36 ms 間隔の3連続、36 ms 間隔の2連続と反転、15 ms 間隔の3連続と反転をそれぞれ3回実行する。どの操作も履歴の同じ位置から始める。各出力ディレクトリには採取画像、送信時刻、画像ごとの座標と取得時刻が残る。
+
+```powershell
+uv run tools/compare_wheel_motion_windows.py capture path/to/before/laztty.exe target/measurements/wheel-before --policy accumulate
+uv run tools/compare_wheel_motion_windows.py capture path/to/after/laztty.exe target/measurements/wheel-after --policy cancel
+uv run tools/compare_wheel_motion_windows.py compare target/measurements/wheel-before target/measurements/wheel-after target/measurements/wheel-comparison.gif
+```
+
+2026-12-08 の実測は Windows build 26300、セル 9 × 22 px。旧版 `e156b532` と調整後 `58eb18a2` に同じ入力を送った。単発の停止は中央値 118 → 83 ms、36 ms 間隔の3連続では最後の入力から 130 → 111 ms。15 ms 間隔で3目盛り進めて1目盛り戻すと、旧版は3回とも前進したまま停止した。調整後は3回とも折り返し、逆入力から最初に逆方向の変位を採取するまでの中央値は 25 ms。36 ms 間隔の反転では同じ値が旧版 14 ms、調整後 42 ms だった。時刻は `PrintWindow` の取得完了で測り、1回の採取に約 17–33 ms かかった。GPU の表示時刻は測っていない。
+
+途中の 65 ms 試作 `e4662be0` は、66 px のうち最初のフレームで 39 px 進んだ。調整後の配布 ZIP では 0 → 16 → 35 → 53 → 64 → 66 px と動き、単発の往復は約 76 ms で停止した。文字・セル背景・Kitty 画像・WebView の変位が一致し、隣のペインは静止した。端数の ±20 は最初に変化したフレームでそれぞれ 11 px 動いた。名前付きセッションに再接続したウィンドウでも単発は 66 px、3連続は 198 px で停止し、単発で4箇所の行未満の途中位置を採取した。
+
+サンプルログを使った連続操作の録画には `tools/show_wheel_motion_windows.py capture` と `render` を使う。レンダラー間の比較では `render --compare-renderers` を指定する。セル寸法と両ペインの履歴開始位置を照合し、行番号 169 を含む背景帯の位置と色を各ピクセル行で確認する。MP4 は各キャプチャが変化した時刻を 1 ms 単位で保持し、エンコード後の時刻を ffprobe で照合する。ローカルの `target/measurements/wheel-show-adjusted/scroll-demo.mp4` は左が 65 ms の試作、右が調整後の版。
+
+## カーソル移動とペイン分割
+
+Acrylic のカードは、次のコマンドで実ウィンドウの初期表示、左分割、左ペインの下分割を録画できる。各フレームでカードの端と端末の文字を追跡し、入れ子の分割では右ペインの画素が静止することを照合する。出力先には新しいディレクトリを指定する。
+
+```powershell
+uv run tools/check_pane_cards_windows.py target/windows-x64/daily/laztty.exe target/measurements/pane-cards
+```
+
+複数ペインでの背景切替と閉じる動きは `uv run tools/check_pane_close_windows.py target/windows-x64/daily/laztty.exe target/measurements/pane-close` で検証する。クリック先、文字位置、PTY の行列数を切替の前後で照合し、閉じる途中の各フレームで隣接ペインの拡大と右ペインの静止を確認する。
+
+Windows のアニメーション効果を有効にしたデスクトップで、`conpty.dll` と `OpenConsole.exe` を同梱したビルドを指定する。採取先には新しいディレクトリを使う。
+
+```powershell
+uv run tools/check_terminal_motion_windows.py target/windows-x64/terminal-motion-final/laztty.exe target/measurements/terminal-motion-run
+uv run tools/check_terminal_motion_windows.py target/windows-x64/terminal-motion-final/laztty.exe target/measurements/terminal-motion-mirror-run --mirror
+```
+
+テストは専用デスクトップのウィンドウへ `x` を3回入力する。40 ms の移動は 60 Hz で約2〜3フレームなので、各打鍵の通過位置と時刻を記録し、3回すべてで中間位置、少なくとも1回で異なる中間位置を複数確認する。続いて右分割とその右ペインの上下分割を行う。右分割中は、同一フレームのセル背景・Kitty 画像・WebView の右端が一致し、元の字形が静止することを確認する。分割中だけ旧ペインに属する位置へのクリックと、停止後のボタンへのクリックをページ側で照合する。JSON には各フレームの物理座標と時刻、各 ConPTY の最終行列数、実際に読み込んだバイナリのパスと SHA-256 を記録する。
+
+`--mirror` は左分割し、その左ペインを上に分割する。左分割では元のペインの表示原点が動くため、字形・セル背景・Kitty 画像・WebView が同じフレームで同じ距離を移動することと、移動後の DOM ボタンの位置を確認する。
+
+2026-12-08 に 96 DPI、セル 9 × 22 px、ConPTY 1.25.2611.9001 で計測した。変更前の実行ファイル `e1a2e414` では打鍵・右分割・下分割とも中間位置を観測できなかった。変更後の `93a9fd31` では最初の打鍵でカーソルの左端が 54 → 56 → 59 → 63 px と移動し、左右の試行を合わせた6打鍵のすべてで異なる中間位置を2つ観測した。右・左・下・上分割の中間位置はそれぞれ 10・9・9・9 個。左右分割の全38枚で字形と各レイヤーの座標が期待に一致し、右分割中のクリックは DOM 座標 `(243, 88)`、左右の分割後のクリックはボタンの `(28, 12)` に届いた。採取記録は `target/measurements/terminal-motion-final-right/` と `target/measurements/terminal-motion-final-left/`。
+
+最終ビルド `e156b532` でも6打鍵すべてで異なる中間位置を2つ観測した。右・左・下・上分割の中間位置は 7・10・8・10 個で、左右35枚のレイヤー座標、分割中と停止後の DOM クリック、最終 ConPTY サイズがすべて合格した。記録は `target/measurements/terminal-motion-integrated-right/` と `target/measurements/terminal-motion-integrated-left/`。
+
+名前付きセッションでも同じ 9 × 22 px セルで、起動直後の入力と、2 つの子プロセスを保持したまま再接続した後の入力を採取した。実行ファイル `e156b532` で再接続後のカーソルは 54 → 56 → 61 → 63 px。右ペインをさらに上下分割したとき、新しい水平線が既存の垂直線に接する位置を 19 フレームで照合し、ずれは 0 件だった。
 
 ## Ghostty ペインへの APC・Windows ソケット配置
 
@@ -100,7 +155,7 @@ Windows x64 の配布版 `laztty.exe`（`c61297c7`）と `laztty-view.exe`（`f9
 
 ## CLI と入力
 
-### TypeScript 設定
+### 旧 TypeScript 設定の検証記録
 
 配布版 `cf5f98fa` をオプションなしで起動し、個人設定の `laztty.ts` から Ctrl+Shift+T、Ctrl+Q の分割、Alt+h/j/k/l の移動、リサイズモードの割り当てが動くことを専用デスクトップで確認した。相対 import 先のフォントサイズだけを変えた試験では、同じ ConPTY が 80×25 から 65×20 にリサイズされた。不正な構文を保存してもそのサイズを維持し、ファイルを直すと 80×25 に戻った。
 
@@ -235,7 +290,7 @@ uv run --script tools/compare_windows.py --interactive --side-by-side --binary $
 | Lua（TypeScript 移行前） | 実際に生成したウィンドウでシェル、キー割当、Acrylic とコマンドライン上書きを確認。編集中の不正な Lua を経てファイルを置き換えると、同じプロセスで設定が切り替わる |
 | 色 | ANSI 16 色、拡張 240 色、True Color 4 色をデスクトップの RGB と照合。実際の bat の自動配色に加え、Neovim の同梱テーマで Rust の構文に複数の色相を確認 |
 
-各 GUI 検証は Windows のデスクトップセッションで一つずつ実行する。`check_windows.py` は PATH 上の `nu`、`nvim`、`rg`、`git`、`bat`、`fzf` を使う。`check_config_windows.py` は TypeScript 設定で起動し、設定エラーやアトミックなファイル置き換え後の再読み込みを確認する。`check_ime.py` は日本語 IME が利用できる状態でテスト専用ウィンドウを一時的に前面に出し、キー入力で候補を操作する。変換結果は IME の辞書に依存する。
+各 GUI 検証は Windows のデスクトップセッションで一つずつ実行する。`check_windows.py` は PATH 上の `nu`、`nvim`、`rg`、`git`、`bat`、`fzf` を使う。`check_config_windows.py` は Lua 設定で起動し、設定エラーやアトミックなファイル置き換え後の再読み込みを確認する。`check_ime.py` は日本語 IME が利用できる状態でテスト専用ウィンドウを一時的に前面に出し、キー入力で候補を操作する。変換結果は IME の辞書に依存する。
 
 ```powershell
 cargo build --locked --release
@@ -257,6 +312,33 @@ Windows 11 x64 build 26300 の専用 Win32 デスクトップで、SHA-256 が `
 uv run --script tools/build_windows.py
 uv run --script tools/check_kitty_keyboard_windows.py
 ```
+
+## セッションの mux と終了処理
+
+Windows 11 x64 build 26300 で、同梱の ConPTY 1.25.261109001 を使う PR 1 のリリースビルドを検証した。一時プロファイルのキー割り当てから通常のペイン・タブ操作を実行し、分割後の寸法、ペインとタブの明示終了、非表示タブからの自然終了、フォーカスと残った子の PID、最後の HWND と同梱 OpenConsole の消滅を確認した。7 項目を 10 回すべて通過した。非表示タブの 2 つの子を同じ合図で終了させたとき、終了直前のマーカーの時刻差は 0.012〜4.560 ms だった。表示中のペインはフォーカスを維持し、タブ行が消えると 101 列 × 14 行から 101 列 × 15 行に広がった。
+
+変更前の配布ビルドでは、同じ操作で終了した 2 つの子の終了コードは 0 だった。画面に `terminal closed` が出て、GUI と表示中の 2 つの子は終了コード 1 で終了した。修正後は ConPTY のハンドルが閉じてからパーサーが残りの出力を処理し終えるまで、そのペインのグリッドを維持する。回帰テストはこの間のリサイズで行列数が変わらず、端末が終了済みにならないことを検証する。[PTY 終了時のリサイズの回帰テスト](../crates/terminal-core/src/tests/resize.rs) ・ [変更前の Windows CI 成果物](https://github.com/cotrin8672/laztty/actions/runs/47830183706)
+
+### 連続出力中の入力遅延
+
+Ryzen 7 5700X、同一の 1920×1080 px クライアント領域、同梱のフォント設定と同じ Nushell 0.114.1 を使った。変更前（`41b6c9d`）と PR 1 候補（`c92f706`）を同じ Rust 1.98.1 と Zig 0.17.1 でリリースビルドし、ペアごとに起動順を反転して各 20 回測った。計測準備のシェルコマンドは `WM_CHAR` で入力し、計測対象の X キーと `Ctrl+C` は `SendInput` で送った。全 40 試行で出力が進み続け、`Ctrl+C` の後に同じ Nushell で次のコマンドを実行できた。p95 は各版の 20 件を昇順に並べた 19 番目の値。[連続出力と画面の計測コード](../tools/check_output_windows.py)
+
+| ビルド | 計測区間 | 最小 ms | p50 ms | p95 ms | 最大 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 変更前 | キー → 子の読み取り | 1.60 | 1.81 | 2.78 | 3.18 |
+| PR 1 候補 | キー → 子の読み取り | 1.54 | 1.79 | 2.78 | 3.35 |
+| 変更前 | キー → デスクトップ表示 | 13.90 | 16.90 | 17.78 | 18.64 |
+| PR 1 候補 | キー → デスクトップ表示 | 15.89 | 17.13 | 17.78 | 20.44 |
+
+Windows CI の変更前配布ビルド（`df59f63`）も同じ機材で 5 回測った。キーから子の読み取りまでの中央値は 1.63 ms（1.48〜2.45 ms）、画面表示までの中央値は 16.81 ms（12.76〜17.75 ms）だった。
+
+| 検証したファイル | SHA-256 |
+| --- | --- |
+| 変更前の比較用 `laztty.exe` | `0c251d5c12c9b9a984753039a7ed1ef4c48d3b623f95120bc7dd981b8d5d7ba7` |
+| PR 1 候補の `laztty.exe` | `3c0d75715bea27112918d971e6230915754cbb877ac075194f39e5672a577c8f` |
+| Windows CI の変更前配布版 `laztty.exe` | `11f1bba509394b130a42a7dc252bfd24983091c5019fca26888a11bfc9c29a4b` |
+| 同梱の `conpty.dll` | `e971856f89748dc3b458125e9afdd79b5e9574a7c937676116d3cbbd3b71f492` |
+| 同梱の `OpenConsole.exe` | `b17e48b07ef153b420f0a6e178bacd31fb4c3390e21ae746586213fc0719a775` |
 
 ## 背景の透過と Acrylic
 
@@ -348,6 +430,16 @@ uv run --script tools/check_output_windows.py --compare --rounds 5 --binary $bin
 ```powershell
 uv run --script tools/bench_windows.py --interactive --rounds 5 --hosts laztty wezterm laztty-acrylic wezterm-acrylic --json target/measurements/hosts.json
 ```
+
+## コピーモードのカーソルとスクロール
+
+配布フォルダーの実行ファイルに対して次を実行する。専用デスクトップ上の端末で、各フレームのカーソル・行マーカー・選択を物理 px で記録する。
+
+```powershell
+uv run tools/check_copy_motion_windows.py target/windows-x64/daily/laztty.exe --output target/copy-motion
+```
+
+上下キーで画面内を移動するときは文字の位置を保ち、表示端を越えたときは端のカーソルを保ったまま文字と選択を移す。ホイール 1 目盛りは両方向ともカーソルと行マーカーが同じフレームでちょうど 3 行移動する。結果と途中フレームは出力先に保存する。比較元には `--baseline` を指定できる。[実画面テスト](../tools/check_copy_motion_windows.py)
 
 ## 継続検証の優先順位
 
