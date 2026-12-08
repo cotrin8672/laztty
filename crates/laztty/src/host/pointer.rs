@@ -1,13 +1,16 @@
-use super::multiplexer::{PaneId, PanePlacement, PaneRect};
 use super::wheel::is_notched;
-use super::{Host, is_window_drag_chord, open_web_link};
-use crate::config::Direction;
+use super::{Host, is_window_drag_chord, open_web_link, status_line_contains};
 use anyhow::{Context, Result};
 use laztty_core::{Key, Modes, Modifiers, MouseButton, MouseEvent, MousePixels, SelectionKind};
 use laztty_render::GridPlacement;
+use laztty_session::Direction;
+use laztty_session::{PaneId, PanePlacement, PaneRect};
 use windows_sys::Win32::Foundation::POINT;
-use winit::event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, WindowEvent};
 use winit::window::CursorIcon;
+use winit::{
+    dpi::PhysicalPosition,
+    event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, WindowEvent},
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum PointerInput {
@@ -20,6 +23,38 @@ pub(super) enum PointerInput {
 pub(super) struct SplitDrag {
     pane: PaneId,
     direction: Direction,
+}
+
+pub(crate) fn client_point(position: PhysicalPosition<f64>) -> POINT {
+    POINT {
+        x: position.x.floor() as i32,
+        y: position.y.floor() as i32,
+    }
+}
+
+pub(crate) fn terminal_button(button: WinitButton) -> Option<MouseButton> {
+    Some(match button {
+        WinitButton::Left => MouseButton::Left,
+        WinitButton::Middle => MouseButton::Middle,
+        WinitButton::Right => MouseButton::Right,
+        _ => return None,
+    })
+}
+
+pub(crate) fn mouse_pixels(
+    (x, y): (i64, i64),
+    (cell_width, cell_height): (u32, u32),
+) -> MousePixels {
+    MousePixels {
+        x: x.max(0) as u32,
+        y: y.max(0) as u32,
+        cell_width,
+        cell_height,
+    }
+}
+
+pub(crate) fn footer_column(point: POINT, client: (u32, u32), (cw, ch): (u32, u32)) -> Option<u16> {
+    status_line_contains(point, client, ch).then(|| (point.x as u32 / cw) as u16)
 }
 
 impl Host {
@@ -46,10 +81,7 @@ impl Host {
                 return Ok(());
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.pointer_position = Some(POINT {
-                    x: position.x.floor() as i32,
-                    y: position.y.floor() as i32,
-                });
+                self.pointer_position = Some(client_point(position));
                 self.pointer_inside = true;
                 PointerInput::Move
             }
@@ -57,11 +89,8 @@ impl Host {
                 if state == ElementState::Pressed {
                     self.wheel_animation = None;
                 }
-                let button = match button {
-                    WinitButton::Left => MouseButton::Left,
-                    WinitButton::Middle => MouseButton::Middle,
-                    WinitButton::Right => MouseButton::Right,
-                    _ => return Ok(()),
+                let Some(button) = terminal_button(button) else {
+                    return Ok(());
                 };
                 if state == ElementState::Pressed
                     && button == MouseButton::Left
@@ -105,11 +134,8 @@ impl Host {
                     return Ok(());
                 }
                 self.wheel_animation = None;
-                let ticks = wheel_ticks(
-                    &mut self.wheel_remainder,
-                    delta,
-                    self.renderer.cell_size().1,
-                );
+                let rows = wheel_rows(delta, self.renderer.cell_size().1, false);
+                let ticks = wheel_ticks(&mut self.wheel_remainder, rows);
                 if ticks == 0 {
                     return Ok(());
                 }
@@ -184,19 +210,13 @@ impl Host {
                 || (self.search.is_none()
                     && !self.copy_mode
                     && self.command_palette.is_none()
-                    && !self.composing))
+                    && !self.keyboard.composing))
     }
 
     fn mouse_position(&self, point: POINT, pane: PaneRect) -> (u16, MousePixels) {
-        let (cell_width, cell_height) = self.renderer.cell_size();
-        let (x, y) = self.pane_grid(pane).local_pixel((point.x, point.y));
-        let pixels = MousePixels {
-            x: x.max(0) as u32,
-            y: y.max(0) as u32,
-            cell_width,
-            cell_height,
-        };
-        let row = (pixels.y / cell_height).min(u32::from(pane.h.saturating_sub(1)));
+        let point = self.pane_grid(pane).local_pixel((point.x, point.y));
+        let pixels = mouse_pixels(point, self.renderer.cell_size());
+        let row = (pixels.y / pixels.cell_height).min(u32::from(pane.h.saturating_sub(1)));
         (row as u16, pixels)
     }
 
@@ -229,7 +249,7 @@ impl Host {
             return false;
         }
 
-        let rows = history_wheel_rows(delta, self.renderer.cell_size().1);
+        let rows = wheel_rows(delta, self.renderer.cell_size().1, true);
         self.wheel_remainder = 0.;
         if rows == 0. {
             return true;
@@ -254,15 +274,11 @@ impl Host {
     }
 
     fn footer_tab_at(&self, point: POINT) -> Option<usize> {
-        let (cw, ch) = self.renderer.cell_size();
-        if !self.status_line_visible()
-            || point.y < self.size.1.saturating_sub(ch) as i32
-            || point.y >= self.size.1 as i32
-            || point.x < 0
-        {
+        if !self.status_line_visible() {
             return None;
         }
-        self.status_line.tab_at((point.x as u32 / cw) as u16)
+        let col = footer_column(point, (self.size.0, self.size.1), self.renderer.cell_size())?;
+        self.status_line.tab_at(col)
     }
 
     fn split_at_pointer(&self, point: POINT) -> Option<SplitDrag> {
@@ -279,7 +295,7 @@ impl Host {
                 && col >= pane.rect.x
                 && u32::from(col) < pane.rect.right()
             {
-                Direction::Down
+                Direction::Below
             } else {
                 return None;
             };
@@ -327,37 +343,42 @@ impl Host {
         Ok(())
     }
 
-    fn inactive_wheel(&mut self, pane: PanePlacement, point: POINT, ticks: i32) -> Result<()> {
+    fn terminal_wheel(
+        &mut self,
+        pane: PaneId,
+        point: POINT,
+        (col, row, pixels): (u16, u16, MousePixels),
+        ticks: i32,
+    ) -> Result<()> {
         let mods = self.modifiers;
-        if mods.ctrl && !mods.alt && !mods.shift {
-            return self.zoom_by(Some(ticks));
-        }
-        let Some((_, (col, _))) = self.pane_at_pointer(point) else {
+        let Some(session) = self.session.session(pane) else {
             return Ok(());
         };
-        let (row, mouse_pixels) = self.mouse_position(point, pane.rect);
-        let Some(session) = self.session.session(pane.id) else {
-            return Ok(());
-        };
-        let modes = session.modes();
-        if !mods.shift && modes.mouse_reporting {
-            let event = if ticks > 0 {
-                MouseEvent::WheelUp
-            } else {
-                MouseEvent::WheelDown
-            };
-            for _ in 0..ticks.unsigned_abs() {
-                session.mouse_at(event, col, row, mods, mouse_pixels)?;
+        match wheel_mode(session.modes(), mods, self.dragging) {
+            WheelMode::Zoom => return self.zoom_by(Some(ticks)),
+            WheelMode::Mouse => {
+                let event = wheel_event(ticks);
+                for _ in 0..ticks.unsigned_abs() {
+                    session.mouse_at(event, col, row, mods, pixels)?;
+                }
             }
-        } else if !mods.shift && modes.alternate_screen && modes.alternate_scroll {
-            let key = if ticks > 0 { Key::Up } else { Key::Down };
-            for _ in 0..ticks.unsigned_abs() * 3 {
-                session.key(key, Modifiers::default())?;
+            WheelMode::Alternate => {
+                let key = wheel_key(ticks);
+                for _ in 0..ticks.unsigned_abs() * 3 {
+                    session.key(key, Modifiers::default())?;
+                }
             }
-        } else {
-            session.scroll(ticks * 3);
+            WheelMode::History => {
+                session.scroll(ticks * 3);
+                if self.dragging {
+                    self.drag_point = point;
+                    self.extend_drag();
+                }
+            }
         }
-        self.invalidate();
+        if pane != self.session.active_id() {
+            self.invalidate();
+        }
         Ok(())
     }
 
@@ -432,7 +453,8 @@ impl Host {
                     && pane.id != self.session.active_id()
                 {
                     if let PointerInput::Wheel(ticks) = input {
-                        self.inactive_wheel(pane, pt, ticks)?;
+                        let (row, pixels) = self.mouse_position(pt, pane.rect);
+                        self.terminal_wheel(pane.id, pt, (local.0, row, pixels), ticks)?;
                     }
                     return Ok(());
                 } else if matches!(input, PointerInput::Move) && pane.id != self.session.active_id()
@@ -524,38 +546,18 @@ impl Host {
             }
             return Ok(());
         }
-        let mods = self.modifiers;
-        let modes = self.session.modes();
-        let forward = !mods.shift && !self.dragging;
-        let report = forward && modes.mouse_reporting;
         if let PointerInput::Wheel(ticks) = input {
             self.pressed_link = None;
-            if forward && !mods.alt && mods.ctrl {
-                self.zoom_by(Some(ticks))?;
-            } else if report {
-                let event = if ticks > 0 {
-                    MouseEvent::WheelUp
-                } else {
-                    MouseEvent::WheelDown
-                };
-                for _ in 0..ticks.unsigned_abs() {
-                    self.session
-                        .mouse_at(event, col, mouse_row, mods, mouse_pixels)?;
-                }
-            } else if forward && modes.alternate_screen && modes.alternate_scroll {
-                let key = if ticks > 0 { Key::Up } else { Key::Down };
-                for _ in 0..ticks.unsigned_abs() * 3 {
-                    self.session.key(key, Modifiers::default())?;
-                }
-            } else {
-                self.session.scroll(ticks * 3);
-                if self.dragging {
-                    self.drag_point = pt;
-                    self.extend_drag();
-                }
-            }
-            return Ok(());
+            return self.terminal_wheel(
+                self.session.active_id(),
+                pt,
+                (col, mouse_row, mouse_pixels),
+                ticks,
+            );
         }
+        let mods = self.modifiers;
+        let modes = self.session.modes();
+        let report = !mods.shift && !self.dragging && modes.mouse_reporting;
         match input {
             PointerInput::Button(
                 ElementState::Pressed,
@@ -670,23 +672,55 @@ pub(super) fn shifted_row(y: i64, cell_height: u32, displacement: u32) -> i32 {
     (y - i64::from(displacement)).div_euclid(i64::from(cell_height)) as i32
 }
 
-fn history_wheel_rows(delta: MouseScrollDelta, cell_height: u32) -> f64 {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WheelMode {
+    Zoom,
+    Mouse,
+    Alternate,
+    History,
+}
+
+pub(crate) fn wheel_mode(modes: Modes, mods: Modifiers, dragging: bool) -> WheelMode {
+    if mods.shift || dragging {
+        WheelMode::History
+    } else if mods.ctrl && !mods.alt {
+        WheelMode::Zoom
+    } else if modes.mouse_reporting {
+        WheelMode::Mouse
+    } else if modes.alternate_screen && modes.alternate_scroll {
+        WheelMode::Alternate
+    } else {
+        WheelMode::History
+    }
+}
+
+pub(crate) fn wheel_event(ticks: i32) -> MouseEvent {
+    if ticks > 0 {
+        MouseEvent::WheelUp
+    } else {
+        MouseEvent::WheelDown
+    }
+}
+
+pub(crate) fn wheel_key(ticks: i32) -> Key {
+    if ticks > 0 { Key::Up } else { Key::Down }
+}
+
+pub(crate) fn wheel_rows(delta: MouseScrollDelta, cell_height: u32, history: bool) -> f64 {
     match delta {
-        MouseScrollDelta::LineDelta(_, notches) => f64::from(notches) * 3.,
+        MouseScrollDelta::LineDelta(_, notches) => {
+            f64::from(notches) * if history { 3. } else { 1. }
+        }
         MouseScrollDelta::PixelDelta(pixels) => pixels.y / f64::from(cell_height.max(1)),
     }
 }
 
 pub(super) fn history_wheel_allowed(modes: Modes, mods: Modifiers, dragging: bool) -> bool {
-    let forward = !mods.shift && !dragging;
-    !modes.alternate_screen && !(forward && (modes.mouse_reporting || (mods.ctrl && !mods.alt)))
+    !modes.alternate_screen && wheel_mode(modes, mods, dragging) == WheelMode::History
 }
 
-fn wheel_ticks(remainder: &mut f64, delta: MouseScrollDelta, cell_height: u32) -> i32 {
-    *remainder += match delta {
-        MouseScrollDelta::LineDelta(_, lines) => f64::from(lines),
-        MouseScrollDelta::PixelDelta(pixels) => pixels.y / f64::from(cell_height.max(1)),
-    };
+pub(crate) fn wheel_ticks(remainder: &mut f64, rows: f64) -> i32 {
+    *remainder += rows;
     // LineDelta uses f32, and pixel-to-cell division also introduces rounding.
     // Snap complete lines at that precision while retaining fractional steps.
     let nearest = remainder.round();
@@ -703,23 +737,22 @@ fn wheel_ticks(remainder: &mut f64, delta: MouseScrollDelta, cell_height: u32) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winit::dpi::PhysicalPosition;
 
     #[test]
     fn history_wheel_maps_physical_pixels_and_partial_notches() {
         let pixels = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., 7.));
-        let fraction = history_wheel_rows(pixels, 20);
+        let fraction = wheel_rows(pixels, 20, true);
         assert_eq!(fraction_pixels(fraction, 20), 7);
         assert_eq!(shifted_row(0, 20, 7), -1);
         assert_eq!(shifted_row(6, 20, 7), -1);
         assert_eq!(shifted_row(7, 20, 7), 0);
         assert_eq!(shifted_row(27, 20, 7), 1);
         assert_eq!(
-            history_wheel_rows(MouseScrollDelta::LineDelta(0., 1.), 20),
+            wheel_rows(MouseScrollDelta::LineDelta(0., 1.), 20, true),
             3.
         );
         assert_eq!(
-            history_wheel_rows(MouseScrollDelta::LineDelta(0., -0.25), 20),
+            wheel_rows(MouseScrollDelta::LineDelta(0., -0.25), 20, true),
             -0.75
         );
     }
@@ -727,35 +760,22 @@ mod tests {
     #[test]
     fn fractional_lines_and_physical_pixels_keep_their_remainder() {
         let mut remainder = 0.;
-        assert_eq!(
-            wheel_ticks(&mut remainder, MouseScrollDelta::LineDelta(0., 0.5), 20),
-            0
-        );
-        assert_eq!(
-            wheel_ticks(&mut remainder, MouseScrollDelta::LineDelta(0., 0.5), 20),
-            1
-        );
-        assert_eq!(
-            wheel_ticks(
-                &mut remainder,
-                MouseScrollDelta::LineDelta(0., 19. / 120.),
-                20
-            ),
-            0
-        );
-        assert_eq!(
-            wheel_ticks(
-                &mut remainder,
-                MouseScrollDelta::LineDelta(0., 101. / 120.),
-                20
-            ),
-            1
-        );
-        let pixel = |y| MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., y));
-        assert_eq!(wheel_ticks(&mut remainder, pixel(-7.), 20), 0);
-        assert_eq!(wheel_ticks(&mut remainder, pixel(-14.), 20), -1);
+        let lines = |y| wheel_rows(MouseScrollDelta::LineDelta(0., y), 20, false);
+        assert_eq!(wheel_ticks(&mut remainder, lines(0.5)), 0);
+        assert_eq!(wheel_ticks(&mut remainder, lines(0.5)), 1);
+        assert_eq!(wheel_ticks(&mut remainder, lines(19. / 120.)), 0);
+        assert_eq!(wheel_ticks(&mut remainder, lines(101. / 120.)), 1);
+        let pixel = |y| {
+            wheel_rows(
+                MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., y)),
+                20,
+                false,
+            )
+        };
+        assert_eq!(wheel_ticks(&mut remainder, pixel(-7.)), 0);
+        assert_eq!(wheel_ticks(&mut remainder, pixel(-14.)), -1);
         assert!((remainder + 0.05).abs() < 1e-12);
-        assert_eq!(wheel_ticks(&mut remainder, pixel(-19.), 20), -1);
+        assert_eq!(wheel_ticks(&mut remainder, pixel(-19.)), -1);
         assert!(remainder.abs() < 1e-12);
     }
 }

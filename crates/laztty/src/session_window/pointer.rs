@@ -1,0 +1,217 @@
+use super::AttachedWindow;
+use crate::{
+    host::pointer::{
+        WheelMode, client_point, footer_column, mouse_pixels, terminal_button, wheel_event,
+        wheel_key, wheel_mode, wheel_rows, wheel_ticks,
+    },
+    session_wire::{Command, Input},
+};
+use anyhow::Result;
+use laztty_core::{Modes, Modifiers, MouseButton, MouseEvent, MousePixels};
+use windows_sys::Win32::Foundation::POINT;
+use winit::{
+    dpi::PhysicalPosition,
+    event::{ElementState, MouseButton as WindowMouseButton, MouseScrollDelta},
+};
+
+#[derive(Default)]
+pub(super) struct Pointer {
+    position: Option<POINT>,
+    press: Option<(MouseButton, Hit)>,
+    wheel: Option<(u64, WheelMode, f64)>,
+}
+
+#[derive(Clone, Copy)]
+struct Hit {
+    pane: u64,
+    col: u16,
+    row: u16,
+    pixels: MousePixels,
+    modes: Modes,
+}
+
+impl AttachedWindow {
+    pub(super) fn move_pointer(&mut self, position: PhysicalPosition<f64>) {
+        self.pointer.position = Some(client_point(position));
+        let mods = self.keys.mods;
+        if let Some((button, last)) = self.pointer.press {
+            if let Some(hit) = self.hit(Some(last.pane)) {
+                self.pointer.press = Some((button, hit));
+                self.report_mouse(hit, MouseEvent::Move(Some(button)), mods);
+            }
+        } else if !mods.shift
+            && let Some(hit) = self.hit(None)
+            && hit.modes.mouse_reporting
+        {
+            self.report_mouse(hit, MouseEvent::Move(None), mods);
+        }
+    }
+
+    pub(super) fn leave_pointer(&mut self) {
+        self.pointer.position = None;
+    }
+
+    pub(super) fn release_pointer(&mut self) {
+        if let Some((button, last)) = self.pointer.press.take() {
+            self.report_mouse(last, MouseEvent::Release(button), Modifiers::default());
+        }
+        self.pointer.wheel = None;
+    }
+
+    pub(super) fn mouse_button(&mut self, state: ElementState, button: WindowMouseButton) {
+        let Some(button) = terminal_button(button) else {
+            return;
+        };
+        let mods = self.keys.mods;
+        if state == ElementState::Released {
+            if let Some((held, last)) = self.pointer.press.filter(|(held, _)| *held == button) {
+                self.pointer.press = None;
+                let hit = self.hit(Some(last.pane)).unwrap_or(last);
+                self.report_mouse(hit, MouseEvent::Release(held), mods);
+            }
+            return;
+        }
+        if button == MouseButton::Left
+            && let Some(tab) = self.tab_at_pointer()
+        {
+            self.send(Command::FocusTab(tab));
+            return;
+        }
+        let Some(hit) = self.hit(None) else {
+            return;
+        };
+        if self.active_pane() != Some(hit.pane) {
+            self.send(Command::FocusPane(hit.pane));
+        }
+        if mods.shift
+            || !hit.modes.mouse_reporting
+            || (!self.options.report_unmodified_auxiliary_buttons
+                && button != MouseButton::Left
+                && !mods.ctrl
+                && !mods.alt)
+        {
+            return;
+        }
+        if let Some((held, last)) = self.pointer.press.replace((button, hit)) {
+            self.report_mouse(last, MouseEvent::Release(held), mods);
+        }
+        self.report_mouse(hit, MouseEvent::Press(button), mods);
+    }
+
+    pub(super) fn mouse_wheel(&mut self, delta: MouseScrollDelta) -> Result<()> {
+        let Some(hit) = self.hit(None) else {
+            return Ok(());
+        };
+        let mods = self.keys.mods;
+        let mode = wheel_mode(hit.modes, mods, false);
+        let rows = wheel_rows(delta, hit.pixels.cell_height, mode == WheelMode::History);
+        let mut remainder = self
+            .pointer
+            .wheel
+            .filter(|(pane, previous, _)| *pane == hit.pane && *previous == mode)
+            .map_or(0., |(_, _, fraction)| fraction);
+        let steps = wheel_ticks(&mut remainder, rows);
+        self.pointer.wheel = Some((hit.pane, mode, remainder));
+        if steps == 0 {
+            return Ok(());
+        }
+        match mode {
+            WheelMode::Zoom => self.zoom_by(Some(steps))?,
+            WheelMode::History => self.input_at(hit.pane, Input::Scroll(steps)),
+            WheelMode::Mouse => {
+                let event = wheel_event(steps);
+                for _ in 0..steps.unsigned_abs().min(32) {
+                    self.report_mouse(hit, event, mods);
+                }
+            }
+            WheelMode::Alternate => {
+                let key = wheel_key(steps);
+                for _ in 0..(steps.unsigned_abs().min(32) * 3) {
+                    self.input_at(hit.pane, Input::Key(key, Modifiers::default()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn report_mouse(&mut self, hit: Hit, event: MouseEvent, mods: Modifiers) {
+        self.input_at(
+            hit.pane,
+            Input::Mouse {
+                event,
+                col: hit.col,
+                row: hit.row,
+                mods,
+                pixels: hit.pixels,
+            },
+        );
+    }
+
+    fn hit(&self, held_pane: Option<u64>) -> Option<Hit> {
+        if !self.layout_displayed() {
+            return None;
+        }
+        let scene = self.scene.as_ref()?;
+        let POINT { x, y } = self.pointer.position?;
+        let cell = self.renderer.cell_size();
+        let body = self.body_grid();
+        let point = (x, y);
+        if held_pane.is_none()
+            && (point.0 < 0
+                || point.1 < 0
+                || point.0 as u32 >= body.viewport.0
+                || point.1 as u32 >= body.viewport.1)
+        {
+            return None;
+        }
+        scene
+            .panes
+            .iter()
+            .filter(|pane| held_pane.is_none_or(|id| id == pane.placement.id))
+            .find_map(|pane| {
+                let rect = pane.placement.rect;
+                let grid = body.at_cell((rect.x, rect.y), cell);
+                let (x, y) = grid.local_pixel(point);
+                let w = i64::from(cell.0) * i64::from(rect.w.min(pane.frame.cols));
+                let h = i64::from(cell.1) * i64::from(rect.h.min(pane.frame.rows));
+                if w == 0
+                    || h == 0
+                    || (held_pane.is_none() && !(x >= 0 && x < w && y >= 0 && y < h))
+                {
+                    return None;
+                }
+                let pixels = mouse_pixels((x.min(w - 1), y.min(h - 1)), cell);
+                Some(Hit {
+                    pane: pane.placement.id,
+                    col: (pixels.x / cell.0) as u16,
+                    row: (pixels.y / cell.1) as u16,
+                    pixels,
+                    modes: pane.frame.modes,
+                })
+            })
+    }
+
+    fn tab_at_pointer(&self) -> Option<usize> {
+        if !self.layout_displayed() {
+            return None;
+        }
+        let col = self.footer_column(self.pointer.position?, (self.size.0, self.size.1))?;
+        self.status.tab_at(col)
+    }
+
+    pub(crate) fn status_caption_hit(&self, point: POINT, client: (u32, u32)) -> bool {
+        self.window.fullscreen().is_none()
+            && self.pointer.press.is_none()
+            && self
+                .footer_column(point, client)
+                .is_some_and(|col| self.status.tab_at(col).is_none())
+    }
+
+    fn footer_column(&self, point: POINT, client: (u32, u32)) -> Option<u16> {
+        if self.renderer.reserved_height() > self.renderer.content_top() {
+            footer_column(point, client, self.renderer.cell_size())
+        } else {
+            None
+        }
+    }
+}

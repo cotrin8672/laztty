@@ -1,0 +1,10 @@
+[package]
+name = "laztty-session"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+kukaku = "=0.1.55"
+laztty-core = { path = "../terminal-core" }

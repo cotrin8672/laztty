@@ -1,0 +1,271 @@
+use crate::session_frame::WireFrame;
+use anyhow::{Result, ensure};
+use laztty_core::{
+    ColorOutput, CursorShape, Key, KeyAction, KeyModifiers, Modifiers, MouseEvent, MousePixels,
+    PhysicalKeyEvent, Rgb,
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::io::{self, Read, Write};
+
+pub const VERSION: u32 = 1;
+const LIMIT: usize = 64 << 20;
+
+#[derive(Serialize, Deserialize)]
+pub struct Launch {
+    pub argv: Vec<String>,
+    pub default_command: Vec<String>,
+    pub cwd: String,
+    pub env: Vec<(String, String)>,
+    pub grid: (u16, u16),
+    pub cell_px: (u32, u32),
+    pub color: ColorOutput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<LaunchStyle>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct LaunchStyle {
+    pub foreground: Option<Rgb>,
+    pub background: Option<Rgb>,
+    pub ansi: [Option<Rgb>; 16],
+    pub cursor: CursorShape,
+    pub cursor_blinking: bool,
+    pub cursor_foreground: Option<Rgb>,
+    pub cursor_background: Option<Rgb>,
+    pub cursor_border: Option<Rgb>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Request {
+    Hello {
+        version: u32,
+        build: String,
+    },
+    List,
+    Create {
+        name: String,
+        launch: Launch,
+    },
+    Attach {
+        name: String,
+    },
+    Close {
+        name: String,
+    },
+    Poll {
+        after: Option<u64>,
+    },
+    Command {
+        layout: Option<u64>,
+        command: Command,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Reply {
+    Hello {
+        version: u32,
+        server_pid: u32,
+        build: String,
+        instance: String,
+    },
+    Sessions(Vec<String>),
+    Ok,
+    Snapshot(Snapshot),
+    Unchanged,
+    Ended,
+    Error(String),
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Snapshot {
+    pub revision: u64,
+    pub layout_revision: u64,
+    pub grid: (u16, u16),
+    pub active: u64,
+    pub tab: usize,
+    pub tabs: usize,
+    pub labels: Vec<TabSummary>,
+    pub panes: Vec<PaneFrame>,
+}
+#[derive(Serialize, Deserialize)]
+pub struct TabSummary {
+    pub directory: String,
+    pub program: String,
+    pub program_status: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PaneFrame {
+    pub id: u64,
+    /// Column, row, width and height in the common terminal grid.
+    pub rect: [u16; 4],
+    pub frame: WireFrame,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Command {
+    Resize {
+        grid: (u16, u16),
+        cell_px: (u32, u32),
+    },
+    Input {
+        pane: u64,
+        input: Input,
+    },
+    FocusPane(u64),
+    FocusDirection(Direction),
+    FocusTab(usize),
+    RelativeTab(i32),
+    NewTab,
+    Split(Direction),
+    Open {
+        split: Option<Direction>,
+        argv: Vec<String>,
+        cwd: Option<String>,
+    },
+    Adjust {
+        direction: Direction,
+        cells: i32,
+    },
+    ClosePane(u64),
+    CloseTab {
+        pane: u64,
+    },
+    TakeSize,
+}
+
+impl Command {
+    pub fn needs_layout(&self) -> bool {
+        matches!(
+            self,
+            Self::Input {
+                input: Input::Mouse { .. },
+                ..
+            } | Self::NewTab
+                | Self::Split(_)
+                | Self::Open { .. }
+                | Self::Adjust { .. }
+                | Self::FocusTab(_)
+                | Self::RelativeTab(_)
+                | Self::FocusDirection(_)
+                | Self::CloseTab { .. }
+                | Self::ClosePane(_)
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Input {
+    Text(String),
+    CommitCharacters(String),
+    ImeCommit(String),
+    Paste(String),
+    Key(Key, Modifiers),
+    Physical {
+        event: Physical,
+        legacy: Option<Key>,
+        mods: Modifiers,
+    },
+    Mouse {
+        event: MouseEvent,
+        col: u16,
+        row: u16,
+        mods: Modifiers,
+        pixels: MousePixels,
+    },
+    Focus(bool),
+    Scroll(i32),
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Physical {
+    pub key: laztty_core::PhysicalKey::Type,
+    pub action: KeyAction,
+    pub modifiers: KeyModifiers,
+    pub consumed_modifiers: KeyModifiers,
+    pub unshifted: Option<char>,
+    pub text: Option<String>,
+    pub composing: bool,
+}
+impl Physical {
+    pub fn event(&self) -> PhysicalKeyEvent<'_> {
+        PhysicalKeyEvent {
+            key: self.key,
+            action: self.action,
+            modifiers: self.modifiers,
+            consumed_modifiers: self.consumed_modifiers,
+            unshifted: self.unshifted,
+            text: self.text.as_deref(),
+            composing: self.composing,
+        }
+    }
+}
+
+pub fn read<T: DeserializeOwned>(reader: &mut impl Read) -> Result<T> {
+    let mut header = [0; 4];
+    reader.read_exact(&mut header)?;
+    let size = u32::from_le_bytes(header) as usize;
+    ensure!(
+        (1..=LIMIT).contains(&size),
+        "invalid session message length"
+    );
+    let mut body = vec![0; size];
+    reader.read_exact(&mut body)?;
+    Ok(serde_json::from_slice(&body)?)
+}
+
+pub fn write<T: Serialize>(writer: &mut impl Write, message: &T) -> Result<()> {
+    let mut body = LimitedBody(Vec::new());
+    serde_json::to_writer(&mut body, message)?;
+    let LimitedBody(body) = body;
+    writer.write_all(&(body.len() as u32).to_le_bytes())?;
+    writer.write_all(&body)?;
+    writer.flush()?;
+    Ok(())
+}
+
+struct LimitedBody(Vec<u8>);
+
+impl Write for LimitedBody {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > LIMIT - self.0.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "session message exceeds size limit",
+            ));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reads_messages_individually_and_rejects_invalid_lengths() {
+        let mut data = Vec::new();
+        write(&mut data, &Request::List).unwrap();
+        write(&mut data, &Request::Attach { name: "β".into() }).unwrap();
+        let mut remaining = data.as_slice();
+        assert!(matches!(read(&mut remaining).unwrap(), Request::List));
+        assert!(matches!(read(&mut remaining).unwrap(),Request::Attach{name} if name=="β"));
+        assert!(remaining.is_empty());
+        for size in [0, LIMIT as u32 + 1, u32::MAX] {
+            assert!(read::<Request>(&mut size.to_le_bytes().as_slice()).is_err());
+        }
+        assert!(read::<Request>(&mut data[..6].as_ref()).is_err());
+    }
+}

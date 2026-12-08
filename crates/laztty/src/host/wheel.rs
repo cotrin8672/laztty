@@ -1,4 +1,5 @@
-use super::{Host, multiplexer::PaneId, pointer::history_wheel_allowed};
+use super::{Host, pointer::history_wheel_allowed};
+use laztty_session::PaneId;
 use std::time::{Duration, Instant};
 use winit::event::MouseScrollDelta;
 

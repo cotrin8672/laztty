@@ -243,6 +243,17 @@ pub enum Direction {
     Down,
 }
 
+impl From<Direction> for laztty_session::Direction {
+    fn from(direction: Direction) -> Self {
+        match direction {
+            Direction::Left => Self::Left,
+            Direction::Right => Self::Right,
+            Direction::Up => Self::Above,
+            Direction::Down => Self::Below,
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct KeyTableActivation {

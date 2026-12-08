@@ -11,6 +11,8 @@ mod input;
 #[cfg(windows)]
 mod interrupt;
 mod kitty_drop;
+#[cfg(windows)]
+mod launcher;
 mod links;
 mod program_status;
 mod search;
@@ -210,12 +212,17 @@ pub struct TerminalHooks<F> {
     pub clipboard: Option<Arc<dyn ClipboardBackend>>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ColorOutput {
     #[default]
     Auto,
     Always,
     Never,
+}
+
+enum ChildEnvironment<'a> {
+    Overrides(&'a [(&'a str, Option<&'a str>)]),
+    Launcher(&'a [(String, String)]),
 }
 
 impl TerminalSession {
@@ -327,6 +334,48 @@ impl TerminalSession {
         env: &[(&str, Option<&str>)],
         hooks: TerminalHooks<impl Fn(TerminalEvent) + Send + Sync + 'static>,
     ) -> Result<Self> {
+        Self::spawn_child(
+            argv,
+            grid,
+            cell_size,
+            color_output,
+            cwd,
+            ChildEnvironment::Overrides(env),
+            hooks,
+        )
+    }
+
+    /// Create a PTY from the connecting launcher's full environment. A long-lived
+    /// server may have started from a different console, PATH or virtual environment.
+    pub fn spawn_from_launcher(
+        argv: Vec<String>,
+        grid: (u16, u16),
+        cell_size: (u32, u32),
+        color_output: ColorOutput,
+        cwd: &std::path::Path,
+        env: &[(String, String)],
+        hooks: TerminalHooks<impl Fn(TerminalEvent) + Send + Sync + 'static>,
+    ) -> Result<Self> {
+        Self::spawn_child(
+            argv,
+            grid,
+            cell_size,
+            color_output,
+            cwd,
+            ChildEnvironment::Launcher(env),
+            hooks,
+        )
+    }
+
+    fn spawn_child(
+        argv: Vec<String>,
+        grid: (u16, u16),
+        cell_size: (u32, u32),
+        color_output: ColorOutput,
+        cwd: &std::path::Path,
+        env: ChildEnvironment<'_>,
+        hooks: TerminalHooks<impl Fn(TerminalEvent) + Send + Sync + 'static>,
+    ) -> Result<Self> {
         let (program, args) = argv.split_first().context("missing shell executable")?;
         let size = Size::new(grid.0, grid.1)?;
         let mut screen = Screen::new(size)?;
@@ -342,14 +391,35 @@ impl TerminalSession {
         }
         let mut reader = pair.master.try_clone_reader()?;
         let mut output = pair.master.take_writer()?;
-        let mut command = CommandBuilder::new(program);
-        command.args(args);
-        // portable-pty rebuilds the Windows PATH from the registry. Preserve
-        // launch-specific paths (build outputs, toolchains, virtual environments).
         #[cfg(windows)]
-        match std::env::var_os("PATH") {
-            Some(path) => command.env("Path", path),
-            None => command.env_remove("Path"),
+        let image = match env {
+            ChildEnvironment::Launcher(entries) => launcher::image(program, cwd, entries)?,
+            ChildEnvironment::Overrides(_) => std::path::PathBuf::from(program),
+        };
+        #[cfg(not(windows))]
+        let image = program;
+        let mut command = CommandBuilder::new(image);
+        command.args(args);
+        match env {
+            ChildEnvironment::Launcher(environment) => {
+                command.env_clear();
+                for (key, value) in environment {
+                    ensure!(
+                        !key.is_empty() && !key.contains(['=', '\0']) && !value.contains('\0'),
+                        "invalid launcher environment entry"
+                    );
+                    command.env(key, value);
+                }
+            }
+            ChildEnvironment::Overrides(_) => {
+                // portable-pty rebuilds Windows PATH from the registry. Preserve
+                // the PATH supplied by the launcher, including virtual environments.
+                #[cfg(windows)]
+                match std::env::var_os("PATH") {
+                    Some(path) => command.env("Path", path),
+                    None => command.env_remove("Path"),
+                }
+            }
         }
         let dumb_launcher = command
             .get_env("TERM")
@@ -362,10 +432,12 @@ impl TerminalSession {
         }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
-        for &(name, value) in env {
-            match value {
-                Some(value) => command.env(name, value),
-                None => command.env_remove(name),
+        if let ChildEnvironment::Overrides(overrides) = env {
+            for &(name, value) in overrides {
+                match value {
+                    Some(value) => command.env(name, value),
+                    None => command.env_remove(name),
+                }
             }
         }
         command.cwd(cwd);
@@ -605,6 +677,24 @@ impl TerminalSession {
         self.encode_input(|terminal| Ok(terminal.ime_commit_bytes(text)))
     }
 
+    /// Batch standalone character messages, retaining one text event per
+    /// character when the application requests Kitty associated text.
+    pub fn commit_characters(&self, text: &str) -> Result<()> {
+        self.encode_input(|terminal| {
+            let flags = terminal.kitty_keyboard_flags();
+            if !flags.report_all_keys() || !flags.report_associated_text() {
+                return Ok(terminal.text_bytes(text));
+            }
+            let mut bytes = Vec::new();
+            for character in text.chars() {
+                let mut utf8 = [0; 4];
+                let text = character.encode_utf8(&mut utf8);
+                bytes.extend(input::associated_text_bytes(text));
+            }
+            Ok(bytes)
+        })
+    }
+
     pub fn text(&self, text: &str) -> Result<()> {
         self.encode_input(|terminal| Ok(terminal.text_bytes(text)))
     }
@@ -678,7 +768,12 @@ impl TerminalSession {
             return Ok(());
         }
         let pty = if grid_changed {
-            Some(master.as_ref().context("terminal closed")?)
+            // The child waiter may have closed the PTY while the parser
+            // still has output to drain at the previous grid size.
+            let Some(pty) = master.as_ref() else {
+                return Ok(());
+            };
+            Some(pty)
         } else {
             None
         };
@@ -843,6 +938,8 @@ fn parse_output(
 
 #[cfg(test)]
 mod tests {
+    mod resize;
+
     use super::*;
     use crate::control_strings::ControlStrings;
 

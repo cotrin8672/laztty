@@ -1,12 +1,12 @@
 use super::{
     Host, ShortcutState, Wake,
-    multiplexer::PaneId,
     socket_webview::SocketRegistration,
     webview::{PaneWebView, WebViewTarget},
 };
 use crate::webview::{AssetSource, Page, WebView};
 use anyhow::Result;
 use laztty_core::InlineAnchor;
+use laztty_session::PaneId;
 use laztty_surface::{CellSize, Responder, ServerEvent, SocketHost, SurfaceServer};
 use serde_json::Value;
 use std::{
@@ -296,23 +296,20 @@ impl Host {
         }
     }
 
-    pub(super) fn prune_form_panes(&mut self) {
+    pub(super) fn prune_form_panes(&mut self, closed: &[PaneId]) {
         if self
             .cli_form
             .as_ref()
-            .is_some_and(|form| self.session.session(form.pane.owner).is_none())
+            .is_some_and(|form| closed.contains(&form.pane.owner))
         {
             self.finish_form(Err("The calling terminal pane closed".into()));
         }
-        self.prune_socket_webview_panes();
-        self.form_listeners.retain(|&pane, forms| {
-            if self.session.session(pane).is_none() {
+        self.prune_socket_webview_panes(closed);
+        for pane in closed {
+            if let Some(mut forms) = self.form_listeners.remove(pane) {
                 forms.server.pane_closed();
-                false
-            } else {
-                true
             }
-        });
+        }
     }
 
     pub(super) fn close_forms(&mut self) {

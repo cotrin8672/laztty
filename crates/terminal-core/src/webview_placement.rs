@@ -2,7 +2,7 @@ use crate::{TerminalSession, inline_anchors::InlineTicket};
 use anyhow::{Context, Result};
 
 /// A WebView's top-left cell and requested size in the pane's current viewport.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WebviewPlacement {
     pub id: String,
     pub col: u16,

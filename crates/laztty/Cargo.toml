@@ -8,12 +8,12 @@ publish.workspace = true
 embed-manifest = "1.5.1"
 
 [target.'cfg(windows)'.dev-dependencies]
-base64 = "0.23"
 tempfile = "3"
 windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell_Common"] }
 
 [target.'cfg(windows)'.dependencies]
 anyhow = "1"
+base64 = "0.23"
 cap-std = "4"
 clap = { version = "4.6", features = ["derive"] }
 clipboard-win = "5.4.3"
@@ -31,6 +31,7 @@ unicode-width = "0.2"
 url = "2"
 laztty-core = { path = "../terminal-core" }
 laztty-render = { path = "../terminal-render" }
+laztty-session = { path = "../session" }
 laztty-surface = { path = "../surface-ipc" }
 webview2-com = "0.39"
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
@@ -51,7 +52,12 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_System_Console",
     "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
     "Win32_System_Threading",
     "Win32_System_StationsAndDesktops",
     "Win32_UI_Controls",
@@ -62,5 +68,4 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 nucleo-matcher = "0.3.1"
-kukaku = "=0.1.55"
 dunce = "1.0.5"

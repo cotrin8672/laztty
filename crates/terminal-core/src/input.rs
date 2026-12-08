@@ -1,4 +1,5 @@
 use ghostty_vt_rs_sys as vt;
+use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
 /// Layout-independent key codes supported by the terminal encoder.
@@ -29,7 +30,7 @@ impl KittyKeyboardFlags {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KeyAction {
     #[default]
     Press,
@@ -37,7 +38,7 @@ pub enum KeyAction {
     Release,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyModifiers {
     pub shift: bool,
     pub alt: bool,
@@ -143,7 +144,7 @@ pub(crate) fn text_bytes(text: &str, win32_input: bool) -> Vec<u8> {
     out.into_bytes()
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct Modifiers {
     pub shift: bool,
     pub alt: bool,
@@ -156,7 +157,7 @@ impl Modifiers {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum Key {
     Up,
     Down,
@@ -212,14 +213,14 @@ pub(crate) fn modified_space(mods: Modifiers) -> Vec<u8> {
     format!("\x1b[32;{}u", 1 + mods.bits()).into_bytes()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MouseButton {
     Left,
     Middle,
     Right,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum MouseEvent {
     Press(MouseButton),
     Release(MouseButton),
@@ -229,7 +230,7 @@ pub enum MouseEvent {
 }
 
 /// Physical pointer position relative to the pane's text origin, with its cell size.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct MousePixels {
     pub x: u32,
     pub y: u32,

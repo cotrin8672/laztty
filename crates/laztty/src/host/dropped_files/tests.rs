@@ -37,7 +37,7 @@ use winit::{
 
 use crate::{
     config::{Direction, LaunchCommand},
-    host::{Host, Wake},
+    host::Wake,
     options::Options,
 };
 
@@ -154,9 +154,13 @@ impl NativeDropTest {
             .chain(command.clone()),
         )?
         .context("fixture options")?;
-        let dispatch = Host::create(event_loop, options, self.proxy.clone())?;
+        let dispatch =
+            crate::host::WindowDispatch::create(event_loop, options, None, self.proxy.clone())?;
         let (left_id, right_id) = {
-            let mut host = dispatch.host.borrow_mut();
+            let mut model = dispatch.model.borrow_mut();
+            let crate::host::Model::Direct(host) = &mut *model else {
+                unreachable!()
+            };
             let left_id = host.session.active_id();
             host.open_session(
                 Some(&LaunchCommand {
@@ -176,7 +180,10 @@ impl NativeDropTest {
             .target
             .clone();
         let (left_point, right_point) = {
-            let host = dispatch.host.borrow();
+            let model = dispatch.model.borrow();
+            let crate::host::Model::Direct(host) = &*model else {
+                unreachable!()
+            };
             let point = |pane| {
                 let grid = host.pane_grid(host.session.visible_rect(pane).unwrap());
                 let (width, height) = host.renderer.cell_size();
@@ -195,7 +202,10 @@ impl NativeDropTest {
             (point(left_id), point(right_id))
         };
         let on_screen = |pane, text: &str| {
-            let host = dispatch.host.borrow();
+            let model = dispatch.model.borrow();
+            let crate::host::Model::Direct(host) = &*model else {
+                unreachable!()
+            };
             let frame = host.session.session(pane).unwrap().snapshot();
             frame
                 .cells
@@ -234,13 +244,13 @@ impl NativeDropTest {
 
         // A client opting out after hover must not silently get a legacy paste.
         negotiate(&target, &data, left_point)?;
-        dispatch
-            .host
-            .borrow()
-            .session
-            .session(left_id)
-            .unwrap()
-            .write(b"!")?;
+        {
+            let model = dispatch.model.borrow();
+            let crate::host::Model::Direct(host) = &*model else {
+                unreachable!()
+            };
+            host.session.session(left_id).unwrap().write(b"!")?;
+        }
         until(|| on_screen(left_id, "DND-CANCELLED"))?;
         effect = DROPEFFECT_COPY;
         unsafe { target.Drop(&data, KEYS, left_point, &mut effect)? };

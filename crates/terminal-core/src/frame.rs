@@ -1,8 +1,9 @@
 use super::Screen;
+use serde::{Deserialize, Serialize};
 use std::ops::{Mul, RangeInclusive};
 use std::{sync::Arc, time::Instant};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Rgb {
     pub r: u8,
     pub g: u8,
@@ -71,7 +72,7 @@ pub struct Image {
     pub rgba: Arc<[u8]>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ImageLayer {
     BelowBackground,
     BelowText,
@@ -94,7 +95,7 @@ pub struct ImagePlacement {
     pub source: [u32; 4],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Cell {
     /// UTF-8 glyph and combining marks. An empty string occupies a blank cell.
     pub text: String,
@@ -110,7 +111,7 @@ pub struct Cell {
     pub wide_spacer: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UnderlineStyle {
     Single,
     Double,
@@ -119,20 +120,20 @@ pub enum UnderlineStyle {
     Dashed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Underline {
     pub style: UnderlineStyle,
     pub color: Option<Rgb>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CursorShape {
     Block,
     Beam,
     Underline,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Cursor {
     pub blinking: bool,
     pub col: u16,
@@ -238,7 +239,7 @@ impl Frame {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct Modes {
     pub app_cursor: bool,
     pub bracketed_paste: bool,

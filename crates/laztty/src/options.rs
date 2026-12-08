@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 const AFTER_HELP: &str = "\
 Run laztty test [all|webview|kgp] to try the graphics features.
+Use laztty session --help to create or reconnect to a server-owned terminal.
 Use laztty test --help for more options.
 
 Without a configured opacity, opaque uses 1, transparent 0.85 and acrylic 0.55.

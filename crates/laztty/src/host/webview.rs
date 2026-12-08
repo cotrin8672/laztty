@@ -1,8 +1,4 @@
-use super::{
-    Host, ShortcutState, Wake,
-    multiplexer::{PaneId, PaneRect},
-    pointer::PointerInput,
-};
+use super::{Host, ShortcutState, Wake, pointer::PointerInput};
 use crate::{
     config::Action,
     watch::WebAssetsWatcher,
@@ -11,6 +7,7 @@ use crate::{
 use anyhow::Result;
 use laztty_core::{InlineAnchor, Modifiers, MouseButton, WebviewPlacement};
 use laztty_render::GridPlacement;
+use laztty_session::{PaneId, PaneRect};
 use laztty_surface::CellSize;
 use std::rc::Rc;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -186,9 +183,14 @@ impl Host {
             .chain(self.socket_controllers())
             .collect();
         for target in targets {
+            if self.exit {
+                return Ok(());
+            }
             self.poll_webview_target(&target)?;
         }
-        self.apply_socket_focus();
+        if !self.exit {
+            self.apply_socket_focus();
+        }
         Ok(())
     }
 
@@ -234,7 +236,7 @@ impl Host {
         let changed = !shortcuts.is_empty();
         for (action, _, _) in shortcuts {
             // An earlier shortcut in this batch can change the focus target.
-            if !self.webview_accepts_keyboard(target) {
+            if self.exit || !self.webview_accepts_keyboard(target) {
                 break;
             }
             self.perform(action)?;
@@ -600,10 +602,7 @@ impl Host {
             view.focus()?;
             self.release_kitty_keys()?;
             self.set_webview_focus_target(Some(target));
-            self.preedit = None;
-            self.composing = false;
-            self.legacy_surrogate = None;
-            self.suppressed_char_scans.fill(false);
+            self.keyboard.reset_focus();
         }
         Ok(())
     }
@@ -679,7 +678,7 @@ impl Host {
             if !self.webview_order.is_empty() {
                 self.flush_keyboard(true)?;
             }
-            if !self.prepare_webview_hit_geometry()? {
+            if self.exit || !self.prepare_webview_hit_geometry()? {
                 return Ok(true);
             }
         } else if (self.scroll_pending || self.renderer.composition_pending())

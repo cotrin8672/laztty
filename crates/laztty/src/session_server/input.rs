@@ -1,0 +1,332 @@
+use super::view::View;
+use crate::session_wire::{Input, Physical};
+use anyhow::{Context, Result, ensure};
+use laztty_core::{
+    Key, KeyAction, KeyDispatch, KeyModifiers, Modifiers, MouseButton, MouseEvent, MousePixels,
+    PhysicalKey, PhysicalKeyEvent, TerminalSession,
+};
+use laztty_session::{Multiplexer, PaneId};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(super) struct InputState {
+    focused: Option<PaneId>,
+    keys: Vec<HeldKey>,
+    buttons: Vec<HeldButton>,
+}
+
+struct HeldKey {
+    pane: PaneId,
+    event: Physical,
+    report_release: bool,
+}
+
+impl HeldKey {
+    fn release(&self, mux: &Multiplexer, modifiers: KeyModifiers) -> Result<()> {
+        if self.report_release
+            && let Some(terminal) = mux.session(self.pane)
+        {
+            terminal.physical_key(PhysicalKeyEvent {
+                action: KeyAction::Release,
+                modifiers,
+                consumed_modifiers: KeyModifiers::default(),
+                composing: false,
+                ..self.event.event()
+            })?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct HeldButton {
+    pane: PaneId,
+    button: MouseButton,
+    col: u16,
+    row: u16,
+    mods: Modifiers,
+    pixels: MousePixels,
+}
+
+impl HeldButton {
+    fn release(self, mux: &Multiplexer) {
+        if let Some(terminal) = mux.session(self.pane) {
+            let _ = terminal.mouse_at(
+                MouseEvent::Release(self.button),
+                self.col,
+                self.row,
+                self.mods,
+                self.pixels,
+            );
+        }
+    }
+}
+
+impl InputState {
+    pub fn prune(&mut self, mux: &Multiplexer) {
+        self.keys.retain(|held| mux.session(held.pane).is_some());
+        self.buttons.retain(|held| mux.session(held.pane).is_some());
+    }
+
+    pub fn release_buttons(&mut self, mux: &Multiplexer) {
+        for held in self.buttons.drain(..) {
+            held.release(mux);
+        }
+    }
+
+    pub fn release(self, mux: &Multiplexer, remaining: &BTreeMap<u64, View>) {
+        for held in self.keys {
+            if !remaining.values().any(|view| view.input.holds(&held)) {
+                let modifiers = KeyModifiers {
+                    caps_lock: held.event.modifiers.caps_lock,
+                    num_lock: held.event.modifiers.num_lock,
+                    ..Default::default()
+                };
+                let _ = held.release(mux, modifiers);
+            }
+        }
+        for held in self.buttons {
+            held.release(mux);
+        }
+        if let Some(pane) = self.focused
+            && !remaining
+                .values()
+                .any(|view| view.input.focused == Some(pane))
+            && let Some(terminal) = mux.session(pane)
+        {
+            let _ = terminal.focus(false);
+        }
+    }
+
+    fn key_index(&self, key: PhysicalKey::Type) -> Option<usize> {
+        self.keys.iter().position(|held| held.event.key == key)
+    }
+
+    fn holds(&self, held: &HeldKey) -> bool {
+        held.report_release
+            && self.keys.iter().any(|key| {
+                key.pane == held.pane && key.event.key == held.event.key && key.report_release
+            })
+    }
+}
+
+pub(super) fn handle(
+    mux: &Multiplexer,
+    views: &mut BTreeMap<u64, View>,
+    id: u64,
+    pane: PaneId,
+    input: Input,
+    cell_px: (u32, u32),
+) -> Result<()> {
+    match input {
+        Input::Physical {
+            event,
+            legacy,
+            mods,
+        } => physical(mux, views, id, pane, event, legacy, mods),
+        Input::Focus(focused) => {
+            if focused {
+                ensure!(views[&id].location.pane == pane, "pane is not selected");
+                set_focus(mux, views, id, pane)?;
+            } else if views[&id].input.focused == Some(pane) || views[&id].location.pane == pane {
+                let input = std::mem::take(&mut views.get_mut(&id).unwrap().input);
+                input.release(mux, views);
+            }
+            Ok(())
+        }
+        Input::Mouse {
+            event,
+            col,
+            row,
+            mods,
+            pixels,
+        } => {
+            let rect = mux.visible_rect(pane).context("pane is not visible")?;
+            ensure!(
+                col < rect.w && row < rect.h,
+                "pointer lies outside the pane"
+            );
+            let pixels = server_pixels(col, row, pixels, cell_px)?;
+            mux.session(pane)
+                .context("pane has ended")?
+                .mouse_at(event, col, row, mods, pixels)?;
+            let state = &mut views.get_mut(&id).unwrap().input;
+            match event {
+                MouseEvent::Press(button) => {
+                    state.buttons.retain(|held| held.button != button);
+                    state.buttons.push(HeldButton {
+                        pane,
+                        button,
+                        col,
+                        row,
+                        mods,
+                        pixels,
+                    });
+                }
+                MouseEvent::Release(button) => state.buttons.retain(|held| held.button != button),
+                _ => (),
+            }
+            Ok(())
+        }
+        input => basic(mux.session(pane).context("pane has ended")?, input),
+    }
+}
+
+fn server_pixels(
+    col: u16,
+    row: u16,
+    pixels: MousePixels,
+    cell_px: (u32, u32),
+) -> Result<MousePixels> {
+    ensure!(
+        pixels.cell_width > 0 && pixels.cell_height > 0,
+        "invalid pointer cell size"
+    );
+    let within_cell = |pixel, source, target| {
+        (u64::from(pixel % source) * u64::from(target) / u64::from(source)) as u32
+    };
+    Ok(MousePixels {
+        x: u32::from(col) * cell_px.0 + within_cell(pixels.x, pixels.cell_width, cell_px.0),
+        y: u32::from(row) * cell_px.1 + within_cell(pixels.y, pixels.cell_height, cell_px.1),
+        cell_width: cell_px.0,
+        cell_height: cell_px.1,
+    })
+}
+
+fn basic(terminal: &TerminalSession, input: Input) -> Result<()> {
+    match input {
+        Input::Scroll(lines) => terminal.scroll(lines),
+        Input::Key(key, mods) => {
+            terminal.clear_selection();
+            terminal.key(key, mods)?;
+        }
+        Input::Paste(text) => {
+            terminal.clear_selection();
+            terminal.paste(&text)?;
+        }
+        Input::Text(text) => {
+            terminal.clear_selection();
+            terminal.text(&text)?;
+        }
+        Input::CommitCharacters(text) => {
+            terminal.clear_selection();
+            terminal.commit_characters(&text)?;
+        }
+        Input::ImeCommit(text) => {
+            terminal.clear_selection();
+            terminal.ime_commit(&text)?;
+        }
+        Input::Physical { .. } | Input::Mouse { .. } | Input::Focus(_) => unreachable!(),
+    }
+    Ok(())
+}
+
+fn physical(
+    mux: &Multiplexer,
+    views: &mut BTreeMap<u64, View>,
+    id: u64,
+    pane: PaneId,
+    mut event: Physical,
+    legacy: Option<Key>,
+    mods: Modifiers,
+) -> Result<()> {
+    let index = views[&id].input.key_index(event.key);
+    if event.action == KeyAction::Release {
+        if let Some(index) = index {
+            let held = views.get_mut(&id).unwrap().input.keys.swap_remove(index);
+            if !views.values().any(|view| view.input.holds(&held)) {
+                held.release(mux, event.modifiers)?;
+            }
+        }
+        return Ok(());
+    }
+    let pane = if let Some(index) = index.filter(|_| event.action == KeyAction::Repeat) {
+        let held = &views[&id].input.keys[index];
+        event.unshifted = held.event.unshifted;
+        held.pane
+    } else {
+        pane
+    };
+    let terminal = mux.session(pane).context("pane has ended")?;
+    match terminal.physical_key(event.event())? {
+        KeyDispatch::Legacy => legacy_input(terminal, legacy, mods, event.text.as_deref()),
+        KeyDispatch::Handled { report_release } => {
+            if !event.composing && (event.text.is_some() || legacy.is_some()) {
+                terminal.clear_selection();
+            }
+            if event.action == KeyAction::Press {
+                let state = &mut views.get_mut(&id).unwrap().input;
+                if let Some(index) = index {
+                    state.keys.swap_remove(index);
+                }
+                state.keys.push(HeldKey {
+                    pane,
+                    event,
+                    report_release,
+                });
+            }
+            Ok(())
+        }
+    }
+}
+
+fn legacy_input(
+    terminal: &TerminalSession,
+    key: Option<Key>,
+    mods: Modifiers,
+    text: Option<&str>,
+) -> Result<()> {
+    if let Some(key) = key {
+        terminal.clear_selection();
+        terminal.key(key, mods)?;
+    } else if let Some(text) = text {
+        terminal.clear_selection();
+        if mods.alt && !mods.ctrl {
+            let mut output = String::new();
+            for ch in text.chars() {
+                output.push('\x1b');
+                output.push(ch);
+            }
+            terminal.text(&output)?;
+        } else {
+            terminal.text(text)?;
+        }
+    }
+    Ok(())
+}
+
+fn set_focus(
+    mux: &Multiplexer,
+    views: &mut BTreeMap<u64, View>,
+    id: u64,
+    next: PaneId,
+) -> Result<()> {
+    let previous = views[&id].input.focused;
+    if previous == Some(next) {
+        return Ok(());
+    }
+    let another_focused = |pane| {
+        views
+            .iter()
+            .any(|(&other, view)| other != id && view.input.focused == Some(pane))
+    };
+    if let Some(pane) = previous
+        && !another_focused(pane)
+        && let Some(terminal) = mux.session(pane)
+    {
+        let _ = terminal.focus(false);
+    }
+    if !another_focused(next) {
+        mux.session(next).context("pane has ended")?.focus(true)?;
+    }
+    views.get_mut(&id).unwrap().input.focused = Some(next);
+    Ok(())
+}
+
+pub(super) fn align_focus(mux: &Multiplexer, views: &mut BTreeMap<u64, View>, id: u64) {
+    let view = &views[&id];
+    let pane = view.location.pane;
+    if view.input.focused.is_some() {
+        let _ = set_focus(mux, views, id, pane);
+    }
+}

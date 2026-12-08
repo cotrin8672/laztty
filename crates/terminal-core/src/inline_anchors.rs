@@ -1,7 +1,7 @@
 use crate::TerminalSession;
 
 /// An inline placement relative to the current viewport of its terminal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum InlineAnchor {
     Pending,
     Hidden,

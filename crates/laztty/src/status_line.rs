@@ -140,6 +140,17 @@ impl StatusLine {
                 String::new()
             };
         }
+        self.update_snapshot(cells, frame, mode, cols, tabs);
+    }
+
+    pub(crate) fn update_snapshot(
+        &mut self,
+        cells: &mut Vec<Cell>,
+        frame: &Frame,
+        mode: &'static str,
+        cols: u16,
+        tabs: &[TabLabel],
+    ) {
         let program = if self.program.is_empty() {
             &self.launch_program
         } else {

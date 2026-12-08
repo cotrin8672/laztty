@@ -1,0 +1,133 @@
+use super::{checked, win_error};
+use anyhow::{Context, Result, ensure};
+use std::{
+    io,
+    mem::size_of,
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    ptr,
+};
+use windows_sys::Win32::{
+    Foundation::{ERROR_ACCESS_DENIED, HANDLE, STILL_ACTIVE},
+    System::{
+        JobObjects::{
+            IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            QueryInformationJobObject,
+        },
+        Threading::{
+            CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CreateProcessW,
+            DETACHED_PROCESS, GetCurrentProcess, GetExitCodeProcess, PROCESS_INFORMATION,
+            ResumeThread, STARTUPINFOW, TerminateProcess,
+        },
+    },
+};
+
+pub(super) fn start() -> Result<OwnedHandle> {
+    let exe = std::env::current_exe().context("resolve the local session server executable")?;
+    let cwd = exe
+        .parent()
+        .context("resolve the session server's executable directory")?;
+    let application: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let directory: Vec<_> = cwd.as_os_str().encode_wide().chain([0]).collect();
+    let command: Vec<_> = [b'"' as u16]
+        .into_iter()
+        .chain(exe.as_os_str().encode_wide())
+        .chain("\" __session-server".encode_utf16())
+        .chain([0])
+        .collect();
+    let flags = CREATE_SUSPENDED | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    let (breakaway, silent_fallback) = job_launch_options()?;
+    let startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let create = |breakaway| {
+        let mut command = command.clone();
+        let mut child = PROCESS_INFORMATION::default();
+        // Detachment and no inherited handles keep the new process and its
+        // standard streams separate from the caller.
+        checked(unsafe {
+            CreateProcessW(
+                application.as_ptr(),
+                command.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                flags | breakaway,
+                ptr::null(),
+                directory.as_ptr(),
+                &startup,
+                &mut child,
+            )
+        })?;
+        Ok(child)
+    };
+    let child = match create(breakaway) {
+        Err(error) if silent_fallback && win_error(&error, ERROR_ACCESS_DENIED) => create(0),
+        result => result,
+    }
+    .context("start the independent local session server")?;
+    let process = unsafe { OwnedHandle::from_raw_handle(child.hProcess) };
+    let thread = unsafe { OwnedHandle::from_raw_handle(child.hThread) };
+    if let Err(error) = resume_independent(&process, &thread) {
+        // This is our still-suspended process. It must not survive a failed
+        // independence check or failed resume.
+        unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+        return Err(error);
+    }
+    Ok(process)
+}
+
+fn resume_independent(process: &OwnedHandle, thread: &OwnedHandle) -> Result<()> {
+    ensure!(
+        !in_job(process.as_raw_handle())?,
+        "this Windows job hierarchy did not allow an independent session server"
+    );
+    if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+        return Err(io::Error::last_os_error())
+            .context("resume the independent local session server");
+    }
+    Ok(())
+}
+
+fn in_job(process: HANDLE) -> Result<bool> {
+    let mut result = 0;
+    checked(unsafe { IsProcessInJob(process, ptr::null_mut(), &mut result) })
+        .context("check the session server's Windows job membership")?;
+    Ok(result != 0)
+}
+
+fn job_launch_options() -> Result<(u32, bool)> {
+    if !in_job(unsafe { GetCurrentProcess() })? {
+        return Ok((0, false));
+    }
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    checked(unsafe {
+        QueryInformationJobObject(
+            ptr::null_mut(),
+            JobObjectExtendedLimitInformation,
+            (&raw mut limits).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ptr::null_mut(),
+        )
+    })
+    .context("check whether the Windows job permits an independent session server")?;
+    let flags = limits.BasicLimitInformation.LimitFlags;
+    let silent = flags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK != 0;
+    ensure!(
+        silent || flags & JOB_OBJECT_LIMIT_BREAKAWAY_OK != 0,
+        "this Windows job does not allow an independent session server"
+    );
+    // Even when the innermost job permits silent breakaway, an enclosing
+    // job can require the explicit flag. The child is inspected either way.
+    Ok((CREATE_BREAKAWAY_FROM_JOB, silent))
+}
+
+pub(super) fn exit_code(process: &OwnedHandle) -> Option<u32> {
+    let mut code = 0;
+    let success = unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) };
+    (success != 0 && code != STILL_ACTIVE as u32).then_some(code)
+}

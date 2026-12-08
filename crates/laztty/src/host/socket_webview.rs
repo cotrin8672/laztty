@@ -1,10 +1,8 @@
-use super::{
-    Host, ShortcutState, Wake, multiplexer::PaneId, socket_protocol::SocketMount,
-    webview::PaneWebView,
-};
+use super::{Host, ShortcutState, Wake, socket_protocol::SocketMount, webview::PaneWebView};
 use crate::webview::{AssetSource, WebView};
 use anyhow::Result;
 use laztty_core::TerminalSession;
+use laztty_session::PaneId;
 use laztty_surface::{CellRect, MountId};
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -156,10 +154,8 @@ impl Host {
         self.drop_socket_registrations(|_, registration| registration.owns(pane, owner));
     }
 
-    pub(super) fn prune_socket_webview_panes(&mut self) {
-        self.drop_socket_registrations(|host, registration| {
-            host.session.session(registration.pane).is_none()
-        });
+    pub(super) fn prune_socket_webview_panes(&mut self, closed: &[PaneId]) {
+        self.drop_socket_registrations(|_, registration| closed.contains(&registration.pane));
     }
 
     pub(super) fn advance_hidden_socket_webview(&mut self) {
