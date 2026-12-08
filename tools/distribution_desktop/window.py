@@ -157,7 +157,7 @@ class PrivateWindow:
                        f"--remote-debugging-port={port} --remote-debugging-address=127.0.0.1")
             entries = (f"{key}={env[key]}" for key in sorted(env, key=str.upper))
             environment = ct.create_unicode_buffer("\0".join(entries) + "\0\0")
-            launch = [str(binary), "--config-file", str(case / "laztty.ts")]
+            launch = [str(binary), "--config-file", str(case / "laztty.lua")]
             command = ct.create_unicode_buffer(subprocess.list2cmdline(launch))
             with log_path.open("wb") as log, open(os.devnull, "rb") as null:
                 startup.stdin = msvcrt.get_osfhandle(null.fileno())

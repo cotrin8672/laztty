@@ -110,7 +110,7 @@ Windows x64 の配布版 `laztty.exe`（`c61297c7`）と `laztty-view.exe`（`f9
 
 ## CLI と入力
 
-### TypeScript 設定
+### 旧 TypeScript 設定の検証記録
 
 配布版 `cf5f98fa` をオプションなしで起動し、個人設定の `laztty.ts` から Ctrl+Shift+T、Ctrl+Q の分割、Alt+h/j/k/l の移動、リサイズモードの割り当てが動くことを専用デスクトップで確認した。相対 import 先のフォントサイズだけを変えた試験では、同じ ConPTY が 80×25 から 65×20 にリサイズされた。不正な構文を保存してもそのサイズを維持し、ファイルを直すと 80×25 に戻った。
 
@@ -245,7 +245,7 @@ uv run --script tools/compare_windows.py --interactive --side-by-side --binary $
 | Lua（TypeScript 移行前） | 実際に生成したウィンドウでシェル、キー割当、Acrylic とコマンドライン上書きを確認。編集中の不正な Lua を経てファイルを置き換えると、同じプロセスで設定が切り替わる |
 | 色 | ANSI 16 色、拡張 240 色、True Color 4 色をデスクトップの RGB と照合。実際の bat の自動配色に加え、Neovim の同梱テーマで Rust の構文に複数の色相を確認 |
 
-各 GUI 検証は Windows のデスクトップセッションで一つずつ実行する。`check_windows.py` は PATH 上の `nu`、`nvim`、`rg`、`git`、`bat`、`fzf` を使う。`check_config_windows.py` は TypeScript 設定で起動し、設定エラーやアトミックなファイル置き換え後の再読み込みを確認する。`check_ime.py` は日本語 IME が利用できる状態でテスト専用ウィンドウを一時的に前面に出し、キー入力で候補を操作する。変換結果は IME の辞書に依存する。
+各 GUI 検証は Windows のデスクトップセッションで一つずつ実行する。`check_windows.py` は PATH 上の `nu`、`nvim`、`rg`、`git`、`bat`、`fzf` を使う。`check_config_windows.py` は Lua 設定で起動し、設定エラーやアトミックなファイル置き換え後の再読み込みを確認する。`check_ime.py` は日本語 IME が利用できる状態でテスト専用ウィンドウを一時的に前面に出し、キー入力で候補を操作する。変換結果は IME の辞書に依存する。
 
 ```powershell
 cargo build --locked --release
