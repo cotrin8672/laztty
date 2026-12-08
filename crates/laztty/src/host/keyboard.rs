@@ -125,7 +125,7 @@ impl Host {
             && let Some(input) = self.keyboard.next(finish_batch)
         {
             match input {
-                KeyboardEvent::Key(key) => self.process_key(key)?,
+                KeyboardEvent::Key(key) | KeyboardEvent::SystemF4(key) => self.process_key(key)?,
                 KeyboardEvent::Release(held, mods) => self.send_kitty_release(&held, mods)?,
                 KeyboardEvent::Text(text, repeats, alt) => {
                     if uses_ime_commit(&text, alt) {
@@ -135,13 +135,6 @@ impl Host {
                     }
                 }
                 KeyboardEvent::ImeCommit(_, text) => self.commit_text(&text, 1)?,
-                KeyboardEvent::AltF4(mods, repeat) => {
-                    // A native window shortcut also applies over terminal modal UI.
-                    match self.configured_key(VK_F4, mods, repeat)? {
-                        KeyRoute::Interrupt => self.interrupt()?,
-                        KeyRoute::Forward | KeyRoute::Consumed => (),
-                    }
-                }
             }
         }
         Ok(())
@@ -269,6 +262,10 @@ impl Host {
         let mods = key.shortcut_modifiers();
         let repeats = key.repeats;
         let repeat = key.repeat();
+        if key.is_system_f4() {
+            // A native window shortcut also applies over terminal modal UI.
+            return self.configured_key(vk, mods, repeat);
+        }
         if !repeat {
             self.copy_exit_key = None;
         } else if self.copy_exit_key == Some(vk) {

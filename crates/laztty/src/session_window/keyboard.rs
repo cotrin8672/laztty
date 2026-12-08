@@ -82,9 +82,14 @@ impl AttachedWindow {
                         self.blink.on_input(Instant::now());
                     }
                 }
-                KeyboardEvent::AltF4(mods, repeat) => {
+                KeyboardEvent::SystemF4(key) => {
                     self.send_standalone_text(&mut text, commit);
-                    if self.handle_shortcut(VK_F4, mods, repeat)? || mods.super_key {
+                    let mods = key.shortcut_modifiers();
+                    if !mods.alt || mods.super_key {
+                        self.process_key(key)?;
+                        continue;
+                    }
+                    if self.handle_shortcut(VK_F4, mods, key.repeat())? {
                         continue;
                     }
                     let handle = hwnd(&self.window)?;
