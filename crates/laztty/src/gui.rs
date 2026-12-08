@@ -5,7 +5,8 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use laztty_render::Renderer;
-use std::rc::Rc;
+use std::{marker::PhantomData, rc::Rc};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::Foundation::HWND;
 use winit::{
     application::ApplicationHandler,
@@ -39,6 +40,23 @@ pub(crate) fn hwnd(window: &Window) -> Result<HWND> {
         anyhow::bail!("winit did not create a Win32 window");
     };
     Ok(handle.hwnd.get() as HWND)
+}
+
+pub(crate) struct ComApartment(PhantomData<Rc<()>>);
+
+impl ComApartment {
+    pub(crate) fn new() -> windows::core::Result<Self> {
+        // The GUI event loop owns an STA and pumps its messages on this thread.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+        Ok(Self(PhantomData))
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        // Each instance owns one successful initialization on the same thread.
+        unsafe { CoUninitialize() };
+    }
 }
 
 pub(crate) fn window_dpi(window: &Window) -> u32 {

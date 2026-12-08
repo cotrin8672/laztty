@@ -19,6 +19,7 @@ pub(crate) mod pointer;
 mod socket_protocol;
 mod socket_webview;
 pub(crate) mod split_motion;
+mod taskbar;
 mod timers;
 mod webview;
 mod wheel;
@@ -187,6 +188,9 @@ unsafe extern "system" fn window_proc(
     unsafe {
         let dispatch = &*(reference as *const WindowDispatch);
         match id {
+            id if dispatch.taskbar.is_button_created(id) => {
+                dispatch.enqueue(WindowEvent::TaskbarButtonCreated);
+            }
             WM_DROPFILES => {
                 if let Some((point, paths)) = dropped_files::take_drop(wp as _) {
                     dispatch.enqueue(WindowEvent::FilesDropped(point, paths));
@@ -652,6 +656,7 @@ struct Host {
 pub(crate) enum WindowEvent {
     FlushKeyboard,
     CheckDeadlines,
+    TaskbarButtonCreated,
     Message(u32, WPARAM, LPARAM),
     FilesDropped(POINT, Vec<std::path::PathBuf>),
     Winit(WinitEvent),
@@ -670,6 +675,7 @@ pub(crate) struct WindowDispatch {
     error: RefCell<Option<anyhow::Error>>,
     file_drop_target: RefCell<Option<dropped_files::Registration>>,
     proxy: EventLoopProxy<Wake>,
+    taskbar: taskbar::TaskbarProgress,
     window: Arc<Window>,
 }
 
@@ -727,6 +733,7 @@ impl WindowDispatch {
             error: RefCell::default(),
             file_drop_target: RefCell::default(),
             proxy,
+            taskbar: taskbar::TaskbarProgress::new(hwnd),
             window,
         });
         unsafe {
@@ -811,6 +818,13 @@ impl WindowDispatch {
             if self.error.borrow().is_some() {
                 break;
             }
+            let button_created = matches!(event, WindowEvent::TaskbarButtonCreated);
+            let refresh_progress = button_created
+                || matches!(
+                    event,
+                    WindowEvent::Wake(Wake::Output)
+                        | WindowEvent::Winit(WinitEvent::RedrawRequested)
+                );
             let outcome = match &mut *model {
                 Model::Direct(host) => host
                     .event(event)
@@ -818,7 +832,16 @@ impl WindowDispatch {
                 Model::Attached(host) => host.dispatch(event),
             };
             match outcome {
-                Ok(next) => self.outcome.set(next),
+                Ok(next) => {
+                    self.outcome.set(next);
+                    if refresh_progress && !next.0 {
+                        let progress = match &*model {
+                            Model::Direct(host) => host.session.progress(),
+                            Model::Attached(host) => host.progress(),
+                        };
+                        self.taskbar.update(progress, button_created);
+                    }
+                }
                 Err(error) => {
                     self.fail(error);
                     break;
@@ -853,7 +876,7 @@ impl Host {
         // about_to_wait. Service elapsed work on those events as well.
         self.run_due_timers(Instant::now());
         match event {
-            WindowEvent::CheckDeadlines => (),
+            WindowEvent::CheckDeadlines | WindowEvent::TaskbarButtonCreated => (),
             WindowEvent::FilesDropped(point, paths) => {
                 self.cancel_wheel_animation();
                 self.finish_file_drop(point, &paths)?;
@@ -1182,6 +1205,7 @@ impl Host {
                 directory: tab.directory,
                 program: tab.program,
                 program_status: tab.program_status,
+                progress: tab.progress,
             })
             .collect();
         if self.link_cursor != link_cursor {

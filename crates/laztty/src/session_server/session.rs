@@ -396,6 +396,7 @@ impl Live {
                 directory: tab.directory,
                 program: tab.program,
                 program_status: tab.program_status,
+                progress: tab.progress,
             })
             .collect();
         // Keep the established wire cell limit even for very large grids.
@@ -459,6 +460,7 @@ impl Capture {
             for (_, frame, _) in &mut self.panes {
                 if frame.preceding.take().is_some() {
                     frame.scroll_fraction = 0.;
+                    frame.command_results.retain(|mark| mark.row >= 0);
                     trimmed = true;
                 }
             }

@@ -34,6 +34,7 @@ impl SplitPaint {
         // Retain the stitched grid's metadata and occupancy. Draw this pane's pixels separately.
         let cells = std::mem::take(&mut frame.cells);
         let selection = std::mem::take(&mut frame.selection);
+        let command_results = std::mem::take(&mut frame.command_results);
         let cursor = frame.cursor.take();
         let input_position = frame.input_position.take();
         let Some(clip) = geometry.clip else { return };
@@ -45,6 +46,7 @@ impl SplitPaint {
             Frame {
                 cells,
                 selection,
+                command_results,
                 cursor,
                 input_position,
                 ..frame.clone()

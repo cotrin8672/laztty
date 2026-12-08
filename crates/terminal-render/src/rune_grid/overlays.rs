@@ -66,6 +66,38 @@ impl Overlays {
         let (cw, ch) = (cw as f32, ch as f32);
         let origin = [p.origin.0 as f32, p.origin.1 as f32];
         let clip = [0., 0., p.viewport.0 as f32, p.viewport.1 as f32];
+        for mark in cursors.command_results {
+            if mark.col >= cols || !(0..i32::from(rows)).contains(&mark.row) {
+                continue;
+            }
+            let (tint, height) = if mark.exit_code == 0 {
+                (
+                    Rgb {
+                        r: 154,
+                        g: 215,
+                        b: 148,
+                    },
+                    (ch / 3.).ceil(),
+                )
+            } else {
+                (
+                    Rgb {
+                        r: 240,
+                        g: 120,
+                        b: 120,
+                    },
+                    (ch * 2. / 3.).ceil(),
+                )
+            };
+            let x = origin[0] + f32::from(mark.col) * cw;
+            let y = origin[1] + mark.row as f32 * ch + ((ch - height) / 2.).floor();
+            rect(
+                underlines,
+                [x, y, (cw / 4.).floor().clamp(1., 3.), height],
+                color(tint, true).premul_srgb(1.),
+                clip,
+            );
+        }
         for (row, line) in cells
             .chunks_exact(usize::from(cols))
             .take(usize::from(rows))

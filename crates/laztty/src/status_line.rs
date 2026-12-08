@@ -1,5 +1,5 @@
 use crate::cell_row::{Row, blank};
-use laztty_core::{Cell, Frame, Rgb, TerminalSession};
+use laztty_core::{Cell, Frame, ProgressState, Rgb, TerminalProgress, TerminalSession};
 use serde::{Deserialize, Deserializer, de};
 use std::{num::NonZeroU16, path::Path};
 use unicode_segmentation::UnicodeSegmentation;
@@ -52,6 +52,7 @@ struct Labels {
     mode: &'static str,
     directory: String,
     program: String,
+    progress: Option<TerminalProgress>,
     tabs: Vec<TabLabel>,
 }
 
@@ -62,6 +63,7 @@ pub struct TabLabel {
     pub directory: String,
     pub program: String,
     pub program_status: Option<String>,
+    pub progress: Option<TerminalProgress>,
 }
 
 #[derive(Default)]
@@ -174,6 +176,7 @@ impl StatusLine {
                 shorten(name, usize::from(self.options.directory_max_width.get()))
             },
             program: program.to_ascii_lowercase(),
+            progress: frame.progress,
             tabs: tabs.to_vec(),
         };
         self.update_labels(cells, labels);
@@ -210,6 +213,41 @@ fn shorten(s: &str, limit: usize) -> String {
     }
     result.push('…');
     result
+}
+
+fn push_progress(label: &mut Row, progress: TerminalProgress, accent: Rgb, background: Rgb) {
+    let (prefix, indicator, foreground) = match progress.state {
+        ProgressState::Normal | ProgressState::Indeterminate => ("", "…", accent),
+        ProgressState::Error => (
+            "!",
+            "!",
+            Rgb {
+                r: 240,
+                g: 120,
+                b: 120,
+            },
+        ),
+        ProgressState::Paused => (
+            "Ⅱ",
+            "Ⅱ",
+            Rgb {
+                r: 245,
+                g: 215,
+                b: 138,
+            },
+        ),
+    };
+    let percent = progress
+        .percent
+        .filter(|_| progress.state != ProgressState::Indeterminate)
+        .map(|percent| format!("{prefix}{percent}%"));
+    let available = label.cells.len() - label.pos;
+    let text = percent
+        .as_deref()
+        .filter(|text| text.width() < available)
+        .unwrap_or(indicator);
+    label.push(text, foreground, background, true);
+    label.push(" ", foreground, background, false);
 }
 
 impl Labels {
@@ -272,11 +310,13 @@ impl Labels {
                 directory: self.directory.clone(),
                 program: self.program.clone(),
                 program_status: None,
+                progress: self.progress,
             });
         }
         for tab in tabs.iter_mut().filter(|tab| tab.active) {
             tab.directory.clone_from(&self.directory);
             tab.program.clone_from(&self.program);
+            tab.progress = self.progress;
         }
         let available = cols.saturating_sub(row.pos + 10);
         let count = (available / 6).max(1).min(tabs.len());
@@ -303,6 +343,9 @@ impl Labels {
                 background,
                 tab.active,
             );
+            if let Some(progress) = tab.progress {
+                push_progress(&mut label, progress, foreground, background);
+            }
             let text = if let Some(status) = tab.program_status.as_deref() {
                 status
             } else {
@@ -380,6 +423,7 @@ mod tests {
             mode: "NORMAL",
             directory: "active-dir".into(),
             program: "nu".into(),
+            progress: None,
             tabs: ["Working 42%", "Blocked (auth)"]
                 .into_iter()
                 .enumerate()
@@ -389,6 +433,7 @@ mod tests {
                     directory: format!("project-{index}"),
                     program: "nu".into(),
                     program_status: Some(status.into()),
+                    progress: None,
                 })
                 .collect(),
         };
@@ -411,12 +456,55 @@ mod tests {
     }
 
     #[test]
+    fn footer_progress_refreshes_and_clears_inside_each_tab_range() {
+        let tabs: Vec<_> = (0..2)
+            .map(|index| TabLabel {
+                index,
+                active: index == 0,
+                directory: "dir".into(),
+                program: "nu".into(),
+                program_status: Some(format!("job{index}")),
+                progress: Some(TerminalProgress {
+                    state: ProgressState::Paused,
+                    percent: Some(17),
+                }),
+            })
+            .collect();
+        let mut frame = crate::host::compose::tests::frame(100, 2, "");
+        frame.progress = Some(TerminalProgress {
+            state: ProgressState::Normal,
+            percent: Some(42),
+        });
+        let mut line = StatusLine::new("nu", Path::new("."), StatusLineOptions::default());
+        let mut cells = Vec::new();
+        line.update_snapshot(&mut cells, &frame, "NORMAL", 100, &tabs);
+        let ranges = line.tab_ranges.clone();
+        let text = |cells: &[Cell], tab: usize| {
+            let (range, _) = &ranges[tab];
+            cells[usize::from(range.start)..usize::from(range.end)]
+                .iter()
+                .map(|cell| cell.text.as_str())
+                .collect::<String>()
+        };
+        assert!(text(&cells, 0).contains("42%  job0"));
+        assert!(text(&cells, 1).contains("Ⅱ17%  job1"));
+
+        frame.progress = None;
+        line.update_snapshot(&mut cells, &frame, "NORMAL", 100, &tabs);
+        assert_eq!(line.tab_ranges, ranges);
+        assert!(text(&cells, 0).contains("job0"));
+        assert!(!text(&cells, 0).contains('%'));
+        assert!(text(&cells, 1).contains("Ⅱ17%  job1"));
+    }
+
+    #[test]
     fn footer_keeps_the_active_tab_visible_and_hit_ranges_exclude_readouts() {
         let mut labels = Labels {
             cols: 55,
             mode: "NORMAL",
             directory: "active".into(),
             program: "nu".into(),
+            progress: None,
             tabs: (0..10)
                 .map(|index| TabLabel {
                     index,
@@ -424,6 +512,7 @@ mod tests {
                     directory: format!("project-{index}"),
                     program: "nu".into(),
                     program_status: None,
+                    progress: None,
                 })
                 .collect(),
         };
@@ -456,6 +545,7 @@ mod tests {
             mode: "NORMAL",
             directory: "active".into(),
             program: "nu".into(),
+            progress: None,
             tabs: (0..2)
                 .map(|index| TabLabel {
                     index,
@@ -463,6 +553,7 @@ mod tests {
                     directory: format!("project-{index}"),
                     program: "nu".into(),
                     program_status: None,
+                    progress: None,
                 })
                 .collect(),
         };

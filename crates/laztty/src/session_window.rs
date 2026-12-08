@@ -65,6 +65,12 @@ pub(crate) struct AttachedWindow {
 }
 
 impl AttachedWindow {
+    pub(crate) fn progress(&self) -> Option<laztty_core::TerminalProgress> {
+        self.scene
+            .as_ref()
+            .and_then(|scene| scene.active_frame().progress)
+    }
+
     pub(crate) fn create(
         window: Arc<Window>,
         renderer: Renderer,

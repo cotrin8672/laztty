@@ -1,6 +1,6 @@
 use super::{EndOutcome, Multiplexer, PaneId, TabId};
 use anyhow::Result;
-use laztty_core::TerminalSession;
+use laztty_core::{TerminalProgress, TerminalSession};
 use std::{ops::Deref, path::PathBuf};
 
 pub struct TabInfo {
@@ -9,6 +9,7 @@ pub struct TabInfo {
     pub directory: String,
     pub program: String,
     pub program_status: Option<String>,
+    pub progress: Option<TerminalProgress>,
 }
 
 impl Multiplexer {
@@ -48,6 +49,7 @@ impl Multiplexer {
                 ),
                 program: pane.program.clone(),
                 program_status: pane.session.program_status_summary(),
+                progress: pane.session.progress(),
             }
         })
     }

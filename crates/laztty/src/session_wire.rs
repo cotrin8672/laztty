@@ -2,7 +2,7 @@ use crate::{config::Direction, session_frame::WireFrame};
 use anyhow::{Result, ensure};
 use laztty_core::{
     ColorOutput, CursorShape, Key, KeyAction, KeyModifiers, Modifiers, MouseEvent, MousePixels,
-    PhysicalKeyEvent, Rgb,
+    PhysicalKeyEvent, Rgb, TerminalProgress,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, Read, Write};
@@ -115,6 +115,8 @@ pub struct TabSummary {
     pub directory: String,
     pub program: String,
     pub program_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<TerminalProgress>,
 }
 
 #[derive(Serialize, Deserialize)]

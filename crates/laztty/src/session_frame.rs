@@ -8,7 +8,10 @@ use anyhow::{Context, Result, ensure};
 use bounds::{BoundedText, BoundedVec};
 use cells::CellRuns;
 use images::FrameImages;
-use laztty_core::{Cursor, Frame, InlineAnchor, Modes, PrecedingRow, Rgb, WebviewPlacement};
+use laztty_core::{
+    CommandResultMark, Cursor, Frame, InlineAnchor, Modes, PrecedingRow, Rgb, TerminalProgress,
+    WebviewPlacement,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     ops::RangeInclusive,
@@ -21,6 +24,7 @@ pub(crate) const MAX_FRAME_TEXT_BYTES: usize = 16 << 20;
 const MAX_SELECTION_RANGES: usize = 32_767;
 const MAX_TITLE_BYTES: usize = 1 << 20;
 const MAX_WEBVIEW_PLACEMENTS: usize = 12;
+const MAX_COMMAND_RESULTS: usize = u16::MAX as usize + 1;
 type WireUserVars = BoundedVec<
     (
         BoundedText<{ laztty_core::UserVars::MAX_NAME }>,
@@ -45,6 +49,10 @@ pub(crate) struct WireFrame {
     title: BoundedText<MAX_TITLE_BYTES>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     user_vars: Option<WireUserVars>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    progress: Option<TerminalProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command_results: Option<BoundedVec<CommandResultMark, MAX_COMMAND_RESULTS>>,
     directory: Option<BoundedText<MAX_TITLE_BYTES>>,
     scroll_offset: u32,
     scroll_fraction: f64,
@@ -90,6 +98,13 @@ impl WireFrame {
             frame.scroll_fraction,
             &frame.webviews,
         )?;
+        validate_progress(frame.progress)?;
+        validate_command_results(
+            frame.cols,
+            frame.rows,
+            preceding.is_some(),
+            &frame.command_results,
+        )?;
         Ok(Self {
             cols: frame.cols,
             rows: frame.rows,
@@ -112,6 +127,9 @@ impl WireFrame {
                         .collect(),
                 )
             }),
+            progress: frame.progress,
+            command_results: (!frame.command_results.is_empty())
+                .then(|| BoundedVec(frame.command_results.clone())),
             directory: frame
                 .directory
                 .as_ref()
@@ -160,6 +178,14 @@ impl WireFrame {
             self.scroll_fraction,
             &self.webviews.0,
         )?;
+        validate_progress(self.progress)?;
+        let command_results = self.command_results.map_or_else(Vec::new, |marks| marks.0);
+        validate_command_results(
+            self.cols,
+            self.rows,
+            self.preceding_selection.is_some(),
+            &command_results,
+        )?;
         let selection = decode_selection(self.selection, viewport_count)?;
         let preceding_selection = self
             .preceding_selection
@@ -201,6 +227,8 @@ impl WireFrame {
                 )
                 .context("invalid pane user variables")?,
             ),
+            progress: self.progress,
+            command_results,
             directory: self.directory.map(|dir| Arc::from(dir.0)),
             scroll_offset: self.scroll_offset as usize,
             scroll_fraction: self.scroll_fraction,
@@ -213,6 +241,31 @@ impl WireFrame {
             next_image_frame,
         })
     }
+}
+
+pub(crate) fn validate_progress(progress: Option<TerminalProgress>) -> Result<()> {
+    ensure!(
+        progress.is_none_or(|progress| progress.percent.is_none_or(|percent| percent <= 100)),
+        "invalid terminal progress percentage"
+    );
+    Ok(())
+}
+
+fn validate_command_results(
+    cols: u16,
+    rows: u16,
+    preceding: bool,
+    marks: &[CommandResultMark],
+) -> Result<()> {
+    let first = -i32::from(preceding);
+    ensure!(
+        marks.len() <= usize::from(rows) + usize::from(preceding)
+            && marks
+                .iter()
+                .all(|mark| mark.col < cols && (first..i32::from(rows)).contains(&mark.row)),
+        "invalid terminal command result coordinates"
+    );
+    Ok(())
 }
 
 fn grid_lengths(cols: u16, rows: u16, preceding: bool) -> Result<(usize, usize)> {
