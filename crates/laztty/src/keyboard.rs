@@ -20,7 +20,7 @@ use windows_sys::Win32::{
 };
 use winit::{
     event::{ElementState, Ime, KeyEvent},
-    keyboard::{Key as WinitKey, PhysicalKey as WinitPhysicalKey},
+    keyboard::{Key as WinitKey, KeyCode, PhysicalKey as WinitPhysicalKey},
     platform::{
         modifier_supplement::KeyEventExtModifierSupplement, scancode::PhysicalKeyExtScancode,
     },
@@ -57,6 +57,22 @@ impl NativeInput {
     pub fn is_character(&self) -> bool {
         matches!(self.message, WM_CHAR | WM_SYSCHAR | WM_UNICHAR)
     }
+
+    pub fn is_system_close(&self) -> bool {
+        self.message == WM_SYSKEYDOWN
+            && is_window_close_chord(self.wp as u16, self.system_modifiers())
+    }
+
+    fn system_modifiers(&self) -> KeyModifiers {
+        KeyModifiers {
+            alt: self.physical_mods.alt || self.lp & (1 << 29) != 0,
+            ..self.physical_mods
+        }
+    }
+}
+
+pub(crate) fn is_window_close_chord(vk: u16, mods: KeyModifiers) -> bool {
+    vk == VK_F4 && mods.alt && !mods.super_key
 }
 
 enum Pending {
@@ -64,7 +80,7 @@ enum Pending {
     Release(WinitPhysicalKey, KeyModifiers),
     Text(String, usize, bool),
     ImeCommit(Option<PaneId>, String),
-    AltF4(Modifiers, bool),
+    SystemF4(KeyPress),
 }
 
 /// Winit can publish a textless key before its translated CHAR and omits
@@ -90,7 +106,7 @@ pub(crate) enum KeyboardEvent {
     Release(HeldKey, KeyModifiers),
     Text(String, usize, bool),
     ImeCommit(Option<PaneId>, String),
-    AltF4(Modifiers, bool),
+    SystemF4(KeyPress),
 }
 
 pub(crate) struct Keyboard {
@@ -136,14 +152,6 @@ impl Keyboard {
         match message {
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let vk = wp as u16;
-                // Winit deliberately excludes Alt+F4 from KeyboardInput.
-                if message == WM_SYSKEYDOWN && vk == VK_F4 {
-                    self.pending.push_back(Pending::AltF4(
-                        Modifiers { alt: true, ..mods },
-                        lp & (1 << 30) != 0,
-                    ));
-                    return;
-                }
                 self.clear_surrogate();
                 for item in &mut self.pending {
                     if let Pending::Key(key) = item {
@@ -157,6 +165,29 @@ impl Keyboard {
                     raw_scan
                 };
                 self.suppressed_scans[usize::from(scan)] = false;
+                // Winit suppresses system F4 presses. Keep the native key
+                // available for mappings and for forwarding to the terminal.
+                if message == WM_SYSKEYDOWN && vk == VK_F4 {
+                    let physical_mods = input.system_modifiers();
+                    self.pending.push_back(Pending::SystemF4(KeyPress {
+                        event: None,
+                        vk,
+                        mods: Modifiers {
+                            alt: physical_mods.alt,
+                            ..mods
+                        },
+                        repeats,
+                        repeat: lp & (1 << 30) != 0,
+                        system_text: false,
+                        scan: u32::from(scan),
+                        original_vk: vk,
+                        raw_scan,
+                        physical_mods,
+                        composing: self.composing,
+                        late_text: None,
+                    }));
+                    return;
+                }
                 self.pending.push_back(Pending::Key(PendingKey {
                     event: None,
                     vk,
@@ -320,8 +351,11 @@ impl Keyboard {
                 Pending::ImeCommit(pane, text) => {
                     return Some(KeyboardEvent::ImeCommit(pane, text));
                 }
-                Pending::AltF4(mods, repeat) => {
-                    return Some(KeyboardEvent::AltF4(mods, repeat));
+                Pending::SystemF4(key) => {
+                    if !key.repeat() {
+                        self.held.remove(&key.identity());
+                    }
+                    return Some(KeyboardEvent::SystemF4(key));
                 }
             }
         }
@@ -400,10 +434,11 @@ impl Keyboard {
 }
 
 pub(crate) struct KeyPress {
-    event: KeyEvent,
+    event: Option<KeyEvent>,
     pub vk: u16,
     pub mods: Modifiers,
     pub repeats: usize,
+    repeat: bool,
     pub system_text: bool,
     scan: u32,
     original_vk: u16,
@@ -431,7 +466,8 @@ impl KeyPress {
             vk => vk,
         };
         Some(Self {
-            event,
+            repeat: event.repeat,
+            event: Some(event),
             vk,
             mods: key.mods,
             repeats: key.repeats,
@@ -446,24 +482,41 @@ impl KeyPress {
     }
 
     fn identity(&self) -> WinitPhysicalKey {
-        self.event.physical_key
+        self.event
+            .as_ref()
+            .map_or(WinitPhysicalKey::Code(KeyCode::F4), |event| {
+                event.physical_key
+            })
     }
 
     pub fn repeat(&self) -> bool {
-        self.event.repeat
+        self.repeat
+    }
+
+    pub fn is_system_f4(&self) -> bool {
+        self.event.is_none()
+    }
+
+    pub fn shortcut_modifiers(&self) -> KeyModifiers {
+        KeyModifiers {
+            super_key: self.physical_mods.super_key,
+            ..self.mods.into()
+        }
     }
 
     pub fn text(&self) -> Option<&str> {
         self.late_text.as_deref().or_else(|| {
-            self.event
-                .text_with_all_modifiers()
-                .or(self.event.text.as_deref())
+            let event = self.event.as_ref()?;
+            event.text_with_all_modifiers().or(event.text.as_deref())
         })
     }
 
     pub fn legacy_key(&self, composing: bool) -> Option<Key> {
+        let Some(event) = &self.event else {
+            return Some(Key::Function(4));
+        };
         terminal_key(
-            &self.event.logical_key,
+            &event.logical_key,
             self.vk,
             self.original_vk,
             self.raw_scan,
@@ -493,22 +546,27 @@ impl KeyPress {
                 ..Default::default()
             };
         }
-        let text = key_text(&self.event, self.late_text.as_deref());
+        let event = self.event.as_ref();
+        let text = event.and_then(|event| key_text(event, self.late_text.as_deref()));
         PhysicalKeyEvent {
-            key: physical_key(self.identity(), &self.event.logical_key),
+            key: event.map_or(PhysicalKey::F4, |event| {
+                physical_key(self.identity(), &event.logical_key)
+            }),
             action,
             modifiers,
             consumed_modifiers: KeyModifiers {
                 shift: modifiers.shift && text.is_some(),
                 ..Default::default()
             },
-            unshifted: self
-                .event
-                .key_without_modifiers()
-                .to_text()
-                .and_then(single_printable),
+            unshifted: event.and_then(|event| {
+                event
+                    .key_without_modifiers()
+                    .to_text()
+                    .and_then(single_printable)
+            }),
             text,
-            composing: self.composing || matches!(self.event.logical_key, WinitKey::Dead(_)),
+            composing: self.composing
+                || event.is_some_and(|event| matches!(event.logical_key, WinitKey::Dead(_))),
         }
     }
 }
@@ -633,6 +691,39 @@ mod tests {
         };
         assert!(second.foreign_text);
         assert!(second.units.is_empty());
+    }
+
+    #[test]
+    fn system_f4_preserves_super_and_uses_the_native_alt_bit() {
+        for alt in [false, true] {
+            let mut keyboard = Keyboard::default();
+            keyboard.push_native(
+                NativeInput {
+                    message: WM_SYSKEYDOWN,
+                    wp: WPARAM::from(VK_F4),
+                    lp: (LPARAM::from(alt) << 29) | 0x003e0002,
+                    physical_mods: KeyModifiers {
+                        super_key: true,
+                        ..Default::default()
+                    },
+                },
+                Modifiers::default(),
+                false,
+            );
+            let Some(KeyboardEvent::SystemF4(key)) = keyboard.next(false) else {
+                panic!("system F4 press");
+            };
+            assert_eq!(key.repeats, 2);
+            let modifiers = KeyModifiers {
+                alt,
+                super_key: true,
+                ..Default::default()
+            };
+            assert_eq!(key.shortcut_modifiers(), modifiers);
+            assert_eq!(key.physical(false).modifiers, modifiers);
+            assert_eq!(key.physical(false).key, PhysicalKey::F4);
+            assert!(matches!(key.legacy_key(false), Some(Key::Function(4))));
+        }
     }
 
     #[test]

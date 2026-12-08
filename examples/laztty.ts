@@ -2,7 +2,7 @@
 
 import { laztty } from 'laztty';
 
-const { opt, action, keymap } = laztty;
+const { opt, action: act, keymap } = laztty;
 
 opt.default_prog = ['nu'];
 opt.color_output = 'always';
@@ -35,28 +35,28 @@ opt.colors = {
 };
 
 opt.leader = { key: 'q', mods: 'CTRL', timeout_milliseconds: 1000 };
-keymap.set('<C-S-t>', action.SpawnTab());
-keymap.set('<leader>s', action.ActivateKeyTable({ name: 'resize_mode', one_shot: false }));
-keymap.set('<leader>x', action.CloseCurrentPane({ confirm: true }));
+keymap.set('<C-S-t>', act.spawn_tab());
+keymap.set('<leader>s', act.activate_key_table({ name: 'resize_mode', one_shot: false }));
+keymap.set('<leader>x', act.close_current_pane({ confirm: true }));
 
 const resizeMode = { table: 'resize_mode' };
-const directions = { h: 'Left', j: 'Down', k: 'Up', l: 'Right' } as const;
+const directions = { h: 'left', j: 'down', k: 'up', l: 'right' } as const;
 for (const [key, direction] of Object.entries(directions)) {
-  keymap.set(`<leader>${key}`, action.SplitPane({ direction }));
-  keymap.set(`<A-${key}>`, action.ActivatePaneDirection(direction));
-  keymap.set(key, action.AdjustPaneSize(direction, 1), resizeMode);
+  keymap.set(`<leader>${key}`, act.split_pane({ direction }));
+  keymap.set(`<A-${key}>`, act.activate_pane_direction(direction));
+  keymap.set(key, act.adjust_pane_size(direction, 1), resizeMode);
 }
-keymap.set('<Esc>', action.PopKeyTable(), resizeMode);
-keymap.set('<CR>', action.PopKeyTable(), resizeMode);
+keymap.set('<Esc>', act.pop_key_table(), resizeMode);
+keymap.set('<CR>', act.pop_key_table(), resizeMode);
 
-keymap.set('<C-S-p>', action.ActivateCommandPalette());
-keymap.set('<C-S-r>', action.ReloadConfiguration());
-keymap.set('<C-c>', action.CopyOrInterrupt());
-keymap.set('<C-v>', action.PasteFrom('Clipboard'));
-keymap.set('<S-CR>', action.SendString('\n'));
-keymap.set('<C-+>', action.IncreaseFontSize());
-keymap.set('<C-=>', action.IncreaseFontSize());
-keymap.set('<C-->', action.DecreaseFontSize());
-keymap.set('<C-0>', action.ResetFontSize());
-keymap.set('<C-S-n>', action.ToggleFullScreen());
-keymap.set('<C-S-b>', action.ToggleBackdrop());
+keymap.set('<C-S-p>', act.activate_command_palette());
+keymap.set('<C-S-r>', act.reload_configuration());
+keymap.set('<C-c>', act.copy_or_interrupt());
+keymap.set('<C-v>', act.paste_from('Clipboard'));
+keymap.set('<S-CR>', act.send_string('\n'));
+keymap.set('<C-+>', act.increase_font_size());
+keymap.set('<C-=>', act.increase_font_size());
+keymap.set('<C-->', act.decrease_font_size());
+keymap.set('<C-0>', act.reset_font_size());
+keymap.set('<C-S-n>', act.toggle_full_screen());
+keymap.set('<C-S-b>', act.toggle_backdrop());

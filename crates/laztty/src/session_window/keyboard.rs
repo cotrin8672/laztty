@@ -3,7 +3,10 @@ use super::{AttachedWindow, hwnd};
 use crate::{
     clipboard::get as get_clipboard,
     config::{Action, Shortcut},
-    keyboard::{HeldKey, KeyPress, KeyboardEvent, NativeInput, append_text, uses_ime_commit},
+    keyboard::{
+        HeldKey, KeyPress, KeyboardEvent, NativeInput, append_text, is_window_close_chord,
+        uses_ime_commit,
+    },
     session_wire::{Command, Input, Physical},
 };
 use anyhow::{Result, ensure};
@@ -82,9 +85,14 @@ impl AttachedWindow {
                         self.blink.on_input(Instant::now());
                     }
                 }
-                KeyboardEvent::AltF4(mods, repeat) => {
+                KeyboardEvent::SystemF4(key) => {
                     self.send_standalone_text(&mut text, commit);
-                    if self.handle_shortcut(VK_F4, mods, repeat)? {
+                    let mods = key.shortcut_modifiers();
+                    if !is_window_close_chord(VK_F4, mods) {
+                        self.process_key(key)?;
+                        continue;
+                    }
+                    if self.handle_shortcut(VK_F4, mods, key.repeat())? {
                         continue;
                     }
                     let handle = hwnd(&self.window)?;
@@ -120,7 +128,8 @@ impl AttachedWindow {
             held.retarget(&mut physical)
         } else {
             self.keys.suppress_character(&key);
-            if self.handle_shortcut(key.vk, key.mods, key.repeat())? || key.repeat() {
+            if self.handle_shortcut(key.vk, key.shortcut_modifiers(), key.repeat())? || key.repeat()
+            {
                 return Ok(());
             }
             let Some(pane) = self.active_pane() else {
@@ -149,7 +158,7 @@ impl AttachedWindow {
         Ok(())
     }
 
-    fn handle_shortcut(&mut self, vk: u16, mods: Modifiers, repeat: bool) -> Result<bool> {
+    fn handle_shortcut(&mut self, vk: u16, mods: KeyModifiers, repeat: bool) -> Result<bool> {
         match self.shortcut.resolve(vk, mods, repeat, false) {
             Shortcut::Action(action) => self.perform(action)?,
             Shortcut::Leader(_) | Shortcut::Consumed => (),

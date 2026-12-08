@@ -1,5 +1,6 @@
 declare module 'laztty' {
   export type Direction = 'Left' | 'Right' | 'Up' | 'Down';
+  export type DirectionInput = Direction | Lowercase<Direction>;
   export type CursorStyle =
     | 'BlinkingBlock'
     | 'SteadyBlock'
@@ -114,9 +115,9 @@ declare module 'laztty' {
     ScrollByPage(pages: number): ValueAction<'ScrollByPage', number>;
     ScrollByLine(lines: number): ValueAction<'ScrollByLine', number>;
     SendString(text: string): ValueAction<'SendString', string>;
-    SplitPane(options: { direction: Direction }): ValueAction<'SplitPane', Direction>;
-    ActivatePaneDirection(direction: Direction): ValueAction<'ActivatePaneDirection', Direction>;
-    AdjustPaneSize(direction: Direction, cells: number): ValueAction<'AdjustPaneSize', readonly [Direction, number]>;
+    SplitPane(options: { direction: DirectionInput }): ValueAction<'SplitPane', Direction>;
+    ActivatePaneDirection(direction: DirectionInput): ValueAction<'ActivatePaneDirection', Direction>;
+    AdjustPaneSize(direction: DirectionInput, cells: number): ValueAction<'AdjustPaneSize', readonly [Direction, number]>;
     ActivateTabRelative(offset: number): ValueAction<'ActivateTabRelative', number>;
     ActivateTab(index: number | bigint): ValueAction<'ActivateTab', number | string>;
     CloseCurrentTab(options: { confirm: boolean }): ValueAction<'CloseCurrentTab', boolean>;
@@ -124,8 +125,20 @@ declare module 'laztty' {
     CloseCurrentPane(options: { confirm: boolean }): ValueAction<'CloseCurrentPane', boolean>;
   }
 
-  export type Actions = ActionFactories & {
+  export type PascalCaseActions = ActionFactories & {
     readonly [Kind in SimpleActionKind]: () => UnitAction<Kind>;
+  };
+
+  type SnakeCase<Name extends string> = Name extends `${infer First}${infer Rest}`
+    ? `${First extends Lowercase<First> ? First : `_${Lowercase<First>}`}${SnakeCase<Rest>}`
+    : Name;
+
+  type WebViewWord<Name extends string> = Name extends `${infer Prefix}WebView${infer Rest}`
+    ? `${Prefix}Webview${WebViewWord<Rest>}`
+    : Name;
+
+  export type Actions = PascalCaseActions & {
+    readonly [Name in keyof PascalCaseActions as SnakeCase<Uncapitalize<WebViewWord<Name>>>]: PascalCaseActions[Name];
   };
 
   export type Action = ReturnType<Actions[keyof Actions]>;

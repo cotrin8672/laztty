@@ -16,10 +16,10 @@ cargo run --locked -p laztty -- --config-file examples/laztty.ts --decorations f
 ```typescript
 /// <reference path="./laztty.d.ts" />
 import { laztty } from 'laztty'
-const { opt, action, keymap } = laztty
+const { opt, action: act, keymap } = laztty
 
 opt.font_size = 11
-keymap.set('<C-S-t>', action.SpawnTab())
+keymap.set('<C-S-t>', act.spawn_tab())
 ```
 
 設定例を使う場合は `laztty.ts` と `laztty.d.ts` を同じディレクトリにコピーします。配布版の `laztty.d.ts` は `laztty.exe` の隣にあります。先頭の参照行から型宣言を読み込むと、エディターで設定値、キー割り当て、アクションを補完・型検査できます。[型宣言](../examples/laztty.d.ts)
@@ -38,7 +38,7 @@ keymap.set('<C-S-t>', action.SpawnTab())
 | `window_decorations` | 既定の `'RESIZE'` は枠でサイズ変更、下部ステータスバーの左ドラッグまたは本文の Ctrl+Shift+左ドラッグで移動、Alt+F4 で終了。`'TITLE \| RESIZE'` または `'FULL'` は標準タイトルバーを表示。 |
 | `window_background_opacity` | 0.0（透明）〜 1.0（不透明）。既定の背景色に適用し、文字と明示的な ANSI 背景色は不透明に描画。 |
 | `win32_system_backdrop` | `'Disable'`（既定）または `'Acrylic'`。Acrylic は Windows 11 ビルド 22621 以降で Windows の透明効果を使用。アクティブな間は背面がぼけ、別ウィンドウへフォーカスを移すと Windows が単色の背景に切り替えることがあります。 |
-| `backdrop_toggle_opacity` | `ToggleBackdrop()` で Acrylic から透過背景へ切り替えた直後の不透明度。範囲は 0〜1、既定は 0.7。 |
+| `backdrop_toggle_opacity` | `act.toggle_backdrop()` で Acrylic から透過背景へ切り替えた直後の不透明度。範囲は 0〜1、既定は 0.7。 |
 | `colors` | `foreground`、`background`、分割線の `split` は `'#RRGGBB'`。標準 8 色を `ansi`、高輝度 8 色を `brights` 配列で個別に設定可能。 |
 | `start_maximized` | true で起動時に最大化。同梱プロファイルで有効。 |
 | `show_status_line` | 下端にモード、作業フォルダー、プロセスアイコン、接続先などを表示する。同梱プロファイルは有効、未指定は無効。設定を保存すると同じシェルで表示と行数が切り替わる。 |
@@ -82,35 +82,41 @@ opt.webview = {
 ## キー操作
 
 ```typescript
-keymap.set('<C-S-c>', action.CopyTo('Clipboard'))
-keymap.set('<C-S-v>', action.PasteFrom('Clipboard'))
-keymap.set('<S-PageUp>', action.ScrollByPage(-1))
-keymap.set('<F8>', action.SendString('git status\r'))
-keymap.set('<F9>', action.ReloadConfiguration())
-keymap.set('<F11>', action.ToggleMaximizeWindow())
-keymap.set('<C-S-w>', action.CloseCurrentTab({ confirm: true }))
+keymap.set('<C-S-c>', act.copy_to('Clipboard'))
+keymap.set('<C-S-v>', act.paste_from('Clipboard'))
+keymap.set('<S-PageUp>', act.scroll_by_page(-1))
+keymap.set('<F8>', act.send_string('git status\r'))
+keymap.set('<F9>', act.reload_configuration())
+keymap.set('<F11>', act.toggle_maximize_window())
+keymap.set('<C-S-w>', act.close_current_tab({ confirm: true }))
 ```
 
-修飾キーは角括弧の中で `C-`（Ctrl）、`A-`（Alt）、`S-`（Shift）のように指定します。同じキーは同じテーブル内で最後の登録が優先されます。使えるキー名は英数字、F1〜F24、Enter、Tab、Esc、Space、Insert、Delete、Home、End、Backspace、PageUp、PageDown、UpArrow、DownArrow、LeftArrow、RightArrow などです。
+同梱設定では `const { action: act } = laztty` として、操作を `act.spawn_tab()` のように snake_case で書きます。従来の `laztty.action.SpawnTab()` も使用できます。
+
+修飾キーは `<C-S-t>` のように、キー本体の `t` と Ctrl・Shift を分けて書きます。`A-` は Alt、`Super-` は Windows キーです。従来の `<M-x>` は `<A-x>` の別表記として使えます。同じキーは同じテーブル内で最後の登録が優先されます。使えるキー名は英数字、F1〜F24、Enter、Tab、Esc、Space、Insert、Delete、Home、End、Backspace、PageUp、PageDown、UpArrow、DownArrow、LeftArrow、RightArrow などです。
+
+`<Meta-x>` と `<Hyper-x>` は kitty の独立した修飾キーとして扱います。Windows の通常のキーイベントではこの2種類は生成されません。以前 `<Meta-x>` を Alt+X の意味で使っていた設定は `<A-x>` に変更してください。Windows 自身が予約している Super の組み合わせはアプリに届かない場合があります。
+
+割り当てたショートカットは laztty が処理します。端末に渡すキーは子アプリが要求したモードに応じてエンコードされます。たとえばイベント種別を要求したアプリには、キーを押したときと放したときを区別して送れます。通常のシェルで `<leader>` を設定するためにプロトコルを有効にする必要はありません。[kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
 
 `opt.leader` で先頭のキーと待ち時間を設定し、続くキーを `<leader>` に連ねます。同梱設定では Ctrl+Q の後に 1 秒以内に `x` を押すとペインの終了確認が開きます。取り消すと元のシェルで入力を続けられます。未割り当ての組み合わせは消費され、待ち時間を過ぎた後のキーは通常通り動作します。
 
 ```typescript
 opt.leader = { key: 'q', mods: 'CTRL', timeout_milliseconds: 1000 }
-keymap.set('<leader>h', action.SplitPane({ direction: 'Left' }))
-keymap.set('<leader>x', action.CloseCurrentPane({ confirm: true }))
-keymap.set('<leader>s', action.ActivateKeyTable({ name: 'resize_mode', one_shot: false }))
-keymap.set('h', action.AdjustPaneSize('Left', 1), { table: 'resize_mode' })
-keymap.set('<Esc>', action.PopKeyTable(), { table: 'resize_mode' })
+keymap.set('<leader>h', act.split_pane({ direction: 'left' }))
+keymap.set('<leader>x', act.close_current_pane({ confirm: true }))
+keymap.set('<leader>s', act.activate_key_table({ name: 'resize_mode', one_shot: false }))
+keymap.set('h', act.adjust_pane_size('left', 1), { table: 'resize_mode' })
+keymap.set('<Esc>', act.pop_key_table(), { table: 'resize_mode' })
 ```
 
 `{ table: 'resize_mode' }` で登録したキーは、そのキーテーブルが有効な間に使えます。この例では `one_shot: false` を指定しているため、Esc でテーブルを閉じるまで `h` を繰り返し使えます。
 
-WebView2 にフォーカスがある間も、laztty のキーバインドとリーダーを使えます。端末に入力先を戻す操作は、リーダーを設定した場合は `<leader>u`、設定していない場合は Ctrl+Shift+U です。`keymap.set` の `action.ReleaseWebViewFocus()` で割り当てを変更できます。
+WebView2 にフォーカスがある間も、laztty のキーバインドとリーダーを使えます。端末に入力先を戻す操作は、リーダーを設定した場合は `<leader>u`、設定していない場合は Ctrl+Shift+U です。`keymap.set` の `act.release_webview_focus()` で割り当てを変更できます。
 
-Ctrl+Shift+P（`ActivateCommandPalette`）で現在のペインとウィンドウのコマンドを検索できます。検索語を空白で区切ると、すべての語を含む操作が残ります。上下キーで選び Enter または項目のクリックで実行し、Esc で入力中のシェルやエディタに戻ります。項目の右には現在の設定で有効なショートカットを表示します。
+Ctrl+Shift+P（`act.activate_command_palette`）で現在のペインとウィンドウのコマンドを検索できます。検索語を空白で区切ると、すべての語を含む操作が残ります。上下キーで選び Enter または項目のクリックで実行し、Esc で入力中のシェルやエディタに戻ります。項目の右には現在の設定で有効なショートカットを表示します。
 
-Ctrl+Shift+X（`ActivateCopyMode`）でキーボードから履歴を選択できます。矢印または `h j k l` でセル、`b w e` で単語、PageUp / PageDown でページ単位に移動します。`g` は履歴の先頭、Shift+G は末尾です。`v` で文字、Shift+V で行、Ctrl+V で矩形の選択を始めます。移動して範囲を決め、`y` でコピーすると入力へ戻ります。Esc または `q` で取り消せます。
+Ctrl+Shift+X（`act.activate_copy_mode`）でキーボードから履歴を選択できます。矢印または `h j k l` でセル、`b w e` で単語、PageUp / PageDown でページ単位に移動します。`g` は履歴の先頭、Shift+G は末尾です。`v` で文字、Shift+V で行、Ctrl+V で矩形の選択を始めます。移動して範囲を決め、`y` でコピーすると入力へ戻ります。Esc または `q` で取り消せます。
 
 Ctrl+Shift+T で同じウィンドウに新しいタブが開き、選択中のペインの作業フォルダーで `default_prog` が起動します。
 
@@ -127,31 +133,31 @@ Ctrl+Shift+T で同じウィンドウに新しいタブが開き、選択中の�
 
 コピーモードでは `f`・`F` の次に文字を入力してその文字へ移動できます。`t`・`T` は手前で止まり、`;` で繰り返し、`,` で逆方向に検索します。選択中の `o` は反対側の端に移り、矩形選択中の `O` は左右の端を入れ替えます。
 
-起動するシェルを一覧から選びたい場合は、任意のキーに `ShowLauncher()` を割り当てます。項目の左の文字で直接実行でき、`/` で検索、上下キーで選択、Esc で元の入力に戻ります。
+起動するシェルを一覧から選びたい場合は、任意のキーに `act.show_launcher()` を割り当てます。項目の左の文字で直接実行でき、`/` で検索、上下キーで選択、Esc で元の入力に戻ります。
 
 ```typescript
-keymap.set('<F7>', action.ShowLauncher())
+keymap.set('<F7>', act.show_launcher())
 opt.launch_menu = [
   { label: 'Windows PowerShell', args: ['powershell.exe', '-NoLogo'] },
   { label: 'Command Prompt', args: ['cmd.exe', '/d'] },
 ]
 ```
 
-各項目は元のウィンドウから独立したシェルを起動します。`cwd` を指定するとそのフォルダーで起動し、相対パスは現在のペインの作業フォルダーから解決します。作業場所はシェルの OSC 7・OSC 9;9 通知、または Nushell などがタイトルに表示するパスを使います。取得できない場合の初期値は laztty の起動フォルダーで、CLI では `--cwd DIRECTORY` で指定できます。`action.SpawnWindow()` と `action.SpawnCommandInNewWindow({ args: ['cmd.exe', '/d'], cwd: '.' })` はキーにも割り当てられます。同じウィンドウで開く場合は `action.SpawnCommandInNewTab({ args: ['cmd.exe', '/d'] })` を使います。
+各項目は元のウィンドウから独立したシェルを起動します。`cwd` を指定するとそのフォルダーで起動し、相対パスは現在のペインの作業フォルダーから解決します。作業場所はシェルの OSC 7・OSC 9;9 通知、または Nushell などがタイトルに表示するパスを使います。取得できない場合の初期値は laztty の起動フォルダーで、CLI では `--cwd DIRECTORY` で指定できます。`act.spawn_window()` と `act.spawn_command_in_new_window({ args: ['cmd.exe', '/d'], cwd: '.' })` はキーにも割り当てられます。同じウィンドウで開く場合は `act.spawn_command_in_new_tab({ args: ['cmd.exe', '/d'] })` を使います。
 
-Ctrl+Shift+F（`laztty.action.Search('CurrentSelectionOrEmptyString')`）で端末の出力を検索します。選択範囲があればその文字列を使い、選択がなければこのウィンドウで前回使った検索語と検索方式を呼び出します。Enter・↑・Ctrl+P で古い一致へ、↓・Ctrl+N で新しい一致へ移動します。Ctrl+R で大文字小文字を区別する検索、区別しない検索、大文字を入力したときだけ区別する検索、正規表現を順に切り替えます。Ctrl+U で検索語を消去します。Esc で検索を閉じても結果の位置に留まり、入力を再開するとプロンプトへ戻ります。画面幅で折り返した文字列は元の一行として検索できます。
+Ctrl+Shift+F（`laztty.action.search('CurrentSelectionOrEmptyString')`）で端末の出力を検索します。選択範囲があればその文字列を使い、選択がなければこのウィンドウで前回使った検索語と検索方式を呼び出します。Enter・↑・Ctrl+P で古い一致へ、↓・Ctrl+N で新しい一致へ移動します。Ctrl+R で大文字小文字を区別する検索、区別しない検索、大文字を入力したときだけ区別する検索、正規表現を順に切り替えます。Ctrl+U で検索語を消去します。Esc で検索を閉じても結果の位置に留まり、入力を再開するとプロンプトへ戻ります。画面幅で折り返した文字列は元の一行として検索できます。
 
-Ctrl+Shift+K（`laztty.action.ClearScrollback('ScrollbackOnly')`）は現在の画面より古い出力を消去します。現在の画面、入力中のコマンド、シェルのコマンド履歴は保持されます。
+Ctrl+Shift+K（`laztty.action.clear_scrollback('ScrollbackOnly')`）は現在の画面より古い出力を消去します。現在の画面、入力中のコマンド、シェルのコマンド履歴は保持されます。
 
 同梱プロファイルは `opt.report_unmodified_auxiliary_buttons = false` です。修飾キーなしの中・右クリックは端末アプリへのマウス報告から外れます。中・右ボタンをエディタの操作に使う場合は `true` を指定します。設定を省略した場合の値は `true` です。
 
 SGR ピクセルモード（DEC 1016）では、Ghostty の規約に従い、端末ペインの左上を `(0, 0)` とした Windows の物理ピクセル座標を報告します。画面やセルのピクセル寸法への問い合わせには、現在の描画サイズを返します。
 
-既定の割り当ては Ctrl+Shift+C で選択文字列のコピー、Ctrl+Shift+V または Shift+Insert で貼り付け、Shift+PageUp / PageDown でスクロール、Ctrl+Shift+R で再読み込みです。`ScrollByLine(n)` と `ScrollByPage(n)` は負数で履歴側、正数で最新の出力側に移動します。`MinimizeWindow()` でウィンドウを最小化し、`keymap.set('<C-S-c>', action.DisableDefaultAssignment())` で組み込みのコピー割り当てを外せます。
+既定の割り当ては Ctrl+Shift+C で選択文字列のコピー、Ctrl+Shift+V または Shift+Insert で貼り付け、Shift+PageUp / PageDown でスクロール、Ctrl+Shift+R で再読み込みです。`act.scroll_by_line(n)` と `act.scroll_by_page(n)` は負数で履歴側、正数で最新の出力側に移動します。`act.minimize_window()` でウィンドウを最小化し、`keymap.set('<C-S-c>', act.disable_default_assignment())` で組み込みのコピー割り当てを外せます。
 
-同梱プロファイルは `CopyOrInterrupt` を Ctrl+C、貼り付けを Ctrl+V、LF を Shift+Enter に割り当てます。`IncreaseFontSize`、`DecreaseFontSize`、`ResetFontSize` は Ctrl+プラス、マイナス、0。`ToggleFullScreen` は Ctrl+Shift+N、`ToggleBackdrop` は Ctrl+Shift+B です。ズームしてもウィンドウの外寸を保ち、シェルと TUI に新しい列数・行数を通知します。
+同梱プロファイルは `act.copy_or_interrupt` を Ctrl+C、貼り付けを Ctrl+V、LF を Shift+Enter に割り当てます。`act.increase_font_size`、`act.decrease_font_size`、`act.reset_font_size` は Ctrl+プラス、マイナス、0。`act.toggle_full_screen` は Ctrl+Shift+N、`act.toggle_backdrop` は Ctrl+Shift+B です。ズームしてもウィンドウの外寸を保ち、シェルと TUI に新しい列数・行数を通知します。
 
-OSC 133 を出すシェルでは、`action.ScrollByPrompt(-1)` が前のプロンプト、`action.ScrollByPrompt(1)` が次のプロンプトへの移動です。既定は Ctrl+Shift+PageUp / PageDown です。出力範囲を Ctrl+Alt+左クリックすると、プロンプトと入力を除いたコマンド出力をコピーします。アプリがマウス報告を要求している間はアプリの操作が優先されます。
+OSC 133 を出すシェルでは、`act.scroll_by_prompt(-1)` が前のプロンプト、`act.scroll_by_prompt(1)` が次のプロンプトへの移動です。既定は Ctrl+Shift+PageUp / PageDown です。出力範囲を Ctrl+Alt+左クリックすると、プロンプトと入力を除いたコマンド出力をコピーします。アプリがマウス報告を要求している間はアプリの操作が優先されます。
 
 ## ペイン変数（OSC 1337）
 

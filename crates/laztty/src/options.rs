@@ -585,7 +585,7 @@ mod tests {
         assert_eq!(normal.initial_grid, (80, 25));
         assert_eq!(normal.blink_rate, 500);
         assert_eq!(normal.font.as_deref(), Some("UDEV Gothic 35NFLG"));
-        let ctrl = laztty_core::Modifiers {
+        let ctrl = laztty_core::KeyModifiers {
             ctrl: true,
             ..Default::default()
         };
@@ -593,7 +593,7 @@ mod tests {
             normal.keys.lookup(u16::from(b'C'), ctrl),
             Some(config::Action::CopyOrInterrupt)
         ));
-        let ctrl_shift = laztty_core::Modifiers {
+        let ctrl_shift = laztty_core::KeyModifiers {
             shift: true,
             ..ctrl
         };
@@ -614,7 +614,7 @@ mod tests {
             assert!(
                 normal
                     .keys
-                    .lookup(key.into(), laztty_core::Modifiers { alt: true, ..ctrl })
+                    .lookup(key.into(), laztty_core::KeyModifiers { alt: true, ..ctrl })
                     .is_none()
             );
         }

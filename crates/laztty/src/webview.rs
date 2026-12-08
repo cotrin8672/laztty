@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use laztty_core::Modifiers;
+use laztty_core::KeyModifiers;
 use laztty_render::CompositionOverlay;
 use laztty_surface::{ForwardChord, MountSpec, Navigation, PageOutcome};
 use serde_json::Value;
@@ -25,12 +25,13 @@ use windows::{
     core::{BOOL, HSTRING, Interface, PCWSTR},
 };
 
-use crate::config::{Action, Shortcut};
+use crate::config::{Action, PrintableShortcut, Shortcut};
 use messages::{read_form_submission, read_string};
 pub(crate) use protocol::{AssetSource, NativePageEvent};
 use protocol::{KeyboardFrames, ProtocolPage};
 
-pub(crate) type ShortcutResolver = Rc<dyn Fn(u16, Modifiers, bool) -> Shortcut>;
+pub(crate) type ShortcutResolver =
+    Rc<dyn Fn(u16, KeyModifiers, bool) -> (Shortcut, Option<Vec<PrintableShortcut>>)>;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Page {
@@ -198,7 +199,7 @@ struct Inbox {
     keyboard_frames: KeyboardFrames,
     input_focus: Cell<InputFocus>,
     shortcut_leader_until: Cell<u64>,
-    modal_shortcuts: RefCell<Vec<(u16, bool)>>,
+    modal_shortcuts: RefCell<Vec<PrintableShortcut>>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -219,10 +220,26 @@ impl Inbox {
         &self,
         vk: u16,
         repeated: bool,
-        modifiers: impl FnOnce() -> Modifiers,
+        modifiers: impl FnOnce() -> KeyModifiers,
     ) -> Shortcut {
-        let resolver = self.shortcuts.borrow().clone();
-        resolver.map_or(Shortcut::Pass, |resolve| resolve(vk, modifiers(), repeated))
+        let Some(resolve) = self.shortcuts.borrow().clone() else {
+            return Shortcut::Pass;
+        };
+        let (shortcut, capture) = resolve(vk, modifiers(), repeated);
+        if let Some(keys) = capture {
+            self.set_modal_shortcuts(&keys);
+        }
+        shortcut
+    }
+
+    fn set_modal_shortcuts(&self, keys: &[PrintableShortcut]) {
+        if self.modal_shortcuts.borrow().as_slice() == keys {
+            return;
+        }
+        self.modal_shortcuts.replace(keys.to_vec());
+        if let Some(view) = self.keyboard_frames.view() {
+            protocol::update_shortcut_capture(view, self);
+        }
     }
 
     fn post_shortcut(&self, action: Action, repeats: u16, repeated: bool) {
@@ -512,14 +529,8 @@ impl WebView {
         self.inbox.input_focus.get().native
     }
 
-    pub(crate) fn set_modal_shortcuts(&self, keys: &[(u16, bool)]) {
-        if self.inbox.modal_shortcuts.borrow().as_slice() == keys {
-            return;
-        }
-        self.inbox.modal_shortcuts.replace(keys.to_vec());
-        if let Some(live) = &self.live {
-            protocol::update_shortcut_capture(&live.view, &self.inbox);
-        }
+    pub(crate) fn set_modal_shortcuts(&self, keys: &[PrintableShortcut]) {
+        self.inbox.set_modal_shortcuts(keys);
     }
 
     pub(crate) fn take_shortcuts(&self) -> Vec<(Action, u16, bool)> {
@@ -678,7 +689,8 @@ impl WebView {
 
     fn configure_focus(&self, controller: &ICoreWebView2Controller) -> windows::core::Result<()> {
         let inbox = Rc::downgrade(&self.inbox);
-        let key_input = protocol::accelerator_handler(inbox.clone(), self.protocol().cloned());
+        let key_input =
+            protocol::accelerator_handler(self.hwnd, inbox.clone(), self.protocol().cloned());
         let got_focus = focus_handler(
             inbox.clone(),
             self.protocol().cloned(),

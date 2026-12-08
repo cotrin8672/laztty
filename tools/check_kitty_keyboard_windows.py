@@ -334,6 +334,11 @@ def run_checks(directory, hwnd, alternate):
         check_input("Legacy Ctrl+C", "\x03", lambda: tap(hwnd, ord("C")))
     check_input("Legacy Tab", "\t", lambda: tap(hwnd, VK_TAB))
     query(1, 3)
+    with hold_modifier(hwnd, 0x5B, 0x5B):  # VK_LWIN is kitty Super.
+        check_input("Configured Super+Y is handled by laztty", "bound-super",
+                    lambda: tap(hwnd, ord("Y")))
+        check_input("Unbound Super+V preserves the modifier and bypasses plain V",
+                    CSI + "118;9u" + CSI + "118;9:3u", lambda: tap(hwnd, ord("V")))
     with hold_modifier(hwnd, VK_CONTROL, VK_LCONTROL):
         check_input("Ctrl+I press and release", CSI + "105;5u" + CSI + "105;5:3u",
                     lambda: tap(hwnd, ord("I")))
@@ -397,7 +402,10 @@ def main():
         directory = Path(temp)
         config = directory / "keyboard.ts"
         config.write_text("import { laztty } from 'laztty';\n"
-                          "laztty.keymap.set('<A-F4>', laztty.action.ToggleMaximizeWindow());\n",
+                          "const { keymap, action: act } = laztty;\n"
+                          "keymap.set('<A-F4>', act.toggle_maximize_window());\n"
+                          "keymap.set('<Super-y>', act.send_string('bound-super'));\n"
+                          "keymap.set('v', act.send_string('bound-plain'));\n",
                           encoding="utf-8")
         command = [str(binary), *session, "--config-file", str(config), "--", sys._base_executable,
                    str(Path(__file__).resolve()), "--console-child", temp]
