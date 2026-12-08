@@ -199,6 +199,8 @@ fn inventory(font: &Font) -> Result<Vec<Case>> {
 }
 
 // A 4x3-cell slot has guard cells around a one- or two-cell grapheme.
+mod reference;
+
 const TILE_COLS: usize = 24;
 const TILE_ROWS: usize = 12;
 const TILE_W: usize = 4;
@@ -241,12 +243,16 @@ impl Renderer {
 }
 
 pub(super) fn read_pixels(renderer: &Renderer) -> Result<Vec<[u8; 4]>> {
-    use windows::{Win32::Foundation::E_FAIL, core::Error};
     let source = renderer
         .last_texture
         .as_ref()
         .expect("draw fixture before readback");
-    let (width, height) = renderer.size;
+    read_texture(renderer, source)
+}
+
+fn read_texture(renderer: &Renderer, source: &wgpu::Texture) -> Result<Vec<[u8; 4]>> {
+    use windows::{Win32::Foundation::E_FAIL, core::Error};
+    let (width, height) = (source.width(), source.height());
     let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let buffer = renderer
         .surface
@@ -319,7 +325,7 @@ fn scan(
     renderer.resize(
         w * STRIDE as u32,
         h * (TILE_ROWS * TILE_H) as u32,
-        renderer.glyphs.font.dpi,
+        renderer.glyphs.dpi(),
     )?;
     let mut frame = fixture();
     let mut blank = frame.cells[0].clone();
@@ -333,6 +339,7 @@ fn scan(
     frame.cells[PAD_Y * STRIDE + PAD_X].text = "x".into();
     renderer.draw_cells(&frame)?;
     let base = read_pixels(renderer)?;
+    let mut oracle = reference::Reference::new(renderer);
     for batch in cases.chunks(TILE_ROWS * TILE_COLS) {
         frame.cells.fill(blank.clone());
         for (i, c) in batch.iter().enumerate() {
@@ -346,60 +353,10 @@ fn scan(
         }
         renderer.draw_cells(&frame)?;
         let production = read_pixels(renderer)?;
-        let mut reference_frame = frame.clone();
-        let mut natural_fit = Vec::with_capacity(batch.len());
-        for i in 0..batch.len() {
-            let index = (i / TILE_COLS * TILE_H + PAD_Y) * STRIDE + i % TILE_COLS * TILE_W + PAD_X;
-            let cell = &frame.cells[index];
-            let width = w * if cell.wide || crate::text::is_icon(&cell.text) {
-                2
-            } else {
-                1
-            };
-            let sprite = crate::grid::rasterize(&cell.text, w, h).is_some();
-            let fits = sprite
-                || renderer
-                    .glyphs
-                    .font
-                    .rasterize(cell, true)?
-                    .is_none_or(|raw| {
-                        raw.left >= 0
-                            && raw.top >= 0
-                            && raw.left as u32 + raw.width <= width
-                            && raw.top as u32 + raw.height <= h
-                    });
-            natural_fit.push(fits);
-            // Raw overflow must not contaminate a neighboring oracle sample.
-            // Fitted cases still undergo production-bounds and native-shaping checks.
-            if !fits {
-                reference_frame.cells[index].text.clear();
-            }
-        }
-        renderer.glyphs.set_unclipped_reference(true);
-        renderer.clear_glyph_caches();
-        renderer.draw_cells(&reference_frame)?;
-        renderer.glyphs.set_unclipped_reference(false);
-        renderer.clear_glyph_caches();
-        let reference = read_pixels(renderer)?;
-        for (i, c) in batch.iter().enumerate() {
-            let cell = &frame.cells
-                [(i / TILE_COLS * TILE_H + PAD_Y) * STRIDE + i % TILE_COLS * TILE_W + PAD_X];
-            let allowed_width = w * if cell.wide || crate::text::is_icon(&cell.text) {
-                2
-            } else {
-                1
-            };
-            let raw_fits = natural_fit[i];
-            if let Some(bitmap) = renderer.glyphs.rasterize(cell)? {
-                assert!(
-                    bitmap.left >= 0
-                        && bitmap.top >= 0
-                        && bitmap.left as u32 + bitmap.width <= allowed_width
-                        && bitmap.top as u32 + bitmap.height <= h,
-                    "production ink outside allocated cells: {}",
-                    c.label
-                );
-            }
+        let (reference, samples) = oracle.draw(renderer, &frame, batch.len())?;
+        let mut crops = Vec::new();
+        for (i, (c, sample)) in batch.iter().zip(samples).enumerate() {
+            let mut raw_fits = sample.contained;
             let tile_x = (i % TILE_COLS * TILE_W) as u32 * w;
             let tile_y = (i / TILE_COLS * TILE_H) as u32 * h;
             let mut ink = 0;
@@ -416,6 +373,16 @@ fn scan(
                     let j = start + x as usize;
                     let [blue, green, red, a] = production[j];
                     let b = reference[j][3];
+                    if !(PAD_X as u32 * w..PAD_X as u32 * w + sample.width).contains(&x)
+                        || !(PAD_Y as u32 * h..(PAD_Y as u32 + 1) * h).contains(&y)
+                    {
+                        assert_eq!(
+                            a, 0,
+                            "production ink outside allocated cells: {} at ({x}, {y}) of tile ({tile_x}, {tile_y})",
+                            c.label
+                        );
+                        raw_fits &= b == 0;
+                    }
                     changed |= a != base[(y * renderer.size.0 + x) as usize][3];
                     colored += u32::from(blue != green || green != red);
                     let half = usize::from(y >= PAD_Y as u32 * h + h / 2);
@@ -447,9 +414,7 @@ fn scan(
                     .or_default()
                     .push(c.label.clone())
             }
-            if crate::grid::rasterize(&cell.text, w, h).is_none()
-                && renderer.glyphs.font.missing_glyphs(cell)? > 0
-            {
+            if sample.missing {
                 report
                     .entry("provider .notdef")
                     .or_default()
@@ -465,23 +430,17 @@ fn scan(
                 assert_eq!(
                     weighted_x[0] * weights[1] > weighted_x[1] * weights[0],
                     c.text == "/",
-                    "diagonal {}",
+                    "diagonal {} at ({tile_x}, {tile_y}): {weights:?} coverage, {weighted_x:?} weighted x",
                     c.label
                 );
             }
             if lost > 0 && raw_fits {
-                report.entry("any crop").or_default().push(c.label.clone())
+                crops.push((i, lost * 100 > total * 5 && max_lost >= 32));
             } else if !raw_fits {
                 report
                     .entry("fitted raw ink")
                     .or_default()
-                    .push(c.label.clone())
-            }
-            if lost * 100 > total * 5 && max_lost >= 32 {
-                report
-                    .entry("crop >5% and peak >=32")
-                    .or_default()
-                    .push(c.label.clone())
+                    .push(c.label.clone());
             }
             if verbose {
                 println!(
@@ -495,6 +454,26 @@ fn scan(
                     100. * lost as f64 / total.max(1) as f64,
                     runs.faces
                 );
+            }
+        }
+        let masks = reference::unbounded_cpu_masks(renderer, &frame, &production, &crops)?;
+        for (&(index, severe), matches) in crops.iter().zip(masks) {
+            if matches {
+                report
+                    .entry("CPU fallback matched raw ink")
+                    .or_default()
+                    .push(batch[index].label.clone());
+            } else {
+                report
+                    .entry("any crop")
+                    .or_default()
+                    .push(batch[index].label.clone());
+                if severe {
+                    report
+                        .entry("crop >5% and peak >=32")
+                        .or_default()
+                        .push(batch[index].label.clone());
+                }
             }
         }
     }

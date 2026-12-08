@@ -1,5 +1,5 @@
 use super::*;
-use laztty_core::{CursorShape, Modes};
+use laztty_core::{CursorShape, Modes, PrecedingRow};
 
 pub(crate) fn frame(cols: u16, rows: u16, text: &str) -> Frame {
     let white = Rgb {
@@ -180,7 +180,7 @@ fn nested_dividers_join_and_wide_cells_do_not_bleed_between_panes() {
 #[test]
 fn split_clips_composed_history_layers_and_hides_the_new_caret_until_visible() {
     use crate::host::split_motion::SplitAnimation;
-    use laztty_core::{Image, ImageLayer, ImagePlacement, PrecedingRow, WebviewPlacement};
+    use laztty_core::{Image, ImageLayer, ImagePlacement, WebviewPlacement};
     use std::sync::Arc;
 
     let body = GridPlacement {
@@ -199,6 +199,7 @@ fn split_clips_composed_history_layers_and_hides_the_new_caret_until_visible() {
     let mut retained = frame(10, 3, "S");
     retained.default_bg = source_bg;
     retained.preceding = Some(PrecedingRow {
+        cursor: None,
         cells: frame(10, 1, "P").cells,
         selection: std::iter::once(0..=0).collect(),
     });
@@ -299,4 +300,59 @@ fn split_clips_composed_history_layers_and_hides_the_new_caret_until_visible() {
     assert!(midway.scrolled.is_empty());
     assert!(midway.frame.cursor.is_none());
     assert!(midway.frame.cells.iter().all(|cell| cell.text.is_empty()));
+}
+
+#[test]
+fn copy_cursor_can_animate_in_history_and_pins_only_during_the_edge_scroll() {
+    let mut cursor = PaintCursor {
+        focused: true,
+        composing: false,
+        blink_rate: 0,
+        compose_color: None,
+        animate: true,
+        copy_mode: true,
+        pin_copy_cursor: false,
+        frame_interval: Duration::from_millis(16),
+    };
+    let placement = pane(3, 2, 4, 6, 5);
+    let body = GridPlacement {
+        viewport: (180, 200),
+        origin: (0, 4),
+    };
+    let mut frame = frame(6, 5, "X");
+    frame.scroll_offset = 42;
+    frame.scroll_fraction = 0.5;
+    let animation = cursor.animation(placement.id, &frame, true).unwrap();
+    assert_eq!((animation.cursor.col, animation.cursor.row), (1, 0));
+
+    cursor.copy_mode = false;
+    assert!(cursor.animation(placement.id, &frame, true).is_none());
+    cursor.copy_mode = true;
+    cursor.animate = false;
+    assert!(cursor.animation(placement.id, &frame, true).is_none());
+
+    let cells = frame.cells[..6].to_vec();
+    frame.preceding = Some(PrecedingRow {
+        cells,
+        selection: Vec::new(),
+        cursor: None,
+    });
+    let mut pane = scroll_pane(placement, &mut frame, 8, true).unwrap();
+    let cell = (9, 16);
+    assert_eq!(pane.frame.cursor.unwrap().row, 1);
+    assert_eq!(
+        viewport_cursor_position(&pane, body, cell),
+        Some([27., 68.])
+    );
+    // The same logical row would move with the manually scrolled text.
+    let origin_y = body.origin.1 + 4 * 16 + pane.offset as i32 - 16;
+    assert_eq!(
+        origin_y + i32::from(pane.frame.cursor.unwrap().row) * 16,
+        76
+    );
+    pane.offset = 13;
+    assert_eq!(
+        viewport_cursor_position(&pane, body, cell),
+        Some([27., 68.])
+    );
 }

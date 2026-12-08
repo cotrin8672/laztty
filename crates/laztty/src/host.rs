@@ -853,7 +853,7 @@ impl Host {
         match event {
             WindowEvent::CheckDeadlines => (),
             WindowEvent::FilesDropped(point, paths) => {
-                self.wheel_animation = None;
+                self.cancel_wheel_animation();
                 self.finish_file_drop(point, &paths)?;
             }
             WindowEvent::FlushKeyboard => self.flush_keyboard(true)?,
@@ -948,13 +948,18 @@ impl Host {
                 is_synthetic,
                 ..
             }) => {
-                if !is_synthetic && event.state == winit::event::ElementState::Pressed {
+                if !self.copy_mode
+                    && !is_synthetic
+                    && event.state == winit::event::ElementState::Pressed
+                {
                     self.wheel_animation = None;
                 }
                 self.keyboard(event, is_synthetic)?;
             }
             WindowEvent::Winit(WinitEvent::Ime(event)) => {
-                self.wheel_animation = None;
+                if !self.copy_mode {
+                    self.wheel_animation = None;
+                }
                 self.ime(event)?;
             }
             WindowEvent::Winit(WinitEvent::Moved(_))
@@ -981,7 +986,9 @@ impl Host {
                 self.invalidate();
             }
             WindowEvent::Message(id, wp, lp) => {
-                self.wheel_animation = None;
+                if !self.copy_mode {
+                    self.wheel_animation = None;
+                }
                 self.native_keyboard(id, wp, lp)?;
             }
             WindowEvent::Winit(_) => (),
@@ -1086,13 +1093,13 @@ impl Host {
             self.presented_split = None;
             self.renderer.reset_cursor_animation();
             self.image_deadline = None;
-            self.wheel_animation = None;
+            self.cancel_wheel_animation();
             self.place_webview((0, 0));
             return Ok(());
         }
         let geometry_changed = (w, h, dpi) != self.size;
         if geometry_changed || refit {
-            self.wheel_animation = None;
+            self.cancel_wheel_animation();
         }
         if w == 0 || h == 0 || (!refit && !geometry_changed) {
             self.place_webview((w, h));
@@ -1131,7 +1138,7 @@ impl Host {
             self.presented_split = None;
             self.renderer.reset_cursor_animation();
             self.image_deadline = None;
-            self.wheel_animation = None;
+            self.cancel_wheel_animation();
             return Ok(());
         }
         self.advance_wheel_frame(Instant::now());
@@ -1350,7 +1357,7 @@ impl Host {
     }
 
     fn perform(&mut self, action: Action) -> Result<()> {
-        self.wheel_animation = None;
+        self.cancel_wheel_animation();
         match action {
             Action::SpawnTab | Action::SpawnCommandInNewTab(_) => {
                 let entry = match &action {
@@ -1408,6 +1415,7 @@ impl Host {
             }
             Action::ActivateCopyMode => {
                 if !self.dragging && self.app_button.is_none() {
+                    self.renderer.reset_cursor_animation();
                     self.copy_mode = true;
                     self.wheel_remainder = 0.;
                     self.session.copy_command(laztty_core::CopyCommand::Start);

@@ -88,7 +88,7 @@ impl Host {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if state == ElementState::Pressed {
-                    self.wheel_animation = None;
+                    self.cancel_wheel_animation();
                 }
                 let Some(button) = terminal_button(button) else {
                     return Ok(());
@@ -148,7 +148,7 @@ impl Host {
     }
 
     pub(super) fn cancel_pointer(&mut self) {
-        self.wheel_animation = None;
+        self.cancel_wheel_animation();
         self.split_drag = None;
         self.pressed_link = None;
         self.dragging = false;
@@ -228,7 +228,6 @@ impl Host {
             && self.webview_error.is_none()
             && (pane != self.session.active_id()
                 || (self.search.is_none()
-                    && !self.copy_mode
                     && self.command_palette.is_none()
                     && !self.keyboard.composing))
     }
@@ -265,7 +264,7 @@ impl Host {
         let Some(session) = self.session.session(pane) else {
             return false;
         };
-        if !history_wheel_allowed(session.modes(), self.modifiers, self.dragging) {
+        if !self.history_scroll_allowed(pane, session.modes()) {
             return false;
         }
 

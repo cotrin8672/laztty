@@ -1,0 +1,361 @@
+use rune::{
+    Family, Runtime, TextStyle,
+    text::{LineHeightMode, RichLayoutOptions, TextSystem, ascii_metrics, ink, lend},
+};
+use windows::{
+    Win32::Foundation::{E_FAIL, E_INVALIDARG},
+    core::{Error, Result},
+};
+
+use std::cell::RefCell;
+
+mod bounds;
+use bounds::RasterBounds;
+
+const MONO_FALLBACKS: &str = "Cascadia Mono, Consolas, Courier New, ui-monospace";
+
+pub(crate) struct RuneFont {
+    dpi: u32,
+    cell: (u32, u32),
+    mono: String,
+    symbols: String,
+    regular: TextStyle,
+    fixed_pitch: [bool; 4],
+    bounds: RefCell<RasterBounds>,
+    synthetic_bold: bool,
+}
+
+pub(crate) struct CellFit {
+    pub(crate) style: TextStyle,
+    pub(crate) offset: [f32; 2],
+    pub(crate) raster: CellRaster,
+}
+
+pub(crate) enum CellRaster {
+    Glyph {
+        stroke: f32,
+    },
+    FittedOutline {
+        scale: f32,
+        impression: Option<[f32; 2]>,
+    },
+}
+
+impl RuneFont {
+    pub(crate) fn new(
+        dpi: u32,
+        family: Option<&str>,
+        points: f32,
+        synthetic_bold: bool,
+    ) -> Result<Self> {
+        let em = points * dpi.max(48) as f32 / 72.0;
+        if !em.is_finite() || em <= 0.0 || em >= i32::MAX as f32 {
+            return Err(E_INVALIDARG.into());
+        }
+
+        let mono = family
+            .map(str::trim)
+            .filter(|family| !family.is_empty())
+            .map_or_else(
+                || MONO_FALLBACKS.to_owned(),
+                |family| format!("{family}, {MONO_FALLBACKS}"),
+            );
+        let symbols = with_nerd_families(&mono);
+        let mut text = TextSystem::new(&[], (&symbols, &mono));
+        // Measure the face Rune actually resolves, at scale 1 because the
+        // terminal already supplies its geometry in physical pixels.
+        let regular = TextStyle::new(em, 400.0).mono().optical_size(points);
+        let layout = text.layout_rich_with(
+            "M",
+            &[],
+            regular,
+            1.0,
+            None,
+            RichLayoutOptions::default().line_height_mode(LineHeightMode::FontMetrics),
+        );
+        let run = layout
+            .lines()
+            .next()
+            .and_then(|line| line.runs().next())
+            .ok_or_else(|| Error::new(E_FAIL, "Rune primary font metrics unavailable"))?;
+        let advance = run.advance();
+        let metrics = run.font_metrics();
+        // Preserve the terminal's integer cell metrics. The previous grid
+        // reserved a font line gap on each side before rounding up.
+        let line_height = f64::from(metrics.ascent)
+            + f64::from(metrics.descent)
+            + 2.0 * f64::from(metrics.leading);
+        if !advance.is_finite() || advance <= 0.0 || !line_height.is_finite() || line_height <= 0.0
+        {
+            return Err(Error::new(E_FAIL, "Rune primary font metrics unavailable"));
+        }
+        let width = advance.round().max(1.0);
+        let height = line_height.ceil().max(1.0) as f32;
+
+        let regular = regular.lh(height).tracking(width - advance);
+        let fixed_pitch = lend(&mut text, || {
+            [(false, false), (false, true), (true, false), (true, true)].map(|(bold, italic)| {
+                let style = styled(regular, bold, italic);
+                ascii_metrics(style)
+                    .is_some_and(|(_, advance, fixed)| fixed && (width - advance).abs() < 0.001)
+            })
+        });
+        Ok(Self {
+            dpi,
+            cell: (width as u32, height as u32),
+            mono,
+            symbols,
+            regular,
+            fixed_pitch,
+            bounds: RefCell::new(RasterBounds::new(text)),
+            synthetic_bold,
+        })
+    }
+
+    pub(crate) fn configure<S: 'static>(&self, runtime: &mut Runtime<S>) {
+        runtime.set_font_families(&self.symbols, &self.mono);
+    }
+
+    pub(crate) fn begin_frame(&mut self) {
+        self.bounds.get_mut().begin_frame();
+    }
+
+    pub(crate) fn cell_size(&self) -> (u32, u32) {
+        self.cell
+    }
+
+    pub(crate) fn dpi(&self) -> u32 {
+        self.dpi
+    }
+
+    pub(crate) fn synthetic_bold(&self) -> bool {
+        self.synthetic_bold
+    }
+
+    pub(crate) fn set_synthetic_bold(&mut self, enabled: bool) {
+        self.synthetic_bold = enabled;
+    }
+
+    pub(crate) fn style(&self, bold: bool, italic: bool) -> TextStyle {
+        styled(self.regular, bold && !self.synthetic_bold, italic)
+    }
+
+    pub(crate) fn ligature_style(&self, bold: bool, italic: bool) -> TextStyle {
+        // Rune disables contextual substitutions in its Mono slot. The Sans
+        // slot resolves the same primary font and allows contextual shaping.
+        self.symbol_style(bold, italic)
+    }
+
+    pub(crate) fn symbol_style(&self, bold: bool, italic: bool) -> TextStyle {
+        self.style(bold, italic).family(Family::Sans)
+    }
+
+    pub(crate) fn needs_positioned_cell(&self, bold: bool, italic: bool) -> bool {
+        let face = usize::from(bold && !self.synthetic_bold) * 2 + usize::from(italic);
+        !self.fixed_pitch[face]
+    }
+
+    /// Fits glyph ink at its rendered pixel size to the allocated cells.
+    pub(crate) fn fit(
+        &self,
+        text: &str,
+        columns: u16,
+        mut style: TextStyle,
+        bold: bool,
+    ) -> Option<CellFit> {
+        let mut stroke = if bold && self.synthetic_bold {
+            style.size / 48.0
+        } else {
+            0.0
+        };
+        let [x, y, w, h] = ink(text, style)?.bounds;
+        let left = [x - stroke, y - stroke];
+        let right = [x + w + stroke, y + h + stroke];
+        let size = [f32::from(columns) * self.cell.0 as f32, self.cell.1 as f32];
+        let near_edge = (0..2).any(|axis| left[axis] < 0.75 || right[axis] > size[axis] - 0.75);
+        if !near_edge && stroke == 0. {
+            return None;
+        }
+        let outline = [x, y, x + w, y + h];
+        let with_stroke = [left[0], left[1], right[0], right[1]];
+        // Rune's resolution-independent measurement can extend past a cell
+        // while the hinted glyph at its displayed size fits it exactly.
+        let (natural, measured) = self
+            .bounds
+            .borrow_mut()
+            .measure(text, style, stroke)
+            .unwrap_or((outline, with_stroke));
+        let overflows = |[l, t, r, b]: [f32; 4]| l < 0. || t < 0. || r > size[0] || b > size[1];
+        if !overflows(measured) {
+            return Some(CellFit {
+                style,
+                offset: [0.; 2],
+                raster: CellRaster::Glyph { stroke },
+            });
+        }
+        let natural_overflow = overflows(natural);
+        // Oversized single-column ornaments retain the earlier outline fit.
+        // Wide glyphs and private-use icons already occupy two columns.
+        let fit_outline =
+            natural_overflow && columns == 1 && !text.is_ascii() && text.chars().count() == 1;
+        let (left, right) = if fit_outline {
+            ([outline[0], outline[1]], [outline[2], outline[3]])
+        } else {
+            (
+                [left[0].min(measured[0]), left[1].min(measured[1])],
+                [right[0].max(measured[2]), right[1].max(measured[3])],
+            )
+        };
+        // Give naturally oversized outlines a margin. When only the synthetic
+        // stroke reaches the boundary, keep the glyph's apparent size.
+        let margin = if natural_overflow {
+            1.15_f32.min(size[0].min(size[1]) * 0.25)
+        } else {
+            0.0
+        };
+        let scale = (0..2).fold(1.0_f32, |scale, axis| {
+            scale.min((size[axis] - 2.0 * margin) / (right[axis] - left[axis]).max(1.0))
+        });
+        let offset = std::array::from_fn(|axis| {
+            let first = margin - left[axis] * scale;
+            let last = size[axis] - margin - right[axis] * scale;
+            (size[axis] * (1.0 - scale) * 0.5).clamp(first, last.max(first))
+        });
+        if fit_outline {
+            let impression = (stroke > 0.0).then(|| {
+                // Keep the regular outline and its clearance. Constrain only
+                // the additional impression that gives the glyph its weight.
+                let distance = style.size * scale / 22.0;
+                let right = offset[0] + right[0] * scale;
+                let top = offset[1] + left[1] * scale;
+                [
+                    distance.min((size[0] - right - 1.0).max(0.0)),
+                    -distance.min((top - 1.5).max(0.0)),
+                ]
+            });
+            return Some(CellFit {
+                style,
+                offset,
+                raster: CellRaster::FittedOutline { scale, impression },
+            });
+        }
+        style.size *= scale;
+        style.line_height *= scale;
+        style.tracking *= scale;
+        stroke *= scale;
+        Some(CellFit {
+            style,
+            offset,
+            raster: CellRaster::Glyph { stroke },
+        })
+    }
+}
+
+fn with_nerd_families(mono: &str) -> String {
+    use rune::text::parley::fontique::Collection;
+
+    // Rune does not guess system fallbacks for private-use code points.
+    // Keep the configured stack first and opt icon cells into installed Nerd faces.
+    let mut installed = Collection::new(Default::default());
+    let mut families: Vec<_> = installed
+        .family_names()
+        .filter(|family| {
+            family.contains("Nerd Font")
+                || [" NFM", " NFP", " NF"]
+                    .iter()
+                    .any(|suffix| family.ends_with(suffix))
+        })
+        .collect();
+    families.sort_unstable_by_key(|&family| {
+        let priority = if family == "Symbols Nerd Font Mono" {
+            0
+        } else if family.ends_with("Nerd Font Mono") || family.ends_with(" NFM") {
+            1
+        } else {
+            2
+        };
+        (priority, family)
+    });
+    let mut symbols = mono.to_owned();
+    for family in families {
+        symbols.push_str(", ");
+        symbols.push_str(family);
+    }
+    symbols
+}
+
+fn styled(regular: TextStyle, bold: bool, italic: bool) -> TextStyle {
+    TextStyle {
+        weight: if bold { 700.0 } else { 400.0 },
+        italic,
+        ..regular
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::text::{TextLayout, resolved_family_of};
+
+    #[test]
+    fn configured_face_measured_in_device_pixels() -> Result<()> {
+        let base = RuneFont::new(96, Some("Consolas"), 12.0, false)?;
+        let scaled = RuneFont::new(144, Some("Consolas"), 12.0, false)?;
+        assert_eq!(base.style(false, false).size, 16.0);
+        assert_eq!(scaled.style(false, false).size, 24.0);
+        assert_eq!(scaled.dpi(), 144);
+        assert_eq!(base.cell_size(), (9, 22));
+        assert_eq!(scaled.cell_size(), (13, 33));
+        let mut text = TextSystem::new(&[], (&scaled.mono, &scaled.mono));
+        let line = text.layout_rich(&"M".repeat(80), &[], scaled.style(false, false), 1.0, None);
+        let (width, height) = scaled.cell_size();
+        assert!((line.full_width() - 80.0 * width as f32).abs() < 0.0625);
+        assert_eq!(line.height(), height as f32);
+        assert_eq!(
+            resolved_family_of(&TextLayout::Single(line)).as_deref(),
+            Some("Consolas")
+        );
+        assert!(!scaled.needs_positioned_cell(false, false));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the Windows UDEV Gothic 35NFLG audit font"]
+    fn udev_retains_migrated_cell_metrics_at_both_dpis() -> Result<()> {
+        let family = "UDEV Gothic 35NFLG";
+        for (dpi, expected) in [(96, (9, 18)), (144, (13, 26))] {
+            let font = RuneFont::new(dpi, Some(family), 11.0, true)?;
+            let mut text = TextSystem::new(&[], (&font.mono, &font.mono));
+            let layout = text.layout_rich("M", &[], font.style(false, false), 1.0, None);
+            assert_eq!(
+                resolved_family_of(&TextLayout::Single(layout)).as_deref(),
+                Some(family)
+            );
+            assert_eq!(font.cell_size(), expected, "{dpi} DPI");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_family_uses_same_metrics_as_default() -> Result<()> {
+        let default = RuneFont::new(96, None, 11.0, false)?;
+        let missing = RuneFont::new(96, Some("Laztty Family Missing From Windows"), 11.0, false)?;
+        assert_eq!(missing.cell_size(), default.cell_size());
+        assert_eq!(missing.style(false, false), default.style(false, false));
+        let proportional = RuneFont::new(96, Some("Arial"), 11.0, false)?;
+        assert!(proportional.needs_positioned_cell(false, false));
+        Ok(())
+    }
+
+    #[test]
+    fn forced_bold_uses_regular_face_without_changing_geometry() -> Result<()> {
+        let mut font = RuneFont::new(96, Some("Consolas"), 12.0, false)?;
+        assert_eq!(font.style(true, true).weight, 700.0);
+        let size = font.cell_size();
+        let italic = font.style(false, true);
+        font.set_synthetic_bold(true);
+        assert_eq!(font.style(true, true), italic);
+        assert_eq!(font.cell_size(), size);
+        Ok(())
+    }
+}

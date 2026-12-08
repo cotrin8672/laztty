@@ -260,6 +260,8 @@ impl Resources {
         .ok_or_else(|| failure("DX12 composition surface has no 8-bit unorm format"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("laztty DX12"),
+            // Let Rune use its bundled DXBC when the adapter supports it.
+            required_features: adapter.features() & wgpu::Features::PASSTHROUGH_SHADERS,
             required_limits: wgpu::Limits {
                 max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
                 ..Default::default()

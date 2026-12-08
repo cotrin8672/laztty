@@ -214,7 +214,7 @@ impl Keyboard {
                 {
                     return;
                 }
-                // Winit ignores CHAR without a physical key.
+                // This queue owns text from CHAR without a physical key.
                 if (0xd800..=0xdbff).contains(&unit) {
                     self.surrogate = Some(unit);
                     return;
@@ -273,6 +273,18 @@ impl Keyboard {
     }
 
     pub fn push_key(&mut self, event: KeyEvent, mods: Modifiers) {
+        // Rune's winit also exposes bare or delayed WM_CHAR as a key event.
+        // The native message already supplied its text and repeat count.
+        if event.physical_key
+            == WinitPhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Unidentified)
+            && matches!(
+                event.key_without_modifiers(),
+                WinitKey::Unidentified(winit::keyboard::NativeKey::Unidentified)
+            )
+            && matches!(event.logical_key, WinitKey::Character(_))
+        {
+            return;
+        }
         if event.state == ElementState::Released {
             self.pending.push_back(Pending::Release(
                 event.physical_key,

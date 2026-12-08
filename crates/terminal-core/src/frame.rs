@@ -66,6 +66,8 @@ impl Mul<f32> for Rgb {
 pub struct PrecedingRow {
     pub cells: Vec<Cell>,
     pub selection: Vec<RangeInclusive<usize>>,
+    /// A copy caret on this row, with a row index relative to the overscan.
+    pub cursor: Option<Cursor>,
 }
 
 #[derive(Clone, Debug)]

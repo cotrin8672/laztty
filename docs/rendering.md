@@ -1,16 +1,32 @@
 # Windows の端末描画
 
-通常起動では Rio の Sugarloaf 0.5.32 の GPU グリッドが端末本文と下部バーを描く。描画には wgpu の DX12 バックエンドを使い、DirectComposition で Windows の Acrylic を文字の下に合成する。端末のみの経路ではプレマルチプライドαの DXGI スワップチェーンを使う。WebView を配置したウィンドウでは端末の描画結果を DirectComposition のサーフェスへ転送し、WebView の位置変更と同じ `Commit` で反映する。端末が所有するデバイスと描画先を Sugarloaf に渡すため、同梱版のグリッドには外部デバイスを受け取るコンストラクターを追加している。[DirectComposition サーフェスへの描画](../crates/terminal-render/src/composition_surface.rs)
+Rune の端末グリッドで本文と下部バーを描く。ウィンドウ、DX12 デバイス、DirectComposition のサーフェスは laztty が所有する。半透明の背景と WebView の前後に描く内容を同じウィンドウで合成し、ペインの表示位置とクリップを各レイヤーで共有する。[フレーム合成](../crates/terminal-render/src/frame_render.rs) · [端末グリッド](../crates/terminal-render/src/rune_grid.rs)
 
-Sugarloaf の FontLibrary がフォントを探索し、Swash がセル内の文字列と連続する ASCII 記号列を組版してビットマップを生成する。laztty が端末の列幅とベースラインに合わせて配置し、Sugarloaf が字形をアトラスに保持して文字色と背景を合成する。DirectWrite は字形検査時にフォントの収録範囲とグリフ列を照合するために使う。[字形生成](../crates/terminal-render/src/text.rs) · [グリフ検査](../crates/terminal-render/src/audit.rs) · [選定時の実測](library-choices.md)
+通常の文字入力とコピーモードの上下移動は、論理カーソルを先に更新し、描画位置を 40 ms で移す。コピーモードで表示端を越えたときはカーソルを端に保ち、履歴の文字と選択を同じ量だけスクロールする。ホイールを逆に回すと、その時点の表示位置から反転する。[カーソル補間](../crates/terminal-render/src/cursor_animation.rs) · [コピーモード](../crates/laztty/src/host/copy_mode.rs)
 
-## 現在の演算子リガチャ
+Windows の DX12 デバイスで利用できる場合は、Rune が同梱するコンパイル済みシェーダーを使う。Rune の端末グリッドはペイン内座標で描画し、スクロールや分割中は描画位置とクリップ領域を一緒に移動する。[デバイス初期化](../crates/terminal-render/src/gpu_surface.rs) · [Rune の DXBC 実装](https://github.com/anomalyco/rune/blob/942268e75f81feaefca70b8890eaab377307d29b/crates/rune/src/render/dxbc.rs)
 
-同じ文字色・背景・書体属性・装飾が続く ASCII 記号だけをまとめて Swash に渡す。合字の選択はフォントの GSUB に任せ、演算子の置換表は持たない。各シェーピングクラスタを元の整数列に置き、結合した字形は拡大縮小せずに既存の GPU アトラスへ登録する。候補は最大 64 セル・1024 px までで、合字への置換がなければ従来の単独セル描画を使う。論理キャレットと部分選択の境界でも分けるため、点滅でカーソルの塗りが消えても文字形が交互に変わらない。異なる色の部分を一つの合字の色にまとめない。[境界と候補列](../crates/terminal-render/src/ligatures.rs)・[既存グリッドへの登録](../crates/terminal-render/src/sugar_grid.rs)
+## Rune 移行時の実測
 
-UDEV Gothic 35NFLG 11 pt・96 DPI、9×18 px、合成太字で、通常描画と同じ `SugarGrid` を DX12 テクスチャへ描いて読み戻した。ウィンドウ、画面撮影、入力操作は使っていない。`=>`・`!=`・`->`・`===` は WezTerm のシェーピング結果と同じ字形 ID 1610・1538・1507・1608 を使い、単独文字の描画とはそれぞれ 61・93・78・137 画素が異なった。キャレットと部分選択を置くと単独文字の画素へ一致し、境界を戻すとキャッシュされた合字へ戻った。色の境界と、同じ行にある E0B9・日本語・VS16 絵文字も照合した。これは GPU 描画先の検証であり、実ウィンドウの比較撮影ではない。[読み戻し試験](../crates/terminal-render/src/ligature_gpu.rs)・[記録](measurements/contextual-ligatures.json)
+RTX 4060・DX12、Cascadia Mono 12 pt・96 DPI、120 列 × 36 行、9 × 19 px セル、不透明度 0.4 で比較した。非表示ウィンドウで本文の描画開始から `present` が戻るまでを計時した。旧版、Rune、Rune、旧版の順で、各回 10 フレームのウォームアップ後に 100 フレームを測った。
 
-![上から =>、!=、->、===。左は現在の合字、右はキャレット・部分選択時の単独文字。各組は原寸と4倍の最近傍拡大で、実 GPU の RGB 値を保持](images/contextual-ligatures.png)
+| 変更内容 | Sugarloaf 中央値 / p95 | Rune 中央値 / p95 |
+| --- | ---: | ---: |
+| 1 セル | 0.52 / 0.70 ms | 2.31 / 2.90 ms |
+| 1 行の 20 セル | 0.54 / 0.65 ms | 2.24 / 2.83 ms |
+| 36 行の各 1 セル | 1.04 / 1.53 ms | 2.34 / 2.89 ms |
+
+別のオフスクリーン試験では、36 行の更新を送信して GPU の完了を待つまでの中央値が 1.05 ms から 2.52 ms になった。読み戻しで両版が同じセルを更新したことを確認した。画面表示までの入力遅延は測定していない。
+
+以下は移行前に取得した比較画像・計測結果。対象のレンダラーとフォントは各検証の条件に記載している。
+
+## Sugarloaf 版の演算子リガチャ
+
+同じ文字色・背景・書体属性・装飾が続く ASCII 記号だけをまとめて Swash に渡す。合字の選択はフォントの GSUB に任せ、演算子の置換表は持たない。各シェーピングクラスタを元の整数列に置き、結合した字形は拡大縮小せずに既存の GPU アトラスへ登録する。候補は最大 64 セル・1024 px までで、合字への置換がなければ従来の単独セル描画を使う。論理キャレットと部分選択の境界でも分けるため、点滅でカーソルの塗りが消えても文字形が交互に変わらない。異なる色の部分を一つの合字の色にまとめない。[境界と候補列](../crates/terminal-render/src/ligatures.rs)・[既存グリッドへの登録](https://github.com/cotrin8672/laztty/blob/abfb218/crates/terminal-render/src/sugar_grid.rs)
+
+UDEV Gothic 35NFLG 11 pt・96 DPI、9×18 px、合成太字で、通常描画と同じ `SugarGrid` を DX12 テクスチャへ描いて読み戻した。ウィンドウ、画面撮影、入力操作は使っていない。`=>`・`!=`・`->`・`===` は WezTerm のシェーピング結果と同じ字形 ID 1610・1538・1507・1608 を使い、単独文字の描画とはそれぞれ 61・93・78・137 画素が異なった。キャレットと部分選択を置くと単独文字の画素へ一致し、境界を戻すとキャッシュされた合字へ戻った。色の境界と、同じ行にある E0B9・日本語・VS16 絵文字も照合した。これは GPU 描画先の検証であり、実ウィンドウの比較撮影ではない。[測定時の読み戻し試験](https://github.com/cotrin8672/laztty/blob/abfb218/crates/terminal-render/src/ligature_gpu.rs)・[記録](measurements/contextual-ligatures.json)
+
+![上から =>、!=、->、===。左は Sugarloaf 版の合字、右はキャレット・部分選択時の単独文字。各組は原寸と4倍の最近傍拡大で、実 GPU の RGB 値を保持](images/contextual-ligatures.png)
 
 ```powershell
 rtk cargo test --locked --release -p laztty-render contextual_operators_gpu_pixels_and_boundaries -- --ignored --nocapture --test-threads=1
@@ -121,5 +137,6 @@ Direct2D は非表示の HWND に接続し、描画命令の投入を測った�
 実ピクセルも検査した。Direct2D の読み戻しでは `/` と `\` の傾きが逆であり、`日` と Powerline の三角形にインクがあり、三角形がセルの端に達した。不透明度 0.4 の既定背景のアルファ値は約 102/255 で、同じ RGB を明示指定した隣の背景は 255/255。Sugarloaf の出力バッファでは最初の `A / \ ─ 日` の各領域に順に 61、45、47、27、90 個の非黒ピクセルがあった。
 
 ```powershell
+# Sugarloaf 比較用クレートを含む移行前のコミット abfb218 で実行する。
 cargo run --release --manifest-path crates/terminal-render/trials/sugarloaf/Cargo.toml
 ```

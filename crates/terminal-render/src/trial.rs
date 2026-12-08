@@ -1,35 +1,46 @@
 use super::*;
 use laztty_core::{Cell, CursorShape, Modes, Rgb};
 use std::time::Instant;
-use windows::{Win32::UI::WindowsAndMessaging::*, core::w};
+use windows::{
+    Win32::UI::WindowsAndMessaging::*,
+    core::{PCWSTR, w},
+};
+
+pub(super) struct HiddenWindow(pub(super) HWND);
+
+impl HiddenWindow {
+    pub(super) fn new(title: PCWSTR) -> Result<Self> {
+        Ok(Self(unsafe {
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP,
+                w!("STATIC"),
+                title,
+                WS_POPUP,
+                0,
+                0,
+                160,
+                160,
+                None,
+                None,
+                None,
+                None,
+            )?
+        }))
+    }
+}
+
+impl Drop for HiddenWindow {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
 
 #[test]
 #[ignore = "offscreen GPU readback; requires the installed UDEV audit font"]
 fn adjacent_font_slashes_keep_native_margins() -> Result<()> {
-    struct HiddenWindow(HWND);
-    impl Drop for HiddenWindow {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = DestroyWindow(self.0);
-            }
-        }
-    }
-    let window = HiddenWindow(unsafe {
-        CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP,
-            w!("STATIC"),
-            w!("font slash regression"),
-            WS_POPUP,
-            0,
-            0,
-            160,
-            160,
-            None,
-            None,
-            None,
-            None,
-        )?
-    });
+    let window = HiddenWindow::new(w!("font slash regression"))?;
     assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
     let cases: [(u32, &[u8], &[u8], f64); 2] = [
         (
@@ -170,30 +181,7 @@ fn focused_and_inactive_cursor_pixels() -> Result<()> {
 #[test]
 #[ignore = "offscreen GPU readback; requires the installed UDEV audit font"]
 fn split_pane_cursor_pixels() -> Result<()> {
-    struct HiddenWindow(HWND);
-    impl Drop for HiddenWindow {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = DestroyWindow(self.0);
-            }
-        }
-    }
-    let window = HiddenWindow(unsafe {
-        CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP,
-            w!("STATIC"),
-            w!("laztty pane GPU fixture"),
-            WS_POPUP,
-            0,
-            0,
-            160,
-            160,
-            None,
-            None,
-            None,
-            None,
-        )?
-    });
+    let window = HiddenWindow::new(w!("laztty pane GPU fixture"))?;
     assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
     let mut renderer =
         unsafe { Renderer::new(window.0.0 as isize, 96, 1., Some("UDEV Gothic 35NFLG"), 11.)? };
@@ -392,7 +380,7 @@ pub(super) fn fixture() -> Frame {
 
 #[test]
 #[ignore = "requires a Windows composition device"]
-fn sugarloaf_body_and_status_pixels() -> Result<()> {
+fn rune_body_and_status_pixels() -> Result<()> {
     unsafe {
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,
@@ -567,7 +555,7 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
         assert!((88..=93).contains(&inactive[0]));
 
         // Move the separator into the middle of a cell. Replacement must preserve alpha,
-        // match Sugarloaf's inactive tint, and leave the row below the pane untouched.
+        // match the steady inactive tint, and leave the row below the pane untouched.
         let left = 2 * cw - 3;
         let right = left + cw;
         let split = SplitLayers {
@@ -669,7 +657,7 @@ fn render_trial() -> Result<()> {
         }
         samples.sort_unstable();
         println!(
-            "Sugarloaf/wgpu {w}x{h}px cells, 120x36, draw + present: p50 {} us, p95 {} us",
+            "Rune/wgpu {w}x{h}px cells, 120x36, draw + present: p50 {} us, p95 {} us",
             samples[49], samples[94]
         );
         // Read real GPU-produced BGRA, including the translucent clear and an explicit

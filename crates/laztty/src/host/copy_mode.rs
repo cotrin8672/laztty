@@ -48,12 +48,11 @@ pub(super) fn character(c: char) -> Option<CopyCommand> {
 impl Host {
     pub(super) fn copy_character(&mut self, c: char, repeats: usize) {
         if self.session.copy_jump_target(c) {
+            self.renderer.reset_cursor_animation();
             return;
         }
         if let Some(command) = character(c) {
-            for _ in 0..repeats {
-                self.session.copy_command(command);
-            }
+            self.apply_copy_command(command, repeats);
         }
     }
 
@@ -96,6 +95,8 @@ impl Host {
             }
             self.copy_mode = false;
             self.copy_exit_key = Some(vk);
+            self.wheel_animation = None;
+            self.renderer.reset_cursor_animation();
             self.session.copy_command(Close);
             return true;
         }
@@ -125,9 +126,35 @@ impl Host {
             // Translate printable keys using the current Windows keyboard layout.
             _ => return mods.ctrl || mods.alt,
         };
+        self.apply_copy_command(command, repeats);
+        true
+    }
+
+    fn apply_copy_command(&mut self, command: CopyCommand, repeats: usize) {
+        let pane = self.session.active_id();
+        if let CopyCommand::Motion(motion @ (Up | Down)) = command
+            && self.animations_enabled
+            && self.scroll_phase_enabled(pane)
+            && self.split_transition.is_none()
+        {
+            if let Some((distance, edge)) =
+                self.session.move_copy_for_scroll_animation(motion, repeats)
+            {
+                self.renderer.reset_cursor_animation();
+                self.schedule_copy_scroll(pane, distance, edge);
+            } else if self.copy_scroll_edge(pane).is_some() {
+                self.wheel_animation = None;
+            }
+            return;
+        }
+        if self.copy_scroll_edge(pane).is_some() {
+            self.settle_wheel_animation();
+        }
+        if !matches!(command, CopyCommand::Motion(Up | Down | Left | Right)) {
+            self.renderer.reset_cursor_animation();
+        }
         for _ in 0..repeats {
             self.session.copy_command(command);
         }
-        true
     }
 }

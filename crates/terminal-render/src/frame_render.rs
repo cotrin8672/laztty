@@ -2,7 +2,7 @@ use super::{
     FrameOverlays, GridPlacement, PaneFocus, Renderer,
     background::BackgroundStyle,
     images::ImageRenderer,
-    sugar_grid::{self, GridCursor, GridCursors, SugarGrid},
+    rune_grid::{GridCursor, GridCursors, GridPane, RuneGrid},
 };
 use laztty_core::{Frame, ImageLayer};
 use windows::core::Result;
@@ -84,20 +84,18 @@ impl Renderer {
         let layered = self.surface.has_background();
         if !images.is_empty() {
             self.images.get_or_insert_with(|| {
-                ImageRenderer::new(&self.surface.device, self.surface.format)
+                Box::new(ImageRenderer::new(
+                    &self.surface.device,
+                    self.surface.format,
+                ))
             });
         }
-        let images = self.images.as_mut().and_then(|renderer| {
+        let images = self.images.as_deref_mut().and_then(|renderer| {
             renderer.prepare(&self.surface.device, &self.surface.queue, self.size, images);
             renderer.has_draws().then_some(&*renderer)
         });
         let images_under_bg = images.is_some_and(ImageRenderer::draws_below_background);
         let splitting = !split.backgrounds.is_empty();
-        let pane_opacity = if layered || images_under_bg || splitting {
-            0.
-        } else {
-            self.opacity
-        };
         let cursor = frame.cursor.as_ref().map(|cursor| GridCursor {
             cursor: *cursor,
             foreground: frame.cursor_fg,
@@ -117,10 +115,7 @@ impl Renderer {
                 inactive,
                 caret: frame.input_position,
                 selection: &frame.selection,
-                pane: self.pane_focus.as_ref().map(|focus| sugar_grid::GridPane {
-                    focus,
-                    opacity: pane_opacity,
-                }),
+                pane: self.pane_focus.as_ref().map(|focus| GridPane { focus }),
             },
         )?;
         let (cw, ch) = style.cell_size;
@@ -141,7 +136,7 @@ impl Renderer {
         };
         self.scrolled.truncate(keep.max(overlay_count));
         while self.scrolled.len() < overlay_count {
-            self.scrolled.push(SugarGrid::new(
+            self.scrolled.push(RuneGrid::new(
                 &self.surface.device,
                 &self.surface.queue,
                 self.surface.format,
@@ -151,19 +146,24 @@ impl Renderer {
             .iter()
             .filter_map(|pane| {
                 let [x, y, cols, rows] = pane.rect;
-                let mut placement = style.placement.at_cell((x, y), (cw, ch));
-                let clip = placement.clip_grid((cols, rows), (cw, ch))?;
-                placement.origin.1 += pane.offset as i32 - ch as i32;
-                Some((placement, clip, pane.active, &pane.frame))
+                let base = style.placement.at_cell((x, y), (cw, ch));
+                let clip = base.clip_grid((cols, rows), (cw, ch))?;
+                let placement = pane.placement(style.placement, (cw, ch));
+                let cursor = if pane.active {
+                    pane.cursor_position.or(cursor_position)
+                } else {
+                    None
+                };
+                Some((placement, clip, pane.active, cursor, &pane.frame))
             })
             .chain(split.panes.iter().map(|pane| {
                 let placement = GridPlacement {
                     origin: pane.origin,
                     ..style.placement
                 };
-                (placement, pane.clip, pane.active, &pane.frame)
+                (placement, pane.clip, pane.active, None, &pane.frame)
             }));
-        for (grid, (placement, _, active, frame)) in
+        for (grid, (placement, _, active, cursor_position, frame)) in
             self.scrolled.iter_mut().zip(positioned.clone())
         {
             let focus = PaneFocus {
@@ -190,23 +190,21 @@ impl Renderer {
                         border: frame.cursor_border,
                         focused: active && focused,
                     }),
+                    active_position: cursor_position,
                     caret: frame.input_position,
                     selection: &frame.selection,
-                    pane: Some(sugar_grid::GridPane {
-                        focus: &focus,
-                        opacity: 0.,
-                    }),
+                    pane: Some(GridPane { focus: &focus }),
                     ..GridCursors::default()
                 },
             )?;
         }
         if let Some(row) = self.status_line.as_mut().filter(|row| !row.is_empty()) {
             let footer = self.footer.get_or_insert_with(|| {
-                SugarGrid::new(
+                Box::new(RuneGrid::new(
                     &self.surface.device,
                     &self.surface.queue,
                     self.surface.format,
-                )
+                ))
             });
             // Paint the status background through the final partial column.
             let cols = self.size.0.div_ceil(cw).min(u32::from(u16::MAX)) as u16;
@@ -262,7 +260,7 @@ impl Renderer {
                 style.clear_color()
             };
             let mut pass = color_pass(&mut encoder, "terminal cells", view, clear);
-            if !layered && (images_under_bg || splitting) {
+            if !layered {
                 self.background.draw(
                     &mut pass,
                     &self.surface,
@@ -274,12 +272,8 @@ impl Renderer {
             if let Some(images) = images.filter(|_| images_under_bg) {
                 images.draw(&mut pass, self.size, ImageLayer::BelowBackground);
             }
-            if images_under_bg || splitting {
-                self.body.draw_background_over(&mut pass, None);
-            } else {
-                self.body.draw_background(&mut pass);
-            }
-            let clips = positioned.map(|(_, clip, _, _)| clip);
+            self.body.draw_background(&mut pass);
+            let clips = positioned.map(|(_, clip, _, _, _)| clip);
             for (grid, clip) in self.scrolled.iter_mut().zip(clips.clone()) {
                 grid.draw_background_over(&mut pass, Some(clip));
             }

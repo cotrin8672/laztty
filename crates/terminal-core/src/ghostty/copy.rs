@@ -305,25 +305,36 @@ impl Terminal {
         self.install_selection(range);
     }
 
-    pub(super) fn copy_cursor(&self, ordinary: Option<Cursor>) -> Option<Cursor> {
+    pub(crate) fn copy_cursor(
+        &self,
+        ordinary: Option<Cursor>,
+        preceding: bool,
+    ) -> (Option<Cursor>, Option<Cursor>) {
         let Some(copy) = self
             .copy
             .as_ref()
             .filter(|copy| copy.alternate == self.alternate())
         else {
-            return ordinary;
+            return (ordinary, None);
+        };
+        let Some(point) = copy.cursor.point(GridSpace::Screen) else {
+            return (None, None);
         };
         let grid = ViGrid::new(self);
-        let point = grid.glyph_start(copy.cursor.point(GridSpace::Screen)?);
-        if !(grid.viewport_top..=grid.viewport_bottom()).contains(&point.y) {
-            return None;
-        }
-        Some(Cursor {
+        let point = grid.glyph_start(point);
+        let cursor = |row| Cursor {
             col: point.x,
-            row: (point.y - grid.viewport_top) as u16,
+            row,
             shape: CursorShape::Block,
             blinking: false,
-        })
+        };
+        if (grid.viewport_top..=grid.viewport_bottom()).contains(&point.y) {
+            (Some(cursor((point.y - grid.viewport_top) as u16)), None)
+        } else if preceding && grid.viewport_top.checked_sub(1) == Some(point.y) {
+            (None, Some(cursor(0)))
+        } else {
+            (None, None)
+        }
     }
 
     pub(super) fn copy_line_selection(&self) -> bool {
