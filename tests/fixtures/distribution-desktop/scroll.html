@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Scroll verification</title>
+  <style>
+    html { background: rgb(247, 7, 183); }
+    body { margin: 0; overflow: hidden; }
+    button { position: absolute; left: 8px; top: 5px; width: 70px; height: 24px; }
+  </style>
+  <button id="probe" type="button">Probe</button>
+  <script>
+    window.documentId = crypto.randomUUID();
+    window.clicks = [];
+    document.addEventListener('click', event => window.clicks.push({
+      point: [event.clientX, event.clientY],
+      target: event.target.id,
+      trusted: event.isTrusted,
+    }));
+  </script>
+</html>

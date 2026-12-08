@@ -24,6 +24,14 @@ Ghostty 単独版 `df0fe8db` では、9 × 22 px のセルで `+20` 1 回が 11 
 
 通常のシェルで履歴を作り、上下端から離れた位置で、同じ `laztty.exe` の実ウィンドウに `WM_MOUSEWHEEL` の `+120` と `-120` をそれぞれ 1 回送る。入力前、互いに位置の異なる中間フレームを複数枚、停止後を記録する。停止後にセル高の 3 倍だけ移動し、逆方向で元の位置に戻ることを物理 px で照合する。文字、セル背景、Kitty 画像、WebView の座標は同じフレームから読み取る。`+20` などの端数入力では、最初に位置が変わったフレームで指定の移動距離に達することも確認する。
 
+配布 ZIP は `windows-x64` 成果物から ZIP と Scoop manifest を取り出し、WebView2 Runtime がある Windows のログオン済みセッションで検証する。
+
+```powershell
+uv run tools/check_distribution_desktop.py target/package/laztty-windows-x64.zip --manifest target/package/laztty.json
+```
+
+専用デスクトップで分割ペインを開き、両方向の途中フレームと停止位置、隣のペインの静止、下端でクリップされた WebView の DOM クリックを照合する。実行・読み込みを確認した `laztty.exe`、`conpty.dll`、`OpenConsole.exe` の SHA-256 を ZIP のエントリと照合する。`target/desktop-verification/` に `result.json`、採取画像、プロセスログを保存する。別の保存先には `--output` で新規ディレクトリを指定できる。
+
 補間の開始フレームと追加入力・逆方向の入力は `cargo test --locked -p laztty host::wheel` で照合できる。Neovim の代替画面での矢印転送とマウス報告は、Neovim と WezTerm を PATH に置き、`tools/check_wheel_windows.py` の `--binary` に同じ実行ファイルを指定する。[再検証コマンド](#普段の設定での確認)
 
 ## Ghostty ペインへの APC・Windows ソケット配置
