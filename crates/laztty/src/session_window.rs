@@ -273,11 +273,7 @@ impl AttachedWindow {
             self.displayed_layout = None;
         }
         let cell_px = self.renderer.cell_size();
-        let grid = grid_for_client(
-            w,
-            h.saturating_sub(self.renderer.reserved_height()),
-            cell_px,
-        );
+        let grid = grid_for_client(&self.renderer, w, h);
         let desired = Geometry { grid, cell_px };
         if self.last_resize != Some(desired) || self.displayed_layout.is_none() {
             self.cancel_wheel();

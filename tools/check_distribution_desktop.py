@@ -29,6 +29,7 @@ from distribution_desktop.window import PrivateWindow, check, file_version, inpu
 
 ENTRY = Path(__file__).resolve()
 RUNTIME = ("laztty.exe", "conpty.dll", "OpenConsole.exe")
+CARD_INSET_DIP = 14
 
 
 def sha256(path):
@@ -96,9 +97,9 @@ def observe(frame, colors):
     return {layer: bounds(frame, color) for layer, color in colors.items()}
 
 
-def translated(rect, offset, height):
+def translated(rect, offset, clip_y):
     left, top, right, bottom = rect
-    top, bottom = max(0, top + offset), min(height, bottom + offset)
+    top, bottom = max(clip_y[0], top + offset), min(clip_y[1], bottom + offset)
     return (left, top, right, bottom) if top < bottom else None
 
 
@@ -143,8 +144,9 @@ class WebView:
 
 
 class Motion:
-    def __init__(self, window, case, output, report):
+    def __init__(self, window, case, output, report, *, acrylic_cards=False):
         self.window, self.case, self.output, self.report = window, case, output, report
+        self.acrylic_cards = acrylic_cards
 
     def fixture_input(self, pane, name):
         path = self.case / pane
@@ -157,18 +159,22 @@ class Motion:
         window = self.window
         window.until(lambda: self.fixture_input("left", "ready"), "left ConPTY child")
         marker = window.until(lambda: bounds(window.capture(), fixture.GRID), "rendered cell ruler")
-        cw, ch = marker[2] // 4, marker[3]
-        width, self.height = window.size()
-        if (marker != (0, 0, cw * 4, ch) or width != fixture.COLS * cw or self.height != fixture.ROWS * ch):
-            raise RuntimeError(f"Unexpected grid geometry: cell ruler {marker}, client {width}x{self.height}")
+        inset = (CARD_INSET_DIP * window.dpi() + 48) // 96 if self.acrylic_cards else 0
+        cw, ch = (marker[2] - marker[0]) // 4, marker[3] - marker[1]
+        width, height = window.size()
+        if (marker != (inset, inset, inset + cw * 4, inset + ch)
+                or width != fixture.COLS * cw + 2 * inset or height != fixture.ROWS * ch + 2 * inset):
+            raise RuntimeError(f"Unexpected grid geometry: ruler {marker}, client {width}x{height}, inset {inset}")
         self.cell_height = ch
-        self.point = (cw, 8 * ch)  # Terminal gutter outside any WebView position.
-        self.report.update(cell_px=[cw, ch], client_px=[width, self.height], wheel_point_px=self.point)
+        self.pane_y = (inset, height - inset)
+        self.point = (inset + cw, inset + 8 * ch)  # Terminal cells outside any WebView position.
+        self.report.update(cell_px=[cw, ch], client_px=[width, height], wheel_point_px=self.point,
+                           grid_clip_px=[inset, inset, width - inset, height - inset])
         window.focus_terminal()
         window.key(0x78)  # F9 uses the configured split-pane key binding.
         window.until(lambda: self.fixture_input("right", "ready"), "right ConPTY child")
-        x = (fixture.COLS // 2) * cw
-        sibling = (x, 0, x + 4 * cw, ch)
+        x = inset + (fixture.COLS // 2) * cw
+        sibling = (x, inset, x + 4 * cw, inset + ch)
         window.until(lambda: bounds(window.capture(), fixture.COLORS["stationary_sibling"]) == sibling,
                      "right pane's stationary ruler")
         window.click(self.point)
@@ -177,10 +183,11 @@ class Motion:
         temporary.write_text(str(ch), encoding="ascii")
         temporary.rename(cell_height)
 
-        top = fixture.MARKER_ROW * ch
-        left = fixture.VIEW_COL * cw
-        expected = {"cell_bg": (0, top, 2 * cw, top + ch),
-                    "kitty": (8 * cw, top, 8 * cw + 15, top + ch + 4),
+        top = inset + fixture.MARKER_ROW * ch
+        left = inset + fixture.VIEW_COL * cw
+        kitty_left = inset + 8 * cw
+        expected = {"cell_bg": (inset, top, inset + 2 * cw, top + ch),
+                    "kitty": (kitty_left, top, kitty_left + 15, top + ch + 4),
                     "webview": (left, top, left + fixture.VIEW_COLS * cw, top + fixture.VIEW_ROWS * ch),
                     "stationary_sibling": sibling}
 
@@ -188,12 +195,13 @@ class Motion:
             self.fixture_input("left", "ready")  # Surface a failure in the ConPTY child.
             self.live_frame = frame = window.capture()
             # The sibling's background is dimmed when this click makes the left pane active.
-            colors = fixture.COLORS | {"stationary_sibling": frame.getpixel((x + cw, ch // 2))}
+            colors = fixture.COLORS | {"stationary_sibling": frame.getpixel((x + cw, inset + ch // 2))}
             actual = observe(frame, colors)
             self.report["live_bounds_px"] = actual
             ink = actual["glyph"]
             if (all(actual[name] == rect for name, rect in expected.items())
-                    and ink and 13 * cw <= ink[0] < ink[2] <= 16 * cw and top <= ink[1] < ink[3] <= top + ch):
+                    and ink and inset + 13 * cw <= ink[0] < ink[2] <= inset + 16 * cw
+                    and top <= ink[1] < ink[3] <= top + ch):
                 self.colors = colors
                 self.report["colors_rgb"] = colors
                 return actual
@@ -205,7 +213,7 @@ class Motion:
                 self.live_frame.save(self.output / "live.png")
 
     def expected(self, offset):
-        return {name: rect if name == "stationary_sibling" else translated(rect, offset, self.height)
+        return {name: rect if name == "stationary_sibling" else translated(rect, offset, self.pane_y)
                 for name, rect in self.baseline.items()}
 
     def wheel(self, name, delta, offset, *, animated=True):
@@ -314,7 +322,7 @@ class Motion:
                               "first scrolled position away from the history edge")
             moved = self.wheel("up", 120, starting_offset)
             clipped = self.expected(moved)["webview"]
-            if clipped[3] != self.height or clipped[3] - clipped[1] >= fixture.VIEW_ROWS * self.cell_height:
+            if clipped[3] != self.pane_y[1] or clipped[3] - clipped[1] >= fixture.VIEW_ROWS * self.cell_height:
                 raise RuntimeError(f"The scrolled WebView should be clipped at the pane bottom: {clipped}")
             self.click(browser, "previous-location", 0, blocked=True)
             self.click(browser, "clipped-webview", moved)
@@ -343,7 +351,7 @@ def run(args, report, output):
         case = Path(directory)
         binaries = extract(args.archive, case / "bundle")
         report["binaries"] = binaries
-        fixture.prepare(case, ENTRY)
+        fixture.prepare(case, ENTRY, acrylic_cards=args.acrylic_cards)
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
@@ -353,7 +361,7 @@ def run(args, report, output):
                           hwnd=window.hwnd, dpi=window.dpi())
             if input_desktop_name() != report["input_desktop_before"]:
                 raise RuntimeError("The Windows input desktop changed before the measurement")
-            Motion(window, case, output, report).run(port, binaries)
+            Motion(window, case, output, report, acrylic_cards=args.acrylic_cards).run(port, binaries)
         finally:
             try:
                 children = psutil.Process(window.pid).children(recursive=True)
@@ -378,6 +386,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="laztty-windows-x64.zip from the Windows artifact")
     parser.add_argument("--manifest", type=Path, help="matching laztty.json Scoop manifest")
+    parser.add_argument("--acrylic-cards", action="store_true", help="test with the Acrylic pane backdrop")
     parser.add_argument("--output", type=Path, help="new directory for screenshots and the JSON report")
     args = parser.parse_args()
     args.archive = args.archive.resolve()
@@ -386,7 +395,7 @@ def main():
     output = (args.output or ENTRY.parents[1] / "target" / "desktop-verification" / uuid4().hex).resolve()
     output.mkdir(parents=True, exist_ok=False)
     report = {"passed": False, "windows_build": sys.getwindowsversion().build, "wheel_runs": {}, "clicks": {},
-              "capture": "PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)"}
+              "acrylic_cards": args.acrylic_cards, "capture": "PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)"}
     try:
         try:
             run(args, report, output)

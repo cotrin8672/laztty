@@ -59,6 +59,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
             "font",
             "font_size",
             "window_background_opacity",
+            "win32_system_backdrop",
             "colors",
             "default_cursor_style",
             "cursor_blink_rate",
@@ -168,6 +169,10 @@ mod tests {
         assert_eq!(cfg.font.as_deref(), Some("Cascadia Mono"));
         assert_eq!(cfg.font_size, Some(13.5));
         assert_eq!(cfg.window_background_opacity, Some(0.85));
+        assert!(matches!(
+            cfg.win32_system_backdrop,
+            Some(super::super::Backdrop::Acrylic)
+        ));
         assert_eq!(
             cfg.default_cursor_style.terminal(),
             (laztty_core::CursorShape::Beam, true)

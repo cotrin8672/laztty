@@ -4,7 +4,7 @@ laztty は、CLI・TUI が端末のセル領域に操作可能な HTML を表示
 
 ## 現在動くもの
 
-各ペインの ConPTY 出力は Ghostty が処理します。文字、履歴、選択範囲、WebView の配置は同じ端末グリッドに基づきます。Rune と wgpu で描いた端末を WebView2 と合成します。タブと分割ペイン、全画面 TUI、背景透過、Windows 11 の Desktop Acrylic に対応しています。
+各ペインの ConPTY 出力は Ghostty が処理します。文字、履歴、選択範囲、WebView の配置は同じ端末グリッドに基づきます。Rune と wgpu で描いた端末を WebView2 と合成します。タブと分割ペイン、全画面 TUI、背景透過、Windows 11 の Desktop Acrylic に対応しています。Acrylic 使用時は、濃いめの背景に薄く透ける角丸ペインを置き、ペイン同士を余白で区切ります。ペインを分割すると、既存のペインが縮むのと同時に、新しいペインが開きます。
 
 ![laztty で Rust ファイルを編集中の Neovim](docs/images/neovim-rust.png)
 

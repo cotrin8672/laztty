@@ -21,6 +21,7 @@
 ---@field default_prog? string[] # 実行ファイルと引数
 ---@field font? string # フォントファミリー
 ---@field font_size? number # ポイント (0 < pt <= 256)
+---@field win32_system_backdrop? "Acrylic"|"Disable" # Windows の背景素材
 ---@field window_background_opacity? number # 0 は透明、1 は不透明
 ---@field colors? laztty.Colors
 ---@field default_cursor_style? laztty.CursorStyle

@@ -90,13 +90,14 @@ pub(crate) fn create_gui_window(
             options.font_size,
         )?
     };
+    renderer.set_pane_cards(options.background == Background::Acrylic);
     renderer.set_synthetic_bold(options.synthetic_bold);
     renderer.show_status_line(options.show_status_line);
     let (cw, _) = renderer.cell_size();
     let (cols, rows) = options.initial_grid;
     let _ = window.request_inner_size(PhysicalSize::new(
-        cw * u32::from(cols),
-        renderer.initial_client_height(rows),
+        cw * u32::from(cols) + 2 * renderer.card_inset(),
+        renderer.initial_client_height(rows) + 2 * renderer.card_inset(),
     ));
     let (w, h) = window.inner_size().into();
     renderer.resize(w, h, dpi)?;
@@ -146,6 +147,7 @@ pub(crate) fn toggle_backdrop(
         let _ = set_acrylic(hwnd, was_acrylic);
         return Err(error.into());
     }
+    renderer.set_pane_cards(!was_acrylic);
     Ok(next)
 }
 

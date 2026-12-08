@@ -378,7 +378,7 @@ impl AttachedWindow {
             Ok((background, opacity)) => {
                 self.options.background = background;
                 self.options.opacity = opacity;
-                self.window.request_redraw();
+                self.resize()?;
             }
             Err(error) => self.show_notice(error.to_string()),
         }

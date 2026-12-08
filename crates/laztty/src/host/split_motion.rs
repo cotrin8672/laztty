@@ -128,6 +128,7 @@ enum DividerJoin {
 pub(crate) struct SplitAnimation {
     body: GridPlacement,
     cell: (u32, u32),
+    cards: bool,
     panes: Vec<PaneMotion>,
     dividers: Vec<DividerMotion>,
 }
@@ -135,6 +136,7 @@ pub(crate) struct SplitAnimation {
 pub(crate) struct SplitFrame {
     body: GridPlacement,
     cell: (u32, u32),
+    cards: bool,
     panes: Vec<DisplayedPane>,
     dividers: Vec<DividerMotion>,
 }
@@ -152,12 +154,25 @@ pub(super) struct DividerPixels {
 }
 
 impl SplitAnimation {
+    #[cfg(test)]
     pub(crate) fn new(
         before: &[PanePlacement],
         after: &[PanePlacement],
         body: GridPlacement,
         cell: (u32, u32),
         prior: Option<&SplitFrame>,
+        capture: impl FnOnce(PaneId) -> Option<Frame>,
+    ) -> Option<Self> {
+        Self::new_with_cards(before, after, body, cell, prior, false, capture)
+    }
+
+    pub(crate) fn new_with_cards(
+        before: &[PanePlacement],
+        after: &[PanePlacement],
+        body: GridPlacement,
+        cell: (u32, u32),
+        prior: Option<&SplitFrame>,
+        cards: bool,
         capture: impl FnOnce(PaneId) -> Option<Frame>,
     ) -> Option<Self> {
         let Subdivision {
@@ -170,7 +185,8 @@ impl SplitAnimation {
         if cell.0 == 0 || cell.1 == 0 {
             return None;
         }
-        let prior = prior.filter(|frame| frame.body == body && frame.cell == cell);
+        let prior =
+            prior.filter(|frame| frame.body == body && frame.cell == cell && frame.cards == cards);
         let current_source = prior.and_then(|frame| frame.displayed_pane(source.id));
         let source_rect =
             current_source.map_or_else(|| PixelRect::of(body, source.rect, cell), |pane| pane.rect);
@@ -188,6 +204,20 @@ impl SplitAnimation {
         second_from.start[axis] = edge;
         let mut divider_from = first_from;
         divider_from.start[axis] = edge;
+        if cards {
+            // The opening pane grows out of the freed edge and expands around
+            // its center on the perpendicular axis. The retained pane and the
+            // divider still share the same moving edge across the full parent.
+            let opening = if first.id == source.id {
+                &mut second_from
+            } else {
+                &mut first_from
+            };
+            let cross = 1 - axis;
+            let center = opening.start[cross] + (opening.end[cross] - opening.start[cross]) / 2;
+            opening.start[cross] = center;
+            opening.end[cross] = center;
+        }
 
         let mut panes: Vec<_> = prior
             .into_iter()
@@ -222,6 +252,7 @@ impl SplitAnimation {
         Some(Self {
             body,
             cell,
+            cards,
             panes,
             dividers,
         })
@@ -251,6 +282,7 @@ impl SplitAnimation {
         SplitFrame {
             body: self.body,
             cell: self.cell,
+            cards: self.cards,
             panes,
             dividers,
         }
@@ -281,10 +313,15 @@ impl SplitFrame {
         self.panes
             .iter()
             .any(|pane| pane.rect.pixels(self.body.viewport).contains(point))
-            || self
-                .dividers
-                .iter()
-                .any(|divider| divider.from.pixels(self.body.viewport).contains(point))
+            || self.dividers.iter().any(|divider| {
+                divider.from.pixels(self.body.viewport).contains(point)
+                    // Reserve the divider hit area while the opening card
+                    // exposes the backdrop above and below its current bounds.
+                    || (self.cards
+                        && PixelRect::of(self.body, divider.rect, self.cell)
+                            .pixels(self.body.viewport)
+                            .contains(point))
+            })
     }
 
     pub(crate) fn source_frame(&self, id: PaneId) -> Option<&Frame> {

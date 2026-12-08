@@ -169,3 +169,111 @@ fn moving_border_meets_the_static_divider_on_each_side() {
         );
     }
 }
+
+#[test]
+fn opening_card_grows_on_both_axes_and_retained_pane_keeps_its_outer_edge() {
+    let before = [pane(1, 2, 1, 10, 6)];
+    let cases = [
+        // Left, right, above and below. Each moving gutter meets both panes.
+        (
+            [pane(2, 2, 1, 4, 6), pane(1, 7, 1, 5, 6)],
+            [48, 19, 67, 96],
+            [25, 43, 18, 48],
+            [43, 19, 5, 96],
+        ),
+        (
+            [pane(1, 2, 1, 4, 6), pane(2, 7, 1, 5, 6)],
+            [25, 19, 63, 96],
+            [92, 43, 23, 48],
+            [88, 19, 4, 96],
+        ),
+        (
+            [pane(2, 2, 1, 10, 2), pane(1, 2, 4, 10, 3)],
+            [25, 43, 90, 72],
+            [47, 19, 46, 16],
+            [25, 35, 90, 8],
+        ),
+        (
+            [pane(1, 2, 1, 10, 2), pane(2, 2, 4, 10, 3)],
+            [25, 19, 90, 64],
+            [47, 91, 46, 24],
+            [25, 83, 90, 8],
+        ),
+    ];
+    for (after, retained, opening, gutter) in cases {
+        let animation =
+            SplitAnimation::new_with_cards(&before, &after, BODY, CELL, None, true, |id| {
+                assert_eq!(id, 1);
+                Some(fixture_frame(10, 6))
+            })
+            .unwrap();
+        let start = animation.sample(0.);
+        assert_eq!(start.pane(1).unwrap().clip, Some([25, 19, 90, 96]));
+        assert_eq!(start.pane(2).unwrap().clip, None);
+
+        let middle = animation.sample(0.5);
+        assert_eq!(middle.pane(1).unwrap().clip, Some(retained));
+        assert_eq!(middle.pane(2).unwrap().clip, Some(opening));
+        assert_eq!(middle.dividers().next().unwrap().pixels.clip, Some(gutter));
+
+        let end = animation.sample(1.);
+        for pane in after {
+            assert_eq!(
+                end.pane(pane.id),
+                Some(PanePixels::for_placement(BODY, pane.rect, CELL))
+            );
+        }
+    }
+}
+
+#[test]
+fn nesting_an_opening_card_preserves_the_displayed_growth() {
+    let before = [pane(1, 2, 1, 10, 6)];
+    let after = [pane(2, 2, 1, 4, 6), pane(1, 7, 1, 5, 6)];
+    let prior = SplitAnimation::new_with_cards(&before, &after, BODY, CELL, None, true, |_| {
+        Some(fixture_frame(10, 6))
+    })
+    .unwrap()
+    .sample(0.5);
+    let nested = [pane(3, 2, 1, 4, 2), pane(2, 2, 4, 4, 3), after[1]];
+    let animation =
+        SplitAnimation::new_with_cards(&after, &nested, BODY, CELL, Some(&prior), true, |id| {
+            assert_eq!(id, 2);
+            Some(fixture_frame(4, 6))
+        })
+        .unwrap();
+
+    let start = animation.sample(0.);
+    assert_eq!(start.pane(1), prior.pane(1));
+    assert_eq!(start.pane(2), prior.pane(2));
+    assert_eq!(start.pane(3).unwrap().clip, None);
+
+    let middle = animation.sample(0.5);
+    assert_eq!(middle.pane(3).unwrap().clip, Some([29, 31, 19, 16]));
+    assert_eq!(middle.pane(2).unwrap().clip, Some([25, 55, 27, 48]));
+}
+
+#[test]
+fn opening_card_does_not_expose_the_next_divider_as_a_resize_target() {
+    let before = [pane(1, 2, 1, 13, 6)];
+    let after = [pane(2, 2, 1, 6, 6), pane(1, 9, 1, 6, 6)];
+    let prior = SplitAnimation::new_with_cards(&before, &after, BODY, CELL, None, true, |_| {
+        Some(fixture_frame(13, 6))
+    })
+    .unwrap()
+    .sample(0.5);
+    let nested = [pane(3, 2, 1, 2, 6), pane(2, 5, 1, 3, 6), after[1]];
+    let start =
+        SplitAnimation::new_with_cards(&after, &nested, BODY, CELL, Some(&prior), true, |_| {
+            Some(fixture_frame(6, 6))
+        })
+        .unwrap()
+        .sample(0.);
+
+    let point = (45, 30);
+    assert!(!prior.contains(point));
+    assert!(!start.pane(2).unwrap().contains(point));
+    assert!(!start.pane(3).unwrap().contains(point));
+    assert!(start.contains(point));
+    assert!(!start.contains((44, 10)));
+}

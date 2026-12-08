@@ -148,16 +148,18 @@ def child(case, *, history_lines=None):
             control.close()
 
 
-def prepare(case, entry):
+def prepare(case, entry, *, acrylic_cards=False):
     for pane in ("left", "right"):
         (case / pane).mkdir()
     argv = (sys.executable, str(entry), "--fixture", str(case))
     launch = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in argv)
+    backdrop = "  win32_system_backdrop = 'Acrylic',\n" if acrylic_cards else ""
+    opacity = 0 if acrylic_cards else 1
     (case / "laztty.lua").write_text(f"""local laztty = require 'laztty'
 return {{
   default_prog = {{ {launch} }},
-  font = 'Consolas', font_size = 12, window_background_opacity = 1,
-  colors = {{ background = '#17283f', foreground = '#efefef' }},
+  font = 'Consolas', font_size = 12, window_background_opacity = {opacity},
+{backdrop}  colors = {{ background = '#17283f', foreground = '#efefef' }},
   keys = {{ {{ key = 'F9', action = laztty.action.SplitPane {{ direction = 'Right' }} }} }},
 }}
 """, encoding="utf-8")

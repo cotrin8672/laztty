@@ -169,6 +169,7 @@ impl AttachedWindow {
                 body,
                 cell,
                 self.presented_split.as_ref(),
+                self.renderer.card_inset() != 0,
                 |id| {
                     let mut frame = previous.pane(id)?.frame.clone();
                     color_frame_selection(&mut frame, &self.options.palette);
@@ -238,6 +239,7 @@ impl AttachedWindow {
         let mut scroll_offsets = HashMap::new();
         let composite = compose_viewport(
             Viewport {
+                cards: self.renderer.card_inset() != 0,
                 body: self.body_grid(),
                 cell_size: self.renderer.cell_size(),
                 grid: scene.grid,

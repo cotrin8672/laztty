@@ -2,7 +2,9 @@ use laztty_core::Rgb;
 
 mod rects;
 
-use crate::{GridPlacement, PaneFocus, SplitLayers, gpu_surface::GpuSurface};
+use crate::{
+    GridPlacement, PaneFocus, SplitLayers, gpu_surface::GpuSurface, pane_cards::CardStyle,
+};
 use rects::BackgroundRects;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -12,12 +14,18 @@ pub(crate) struct BackgroundStyle {
     pub placement: GridPlacement,
     pub grid_size: (u16, u16),
     pub cell_size: (u32, u32),
+    pub cards: Option<CardStyle>,
 }
 
 impl BackgroundStyle {
     pub fn clear_color(self) -> wgpu::Color {
-        let a = f64::from(self.opacity);
-        let channel = |value: u8| f64::from(value) / 255. * a;
+        let opacity = f64::from(self.opacity);
+        let (a, tint) = if self.cards.is_some() {
+            (0.68 + 0.32 * opacity, 0.36)
+        } else {
+            (opacity, 1.)
+        };
+        let channel = |value: u8| f64::from(value) / 255. * tint * a;
         wgpu::Color {
             r: channel(self.color.r),
             g: channel(self.color.g),

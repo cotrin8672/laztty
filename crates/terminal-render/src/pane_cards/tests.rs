@@ -1,0 +1,270 @@
+use crate::{
+    FrameOverlays, PaneBackground, PaneFocus, PositionedBackground, PositionedPane, Renderer,
+    SplitLayers,
+    audit::read_pixels,
+    trial::{HiddenWindow, fixture},
+};
+use laztty_core::{Frame, Rgb};
+use windows::core::{Result, w};
+
+type Pixels = Vec<[u8; 4]>;
+
+const EXPLICIT: Rgb = Rgb {
+    r: 191,
+    g: 36,
+    b: 87,
+};
+
+fn empty(cols: u16, rows: u16) -> Frame {
+    let mut frame = fixture();
+    frame.cols = cols;
+    frame.rows = rows;
+    frame.cells.truncate(usize::from(cols) * usize::from(rows));
+    for cell in &mut frame.cells {
+        cell.text.clear();
+        cell.wide = false;
+        cell.wide_spacer = false;
+    }
+    frame
+}
+
+fn fill(frame: &mut Frame, index: usize, color: Rgb) {
+    frame.cells[index].bg = color;
+    frame.cells[index].default_background = false;
+}
+
+fn bgra(color: Rgb) -> [u8; 4] {
+    [color.b, color.g, color.r, 255]
+}
+
+fn pixel(pixels: &[[u8; 4]], width: u32, x: u32, y: u32) -> [u8; 4] {
+    pixels[(y * width + x) as usize]
+}
+
+fn lighter_translucent_card(base: [u8; 4], card: [u8; 4]) {
+    assert!(card[3] > 0 && card[3] < base[3] && base[3] < 255);
+    for channel in 0..3 {
+        assert!(
+            u32::from(card[channel]) * u32::from(base[3])
+                > u32::from(base[channel]) * u32::from(card[3])
+        );
+    }
+}
+
+fn single_pixels(renderer: &mut Renderer, frame: &Frame) -> Result<Pixels> {
+    let texture = renderer.readback_texture();
+    renderer.render_to(frame, true, &texture.create_view(&Default::default()))?;
+    renderer.last_texture = Some(texture);
+    read_pixels(renderer)
+}
+
+#[test]
+#[ignore = "requires a Windows composition device and DX12 readback"]
+fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
+    let window = HiddenWindow::new(w!("single pane card readback"))?;
+    let mut renderer = unsafe { Renderer::new(window.0.0 as isize, 96, 0., None, 12.)? };
+    assert_eq!(renderer.card_inset(), 0);
+    renderer.set_pane_cards(true);
+    renderer.show_status_line(true);
+    let inset = renderer.card_inset();
+    assert_eq!(inset, 14);
+    assert_eq!(renderer.grid_placement().origin, (14, 15));
+
+    let (cw, ch) = renderer.cell_size();
+    let width = 2 * inset + 4 * cw;
+    let height = 2 * inset + 3 * ch + renderer.reserved_height();
+    renderer.resize(width, height, 96)?;
+    let mut frame = empty(4, 3);
+    fill(&mut frame, 0, EXPLICIT);
+    let footer = Rgb {
+        r: 13,
+        g: 158,
+        b: 62,
+    };
+    let mut status = frame.cells[0].clone();
+    status.bg = footer;
+    renderer.status_cells().unwrap().push(status);
+    let (x, y) = (inset, inset + renderer.content_top());
+    let x_mid = x + 2 * cw;
+    for opacity in [0., 0.5, 1.] {
+        renderer.reconfigure(96, opacity, None, 12.)?;
+        let pixels = single_pixels(&mut renderer, &frame)?;
+        let at = |x, y| pixel(&pixels, width, x, y);
+        let base = at(0, 0);
+        let center = at(x_mid, y + ch);
+        if opacity < 1. {
+            lighter_translucent_card(base, center);
+            let partial = at(x - 1, y - 1)[3];
+            assert!(
+                partial > center[3] && partial < base[3],
+                "antialiased corner"
+            );
+        } else {
+            assert_eq!(base[3], 255);
+            assert_eq!(center[3], 255);
+        }
+        assert_eq!(at(x - 3, y - 3), base, "rounded corner");
+        assert_eq!(at(x_mid, y - 3), center, "edge matches the card surface");
+        assert_eq!(at(x, y), bgra(EXPLICIT), "first cell's corner");
+        assert_eq!(at(x + cw - 1, y + ch - 1), bgra(EXPLICIT));
+        assert_eq!(at(width - 1, height - 1), bgra(footer), "full-width footer");
+    }
+
+    // A clamped grid can have cells larger than the drawable viewport.
+    let visible = (cw / 2, ch / 2);
+    let narrow = 2 * inset + visible.0;
+    renderer.resize(
+        narrow,
+        2 * inset + visible.1 + renderer.reserved_height(),
+        96,
+    )?;
+    let pixels = single_pixels(&mut renderer, &frame)?;
+    let at = |x, y| pixel(&pixels, narrow, x, y);
+    assert_eq!(at(x + visible.0 - 1, y + visible.1 - 1), bgra(EXPLICIT));
+    assert_ne!(at(x + visible.0, y), bgra(EXPLICIT), "right inset");
+    assert_ne!(at(x, y + visible.1), bgra(EXPLICIT), "bottom inset");
+    Ok(())
+}
+
+fn layered_pixels(
+    renderer: &mut Renderer,
+    frame: &Frame,
+    split: SplitLayers<'_>,
+) -> Result<(Pixels, Pixels)> {
+    let foreground = renderer.readback_texture();
+    let background = renderer.readback_texture();
+    renderer.render_with_cursors(
+        frame,
+        true,
+        &foreground.create_view(&Default::default()),
+        Some(&background.create_view(&Default::default())),
+        FrameOverlays {
+            split,
+            ..FrameOverlays::default()
+        },
+    )?;
+    renderer.last_texture = Some(foreground);
+    let ink = read_pixels(renderer)?;
+    renderer.last_texture = Some(background);
+    Ok((ink, read_pixels(renderer)?))
+}
+
+#[test]
+#[ignore = "requires a Windows composition device and DX12 readback"]
+fn layered_cards_keep_gutters_clear_at_rest_and_during_split() -> Result<()> {
+    let window = HiddenWindow::new(w!("split pane card readback"))?;
+    let dpi = 144;
+    let mut renderer = unsafe { Renderer::new(window.0.0 as isize, dpi, 0.5, None, 12.)? };
+    renderer.set_pane_cards(true);
+    let x = renderer.card_inset();
+    let y = x;
+    assert_eq!(x, 21);
+    let (cw, ch) = renderer.cell_size();
+    let width = 2 * x + 5 * cw;
+    let height = 2 * y + 5 * ch;
+    renderer.resize(width, height, dpi)?;
+    let _overlay = renderer.add_terminal_webview()?;
+    let left = [0, 0, 2, 2];
+    let below = [0, 3, 2, 2];
+    let right = [3, 0, 2, 5];
+    let mut frame = empty(5, 5);
+    renderer.set_pane_focus(Some(PaneFocus {
+        active: left,
+        dividers: vec![2, 7, 10, 11, 12, 17, 22],
+        backgrounds: [left, below, right]
+            .map(|rect| PaneBackground {
+                rect,
+                color: frame.default_bg,
+            })
+            .to_vec(),
+    }));
+    fill(&mut frame, 0, EXPLICIT);
+    fill(&mut frame, 2, EXPLICIT);
+    let (ink, background) = layered_pixels(&mut renderer, &frame, SplitLayers::default())?;
+    let base = pixel(&background, width, 0, 0);
+    let gutter = x + 2 * cw + cw / 2;
+    let middle = y + ch;
+    let gap = 9; // 6 DIP at 150%.
+    let vertical_gutter = (x + 2 * cw..x + 3 * cw)
+        .filter(|&col| pixel(&background, width, col, middle) == base)
+        .count();
+    let horizontal_gutter = (y + 2 * ch..y + 3 * ch)
+        .filter(|&row| pixel(&background, width, x + cw, row) == base)
+        .count();
+    assert_eq!(vertical_gutter, gap.min(cw as usize));
+    assert_eq!(horizontal_gutter, gap.min(ch as usize));
+    lighter_translucent_card(base, pixel(&background, width, x + cw, middle));
+    lighter_translucent_card(base, pixel(&background, width, x + 4 * cw, middle));
+    assert_eq!(pixel(&background, width, gutter, middle), base);
+    assert_eq!(pixel(&ink, width, gutter, y), [0; 4]);
+    assert_eq!(
+        pixel(&ink, width, x + 2 * cw, y),
+        [0; 4],
+        "clear card padding"
+    );
+    assert_eq!(pixel(&ink, width, x, y), bgra(EXPLICIT));
+    assert_eq!(
+        pixel(&ink, width, x + cw, middle),
+        [0; 4],
+        "transparent over WebView"
+    );
+
+    let left_height = 2 * ch + ch / 3;
+    let opening_top = y + left_height + 2;
+    let left_clip = [x, y, 2 * cw, left_height];
+    let opening_clip = [x + 6, opening_top, 2 * cw - 12, y + 5 * ch - opening_top];
+    let right_clip = [x + 3 * cw, y, 2 * cw, 5 * ch];
+    let mut snapshot = empty(2, 3);
+    fill(&mut snapshot, 0, EXPLICIT);
+    let color = frame.default_bg;
+    let split = SplitLayers {
+        panes: &[PositionedPane {
+            origin: (x as i32, y as i32),
+            clip: left_clip,
+            active: true,
+            frame: snapshot,
+        }],
+        backgrounds: &[
+            PositionedBackground {
+                clip: left_clip,
+                color,
+                active: true,
+            },
+            PositionedBackground {
+                clip: opening_clip,
+                color,
+                active: false,
+            },
+            PositionedBackground {
+                clip: right_clip,
+                color,
+                active: false,
+            },
+        ],
+        dividers: &[],
+    };
+    let (ink, moving) = layered_pixels(&mut renderer, &empty(5, 5), split)?;
+    assert_eq!(
+        pixel(&ink, width, x, y),
+        bgra(EXPLICIT),
+        "snapshot first cell"
+    );
+    assert_eq!(pixel(&ink, width, x + cw, opening_top - 1), [0; 4]);
+    assert_eq!(pixel(&moving, width, x + cw, opening_top - 1), base);
+    lighter_translucent_card(base, pixel(&moving, width, x + cw, opening_top + 1));
+    assert_eq!(
+        pixel(&moving, width, x, opening_top + ch / 2),
+        base,
+        "opening pane width"
+    );
+    for row in 0..height {
+        let start = (row * width + gutter) as usize;
+        let end = ((row + 1) * width) as usize;
+        assert_eq!(
+            &moving[start..end],
+            &background[start..end],
+            "stationary sibling"
+        );
+    }
+    Ok(())
+}

@@ -1,0 +1,63 @@
+@group(0) @binding(0) var ink: texture_2d<f32>;
+
+struct Card {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) bounds: vec4<f32>,
+    @location(1) @interpolate(flat) content: vec4<f32>,
+    @location(2) @interpolate(flat) fill: vec4<f32>,
+    @location(3) @interpolate(flat) base: vec4<f32>,
+    @location(4) @interpolate(flat) radius: f32,
+}
+
+@vertex
+fn quad(
+    @builtin(vertex_index) index: u32,
+    @location(0) clip: vec4<f32>,
+    @location(1) bounds: vec4<f32>,
+    @location(2) content: vec4<f32>,
+    @location(3) fill: vec4<f32>,
+    @location(4) base: vec4<f32>,
+    @location(5) radius: f32,
+) -> Card {
+    let corner = vec2(f32(index % 2u), f32(index / 2u));
+    let position = mix(clip.xy, clip.zw, corner);
+    return Card(vec4(position, 0.0, 1.0), bounds, content, fill, base, radius);
+}
+
+fn edge_distance(card: Card) -> f32 {
+    let radius = card.radius;
+    let center = (card.bounds.xy + card.bounds.zw) * 0.5;
+    let half_size = (card.bounds.zw - card.bounds.xy) * 0.5;
+    let offset = abs(card.position.xy - center) - half_size + radius;
+    return length(max(offset, vec2(0.0))) + min(max(offset.x, offset.y), 0.0) - radius;
+}
+
+fn coverage(distance: f32) -> f32 {
+    return 1.0 - smoothstep(-0.5, 0.5, distance);
+}
+
+fn content_at(card: Card) -> vec4<f32> {
+    if any(card.position.xy < card.content.xy) || any(card.position.xy >= card.content.zw) {
+        return vec4(0.0);
+    }
+    return textureLoad(ink, vec2<i32>(card.position.xy), 0);
+}
+
+@fragment
+fn backdrop(card: Card) -> @location(0) vec4<f32> {
+    let distance = edge_distance(card);
+    return mix(card.base, card.fill, coverage(distance));
+}
+
+@fragment
+fn foreground(card: Card) -> @location(0) vec4<f32> {
+    return content_at(card) * coverage(edge_distance(card));
+}
+
+@fragment
+fn composite(card: Card) -> @location(0) vec4<f32> {
+    let content = content_at(card);
+    let distance = edge_distance(card);
+    let surface = content + card.fill * (1.0 - content.a);
+    return mix(card.base, surface, coverage(distance));
+}

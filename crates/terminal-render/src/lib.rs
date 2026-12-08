@@ -15,6 +15,7 @@ mod ligature_gpu;
 mod ligatures;
 #[cfg(test)]
 mod native_text;
+mod pane_cards;
 mod rune_font;
 mod rune_grid;
 #[cfg(test)]
@@ -29,6 +30,7 @@ use gpu_surface::GpuSurface;
 use images::ImageRenderer;
 pub use images::PaneImage;
 use laztty_core::{Cell, Cursor, Frame, Rgb};
+use pane_cards::{CardStyle, PaneCards};
 use rune_font::RuneFont;
 use rune_grid::RuneGrid;
 use std::time::Instant;
@@ -122,6 +124,8 @@ pub struct Renderer {
     scrolled_before_split: Option<usize>,
     images: Option<Box<ImageRenderer>>,
     background: WindowBackground,
+    cards: Option<Box<PaneCards>>,
+    pane_cards_enabled: bool,
     surface: GpuSurface,
     glyphs: RuneFont,
     size: (u32, u32),
@@ -188,6 +192,8 @@ impl Renderer {
             scrolled_before_split: None,
             images: None,
             background: WindowBackground::default(),
+            cards: None,
+            pane_cards_enabled: false,
             surface,
             glyphs,
             size,
@@ -204,6 +210,21 @@ impl Renderer {
     }
     pub fn cell_size(&self) -> (u32, u32) {
         self.glyphs.cell_size()
+    }
+
+    pub fn set_pane_cards(&mut self, enabled: bool) {
+        self.pane_cards_enabled = enabled;
+        if !enabled {
+            self.cards = None;
+        }
+    }
+
+    pub fn card_inset(&self) -> u32 {
+        if self.pane_cards_enabled {
+            CardStyle::pixels(14, self.glyphs.dpi())
+        } else {
+            0
+        }
     }
 
     pub fn set_pane_focus(&mut self, focus: Option<PaneFocus>) {
@@ -483,6 +504,7 @@ impl Renderer {
     fn rebuild(&mut self) -> Result<()> {
         self.background = WindowBackground::default();
         self.images = None;
+        self.cards = None;
         self.surface.rebuild()?;
         *self.body = RuneGrid::new(
             &self.surface.device,
@@ -496,9 +518,10 @@ impl Renderer {
     }
 
     pub fn grid_placement(&self) -> GridPlacement {
+        let inset = self.card_inset();
         GridPlacement {
             viewport: self.size,
-            origin: (0, self.content_top() as i32),
+            origin: (inset as i32, (self.content_top() + inset) as i32),
         }
     }
 }

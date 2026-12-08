@@ -137,6 +137,7 @@ impl Host {
                     self.body_grid((self.size.0, self.size.1)),
                     self.renderer.cell_size(),
                     self.presented_split.as_ref(),
+                    self.renderer.card_inset() != 0,
                     |id| (id == source).then_some(frame),
                 )
             });
