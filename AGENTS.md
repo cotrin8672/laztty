@@ -16,6 +16,7 @@
 | --- | --- | --- |
 | 新機能・既存機能の置き換え | [既存実装を調査する](.agents/skills/survey-existing-implementations/SKILL.md) | 現行経路、固定版の API と出典、自前で補う範囲、利用者の操作での合格条件 |
 | 方針が決まり実装を始める | [設計を実装に移す](.agents/skills/implement-from-design/SKILL.md) | 通常の入口につながった変更と、維持した既存動作の確認結果 |
+| Rust の変更に合う検証を選ぶ | [Rust の品質検証を選ぶ](.agents/skills/select-rust-quality-checks/SKILL.md) | 故障ごとの合格条件、実行範囲と頻度、[現行の検証手順](docs/quality.md)に沿った結果 |
 | 複数担当で実装を進める | [作業を分担して統合する](.agents/skills/coordinate-implementation/SKILL.md) | 所有範囲と依存順、統合する版、同じ候補での検証結果 |
 | 機能の同等性や実装の穴を調べる | [実装を監査する](.agents/skills/audit-implementation-gaps/SKILL.md) | ユーザーに影響する差分、その根拠と修正順 |
 | 以前より遅い、最適化の効果を知りたい | [性能退行を切り分ける](.agents/skills/investigate-performance-regressions/SKILL.md) | 同条件の基準値と変更後の値、改善した経路と残るコスト |
@@ -23,6 +24,8 @@
 | GitHub Actions に失敗・取消・警告が出た | [CI の原因を特定する](.agents/skills/triage-github-actions/SKILL.md) | 対象 SHA と最初の失敗、修正を検証した run |
 
 担当は手順の前提が現行実装と食い違ったら、実際の入力・結果を根拠に該当手順を直す。手順の正本は `.agents/skills/` に置き、他プロジェクトで使う個人インストールにも更新を反映する。
+
+独立レビューには Claude Code から **Opus 5.5** を呼び出せる。例として `rtk proxy claude -p --model claude-opus-5-5 --output-format json "この差分のテストで見逃す状態遷移を確認して"` を使う。レビュー結果は JSON の `result`、使用モデルは `modelUsage` のキーで確認する。
 
 ## Rust の実装
 
