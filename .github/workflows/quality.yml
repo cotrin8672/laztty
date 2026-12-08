@@ -2,19 +2,6 @@ name: Rust quality
 on:
   push:
     branches: [dev]
-    paths:
-      - .github/workflows/quality.yml
-      - deny.toml
-      - tools/check_quality_mutants.py
-  pull_request:
-    branches: [dev, main]
-    paths:
-      - .github/workflows/quality.yml
-      - '**/Cargo.lock'
-      - '**/Cargo.toml'
-      - deny.toml
-      - crates/terminal-core/src/fractional_scroll.rs
-      - tools/check_quality_mutants.py
   schedule:
     - cron: '17 2 * * 2'
   workflow_dispatch:
@@ -50,11 +37,10 @@ jobs:
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
       check: ${{ steps.commit.outputs.check }}
-      pr_mutation: ${{ steps.commit.outputs.pr_mutation }}
-      pr_geometry: ${{ steps.commit.outputs.pr_geometry }}
-      pr_dependencies: ${{ steps.commit.outputs.pr_dependencies }}
+      quality_changed: ${{ steps.commit.outputs.quality_changed }}
+      dependencies_changed: ${{ steps.commit.outputs.dependencies_changed }}
     steps:
-      - if: github.event_name == 'pull_request'
+      - if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 2
@@ -63,6 +49,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_CHECK: ${{ inputs.check || 'all' }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          MERGE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           case "$REQUESTED_CHECK" in
             all|mutation|geometry|coverage|host-coverage|dependencies|miri|timings) ;;
@@ -76,47 +64,55 @@ jobs:
           printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
           printf 'check=%s\n' "$REQUESTED_CHECK" >> "$GITHUB_OUTPUT"
           printf 'Source commit `%s`\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$GITHUB_EVENT_NAME" == 'pull_request' ]]; then
-            paths=$(git diff --name-only "$sha^1" "$sha")
-            config='^\.github/workflows/quality\.yml$'
-            mutants="${config}|^tools/check_quality_mutants\.py$"
-            if grep -Eq "${mutants}|^crates/terminal-core/src/fractional_scroll\.rs$" <<< "$paths"; then
-              echo 'pr_mutation=true' >> "$GITHUB_OUTPUT"
-            fi
-            if grep -Eq "$mutants" <<< "$paths"; then
-              echo 'pr_geometry=true' >> "$GITHUB_OUTPUT"
-            fi
-            if grep -Eq "${config}|^deny\.toml$|(^|/)Cargo\.(lock|toml)$" <<< "$paths"; then
-              echo 'pr_dependencies=true' >> "$GITHUB_OUTPUT"
-            fi
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) before=$(git rev-parse "$sha^1") ;;
+            merge_group) before="$MERGE_BASE" ;;
+            push) before="$PUSH_BEFORE" ;;
+            *) exit 0 ;;
+          esac
+          if [[ "$before" =~ ^[a-f0-9]{40}$ && "$before" != 0000000000000000000000000000000000000000 ]] &&
+             { git cat-file -e "$before^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$before"; }; then
+            paths=$(git diff --name-only "$before" "$sha")
+          else
+            paths=$'.github/workflows/quality.yml\nCargo.lock'
+          fi
+          if grep -Eq '^\.github/(workflows/quality\.yml|actions/windows-build/action\.yml)$|^tools/(bench_rust_tests|check_quality_mutants|check_vt_reference)\.py$' <<< "$paths"; then
+            echo 'quality_changed=true' >> "$GITHUB_OUTPUT"
+          fi
+          if grep -Eq '^\.github/workflows/quality\.yml$|^deny\.toml$|(^|/)Cargo\.(lock|toml)$' <<< "$paths"; then
+            echo 'dependencies_changed=true' >> "$GITHUB_OUTPUT"
           fi
 
   mutation:
     name: Fractional scroll mutations
-    if: |
-      (github.event_name != 'pull_request' || needs.source.outputs.pr_mutation == 'true') &&
-      (needs.source.outputs.check == 'all' || needs.source.outputs.check == 'mutation')
+    if: needs.source.outputs.check == 'all' || needs.source.outputs.check == 'mutation'
     needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
+      RUSTUP_TOOLCHAIN: stable
       GHOSTTY_VT_RS_SYS_BUILD: prebuilt
       CARGO_PROFILE_TEST_DEBUG: '0'
-      MUTATION_MODE: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && 'sample' || 'full' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
+      - name: Restore Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: scroll-mutation-v1
+          cache-bin: 'false'
+          cache-workspace-crates: 'false'
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') }}
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
       - name: Run mutations against the fractional scroll tests
         run: |
-          export RUSTUP_TOOLCHAIN=stable
-          export GHOSTTY_VT_RS_SYS_CACHE_DIR="$RUNNER_TEMP/ghostty-vt"
-          python tools/check_quality_mutants.py scroll --mode "$MUTATION_MODE" --in-place
+          export CARGO_INCREMENTAL=1
+          python tools/check_quality_mutants.py scroll --in-place
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -127,14 +123,11 @@ jobs:
 
   geometry:
     name: Windows host geometry mutations
-    if: |
-      (github.event_name != 'pull_request' || needs.source.outputs.pr_geometry == 'true') &&
-      (needs.source.outputs.check == 'all' || needs.source.outputs.check == 'geometry')
+    if: needs.source.outputs.check == 'all' || needs.source.outputs.check == 'geometry'
     needs: source
     runs-on: windows-latest
     timeout-minutes: 35
     env:
-      MUTATION_MODE: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && 'sample' || 'full' }}
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -142,6 +135,10 @@ jobs:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - uses: ./.github/actions/windows-build
+        with:
+          cargo-cache-key: windows-geometry-mutation-v1
+          save-on-dev-push: 'true'
+          save-downloads: 'true'
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: cargo-mutants@27.1.0
@@ -150,7 +147,7 @@ jobs:
         shell: pwsh
         run: |
           $env:CARGO_INCREMENTAL = '1'
-          python tools/check_quality_mutants.py geometry --mode $env:MUTATION_MODE --in-place
+          python tools/check_quality_mutants.py geometry --in-place
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -159,10 +156,26 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  mutation-check:
+    name: Require both mutation jobs
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || !inputs.check || inputs.check == 'all') }}
+    needs: [mutation, geometry]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          SCROLL_RESULT: ${{ needs.mutation.result }}
+          GEOMETRY_RESULT: ${{ needs.geometry.result }}
+        run: |
+          printf 'Scroll mutations: %s\nGeometry mutations: %s\n' "$SCROLL_RESULT" "$GEOMETRY_RESULT"
+          test "$SCROLL_RESULT" = success
+          test "$GEOMETRY_RESULT" = success
+
   coverage:
     name: Core and session coverage
     if: |
-      github.event_name != 'pull_request' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
+       (github.event_name == 'push' && needs.source.outputs.quality_changed == 'true')) &&
       (needs.source.outputs.check == 'all' || needs.source.outputs.check == 'coverage')
     needs: source
     runs-on: ubuntu-latest
@@ -234,7 +247,8 @@ jobs:
   dependencies:
     name: Windows Cargo dependency policy
     if: |
-      (github.event_name != 'pull_request' || needs.source.outputs.pr_dependencies == 'true') &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
+       needs.source.outputs.dependencies_changed == 'true') &&
       (needs.source.outputs.check == 'all' || needs.source.outputs.check == 'dependencies')
     needs: source
     runs-on: ubuntu-latest
@@ -265,7 +279,8 @@ jobs:
   miri:
     name: Miri APC callback
     if: |
-      github.event_name != 'pull_request' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
+       (github.event_name == 'push' && needs.source.outputs.quality_changed == 'true')) &&
       (needs.source.outputs.check == 'all' || needs.source.outputs.check == 'miri')
     needs: source
     runs-on: ubuntu-latest
@@ -291,7 +306,8 @@ jobs:
   timings:
     name: Ubuntu history regression timings
     if: |
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && needs.source.outputs.quality_changed == 'true')) &&
       (needs.source.outputs.check == 'all' || needs.source.outputs.check == 'timings')
     needs: source
     runs-on: ubuntu-latest

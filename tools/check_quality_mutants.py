@@ -118,6 +118,7 @@ def main():
         require_tests(["cargo", "test", "--locked", "-p", "laztty-core", "--lib"],
                       ("fractional_scroll::tests",))
 
+    incomplete = []
     for package, source, functions, sample in SCOPES[args.scope]:
         output = ROOT / "target" / "quality" / f"{args.scope}-mutation" / package
         output.mkdir(parents=True, exist_ok=True)
@@ -146,8 +147,10 @@ def main():
             return result.returncode
         if outcomes["total_mutants"] != planned or outcomes["caught"] + outcomes["missed"] == 0:
             raise SystemExit(f"Mutation results for {package} did not test the planned viable scope")
-        if args.mode == "sample" and outcomes["caught"] != planned:
-            raise SystemExit(f"{package} must catch every sample mutation ({outcomes['caught']} of {planned} caught)")
+        if outcomes["caught"] != planned:
+            incomplete.append(f"{package}: {outcomes['caught']} of {planned} selected mutations caught")
+    if incomplete:
+        raise SystemExit("\n".join(incomplete))
     return 0
 
 

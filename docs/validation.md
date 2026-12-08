@@ -26,6 +26,8 @@ Ghostty 単独版 `df0fe8db` では、9 × 22 px のセルで `+20` 1 回が 11 
 
 配布 ZIP は `windows-x64` 成果物から ZIP と Scoop manifest を取り出し、WebView2 Runtime がある Windows のログオン済みセッションで検証する。
 
+2026-12-08 に `00d78cc` の配布 ZIP（SHA-256 `edbd4190ed7f4d258e2734198a3dff2973b6e02eddad4c5f6531b0894d6c6061`）で実行した。Windows build 26300、96 DPI、セル 9 × 22 px、同梱 ConPTY 1.25.2611.9001 で、`+120` と `-120` の各操作について異なる中間位置を5つ観測し、停止位置はそれぞれ 66 px 移動した。同一フレームの文字・背景・Kitty 画像・WebView が揃い、隣のペインは静止した。往復のクリックはいずれも DOM 座標 `(24, 13)` に届き、移動前の座標へのクリックではイベントが発生しなかった。実行中の `laztty.exe`、`conpty.dll`、`OpenConsole.exe` も ZIP 内の実体と一致した。[配布物を生成した Windows CI](https://github.com/cotrin8672/laztty/actions/runs/48015716386)
+
 ```powershell
 uv run tools/check_distribution_desktop.py target/package/laztty-windows-x64.zip --manifest target/package/laztty.json
 ```

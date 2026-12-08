@@ -4,6 +4,8 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       suite:
@@ -26,7 +28,10 @@ concurrency:
 
 jobs:
   quality:
-    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'quality'
+    if: |
+      github.event_name == 'pull_request' || github.event_name == 'merge_group' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.suite == 'quality')
     uses: ./.github/workflows/quality.yml
     with:
       check: ${{ inputs.quality_check || 'all' }}
@@ -114,16 +119,24 @@ jobs:
 
   check:
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows') }}
-    needs: [debug, distribution]
+    needs: [debug, distribution, quality]
     runs-on: ubuntu-latest
     steps:
-      - name: Require both Windows jobs to pass
+      - name: Require Windows tests, distribution, and applicable mutations
+        shell: bash
         env:
           DEBUG_RESULT: ${{ needs.debug.result }}
           DISTRIBUTION_RESULT: ${{ needs.distribution.result }}
+          QUALITY_RESULT: ${{ needs.quality.result }}
+          REQUIRE_MUTATIONS: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         run: |
           printf 'Windows debug: %s\nWindows distribution: %s\n' "$DEBUG_RESULT" "$DISTRIBUTION_RESULT"
-          test "$DEBUG_RESULT" = success && test "$DISTRIBUTION_RESULT" = success
+          test "$DEBUG_RESULT" = success
+          test "$DISTRIBUTION_RESULT" = success
+          if [[ "$REQUIRE_MUTATIONS" == 'true' ]]; then
+            printf 'Rust quality: %s\n' "$QUALITY_RESULT"
+            test "$QUALITY_RESULT" = success
+          fi
 
   release:
     if: github.ref_type == 'tag' && github.event_name == 'push'

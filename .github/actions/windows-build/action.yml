@@ -4,6 +4,12 @@ inputs:
   save-downloads:
     description: Publish the shared cache of verified Zig and Ghostty archives.
     default: 'false'
+  cargo-cache-key:
+    description: Share a Cargo dependency cache across workflow invocations with identical build settings.
+    default: ''
+  save-on-dev-push:
+    description: Allow dependency and download cache writes on direct pushes to dev.
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -30,9 +36,11 @@ runs:
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         workspaces: . -> target/cargo-ci
+        shared-key: ${{ inputs.cargo-cache-key != '' && format('{0}-{1}-{2}', inputs.cargo-cache-key, env.LAZTTY_CI_ZIG_SHA256, env.LAZTTY_CI_GHOSTTY_SHA256) || '' }}
         key: windows-native-v1-${{ env.LAZTTY_CI_ZIG_SHA256 }}-${{ env.LAZTTY_CI_GHOSTTY_SHA256 }}
         cache-bin: 'false'
-        save-if: ${{ github.ref == 'refs/heads/main' }}
+        cache-workspace-crates: 'false'
+        save-if: ${{ github.ref == 'refs/heads/main' || (inputs.save-on-dev-push == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev') }}
     - name: Restore pinned native downloads
       id: native-downloads
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -68,7 +76,9 @@ runs:
         Join-Path $env:RUNNER_TEMP $zig >> $env:GITHUB_PATH
         "ZIG_LOCAL_PKG_DIR=$(Join-Path $env:RUNNER_TEMP $deps)" >> $env:GITHUB_ENV
     - name: Save verified native downloads
-      if: inputs.save-downloads == 'true' && github.ref == 'refs/heads/main' && steps.native-downloads.outputs.cache-hit != 'true'
+      if: |
+        inputs.save-downloads == 'true' && steps.native-downloads.outputs.cache-hit != 'true' &&
+        (github.ref == 'refs/heads/main' || (inputs.save-on-dev-push == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'))
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
