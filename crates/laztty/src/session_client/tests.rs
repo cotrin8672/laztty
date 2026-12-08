@@ -106,6 +106,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
         .unwrap();
     poll.recv_timeout(timeout).unwrap();
     window.focus(true).unwrap();
+    window.focus(true).unwrap();
     for text in ["first", "second"] {
         window
             .send(Command::Input {

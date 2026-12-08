@@ -170,7 +170,9 @@ impl AttachedWindow {
     }
 
     fn update_from_server(&mut self) -> Result<bool> {
-        if let Some(text) = self.client.take_clipboard() {
+        if let Some(text) = self.client.take_clipboard()
+            && self.window.has_focus()
+        {
             crate::clipboard::write_from_terminal(hwnd(&self.window)?, &text);
         }
         if let Some(text) = self.client.take_copied_output() {

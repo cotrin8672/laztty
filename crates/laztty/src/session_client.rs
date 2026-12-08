@@ -299,7 +299,11 @@ impl WindowConnection {
     }
 
     pub fn focus(&self, focused: bool) -> Result<()> {
-        let epoch = self.focus.get().1.wrapping_add(1);
+        let (was_focused, epoch) = self.focus.get();
+        if was_focused == focused {
+            return Ok(());
+        }
+        let epoch = epoch.wrapping_add(1);
         self.focus.set((focused, epoch));
         self.try_send(Request::WindowFocus { focused, epoch })
     }
