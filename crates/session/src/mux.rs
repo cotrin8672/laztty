@@ -291,12 +291,24 @@ impl<S> Multiplexer<S> {
         self.end_panes(panes, EndReason::CloseTab)
     }
 
+    #[cfg(test)]
     fn reap_where(&mut self, exited: impl Fn(&S) -> bool) -> EndOutcome<S> {
+        self.reap_where_with(exited, |_, _| {})
+    }
+
+    fn reap_where_with(
+        &mut self,
+        exited: impl Fn(&S) -> bool,
+        before_remove: impl FnOnce(&Self, &[PaneId]),
+    ) -> EndOutcome<S> {
         let panes: Vec<_> = self
             .panes
             .iter()
             .filter_map(|(&id, pane)| exited(&pane.session).then_some(id))
             .collect();
+        if !panes.is_empty() {
+            before_remove(self, &panes);
+        }
         self.end_panes(panes, EndReason::ChildExited)
     }
 

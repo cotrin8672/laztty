@@ -3,6 +3,7 @@ use laztty_render::GridPlacement;
 use laztty_session::{PaneId, PanePlacement, PaneRect};
 use std::sync::Arc;
 
+mod closing;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -112,6 +113,7 @@ struct PaneMotion {
 #[derive(Clone, Copy)]
 struct DividerMotion {
     from: PixelRect,
+    to: PixelRect,
     rect: PaneRect,
     axis: usize,
     joins: [DividerJoin; 2],
@@ -124,13 +126,14 @@ enum DividerJoin {
     Moving(usize),
 }
 
-/// A subdivision from the last displayed frame to the new cell layout.
+/// A pane opening or closing from the last displayed frame to the new layout.
 pub(crate) struct SplitAnimation {
     body: GridPlacement,
     cell: (u32, u32),
     cards: bool,
     panes: Vec<PaneMotion>,
     dividers: Vec<DividerMotion>,
+    retiring: Option<PanePlacement>,
 }
 
 pub(crate) struct SplitFrame {
@@ -139,6 +142,7 @@ pub(crate) struct SplitFrame {
     cards: bool,
     panes: Vec<DisplayedPane>,
     dividers: Vec<DividerMotion>,
+    retiring: Option<(PanePlacement, f32)>,
 }
 
 struct DisplayedPane {
@@ -245,6 +249,7 @@ impl SplitAnimation {
         let joins = divider_joins(divider, axis, before, &dividers);
         dividers.push(DividerMotion {
             from: divider_from,
+            to: PixelRect::of(body, divider, cell),
             rect: divider,
             axis,
             joins,
@@ -255,6 +260,7 @@ impl SplitAnimation {
             cards,
             panes,
             dividers,
+            retiring: None,
         })
     }
 
@@ -273,9 +279,7 @@ impl SplitAnimation {
             .dividers
             .iter()
             .map(|divider| DividerMotion {
-                from: divider
-                    .from
-                    .sample(PixelRect::of(self.body, divider.rect, self.cell), progress),
+                from: divider.from.sample(divider.to, progress),
                 ..*divider
             })
             .collect();
@@ -285,6 +289,7 @@ impl SplitAnimation {
             cards: self.cards,
             panes,
             dividers,
+            retiring: self.retiring.map(|pane| (pane, (1. - progress) as f32)),
         }
     }
 }
@@ -304,9 +309,18 @@ impl SplitFrame {
 
     pub(crate) fn retained_source_at(&self, point: (i32, i32)) -> Option<PaneId> {
         self.panes.iter().find_map(|pane| {
-            (pane.source.is_some() && pane.rect.pixels(self.body.viewport).contains(point))
-                .then_some(pane.id)
+            (self
+                .retiring
+                .is_none_or(|(outgoing, _)| outgoing.id != pane.id)
+                && pane.source.is_some()
+                && pane.rect.pixels(self.body.viewport).contains(point))
+            .then_some(pane.id)
         })
+    }
+
+    pub(super) fn retiring_pane(&self) -> Option<(PanePlacement, &Frame, f32)> {
+        let (pane, opacity) = self.retiring?;
+        Some((pane, self.source_frame(pane.id)?, opacity))
     }
 
     pub(crate) fn contains(&self, point: (i32, i32)) -> bool {

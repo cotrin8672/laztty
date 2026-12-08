@@ -10,6 +10,7 @@ pub(super) struct SplitPaint {
     pub(super) backgrounds: Vec<PositionedBackground>,
     dividers: Vec<PositionedDivider>,
     pub(super) active: Option<usize>,
+    pub(super) fading: Option<laztty_render::PaneFade>,
 }
 
 impl SplitPaint {
@@ -18,6 +19,7 @@ impl SplitPaint {
             panes: &self.panes,
             backgrounds: &self.backgrounds,
             dividers: &self.dividers,
+            fading: self.fading,
         }
     }
 

@@ -92,6 +92,13 @@ impl Renderer {
     ) -> Result<()> {
         let style = self.background_style(frame, focused);
         let layered = self.surface.has_background();
+        let fading = split.fading.map(|fade| fade.pane);
+        if self.fading_image_pane != fading {
+            if let Some(pane) = self.fading_image_pane {
+                self.forget_pane_images(pane);
+            }
+            self.fading_image_pane = fading;
+        }
         let cards = style.cards.map(|card_style| {
             let cards = self
                 .cards

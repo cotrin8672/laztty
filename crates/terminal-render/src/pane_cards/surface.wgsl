@@ -8,6 +8,7 @@ struct Card {
     @location(3) @interpolate(flat) base: vec4<f32>,
     @location(4) @interpolate(flat) radius: f32,
     @location(5) @interpolate(flat) glow: vec4<f32>,
+    @location(6) @interpolate(flat) opacity: f32,
 }
 
 @vertex
@@ -20,10 +21,11 @@ fn quad(
     @location(4) base: vec4<f32>,
     @location(5) radius: f32,
     @location(6) glow: vec4<f32>,
+    @location(7) opacity: f32,
 ) -> Card {
     let corner = vec2(f32(index % 2u), f32(index / 2u));
     let position = mix(clip.xy, clip.zw, corner);
-    return Card(vec4(position, 0.0, 1.0), bounds, content, fill, base, radius, glow);
+    return Card(vec4(position, 0.0, 1.0), bounds, content, fill, base, radius, glow, opacity);
 }
 
 fn edge_distance(card: Card) -> f32 {
@@ -64,12 +66,12 @@ fn card_fill(card: Card, distance: f32) -> vec4<f32> {
 @fragment
 fn backdrop(card: Card) -> @location(0) vec4<f32> {
     let distance = edge_distance(card);
-    return mix(card.base, card_fill(card, distance), coverage(distance));
+    return mix(card.base, card_fill(card, distance), coverage(distance) * card.opacity);
 }
 
 @fragment
 fn foreground(card: Card) -> @location(0) vec4<f32> {
-    return content_at(card) * coverage(edge_distance(card));
+    return content_at(card) * (coverage(edge_distance(card)) * card.opacity);
 }
 
 @fragment
@@ -77,5 +79,5 @@ fn composite(card: Card) -> @location(0) vec4<f32> {
     let content = content_at(card);
     let distance = edge_distance(card);
     let surface = content + card_fill(card, distance) * (1.0 - content.a);
-    return mix(card.base, surface, coverage(distance));
+    return mix(card.base, surface, coverage(distance) * card.opacity);
 }

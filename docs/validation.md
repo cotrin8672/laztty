@@ -62,6 +62,8 @@ Acrylic のカードは、次のコマンドで実ウィンドウの初期表示
 uv run tools/check_pane_cards_windows.py target/windows-x64/daily/laztty.exe target/measurements/pane-cards
 ```
 
+複数ペインでの背景切替と閉じる動きは `uv run tools/check_pane_close_windows.py target/windows-x64/daily/laztty.exe target/measurements/pane-close` で検証する。クリック先、文字位置、PTY の行列数を切替の前後で照合し、閉じる途中の各フレームで隣接ペインの拡大と右ペインの静止を確認する。
+
 Windows のアニメーション効果を有効にしたデスクトップで、`conpty.dll` と `OpenConsole.exe` を同梱したビルドを指定する。採取先には新しいディレクトリを使う。
 
 ```powershell

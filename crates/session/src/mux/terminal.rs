@@ -71,7 +71,11 @@ impl Multiplexer {
     }
 
     pub fn reap_exited(&mut self) -> EndOutcome {
-        self.reap_where(TerminalSession::exited)
+        self.reap_exited_with(|_, _| {})
+    }
+
+    pub fn reap_exited_with(&mut self, before_remove: impl FnOnce(&Self, &[PaneId])) -> EndOutcome {
+        self.reap_where_with(TerminalSession::exited, before_remove)
     }
 }
 

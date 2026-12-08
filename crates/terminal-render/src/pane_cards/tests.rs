@@ -311,6 +311,7 @@ fn layered_cards_keep_gutters_clear_at_rest_and_during_split() -> Result<()> {
             },
         ],
         dividers: &[],
+        fading: None,
     };
     let (ink, moving) = layered_pixels(&mut renderer, &empty(5, 5), split)?;
     assert_eq!(

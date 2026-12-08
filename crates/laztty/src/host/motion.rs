@@ -92,13 +92,17 @@ impl SplitTransition {
         cell: (u32, u32),
         presented: Option<&SplitFrame>,
         cards: bool,
-        capture: impl FnOnce(PaneId) -> Option<Frame>,
+        capture: impl FnMut(PaneId) -> Option<Frame>,
     ) -> Option<Self> {
+        let closing = before.len() > after.len();
+        let animation = if closing {
+            SplitAnimation::close(before, &after, body, cell, presented, cards, capture)
+        } else {
+            SplitAnimation::new_with_cards(before, &after, body, cell, presented, cards, capture)
+        }?;
         Some(Self {
-            animation: SplitAnimation::new_with_cards(
-                before, &after, body, cell, presented, cards, capture,
-            )?,
-            duration: Duration::from_millis(if cards { 140 } else { 180 }),
+            animation,
+            duration: Duration::from_millis(if cards || closing { 140 } else { 180 }),
             layout: after,
             body,
             cell,

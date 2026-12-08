@@ -189,23 +189,47 @@ pub(crate) fn compose_viewport(
     let mut scrolled = Vec::new();
     let mut split_paint = SplitPaint::default();
     let cell_size = viewport.cell_size;
-    for (placement, frame) in &mut frames {
+    let mut retiring = split
+        .and_then(SplitFrame::retiring_pane)
+        .map(|(pane, frame, opacity)| {
+            let mut frame = frame.clone();
+            frame.cursor = None;
+            frame.input_position = None;
+            frame.next_image_frame = None;
+            ((pane, frame), opacity)
+        });
+    let panes = frames.iter_mut().map(|pane| (pane, None)).chain(
+        retiring
+            .as_mut()
+            .map(|(pane, opacity)| (pane, Some(*opacity))),
+    );
+    for ((placement, frame), fade) in panes {
         let pane_images = std::mem::take(&mut frame.images);
         let deadline = frame.next_image_frame.take();
-        let offset = if frame.preceding.is_some() && scroll_enabled(placement.id) {
-            fraction_pixels(frame.scroll_fraction, cell_size.1)
-        } else {
-            0
-        };
+        let offset =
+            if frame.preceding.is_some() && (fade.is_some() || scroll_enabled(placement.id)) {
+                fraction_pixels(frame.scroll_fraction, cell_size.1)
+            } else {
+                0
+            };
         let active = placement.id == viewport.active;
         let scrolling = (offset != 0)
             .then(|| scroll_pane(*placement, frame, offset, active))
             .flatten();
         let offset = scrolling.as_ref().map_or(0, |pane| pane.offset);
-        place_surfaces(placement.id, frame, offset);
+        if fade.is_none() {
+            place_surfaces(placement.id, frame, offset);
+        }
         let moving = split.and_then(|split| split.pane(placement.id));
         let geometry = moving
             .unwrap_or_else(|| PanePixels::for_placement(viewport.body, placement.rect, cell_size));
+        if let Some(opacity) = fade {
+            split_paint.fading = geometry.clip.map(|clip| laztty_render::PaneFade {
+                pane: placement.id,
+                clip,
+                opacity,
+            });
+        }
         images.append_pane(
             geometry,
             cell_size,

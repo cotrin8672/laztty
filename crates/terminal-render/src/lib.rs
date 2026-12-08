@@ -107,11 +107,19 @@ pub struct PositionedDivider {
     pub color: Rgb,
 }
 
+#[derive(Clone, Copy)]
+pub struct PaneFade {
+    pub pane: u64,
+    pub clip: [u32; 4],
+    pub opacity: f32,
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct SplitLayers<'a> {
     pub panes: &'a [PositionedPane],
     pub backgrounds: &'a [PositionedBackground],
     pub dividers: &'a [PositionedDivider],
+    pub fading: Option<PaneFade>,
 }
 
 #[derive(Default)]
@@ -130,6 +138,7 @@ pub struct Renderer {
     scrolled: Vec<RuneGrid>,
     scrolled_before_split: Option<usize>,
     images: Option<Box<ImageRenderer>>,
+    fading_image_pane: Option<u64>,
     background: WindowBackground,
     cards: Option<Box<PaneCards>>,
     pane_cards_enabled: bool,
@@ -199,6 +208,7 @@ impl Renderer {
             scrolled: Vec::new(),
             scrolled_before_split: None,
             images: None,
+            fading_image_pane: None,
             background: WindowBackground::default(),
             cards: None,
             pane_cards_enabled: false,

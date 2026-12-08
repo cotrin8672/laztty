@@ -446,3 +446,73 @@ fn copy_cursor_can_animate_in_history_and_pins_only_during_the_edge_scroll() {
         Some([27., 68.])
     );
 }
+
+#[test]
+fn closing_viewport_draws_detached_ink_without_placing_its_surfaces() {
+    use crate::host::split_motion::SplitAnimation;
+
+    let top = pane(1, 0, 0, 4, 2);
+    let bottom = pane(3, 0, 3, 4, 2);
+    let right = pane(2, 5, 0, 4, 5);
+    let left = pane(1, 0, 0, 4, 5);
+    let body = GridPlacement {
+        viewport: (82, 90),
+        origin: (14, 14),
+    };
+    let cell_size = (6, 10);
+    let motion = SplitAnimation::close(
+        &[top, bottom, right],
+        &[left, right],
+        body,
+        cell_size,
+        None,
+        true,
+        |id| {
+            let text = match id {
+                1 => "previous",
+                3 => "retired",
+                _ => panic!("stationary content should not be captured"),
+            };
+            Some(frame(4, 2, text))
+        },
+    )
+    .unwrap()
+    .sample(0.5);
+    let mut routed = Vec::new();
+    let composed = compose_viewport(
+        Viewport {
+            cards: true,
+            body,
+            cell_size,
+            grid: (9, 5),
+            active: left.id,
+            split_color: None,
+        },
+        vec![
+            (left, motion.source_frame(left.id).unwrap().clone()),
+            (right, frame(4, 5, "stationary")),
+        ],
+        Some(&motion),
+        |_| false,
+        |id, _, _| routed.push(id),
+    );
+    assert_eq!(routed, [left.id, right.id]);
+    let fade = composed.split.layers().fading.unwrap();
+    assert_eq!(
+        (fade.pane, fade.clip, fade.opacity),
+        (bottom.id, [20, 54, 12, 10], 0.5)
+    );
+    let retiring = composed
+        .split
+        .panes
+        .iter()
+        .find(|pane| pane.clip == fade.clip)
+        .unwrap();
+    assert_eq!(retiring.frame.cells[0].text, "retired");
+    assert!(retiring.frame.cursor.is_none());
+    let expanding = &composed.split.panes[composed.split.active.unwrap()];
+    assert_eq!(expanding.clip, [14, 14, 24, 35]);
+    assert_eq!(expanding.frame.rows, 2);
+    assert_eq!(expanding.frame.cells[0].text, "previous");
+    assert_eq!(composed.frame.cells[5].text, "stationary");
+}

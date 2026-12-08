@@ -219,7 +219,15 @@ fn simultaneous_exits_preserve_surviving_pane_identity_and_metadata() {
     mux.split(true, PathBuf::new(), "nu".into(), Direction::Below);
     let foreground = mux.active_id();
 
-    let outcome = mux.reap_where(|exited| *exited);
+    let before = mux.visible();
+    let outcome = mux.reap_where_with(
+        |exited| *exited,
+        |mux, panes| {
+            assert_eq!(panes, &[hidden, hidden_split, foreground]);
+            assert_eq!(mux.visible(), before);
+            assert!(panes.iter().all(|&pane| mux.session(pane).is_some()));
+        },
+    );
     assert_eq!(outcome.reason(), EndReason::ChildExited);
     assert_eq!(outcome.panes(), &[hidden, hidden_split, foreground]);
     assert_eq!(outcome.last_pane(), None);

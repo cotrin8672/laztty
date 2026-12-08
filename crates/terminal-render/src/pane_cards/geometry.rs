@@ -9,6 +9,7 @@ struct Pane {
     bounds: [u32; 4],
     color: Rgb,
     active: bool,
+    opacity: f32,
 }
 
 pub(super) fn append_cards(
@@ -21,13 +22,14 @@ pub(super) fn append_cards(
     let (width, height) = style.placement.viewport;
     let limit = [width, height.min(card_style.bottom)];
     let content_limit = limit.map(|v| v.saturating_sub(card_style.inset));
-    let pane = |[x, y, w, h]: [u32; 4], color, active| {
+    let pane = |[x, y, w, h]: [u32; 4], color, active, opacity| {
         let right = x.saturating_add(w).min(content_limit[0]);
         let bottom = y.saturating_add(h).min(content_limit[1]);
         (x < right && y < bottom).then_some(Pane {
             bounds: [x, y, right, bottom],
             color,
             active,
+            opacity,
         })
     };
     let mut steady = Vec::new();
@@ -43,15 +45,27 @@ pub(super) fn append_cards(
                 placement.clip_grid(size, style.cell_size)?,
                 background.color,
                 background.rect == focus.active,
+                1.,
             )
         }));
     } else if let Some(clip) = style.placement.clip_grid(style.grid_size, style.cell_size) {
-        steady.extend(pane(clip, style.color, true));
+        steady.extend(pane(clip, style.color, true, 1.));
     }
     let moving: Vec<_> = split
         .backgrounds
         .iter()
-        .filter_map(|background| pane(background.clip, background.color, background.active))
+        .filter_map(|background| {
+            let opacity = split
+                .fading
+                .filter(|fade| fade.clip == background.clip)
+                .map_or(1., |fade| fade.opacity);
+            pane(
+                background.clip,
+                background.color,
+                background.active,
+                opacity,
+            )
+        })
         .collect();
     let panes = if split.backgrounds.is_empty() {
         &steady
@@ -123,6 +137,7 @@ pub(super) fn append_cards(
                     ]
                 }),
             radius: radius.min(half_side).min(corner_safe),
+            opacity: pane.opacity,
         });
     }
 }
