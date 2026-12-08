@@ -63,6 +63,7 @@ fn detached_session_keeps_its_children_and_reaps_the_last_pane() {
                 layout: Some(initial.layout_revision),
                 command: Command::ClosePane(b),
             },
+            std::process::id(),
         )
         .err()
         .unwrap();
