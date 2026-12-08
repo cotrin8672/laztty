@@ -5,6 +5,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use laztty_core::{ColorOutput, TerminalEvent, TerminalHooks, TerminalSession};
+use laztty_session::{PaneProgram, SshHost};
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
 use std::{
     collections::BTreeMap,
@@ -71,14 +72,16 @@ impl SpawnContext {
     pub fn start(
         &self,
         argv: Vec<String>,
+        ssh_host: Option<SshHost>,
         cwd: &Path,
         geometry: Geometry,
-    ) -> Result<(TerminalSession, String)> {
+    ) -> Result<(TerminalSession, PaneProgram)> {
         ensure!(
             cwd.is_absolute() && cwd.is_dir(),
             "directory not found: {}",
             cwd.display()
         );
+        let argv = ssh_host.as_ref().map_or(argv, SshHost::command);
         let program = argv.first().context("missing shell executable")?.clone();
         ensure!(!program.is_empty(), "missing shell executable");
         ensure!(
@@ -113,6 +116,7 @@ impl SpawnContext {
                 style.cursor_border,
             );
         }
+        let program = ssh_host.map_or(PaneProgram::Local(program), PaneProgram::Ssh);
         Ok((terminal, program))
     }
 }

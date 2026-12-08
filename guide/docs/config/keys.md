@@ -52,15 +52,31 @@ map.set('<C-S-t>', act.SpawnTab)
 return config
 ```
 
+## SSH プロファイルを開く
+
+```lua
+local laztty = require 'laztty'
+local config = laztty.config_builder()
+local act, map = laztty.action, laztty.keymap
+map.set('<C-S-1>', act.SpawnSshInNewTab { host = 'devbox' })
+map.set('<C-S-2>', act.SpawnSshInNewWindow { host = 'devbox' })
+map.set('<F8>', act.SplitPane { direction = 'Right' })
+return config
+```
+
+`host` には `~/.ssh/config` の `Host` 名を指定します。半角英数字とピリオド、アンダースコア、ハイフンが使えます。先頭はハイフン以外にします。開いたタブにはホスト名が表示され、F8 を押すと同じ接続先への新しい SSH シェルが開きます。`SpawnSshInNewTab` は名前付きセッションでも使えます。
+
 ## アクション
 
-全35操作に snake_case の関数と PascalCase の別名があります。引数と補完候補は [LuaLS の型定義](../types/laztty.lua) に掲載しています。
+各操作に snake_case の関数と PascalCase の別名があります。引数と補完候補は [LuaLS の型定義](../types/laztty.lua) に掲載しています。
 
 - `act.show_launcher()`
 - `act.spawn_tab()`
 - `act.spawn_command_in_new_tab(command)`
+- `act.spawn_ssh_in_new_tab({ host = 'devbox' })`
 - `act.spawn_window()`
 - `act.spawn_command_in_new_window(command)`
+- `act.spawn_ssh_in_new_window({ host = 'devbox' })`
 - `act.search(source)`
 - `act.clear_scrollback(target)`
 - `act.activate_command_palette()`

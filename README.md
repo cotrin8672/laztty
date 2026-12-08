@@ -50,6 +50,17 @@ cargo run --locked --release -- --background transparent --opacity 0.75 -- nvim 
 
 OSC 133 を送るシェルでは、出力を Ctrl+Alt+左クリックするとコマンドの出力全体をコピーできます。
 
+### SSH プロファイルで開く
+
+```powershell
+laztty --ssh devbox
+laztty session new dev --ssh devbox
+```
+
+`devbox` は OpenSSH の `Host` 名です。Windows の OpenSSH クライアントが `%USERPROFILE%\.ssh\config` を読み、接続先、認証、踏み台などを決めます。タブに alias が表示され、ペインを分割すると同じ alias で新しい SSH シェルが開きます。新しいシェルの作業場所は通常の SSH ログインどおりです。[Windows の OpenSSH 設定](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration)
+
+設定でキーから開くには [SSH プロファイルのキーマップ](guide/docs/config/keys.md#ssh-プロファイルを開く)を使えます。SSH オプションやリモートコマンドを渡す場合は、通常のプログラム起動として `laztty -- ssh -v devbox` のように実行できます。
+
 ### GUI を閉じても端末を残す
 
 名前付きセッションでは、同じ Windows ログオンの独立した laztty プロセスが mux、ConPTY、端末の画面と履歴を所有します。たとえば `work` で Neovim を使っている途中でウィンドウを閉じても、同じビルドから次のように戻れます。

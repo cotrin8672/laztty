@@ -1,9 +1,12 @@
 use super::*;
 use crate::session_wire::{Command, Input, Snapshot};
 use laztty_core::{ColorOutput, Key, Modifiers};
+use std::io::Write;
 use std::time::{Duration, Instant};
 
 const NAME: &str = "isolated-session-test";
+const SSH_PROBE: &str = "ssh_profile_probe_child";
+const SSH_PROBE_ENV: &str = "LAZTTY_TEST_SSH_PROFILE_PROBE";
 
 #[test]
 fn output_wakes_coalesce_and_rearm_before_processing() {
@@ -188,6 +191,85 @@ fn configured_style_remains_on_reattach_and_applies_to_added_panes() {
 }
 
 #[test]
+fn ssh_profile_remains_on_split_and_local_tabs_keep_the_default_shell() {
+    let directory = tempfile::tempdir().unwrap();
+    let executable = std::env::current_exe().unwrap();
+    let probe = directory.path().join("ssh.exe");
+    if std::fs::hard_link(&executable, &probe).is_err() {
+        std::fs::copy(executable, probe).unwrap();
+    }
+    let mut launch = fixture();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(directory.path().to_path_buf()).chain(std::env::split_paths(&path)),
+    )
+    .unwrap();
+    launch
+        .env
+        .retain(|(key, _)| !key.eq_ignore_ascii_case("PATH"));
+    launch
+        .env
+        .push(("PATH".into(), path.into_string().unwrap()));
+    launch.env.push((SSH_PROBE_ENV.into(), "1".into()));
+    launch.ssh_host = Some(SSH_PROBE.parse().unwrap());
+
+    let harness = Harness::new();
+    let mut view = None;
+    harness.ok(
+        &mut view,
+        Request::Create {
+            name: NAME.into(),
+            launch,
+        },
+    );
+    let ssh_ready = |snapshot: Snapshot| {
+        assert_eq!(snapshot.labels[0].ssh_host.as_deref(), Some(SSH_PROBE));
+        screen(snapshot)
+            .into_iter()
+            .find_map(|line| line.strip_prefix("SSH_READY=")?.parse::<u32>().ok())
+    };
+    let first_ssh = harness.wait(&mut view, ssh_ready);
+    let initial = harness.snapshot(&mut view);
+    harness.command(
+        &mut view,
+        Some(initial.layout_revision),
+        Command::Split(crate::config::Direction::Down),
+    );
+    let second_ssh = harness.wait(&mut view, ssh_ready);
+    assert_ne!(first_ssh, second_ssh);
+    let ssh_split = harness.snapshot(&mut view);
+    assert_eq!(ssh_split.tabs, 1);
+    assert_eq!(ssh_split.panes.len(), 2);
+
+    harness.command(&mut view, Some(ssh_split.layout_revision), Command::NewTab);
+    let first_local = harness.wait(&mut view, ready_pid);
+    let local_tab = harness.snapshot(&mut view);
+    assert_eq!(local_tab.tabs, 2);
+    assert_eq!(local_tab.labels[1].ssh_host, None);
+    harness.command(
+        &mut view,
+        Some(local_tab.layout_revision),
+        Command::Split(crate::config::Direction::Down),
+    );
+    let second_local = harness.wait(&mut view, ready_pid);
+    assert_ne!(first_local, second_local);
+    assert_eq!(harness.snapshot(&mut view).panes.len(), 2);
+    harness.ok(&mut view, Request::Close { name: NAME.into() });
+}
+
+#[test]
+fn ssh_profile_probe_child() {
+    if std::env::var_os(SSH_PROBE_ENV).is_none() {
+        return;
+    }
+    assert_eq!(std::env::args().skip(1).collect::<Vec<_>>(), [SSH_PROBE],);
+    // The test binary also serves as ssh.exe in the parent test. Write the
+    // marker directly to the redirected console to bypass libtest capture.
+    writeln!(std::io::stdout(), "\nSSH_READY={}", std::process::id()).unwrap();
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+}
+
+#[test]
 fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
     let harness = Harness::new();
     let mut launch = fixture();
@@ -279,6 +361,7 @@ fn fixture() -> Launch {
     Launch {
         default_command: argv.clone(),
         argv,
+        ssh_host: None,
         cwd: std::env::current_dir()
             .unwrap()
             .to_string_lossy()

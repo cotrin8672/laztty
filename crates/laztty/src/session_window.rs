@@ -398,10 +398,11 @@ impl AttachedWindow {
     fn refresh_title(&mut self) {
         if let Some((message, _)) = &self.notice {
             self.window.set_title(&format!("laztty — {message}"));
-        } else if let Some(frame) = self.scene.as_ref().map(Scene::active_frame)
+        } else if let Some(scene) = self.scene.as_ref()
             && let Some(title) = self.title.update(
-                &frame.title,
-                self.scene.as_ref().and_then(Scene::program_status),
+                &scene.active_frame().title,
+                scene.program_status(),
+                scene.ssh_host(),
             )
         {
             self.window.set_title(&title);

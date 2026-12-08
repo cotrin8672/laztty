@@ -4,6 +4,7 @@ mod terminal;
 #[cfg(test)]
 mod tests;
 
+use crate::SshHost;
 pub use kukaku::{Direction, Rect as PaneRect};
 use kukaku::{LayoutNode, LeafRemoval, Rect};
 use layout::{divider_delta, placements};
@@ -26,7 +27,34 @@ struct Pane<S> {
     session: S,
     rect: PaneRect,
     directory: PathBuf,
-    program: String,
+    program: PaneProgram,
+}
+
+pub enum PaneProgram {
+    Local(String),
+    Ssh(SshHost),
+}
+
+impl PaneProgram {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Local(program) => program,
+            Self::Ssh(_) => SshHost::EXECUTABLE,
+        }
+    }
+
+    fn ssh_host(&self) -> Option<&SshHost> {
+        match self {
+            Self::Local(_) => None,
+            Self::Ssh(host) => Some(host),
+        }
+    }
+}
+
+impl From<&str> for PaneProgram {
+    fn from(program: &str) -> Self {
+        Self::Local(program.into())
+    }
 }
 
 struct Tab {
@@ -76,7 +104,7 @@ pub struct Multiplexer<S = TerminalSession> {
 }
 
 impl<S> Multiplexer<S> {
-    pub fn new(session: S, size: (u16, u16), directory: PathBuf, program: String) -> Self {
+    pub fn new(session: S, size: (u16, u16), directory: PathBuf, program: PaneProgram) -> Self {
         let mut result = Self {
             panes: BTreeMap::new(),
             tabs: Vec::new(),
@@ -89,7 +117,7 @@ impl<S> Multiplexer<S> {
         result
     }
 
-    fn insert(&mut self, session: S, directory: PathBuf, program: String) -> PaneId {
+    fn insert(&mut self, session: S, directory: PathBuf, program: PaneProgram) -> PaneId {
         let id = self.next_pane_id;
         self.next_pane_id += 1;
         self.panes.insert(
@@ -144,11 +172,15 @@ impl<S> Multiplexer<S> {
     }
 
     pub fn active_program(&self) -> &str {
-        &self.panes[&self.active_id()].program
+        self.panes[&self.active_id()].program.as_str()
     }
 
     pub fn program(&self, id: PaneId) -> Option<&str> {
         self.panes.get(&id).map(|pane| pane.program.as_str())
+    }
+
+    pub fn active_ssh_host(&self) -> Option<&SshHost> {
+        self.panes[&self.active_id()].program.ssh_host()
     }
 
     pub fn active_rect(&self) -> PaneRect {
@@ -193,7 +225,7 @@ impl<S> Multiplexer<S> {
         crate::resolve_tab_index(index, self.tabs.len())
     }
 
-    pub fn add_tab(&mut self, session: S, directory: PathBuf, program: String) -> PaneId {
+    pub fn add_tab(&mut self, session: S, directory: PathBuf, program: PaneProgram) -> PaneId {
         let id = self.insert(session, directory, program);
         let tab_id = TabId(self.next_tab_id);
         self.next_tab_id += 1;
@@ -225,7 +257,13 @@ impl<S> Multiplexer<S> {
         Some((rect.w.max(2), rect.h.max(1)))
     }
 
-    pub fn split(&mut self, session: S, directory: PathBuf, program: String, direction: Direction) {
+    pub fn split(
+        &mut self,
+        session: S,
+        directory: PathBuf,
+        program: PaneProgram,
+        direction: Direction,
+    ) {
         let origin = self.active_id();
         let id = self.insert(session, directory, program);
         let tab = &mut self.tabs[self.active_tab];

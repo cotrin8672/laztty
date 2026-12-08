@@ -1,7 +1,7 @@
 use crate::cell_row::{Row, blank};
 use laztty_core::{Cell, Frame, ProgressState, Rgb, TerminalProgress, TerminalSession};
 use serde::{Deserialize, Deserializer, de};
-use std::{num::NonZeroU16, path::Path};
+use std::{borrow::Cow, num::NonZeroU16, path::Path};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -64,28 +64,39 @@ pub struct TabLabel {
     pub program: String,
     pub program_status: Option<String>,
     pub progress: Option<TerminalProgress>,
+    pub ssh_host: Option<String>,
 }
 
 #[derive(Default)]
 pub struct WindowTitle {
     pane_title: String,
     program_status: Option<String>,
+    ssh_host: Option<String>,
 }
 
 impl WindowTitle {
-    pub fn update(&mut self, pane_title: &str, program_status: Option<&str>) -> Option<String> {
-        if self.pane_title == pane_title && self.program_status.as_deref() == program_status {
+    pub fn update(
+        &mut self,
+        pane_title: &str,
+        program_status: Option<&str>,
+        ssh_host: Option<&str>,
+    ) -> Option<String> {
+        if self.pane_title == pane_title
+            && self.program_status.as_deref() == program_status
+            && self.ssh_host.as_deref() == ssh_host
+        {
             return None;
         }
         pane_title.clone_into(&mut self.pane_title);
         self.program_status = program_status.map(str::to_owned);
-        let title = match (program_status, pane_title) {
-            (Some(status), "") => format!("{status} — laztty"),
-            (Some(status), title) => format!("{status} — {title} — laztty"),
-            (None, "") => "laztty".into(),
-            (None, title) => format!("{title} — laztty"),
-        };
-        Some(title)
+        self.ssh_host = ssh_host.map(str::to_owned);
+        let parts = [
+            program_status,
+            ssh_host,
+            (!pane_title.is_empty()).then_some(pane_title),
+            Some("laztty"),
+        ];
+        Some(parts.into_iter().flatten().collect::<Vec<_>>().join(" — "))
     }
 }
 
@@ -311,6 +322,7 @@ impl Labels {
                 program: self.program.clone(),
                 program_status: None,
                 progress: self.progress,
+                ssh_host: None,
             });
         }
         for tab in tabs.iter_mut().filter(|tab| tab.active) {
@@ -346,20 +358,25 @@ impl Labels {
             if let Some(progress) = tab.progress {
                 push_progress(&mut label, progress, foreground, background);
             }
-            let text = if let Some(status) = tab.program_status.as_deref() {
-                status
-            } else {
+            if tab.program_status.is_none() {
                 let (glyph, color) = icon(&tab.program);
                 label.glyph(glyph, 2, color, background, false);
-                tab.directory
-                    .trim_end_matches(['/', '\\'])
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or("")
+            }
+            let text = match (tab.ssh_host.as_deref(), tab.program_status.as_deref()) {
+                (Some(host), Some(status)) => Cow::Owned(format!("{host} · {status}")),
+                (Some(host), None) => Cow::Borrowed(host),
+                (None, Some(status)) => Cow::Borrowed(status),
+                (None, None) => Cow::Borrowed(
+                    tab.directory
+                        .trim_end_matches(['/', '\\'])
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or(""),
+                ),
             };
             let limit = width.saturating_sub(label.pos + 2);
             label.push(
-                &format!(" {} ", shorten(text, limit)),
+                &format!(" {} ", shorten(&text, limit)),
                 foreground,
                 background,
                 tab.program_status.is_some(),
@@ -397,23 +414,29 @@ mod tests {
     fn window_title_reacts_to_pane_status_without_a_title_change() {
         let mut title = WindowTitle::default();
         assert_eq!(
-            title.update("shell", None).as_deref(),
+            title.update("shell", None, None).as_deref(),
             Some("shell — laztty")
         );
         assert_eq!(
-            title.update("shell", Some("Working 42%")).as_deref(),
+            title.update("shell", Some("Working 42%"), None).as_deref(),
             Some("Working 42% — shell — laztty"),
         );
-        assert_eq!(title.update("shell", Some("Working 42%")), None);
+        assert_eq!(title.update("shell", Some("Working 42%"), None), None);
         assert_eq!(
-            title.update("shell", Some("Blocked")).as_deref(),
+            title.update("shell", Some("Blocked"), None).as_deref(),
             Some("Blocked — shell — laztty"),
         );
         assert_eq!(
-            title.update("shell", None).as_deref(),
+            title.update("shell", None, None).as_deref(),
             Some("shell — laztty")
         );
-        assert_eq!(title.update("", None).as_deref(), Some("laztty"));
+        assert_eq!(
+            title
+                .update("shell", Some("Blocked"), Some("lab"))
+                .as_deref(),
+            Some("Blocked — lab — shell — laztty"),
+        );
+        assert_eq!(title.update("", None, None).as_deref(), Some("laztty"));
     }
 
     #[test]
@@ -434,6 +457,7 @@ mod tests {
                     program: "nu".into(),
                     program_status: Some(status.into()),
                     progress: None,
+                    ssh_host: None,
                 })
                 .collect(),
         };
@@ -453,6 +477,14 @@ mod tests {
         assert_eq!(ranges, updated_ranges);
         assert!(text(&cells, &ranges[1].0).contains("project-1"));
         assert!(text(&cells, &ranges[0].0).contains("Working 42%"));
+        labels.tabs[0].ssh_host = Some("lab".into());
+        labels.tabs[0].program_status = Some("Busy".into());
+        let (cells, updated_ranges) = labels.cells(options);
+        assert_eq!(ranges, updated_ranges);
+        assert!(text(&cells, &ranges[0].0).contains("lab · Busy"));
+        labels.tabs[0].program_status = None;
+        let (cells, _) = labels.cells(options);
+        assert!(text(&cells, &ranges[0].0).contains("lab"));
     }
 
     #[test]
@@ -513,6 +545,7 @@ mod tests {
                     program: "nu".into(),
                     program_status: None,
                     progress: None,
+                    ssh_host: None,
                 })
                 .collect(),
         };
@@ -554,6 +587,7 @@ mod tests {
                     program: "nu".into(),
                     program_status: None,
                     progress: None,
+                    ssh_host: None,
                 })
                 .collect(),
         };

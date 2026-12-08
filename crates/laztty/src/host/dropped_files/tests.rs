@@ -36,7 +36,7 @@ use winit::{
 };
 
 use crate::{
-    config::{Direction, LaunchCommand},
+    config::{Direction, LaunchCommand, LaunchTarget},
     host::Wake,
     options::Options,
 };
@@ -165,11 +165,11 @@ impl NativeDropTest {
             host.animations_enabled = false;
             let left_id = host.session.active_id();
             host.open_session(
-                Some(&LaunchCommand {
+                Some(LaunchTarget::Command(&LaunchCommand {
                     label: None,
                     args: command.into(),
                     cwd: Some(right.clone()),
-                }),
+                })),
                 Some(Direction::Right),
             )?;
             (left_id, host.session.active_id())

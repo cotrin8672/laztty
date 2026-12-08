@@ -12,7 +12,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use laztty_core::{Frame, FrameHistory, TerminalSession};
-use laztty_session::{EndOutcome, Multiplexer, PaneId, PanePlacement, TabId};
+use laztty_session::{EndOutcome, Multiplexer, PaneId, PanePlacement, SshHost, TabId};
 use std::{collections::BTreeMap, sync::Mutex, time::Instant};
 
 pub(super) struct Session {
@@ -31,10 +31,11 @@ struct Live {
 }
 
 impl Session {
-    pub fn open(wake: Wake, launch: Launch) -> Result<Self> {
+    pub fn open(wake: Wake, mut launch: Launch) -> Result<Self> {
         let key = wake.key().clone();
+        let ssh_host = launch.ssh_host.take();
         let (launch, argv, cwd, geometry) = SpawnContext::new(wake, launch)?;
-        let (terminal, program) = launch.start(argv, &cwd, geometry)?;
+        let (terminal, program) = launch.start(argv, ssh_host, &cwd, geometry)?;
         let mux = Multiplexer::new(terminal, geometry.grid, cwd, program);
         let last = Location::current(&mux);
         Ok(Self {
@@ -227,16 +228,23 @@ impl Live {
             }
             Command::FocusTab(index) => self.focus_tab(id, index)?,
             Command::RelativeTab(delta) => self.focus_tab(id, self.mux.relative_tab(delta))?,
-            Command::NewTab => self.open(id, self.launch.default_command.clone(), None, None)?,
+            Command::NewTab => {
+                self.open(id, self.launch.default_command.clone(), None, None, None)?;
+            }
+            Command::OpenSsh(host) => self.open(id, Vec::new(), Some(host), None, None)?,
             Command::Split(direction) => {
+                let ssh_host = self.mux.active_ssh_host().cloned();
                 self.open(
                     id,
                     self.launch.default_command.clone(),
+                    ssh_host,
                     None,
                     Some(direction),
                 )?;
             }
-            Command::Open { split, argv, cwd } => self.open(id, argv, cwd.as_deref(), split)?,
+            Command::Open { split, argv, cwd } => {
+                self.open(id, argv, None, cwd.as_deref(), split)?
+            }
             Command::Adjust { direction, cells } => {
                 if self.mux.adjust_active_split(direction.into(), cells) {
                     self.layout_changed();
@@ -278,6 +286,7 @@ impl Live {
         &mut self,
         id: u64,
         argv: Vec<String>,
+        ssh_host: Option<SshHost>,
         requested: Option<&str>,
         split: Option<Direction>,
     ) -> Result<()> {
@@ -292,7 +301,9 @@ impl Live {
         };
         let cwd = self.mux.active_directory();
         let cwd = requested.map(|path| cwd.join(path)).unwrap_or(cwd);
-        let (terminal, program) = self.launch.start(argv, &cwd, self.geometry.pane(grid))?;
+        let (terminal, program) =
+            self.launch
+                .start(argv, ssh_host, &cwd, self.geometry.pane(grid))?;
         let previous = self.mux.active_id();
         if let Some(direction) = split {
             ensure!(!self.mux.exited(), "split parent has exited");
@@ -397,6 +408,7 @@ impl Live {
                 program: tab.program,
                 program_status: tab.program_status,
                 progress: tab.progress,
+                ssh_host: tab.ssh_host,
             })
             .collect();
         // Keep the established wire cell limit even for very large grids.

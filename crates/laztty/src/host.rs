@@ -32,7 +32,10 @@ use crate::clipboard::{ClipboardOwner, get as get_clipboard, set as set_clipboar
 use crate::input_state::{Blink, Clicks};
 use crate::options::{Background, Options};
 use crate::palette::CommandPalette;
-use crate::{config::Action, watch::ConfigWatcher};
+use crate::{
+    config::{Action, LaunchTarget},
+    watch::ConfigWatcher,
+};
 use anyhow::{Context, Result, ensure};
 use forms::{CliForm, PaneForms};
 use keyboard::ShortcutState;
@@ -40,7 +43,7 @@ use laztty_core::{
     ClipboardBackend, Modifiers, MouseButton, TerminalEvent, TerminalHooks, TerminalSession,
 };
 use laztty_render::Renderer;
-use laztty_session::{EndOutcome, Multiplexer, PaneId};
+use laztty_session::{EndOutcome, Multiplexer, PaneId, PaneProgram, SshHost};
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
 use socket_webview::SocketWebViews;
 use webview::{PaneWebView, WebViewTarget};
@@ -396,12 +399,11 @@ impl Host {
             proxy.clone(),
             notifications.clone(),
         )?;
-        let session = Multiplexer::new(
-            session,
-            (cols, rows),
-            options.cwd.clone(),
-            options.command[0].clone(),
+        let program = options.ssh_host.clone().map_or_else(
+            || PaneProgram::Local(options.command[0].clone()),
+            PaneProgram::Ssh,
         );
+        let session = Multiplexer::new(session, (cols, rows), options.cwd.clone(), program);
         let form_listeners = forms
             .into_iter()
             .map(|listener| (session.active_id(), listener))
@@ -1206,6 +1208,7 @@ impl Host {
                 program: tab.program,
                 program_status: tab.program_status,
                 progress: tab.progress,
+                ssh_host: tab.ssh_host,
             })
             .collect();
         if self.link_cursor != link_cursor {
@@ -1237,7 +1240,8 @@ impl Host {
             .iter()
             .find(|tab| tab.active)
             .and_then(|tab| tab.program_status.as_deref());
-        if let Some(title) = self.title.update(&frame.title, program_status) {
+        let ssh_host = self.session.active_ssh_host().map(SshHost::as_str);
+        if let Some(title) = self.title.update(&frame.title, program_status, ssh_host) {
             self.window.set_title(&title);
         }
         self.color_frame_selection(&mut frame);
@@ -1363,19 +1367,29 @@ impl Host {
         self.drag_scroll = amount;
     }
 
-    fn spawn_window(&self, entry: Option<&crate::config::LaunchCommand>) -> Result<()> {
+    fn spawn_window(&self, entry: Option<LaunchTarget<'_>>) -> Result<()> {
         let base = self.session.active_directory();
-        let cwd = entry
-            .and_then(|item| item.cwd.as_ref())
-            .map_or_else(|| base.clone(), |path| base.join(path));
+        let cwd = match entry {
+            Some(LaunchTarget::Command(item)) => item
+                .cwd
+                .as_ref()
+                .map_or_else(|| base.clone(), |path| base.join(path)),
+            _ => base,
+        };
         ensure!(cwd.is_dir(), "Directory not found: {}", cwd.display());
         let mut child = std::process::Command::new(std::env::current_exe()?);
         child.args(&self.options.window_args).arg("--cwd").arg(cwd);
         for key in PANE_IPC_ENV {
             child.env_remove(key);
         }
-        if let Some(item) = entry {
-            child.arg("--").args(&item.args);
+        match entry {
+            Some(LaunchTarget::Command(item)) => {
+                child.arg("--").args(&item.args);
+            }
+            Some(LaunchTarget::Ssh(host)) => {
+                child.arg("--ssh").arg(host.as_str());
+            }
+            None => {}
         }
         child.spawn().context("start new terminal window")?;
         Ok(())
@@ -1384,9 +1398,10 @@ impl Host {
     fn perform(&mut self, action: Action) -> Result<()> {
         self.cancel_wheel_animation();
         match action {
-            Action::SpawnTab | Action::SpawnCommandInNewTab(_) => {
+            Action::SpawnTab | Action::SpawnCommandInNewTab(_) | Action::SpawnSshInNewTab(_) => {
                 let entry = match &action {
-                    Action::SpawnCommandInNewTab(entry) => Some(entry),
+                    Action::SpawnCommandInNewTab(entry) => Some(LaunchTarget::Command(entry)),
+                    Action::SpawnSshInNewTab(entry) => Some(LaunchTarget::Ssh(&entry.host)),
                     _ => None,
                 };
                 if let Err(error) = self.open_session(entry, None) {
@@ -1458,9 +1473,14 @@ impl Host {
                     self.invalidate();
                 }
             }
-            Action::SpawnWindow | Action::SpawnCommandInNewWindow(_) => {
+            Action::SpawnWindow
+            | Action::SpawnCommandInNewWindow(_)
+            | Action::SpawnSshInNewWindow(_) => {
                 let command = match &action {
-                    Action::SpawnCommandInNewWindow(command) => Some(command),
+                    Action::SpawnCommandInNewWindow(command) => {
+                        Some(LaunchTarget::Command(command))
+                    }
+                    Action::SpawnSshInNewWindow(entry) => Some(LaunchTarget::Ssh(&entry.host)),
                     _ => None,
                 };
                 if let Err(error) = self.spawn_window(command) {

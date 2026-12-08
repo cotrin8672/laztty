@@ -103,6 +103,7 @@ fn launch(options: &Options) -> Result<Launch> {
     let palette = &options.palette;
     Ok(Launch {
         argv: options.command.clone(),
+        ssh_host: options.ssh_host.clone(),
         default_command: options.default_command.clone(),
         cwd: options
             .cwd

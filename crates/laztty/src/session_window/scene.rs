@@ -80,6 +80,7 @@ impl Scene {
                     program: label.program,
                     program_status: label.program_status,
                     progress: label.progress,
+                    ssh_host: label.ssh_host,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -132,6 +133,10 @@ impl Scene {
 
     pub fn program_status(&self) -> Option<&str> {
         self.labels[self.tab].program_status.as_deref()
+    }
+
+    pub fn ssh_host(&self) -> Option<&str> {
+        self.labels[self.tab].ssh_host.as_deref()
     }
 
     pub fn active_frame(&self) -> &Frame {
