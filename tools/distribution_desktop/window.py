@@ -311,7 +311,11 @@ class PrivateWindow:
                     if self.hwnd and self.owned_window() == self.hwnd:
                         post(self.hwnd, 0x0010, 0, 0)  # WM_CLOSE
                     if wait_process(self.process.process, 3000) == WAIT_TIMEOUT:
-                        check(terminate(self.process.process, 1))
+                        # The process can exit between the wait and TerminateProcess.
+                        if not terminate(self.process.process, 1):
+                            error = ct.get_last_error()
+                            if wait_process(self.process.process, 0) == WAIT_TIMEOUT:
+                                raise ct.WinError(error)
                         wait_process(self.process.process, 3000)
                 code = wt.DWORD()
                 check(get_exit_code(self.process.process, ct.byref(code)))

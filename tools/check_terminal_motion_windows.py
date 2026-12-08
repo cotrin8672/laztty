@@ -91,7 +91,7 @@ def capture_action(window, action, settled, observe=None):
         if reached and now - reached >= 0.15:
             return frames
         if now - start >= 4:
-            raise RuntimeError("The window did not present the expected settled geometry within four seconds")
+            raise RuntimeError(f"The window did not present the expected settled geometry within four seconds; final cursor={bounds(frame, CURSOR)}, ruler={bounds(frame, RULER)}")
 
 
 def run(binary, case, output, report):
@@ -126,10 +126,10 @@ return config
     window = PrivateWindow(binary, case, output / "process.log", port)
     try:
         report.update(hwnd=window.hwnd, dpi=window.dpi(), private_desktop=window.desktop_name)
+        ruler = window.until(lambda: bounds(window.capture(), RULER), "ConPTY ruler")
         window.focus_terminal()
         window.message(0x0086, 1)  # WM_NCACTIVATE on the private desktop.
         window.message(0x0007)  # WM_SETFOCUS
-        ruler = window.until(lambda: bounds(window.capture(), RULER), "ConPTY ruler")
         cw, ch = (ruler[2] - ruler[0]) // 2, ruler[3] - ruler[1]
         window.resize_client(COLS * cw, ROWS * ch)
         report.update(cell_px=[cw, ch], client_px=window.size(), runtime=loaded_runtime(window.pid, binaries))
