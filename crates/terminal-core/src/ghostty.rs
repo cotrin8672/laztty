@@ -1,3 +1,4 @@
+mod command_results;
 mod copy;
 mod formatter;
 mod grid;
@@ -56,6 +57,7 @@ pub(crate) struct Terminal {
     selection_contents: Option<Vec<u8>>,
     copy: Option<copy::CopyMode>,
     kitty_apc: search_capture::KittyApcPrefix,
+    command_results: [command_results::CommandResults; 2],
     // Drop the render state and all tracked pins before their native terminal.
     native: NativeTerminal,
 }
@@ -183,6 +185,7 @@ impl Terminal {
             selection_contents: None,
             copy: None,
             kitty_apc: Default::default(),
+            command_results: Default::default(),
             native: NativeTerminal::new(size)?,
         };
         terminal.set_colors(&Default::default());
@@ -621,6 +624,7 @@ impl Terminal {
             let selection = self.selected_history();
             self.native.clear_scrollback();
             self.invalidate_purged_selection(selection);
+            self.prune_command_results();
             self.reconcile();
         }
     }
@@ -633,6 +637,7 @@ impl Terminal {
         let selection = self.selected_history();
         self.write(std::slice::from_ref(last));
         self.invalidate_purged_selection(selection);
+        self.prune_command_results();
     }
 }
 

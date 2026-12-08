@@ -1,6 +1,7 @@
 use super::{Effects, NativeTerminal};
-use crate::ghostty::check;
+use crate::ghostty::{check, command_results::SemanticPrompt};
 use crate::program_status::ProgramStatusReport;
+use crate::{ProgressState, TerminalProgress};
 use anyhow::Result;
 use ghostty_vt_rs_sys as vt;
 use std::{ffi::c_void, ptr::from_mut, slice};
@@ -12,6 +13,8 @@ pub(crate) enum NativeEvent {
     ResetTitle,
     Directory(String),
     ProgramStatus(ProgramStatusReport),
+    Progress(Option<TerminalProgress>),
+    SemanticPrompt(SemanticPrompt),
     Bell,
 }
 
@@ -19,6 +22,8 @@ const _: vt::TerminalWritePtyFn = Some(write_pty);
 const _: vt::TerminalTitleChangedFn = Some(title_changed);
 const _: vt::TerminalPwdChangedFn = Some(pwd_changed);
 const _: vt::TerminalProgramStatusFn = Some(program_status);
+const _: vt::TerminalProgressReportFn = Some(progress);
+const _: vt::TerminalSemanticPromptFn = Some(semantic_prompt);
 const _: vt::TerminalResetFn = Some(reset);
 const _: vt::TerminalBellFn = Some(bell);
 const _: vt::TerminalSizeFn = Some(size);
@@ -45,6 +50,16 @@ impl NativeTerminal {
                 vt::TerminalOption::PROGRAM_STATUS,
                 program_status as *const c_void,
                 "set program status callback",
+            ),
+            (
+                vt::TerminalOption::PROGRESS_REPORT,
+                progress as *const c_void,
+                "set progress report callback",
+            ),
+            (
+                vt::TerminalOption::SEMANTIC_PROMPT,
+                semantic_prompt as *const c_void,
+                "set semantic prompt callback",
             ),
             (
                 vt::TerminalOption::RESET,
@@ -197,6 +212,73 @@ unsafe extern "C" fn bell(_terminal: vt::Terminal, userdata: *mut c_void) {
     }
 }
 
+unsafe extern "C" fn progress(
+    _terminal: vt::Terminal,
+    userdata: *mut c_void,
+    report: *const vt::TerminalProgressReport,
+) {
+    // SAFETY: Ghostty passes the live Effects and report for this callback.
+    let (Some(effects), Some(report)) =
+        (unsafe { (userdata.cast::<Effects>().as_ref(), report.as_ref()) })
+    else {
+        return;
+    };
+    let state = match report.state {
+        vt::TerminalProgressState::REMOVE => None,
+        vt::TerminalProgressState::SET => Some(ProgressState::Normal),
+        vt::TerminalProgressState::ERROR => Some(ProgressState::Error),
+        vt::TerminalProgressState::INDETERMINATE => Some(ProgressState::Indeterminate),
+        vt::TerminalProgressState::PAUSE => Some(ProgressState::Paused),
+        _ => return,
+    };
+    let progress = state.map(|state| TerminalProgress {
+        state,
+        percent: u8::try_from(report.progress)
+            .ok()
+            .filter(|&percent| percent <= 100),
+    });
+    effects
+        .events
+        .borrow_mut()
+        .push(NativeEvent::Progress(progress));
+}
+
+unsafe extern "C" fn semantic_prompt(
+    _terminal: vt::Terminal,
+    userdata: *mut c_void,
+    event: *const vt::TerminalSemanticPrompt,
+) {
+    use vt::SemanticPromptKind::{
+        GHOSTTY_SEMANTIC_PROMPT_COMMAND_END, GHOSTTY_SEMANTIC_PROMPT_INPUT_START,
+        GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START, GHOSTTY_SEMANTIC_PROMPT_PROMPT_START,
+    };
+    // SAFETY: Ghostty passes these borrowed pointers for the duration of the callback.
+    let (Some(effects), Some(event)) =
+        (unsafe { (userdata.cast::<Effects>().as_ref(), event.as_ref()) })
+    else {
+        return;
+    };
+    let prompt = match event.kind {
+        GHOSTTY_SEMANTIC_PROMPT_PROMPT_START
+            if event.prompt_kind
+                == vt::SemanticPromptPromptKind::GHOSTTY_SEMANTIC_PROMPT_PROMPT_PRIMARY =>
+        {
+            SemanticPrompt::PrimaryPrompt
+        }
+        GHOSTTY_SEMANTIC_PROMPT_INPUT_START | GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START => {
+            SemanticPrompt::CommandStart
+        }
+        GHOSTTY_SEMANTIC_PROMPT_COMMAND_END => {
+            SemanticPrompt::CommandEnd(event.has_exit_code.then_some(event.exit_code))
+        }
+        _ => return,
+    };
+    effects
+        .events
+        .borrow_mut()
+        .push(NativeEvent::SemanticPrompt(prompt));
+}
+
 unsafe extern "C" fn reset(_terminal: vt::Terminal, userdata: *mut c_void) {
     // SAFETY: This is the userdata allocation owned by the native terminal.
     if let Some(effects) = unsafe { userdata.cast::<Effects>().as_ref() } {
@@ -251,6 +333,7 @@ mod tests {
         let events = terminal.take_events();
         let [
             before_reset @ ..,
+            NativeEvent::Progress(None),
             NativeEvent::ProgramStatus(_),
             NativeEvent::ResetTitle,
         ] = events.as_slice()
@@ -294,6 +377,7 @@ mod tests {
         let events = terminal.take_events();
         let [
             before_reset,
+            NativeEvent::Progress(None),
             NativeEvent::ProgramStatus(_),
             NativeEvent::ResetTitle,
             after_reset,

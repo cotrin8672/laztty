@@ -184,6 +184,7 @@ impl Terminal {
             if !include_preceding {
                 frame.preceding = None;
                 frame.scroll_fraction = 0.0;
+                frame.command_results.retain(|mark| mark.row >= 0);
             }
             frame.webviews = self.placements_with_overscan(frame.preceding.is_some());
             return Some(frame);
@@ -242,6 +243,8 @@ impl Terminal {
             title: screen.title.clone(),
             user_vars: screen.user_vars.clone(),
             directory: screen.directory.display.clone(),
+            progress: screen.displayed_progress(),
+            command_results: self.visible_command_results(preceding),
             scroll_offset: self.scroll_offset(),
             scroll_fraction: if preceding {
                 screen.scroll_fraction

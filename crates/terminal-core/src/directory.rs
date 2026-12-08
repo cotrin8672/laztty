@@ -168,4 +168,35 @@ mod tests {
         screen.directory.title("~/other");
         assert_eq!(screen.directory.display.as_deref(), Some("C:\\a;b"));
     }
+
+    #[test]
+    fn directory_reports_wait_for_complete_st_and_leave_the_next_escape_intact() {
+        let mut controls = ControlStrings::default();
+        let mut screen = Screen::new(Size::new(8, 2).unwrap()).unwrap();
+        controls.advance(&mut screen, b"\x1b]7;file://localhost/old\x07");
+        assert_eq!(screen.directory.display.as_deref(), Some("/old"));
+
+        for body in [b"\x1b]7;file://remote/new".as_slice(), b"\x1b]9;9;C:\\new"] {
+            for cancelled in [b"\x18".as_slice(), b"\x1a", b"\x1b[31m"] {
+                controls.advance(&mut screen, body);
+                controls.advance(&mut screen, &cancelled[..1]);
+                screen.collect_native_events();
+                assert_eq!(screen.directory.display.as_deref(), Some("/old"));
+                assert!(screen.directory.source == Source::Local);
+                controls.advance(&mut screen, &cancelled[1..]);
+                screen.collect_native_events();
+                assert_eq!(screen.directory.display.as_deref(), Some("/old"));
+            }
+        }
+        controls.advance(&mut screen, b"X");
+        let frame = screen.frame();
+        assert_ne!(frame.cells[0].fg, frame.default_fg);
+        assert_eq!(frame.cells[0].text, "X");
+
+        controls.advance(&mut screen, b"\x1b]7;file://remote/new\x1b");
+        assert_eq!(screen.directory.display.as_deref(), Some("/old"));
+        controls.advance(&mut screen, b"\\");
+        assert_eq!(screen.directory.display.as_deref(), Some("/new"));
+        assert!(screen.directory.source == Source::Remote);
+    }
 }

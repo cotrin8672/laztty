@@ -87,6 +87,9 @@ pub struct Frame {
     pub title: String,
     pub user_vars: std::sync::Arc<crate::UserVars>,
     pub directory: Option<std::sync::Arc<str>>,
+    pub progress: Option<crate::TerminalProgress>,
+    /// Results anchored to the command starts visible in this frame.
+    pub command_results: Vec<CommandResultMark>,
     pub scroll_offset: usize,
     /// Part of a history row displayed above the first whole viewport row.
     pub scroll_fraction: f64,
@@ -101,6 +104,15 @@ pub struct Frame {
     pub images: Vec<ImagePlacement>,
     /// When to capture another frame for an active graphics animation.
     pub next_image_frame: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandResultMark {
+    /// Left edge of the pane. Composed frames offset this by the pane's origin.
+    pub col: u16,
+    /// Display row, with -1 for the preceding overscan row when present.
+    pub row: i32,
+    pub exit_code: i32,
 }
 
 #[derive(Clone, Debug)]
@@ -388,6 +400,8 @@ impl Screen {
                     title: self.title.clone(),
                     user_vars: self.user_vars.clone(),
                     directory: self.directory.display.clone(),
+                    progress: self.displayed_progress(),
+                    command_results: Vec::new(),
                     scroll_offset: self.ghostty.scroll_offset(),
                     scroll_fraction: 0.0,
                     default_fg,

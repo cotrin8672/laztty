@@ -15,7 +15,9 @@ mod kitty_drop;
 mod launcher;
 mod links;
 mod program_status;
+mod progress;
 mod user_vars;
+pub use progress::{ProgressState, TerminalProgress};
 pub use user_vars::UserVars;
 mod search;
 mod selection;
@@ -91,6 +93,7 @@ struct Screen {
     kitty_drop: kitty_drop::KittyDrop,
     clipboard_write: Option<String>,
     program_status: program_status::ProgramStatuses,
+    progress: Option<TerminalProgress>,
 }
 
 impl Screen {
@@ -110,6 +113,7 @@ impl Screen {
             kitty_drop: Default::default(),
             clipboard_write: None,
             program_status: Default::default(),
+            progress: None,
         })
     }
 
@@ -148,7 +152,10 @@ impl Screen {
                 self.directory.title(&title);
                 self.title = title;
             }
-            NativeEvent::ResetTitle => self.title.clear(),
+            NativeEvent::ResetTitle => {
+                self.title.clear();
+                self.ghostty.reset_command_results();
+            }
             NativeEvent::Directory(value) => {
                 if let Some(report) = directory_report {
                     self.directory.report(report, &value);
@@ -156,6 +163,8 @@ impl Screen {
             }
             NativeEvent::PtyWrite(bytes) => self.pty_replies.push(bytes),
             NativeEvent::ProgramStatus(report) => self.program_status.report(report),
+            NativeEvent::Progress(report) => self.update_progress(report),
+            NativeEvent::SemanticPrompt(prompt) => self.ghostty.semantic_prompt(prompt),
             NativeEvent::Bell => {}
         }
     }
@@ -861,6 +870,7 @@ fn parse_output(
     screen.ghostty.release_render_hold();
     let pending = screen.take_replies();
     screen.program_status.expire_transient();
+    screen.update_progress(None);
     drop(screen);
     for reply in pending {
         let _ = replies.send(reply);
