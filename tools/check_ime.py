@@ -8,7 +8,6 @@ import ctypes
 from ctypes import wintypes
 import os
 from pathlib import Path
-from shutil import copyfile
 import subprocess
 import sys
 import tempfile
@@ -195,7 +194,7 @@ def run(binary, evidence, personal=False, wezterm=False, displays=None, resize=F
         window_class = "LazttyImeCompare" if wezterm else "LazttyWindow"
         host = (wezterm_start(window_class)
                 if wezterm else [str(binary)])
-        if resize:
+        if resize or (displays and not wezterm):
             if wezterm:
                 profile = root / "profile.lua"
                 source = next(p for p in [
@@ -208,8 +207,9 @@ def run(binary, evidence, personal=False, wezterm=False, displays=None, resize=F
                 profile.write_text(settings + "return config\n", encoding="utf-8")
                 host[1:1] = ["--config-file", str(profile)]
             else:
-                profile = root / "profile.ts"
-                copyfile(ROOT / "examples/laztty.ts", profile)
+                profile = root / "profile.lua"
+                settings = "local config = {font = 'UDEV Gothic 35NFLG', font_size = 11, colors = {cursor_bg = '#ffbd5e'}}\n"
+                profile.write_text(settings + "return config\n", encoding="utf-8")
                 host += ["--config-file", str(profile)]
         elif not wezterm and not personal:
             host += ["--no-config"]
@@ -242,7 +242,11 @@ def run(binary, evidence, personal=False, wezterm=False, displays=None, resize=F
                 image(hwnd, evidence / "before-zoom.png")
                 with Image.open(evidence / "before-zoom.png") as shot:
                     initial_cell = ruler(shot.convert("RGB"))[:2]
-                chord(hwnd, 0x11, 0x6b)  # Ctrl+numpad plus
+                if wezterm:
+                    chord(hwnd, 0x11, 0x6b)  # Ctrl+numpad plus
+                else:
+                    profile.write_text(settings + "config.font_size = 12\nreturn config\n", encoding="utf-8")
+                    wait_until(lambda: geometry(hwnd, server_file)[2] != unzoomed[2], 6, "font size reload")
                 time.sleep(.3)
                 zoomed = geometry(hwnd, server_file)
                 print("Zoom in restored window", unzoomed, "->", zoomed, flush=True)

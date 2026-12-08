@@ -1,0 +1,50 @@
+{
+  "default_prog": [
+    "nu"
+  ],
+  "color_output": "always",
+  "font": "UDEV Gothic 35NFLG",
+  "font_size": 11,
+  "synthetic_bold": true,
+  "window_decorations": "RESIZE",
+  "win32_system_backdrop": "Acrylic",
+  "window_background_opacity": 0,
+  "start_maximized": true,
+  "show_status_line": true,
+  "initial_cols": 80,
+  "initial_rows": 25,
+  "default_cursor_style": "BlinkingBlock",
+  "cursor_blink_rate": 500,
+  "report_unmodified_auxiliary_buttons": false,
+  "colors": {
+    "foreground": "#ffffff",
+    "background": "#16181a",
+    "split": "#7b8496",
+    "cursor_fg": "#16181a",
+    "cursor_bg": "#ffffff",
+    "cursor_border": "#ffffff",
+    "compose_cursor": "#ffbd5e",
+    "selection_fg": "#ffffff",
+    "selection_bg": "#3c4048",
+    "ansi": [
+      "#16181a",
+      "#ff6e5e",
+      "#5eff6c",
+      "#f1ff5e",
+      "#5ea1ff",
+      "#bd5eff",
+      "#5ef1ff",
+      "#ffffff"
+    ],
+    "brights": [
+      "#3c4048",
+      "#ff6e5e",
+      "#5eff6c",
+      "#f1ff5e",
+      "#5ea1ff",
+      "#bd5eff",
+      "#5ef1ff",
+      "#ffffff"
+    ]
+  }
+}

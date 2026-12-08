@@ -400,13 +400,14 @@ def main():
     session = ["session", "new", f"keyboard-{uuid4().hex}"] if args.named else []
     with tempfile.TemporaryDirectory(prefix="laztty-keyboard-") as temp, private_desktop() as desktop:
         directory = Path(temp)
-        config = directory / "keyboard.ts"
-        config.write_text("import { laztty } from 'laztty';\n"
-                          "const { keymap, action: act } = laztty;\n"
-                          "keymap.set('<A-F4>', act.toggle_maximize_window());\n"
-                          "keymap.set('<Super-y>', act.send_string('bound-super'));\n"
-                          "keymap.set('v', act.send_string('bound-plain'));\n",
-                          encoding="utf-8")
+        config = directory / "keyboard.lua"
+        config.write_text("""local laztty = require 'laztty'
+local act, keymap = laztty.action, laztty.keymap
+keymap.set('<A-F4>', act.toggle_maximize_window())
+keymap.set('<Super-y>', act.send_string('bound-super'))
+keymap.set('v', act.send_string('bound-plain'))
+return {}
+""", encoding="utf-8")
         command = [str(binary), *session, "--config-file", str(config), "--", sys._base_executable,
                    str(Path(__file__).resolve()), "--console-child", temp]
         name, handle = desktop

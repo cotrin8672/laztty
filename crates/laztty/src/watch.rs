@@ -1,16 +1,13 @@
-use crate::config::ConfigModule;
 use anyhow::{Context, Result, ensure};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
 };
 
 pub struct ConfigWatcher {
     watcher: RecommendedWatcher,
     entry: PathBuf,
-    paths: Arc<Mutex<Vec<PathBuf>>>,
     watched: Vec<PathBuf>,
 }
 
@@ -32,54 +29,41 @@ fn affects_path(path: &Path, event: &Event) -> bool {
 }
 
 impl ConfigWatcher {
-    pub fn new(
-        path: &Path,
-        modules: &[ConfigModule],
-        changed: impl Fn() + Send + 'static,
-    ) -> Result<Self> {
+    pub fn new(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Self> {
         let entry = std::path::absolute(path)?;
-        let paths = Arc::new(Mutex::new(vec![entry.clone()]));
-        let watched_paths = paths.clone();
+        let watched_entry = entry.clone();
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            if event.as_ref().map_or(true, |event| {
-                watched_paths
-                    .lock()
-                    .expect("watched paths")
-                    .iter()
-                    .any(|path| affects_path(path, event))
-            }) {
+            if event
+                .as_ref()
+                .map_or(true, |event| affects_path(&watched_entry, event))
+            {
                 changed();
             }
         })?;
         let mut result = Self {
             watcher,
             entry,
-            paths,
             watched: Vec::new(),
         };
-        result.refresh(modules)?;
+        result.refresh()?;
         Ok(result)
     }
     /// Rearm before reading, including the first read after registration.
     /// Ancestor watches detect replacement of the config directory even when
     /// deletion and recreation occur at the same pathname between notifications.
-    pub fn refresh(&mut self, modules: &[ConfigModule]) -> Result<()> {
-        let paths: Vec<_> = std::iter::once(self.entry.clone())
-            .chain(modules.iter().map(|module| module.path.clone()))
-            .collect();
-        let directories = paths
-            .iter()
-            .filter_map(|path| path.parent())
+    pub fn refresh(&mut self) -> Result<()> {
+        let directories = self
+            .entry
+            .parent()
+            .into_iter()
             .flat_map(Path::ancestors)
-            .map(Path::to_owned)
             .collect::<BTreeSet<_>>();
-        *self.paths.lock().expect("watched paths") = paths;
         watch_directories(
             &mut self.watcher,
             &mut self.watched,
             directories
                 .iter()
-                .map(|dir| (dir.as_path(), RecursiveMode::NonRecursive)),
+                .map(|dir| (*dir, RecursiveMode::NonRecursive)),
         )
     }
 }
@@ -165,7 +149,7 @@ mod tests {
     #[test]
     fn ancestor_metadata_updates_do_not_reload_the_profile() {
         let parent = Path::new("settings");
-        let profile = parent.join("laztty.ts");
+        let profile = parent.join("laztty.lua");
         let modified = Event::new(EventKind::Modify(ModifyKind::Any));
         assert!(!affects_path(
             &profile,
@@ -198,10 +182,10 @@ mod tests {
     fn changed(rx: &mpsc::Receiver<()>, watcher: &mut ConfigWatcher) {
         rx.recv_timeout(Duration::from_secs(5))
             .expect("config notification");
-        watcher.refresh(&[]).unwrap();
+        watcher.refresh().unwrap();
         // Drain one save's multiple notifications as the host's debounce does.
         while rx.recv_timeout(Duration::from_millis(75)).is_ok() {
-            watcher.refresh(&[]).unwrap();
+            watcher.refresh().unwrap();
         }
     }
 
@@ -209,9 +193,9 @@ mod tests {
     fn detects_saves_atomic_replacement_and_recreated_ancestors() {
         let temp = tempfile::tempdir().unwrap();
         let parent = temp.path().join("settings").join("nested");
-        let config = parent.join("laztty.ts");
+        let config = parent.join("laztty.lua");
         let (tx, rx) = mpsc::channel();
-        let mut watcher = ConfigWatcher::new(&config, &[], move || {
+        let mut watcher = ConfigWatcher::new(&config, move || {
             let _ = tx.send(());
         })
         .unwrap();
@@ -223,7 +207,7 @@ mod tests {
 
         fs::write(&config, "saved").unwrap();
         changed(&rx, &mut watcher);
-        let replacement = parent.join("replacement.ts");
+        let replacement = parent.join("replacement.lua");
         fs::write(&replacement, "replaced").unwrap();
         fs::rename(&replacement, &config).unwrap();
         changed(&rx, &mut watcher);
@@ -248,26 +232,5 @@ mod tests {
         changed(&rx, &mut watcher);
         fs::write(parent.join("unrelated.ts"), "unrelated").unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
-    }
-
-    #[test]
-    fn detects_saves_of_imported_modules() {
-        let temp = tempfile::tempdir().unwrap();
-        let helpers = temp.path().join("helpers");
-        fs::create_dir(&helpers).unwrap();
-        let modules = [ConfigModule {
-            path: helpers.join("size.ts"),
-            source: "export const size = 11;".into(),
-        }];
-        fs::write(&modules[0].path, &modules[0].source).unwrap();
-        let (tx, rx) = mpsc::channel();
-        let _watcher = ConfigWatcher::new(&temp.path().join("laztty.ts"), &modules, move || {
-            let _ = tx.send(());
-        })
-        .unwrap();
-
-        fs::write(&modules[0].path, "export const size = 12;").unwrap();
-        rx.recv_timeout(Duration::from_secs(5))
-            .expect("import module notification");
     }
 }

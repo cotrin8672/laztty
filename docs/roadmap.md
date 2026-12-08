@@ -1,5 +1,9 @@
 # 実装計画
 
+## 名前付きセッションの CLI（別ブランチで実装予定）
+
+現行の公開操作は `new`、`attach`、`list`、`close`。次の段階ではセッション名と対象ペインを指定し、既存の mux 操作を経由してタブ作成・ペイン分割を行えるようにする。検証ではキー割り当てを空にしたまま外部シェルから操作し、attach 中の GUI と再接続後の両方で結果を確認する。
+
 ## Kitty Graphics Protocol
 
 同梱 ConPTY からの直接転送を実装した。Windows でのファイル・一時ファイル転送の製品設定と、共有メモリ転送は今後の対象。[画像の表示例と媒体ごとの対応状況](kitty-graphics.md)
@@ -17,5 +21,5 @@
 ## その他の検討項目
 
 - GUI 切断中の実行、複数 GUI と SSH からの接続、ワークスペース復元、旧セッションを維持する更新は [セッションサーバーの計画と担当別仕様](session-server.md) に従う。
-- TypeScript からの Surface 操作、SSH 先からの Surface 操作、Flow 配置、他 OS の HTML バックエンド。現行の配置と SDK 互換性は [Surface プロトコル](protocol.md) を参照。
+- 設定 API からの Surface 操作、SSH 先からの Surface 操作、Flow 配置、他 OS の HTML バックエンド。現行の配置と SDK 互換性は [Surface プロトコル](protocol.md) を参照。
 - カスタムタブバーでは、ビルド済み HTML にウィンドウごとのタブ状態と作成・切り替え・終了を公開する構成を検討する。購読はページの寿命に合わせ、開発時の再読み込みはビルド成果物を使う。[既存アプリの調査](component-configuration-survey.md)

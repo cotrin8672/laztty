@@ -440,12 +440,11 @@ mod tests {
 
     #[test]
     fn one_shot_webview_capture_expires_without_a_queued_action() {
-        let (config, _) = crate::config::evaluate(
-            std::path::Path::new("one-shot.ts"),
-            r#"import { laztty } from 'laztty';
-            laztty.opt.leader = { key: 'F8' };
-            laztty.keymap.set('z', laztty.action.send_string('z'), { table: 'once' });"#,
-            false,
+        let config = crate::config::evaluate(
+            std::path::Path::new("one-shot.lua"),
+            r#"local laztty = require 'laztty'
+            laztty.keymap.set('z', laztty.action.send_string('z'), { table = 'once' })
+            return {leader = {key = 'F8'}}"#,
         )
         .unwrap();
         let keys = KeyMap::new_with_tables(config.keys, config.leader, config.key_tables).unwrap();

@@ -195,7 +195,7 @@ jobs:
   mutation-check:
     name: Require both mutation jobs
     if: ${{ always() && needs.source.outputs.check != 'reused' && (github.event_name != 'workflow_dispatch' || !inputs.check || inputs.check == 'all') }}
-    needs: [mutation, geometry]
+    needs: [source, mutation, geometry]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

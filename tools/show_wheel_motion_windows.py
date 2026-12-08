@@ -95,24 +95,23 @@ def record(args):
     binaries = {n: {"path": str(binary.parent / n), "sha256": sha256(binary.parent / n)} for n in RUNTIME}
     with TemporaryDirectory(prefix="laztty-wheel-show-") as directory:
         case = Path(directory)
-        child_cmd = json.dumps([sys.executable, str(Path(__file__).resolve()), "--child", str(case)])
-        (case / "laztty.ts").write_text(f"""import {{ laztty }} from 'laztty'
-laztty.opt.default_prog = {child_cmd}
-laztty.opt.font = laztty.font('Consolas')
-laztty.opt.font_size = 12
-laztty.opt.initial_cols = {COLS}
-laztty.opt.initial_rows = {ROWS}
-laztty.opt.show_status_line = false
-laztty.opt.start_maximized = false
-laztty.opt.window_background_opacity = 1
-laztty.opt.colors = {{background:'#102033', foreground:'#e6ecf4', split:'#65809b'}}
-laztty.keymap.set('<F9>', laztty.action.SplitPane({{direction:'Right'}}))
+        child_cmd = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in [sys.executable, str(Path(__file__).resolve()), "--child", str(case)])
+        (case / "laztty.lua").write_text(f"""local laztty = require 'laztty'
+local config = laztty.config_builder()
+config.default_prog = {{{child_cmd}}}
+config.font = laztty.font('Consolas')
+config.font_size = 12
+config.window_background_opacity = 1
+config.colors = {{background='#102033', foreground='#e6ecf4'}}
+laztty.keymap.set('<F9>', laztty.action.SplitPane({{direction='Right'}}))
+return config
 """, encoding="utf-8")
         window = PrivateWindow(binary, case, output / "process.log", 0)
         try:
             window.focus_terminal()
             ruler = window.until(lambda: bounds(window.capture(), LEFT), "left pane ruler")
             cw, ch = (ruler[2] - ruler[0]) // 3, ruler[3] - ruler[1]
+            window.resize_client(COLS * cw, ROWS * ch)
             window.key(0x78)
             split_x = (COLS // 2) * cw
             window.until(lambda: bounds(window.capture(), RIGHT) == (split_x, 0, split_x + 3 * cw, ch),

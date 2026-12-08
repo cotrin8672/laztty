@@ -17,9 +17,9 @@ from .window import api, check, kernel32
 
 ESC = "\x1b"
 ST = ESC + "\\"
-COLS, ROWS = 60, 18
+COLS, ROWS = 100, 30
 MARKER_ROW = 3
-VIEW_COL, VIEW_COLS, VIEW_ROWS = 3, 24, 11
+VIEW_COL, VIEW_COLS, VIEW_ROWS = 3, 24, ROWS - 7
 GRID = (37, 192, 233)
 COLORS = {
     "cell_bg": (44, 219, 154),
@@ -88,7 +88,7 @@ def connect_control():
     return wire
 
 
-def mount(console, control, *, cols=VIEW_COLS):
+def mount(console, control, *, cols=VIEW_COLS, rows=VIEW_ROWS):
     def send(message):
         control.sendall(json.dumps(message).encode("utf-8") + b"\n")
 
@@ -104,7 +104,7 @@ def mount(console, control, *, cols=VIEW_COLS):
     if not reply["ok"] or not re.fullmatch(r"[0-9a-f]{32}", reply.get("instance", "")):
         raise RuntimeError(f"The Orzma registration failed: {reply}")
     console.send(cup(MARKER_ROW, VIEW_COL)
-                 + f"{ESC}_Omount;n={reply['instance']},r={VIEW_ROWS},c={cols}{ST}")
+                 + f"{ESC}_Omount;n={reply['instance']},r={rows},c={cols}{ST}")
 
 
 def child(case, *, history_lines=None):
@@ -151,16 +151,13 @@ def child(case, *, history_lines=None):
 def prepare(case, entry):
     for pane in ("left", "right"):
         (case / pane).mkdir()
-    launch = json.dumps([sys.executable, str(entry), "--fixture", str(case)])
-    (case / "laztty.ts").write_text(f"""import {{ laztty }} from 'laztty'
-laztty.opt.default_prog = {launch}
-laztty.opt.font = laztty.font('Consolas')
-laztty.opt.font_size = 12
-laztty.opt.initial_cols = {COLS}
-laztty.opt.initial_rows = {ROWS}
-laztty.opt.show_status_line = false
-laztty.opt.start_maximized = false
-laztty.opt.window_background_opacity = 1
-laztty.opt.colors = {{ background: '#17283f', foreground: '#efefef' }}
-laztty.keymap.set('<F9>', laztty.action.SplitPane({{ direction: 'Right' }}))
+    argv = (sys.executable, str(entry), "--fixture", str(case))
+    launch = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in argv)
+    (case / "laztty.lua").write_text(f"""local laztty = require 'laztty'
+return {{
+  default_prog = {{ {launch} }},
+  font = 'Consolas', font_size = 12, window_background_opacity = 1,
+  colors = {{ background = '#17283f', foreground = '#efefef' }},
+  keys = {{ {{ key = 'F9', action = laztty.action.SplitPane {{ direction = 'Right' }} }} }},
+}}
 """, encoding="utf-8")

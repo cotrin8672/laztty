@@ -6,6 +6,7 @@
 
 import argparse
 import ctypes
+from ctypes import wintypes
 import hashlib
 import json
 import os
@@ -31,7 +32,7 @@ READY = {"B": (39, 127, 194), "C": (176, 67, 119), "D": (34, 149, 88), "E": (174
 HISTORY = (163, 83, 185)
 TAIL = (36, 155, 161)
 EDITOR = (202, 81, 46)
-F2, F4, F5, F8, F9 = 0x71, 0x73, 0x74, 0x77, 0x78
+F2, F4 = 0x71, 0x73
 USER = ctypes.windll.user32
 
 
@@ -120,23 +121,18 @@ class Check:
         }
         self.env = dict(os.environ, XDG_CONFIG_HOME=str(root / "xdg"))
         fixture = [sys.executable, str(Path(__file__).resolve()), "--fixture", str(root)]
-        self.profile = root / "test.ts"
-        self.profile.write_text(f"""import {{ laztty }} from 'laztty'
-const {{ opt, action, keymap }} = laztty
-opt.default_prog = {json.dumps(fixture, ensure_ascii=False)}
-opt.font = laztty.font('Cascadia Mono')
-opt.font_size = 12
-opt.window_background_opacity = 1
-opt.window_decorations = 'RESIZE'
-opt.start_maximized = false
-opt.show_status_line = false
-opt.initial_cols = 101
-opt.initial_rows = 31
-keymap.set('<F2>', action.SplitPane({{direction: 'Right'}}))
-keymap.set('<F4>', action.SpawnTab())
-keymap.set('<F5>', action.ActivateTabRelative(1))
-keymap.set('<F8>', action.ActivatePaneDirection('Left'))
-keymap.set('<F9>', action.ActivatePaneDirection('Right'))
+        self.profile = root / "test.lua"
+        argv = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in fixture)
+        self.profile.write_text(f"""local act = require('laztty').action
+return {{
+  default_prog = {{ {argv} }}, font = 'Cascadia Mono', font_size = 12,
+  keys = {{
+    {{ key = 'F2', action = act.SplitPane {{ direction = 'Right' }} }},
+    {{ key = 'F4', action = act.SpawnTab }},
+    {{ key = 'F5', action = act.activate_tab(0) }},
+    {{ key = 'F6', action = act.activate_tab(1) }},
+  }}
+}}
 """, encoding="utf-8")
 
     def record(self, stage, **data):
@@ -263,6 +259,29 @@ def assert_shell(current, original, columns):
     assert current["grid"]["columns"] == columns, (current, columns)
 
 
+def click_fraction(client, fraction):
+    rect = wintypes.RECT()
+    USER.GetClientRect(client.hwnd, ctypes.byref(rect))
+    x = int(rect.right * fraction)
+    y = rect.bottom // 2
+    point = x | (y << 16)
+    screen = wintypes.POINT(x, y)
+    USER.ClientToScreen(client.hwnd, ctypes.byref(screen))
+    USER.SetCursorPos(screen.x, screen.y)
+    for message, buttons in ((0x200, 0), (0x201, 1), (0x202, 0)):
+        USER.SendMessageW(client.hwnd, message, buttons, point)
+    time.sleep(.2)  # allow the focus change to round-trip through the session server
+
+
+def scroll_history(client, notches):
+    rect = wintypes.RECT()
+    USER.GetClientRect(client.hwnd, ctypes.byref(rect))
+    point = wintypes.POINT(rect.right * 3 // 4, rect.bottom // 2)
+    USER.ClientToScreen(client.hwnd, ctypes.byref(point))
+    USER.SendMessageW(client.hwnd, 0x20a, ((notches * 120) & 0xffff) << 16,
+                      (point.x & 0xffff) | ((point.y & 0xffff) << 16))
+
+
 def managed(check, name):
     value = f"session-state-{name}"
     editor_text = f"unsaved-{name}"
@@ -303,11 +322,11 @@ def managed(check, name):
     b, split = check.child("B")
     assert 0 < split[0] < columns, (split, columns)
     show_color(first, READY["B"], "visible split pane")
-    chord(first.hwnd, F8)
+    click_fraction(first, .25)
     left = check.shell(first, "shell-split")
     assert left["grid"]["columns"] + split[0] == columns - 1, (left, split)
     assert_shell(left, original, left["grid"]["columns"])
-    chord(first.hwnd, F9)
+    click_fraction(first, .75)
     check.hit(first, "B", 1)
 
     check.next_pane("C")
@@ -325,15 +344,15 @@ def managed(check, name):
     second = attach(check, name, "attach-after-close")
     show_color(second, READY["C"], "restored selected tab")
     check.hit(second, "C", 2)
-    chord(second.hwnd, F5)
-    chord(second.hwnd, F9)
+    chord(second.hwnd, 0x74)  # F5 selects the first tab
+    click_fraction(second, .75)
     show_color(second, TAIL, "last detached output").save(check.output / "detached-tail.png")
-    chord(second.hwnd, 0x10, 0x21)  # Shift+PageUp
+    scroll_history(second, 10)
     show_color(second, HISTORY, "earlier detached output").save(check.output / "detached-history.png")
-    chord(second.hwnd, 0x10, 0x22)  # Shift+PageDown
+    scroll_history(second, -10)
     show_color(second, TAIL, "return from detached history")
     check.hit(second, "B", 2)
-    chord(second.hwnd, F8)
+    click_fraction(second, .25)
     assert_shell(check.shell(second, "shell-after-close"), original, left["grid"]["columns"])
     check.record("normal detach preserved both tabs, child PIDs, shell state and detached history",
                  shell=shell.pid, split=b.pid, tab=c.pid)
@@ -359,7 +378,7 @@ def managed(check, name):
            f"| call matchadd('SessionProof', '{editor_text}')")
     show_color(second, EDITOR, "painted unsaved editor buffer before disconnect")
     assert draft.read_text().strip() == disk_text
-    chord(second.hwnd, F5)
+    chord(second.hwnd, 0x75)  # F6 selects the second tab
     check.hit(second, "C", 3)
     check.detach(second, force=True)
     assert all(p.is_running() for p in (shell, b, c, editor))
@@ -372,7 +391,7 @@ def managed(check, name):
     third = attach(check, name, "attach-after-kill")
     show_color(third, READY["C"], "second tab after forced disconnect")
     check.hit(third, "C", 4)
-    chord(third.hwnd, F5)
+    chord(third.hwnd, 0x74)  # F5 selects the first tab
     show_color(third, EDITOR, "painted unsaved editor buffer after reconnect").save(
         check.output / "reattached-editor.png"
     )

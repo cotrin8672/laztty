@@ -157,7 +157,7 @@ class PrivateWindow:
                        f"--remote-debugging-port={port} --remote-debugging-address=127.0.0.1")
             entries = (f"{key}={env[key]}" for key in sorted(env, key=str.upper))
             environment = ct.create_unicode_buffer("\0".join(entries) + "\0\0")
-            launch = [str(binary), "--config-file", str(case / "laztty.ts")]
+            launch = [str(binary), "--config-file", str(case / "laztty.lua")]
             command = ct.create_unicode_buffer(subprocess.list2cmdline(launch))
             with log_path.open("wb") as log, open(os.devnull, "rb") as null:
                 startup.stdin = msvcrt.get_osfhandle(null.fileno())
@@ -269,6 +269,15 @@ class PrivateWindow:
         rect = wt.RECT()
         check(client_rect(self.hwnd, ct.byref(rect)))
         return rect.right, rect.bottom
+
+    def resize_client(self, width, height):
+        old_width, old_height = self.size()
+        rect = wt.RECT()
+        check(user32.GetWindowRect(self.hwnd, ct.byref(rect)))
+        check(user32.SetWindowPos(self.hwnd, None, 0, 0,
+                                  rect.right - rect.left + width - old_width,
+                                  rect.bottom - rect.top + height - old_height, 0x16))
+        self.until(lambda: self.size() == (width, height), "requested client size")
 
     def dpi(self):
         return check(window_dpi(self.hwnd))
