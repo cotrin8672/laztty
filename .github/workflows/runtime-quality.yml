@@ -1,0 +1,116 @@
+name: Runtime quality
+on:
+  push:
+    branches: [dev]
+    paths: [.github/workflows/runtime-quality.yml]
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - .github/workflows/runtime-quality.yml
+      - crates/terminal-render/src/geometry.rs
+      - fuzz/**
+  schedule:
+    - cron: '17 18 * * 1'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-quality-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  RUNTIME_NIGHTLY: nightly-2026-08-10
+
+jobs:
+  source:
+    name: Resolve source commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          sha="$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev" --jq '.object.sha')
+          fi
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+          printf 'Source commit `%s`\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
+
+  loom-and-fuzz:
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - name: Replay the geometry corpus
+        run: cargo +stable test --locked --manifest-path fuzz/Cargo.toml --test corpus
+      - name: Model the session server wake
+        if: github.event_name != 'pull_request'
+        run: cargo +stable test --locked -p laztty --test output_wake_loom
+      - name: Prepare cargo-fuzz
+        if: github.event_name != 'pull_request'
+        run: |
+          rustup toolchain install "$RUNTIME_NIGHTLY" --profile minimal
+          cargo "+$RUNTIME_NIGHTLY" install cargo-fuzz --locked --version 0.13.2
+          cargo "+$RUNTIME_NIGHTLY" fetch --locked --manifest-path fuzz/Cargo.toml
+      - name: Generate bounded geometry cases
+        id: fuzz
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          corpus=$(mktemp -d)
+          cp fuzz/corpus/grid_placement/* "$corpus/"
+          CARGO_NET_OFFLINE=true cargo "+$RUNTIME_NIGHTLY" fuzz run --features fuzzing grid_placement "$corpus" -- -runs=10000 -max_len=20 -seed=1 2>&1 | tee "$RUNNER_TEMP/grid-placement-fuzz.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.fuzz.outcome == 'failure'
+        with:
+          name: grid-placement-fuzz-failure
+          path: |
+            fuzz/artifacts/grid_placement/
+            ${{ runner.temp }}/grid-placement-fuzz.log
+          retention-days: 7
+
+  ghostty-abi:
+    if: github.event_name != 'pull_request'
+    needs: source
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build
+      - name: Compile the ABI assertions with the linked Ghostty build's C headers
+        run: cargo +stable test --locked -p laztty-core --test ghostty_abi -- --ignored
+
+  address-sanitizer:
+    if: github.event_name != 'pull_request'
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install "$RUNTIME_NIGHTLY" --profile minimal --component rust-src
+      - name: Test terminal-core with Rust AddressSanitizer
+        # The pinned native libghostty-vt archive keeps its upstream build flags.
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+        run: cargo "+$RUNTIME_NIGHTLY" test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p laztty-core --lib

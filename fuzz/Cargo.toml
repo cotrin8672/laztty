@@ -1,0 +1,24 @@
+[package]
+name = "laztty-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[features]
+fuzzing = ["dep:libfuzzer-sys"]
+
+[dependencies]
+libfuzzer-sys = { version = "0.4", optional = true }
+
+[[bin]]
+name = "grid_placement"
+path = "fuzz_targets/grid_placement.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
