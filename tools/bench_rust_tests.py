@@ -25,6 +25,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--toolchain", help="Rustup toolchain, e.g. 1.100.1")
     parser.add_argument("--workspace", action="store_true", help="run all workspace test binaries")
+    parser.add_argument("--filter", help="run test names containing this text")
     parser.add_argument("--offline", action="store_true", help="pass --offline to Cargo")
     parser.add_argument("--nextest", action="store_true", help="also measure installed cargo-nextest")
     parser.add_argument("--repeats", type=int, default=3, help="number of warm trials per runner")
@@ -57,6 +58,9 @@ def main():
         if args.test_threads:
             nextest.extend(["--test-threads", str(args.test_threads)])
         runners["nextest"] = nextest
+    if args.filter:
+        for runner in runners.values():
+            runner.append(args.filter)
 
     measure("Initial build", [*test, "--no-run", "--timings"])
     measure("Warm build check", [*test, "--no-run"])
