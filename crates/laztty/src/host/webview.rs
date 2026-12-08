@@ -920,6 +920,66 @@ mod tests {
     }
 
     #[test]
+    fn hit_test_matches_visible_pixels_for_small_grids() {
+        // A pixel belongs to the view exactly when the window, pane, and
+        // unclipped WebView all contain it. Enumerate pixels independently
+        // of the production clip rectangle, including each exclusive edge.
+        let pane = PaneRect {
+            x: 1,
+            y: 1,
+            w: 3,
+            h: 2,
+        };
+        let size = CellSize { cols: 2, rows: 2 };
+        for (cw, ch) in [(1, 1), (2, 3), (3, 2)] {
+            for origin in [(-3, -2), (0, 0), (2, 1)] {
+                let body = GridPlacement {
+                    origin,
+                    viewport: (10, 9),
+                };
+                let px = origin.0 + cw;
+                let py = origin.1 + ch;
+                for (col, row) in [(-2, -1), (-1, 0), (0, 0), (2, 1), (3, 2)] {
+                    for offset in 0..ch {
+                        let left = px + col * cw;
+                        let top = py + row * ch + offset;
+                        let view = placement(
+                            (col, row),
+                            size,
+                            pane,
+                            (cw as u32, ch as u32),
+                            body,
+                            offset as u32,
+                        );
+                        let mut visible = false;
+                        for y in -1..=9 {
+                            for x in -1..=10 {
+                                let expected = (0..10).contains(&x)
+                                    && (0..9).contains(&y)
+                                    && (px..px + 3 * cw).contains(&x)
+                                    && (py..py + 2 * ch).contains(&y)
+                                    && (left..left + 2 * cw).contains(&x)
+                                    && (top..top + 2 * ch).contains(&y);
+                                visible |= expected;
+                                let hit = view.and_then(|v| {
+                                    let (local, inside) = pointer_in_viewport(v, POINT { x, y });
+                                    inside.then_some((local.x, local.y))
+                                });
+                                assert_eq!(
+                                    hit,
+                                    expected.then_some((x - left, y - top)),
+                                    "point=({x},{y}) grid={origin:?} anchor=({col},{row}) offset={offset}"
+                                );
+                            }
+                        }
+                        assert_eq!(view.is_some(), visible);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pixel_displacement_reveals_a_clipped_view_without_resizing_it() {
         let pane = PaneRect {
             x: 2,

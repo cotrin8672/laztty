@@ -8,6 +8,8 @@ mod inline_forms;
 mod native;
 mod pin;
 mod properties;
+#[cfg(test)]
+mod reference_tests;
 mod render;
 mod render_state;
 mod rows;
