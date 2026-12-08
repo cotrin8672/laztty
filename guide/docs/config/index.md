@@ -18,6 +18,22 @@ return config
 
 `config_builder()` で設定を作り、変えたい項目だけ代入して、最後に `return config` で渡します。引数付きで起動するときは `{ 'pwsh', '-NoLogo' }` のように、実行ファイルと引数を別々の文字列にします。最初の要素には実行ファイル名またはパスが必要です。省略すると既定のシェルを使います。
 
+## シェル統合
+
+シェルが作業ディレクトリとコマンドの区間を送ると、laztty は分割時のディレクトリ、出力コピー、コマンドの終了結果に使います。
+
+Nushell では `config.nu` でコマンド区間の通知を有効にします。Windows では作業ディレクトリに `osc9_9`、Unix 系の SSH 先では `osc7` を使います。
+
+```nu
+$env.config.shell_integration.osc133 = true
+# Windows
+$env.config.shell_integration.osc9_9 = true
+# Unix 系のホスト
+# $env.config.shell_integration.osc7 = true
+```
+
+PowerShell では `$PROFILE` のプロンプトに作業ディレクトリと終了コードの通知を追加できます。Bash・Zsh・Fish を SSH 先で使う場合は、接続先のシェル設定に追加します。[Nushell の設定項目](https://www.nushell.sh/book/config_reference.html#terminal-integration) · [PowerShell と Unix 系シェルの設定例](https://learn.microsoft.com/en-us/windows/terminal/tutorials/shell-integration#how-to-enable-shell-integration-marks)
+
 ## 次に変えるもの
 
 別のファイルを試すには `laztty --config-file .\sample.lua` で起動します。通常ウィンドウでは設定ファイルを保存すると再読み込みされます。編集中のエラーは画面下端に表示され、修正するまで直前の設定で操作を続けられます。起動済みのシェルは維持され、`default_prog` の変更は次に開くタブやペインから適用されます。

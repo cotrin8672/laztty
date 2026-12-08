@@ -162,7 +162,7 @@ class Wire:
             result.extend(overlapped.getbuffer())
         return bytes(result)
 
-    def exchange(self, request, *, fragments=False, deadline=None):
+    def send(self, request, *, fragments=False, deadline=None):
         deadline = time.monotonic() + TIMEOUT if deadline is None else deadline
         body = json.dumps(request, separators=(",", ":")).encode("utf-8")
         message = HEADER.pack(len(body)) + body
@@ -175,10 +175,17 @@ class Wire:
                 if count == 0:
                     raise EOFError("session pipe closed during write")
                 off += count
+
+    def receive(self, deadline):
         size, = HEADER.unpack(self.read_exact(HEADER.size, deadline))
         if not 0 < size <= MAX_MESSAGE:
             raise ValueError(f"invalid reply length {size}")
         return json.loads(self.read_exact(size, deadline))
+
+    def exchange(self, request, *, fragments=False, deadline=None):
+        deadline = time.monotonic() + TIMEOUT if deadline is None else deadline
+        self.send(request, fragments=fragments, deadline=deadline)
+        return self.receive(deadline)
 
     def handshake(self, build: str):
         reply = self.exchange({"Hello": {"version": VERSION, "build": build}}, fragments=True)
@@ -276,10 +283,20 @@ def fixture(label: str, folder: Path):
     print(f"\x1b]1337;SetUserVar=fixture={tag}\x07"
           "\x1b]133;A\x07> \x1b]133;B\x07fixture\r\n"
           "\x1b]133;C\x07semantic-output\r\n"
-          "\x1b]133;D;0\x07\x1b]133;A\x07> \x1b]133;B\x07", flush=True)
+          "\x1b]133;D;7\x07\x1b]133;A\x07> \x1b]133;B\x07", flush=True)
+    print("\x1b]9;4;1;42\x07", end="")
     print(f"WREADY {label} {pid} !", flush=True)
     for line in sys.stdin:
         parts = line.strip().split()
+        if parts == ["history"]:
+            history = "".join(f"WLOG {label} {index:03d}\n" for index in range(96))
+            print(f"\x1b]9;4;0\x07{history}WVIEWPORT {label} {pid} !", flush=True)
+            continue
+        if len(parts) == 2 and parts[0] == "clipboard":
+            text = f"{label} {parts[1]} 日本語"
+            payload = base64.b64encode(text.encode()).decode()
+            print(f"\x1b]52;c;{payload}\x07WCLIPBOARD {label} {parts[1]} !", flush=True)
+            continue
         if len(parts) != 4 or parts[0] != "measure":
             continue
         _, mark, cols, rows = parts
@@ -326,6 +343,24 @@ def frame_lines(pane):
     return ["".join(cells[start:start + cols]).rstrip() for start in range(0, cols * rows, cols)]
 
 
+def contains_line(snapshot, pane, text):
+    return any(item["id"] == pane and text in frame_lines(item) for item in snapshot["panes"])
+
+
+def window_snapshot(wire, copies, deadline=None):
+    deadline = time.monotonic() + TIMEOUT if deadline is None else deadline
+    wire.send({"Poll": {"after": None}}, deadline=deadline)
+    while True:
+        reply = wire.receive(deadline)
+        assert not reply.get("notice"), reply
+        if copy := reply.get("clipboard"):
+            copies.append(copy)
+        if view := reply.get("view"):
+            assert isinstance(view, dict) and "Snapshot" in view, reply
+            wire.last = view["Snapshot"]
+            return wire.last
+
+
 def snapshot_summary(snapshot):
     if snapshot is None:
         return None
@@ -352,17 +387,19 @@ def ready(wire, label):
     return pane["id"], int(line.split()[2])
 
 
+def write_line(wire, pane, text):
+    wire.command({"Input": {"pane": pane, "input": {"Text": text}}})
+    modifiers = {"shift": False, "alt": False, "ctrl": False}
+    wire.command({"Input": {"pane": pane, "input": {"Key": ["Enter", modifiers]}}})
+
+
 def measure(wire, pane, label, pid, mark):
     snapshot = wire.snapshot()
     placement = next(entry for entry in snapshot["panes"] if entry["id"] == pane)
     _, _, cols, rows = placement["rect"]
-    wire.command({"Input": {"pane": pane, "input": {"Text": f"measure {mark} {cols} {rows}"}}})
-    modifiers = {"shift": False, "alt": False, "ctrl": False}
-    wire.command({"Input": {"pane": pane, "input": {"Key": ["Enter", modifiers]}}})
+    write_line(wire, pane, f"measure {mark} {cols} {rows}")
     marker = f"WMEASURE {label} {pid} {mark} {cols} {rows} !"
-    snapshot_until(wire, lambda view: any(
-        item["id"] == pane and marker in frame_lines(item) for item in view["panes"]
-    ), marker)
+    snapshot_until(wire, lambda view: contains_line(view, pane, marker), marker)
     return [cols, rows]
 
 
@@ -488,12 +525,40 @@ def run_checks(binary: Path, working: Path, report: dict):
             for client in (first, second, third):
                 snap = client.snapshot()
                 pane = next(p for p in snap["panes"] if p["id"] == a)
-                assert dict(pane["frame"].get("user_vars", [])) == {"fixture": "A"}, snapshot_summary(snap)
-                row = frame_lines(pane).index("semantic-output")
+                frame = pane["frame"]
+                lines = frame_lines(pane)
+                assert dict(frame.get("user_vars", [])) == {"fixture": "A"}, snapshot_summary(snap)
+                progress = {"state": "Normal", "percent": 42}
+                assert frame.get("progress") == progress, frame.get("progress")
+                assert snap["labels"][snap["tab"]].get("progress") == progress
+                result = {"col": 0, "row": lines.index("> fixture"), "exit_code": 7}
+                assert result in frame.get("command_results", []), frame.get("command_results")
                 reply = client.exchange({"Command": {"layout": snap["layout_revision"],
-                    "command": {"CopyOutput": {"pane": a, "col": 2, "row": row}}}})
+                    "command": {"CopyOutput": {
+                        "pane": a, "col": 2, "row": lines.index("semantic-output"),
+                        "scroll_offset": frame["scroll_offset"],
+                        "screen_revision": pane["screen_revision"],
+                    }}}})
                 assert reply == {"CopiedOutput": "semantic-output"}, reply
-            record("OSC 133 output and OSC 1337 variables retained on attach")
+            record("ConPTY progress, command result, output copy and user variables retained on attach")
+
+            write_line(first, a, "history")
+            bottom_marker = f"WVIEWPORT A {a_pid} !"
+            bottom = snapshot_until(first, lambda snap: bottom_marker in frame_lines(snap["panes"][0]),
+                                    "history output completed")
+            assert bottom["panes"][0]["frame"].get("progress") is None
+            assert bottom["labels"][bottom["tab"]].get("progress") is None
+            history = first.exchange({"Scroll": {
+                "after": None, "layout": bottom["layout_revision"],
+                "scroll": {"pane": a, "rows": -8.0, "shift": True, "serial": 1},
+            }})["Snapshot"]
+            assert history["scroll_ack"] == {"serial": 1, "moved": True}
+            assert history["panes"][0]["frame"]["scroll_offset"] > 0
+            assert bottom_marker not in frame_lines(history["panes"][0])
+            live = second.snapshot()["panes"][0]
+            assert live["frame"]["scroll_offset"] == 0
+            assert bottom_marker in frame_lines(live)
+            record("a second attachment stays at the bottom while the first reads history")
             stale = first.last["layout_revision"]
             split_cwd = working / "pane-b"
             split_cwd.mkdir()
@@ -515,7 +580,33 @@ def run_checks(binary: Path, working: Path, report: dict):
                 assert Path(snap["labels"][snap["tab"]]["directory"]).samefile(cwd), snapshot_summary(snap)
             record("concurrent attach, independent focus and tab labels, and stale layout rejected",
                    panes=[a, b], children=[a_pid, b_pid, n_pid])
+
+            third.ok("StartWindow")
+            third.send({"WindowFocus": {"focused": True, "epoch": 1}})
+            copies = []
+            window_snapshot(third, copies)
+            assert copies == []
+            write_line(first, b, "clipboard focused")
+            wait_until(lambda deadline: window_snapshot(third, copies, deadline),
+                       lambda snap: copies and contains_line(snap, b, "WCLIPBOARD B focused !"),
+                       "OSC 52 copy on the focused attachment")
+            window_snapshot(third, copies)
+            assert copies == [{"epoch": 1, "text": "B focused 日本語"}], copies
+            third.send({"WindowFocus": {"focused": False, "epoch": 2}})
+            window_snapshot(third, copies)
             third.close()
+            write_line(first, b, "clipboard detached")
+            snapshot_until(first, lambda snap: contains_line(snap, b, "WCLIPBOARD B detached !"),
+                           "OSC 52 output while the GUI is detached")
+            reopened = submit({"Attach": {"name": "main"}})
+            reopened.ok("StartWindow")
+            reopened.send({"WindowFocus": {"focused": True, "epoch": 1}})
+            replay = []
+            reattached = window_snapshot(reopened, replay)
+            assert contains_line(reattached, b, "WCLIPBOARD B detached !")
+            assert replay == [], replay
+            reopened.close()
+            record("OSC 52 delivered once to a focused view; detached writes were not replayed")
 
             resize(second, [96, 30])
             assert first.snapshot()["grid"] == START_GRID
