@@ -58,6 +58,13 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-corpus-${{ inputs.corpus_only && 'replay' || 'full' }}
+          cache-bin: 'false'
+          workspaces: |
+            .
+            fuzz
       - name: Replay the geometry and registered-pane APC corpora
         shell: bash
         run: |
@@ -141,6 +148,12 @@ jobs:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - run: rustup toolchain install "$RUNTIME_NIGHTLY" --profile minimal --component rust-src
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.RUNTIME_NIGHTLY }}
+        with:
+          shared-key: linux-asan
+          cache-bin: 'false'
       - name: Test terminal-core with Rust AddressSanitizer
         # The pinned native libghostty-vt archive keeps its upstream build flags.
         env:

@@ -7,9 +7,9 @@ inputs:
   cargo-cache-key:
     description: Share a Cargo dependency cache across workflow invocations with identical build settings.
     default: ''
-  save-on-dev-push:
-    description: Allow dependency and download cache writes on direct pushes to dev.
-    default: 'false'
+  save-cargo-cache:
+    description: Publish missing dependency builds in the current ref's cache scope.
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -40,7 +40,7 @@ runs:
         key: windows-native-v1-${{ env.LAZTTY_CI_ZIG_SHA256 }}-${{ env.LAZTTY_CI_GHOSTTY_SHA256 }}
         cache-bin: 'false'
         cache-workspace-crates: 'false'
-        save-if: ${{ github.ref == 'refs/heads/main' || (inputs.save-on-dev-push == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev') }}
+        save-if: ${{ inputs.save-cargo-cache }}
     - name: Restore pinned native downloads
       id: native-downloads
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -78,7 +78,7 @@ runs:
     - name: Save verified native downloads
       if: |
         inputs.save-downloads == 'true' && steps.native-downloads.outputs.cache-hit != 'true' &&
-        (github.ref == 'refs/heads/main' || (inputs.save-on-dev-push == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'))
+        (github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |

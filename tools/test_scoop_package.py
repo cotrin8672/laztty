@@ -28,6 +28,9 @@ def main():
             local = Path(tmp) / "laztty.json"
             local.write_text(json.dumps(manifest), encoding="utf-8")
             scoop_root = args.scoop.resolve().parents[4]
+            # CI checks out Scoop directly, bypassing its normal root initialization.
+            for directory in ("shims", "buckets"):
+                (scoop_root / directory).mkdir(exist_ok=True)
             env = dict(os.environ, SCOOP=str(scoop_root))
             subprocess.run(["pwsh", "-NoProfile", "-File", str(args.scoop), "install", str(local)],
                            env=env, check=True, timeout=240)
