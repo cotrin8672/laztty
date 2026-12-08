@@ -10,6 +10,11 @@ use std::ops::Deref;
 
 pub use bindings::*;
 
+// The rlib contains this native archive. Include its fingerprint in rustc's
+// input dependencies so a Rust compiler cache replaces the rlib when Zig
+// changes the archive, even if the bindings and the search path stay put.
+const _: Option<&str> = option_env!("LAZTTY_GHOSTTY_ARCHIVE_SHA256");
+
 /// Descriptor from the patched Ghostty grid API. Text is borrowed until mutation.
 #[repr(C)]
 pub struct SizedText {
