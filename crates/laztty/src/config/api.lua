@@ -23,12 +23,10 @@ for _, kind in ipairs({
   'MinimizeWindow', 'ToggleMaximizeWindow', 'CopyOrInterrupt', 'IncreaseFontSize',
   'DecreaseFontSize', 'ResetFontSize', 'ToggleFullScreen', 'ToggleBackdrop',
 }) do
-  register(kind, function() return {kind = kind} end)
-end
--- The original configuration guide also passes these two action values directly.
-for _, kind in ipairs({'SpawnTab', 'ReloadConfiguration'}) do
-  local factory = act[kind]
-  act[kind] = setmetatable(factory(), {__call = function() return factory() end})
+  local function factory() return {kind = kind} end
+  register(kind, factory)
+  -- PascalCase unit actions can be bound directly or called as factories.
+  act[kind] = setmetatable(factory(), {__call = factory})
 end
 
 for _, kind in ipairs({
@@ -58,6 +56,13 @@ register('ActivatePaneDirection', function(value)
   return {kind = 'ActivatePaneDirection', value = direction(value)}
 end)
 register('AdjustPaneSize', function(value, cells)
+  if type(value) == 'table' then
+    assert(cells == nil, 'adjust_pane_size expects direction and cell count')
+    for key in pairs(value) do
+      assert(key == 1 or key == 2, 'adjust_pane_size expects direction and cell count')
+    end
+    value, cells = value[1], value[2]
+  end
   assert(math.type(cells) == 'integer' and cells > 0, 'expected positive cell count')
   return {kind = 'AdjustPaneSize', value = {direction(value), cells}}
 end)
