@@ -1,0 +1,328 @@
+//! GUI for an attached session. Only the server owns the terminal processes.
+mod keyboard;
+mod pointer;
+mod scene;
+
+use crate::{
+    gui::{hwnd, window_dpi as dpi},
+    host::{Wake, WindowEvent as GuiEvent, grid_for_client, keyboard::ShortcutState},
+    input_state::Blink,
+    keyboard::Keyboard,
+    options::Options,
+    session_client::{SessionClient, WindowConnection},
+    session_wire::{Command, Input},
+    status_line::{StatusLine, WindowTitle},
+};
+use anyhow::{Context, Result};
+use laztty_render::{GridPlacement, Renderer};
+use scene::Scene;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use winit::{event::WindowEvent, event_loop::EventLoopProxy, window::Window};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Geometry {
+    grid: (u16, u16),
+    cell_px: (u32, u32),
+}
+
+pub(crate) struct AttachedWindow {
+    queued: Arc<AtomicBool>,
+    renderer: Renderer,
+    window: Arc<Window>,
+    client: WindowConnection,
+    options: Options,
+    scene: Option<Scene>,
+    shortcut: ShortcutState,
+    keys: Keyboard,
+    pointer: pointer::Pointer,
+    status: StatusLine,
+    title: WindowTitle,
+    notice: Option<(String, Instant)>,
+    blink: Blink,
+    focused: bool,
+    size: (u32, u32, u32),
+    last_resize: Option<Geometry>,
+    displayed_layout: Option<u64>,
+    zoom: i32,
+}
+
+impl AttachedWindow {
+    pub(crate) fn create(
+        window: Arc<Window>,
+        renderer: Renderer,
+        options: Options,
+        client: SessionClient,
+        proxy: &EventLoopProxy<Wake>,
+    ) -> Result<Self> {
+        let queued = Arc::new(AtomicBool::new(false));
+        let notify_pending = queued.clone();
+        let notify_proxy = proxy.clone();
+        let client = client.start(move || {
+            if !notify_pending.swap(true, Ordering::AcqRel) {
+                let _ = notify_proxy.send_event(Wake::Output);
+            }
+        })?;
+        let (w, h) = window.inner_size().into();
+        let dpi = dpi(&window);
+        let status = StatusLine::new(
+            options.command.first().map_or("", String::as_str),
+            &options.cwd,
+            options.status_line,
+        );
+        let mut state = Self {
+            queued,
+            renderer,
+            window,
+            client,
+            shortcut: ShortcutState::new(options.keys.clone()),
+            options,
+            scene: None,
+            keys: Keyboard::default(),
+            pointer: pointer::Pointer::default(),
+            status,
+            title: WindowTitle::default(),
+            notice: None,
+            blink: Blink::default(),
+            focused: false,
+            size: (w, h, dpi),
+            last_resize: None,
+            displayed_layout: None,
+            zoom: 0,
+        };
+        state.resize()?;
+        Ok(state)
+    }
+
+    pub(crate) fn dispatch(&mut self, event: GuiEvent) -> Result<(bool, Option<Instant>)> {
+        let ended = match event {
+            GuiEvent::Message(id, wp, lp) => {
+                self.native_key_message(id, wp, lp)?;
+                false
+            }
+            GuiEvent::FlushKeyboard => {
+                self.flush_keyboard(true)?;
+                false
+            }
+            GuiEvent::Wake(Wake::PointerCancelled) => {
+                self.release_pointer();
+                false
+            }
+            GuiEvent::Wake(Wake::Output) => {
+                self.queued.store(false, Ordering::Release);
+                self.update_from_server()?
+            }
+            GuiEvent::Winit(WindowEvent::CloseRequested | WindowEvent::Destroyed) => true,
+            GuiEvent::Winit(event) => {
+                self.event(event)?;
+                false
+            }
+            _ => false,
+        };
+        Ok((ended, self.check_timers(Instant::now())))
+    }
+
+    fn update_from_server(&mut self) -> Result<bool> {
+        if let Some(message) = self.client.take_notice() {
+            self.show_notice(message);
+        }
+        let Some(snapshot) = self.client.take_update() else {
+            return Ok(false);
+        };
+        let snapshot = snapshot.context("connection to the session server was lost")?;
+        if snapshot.panes.is_empty() {
+            return Ok(true);
+        }
+        if self
+            .scene
+            .as_ref()
+            .is_some_and(|scene| scene.revision > snapshot.revision)
+        {
+            return Ok(false);
+        }
+        let next = Scene::decode(snapshot)?;
+        let former = self.active_pane();
+        if let Some(previous) = &self.scene {
+            for pane in &previous.panes {
+                if !next.contains(pane.placement.id) {
+                    self.renderer.forget_pane_images(pane.placement.id);
+                }
+            }
+        }
+        let footer = self.options.show_status_line || next.tabs > 1;
+        let footer_changed = self.renderer.status_cells().is_some() != footer;
+        self.renderer.show_status_line(footer);
+        self.scene = Some(next);
+        if former != self.active_pane() {
+            self.keys.preedit = None;
+            self.blink.stop();
+            if self.focused {
+                if let Some(former) =
+                    former.filter(|id| self.scene.as_ref().is_some_and(|scene| scene.contains(*id)))
+                {
+                    self.input_at(former, Input::Focus(false));
+                }
+                self.input(Input::Focus(true));
+            }
+        }
+        if footer_changed {
+            self.displayed_layout = None;
+            self.resize()?;
+        }
+        self.window.request_redraw();
+        Ok(false)
+    }
+
+    fn event(&mut self, event: WindowEvent) -> Result<()> {
+        match event {
+            WindowEvent::RedrawRequested => self.paint()?,
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize()?,
+            WindowEvent::Focused(focused) => {
+                self.focused = focused;
+                if !focused {
+                    self.flush_keyboard(true)?;
+                    self.release_keys();
+                    self.release_pointer();
+                    self.shortcut.leader_deadline = None;
+                    self.blink.stop();
+                }
+                self.input(Input::Focus(focused));
+                self.window.request_redraw();
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
+                self.keyboard(event, is_synthetic)?;
+            }
+            WindowEvent::Ime(event) => self.ime(event)?,
+            WindowEvent::ModifiersChanged(modifiers) => self.set_modifiers(modifiers.state()),
+            WindowEvent::CursorMoved { position, .. } => self.move_pointer(position),
+            WindowEvent::CursorLeft { .. } => self.leave_pointer(),
+            WindowEvent::MouseInput { state, button, .. } => self.mouse_button(state, button),
+            WindowEvent::MouseWheel { delta, .. } => self.mouse_wheel(delta)?,
+            _ => (),
+        }
+        Ok(())
+    }
+
+    fn resize(&mut self) -> Result<()> {
+        let (w, h) = self.window.inner_size().into();
+        if w == 0 || h == 0 || self.window.is_minimized() == Some(true) {
+            return Ok(());
+        }
+        let dpi = dpi(&self.window);
+        self.renderer
+            .set_fullscreen_layout(self.window.fullscreen().is_some());
+        if self.size != (w, h, dpi) {
+            self.renderer.resize(w, h, dpi)?;
+            self.size = (w, h, dpi);
+            self.displayed_layout = None;
+        }
+        let cell_px = self.renderer.cell_size();
+        let grid = grid_for_client(
+            w,
+            h.saturating_sub(self.renderer.reserved_height()),
+            cell_px,
+        );
+        let desired = Geometry { grid, cell_px };
+        if self.last_resize != Some(desired) && self.send(Command::Resize { grid, cell_px }) {
+            self.last_resize = Some(desired);
+        }
+        self.window.request_redraw();
+        Ok(())
+    }
+
+    fn body_grid(&self) -> GridPlacement {
+        crate::host::compose::body_grid(&self.renderer, (self.size.0, self.size.1))
+    }
+
+    fn active_pane(&self) -> Option<u64> {
+        self.scene.as_ref().map(|scene| scene.active)
+    }
+
+    fn input(&mut self, input: Input) {
+        if let Some(pane) = self.active_pane() {
+            self.input_at(pane, input);
+        }
+    }
+
+    fn input_at(&mut self, pane: u64, input: Input) {
+        self.send(Command::Input { pane, input });
+    }
+
+    fn send(&mut self, command: Command) -> bool {
+        if command.needs_layout() && !self.layout_displayed() {
+            if !matches!(command, Command::Input { .. }) {
+                self.show_notice("The session layout is updating");
+            }
+            return false;
+        }
+        match self.client.send(command) {
+            Ok(()) => true,
+            Err(error) => {
+                self.show_notice(error.to_string());
+                false
+            }
+        }
+    }
+
+    fn layout_displayed(&self) -> bool {
+        self.scene
+            .as_ref()
+            .is_some_and(|scene| self.displayed_layout == Some(scene.layout_revision))
+    }
+
+    fn show_notice(&mut self, message: impl Into<String>) {
+        let message = message
+            .into()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(180)
+            .collect();
+        self.notice = Some((message, Instant::now() + Duration::from_secs(3)));
+        self.refresh_title();
+    }
+
+    fn check_timers(&mut self, now: Instant) -> Option<Instant> {
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(_, deadline)| now >= *deadline)
+        {
+            self.notice = None;
+            self.title = WindowTitle::default();
+            self.window.set_title("laztty");
+            self.refresh_title();
+        }
+        if self.blink.tick(now) {
+            self.window.request_redraw();
+        }
+        [
+            self.blink.next_deadline(),
+            self.notice.as_ref().map(|(_, deadline)| *deadline),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    fn refresh_title(&mut self) {
+        if let Some((message, _)) = &self.notice {
+            self.window.set_title(&format!("laztty — {message}"));
+        } else if let Some(frame) = self.scene.as_ref().map(Scene::active_frame)
+            && let Some(title) = self.title.update(
+                &frame.title,
+                self.scene.as_ref().and_then(Scene::program_status),
+            )
+        {
+            self.window.set_title(&title);
+        }
+    }
+}

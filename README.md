@@ -56,6 +56,21 @@ Ctrl+Shift+F で画面とスクロール履歴を検索します。単語を選�
 
 Ctrl+Shift+T で同じウィンドウに新しいタブを開きます。新しいシェルは選択中のペインの作業フォルダーで起動し、すぐに入力できます。元のタブに戻ると入力途中のコマンドを続けられます。シェルが作業場所を通知しない場合は起動時のフォルダーを使います。Ctrl+Q を離してから h/j/k/l を押すと左・下・上・右にペインを分割し、Alt+h/j/k/l で移動します。
 
+### GUI を閉じても端末を残す
+
+名前付きセッションでは、同じ Windows ログオンの独立した laztty プロセスが mux、ConPTY、端末の画面と履歴を所有します。たとえば `work` で Neovim を使っている途中でウィンドウを閉じても、同じビルドから次のように戻れます。
+
+```powershell
+laztty session new work -- nvim
+# ウィンドウを閉じた後、別のシェルから実行
+laztty session list
+laztty session attach work
+```
+
+`session list` は生きている名前を JSON 配列で表示します。別の GUI から同じ名前に attach することもできます。最初の GUI が端末サイズを決めます。別のウィンドウにサイズを合わせるには `laztty session attach work --take-size` を使います。個々のペインやタブを明示的に閉じるとその子は終了します。セッション内の全プログラムを終了するには `laztty session close work` を使います。サーバープロセスの停止や Windows の再起動でセッションは終了します。
+
+名前付きセッションの GUI はキー入力、貼り付け、マウス入力、タブ、ペイン分割に対応します。複数の GUI で同じペインを見るとスクロール位置を共有します。履歴検索、選択コピー、コマンドパレット、ペイン内 WebView が必要なときは通常起動の `laztty` を使ってください。
+
 ### ローカル HTML をグリッドに表示
 
 TypeScript 設定の `opt.webview` で、ビルド済みのローカル HTML をペイン内のセル矩形に表示できます。WebView2 Evergreen Runtime が必要です。[WebView2 Runtime の配布](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)

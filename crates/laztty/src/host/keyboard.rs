@@ -1,53 +1,12 @@
 use super::*;
 use crate::{
     config::{KeyMap, KeyTableActivation, Shortcut},
+    keyboard::{KeyPress, KeyboardEvent, NativeInput, append_text, uses_ime_commit},
     webview::WebView,
 };
-use laztty_core::KeyModifiers;
-use std::ops::Range;
-use winit::{
-    event::{ElementState, KeyEvent},
-    keyboard::{Key as WinitKey, NamedKey, PhysicalKey as WinitPhysicalKey},
-    platform::{
-        modifier_supplement::KeyEventExtModifierSupplement, scancode::PhysicalKeyExtScancode,
-    },
-};
+use winit::event::{Ime, KeyEvent};
 
 mod kitty;
-pub(super) use kitty::HeldKeys;
-
-pub(super) struct Preedit {
-    pub text: String,
-    pub caret: usize,
-    pub target: Option<Range<usize>>,
-}
-
-pub(super) enum PendingInput {
-    Key(PendingKey),
-    Release(WinitPhysicalKey, KeyModifiers),
-    Text(String, usize, bool),
-    ImeCommit(String),
-    AltF4(Modifiers, usize, bool),
-}
-
-/// Keep platform annotations beside winit events. Winit omits native repeat
-/// counts, and can publish a textless key before its queued translated CHAR.
-/// CHAR scans let that exceptional case retain key order and physical identity.
-pub(super) struct PendingKey {
-    event: Option<KeyEvent>,
-    vk: u16,
-    scan: u8,
-    raw_scan: u8,
-    repeats: usize,
-    system_text: bool,
-    mods: Modifiers,
-    physical_mods: KeyModifiers,
-    composing: bool,
-    units: Vec<u16>,
-    active: bool,
-    foreign_text: bool,
-    wait_text: bool,
-}
 
 #[derive(Clone, Copy)]
 enum KeyRoute {
@@ -56,14 +15,14 @@ enum KeyRoute {
     Interrupt,
 }
 
-pub(super) struct ShortcutState {
+pub(crate) struct ShortcutState {
     keys: KeyMap,
-    pub(super) leader_deadline: Option<Instant>,
-    pub(super) key_tables: Vec<KeyTableActivation>,
+    pub(crate) leader_deadline: Option<Instant>,
+    pub(crate) key_tables: Vec<KeyTableActivation>,
 }
 
 impl ShortcutState {
-    pub(super) fn new(keys: KeyMap) -> Self {
+    pub(crate) fn new(keys: KeyMap) -> Self {
         Self {
             keys,
             leader_deadline: None,
@@ -84,7 +43,13 @@ impl ShortcutState {
         self.keys.printable_shortcuts(&self.key_tables)
     }
 
-    fn resolve(&mut self, vk: u16, mods: Modifiers, repeat: bool, webview: bool) -> Shortcut {
+    pub(crate) fn resolve(
+        &mut self,
+        vk: u16,
+        mods: Modifiers,
+        repeat: bool,
+        webview: bool,
+    ) -> Shortcut {
         let vk = match vk {
             VK_LCONTROL | VK_RCONTROL => VK_CONTROL,
             VK_LSHIFT | VK_RSHIFT => VK_SHIFT,
@@ -137,218 +102,39 @@ impl ShortcutState {
 
 impl Host {
     pub(super) fn native_keyboard(&mut self, id: u32, wp: WPARAM, lp: LPARAM) -> Result<()> {
-        if self.webview_focused() {
-            return Ok(());
-        }
-        match id {
-            WM_KEYDOWN | WM_SYSKEYDOWN => {
-                let repeats = (lp as usize & 0xffff).max(1);
-                // Winit deliberately excludes Alt+F4 from KeyboardInput.
-                if id == WM_SYSKEYDOWN && wp as u16 == VK_F4 {
-                    let mods = Modifiers {
-                        alt: true,
-                        ..self.modifiers
-                    };
-                    self.pending_input.push_back(PendingInput::AltF4(
-                        mods,
-                        repeats,
-                        lp & (1 << 30) != 0,
-                    ));
-                } else {
-                    self.legacy_surrogate = None;
-                    for input in &mut self.pending_input {
-                        if let PendingInput::Key(key) = input {
-                            key.active = false;
-                        }
-                    }
-                    let raw_scan = (lp >> 16) as u8;
-                    let scan = if raw_scan == 0 {
-                        (unsafe { MapVirtualKeyW(wp as u32, MAPVK_VK_TO_VSC_EX) }) as u8
-                    } else {
-                        raw_scan
-                    };
-                    self.suppressed_char_scans[usize::from(scan)] = false;
-                    self.pending_input.push_back(PendingInput::Key(PendingKey {
-                        event: None,
-                        vk: wp as u16,
-                        scan,
-                        raw_scan,
-                        repeats,
-                        system_text: false,
-                        mods: self.modifiers,
-                        physical_mods: kitty::key_modifiers(),
-                        composing: self.composing || wp as u16 == VK_PROCESSKEY,
-                        units: Vec::new(),
-                        active: true,
-                        foreign_text: false,
-                        wait_text: false,
-                    }));
-                }
-                self.flush_keyboard(false)?;
-            }
-            WM_CHAR | WM_SYSCHAR => {
-                let scan = (lp >> 16) as u8;
-                if self.annotate_character(scan, wp as u16, lp, id == WM_SYSCHAR) {
-                    return Ok(());
-                }
-                if !self.suppressed_char_scans[usize::from(scan)] {
-                    // Winit ignores CHAR without a physical key. Decode only
-                    // this legacy/automation compatibility path.
-                    let unit = wp as u16;
-                    if (0xd800..=0xdbff).contains(&unit) {
-                        self.legacy_surrogate = Some(unit);
-                    } else {
-                        let character = if let Some(high) = self.legacy_surrogate.take() {
-                            char::decode_utf16([high, unit]).find_map(|c| c.ok())
-                        } else {
-                            char::from_u32(u32::from(unit))
-                        };
-                        if let Some(c) = character {
-                            self.queue_text(
-                                c.to_string(),
-                                (lp as usize & 0xffff).max(1),
-                                id == WM_SYSCHAR,
-                            )?;
-                        }
-                    }
-                }
-            }
-            WM_UNICHAR => {
-                self.legacy_surrogate = None;
-                if let Some(c) = char::from_u32(wp as u32) {
-                    self.queue_text(c.to_string(), (lp as usize & 0xffff).max(1), false)?;
-                }
-            }
-            _ => (),
+        if !self.webview_focused()
+            && let Some(input) = NativeInput::capture(id, wp, lp)
+        {
+            self.keyboard.push_native(input, self.modifiers, false);
+            self.flush_keyboard(false)?;
         }
         Ok(())
     }
 
-    fn annotate_character(&mut self, scan: u8, unit: u16, lp: LPARAM, alt: bool) -> bool {
-        let matches_scan = |input: &PendingInput| {
-            matches!(input,
-            PendingInput::Key(key) if scan != 0 && key.scan == scan)
-        };
-        let index = self
-            .pending_input
-            .iter()
-            .position(|input| {
-                if let PendingInput::Key(key) = input
-                    && scan != 0
-                    && key.scan == scan
-                {
-                    key.units.is_empty()
-                        || key
-                            .units
-                            .last()
-                            .is_some_and(|u| (0xd800..=0xdbff).contains(u))
-                } else {
-                    false
-                }
-            })
-            .or_else(|| self.pending_input.iter().rposition(matches_scan));
-        // Winit's Windows builder can collect a previous key's late CHAR into
-        // the current event. Use that current key's own annotations in that case.
-        for (active_index, input) in self.pending_input.iter_mut().enumerate() {
-            if let PendingInput::Key(key) = input
-                && key.active
-                && Some(active_index) != index
-            {
-                key.foreign_text = true;
-            }
-        }
-        if let Some(index) = index
-            && let PendingInput::Key(key) = &mut self.pending_input[index]
-        {
-            key.units.push(unit);
-            key.repeats = key.repeats.max(lp as usize & 0xffff);
-            key.system_text |= alt;
-            return true;
-        }
-        false
-    }
-
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
-        if synthetic || self.webview_focused() {
-            return Ok(());
+        if !synthetic && !self.webview_focused() {
+            self.keyboard.push_key(event, self.modifiers);
+            self.flush_keyboard(false)?;
         }
-        if event.state == ElementState::Released {
-            self.pending_input.push_back(PendingInput::Release(
-                event.physical_key,
-                kitty::filter_alt_graph(kitty::key_modifiers(), self.modifiers),
-            ));
-            return self.flush_keyboard(false);
-        }
-        let scan = event.physical_key.to_scancode().unwrap_or(0) as u8;
-        let mods = self.modifiers;
-        let printable = event
-            .key_without_modifiers()
-            .to_text()
-            .is_some_and(|text| text.chars().any(|c| !c.is_control()));
-        let late = scan != 0
-            && printable
-            && (!mods.ctrl || mods.alt)
-            && !matches!(event.logical_key, WinitKey::Dead(_))
-            && event.text_with_all_modifiers().is_none()
-            && event.text.is_none();
-        let index = self.pending_input.iter().position(|input|
-            matches!(input, PendingInput::Key(key) if key.event.is_none() && key.scan == scan));
-        if let Some(index) = index
-            && let PendingInput::Key(key) = &mut self.pending_input[index]
-        {
-            key.mods = mods;
-            key.active = false;
-            key.wait_text = late || key.foreign_text;
-            key.event = Some(event);
-        } else {
-            let vk = unsafe { MapVirtualKeyW(u32::from(scan), MAPVK_VSC_TO_VK_EX) } as u16;
-            self.pending_input.push_back(PendingInput::Key(PendingKey {
-                event: Some(event),
-                vk,
-                scan,
-                raw_scan: scan,
-                repeats: 1,
-                system_text: mods.alt,
-                mods,
-                physical_mods: kitty::key_modifiers(),
-                composing: self.composing || vk == VK_PROCESSKEY,
-                units: Vec::new(),
-                active: false,
-                foreign_text: false,
-                wait_text: late,
-            }));
-        }
-        self.flush_keyboard(false)
-    }
-
-    fn queue_text(&mut self, text: String, repeats: usize, alt: bool) -> Result<()> {
-        self.pending_input
-            .push_back(PendingInput::Text(text, repeats, alt));
-        self.flush_keyboard(false)
+        Ok(())
     }
 
     pub(super) fn flush_keyboard(&mut self, finish_batch: bool) -> Result<()> {
         while !self.exit
-            && let Some(input) = self.pending_input.front()
+            && let Some(input) = self.keyboard.next(finish_batch)
         {
-            if !finish_batch
-                && matches!(input, PendingInput::Key(key)
-                if key.event.is_none() || key.wait_text)
-            {
-                break;
-            }
-            match self.pending_input.pop_front().unwrap() {
-                PendingInput::Key(key) => self.process_key(key)?,
-                PendingInput::Release(physical, mods) => self.release_kitty_key(physical, mods)?,
-                PendingInput::Text(text, repeats, alt) => {
-                    if alt || text.chars().any(char::is_control) {
-                        self.text(&text, repeats, alt)?;
-                    } else {
+            match input {
+                KeyboardEvent::Key(key) => self.process_key(key)?,
+                KeyboardEvent::Release(held, mods) => self.send_kitty_release(&held, mods)?,
+                KeyboardEvent::Text(text, repeats, alt) => {
+                    if uses_ime_commit(&text, alt) {
                         self.commit_text(&text, repeats)?;
+                    } else {
+                        self.text(&text, repeats, alt)?;
                     }
                 }
-                PendingInput::ImeCommit(text) => self.commit_text(&text, 1)?,
-                PendingInput::AltF4(mods, repeats, repeat) => {
+                KeyboardEvent::ImeCommit(_, text) => self.commit_text(&text, 1)?,
+                KeyboardEvent::AltF4(mods, repeats, repeat) => {
                     match self.key_action(VK_F4, mods, repeats, repeat)? {
                         KeyRoute::Forward => self.exit = true,
                         KeyRoute::Interrupt => self.interrupt()?,
@@ -360,107 +146,47 @@ impl Host {
         Ok(())
     }
 
-    fn process_key(&mut self, key: PendingKey) -> Result<()> {
-        let Some(event) = &key.event else {
-            return Ok(());
-        };
-        if !event.repeat {
-            self.held_kitty_keys.forget(event.physical_key);
-        }
+    fn process_key(&mut self, key: KeyPress) -> Result<()> {
         let mods = key.mods;
-        let repeats = key.repeats;
-        let late_text = (key.wait_text || key.foreign_text).then(|| {
-            char::decode_utf16(key.units.iter().copied())
-                .filter_map(|c| c.ok())
-                .collect::<String>()
-        });
-        let scan = event.physical_key.to_scancode().unwrap_or(0);
-        let vk = unsafe { MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX) } as u16;
-        let vk = match vk {
-            VK_LCONTROL | VK_RCONTROL => VK_CONTROL,
-            VK_LSHIFT | VK_RSHIFT => VK_SHIFT,
-            VK_LMENU | VK_RMENU => VK_MENU,
-            0 => key.vk,
-            vk => vk,
-        };
-        let route = self.key_action(vk, mods, repeats, event.repeat)?;
-        let text = late_text
-            .as_deref()
-            .or(event.text_with_all_modifiers().or(event.text.as_deref()));
+        let route = self.key_action(key.vk, mods, key.repeats, key.repeat())?;
         if matches!(route, KeyRoute::Consumed) {
-            // TranslateMessage may append CHAR behind an already queued key-up.
-            // Winit then emits the key first and ignores the later CHAR. Match
-            // that physical scan without swallowing standalone scan-zero text.
-            self.suppress_character(scan);
+            self.keyboard.suppress_character(&key);
             return Ok(());
         }
         if self.local_keyboard_input() {
-            if let Some(text) = text {
-                self.text(text, repeats, key.system_text)?;
+            if let Some(text) = key.text() {
+                self.text(text, key.repeats, key.system_text)?;
             }
-            self.suppress_character(scan);
+            self.keyboard.suppress_character(&key);
             return Ok(());
         }
         let interrupt = matches!(route, KeyRoute::Interrupt);
-        let remapped_interrupt = interrupt && (vk != u16::from(b'C') || !mods.ctrl || mods.alt);
-        if self.dispatch_kitty_key(&key, event, late_text.as_deref(), remapped_interrupt)? {
-            self.suppress_character(scan);
+        let remapped_interrupt = interrupt && (key.vk != u16::from(b'C') || !mods.ctrl || mods.alt);
+        if self.dispatch_kitty_key(&key, remapped_interrupt)? {
+            self.keyboard.suppress_character(&key);
             return Ok(());
         }
         if interrupt {
-            self.suppress_character(scan);
+            self.keyboard.suppress_character(&key);
             self.interrupt()?;
             return Ok(());
         }
-        let terminal_key = match &event.logical_key {
-            WinitKey::Named(NamedKey::ArrowUp) => Some(Key::Up),
-            WinitKey::Named(NamedKey::ArrowDown) => Some(Key::Down),
-            WinitKey::Named(NamedKey::ArrowLeft) => Some(Key::Left),
-            WinitKey::Named(NamedKey::ArrowRight) => Some(Key::Right),
-            WinitKey::Named(NamedKey::Home) => Some(Key::Home),
-            WinitKey::Named(NamedKey::End) => Some(Key::End),
-            WinitKey::Named(NamedKey::Insert) => Some(Key::Insert),
-            WinitKey::Named(NamedKey::Delete) => Some(Key::Delete),
-            WinitKey::Named(NamedKey::PageUp) => Some(Key::PageUp),
-            WinitKey::Named(NamedKey::PageDown) => Some(Key::PageDown),
-            WinitKey::Named(NamedKey::Enter) => Some(Key::Enter),
-            WinitKey::Named(NamedKey::Tab) => Some(Key::Tab),
-            WinitKey::Named(NamedKey::Backspace) => Some(Key::Backspace),
-            WinitKey::Named(NamedKey::Escape) => Some(Key::Escape),
-            WinitKey::Named(_) if (VK_F1..=VK_F24).contains(&vk) => {
-                Some(Key::Function((vk - VK_F1 + 1) as u8))
-            }
-            _ if vk == VK_SPACE && mods.ctrl && !mods.alt => Some(Key::Space),
-            _ if mods.ctrl && !mods.alt && !self.composing && (0x41..=0x5a).contains(&vk) => {
-                Some(Key::ControlLetter {
-                    letter: key.vk as u8,
-                    scan: key.raw_scan,
-                })
-            }
-            _ => None,
-        };
-        if let Some(key) = terminal_key {
-            self.suppress_character(scan);
+        if let Some(terminal_key) = key.legacy_key(self.keyboard.composing) {
+            self.keyboard.suppress_character(&key);
             self.clear_selection();
-            for _ in 0..repeats {
-                self.session.key(key, mods)?;
+            for _ in 0..key.repeats {
+                self.session.key(terminal_key, mods)?;
             }
-        } else if let Some(text) = text {
+        } else if let Some(text) = key.text() {
             // A key already consumed as a special key or shortcut never also
             // sends its textual representation.
-            self.text(text, repeats, key.system_text)?;
+            self.text(text, key.repeats, key.system_text)?;
         }
         Ok(())
     }
 
     fn local_keyboard_input(&self) -> bool {
         self.copy_mode || self.search.is_some() || self.command_palette.is_some()
-    }
-
-    fn suppress_character(&mut self, scan: u32) {
-        if scan != 0 {
-            self.suppressed_char_scans[(scan & 0xff) as usize] = true;
-        }
     }
 
     pub(super) fn interrupt(&mut self) -> Result<()> {
@@ -514,14 +240,7 @@ impl Host {
             self.invalidate();
         } else {
             let mut output = String::new();
-            for c in text.chars() {
-                for _ in 0..repeats {
-                    if alt {
-                        output.push('\x1b');
-                    }
-                    output.push(c);
-                }
-            }
+            append_text(&mut output, text, repeats, alt);
             self.clear_selection();
             self.session.text(&output)?;
         }
@@ -529,53 +248,14 @@ impl Host {
     }
 
     pub(super) fn ime(&mut self, event: Ime) -> Result<()> {
-        if self.webview_focused() {
-            return Ok(());
-        }
-        match event {
-            Ime::Enabled => {
-                self.composing = true;
-                self.preedit = None;
-            }
-            Ime::Disabled => {
-                self.composing = false;
-                self.preedit = None;
-            }
-            Ime::Commit(text) => {
-                self.preedit = None;
-                self.pending_input.push_back(PendingInput::ImeCommit(text));
+        if !self.webview_focused() {
+            let commits = matches!(&event, Ime::Commit(_));
+            self.keyboard.push_ime(event, self.hwnd, None);
+            if commits {
                 self.flush_keyboard(false)?;
             }
-            Ime::Preedit(text, cursor) => {
-                let units = text.encode_utf16().count();
-                let range = cursor.and_then(|(start, end)| {
-                    Some(
-                        text.get(..start)?.encode_utf16().count()
-                            ..text.get(..end)?.encode_utf16().count(),
-                    )
-                });
-                let target = range.clone().filter(|r| !r.is_empty() && r.len() != units);
-                // The public range is a selected clause when one exists, so it
-                // cannot also expose the independent UTF-16 insertion caret.
-                let mut caret = range.map_or(units, |r| r.start);
-                unsafe {
-                    let imc = ImmGetContext(self.hwnd);
-                    if !imc.is_null() {
-                        let native = ImmGetCompositionStringW(imc, GCS_CURSORPOS, null_mut(), 0);
-                        if native >= 0 {
-                            caret = native as usize;
-                        }
-                        ImmReleaseContext(self.hwnd, imc);
-                    }
-                }
-                self.preedit = (!text.is_empty()).then_some(Preedit {
-                    text,
-                    caret,
-                    target,
-                });
-            }
+            self.invalidate();
         }
-        self.invalidate();
         Ok(())
     }
 
@@ -599,7 +279,7 @@ impl Host {
             });
         }
         if let Some(search) = &mut self.search {
-            if self.composing {
+            if self.keyboard.composing {
                 return Ok(KeyRoute::Forward);
             }
             let ctrl = mods.ctrl && !mods.alt;
@@ -636,7 +316,7 @@ impl Host {
             return Ok(KeyRoute::Consumed);
         }
         if let Some(palette) = &mut self.command_palette {
-            if self.composing {
+            if self.keyboard.composing {
                 return Ok(KeyRoute::Forward);
             }
             let binding = self.options.keys.lookup(vk, mods);

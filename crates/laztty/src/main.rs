@@ -5,9 +5,13 @@ mod clipboard;
 #[cfg(windows)]
 mod config;
 #[cfg(windows)]
+mod gui;
+#[cfg(windows)]
 mod host;
 #[cfg(windows)]
 mod input_state;
+#[cfg(windows)]
+mod keyboard;
 #[cfg(windows)]
 mod options;
 #[cfg(windows)]
@@ -15,11 +19,17 @@ mod palette;
 #[cfg(windows)]
 mod search;
 #[cfg(windows)]
+mod session_cli;
+#[cfg(windows)]
+mod session_client;
+#[cfg(windows)]
 mod session_frame;
 #[cfg(windows)]
 mod session_pipe;
 #[cfg(windows)]
 mod session_server;
+#[cfg(windows)]
+mod session_window;
 #[cfg(windows)]
 mod session_wire;
 #[cfg(windows)]
@@ -45,6 +55,16 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
+    if args.next_if(|arg| arg == "session").is_some() {
+        return match session_cli::run(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                attach_cli(STD_ERROR_HANDLE);
+                eprintln!("laztty session: {error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.next_if(|arg| arg == "test").is_some() {
         return test_command::run(args);
     }
@@ -66,7 +86,7 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(windows)]
 fn run_window(options: options::Options) -> std::process::ExitCode {
-    match host::run(options) {
+    match gui::run(options, None) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             host::show_error(&format!("{error:#}"));

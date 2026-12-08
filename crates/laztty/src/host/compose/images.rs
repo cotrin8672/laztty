@@ -4,9 +4,9 @@ use laztty_render::{GridPlacement, PaneImage};
 use std::time::Instant;
 
 #[derive(Default)]
-pub(in crate::host) struct ComposedImages {
-    pub(in crate::host) placements: Vec<PaneImage>,
-    pub(in crate::host) next_frame: Option<Instant>,
+pub(super) struct ComposedImages {
+    pub(super) placements: Vec<PaneImage>,
+    pub(super) next_frame: Option<Instant>,
 }
 
 impl ComposedImages {

@@ -1,0 +1,194 @@
+use crate::{
+    host::{Wake, WindowDispatch, WindowEvent, set_acrylic},
+    options::{Background, Options},
+    session_client::SessionClient,
+};
+use anyhow::{Context, Result};
+use laztty_render::Renderer;
+use std::rc::Rc;
+use windows_sys::Win32::Foundation::HWND;
+use winit::{
+    application::ApplicationHandler,
+    dpi::PhysicalSize,
+    event::{StartCause, WindowEvent as WinitEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    platform::windows::WindowAttributesExtWindows,
+    raw_window_handle::{HasWindowHandle, RawWindowHandle},
+    window::{CursorIcon, Theme, Window, WindowId},
+};
+
+pub fn run(options: Options, client: Option<SessionClient>) -> Result<()> {
+    let event_loop = EventLoop::<Wake>::with_user_event()
+        .build()
+        .context("create winit event loop")?;
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let mut app = Application {
+        launch: Some((options, client)),
+        state: None,
+        proxy: event_loop.create_proxy(),
+        error: None,
+    };
+    event_loop
+        .run_app(&mut app)
+        .context("run winit event loop")?;
+    app.error.map_or(Ok(()), Err)
+}
+
+pub(crate) fn hwnd(window: &Window) -> Result<HWND> {
+    let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
+        anyhow::bail!("winit did not create a Win32 window");
+    };
+    Ok(handle.hwnd.get() as HWND)
+}
+
+pub(crate) fn window_dpi(window: &Window) -> u32 {
+    (window.scale_factor() * 96.).round() as u32
+}
+
+pub(crate) fn create_gui_window(
+    event_loop: &ActiveEventLoop,
+    options: &mut Options,
+) -> Result<(Renderer, Window)> {
+    let window = event_loop
+        .create_window(
+            Window::default_attributes()
+                .with_title("laztty")
+                .with_class_name("LazttyWindow")
+                .with_visible(false)
+                .with_decorations(!options.resize_only)
+                .with_theme(Some(Theme::Dark))
+                .with_cursor(CursorIcon::Text)
+                .with_drag_and_drop(false)
+                .with_transparent(true),
+        )
+        .context("create winit window")?;
+    let hwnd = hwnd(&window)?;
+    window.set_ime_allowed(true);
+    options.apply_backdrop(Background::Opaque, |enable| set_acrylic(hwnd, enable))?;
+    let dpi = window_dpi(&window);
+    // The owned Window outlives the renderer, including initialization failures.
+    let mut renderer = unsafe {
+        Renderer::new(
+            hwnd as isize,
+            dpi,
+            options.opacity,
+            options.font.as_deref(),
+            options.font_size,
+        )?
+    };
+    renderer.set_synthetic_bold(options.synthetic_bold);
+    renderer.show_status_line(options.show_status_line);
+    let (cw, _) = renderer.cell_size();
+    let (cols, rows) = options.initial_grid;
+    let _ = window.request_inner_size(PhysicalSize::new(
+        cw * u32::from(cols),
+        renderer.initial_client_height(rows),
+    ));
+    let (w, h) = window.inner_size().into();
+    renderer.resize(w, h, dpi)?;
+    Ok((renderer, window))
+}
+
+pub(crate) fn zoom_font(
+    renderer: &mut Renderer,
+    options: &Options,
+    zoom: &mut i32,
+    delta: Option<i32>,
+    dpi: u32,
+    opacity: f32,
+) -> Result<bool> {
+    let step = delta.map_or(0, |delta| zoom.saturating_add(delta));
+    let (step, points) =
+        crate::host::scaled_font_size(options.font_size, step, options.font_zoom_factor);
+    if step == *zoom {
+        return Ok(false);
+    }
+    renderer.reconfigure(dpi, opacity, options.font.as_deref(), points)?;
+    *zoom = step;
+    Ok(true)
+}
+
+pub(crate) fn toggle_backdrop(
+    renderer: &mut Renderer,
+    options: &Options,
+    zoom: i32,
+    dpi: u32,
+    hwnd: HWND,
+    background: Background,
+) -> Result<(Background, f32)> {
+    let was_acrylic = background == Background::Acrylic;
+    let next = if was_acrylic {
+        (Background::Transparent, options.backdrop_toggle_opacity)
+    } else {
+        (Background::Acrylic, 0.)
+    };
+    set_acrylic(hwnd, !was_acrylic)?;
+    if let Err(error) = renderer.reconfigure(
+        dpi,
+        next.1,
+        options.font.as_deref(),
+        crate::host::scaled_font_size(options.font_size, zoom, options.font_zoom_factor).1,
+    ) {
+        let _ = set_acrylic(hwnd, was_acrylic);
+        return Err(error.into());
+    }
+    Ok(next)
+}
+
+struct Application {
+    launch: Option<(Options, Option<SessionClient>)>,
+    state: Option<Rc<WindowDispatch>>,
+    proxy: EventLoopProxy<Wake>,
+    error: Option<anyhow::Error>,
+}
+
+impl Application {
+    fn dispatch(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        let Some(gui) = &mut self.state else { return };
+        match gui.dispatch(event) {
+            Ok((false, deadline)) => event_loop
+                .set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil)),
+            other => {
+                self.error = other.err();
+                self.state = None;
+                event_loop.exit();
+            }
+        }
+    }
+}
+
+impl ApplicationHandler<Wake> for Application {
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, _: StartCause) {
+        self.dispatch(event_loop, WindowEvent::CheckDeadlines);
+    }
+
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        let Some((options, client)) = self.launch.take() else {
+            return;
+        };
+        match WindowDispatch::create(event_loop, options, client, self.proxy.clone()) {
+            Ok(state) => self.state = Some(state),
+            Err(error) => {
+                self.error = Some(error);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Wake) {
+        self.dispatch(event_loop, WindowEvent::Wake(event));
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WinitEvent) {
+        self.dispatch(event_loop, WindowEvent::Winit(event));
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.dispatch(event_loop, WindowEvent::FlushKeyboard);
+        self.dispatch(event_loop, WindowEvent::CheckDeadlines);
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.state = None;
+    }
+}

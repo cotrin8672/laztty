@@ -602,10 +602,7 @@ impl Host {
             view.focus()?;
             self.release_kitty_keys()?;
             self.set_webview_focus_target(Some(target));
-            self.preedit = None;
-            self.composing = false;
-            self.legacy_surrogate = None;
-            self.suppressed_char_scans.fill(false);
+            self.keyboard.reset_focus();
         }
         Ok(())
     }
