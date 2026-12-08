@@ -1,4 +1,5 @@
 name: Prepare the Windows build
+# Select the same Windows ABI checks as PR #11 for this CI timing run.
 description: Set up and cache the Windows Rust and Ghostty build inputs.
 inputs:
   save-downloads:

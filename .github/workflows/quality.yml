@@ -1,4 +1,5 @@
 name: Rust quality
+# Select the same Rust quality jobs as PR #11 for this CI timing run.
 on:
   push:
     branches: [dev]
