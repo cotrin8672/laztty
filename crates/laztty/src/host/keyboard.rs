@@ -134,14 +134,6 @@ impl Host {
                     }
                 }
                 KeyboardEvent::ImeCommit(_, text) => self.commit_text(&text, 1)?,
-                KeyboardEvent::AltF4(mods, repeat) => {
-                    // A native window shortcut also applies over terminal modal UI.
-                    match self.configured_key(VK_F4, mods, repeat)? {
-                        KeyRoute::Forward => self.exit = true,
-                        KeyRoute::Interrupt => self.interrupt()?,
-                        KeyRoute::Consumed => (),
-                    }
-                }
             }
         }
         Ok(())
@@ -272,7 +264,7 @@ impl Host {
         } else if self.copy_exit_key == Some(vk) {
             return Ok(KeyRoute::Consumed);
         }
-        if self.copy_mode && !(vk == VK_F4 && mods.alt) {
+        if self.copy_mode {
             return Ok(if self.copy_key(vk, mods, repeats) {
                 KeyRoute::Consumed
             } else {
@@ -390,10 +382,6 @@ impl Host {
             }
             Shortcut::Consumed | Shortcut::Leader(_) => return Ok(KeyRoute::Consumed),
             Shortcut::Pass => (),
-        }
-        if vk == VK_F4 && mods.alt {
-            self.exit = true;
-            return Ok(KeyRoute::Consumed);
         }
         Ok(KeyRoute::Forward)
     }

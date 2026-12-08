@@ -408,7 +408,7 @@ impl Host {
             .config_path
             .as_deref()
             .map(|path| {
-                ConfigWatcher::new(path, &options.config_modules, move || {
+                ConfigWatcher::new(path, move || {
                     let _ = config.send_event(Wake::ConfigChanged);
                 })
             })
@@ -1041,7 +1041,7 @@ impl Host {
 
     fn reload(&mut self, force: bool) {
         if let Some(watcher) = &mut self.config_watcher
-            && let Err(error) = watcher.refresh(&self.options.config_modules)
+            && let Err(error) = watcher.refresh()
         {
             eprintln!("laztty: {error:#}");
         }
@@ -1055,7 +1055,7 @@ impl Host {
         if result.is_ok()
             && let Some(watcher) = &mut self.config_watcher
         {
-            if let Err(error) = watcher.refresh(&self.options.config_modules) {
+            if let Err(error) = watcher.refresh() {
                 eprintln!("laztty: {error:#}");
             } else if !self.options.config_is_unchanged() {
                 self.config_deadline = Some(Instant::now() + CONFIG_DELAY);
@@ -1069,8 +1069,7 @@ impl Host {
     }
 
     fn apply_config(&mut self, force: bool) -> Result<()> {
-        let mut new =
-            Options::load(std::env::args().skip(1), false)?.context("missing configuration")?;
+        let mut new = Options::parse(std::env::args().skip(1))?.context("missing configuration")?;
         if self.options.config_text.is_some() && new.config_text.is_none() {
             anyhow::bail!("configuration file disappeared");
         }
@@ -1238,14 +1237,7 @@ impl Host {
             .iter()
             .find(|tab| tab.active)
             .and_then(|tab| tab.program_status.as_deref());
-        let pane_title = self
-            .options
-            .pane_formatter
-            .as_mut()
-            .map_or(frame.title.as_str(), |fmt| {
-                fmt.title(self.session.active_id(), &frame)
-            });
-        if let Some(title) = self.title.update(pane_title, program_status) {
+        if let Some(title) = self.title.update(&frame.title, program_status) {
             self.window.set_title(&title);
         }
         self.color_frame_selection(&mut frame);

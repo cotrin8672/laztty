@@ -4,7 +4,7 @@
 
 Windows を最初の対象にし、HTML には OS の WebView2 Runtime を使う。CEF の同梱案はこの方針への変更で終了した。端末本体は Rust で構成し、通常のシェルと TUI が単独で快適に動くことを優先する。pi や MCP Apps との連携は公開プロトコルを使うアプリ側の用途とする。
 
-WezTerm の個人設定は、日常操作・文字描画・ウィンドウ外観を比較する基準にする。laztty の新規タブは Ctrl+Shift+T で直接開き、作業フォルダーを引き継いで入力フォーカスを移す。起動コマンドの一覧は、利用者がランチャーを呼んだときに表示する。
+WezTerm の個人設定は、日常操作・文字描画・ウィンドウ外観を比較する基準にする。laztty の新規タブは 設定したキーで開き、作業フォルダーを引き継いで入力フォーカスを移す。起動コマンドの一覧は、利用者がランチャーを呼んだときに表示する。
 
 | 領域 | 方針 | 現在地 |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ WezTerm の個人設定は、日常操作・文字描画・ウィンドウ外観
 | 文字描画 | Sugarloaf の GPU グリッド | FontLibrary で書体を選び、Swash でセル内の文字列を組版して字形を生成する。GPU グリッドがセル背景、字形アトラス、本文とステータスバーを描く。[字形生成](../crates/terminal-render/src/text.rs) |
 | VT・PTY | libghostty-vt、`portable-pty`、Windows ConPTY | ペインごとに Ghostty が通常画面、代替画面、入力モードと履歴を管理する。[VT エンジン比較](vt-engines.md) |
 | IPC | Windows 名前付きパイプと AF_UNIX、NDJSON、`serde` | フォームの往復には名前付きパイプを使う。HTML の登録とソケットによる配置には AF_UNIX を使う。[Surface プロトコル](protocol.md) |
-| 設定 | TypeScript、`swc_ts_fast_strip`、`rquickjs` | シェル、フォント、配色、キー、起動フック、設定の再読み込み、エディター向けの型宣言。[TypeScript 設定](configuration.md) |
+| 設定 | Lua 5.4（`mlua`） | ファイルを評価して共通の設定に変換し、CLI の上書きと再読み込みを適用。[Lua 設定ガイド](../guide/docs/index.md) |
 
 フォント処理、設定ファイル監視、クリップボード、URL、キー入力、履歴検索を既存クレートに任せられる範囲は、[クレート選定の調査](library-choices.md) に記録している。
 
@@ -44,7 +44,7 @@ flowchart LR
 
 ## スレッドと描画
 
-合成ツリーは UI スレッドが所有する。PTY 読み取りと VT の解析はワーカーで実行し、表示が変わったときに UI を起こす。TypeScript 設定は起動・再読み込み時に評価する。WebView2 の Controller はメッセージループを持つ COM STA 上で作成する。[Microsoft の WebView2 スレッドモデル](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/threading-model)
+合成ツリーは UI スレッドが所有する。PTY 読み取りと VT の解析はワーカーで実行し、表示が変わったときに UI を起こす。Lua 設定は起動・再読み込み時に評価する。WebView2 の Controller はメッセージループを持つ COM STA 上で作成する。[Microsoft の WebView2 スレッドモデル](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/threading-model)
 
 端末履歴のスクロール位置は Ghostty の表示先頭行と 1 行未満の端数で表す。端数を物理ピクセルに換算し、表示先頭の手前の行をクリップ範囲まで描く。文字、セル背景、Kitty 画像、出力行に結び付いた WebView の描画位置と、ポインターの当たり判定には、その時点の表示位置を使う。
 
@@ -57,6 +57,6 @@ flowchart LR
 - セル座標からペイン原点、スクロール量、DPI を使って物理ピクセルへ変換する。同じ変換結果から描画矩形、WebView ローカル入力座標、IME 候補位置を求める。
 - 初回の HTML 要求で WebView2 Environment を初期化する。同じ信頼範囲で Environment を共有し、Surface ごとに Controller を作る。非表示時は描画を止め、必要に応じて休止し、破棄時はイベント購読と Controller を解放する。複数の HTML 部品は一つのページにまとめられる。
 
-## TypeScript による設定
+## Lua 設定
 
-`swc_ts_fast_strip` で `.ts` ファイルを JavaScript に変換し、実行ファイルに組み込んだ QuickJS がモジュールとして実行する。`laztty` モジュールは設定値、キー登録、同期の起動・再読み込みイベントを提供し、Rust が書体、配色、装飾、背景、ステータスバーとキーの設定を検証して適用する。メインファイルと読み込み済みのローカルモジュールを監視し、再読み込みで構文エラーや設定エラーが発生した場合は直前の有効な設定を保つ。[設定ガイド](configuration.md)
+設定値は Lua 5.4 で評価し、Serde でホストの設定型に変換する。[設定 API](../guide/docs/config/index.md)

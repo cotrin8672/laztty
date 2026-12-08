@@ -64,7 +64,7 @@ enum Pending {
     Release(WinitPhysicalKey, KeyModifiers),
     Text(String, usize, bool),
     ImeCommit(Option<PaneId>, String),
-    AltF4(Modifiers, bool),
+    AltF4(Modifiers, KeyModifiers, usize, bool),
 }
 
 /// Winit can publish a textless key before its translated CHAR and omits
@@ -90,7 +90,6 @@ pub(crate) enum KeyboardEvent {
     Release(HeldKey, KeyModifiers),
     Text(String, usize, bool),
     ImeCommit(Option<PaneId>, String),
-    AltF4(Modifiers, bool),
 }
 
 pub(crate) struct Keyboard {
@@ -140,6 +139,11 @@ impl Keyboard {
                 if message == WM_SYSKEYDOWN && vk == VK_F4 {
                     self.pending.push_back(Pending::AltF4(
                         Modifiers { alt: true, ..mods },
+                        KeyModifiers {
+                            alt: true,
+                            ..physical_mods
+                        },
+                        repeats,
                         lp & (1 << 30) != 0,
                     ));
                     return;
@@ -320,8 +324,21 @@ impl Keyboard {
                 Pending::ImeCommit(pane, text) => {
                     return Some(KeyboardEvent::ImeCommit(pane, text));
                 }
-                Pending::AltF4(mods, repeat) => {
-                    return Some(KeyboardEvent::AltF4(mods, repeat));
+                Pending::AltF4(mods, physical_mods, repeats, repeat) => {
+                    return Some(KeyboardEvent::Key(KeyPress {
+                        event: None,
+                        native_repeat: repeat,
+                        vk: VK_F4,
+                        mods,
+                        repeats,
+                        system_text: false,
+                        scan: 0x3e,
+                        original_vk: VK_F4,
+                        raw_scan: 0x3e,
+                        physical_mods,
+                        composing: false,
+                        late_text: None,
+                    }));
                 }
             }
         }
@@ -400,7 +417,9 @@ impl Keyboard {
 }
 
 pub(crate) struct KeyPress {
-    event: KeyEvent,
+    // Winit omits Alt+F4. Its native press still follows the regular binding and PTY path.
+    event: Option<KeyEvent>,
+    native_repeat: bool,
     pub vk: u16,
     pub mods: Modifiers,
     pub repeats: usize,
@@ -431,7 +450,8 @@ impl KeyPress {
             vk => vk,
         };
         Some(Self {
-            event,
+            event: Some(event),
+            native_repeat: false,
             vk,
             mods: key.mods,
             repeats: key.repeats,
@@ -446,24 +466,30 @@ impl KeyPress {
     }
 
     fn identity(&self) -> WinitPhysicalKey {
-        self.event.physical_key
+        self.event
+            .as_ref()
+            .map_or(WinitPhysicalKey::Code(winit::keyboard::KeyCode::F4), |e| {
+                e.physical_key
+            })
     }
 
     pub fn repeat(&self) -> bool {
-        self.event.repeat
+        self.event.as_ref().map_or(self.native_repeat, |e| e.repeat)
     }
 
     pub fn text(&self) -> Option<&str> {
         self.late_text.as_deref().or_else(|| {
-            self.event
-                .text_with_all_modifiers()
-                .or(self.event.text.as_deref())
+            let event = self.event.as_ref()?;
+            event.text_with_all_modifiers().or(event.text.as_deref())
         })
     }
 
     pub fn legacy_key(&self, composing: bool) -> Option<Key> {
+        let Some(event) = &self.event else {
+            return Some(Key::Function(4));
+        };
         terminal_key(
-            &self.event.logical_key,
+            &event.logical_key,
             self.vk,
             self.original_vk,
             self.raw_scan,
@@ -493,22 +519,29 @@ impl KeyPress {
                 ..Default::default()
             };
         }
-        let text = key_text(&self.event, self.late_text.as_deref());
+        let Some(event) = &self.event else {
+            return PhysicalKeyEvent {
+                key: PhysicalKey::F4,
+                action,
+                modifiers,
+                ..Default::default()
+            };
+        };
+        let text = key_text(event, self.late_text.as_deref());
         PhysicalKeyEvent {
-            key: physical_key(self.identity(), &self.event.logical_key),
+            key: physical_key(self.identity(), &event.logical_key),
             action,
             modifiers,
             consumed_modifiers: KeyModifiers {
                 shift: modifiers.shift && text.is_some(),
                 ..Default::default()
             },
-            unshifted: self
-                .event
+            unshifted: event
                 .key_without_modifiers()
                 .to_text()
                 .and_then(single_printable),
             text,
-            composing: self.composing || matches!(self.event.logical_key, WinitKey::Dead(_)),
+            composing: self.composing || matches!(event.logical_key, WinitKey::Dead(_)),
         }
     }
 }

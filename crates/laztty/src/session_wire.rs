@@ -266,6 +266,6 @@ mod tests {
         for size in [0, LIMIT as u32 + 1, u32::MAX] {
             assert!(read::<Request>(&mut size.to_le_bytes().as_slice()).is_err());
         }
-        assert!(read::<Request>(&mut data[..6].as_ref()).is_err());
+        assert!(read::<Request>(&mut &data[..6]).is_err());
     }
 }

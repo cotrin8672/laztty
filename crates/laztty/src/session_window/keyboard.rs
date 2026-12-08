@@ -6,15 +6,12 @@ use crate::{
     keyboard::{HeldKey, KeyPress, KeyboardEvent, NativeInput, append_text, uses_ime_commit},
     session_wire::{Command, Input, Physical},
 };
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use laztty_core::{KeyAction, KeyModifiers, Modifiers, PhysicalKeyEvent};
 use std::time::Instant;
 use windows_sys::Win32::{
     Foundation::{LPARAM, WPARAM},
-    UI::Input::KeyboardAndMouse::VK_F4,
-    UI::WindowsAndMessaging::{
-        IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW, PostMessageW, WM_CLOSE,
-    },
+    UI::WindowsAndMessaging::{IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW},
 };
 use winit::{
     event::{Ime, KeyEvent},
@@ -81,19 +78,6 @@ impl AttachedWindow {
                         self.input_at(pane, Input::ImeCommit(ime_text));
                         self.blink.on_input(Instant::now());
                     }
-                }
-                KeyboardEvent::AltF4(mods, repeat) => {
-                    self.send_standalone_text(&mut text, commit);
-                    if self.handle_shortcut(VK_F4, mods, repeat)? {
-                        continue;
-                    }
-                    let handle = hwnd(&self.window)?;
-                    ensure!(
-                        (unsafe { PostMessageW(handle, WM_CLOSE, 0, 0) }) != 0,
-                        "close attached window: {}",
-                        std::io::Error::last_os_error()
-                    );
-                    break;
                 }
             }
         }
