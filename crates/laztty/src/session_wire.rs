@@ -1,4 +1,4 @@
-use crate::session_frame::WireFrame;
+use crate::{config::Direction, session_frame::WireFrame};
 use anyhow::{Result, ensure};
 use laztty_core::{
     ColorOutput, CursorShape, Key, KeyAction, KeyModifiers, Modifiers, MouseEvent, MousePixels,
@@ -102,14 +102,6 @@ pub struct PaneFrame {
     /// Column, row, width and height in the common terminal grid.
     pub rect: [u16; 4],
     pub frame: WireFrame,
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize)]
-pub enum Direction {
-    Left,
-    Right,
-    Up,
-    Down,
 }
 
 #[derive(Serialize, Deserialize)]

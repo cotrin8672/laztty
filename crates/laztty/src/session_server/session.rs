@@ -4,8 +4,9 @@ use super::{
     view::{Location, View, fallback_index, tab_order},
 };
 use crate::{
+    config::Direction,
     session_frame::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, WireFrame},
-    session_wire::{Command, Direction, Input, Launch, PaneFrame, Reply, Snapshot, TabSummary},
+    session_wire::{Command, Input, Launch, PaneFrame, Reply, Snapshot, TabSummary},
 };
 use anyhow::{Context, Result, ensure};
 use laztty_core::{Frame, TerminalSession};
@@ -183,7 +184,7 @@ impl Live {
                 self.remember(id);
             }
             Command::FocusDirection(direction) => {
-                if let Some(pane) = self.mux.neighbor(layout_direction(direction)) {
+                if let Some(pane) = self.mux.neighbor(direction.into()) {
                     self.mux.activate(pane);
                     self.remember(id);
                 }
@@ -201,10 +202,7 @@ impl Live {
             }
             Command::Open { split, argv, cwd } => self.open(id, argv, cwd.as_deref(), split)?,
             Command::Adjust { direction, cells } => {
-                if self
-                    .mux
-                    .adjust_active_split(layout_direction(direction), cells)
-                {
+                if self.mux.adjust_active_split(direction.into(), cells) {
                     self.layout_changed();
                     self.mux
                         .resize_all(self.geometry.grid, self.geometry.cell_px)?;
@@ -247,7 +245,7 @@ impl Live {
         requested: Option<&str>,
         split: Option<Direction>,
     ) -> Result<()> {
-        let split = split.map(layout_direction);
+        let split = split.map(Into::into);
         let grid = if let Some(direction) = split {
             let Some(grid) = self.mux.split_size(direction) else {
                 return Ok(());
@@ -438,14 +436,5 @@ impl Capture {
             labels: self.labels,
             panes,
         })
-    }
-}
-
-fn layout_direction(direction: Direction) -> laztty_session::Direction {
-    match direction {
-        Direction::Left => laztty_session::Direction::Left,
-        Direction::Right => laztty_session::Direction::Right,
-        Direction::Up => laztty_session::Direction::Above,
-        Direction::Down => laztty_session::Direction::Below,
     }
 }

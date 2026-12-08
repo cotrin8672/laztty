@@ -2,9 +2,9 @@ use super::dpi;
 use super::{AttachedWindow, hwnd};
 use crate::{
     clipboard::get as get_clipboard,
-    config::{Action, Direction as ConfigDirection, Shortcut},
+    config::{Action, Shortcut},
     keyboard::{HeldKey, KeyPress, KeyboardEvent, NativeInput, append_text, uses_ime_commit},
-    session_wire::{Command, Direction, Input, Physical},
+    session_wire::{Command, Input, Physical},
 };
 use anyhow::{Result, ensure};
 use laztty_core::{KeyAction, KeyModifiers, Modifiers, PhysicalKeyEvent};
@@ -212,25 +212,18 @@ impl AttachedWindow {
                     cwd,
                 }
             }
-            Action::SplitPane(direction) => Command::Split(direction.into()),
-            Action::ActivatePaneDirection(direction) => Command::FocusDirection(direction.into()),
+            Action::SplitPane(direction) => Command::Split(direction),
+            Action::ActivatePaneDirection(direction) => Command::FocusDirection(direction),
             Action::AdjustPaneSize(direction, cells) => Command::Adjust {
-                direction: direction.into(),
+                direction,
                 cells: i32::from(cells),
             },
             Action::ActivateTabRelative(delta) => Command::RelativeTab(delta),
             Action::ActivateTab(index) => {
-                let Some(scene) = &self.scene else {
+                let tabs = self.scene.as_ref().map_or(0, |scene| scene.tabs);
+                let Some(index) = laztty_session::resolve_tab_index(index, tabs) else {
                     return Ok(());
                 };
-                let index = if index < 0 {
-                    scene.tabs.saturating_sub(index.unsigned_abs())
-                } else {
-                    index as usize
-                };
-                if index >= scene.tabs {
-                    return Ok(());
-                }
                 Command::FocusTab(index)
             }
             Action::CloseCurrentPane(confirm) | Action::CloseCurrentTab(confirm) => {
@@ -393,16 +386,5 @@ fn wire_event(event: PhysicalKeyEvent<'_>) -> Physical {
         unshifted: event.unshifted,
         text: event.text.map(str::to_owned),
         composing: event.composing,
-    }
-}
-
-impl From<ConfigDirection> for Direction {
-    fn from(direction: ConfigDirection) -> Self {
-        match direction {
-            ConfigDirection::Left => Self::Left,
-            ConfigDirection::Right => Self::Right,
-            ConfigDirection::Up => Self::Up,
-            ConfigDirection::Down => Self::Down,
-        }
     }
 }

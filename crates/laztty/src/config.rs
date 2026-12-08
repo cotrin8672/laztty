@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use laztty_core::{Modifiers, Rgb};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     num::NonZeroU16,
@@ -239,7 +239,7 @@ fn deserialize_tab_index<'de, D: serde::Deserializer<'de>>(
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum Direction {
     Left,
     Right,

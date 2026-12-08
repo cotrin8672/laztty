@@ -190,14 +190,7 @@ impl<S> Multiplexer<S> {
     }
 
     pub fn tab_index(&self, index: isize) -> Option<usize> {
-        // Match WezTerm: negative indices count from the end and saturate at
-        // the first tab. Positive indices beyond the last tab do nothing.
-        let index = if index < 0 {
-            self.tabs.len().saturating_sub(index.unsigned_abs())
-        } else {
-            index as usize
-        };
-        (index < self.tabs.len()).then_some(index)
+        crate::resolve_tab_index(index, self.tabs.len())
     }
 
     pub fn add_tab(&mut self, session: S, directory: PathBuf, program: String) -> PaneId {
