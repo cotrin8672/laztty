@@ -32,6 +32,10 @@ defaults:
 jobs:
   source:
     name: Resolve source commit
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -65,7 +69,15 @@ jobs:
           fi
           [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
           printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
-          printf 'check=%s\n' "$REQUESTED_CHECK" >> "$GITHUB_OUTPUT"
+          check="$REQUESTED_CHECK"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/dev && "$check" == all ]]; then
+            if previous=$(timeout 30s python tools/verified_pr_quality.py "$GITHUB_REPOSITORY" "$sha" "$PUSH_BEFORE") && [[ -n "$previous" ]]; then
+              check=reused
+              printf 'Reusing successful PR checks: %s\n' "$previous" >> "$GITHUB_STEP_SUMMARY"
+              echo "Reusing successful PR checks: $previous"
+            fi
+          fi
+          printf 'check=%s\n' "$check" >> "$GITHUB_OUTPUT"
           printf 'Source commit `%s`\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
           case "$GITHUB_EVENT_NAME" in
             pull_request) before=$(git rev-parse "$sha^1") ;;
@@ -182,7 +194,7 @@ jobs:
 
   mutation-check:
     name: Require both mutation jobs
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || !inputs.check || inputs.check == 'all') }}
+    if: ${{ always() && needs.source.outputs.check != 'reused' && (github.event_name != 'workflow_dispatch' || !inputs.check || inputs.check == 'all') }}
     needs: [mutation, geometry]
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -351,7 +363,7 @@ jobs:
     if: |
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'push' && needs.source.outputs.quality_changed == 'true')) &&
-      (needs.source.outputs.check == 'all' || needs.source.outputs.check == 'timings')
+      (needs.source.outputs.check == 'all' || needs.source.outputs.check == 'reused' || needs.source.outputs.check == 'timings')
     needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 15
