@@ -1,5 +1,5 @@
-use super::{Host, is_window_drag_chord, open_web_link, status_line_contains};
 use super::split_motion::PanePixels;
+use super::{Host, is_window_drag_chord, open_web_link, status_line_contains};
 use crate::wheel_curve::is_notched;
 use anyhow::{Context, Result};
 use laztty_core::{Key, Modes, Modifiers, MouseButton, MouseEvent, MousePixels, SelectionKind};

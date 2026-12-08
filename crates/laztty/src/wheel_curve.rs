@@ -2,9 +2,9 @@ use std::time::{Duration, Instant};
 use winit::event::MouseScrollDelta;
 
 const NOTCH_ROWS: f64 = 3.;
-const NOTCH_DURATION: Duration = Duration::from_millis(65);
+const NOTCH_DURATION: Duration = Duration::from_millis(78);
 const MIN_DURATION: Duration = Duration::from_millis(45);
-const MAX_DURATION: Duration = Duration::from_millis(75);
+const MAX_DURATION: Duration = Duration::from_millis(85);
 
 pub(crate) fn is_notched(delta: MouseScrollDelta) -> bool {
     matches!(delta, MouseScrollDelta::LineDelta(_, y)
@@ -18,6 +18,7 @@ pub(crate) struct WheelCurve {
     carried_velocity: Option<f64>,
     elapsed: Duration,
     started: Option<Instant>,
+    sampled_at: Option<Instant>,
     pub(crate) deadline: Option<Instant>,
 }
 
@@ -37,7 +38,7 @@ impl WheelCurve {
                 old.started.map(|_| old.velocity()).or(old.carried_velocity),
                 old.deadline,
             ),
-            // On reversal use the same initial ease-out as an isolated notch.
+            // Start moving in the new direction without a large first-frame jump.
             _ => (None, None),
         };
         let preferred = (NOTCH_DURATION.as_secs_f64() * (distance.abs() / NOTCH_ROWS).sqrt())
@@ -55,6 +56,7 @@ impl WheelCurve {
             carried_velocity,
             elapsed: Duration::ZERO,
             started: None,
+            sampled_at: None,
             deadline,
         }
     }
@@ -68,7 +70,7 @@ impl WheelCurve {
     }
 
     fn slope(&self) -> f64 {
-        self.carried_velocity.map_or(3., |velocity| {
+        self.carried_velocity.map_or(1., |velocity| {
             (velocity.abs() * self.duration.as_secs_f64() / self.distance.abs()).min(3.)
         })
     }
@@ -99,6 +101,7 @@ impl WheelCurve {
             |start| now.saturating_duration_since(start),
         );
         self.elapsed = self.elapsed.max(elapsed).min(self.duration);
+        self.sampled_at = Some(now);
         self.position() - before
     }
 
@@ -107,10 +110,18 @@ impl WheelCurve {
             self.deadline = None;
             return false;
         }
-        let started = *self
-            .started
-            .get_or_insert_with(|| now.checked_sub(self.elapsed).unwrap_or(now));
-        self.deadline = Some((now + interval).min(started + self.duration));
+        // Drawing (or fetching an attached frame) already consumed part of
+        // this refresh period. Only wait for the part that remains.
+        let sample = self.sampled_at.unwrap_or(now);
+        let started = *self.started.get_or_insert_with(|| {
+            let first = if now.saturating_duration_since(sample) > interval {
+                now
+            } else {
+                sample
+            };
+            first.checked_sub(self.elapsed).unwrap_or(first)
+        });
+        self.deadline = Some((sample + interval).min(started + self.duration).max(now));
         true
     }
 }
@@ -153,7 +164,7 @@ mod tests {
         let delayed = Instant::now() + Duration::from_secs(5);
         for direction in [1., -1.] {
             let mut curve = WheelCurve::new(3. * direction, None);
-            assert_eq!(curve.duration, Duration::from_millis(65));
+            assert_eq!(curve.duration, NOTCH_DURATION);
             let first = curve.step(delayed, INTERVAL);
             assert!(first * direction > 0. && first.abs() < 3.);
             let presented_at = delayed + Duration::from_secs(5);
@@ -186,7 +197,7 @@ mod tests {
         let distance = WheelCurve::requested_distance(3., Some(&pending));
         let mut newest = WheelCurve::new(distance, Some(&pending));
         assert_eq!(newest.deadline, pending.deadline);
-        assert_eq!(newest.duration, Duration::from_millis(75));
+        assert_eq!(newest.duration, MAX_DURATION);
         assert!((newest.velocity() - velocity).abs() < 1e-12);
         let (rest, _) = finish(&mut newest, 1.);
         assert!((visible + rest - 9.).abs() < 1e-12);
@@ -208,8 +219,8 @@ mod tests {
         let fresh = WheelCurve::new(-3., None).step(now, INTERVAL);
         assert_eq!(first, fresh);
         assert!(
-            first < -1.5,
-            "the reversal should cover half a notch on the first frame"
+            (-1.0..-0.25).contains(&first),
+            "the first reverse frame should move a visible fraction of one row"
         );
         assert!(reverse.presented(now, INTERVAL));
         let (rest, _) = finish(&mut reverse, -1.);
@@ -238,7 +249,43 @@ mod tests {
         );
         assert_eq!(
             WheelCurve::new(60., None).duration,
-            Duration::from_millis(75),
+            Duration::from_millis(85),
         );
+    }
+
+    #[test]
+    fn a_sixty_hertz_notch_moves_in_subrow_steps_without_a_long_tail() {
+        let mut curve = WheelCurve::new(3., None);
+        let mut frame = Instant::now();
+        let mut visible = vec![0];
+        loop {
+            curve.step(frame, INTERVAL);
+            visible.push((curve.position() * 22.).round() as i32);
+            if !curve.presented(frame, INTERVAL) {
+                break;
+            }
+            frame = curve.deadline.take().unwrap();
+        }
+        assert_eq!(visible.last(), Some(&66));
+        assert!(visible.len() >= 6);
+        assert!(
+            visible
+                .windows(2)
+                .all(|pair| (1..=22).contains(&(pair[1] - pair[0])))
+        );
+    }
+
+    #[test]
+    fn painting_time_is_included_in_the_refresh_period() {
+        let sample = Instant::now();
+        let mut curve = WheelCurve::new(3., None);
+        curve.step(sample, INTERVAL);
+        curve.presented(sample + Duration::from_millis(7), INTERVAL);
+        assert_eq!(curve.deadline, Some(sample + INTERVAL));
+        let second = curve.deadline.take().unwrap();
+        curve.step(second, INTERVAL);
+        let late = second + Duration::from_millis(19);
+        curve.presented(late, INTERVAL);
+        assert_eq!(curve.deadline, Some(late));
     }
 }
