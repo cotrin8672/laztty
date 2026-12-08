@@ -64,7 +64,7 @@ enum Pending {
     Release(WinitPhysicalKey, KeyModifiers),
     Text(String, usize, bool),
     ImeCommit(Option<PaneId>, String),
-    AltF4(Modifiers, bool),
+    AltF4(KeyModifiers, bool),
 }
 
 /// Winit can publish a textless key before its translated CHAR and omits
@@ -90,7 +90,7 @@ pub(crate) enum KeyboardEvent {
     Release(HeldKey, KeyModifiers),
     Text(String, usize, bool),
     ImeCommit(Option<PaneId>, String),
-    AltF4(Modifiers, bool),
+    AltF4(KeyModifiers, bool),
 }
 
 pub(crate) struct Keyboard {
@@ -139,7 +139,11 @@ impl Keyboard {
                 // Winit deliberately excludes Alt+F4 from KeyboardInput.
                 if message == WM_SYSKEYDOWN && vk == VK_F4 {
                     self.pending.push_back(Pending::AltF4(
-                        Modifiers { alt: true, ..mods },
+                        KeyModifiers {
+                            alt: true,
+                            super_key: physical_mods.super_key,
+                            ..mods.into()
+                        },
                         lp & (1 << 30) != 0,
                     ));
                     return;
@@ -451,6 +455,13 @@ impl KeyPress {
 
     pub fn repeat(&self) -> bool {
         self.event.repeat
+    }
+
+    pub fn shortcut_modifiers(&self) -> KeyModifiers {
+        KeyModifiers {
+            super_key: self.physical_mods.super_key,
+            ..self.mods.into()
+        }
     }
 
     pub fn text(&self) -> Option<&str> {

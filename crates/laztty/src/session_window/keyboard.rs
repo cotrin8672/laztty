@@ -84,7 +84,7 @@ impl AttachedWindow {
                 }
                 KeyboardEvent::AltF4(mods, repeat) => {
                     self.send_standalone_text(&mut text, commit);
-                    if self.handle_shortcut(VK_F4, mods, repeat)? {
+                    if self.handle_shortcut(VK_F4, mods, repeat)? || mods.super_key {
                         continue;
                     }
                     let handle = hwnd(&self.window)?;
@@ -120,7 +120,8 @@ impl AttachedWindow {
             held.retarget(&mut physical)
         } else {
             self.keys.suppress_character(&key);
-            if self.handle_shortcut(key.vk, key.mods, key.repeat())? || key.repeat() {
+            if self.handle_shortcut(key.vk, key.shortcut_modifiers(), key.repeat())? || key.repeat()
+            {
                 return Ok(());
             }
             let Some(pane) = self.active_pane() else {
@@ -149,7 +150,7 @@ impl AttachedWindow {
         Ok(())
     }
 
-    fn handle_shortcut(&mut self, vk: u16, mods: Modifiers, repeat: bool) -> Result<bool> {
+    fn handle_shortcut(&mut self, vk: u16, mods: KeyModifiers, repeat: bool) -> Result<bool> {
         match self.shortcut.resolve(vk, mods, repeat, false) {
             Shortcut::Action(action) => self.perform(action)?,
             Shortcut::Leader(_) | Shortcut::Consumed => (),

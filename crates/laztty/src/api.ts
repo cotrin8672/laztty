@@ -3,9 +3,12 @@ import type {
   Actions,
   ConfigEvent,
   ConfigHandler,
-  UserVarHandler,
+  Direction,
+  DirectionInput,
   Keymap,
   Options,
+  PascalCaseActions,
+  UserVarHandler,
 } from 'laztty';
 
 interface Binding {
@@ -30,7 +33,17 @@ function withValue<Kind extends string, Value>(kind: Kind, value: Value) {
   return { kind, value };
 }
 
-const action: Actions = {
+function normalizeDirection(direction: DirectionInput): Direction {
+  switch (direction) {
+    case 'left': return 'Left';
+    case 'right': return 'Right';
+    case 'up': return 'Up';
+    case 'down': return 'Down';
+    default: return direction;
+  }
+}
+
+const actionFactories: PascalCaseActions = {
   ShowLauncher: actionFactory('ShowLauncher'),
   SpawnTab: actionFactory('SpawnTab'),
   SpawnCommandInNewTab(command) {
@@ -42,13 +55,13 @@ const action: Actions = {
   },
   Search(source) {
     if (source !== 'CurrentSelectionOrEmptyString') {
-      throw new TypeError("Search expects 'CurrentSelectionOrEmptyString'");
+      throw new TypeError("search expects 'CurrentSelectionOrEmptyString'");
     }
     return { kind: 'Search' };
   },
   ClearScrollback(target) {
     if (target !== 'ScrollbackOnly') {
-      throw new TypeError("ClearScrollback expects 'ScrollbackOnly'");
+      throw new TypeError("clear_scrollback expects 'ScrollbackOnly'");
     }
     return { kind: 'ClearScrollback' };
   },
@@ -56,13 +69,13 @@ const action: Actions = {
   ActivateCopyMode: actionFactory('ActivateCopyMode'),
   CopyTo(target) {
     if (target !== 'Clipboard') {
-      throw new TypeError("CopyTo expects 'Clipboard'");
+      throw new TypeError("copy_to expects 'Clipboard'");
     }
     return { kind: 'CopyTo' };
   },
   PasteFrom(target) {
     if (target !== 'Clipboard') {
-      throw new TypeError("PasteFrom expects 'Clipboard'");
+      throw new TypeError("paste_from expects 'Clipboard'");
     }
     return { kind: 'PasteFrom' };
   },
@@ -80,18 +93,18 @@ const action: Actions = {
   },
   SplitPane(options) {
     if (Object.keys(options).some((key) => key !== 'direction')) {
-      throw new TypeError('SplitPane supports only direction');
+      throw new TypeError('split_pane supports only direction');
     }
-    return withValue('SplitPane', options.direction);
+    return withValue('SplitPane', normalizeDirection(options.direction));
   },
   ActivatePaneDirection(direction) {
-    return withValue('ActivatePaneDirection', direction);
+    return withValue('ActivatePaneDirection', normalizeDirection(direction));
   },
   AdjustPaneSize(direction, cells) {
     if (!Number.isSafeInteger(cells) || cells < 1) {
-      throw new TypeError('AdjustPaneSize expects a positive integer cell count');
+      throw new TypeError('adjust_pane_size expects a positive integer cell count');
     }
-    return withValue('AdjustPaneSize', [direction, cells] as const);
+    return withValue('AdjustPaneSize', [normalizeDirection(direction), cells] as const);
   },
   ActivateTabRelative(offset) {
     return withValue('ActivateTabRelative', offset);
@@ -101,7 +114,7 @@ const action: Actions = {
       return withValue('ActivateTab', index.toString());
     }
     if (!Number.isSafeInteger(index)) {
-      throw new TypeError('ActivateTab expects a signed safe integer or bigint tab index');
+      throw new TypeError('activate_tab expects a signed safe integer or bigint tab index');
     }
     return withValue('ActivateTab', index);
   },
@@ -110,7 +123,7 @@ const action: Actions = {
   },
   ActivateKeyTable(options) {
     if (typeof options.name !== 'string' || !options.name.trim()) {
-      throw new TypeError('ActivateKeyTable expects a nonempty table name');
+      throw new TypeError('activate_key_table expects a nonempty table name');
     }
     return withValue('ActivateKeyTable', options);
   },
@@ -131,6 +144,15 @@ const action: Actions = {
   ToggleBackdrop: actionFactory('ToggleBackdrop'),
 };
 
+// Match the Actions declaration, where WebView is a single word.
+const actionAliases = Object.fromEntries(Object.entries(actionFactories).map(([name, factory]) => {
+  const alias = name.replace(/WebView/g, 'Webview')
+    .replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)
+    .replace(/^_/, '');
+  return [alias, factory] as const;
+}));
+const action = { ...actionFactories, ...actionAliases } as Actions;
+
 const modifierNames = new Map([
   ['c', 'CTRL'],
   ['ctrl', 'CTRL'],
@@ -138,9 +160,13 @@ const modifierNames = new Map([
   ['a', 'ALT'],
   ['alt', 'ALT'],
   ['m', 'ALT'],
-  ['meta', 'ALT'],
   ['s', 'SHIFT'],
   ['shift', 'SHIFT'],
+  ['super', 'SUPER'],
+  ['win', 'SUPER'],
+  ['windows', 'SUPER'],
+  ['hyper', 'HYPER'],
+  ['meta', 'META'],
 ]);
 
 const keyAliases = new Map([
@@ -177,7 +203,7 @@ function keyChord(lhs: string): Omit<Binding, 'action'> {
 const keymap: Keymap = {
   set(lhs, bindingAction, options) {
     if (bindingAction === null || typeof bindingAction !== 'object' || typeof bindingAction.kind !== 'string') {
-      throw new TypeError('keymap.set expects an action such as action.SpawnTab()');
+      throw new TypeError('keymap.set expects an action such as laztty.action.spawn_tab()');
     }
     if (options !== undefined && (
       options === null || typeof options !== 'object' ||

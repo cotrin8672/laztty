@@ -61,13 +61,14 @@ function installPrintableKeys(nonce, initial, shortcutNonce, initialShortcuts) {
         const text = readKey(event);
         const code = readCode(event);
         const shift = readShift(event);
-        const meta = readMeta(event);
+        const superKey = readMeta(event);
         const altGr = getModifier(event, 'AltGraph');
         if ((!altGr && (readCtrl(event) || readAlt(event))) || [...text].length !== 1) return;
         const vk = readVirtualKey(event) || ({ NumpadAdd: 0x6b, NumpadSubtract: 0x6d, Numpad0: 0x60 }[code]) ||
             (code.startsWith('Key') ? code.charCodeAt(3) : 0);
         const leader = shortcuts.leaderUntil > now();
-        if (!meta && vk && (leader || (!altGr && shortcuts.keys.some(key => key[0] === vk && key[1] === shift)))) {
+        const matchesShortcut = key => key.vk === vk && key.shift === shift && key.superKey === superKey;
+        if (vk && (leader || (!altGr && shortcuts.keys.some(matchesShortcut)))) {
             const frame = create(null);
             frame.kind = 'laztty.shortcut-key';
             frame.nonce = shortcutNonce;
@@ -76,6 +77,7 @@ function installPrintableKeys(nonce, initial, shortcutNonce, initialShortcuts) {
             frame.leaderUntil = leader ? shortcuts.leaderUntil : 0;
             frame.vk = vk;
             frame.shift = shift;
+            frame.superKey = superKey;
             frame.repeat = readRepeat(event);
             if (leader) shortcuts = { ...shortcuts, leaderUntil: 0 };
             post(frame);
@@ -90,7 +92,7 @@ function installPrintableKeys(nonce, initial, shortcutNonce, initialShortcuts) {
             const matched = rule.character !== undefined
                 ? rule.character === text
                 : !altGr && rule.code === code && rule.shift === shift;
-            if (!matched || rule.meta !== meta) continue;
+            if (!matched || rule.meta !== superKey) continue;
 
             // Keep the authentication value in a null-prototype message made
             // by this listener, and invoke the original WebView2 transport.
@@ -104,7 +106,7 @@ function installPrintableKeys(nonce, initial, shortcutNonce, initialShortcuts) {
             frame.code = code;
             frame.text = text;
             frame.shift = shift;
-            frame.meta = meta;
+            frame.meta = superKey;
             frame.altGr = altGr;
             frame.vk = vk;
             frame.repeat = readRepeat(event);

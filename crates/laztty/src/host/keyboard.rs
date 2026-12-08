@@ -1,9 +1,10 @@
 use super::*;
 use crate::{
-    config::{KeyMap, KeyTableActivation, Shortcut},
+    config::{KeyMap, KeyTableActivation, PrintableShortcut, Shortcut},
     keyboard::{KeyPress, KeyboardEvent, NativeInput, append_text, uses_ime_commit},
     webview::WebView,
 };
+use laztty_core::KeyModifiers;
 use winit::event::{Ime, KeyEvent};
 
 mod kitty;
@@ -39,14 +40,14 @@ impl ShortcutState {
         }));
     }
 
-    pub(super) fn printable_shortcuts(&self) -> Vec<(u16, bool)> {
+    pub(super) fn printable_shortcuts(&self) -> Vec<PrintableShortcut> {
         self.keys.printable_shortcuts(&self.key_tables)
     }
 
     pub(crate) fn resolve(
         &mut self,
         vk: u16,
-        mods: Modifiers,
+        mods: KeyModifiers,
         repeat: bool,
         webview: bool,
     ) -> Shortcut {
@@ -137,9 +138,8 @@ impl Host {
                 KeyboardEvent::AltF4(mods, repeat) => {
                     // A native window shortcut also applies over terminal modal UI.
                     match self.configured_key(VK_F4, mods, repeat)? {
-                        KeyRoute::Forward => self.exit = true,
                         KeyRoute::Interrupt => self.interrupt()?,
-                        KeyRoute::Consumed => (),
+                        KeyRoute::Forward | KeyRoute::Consumed => (),
                     }
                 }
             }
@@ -149,7 +149,7 @@ impl Host {
 
     fn process_key(&mut self, key: KeyPress) -> Result<()> {
         let mods = key.mods;
-        let route = self.key_action(key.vk, mods, key.repeats, key.repeat())?;
+        let route = self.key_action(&key)?;
         if matches!(route, KeyRoute::Consumed) {
             self.keyboard.suppress_character(&key);
             return Ok(());
@@ -162,7 +162,11 @@ impl Host {
             return Ok(());
         }
         let interrupt = matches!(route, KeyRoute::Interrupt);
-        let remapped_interrupt = interrupt && (key.vk != u16::from(b'C') || !mods.ctrl || mods.alt);
+        let remapped_interrupt = interrupt
+            && (key.vk != u16::from(b'C')
+                || !mods.ctrl
+                || mods.alt
+                || key.shortcut_modifiers().super_key);
         if self.dispatch_kitty_key(&key, remapped_interrupt)? {
             self.keyboard.suppress_character(&key);
             return Ok(());
@@ -260,20 +264,18 @@ impl Host {
         Ok(())
     }
 
-    fn key_action(
-        &mut self,
-        vk: u16,
-        mods: Modifiers,
-        repeats: usize,
-        repeat: bool,
-    ) -> Result<KeyRoute> {
+    fn key_action(&mut self, key: &KeyPress) -> Result<KeyRoute> {
+        let vk = key.vk;
+        let mods = key.shortcut_modifiers();
+        let repeats = key.repeats;
+        let repeat = key.repeat();
         if !repeat {
             self.copy_exit_key = None;
         } else if self.copy_exit_key == Some(vk) {
             return Ok(KeyRoute::Consumed);
         }
         if self.copy_mode && !(vk == VK_F4 && mods.alt) {
-            return Ok(if self.copy_key(vk, mods, repeats) {
+            return Ok(if self.copy_key(vk, key.mods, repeats) {
                 KeyRoute::Consumed
             } else {
                 KeyRoute::Forward
@@ -283,7 +285,7 @@ impl Host {
             if self.keyboard.composing {
                 return Ok(KeyRoute::Forward);
             }
-            let ctrl = mods.ctrl && !mods.alt;
+            let ctrl = mods.ctrl && !mods.alt && !mods.super_key;
             match vk {
                 VK_ESCAPE => self.session.end_search(self.search.take().unwrap()),
                 VK_BACK => crate::search::backspace(search, repeats),
@@ -339,6 +341,7 @@ impl Host {
                 k if palette.is_launcher()
                     && mods.ctrl
                     && !mods.alt
+                    && !mods.super_key
                     && matches!(k, 0x50 | 0x4b) =>
                 {
                     palette.move_by(-(repeats as isize))
@@ -346,6 +349,7 @@ impl Host {
                 k if palette.is_launcher()
                     && mods.ctrl
                     && !mods.alt
+                    && !mods.super_key
                     && matches!(k, 0x4e | 0x4a) =>
                 {
                     palette.move_by(repeats as isize)
@@ -374,7 +378,7 @@ impl Host {
         self.configured_key(vk, mods, repeat)
     }
 
-    fn configured_key(&mut self, vk: u16, mods: Modifiers, repeat: bool) -> Result<KeyRoute> {
+    fn configured_key(&mut self, vk: u16, mods: KeyModifiers, repeat: bool) -> Result<KeyRoute> {
         let shortcut = self.shortcuts.borrow_mut().resolve(vk, mods, repeat, false);
         match shortcut {
             Shortcut::Action(Action::CopyOrInterrupt) => {
@@ -391,7 +395,7 @@ impl Host {
             Shortcut::Consumed | Shortcut::Leader(_) => return Ok(KeyRoute::Consumed),
             Shortcut::Pass => (),
         }
-        if vk == VK_F4 && mods.alt {
+        if vk == VK_F4 && mods.alt && !mods.super_key {
             self.exit = true;
             return Ok(KeyRoute::Consumed);
         }

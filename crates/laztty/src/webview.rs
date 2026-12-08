@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use laztty_core::Modifiers;
+use laztty_core::KeyModifiers;
 use laztty_render::CompositionOverlay;
 use laztty_surface::{ForwardChord, MountSpec, Navigation, PageOutcome};
 use serde_json::Value;
@@ -25,12 +25,12 @@ use windows::{
     core::{BOOL, HSTRING, Interface, PCWSTR},
 };
 
-use crate::config::{Action, Shortcut};
+use crate::config::{Action, PrintableShortcut, Shortcut};
 use messages::{read_form_submission, read_string};
 pub(crate) use protocol::{AssetSource, NativePageEvent};
 use protocol::{KeyboardFrames, ProtocolPage};
 
-pub(crate) type ShortcutResolver = Rc<dyn Fn(u16, Modifiers, bool) -> Shortcut>;
+pub(crate) type ShortcutResolver = Rc<dyn Fn(u16, KeyModifiers, bool) -> Shortcut>;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Page {
@@ -198,7 +198,7 @@ struct Inbox {
     keyboard_frames: KeyboardFrames,
     input_focus: Cell<InputFocus>,
     shortcut_leader_until: Cell<u64>,
-    modal_shortcuts: RefCell<Vec<(u16, bool)>>,
+    modal_shortcuts: RefCell<Vec<PrintableShortcut>>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -219,7 +219,7 @@ impl Inbox {
         &self,
         vk: u16,
         repeated: bool,
-        modifiers: impl FnOnce() -> Modifiers,
+        modifiers: impl FnOnce() -> KeyModifiers,
     ) -> Shortcut {
         let resolver = self.shortcuts.borrow().clone();
         resolver.map_or(Shortcut::Pass, |resolve| resolve(vk, modifiers(), repeated))
@@ -512,7 +512,7 @@ impl WebView {
         self.inbox.input_focus.get().native
     }
 
-    pub(crate) fn set_modal_shortcuts(&self, keys: &[(u16, bool)]) {
+    pub(crate) fn set_modal_shortcuts(&self, keys: &[PrintableShortcut]) {
         if self.inbox.modal_shortcuts.borrow().as_slice() == keys {
             return;
         }
