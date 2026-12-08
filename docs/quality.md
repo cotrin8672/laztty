@@ -39,7 +39,8 @@ gh workflow run windows.yml --ref dev -f suite=runtime
 ```
 
 - [Rust quality](../.github/workflows/quality.yml) は mutation の対象・結果、Rust のカバレッジ、Windows 依存グラフの advisory・ライセンス・取得元、Rust 側コールバックの Miri 検査を扱う。カバレッジで到達していない場所を調べ、到達済みの条件で誤答を見逃す場合は変異と期待値を調べる。
-- 対象を変更する PR は関係する短い変異検査を実行する。手動・週次の mutation は関数ごとの全候補を調べる。ローカルでは `uv run tools/check_quality_mutants.py scroll --mode sample` または Windows の `geometry` を使える（`cargo-mutants 27.1.0` が必要）。`--in-place` は CI の使い捨てチェックアウト用。サンプルで狙った変異が生き残ったら失敗、広域探索で見つけた生き残りは差分とログを確認する。
+- 端数スクロールを変更する PR は Ubuntu でサンプル変異を1件検査する。Windows の通常の PR では workspace テストで WebView のクリップ、クリック、ホイールを確認する。ホストの変異サンプルは品質 workflow や変異スクリプトを変更したときに実行する。
+- 手動・週次の mutation は関数ごとの全候補を調べる。ローカルでは `uv run tools/check_quality_mutants.py scroll --mode sample` または Windows の `geometry` を使える。`cargo-mutants 27.1.0` が必要で、`--in-place` は CI の使い捨てチェックアウトで使う。サンプルでは指定の変異をすべて検出する。全候補を調べる実行で生き残りが出たら差分とログを確認する。
 - [Runtime quality](../.github/workflows/runtime-quality.yml) は Loom、固定 corpus と時間・回数を制限した fuzz 探索、固定版 Ghostty の C ヘッダーとの ABI 照合、Rust 側を計装した ASan を扱う。ネイティブ版の実呼び出し・描画・ConPTY に関わる変更には Windows 検証も実行する。Miri が通った範囲は、そのテストで実行された Rust コードに限る。
 - GitHub の `schedule` は workflow 定義が既定ブランチの `main` に入った時点で有効になる。調べた対象は実行の SHA と成果物で確認する。
 

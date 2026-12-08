@@ -14,10 +14,6 @@ on:
       - '**/Cargo.toml'
       - deny.toml
       - crates/terminal-core/src/fractional_scroll.rs
-      - crates/laztty/src/host/pointer.rs
-      - crates/laztty/src/host/webview.rs
-      - crates/laztty/src/host/wheel.rs
-      - crates/terminal-render/src/geometry.rs
       - tools/check_quality_mutants.py
   schedule:
     - cron: '17 2 * * 2'
@@ -87,7 +83,7 @@ jobs:
             if grep -Eq "${mutants}|^crates/terminal-core/src/fractional_scroll\.rs$" <<< "$paths"; then
               echo 'pr_mutation=true' >> "$GITHUB_OUTPUT"
             fi
-            if grep -Eq "${mutants}|^crates/laztty/src/host/(pointer|webview|wheel)\.rs$|^crates/terminal-render/src/geometry\.rs$" <<< "$paths"; then
+            if grep -Eq "$mutants" <<< "$paths"; then
               echo 'pr_geometry=true' >> "$GITHUB_OUTPUT"
             fi
             if grep -Eq "${config}|^deny\.toml$|(^|/)Cargo\.(lock|toml)$" <<< "$paths"; then

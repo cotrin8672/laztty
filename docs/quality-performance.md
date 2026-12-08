@@ -53,7 +53,17 @@ GitHub Actions の run 作成から必須 `check` の完了までを計測した
 
 ## GitHub-hosted Ubuntu と WSL
 
-GitHub-hosted Ubuntu 26.04 の run では、`435cca0` と Rust 1.100.1 を使用した。端末コアの単体テスト 151 件が成功し、空の出力先から `--no-run` が 19.695 秒、変更なしでは 0.129 秒、実行完了までの 3 試行は 1.373 / 1.312 / 1.353 秒だった。初回には依存取得と Ghostty 1.0.2 の事前ビルド済みライブラリの準備を含む。Windows はソースからビルドしたライブラリの既存キャッシュを使い、単体テスト全体では Windows 固有のテストも実行した。 [Ubuntu のログ](https://github.com/cotrin8672/laztty/actions/runs/48014424224/job/147299941246)
+コミット `00d78cc`、Rust 1.100.1、Proptest の seed 37、8 テストスレッドで、両環境とも `search::regression` の 5 件が成功した。`Cargo.lock` の LF 正規化後の SHA-256 は両環境で `a7213c4b025da05286d5ae633c8fd090e20a72ecb78080e4adb0ba57d3b57d3e` だった。 [Ubuntu の比較ログ](https://github.com/cotrin8672/laztty/actions/runs/48015715809/job/147304181691)
+
+| 実行環境 | 初回ビルド（秒） | 変更なしの `--no-run`（秒） | ウォーム実時間の 3 試行（秒） | 実時間の中央値（秒） | テスト実行の中央値（秒） |
+| --- | ---: | ---: | --- | ---: | ---: |
+| ローカル Windows、Cargo | 8.974 | 0.745 | 1.826 / 1.690 / 1.649 | 1.690 | 1.13 |
+| ローカル Windows、nextest 0.9.152 | — | — | 2.542 / 3.083 / 2.482 | 2.542 | 1.077 |
+| GitHub-hosted Ubuntu 26.04、Cargo | 19.811 | 0.127 | 1.272 / 1.278 / 1.276 | 1.276 | 1.15 |
+
+Windows の初回は既存の Rust と Ghostty のキャッシュを使った再ビルド。Ubuntu の初回は空の出力先から実行し、依存取得と Ghostty 1.0.2 の事前ビルド済みライブラリの準備を含んだ。機材と初回のキャッシュ条件が異なる。ウォーム状態ではテスト実行がどちらも約 1.1 秒で、コマンド全体は Ubuntu 側で 0.414 秒速かった。この 5 件の確認ではローカル Windows でも Cargo の完了を約 1.7 秒で得られた。
+
+前の Ubuntu run では `435cca0` の端末コアの単体テスト 151 件が成功し、初回の `--no-run` は 19.695 秒、変更なしでは 0.129 秒、ウォーム状態の実時間は 1.373 / 1.312 / 1.353 秒だった。Windows の端末コア単体テスト全体には Windows 固有の 1 件も含まれる。 [Ubuntu の全件ログ](https://github.com/cotrin8672/laztty/actions/runs/48014424224/job/147299941246)
 
 ローカル環境では `wsl.exe --list --verbose` がディストリビューションなしを返した。`podman machine list` と `podman system connection list` も空で、この環境での WSL とコンテナの時間は未計測。WSL の比較ではソースと出力先を Linux 側のファイルシステムに置き、Windows と同じコミット、`Cargo.lock`、Rust・Ghostty の版、テスト範囲、並列数を使う。 [WSL のファイルシステム](https://learn.microsoft.com/en-us/windows/wsl/filesystems)
 
