@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the scroll and Windows geometry mutation checks used by CI."""
+"""Run the targeted mutation checks used by CI."""
 
 import argparse
 import json
@@ -11,6 +11,10 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST_FILTERS = ("host::pointer::tests", "host::wheel::tests", "host::webview::tests")
+CORE_FILTERS = {
+    "scroll": ("fractional_scroll::tests",),
+    "apc": ("ghostty::native::tests::checked_apc",),
+}
 SCOPES = {
     "scroll": (
         ("laztty-core", "crates/terminal-core/src/fractional_scroll.rs", ("scroll_position",),
@@ -21,6 +25,10 @@ SCOPES = {
          r"replace \|\| with && in placement|replace && with \|\| in pointer_in_viewport"),
         ("laztty-render", "crates/terminal-render/src/geometry.rs", ("clip_grid",),
          r"replace && with \|\| in .*\bclip_grid\b"),
+    ),
+    "apc": (
+        ("laztty-core", "crates/terminal-core/src/ghostty/native.rs", ("checked",),
+         r"delete ! in .*::checked|replace && with \|\| in .*::checked"),
     ),
 }
 
@@ -108,15 +116,15 @@ def main():
     args = parser.parse_args()
 
     geometry = args.scope == "geometry"
+    filters = HOST_FILTERS if geometry else CORE_FILTERS[args.scope]
     if geometry:
         # cargo-mutants 27.1.0 uses the mutated package for its baseline even
         # with --test-package (#662). Build the exact test binary here first.
         baseline = ["cargo", "test", "--locked", "-p", "laztty", "--bin", "laztty"]
-        require_tests(baseline, HOST_FILTERS)
-        subprocess.run([*baseline, "--", *HOST_FILTERS], cwd=ROOT, check=True)
+        require_tests(baseline, filters)
+        subprocess.run([*baseline, "--", *filters], cwd=ROOT, check=True)
     else:
-        require_tests(["cargo", "test", "--locked", "-p", "laztty-core", "--lib"],
-                      ("fractional_scroll::tests",))
+        require_tests(["cargo", "test", "--locked", "-p", "laztty-core", "--lib"], filters)
 
     incomplete = []
     for package, source, functions, sample in SCOPES[args.scope]:
@@ -132,9 +140,10 @@ def main():
         # Limit both Cargo's no-run build and its test invocation to the same binary.
         if geometry:
             command.extend(["--cargo-arg=--bin=laztty", "--baseline", "skip",
-                            "--test-package", "laztty", "--", "--", *HOST_FILTERS])
+                            "--test-package", "laztty"])
         else:
-            command.extend(["--cargo-arg=--lib", "--", "--", "fractional_scroll::tests"])
+            command.append("--cargo-arg=--lib")
+        command.extend(["--", "--", *filters])
 
         start = time.monotonic()
         result = subprocess.run(command, cwd=ROOT, check=False)

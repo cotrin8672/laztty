@@ -49,3 +49,39 @@ unsafe extern "C" fn append(context: *mut c_void, data: *const u8, len: usize) -
     bytes.extend_from_slice(unsafe { slice::from_raw_parts(data, len) });
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn miri_writer_appends_through_byte_limit() {
+        // SAFETY: Each nonempty chunk lives through its callback, and the
+        // writer is used only while collect_bytes owns the output buffer.
+        let output = unsafe {
+            collect_bytes(1, 6, |writer| {
+                let append = writer.write.unwrap();
+                for bytes in [b"a".as_slice(), b"\0bc", b"\xffd"] {
+                    assert!(append(writer.userdata, bytes.as_ptr(), bytes.len()));
+                }
+                vt::Result::SUCCESS
+            })
+        };
+        assert_eq!(output.as_deref(), Some(b"a\0bc\xffd".as_slice()));
+    }
+
+    #[test]
+    fn miri_writer_rejects_overflow_and_discards_partial_output() {
+        // SAFETY: Both byte buffers remain live through the synchronous calls.
+        // The producer stops and reports failure after the rejected chunk.
+        let output = unsafe {
+            collect_bytes(0, 3, |writer| {
+                let append = writer.write.unwrap();
+                assert!(append(writer.userdata, b"ab".as_ptr(), 2));
+                assert!(!append(writer.userdata, b"cd".as_ptr(), 2));
+                vt::Result::OUT_OF_SPACE
+            })
+        };
+        assert!(output.is_none());
+    }
+}

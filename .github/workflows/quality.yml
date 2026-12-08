@@ -38,6 +38,7 @@ jobs:
       sha: ${{ steps.commit.outputs.sha }}
       check: ${{ steps.commit.outputs.check }}
       quality_changed: ${{ steps.commit.outputs.quality_changed }}
+      miri_changed: ${{ steps.commit.outputs.miri_changed }}
       dependencies_changed: ${{ steps.commit.outputs.dependencies_changed }}
       core_coverage_changed: ${{ steps.commit.outputs.core_coverage_changed }}
       workspace_coverage_changed: ${{ steps.commit.outputs.workspace_coverage_changed }}
@@ -84,6 +85,9 @@ jobs:
           if grep -Eq '^\.github/workflows/quality\.yml$|^deny\.toml$|(^|/)Cargo\.(lock|toml)$' <<< "$paths"; then
             echo 'dependencies_changed=true' >> "$GITHUB_OUTPUT"
           fi
+          if grep -Eq '^crates/terminal-core/(src/.*\.rs|build\.rs|Cargo\.toml)$|^Cargo\.(toml|lock)$|^\.github/workflows/(quality|windows)\.yml$|^\.cargo/config(\.toml)?$|^rust-toolchain(\.toml)?$' <<< "$paths"; then
+            echo 'miri_changed=true' >> "$GITHUB_OUTPUT"
+          fi
           coverage_paths=$(sed -E '/\.(md|rst|adoc)$/d' <<< "$paths")
           shared='(^|/)Cargo\.(lock|toml)$|^(\.cargo/config(\.toml)?|rust-toolchain(\.toml)?|\.github/workflows/(quality|windows)\.yml|tools/check_line_coverage\.py)$|^tests/fixtures/'
           if grep -Eq "${shared}|^crates/(terminal-core|session)/((src|tests)/|.*\.rs$)|^tools/check_vt_reference\.py$" <<< "$coverage_paths"; then
@@ -94,7 +98,7 @@ jobs:
           fi
 
   mutation:
-    name: Fractional scroll mutations
+    name: Scroll and APC mutations
     if: needs.source.outputs.check == 'all' || needs.source.outputs.check == 'mutation'
     needs: source
     runs-on: ubuntu-latest
@@ -123,11 +127,17 @@ jobs:
         run: |
           export CARGO_INCREMENTAL=1
           python tools/check_quality_mutants.py scroll --in-place
+      - name: Mutate APC input progress checks
+        env:
+          CARGO_INCREMENTAL: '1'
+        run: python tools/check_quality_mutants.py apc --in-place
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: fractional-scroll-mutations-${{ needs.source.outputs.sha }}
-          path: target/quality/scroll-mutation/
+          name: core-mutations-${{ needs.source.outputs.sha }}
+          path: |
+            target/quality/scroll-mutation/
+            target/quality/apc-mutation/
           if-no-files-found: warn
           retention-days: 14
 
@@ -304,10 +314,10 @@ jobs:
           retention-days: 14
 
   miri:
-    name: Miri APC callback
+    name: Miri Ghostty callbacks
     if: |
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
-       (github.event_name == 'push' && needs.source.outputs.quality_changed == 'true')) &&
+       needs.source.outputs.miri_changed == 'true') &&
       (needs.source.outputs.check == 'all' || needs.source.outputs.check == 'miri')
     needs: source
     runs-on: ubuntu-latest
@@ -320,15 +330,17 @@ jobs:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - run: rustup toolchain install "$MIRI_TOOLCHAIN" --profile minimal --component miri --component rust-src
-      - name: Interpret the Rust APC callback using its in-process test
+      - name: Interpret the APC, writer, and clipboard callback tests
         run: |
-          callback=ghostty::native::tests::invalid_or_null_callback_content_cannot_record_a_command
-          command=(cargo +"$MIRI_TOOLCHAIN" miri test --locked -p laztty-core --lib "$callback")
-          "${command[@]}" -- --exact --list > "$RUNNER_TEMP/miri-tests.txt"
-          grep -Fx "$callback: test" "$RUNNER_TEMP/miri-tests.txt"
-          "${command[@]}" -- --exact \
-            2>&1 | tee "$RUNNER_TEMP/miri.log"
-          grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/miri.log"
+          command=(cargo +"$MIRI_TOOLCHAIN" miri test --locked -p laztty-core --lib '::miri_')
+          "${command[@]}" -- --list > "$RUNNER_TEMP/miri-tests.txt"
+          for scope in '::miri_apc_' '::miri_writer_' '::miri_kitty_clipboard_read_' \
+                       '::miri_kitty_clipboard_write_' '::miri_legacy_clipboard_write_'; do
+            grep -F "$scope" "$RUNNER_TEMP/miri-tests.txt" | grep ': test$'
+          done
+          count=$(grep -c ': test$' "$RUNNER_TEMP/miri-tests.txt")
+          "${command[@]}" 2>&1 | tee "$RUNNER_TEMP/miri.log"
+          grep -F "test result: ok. $count passed; 0 failed; 0 ignored;" "$RUNNER_TEMP/miri.log"
 
   timings:
     name: Ubuntu history regression timings

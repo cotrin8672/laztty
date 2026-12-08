@@ -8,6 +8,9 @@ use anyhow::{Result, ensure};
 use ghostty_vt_rs_sys as vt;
 use std::{ffi::c_void, ptr, slice, str, sync::Arc};
 
+#[cfg(test)]
+mod tests;
+
 const _: vt::TerminalClipboardWriteFn = Some(clipboard_write);
 const _: vt::TerminalClipboardWriteFn = Some(kitty_write);
 const _: vt::TerminalClipboardReadFn = Some(kitty_read);
