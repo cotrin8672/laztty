@@ -2,6 +2,7 @@
 mod keyboard;
 mod pointer;
 mod scene;
+mod wheel;
 
 use crate::host::{
     motion::{SplitTransition, client_animations_enabled},
@@ -59,6 +60,7 @@ pub(crate) struct AttachedWindow {
     last_resize: Option<Geometry>,
     displayed_layout: Option<u64>,
     retrying_present: bool,
+    wheel: wheel::Wheel,
     zoom: i32,
 }
 
@@ -108,6 +110,7 @@ impl AttachedWindow {
             last_resize: None,
             displayed_layout: None,
             retrying_present: false,
+            wheel: wheel::Wheel::default(),
             zoom: 0,
         };
         state.resize()?;
@@ -119,6 +122,7 @@ impl AttachedWindow {
             GuiEvent::Message(WM_SETTINGCHANGE, _, _) => {
                 self.animations_enabled = client_animations_enabled();
                 if !self.animations_enabled {
+                    self.settle_wheel();
                     self.split_transition = None;
                     self.renderer.reset_cursor_animation();
                 }
@@ -177,6 +181,7 @@ impl AttachedWindow {
             return Ok(false);
         }
         let next = Scene::decode(snapshot)?;
+        self.wheel_scene_changed(&next);
         self.update_split(&next);
         let former = self.active_pane();
         if let Some(previous) = &self.scene {
@@ -221,6 +226,7 @@ impl AttachedWindow {
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
                 if !focused {
+                    self.cancel_wheel();
                     self.renderer.reset_cursor_animation();
                     self.flush_keyboard(true)?;
                     self.release_keys();
@@ -252,6 +258,7 @@ impl AttachedWindow {
     fn resize(&mut self) -> Result<()> {
         let (w, h) = self.window.inner_size().into();
         if w == 0 || h == 0 || self.window.is_minimized() == Some(true) {
+            self.cancel_wheel();
             self.split_transition = None;
             self.presented_split = None;
             self.renderer.reset_cursor_animation();
@@ -273,6 +280,7 @@ impl AttachedWindow {
         );
         let desired = Geometry { grid, cell_px };
         if self.last_resize != Some(desired) || self.displayed_layout.is_none() {
+            self.cancel_wheel();
             self.split_transition = None;
             self.presented_split = None;
             self.renderer.reset_cursor_animation();
@@ -299,6 +307,19 @@ impl AttachedWindow {
     }
 
     fn input_at(&mut self, pane: u64, input: Input) {
+        if matches!(
+            input,
+            Input::Text(_)
+                | Input::CommitCharacters(_)
+                | Input::ImeCommit(_)
+                | Input::Paste(_)
+                | Input::Key(..)
+                | Input::Scroll(_)
+                | Input::ScrollByPrompt(_)
+        ) || matches!(&input, Input::Physical { event, .. } if event.action != laztty_core::KeyAction::Release)
+        {
+            self.cancel_wheel();
+        }
         self.send(Command::Input { pane, input });
     }
 
@@ -347,6 +368,7 @@ impl AttachedWindow {
             self.refresh_title();
         }
         let cursor_due = self.renderer.cursor_animation_due(now);
+        let wheel_deadline = self.wheel_timer(now);
         let split_due = self
             .split_transition
             .as_mut()
@@ -357,6 +379,7 @@ impl AttachedWindow {
         [
             self.blink.next_deadline(),
             self.renderer.cursor_animation_deadline(),
+            wheel_deadline,
             self.split_transition
                 .as_ref()
                 .and_then(|motion| motion.deadline),

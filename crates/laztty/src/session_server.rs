@@ -8,7 +8,7 @@ mod view;
 
 use crate::{
     session_pipe,
-    session_wire::{self as wire, Launch, Reply, Request},
+    session_wire::{self as wire, Launch, Reply, Request, WheelScroll},
 };
 use anyhow::{Context, Result, bail, ensure};
 use output_wake::{OutputWake, SessionKey, Wake};
@@ -147,6 +147,14 @@ impl Server {
                 .as_ref()
                 .context("attach to a session before polling")?
                 .poll(after),
+            Request::Scroll {
+                after,
+                layout,
+                scroll,
+            } => attachment
+                .as_ref()
+                .context("attach to a session before scrolling")?
+                .scroll(after, layout, scroll),
             Request::Command { layout, command } => {
                 let attachment = attachment
                     .as_ref()
@@ -242,7 +250,11 @@ struct Attachment {
 
 impl Attachment {
     fn poll(&self, after: Option<u64>) -> Result<Reply> {
-        self.session.poll(self.id, after)
+        self.session.poll(self.id, after, None)
+    }
+
+    fn scroll(&self, after: Option<u64>, layout: u64, scroll: WheelScroll) -> Result<Reply> {
+        self.session.poll(self.id, after, Some((layout, scroll)))
     }
 }
 

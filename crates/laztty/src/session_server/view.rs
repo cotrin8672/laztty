@@ -1,4 +1,5 @@
 use super::{input::InputState, launch::Geometry};
+use crate::session_wire::ScrollAck;
 use laztty_session::{Multiplexer, PaneId, TabId};
 use std::{collections::BTreeMap, time::Instant};
 
@@ -22,6 +23,7 @@ pub(super) struct View {
     pub preferred: Geometry,
     pub input: InputState,
     pub image_deadline: Option<Instant>,
+    pub scroll_ack: Option<ScrollAck>,
     chosen: BTreeMap<TabId, PaneId>,
 }
 
@@ -32,6 +34,7 @@ impl View {
             preferred,
             input: InputState::default(),
             image_deadline: None,
+            scroll_ack: None,
             chosen: BTreeMap::from([(location.tab, location.pane)]),
         }
     }

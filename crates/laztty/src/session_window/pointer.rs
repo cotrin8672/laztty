@@ -1,14 +1,16 @@
-use super::AttachedWindow;
+use super::{AttachedWindow, scene::Pane};
 use crate::{
     host::pointer::{
-        WheelMode, client_point, footer_column, mouse_pixels, terminal_button, wheel_event,
-        wheel_key, wheel_mode, wheel_rows, wheel_ticks,
+        WheelMode, client_point, footer_column, mouse_pixels, shifted_row, terminal_button,
+        wheel_event, wheel_key, wheel_mode, wheel_rows, wheel_ticks,
     },
     host::split_motion::PanePixels,
     session_wire::{Command, Input},
+    wheel_curve::is_notched,
 };
 use anyhow::Result;
 use laztty_core::{Modes, Modifiers, MouseButton, MouseEvent, MousePixels};
+use std::collections::HashMap;
 use windows_sys::Win32::Foundation::POINT;
 use winit::{
     dpi::PhysicalPosition,
@@ -20,6 +22,13 @@ pub(super) struct Pointer {
     position: Option<POINT>,
     press: Option<(MouseButton, Hit)>,
     wheel: Option<(u64, WheelMode, f64)>,
+    presented_history: HashMap<u64, HistoryViewport>,
+}
+
+struct HistoryViewport {
+    scroll_offset: u32,
+    screen_revision: u64,
+    displacement: u32,
 }
 
 impl Pointer {
@@ -29,6 +38,35 @@ impl Pointer {
         // duplicate, and the former pane may already have closed.
         self.press = None;
         self.wheel = None;
+    }
+
+    pub(super) fn present_history(&mut self, panes: &[Pane], scroll_offsets: &HashMap<u64, u32>) {
+        self.presented_history.clear();
+        self.presented_history
+            .extend(panes.iter().filter_map(|pane| {
+                let id = pane.placement.id;
+                let viewport = HistoryViewport {
+                    scroll_offset: pane.frame.scroll_offset.try_into().ok()?,
+                    screen_revision: pane.screen_revision?,
+                    displacement: scroll_offsets.get(&id).copied().unwrap_or(0),
+                };
+                Some((id, viewport))
+            }));
+    }
+
+    fn copy_output_command(&self, hit: Hit) -> Option<Command> {
+        let viewport = self.presented_history.get(&hit.pane)?;
+        Some(Command::CopyOutput {
+            pane: hit.pane,
+            col: hit.col,
+            row: shifted_row(
+                i64::from(hit.pixels.y),
+                hit.pixels.cell_height,
+                viewport.displacement,
+            ),
+            scroll_offset: viewport.scroll_offset,
+            screen_revision: viewport.screen_revision,
+        })
     }
 }
 
@@ -63,6 +101,7 @@ impl AttachedWindow {
     }
 
     pub(super) fn release_pointer(&mut self) {
+        self.cancel_wheel();
         if let Some((button, last)) = self.pointer.press.take() {
             self.report_mouse(last, MouseEvent::Release(button), Modifiers::default());
         }
@@ -82,6 +121,7 @@ impl AttachedWindow {
             }
             return;
         }
+        self.cancel_wheel();
         if button == MouseButton::Left
             && let Some(tab) = self.tab_at_pointer()
         {
@@ -107,11 +147,9 @@ impl AttachedWindow {
             && !mods.shift
             && !hit.modes.mouse_reporting
         {
-            self.send(Command::CopyOutput {
-                pane: hit.pane,
-                col: hit.col,
-                row: hit.row,
-            });
+            if let Some(command) = self.pointer.copy_output_command(hit) {
+                self.send(command);
+            }
             return;
         }
         if mods.shift
@@ -136,6 +174,12 @@ impl AttachedWindow {
         let mods = self.keys.mods;
         let mode = wheel_mode(hit.modes, mods, false);
         let rows = wheel_rows(delta, hit.pixels.cell_height, mode == WheelMode::History);
+        if mode == WheelMode::History && !hit.modes.alternate_screen {
+            self.pointer.wheel = None;
+            self.scroll_history(hit.pane, rows, is_notched(delta));
+            return Ok(());
+        }
+        self.cancel_wheel();
         let mut remainder = self
             .pointer
             .wheel
@@ -255,6 +299,54 @@ impl AttachedWindow {
             footer_column(point, client, self.renderer.cell_size())
         } else {
             None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session_wire;
+
+    #[test]
+    fn history_copy_uses_the_presented_phase_and_can_address_the_preceding_row() {
+        let pointer = Pointer {
+            presented_history: HashMap::from([
+                (
+                    1,
+                    HistoryViewport {
+                        scroll_offset: 12,
+                        screen_revision: 41,
+                        displacement: 7,
+                    },
+                ),
+                (
+                    2,
+                    HistoryViewport {
+                        scroll_offset: 0,
+                        screen_revision: 42,
+                        displacement: 0,
+                    },
+                ),
+            ]),
+            ..Pointer::default()
+        };
+        for (pane, y, expected) in [(1, 6, -1), (1, 7, 0), (1, 26, 0), (1, 27, 1), (2, 6, 0)] {
+            let hit = Hit {
+                pane,
+                col: 0,
+                row: (y / 20) as u16,
+                pixels: mouse_pixels((0, y), (10, 20)),
+                modes: Modes::default(),
+            };
+            let mut wire = Vec::new();
+            session_wire::write(&mut wire, &pointer.copy_output_command(hit).unwrap()).unwrap();
+            let (offset, revision) = if pane == 1 { (12, 41) } else { (0, 42) };
+            assert!(matches!(
+                session_wire::read::<Command>(&mut wire.as_slice()).unwrap(),
+                Command::CopyOutput { row, scroll_offset, screen_revision, .. }
+                    if (row, scroll_offset, screen_revision) == (expected, offset, revision)
+            ));
         }
     }
 }

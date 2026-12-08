@@ -2,17 +2,18 @@ use super::AttachedWindow;
 use crate::{
     host::compose::{PaintCursor, Viewport, color_frame_selection, compose_viewport},
     session_frame::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES},
-    session_wire::Snapshot,
+    session_wire::{ScrollAck, Snapshot},
     status_line::TabLabel,
 };
 use anyhow::{Result, ensure};
 use laztty_core::Frame;
 use laztty_session::{PanePlacement, PaneRect};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(super) struct Scene {
     pub revision: u64,
     pub layout_revision: u64,
+    pub scroll_ack: Option<ScrollAck>,
     pub grid: (u16, u16),
     pub active: u64,
     pub tab: usize,
@@ -24,6 +25,8 @@ pub(super) struct Scene {
 pub(super) struct Pane {
     pub placement: PanePlacement,
     pub frame: Frame,
+    pub history_rows: u32,
+    pub screen_revision: Option<u64>,
 }
 
 impl Scene {
@@ -37,6 +40,7 @@ impl Scene {
             tabs,
             panes,
             labels,
+            scroll_ack,
         } = snapshot;
         ensure!(
             grid.0 >= 2
@@ -92,6 +96,8 @@ impl Scene {
                         rect: PaneRect { x, y, w, h },
                     },
                     frame: pane.frame.into_frame()?,
+                    history_rows: pane.history_rows,
+                    screen_revision: pane.screen_revision,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -102,6 +108,7 @@ impl Scene {
         Ok(Self {
             revision,
             layout_revision,
+            scroll_ack,
             grid,
             active,
             tab,
@@ -176,6 +183,7 @@ impl AttachedWindow {
 
     pub(super) fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
+            self.cancel_wheel();
             self.blink.stop();
             self.renderer.reset_cursor_animation();
             self.split_transition = None;
@@ -227,6 +235,7 @@ impl AttachedWindow {
                 (placement, frame)
             })
             .collect();
+        let mut scroll_offsets = HashMap::new();
         let composite = compose_viewport(
             &self.renderer,
             Viewport {
@@ -238,7 +247,11 @@ impl AttachedWindow {
             panes,
             split.as_ref(),
             |_| true,
-            |_, _, _| {},
+            |pane, _, pixels| {
+                if pixels != 0 {
+                    scroll_offsets.insert(pane, pixels);
+                }
+            },
         );
         if let Some(status) = self.renderer.status_cells() {
             self.status.update_snapshot(
@@ -271,8 +284,11 @@ impl AttachedWindow {
             presented,
         );
         if presented {
+            let scroll_ack = scene.scroll_ack;
             self.displayed_layout = Some(scene.layout_revision);
+            self.pointer.present_history(&scene.panes, &scroll_offsets);
             self.retrying_present = false;
+            self.wheel_presented(scroll_ack, std::time::Instant::now());
         } else if !self.retrying_present {
             self.retrying_present = true;
             self.window.request_redraw();

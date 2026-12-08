@@ -114,6 +114,43 @@ fn preceding_row_can_anchor_selection_only_while_drawn() {
 }
 
 #[test]
+fn command_output_uses_the_displayed_row_after_the_viewport_scrolls() {
+    let output = ["one", "two", "three", "four"]
+        .map(|name| {
+            format!("\x1b]133;A\x07> \x1b]133;B\x07run\r\n\x1b]133;C\x07{name}\r\n\x1b]133;D;0\x07")
+        })
+        .concat();
+    let mut screen = screen(20, 2, &output);
+    screen.ghostty.scroll(Scroll::Delta(1));
+    screen.scroll_fraction = 0.5;
+    let shown_offset = screen.ghostty.scroll_offset() as u32;
+    let shown_revision = screen.revision;
+    let shown_row = screen.pointer_row(-1).unwrap();
+    assert_eq!(
+        screen.ghostty.command_output(0, shown_row).as_deref(),
+        Some("three")
+    );
+
+    screen.ghostty.scroll(Scroll::Delta(1));
+    screen.scroll_fraction = 0.0;
+    assert_ne!(screen.ghostty.scroll_offset(), shown_offset as usize);
+    assert!(screen.pointer_row(-1).is_none());
+    assert_eq!(
+        screen
+            .command_output_from_frame(0, -1, shown_offset, shown_revision)
+            .as_deref(),
+        Some("three")
+    );
+
+    screen.write_output(b"new output");
+    assert!(
+        screen
+            .command_output_from_frame(0, -1, shown_offset, shown_revision)
+            .is_none()
+    );
+}
+
+#[test]
 fn pending_synchronized_output_does_not_change_mouse_selection() {
     let mut screen = screen(8, 3, "old");
     screen.write_output(b"\x1b[?2026h\rnew");

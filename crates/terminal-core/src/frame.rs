@@ -1,7 +1,46 @@
-use super::Screen;
+use super::{Screen, TerminalSession};
 use serde::{Deserialize, Serialize};
 use std::ops::{Mul, RangeInclusive};
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::{Arc, MutexGuard},
+    time::Instant,
+};
+
+impl TerminalSession {
+    pub fn snapshot(&self) -> Frame {
+        self.frame_with_overscan(false)
+    }
+
+    pub fn frame_with_overscan(&self, include_preceding: bool) -> Frame {
+        self.display_screen().frame_for_display(include_preceding)
+    }
+
+    /// Read the display and its history state under the same lock.
+    pub fn frame_with_history(&self, include_preceding: bool) -> (Frame, FrameHistory) {
+        let mut screen = self.display_screen();
+        let frame = screen.frame_for_display(include_preceding);
+        let history = FrameHistory {
+            rows: screen.ghostty.history_rows(),
+            screen_revision: screen
+                .ghostty
+                .hold_deadline()
+                .is_none()
+                .then_some(screen.revision),
+        };
+        (frame, history)
+    }
+
+    fn display_screen(&self) -> MutexGuard<'_, Screen> {
+        self.acknowledge_redraw();
+        self.shared.screen.lock().unwrap()
+    }
+}
+
+pub struct FrameHistory {
+    pub rows: u32,
+    /// Held output can show older cells and has no live copy coordinate.
+    pub screen_revision: Option<u64>,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Rgb {
