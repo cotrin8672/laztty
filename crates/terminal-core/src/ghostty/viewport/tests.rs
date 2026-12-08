@@ -112,7 +112,7 @@ fn attachments_keep_their_rendered_and_copy_positions_across_output_and_reflow()
 
 #[test]
 fn attached_history_resumes_after_alternate_screen_and_freezes_during_synchronized_output() {
-    let (terminal, _) = terminal(12, 2);
+    let (terminal, input) = terminal(12, 2);
     output(&terminal, b"A\r\nB\r\nC\r\nD\r\nE");
     assert!(terminal.scroll_attachment_for_frame(HISTORY, 1.25, false));
     assert_eq!(
@@ -125,6 +125,11 @@ fn attached_history_resumes_after_alternate_screen_and_freezes_during_synchroniz
         "ALT"
     );
     assert!(!terminal.scroll_attachment_by_lines(HISTORY, 1));
+    let ((), followed) = terminal
+        .follow_attachment_after_input(HISTORY, || terminal.text("q"))
+        .unwrap();
+    assert!(!followed);
+    assert_eq!(input.try_recv().unwrap(), b"q");
     output(&terminal, b"\x1b[?1049l");
     assert_eq!(
         first_row(&terminal.frame_for_attachment(HISTORY, true).0),

@@ -68,9 +68,19 @@ impl TerminalSession {
         attachment: u64,
         input: impl FnOnce() -> Result<T>,
     ) -> Result<(T, bool)> {
+        let browsing_primary = {
+            let screen = self.shared.screen.lock().unwrap();
+            !screen.ghostty.alternate()
+                && screen
+                    .ghostty
+                    .attached_viewports
+                    .history
+                    .contains_key(&attachment)
+        };
         let before = self.shared.input_revision.load(Ordering::Acquire);
         let result = input()?;
-        let changed = self.shared.input_revision.load(Ordering::Acquire) != before
+        let changed = browsing_primary
+            && self.shared.input_revision.load(Ordering::Acquire) != before
             && self
                 .shared
                 .screen
