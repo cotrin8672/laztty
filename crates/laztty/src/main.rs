@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod cell_row;
+#[cfg(windows)]
 mod clipboard;
 #[cfg(windows)]
 mod config;

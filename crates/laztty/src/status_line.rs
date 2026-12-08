@@ -1,3 +1,4 @@
+use crate::cell_row::{Row, blank};
 use laztty_core::{Cell, Frame, Rgb, TerminalSession};
 use serde::{Deserialize, Deserializer, de};
 use std::{num::NonZeroU16, path::Path};
@@ -211,57 +212,12 @@ fn shorten(s: &str, limit: usize) -> String {
     result
 }
 
-struct Row {
-    cells: Vec<Cell>,
-    pos: usize,
-}
-
-impl Row {
-    fn push(&mut self, text: &str, fg: Rgb, bg: Rgb, bold: bool) {
-        for glyph in text.graphemes(true) {
-            let width = glyph.width().clamp(1, 2);
-            if !self.glyph(glyph, width, fg, bg, bold) {
-                break;
-            }
-        }
-    }
-
-    fn glyph(&mut self, glyph: &str, width: usize, fg: Rgb, bg: Rgb, bold: bool) -> bool {
-        if self.pos + width > self.cells.len() {
-            return false;
-        }
-        let cell = &mut self.cells[self.pos];
-        cell.text = glyph.to_string();
-        cell.fg = fg;
-        cell.bg = bg;
-        cell.bold = bold;
-        cell.wide = width == 2;
-        if width == 2 {
-            self.cells[self.pos + 1].wide_spacer = true;
-            self.cells[self.pos + 1].bg = bg;
-        }
-        self.pos += width;
-        true
-    }
-}
-
 impl Labels {
     fn cells(&self, options: StatusLineOptions) -> (Vec<Cell>, Vec<(std::ops::Range<u16>, usize)>) {
         let base = options.background;
         let surface = options.surface;
         let accent = options.accent;
-        let blank = Cell {
-            text: String::new(),
-            fg: accent,
-            bg: base,
-            default_background: false,
-            bold: false,
-            italic: false,
-            underline: None,
-            strikeout: false,
-            wide: false,
-            wide_spacer: false,
-        };
+        let blank = blank(accent, base, false);
         let cols = usize::from(self.cols);
         if cols == 0 {
             return (Vec::new(), Vec::new());
