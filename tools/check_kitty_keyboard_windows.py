@@ -4,6 +4,7 @@
 # ///
 """Check a laztty distribution's Kitty keyboard input on a private Windows desktop."""
 import argparse
+import os
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes as w
@@ -225,6 +226,7 @@ def read_capture(directory):
 
 
 def console_child(directory):
+    (directory / "pty-owner").write_text(str(os.getppid()), encoding="ascii")
     set_mode = signature(kernel, "SetConsoleMode", w.BOOL, w.HANDLE, w.DWORD)
     stdout = signature(kernel, "GetStdHandle", w.HANDLE, w.DWORD)(-11)
     stdin = kernel.GetStdHandle(-10)
@@ -374,6 +376,7 @@ def run_checks(directory, hwnd, alternate):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/windows-x64/daily/laztty.exe"))
+    parser.add_argument("--named", action="store_true", help="exercise a named session through its GUI")
     parser.add_argument("--console-child", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.console_child:
@@ -389,7 +392,8 @@ def main():
     for artifact in (binary, bundled, binary.parent / "OpenConsole.exe"):
         print(f"{artifact.name} SHA-256 {sha256(artifact.read_bytes()).hexdigest()}", flush=True)
     print(f"Windows build {sys.getwindowsversion().build}", flush=True)
-    command = [str(binary), "--no-config", "--", sys.executable, str(Path(__file__).resolve())]
+    session = ["session", "new", f"keyboard-{uuid4().hex}"] if args.named else []
+    command = [str(binary), *session, "--no-config", "--", sys._base_executable, str(Path(__file__).resolve())]
     with tempfile.TemporaryDirectory(prefix="laztty-keyboard-") as temp, private_desktop() as desktop:
         directory = Path(temp)
         command += ["--console-child", temp]
@@ -398,8 +402,16 @@ def main():
             try:
                 hwnd, thread = wait_until(lambda: find_window(handle, proc.dwProcessId), 12,
                                           "test window on the private desktop")
-                wait_until(lambda: loaded_conpty(proc.hProcess, bundled), 10,
-                           f"the test process to load {bundled}")
+                owner = directory / "pty-owner"
+                wait_until(lambda: owner.exists() and owner.stat().st_size, 10, "PTY child startup")
+                pid = int(owner.read_text(encoding="ascii"))
+                assert (pid != proc.dwProcessId) == args.named, (pid, proc.dwProcessId)
+                open_process = signature(kernel, "OpenProcess", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
+                process = checked(open_process(0x0410, False, pid), "Open PTY owner")
+                try:
+                    assert loaded_conpty(process, bundled), (pid, bundled)
+                finally:
+                    kernel.CloseHandle(process)
                 with attached_keyboard(thread):
                     verify(directory, hwnd)
             finally:

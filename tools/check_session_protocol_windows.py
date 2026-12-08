@@ -1,0 +1,600 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["psutil"]
+# ///
+"""Exercise the Windows session wire against a private bundled server and real ConPTY children."""
+
+from __future__ import annotations
+
+import _winapi as win
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+import ctypes as ct
+from ctypes import wintypes as wt
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import secrets
+import shutil
+import struct
+import subprocess
+import sys
+import threading
+import time
+from typing import Callable
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = Path(__file__).resolve()
+VERSION = 1
+HEADER = struct.Struct("<I")
+MAX_MESSAGE = 64 << 20
+TIMEOUT = 12.0
+POLL_INTERVAL = 0.025
+START_GRID = [80, 24]
+CELL_PX = [8, 16]
+SECURITY_IDENTIFICATION = 0x0001_0000
+SECURITY_SQOS_PRESENT = 0x0010_0000
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+PIPE_DISCONNECTS = {win.ERROR_BROKEN_PIPE, win.ERROR_NO_DATA, 233}
+
+
+def bind(dll, name, result, *args):
+    proc = getattr(dll, name)
+    proc.restype = result
+    proc.argtypes = args
+    return proc
+
+
+KERNEL = ct.WinDLL("kernel32", use_last_error=True)
+ADVAPI = ct.WinDLL("advapi32", use_last_error=True)
+
+open_token = bind(ADVAPI, "OpenProcessToken", wt.BOOL, wt.HANDLE, wt.DWORD, ct.POINTER(wt.HANDLE))
+token_info = bind(ADVAPI, "GetTokenInformation", wt.BOOL, wt.HANDLE, ct.c_int, ct.c_void_p,
+                  wt.DWORD, ct.POINTER(wt.DWORD))
+string_sid = bind(ADVAPI, "ConvertSidToStringSidW", wt.BOOL, ct.c_void_p, ct.POINTER(wt.LPWSTR))
+local_free = bind(KERNEL, "LocalFree", ct.c_void_p, ct.c_void_p)
+pipe_server_pid = bind(KERNEL, "GetNamedPipeServerProcessId", wt.BOOL, wt.HANDLE, ct.POINTER(wt.ULONG))
+
+
+class SidAndAttributes(ct.Structure):
+    _fields_ = [("sid", ct.c_void_p), ("attributes", wt.DWORD)]
+
+
+class TokenGroups(ct.Structure):
+    _fields_ = [("count", wt.DWORD), ("group", SidAndAttributes)]
+
+
+def checked(success):
+    if not success:
+        raise ct.WinError(ct.get_last_error())
+
+
+def read_sid(token, kind, logon_group=False):
+    length = wt.DWORD()
+    token_info(token, kind, None, 0, ct.byref(length))
+    buf = ct.create_string_buffer(length.value)
+    checked(token_info(token, kind, buf, len(buf), ct.byref(length)))
+    if logon_group:
+        groups = TokenGroups.from_buffer(buf)
+        assert groups.count == 1, groups.count
+        sid = groups.group.sid
+    else:
+        sid = SidAndAttributes.from_buffer(buf).sid
+    text = wt.LPWSTR()
+    checked(string_sid(sid, ct.byref(text)))
+    try:
+        return text.value
+    finally:
+        local_free(ct.cast(text, ct.c_void_p))
+
+
+def endpoint(build: str) -> str:
+    token = wt.HANDLE()
+    checked(open_token(win.GetCurrentProcess(), 0x0008, ct.byref(token)))  # TOKEN_QUERY
+    try:
+        identity = [read_sid(token, 1), read_sid(token, 28, logon_group=True), read_sid(token, 25)]
+    finally:
+        win.CloseHandle(token.value)
+    scope = hashlib.sha256("\0".join(identity).encode("utf-8")).hexdigest()
+    return rf"\\.\pipe\laztty-session-{build}-{scope}"
+
+
+def complete_io(overlapped, error, deadline: float) -> int:
+    if error == win.ERROR_IO_PENDING:
+        remaining = max(0, math.ceil((deadline - time.monotonic()) * 1000))
+        try:
+            status = win.WaitForSingleObject(overlapped.event, remaining)
+            if status != win.WAIT_OBJECT_0:
+                raise TimeoutError(f"session pipe I/O did not finish (wait={status})")
+        except BaseException:
+            overlapped.cancel()
+            raise
+    count, error = overlapped.GetOverlappedResult(True)
+    if error:
+        raise ct.WinError(error)
+    return count
+
+
+class Wire:
+    def __init__(self, pipe: str, allowed: set[int]):
+        self.handle = None
+        self.last = None
+        deadline = time.monotonic() + TIMEOUT
+        while True:
+            try:
+                self.handle = win.CreateFile(
+                    pipe, win.GENERIC_READ | win.GENERIC_WRITE, 0, 0, win.OPEN_EXISTING,
+                    win.FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, 0,
+                )
+                break
+            except OSError as error:
+                if error.winerror not in {2, win.ERROR_PIPE_BUSY} or time.monotonic() >= deadline:
+                    raise
+                time.sleep(POLL_INTERVAL)
+        try:
+            pid = wt.ULONG()
+            checked(pipe_server_pid(self.handle, ct.byref(pid)))
+            self.pid = pid.value
+            if self.pid not in allowed:
+                raise RuntimeError(f"refusing to use a pipe owned by unexpected PID {self.pid}")
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if self.handle is not None:
+            win.CloseHandle(self.handle)
+            self.handle = None
+
+    def read_exact(self, length: int, deadline: float) -> bytes:
+        result = bytearray()
+        while len(result) < length:
+            overlapped, error = win.ReadFile(
+                self.handle, min(length - len(result), 64 << 10), overlapped=True,
+            )
+            if complete_io(overlapped, error, deadline) == 0:
+                raise EOFError("session pipe closed during frame")
+            result.extend(overlapped.getbuffer())
+        return bytes(result)
+
+    def exchange(self, request, *, fragments=False, deadline=None):
+        deadline = time.monotonic() + TIMEOUT if deadline is None else deadline
+        body = json.dumps(request, separators=(",", ":")).encode("utf-8")
+        message = HEADER.pack(len(body)) + body
+        parts = (message[:2], message[2:7], message[7:]) if fragments else (message,)
+        for part in parts:
+            off = 0
+            while off < len(part):
+                overlapped, error = win.WriteFile(self.handle, part[off:], overlapped=True)
+                count = complete_io(overlapped, error, deadline)
+                if count == 0:
+                    raise EOFError("session pipe closed during write")
+                off += count
+        size, = HEADER.unpack(self.read_exact(HEADER.size, deadline))
+        if not 0 < size <= MAX_MESSAGE:
+            raise ValueError(f"invalid reply length {size}")
+        return json.loads(self.read_exact(size, deadline))
+
+    def handshake(self, build: str):
+        reply = self.exchange({"Hello": {"version": VERSION, "build": build}}, fragments=True)
+        hello = reply.get("Hello") if isinstance(reply, dict) else None
+        if not hello or hello["server_pid"] != self.pid or hello["build"] != build:
+            raise AssertionError(f"invalid server Hello: {reply}")
+        assert hello["version"] == VERSION and hello["instance"], hello
+        return hello
+
+    def ok(self, request):
+        reply = self.exchange(request)
+        assert reply == "Ok", (request, reply)
+
+    def command(self, command, *, layout=None, expected_error=None):
+        if layout is None and self.last is not None:
+            layout = self.last["layout_revision"]
+        request = {"Command": {"layout": layout, "command": command}}
+        if expected_error:
+            require_error(self.exchange(request), expected_error)
+        else:
+            self.ok(request)
+
+    def snapshot(self, deadline=None):
+        reply = self.exchange({"Poll": {"after": None}}, deadline=deadline)
+        if not isinstance(reply, dict) or "Snapshot" not in reply:
+            raise AssertionError(f"expected a snapshot: {reply!r}")
+        self.last = reply["Snapshot"]
+        return self.last
+
+
+def require_error(reply, contains=None):
+    error = reply.get("Error") if isinstance(reply, dict) else None
+    assert error and (contains is None or contains in error), reply
+
+
+def disconnects(call: Callable):
+    try:
+        result = call()
+    except EOFError:
+        return
+    except OSError as error:
+        if error.winerror in PIPE_DISCONNECTS:
+            return
+        raise
+    raise AssertionError(f"pipe was still connected: {result!r}")
+
+
+def sha256(path: Path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def isolated_distribution(binary: Path, folder: Path):
+    # The SHA-256 of the exe participates in discovery. Give the private unsigned
+    # test copy a fresh PE overlay so it cannot share a production server.
+    with binary.open("rb") as file:
+        assert file.read(2) == b"MZ", "expected a Windows program"
+        file.seek(0x3C)
+        pe_offset, = HEADER.unpack(file.read(HEADER.size))
+        file.seek(pe_offset)
+        assert file.read(4) == b"PE\0\0", "expected a valid PE header"
+        optional = pe_offset + 24
+        file.seek(optional)
+        magic, = struct.unpack("<H", file.read(2))
+        assert magic in (0x10B, 0x20B), "unsupported PE optional header"
+        file.seek(optional + (96 if magic == 0x10B else 112) + 4 * 8)
+        assert file.read(8) == b"\0" * 8, "use an unsigned test distribution"
+    for name in ("conpty.dll", "OpenConsole.exe"):
+        shutil.copy2(binary.with_name(name), folder / name)
+    private = folder / "laztty.exe"
+    shutil.copy2(binary, private)
+    with private.open("ab") as file:
+        file.write(b"\0laztty-session-wire-test\0" + secrets.token_bytes(32))
+    assert sha256(private) != sha256(binary), "private server requires a distinct executable hash"
+    return private
+
+
+def fixture_argv(label: str, folder: Path):
+    return [sys._base_executable, "-u", str(SCRIPT), "--fixture", label, str(folder)]
+
+
+def fixture(label: str, folder: Path):
+    def exit_gate():
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            if (folder / f"exit-{label}").exists():
+                print(f"WEXIT {label}", flush=True)
+                os._exit(0)
+            time.sleep(POLL_INTERVAL)
+        os._exit(124)
+
+    threading.Thread(target=exit_gate, daemon=True).start()
+    pid = os.getpid()
+    print(f"WREADY {label} {pid} !", flush=True)
+    for line in sys.stdin:
+        parts = line.strip().split()
+        if len(parts) != 4 or parts[0] != "measure":
+            continue
+        _, mark, cols, rows = parts
+        expected = (int(cols), int(rows))
+        deadline = time.monotonic() + 7
+        while True:
+            size = os.get_terminal_size(sys.stdout.fileno())
+            if size == expected or time.monotonic() >= deadline:
+                break
+            time.sleep(POLL_INTERVAL)
+        print(f"WMEASURE {label} {pid} {mark} {size.columns} {size.lines} !", flush=True)
+
+
+def wait_until(fetch, valid, label):
+    deadline = time.monotonic() + TIMEOUT
+    while True:
+        value = fetch(deadline)
+        if valid(value):
+            return value
+        if time.monotonic() >= deadline:
+            raise TimeoutError(label)
+        time.sleep(POLL_INTERVAL)
+
+
+def snapshot_until(wire, predicate, label):
+    try:
+        return wait_until(wire.snapshot, predicate, label)
+    except TimeoutError as error:
+        raise TimeoutError(f"{label}: {snapshot_summary(wire.last)}") from error
+
+
+def frame_lines(pane):
+    frame = pane["frame"]
+    cols, rows = frame["cols"], frame["rows"]
+    table = frame["cells"]
+    expected = cols * (rows + int(frame["preceding_selection"] is not None))
+    cells = []
+    for run in table["runs"]:
+        index = run & ((1 << 20) - 1)
+        count = (run >> 20) + 1
+        assert count <= expected - len(cells), "cell run extends beyond the terminal grid"
+        cells.extend([table["dictionary"][index][0] or " "] * count)
+    assert len(cells) == expected, "terminal frame is missing cells"
+    return ["".join(cells[start:start + cols]).rstrip() for start in range(0, cols * rows, cols)]
+
+
+def snapshot_summary(snapshot):
+    if snapshot is None:
+        return None
+    return {
+        **{key: value for key, value in snapshot.items() if key != "panes"},
+        "panes": [
+            {"id": pane["id"], "rect": pane["rect"], "lines": [ln for ln in frame_lines(pane) if ln]}
+            for pane in snapshot["panes"]
+        ],
+    }
+
+
+def find_ready(snapshot, label):
+    for pane in snapshot["panes"]:
+        for line in frame_lines(pane):
+            if line.startswith(f"WREADY {label} ") and line.endswith(" !"):
+                return pane, line
+    return None
+
+
+def ready(wire, label):
+    snapshot = snapshot_until(wire, lambda snap: find_ready(snap, label), f"ready {label}")
+    pane, line = find_ready(snapshot, label)
+    return pane["id"], int(line.split()[2])
+
+
+def measure(wire, pane, label, pid, mark):
+    snapshot = wire.snapshot()
+    placement = next(entry for entry in snapshot["panes"] if entry["id"] == pane)
+    _, _, cols, rows = placement["rect"]
+    wire.command({"Input": {"pane": pane, "input": {"Text": f"measure {mark} {cols} {rows}"}}})
+    modifiers = {"shift": False, "alt": False, "ctrl": False}
+    wire.command({"Input": {"pane": pane, "input": {"Key": ["Enter", modifiers]}}})
+    marker = f"WMEASURE {label} {pid} {mark} {cols} {rows} !"
+    snapshot_until(wire, lambda view: any(
+        item["id"] == pane and marker in frame_lines(item) for item in view["panes"]
+    ), marker)
+    return [cols, rows]
+
+
+def launch(folder, label):
+    argv = fixture_argv(label, folder)
+    required = {"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE"}
+    env = [[key, value] for key, value in os.environ.items() if key.upper() in required]
+    return {"argv": argv, "default_command": argv, "cwd": str(folder), "env": env,
+            "grid": START_GRID, "cell_px": CELL_PX, "color": "Auto"}
+
+
+def sessions(wire, deadline=None):
+    return wire.exchange("List", deadline=deadline)["Sessions"]
+
+
+def wait_exit(handle):
+    assert win.WaitForSingleObject(handle, int(TIMEOUT * 1000)) == win.WAIT_OBJECT_0, "PTY child did not exit"
+    return win.GetExitCodeProcess(handle)
+
+
+def remember_child(stack, pid):
+    handle = win.OpenProcess(win.SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    stack.callback(win.CloseHandle, handle)
+    return handle
+
+
+def require_grid(wire, grid):
+    return snapshot_until(wire, lambda view: view["grid"] == grid, f"grid {grid}")
+
+
+def require_focus(wire, pane):
+    assert wire.snapshot()["active"] == pane, snapshot_summary(wire.last)
+
+
+def resize(wire, grid):
+    wire.command({"Resize": {"grid": grid, "cell_px": CELL_PX}})
+
+
+def run_checks(binary: Path, working: Path, report: dict):
+    from webview_test_artifacts import fingerprint_bundle, verify_loaded_bundle
+
+    private = isolated_distribution(binary, working)
+    bundle = fingerprint_bundle(private.parent)
+    build = bundle["laztty.exe"]["sha256"]
+    pipe = endpoint(build)
+    report.update(
+        source_sha256=sha256(binary),
+        isolated_sha256=build,
+        isolated_bundle=bundle,
+        events=[],
+    )
+    all_wires = []
+    procs = []
+    logs = {}
+
+    def start():
+        log = working / f"server-{secrets.token_hex(4)}.log"
+        with log.open("wb") as file:
+            process = subprocess.Popen(
+                [private, "__session-server"], cwd=working, stdin=subprocess.DEVNULL,
+                stdout=file, stderr=subprocess.STDOUT, close_fds=True,
+                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+            )
+        procs.append(process)
+        logs[process.pid] = str(log)
+        return process
+
+    def open_wire(allowed=None, *, negotiate=True):
+        pids = {process.pid for process in procs if process.poll() is None} if allowed is None else allowed
+        wire = Wire(pipe, pids)
+        all_wires.append(wire)
+        if negotiate:
+            wire.hello = wire.handshake(build)
+        return wire
+
+    def submit(request):
+        wire = open_wire()
+        wire.ok(request)
+        return wire
+
+    def record(event, **details):
+        report["events"].append({"event": event, **details})
+
+    try:
+        with ExitStack() as stack:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                contenders = list(pool.map(lambda _: start(), range(2)))
+                primary = pool.submit(submit, {"Create": {"name": "main", "launch": launch(working, "A")}})
+                natural = pool.submit(submit, {"Create": {"name": "natural", "launch": launch(working, "N")}})
+                first, retiring = primary.result(), natural.result()
+            admin = open_wire()
+            assert first.hello == retiring.hello == admin.hello
+            assert sessions(admin) == ["main", "natural"]
+            server = next(process for process in contenders if process.pid == admin.pid)
+            other = next(process for process in contenders if process.pid != admin.pid)
+            assert other.wait(TIMEOUT) == 0, "concurrent server did not yield to the winning endpoint"
+            record("concurrent server starts and create clients", **admin.hello)
+
+            for version, wrong_build in [(VERSION + 1, build), (VERSION, "0" * 64)]:
+                refused = open_wire({server.pid}, negotiate=False)
+                require_error(refused.exchange({"Hello": {"version": version, "build": wrong_build}}),
+                              "incompatible")
+                disconnects(lambda: refused.exchange("List"))
+                refused.close()
+            unregistered = open_wire({server.pid}, negotiate=False)
+            require_error(unregistered.exchange("List"), "handshake required")
+            disconnects(lambda: unregistered.exchange("List"))
+            unregistered.close()
+            assert sessions(admin) == ["main", "natural"]
+            record("wire version and build rejected independently; Hello required")
+
+            a, a_pid = ready(first, "A")
+            a_process = remember_child(stack, a_pid)
+            report["loaded_bundle"] = verify_loaded_bundle(server.pid, bundle)
+            _, n_pid = ready(retiring, "N")
+            n_process = remember_child(stack, n_pid)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                attachments = list(pool.map(lambda _: submit({"Attach": {"name": "main"}}), range(2)))
+            second, third = attachments
+            assert second.hello == third.hello == admin.hello
+            require_focus(second, a)
+            require_focus(third, a)
+            stale = first.last["layout_revision"]
+            first.command({"Open": {"split": "Right", "argv": fixture_argv("B", working), "cwd": None}})
+            b, b_pid = ready(first, "B")
+            b_process = remember_child(stack, b_pid)
+            assert a != b
+            require_focus(first, b)
+            require_focus(second, a)
+            third.command({"FocusDirection": "Right"}, layout=stale, expected_error="layout has changed")
+            require_focus(third, a)
+            assert len(third.last["panes"]) == 2
+            assert third.last["layout_revision"] != stale
+            third.command({"FocusDirection": "Right"})
+            require_focus(third, b)
+            require_focus(second, a)
+            record("concurrent attach, independent focus and stale layout rejected",
+                   panes=[a, b], children=[a_pid, b_pid, n_pid])
+            third.close()
+
+            resize(second, [96, 30])
+            assert first.snapshot()["grid"] == START_GRID
+            resize(first, [84, 26])
+            require_grid(second, [84, 26])
+            second.command("TakeSize")
+            require_grid(first, [96, 30])
+            resize(first, [88, 28])
+            assert second.snapshot()["grid"] == [96, 30]
+            assert first.snapshot()["grid"] == [96, 30]
+            sizes = [measure(second, a, "A", a_pid, "1"), measure(first, b, "B", b_pid, "2")]
+            second.close()
+            require_grid(first, [88, 28])
+            assert measure(first, b, "B", b_pid, "3")[1] == 28
+            record("size ownership and PTY dimensions", split_sizes=sizes, reassigned_grid=[88, 28])
+
+            first.close()
+            retiring.close()
+            for label in ("B", "N"):
+                (working / f"exit-{label}").touch()
+            assert wait_exit(b_process) == 0
+            assert wait_exit(n_process) == 0
+            wait_until(lambda deadline: sessions(admin, deadline), lambda names: names == ["main"],
+                       "detached final exit disappears from session list")
+            again = submit({"Attach": {"name": "main"}})
+            snapshot = snapshot_until(again, lambda view: [pane["id"] for pane in view["panes"]] == [a],
+                                      "detached split exit collapses the tree")
+            assert snapshot["active"] == a
+            assert measure(again, a, "A", a_pid, "4") == [88, 28]
+            record("detached child exits reconcile pane tree and session list", survivor_pid=a_pid)
+
+            admin.ok({"Close": {"name": "main"}})
+            assert again.exchange({"Poll": {"after": None}}) == "Ended"
+            assert sessions(admin) == []
+            wait_exit(a_process)
+            record("explicit close ends the attached view and its child")
+            again.close()
+
+            drop_client = submit({"Create": {"name": "drop", "launch": launch(working, "D")}})
+            _, drop_pid = ready(drop_client, "D")
+            drop_process = remember_child(stack, drop_pid)
+            assert server.pid == drop_client.pid and admin.hello["build"] == build
+            server.kill()
+            server.wait(TIMEOUT)
+            disconnects(lambda: drop_client.exchange({"Poll": {"after": None}}))
+            restarted = start()
+            after = open_wire({restarted.pid})
+            assert after.hello["instance"] != admin.hello["instance"], (after.hello, admin.hello)
+            assert sessions(after) == []
+            require_error(after.exchange({"Attach": {"name": "drop"}}), "unavailable")
+            child_already_exited = win.WaitForSingleObject(drop_process, 0) == win.WAIT_OBJECT_0
+            (working / "exit-D").touch()
+            wait_exit(drop_process)
+            record("isolated server drop disconnects and a fresh instance has no old sessions",
+                   child_exited_before_cleanup=child_already_exited, **after.hello)
+    finally:
+        for label in ("A", "B", "D", "N"):
+            (working / f"exit-{label}").touch()
+        for wire in all_wires:
+            wire.close()
+        for process in procs:
+            if process.poll() is None:
+                process.kill()
+            process.wait(TIMEOUT)
+        report["server_processes"] = [
+            {"pid": process.pid, "exit_code": process.returncode, "log": logs[process.pid]} for process in procs
+        ]
+        report["last_snapshots"] = [
+            snapshot_summary(wire.last) for wire in all_wires if wire.last is not None
+        ]
+
+
+def main():
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("--binary", type=Path, help="unsigned bundled laztty.exe")
+    args.add_argument("--out", type=Path, default=ROOT / "target/measurements/session-protocol")
+    args.add_argument("--fixture", nargs=2, help=argparse.SUPPRESS)
+    options = args.parse_args()
+    if options.fixture:
+        label, folder = options.fixture
+        fixture(label, Path(folder))
+        return
+    if not options.binary:
+        args.error("--binary is required")
+    output = options.out.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    working = output / f"isolated-{secrets.token_hex(6)}"
+    working.mkdir()
+    report = {"binary": str(options.binary.resolve()), "working": str(working)}
+    try:
+        run_checks(options.binary.resolve(), working, report)
+    except BaseException as error:
+        report["failure"] = str(error)
+        raise
+    finally:
+        result = output / "report.json"
+        result.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(result)
+
+
+if __name__ == "__main__":
+    main()
