@@ -6,6 +6,12 @@ Rune の端末グリッドで本文と下部バーを描く。ウィンドウ、
 
 Windows の DX12 デバイスで利用できる場合は、Rune が同梱するコンパイル済みシェーダーを使う。Rune の端末グリッドはペイン内座標で描画し、スクロールや分割中は描画位置とクリップ領域を一緒に移動する。[デバイス初期化](../crates/terminal-render/src/gpu_surface.rs) · [Rune の DXBC 実装](https://github.com/anomalyco/rune/blob/942268e75f81feaefca70b8890eaab377307d29b/crates/rune/src/render/dxbc.rs)
 
+## セルに沿う記号
+
+罫線・ブロック・点字・モザイク記号は、対応する単一文字を `qwertty-term-sprite` で生成し、Rune の図形としてセル内に配置する。半ブロックや象限を奇数幅のセルに描く場合も、同じ境界を物理ピクセルに丸めるので、隣り合う部品の間に隙間ができない。通常の文字や結合文字はフォントの描画経路を通る。[記号とピクセル境界](../crates/terminal-render/src/rune_grid/symbols.rs)
+
+文字の縁は Rune が求めたピクセルの被覆率で合成する。文字の下にはフォントのディセンダーと下側の行間の分を残し、セルの高さを保ったまま基準線を補正する。地域指示文字のペアとタグ付きの旗には、同梱の Noto Emoji サブセットを使う。[フォントと基準線](../crates/terminal-render/src/rune_font.rs) · [旗フォントの出典とライセンス](../tools/Noto-Emoji-LICENSE.txt)
+
 ## Rune 移行時の実測
 
 RTX 4060・DX12、Cascadia Mono 12 pt・96 DPI、120 列 × 36 行、9 × 19 px セル、不透明度 0.4 で比較した。非表示ウィンドウで本文の描画開始から `present` が戻るまでを計時した。旧版、Rune、Rune、旧版の順で、各回 10 フレームのウォームアップ後に 100 フレームを測った。
@@ -112,7 +118,7 @@ Windows 上で両方のウィンドウを撮影し、`A日本語B` の直後の�
 
 ## 細い斜線 U+E0B9
 
-UDEV Gothic 35NFLG の U+E0B9 はフォントから描く。FontLibrary・Swash への移行直後は、字形をセル全体に拡大して上下の余白を失っていた。輪郭・文字送り・ベースラインから配置を決めるように直し、96 DPI の通常字では 9×18 px のセルに上 2 px、下 1 px の余白がある。隣り合うセルへ同じ字形を置いた結果を GPU の出力でも照合した。
+Sugarloaf 版は UDEV Gothic 35NFLG の U+E0B9 をフォントから描いていた。FontLibrary・Swash への移行直後は、字形をセル全体に拡大して上下の余白を失っていた。輪郭・文字送り・ベースラインから配置を決めるように直し、96 DPI の通常字では 9×18 px のセルに上 2 px、下 1 px の余白があった。隣り合うセルへ同じ字形を置いた結果を GPU の出力でも照合した。現在はセルの辺まで届く Powerline の図形を使う。
 
 ![UDEV Gothic 35NFLG の細い斜線を旧版と修正版で比較。96 DPI と 144 DPI の通常字・太字を原寸と5倍で表示](images/sugarloaf-font-migration.png)
 

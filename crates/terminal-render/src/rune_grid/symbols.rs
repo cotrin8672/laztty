@@ -1,16 +1,23 @@
 //! Cell-aligned terminal sprites. Rune replays the cached row shape along with its text.
-use qwertty_term_sprite::{Metrics, render};
+use qwertty_term_sprite::{Metrics, has_codepoint, render};
 use rune::{Color, Shape};
 use std::{cell::RefCell, collections::BTreeMap};
 
-const SYMBOLS: &str = "─━│┃┌┏┐┓└┗┘┛├┣┤┫┬┳┴┻┼╋╭╮╰╯";
-
-pub(crate) fn generated(text: &str) -> bool {
+fn sprite_character(text: &str) -> Option<char> {
     let mut chars = text.chars();
-    chars
-        .next()
-        .is_some_and(|c| SYMBOLS.contains(c) || ('▁'..='█').contains(&c))
-        && chars.next().is_none()
+    let character = chars.next()?;
+    let codepoint = u32::from(character);
+    // These ranges encode cell graphics. Leave other private-use characters
+    // and combined text to the font selected by the user. The curved
+    // Powerline outlines U+E0B5 and U+E0B7 use the font's narrower curves.
+    (chars.next().is_none()
+        && matches!(
+            codepoint,
+            0x2500..=0x259f | 0x2800..=0x28ff | 0xe0b0..=0xe0b4 | 0xe0b6 | 0xe0b8..=0xe0bf
+                | 0x1cc00..=0x1cebf | 0x1fb00..=0x1fbff
+        )
+        && has_codepoint(codepoint))
+    .then_some(character)
 }
 
 #[derive(Clone, Copy)]
@@ -47,7 +54,17 @@ fn runs(c: char, (w, h): (u32, u32)) -> Vec<Run> {
     if w == 0 || h == 0 || w > u32::from(u16::MAX) || h > u32::from(u16::MAX) {
         return result;
     }
-    let mut metrics = Metrics::simple(w, h);
+    // Use an exact fraction grid before snapping the edges of blocks to the
+    // cell. Left/right and top/bottom blocks then share the same dividing pixel
+    // even when their fractional boundary falls between pixels.
+    let (raster_w, raster_h) = match c {
+        '▀'..='▟' | '\u{1fb70}'..='\u{1fb94}' => (w.next_multiple_of(8), h.next_multiple_of(8)),
+        '\u{1fb00}'..='\u{1fb3b}' => (w.next_multiple_of(2), h.next_multiple_of(3)),
+        '\u{1cd00}'..='\u{1cde5}' => (w.next_multiple_of(2), h.next_multiple_of(4)),
+        '\u{1ce90}'..='\u{1ceaf}' => (w.next_multiple_of(4), h.next_multiple_of(4)),
+        _ => (w, h),
+    };
+    let mut metrics = Metrics::simple(raster_w, raster_h);
     metrics.box_thickness = ((h + 8) / 16).max(1);
     let Some(glyph) = render(u32::from(c), &metrics) else {
         return result;
@@ -62,9 +79,9 @@ fn runs(c: char, (w, h): (u32, u32)) -> Vec<Run> {
         while rows.next_if(|(_, next)| *next == row).is_some() {
             height += 1;
         }
-        let top = i64::from(h) - i64::from(glyph.offset_y) + y as i64;
-        let bottom = (top + height).clamp(0, i64::from(h));
-        let top = top.clamp(0, i64::from(h));
+        let top = i64::from(raster_h) - i64::from(glyph.offset_y) + y as i64;
+        let bottom = snap_edge(top + height, raster_h, h);
+        let top = snap_edge(top, raster_h, h);
         if bottom <= top {
             continue;
         }
@@ -72,20 +89,25 @@ fn runs(c: char, (w, h): (u32, u32)) -> Vec<Run> {
         for span in row.chunk_by(|a, b| a == b) {
             let left = i64::from(glyph.offset_x) + x;
             x += span.len() as i64;
-            let right = (i64::from(glyph.offset_x) + x).clamp(0, i64::from(w));
-            let left = left.clamp(0, i64::from(w));
+            let right = snap_edge(i64::from(glyph.offset_x) + x, raster_w, w);
+            let left = snap_edge(left, raster_w, w);
             if span[0] != 0 && right > left {
                 result.push(Run {
-                    x: left as u32,
-                    y: top as u32,
-                    width: (right - left) as u32,
-                    height: (bottom - top) as u32,
+                    x: left,
+                    y: top,
+                    width: right - left,
+                    height: bottom - top,
                     alpha: span[0],
                 });
             }
         }
     }
     result
+}
+
+fn snap_edge(edge: i64, raster_size: u32, cell_size: u32) -> u32 {
+    let raster_size = i64::from(raster_size);
+    ((edge.clamp(0, raster_size) * i64::from(cell_size) + raster_size / 2) / raster_size) as u32
 }
 
 pub(crate) fn add_symbol(
@@ -95,10 +117,10 @@ pub(crate) fn add_symbol(
     size: (u32, u32),
     color: Color,
 ) -> bool {
-    if !generated(text) {
+    let Some(character) = sprite_character(text) else {
         return false;
-    }
-    with_runs(text.chars().next().unwrap(), size, |runs| {
+    };
+    with_runs(character, size, |runs| {
         for run in runs {
             let left = f32::from(col) * size.0 as f32 + run.x as f32;
             *shape = std::mem::take(shape).rect(
@@ -106,7 +128,8 @@ pub(crate) fn add_symbol(
                 color.alpha(color.a * f32::from(run.alpha) / 255.0),
             );
         }
-        !runs.is_empty()
+        // The all-clear Braille pattern is intentionally empty.
+        !runs.is_empty() || character == '\u{2800}'
     })
 }
 
@@ -140,32 +163,23 @@ mod tests {
         pixels
     }
     #[test]
-    fn only_the_existing_generated_symbols_use_sprites() {
-        for (w, h) in [(9, 18), (9, 19), (13, 26), (18, 35)] {
-            for c in SYMBOLS.chars().chain('▁'..='█') {
-                assert!(
-                    alpha(c, w, h).iter().any(|&a| a > 0),
-                    "empty U+{:04X}",
-                    c as u32
-                );
-            }
-        }
+    fn ordinary_glyphs_and_clusters_keep_their_font() {
         for text in [
             "",
             "A",
             "日",
             "/",
             "\\",
-            "╱",
-            "╲",
-            "╳",
-            "\u{e0b9}",
-            "\u{e0bb}",
-            "\u{e0bd}",
-            "\u{e0bf}",
+            "\u{e0a0}",
+            "\u{e0b5}",
+            "\u{e0b7}",
+            "\u{e0c0}",
+            "\u{f07c}",
+            "\u{1fbca}",
             "╭\u{301}",
+            "▐\u{fe0f}",
         ] {
-            assert!(!generated(text), "preserve font path for {text:?}");
+            assert_eq!(sprite_character(text), None, "{text:?}");
         }
         assert!(runs('─', (0, 18)).is_empty());
         assert!(runs('─', (9, 0)).is_empty());
@@ -173,9 +187,66 @@ mod tests {
     }
 
     #[test]
+    fn block_art_and_terminal_lines_are_routed_to_sprites() {
+        let characters = "▎▐▛▜▌▝▘█═║╬╱⡇⣿🬀🮎\u{1cc21}\u{e0b9}\u{2800}";
+        for size in [(9, 18), (12, 24)] {
+            for text in characters.chars() {
+                assert!(
+                    add_symbol(
+                        &mut Shape::new(),
+                        text.encode_utf8(&mut [0; 4]),
+                        0,
+                        size,
+                        Color::p3(1., 1., 1.),
+                    ),
+                    "U+{:04X} fell back to the text font at {size:?}",
+                    u32::from(text),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_blocks_share_the_same_pixel_boundaries() {
+        for (w, h) in [(9, 18), (9, 19), (10, 18), (13, 27)] {
+            for pair in [
+                ('▌', '▐'),
+                ('▀', '▄'),
+                ('▛', '▗'),
+                ('▜', '▖'),
+                ('▊', '\u{1fb87}'),
+                ('\u{1fb82}', '▆'),
+                ('\u{1cd0d}', '\u{1cdd5}'),
+            ] {
+                for (a, b) in alpha(pair.0, w, h).into_iter().zip(alpha(pair.1, w, h)) {
+                    assert_eq!(u16::from(a) + u16::from(b), 255, "{pair:?} at {w}×{h}");
+                }
+            }
+        }
+        assert_eq!(
+            &alpha('▐', 9, 18)[..9],
+            &[0, 0, 0, 0, 0, 255, 255, 255, 255]
+        );
+        assert!(alpha('▂', 9, 18)[..14 * 9].iter().all(|&a| a == 0));
+        assert!(alpha('▂', 9, 18)[14 * 9..].iter().all(|&a| a == 255));
+    }
+
+    #[test]
+    fn sixteen_mosaic_tiles_divide_an_odd_cell_without_overlap() {
+        let mut coverage = [0u16; 9 * 19];
+        for c in '\u{1ce90}'..='\u{1ce9f}' {
+            for (total, pixel) in coverage.iter_mut().zip(alpha(c, 9, 19)) {
+                *total += u16::from(pixel);
+            }
+        }
+        assert!(coverage.iter().all(|&pixel| pixel == 255));
+    }
+
+    #[test]
     fn box_drawing_edges_join_at_odd_and_even_cell_sizes() {
         for (w, h) in [(9usize, 18usize), (9, 19), (13, 26), (18, 35)] {
-            for (horizontal, vertical, cross) in [('─', '│', '┼'), ('━', '┃', '╋')] {
+            for (horizontal, vertical, cross) in [('─', '│', '┼'), ('━', '┃', '╋'), ('═', '║', '╬')]
+            {
                 let horizontal = alpha(horizontal, w as u32, h as u32);
                 let vertical = alpha(vertical, w as u32, h as u32);
                 let cross = alpha(cross, w as u32, h as u32);

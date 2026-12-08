@@ -23,7 +23,6 @@ impl RuneGrid {
         let text = &mut self.runtime.text;
         text.set_emit(Emit::Atlas);
         text.set_glyph_inks(Color::WHITE, &[]);
-        let exponent = text.coverage_exponent([1.; 4]);
         let mut instances = Vec::new();
         let mut quads = Vec::new();
         let mut valid = Vec::with_capacity(glyphs.len());
@@ -72,7 +71,7 @@ impl RuneGrid {
                     .iter()
                     .chain(&quads[..fills])
                     .filter(|q| q.color == 0)
-                    .map(|quad| mask(quad, glyph.guard, [1.; 4], exponent)),
+                    .map(|quad| mask(quad, glyph.guard, [1.; 4])),
             );
         }
         if !valid.iter().any(|&v| v) {

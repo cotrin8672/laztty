@@ -92,7 +92,7 @@ def main():
     install(dest / "Ghostty-VT-LICENSE.txt", (ROOT / "tools" / "Ghostty-VT-LICENSE.txt").read_bytes())
     install(dest / "Orzma-LICENSE.txt", (ROOT / "tools" / "Orzma-LICENSE.txt").read_bytes())
     for name in ("Rune-LICENSE.txt", "Inter-LICENSE.txt", "Qwertty-Term-Sprite-LICENSE.txt",
-                 "Lua-LICENSE.txt", "mlua-LICENSE.txt"):
+                 "Lua-LICENSE.txt", "mlua-LICENSE.txt", "Noto-Emoji-LICENSE.txt"):
         install(dest / name, (ROOT / "tools" / name).read_bytes())
     (dest / "types").mkdir(exist_ok=True)
     install(dest / "types/laztty.lua", (ROOT / "guide/docs/types/laztty.lua").read_bytes())

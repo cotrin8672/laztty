@@ -247,7 +247,7 @@ fn pinned_row(font: &RuneFont, cells: &[Cell]) -> Row {
             let style = if icon {
                 font.symbol_style(c.bold, c.italic)
             } else {
-                font.style(c.bold, c.italic)
+                font.cell_style(&c.text, c.bold, c.italic)
             };
             let fit = font
                 .fit(&c.text, columns, style, c.bold)
