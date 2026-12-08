@@ -90,6 +90,16 @@ def describe_outcome(package, output, elapsed):
     return outcomes
 
 
+def require_tests(command, filters):
+    listed = subprocess.run([*command, "--", "--list", *filters], cwd=ROOT, check=True,
+                            stdout=subprocess.PIPE, encoding="utf-8")
+    names = [line for line in listed.stdout.splitlines() if line.endswith(": test")]
+    missing = [filter_name for filter_name in filters if not any(filter_name in test for test in names)]
+    if missing:
+        raise SystemExit(f"No baseline tests match {', '.join(missing)}")
+    print(f"Selected {len(names)} baseline tests", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scope", choices=SCOPES)
@@ -101,8 +111,12 @@ def main():
     if geometry:
         # cargo-mutants 27.1.0 uses the mutated package for its baseline even
         # with --test-package (#662). Build the exact test binary here first.
-        subprocess.run(["cargo", "test", "--locked", "-p", "laztty", "--bin", "laztty",
-                        "--", *HOST_FILTERS], cwd=ROOT, check=True)
+        baseline = ["cargo", "test", "--locked", "-p", "laztty", "--bin", "laztty"]
+        require_tests(baseline, HOST_FILTERS)
+        subprocess.run([*baseline, "--", *HOST_FILTERS], cwd=ROOT, check=True)
+    else:
+        require_tests(["cargo", "test", "--locked", "-p", "laztty-core", "--lib"],
+                      ("fractional_scroll::tests",))
 
     for package, source, functions, sample in SCOPES[args.scope]:
         output = ROOT / "target" / "quality" / f"{args.scope}-mutation" / package
@@ -114,11 +128,12 @@ def main():
         else:
             command.extend(["--jobs", "1", "--copy-target=false"])
         command.extend(["--build-timeout", "300", "--timeout", "60", "--output", str(output)])
+        # Limit both Cargo's no-run build and its test invocation to the same binary.
         if geometry:
-            command.extend(["--baseline", "skip", "--test-package", "laztty", "--",
-                            "--bin", "laztty", "--", *HOST_FILTERS])
+            command.extend(["--cargo-arg=--bin=laztty", "--baseline", "skip",
+                            "--test-package", "laztty", "--", "--", *HOST_FILTERS])
         else:
-            command.extend(["--", "--lib", "fractional_scroll::tests"])
+            command.extend(["--cargo-arg=--lib", "--", "--", "fractional_scroll::tests"])
 
         start = time.monotonic()
         result = subprocess.run(command, cwd=ROOT, check=False)
@@ -131,6 +146,8 @@ def main():
             return result.returncode
         if outcomes["total_mutants"] != planned or outcomes["caught"] + outcomes["missed"] == 0:
             raise SystemExit(f"Mutation results for {package} did not test the planned viable scope")
+        if args.mode == "sample" and outcomes["caught"] != planned:
+            raise SystemExit(f"{package} must catch every sample mutation ({outcomes['caught']} of {planned} caught)")
     return 0
 
 

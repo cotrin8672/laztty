@@ -920,6 +920,24 @@ mod tests {
     }
 
     #[test]
+    fn clipped_pane_grid_has_positive_area_in_window_coordinates() {
+        let clip = |origin| {
+            GridPlacement {
+                origin,
+                viewport: (7, 5),
+            }
+            .clip_grid((3, 2), (2, 2))
+        };
+        assert_eq!(clip((-6, 0)), None);
+        assert_eq!(clip((0, -4)), None);
+        assert_eq!(clip((7, 0)), None);
+        assert_eq!(clip((0, 5)), None);
+        assert_eq!(clip((-5, -3)), Some([0, 0, 1, 1]));
+        assert_eq!(clip((6, 4)), Some([6, 4, 1, 1]));
+        assert_eq!(clip((2, 2)), Some([2, 2, 5, 3]));
+    }
+
+    #[test]
     fn hit_test_matches_visible_pixels_for_small_grids() {
         // A pixel belongs to the view exactly when the window, pane, and
         // unclipped WebView all contain it. Enumerate pixels independently

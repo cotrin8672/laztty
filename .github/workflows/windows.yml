@@ -11,18 +11,25 @@ on:
         type: choice
         default: windows
         options: [windows, quality, runtime]
+      quality_check:
+        description: Check to select when suite is quality
+        type: choice
+        default: all
+        options: [all, mutation, geometry, coverage, host-coverage, dependencies, miri, timings]
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.workflow }}-${{ github.ref }}-${{ inputs.suite || 'windows' }}
+  group: windows-${{ github.workflow }}-${{ github.ref }}-${{ inputs.suite || 'windows' }}-${{ inputs.quality_check || 'all' }}
   cancel-in-progress: true
 
 jobs:
   quality:
     if: github.event_name == 'workflow_dispatch' && inputs.suite == 'quality'
     uses: ./.github/workflows/quality.yml
+    with:
+      check: ${{ inputs.quality_check || 'all' }}
 
   runtime:
     if: github.event_name == 'workflow_dispatch' && inputs.suite == 'runtime'

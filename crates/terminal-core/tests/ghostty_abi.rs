@@ -16,8 +16,9 @@ const _: vt::TerminalUnknownSequenceFn = None::<UnknownSequence>;
 #[test]
 #[ignore = "requires Clang to compile the pinned C header"]
 fn pinned_ghostty_headers_match_the_rust_bindings() {
-    let include = option_env!("LAZTTY_GHOSTTY_ABI_INCLUDE")
-        .expect("ghostty-vt-rs-sys did not export its C include path");
+    let Some(include) = option_env!("LAZTTY_GHOSTTY_ABI_INCLUDE") else {
+        panic!("ghostty-vt-rs-sys did not export its C include path");
+    };
     let target = env!("LAZTTY_GHOSTTY_ABI_TARGET");
     let mut c = String::from(
         r#"
