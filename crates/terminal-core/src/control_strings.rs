@@ -156,7 +156,7 @@ impl Perform for Receiver<'_> {
                 crate::user_vars::parse(field).map(|(name, value)| OscEffect::UserVar(name, value))
             }
             [b"133", b"A", ..] => Some(OscEffect::ExpireProgramStatus),
-            [b"9", b"4", ..] | [b"133" | b"7501", ..] => Some(OscEffect::Native),
+            [b"9", b"4", ..] | [b"0" | b"2" | b"133" | b"7501", ..] => Some(OscEffect::Native),
             _ => None,
         }
         .map(Boundary::Osc);

@@ -154,7 +154,7 @@ impl Screen {
                 self.directory.title(&title);
                 self.title = title;
             }
-            NativeEvent::ResetTitle => {
+            NativeEvent::Reset => {
                 self.title.clear();
                 self.ghostty.reset_command_results();
             }
@@ -879,6 +879,7 @@ fn parse_output(
 
 #[cfg(test)]
 mod tests {
+    mod osc_effects;
     mod resize;
 
     use super::*;

@@ -135,5 +135,9 @@ mod tests {
         }
         controls.advance(&mut screen, b"\x1b]52;c;?\x07");
         assert!(output(&mut screen).is_empty());
+        controls.advance(&mut screen, b"\x1b]52;c;?\x1b");
+        assert!(output(&mut screen).is_empty());
+        controls.advance(&mut screen, b"\\");
+        assert!(output(&mut screen).is_empty());
     }
 }

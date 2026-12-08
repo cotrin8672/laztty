@@ -167,6 +167,12 @@ mod tests {
         assert_eq!(screen.directory.display.as_deref(), Some("C:\\a;b"));
         screen.directory.title("~/other");
         assert_eq!(screen.directory.display.as_deref(), Some("C:\\a;b"));
+
+        controls.advance(
+            &mut screen,
+            b"\x1b]1337;CurrentDir=file://localhost/ignored\x07\x1b]7;not-a-file-uri\x07",
+        );
+        assert_eq!(screen.directory.display.as_deref(), Some("C:\\a;b"));
     }
 
     #[test]
@@ -195,8 +201,27 @@ mod tests {
 
         controls.advance(&mut screen, b"\x1b]7;file://remote/new\x1b");
         assert_eq!(screen.directory.display.as_deref(), Some("/old"));
+        screen.ghostty.clear_scrollback();
         controls.advance(&mut screen, b"\\");
         assert_eq!(screen.directory.display.as_deref(), Some("/new"));
         assert!(screen.directory.source == Source::Remote);
+    }
+
+    #[test]
+    fn a_path_in_the_title_only_affects_directory_after_termination() {
+        let mut controls = ControlStrings::default();
+        let mut screen = Screen::new(Size::new(8, 2).unwrap()).unwrap();
+        controls.advance(&mut screen, b"\x1b]2;~/old\x07");
+        controls.advance(&mut screen, b"\x1b]0;~/cancelled\x1b");
+        screen.collect_native_events();
+        assert_eq!(screen.title, "~/old");
+        assert_eq!(screen.directory.display.as_deref(), Some("~/old"));
+        controls.advance(&mut screen, b"]0;~/new\x1b");
+        screen.collect_native_events();
+        assert_eq!(screen.title, "~/old");
+        assert_eq!(screen.directory.display.as_deref(), Some("~/old"));
+        controls.advance(&mut screen, b"\\");
+        assert_eq!(screen.title, "~/new");
+        assert_eq!(screen.directory.display.as_deref(), Some("~/new"));
     }
 }

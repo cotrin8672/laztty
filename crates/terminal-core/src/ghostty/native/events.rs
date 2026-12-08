@@ -10,7 +10,7 @@ use std::{ffi::c_void, ptr::from_mut, slice};
 pub(crate) enum NativeEvent {
     PtyWrite(Vec<u8>),
     Title(String),
-    ResetTitle,
+    Reset,
     Directory(String),
     ProgramStatus(ProgramStatusReport),
     Progress(Option<TerminalProgress>),
@@ -94,7 +94,7 @@ impl NativeTerminal {
     pub(in crate::ghostty) fn reset_event_pending(&self) -> bool {
         matches!(
             self.effects().events.borrow().last(),
-            Some(NativeEvent::ResetTitle)
+            Some(NativeEvent::Reset)
         )
     }
 
@@ -283,7 +283,7 @@ unsafe extern "C" fn reset(_terminal: vt::Terminal, userdata: *mut c_void) {
     // SAFETY: This is the userdata allocation owned by the native terminal.
     if let Some(effects) = unsafe { userdata.cast::<Effects>().as_ref() } {
         effects.win32_input.set(false);
-        effects.events.borrow_mut().push(NativeEvent::ResetTitle);
+        effects.events.borrow_mut().push(NativeEvent::Reset);
     }
 }
 
@@ -335,7 +335,7 @@ mod tests {
             before_reset @ ..,
             NativeEvent::Progress(None),
             NativeEvent::ProgramStatus(_),
-            NativeEvent::ResetTitle,
+            NativeEvent::Reset,
         ] = events.as_slice()
         else {
             panic!("expected a status clear before reset, got {events:?}");
@@ -379,7 +379,7 @@ mod tests {
             before_reset,
             NativeEvent::Progress(None),
             NativeEvent::ProgramStatus(_),
-            NativeEvent::ResetTitle,
+            NativeEvent::Reset,
             after_reset,
         ] = events.as_slice()
         else {
