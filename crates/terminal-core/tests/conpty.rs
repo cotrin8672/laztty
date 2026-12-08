@@ -45,6 +45,56 @@ fn rows(frame: &Frame) -> Vec<String> {
 }
 
 #[test]
+fn server_launch_uses_the_creators_path_and_environment() {
+    use laztty_core::{ColorOutput, TerminalHooks};
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let shell = std::env::var_os("COMSPEC").unwrap();
+    std::fs::copy(shell, bin.join("fixture-shell.exe")).unwrap();
+    let env = vec![
+        ("Path".into(), "bin".into()),
+        ("PATHEXT".into(), ".EXE".into()),
+        ("SystemRoot".into(), std::env::var("SystemRoot").unwrap()),
+        ("LAZTTY_FIXTURE".into(), "CALLER".into()),
+        ("TERM".into(), "dumb".into()),
+    ];
+    let (tx, rx) = mpsc::channel();
+    let spawn = |program: &str| {
+        let tx = tx.clone();
+        TerminalSession::spawn_from_launcher(
+            vec![
+                program.into(),
+                "/d".into(),
+                "/c".into(),
+                "if not defined USERPROFILE echo %LAZTTY_FIXTURE%-%TERM%".into(),
+            ],
+            (80, 6),
+            (8, 16),
+            ColorOutput::Auto,
+            root.path(),
+            &env,
+            TerminalHooks {
+                notify: move |_| {
+                    let _ = tx.send(());
+                },
+                clipboard: None,
+            },
+        )
+    };
+    let session = spawn("fixture-shell").unwrap();
+    wait(&session, &rx, |frame| {
+        rows(frame)
+            .iter()
+            .any(|row| row.contains("CALLER-xterm-256color"))
+    });
+    assert!(
+        spawn("cmd.exe").is_err(),
+        "server PATH leaked into command resolution"
+    );
+}
+
+#[test]
 #[ignore = "requires nvim.exe"]
 fn neovim_receives_alt_letter_and_control_space() {
     let (tx, rx) = mpsc::channel();
