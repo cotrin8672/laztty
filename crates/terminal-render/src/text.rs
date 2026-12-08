@@ -121,29 +121,31 @@ impl Font {
     }
 
     pub fn reconfigure(&mut self, dpi: u32, points: f32) -> Result<()> {
-        self.dpi = dpi;
-        self.em = points * dpi.max(48) as f32 / 72.;
+        let em = points * dpi.max(48) as f32 / 72.;
         let data = self.face(0)?;
         let face = FontRef {
             data: data.0.as_ref(),
             offset: data.1,
             key: data.2,
         };
-        self.width = (face
+        let width = (face
             .glyph_metrics(&[])
             .advance_width(face.charmap().map('M'))
-            * self.em
+            * em
             / f32::from(face.metrics(&[]).units_per_em))
         .round()
         .max(1.);
-        let (ascent, descent, leading) =
-            self.library
-                .inner
-                .write()
-                .get_font_metrics(&0, self.em)
-                .ok_or_else(|| Error::new(E_FAIL, "Sugarloaf primary font metrics unavailable"))?;
+        let (ascent, descent, leading) = self
+            .library
+            .inner
+            .write()
+            .get_font_metrics(&0, em)
+            .ok_or_else(|| Error::new(E_FAIL, "Sugarloaf primary font metrics unavailable"))?;
         // Rich-text metrics ceil the line height, retaining the daily profile's
         // 9x18 cells and top-to-baseline rounding at 11pt/96dpi.
+        self.dpi = dpi;
+        self.em = em;
+        self.width = width;
         self.height = (ascent + descent + leading).ceil().max(1.);
         self.baseline = ascent.ceil() as i32;
         Ok(())
@@ -730,4 +732,17 @@ fn unpremultiply(bytes: &mut [u8]) {
                 .min(255) as u8;
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn missing_metrics_preserve_font_dimensions() -> Result<()> {
+    let mut font = Font::new(96, None, 11., false)?;
+    let dimensions = |f: &Font| (f.dpi, f.em, f.width, f.height, f.baseline);
+    let before = dimensions(&font);
+    // The face bytes are cached, but metrics for the new size still need the primary entry.
+    font.library.inner.write().inner.remove(&0);
+    assert!(font.reconfigure(144, 11.).is_err());
+    assert_eq!(dimensions(&font), before);
+    Ok(())
 }
