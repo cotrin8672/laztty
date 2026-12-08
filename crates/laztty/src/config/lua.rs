@@ -51,35 +51,6 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
         .set_environment(env)
         .eval()?;
     finish.call::<()>(&data)?;
-    check_fields(
-        &data,
-        "config",
-        &[
-            "default_prog",
-            "font",
-            "font_size",
-            "window_background_opacity",
-            "colors",
-            "default_cursor_style",
-            "cursor_blink_rate",
-            "keys",
-            "leader",
-            "key_tables",
-        ],
-    )?;
-    if let Some(colors) = data.get::<Option<Table>>("colors")? {
-        check_fields(
-            &colors,
-            "colors",
-            &[
-                "foreground",
-                "background",
-                "cursor_fg",
-                "cursor_bg",
-                "cursor_border",
-            ],
-        )?;
-    }
     for field in ["keys", "default_prog"] {
         if let Some(items) = data.get::<Option<Table>>(field)? {
             let length = items.raw_len();
@@ -95,6 +66,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
             ensure!(count == length, "{field} must be a list without gaps");
         }
     }
+    // Config and its nested settings reject unknown fields during deserialization.
     let cfg: Config = lua.from_value(Value::Table(data))?;
     ensure!(
         cfg.cursor_blink_rate != Some(0),
@@ -104,17 +76,6 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
         super::key_chords(&binding.key, &binding.mods)?;
     }
     Ok(cfg)
-}
-
-fn check_fields(table: &Table, name: &str, allowed: &[&str]) -> Result<()> {
-    for pair in table.clone().pairs::<String, Value>() {
-        let (field, _) = pair?;
-        ensure!(
-            allowed.contains(&field.as_str()),
-            "unknown field {name}.{field}"
-        );
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -155,6 +116,161 @@ mod tests {
     }
 
     #[test]
+    fn lua_profile_applies_settings_and_legacy_bindings() {
+        use crate::{
+            config::{Action, Direction},
+            options::{Background, Options},
+        };
+        use laztty_core::{ColorOutput, KeyModifiers};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            VK_ESCAPE, VK_F9, VK_F12, VK_LEFT, VK_RIGHT,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("laztty.lua");
+        let source = r#"
+            local laztty = require 'laztty'
+            local config = laztty.config_builder()
+            local act = laztty.action
+            config.default_prog = {'cmd.exe'}
+            config.launch_menu = {{label='Shell', args={'cmd.exe'}}}
+            config.color_output = 'always'
+            config.font = laztty.font('Consolas')
+            config.font_size = 11
+            config.font_zoom_factor = 1.125
+            config.synthetic_bold = true
+            config.win32_system_backdrop = 'Acrylic'
+            config.window_decorations = 'FULL'
+            config.window_background_opacity = 0.625
+            config.backdrop_toggle_opacity = 0.75
+            config.colors = {
+                split = '#7b8496', pane_focus_glow = '#9dc7f4',
+                selection_fg = '#ffffff', selection_bg = '#3c4048', compose_cursor = '#ffbd5e',
+                ansi = {'#101010', '#202020', '#303030', '#404040', '#505050', '#606060', '#707070', '#808080'},
+                brights = {'#909090', '#a0a0a0', '#b0b0b0', '#c0c0c0', '#d0d0d0', '#e0e0e0', '#f0f0f0', '#ffffff'},
+            }
+            config.report_unmodified_auxiliary_buttons = false
+            config.start_maximized = true
+            config.show_status_line = true
+            config.status_line = {accent='#123456', tab_max_width=30}
+            config.initial_cols = 92
+            config.initial_rows = 34
+            config.default_cursor_style = 'SteadyBar'
+            config.cursor_blink_rate = 420
+            config.webview = {html='probe.html', columns=10, rows=6}
+            config.leader = {key='Space', mods='CTRL', timeout_milliseconds=1000}
+            config.keys = {
+                {key='F12', action=act.ToggleFullScreen},
+                {key='C', mods='CTRL', action=act.CopyOrInterrupt},
+            }
+            config.key_tables = {resize={
+                {key='LeftArrow', action=act.AdjustPaneSize {'Left', 1}},
+                {key='RightArrow', action=act.adjust_pane_size('right', 2)},
+                {key='Escape', action=act.PopKeyTable},
+            }}
+            laztty.keymap.set('<F9>', act.ActivateKeyTable {name='resize', one_shot=false})
+            return config
+        "#;
+        std::fs::write(&path, source).unwrap();
+        let options =
+            Options::parse(["--config-file".to_owned(), path.display().to_string()].into_iter())
+                .unwrap()
+                .unwrap();
+        let rgb = |hex| super::super::parse_rgb(hex).unwrap();
+
+        assert_eq!(options.default_command, ["cmd.exe"]);
+        assert_eq!(options.launch_menu[0].args, ["cmd.exe"]);
+        assert_eq!(options.color_output, ColorOutput::Always);
+        assert_eq!(options.font.as_deref(), Some("Consolas"));
+        assert_eq!(options.font_size, 11.);
+        assert_eq!(options.font_zoom_factor, 1.125);
+        assert!(matches!(options.background, Background::Acrylic));
+        assert_eq!(
+            (options.opacity, options.backdrop_toggle_opacity),
+            (0.625, 0.75)
+        );
+        assert!(options.synthetic_bold && options.start_maximized && options.show_status_line);
+        assert!(!options.resize_only && !options.report_unmodified_auxiliary_buttons);
+        assert_eq!(options.initial_grid, (92, 34));
+        assert_eq!(options.blink_rate, 420);
+        assert_eq!(
+            options.cursor_style.terminal(),
+            (laztty_core::CursorShape::Beam, false)
+        );
+        assert_eq!(options.status_line.accent, rgb("#123456"));
+        assert_eq!(options.status_line.tab_max_width.get(), 30);
+        assert_eq!(options.webview.unwrap().html, dir.path().join("probe.html"));
+        assert_eq!(options.palette.split, Some(rgb("#7b8496")));
+        assert_eq!(options.palette.pane_focus_glow(), rgb("#9dc7f4"));
+        assert_eq!(options.palette.selection_fg, Some(rgb("#ffffff")));
+        assert_eq!(options.palette.selection_bg, Some(rgb("#3c4048")));
+        assert_eq!(options.palette.compose_cursor, Some(rgb("#ffbd5e")));
+        assert_eq!(options.palette.ansi[0], Some(rgb("#101010")));
+        assert_eq!(options.palette.ansi[15], Some(rgb("#ffffff")));
+
+        let plain = KeyModifiers::default();
+        let ctrl = KeyModifiers {
+            ctrl: true,
+            ..plain
+        };
+        assert!(matches!(
+            options.keys.lookup(VK_F12, plain),
+            Some(Action::ToggleFullScreen)
+        ));
+        assert!(matches!(
+            options.keys.lookup(u16::from(b'C'), ctrl),
+            Some(Action::CopyOrInterrupt)
+        ));
+        assert!(
+            matches!(options.keys.lookup(VK_F9, plain), Some(Action::ActivateKeyTable(table))
+            if table.name == "resize" && !table.one_shot)
+        );
+        for (key, direction, cells) in [
+            (VK_LEFT, Direction::Left, 1),
+            (VK_RIGHT, Direction::Right, 2),
+        ] {
+            assert!(matches!(options.keys.table_lookup("resize", key, plain),
+                Some(Action::AdjustPaneSize(got, count)) if *got == direction && *count == cells));
+        }
+        assert!(matches!(
+            options.keys.table_lookup("resize", VK_ESCAPE, plain),
+            Some(Action::PopKeyTable)
+        ));
+    }
+
+    #[test]
+    fn lua_profiles_still_reject_unknown_fields_and_invalid_values() {
+        let path = Path::new("laztty.lua");
+        for (source, expected) in [
+            ("return {initial_row=30}", "unknown field"),
+            ("return {colors={split_line='#ffffff'}}", "unknown field"),
+            (
+                "return {status_line={accent_tint='#ffffff'}}",
+                "unknown field",
+            ),
+            (
+                "return {default_prog={[1]='cmd.exe', name='Shell'}}",
+                "default_prog must be a list",
+            ),
+            (
+                "return {initial_cols=1}",
+                "initial_cols must be between 2 and 32767",
+            ),
+            (
+                "local a = require('laztty').action; a.AdjustPaneSize {'Left', 0}; return {}",
+                "expected positive cell count",
+            ),
+            (
+                "local a = require('laztty').action; a.AdjustPaneSize {'Left', 1, 2}; return {}",
+                "adjust_pane_size expects direction and cell count",
+            ),
+        ] {
+            let error = super::super::evaluate(path, source).err().expect(source);
+            assert!(error.to_string().contains(expected), "{source}: {error:#}");
+        }
+    }
+
+    #[test]
     fn appearance_recipe_uses_the_terminal_config() {
         let guide = include_str!("../../../../guide/docs/config/appearance.md");
         let mut source = String::from(
@@ -168,6 +284,10 @@ mod tests {
         assert_eq!(cfg.font.as_deref(), Some("Cascadia Mono"));
         assert_eq!(cfg.font_size, Some(13.5));
         assert_eq!(cfg.window_background_opacity, Some(0.85));
+        assert!(matches!(
+            cfg.win32_system_backdrop,
+            Some(super::super::Backdrop::Acrylic)
+        ));
         assert_eq!(
             cfg.default_cursor_style.terminal(),
             (laztty_core::CursorShape::Beam, true)
@@ -180,5 +300,22 @@ mod tests {
         assert_eq!(palette.cursor_fg, color("#171a20"));
         assert_eq!(palette.cursor_bg, color("#ffd166"));
         assert_eq!(palette.cursor_border, color("#ffd166"));
+        assert_eq!(Some(palette.pane_focus_glow()), color("#9dc7f4"));
+    }
+
+    #[test]
+    fn pane_focus_glow_defaults_and_requires_rgb() {
+        let path = Path::new("laztty.lua");
+        let cfg = super::super::evaluate(path, "return {}").unwrap();
+        let palette = cfg.colors.palette().unwrap();
+        assert_eq!(
+            palette.pane_focus_glow(),
+            super::super::parse_rgb("#8edbb4").unwrap()
+        );
+
+        let cfg = super::super::evaluate(path, "return { colors = { pane_focus_glow = '#1234' } }")
+            .unwrap();
+        let error = cfg.colors.palette().err().unwrap();
+        assert!(error.to_string().contains("expected #RRGGBB"));
     }
 }

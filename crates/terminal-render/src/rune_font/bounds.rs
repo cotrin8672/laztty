@@ -7,24 +7,15 @@ use rune::{
 pub(super) struct RasterBounds {
     text: TextSystem,
     quads: Vec<GlyphQuad>,
-    ascii: Vec<Option<Measurement>>,
 }
 
 type Extents = ([f32; 4], [f32; 4]);
-
-#[derive(Clone, Copy)]
-struct Measurement {
-    style: TextStyle,
-    stroke: f32,
-    extents: Option<Extents>,
-}
 
 impl RasterBounds {
     pub(super) fn new(text: TextSystem) -> Self {
         Self {
             text,
             quads: Vec::new(),
-            ascii: vec![None; 128],
         }
     }
 
@@ -33,27 +24,6 @@ impl RasterBounds {
     }
 
     pub(super) fn measure(&mut self, text: &str, style: TextStyle, stroke: f32) -> Option<Extents> {
-        // Cache only numeric extents, which remain valid across atlas eviction.
-        let index = match text.as_bytes() {
-            [byte] if byte.is_ascii() => usize::from(*byte),
-            _ => return self.rasterize(text, style, stroke),
-        };
-        if let Some(saved) = self.ascii[index]
-            && saved.style == style
-            && saved.stroke == stroke
-        {
-            return saved.extents;
-        }
-        let extents = self.rasterize(text, style, stroke);
-        self.ascii[index] = Some(Measurement {
-            style,
-            stroke,
-            extents,
-        });
-        extents
-    }
-
-    fn rasterize(&mut self, text: &str, style: TextStyle, stroke: f32) -> Option<Extents> {
         let layout = self.text.layout_rich_with(
             text,
             &[],

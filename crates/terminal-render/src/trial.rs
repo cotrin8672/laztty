@@ -583,6 +583,7 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
                 vertical: true,
                 color: divider_color,
             }],
+            fading: None,
         };
         frame.cells[2].text.clear();
         let background = renderer.readback_texture();

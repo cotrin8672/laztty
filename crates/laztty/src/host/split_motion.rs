@@ -3,6 +3,7 @@ use laztty_render::GridPlacement;
 use laztty_session::{PaneId, PanePlacement, PaneRect};
 use std::sync::Arc;
 
+mod closing;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -112,6 +113,7 @@ struct PaneMotion {
 #[derive(Clone, Copy)]
 struct DividerMotion {
     from: PixelRect,
+    to: PixelRect,
     rect: PaneRect,
     axis: usize,
     joins: [DividerJoin; 2],
@@ -124,19 +126,23 @@ enum DividerJoin {
     Moving(usize),
 }
 
-/// A subdivision from the last displayed frame to the new cell layout.
+/// A pane opening or closing from the last displayed frame to the new layout.
 pub(crate) struct SplitAnimation {
     body: GridPlacement,
     cell: (u32, u32),
+    cards: bool,
     panes: Vec<PaneMotion>,
     dividers: Vec<DividerMotion>,
+    retiring: Option<PanePlacement>,
 }
 
 pub(crate) struct SplitFrame {
     body: GridPlacement,
     cell: (u32, u32),
+    cards: bool,
     panes: Vec<DisplayedPane>,
     dividers: Vec<DividerMotion>,
+    retiring: Option<(PanePlacement, f32)>,
 }
 
 struct DisplayedPane {
@@ -152,12 +158,25 @@ pub(super) struct DividerPixels {
 }
 
 impl SplitAnimation {
+    #[cfg(test)]
     pub(crate) fn new(
         before: &[PanePlacement],
         after: &[PanePlacement],
         body: GridPlacement,
         cell: (u32, u32),
         prior: Option<&SplitFrame>,
+        capture: impl FnOnce(PaneId) -> Option<Frame>,
+    ) -> Option<Self> {
+        Self::new_with_cards(before, after, body, cell, prior, false, capture)
+    }
+
+    pub(crate) fn new_with_cards(
+        before: &[PanePlacement],
+        after: &[PanePlacement],
+        body: GridPlacement,
+        cell: (u32, u32),
+        prior: Option<&SplitFrame>,
+        cards: bool,
         capture: impl FnOnce(PaneId) -> Option<Frame>,
     ) -> Option<Self> {
         let Subdivision {
@@ -170,7 +189,8 @@ impl SplitAnimation {
         if cell.0 == 0 || cell.1 == 0 {
             return None;
         }
-        let prior = prior.filter(|frame| frame.body == body && frame.cell == cell);
+        let prior =
+            prior.filter(|frame| frame.body == body && frame.cell == cell && frame.cards == cards);
         let current_source = prior.and_then(|frame| frame.displayed_pane(source.id));
         let source_rect =
             current_source.map_or_else(|| PixelRect::of(body, source.rect, cell), |pane| pane.rect);
@@ -188,6 +208,20 @@ impl SplitAnimation {
         second_from.start[axis] = edge;
         let mut divider_from = first_from;
         divider_from.start[axis] = edge;
+        if cards {
+            // The opening pane grows out of the freed edge and expands around
+            // its center on the perpendicular axis. The retained pane and the
+            // divider still share the same moving edge across the full parent.
+            let opening = if first.id == source.id {
+                &mut second_from
+            } else {
+                &mut first_from
+            };
+            let cross = 1 - axis;
+            let center = opening.start[cross] + (opening.end[cross] - opening.start[cross]) / 2;
+            opening.start[cross] = center;
+            opening.end[cross] = center;
+        }
 
         let mut panes: Vec<_> = prior
             .into_iter()
@@ -215,6 +249,7 @@ impl SplitAnimation {
         let joins = divider_joins(divider, axis, before, &dividers);
         dividers.push(DividerMotion {
             from: divider_from,
+            to: PixelRect::of(body, divider, cell),
             rect: divider,
             axis,
             joins,
@@ -222,8 +257,10 @@ impl SplitAnimation {
         Some(Self {
             body,
             cell,
+            cards,
             panes,
             dividers,
+            retiring: None,
         })
     }
 
@@ -242,17 +279,17 @@ impl SplitAnimation {
             .dividers
             .iter()
             .map(|divider| DividerMotion {
-                from: divider
-                    .from
-                    .sample(PixelRect::of(self.body, divider.rect, self.cell), progress),
+                from: divider.from.sample(divider.to, progress),
                 ..*divider
             })
             .collect();
         SplitFrame {
             body: self.body,
             cell: self.cell,
+            cards: self.cards,
             panes,
             dividers,
+            retiring: self.retiring.map(|pane| (pane, (1. - progress) as f32)),
         }
     }
 }
@@ -272,19 +309,33 @@ impl SplitFrame {
 
     pub(crate) fn retained_source_at(&self, point: (i32, i32)) -> Option<PaneId> {
         self.panes.iter().find_map(|pane| {
-            (pane.source.is_some() && pane.rect.pixels(self.body.viewport).contains(point))
-                .then_some(pane.id)
+            (self
+                .retiring
+                .is_none_or(|(outgoing, _)| outgoing.id != pane.id)
+                && pane.source.is_some()
+                && pane.rect.pixels(self.body.viewport).contains(point))
+            .then_some(pane.id)
         })
+    }
+
+    pub(super) fn retiring_pane(&self) -> Option<(PanePlacement, &Frame, f32)> {
+        let (pane, opacity) = self.retiring?;
+        Some((pane, self.source_frame(pane.id)?, opacity))
     }
 
     pub(crate) fn contains(&self, point: (i32, i32)) -> bool {
         self.panes
             .iter()
             .any(|pane| pane.rect.pixels(self.body.viewport).contains(point))
-            || self
-                .dividers
-                .iter()
-                .any(|divider| divider.from.pixels(self.body.viewport).contains(point))
+            || self.dividers.iter().any(|divider| {
+                divider.from.pixels(self.body.viewport).contains(point)
+                    // Reserve the divider hit area while the opening card
+                    // exposes the backdrop above and below its current bounds.
+                    || (self.cards
+                        && PixelRect::of(self.body, divider.rect, self.cell)
+                            .pixels(self.body.viewport)
+                            .contains(point))
+            })
     }
 
     pub(crate) fn source_frame(&self, id: PaneId) -> Option<&Frame> {

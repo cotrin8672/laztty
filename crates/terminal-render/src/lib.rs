@@ -15,6 +15,7 @@ mod ligature_gpu;
 mod ligatures;
 #[cfg(test)]
 mod native_text;
+mod pane_cards;
 mod rune_font;
 mod rune_grid;
 #[cfg(test)]
@@ -29,6 +30,8 @@ use gpu_surface::GpuSurface;
 use images::ImageRenderer;
 pub use images::PaneImage;
 use laztty_core::{Cell, Cursor, Frame, Rgb};
+use pane_cards::{CardStyle, PaneCards};
+
 use rune_font::RuneFont;
 use rune_grid::RuneGrid;
 use std::time::Instant;
@@ -39,6 +42,12 @@ use windows::{
         UI::WindowsAndMessaging::GetClientRect,
     },
     core::Result,
+};
+
+pub const DEFAULT_PANE_FOCUS_GLOW: Rgb = Rgb {
+    r: 142,
+    g: 219,
+    b: 180,
 };
 
 /// Body-grid focus metadata; footer rendering remains independent.
@@ -98,11 +107,19 @@ pub struct PositionedDivider {
     pub color: Rgb,
 }
 
+#[derive(Clone, Copy)]
+pub struct PaneFade {
+    pub pane: u64,
+    pub clip: [u32; 4],
+    pub opacity: f32,
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct SplitLayers<'a> {
     pub panes: &'a [PositionedPane],
     pub backgrounds: &'a [PositionedBackground],
     pub dividers: &'a [PositionedDivider],
+    pub fading: Option<PaneFade>,
 }
 
 #[derive(Default)]
@@ -121,7 +138,11 @@ pub struct Renderer {
     scrolled: Vec<RuneGrid>,
     scrolled_before_split: Option<usize>,
     images: Option<Box<ImageRenderer>>,
+    fading_image_pane: Option<u64>,
     background: WindowBackground,
+    cards: Option<Box<PaneCards>>,
+    pane_cards_enabled: bool,
+    pane_focus_glow: Rgb,
     surface: GpuSurface,
     glyphs: RuneFont,
     size: (u32, u32),
@@ -187,7 +208,11 @@ impl Renderer {
             scrolled: Vec::new(),
             scrolled_before_split: None,
             images: None,
+            fading_image_pane: None,
             background: WindowBackground::default(),
+            cards: None,
+            pane_cards_enabled: false,
+            pane_focus_glow: DEFAULT_PANE_FOCUS_GLOW,
             surface,
             glyphs,
             size,
@@ -204,6 +229,30 @@ impl Renderer {
     }
     pub fn cell_size(&self) -> (u32, u32) {
         self.glyphs.cell_size()
+    }
+
+    pub fn set_pane_cards(&mut self, enabled: bool) {
+        self.pane_cards_enabled = enabled;
+        if !enabled {
+            self.cards = None;
+        }
+    }
+
+    pub fn set_background_opacity(&mut self, opacity: f32) {
+        debug_assert!((0.0..=1.0).contains(&opacity));
+        self.opacity = opacity;
+    }
+
+    pub fn set_pane_focus_glow(&mut self, color: Rgb) {
+        self.pane_focus_glow = color;
+    }
+
+    pub fn card_inset(&self) -> u32 {
+        if self.pane_cards_enabled {
+            CardStyle::pixels(14, self.glyphs.dpi())
+        } else {
+            0
+        }
     }
 
     pub fn set_pane_focus(&mut self, focus: Option<PaneFocus>) {
@@ -483,6 +532,7 @@ impl Renderer {
     fn rebuild(&mut self) -> Result<()> {
         self.background = WindowBackground::default();
         self.images = None;
+        self.cards = None;
         self.surface.rebuild()?;
         *self.body = RuneGrid::new(
             &self.surface.device,
@@ -496,9 +546,10 @@ impl Renderer {
     }
 
     pub fn grid_placement(&self) -> GridPlacement {
+        let inset = self.card_inset();
         GridPlacement {
             viewport: self.size,
-            origin: (0, self.content_top() as i32),
+            origin: (inset as i32, (self.content_top() + inset) as i32),
         }
     }
 }

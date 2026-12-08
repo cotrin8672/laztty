@@ -176,6 +176,15 @@ impl RuneFont {
         if !near_edge && stroke == 0. {
             return None;
         }
+        // Keep ordinary text on the same font metrics and baseline. The tile's
+        // cell clip handles overhanging pixels without shrinking individual letters.
+        if text.len() == 1 && text.is_ascii() {
+            return Some(CellFit {
+                style,
+                offset: [0.; 2],
+                raster: CellRaster::Glyph { stroke },
+            });
+        }
         let outline = [x, y, x + w, y + h];
         let with_stroke = [left[0], left[1], right[0], right[1]];
         // Rune's resolution-independent measurement can extend past a cell
@@ -296,6 +305,24 @@ fn styled(regular: TextStyle, bold: bool, italic: bool) -> TextStyle {
 mod tests {
     use super::*;
     use rune::text::{TextLayout, resolved_family_of};
+
+    #[test]
+    fn ascii_at_cell_edge_uses_the_original_font_metrics() -> Result<()> {
+        let mut font = RuneFont::new(96, Some("Consolas"), 12.0, true)?;
+        // A narrow allocation forces the wide letter against the cell clip.
+        font.cell.0 -= 1;
+        let style = font.style(true, false);
+        let mut text = TextSystem::new(&[], (&font.mono, &font.mono));
+        let fit = lend(&mut text, || {
+            let [x, _, width, _] = ink("W", style).unwrap().bounds;
+            assert!(x + width > font.cell.0 as f32);
+            font.fit("W", 1, style, true).unwrap()
+        });
+        assert_eq!(fit.style, style);
+        assert_eq!(fit.offset, [0.; 2]);
+        assert!(matches!(fit.raster, CellRaster::Glyph { stroke } if stroke == style.size / 48.));
+        Ok(())
+    }
 
     #[test]
     fn configured_face_measured_in_device_pixels() -> Result<()> {

@@ -2,6 +2,7 @@ use super::{
     FrameOverlays, GridPlacement, PaneFocus, Renderer,
     background::BackgroundStyle,
     images::ImageRenderer,
+    pane_cards::{CardStyle, PaneCards},
     rune_grid::{GridCursor, GridCursors, GridPane, RuneGrid},
 };
 use laztty_core::{Frame, ImageLayer};
@@ -17,7 +18,7 @@ impl Renderer {
         let Some(output) = self.surface.acquire()? else {
             return Ok(false);
         };
-        let style = self.background_style(frame);
+        let style = self.background_style(frame, focused);
         let splitting = !overlays.split.backgrounds.is_empty();
         let background = if self.surface.has_background()
             && (self.surface.background_needs_paint()
@@ -56,13 +57,22 @@ impl Renderer {
         self.render_with_cursors(frame, focused, view, None, FrameOverlays::default())
     }
 
-    fn background_style(&self, frame: &Frame) -> BackgroundStyle {
+    fn background_style(&self, frame: &Frame, focused: bool) -> BackgroundStyle {
         BackgroundStyle {
             color: frame.default_bg,
             opacity: self.opacity,
             placement: self.grid_placement(),
             grid_size: (frame.cols, frame.rows),
             cell_size: self.cell_size(),
+            cards: self.pane_cards_enabled.then(|| CardStyle {
+                dpi: self.glyphs.dpi(),
+                glow: focused.then_some(self.pane_focus_glow),
+                inset: self.card_inset(),
+                bottom: self
+                    .size
+                    .1
+                    .saturating_sub(u32::from(self.status_line.is_some()) * self.cell_size().1),
+            }),
         }
     }
 
@@ -80,8 +90,28 @@ impl Renderer {
             split,
         }: FrameOverlays<'_>,
     ) -> Result<()> {
-        let style = self.background_style(frame);
+        let style = self.background_style(frame, focused);
         let layered = self.surface.has_background();
+        let fading = split.fading.map(|fade| fade.pane);
+        if self.fading_image_pane != fading {
+            if let Some(pane) = self.fading_image_pane {
+                self.forget_pane_images(pane);
+            }
+            self.fading_image_pane = fading;
+        }
+        let cards = style.cards.map(|card_style| {
+            let cards = self
+                .cards
+                .get_or_insert_with(|| Box::new(PaneCards::new(&self.surface)));
+            cards.prepare(
+                &self.surface,
+                style,
+                card_style,
+                self.pane_focus.as_ref(),
+                split,
+            );
+            &**cards
+        });
         if !images.is_empty() {
             self.images.get_or_insert_with(|| {
                 Box::new(ImageRenderer::new(
@@ -245,22 +275,31 @@ impl Renderer {
                 view,
                 style.clear_color(),
             );
-            self.background.draw(
-                &mut pass,
-                &self.surface,
-                style,
-                self.pane_focus.as_ref(),
-                split,
-            );
-        }
-        {
-            let clear = if layered {
-                wgpu::Color::TRANSPARENT
+            if let Some(cards) = cards {
+                cards.draw_backdrop(&mut pass);
             } else {
-                style.clear_color()
-            };
-            let mut pass = color_pass(&mut encoder, "terminal cells", view, clear);
-            if !layered {
+                self.background.draw(
+                    &mut pass,
+                    &self.surface,
+                    style,
+                    self.pane_focus.as_ref(),
+                    split,
+                );
+            }
+        }
+        let clear = if layered {
+            wgpu::Color::TRANSPARENT
+        } else {
+            style.clear_color()
+        };
+        {
+            // A transparent intermediate preserves explicit fills while clipping every
+            // terminal layer together, including images and positioned pane snapshots.
+            let (target, ink_clear) = cards.map_or((view, clear), |cards| {
+                (cards.ink_view(), wgpu::Color::TRANSPARENT)
+            });
+            let mut pass = color_pass(&mut encoder, "terminal cells", target, ink_clear);
+            if !layered && cards.is_none() {
                 self.background.draw(
                     &mut pass,
                     &self.surface,
@@ -287,6 +326,15 @@ impl Renderer {
             if let Some(images) = images {
                 images.draw(&mut pass, self.size, ImageLayer::AboveText);
             }
+            if cards.is_none()
+                && let Some(footer) = &mut self.footer
+            {
+                footer.draw(&mut pass);
+            }
+        }
+        if let Some(cards) = cards {
+            let mut pass = color_pass(&mut encoder, "terminal pane cards", view, clear);
+            cards.draw_content(&mut pass, layered);
             if let Some(footer) = &mut self.footer {
                 footer.draw(&mut pass);
             }

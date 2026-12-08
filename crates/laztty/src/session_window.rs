@@ -197,6 +197,7 @@ impl AttachedWindow {
         self.scene = Some(next);
         if former != self.active_pane() {
             self.keys.preedit = None;
+            self.shortcut.leader_deadline = None;
             self.blink.stop();
             if self.focused {
                 if let Some(former) =
@@ -273,11 +274,7 @@ impl AttachedWindow {
             self.displayed_layout = None;
         }
         let cell_px = self.renderer.cell_size();
-        let grid = grid_for_client(
-            w,
-            h.saturating_sub(self.renderer.reserved_height()),
-            cell_px,
-        );
+        let grid = grid_for_client(&self.renderer, w, h);
         let desired = Geometry { grid, cell_px };
         if self.last_resize != Some(desired) || self.displayed_layout.is_none() {
             self.cancel_wheel();
@@ -373,11 +370,13 @@ impl AttachedWindow {
             .split_transition
             .as_mut()
             .is_some_and(|motion| crate::input_state::take_due(&mut motion.deadline, now));
-        if self.blink.tick(now) || cursor_due || split_due {
+        let leader_expired = self.shortcut.expire_leader(now);
+        if self.blink.tick(now) || cursor_due || split_due || leader_expired {
             self.window.request_redraw();
         }
         [
             self.blink.next_deadline(),
+            self.shortcut.leader_deadline,
             self.renderer.cursor_animation_deadline(),
             wheel_deadline,
             self.split_transition

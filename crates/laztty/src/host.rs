@@ -378,11 +378,7 @@ impl Host {
         let hwnd = hwnd(&window)?;
         let dpi = window_dpi(&window);
         let (w, h) = window.inner_size().into();
-        let (cols, rows) = grid_for_client(
-            w,
-            h.saturating_sub(renderer.reserved_height()),
-            renderer.cell_size(),
-        );
+        let (cols, rows) = grid_for_client(&renderer, w, h);
         let notifications = Arc::new(TerminalNotifications {
             clipboard_owner: ClipboardOwner::start().map(Arc::new),
             ..Default::default()
@@ -567,7 +563,13 @@ fn spawn_terminal(
     set_cursor(&session, options);
     Ok((session, forms))
 }
-pub(crate) fn grid_for_client(w: u32, h: u32, (cw, ch): (u32, u32)) -> (u16, u16) {
+pub(crate) fn grid_for_client(renderer: &Renderer, w: u32, h: u32) -> (u16, u16) {
+    let (cw, ch) = renderer.cell_size();
+    let margins = renderer.card_inset() * 2;
+    let w = w.saturating_sub(margins);
+    let h = h
+        .saturating_sub(renderer.reserved_height())
+        .saturating_sub(margins);
     (
         (w / cw).clamp(2, i16::MAX as u32) as u16,
         (h / ch).clamp(1, i16::MAX as u32) as u16,
@@ -1057,10 +1059,16 @@ impl Host {
         if self.options.resize_only != new.resize_only {
             self.window.set_decorations(!new.resize_only);
         }
+        self.renderer.set_pane_cards(acrylic);
         self.renderer
             .show_status_line(new.show_status_line || self.session.tab_count() > 1);
         self.resize(true)?;
-        if new.palette != self.options.palette {
+        self.renderer
+            .set_pane_focus_glow(new.palette.pane_focus_glow());
+        if new.palette.foreground != self.options.palette.foreground
+            || new.palette.background != self.options.palette.background
+            || new.palette.ansi != self.options.palette.ansi
+        {
             self.session.for_each(|session| {
                 session.set_default_colors(new.palette.foreground, new.palette.background);
                 session.set_ansi_palette(new.palette.ansi);
@@ -1114,11 +1122,7 @@ impl Host {
         self.renderer.resize(w, h, dpi)?;
         self.size = (w, h, dpi);
         let cell_size = self.renderer.cell_size();
-        let cells = grid_for_client(
-            w,
-            h.saturating_sub(self.renderer.reserved_height()),
-            cell_size,
-        );
+        let cells = grid_for_client(&self.renderer, w, h);
         self.grid_cells = cells;
         self.session.resize_all(cells, cell_size)?;
         let rect = self.session.active_rect();
@@ -1277,13 +1281,10 @@ impl Host {
     }
 
     fn toggle_backdrop(&mut self) -> Result<()> {
-        let dpi = self.dpi();
         let current = self.backdrop().0;
         self.backdrop_override = Some(crate::gui::toggle_backdrop(
             &mut self.renderer,
             &self.options,
-            self.zoom_steps,
-            dpi,
             self.hwnd,
             current,
         )?);

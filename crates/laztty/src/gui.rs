@@ -90,13 +90,15 @@ pub(crate) fn create_gui_window(
             options.font_size,
         )?
     };
+    renderer.set_pane_cards(options.background == Background::Acrylic);
+    renderer.set_pane_focus_glow(options.palette.pane_focus_glow());
     renderer.set_synthetic_bold(options.synthetic_bold);
     renderer.show_status_line(options.show_status_line);
     let (cw, _) = renderer.cell_size();
     let (cols, rows) = options.initial_grid;
     let _ = window.request_inner_size(PhysicalSize::new(
-        cw * u32::from(cols),
-        renderer.initial_client_height(rows),
+        cw * u32::from(cols) + 2 * renderer.card_inset(),
+        renderer.initial_client_height(rows) + 2 * renderer.card_inset(),
     ));
     let (w, h) = window.inner_size().into();
     renderer.resize(w, h, dpi)?;
@@ -125,8 +127,6 @@ pub(crate) fn zoom_font(
 pub(crate) fn toggle_backdrop(
     renderer: &mut Renderer,
     options: &Options,
-    zoom: i32,
-    dpi: u32,
     hwnd: HWND,
     background: Background,
 ) -> Result<(Background, f32)> {
@@ -137,15 +137,7 @@ pub(crate) fn toggle_backdrop(
         (Background::Acrylic, 0.)
     };
     set_acrylic(hwnd, !was_acrylic)?;
-    if let Err(error) = renderer.reconfigure(
-        dpi,
-        next.1,
-        options.font.as_deref(),
-        crate::host::scaled_font_size(options.font_size, zoom, options.font_zoom_factor).1,
-    ) {
-        let _ = set_acrylic(hwnd, was_acrylic);
-        return Err(error.into());
-    }
+    renderer.set_background_opacity(next.1);
     Ok(next)
 }
 

@@ -80,8 +80,12 @@ fn main() -> std::process::ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            attach_cli(STD_ERROR_HANDLE);
-            eprintln!("laztty: {error:#}\nRun laztty --help for usage.");
+            let message = format!("{error:#}\nRun laztty --help for usage.");
+            if attach_cli(STD_ERROR_HANDLE) {
+                eprintln!("laztty: {message}");
+            } else {
+                host::show_error(&message);
+            }
             return ExitCode::from(2);
         }
     };
@@ -100,16 +104,17 @@ fn run_window(options: options::Options) -> std::process::ExitCode {
 }
 
 #[cfg(windows)]
-fn attach_cli(stream: u32) {
+fn attach_cli(stream: u32) -> bool {
     use windows_sys::Win32::{
         Foundation::INVALID_HANDLE_VALUE,
         System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle},
     };
     unsafe {
-        let handle = GetStdHandle(stream);
-        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-        }
+        let has_stream = || {
+            let handle = GetStdHandle(stream);
+            !handle.is_null() && handle != INVALID_HANDLE_VALUE
+        };
+        has_stream() || (AttachConsole(ATTACH_PARENT_PROCESS) != 0 && has_stream())
     }
 }
 

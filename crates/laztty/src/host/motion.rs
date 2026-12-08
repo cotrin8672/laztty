@@ -21,6 +21,7 @@ pub(crate) struct SplitTransition {
     layout: Vec<PanePlacement>,
     body: GridPlacement,
     cell: (u32, u32),
+    duration: Duration,
     started: Option<Instant>,
     missed_present: bool,
     pub(crate) deadline: Option<Instant>,
@@ -90,10 +91,18 @@ impl SplitTransition {
         body: GridPlacement,
         cell: (u32, u32),
         presented: Option<&SplitFrame>,
-        capture: impl FnOnce(PaneId) -> Option<Frame>,
+        cards: bool,
+        capture: impl FnMut(PaneId) -> Option<Frame>,
     ) -> Option<Self> {
+        let closing = before.len() > after.len();
+        let animation = if closing {
+            SplitAnimation::close(before, &after, body, cell, presented, cards, capture)
+        } else {
+            SplitAnimation::new_with_cards(before, &after, body, cell, presented, cards, capture)
+        }?;
         Some(Self {
-            animation: SplitAnimation::new(before, &after, body, cell, presented, capture)?,
+            animation,
+            duration: Duration::from_millis(if cards || closing { 140 } else { 180 }),
             layout: after,
             body,
             cell,
@@ -113,11 +122,10 @@ impl SplitTransition {
     }
 
     pub(crate) fn sample(&self, now: Instant) -> Option<SplitFrame> {
-        const DURATION: Duration = Duration::from_millis(180);
         let elapsed = self
             .started
             .map_or(Duration::ZERO, |start| now.saturating_duration_since(start));
-        let t = elapsed.as_secs_f64() / DURATION.as_secs_f64();
+        let t = elapsed.as_secs_f64() / self.duration.as_secs_f64();
         (t < 1.).then(|| self.animation.sample(1. - (1. - t).powi(3)))
     }
 

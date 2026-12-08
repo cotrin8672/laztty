@@ -159,7 +159,13 @@ impl AttachedWindow {
     }
 
     fn handle_shortcut(&mut self, vk: u16, mods: KeyModifiers, repeat: bool) -> Result<bool> {
-        match self.shortcut.resolve(vk, mods, repeat, false) {
+        let (shortcut, leader_changed) =
+            self.shortcut
+                .resolve(vk, mods, repeat, false, Instant::now());
+        if leader_changed {
+            self.window.request_redraw();
+        }
+        match shortcut {
             Shortcut::Action(action) => self.perform(action)?,
             Shortcut::Leader(_) | Shortcut::Consumed => (),
             Shortcut::Pass => return Ok(false),
@@ -370,8 +376,6 @@ impl AttachedWindow {
         match crate::gui::toggle_backdrop(
             &mut self.renderer,
             &self.options,
-            self.zoom,
-            dpi(&self.window),
             hwnd(&self.window)?,
             self.options.background,
         ) {

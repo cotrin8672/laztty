@@ -2,7 +2,9 @@ use laztty_core::Rgb;
 
 mod rects;
 
-use crate::{GridPlacement, PaneFocus, SplitLayers, gpu_surface::GpuSurface};
+use crate::{
+    GridPlacement, PaneFocus, SplitLayers, gpu_surface::GpuSurface, pane_cards::CardStyle,
+};
 use rects::BackgroundRects;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -12,6 +14,7 @@ pub(crate) struct BackgroundStyle {
     pub placement: GridPlacement,
     pub grid_size: (u16, u16),
     pub cell_size: (u32, u32),
+    pub cards: Option<CardStyle>,
 }
 
 impl BackgroundStyle {

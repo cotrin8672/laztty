@@ -73,6 +73,7 @@ fn split_waits_for_first_presentation_and_retries_missed_final_frame() {
         },
         (10, 20),
         None,
+        false,
         |_| Some(frame(9, 2, "x")),
     );
     let mut displayed = None;
@@ -137,6 +138,7 @@ fn panes_share_one_grid_with_local_cursor_and_selection_offsets() {
         vec![(pane(1, 0, 0, 3, 2), left), (pane(2, 4, 0, 4, 2), right)],
         None,
         None,
+        false,
     );
     let grid = composed.frame;
     let inactive = composed.inactive_cursors;
@@ -155,6 +157,92 @@ fn panes_share_one_grid_with_local_cursor_and_selection_offsets() {
 }
 
 #[test]
+fn card_gutter_keeps_divider_hit_cells_without_drawing_box_characters() {
+    let panes = vec![
+        (pane(1, 0, 0, 2, 1), frame(2, 1, "A")),
+        (pane(2, 3, 0, 2, 1), frame(2, 1, "B")),
+    ];
+    let composed = compose_frames((5, 1), 1, panes, None, None, true);
+    assert_eq!(composed.focus.unwrap().dividers, [2]);
+    assert!(composed.frame.cells[2].text.is_empty());
+    assert_eq!(composed.frame.cells[3].text, "B");
+}
+
+#[test]
+fn card_split_keeps_the_stationary_sibling_background() {
+    use crate::host::split_motion::SplitAnimation;
+
+    let left = pane(1, 0, 0, 4, 5);
+    let right = pane(2, 5, 0, 4, 5);
+    let top_left = pane(1, 0, 0, 4, 2);
+    let bottom_left = pane(3, 0, 3, 4, 2);
+    let body = GridPlacement {
+        viewport: (82, 90),
+        origin: (14, 14),
+    };
+    let cell_size = (6, 10);
+    let sibling_bg = Rgb {
+        r: 19,
+        g: 37,
+        b: 81,
+    };
+    let mut sibling = frame(4, 5, "R");
+    sibling.default_bg = sibling_bg;
+    let split = SplitAnimation::new_with_cards(
+        &[left, right],
+        &[top_left, right, bottom_left],
+        body,
+        cell_size,
+        None,
+        true,
+        |_| Some(frame(4, 5, "L")),
+    )
+    .unwrap();
+
+    let compose = |split: Option<&SplitFrame>| {
+        compose_viewport(
+            Viewport {
+                body,
+                cell_size,
+                grid: (9, 5),
+                active: bottom_left.id,
+                split_color: None,
+                cards: true,
+            },
+            vec![
+                (top_left, frame(4, 2, "L")),
+                (right, sibling.clone()),
+                (bottom_left, frame(4, 2, "N")),
+            ],
+            split,
+            |_| false,
+            |_, _, _| {},
+        )
+    };
+
+    let settled = compose(None);
+    let focus = settled.focus.as_ref().unwrap();
+    assert!(focus.backgrounds.iter().any(|pane| {
+        pane.rect == [5, 0, 4, 5] && pane.color == sibling_bg && pane.rect != focus.active
+    }));
+    assert_eq!(settled.frame.cells[5].text, "R");
+
+    for progress in [0., 0.5] {
+        let motion = split.sample(progress);
+        let animated = compose(Some(&motion));
+        let sibling_layers: Vec<_> = animated
+            .split
+            .backgrounds
+            .iter()
+            .filter(|pane| pane.clip == [44, 14, 24, 50])
+            .map(|pane| (pane.color, pane.active))
+            .collect();
+        assert_eq!(sibling_layers, [(sibling_bg, false)]);
+        assert_eq!(animated.frame.cells[5].text, "R");
+    }
+}
+
+#[test]
 fn nested_dividers_join_and_wide_cells_do_not_bleed_between_panes() {
     let mut top = frame(4, 1, "日");
     top.cells[2].wide = true;
@@ -168,6 +256,7 @@ fn nested_dividers_join_and_wide_cells_do_not_bleed_between_panes() {
         ],
         None,
         None,
+        false,
     );
     let grid = composed.frame;
     assert_eq!(grid.cells[8].text, "─");
@@ -239,6 +328,7 @@ fn split_clips_composed_history_layers_and_hides_the_new_caret_until_visible() {
         let mut surface_rows = Vec::new();
         let composed = compose_viewport(
             Viewport {
+                cards: false,
                 body,
                 cell_size,
                 grid: (10, 3),
@@ -355,4 +445,74 @@ fn copy_cursor_can_animate_in_history_and_pins_only_during_the_edge_scroll() {
         viewport_cursor_position(&pane, body, cell),
         Some([27., 68.])
     );
+}
+
+#[test]
+fn closing_viewport_draws_detached_ink_without_placing_its_surfaces() {
+    use crate::host::split_motion::SplitAnimation;
+
+    let top = pane(1, 0, 0, 4, 2);
+    let bottom = pane(3, 0, 3, 4, 2);
+    let right = pane(2, 5, 0, 4, 5);
+    let left = pane(1, 0, 0, 4, 5);
+    let body = GridPlacement {
+        viewport: (82, 90),
+        origin: (14, 14),
+    };
+    let cell_size = (6, 10);
+    let motion = SplitAnimation::close(
+        &[top, bottom, right],
+        &[left, right],
+        body,
+        cell_size,
+        None,
+        true,
+        |id| {
+            let text = match id {
+                1 => "previous",
+                3 => "retired",
+                _ => panic!("stationary content should not be captured"),
+            };
+            Some(frame(4, 2, text))
+        },
+    )
+    .unwrap()
+    .sample(0.5);
+    let mut routed = Vec::new();
+    let composed = compose_viewport(
+        Viewport {
+            cards: true,
+            body,
+            cell_size,
+            grid: (9, 5),
+            active: left.id,
+            split_color: None,
+        },
+        vec![
+            (left, motion.source_frame(left.id).unwrap().clone()),
+            (right, frame(4, 5, "stationary")),
+        ],
+        Some(&motion),
+        |_| false,
+        |id, _, _| routed.push(id),
+    );
+    assert_eq!(routed, [left.id, right.id]);
+    let fade = composed.split.layers().fading.unwrap();
+    assert_eq!(
+        (fade.pane, fade.clip, fade.opacity),
+        (bottom.id, [20, 54, 12, 10], 0.5)
+    );
+    let retiring = composed
+        .split
+        .panes
+        .iter()
+        .find(|pane| pane.clip == fade.clip)
+        .unwrap();
+    assert_eq!(retiring.frame.cells[0].text, "retired");
+    assert!(retiring.frame.cursor.is_none());
+    let expanding = &composed.split.panes[composed.split.active.unwrap()];
+    assert_eq!(expanding.clip, [14, 14, 24, 35]);
+    assert_eq!(expanding.frame.rows, 2);
+    assert_eq!(expanding.frame.cells[0].text, "previous");
+    assert_eq!(composed.frame.cells[5].text, "stationary");
 }

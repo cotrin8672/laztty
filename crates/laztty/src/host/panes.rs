@@ -1,7 +1,32 @@
 use super::{Host, PaneId, spawn_terminal};
+use crate::config::Palette;
 use anyhow::{Context, Result, ensure};
-use laztty_session::{EndOutcome, EndReason};
+use laztty_core::Frame;
+use laztty_session::{EndOutcome, EndReason, Multiplexer, PanePlacement};
 use winit::window::CursorIcon;
+
+struct ClosingPane {
+    layout: Vec<PanePlacement>,
+    id: PaneId,
+    frame: Frame,
+}
+
+impl ClosingPane {
+    fn capture(session: &Multiplexer, removing: &[PaneId], palette: &Palette) -> Option<Self> {
+        let layout = session.visible();
+        if layout.len() < 2 {
+            return None;
+        }
+        let mut departing = layout.iter().filter(|pane| removing.contains(&pane.id));
+        let id = departing.next()?.id;
+        if departing.next().is_some() {
+            return None;
+        }
+        let mut frame = session.session(id)?.frame_with_overscan(true);
+        super::compose::color_frame_selection(&mut frame, palette);
+        Some(Self { layout, id, frame })
+    }
+}
 
 impl Host {
     pub(super) fn check_split_layout(&mut self) {
@@ -131,13 +156,15 @@ impl Host {
         if let Some(direction) = direction {
             self.session.split(session, cwd, program, direction);
             self.split_transition = before.and_then(|(before, source, frame)| {
+                let mut snapshot = Some(frame);
                 super::motion::SplitTransition::new(
                     &before,
                     self.session.visible(),
                     self.body_grid((self.size.0, self.size.1)),
                     self.renderer.cell_size(),
                     self.presented_split.as_ref(),
-                    |id| (id == source).then_some(frame),
+                    self.renderer.card_inset() != 0,
+                    |id| (id == source).then(|| snapshot.take()).flatten(),
                 )
             });
             if let Some(transition) = &self.split_transition {
@@ -155,10 +182,14 @@ impl Host {
     }
 
     pub(super) fn close_active_pane(&mut self) -> Result<()> {
-        self.prepare_pane_switch()?;
         let active = self.session.active_id();
+        let closing = self
+            .animations_enabled
+            .then(|| ClosingPane::capture(&self.session, &[active], &self.options.palette))
+            .flatten();
+        self.prepare_pane_switch()?;
         let outcome = self.session.close_pane(active);
-        self.finish_pane_ends(active, outcome)
+        self.finish_pane_ends(active, outcome, closing)
     }
 
     pub(super) fn close_active_tab(&mut self) -> Result<()> {
@@ -168,16 +199,28 @@ impl Host {
         self.prepare_pane_switch()?;
         let active = self.session.active_id();
         let outcome = self.session.close_tab(tab);
-        self.finish_pane_ends(active, outcome)
+        self.finish_pane_ends(active, outcome, None)
     }
 
     pub(super) fn retire_exited(&mut self) -> Result<()> {
         let active = self.session.active_id();
-        let outcome = self.session.reap_exited();
-        self.finish_pane_ends(active, outcome)
+        let mut closing = None;
+        let animated = self.animations_enabled;
+        let palette = &self.options.palette;
+        let outcome = self.session.reap_exited_with(|session, panes| {
+            if animated {
+                closing = ClosingPane::capture(session, panes, palette);
+            }
+        });
+        self.finish_pane_ends(active, outcome, closing)
     }
 
-    fn finish_pane_ends(&mut self, active: PaneId, outcome: EndOutcome) -> Result<()> {
+    fn finish_pane_ends(
+        &mut self,
+        active: PaneId,
+        outcome: EndOutcome,
+        closing: Option<ClosingPane>,
+    ) -> Result<()> {
         let panes = outcome.panes();
         for &pane in panes {
             self.renderer.forget_pane_images(pane);
@@ -204,6 +247,29 @@ impl Host {
         self.prune_form_panes(panes);
         if natural {
             self.cancel_pointer();
+        }
+        if let Some(ClosingPane { layout, id, frame }) = closing {
+            let mut snapshot = Some(frame);
+            self.split_transition = super::motion::SplitTransition::new(
+                &layout,
+                self.session.visible(),
+                self.body_grid((self.size.0, self.size.1)),
+                self.renderer.cell_size(),
+                self.presented_split.as_ref(),
+                self.renderer.card_inset() != 0,
+                |pane| {
+                    if pane == id {
+                        return snapshot.take();
+                    }
+                    let mut frame = self.session.session(pane)?.frame_with_overscan(true);
+                    self.color_frame_selection(&mut frame);
+                    Some(frame)
+                },
+            );
+            self.presented_split = self
+                .split_transition
+                .as_ref()
+                .and_then(|transition| transition.sample(std::time::Instant::now()));
         }
         self.relayout_sessions()?;
         if active_changed {

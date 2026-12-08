@@ -12,7 +12,8 @@ use anyhow::Result;
 use images::ComposedImages;
 use laztty_core::{Cell, Cursor, Frame, Rgb};
 use laztty_render::{
-    CursorAnimation, GridPlacement, PaneBackground, PaneFocus, Renderer, ScrolledPane,
+    CursorAnimation, GridPlacement, PaneBackground, PaneFocus, PositionedBackground, Renderer,
+    ScrolledPane,
 };
 use laztty_session::{PaneId, PanePlacement, PaneRect};
 use split::SplitPaint;
@@ -28,6 +29,7 @@ pub(crate) struct Viewport {
     pub grid: (u16, u16),
     pub active: PaneId,
     pub split_color: Option<Rgb>,
+    pub cards: bool,
 }
 
 pub(crate) struct PaintCursor {
@@ -164,7 +166,12 @@ pub(crate) fn body_grid(renderer: &Renderer, (width, height): (u32, u32)) -> Gri
         .reserved_height()
         .saturating_sub(renderer.content_top());
     GridPlacement {
-        viewport: (width, height.saturating_sub(footer)),
+        viewport: (
+            width.saturating_sub(renderer.card_inset()),
+            height
+                .saturating_sub(footer)
+                .saturating_sub(renderer.card_inset()),
+        ),
         ..renderer.grid_placement()
     }
 }
@@ -182,23 +189,47 @@ pub(crate) fn compose_viewport(
     let mut scrolled = Vec::new();
     let mut split_paint = SplitPaint::default();
     let cell_size = viewport.cell_size;
-    for (placement, frame) in &mut frames {
+    let mut retiring = split
+        .and_then(SplitFrame::retiring_pane)
+        .map(|(pane, frame, opacity)| {
+            let mut frame = frame.clone();
+            frame.cursor = None;
+            frame.input_position = None;
+            frame.next_image_frame = None;
+            ((pane, frame), opacity)
+        });
+    let panes = frames.iter_mut().map(|pane| (pane, None)).chain(
+        retiring
+            .as_mut()
+            .map(|(pane, opacity)| (pane, Some(*opacity))),
+    );
+    for ((placement, frame), fade) in panes {
         let pane_images = std::mem::take(&mut frame.images);
         let deadline = frame.next_image_frame.take();
-        let offset = if frame.preceding.is_some() && scroll_enabled(placement.id) {
-            fraction_pixels(frame.scroll_fraction, cell_size.1)
-        } else {
-            0
-        };
+        let offset =
+            if frame.preceding.is_some() && (fade.is_some() || scroll_enabled(placement.id)) {
+                fraction_pixels(frame.scroll_fraction, cell_size.1)
+            } else {
+                0
+            };
         let active = placement.id == viewport.active;
         let scrolling = (offset != 0)
             .then(|| scroll_pane(*placement, frame, offset, active))
             .flatten();
         let offset = scrolling.as_ref().map_or(0, |pane| pane.offset);
-        place_surfaces(placement.id, frame, offset);
+        if fade.is_none() {
+            place_surfaces(placement.id, frame, offset);
+        }
         let moving = split.and_then(|split| split.pane(placement.id));
         let geometry = moving
             .unwrap_or_else(|| PanePixels::for_placement(viewport.body, placement.rect, cell_size));
+        if let Some(opacity) = fade {
+            split_paint.fading = geometry.clip.map(|clip| laztty_render::PaneFade {
+                pane: placement.id,
+                clip,
+                opacity,
+            });
+        }
         images.append_pane(
             geometry,
             cell_size,
@@ -209,8 +240,22 @@ pub(crate) fn compose_viewport(
         );
         if let Some(pixels) = moving {
             split_paint.push_pane(frame, scrolling, pixels, active, cell_size.1);
-        } else if let Some(pane) = scrolling {
-            scrolled.push(pane);
+        } else {
+            // The card compositor needs the complete set of visible surfaces,
+            // including siblings whose text remains in the stationary grid.
+            if viewport.cards
+                && split.is_some()
+                && let Some(clip) = geometry.clip
+            {
+                split_paint.backgrounds.push(PositionedBackground {
+                    clip,
+                    color: frame.default_bg,
+                    active,
+                });
+            }
+            if let Some(pane) = scrolling {
+                scrolled.push(pane);
+            }
         }
     }
     let mut composed = compose_frames(
@@ -219,8 +264,9 @@ pub(crate) fn compose_viewport(
         frames,
         viewport.split_color,
         split,
+        viewport.cards,
     );
-    if let Some(split) = split {
+    if let Some(split) = split.filter(|_| !viewport.cards) {
         split_paint.push_dividers(
             split,
             composed.frame.default_bg,
@@ -288,6 +334,7 @@ impl Host {
         let mut webview_cells = Vec::new();
         let composed = compose_viewport(
             Viewport {
+                cards: self.renderer.card_inset() != 0,
                 body: self.body_grid((self.size.0, self.size.1)),
                 cell_size: self.renderer.cell_size(),
                 grid: self.grid_cells,
@@ -351,6 +398,10 @@ impl Host {
             && (!self.copy_mode || !self.wheel_moves_pane(active_id))
             && self.split_transition.is_none();
         let frame_interval = self.frame_interval();
+        let leader = self.focused
+            && self.options.palette.compose_cursor.is_some()
+            && self.shortcuts.borrow().leader_is_active(Instant::now())
+            && !self.webview_focused();
         let presented = composed.paint(
             &mut self.renderer,
             &self.window,
@@ -361,7 +412,7 @@ impl Host {
                 pin_copy_cursor: edge.is_some(),
                 frame_interval,
                 focused: self.focused,
-                composing: self.keyboard.composing,
+                composing: self.keyboard.composing || leader,
                 blink_rate: self.options.blink_rate,
                 compose_color: self.options.palette.compose_cursor,
             },
@@ -486,6 +537,7 @@ fn compose_frames(
     mut frames: Vec<(PanePlacement, Frame)>,
     split_color: Option<Rgb>,
     split: Option<&SplitFrame>,
+    cards: bool,
 ) -> ComposedFrame {
     let active = frames
         .iter()
@@ -578,6 +630,9 @@ fn compose_frames(
                 continue;
             }
             dividers.push(index);
+            if cards {
+                continue;
+            }
             let line = |x: u16, y: u16| {
                 !occupied[usize::from(y) * usize::from(grid.0) + usize::from(x)]
                     && !split.is_some_and(|split| split.divider_cell(x, y))
