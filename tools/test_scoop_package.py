@@ -51,7 +51,7 @@ def main():
             scoop = ["pwsh", "-NoProfile", "-File", str(script)]
             subprocess.run([*scoop, "bucket", "add", "laztty", repo.as_uri()],
                            env=env, check=True, timeout=60)
-            subprocess.run([*scoop, "install", "laztty/laztty"],
+            subprocess.run([*scoop, "install", "--no-update-scoop", "laztty/laztty"],
                            env=env, check=True, timeout=240)
             installed = scoop_root / "apps" / "laztty" / "current"
             for name in ("conpty.dll", "OpenConsole.exe", "Noto-Emoji-LICENSE.txt", *manifest["bin"],

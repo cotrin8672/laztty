@@ -24,11 +24,6 @@ mod tests;
 const POLL_INTERVAL: Duration = Duration::from_millis(16);
 const INPUT_QUEUE_CAPACITY: usize = 256;
 
-enum QueuedInput {
-    Request(Request),
-    Refresh,
-}
-
 pub struct SessionClient {
     reader: Box<dyn Read + Send>,
     writer: Box<dyn Write + Send>,
@@ -217,7 +212,7 @@ impl WindowWorker {
         &self,
         mut reader: impl Read,
         window_started: bool,
-        commands: mpsc::SyncSender<QueuedInput>,
+        commands: mpsc::SyncSender<Request>,
     ) -> Result<()> {
         if !window_started {
             match wire::read(&mut reader)? {
@@ -284,7 +279,7 @@ impl WindowWorker {
             }
             if refresh {
                 // The notification arrived while the previous poll was in flight.
-                let _ = commands.try_send(QueuedInput::Refresh);
+                let _ = commands.try_send(Request::Poll { after: None });
             }
         }
     }
@@ -292,7 +287,7 @@ impl WindowWorker {
     fn write(
         &self,
         mut writer: impl Write,
-        commands: mpsc::Receiver<QueuedInput>,
+        commands: mpsc::Receiver<Request>,
         window_started: bool,
     ) -> Result<()> {
         if !window_started {
@@ -319,7 +314,16 @@ impl WindowWorker {
                 deadline = now + POLL_INTERVAL;
             }
             match commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(QueuedInput::Request(request)) => {
+                Ok(Request::Poll { .. }) => {
+                    // A queued refresh takes the latest revision when it is sent.
+                    let mut state = self.state.lock().unwrap();
+                    if state.polling {
+                        state.refresh_after_poll = true;
+                    } else {
+                        deadline = Instant::now();
+                    }
+                }
+                Ok(request) => {
                     self.write_focus(&mut writer, &mut sent_focus_epoch)?;
                     if matches!(
                         request,
@@ -328,14 +332,6 @@ impl WindowWorker {
                         deadline = Instant::now();
                     }
                     wire::write(&mut writer, &request)?;
-                }
-                Ok(QueuedInput::Refresh) => {
-                    let mut state = self.state.lock().unwrap();
-                    if state.polling {
-                        state.refresh_after_poll = true;
-                    } else {
-                        deadline = Instant::now();
-                    }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
@@ -364,7 +360,7 @@ impl WindowWorker {
 }
 
 pub struct WindowConnection {
-    commands: mpsc::SyncSender<QueuedInput>,
+    commands: mpsc::SyncSender<Request>,
     window: Arc<WindowWorker>,
     displayed_layout: Cell<Option<u64>>,
     _lifetime: ConnectionLifetime,
@@ -373,7 +369,7 @@ pub struct WindowConnection {
 impl WindowConnection {
     pub fn refresh(&self) {
         // A full queue still reaches the next scheduled poll.
-        let _ = self.commands.try_send(QueuedInput::Refresh);
+        let _ = self.commands.try_send(Request::Poll { after: None });
     }
 
     pub fn take_copied_output(&self) -> Option<String> {
@@ -438,7 +434,7 @@ impl WindowConnection {
 
     fn try_send(&self, request: Request) -> Result<()> {
         ensure!(!self.window.disconnect.closed(), "session disconnected");
-        match self.commands.try_send(QueuedInput::Request(request)) {
+        match self.commands.try_send(request) {
             Ok(()) => Ok(()),
             Err(mpsc::TrySendError::Full(_)) => bail!("session input queue is full"),
             Err(mpsc::TrySendError::Disconnected(_)) => bail!("session disconnected"),
