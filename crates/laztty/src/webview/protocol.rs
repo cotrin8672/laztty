@@ -746,7 +746,10 @@ pub(super) fn accelerator_handler(
         }
         if let Some(page) = &page
             && page.has_room(0)
-            && let Some(event) = page.forward_keys.borrow_mut().handle(&args)?
+            && let Some(event) = page
+                .forward_keys
+                .borrow_mut()
+                .handle(&args, kind, status, vkey)?
         {
             page.post(event, 0, &inbox);
         }
