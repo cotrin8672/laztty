@@ -308,6 +308,10 @@ unsafe extern "system" fn window_proc(
             }
             WM_CHAR | WM_SYSCHAR | WM_DISPLAYCHANGE => dispatch.deliver(id, wp, lp),
             WM_SETTINGCHANGE => dispatch.deliver(id, wp, 0),
+            crate::session_wire::SESSION_CHANGED_MESSAGE => {
+                dispatch.deliver(id, 0, 0);
+                return 0;
+            }
             WM_CAPTURECHANGED if lp as HWND != hwnd => {
                 let _ = dispatch.proxy.send_event(Wake::PointerCancelled);
             }
@@ -1035,6 +1039,7 @@ impl Host {
                 }
                 self.invalidate();
             }
+            WindowEvent::Message(crate::session_wire::SESSION_CHANGED_MESSAGE, _, _) => (),
             WindowEvent::Message(id, wp, lp) => {
                 if !self.copy_mode {
                     self.wheel_animation = None;

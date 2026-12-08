@@ -9,9 +9,11 @@ use std::{
     collections::BTreeSet,
     io::{self, Read, Write},
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
 pub const VERSION: u32 = 1;
 pub const USER_VAR_QUEUE_CAPACITY: usize = 256;
+pub const SESSION_CHANGED_MESSAGE: u32 = WM_APP + 8;
 const LIMIT: usize = 64 << 20;
 
 #[derive(Serialize, Deserialize)]
@@ -55,6 +57,9 @@ pub enum Request {
     },
     WatchUserVars {
         names: BTreeSet<String>,
+    },
+    WatchView {
+        hwnd: u64,
     },
     Close {
         name: String,

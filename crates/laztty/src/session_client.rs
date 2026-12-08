@@ -18,6 +18,7 @@ pub struct SessionClient(File);
 enum QueuedInput {
     Command(Request),
     Scroll(u64, WheelScroll),
+    Refresh,
 }
 
 impl SessionClient {
@@ -154,6 +155,7 @@ impl SessionClient {
             let deadline = Instant::now() + Duration::from_millis(16);
             while Instant::now() < deadline {
                 match commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    Ok(QueuedInput::Refresh) => break,
                     Ok(QueuedInput::Scroll(layout, scroll)) => {
                         // Advance the viewport while polling it so a step
                         // needs only one exchange and keeps input order.
@@ -199,6 +201,11 @@ pub struct WindowConnection {
 }
 
 impl WindowConnection {
+    pub fn refresh(&self) {
+        // A full queue still reaches the next scheduled poll.
+        let _ = self.commands.try_send(QueuedInput::Refresh);
+    }
+
     pub fn take_copied_output(&self) -> Option<String> {
         self.copied.lock().unwrap().take()
     }

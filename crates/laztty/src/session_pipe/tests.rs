@@ -24,7 +24,7 @@ fn first_instance_is_exclusive_and_the_authenticated_pipe_is_duplex() {
     let mut client = endpoint.open().unwrap();
     assert!(connected(&server).unwrap());
     endpoint.server(&client).unwrap();
-    endpoint.client(&server).unwrap();
+    assert_eq!(endpoint.client(&server).unwrap(), std::process::id());
 
     client.write_all(b"hello").unwrap();
     let mut bytes = [0; 5];

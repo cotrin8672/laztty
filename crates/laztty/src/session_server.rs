@@ -70,8 +70,8 @@ pub(crate) fn run() -> Result<()> {
                 server.output_ready(&event);
             }
         })?;
-    session_pipe::listen(move |mut pipe| {
-        let _ = server.serve(&mut pipe);
+    session_pipe::listen(move |mut pipe, peer_pid| {
+        let _ = server.serve(&mut pipe, peer_pid);
     })
 }
 
@@ -87,7 +87,7 @@ impl Server {
         });
     }
 
-    fn serve(&self, pipe: &mut (impl Read + Write)) -> Result<()> {
+    fn serve(&self, pipe: &mut (impl Read + Write), peer_pid: u32) -> Result<()> {
         let Request::Hello { version, build } = wire::read(pipe)? else {
             wire::write(pipe, &Reply::Error("session handshake required".into()))?;
             return Ok(());
@@ -109,13 +109,18 @@ impl Server {
         loop {
             let request = wire::read(pipe)?;
             let reply = self
-                .request(&mut attachment, request)
+                .request(&mut attachment, request, peer_pid)
                 .unwrap_or_else(|error| Reply::Error(format!("{error:#}")));
             wire::write(pipe, &reply)?;
         }
     }
 
-    fn request(&self, attachment: &mut Option<Attachment>, request: Request) -> Result<Reply> {
+    fn request(
+        &self,
+        attachment: &mut Option<Attachment>,
+        request: Request,
+        peer_pid: u32,
+    ) -> Result<Reply> {
         match request {
             Request::Hello { .. } => bail!("session handshake already completed"),
             Request::List => {
@@ -142,6 +147,15 @@ impl Server {
                     .as_ref()
                     .context("attach to a session before watching user variables")?;
                 attachment.session.watch_user_vars(attachment.id, names)?;
+                Ok(Reply::Ok)
+            }
+            Request::WatchView { hwnd } => {
+                let attachment = attachment
+                    .as_ref()
+                    .context("attach to a session before watching its updates")?;
+                attachment
+                    .session
+                    .watch_view(attachment.id, hwnd, peer_pid)?;
                 Ok(Reply::Ok)
             }
             Request::Close { name } => {

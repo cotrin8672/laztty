@@ -107,11 +107,12 @@ impl Endpoint {
         self.identity.check_peer(pid)
     }
 
-    fn client(&self, pipe: &File) -> Result<()> {
+    fn client(&self, pipe: &File) -> Result<u32> {
         let mut pid = 0;
         checked(unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) })
             .context("identify the session client")?;
-        self.identity.check_peer(pid)
+        self.identity.check_peer(pid)?;
+        Ok(pid)
     }
 }
 
@@ -167,7 +168,7 @@ pub(crate) fn connect(start: bool) -> Result<File> {
     }
 }
 
-pub(crate) fn listen(accept: impl Fn(File) + Send + Sync + 'static) -> Result<()> {
+pub(crate) fn listen(accept: impl Fn(File, u32) + Send + Sync + 'static) -> Result<()> {
     let endpoint = Endpoint::current()?;
     let security = endpoint.identity.security()?;
     let mut pending = match endpoint.create(&security, true) {
@@ -196,11 +197,11 @@ pub(crate) fn listen(accept: impl Fn(File) + Send + Sync + 'static) -> Result<()
                 Err(error) => return Err(error).context("prepare the next local session pipe"),
             }
         };
-        if connected && endpoint.client(&pending).is_ok() {
+        if connected && let Ok(peer_pid) = endpoint.client(&pending) {
             let accept = Arc::clone(&accept);
             if let Err(error) = thread::Builder::new()
                 .name("laztty-session-client".to_owned())
-                .spawn(move || accept(pending))
+                .spawn(move || accept(pending, peer_pid))
             {
                 eprintln!("laztty: start a session connection: {error}");
             }

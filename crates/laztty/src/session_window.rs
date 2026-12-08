@@ -16,7 +16,9 @@ use crate::{
     keyboard::Keyboard,
     options::Options,
     session_client::{SessionClient, WindowConnection},
-    session_wire::{Command, Input, USER_VAR_QUEUE_CAPACITY, UserVarEvent},
+    session_wire::{
+        Command, Input, Request, SESSION_CHANGED_MESSAGE, USER_VAR_QUEUE_CAPACITY, UserVarEvent,
+    },
     status_line::{StatusLine, WindowTitle},
 };
 use anyhow::{Context, Result};
@@ -73,9 +75,14 @@ impl AttachedWindow {
         window: Arc<Window>,
         renderer: Renderer,
         options: Options,
-        client: SessionClient,
+        mut client: SessionClient,
         proxy: &EventLoopProxy<Wake>,
     ) -> Result<Self> {
+        if let Err(error) = client.execute(Request::WatchView {
+            hwnd: hwnd(&window)? as usize as u64,
+        }) {
+            eprintln!("laztty: watch session updates: {error:#}");
+        }
         let queued = Arc::new(AtomicBool::new(false));
         let notify_pending = queued.clone();
         let notify_proxy = proxy.clone();
@@ -125,6 +132,10 @@ impl AttachedWindow {
 
     pub(crate) fn dispatch(&mut self, event: GuiEvent) -> Result<(bool, Option<Instant>)> {
         let ended = match event {
+            GuiEvent::Message(SESSION_CHANGED_MESSAGE, _, _) => {
+                self.client.refresh();
+                false
+            }
             GuiEvent::Message(WM_SETTINGCHANGE, _, _) => {
                 self.animations_enabled = client_animations_enabled();
                 if !self.animations_enabled {

@@ -41,6 +41,7 @@ SECURITY_IDENTIFICATION = 0x0001_0000
 SECURITY_SQOS_PRESENT = 0x0010_0000
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PIPE_DISCONNECTS = {win.ERROR_BROKEN_PIPE, win.ERROR_NO_DATA, 233}
+SESSION_CHANGED_MESSAGE = 0x8008
 
 
 def bind(dll, name, result, *args):
@@ -52,6 +53,7 @@ def bind(dll, name, result, *args):
 
 KERNEL = ct.WinDLL("kernel32", use_last_error=True)
 ADVAPI = ct.WinDLL("advapi32", use_last_error=True)
+USER = ct.WinDLL("user32", use_last_error=True)
 
 open_token = bind(ADVAPI, "OpenProcessToken", wt.BOOL, wt.HANDLE, wt.DWORD, ct.POINTER(wt.HANDLE))
 token_info = bind(ADVAPI, "GetTokenInformation", wt.BOOL, wt.HANDLE, ct.c_int, ct.c_void_p,
@@ -59,6 +61,10 @@ token_info = bind(ADVAPI, "GetTokenInformation", wt.BOOL, wt.HANDLE, ct.c_int, c
 string_sid = bind(ADVAPI, "ConvertSidToStringSidW", wt.BOOL, ct.c_void_p, ct.POINTER(wt.LPWSTR))
 local_free = bind(KERNEL, "LocalFree", ct.c_void_p, ct.c_void_p)
 pipe_server_pid = bind(KERNEL, "GetNamedPipeServerProcessId", wt.BOOL, wt.HANDLE, ct.POINTER(wt.ULONG))
+create_window = bind(USER, "CreateWindowExW", wt.HWND, wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD,
+                     ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, ct.c_void_p)
+destroy_window = bind(USER, "DestroyWindow", wt.BOOL, wt.HWND)
+peek_message = bind(USER, "PeekMessageW", wt.BOOL, ct.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT)
 
 
 class SidAndAttributes(ct.Structure):
@@ -413,7 +419,7 @@ def start_control(binary, working, name):
     )
 
 
-def check_control_cli(binary, working, submit, admin):
+def check_control_cli(binary, working, submit, admin, stack):
     name = "mux-cli"
     caller_cwd = working / "cli invocation"
     caller_cwd.mkdir()
@@ -448,6 +454,19 @@ def check_control_cli(binary, working, submit, admin):
     for attached in (first, second):
         require_focus(attached, a)
         assert attached.last["tab"] == 0 and attached.last["tabs"] == 2, snapshot_summary(attached.last)
+
+    # A message-only window lets the regular distribution test check the wakeup
+    # without a foreground window or a wall-clock latency assertion.
+    hwnd_message = wt.HWND(-3)
+    hwnd = create_window(0, "Static", None, 0, 0, 0, 0, 0, hwnd_message, None, None, None)
+    checked(hwnd)
+    stack.callback(destroy_window, hwnd)
+    require_error(first.exchange({"WatchView": {"hwnd": 0}}), "update window")
+    first.ok({"WatchView": {"hwnd": hwnd}})
+
+    def update_posted():
+        message = wt.MSG()
+        return peek_message(ct.byref(message), hwnd, SESSION_CHANGED_MESSAGE, SESSION_CHANGED_MESSAGE, 1)
 
     missing = (1 << 64) - 1
     rejected = cli("split", name, "--pane-id", str(missing), "--left")
@@ -506,18 +525,26 @@ def check_control_cli(binary, working, submit, admin):
             error = exchange({"op": "focus", "pane_id": missing, "direction": "Right"})
             assert f"pane {missing}" in error.get("error", ""), error
             move_right = {"op": "focus", "pane_id": a, "direction": "Right"}
+            move_left = {"op": "focus", "pane_id": b, "direction": "Left"}
             second.command({"Input": {"pane": a, "input": {"Focus": True}}})
             assert exchange(move_right) == {"result": "focused", "moved": False}
+            assert not update_posted(), "a refusal should not trigger a GUI wake"
             second.command({"Input": {"pane": a, "input": {"Focus": False}}})
             assert exchange(move_right) == {
                 "result": "focused", "moved": True,
             }
+            assert update_posted(), "focus should wake the attached GUI before the caller receives its response"
+            assert exchange(move_left) == {"result": "focused", "moved": True}
+            assert not update_posted(), "changes before the next poll share one wake"
+            require_focus(first, a)
+            assert exchange(move_right) == {"result": "focused", "moved": True}
+            assert update_posted(), "poll arms the next wake"
             require_focus(first, b)
             require_focus(second, a)
             assert exchange({"op": "focus", "pane_id": b, "direction": "Right"}) == {
                 "result": "focused", "moved": False,
             }
-            assert exchange({"op": "focus", "pane_id": b, "direction": "Left"}) == {
+            assert exchange(move_left) == {
                 "result": "focused", "moved": True,
             }
             require_focus(first, a)
@@ -710,7 +737,7 @@ def run_checks(binary: Path, working: Path, report: dict):
             record("explicit close ends the attached view and its child")
             again.close()
 
-            record("session CLI and persistent stdio control", **check_control_cli(private, working, submit, admin))
+            record("session CLI and persistent stdio control", **check_control_cli(private, working, submit, admin, stack))
             assert sessions(admin) == []
 
             drop_client = submit({"Create": {"name": "drop", "launch": launch(working, "D")}})

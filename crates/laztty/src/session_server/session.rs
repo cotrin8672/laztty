@@ -3,7 +3,7 @@ mod control;
 use super::{
     SessionKey, Wake, input,
     launch::{Geometry, SpawnContext},
-    view::{Location, View, fallback_index, tab_order},
+    view::{Location, UpdateWindow, View, fallback_index, tab_order},
 };
 use crate::{
     config::Direction,
@@ -74,10 +74,19 @@ impl Session {
 
     pub fn control(&self, operation: Control) -> Result<ControlReply> {
         let mut guard = self.live.lock().unwrap();
-        guard
-            .as_mut()
-            .context("session has ended")?
-            .control(operation)
+        let live = guard.as_mut().context("session has ended")?;
+        let before = live.revision;
+        let reply = live.control(operation)?;
+        if live.revision != before {
+            for window in live
+                .views
+                .values_mut()
+                .filter_map(|view| view.window.as_mut())
+            {
+                window.notify();
+            }
+        }
+        Ok(reply)
     }
 
     pub fn attach(&self, id: u64) -> Result<()> {
@@ -122,6 +131,15 @@ impl Session {
             .retain(|event| names.contains(&event.name));
         view.user_var_names = names;
         live.update_watches();
+        Ok(())
+    }
+
+    pub fn watch_view(&self, id: u64, hwnd: u64, peer_pid: u32) -> Result<()> {
+        let window = UpdateWindow::new(hwnd, peer_pid)?;
+        let mut guard = self.live.lock().unwrap();
+        let live = guard.as_mut().context("session has ended")?;
+        let view = live.views.get_mut(&id).context("attachment has ended")?;
+        view.window = Some(window);
         Ok(())
     }
 
@@ -489,6 +507,9 @@ impl Live {
 
     fn capture(&mut self, id: u64, after: Option<u64>) -> Result<Option<Capture>> {
         let view = self.views.get_mut(&id).context("attachment has ended")?;
+        if let Some(window) = &mut view.window {
+            window.pending = false;
+        }
         if after == Some(self.revision) {
             if view.image_deadline.is_none_or(|time| time > Instant::now()) {
                 return Ok(None);
