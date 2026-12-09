@@ -52,6 +52,9 @@ jobs:
   debug:
     if: github.event_name != 'workflow_dispatch' || inputs.suite == 'windows'
     runs-on: windows-latest
+    outputs:
+      abi-required: ${{ steps.ghostty_abi.outputs.changed }}
+      abi-result: ${{ steps.abi.outcome }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -98,6 +101,7 @@ jobs:
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
       - name: Compile the ABI assertions with the linked Ghostty build's C headers
+        id: abi
         if: steps.ghostty_abi.outputs.changed == 'true'
         shell: pwsh
         run: |
@@ -191,15 +195,27 @@ jobs:
           DISTRIBUTION_RESULT: ${{ needs.distribution.result }}
           QUALITY_RESULT: ${{ needs.quality.result }}
           RUNTIME_RESULT: ${{ needs.runtime.result }}
+          QUALITY_PASSED: ${{ needs.quality.outputs.passed }}
+          CORPUS_PASSED: ${{ needs.runtime.outputs.corpus-passed }}
+          ABI_REQUIRED: ${{ needs.debug.outputs.abi-required }}
+          ABI_RESULT: ${{ needs.debug.outputs.abi-result }}
           REQUIRE_INTEGRATION_CHECKS: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         run: |
           printf 'Windows debug: %s\nWindows distribution: %s\n' "$DEBUG_RESULT" "$DISTRIBUTION_RESULT"
           test "$DEBUG_RESULT" = success
           test "$DISTRIBUTION_RESULT" = success
+          case "$ABI_REQUIRED" in
+            true) test "$ABI_RESULT" = success ;;
+            false) ;;
+            *) echo '::error::Missing Ghostty ABI check decision.'; exit 1 ;;
+          esac
           if [[ "$REQUIRE_INTEGRATION_CHECKS" == 'true' ]]; then
-            printf 'Rust quality: %s\nRuntime corpus: %s\n' "$QUALITY_RESULT" "$RUNTIME_RESULT"
+            printf 'Quality gate: %s (%s)\nRuntime corpus: %s (%s)\n' \
+              "$QUALITY_RESULT" "$QUALITY_PASSED" "$RUNTIME_RESULT" "$CORPUS_PASSED"
             test "$QUALITY_RESULT" = success
+            test "$QUALITY_PASSED" = true
             test "$RUNTIME_RESULT" = success
+            test "$CORPUS_PASSED" = true
           fi
 
   release:

@@ -1,0 +1,96 @@
+"""Select the quality jobs for a change and require their results."""
+
+import argparse
+import json
+import os
+import re
+import sys
+
+
+CHECKS = {"mutation", "geometry", "coverage", "host-coverage", "dependencies", "miri", "timings"}
+
+WINDOWS_ACTIONS = r"^\.github/actions/(windows-build|windows-cargo-build-cache|windows-cargo-sources)/"
+CARGO_INPUTS = r"(^|/)Cargo\.(lock|toml)$"
+RUST_CONFIGURATION = r"^(\.cargo/config(\.toml)?|rust-toolchain(\.toml)?)$"
+QUALITY_WORKFLOWS = r"^\.github/workflows/(quality|windows)\.yml$"
+COVERAGE_INPUTS = rf"{CARGO_INPUTS}|{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}|^tools/check_line_coverage\.py$|^tests/fixtures/"
+QUALITY_HARNESS = (
+    rf"{WINDOWS_ACTIONS}|^\.github/workflows/quality\.yml$|"
+    r"^tools/(bench_rust_tests|check_quality_mutants|check_vt_reference|ci_quality_checks|test_ci_quality_checks)\.py$"
+)
+CORE_COVERAGE = rf"{COVERAGE_INPUTS}|^crates/(terminal-core|session)/((src|tests)/|.*\.rs$)|^tools/check_vt_reference\.py$"
+WINDOWS_COVERAGE = rf"{COVERAGE_INPUTS}|^crates/[^/]+/((src|tests)/|.*\.rs$)|^vendor/|{WINDOWS_ACTIONS}"
+MIRI_INPUTS = (
+    r"^crates/terminal-core/(src/.*\.rs|build\.rs|Cargo\.toml)$|^Cargo\.(toml|lock)$|"
+    rf"{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}"
+)
+GUIDE_INPUTS = r"^guide/|^\.github/workflows/pages\.yml$|^\.github/actions/build-guide/"
+
+
+def matches(pattern, paths):
+    return paths is None or any(re.search(pattern, path) for path in paths)
+
+
+def required_jobs(check, event, paths):
+    if check in CHECKS:
+        return [check]
+
+    timing = event == "workflow_dispatch" or (event == "push" and matches(QUALITY_HARNESS, paths))
+    if check == "reused":
+        return ["timings"] if timing else []
+    if check != "all":
+        raise ValueError(f"unknown quality check {check!r}")
+
+    jobs = ["mutation", "geometry"]
+    coverage_paths = None if paths is None else [
+        path for path in paths if not path.endswith((".md", ".rst", ".adoc"))
+    ]
+    if matches(CORE_COVERAGE, coverage_paths):
+        jobs.append("coverage")
+    if matches(WINDOWS_COVERAGE, coverage_paths):
+        jobs.append("host-coverage")
+    if matches(rf"{CARGO_INPUTS}|^(\.github/workflows/quality\.yml|deny\.toml)$", paths):
+        jobs.append("dependencies")
+    if matches(MIRI_INPUTS, paths):
+        jobs.append("miri")
+    if event in {"pull_request", "merge_group"} and matches(GUIDE_INPUTS, paths):
+        jobs.append("documentation")
+    if timing:
+        jobs.append("timings")
+    return jobs
+
+
+def failed_jobs(required, results):
+    return {
+        job: results.get(job, {}).get("result", "missing")
+        for job in ["source", *required]
+        if results.get(job, {}).get("result") != "success"
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    plan = commands.add_parser("plan")
+    plan.add_argument("check")
+    plan.add_argument("event")
+    plan.add_argument("--all-paths", action="store_true")
+    commands.add_parser("verify")
+    args = parser.parse_args()
+    if args.command == "plan":
+        paths = None if args.all_paths else sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\0")
+        print(f"required={json.dumps(required_jobs(args.check, args.event, paths), separators=(',', ':'))}")
+        return
+
+    required = json.loads(os.environ["REQUIRED_JOBS"])
+    results = json.loads(os.environ["JOB_RESULTS"])
+    print("Required quality jobs:", ", ".join(required) or "source only")
+    failures = failed_jobs(required, results)
+    if failures:
+        for job, result in failures.items():
+            print(f"::error::Required job {job} concluded {result}.")
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

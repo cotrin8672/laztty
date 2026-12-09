@@ -17,6 +17,10 @@ on:
         description: Replay the saved regression corpora for Windows integration checks
         type: boolean
         default: false
+    outputs:
+      corpus-passed:
+        description: Whether both required corpora were replayed successfully.
+        value: ${{ jobs.loom-and-fuzz.outputs.corpus-passed }}
 
 permissions:
   contents: read
@@ -51,6 +55,8 @@ jobs:
 
   loom-and-fuzz:
     needs: source
+    outputs:
+      corpus-passed: ${{ steps.replay.outputs.passed }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -68,6 +74,7 @@ jobs:
             .
             fuzz
       - name: Replay the geometry and registered-pane APC corpora
+        id: replay
         shell: bash
         run: |
           log="$RUNNER_TEMP/corpus-replay.log"
@@ -78,6 +85,7 @@ jobs:
               exit 1
             fi
           done
+          echo 'passed=true' >> "$GITHUB_OUTPUT"
       - name: Model the session server wake
         if: ${{ !inputs.corpus_only }}
         run: cargo +stable test --locked -p laztty --test output_wake_loom
