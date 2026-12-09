@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/runtime-quality.yml
       - .github/workflows/windows.yml
+      - .github/actions/ghostty-vt/**
       - .github/actions/windows-build/**
       - .github/actions/windows-cargo-build-cache/**
       - .github/actions/windows-cargo-sources/**
@@ -59,16 +60,17 @@ jobs:
       corpus-passed: ${{ steps.replay.outputs.passed }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
+      - uses: ./.github/actions/ghostty-vt
+        id: ghostty
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: linux-corpus-${{ inputs.corpus_only && 'replay' || 'full' }}
+          key: ghostty-${{ steps.ghostty.outputs.fingerprint }}
           cache-bin: 'false'
           workspaces: |
             .
@@ -124,54 +126,28 @@ jobs:
             ${{ runner.temp }}/apc-stream-fuzz.log
           retention-days: 7
 
-  ghostty-abi:
-    if: ${{ !inputs.corpus_only }}
-    needs: source
-    runs-on: windows-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ needs.source.outputs.sha }}
-          persist-credentials: false
-      - uses: ./.github/actions/windows-build
-        id: build
-      - name: Compile the ABI assertions with the linked Ghostty build's C headers
-        shell: pwsh
-        run: |
-          cargo +stable test --locked -p laztty-core --test ghostty_abi -- --include-ignored --color never |
-            Tee-Object -Variable abiOutput
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($abiOutput -cnotcontains 'test pinned_ghostty_headers_match_the_rust_bindings ... ok') {
-            throw 'The required Ghostty ABI test did not pass.'
-          }
-      - uses: ./.github/actions/windows-cargo-build-cache
-        if: steps.build.outputs.build-cache-hit != 'true'
-        with:
-          key: ${{ steps.build.outputs.build-cache-key }}
-          save: 'true'
-
   address-sanitizer:
     if: ${{ !inputs.corpus_only }}
     needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
+      - uses: ./.github/actions/ghostty-vt
+        id: ghostty
       - run: rustup toolchain install "$RUNTIME_NIGHTLY" --profile minimal --component rust-src
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
           RUSTUP_TOOLCHAIN: ${{ env.RUNTIME_NIGHTLY }}
         with:
           shared-key: linux-asan
+          key: ghostty-${{ steps.ghostty.outputs.fingerprint }}
           cache-bin: 'false'
-      - name: Test terminal-core with Rust AddressSanitizer
-        # The pinned native libghostty-vt archive keeps its upstream build flags.
+      - name: Test the terminal core and Ghostty wrapper with Rust AddressSanitizer
+        # The pinned native libghostty-vt archive keeps its ReleaseFast build flags.
         env:
           RUSTFLAGS: -Zsanitizer=address
-        run: cargo "+$RUNTIME_NIGHTLY" test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p laztty-core --lib
+        run: cargo "+$RUNTIME_NIGHTLY" test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p laztty-core -p laztty-ghostty --lib

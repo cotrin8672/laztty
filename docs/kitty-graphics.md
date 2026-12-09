@@ -1,6 +1,6 @@
 # Kitty Graphics Protocol の対応状況
 
-配布用 ConPTY が受け取った KGP の APC を libghostty-vt が処理し、配置を Rune の端末グリッドと同じ wgpu 描画先に合成する。通常画面と代替画面は独立した画像ストレージを持ち、上限はそれぞれ 64 MiB。転送媒体は直接転送（`t=d`）を使う。[端末の初期化](../crates/terminal-core/src/ghostty/native.rs) · [画像の描画](../crates/terminal-render/src/images.rs)
+配布用 ConPTY が受け取った KGP の APC を libghostty-vt が処理し、配置を Rune の端末グリッドと同じ wgpu 描画先に合成する。通常画面と代替画面は独立した画像ストレージを持ち、上限はそれぞれ 64 MiB。転送媒体は直接転送（`t=d`）を使う。[端末の初期化](../crates/ghostty/src/native.rs) · [画像の描画](../crates/terminal-render/src/images.rs)
 
 ## 配布版での表示確認
 
@@ -56,7 +56,7 @@ DLL の比較はテスト用の別ディレクトリで実施した。試験当�
 
 製品の転送媒体は直接転送のみ。Windows 上のネイティブ試験では、明示的に有効化したファイル転送（`t=f`）と一時ファイル転送（`t=t`）が動いた。共有メモリ（`t=s`）は固定版ライブラリで未対応。圧縮・分割転送、エラーの返答、PNG、親子配置は `cargo test --locked -p laztty-core ghostty::native::graphics --lib` で再検証できる。[プロトコル仕様](https://sw.kovidgoyal.net/kitty/graphics-protocol/)
 
-libghostty-vt 1.0.2 が通常配置、Unicode プレースホルダー、親子配置を描画矩形に解決する。端末コアは画面のロック中にその矩形と画素を取得する。PNG はプロセス初期化時に登録した Rust の `png` デコーダーで RGBA に展開する。保持中の配置で画像世代が同じなら画素を共有する。アニメーションは Ghostty が返す次のフレーム期限で更新する。[画像取得](../crates/terminal-core/src/ghostty/images.rs) · [PNG デコーダー](../crates/terminal-core/src/ghostty/native/graphics_png.rs) · [固定版の画像 API](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/dist/doxygen/pages/guides/images.md)
+libghostty-vt 1.0.2 が通常配置、Unicode プレースホルダー、親子配置を描画矩形に解決する。端末の所有スレッドが `libghostty-rs` の Safe API で矩形と画素を取得し、セルと一緒にフレームへ格納する。PNG デコーダーは最初の端末を生成する際に登録する。画像世代が同じ配置では画素を共有し、アニメーションは Ghostty が返す次のフレーム期限で更新する。[画像取得](../crates/ghostty/src/images.rs) · [固定版の PNG デコーダー](https://github.com/Uzaaft/libghostty-rs/blob/89a9fb1ff115026ec3c0c52953f9fe8ba520b96c/crates/libghostty-vt/src/sys/png.rs)
 
 ペイン内 WebView の上に端末の画像・セルを合成する。端末内の順序は下から「背景の下の画像 → 明示セル背景 → 文字の下の画像 → 文字 → 手前の画像」。画像は所属ペインでクリップし、履歴の部分行スクロールでは文字と同じピクセル量だけ移動する。削除した配置は次の描画から消える。GPU テクスチャは画面外へのスクロールやタブ切替に備えて有界キャッシュに保持し、ペインを閉じると解放する。[ペイン座標の換算](../crates/laztty/src/host/compose/images.rs) · [描画順](../crates/terminal-render/src/lib.rs)
 

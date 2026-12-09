@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/composition-probe",
+    "crates/ghostty",
     "crates/laztty",
     "crates/session",
     "crates/surface-ipc",

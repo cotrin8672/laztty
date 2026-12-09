@@ -1,43 +1,5 @@
-/// A representation captured by an explicit paste action.
-pub struct ClipboardData {
-    pub mime: &'static str,
-    pub bytes: Vec<u8>,
-}
-
-pub struct ClipboardFormat<'a> {
-    pub mime: &'a str,
-    pub bytes: &'a [u8],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClipboardError {
-    Unsupported,
-    Busy,
-    InvalidData,
-    Io,
-}
-
-/// Synchronous operations on the host clipboard. These can run on the PTY
-/// parser thread and must never wait for the terminal window thread.
-pub trait ClipboardBackend: Send + Sync {
-    /// Called after the PTY is opened so the host can check its transport.
-    fn supports_kitty(&self) -> bool;
-    fn formats(&self) -> Vec<&'static str>;
-    fn write(&self, contents: &[ClipboardFormat<'_>]) -> Result<(), ClipboardError>;
-}
-
-pub(crate) enum ClipboardCommand {
-    LegacyWrite,
-    LegacyRead,
-    Kitty(Option<Vec<u8>>),
-}
-
-pub(crate) fn password(metadata: &[u8]) -> Option<&[u8]> {
-    metadata
-        .split(|&byte| byte == b':')
-        .find_map(|field| field.strip_prefix(b"pw="))
-        .filter(|value| (1..=128).contains(&value.len()))
-}
+pub use laztty_ghostty::{ClipboardBackend, ClipboardData, ClipboardError, ClipboardFormat};
+pub(crate) use laztty_ghostty::{ClipboardCommand, MAX_CLIPBOARD_BYTES, password};
 
 #[cfg(test)]
 mod tests {

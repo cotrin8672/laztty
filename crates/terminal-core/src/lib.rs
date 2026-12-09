@@ -22,6 +22,7 @@ pub use user_vars::UserVars;
 mod search;
 mod selection;
 mod webview_placement;
+mod worker;
 pub use clipboard::{ClipboardBackend, ClipboardData, ClipboardError, ClipboardFormat};
 pub use copy_mode::{CopyCommand, CopyMotion};
 pub use search::{HistorySearch, MatchType};
@@ -45,7 +46,6 @@ use std::io::{ErrorKind, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 struct Size {
@@ -69,15 +69,7 @@ impl Size {
         }
     }
 }
-#[derive(Clone, Copy)]
-pub(crate) enum Scroll {
-    Delta(i32),
-    Prompts(i16),
-    Row(usize),
-    #[cfg(test)]
-    Top,
-    Bottom,
-}
+pub(crate) use laztty_ghostty::Scroll;
 
 struct Screen {
     revision: u64,
@@ -194,7 +186,8 @@ impl Screen {
 }
 
 struct Shared {
-    screen: Mutex<Screen>,
+    display: Mutex<Arc<worker::Display>>,
+    pointer: Mutex<Option<(u16, i32)>>,
     notify: Box<dyn Fn(TerminalEvent) + Send + Sync>,
     pending: AtomicBool,
     output_interval_ns: AtomicU32,
@@ -214,6 +207,7 @@ pub struct TerminalSession {
     #[cfg(windows)]
     interrupt: Option<Arc<interrupt::InterruptWatch>>,
     shared: Arc<Shared>,
+    worker: worker::Worker,
     master: Master,
     writer: mpsc::Sender<Vec<u8>>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
@@ -337,17 +331,10 @@ impl TerminalSession {
     ) -> Result<Self> {
         let (program, args) = argv.split_first().context("missing shell executable")?;
         let size = Size::new(grid.0, grid.1)?;
-        let mut screen = Screen::new(size)?;
-        screen.ghostty.set_cell_size(cell_size.0, cell_size.1);
-        if screen.ghostty.cell_size_changed() {
-            screen.ghostty.resize(size)?;
-        }
         let pair = native_pty_system()
             .openpty(size.pty())
             .context("open pseudoterminal")?;
-        if let Some(clipboard) = hooks.clipboard.filter(|backend| backend.supports_kitty()) {
-            screen.ghostty.install_clipboard(clipboard)?;
-        }
+        let clipboard = hooks.clipboard.filter(|backend| backend.supports_kitty());
         let mut reader = pair.master.try_clone_reader()?;
         let mut output = pair.master.take_writer()?;
         #[cfg(windows)]
@@ -400,6 +387,25 @@ impl TerminalSession {
             }
         }
         command.cwd(cwd);
+        let (writer, writes) = mpsc::channel::<Vec<u8>>();
+        // Keep PTY reads bounded even while input or a redraw takes priority.
+        let (reads, input) = crossbeam_channel::bounded(2);
+        let (worker, shared) = worker::start(
+            move || {
+                let mut screen = Screen::new(size)?;
+                screen.ghostty.set_cell_size(cell_size.0, cell_size.1);
+                if screen.ghostty.cell_size_changed() {
+                    screen.ghostty.resize(size)?;
+                }
+                if let Some(clipboard) = clipboard {
+                    screen.ghostty.install_clipboard(clipboard)?;
+                }
+                Ok(screen)
+            },
+            Box::new(hooks.notify),
+            input,
+            writer.clone(),
+        )?;
         let mut child = pair
             .slave
             .spawn_command(command)
@@ -413,15 +419,6 @@ impl TerminalSession {
             .transpose()?
             .map(Arc::new);
         let master = Arc::new(Mutex::new(Some(pair.master)));
-        let shared = Arc::new(Shared {
-            screen: Mutex::new(screen),
-            notify: Box::new(hooks.notify),
-            pending: AtomicBool::new(false),
-            output_interval_ns: AtomicU32::new(0),
-            input_revision: AtomicU64::new(0),
-            ended: AtomicBool::new(false),
-        });
-        let (writer, writes) = mpsc::channel::<Vec<u8>>();
         #[cfg(windows)]
         let input_watch = interrupt.clone();
         thread::spawn(move || {
@@ -441,8 +438,6 @@ impl TerminalSession {
                 }
             }
         });
-        // Bound unread output to two chunks while the user is painting or resizing.
-        let (reads, input) = mpsc::sync_channel(2);
         thread::spawn(move || {
             let mut buf = [0u8; 16384];
             loop {
@@ -458,9 +453,6 @@ impl TerminalSession {
                 }
             }
         });
-        let parser_shared = shared.clone();
-        let replies = writer.clone();
-        thread::spawn(move || parse_output(input, parser_shared, replies));
         let child_master = master.clone();
         #[cfg(windows)]
         let exit_watch = interrupt.clone();
@@ -478,6 +470,7 @@ impl TerminalSession {
             #[cfg(windows)]
             interrupt,
             shared,
+            worker,
             master,
             writer,
             killer,
@@ -485,7 +478,7 @@ impl TerminalSession {
     }
 
     pub fn program_status_summary(&self) -> Option<String> {
-        self.shared.screen.lock().unwrap().program_status.summary()
+        self.latest_display().program_status.clone()
     }
 
     /// Allow the next notification even when a hidden pane wasn't drawn.
@@ -507,129 +500,164 @@ impl TerminalSession {
         self.interrupt.as_ref()?.running_program(candidates)
     }
     pub fn set_default_colors(&self, foreground: Option<Rgb>, background: Option<Rgb>) {
-        let mut screen = self.shared.screen.lock().unwrap();
-        screen.configured_colors.foreground = foreground;
-        screen.configured_colors.background = background;
-        screen.apply_ghostty_colors();
-        drop(screen);
-        self.shared.dirty();
+        self.worker.update(true, move |screen| {
+            screen.configured_colors.foreground = foreground;
+            screen.configured_colors.background = background;
+            screen.apply_ghostty_colors();
+            ((), true)
+        });
     }
     pub fn set_default_cursor(&self, shape: CursorShape, blinking: bool) {
-        let mut screen = self.shared.screen.lock().unwrap();
-        screen.ghostty.set_default_cursor(shape, blinking);
-        drop(screen);
-        self.shared.dirty();
+        self.worker.update(true, move |screen| {
+            screen.ghostty.set_default_cursor(shape, blinking);
+            ((), true)
+        });
     }
     pub fn set_cursor_colors(&self, fg: Option<Rgb>, bg: Option<Rgb>, border: Option<Rgb>) {
-        let mut screen = self.shared.screen.lock().unwrap();
-        screen.cursor_foreground = fg;
-        screen.configured_colors.cursor = bg;
-        screen.cursor_border = border;
-        screen.apply_ghostty_colors();
-        drop(screen);
-        self.shared.dirty();
+        self.worker.update(true, move |screen| {
+            screen.cursor_foreground = fg;
+            screen.configured_colors.cursor = bg;
+            screen.cursor_border = border;
+            screen.apply_ghostty_colors();
+            ((), true)
+        });
     }
     pub fn set_ansi_palette(&self, palette: [Option<Rgb>; 16]) {
-        let mut screen = self.shared.screen.lock().unwrap();
-        screen.configured_colors.ansi = palette;
-        screen.apply_ghostty_colors();
-        drop(screen);
-        self.shared.dirty();
+        self.worker.update(true, move |screen| {
+            screen.configured_colors.ansi = palette;
+            screen.apply_ghostty_colors();
+            ((), true)
+        });
     }
     pub fn modes(&self) -> Modes {
-        self.shared.screen.lock().unwrap().ghostty.modes()
+        self.worker.query(|screen| screen.ghostty.modes())
     }
+
+    /// Modes from the completed display, for pointer feedback while painting.
+    pub fn display_modes(&self) -> Modes {
+        self.latest_display().modes
+    }
+
     pub fn write(&self, bytes: &[u8]) -> Result<()> {
-        self.write_input(bytes.to_vec())
+        let bytes = bytes.to_vec();
+        self.screen_input(true, move |_| Ok(bytes))
     }
 
-    fn write_input(&self, bytes: Vec<u8>) -> Result<()> {
+    fn screen_input(
+        &self,
+        follow: bool,
+        encode: impl FnOnce(&mut Screen) -> Result<Vec<u8>> + Send + 'static,
+    ) -> Result<()> {
+        let writer = self.writer.clone();
+        let shared = self.shared.clone();
+        self.worker
+            .update(true, move |screen| match encode(screen) {
+                Ok(bytes) => Self::dispatch_input(screen, &shared, &writer, bytes, follow),
+                Err(error) => (Err(error), false),
+            })
+    }
+
+    fn dispatch_input(
+        screen: &mut Screen,
+        shared: &Shared,
+        writer: &mpsc::Sender<Vec<u8>>,
+        bytes: Vec<u8>,
+        follow: bool,
+    ) -> (Result<()>, bool) {
         if bytes.is_empty() {
-            return Ok(());
+            return (Ok(()), false);
         }
-        self.scroll_to_bottom();
-        self.shared.input_revision.fetch_add(1, Ordering::Release);
-        self.queue_input(bytes)
-    }
-
-    fn queue_input(&self, bytes: Vec<u8>) -> Result<()> {
-        self.writer
+        let changed = follow && screen.set_scroll(Scroll::Bottom);
+        if follow {
+            shared.input_revision.fetch_add(1, Ordering::Release);
+        }
+        let result = writer
             .send(bytes)
-            .map_err(|_| anyhow!("terminal input closed"))
+            .map_err(|_| anyhow!("terminal input closed"));
+        (result, changed)
     }
 
     fn encode_input(
         &self,
-        encode: impl FnOnce(&mut ghostty::Terminal) -> Result<Vec<u8>>,
+        encode: impl FnOnce(&mut ghostty::Terminal) -> Result<Vec<u8>> + Send + 'static,
     ) -> Result<()> {
-        let bytes = encode(&mut self.shared.screen.lock().unwrap().ghostty)?;
-        self.write_input(bytes)
+        self.screen_input(true, move |screen| encode(&mut screen.ghostty))
     }
 
     pub fn focus(&self, focused: bool) -> Result<()> {
-        let bytes = self
-            .shared
-            .screen
-            .lock()
-            .unwrap()
-            .ghostty
-            .focus_bytes(focused)?;
-        if bytes.is_empty() {
-            return Ok(());
-        }
         // Focus replies leave the user's scrollback position in place.
-        self.queue_input(bytes)
+        self.screen_input(false, move |screen| screen.ghostty.focus_bytes(focused))
     }
     pub fn key(&self, key: Key, mods: Modifiers) -> Result<()> {
-        self.encode_input(|terminal| terminal.key_bytes(key, mods))
+        self.encode_input(move |terminal| terminal.key_bytes(key, mods))
     }
 
     /// Keyboard flags for this pane's currently active screen.
     pub fn kitty_keyboard_flags(&self) -> KittyKeyboardFlags {
-        self.shared
-            .screen
-            .lock()
-            .unwrap()
-            .ghostty
-            .kitty_keyboard_flags()
+        self.worker
+            .query(|screen| screen.ghostty.kitty_keyboard_flags())
     }
 
     /// Send a physical event using the negotiated keyboard protocol. Pair a
     /// release with its press by calling this on the press's terminal session.
     pub fn physical_key(&self, event: PhysicalKeyEvent<'_>) -> Result<KeyDispatch> {
-        let encoded = self
-            .shared
-            .screen
-            .lock()
-            .unwrap()
-            .ghostty
-            .physical_key_bytes(event)?;
-        let Some((bytes, report_release)) = encoded else {
-            return Ok(KeyDispatch::Legacy);
-        };
-        if event.action == KeyAction::Release {
-            // A release after scrolling back should leave the viewport in place.
-            if !bytes.is_empty() {
-                self.queue_input(bytes)?;
+        let PhysicalKeyEvent {
+            key,
+            action,
+            modifiers,
+            consumed_modifiers,
+            unshifted,
+            text,
+            composing,
+        } = event;
+        let text = text.map(str::to_owned);
+        let writer = self.writer.clone();
+        let shared = self.shared.clone();
+        self.worker.update(true, move |screen| {
+            let event = PhysicalKeyEvent {
+                key,
+                action,
+                modifiers,
+                consumed_modifiers,
+                unshifted,
+                text: text.as_deref(),
+                composing,
+            };
+            match screen.ghostty.physical_key_bytes(event) {
+                Ok(Some((bytes, report_release))) => {
+                    // A release should leave the viewport in place.
+                    let (result, changed) = Self::dispatch_input(
+                        screen,
+                        &shared,
+                        &writer,
+                        bytes,
+                        action != KeyAction::Release,
+                    );
+                    (
+                        result.map(|()| KeyDispatch::Handled { report_release }),
+                        changed,
+                    )
+                }
+                Ok(None) => (Ok(KeyDispatch::Legacy), false),
+                Err(error) => (Err(error), false),
             }
-        } else {
-            self.write_input(bytes)?;
-        }
-        Ok(KeyDispatch::Handled { report_release })
+        })
     }
 
     /// Send committed IME text, which has no physical key identity.
     pub fn ime_commit(&self, text: &str) -> Result<()> {
-        self.encode_input(|terminal| Ok(terminal.ime_commit_bytes(text)))
+        let text = text.to_owned();
+        self.encode_input(move |terminal| Ok(terminal.ime_commit_bytes(&text)))
     }
 
     /// Batch standalone character messages, retaining one text event per
     /// character when the application requests Kitty associated text.
     pub fn commit_characters(&self, text: &str) -> Result<()> {
-        self.encode_input(|terminal| {
+        let text = text.to_owned();
+        self.encode_input(move |terminal| {
             let flags = terminal.kitty_keyboard_flags();
             if !flags.report_all_keys() || !flags.report_associated_text() {
-                return Ok(terminal.text_bytes(text));
+                return Ok(terminal.text_bytes(&text));
             }
             let mut bytes = Vec::new();
             for character in text.chars() {
@@ -642,46 +670,44 @@ impl TerminalSession {
     }
 
     pub fn text(&self, text: &str) -> Result<()> {
-        self.encode_input(|terminal| Ok(terminal.text_bytes(text)))
+        let text = text.to_owned();
+        self.encode_input(move |terminal| Ok(terminal.text_bytes(&text)))
     }
     pub fn paste(&self, text: &str) -> Result<()> {
-        self.encode_input(|terminal| Ok(terminal.paste_bytes(text)))
+        let text = text.to_owned();
+        self.encode_input(move |terminal| Ok(terminal.paste_bytes(&text)))
     }
 
     pub fn clipboard_paste_events(&self) -> bool {
-        self.shared
-            .screen
-            .lock()
-            .unwrap()
-            .ghostty
-            .clipboard_paste_events()
+        self.worker
+            .query(|screen| screen.ghostty.clipboard_paste_events())
     }
 
     /// Paste formats captured from the system clipboard in response to a user action.
     pub fn paste_clipboard(&self, contents: Vec<ClipboardData>) -> Result<()> {
-        let mut screen = self.shared.screen.lock().unwrap();
-        let bytes = if screen.ghostty.clipboard_paste_events() {
-            screen.collect_native_events();
-            let first = screen.pty_replies.len();
-            screen.ghostty.announce_clipboard(&contents)?;
-            screen.collect_native_events();
-            let bytes = screen.pty_replies.split_off(first).concat();
-            screen.ghostty.remember_paste(&bytes, contents);
-            bytes
-        } else {
-            contents
-                .iter()
-                .find(|entry| entry.mime == "text/plain")
-                .and_then(|entry| std::str::from_utf8(&entry.bytes).ok())
-                .map_or_else(Vec::new, |text| screen.ghostty.paste_bytes(text))
-        };
-        drop(screen);
-        self.write_input(bytes)
+        self.screen_input(true, move |screen| {
+            if screen.ghostty.clipboard_paste_events() {
+                screen.collect_native_events();
+                let first = screen.pty_replies.len();
+                screen.ghostty.announce_clipboard(&contents)?;
+                screen.collect_native_events();
+                let bytes = screen.pty_replies.split_off(first).concat();
+                screen.ghostty.remember_paste(&bytes, contents);
+                Ok(bytes)
+            } else {
+                Ok(contents
+                    .iter()
+                    .find(|entry| entry.mime == "text/plain")
+                    .and_then(|entry| std::str::from_utf8(&entry.bytes).ok())
+                    .map_or_else(Vec::new, |text| screen.ghostty.paste_bytes(text)))
+            }
+        })
     }
+
     /// Send a pointer event in cell coordinates. If the application requests
     /// pixels, use the center of the cell when its physical size is known.
     pub fn mouse(&self, event: MouseEvent, col: u16, row: u16, mods: Modifiers) -> Result<()> {
-        self.encode_input(|terminal| terminal.mouse_bytes(event, col, row, mods, None))
+        self.encode_input(move |terminal| terminal.mouse_bytes(event, col, row, mods, None))
     }
 
     /// Send a pointer event with the exact physical position in the pane.
@@ -693,70 +719,65 @@ impl TerminalSession {
         mods: Modifiers,
         pixels: MousePixels,
     ) -> Result<()> {
-        self.encode_input(|terminal| terminal.mouse_bytes(event, col, row, mods, Some(pixels)))
+        self.encode_input(move |terminal| terminal.mouse_bytes(event, col, row, mods, Some(pixels)))
     }
 
     pub fn set_cell_size(&self, width: u32, height: u32) {
-        self.shared
-            .screen
-            .lock()
-            .unwrap()
-            .ghostty
-            .set_cell_size(width, height);
+        self.worker
+            .query(move |screen| screen.ghostty.set_cell_size(width, height));
     }
+
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
         let size = Size::new(cols, rows)?;
         let master = self.master.lock().unwrap();
-        let mut screen = self.shared.screen.lock().unwrap();
-        let (cols, rows) = screen.ghostty.grid_size();
-        let grid_changed = (cols, rows) != (size.cols, size.rows);
-        if !grid_changed && !screen.ghostty.cell_size_changed() {
+        let has_pty = master.is_some();
+        let change = self.worker.query(move |screen| -> Result<_> {
+            let (cols, rows) = screen.ghostty.grid_size();
+            let grid_changed = (cols, rows) != (size.cols, size.rows);
+            if grid_changed && !has_pty || !grid_changed && !screen.ghostty.cell_size_changed() {
+                // An exited ConPTY may still have output to drain at its previous size.
+                return Ok(None);
+            }
+            let previous = Size { cols, rows };
+            screen.collect_native_events();
+            let pending = screen.pty_replies.len();
+            screen.ghostty.resize(size)?;
+            screen.normalize_scroll_fraction();
+            screen.revision = screen.revision.wrapping_add(1);
+            let mut replies = screen.take_replies();
+            let resize_replies = replies.split_off(pending);
+            Ok(Some((previous, grid_changed, replies, resize_replies)))
+        })?;
+        let Some((previous, grid_changed, mut replies, resize_replies)) = change else {
             return Ok(());
-        }
-        let pty = if grid_changed {
-            // The child waiter may have closed the PTY while the parser
-            // still has output to drain at the previous grid size.
-            let Some(pty) = master.as_ref() else {
-                return Ok(());
-            };
-            Some(pty)
-        } else {
-            None
         };
-        let previous = Size { cols, rows };
-        screen.collect_native_events();
-        let pending = screen.pty_replies.len();
-        screen.ghostty.resize(size)?;
-        screen.normalize_scroll_fraction();
-        screen.revision = screen.revision.wrapping_add(1);
-        let mut replies = screen.take_replies();
-        let resize_replies = replies.split_off(pending);
-        drop(screen);
-        // ResizePseudoConsole can wait for the output pipe. Keep the parser
-        // free to drain it, including while the foreground program is flooding it.
-        let resized = match pty {
+        // ResizePseudoConsole can wait for the output pipe. The parser must
+        // stay available to drain it while the platform call runs here.
+        let resized = match master.as_ref().filter(|_| grid_changed) {
             Some(pty) => pty.resize(size.pty()),
             None => Ok(()),
         };
         if resized.is_ok() {
             replies.extend(resize_replies);
         } else {
-            let mut screen = self.shared.screen.lock().unwrap();
-            screen.collect_native_events();
-            let pending = screen.pty_replies.len();
-            let _ = screen.ghostty.resize(previous);
-            screen.normalize_scroll_fraction();
-            screen.revision = screen.revision.wrapping_add(1);
-            screen.collect_native_events();
-            // Neither the failed resize nor its rollback changed the PTY size.
-            screen.pty_replies.truncate(pending);
+            self.worker.update(false, move |screen| {
+                screen.collect_native_events();
+                let pending = screen.pty_replies.len();
+                let _ = screen.ghostty.resize(previous);
+                screen.normalize_scroll_fraction();
+                screen.revision = screen.revision.wrapping_add(1);
+                screen.collect_native_events();
+                // Neither the failed resize nor its rollback changed the PTY size.
+                screen.pty_replies.truncate(pending);
+                ((), true)
+            });
         }
         drop(master);
         for reply in replies {
             let _ = self.writer.send(reply);
         }
         resized?;
-        self.shared.dirty();
+        self.worker.update(true, |_| ((), true));
         Ok(())
     }
     pub fn scroll(&self, lines: i32) {
@@ -769,19 +790,19 @@ impl TerminalSession {
         self.set_scroll(Scroll::Bottom);
     }
     pub fn clear_scrollback(&self) {
-        let mut screen = self.shared.screen.lock().unwrap();
-        screen.ghostty.clear_scrollback();
-        screen.normalize_scroll_fraction();
-        screen.revision = screen.revision.wrapping_add(1);
-        drop(screen);
-        self.shared.dirty();
+        self.worker.update(true, |screen| {
+            screen.ghostty.clear_scrollback();
+            screen.normalize_scroll_fraction();
+            screen.revision = screen.revision.wrapping_add(1);
+            ((), true)
+        });
     }
+
     fn set_scroll(&self, action: Scroll) {
-        let changed = self.shared.screen.lock().unwrap().set_scroll(action);
-        if changed {
-            self.shared.dirty();
-        }
+        self.worker
+            .update(true, move |screen| ((), screen.set_scroll(action)));
     }
+
     pub fn exited(&self) -> bool {
         self.shared.ended.load(Ordering::Acquire)
     }
@@ -803,86 +824,39 @@ impl Drop for TerminalSession {
     }
 }
 
-fn parse_output(
-    input: mpsc::Receiver<Vec<u8>>,
-    shared: Arc<Shared>,
-    replies: mpsc::Sender<Vec<u8>>,
-) {
-    let mut controls = control_strings::ControlStrings::default();
-    let mut next_notify = Instant::now();
-    let mut interactive_until = next_notify;
-    let mut input_revision = 0;
-    let mut dirty = false;
-    let mut native_hold = None;
-    loop {
-        let deadline = if dirty {
-            Some(native_hold.map_or(next_notify, |deadline: Instant| deadline.min(next_notify)))
-        } else {
-            native_hold
-        };
-        let data = match deadline {
-            Some(deadline) => {
-                match input.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                    Ok(data) => Some(data),
-                    Err(mpsc::RecvTimeoutError::Timeout) => None,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
-            None => match input.recv() {
-                Ok(data) => Some(data),
-                Err(_) => break,
-            },
-        };
+#[cfg(test)]
+impl TerminalSession {
+    fn test_write(&self, bytes: &[u8]) {
+        let bytes = bytes.to_vec();
+        self.worker.update(false, move |screen| {
+            screen.write_output(&bytes);
+            ((), true)
+        });
+    }
 
-        let mut screen = shared.screen.lock().unwrap();
-        if let Some(data) = data {
-            dirty |= controls.advance(&mut screen, &data);
-            screen.normalize_scroll_fraction();
-            screen.revision = screen.revision.wrapping_add(1);
-        }
-        native_hold = screen.ghostty.hold_deadline();
-        if native_hold.is_some_and(|deadline| deadline <= Instant::now()) {
-            dirty |= screen.ghostty.release_render_hold();
-            native_hold = None;
-        }
-        let pending = screen.take_replies();
-        let clipboard = screen.clipboard_write.take();
-        drop(screen);
-        for reply in pending {
-            let _ = replies.send(reply);
-        }
-        if let Some(text) = clipboard {
-            (shared.notify)(TerminalEvent::ClipboardWrite(text));
-        }
-        for (name, value) in controls.drain_user_var_events() {
-            (shared.notify)(TerminalEvent::UserVarSet { name, value });
-        }
-
-        let now = Instant::now();
-        let interval =
-            Duration::from_nanos(u64::from(shared.output_interval_ns.load(Ordering::Relaxed)));
-        let recent_input = shared.input_revision.load(Ordering::Acquire);
-        if recent_input != input_revision {
-            input_revision = recent_input;
-            interactive_until = now + interval;
-        }
-        if dirty && (now >= next_notify || now < interactive_until) {
-            shared.dirty();
-            dirty = false;
-            next_notify = now + interval;
+    fn test_session(
+        create: impl FnOnce() -> Screen + Send + 'static,
+        notify: impl Fn(TerminalEvent) + Send + Sync + 'static,
+        input: crossbeam_channel::Receiver<Vec<u8>>,
+        writer: mpsc::Sender<Vec<u8>>,
+    ) -> Self {
+        let (worker, shared) = worker::start(
+            move || Ok(create()),
+            Box::new(notify),
+            input,
+            writer.clone(),
+        )
+        .unwrap();
+        Self {
+            #[cfg(windows)]
+            interrupt: None,
+            shared,
+            worker,
+            master: Default::default(),
+            writer,
+            killer: Default::default(),
         }
     }
-    let mut screen = shared.screen.lock().unwrap();
-    screen.ghostty.release_render_hold();
-    let pending = screen.take_replies();
-    screen.program_status.expire_transient();
-    screen.update_progress(None);
-    drop(screen);
-    for reply in pending {
-        let _ = replies.send(reply);
-    }
-    shared.ended.store(true, Ordering::Release);
-    (shared.notify)(TerminalEvent::Output);
 }
 
 #[cfg(test)]
@@ -892,6 +866,52 @@ mod tests {
 
     use super::*;
     use crate::control_strings::ControlStrings;
+    use std::time::Duration;
+
+    #[test]
+    fn published_frame_is_available_while_the_terminal_worker_is_busy() {
+        let (notify, output) = mpsc::channel();
+        let session = TerminalSession::test_session(
+            || {
+                let mut screen = Screen::new(Size::new(8, 2).unwrap()).unwrap();
+                screen.write_output(b"A");
+                screen
+            },
+            move |_| {
+                let _ = notify.send(());
+            },
+            crossbeam_channel::never(),
+            mpsc::channel().0,
+        );
+        let (entered, busy) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        session.worker.schedule_update(move |screen| {
+            screen.write_output(b"B");
+            entered.send(()).unwrap();
+            gate.recv().unwrap();
+            true
+        });
+        busy.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        thread::scope(|scope| {
+            let (done, snapshot) = mpsc::channel();
+            let session = &session;
+            scope.spawn(move || {
+                let _ = done.send(session.snapshot());
+            });
+            let before = snapshot.recv_timeout(Duration::from_secs(2));
+            release.send(()).unwrap();
+            assert_eq!(
+                before
+                    .expect("frame read waited for the terminal worker")
+                    .cells[1]
+                    .text,
+                ""
+            );
+        });
+        output.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(session.snapshot().cells[1].text, "B");
+    }
 
     #[test]
     fn repaint_deadline_and_synchronized_update_timeout_wake_without_more_output() {
@@ -902,40 +922,37 @@ mod tests {
 
     fn verify_repaint_deadline(registered: bool) {
         let (wake, wakes) = mpsc::channel();
-        let (write, reads) = mpsc::sync_channel(2);
+
+        let (write, reads) = crossbeam_channel::bounded(2);
         let (replies, _received) = mpsc::channel();
-        let size = Size::new(8, 2).unwrap();
-        let mut screen = Screen::new(size).unwrap();
-        if registered {
-            let id =
-                inline_anchors::InlineTicket::parse(b"0123456789abcdef0123456789abcdef").unwrap();
-            assert!(screen.ghostty.register(id));
-        }
-        let shared = Arc::new(Shared {
-            screen: Mutex::new(screen),
-            notify: Box::new(move |_| {
+        let session = TerminalSession::test_session(
+            move || {
+                let mut screen = Screen::new(Size::new(8, 2).unwrap()).unwrap();
+                if registered {
+                    let id =
+                        inline_anchors::InlineTicket::parse(b"0123456789abcdef0123456789abcdef")
+                            .unwrap();
+                    assert!(screen.ghostty.register_inline(id));
+                }
+                screen
+            },
+            move |_| {
                 let _ = wake.send(());
-            }),
-            pending: AtomicBool::new(false),
-            output_interval_ns: AtomicU32::new(16_666_667),
-            input_revision: AtomicU64::new(0),
-            ended: AtomicBool::new(false),
-        });
-        let state = shared.clone();
-        let parser = thread::spawn(move || parse_output(reads, state, replies));
+            },
+            reads,
+            replies,
+        );
+        session.set_output_refresh_rate(60);
         let next = || {
             wakes
                 .recv_timeout(Duration::from_secs(2))
                 .expect("frame notification");
-            shared.pending.store(false, Ordering::Release);
-            shared
-                .screen
-                .lock()
-                .unwrap()
-                .frame()
+            session.shared.pending.store(false, Ordering::Release);
+            session
+                .snapshot()
                 .cells
                 .into_iter()
-                .map(|c| c.text)
+                .map(|cell| cell.text)
                 .collect::<String>()
         };
         write.send(b"A".to_vec()).unwrap();
@@ -946,8 +963,6 @@ mod tests {
         assert_eq!(next(), "ABC");
         write.send(b"D\x1b[?2026hE\x1b[?2026l".to_vec()).unwrap();
         assert_eq!(next(), "ABCDE");
-        drop(write);
-        parser.join().unwrap();
     }
 
     #[test]

@@ -9,7 +9,9 @@ import sys
 
 CHECKS = {"mutation", "geometry", "coverage", "host-coverage", "dependencies", "miri", "timings"}
 
-WINDOWS_ACTIONS = r"^\.github/actions/(windows-build|windows-cargo-build-cache|windows-cargo-sources)/"
+# Builds the libghostty-vt archive that Linux and Windows jobs link.
+NATIVE_GHOSTTY = r"^\.github/actions/ghostty-vt/"
+WINDOWS_ACTIONS = rf"^\.github/actions/(windows-build|windows-cargo-build-cache|windows-cargo-sources)/|{NATIVE_GHOSTTY}"
 CARGO_INPUTS = r"(^|/)Cargo\.(lock|toml)$"
 RUST_CONFIGURATION = r"^(\.cargo/config(\.toml)?|rust-toolchain(\.toml)?)$"
 QUALITY_WORKFLOWS = r"^\.github/workflows/(quality|windows)\.yml$"
@@ -18,10 +20,13 @@ QUALITY_HARNESS = (
     rf"{WINDOWS_ACTIONS}|^\.github/workflows/quality\.yml$|"
     r"^tools/(bench_rust_tests|check_quality_mutants|check_vt_reference|ci_quality_checks|test_ci_quality_checks)\.py$"
 )
-CORE_COVERAGE = rf"{COVERAGE_INPUTS}|^crates/(terminal-core|session)/((src|tests)/|.*\.rs$)|^tools/check_vt_reference\.py$"
+CORE_COVERAGE = (
+    rf"{COVERAGE_INPUTS}|^crates/(ghostty|terminal-core|session)/((src|tests)/|.*\.rs$)|"
+    rf"^tools/check_vt_reference\.py$|{NATIVE_GHOSTTY}"
+)
 WINDOWS_COVERAGE = rf"{COVERAGE_INPUTS}|^crates/[^/]+/((src|tests)/|.*\.rs$)|^vendor/|{WINDOWS_ACTIONS}"
 MIRI_INPUTS = (
-    r"^crates/terminal-core/(src/.*\.rs|build\.rs|Cargo\.toml)$|^Cargo\.(toml|lock)$|"
+    r"^crates/(ghostty|terminal-core)/(src/.*\.rs|build\.rs|Cargo\.toml)$|^Cargo\.(toml|lock)$|"
     rf"{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}"
 )
 GUIDE_INPUTS = r"^guide/|^\.github/workflows/pages\.yml$|^\.github/actions/build-guide/"

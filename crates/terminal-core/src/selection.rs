@@ -2,13 +2,7 @@
 
 use super::{Screen, TerminalSession};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SelectionKind {
-    Simple,
-    Block,
-    Word,
-    Line,
-}
+pub use laztty_ghostty::SelectionKind;
 
 impl Screen {
     pub(crate) fn pointer_row(&self, row: i32) -> Option<u32> {
@@ -73,8 +67,8 @@ impl Screen {
 
 impl TerminalSession {
     pub fn command_output_at(&self, col: u16, row: i32) -> Option<String> {
-        let screen = self.shared.screen.lock().unwrap();
-        screen.ghostty.command_output(col, screen.pointer_row(row)?)
+        self.worker
+            .query(move |screen| screen.ghostty.command_output(col, screen.pointer_row(row)?))
     }
 
     /// Resolve the hit in the displayed viewport even if a wheel step has moved it.
@@ -86,11 +80,9 @@ impl TerminalSession {
         scroll_offset: u32,
         screen_revision: u64,
     ) -> Option<String> {
-        self.shared
-            .screen
-            .lock()
-            .unwrap()
-            .command_output_from_frame(col, row, scroll_offset, screen_revision)
+        self.worker.query(move |screen| {
+            screen.command_output_from_frame(col, row, scroll_offset, screen_revision)
+        })
     }
 
     /// Extend from the existing mouse anchor or start an anchor at this cell.
@@ -99,14 +91,15 @@ impl TerminalSession {
     }
 
     pub fn selection_shift_click_at(&self, col: u16, row: i32, right_half: bool, block: bool) {
-        let mut screen = self.shared.screen.lock().unwrap();
-        if let Some(row) = screen.selection_row(row) {
+        self.worker.update(true, move |screen| {
+            let Some(row) = screen.selection_row(row) else {
+                return ((), false);
+            };
             screen
                 .ghostty
                 .selection_shift_click(col, row, right_half, block);
-            drop(screen);
-            self.shared.dirty();
-        }
+            ((), true)
+        });
     }
 
     pub fn selection_start(&self, col: u16, row: u16, right_half: bool, kind: SelectionKind) {
@@ -114,15 +107,9 @@ impl TerminalSession {
     }
 
     pub fn selection_start_at(&self, col: u16, row: i32, right_half: bool, kind: SelectionKind) {
-        let changed = self
-            .shared
-            .screen
-            .lock()
-            .unwrap()
-            .begin_selection(col, row, right_half, kind);
-        if changed {
-            self.shared.dirty();
-        }
+        self.worker.update(true, move |screen| {
+            ((), screen.begin_selection(col, row, right_half, kind))
+        });
     }
 
     pub fn selection_extend(&self, col: u16, row: u16, right_half: bool) {
@@ -130,26 +117,18 @@ impl TerminalSession {
     }
 
     pub fn selection_extend_at(&self, col: u16, row: i32, right_half: bool) {
-        let changed = self
-            .shared
-            .screen
-            .lock()
-            .unwrap()
-            .extend_selection(col, row, right_half);
-        if changed {
-            self.shared.dirty();
-        }
+        self.worker.update(true, move |screen| {
+            ((), screen.extend_selection(col, row, right_half))
+        });
     }
 
     pub fn clear_selection(&self) {
-        let changed = self.shared.screen.lock().unwrap().ghostty.clear_selection();
-        if changed {
-            self.shared.dirty();
-        }
+        self.worker
+            .update(true, |screen| ((), screen.ghostty.clear_selection()));
     }
 
     pub fn selection_text(&self) -> Option<String> {
-        self.shared.screen.lock().unwrap().selected_text()
+        self.worker.query(|screen| screen.selected_text())
     }
 }
 

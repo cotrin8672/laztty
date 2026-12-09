@@ -1,0 +1,221 @@
+name: Prepare libghostty-vt
+description: >-
+  Restore or build the pinned libghostty-vt install tree once per runner OS and
+  expose it to libghostty-vt-sys through pkg-config, so every Cargo build links
+  the same static archive and headers.
+inputs:
+  save-downloads:
+    description: Publish the shared cache of verified Zig and Ghostty archives (dev and main pushes only).
+    default: 'false'
+outputs:
+  cache-key:
+    description: Full cache key of the installed libghostty-vt tree.
+    value: ${{ steps.pins.outputs.key }}
+  fingerprint:
+    description: >-
+      Short identity of the native build. Add it to Cargo caches: libghostty-vt-sys
+      bundles the static archive into its rlib, so a new build must not reuse old rlibs.
+    value: ${{ steps.pins.outputs.fingerprint }}
+  prefix:
+    description: Install prefix holding include/, lib/ and lib/pkgconfig/.
+    value: ${{ steps.pins.outputs.prefix }}
+runs:
+  using: composite
+  steps:
+    - name: Configure pinned libghostty-vt inputs
+      id: pins
+      shell: pwsh
+      env:
+        RECIPE: ${{ hashFiles('.github/actions/ghostty-vt/action.yml') }}
+      run: |
+        # libghostty-vt 1.0.2 is tag vt-1.0.2 (573c4a21e02311ae87844af26b6a7a179f82858e), the
+        # revision libghostty-rs 89a9fb1 pins. The signed release tarball carries LIB_VERSION,
+        # and its deps tarball lets Zig build offline through --system.
+        # https://release.files.ghostty.org/libghostty-vt/1.0.2/ (PACKAGING-LIBGHOSTTY.md)
+        $ghosttyVersion = '1.0.2'
+        $sourceSha = '1dcafa8a3357f3a6bbf4f2696e61de611400c5469518716793dfffd35f008b3e'
+        $depsSha = 'c56156dbea82fdf71f13bf0d704cdf4393b6a04208d7f9691e0d7f60c7f9ca4d'
+        # build.zig.zon requires Zig 0.17.x. Hashes from https://ziglang.org/download/index.json.
+        $zigVersion = '0.17.1'
+        # Match the release build, which links Zig's ReleaseFast archive for every profile.
+        $optimize = 'ReleaseFast'
+        if ($env:RUNNER_ARCH -ne 'X64') { throw "No pinned Zig archive for $env:RUNNER_ARCH runners." }
+        if ($IsWindows) {
+          $zigName = "zig-x86_64-windows-$zigVersion"
+          $zigFile = "$zigName.zip"
+          $zigSha = 'b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e'
+        } elseif ($IsLinux) {
+          $zigName = "zig-x86_64-linux-$zigVersion"
+          $zigFile = "$zigName.tar.xz"
+          $zigSha = '3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a'
+        } else {
+          throw 'libghostty-vt is pinned for Windows and Linux runners only.'
+        }
+        $downloads = Join-Path $env:RUNNER_TEMP 'laztty-downloads'
+        $prefix = Join-Path $env:RUNNER_TEMP "libghostty-vt-$ghosttyVersion-$optimize"
+        $key = "libghostty-vt-prefix-v1-$env:RUNNER_OS-$env:RUNNER_ARCH-$optimize-$zigSha-$sourceSha-$depsSha-$env:RECIPE"
+        $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($key))
+        $fingerprint = [Convert]::ToHexString($digest).Substring(0, 16).ToLowerInvariant()
+        @(
+          "key=$key"
+          "fingerprint=$fingerprint"
+          "prefix=$prefix"
+          "downloads-key=ghostty-native-inputs-v2-$env:RUNNER_OS-$env:RUNNER_ARCH-$zigSha-$sourceSha-$depsSha"
+          "zig-archive=$(Join-Path $downloads $zigFile)"
+          "source-archive=$(Join-Path $downloads "libghostty-vt-$ghosttyVersion.tar.gz")"
+          "deps-archive=$(Join-Path $downloads "libghostty-vt-$ghosttyVersion-deps.tar.gz")"
+        ) >> $env:GITHUB_OUTPUT
+        @(
+          "LAZTTY_CI_GHOSTTY_VERSION=$ghosttyVersion"
+          "LAZTTY_CI_GHOSTTY_SOURCE_SHA256=$sourceSha"
+          "LAZTTY_CI_GHOSTTY_DEPS_SHA256=$depsSha"
+          "LAZTTY_CI_GHOSTTY_OPTIMIZE=$optimize"
+          "LAZTTY_CI_ZIG_VERSION=$zigVersion"
+          "LAZTTY_CI_ZIG_NAME=$zigName"
+          "LAZTTY_CI_ZIG_FILE=$zigFile"
+          "LAZTTY_CI_ZIG_SHA256=$zigSha"
+        ) >> $env:GITHUB_ENV
+    - name: Restore the built libghostty-vt tree
+      id: prefix
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pins.outputs.prefix }}
+        key: ${{ steps.pins.outputs.key }}
+    - name: Restore pinned native downloads
+      id: downloads
+      if: steps.prefix.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.pins.outputs.zig-archive }}
+          ${{ steps.pins.outputs.source-archive }}
+          ${{ steps.pins.outputs.deps-archive }}
+        key: ${{ steps.pins.outputs.downloads-key }}
+    - name: Verify the pinned archives and build libghostty-vt offline
+      if: steps.prefix.outputs.cache-hit != 'true'
+      shell: pwsh
+      env:
+        PREFIX: ${{ steps.pins.outputs.prefix }}
+        ZIG_ARCHIVE: ${{ steps.pins.outputs.zig-archive }}
+        SOURCE_ARCHIVE: ${{ steps.pins.outputs.source-archive }}
+        DEPS_ARCHIVE: ${{ steps.pins.outputs.deps-archive }}
+      run: |
+        $curl = if ($IsWindows) { 'curl.exe' } else { 'curl' }
+        $tar = if ($IsWindows) { 'tar.exe' } else { 'tar' }
+        function Get-VerifiedArchive($Url, $Archive, $Sha256) {
+          if ((Test-Path -LiteralPath $Archive -PathType Leaf) -and
+              (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -eq $Sha256) {
+            return
+          }
+          New-Item -ItemType Directory -Path (Split-Path -Parent $Archive) -Force | Out-Null
+          & $curl --fail --silent --show-error --location --retry 3 --retry-all-errors --speed-limit 1024 --speed-time 60 --output $Archive $Url
+          if ($LASTEXITCODE -ne 0) { throw "Unable to download $Url" }
+          if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne $Sha256) {
+            throw "SHA-256 mismatch for $Archive"
+          }
+        }
+
+        $version = $env:LAZTTY_CI_GHOSTTY_VERSION
+        $release = "https://release.files.ghostty.org/libghostty-vt/$version"
+        Get-VerifiedArchive "https://ziglang.org/download/$env:LAZTTY_CI_ZIG_VERSION/$env:LAZTTY_CI_ZIG_FILE" $env:ZIG_ARCHIVE $env:LAZTTY_CI_ZIG_SHA256
+        Get-VerifiedArchive "$release/libghostty-vt-$version.tar.gz" $env:SOURCE_ARCHIVE $env:LAZTTY_CI_GHOSTTY_SOURCE_SHA256
+        Get-VerifiedArchive "$release/libghostty-vt-$version-deps.tar.gz" $env:DEPS_ARCHIVE $env:LAZTTY_CI_GHOSTTY_DEPS_SHA256
+
+        # Unpack only verified archives into a new directory. Zig must start from an
+        # empty global cache so the build can use only the packages in --system.
+        $work = Join-Path $env:RUNNER_TEMP "libghostty-vt-build-$([Guid]::NewGuid())"
+        New-Item -ItemType Directory -Path $work | Out-Null
+        foreach ($archive in $env:ZIG_ARCHIVE, $env:SOURCE_ARCHIVE, $env:DEPS_ARCHIVE) {
+          & $tar -xf $archive -C $work
+          if ($LASTEXITCODE -ne 0) { throw "Unable to unpack $archive" }
+        }
+        $zig = Join-Path $work $env:LAZTTY_CI_ZIG_NAME ($IsWindows ? 'zig.exe' : 'zig')
+        $zigVersion = & $zig version
+        if ($LASTEXITCODE -ne 0 -or $zigVersion -cne $env:LAZTTY_CI_ZIG_VERSION) {
+          throw "Expected Zig $env:LAZTTY_CI_ZIG_VERSION, got '$zigVersion'."
+        }
+        $source = Join-Path $work "libghostty-vt-$version"
+        if ((Get-Content -Raw -LiteralPath (Join-Path $source 'LIB_VERSION')).Trim() -cne $version) {
+          throw "The source tarball is not libghostty-vt $version."
+        }
+        $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $work 'zig-global-cache'
+        # The same options libghostty-vt-sys passes for a native build with
+        # GHOSTTY_ZIG_SYSTEM_DIR and LIBGHOSTTY_VT_SYS_OPTIMIZE set.
+        Push-Location -LiteralPath $source
+        try {
+          & $zig build --prefix $env:PREFIX --system (Join-Path $work "libghostty-vt-$version-deps") `
+            --cache-dir (Join-Path $work 'zig-cache') -Demit-lib-vt=true "-Doptimize=$env:LAZTTY_CI_GHOSTTY_OPTIMIZE" `
+            -Dcpu=baseline -Demit-xcframework=false -Dapp-runtime=none
+          if ($LASTEXITCODE -ne 0) { throw "zig build failed with exit code $LASTEXITCODE" }
+        } finally {
+          Pop-Location
+        }
+    - name: Check the libghostty-vt tree and its pkg-config entry
+      shell: pwsh
+      env:
+        PREFIX: ${{ steps.pins.outputs.prefix }}
+      run: |
+        $archive = Join-Path $env:PREFIX ($IsWindows ? 'lib/ghostty-vt-static.lib' : 'lib/libghostty-vt.a')
+        $include = Join-Path $env:PREFIX 'include'
+        $pcDir = Join-Path $env:PREFIX 'lib/pkgconfig'
+        foreach ($file in $archive, (Join-Path $include 'ghostty/vt.h'), (Join-Path $pcDir 'libghostty-vt-static.pc')) {
+          if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "The libghostty-vt tree has no $file" }
+        }
+        # libghostty-vt-sys runs the PKG_CONFIG program, else pkg-config, else pkgconf.
+        # Rust only finds .exe files by name, so name Strawberry Perl's script on Windows.
+        $tool = if ($IsWindows) { 'pkg-config.bat' } else { 'pkg-config' }
+        $pkgConfig = Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $pkgConfig) { throw "$tool is not on PATH. libghostty-vt-sys needs it to find the pinned archive." }
+        # Strawberry's default search lists MinGW libraries such as freetype2. Replace
+        # it on Windows so MSVC builds cannot pick them up. Linux keeps system entries.
+        $searchVar = if ($IsWindows) { 'PKG_CONFIG_LIBDIR' } else { 'PKG_CONFIG_PATH' }
+        Set-Item -Path "Env:$searchVar" -Value $pcDir
+        $modversion = & $pkgConfig.Source --modversion libghostty-vt-static
+        if ($LASTEXITCODE -ne 0 -or "$modversion".Trim() -cne $env:LAZTTY_CI_GHOSTTY_VERSION) {
+          throw "pkg-config resolved libghostty-vt-static '$modversion', expected $env:LAZTTY_CI_GHOSTTY_VERSION."
+        }
+        function Get-Tokens([string[]] $Query) {
+          $output = & $pkgConfig.Source --static @Query libghostty-vt-static
+          if ($LASTEXITCODE -ne 0) { throw "pkg-config $Query failed for libghostty-vt-static." }
+          Write-Output "pkg-config $Query`: $output" | Out-Host
+          "$output" -split '\s+' | Where-Object { $_ }
+        }
+        function Get-Normalized($Path) { [IO.Path]::GetFullPath($Path).TrimEnd('\', '/') }
+        function Get-Includes($Tokens) {
+          $Tokens | Where-Object { $_.StartsWith('-I') } | ForEach-Object { Get-Normalized $_.Substring(2) }
+        }
+        $libs = Get-Tokens '--libs'
+        $searchDirs = $libs | Where-Object { $_.StartsWith('-L') } | ForEach-Object { Get-Normalized $_.Substring(2) }
+        $files = $libs | Where-Object { -not $_.StartsWith('-') } | ForEach-Object { Get-Normalized $_ }
+        $linked = ($files -contains (Get-Normalized $archive)) -or
+          (($searchDirs -contains (Get-Normalized (Split-Path -Parent $archive))) -and ($libs -contains '-lghostty-vt'))
+        if (-not $linked) { throw "pkg-config does not link $archive." }
+        if ((Get-Includes (Get-Tokens '--cflags')) -notcontains (Get-Normalized $include)) {
+          throw "pkg-config --cflags does not name $include."
+        }
+
+        @(
+          "$searchVar=$pcDir"
+          "PKG_CONFIG=$($pkgConfig.Source)"
+          "LAZTTY_GHOSTTY_ABI_INCLUDE=$include"
+          # Make a pkg-config miss fail instead of fetching and building Ghostty again.
+          "ZIG=$(Join-Path $env:PREFIX 'missing-zig-pkg-config-must-resolve-libghostty-vt')"
+        ) >> $env:GITHUB_ENV
+    - name: Save the built libghostty-vt tree
+      if: steps.prefix.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pins.outputs.prefix }}
+        key: ${{ steps.pins.outputs.key }}
+    - name: Save verified native downloads
+      if: |
+        inputs.save-downloads == 'true' && steps.prefix.outputs.cache-hit != 'true' &&
+        steps.downloads.outputs.cache-hit != 'true' &&
+        (github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.pins.outputs.zig-archive }}
+          ${{ steps.pins.outputs.source-archive }}
+          ${{ steps.pins.outputs.deps-archive }}
+        key: ${{ steps.pins.outputs.downloads-key }}

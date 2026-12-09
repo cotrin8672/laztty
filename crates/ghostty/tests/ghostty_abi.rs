@@ -1,4 +1,4 @@
-use ghostty_vt_rs_sys as vt;
+use libghostty_vt::ffi as vt;
 use std::{ffi::c_void, fmt::Write, fs, process::Command};
 
 // Keep these Rust signatures paired with the C assertions below.
@@ -17,7 +17,7 @@ const _: vt::TerminalUnknownSequenceFn = None::<UnknownSequence>;
 #[ignore = "requires Clang to compile the pinned C header"]
 fn pinned_ghostty_headers_match_the_rust_bindings() {
     let Some(include) = option_env!("LAZTTY_GHOSTTY_ABI_INCLUDE") else {
-        panic!("ghostty-vt-rs-sys did not export its C include path");
+        panic!("set LAZTTY_GHOSTTY_ABI_INCLUDE to the linked Ghostty include directory");
     };
     let target = env!("LAZTTY_GHOSTTY_ABI_TARGET");
     let mut c = String::from(
@@ -119,11 +119,11 @@ _Static_assert(_Generic((GhosttyTerminalSemanticPromptFn)0, SemanticPrompt: 1, d
     );
     check_value!(
         "GHOSTTY_TERMINAL_UNKNOWN_SEQUENCE_APC",
-        vt::TerminalUnknownSequenceTag::GHOSTTY_TERMINAL_UNKNOWN_SEQUENCE_APC
+        vt::TerminalUnknownSequenceTag::APC
     );
     check_value!(
         "GHOSTTY_TERMINAL_UNKNOWN_SEQUENCE_OSC",
-        vt::TerminalUnknownSequenceTag::GHOSTTY_TERMINAL_UNKNOWN_SEQUENCE_OSC
+        vt::TerminalUnknownSequenceTag::OSC
     );
 
     let temp = tempfile::tempdir().unwrap();

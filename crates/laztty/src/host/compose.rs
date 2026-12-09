@@ -319,9 +319,7 @@ impl Host {
                         && !self.dragging
                         && self.app_button.is_none()
                     {
-                        session
-                            .snapshot_at_pointer_with_overscan(col, row, overscan)
-                            .0
+                        session.displayed_frame_at_pointer(col, row, overscan).0
                     } else {
                         session.frame_with_overscan(overscan)
                     };
@@ -424,7 +422,7 @@ impl Host {
         )?;
         if presented {
             self.publish_webview_hits();
-            self.scroll_pending = false;
+            self.scroll_pending = self.wheel_step.is_some();
         }
         let now = Instant::now();
         let interval = self.frame_interval();

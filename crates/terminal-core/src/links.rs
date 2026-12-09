@@ -71,27 +71,41 @@ impl Screen {
         )
     }
 
-    fn decorate_link(&self, frame: &mut Frame, col: u16, row: i32) -> bool {
+    pub(crate) fn link_cells(
+        &self,
+        frame: &Frame,
+        col: u16,
+        row: i32,
+    ) -> Option<RangeInclusive<usize>> {
         if frame.modes.mouse_reporting {
-            return false;
+            return None;
         }
-        let Some(link) = self.link(col, row, frame.preceding.is_some()) else {
+        self.link(col, row, frame.preceding.is_some())
+            .map(|link| link.cells)
+    }
+
+    fn decorate_link(&self, frame: &mut Frame, col: u16, row: i32) -> bool {
+        let Some(cells) = self.link_cells(frame, col, row) else {
             return false;
         };
-        let preceding = frame.preceding.iter_mut().flat_map(|row| &mut row.cells);
-        let start = *link.cells.start();
-        let length = *link.cells.end() - start + 1;
-        for cell in preceding
-            .chain(frame.cells.iter_mut())
-            .skip(start)
-            .take(length)
-        {
-            cell.underline.get_or_insert(Underline {
-                style: UnderlineStyle::Single,
-                color: None,
-            });
-        }
+        underline_link(frame, cells);
         true
+    }
+}
+
+fn underline_link(frame: &mut Frame, cells: RangeInclusive<usize>) {
+    let preceding = frame.preceding.iter_mut().flat_map(|row| &mut row.cells);
+    let start = *cells.start();
+    let length = *cells.end() - start + 1;
+    for cell in preceding
+        .chain(frame.cells.iter_mut())
+        .skip(start)
+        .take(length)
+    {
+        cell.underline.get_or_insert(Underline {
+            style: UnderlineStyle::Single,
+            color: None,
+        });
     }
 }
 
@@ -192,12 +206,8 @@ impl TerminalSession {
     }
 
     pub fn link_target_at(&self, col: u16, row: i32) -> Option<String> {
-        self.shared
-            .screen
-            .lock()
-            .unwrap()
-            .link(col, row, true)
-            .map(|link| link.target)
+        self.worker
+            .query(move |screen| screen.link(col, row, true).map(|link| link.target))
     }
 
     pub fn snapshot_at_pointer(&self, col: u16, row: u16) -> (Frame, bool) {
@@ -211,10 +221,49 @@ impl TerminalSession {
         include_preceding: bool,
     ) -> (Frame, bool) {
         self.acknowledge_redraw();
-        let mut screen = self.shared.screen.lock().unwrap();
-        let mut frame = screen.frame_for_display(include_preceding);
-        let is_link = screen.decorate_link(&mut frame, col, row);
+        self.worker.query(move |screen| {
+            let mut frame = screen.frame_for_display(include_preceding);
+            let is_link = screen.decorate_link(&mut frame, col, row);
+            (frame, is_link)
+        })
+    }
+
+    /// Decorate the most recent completed frame. A changed pointer is resolved
+    /// on the terminal thread and schedules a redraw when ready.
+    pub fn displayed_frame_at_pointer(
+        &self,
+        col: u16,
+        row: i32,
+        include_preceding: bool,
+    ) -> (Frame, bool) {
+        self.acknowledge_redraw();
+        self.worker.update_hover(&self.shared, Some((col, row)));
+        let display = self.latest_display();
+        let mut frame = display.frame.clone();
+        let mut is_link = false;
+        if (include_preceding || row >= 0)
+            && let Some((position, cells)) = &display.hover
+            && *position == (col, row)
+        {
+            underline_link(&mut frame, cells.clone());
+            is_link = true;
+        }
+        if !include_preceding {
+            frame.omit_preceding();
+        }
         (frame, is_link)
+    }
+
+    pub fn displayed_pointer_is_link(&self, col: u16, row: i32) -> bool {
+        self.worker.update_hover(&self.shared, Some((col, row)));
+        self.latest_display()
+            .hover
+            .as_ref()
+            .is_some_and(|(position, _)| *position == (col, row))
+    }
+
+    pub fn clear_displayed_pointer(&self) {
+        self.worker.update_hover(&self.shared, None);
     }
 }
 

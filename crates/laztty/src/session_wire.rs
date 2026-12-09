@@ -2,7 +2,7 @@ use crate::{config::Direction, session_frame::WireFrame};
 use anyhow::{Result, ensure};
 use laztty_core::{
     ColorOutput, CursorShape, Key, KeyAction, KeyModifiers, Modifiers, MouseEvent, MousePixels,
-    PhysicalKeyEvent, Rgb, TerminalProgress,
+    PhysicalKey, PhysicalKeyEvent, Rgb, TerminalProgress,
 };
 use laztty_session::SshHost;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -329,7 +329,7 @@ pub enum Input {
 
 #[derive(Serialize, Deserialize)]
 pub struct Physical {
-    pub key: laztty_core::PhysicalKey::Type,
+    pub key: u32,
     pub action: KeyAction,
     pub modifiers: KeyModifiers,
     pub consumed_modifiers: KeyModifiers,
@@ -340,13 +340,27 @@ pub struct Physical {
 impl Physical {
     pub fn event(&self) -> PhysicalKeyEvent<'_> {
         PhysicalKeyEvent {
-            key: self.key,
+            key: PhysicalKey::from_code(self.key),
             action: self.action,
             modifiers: self.modifiers,
             consumed_modifiers: self.consumed_modifiers,
             unshifted: self.unshifted,
             text: self.text.as_deref(),
             composing: self.composing,
+        }
+    }
+}
+
+impl From<PhysicalKeyEvent<'_>> for Physical {
+    fn from(event: PhysicalKeyEvent<'_>) -> Self {
+        Self {
+            key: event.key.code(),
+            action: event.action,
+            modifiers: event.modifiers,
+            consumed_modifiers: event.consumed_modifiers,
+            unshifted: event.unshifted,
+            text: event.text.map(str::to_owned),
+            composing: event.composing,
         }
     }
 }
@@ -395,6 +409,52 @@ impl Write for LimitedBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn physical_input_keeps_v1_wire_key_numbers() {
+        let modifiers = concat!(
+            r#"{"shift":false,"alt":false,"ctrl":false,"super_key":false,"caps_lock":false,"num_lock":false,"#,
+            r#""right_shift":false,"right_alt":false,"right_ctrl":false,"right_super":false}"#,
+        );
+        for (key, code) in [
+            (PhysicalKey::UNIDENTIFIED, 0),
+            (PhysicalKey::A, 20),
+            (PhysicalKey::PASTE, 175),
+            (PhysicalKey::from_code(u32::MAX), u32::MAX),
+        ] {
+            let body = format!(
+                concat!(
+                    r#"{{"Physical":{{"event":{{"key":{},"action":"Repeat","modifiers":{},"consumed_modifiers":{},"#,
+                    r#""unshifted":"a","text":"a","composing":false}},"legacy":null,"mods":{{"shift":false,"alt":false,"ctrl":false}}}}}}"#,
+                ),
+                code, modifiers, modifiers,
+            );
+            let mut v1 = (body.len() as u32).to_le_bytes().to_vec();
+            v1.extend(body.bytes());
+
+            let Input::Physical {
+                event,
+                legacy,
+                mods,
+            } = read(&mut v1.as_slice()).unwrap()
+            else {
+                panic!("expected physical input");
+            };
+            assert_eq!(event.event().key, key);
+
+            let mut encoded = Vec::new();
+            write(
+                &mut encoded,
+                &Input::Physical {
+                    event: Physical::from(event.event()),
+                    legacy,
+                    mods,
+                },
+            )
+            .unwrap();
+            assert_eq!(encoded, v1, "v1 key code {code}");
+        }
+    }
+
     #[test]
     fn reads_messages_individually_and_rejects_invalid_lengths() {
         let mut data = Vec::new();

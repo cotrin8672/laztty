@@ -349,15 +349,18 @@ impl KittyDrop {
 impl TerminalSession {
     /// Offer a native copy-only file drag and return the pane's latest response.
     pub fn kitty_drag_moved(&self, position: KittyDropPosition) -> Result<KittyDropStatus> {
-        let mut screen = self.shared.screen.lock().unwrap();
-        let (status, event) = screen.kitty_drop.moved(position);
-        self.write_kitty_drop_event(event)?;
-        Ok(status)
+        let writer = self.writer.clone();
+        self.worker.query(move |screen| {
+            let (status, event) = screen.kitty_drop.moved(position);
+            Self::write_kitty_drop_event(&writer, event)?;
+            Ok(status)
+        })
     }
 
     pub fn kitty_drag_left(&self) -> Result<()> {
-        let mut screen = self.shared.screen.lock().unwrap();
-        self.write_kitty_drop_event(screen.kitty_drop.left())
+        let writer = self.writer.clone();
+        self.worker
+            .query(move |screen| Self::write_kitty_drop_event(&writer, screen.kitty_drop.left()))
     }
 
     /// Commit only an actual native drop. File contents are never opened here.
@@ -366,15 +369,21 @@ impl TerminalSession {
         position: KittyDropPosition,
         paths: &[PathBuf],
     ) -> Result<KittyDropStatus> {
-        let mut screen = self.shared.screen.lock().unwrap();
-        let (status, event) = screen.kitty_drop.dropped(position, paths);
-        self.write_kitty_drop_event(event)?;
-        Ok(status)
+        let paths = paths.to_vec();
+        let writer = self.writer.clone();
+        self.worker.query(move |screen| {
+            let (status, event) = screen.kitty_drop.dropped(position, &paths);
+            Self::write_kitty_drop_event(&writer, event)?;
+            Ok(status)
+        })
     }
 
-    fn write_kitty_drop_event(&self, event: Option<Vec<u8>>) -> Result<()> {
+    fn write_kitty_drop_event(
+        writer: &std::sync::mpsc::Sender<Vec<u8>>,
+        event: Option<Vec<u8>>,
+    ) -> Result<()> {
         if let Some(bytes) = event {
-            self.writer
+            writer
                 .send(bytes)
                 .map_err(|_| anyhow!("terminal input closed"))?;
         }

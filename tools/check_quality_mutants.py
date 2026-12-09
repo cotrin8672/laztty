@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HOST_FILTERS = ("host::pointer::tests", "host::webview::tests", "wheel_curve::tests")
 CORE_FILTERS = {
     "scroll": ("fractional_scroll::tests",),
-    "apc": ("ghostty::native::tests::checked_apc",),
+    "apc": ("native::tests::checked_apc",),
 }
 SCOPES = {
     "scroll": (
@@ -29,7 +29,7 @@ SCOPES = {
          r"replace && with \|\| in .*\bclip_grid\b"),
     ),
     "apc": (
-        ("laztty-core", "crates/terminal-core/src/ghostty/native.rs", ("checked",),
+        ("laztty-ghostty", "crates/ghostty/src/native.rs", ("checked",),
          r"delete ! in .*::checked|replace && with \|\| in .*::checked"),
     ),
 }
@@ -134,7 +134,8 @@ def main():
         require_tests(baseline, filters)
         subprocess.run([*baseline, "--", *filters], cwd=ROOT, check=True)
     else:
-        require_tests(["cargo", "test", "--locked", "-p", "laztty-core", "--lib"], filters)
+        package, *_ = SCOPES[args.scope][0]
+        require_tests(["cargo", "test", "--locked", "-p", package, "--lib"], filters)
 
     incomplete = []
     for package, source, functions, sample in SCOPES[args.scope]:

@@ -1,4 +1,4 @@
-use super::{Terminal, grid::GridSpace, hold::HeldFrame, pin::Pin};
+use super::{Pin, Terminal, grid::GridSpace, hold::HeldFrame};
 use crate::{Frame, FrameHistory, Screen, Scroll, TerminalSession};
 use anyhow::Result;
 use std::{collections::BTreeMap, sync::atomic::Ordering};
@@ -23,42 +23,48 @@ impl TerminalSession {
         attachment: u64,
         include_preceding: bool,
     ) -> (Frame, FrameHistory) {
-        let mut screen = self.display_screen();
-        let frame = screen.attachment_frame(attachment, include_preceding);
-        (frame, screen.frame_history())
+        self.acknowledge_redraw();
+        self.worker.query(move |screen| {
+            let frame = screen.attachment_frame(attachment, include_preceding);
+            (frame, screen.frame_history())
+        })
     }
 
     pub fn scroll_attachment_for_frame(&self, attachment: u64, rows: f64, shift: bool) -> bool {
-        self.scroll_attachment(attachment, |screen| screen.scroll_history(rows, shift))
+        self.scroll_attachment(attachment, move |screen| screen.scroll_history(rows, shift))
     }
 
     pub fn scroll_attachment_by_lines(&self, attachment: u64, lines: i32) -> bool {
-        self.scroll_attachment(attachment, |screen| screen.set_scroll(Scroll::Delta(lines)))
+        self.scroll_attachment(attachment, move |screen| {
+            screen.set_scroll(Scroll::Delta(lines))
+        })
     }
 
     pub fn scroll_attachment_by_prompt(&self, attachment: u64, prompts: i16) -> bool {
-        self.scroll_attachment(attachment, |screen| {
+        self.scroll_attachment(attachment, move |screen| {
             screen.set_scroll(Scroll::Prompts(prompts))
         })
     }
 
-    fn scroll_attachment(&self, attachment: u64, scroll: impl FnOnce(&mut Screen) -> bool) -> bool {
-        let mut screen = self.shared.screen.lock().unwrap();
-        let held = screen.ghostty.hold_deadline().is_some();
-        let moved = screen.scroll_attachment(attachment, scroll);
-        let released = held && screen.ghostty.hold_deadline().is_none();
-        drop(screen);
-        if released {
-            self.shared.dirty();
-        }
-        moved
+    fn scroll_attachment(
+        &self,
+        attachment: u64,
+        scroll: impl FnOnce(&mut Screen) -> bool + Send + 'static,
+    ) -> bool {
+        self.worker.update(true, move |screen| {
+            let held = screen.ghostty.hold_deadline().is_some();
+            let moved = screen.scroll_attachment(attachment, scroll);
+            let released = held && screen.ghostty.hold_deadline().is_none();
+            (moved, released)
+        })
     }
 
     pub fn forget_attachment_viewport(&self, attachment: u64) {
-        let mut screen = self.shared.screen.lock().unwrap();
-        let viewports = &mut screen.ghostty.attached_viewports;
-        viewports.history.remove(&attachment);
-        viewports.held.remove(&attachment);
+        self.worker.query(move |screen| {
+            let viewports = &mut screen.ghostty.attached_viewports;
+            viewports.history.remove(&attachment);
+            viewports.held.remove(&attachment);
+        });
     }
 
     /// With application input serialized by the attached session, return the
@@ -68,29 +74,26 @@ impl TerminalSession {
         attachment: u64,
         input: impl FnOnce() -> Result<T>,
     ) -> Result<(T, bool)> {
-        let browsing_primary = {
-            let screen = self.shared.screen.lock().unwrap();
+        let browsing_primary = self.worker.query(move |screen| {
             !screen.ghostty.alternate()
                 && screen
                     .ghostty
                     .attached_viewports
                     .history
                     .contains_key(&attachment)
-        };
+        });
         let before = self.shared.input_revision.load(Ordering::Acquire);
         let result = input()?;
         let changed = browsing_primary
             && self.shared.input_revision.load(Ordering::Acquire) != before
-            && self
-                .shared
-                .screen
-                .lock()
-                .unwrap()
-                .ghostty
-                .attached_viewports
-                .history
-                .remove(&attachment)
-                .is_some();
+            && self.worker.query(move |screen| {
+                screen
+                    .ghostty
+                    .attached_viewports
+                    .history
+                    .remove(&attachment)
+                    .is_some()
+            });
         Ok((result, changed))
     }
 }

@@ -5,7 +5,7 @@ use super::super::{
     grid::{GridPoint, GridSpace},
 };
 use crate::CopyMotion;
-use ghostty_vt_rs_sys as vt;
+use laztty_ghostty::CellWidth;
 use std::cell::{Cell as Counter, OnceCell};
 use std::iter::successors;
 
@@ -30,14 +30,14 @@ impl Direction {
 #[derive(Clone, Copy)]
 struct Cell {
     ch: char,
-    width: vt::CellWide::Type,
+    width: CellWidth,
     cluster: bool,
 }
 
 impl Cell {
     const EMPTY: Self = Self {
         ch: ' ',
-        width: vt::CellWide::NARROW,
+        width: CellWidth::Narrow,
         cluster: false,
     };
 
@@ -46,10 +46,7 @@ impl Cell {
     }
 
     fn spacer(self) -> bool {
-        matches!(
-            self.width,
-            vt::CellWide::SPACER_HEAD | vt::CellWide::SPACER_TAIL
-        )
+        matches!(self.width, CellWidth::SpacerHead | CellWidth::SpacerTail)
     }
 }
 
@@ -110,7 +107,7 @@ impl<'a> ViGrid<'a> {
             .terminal
             .grid_ref(GridSpace::Screen, point.x, point.y)?;
         let cell = reference.packed_cell()?;
-        let hidden = cell.has_styling() && reference.style().flags & vt::STYLE_FLAG_INVISIBLE != 0;
+        let hidden = cell.has_styling() && reference.style().invisible();
         let ch = if hidden {
             ' '
         } else {
@@ -135,8 +132,8 @@ impl<'a> ViGrid<'a> {
 
     pub(super) fn glyph_start(&self, mut point: GridPoint) -> GridPoint {
         match self.cell(point).map(|cell| cell.width) {
-            Some(vt::CellWide::SPACER_TAIL) => point.x = point.x.saturating_sub(1),
-            Some(vt::CellWide::SPACER_HEAD) if point.x > 0 => {
+            Some(CellWidth::SpacerTail) => point.x = point.x.saturating_sub(1),
+            Some(CellWidth::SpacerHead) if point.x > 0 => {
                 point.x -= 1;
                 return self.glyph_start(point);
             }
@@ -148,7 +145,7 @@ impl<'a> ViGrid<'a> {
     pub(super) fn glyph_end(&self, mut point: GridPoint) -> GridPoint {
         if self
             .cell(point)
-            .is_some_and(|cell| cell.width == vt::CellWide::WIDE)
+            .is_some_and(|cell| cell.width == CellWidth::Wide)
         {
             point.x = point.x.saturating_add(1).min(self.last_col);
         }
@@ -251,7 +248,7 @@ impl<'a> ViGrid<'a> {
         };
         let wide_wrap = self
             .cell(right)
-            .is_some_and(|cell| cell.width == vt::CellWide::SPACER_HEAD);
+            .is_some_and(|cell| cell.width == CellWidth::SpacerHead);
         if (edge.x == self.last_col || wide_wrap) && self.row_wrap(point.y) {
             let y = self.line_end(point.y);
             return self.occupied(y).next_back().unwrap_or(GridPoint {

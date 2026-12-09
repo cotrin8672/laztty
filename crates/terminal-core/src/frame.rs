@@ -1,10 +1,10 @@
 use super::{Screen, TerminalSession};
-use serde::{Deserialize, Serialize};
-use std::ops::{Mul, RangeInclusive};
-use std::{
-    sync::{Arc, MutexGuard},
-    time::Instant,
+pub use laztty_ghostty::{
+    CursorShape, Image, ImageLayer, ImagePlacement, Modes, Rgb, UnderlineStyle,
 };
+use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
+use std::{sync::Arc, time::Instant};
 
 impl TerminalSession {
     pub fn snapshot(&self) -> Frame {
@@ -12,46 +12,30 @@ impl TerminalSession {
     }
 
     pub fn frame_with_overscan(&self, include_preceding: bool) -> Frame {
-        self.display_screen().frame_for_display(include_preceding)
+        self.frame_with_history(include_preceding).0
     }
 
-    /// Read the display and its history state under the same lock.
+    /// Read a completed frame and its coordinates from the same publication.
     pub fn frame_with_history(&self, include_preceding: bool) -> (Frame, FrameHistory) {
-        let mut screen = self.display_screen();
-        let frame = screen.frame_for_display(include_preceding);
-        (frame, screen.frame_history())
+        self.acknowledge_redraw();
+        let display = self.latest_display();
+        let mut frame = display.frame.clone();
+        if !include_preceding {
+            frame.omit_preceding();
+        }
+        (frame, display.history)
     }
 
-    pub(crate) fn display_screen(&self) -> MutexGuard<'_, Screen> {
-        self.acknowledge_redraw();
-        self.shared.screen.lock().unwrap()
+    pub(crate) fn latest_display(&self) -> Arc<crate::worker::Display> {
+        self.shared.display.lock().unwrap().clone()
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct FrameHistory {
     pub rows: u32,
     /// Held output can show older cells and has no live copy coordinate.
     pub screen_revision: Option<u64>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Rgb {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-}
-
-impl Mul<f32> for Rgb {
-    type Output = Self;
-
-    fn mul(self, scale: f32) -> Self {
-        let channel = |value| (f32::from(value) * scale).clamp(0.0, 255.0) as u8;
-        Self {
-            r: channel(self.r),
-            g: channel(self.g),
-            b: channel(self.b),
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -119,40 +103,6 @@ impl Frame {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct Image {
-    pub id: u32,
-    /// A globally unique generation of this image's contents from Ghostty.
-    pub generation: u64,
-    pub width: u32,
-    pub height: u32,
-    /// Packed rows of straight RGBA pixels, starting at the top left.
-    pub rgba: Arc<[u8]>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum ImageLayer {
-    BelowBackground,
-    BelowText,
-    AboveText,
-}
-
-#[derive(Clone, Debug)]
-pub struct ImagePlacement {
-    pub image: Image,
-    pub layer: ImageLayer,
-    pub z: i32,
-    /// Top-left cell relative to the viewport. An image may start offscreen.
-    pub col: i32,
-    pub row: i32,
-    /// X/Y offset from that cell's origin in physical pixels.
-    pub offset: [u32; 2],
-    /// Destination width and height in physical pixels.
-    pub size: [u32; 2],
-    /// Source x, y, width and height in image pixels.
-    pub source: [u32; 4],
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Cell {
     /// UTF-8 glyph and combining marks. An empty string occupies a blank cell.
@@ -170,25 +120,9 @@ pub struct Cell {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum UnderlineStyle {
-    Single,
-    Double,
-    Curly,
-    Dotted,
-    Dashed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Underline {
     pub style: UnderlineStyle,
     pub color: Option<Rgb>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CursorShape {
-    Block,
-    Beam,
-    Underline,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -295,16 +229,6 @@ impl Frame {
         self.input_position = Some((target_col.unwrap_or(start) as u16, y));
         self.cursor = None;
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
-pub struct Modes {
-    pub app_cursor: bool,
-    pub bracketed_paste: bool,
-    pub alternate_screen: bool,
-    pub alternate_scroll: bool,
-    pub focus_reporting: bool,
-    pub mouse_reporting: bool,
 }
 
 #[derive(Default)]

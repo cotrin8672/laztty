@@ -1,10 +1,7 @@
 #![forbid(unsafe_code)]
 
-use super::{
-    Terminal,
-    render_state::{GraphemeRead, PackedCell, RenderCell, RenderRow, RenderSnapshot},
-};
-use ghostty_vt_rs_sys as vt;
+use super::Terminal;
+use laztty_ghostty::{CellWidth, Overscan, PackedCell, RenderCell, RenderRow, RenderSnapshot};
 
 /// Owned cells and row metadata from one revision of the active Ghostty
 /// screen, available for search and for vi motions that cross many cells.
@@ -37,7 +34,7 @@ pub(crate) struct TextRow<'a> {
 
 pub(crate) struct TextGlyph<'a> {
     pub(crate) base: Option<char>,
-    pub(crate) width: vt::CellWide::Type,
+    pub(crate) width: CellWidth,
     pub(crate) hidden: bool,
     cluster: Option<&'a str>,
 }
@@ -126,7 +123,7 @@ impl<'a> TextRow<'a> {
 impl<'a> TextGlyph<'a> {
     pub(super) fn captured(
         codepoint: u32,
-        width: vt::CellWide::Type,
+        width: CellWidth,
         hidden: bool,
         cluster: Option<&'a str>,
     ) -> Self {
@@ -148,14 +145,11 @@ impl<'a> TextGlyph<'a> {
     }
 
     pub(crate) fn spacer(&self) -> bool {
-        matches!(
-            self.width,
-            vt::CellWide::SPACER_HEAD | vt::CellWide::SPACER_TAIL
-        )
+        matches!(self.width, CellWidth::SpacerHead | CellWidth::SpacerTail)
     }
 
     pub(crate) fn occupied(&self) -> bool {
-        self.base.is_some() || self.width != vt::CellWide::NARROW
+        self.base.is_some() || self.width != CellWidth::Narrow
     }
 
     pub(super) fn has_cluster(&self) -> bool {
@@ -175,62 +169,68 @@ impl Terminal {
     pub(crate) fn text_history(&self) -> Option<TextHistory> {
         let scrollbar = self.scrollbar();
         let scrollback = scrollbar.total.checked_sub(scrollbar.len)?;
-        let overscan = vt::RenderStateOverscan {
+        let overscan = Overscan {
             above: scrollbar.offset.try_into().ok()?,
             below: scrollback.checked_sub(scrollbar.offset)?.try_into().ok()?,
         };
         // This render state is also used for the viewport. Reusing it keeps
         // Ghostty's consumed dirty rows in one place. Restoring zero overscan
         // forces the next viewport update to rebuild its visible rows.
-        let mut snapshot = self.render_snapshot(Some(overscan))?;
         let (cols, rows) = self.grid_size();
-        snapshot.text_history(cols, rows, scrollback as u32)
+        let padding = self.native.plain_padding_word();
+        self.with_render_snapshot(Some(overscan), |snapshot| {
+            capture_text_history(snapshot, cols, rows, scrollback as u32, padding)
+        })
     }
 }
 
-impl RenderSnapshot<'_> {
-    fn text_history(&mut self, cols: u16, rows: u16, scrollback: u32) -> Option<TextHistory> {
-        let row_count = rows as usize + scrollback as usize;
-        let mut history = TextHistory {
-            cols,
-            rows,
-            scrollback,
-            cells: Vec::with_capacity(usize::from(cols) * row_count),
-            lines: Vec::with_capacity(row_count),
+fn capture_text_history(
+    snapshot: &mut RenderSnapshot<'_>,
+    cols: u16,
+    rows: u16,
+    scrollback: u32,
+    padding: Option<PackedCell>,
+) -> Option<TextHistory> {
+    let row_count = rows as usize + scrollback as usize;
+    let mut history = TextHistory {
+        cols,
+        rows,
+        scrollback,
+        cells: Vec::with_capacity(usize::from(cols) * row_count),
+        lines: Vec::with_capacity(row_count),
+    };
+    let mut iterator = snapshot.rows()?;
+    let mut cluster_buffer = String::new();
+    while let Some(mut row) = iterator.next_row() {
+        let raw = row.raw()?;
+        let start = history.cells.len();
+        history.cells.extend(row.raw_cells(cols)?);
+        let cells = &history.cells[start..];
+        let (styled, graphemes, wrap) = (raw.styled()?, raw.grapheme()?, raw.wrap()?);
+        let nondefault_cols = padding.map_or(cells.len(), |padding| {
+            cells
+                .iter()
+                .rposition(|&cell| cell != padding)
+                .map_or(0, |last| last + 1)
+        });
+        let special = if styled || graphemes {
+            read_special_cells(
+                &mut row,
+                &cells[..nondefault_cols],
+                styled,
+                graphemes,
+                &mut cluster_buffer,
+            )?
+        } else {
+            Vec::new()
         };
-        let mut iterator = self.rows()?;
-        let mut cluster_buffer = Vec::new();
-        let padding = PackedCell::plain_padding_word();
-        while let Some(mut row) = iterator.next_row() {
-            let raw = row.raw()?;
-            let cells = row.raw_cells(cols)?;
-            history.cells.extend_from_slice(cells);
-            let (styled, graphemes, wrap) = (raw.styled()?, raw.grapheme()?, raw.wrap()?);
-            let nondefault_cols = padding.map_or(cells.len(), |padding| {
-                cells
-                    .iter()
-                    .rposition(|&cell| cell != padding)
-                    .map_or(0, |last| last + 1)
-            });
-            let special = if styled || graphemes {
-                read_special_cells(
-                    &mut row,
-                    &cells[..nondefault_cols],
-                    styled,
-                    graphemes,
-                    &mut cluster_buffer,
-                )?
-            } else {
-                Vec::new()
-            };
-            history.lines.push(Line {
-                wrap,
-                nondefault_cols,
-                special,
-            });
-        }
-        (history.lines.len() == row_count).then_some(history)
+        history.lines.push(Line {
+            wrap,
+            nondefault_cols,
+            special,
+        });
     }
+    (history.lines.len() == row_count).then_some(history)
 }
 
 fn read_special_cells(
@@ -238,24 +238,27 @@ fn read_special_cells(
     cells: &[PackedCell],
     styled: bool,
     graphemes: bool,
-    buffer: &mut Vec<u8>,
+    buffer: &mut String,
 ) -> Option<Vec<SpecialCell>> {
     let mut iterator = row.cells()?;
     let mut special = Vec::new();
     // Style IDs are local to the native page. Reuse a decision only within this row.
-    let mut last_style = (0, false);
+    let mut last_style = None;
     for (col, &raw) in cells.iter().enumerate() {
-        let style = if styled { raw.style_id() } else { 0 };
+        let style = styled.then(|| raw.style_id()).flatten();
         let cluster = graphemes && raw.has_cluster();
-        let hidden = if style == 0 {
-            false
-        } else if style == last_style.0 {
-            last_style.1
+        let hidden = if let Some(id) = style {
+            if let Some((previous, hidden)) = last_style
+                && previous == id
+            {
+                hidden
+            } else {
+                let hidden = iterator.select(col as u16)?.style()?.invisible();
+                last_style = Some((id, hidden));
+                hidden
+            }
         } else {
-            let native = iterator.select(col as u16)?.style()?;
-            let hidden = native.flags & vt::STYLE_FLAG_INVISIBLE != 0;
-            last_style = (style, hidden);
-            hidden
+            false
         };
         let cluster = if cluster && !hidden {
             Some(history_cluster(&iterator.select(col as u16)?, buffer)?)
@@ -273,14 +276,7 @@ fn read_special_cells(
     Some(special)
 }
 
-fn history_cluster(cell: &RenderCell<'_>, buffer: &mut Vec<u8>) -> Option<Box<str>> {
-    let mut read = cell.graphemes(buffer);
-    if let GraphemeRead::NeedsSpace(len) = read {
-        buffer.resize(len, 0);
-        read = cell.graphemes(buffer);
-    }
-    let GraphemeRead::Written(len) = read else {
-        return None;
-    };
-    std::str::from_utf8(&buffer[..len]).ok().map(Box::from)
+fn history_cluster(cell: &RenderCell<'_>, buffer: &mut String) -> Option<Box<str>> {
+    cell.graphemes(buffer)?;
+    Some(Box::from(buffer.as_str()))
 }

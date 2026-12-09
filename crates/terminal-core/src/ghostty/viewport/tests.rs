@@ -1,35 +1,24 @@
 use super::*;
-use crate::{Shared, Size};
-use std::{
-    fmt::Write,
-    sync::{Arc, Mutex, mpsc},
-};
+
+use crate::Size;
+use std::{fmt::Write, sync::mpsc};
 
 const HISTORY: u64 = 1;
 const LIVE: u64 = 2;
 
 fn terminal(cols: u16, rows: u16) -> (TerminalSession, mpsc::Receiver<Vec<u8>>) {
     let (writer, input) = mpsc::channel();
-    let terminal = TerminalSession {
-        #[cfg(windows)]
-        interrupt: None,
-        shared: Arc::new(Shared {
-            screen: Mutex::new(Screen::new(Size::new(cols, rows).unwrap()).unwrap()),
-            notify: Box::new(|_| ()),
-            pending: Default::default(),
-            output_interval_ns: Default::default(),
-            input_revision: Default::default(),
-            ended: Default::default(),
-        }),
-        master: Default::default(),
+    let terminal = TerminalSession::test_session(
+        move || Screen::new(Size::new(cols, rows).unwrap()).unwrap(),
+        |_| {},
+        crossbeam_channel::never(),
         writer,
-        killer: Default::default(),
-    };
+    );
     (terminal, input)
 }
 
 fn output(terminal: &TerminalSession, bytes: &[u8]) {
-    terminal.shared.screen.lock().unwrap().write_output(bytes);
+    terminal.test_write(bytes);
 }
 
 fn command_result(terminal: &TerminalSession, text: &str) {
@@ -91,11 +80,11 @@ fn attachments_keep_their_rendered_and_copy_positions_across_output_and_reflow()
         "five"
     );
 
-    {
-        let mut screen = terminal.shared.screen.lock().unwrap();
+    terminal.worker.update(false, |screen| {
         screen.ghostty.resize(Size::new(8, 2).unwrap()).unwrap();
         screen.revision = screen.revision.wrapping_add(1);
-    }
+        ((), true)
+    });
     let (reflowed, info) = terminal.frame_for_attachment(HISTORY, true);
     assert_eq!((reflowed.scroll_offset, reflowed.scroll_fraction), (4, 0.5));
     assert_eq!(first_row(&reflowed), first_row(&old));
