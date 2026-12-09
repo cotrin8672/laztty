@@ -74,6 +74,9 @@ impl Host {
             WindowEvent::CursorLeft { .. } => {
                 self.webview_pointer_left();
                 self.pointer_inside = false;
+                if let Some(session) = self.hover_pane.and_then(|pane| self.session.session(pane)) {
+                    session.clear_displayed_pointer();
+                }
                 self.hover_pane = None;
                 self.hover_cell = None;
                 if self.link_cursor {

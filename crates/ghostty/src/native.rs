@@ -386,6 +386,12 @@ mod tests {
                 Some(ApcWriteError::InvalidProgress),
             );
         }
+        for unknown in [Boundary::empty(), Boundary::DCS_END] {
+            assert_eq!(
+                ApcWrite::checked(data, Ok(Some(stop(unknown, 1))), None, None).err(),
+                Some(ApcWriteError::InvalidProgress),
+            );
+        }
         let report = ApcWrite::checked(data, Ok(None), None, None).unwrap();
         assert_eq!(report.consumed, data);
         assert_eq!(report.payload, data);

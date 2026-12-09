@@ -162,6 +162,7 @@ struct Owner {
 
 impl Owner {
     fn publish(&mut self, notify: bool) {
+        self.next_repaint = Instant::now() + self.interval();
         let pointer = *self.shared.pointer.lock().unwrap();
         let display = Display::capture(&mut self.screen, pointer);
         self.next_image = display.frame.next_image_frame;
@@ -171,7 +172,6 @@ impl Owner {
             std::mem::replace(&mut *latest, Arc::new(display))
         };
         drop(previous);
-        self.next_repaint = Instant::now() + self.interval();
         self.dirty = false;
         if notify {
             self.shared.dirty();
@@ -254,8 +254,12 @@ impl Owner {
             {
                 self.dirty |= self.screen.ghostty.release_render_hold();
             }
+            // Avoid building another full frame for every PTY chunk during
+            // a key burst while the host already has a redraw queued.
+            let interactive =
+                now < interactive_until && !self.shared.pending.load(Ordering::Acquire);
             if self.next_image.is_some_and(|at| at <= now)
-                || (self.dirty && (now >= self.next_repaint || now < interactive_until))
+                || (self.dirty && (now >= self.next_repaint || interactive))
             {
                 self.publish(true);
             }
