@@ -84,13 +84,8 @@ impl Pipe {
         Ok(Self::new(runtime, End::Client(pipe)))
     }
 
-    pub(super) unsafe fn from_server(
-        runtime: &'static Runtime,
-        handle: RawHandle,
-    ) -> io::Result<Self> {
-        // The caller transfers an owned overlapped handle inside the runtime.
-        let pipe = unsafe { NamedPipeServer::from_raw_handle(handle)? };
-        Ok(Self::new(runtime, End::Server(pipe)))
+    pub(super) fn from_server(runtime: &'static Runtime, pipe: NamedPipeServer) -> Self {
+        Self::new(runtime, End::Server(pipe))
     }
 
     pub(super) fn accept(&self) -> io::Result<()> {

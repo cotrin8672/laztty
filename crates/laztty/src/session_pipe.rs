@@ -23,19 +23,16 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use tokio::net::windows::named_pipe::ServerOptions;
 use windows_sys::Win32::{
     Foundation::{
         ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
-        ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
+        ERROR_PIPE_CONNECTED,
     },
     Storage::FileSystem::{
-        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_READ_DATA, FILE_WRITE_DATA,
-        PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SYNCHRONIZE,
+        FILE_FLAG_OVERLAPPED, FILE_READ_DATA, FILE_WRITE_DATA, SECURITY_IDENTIFICATION, SYNCHRONIZE,
     },
-    System::Pipes::{
-        CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
-        PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, WaitNamedPipeW,
-    },
+    System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, WaitNamedPipeW},
 };
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
@@ -108,27 +105,18 @@ impl Endpoint {
 
     fn create(&self, security: &PipeSecurity, first: bool) -> io::Result<Pipe> {
         let (runtime, _entered) = io_pipe::enter()?;
-        let mut mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
-        if first {
-            mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
-        }
-        let handle = unsafe {
-            CreateNamedPipeW(
-                self.wide_name.as_ptr(),
-                mode,
-                PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_UNLIMITED_INSTANCES,
-                64 * 1024,
-                64 * 1024,
-                0,
-                &security.attributes(),
-            )
+        let mut attributes = security.attributes();
+        // The attributes and the descriptor owned by security outlive pipe creation.
+        let pipe = unsafe {
+            ServerOptions::new()
+                .first_pipe_instance(first)
+                .reject_remote_clients(true)
+                .create_with_security_attributes_raw(
+                    &self.name,
+                    std::ptr::from_mut(&mut attributes).cast(),
+                )?
         };
-        if handle == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        // The handle was created for overlapped I/O and is transferred once.
-        unsafe { Pipe::from_server(runtime, handle) }
+        Ok(Pipe::from_server(runtime, pipe))
     }
 
     fn server(&self, pipe: &Pipe) -> Result<()> {
