@@ -4,12 +4,16 @@ inputs:
   save-downloads:
     description: Publish the shared cache of verified Zig and Ghostty archives.
     default: 'false'
-  cargo-cache-key:
-    description: Share a Cargo dependency cache across workflow invocations with identical build settings.
+  build-cache-scope:
+    description: Share build outputs across jobs that use identical build settings.
     default: ''
-  save-cargo-cache:
-    description: Publish missing dependency builds in the current ref's cache scope.
-    default: 'true'
+outputs:
+  build-cache-key:
+    description: Cache key for saving this job's dependency build outputs.
+    value: ${{ steps.build-key.outputs.key }}
+  build-cache-hit:
+    description: Whether this job restored the exact build cache key.
+    value: ${{ steps.build-cache.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -32,15 +36,26 @@ runs:
     - name: Prepare Rust
       shell: pwsh
       run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
-    - name: Restore Cargo dependencies and build outputs
-      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+    - uses: ./.github/actions/windows-cargo-sources
+    - name: Determine the dependency build cache key
+      id: build-key
+      shell: pwsh
+      env:
+        BUILD_SCOPE: ${{ inputs.build-cache-scope || github.job }}
+        CARGO_LOCK: ${{ hashFiles('Cargo.lock') }}
+        CARGO_MANIFESTS: ${{ hashFiles('**/Cargo.toml', '.cargo/config', '.cargo/config.toml', 'rust-toolchain', 'rust-toolchain.toml') }}
+      run: |
+        $compiler = rustc +stable --version --verbose
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $rustRevision = ($compiler -match '^commit-hash: ') -replace '^commit-hash: ', ''
+        $buildPrefix = "windows-cargo-build-v2-$env:RUNNER_ARCH-$env:BUILD_SCOPE-$rustRevision-$env:LAZTTY_CI_ZIG_SHA256-$env:LAZTTY_CI_GHOSTTY_SHA256-$env:CARGO_LOCK-"
+        "prefix=$buildPrefix" >> $env:GITHUB_OUTPUT
+        "key=$buildPrefix$env:CARGO_MANIFESTS" >> $env:GITHUB_OUTPUT
+    - uses: ./.github/actions/windows-cargo-build-cache
+      id: build-cache
       with:
-        workspaces: . -> target/cargo-ci
-        shared-key: ${{ inputs.cargo-cache-key != '' && format('{0}-{1}-{2}', inputs.cargo-cache-key, env.LAZTTY_CI_ZIG_SHA256, env.LAZTTY_CI_GHOSTTY_SHA256) || '' }}
-        key: windows-native-v1-${{ env.LAZTTY_CI_ZIG_SHA256 }}-${{ env.LAZTTY_CI_GHOSTTY_SHA256 }}
-        cache-bin: 'false'
-        cache-workspace-crates: 'false'
-        save-if: ${{ inputs.save-cargo-cache }}
+        key: ${{ steps.build-key.outputs.key }}
+        restore-prefix: ${{ steps.build-key.outputs.prefix }}
     - name: Restore pinned native downloads
       id: native-downloads
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

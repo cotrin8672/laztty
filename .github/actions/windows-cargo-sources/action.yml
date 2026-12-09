@@ -1,0 +1,46 @@
+name: Windows Cargo sources
+description: Reuse the Windows workspace's downloaded Cargo dependencies.
+inputs:
+  populate:
+    description: Fetch and save the current lockfile's dependencies when the cache is missing.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Find Cargo source cache paths
+      id: cargo-home
+      shell: pwsh
+      run: |
+        $cargoHome = $env:CARGO_HOME
+        if (-not $cargoHome) {
+          $cargoHome = Join-Path $env:USERPROFILE '.cargo'
+        }
+        @(
+          'paths<<CARGO_SOURCES'
+          (Join-Path $cargoHome 'registry/cache')
+          (Join-Path $cargoHome 'registry/index')
+          (Join-Path $cargoHome 'git/db')
+          (Join-Path $cargoHome 'git/checkouts')
+          'CARGO_SOURCES'
+        ) >> $env:GITHUB_OUTPUT
+    - name: Restore Windows Cargo sources
+      id: sources
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.cargo-home.outputs.paths }}
+        key: windows-cargo-sources-v1-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: windows-cargo-sources-v1-${{ runner.arch }}-
+        lookup-only: ${{ inputs.populate }}
+    - name: Fetch Windows workspace dependencies
+      if: inputs.populate == 'true' && steps.sources.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        rustup toolchain install stable --profile minimal
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        cargo +stable fetch --locked --target host-tuple
+    - name: Save Windows Cargo sources
+      if: inputs.populate == 'true' && steps.sources.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.cargo-home.outputs.paths }}
+        key: ${{ steps.sources.outputs.cache-primary-key }}

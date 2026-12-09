@@ -91,7 +91,7 @@ jobs:
           else
             paths=$'.github/workflows/quality.yml\nCargo.lock'
           fi
-          if grep -Eq '^\.github/(workflows/quality\.yml|actions/windows-build/action\.yml)$|^tools/(bench_rust_tests|check_quality_mutants|check_vt_reference)\.py$' <<< "$paths"; then
+          if grep -Eq '^\.github/(workflows/quality\.yml|actions/(windows-build|windows-cargo-build-cache|windows-cargo-sources)/action\.yml)$|^tools/(bench_rust_tests|check_quality_mutants|check_vt_reference)\.py$' <<< "$paths"; then
             echo 'quality_changed=true' >> "$GITHUB_OUTPUT"
           fi
           if grep -Eq '^\.github/workflows/quality\.yml$|^deny\.toml$|(^|/)Cargo\.(lock|toml)$' <<< "$paths"; then
@@ -105,7 +105,7 @@ jobs:
           if grep -Eq "${shared}|^crates/(terminal-core|session)/((src|tests)/|.*\.rs$)|^tools/check_vt_reference\.py$" <<< "$coverage_paths"; then
             echo 'core_coverage_changed=true' >> "$GITHUB_OUTPUT"
           fi
-          if grep -Eq "${shared}|^crates/[^/]+/((src|tests)/|.*\.rs$)|^vendor/|^\.github/actions/windows-build/action\.yml$" <<< "$coverage_paths"; then
+          if grep -Eq "${shared}|^crates/[^/]+/((src|tests)/|.*\.rs$)|^vendor/|^\.github/actions/(windows-build|windows-cargo-build-cache|windows-cargo-sources)/action\.yml$" <<< "$coverage_paths"; then
             echo 'workspace_coverage_changed=true' >> "$GITHUB_OUTPUT"
           fi
 
@@ -182,9 +182,9 @@ jobs:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - uses: ./.github/actions/windows-build
+        id: build
         with:
-          cargo-cache-key: windows-geometry-mutation-v1
-          save-cargo-cache: ${{ matrix.cache_writer && 'true' || 'false' }}
+          build-cache-scope: windows-geometry-mutation-v1
           save-downloads: ${{ matrix.cache_writer && 'true' || 'false' }}
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
@@ -205,6 +205,11 @@ jobs:
           path: target/quality/geometry-mutation/
           if-no-files-found: warn
           retention-days: 14
+      - uses: ./.github/actions/windows-cargo-build-cache
+        if: matrix.cache_writer && steps.build.outputs.build-cache-hit != 'true'
+        with:
+          key: ${{ steps.build.outputs.build-cache-key }}
+          save: 'true'
 
   mutation-check:
     name: Require all mutation jobs
@@ -284,8 +289,9 @@ jobs:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - uses: ./.github/actions/windows-build
+        id: build
         with:
-          cargo-cache-key: windows-workspace-llvm-cov-0.9.4-v1
+          build-cache-scope: windows-workspace-llvm-cov-0.9.4-v1
       - run: rustup component add --toolchain stable llvm-tools-preview
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
@@ -314,6 +320,11 @@ jobs:
           path: target/quality/host-coverage/
           if-no-files-found: warn
           retention-days: 14
+      - uses: ./.github/actions/windows-cargo-build-cache
+        if: steps.build.outputs.build-cache-hit != 'true'
+        with:
+          key: ${{ steps.build.outputs.build-cache-key }}
+          save: 'true'
 
   dependencies:
     name: Windows Cargo dependency policy

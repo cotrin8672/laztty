@@ -6,6 +6,8 @@ on:
       - .github/workflows/runtime-quality.yml
       - .github/workflows/windows.yml
       - .github/actions/windows-build/**
+      - .github/actions/windows-cargo-build-cache/**
+      - .github/actions/windows-cargo-sources/**
   schedule:
     - cron: '17 18 * * 1'
   workflow_dispatch:
@@ -125,6 +127,7 @@ jobs:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - uses: ./.github/actions/windows-build
+        id: build
       - name: Compile the ABI assertions with the linked Ghostty build's C headers
         shell: pwsh
         run: |
@@ -134,6 +137,11 @@ jobs:
           if ($abiOutput -cnotcontains 'test pinned_ghostty_headers_match_the_rust_bindings ... ok') {
             throw 'The required Ghostty ABI test did not pass.'
           }
+      - uses: ./.github/actions/windows-cargo-build-cache
+        if: steps.build.outputs.build-cache-hit != 'true'
+        with:
+          key: ${{ steps.build.outputs.build-cache-key }}
+          save: 'true'
 
   address-sanitizer:
     if: ${{ !inputs.corpus_only }}
