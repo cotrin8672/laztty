@@ -2,7 +2,7 @@
 use super::{GridCursors, RuneFont, Scene, symbols, tiles::Tile};
 use crate::{
     ligatures,
-    rune_font::{CellFit, CellRaster},
+    rune_font::{CellFit, CellRaster, is_night_blue, night_blue_spans_next, private_icon},
 };
 use laztty_core::{Cell, Rgb};
 use rune::{Color, GridRow, Shape, Span};
@@ -89,6 +89,9 @@ impl Cache {
                     c.bold.hash(owner);
                     c.italic.hash(owner);
                     c.wide.hash(owner);
+                    if is_night_blue(&c.text) {
+                        night_blue_spans_next(c, line.get(col + 1)).hash(owner);
+                    }
                     if c.text
                         .as_bytes()
                         .first()
@@ -218,19 +221,6 @@ fn narrow_row(font: &RuneFont, cells: &[Cell], boundaries: &[u8]) -> Row {
     }
 }
 
-fn private_icon(text: &str) -> bool {
-    let mut chars = text.chars();
-    matches!(
-        chars.next(),
-        Some(
-            '\u{e000}'..='\u{e09f}'
-            | '\u{e0d8}'..='\u{f8ff}'
-            | '\u{f0000}'..='\u{ffffd}'
-            | '\u{100000}'..='\u{10fffd}',
-        )
-    ) && chars.next().is_none()
-}
-
 fn pinned_row(font: &RuneFont, cells: &[Cell]) -> Row {
     let r = GridRow::new("", Vec::new(), font.style(false, false)).byte_order(true);
     let mut shape = Shape::new();
@@ -243,11 +233,12 @@ fn pinned_row(font: &RuneFont, cells: &[Cell]) -> Row {
         let tint = color(c.fg, true);
         if !symbols::add_symbol(&mut shape, &c.text, col as u16, font.cell_size(), tint) {
             let icon = private_icon(&c.text);
-            let columns = 1 + u16::from(c.wide || icon);
+            let columns =
+                1 + u16::from(c.wide || icon || night_blue_spans_next(c, cells.get(col + 1)));
             let style = if icon {
                 font.symbol_style(c.bold, c.italic)
             } else {
-                font.cell_style(&c.text, c.bold, c.italic)
+                font.cell_style(&c.text, c.bold, c.italic, columns)
             };
             let fit = font
                 .fit(&c.text, columns, style, c.bold)
