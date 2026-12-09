@@ -67,7 +67,7 @@ pub(crate) struct WireFrame {
 }
 
 impl WireFrame {
-    pub(crate) fn from_frame(frame: &Frame) -> Result<Self> {
+    pub(crate) fn from_frame(frame: &Frame, remaining_images: &mut usize) -> Result<Self> {
         let (viewport_count, total_count) =
             grid_lengths(frame.cols, frame.rows, frame.preceding.is_some())?;
         let preceding = frame.preceding.as_ref();
@@ -151,9 +151,18 @@ impl WireFrame {
                     .chain(preceding.into_iter().flat_map(|row| &row.cells)),
                 total_count,
             )?,
-            images: FrameImages::encode(&frame.images)?,
+            images: FrameImages::encode(&frame.images, remaining_images)?,
             next_image_delay_ns,
         })
+    }
+
+    pub(crate) fn image_byte_count(&self) -> usize {
+        self.images.byte_count()
+    }
+
+    pub(crate) fn omit_images(&mut self) {
+        self.images.clear();
+        self.next_image_delay_ns = None;
     }
 
     /// Includes the preceding row because it is allocated by the recipient as well.

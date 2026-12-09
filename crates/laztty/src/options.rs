@@ -137,6 +137,7 @@ pub struct Options {
     pub initial_grid: (u16, u16),
     pub cursor_style: config::CursorStyle,
     pub blink_rate: u32,
+    pub kitty_graphics: laztty_core::KittyGraphicsOptions,
     pub(crate) user_var_handlers: config::UserVarHandlers,
 }
 
@@ -263,6 +264,7 @@ impl Options {
                     .display()
             )
         };
+        cfg.kitty_graphics.validate().with_context(location)?;
         Ok(Some(Self {
             background,
             bundled_backdrop,
@@ -301,6 +303,7 @@ impl Options {
             ),
             cursor_style: cfg.default_cursor_style,
             blink_rate: cfg.cursor_blink_rate.unwrap_or(500),
+            kitty_graphics: cfg.kitty_graphics,
             user_var_handlers: cfg.user_var_handlers,
         }))
     }
@@ -473,6 +476,25 @@ mod tests {
         ] {
             assert!(help.contains(flag), "{help}");
         }
+    }
+
+    #[test]
+    fn parses_kitty_graphics_opt_in_and_checks_the_storage_budget() {
+        let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+        let path = file.path().to_str().unwrap();
+        assert_eq!(parse(&[]).unwrap().kitty_graphics, Default::default());
+        std::fs::write(
+            path,
+            "return {kitty_graphics = {allow_local_media = true, image_storage_mib = 128}}",
+        )
+        .unwrap();
+        let options = parse(&["--config-file", path]).unwrap().kitty_graphics;
+        assert_eq!(options.image_storage_mib, 128);
+        assert!(options.for_local_pty(true).allow_local_media);
+        assert!(!options.for_local_pty(false).allow_local_media);
+        std::fs::write(path, "return {kitty_graphics = {image_storage_mib = 257}}").unwrap();
+        let error = parse(&["--config-file", path]).err().unwrap();
+        assert!(format!("{error:#}").contains("kitty_graphics.image_storage_mib"));
     }
 
     fn parse(args: &[&str]) -> Result<Options> {

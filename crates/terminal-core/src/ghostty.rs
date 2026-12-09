@@ -184,6 +184,13 @@ impl Terminal {
         Ok(terminal)
     }
 
+    pub(crate) fn set_kitty_graphics_options(
+        &mut self,
+        options: crate::KittyGraphicsOptions,
+    ) -> Result<()> {
+        self.native.set_kitty_graphics_options(options)
+    }
+
     pub(crate) fn set_colors(&mut self, colors: &ConfiguredColors) {
         let palette: [_; 256] = std::array::from_fn(|i| colors.palette(i));
         self.native.set_colors(

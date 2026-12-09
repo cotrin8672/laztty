@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 use std::{sync::Arc, time::Instant};
 
+pub const MAX_FRAME_IMAGE_BYTES: usize = 256 << 20;
+
 impl TerminalSession {
     pub fn snapshot(&self) -> Frame {
         self.frame_with_overscan(false)

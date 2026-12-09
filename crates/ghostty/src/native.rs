@@ -1,5 +1,6 @@
 mod clipboard;
 mod events;
+mod graphics;
 mod input;
 mod snapshot;
 
@@ -19,9 +20,9 @@ use libghostty_vt::{
 use std::sync::{Arc, OnceLock};
 
 pub use events::{NativeEvent, SemanticPrompt};
+pub use graphics::KittyGraphicsOptions;
 
 pub const HISTORY_LINES: usize = 10_000;
-const KITTY_IMAGE_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Default)]
 struct Effects {
@@ -65,9 +66,7 @@ impl NativeTerminal {
             .grid_ref(crate::GridSpace::Active, 0, 0)
             .and_then(|grid| grid.packed_cell());
         terminal.install_callbacks(Effects::default(), false, false)?;
-        terminal
-            .inner
-            .set_kitty_image_storage_limit(Some(KITTY_IMAGE_LIMIT_BYTES))?;
+        terminal.set_kitty_graphics_options(KittyGraphicsOptions::default())?;
         terminal.inner.set_scrollback_max_bytes(Some(usize::MAX))?;
         terminal
             .inner

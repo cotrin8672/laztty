@@ -215,6 +215,7 @@ fn launch(options: &Options) -> Result<Launch> {
         grid: options.initial_grid,
         cell_px: (8, 16),
         color: options.color_output,
+        kitty_graphics: options.kitty_graphics,
         style: Some(LaunchStyle {
             foreground: palette.foreground,
             background: palette.background,

@@ -93,6 +93,7 @@ impl SessionClient {
         match client.request(Request::Hello {
             version: wire::VERSION,
             build: expected_build.unwrap_or_default().into(),
+            large_views: true,
         })? {
             Reply::Hello {
                 version,
@@ -120,7 +121,10 @@ impl SessionClient {
 
     pub(crate) fn exchange(&mut self, request: Request) -> Result<Reply> {
         wire::write(&mut self.writer, &request)?;
-        wire::read(&mut self.reader)
+        match request {
+            Request::Poll { .. } | Request::Scroll { .. } => wire::read_view(&mut self.reader),
+            _ => wire::read(&mut self.reader),
+        }
     }
 
     pub fn execute(&mut self, request: Request) -> Result<()> {
@@ -227,7 +231,7 @@ impl WindowWorker {
                 clipboard,
                 copied,
                 notice,
-            } = wire::read(&mut reader)?;
+            } = wire::read_view(&mut reader)?;
             let update = match view {
                 Reply::Snapshot(snapshot) => Some(WindowUpdate::Snapshot(snapshot)),
                 Reply::Unchanged => None,

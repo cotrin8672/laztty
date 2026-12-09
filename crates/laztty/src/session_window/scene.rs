@@ -69,6 +69,14 @@ impl Scene {
                 .is_some_and(|text| text <= MAX_FRAME_TEXT_BYTES),
             "session frame exceeds the text limit"
         );
+        ensure!(
+            panes
+                .iter()
+                .try_fold(0usize, |total, pane| total
+                    .checked_add(pane.frame.image_byte_count()))
+                .is_some_and(|bytes| bytes <= laztty_core::MAX_FRAME_IMAGE_BYTES),
+            "session frame exceeds the image limit"
+        );
         let labels = labels
             .into_iter()
             .enumerate()

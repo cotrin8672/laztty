@@ -79,6 +79,7 @@ fn server_launch_uses_the_creators_path_and_environment() {
                     let _ = tx.send(());
                 },
                 clipboard: None,
+                kitty_graphics: Default::default(),
             },
         )
     };
@@ -255,6 +256,7 @@ fn ctrl_c_interrupts_a_foreground_program_and_shell_remains_usable() {
                 }
             },
             clipboard: None,
+            kitty_graphics: Default::default(),
         },
     )
     .unwrap();

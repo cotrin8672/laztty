@@ -21,6 +21,7 @@ impl Server {
         pipe: &mut Pipe,
         attachment: &Attachment,
         access: Access,
+        large_views: bool,
     ) -> Result<()> {
         let (polls, pending) = mpsc::sync_channel(1);
         let feedback = Arc::new(Mutex::new(Feedback::default()));
@@ -40,7 +41,12 @@ impl Server {
                         copied,
                         notice,
                     };
-                    if wire::write(&mut writer, &reply).is_err() {
+                    let result = if large_views {
+                        wire::write_view(&mut writer, &reply)
+                    } else {
+                        wire::write_legacy_view(&mut writer, reply, |reply| &mut reply.view)
+                    };
+                    if result.is_err() {
                         writer.cancel();
                         break;
                     }

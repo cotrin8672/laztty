@@ -1,8 +1,8 @@
 use crate::{config::Direction, session_frame::WireFrame};
 use anyhow::{Result, ensure};
 use laztty_core::{
-    ColorOutput, CursorShape, Key, KeyAction, KeyModifiers, Modifiers, MouseEvent, MousePixels,
-    PhysicalKey, PhysicalKeyEvent, Rgb, TerminalProgress,
+    ColorOutput, CursorShape, Key, KeyAction, KeyModifiers, KittyGraphicsOptions, Modifiers,
+    MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent, Rgb, TerminalProgress,
 };
 use laztty_session::SshHost;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -11,6 +11,9 @@ use std::{
     io::{self, Read, Write},
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
+
+mod view;
+pub use view::{read_view, write_legacy_view, write_view};
 
 pub const VERSION: u32 = 1;
 pub const USER_VAR_QUEUE_CAPACITY: usize = 256;
@@ -28,6 +31,8 @@ pub struct Launch {
     pub grid: (u16, u16),
     pub cell_px: (u32, u32),
     pub color: ColorOutput,
+    #[serde(default)]
+    pub kitty_graphics: KittyGraphicsOptions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<LaunchStyle>,
 }
@@ -49,11 +54,15 @@ pub enum Request {
     Hello {
         version: u32,
         build: String,
+        #[serde(default)]
+        large_views: bool,
     },
     // Force attach-only access for a stdio bridge running in the owner's logon.
     BridgeHello {
         version: u32,
         build: String,
+        #[serde(default)]
+        large_views: bool,
     },
     List,
     Create {
@@ -366,9 +375,17 @@ impl From<PhysicalKeyEvent<'_>> for Physical {
 }
 
 pub fn read<T: DeserializeOwned>(reader: &mut impl Read) -> Result<T> {
+    let size = read_length(reader)?;
+    read_body(reader, size)
+}
+
+fn read_length(reader: &mut impl Read) -> io::Result<usize> {
     let mut header = [0; 4];
     reader.read_exact(&mut header)?;
-    let size = u32::from_le_bytes(header) as usize;
+    Ok(u32::from_le_bytes(header) as usize)
+}
+
+fn read_body<T: DeserializeOwned>(reader: &mut impl Read, size: usize) -> Result<T> {
     ensure!(
         (1..=LIMIT).contains(&size),
         "invalid session message length"
@@ -379,26 +396,34 @@ pub fn read<T: DeserializeOwned>(reader: &mut impl Read) -> Result<T> {
 }
 
 pub fn write<T: Serialize>(writer: &mut impl Write, message: &T) -> Result<()> {
-    let mut body = LimitedBody(Vec::new());
+    let mut body = LimitedBody::default();
     serde_json::to_writer(&mut body, message)?;
-    let LimitedBody(body) = body;
+    write_body(writer, &body.bytes)
+}
+
+fn write_body(writer: &mut impl Write, body: &[u8]) -> Result<()> {
     writer.write_all(&(body.len() as u32).to_le_bytes())?;
-    writer.write_all(&body)?;
+    writer.write_all(body)?;
     writer.flush()?;
     Ok(())
 }
 
-struct LimitedBody(Vec<u8>);
+#[derive(Default)]
+struct LimitedBody {
+    bytes: Vec<u8>,
+    exceeded_limit: bool,
+}
 
 impl Write for LimitedBody {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > LIMIT - self.0.len() {
+        if bytes.len() > LIMIT - self.bytes.len() {
+            self.exceeded_limit = true;
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "session message exceeds size limit",
             ));
         }
-        self.0.extend_from_slice(bytes);
+        self.bytes.extend_from_slice(bytes);
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -409,6 +434,29 @@ impl Write for LimitedBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_v1_handshakes_do_not_enable_large_views() {
+        let local =
+            serde_json::from_str::<Request>(r#"{"Hello":{"version":1,"build":"abc"}}"#).unwrap();
+        let bridge =
+            serde_json::from_str::<Request>(r#"{"BridgeHello":{"version":1,"build":"abc"}}"#)
+                .unwrap();
+        assert!(matches!(
+            local,
+            Request::Hello {
+                large_views: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            bridge,
+            Request::BridgeHello {
+                large_views: false,
+                ..
+            }
+        ));
+    }
     #[test]
     fn physical_input_keeps_v1_wire_key_numbers() {
         let modifiers = concat!(

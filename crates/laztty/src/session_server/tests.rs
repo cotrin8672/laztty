@@ -365,6 +365,7 @@ fn fixture() -> Launch {
         .to_vec();
     Launch {
         default_command: argv.clone(),
+        kitty_graphics: Default::default(),
         argv,
         ssh_host: None,
         cwd: std::env::current_dir()

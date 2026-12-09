@@ -7,7 +7,9 @@ use crate::{
     session_wire::{Launch, LaunchStyle, USER_VAR_QUEUE_CAPACITY, UserVarEvent},
 };
 use anyhow::{Context, Result, ensure};
-use laztty_core::{ColorOutput, TerminalEvent, TerminalHooks, TerminalSession};
+use laztty_core::{
+    ColorOutput, KittyGraphicsOptions, TerminalEvent, TerminalHooks, TerminalSession,
+};
 use laztty_session::{PaneId, PaneProgram, SshHost};
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
 use std::{
@@ -52,6 +54,7 @@ pub(super) struct SpawnContext {
     clipboard: Clipboard,
     env: Vec<(String, String)>,
     color: ColorOutput,
+    kitty_graphics: KittyGraphicsOptions,
     style: Option<LaunchStyle>,
     pub default_command: Vec<String>,
     pub directory: PathBuf,
@@ -81,6 +84,7 @@ impl SpawnContext {
                 clipboard,
                 env,
                 color: launch.color,
+                kitty_graphics: launch.kitty_graphics,
                 style: launch.style,
                 default_command: launch.default_command,
                 directory: PathBuf::from(launch.cwd),
@@ -152,6 +156,7 @@ impl SpawnContext {
                     _ => {}
                 },
                 clipboard: None,
+                kitty_graphics: self.kitty_graphics.for_local_pty(ssh_host.is_none()),
             },
         )
         .context("launch terminal process")?;
