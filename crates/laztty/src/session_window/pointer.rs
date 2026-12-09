@@ -9,7 +9,7 @@ use crate::{
     wheel_curve::is_notched,
 };
 use anyhow::Result;
-use laztty_core::{Modes, Modifiers, MouseButton, MouseEvent, MousePixels};
+use laztty_core::{KittyDropPosition, Modes, Modifiers, MouseButton, MouseEvent, MousePixels};
 use std::collections::HashMap;
 use windows_sys::Win32::Foundation::POINT;
 use winit::{
@@ -81,7 +81,9 @@ struct Hit {
 
 impl AttachedWindow {
     pub(super) fn move_pointer(&mut self, position: PhysicalPosition<f64>) {
-        self.pointer.position = Some(client_point(position));
+        let point = client_point(position);
+        self.pointer.position = Some(point);
+        self.move_dnd_gesture(point);
         let mods = self.keys.mods;
         if let Some((button, last)) = self.pointer.press {
             if let Some(hit) = self.hit(Some(last.pane)) {
@@ -101,6 +103,7 @@ impl AttachedWindow {
     }
 
     pub(super) fn release_pointer(&mut self) {
+        self.cancel_dnd_gesture();
         self.cancel_wheel();
         if let Some((button, last)) = self.pointer.press.take() {
             self.report_mouse(last, MouseEvent::Release(button), Modifiers::default());
@@ -133,6 +136,9 @@ impl AttachedWindow {
         };
         let mods = self.keys.mods;
         if state == ElementState::Released {
+            if button == MouseButton::Left {
+                self.cancel_dnd_gesture();
+            }
             if let Some((held, last)) = self.pointer.press.filter(|(held, _)| *held == button) {
                 self.pointer.press = None;
                 let hit = self.hit(Some(last.pane)).unwrap_or(last);
@@ -170,6 +176,11 @@ impl AttachedWindow {
                 self.send(command);
             }
             return;
+        }
+        if button == MouseButton::Left
+            && let Some(point) = self.pointer.position
+        {
+            self.press_dnd_gesture(point, hit.pane, hit.drop_position());
         }
         if mods.shift
             || !hit.modes.mouse_reporting
@@ -242,11 +253,15 @@ impl AttachedWindow {
     }
 
     fn hit(&self, held_pane: Option<u64>) -> Option<Hit> {
+        self.hit_at(self.pointer.position?, held_pane)
+    }
+
+    fn hit_at(&self, point: POINT, held_pane: Option<u64>) -> Option<Hit> {
         if !self.layout_displayed() {
             return None;
         }
         let scene = self.scene.as_ref()?;
-        let POINT { x, y } = self.pointer.position?;
+        let POINT { x, y } = point;
         let cell = self.renderer.cell_size();
         let body = self.body_grid();
         let point = (x, y);
@@ -297,6 +312,11 @@ impl AttachedWindow {
             })
     }
 
+    pub(super) fn drop_position(&self, point: POINT) -> Option<(u64, KittyDropPosition)> {
+        let hit = self.hit_at(point, None)?;
+        Some((hit.pane, hit.drop_position()))
+    }
+
     fn tab_at_pointer(&self) -> Option<usize> {
         if !self.layout_displayed() {
             return None;
@@ -318,6 +338,17 @@ impl AttachedWindow {
             footer_column(point, client, self.renderer.cell_size())
         } else {
             None
+        }
+    }
+}
+
+impl Hit {
+    fn drop_position(self) -> KittyDropPosition {
+        KittyDropPosition {
+            col: self.col,
+            row: self.row,
+            x: self.pixels.x,
+            y: self.pixels.y,
         }
     }
 }

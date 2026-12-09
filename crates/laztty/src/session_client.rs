@@ -1,4 +1,5 @@
 use crate::{
+    dnd::DndHub,
     session_pipe::{self, Scope},
     session_wire::{
         self as wire, ClipboardParts, ClipboardReadPrompt, ClipboardWrite, Command, Reply, Request,
@@ -6,9 +7,11 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, bail, ensure};
+use laztty_core::DndInput;
 use std::{
     cell::Cell,
     io::{Read, Write},
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -30,6 +33,7 @@ pub struct SessionClient {
     lifetime: ConnectionLifetime,
     window_started: bool,
     local_pipe: bool,
+    features: Vec<String>,
 }
 
 struct ConnectionLifetime(Arc<Disconnect>);
@@ -89,6 +93,7 @@ impl SessionClient {
             })),
             window_started: false,
             local_pipe: false,
+            features: Vec::new(),
         };
         match client.request(Request::Hello {
             version: wire::VERSION,
@@ -100,12 +105,14 @@ impl SessionClient {
                 build,
                 instance,
                 server_pid,
+                features,
             } if version == wire::VERSION
                 && expected_build.is_none_or(|expected| build == expected)
                 && !build.is_empty()
                 && !instance.is_empty()
                 && server_pid != 0 =>
             {
+                client.features = features;
                 Ok(client)
             }
             _ => bail!("incompatible session server"),
@@ -156,7 +163,26 @@ impl SessionClient {
         }
     }
 
+    /// The server exchanges kitty drag and drop requests with this owner.
+    pub fn supports_kitty_dnd(&self) -> bool {
+        self.features
+            .iter()
+            .any(|feature| feature == wire::FEATURE_KITTY_DND)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn start(self, wake: impl Fn() + Send + Sync + 'static) -> Result<WindowConnection> {
+        self.start_with_dnd(wake, None)
+    }
+
+    /// Start streaming. Drag and drop events go to `dnd` from the receive
+    /// thread, so transfers keep running during a modal native drag.
+    pub fn start_with_dnd(
+        self,
+        wake: impl Fn() + Send + Sync + 'static,
+        dnd: Option<Arc<DndHub>>,
+    ) -> Result<WindowConnection> {
+        let dnd = dnd.filter(|_| self.supports_kitty_dnd());
         let Self {
             reader,
             writer,
@@ -165,10 +191,12 @@ impl SessionClient {
             ..
         } = self;
         let (commands, pending) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
+        let (dnd_data, pending_dnd) = mpsc::sync_channel(8);
         let window = Arc::new(WindowWorker {
             state: Mutex::default(),
             disconnect: lifetime.0.clone(),
             wake: Box::new(wake),
+            dnd,
         });
         let receiving = window.clone();
         let refresh = commands.clone();
@@ -178,13 +206,16 @@ impl SessionClient {
         let sending = window.clone();
         thread::Builder::new()
             .name("session window send".into())
-            .spawn(move || sending.finish(sending.write(writer, pending, window_started)))?;
+            .spawn(move || {
+                sending.finish(sending.write(writer, pending, pending_dnd, window_started))
+            })?;
         Ok(WindowConnection {
             commands,
             window,
             displayed_layout: Cell::new(None),
             selections: Cell::new(0),
             _lifetime: lifetime,
+            dnd_data,
         })
     }
 }
@@ -221,6 +252,7 @@ struct WindowWorker {
     state: Mutex<WindowState>,
     disconnect: Arc<Disconnect>,
     wake: Box<dyn Fn() + Send + Sync>,
+    dnd: Option<Arc<DndHub>>,
 }
 
 impl WindowWorker {
@@ -239,6 +271,7 @@ impl WindowWorker {
         }
         loop {
             let WindowReply {
+                dnd,
                 view,
                 clipboard,
                 clipboard_read,
@@ -252,6 +285,12 @@ impl WindowWorker {
                 Reply::Error(message) => bail!("{message}"),
                 _ => bail!("unexpected session window view"),
             };
+            if let Some(hub) = &self.dnd {
+                // The hub wakes the window itself when it has UI work.
+                for wire::PaneDnd { pane, event } in dnd {
+                    hub.deliver(pane, event);
+                }
+            }
             let ended = matches!(update, Some(WindowUpdate::Ended));
             let notify = update.is_some()
                 || clipboard.is_some()
@@ -326,6 +365,7 @@ impl WindowWorker {
         &self,
         mut writer: impl Write,
         commands: mpsc::Receiver<Request>,
+        dnd_data: mpsc::Receiver<Request>,
         window_started: bool,
     ) -> Result<()> {
         if !window_started {
@@ -354,7 +394,15 @@ impl WindowWorker {
                 }
                 deadline = now + POLL_INTERVAL;
             }
-            match commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            // Give foreground input a chance between bounded file chunks.
+            let next = match commands.try_recv() {
+                Ok(request) => Ok(request),
+                Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+                Err(mpsc::TryRecvError::Empty) => dnd_data.try_recv().or_else(|_| {
+                    commands.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                }),
+            };
+            match next {
                 Ok(Request::Poll { .. }) => {
                     // A queued refresh takes the latest revision when it is sent.
                     let mut state = self.state.lock().unwrap();
@@ -435,12 +483,69 @@ impl WindowWorker {
     }
 
     fn finish(&self, result: Result<()>) {
-        if self.disconnect.close()
-            && let Err(error) = result
-        {
-            self.state.lock().unwrap().latest = Some(Err(error));
-            (self.wake)();
+        if self.disconnect.close() {
+            if let Some(hub) = &self.dnd {
+                hub.close();
+            }
+            if let Err(error) = result {
+                self.state.lock().unwrap().latest = Some(Err(error));
+                (self.wake)();
+            }
         }
+    }
+}
+
+/// Sends `Command::KittyDnd` in order with the window's other input.
+#[derive(Clone)]
+pub(crate) struct DndSender {
+    commands: mpsc::SyncSender<Request>,
+    disconnect: Arc<Disconnect>,
+    data: mpsc::SyncSender<Request>,
+}
+
+impl DndSender {
+    pub(crate) fn send(&self, pane: u64, input: DndInput) -> Result<()> {
+        self.submit(pane, input, Vec::new())
+    }
+
+    pub(crate) fn drop(
+        &self,
+        pane: u64,
+        input: DndInput,
+        fallback_paths: Vec<PathBuf>,
+    ) -> Result<()> {
+        self.submit(pane, input, fallback_paths)
+    }
+
+    fn submit(&self, pane: u64, input: DndInput, fallback_paths: Vec<PathBuf>) -> Result<()> {
+        ensure!(!self.disconnect.closed(), "session disconnected");
+        match self
+            .commands
+            .try_send(dnd_request(pane, input, fallback_paths))
+        {
+            Ok(()) => Ok(()),
+            Err(mpsc::TrySendError::Full(_)) => bail!("session input queue is full"),
+            Err(mpsc::TrySendError::Disconnected(_)) => bail!("session disconnected"),
+        }
+    }
+
+    /// The file reader can wait for space independently of the UI commands.
+    pub(crate) fn send_data(&self, pane: u64, input: DndInput) -> Result<()> {
+        ensure!(!self.disconnect.closed(), "session disconnected");
+        self.data
+            .send(dnd_request(pane, input, Vec::new()))
+            .map_err(|_| anyhow::anyhow!("session disconnected"))
+    }
+}
+
+fn dnd_request(pane: u64, input: DndInput, fallback_paths: Vec<PathBuf>) -> Request {
+    Request::Command {
+        layout: None,
+        command: Command::KittyDnd {
+            pane,
+            input,
+            fallback_paths,
+        },
     }
 }
 
@@ -451,6 +556,15 @@ pub struct WindowConnection {
     /// Selection commands queued by this window, in request order.
     selections: Cell<u64>,
     _lifetime: ConnectionLifetime,
+    dnd_data: mpsc::SyncSender<Request>,
+}
+
+impl Drop for WindowConnection {
+    fn drop(&mut self) {
+        if let Some(hub) = &self.window.dnd {
+            hub.close();
+        }
+    }
 }
 
 fn changes_selection(request: &Request) -> bool {
@@ -534,6 +648,15 @@ impl WindowConnection {
 
     pub fn send_from_pane(&self, pane_id: u64, command: Command) -> Result<()> {
         self.try_send(Request::PaneCommand { pane_id, command })
+    }
+
+    /// A sender for drag and drop requests, usable off the UI thread.
+    pub(crate) fn dnd_sender(&self) -> DndSender {
+        DndSender {
+            commands: self.commands.clone(),
+            disconnect: self.window.disconnect.clone(),
+            data: self.dnd_data.clone(),
+        }
     }
 
     pub fn scroll(&self, scroll: WheelScroll) -> Result<()> {

@@ -180,8 +180,9 @@ impl Perform for Receiver<'_> {
                 password(metadata).map(<[u8]>::to_vec),
             ))),
             [b"72", fields] => DropRequest::parse(fields, b"").map(OscEffect::KittyDrop),
-            [b"72", fields, payload] => {
-                DropRequest::parse(fields, payload).map(OscEffect::KittyDrop)
+            // Error descriptions may contain the parameter separator.
+            [b"72", fields, payload @ ..] => {
+                DropRequest::parse(fields, &payload.join(&b';')).map(OscEffect::KittyDrop)
             }
             [b"1337", field] if field.starts_with(b"SetUserVar=") => {
                 crate::user_vars::parse(field).map(|(name, value)| OscEffect::UserVar(name, value))

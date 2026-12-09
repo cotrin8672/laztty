@@ -36,6 +36,7 @@ impl Server {
                     let view = session.poll(id, after, None).unwrap_or_else(error_reply);
                     let Feedback { copied, notice } = std::mem::take(&mut *updates.lock().unwrap());
                     let reply = WindowReply {
+                        dnd: session.take_dnd(id),
                         view,
                         clipboard: session.take_clipboard(id),
                         copied,

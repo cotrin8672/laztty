@@ -144,6 +144,22 @@ impl Worker {
         }
     }
 
+    /// Native transfers can outlive the pane that started them.
+    pub fn try_query<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Screen) -> T + Send + 'static,
+    ) -> Result<T> {
+        let (send, reply) = mpsc::sync_channel(1);
+        self.0
+            .send(Box::new(move |owner| {
+                let _ = send.send(f(&mut owner.screen));
+            }))
+            .map_err(|_| anyhow::anyhow!("terminal worker stopped"))?;
+        reply
+            .recv()
+            .context("terminal worker dropped drag and drop reply")
+    }
+
     fn call<T: Send + 'static>(&self, f: impl FnOnce(&mut Owner) -> T + Send + 'static) -> T {
         let (send, reply) = mpsc::sync_channel(1);
         self.0
@@ -253,6 +269,9 @@ impl Owner {
         }
         for (name, value) in controls.drain_user_var_events() {
             (self.shared.notify)(TerminalEvent::UserVarSet { name, value });
+        }
+        for (owner, event) in self.screen.kitty_drop.take_events() {
+            (self.shared.notify)(TerminalEvent::KittyDnd { owner, event });
         }
     }
 

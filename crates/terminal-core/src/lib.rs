@@ -44,6 +44,8 @@ pub use selection::SelectionKind;
 pub use webview_placement::check_apc_stream;
 pub use webview_placement::{WebviewChange, WebviewPlacement, WebviewState};
 
+pub use kitty_drop::{DndBytes, DndEvent, DndInput, DndKey, KittyDndPort};
+
 use anyhow::{Context, Result, anyhow, ensure};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{ErrorKind, Read, Write};
@@ -216,7 +218,7 @@ pub struct TerminalSession {
     #[cfg(windows)]
     interrupt: Option<Arc<interrupt::InterruptWatch>>,
     shared: Arc<Shared>,
-    worker: worker::Worker,
+    worker: Arc<worker::Worker>,
     master: Master,
     writer: mpsc::Sender<Vec<u8>>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
@@ -234,6 +236,11 @@ pub enum TerminalEvent {
     UserVarSet {
         name: String,
         value: String,
+    },
+    /// OSC 72 drag and drop for the GUI attachment `owner` (0 for a direct window).
+    KittyDnd {
+        owner: u64,
+        event: DndEvent,
     },
 }
 
@@ -489,7 +496,7 @@ impl TerminalSession {
             #[cfg(windows)]
             interrupt,
             shared,
-            worker,
+            worker: Arc::new(worker),
             master,
             writer,
             killer,
@@ -875,7 +882,7 @@ impl TerminalSession {
             #[cfg(windows)]
             interrupt: None,
             shared,
-            worker,
+            worker: Arc::new(worker),
             master: Default::default(),
             writer,
             killer: Default::default(),

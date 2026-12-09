@@ -1,4 +1,5 @@
 //! GUI for an attached session. Only the server owns the terminal processes.
+mod dnd;
 mod keyboard;
 mod pointer;
 mod scene;
@@ -10,8 +11,12 @@ use crate::host::{
 };
 use crate::{
     config::{USER_VAR_CALLBACK_BUDGET, USER_VAR_CALLBACKS_PER_WAKE},
+    dnd::DndHub,
     gui::{hwnd, window_dpi as dpi},
-    host::{Wake, WindowEvent as GuiEvent, grid_for_client, keyboard::ShortcutState},
+    host::{
+        Wake, WindowEvent as GuiEvent, dropped_files::FileDrag, grid_for_client,
+        keyboard::ShortcutState,
+    },
     input_state::Blink,
     keyboard::Keyboard,
     options::Options,
@@ -57,6 +62,9 @@ pub(crate) struct AttachedWindow {
     shortcut: ShortcutState,
     keys: Keyboard,
     pointer: pointer::Pointer,
+    file_drag: FileDrag,
+    dnd: Arc<DndHub>,
+    kitty_dnd_enabled: bool,
     status: StatusLine,
     title: WindowTitle,
     notice: Option<(String, Instant)>,
@@ -90,11 +98,19 @@ impl AttachedWindow {
         let queued = Arc::new(AtomicBool::new(false));
         let notify_pending = queued.clone();
         let notify_proxy = proxy.clone();
-        let client = client.start(move || {
-            if !notify_pending.swap(true, Ordering::AcqRel) {
-                let _ = notify_proxy.send_event(Wake::Output);
-            }
-        })?;
+        let dnd_proxy = proxy.clone();
+        let dnd = DndHub::new(move || {
+            let _ = dnd_proxy.send_event(Wake::KittyDnd);
+        });
+        let kitty_dnd_enabled = client.supports_kitty_dnd();
+        let client = client.start_with_dnd(
+            move || {
+                if !notify_pending.swap(true, Ordering::AcqRel) {
+                    let _ = notify_proxy.send_event(Wake::Output);
+                }
+            },
+            Some(dnd.clone()),
+        )?;
         let focused = window.has_focus();
         if focused {
             client.focus(true)?;
@@ -121,6 +137,9 @@ impl AttachedWindow {
             scene: None,
             keys: Keyboard::default(),
             pointer: pointer::Pointer::default(),
+            file_drag: FileDrag::default(),
+            dnd,
+            kitty_dnd_enabled,
             status,
             title: WindowTitle::default(),
             notice: None,
@@ -182,6 +201,14 @@ impl AttachedWindow {
                     self.poll_user_vars();
                 }
                 ended
+            }
+            GuiEvent::FilesDropped(point, paths) => {
+                self.legacy_file_drop(point, paths)?;
+                false
+            }
+            GuiEvent::Wake(Wake::KittyDnd) => {
+                self.handle_dnd_events();
+                false
             }
             GuiEvent::Winit(WindowEvent::CloseRequested | WindowEvent::Destroyed) => true,
             GuiEvent::Winit(event) => {

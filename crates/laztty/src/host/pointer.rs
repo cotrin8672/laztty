@@ -169,6 +169,7 @@ impl Host {
         self.dragging = false;
         self.set_drag_scroll(0);
         self.app_button = None;
+        self.cancel_dnd_gesture();
     }
 
     /// Before another pane becomes active, end an application drag in the
@@ -621,6 +622,17 @@ impl Host {
                 (col, mouse_row, mouse_pixels),
                 ticks,
             );
+        }
+        // A pane offering drags hears of the gesture alongside ordinary mouse input.
+        match input {
+            PointerInput::Button(ElementState::Pressed, MouseButton::Left) => {
+                self.dnd_gesture(Some(true), pt)?
+            }
+            PointerInput::Button(ElementState::Released, MouseButton::Left) => {
+                self.dnd_gesture(Some(false), pt)?
+            }
+            PointerInput::Move => self.dnd_gesture(None, pt)?,
+            _ => (),
         }
         let mods = self.modifiers;
         let modes = self.session.modes();

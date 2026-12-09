@@ -7,6 +7,8 @@ mod clipboard;
 #[cfg(windows)]
 mod config;
 #[cfg(windows)]
+mod dnd;
+#[cfg(windows)]
 mod gui;
 #[cfg(windows)]
 mod host;
