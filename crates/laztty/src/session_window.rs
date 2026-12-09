@@ -238,6 +238,7 @@ impl AttachedWindow {
         self.renderer.show_status_line(footer);
         self.scene = Some(next);
         if former != self.active_pane() {
+            self.pointer_focus_changed();
             self.keys.preedit = None;
             self.shortcut.leader_deadline = None;
             self.blink.stop();

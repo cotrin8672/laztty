@@ -44,6 +44,7 @@ impl Host {
 
     fn prepare_pane_switch(&mut self) -> Result<()> {
         self.restore_terminal_focus();
+        self.release_app_button();
         self.cancel_pointer();
         if let Some(search) = self.search.take() {
             self.session.end_search(search);
