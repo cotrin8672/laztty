@@ -60,6 +60,7 @@ impl Host {
         self.image_deadline = None;
         self.copy_mode = false;
         self.copy_exit_key = None;
+        self.clipboard_reads.cancel();
         self.keyboard.reset_composition();
         self.hover_cell = None;
         self.hover_pane = None;

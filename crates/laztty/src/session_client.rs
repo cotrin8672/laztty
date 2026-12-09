@@ -230,9 +230,9 @@ impl WindowWorker {
             let WindowReply {
                 view,
                 clipboard,
+                clipboard_read,
                 copied,
                 notice,
-                clipboard_read,
             } = wire::read(&mut reader)?;
             let update = match view {
                 Reply::Snapshot(snapshot) => Some(WindowUpdate::Snapshot(snapshot)),

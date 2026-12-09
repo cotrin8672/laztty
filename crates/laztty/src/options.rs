@@ -126,6 +126,7 @@ pub struct Options {
     pub synthetic_bold: bool,
     pub resize_only: bool,
     pub keys: KeyMap,
+    pub clipboard_read: config::ClipboardReadPolicy,
     pub report_unmodified_auxiliary_buttons: bool,
     pub palette: Palette,
     pub config_path: Option<PathBuf>,
@@ -137,7 +138,6 @@ pub struct Options {
     pub initial_grid: (u16, u16),
     pub cursor_style: config::CursorStyle,
     pub blink_rate: u32,
-    pub clipboard_read: config::ClipboardReadPolicy,
     pub(crate) user_var_handlers: config::UserVarHandlers,
 }
 
@@ -286,6 +286,7 @@ impl Options {
             )),
             keys: KeyMap::new_with_tables(cfg.keys, cfg.leader, cfg.key_tables)
                 .with_context(location)?,
+            clipboard_read: cfg.clipboard_read,
             report_unmodified_auxiliary_buttons: cfg
                 .report_unmodified_auxiliary_buttons
                 .unwrap_or(true),
@@ -302,7 +303,6 @@ impl Options {
             ),
             cursor_style: cfg.default_cursor_style,
             blink_rate: cfg.cursor_blink_rate.unwrap_or(500),
-            clipboard_read: cfg.clipboard_read,
             user_var_handlers: cfg.user_var_handlers,
         }))
     }

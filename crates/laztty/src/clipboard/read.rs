@@ -17,7 +17,7 @@ use windows_sys::{
 /// At most one dialog at a time. A query that arrives while it is open is
 /// denied; the program can ask again after the user answers.
 pub(crate) struct ReadGate<T> {
-    asking: Option<(T, mpsc::Receiver<bool>)>,
+    asking: Option<(Option<T>, mpsc::Receiver<bool>)>,
 }
 
 impl<T> Default for ReadGate<T> {
@@ -43,7 +43,7 @@ impl<T> ReadGate<T> {
             ClipboardReadPolicy::Ask if self.asking.is_some() => false,
             ClipboardReadPolicy::Ask => match ask() {
                 Some(decision) => {
-                    self.asking = Some((request, decision));
+                    self.asking = Some((Some(request), decision));
                     return None;
                 }
                 None => false,
@@ -59,7 +59,15 @@ impl<T> ReadGate<T> {
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => false,
         };
-        self.asking.take().map(|(request, _)| (request, allowed))
+        let (request, _) = self.asking.take()?;
+        request.map(|request| (request, allowed))
+    }
+
+    /// Release a request on a pane switch while retaining the open dialog.
+    pub fn cancel(&mut self) {
+        if let Some((request, _)) = &mut self.asking {
+            *request = None;
+        }
     }
 }
 
@@ -118,5 +126,16 @@ mod tests {
         drop(answer);
         assert_eq!(gate.poll(), Some((7, false)), "a failed dialog denies");
         assert_eq!(gate.offer(Ask, true, 8, || None), Some((8, false)));
+
+        let (answer, decision) = mpsc::sync_channel(1);
+        assert_eq!(gate.offer(Ask, true, 9, || Some(decision)), None);
+        gate.cancel();
+        assert_eq!(gate.offer(Ask, true, 10, never), Some((10, false)));
+        answer.send(true).unwrap();
+        assert_eq!(
+            gate.poll(),
+            None,
+            "an approval cannot survive a pane switch"
+        );
     }
 }

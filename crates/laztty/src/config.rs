@@ -32,6 +32,7 @@ pub struct Config {
     pub backdrop_toggle_opacity: Option<f32>,
     pub win32_system_backdrop: Option<Backdrop>,
     pub colors: Colors,
+    pub clipboard_read: ClipboardReadPolicy,
     pub keys: Vec<Binding>,
     pub key_tables: HashMap<String, Vec<Binding>>,
     pub leader: Option<Leader>,
@@ -44,7 +45,6 @@ pub struct Config {
     pub initial_rows: Option<u16>,
     pub default_cursor_style: CursorStyle,
     pub cursor_blink_rate: Option<u32>,
-    pub clipboard_read: ClipboardReadPolicy,
     #[serde(skip)]
     pub(crate) user_var_handlers: UserVarHandlers,
 }

@@ -288,8 +288,8 @@ impl Owner {
                         self.flush_effects(&mut controls);
                     }
                     Err(_) => {
-                        self.screen.ghostty.release_render_hold();
                         self.screen.clipboard_reads.reset();
+                        self.screen.ghostty.release_render_hold();
                         self.flush_effects(&mut controls);
                         self.screen.program_status.expire_transient();
                         self.screen.update_progress(None);
