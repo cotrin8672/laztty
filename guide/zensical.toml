@@ -17,3 +17,5 @@ nav = [
 [project.theme]
 language = "ja"
 features = ["content.code.copy"]
+
+[invalid_ci_verification_header
