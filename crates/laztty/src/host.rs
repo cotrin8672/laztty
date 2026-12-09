@@ -518,6 +518,7 @@ impl Host {
             pointer_inside: false,
             wheel_remainder: 0.,
             wheel_animation: None,
+            wheel_step: None,
             scroll_pending: false,
             app_button: None,
             options,
@@ -691,6 +692,7 @@ struct Host {
     pointer_inside: bool,
     wheel_remainder: f64,
     wheel_animation: Option<wheel::WheelAnimation>,
+    wheel_step: Option<std::sync::mpsc::Receiver<()>>,
     scroll_pending: bool,
     app_button: Option<MouseButton>,
     options: Options,
@@ -1240,8 +1242,7 @@ impl Host {
             && !self.copy_mode
             && !self.dragging
         {
-            self.session
-                .snapshot_at_pointer_with_overscan(col, row, overscan)
+            self.session.displayed_frame_at_pointer(col, row, overscan)
         } else {
             (self.session.frame_with_overscan(overscan), false)
         };
@@ -1251,8 +1252,8 @@ impl Host {
             && !self.dragging
             && self.app_button.is_none()
         {
-            link_cursor =
-                !session.modes().mouse_reporting && session.link_target_at(col, row).is_some();
+            link_cursor = !session.display_modes().mouse_reporting
+                && session.displayed_pointer_is_link(col, row);
         }
         let tabs: Vec<_> = self
             .session

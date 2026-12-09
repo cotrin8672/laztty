@@ -1,60 +1,37 @@
 use crate::{Image, ImageLayer, ImagePlacement, Terminal};
-use ghostty_vt_rs_sys as vt;
+use libghostty_vt::{
+    kitty::graphics::{Graphics, ImageFormat},
+    render::{ImageIteration, ImageIterator, ImageLayer as NativeLayer, ImageProtocol, Snapshot},
+};
 use std::{
     collections::HashMap,
-    ptr::{NonNull, from_mut, null, null_mut},
-    slice,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
 #[derive(Default)]
-pub(super) struct RenderImages {
-    iterator: Option<ImageIterator>,
+pub(crate) struct RenderImages {
+    iterator: Option<ImageIterator<'static>>,
     placement_generation: Option<u64>,
     placements: Vec<ImagePlacement>,
 }
 
 impl RenderImages {
-    /// # Safety
-    ///
-    /// The state must be a current render snapshot of this live terminal.
-    pub(super) unsafe fn capture(
+    pub(crate) fn capture(
         &mut self,
-        state: vt::RenderState,
+        state: &Snapshot<'static, '_>,
         terminal: &Terminal,
     ) -> Option<Vec<ImagePlacement>> {
-        use vt::RenderStateData as Data;
-        let mut generation = 0u64;
-        // SAFETY: IMAGE_PLACEMENTS_GENERATION writes the declared uint64_t.
-        if unsafe {
-            vt::ghostty_render_state_get(
-                state,
-                Data::IMAGE_PLACEMENTS_GENERATION,
-                from_mut(&mut generation).cast(),
-            )
-        } != vt::Result::SUCCESS
-        {
-            return None;
-        }
+        let generation = state.image_placements_generation().ok()?;
         if self.placement_generation == Some(generation) {
             return Some(self.placements.clone());
         }
-
         let iterator = match &mut self.iterator {
             Some(iterator) => iterator,
-            slot => slot.insert(ImageIterator::new()?),
+            slot => slot.insert(ImageIterator::new().ok()?),
         };
-        let mut raw = iterator.0.as_ptr();
-        // SAFETY: IMAGE_ITERATOR populates this handle with the current snapshot.
-        if unsafe {
-            vt::ghostty_render_state_get(state, Data::IMAGE_ITERATOR, from_mut(&mut raw).cast())
-        } != vt::Result::SUCCESS
-        {
-            return None;
-        }
-
-        // Reuse unchanged pixels even when the list changes due to layout or scrolling.
+        let mut iterator = iterator.update(state).ok()?;
+        // Reuse pixels when a placement moves but still shows the same image.
         let mut cache: HashMap<_, _> = self
             .placements
             .iter()
@@ -62,281 +39,125 @@ impl RenderImages {
             .collect();
         let mut graphics = None;
         let mut placements = Vec::new();
-        // SAFETY: The iterator borrows this render state until the next update.
-        while unsafe { vt::ghostty_render_state_image_iterator_next(raw) } {
-            let Some(placement) = NativePlacement::read(iterator) else {
-                continue;
-            };
-            let image = if let Some(image) = cache.get(&placement.generation) {
-                image.clone()
-            } else {
-                let storage = graphics.get_or_insert_with(|| KittyGraphics::new(terminal));
-                let Some(image) = storage
-                    .as_ref()
-                    .and_then(|storage| storage.pixels(placement.id, placement.generation))
-                else {
-                    continue;
-                };
-                cache.insert(image.generation, image.clone());
-                image
-            };
-            if let Some(placement) = placement.project(image) {
+        while let Some(placement) = iterator.next() {
+            if let Some(placement) = image_placement(terminal, placement, &mut cache, &mut graphics)
+            {
                 placements.push(placement);
             }
         }
         placements.sort_by_key(|placement| (placement.layer, placement.z, placement.image.id));
-        let output = placements.clone();
-        self.placements = placements;
         self.placement_generation = Some(generation);
-        Some(output)
+        self.placements = placements;
+        Some(self.placements.clone())
     }
 }
 
-struct ImageIterator(NonNull<vt::RenderStateImageIteratorImpl>);
-
-impl ImageIterator {
-    fn new() -> Option<Self> {
-        let mut raw = null_mut();
-        // SAFETY: Pass a writable handle slot and use the default allocator.
-        let status = unsafe { vt::ghostty_render_state_image_iterator_new(null(), &mut raw) };
-        if status != vt::Result::SUCCESS {
-            return None;
-        }
-        Some(Self(NonNull::new(raw)?))
+fn image_placement<'t>(
+    terminal: &'t Terminal,
+    placement: &ImageIteration<'_, '_>,
+    cache: &mut HashMap<u64, Image>,
+    graphics: &mut Option<Option<Graphics<'t>>>,
+) -> Option<ImagePlacement> {
+    if !matches!(placement.protocol(), Ok(ImageProtocol::Kitty)) {
+        return None;
     }
+    let generation = placement.image_generation().ok()?;
+    let image = if let Some(image) = cache.get(&generation) {
+        image.clone()
+    } else {
+        let graphics = graphics.get_or_insert_with(|| terminal.inner.kitty_graphics().ok());
+        let image = pixels(graphics.as_ref()?, placement.image_id().ok()?, generation)?;
+        cache.insert(generation, image.clone());
+        image
+    };
+    let layer = match placement.layer().ok()? {
+        NativeLayer::BelowBackground => ImageLayer::BelowBackground,
+        NativeLayer::BelowText => ImageLayer::BelowText,
+        NativeLayer::AboveText => ImageLayer::AboveText,
+    };
+    let size = [
+        placement.pixel_width().ok()?,
+        placement.pixel_height().ok()?,
+    ];
+    let x = placement.source_x().ok()?;
+    let y = placement.source_y().ok()?;
+    let width = placement.source_width().ok()?;
+    let height = placement.source_height().ok()?;
+    if size.contains(&0)
+        || width == 0
+        || height == 0
+        || x.checked_add(width)? > image.width
+        || y.checked_add(height)? > image.height
+    {
+        return None;
+    }
+    Some(ImagePlacement {
+        image,
+        layer,
+        z: placement.z().ok()?,
+        col: placement.viewport_col().ok()?,
+        row: placement.viewport_row().ok()?,
+        offset: [
+            placement.cell_offset_x().ok()?,
+            placement.cell_offset_y().ok()?,
+        ],
+        size,
+        source: [x, y, width, height],
+    })
 }
 
-impl Drop for ImageIterator {
-    fn drop(&mut self) {
-        // SAFETY: This is the sole owner of the iterator.
-        unsafe { vt::ghostty_render_state_image_iterator_free(self.0.as_ptr()) };
+fn pixels(graphics: &Graphics<'_>, id: u32, generation: u64) -> Option<Image> {
+    let image = graphics.image(id)?;
+    let width = image.width().ok()?;
+    let height = image.height().ok()?;
+    let channels = match image.format().ok()? {
+        ImageFormat::Gray => 1,
+        ImageFormat::GrayAlpha => 2,
+        ImageFormat::Rgb => 3,
+        ImageFormat::Rgba => 4,
+        _ => return None,
+    };
+    let area = (width as usize).checked_mul(height as usize)?;
+    let pixels = image.data().ok()??;
+    if area == 0 || area.checked_mul(channels)? != pixels.len() {
+        return None;
     }
-}
-
-#[derive(Default)]
-struct NativePlacement {
-    protocol: vt::ImageProtocol::Type,
-    id: u32,
-    generation: u64,
-    layer: vt::ImageLayer::Type,
-    z: i32,
-    col: i32,
-    row: i32,
-    offset: [u32; 2],
-    size: [u32; 2],
-    source: [u32; 4],
-}
-
-impl NativePlacement {
-    fn read(iterator: &ImageIterator) -> Option<Self> {
-        use vt::RenderStateImageData as Data;
-        const KEYS: [Data::Type; 15] = [
-            Data::PROTOCOL,
-            Data::IMAGE_ID,
-            Data::IMAGE_GENERATION,
-            Data::LAYER,
-            Data::Z,
-            Data::VIEWPORT_COL,
-            Data::VIEWPORT_ROW,
-            Data::CELL_OFFSET_X,
-            Data::CELL_OFFSET_Y,
-            Data::PIXEL_WIDTH,
-            Data::PIXEL_HEIGHT,
-            Data::SOURCE_X,
-            Data::SOURCE_Y,
-            Data::SOURCE_WIDTH,
-            Data::SOURCE_HEIGHT,
-        ];
-        let mut placement = Self::default();
-        let Self {
-            protocol,
-            id,
-            generation,
-            layer,
-            z,
-            col,
-            row,
-            offset: [offset_x, offset_y],
-            size: [width, height],
-            source: [source_x, source_y, source_width, source_height],
-        } = &mut placement;
-        let mut values: [_; KEYS.len()] = [
-            from_mut(protocol).cast(),
-            from_mut(id).cast(),
-            from_mut(generation).cast(),
-            from_mut(layer).cast(),
-            from_mut(z).cast(),
-            from_mut(col).cast(),
-            from_mut(row).cast(),
-            from_mut(offset_x).cast(),
-            from_mut(offset_y).cast(),
-            from_mut(width).cast(),
-            from_mut(height).cast(),
-            from_mut(source_x).cast(),
-            from_mut(source_y).cast(),
-            from_mut(source_width).cast(),
-            from_mut(source_height).cast(),
-        ];
-        // SAFETY: The iterator is positioned on a live snapshot. Each key
-        // pairs with its documented C type at the same index.
-        let status = unsafe {
-            vt::ghostty_render_state_image_get_multi(
-                iterator.0.as_ptr(),
-                KEYS.len(),
-                KEYS.as_ptr(),
-                values.as_mut_ptr(),
-                null_mut(),
-            )
-        };
-        (status == vt::Result::SUCCESS && placement.protocol == vt::ImageProtocol::KITTY)
-            .then_some(placement)
-    }
-
-    fn project(self, image: Image) -> Option<ImagePlacement> {
-        let layer = match self.layer {
-            vt::ImageLayer::BELOW_BACKGROUND => ImageLayer::BelowBackground,
-            vt::ImageLayer::BELOW_TEXT => ImageLayer::BelowText,
-            vt::ImageLayer::ABOVE_TEXT => ImageLayer::AboveText,
-            _ => return None,
-        };
-        let [x, y, width, height] = self.source;
-        if self.size.contains(&0)
-            || width == 0
-            || height == 0
-            || x.checked_add(width)? > image.width
-            || y.checked_add(height)? > image.height
-        {
-            return None;
+    let rgba = if channels == 4 {
+        Arc::from(pixels)
+    } else {
+        let mut converted = Vec::new();
+        converted.try_reserve_exact(area.checked_mul(4)?).ok()?;
+        for pixel in pixels.chunks_exact(channels) {
+            let rgba = match pixel {
+                [gray] => [*gray, *gray, *gray, 255],
+                [gray, alpha] => [*gray, *gray, *gray, *alpha],
+                [r, g, b] => [*r, *g, *b, 255],
+                _ => return None,
+            };
+            converted.extend_from_slice(&rgba);
         }
-        Some(ImagePlacement {
-            image,
-            layer,
-            z: self.z,
-            col: self.col,
-            row: self.row,
-            offset: self.offset,
-            size: self.size,
-            source: self.source,
-        })
-    }
-}
-
-struct KittyGraphics<'a> {
-    raw: NonNull<vt::KittyGraphicsImpl>,
-    _terminal: &'a Terminal,
-}
-
-impl<'a> KittyGraphics<'a> {
-    fn new(terminal: &'a Terminal) -> Option<Self> {
-        let mut graphics: vt::KittyGraphics = null_mut();
-        // SAFETY: KITTY_GRAPHICS writes a handle borrowed from this terminal.
-        let status = unsafe {
-            vt::ghostty_terminal_get(
-                terminal.raw(),
-                vt::TerminalData::KITTY_GRAPHICS,
-                from_mut(&mut graphics).cast(),
-            )
-        };
-        if status != vt::Result::SUCCESS {
-            return None;
-        }
-        Some(Self {
-            raw: NonNull::new(graphics)?,
-            _terminal: terminal,
-        })
-    }
-
-    fn pixels(&self, id: u32, generation: u64) -> Option<Image> {
-        // SAFETY: The storage is live until this terminal is next mutated.
-        let image = unsafe { vt::ghostty_kitty_graphics_image(self.raw.as_ptr(), id) };
-        if image.is_null() {
-            return None;
-        }
-        use vt::KittyGraphicsImageData as Data;
-        const KEYS: [Data::Type; 4] = [Data::WIDTH, Data::HEIGHT, Data::FORMAT, Data::PIXELS];
-        let mut width = 0u32;
-        let mut height = 0u32;
-        let mut format: vt::KittyImageFormat::Type = 0;
-        let mut bytes = vt::String {
-            ptr: null(),
-            len: 0,
-        };
-        let mut values: [_; KEYS.len()] = [
-            from_mut(&mut width).cast(),
-            from_mut(&mut height).cast(),
-            from_mut(&mut format).cast(),
-            from_mut(&mut bytes).cast(),
-        ];
-        // SAFETY: Every key has the typed out pointer at its corresponding
-        // index. The terminal borrow also covers the subsequent pixel copy.
-        let status = unsafe {
-            vt::ghostty_kitty_graphics_image_get_multi(
-                image,
-                KEYS.len(),
-                KEYS.as_ptr(),
-                values.as_mut_ptr(),
-                null_mut(),
-            )
-        };
-        if status != vt::Result::SUCCESS || bytes.ptr.is_null() || width == 0 || height == 0 {
-            return None;
-        }
-        let channels = match format {
-            vt::KittyImageFormat::GRAY => 1,
-            vt::KittyImageFormat::GRAY_ALPHA => 2,
-            vt::KittyImageFormat::RGB => 3,
-            vt::KittyImageFormat::RGBA => 4,
-            _ => return None,
-        };
-        let area = usize::try_from(width)
-            .ok()?
-            .checked_mul(usize::try_from(height).ok()?)?;
-        if area.checked_mul(channels)? != bytes.len || bytes.len > isize::MAX as usize {
-            return None;
-        }
-        // SAFETY: Only readable, fully received native pixels are returned
-        // above, and this slice doesn't outlive the storage borrow.
-        let pixels = unsafe { slice::from_raw_parts(bytes.ptr, bytes.len) };
-        let rgba = if channels == 4 {
-            Arc::from(pixels)
-        } else {
-            let mut converted = Vec::new();
-            converted.try_reserve_exact(area.checked_mul(4)?).ok()?;
-            for pixel in pixels.chunks_exact(channels) {
-                let rgba = match pixel {
-                    [gray] => [*gray, *gray, *gray, 255],
-                    [gray, alpha] => [*gray, *gray, *gray, *alpha],
-                    [r, g, b] => [*r, *g, *b, 255],
-                    _ => return None,
-                };
-                converted.extend_from_slice(&rgba);
-            }
-            Arc::from(converted)
-        };
-        Some(Image {
-            id,
-            generation,
-            width,
-            height,
-            rgba,
-        })
-    }
+        Arc::from(converted)
+    };
+    Some(Image {
+        id,
+        generation,
+        width,
+        height,
+        rgba,
+    })
 }
 
 impl Terminal {
     pub fn tick_image_animation(&mut self, now: Instant) -> Option<Instant> {
-        let graphics = KittyGraphics::new(self)?;
         static EPOCH: OnceLock<Instant> = OnceLock::new();
         let epoch = *EPOCH.get_or_init(|| now);
         let now_ms = u64::try_from(now.saturating_duration_since(epoch).as_millis()).ok()?;
-        let mut next_ms = 0u64;
-        // SAFETY: &mut self excludes any live image or pixel views of this terminal.
-        let status = unsafe {
-            vt::ghostty_kitty_graphics_animation_tick(graphics.raw.as_ptr(), now_ms, &mut next_ms)
-        };
-        if status != vt::Result::SUCCESS {
-            return None;
-        }
+        let next_ms = self
+            .inner
+            .kitty_graphics()
+            .ok()?
+            .tick_animation(now_ms)
+            .ok()??;
         epoch.checked_add(Duration::from_millis(next_ms))
     }
 }

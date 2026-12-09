@@ -4,7 +4,7 @@ use super::{Frame, Screen, Scroll, TerminalSession};
 use crate::ghostty::SearchCapture;
 use regex::{Regex, RegexBuilder};
 use std::ops::RangeInclusive;
-use std::sync::{Arc, MutexGuard};
+use std::sync::Arc;
 
 #[cfg(test)]
 mod regression;
@@ -183,58 +183,64 @@ fn find_matches(history: &SearchCapture, pattern: &Regex, hits: &mut Vec<(i64, i
 }
 
 impl TerminalSession {
-    fn lock_search_screen(&self, search: &mut HistorySearch) -> MutexGuard<'_, Screen> {
-        let mut screen = self.shared.screen.lock().unwrap();
+    fn refresh_search(&self, search: &mut HistorySearch) {
         for _ in 0..2 {
-            let revision = screen.revision;
-            if search.revision == Some(revision) {
-                return screen;
+            let known = search.revision;
+            let cached = search.history.clone();
+            let capture = search.pattern.is_some();
+            let (revision, history) = self.worker.query(move |screen| {
+                let revision = screen.revision;
+                let history = if !capture || known == Some(revision) {
+                    None
+                } else {
+                    match cached {
+                        Some((version, history)) if version == revision => Some(history),
+                        _ => screen.ghostty.search_capture().map(Arc::new),
+                    }
+                };
+                (revision, history)
+            });
+            if known == Some(revision) {
+                return;
             }
-            let Some(pattern) = search.pattern.as_ref() else {
-                let was_empty = search.matches.is_empty();
-                search.matches.clear();
-                search.finish_refresh(revision, was_empty);
-                return screen;
-            };
-            let history = match &search.history {
-                Some((version, history)) if *version == revision => Some(Arc::clone(history)),
-                _ => {
-                    search.history = None;
-                    screen.ghostty.search_capture().map(Arc::new)
-                }
-            };
-            drop(screen);
             let mut matches = Vec::new();
-            if let Some(history) = &history {
+            if let (Some(history), Some(pattern)) = (&history, &search.pattern) {
+                // Regex matching stays off the terminal thread.
                 find_matches(history, pattern, &mut matches);
             }
-            screen = self.shared.screen.lock().unwrap();
-            if screen.revision == revision {
+            if self.worker.query(|screen| screen.revision) == revision {
                 search.history = history.map(|history| (revision, history));
                 let was_empty = search.matches.is_empty();
                 search.matches = matches;
                 search.finish_refresh(revision, was_empty);
-                return screen;
+                return;
             }
         }
-        // Output can advance while a regex runs. Its redraw will retry;
-        // coordinates from an earlier revision cannot be applied to this grid.
+        // Output may advance while a regex is running. Retry with the next
+        // publication instead of highlighting cells from an earlier grid.
         search.matches.clear();
         search.revision = None;
-        screen
     }
 
     pub fn search_match_text(&self, search: &mut HistorySearch) -> Option<String> {
-        let screen = self.lock_search_screen(search);
+        self.refresh_search(search);
         let hit = *search.matches.get(search.current)?;
         let (_, history) = search.history.as_ref()?;
-        drop(screen);
         Some(history.text_for_hit(hit))
     }
 
     pub fn begin_search(&self) -> HistorySearch {
-        let mut screen = self.shared.screen.lock().unwrap();
-        screen.scroll_fraction = 0.0;
+        let (query, kind) = self.worker.update(false, |screen| {
+            let changed = std::mem::take(&mut screen.scroll_fraction) != 0.;
+            let selected = screen.selected_text().unwrap_or_default();
+            let selected = selected.trim_end_matches(['\r', '\n']);
+            let initial = if selected.is_empty() {
+                screen.last_search.clone()
+            } else {
+                (selected.to_owned(), MatchType::default())
+            };
+            (initial, changed)
+        });
         let mut search = HistorySearch {
             query: String::new(),
             kind: MatchType::default(),
@@ -245,26 +251,22 @@ impl TerminalSession {
             current: 0,
             reveal: true,
         };
-        let selected = screen.selected_text().unwrap_or_default();
-        let selected = selected.trim_end_matches(['\r', '\n']);
-        let (query, kind) = if selected.is_empty() {
-            screen.last_search.clone()
-        } else {
-            (selected.to_owned(), MatchType::default())
-        };
         search.set_query(query, kind);
         search
     }
 
     pub fn search_step(&self, search: &mut HistorySearch, newer: bool, page: bool) {
-        let mut screen = self.lock_search_screen(search);
-        screen.scroll_fraction = 0.0;
+        self.refresh_search(search);
         let n = search.count();
         if n == 0 {
             return;
         }
         let current = search.current;
-        let (cols, rows, _, _) = screen.search_viewport();
+        let display = self.latest_display();
+        let (cols, rows) = (
+            usize::from(display.frame.cols),
+            usize::from(display.frame.rows),
+        );
         let cells = (rows.saturating_sub(1).max(1) * cols) as i64;
         search.current = match (newer, page) {
             (true, false) => (current + 1) % n,
@@ -291,32 +293,54 @@ impl TerminalSession {
 
     pub fn search_snapshot(&self, search: &mut HistorySearch) -> Frame {
         self.acknowledge_redraw();
-        let mut screen = self.lock_search_screen(search);
-        if search.revision.is_some() && std::mem::take(&mut search.reveal) {
-            let (cols, rows, history, offset) = screen.search_viewport();
-            let dest = match search.matches.get(search.current) {
-                Some(&(_, last)) => {
-                    let y = last.div_euclid(cols as i64) as i32;
-                    let height = rows as i32;
-                    let gap = if history <= 5 { 1 } else { 5 };
-                    // Leave context around the match and keep the last row for the search bar.
-                    let last_visible = (height - 2).max(0);
-                    let gap = gap.min(height / 2).min(last_visible);
-                    let row = (y + offset).clamp(gap, (height - gap).min(last_visible));
-                    (row - y).max(0)
-                }
-                None if search.query.is_empty() => offset,
-                None => 0,
-            };
-            screen.scroll_fraction = 0.0;
-            screen.ghostty.scroll(Scroll::Delta(dest - offset));
+        if search.revision != Some(self.latest_display().revision) {
+            self.refresh_search(search);
         }
-        screen.frame_for_display(false)
+        if let Some(revision) = search.revision
+            && search.reveal
+        {
+            let hit = search.matches.get(search.current).copied();
+            let query_empty = search.query.is_empty();
+            let revealed = self.worker.update(false, move |screen| {
+                if screen.revision != revision {
+                    return (false, false);
+                }
+                let (cols, rows, history, offset) = screen.search_viewport();
+                let dest = match hit.as_ref() {
+                    Some(&(_, last)) => {
+                        let y = last.div_euclid(cols as i64) as i32;
+                        let height = rows as i32;
+                        let gap = if history <= 5 { 1 } else { 5 };
+                        // Leave context around the match and keep the last row for the search bar.
+                        let last_visible = (height - 2).max(0);
+                        let gap = gap.min(height / 2).min(last_visible);
+                        let row = (y + offset).clamp(gap, (height - gap).min(last_visible));
+                        (row - y).max(0)
+                    }
+                    None if query_empty => offset,
+                    None => 0,
+                };
+                screen.scroll_fraction = 0.0;
+                screen.ghostty.scroll(Scroll::Delta(dest - offset));
+                (true, true)
+            });
+            search.reveal = !revealed;
+        }
+        let display = self.latest_display();
+        if search.revision != Some(display.revision) {
+            search.matches.clear();
+            search.revision = None;
+        }
+        let mut frame = display.frame.clone();
+        frame.omit_preceding();
+        frame
     }
 
     pub fn end_search(&self, search: HistorySearch) {
-        self.shared.screen.lock().unwrap().last_search = (search.query, search.kind);
-        self.shared.dirty();
+        self.worker.update(true, move |screen| {
+            screen.last_search = (search.query, search.kind);
+            ((), true)
+        });
     }
 }
 
@@ -347,7 +371,7 @@ mod tests {
             "old,\x1b[8mX\x1b[28me\u{301},\r\none\r\ntwo\r\nthree\r\nfour\r\nnew".as_bytes(),
         );
         screen.ghostty.scroll(Scroll::Delta(2));
-        let viewport_text = || {
+        let viewport_text = |screen: &Screen| {
             screen
                 .frame()
                 .cells
@@ -355,7 +379,7 @@ mod tests {
                 .map(|cell| cell.text)
                 .collect::<String>()
         };
-        let before = viewport_text();
+        let before = viewport_text(&screen);
         let history = screen.ghostty.search_capture().unwrap();
         let mut matches = Vec::new();
         find_matches(
@@ -369,7 +393,7 @@ mod tests {
             .map(|&hit| history.text_for_hit(hit))
             .collect();
         assert_eq!(text, ["old", ", e\u{301},", "new"]);
-        assert_eq!(viewport_text(), before);
+        assert_eq!(viewport_text(&screen), before);
     }
 
     #[test]

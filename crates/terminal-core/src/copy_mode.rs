@@ -50,39 +50,32 @@ pub enum CopyCommand {
 
 impl TerminalSession {
     pub fn copy_jump_pending(&self) -> bool {
-        self.shared
-            .screen
-            .lock()
-            .unwrap()
-            .ghostty
-            .copy_jump_pending()
+        self.worker
+            .query(|screen| screen.ghostty.copy_jump_pending())
     }
 
     pub fn copy_jump_target(&self, target: char) -> bool {
-        let mut screen = self.shared.screen.lock().unwrap();
-        let before = screen.ghostty.scroll_offset();
-        let handled = screen.ghostty.copy_jump_target(target);
-        if screen.ghostty.scroll_offset() != before {
-            screen.scroll_fraction = 0.;
-        }
-        drop(screen);
-        if handled {
-            self.shared.dirty();
-        }
-        handled
+        self.worker.update(true, move |screen| {
+            let before = screen.ghostty.scroll_offset();
+            let handled = screen.ghostty.copy_jump_target(target);
+            if screen.ghostty.scroll_offset() != before {
+                screen.scroll_fraction = 0.;
+            }
+            (handled, handled)
+        })
     }
 
     pub fn copy_command(&self, command: CopyCommand) {
-        let mut screen = self.shared.screen.lock().unwrap();
-        let before = screen.ghostty.scroll_offset();
-        screen.ghostty.copy_command(command);
-        if matches!(command, CopyCommand::Start | CopyCommand::Close)
-            || screen.ghostty.scroll_offset() != before
-        {
-            screen.scroll_fraction = 0.;
-        }
-        drop(screen);
-        self.shared.dirty();
+        self.worker.update(true, move |screen| {
+            let before = screen.ghostty.scroll_offset();
+            screen.ghostty.copy_command(command);
+            if matches!(command, CopyCommand::Start | CopyCommand::Close)
+                || screen.ghostty.scroll_offset() != before
+            {
+                screen.scroll_fraction = 0.;
+            }
+            ((), true)
+        });
     }
 
     /// Move the copy caret, retaining the displayed viewport when a key reveals a new row.
@@ -92,55 +85,48 @@ impl TerminalSession {
         motion: CopyMotion,
         repeats: usize,
     ) -> Option<(f64, Cursor)> {
-        let mut screen = self.shared.screen.lock().unwrap();
-        let before = screen.ghostty.scroll_offset();
-        for _ in 0..repeats {
-            screen.ghostty.copy_command(CopyCommand::Motion(motion));
-        }
-        let goal = screen.ghostty.scroll_offset();
-        let shift = if before == goal {
-            None
-        } else if let Ok(restore) = i32::try_from(before as i64 - goal as i64)
-            && let Some(edge) = screen.ghostty.copy_cursor(None, false).0
-        {
-            screen.ghostty.scroll(Scroll::Delta(restore));
-            screen.normalize_scroll_fraction();
-            let offset = screen.ghostty.scroll_offset() as f64 + screen.scroll_fraction;
-            Some((goal as f64 - offset, edge))
-        } else {
-            screen.scroll_fraction = 0.;
-            None
-        };
-        drop(screen);
-        self.shared.dirty();
-        shift
+        self.worker.update(true, move |screen| {
+            let before = screen.ghostty.scroll_offset();
+            for _ in 0..repeats {
+                screen.ghostty.copy_command(CopyCommand::Motion(motion));
+            }
+            let goal = screen.ghostty.scroll_offset();
+            let shift = if before == goal {
+                None
+            } else if let Ok(restore) = i32::try_from(before as i64 - goal as i64)
+                && let Some(edge) = screen.ghostty.copy_cursor(None, false).0
+            {
+                screen.ghostty.scroll(Scroll::Delta(restore));
+                screen.normalize_scroll_fraction();
+                let offset = screen.ghostty.scroll_offset() as f64 + screen.scroll_fraction;
+                Some((goal as f64 - offset, edge))
+            } else {
+                screen.scroll_fraction = 0.;
+                None
+            };
+            (shift, true)
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Screen, Shared, Size};
-    use std::sync::{Arc, Mutex, mpsc};
+
+    use crate::{Screen, Size};
+    use std::sync::mpsc;
 
     fn history() -> TerminalSession {
-        let mut screen = Screen::new(Size::new(8, 3).unwrap()).unwrap();
-        screen.write_output(b"A\r\nB\r\nC\r\nD\r\nE\r\nF\r\nG");
-        let session = TerminalSession {
-            #[cfg(windows)]
-            interrupt: None,
-            shared: Arc::new(Shared {
-                screen: Mutex::new(screen),
-                notify: Box::new(|_| {}),
-                pending: Default::default(),
-                output_interval_ns: Default::default(),
-                input_revision: Default::default(),
-                ended: Default::default(),
-            }),
-            master: Default::default(),
-            writer: mpsc::channel().0,
-            killer: Default::default(),
-        };
+        let session = TerminalSession::test_session(
+            || {
+                let mut screen = Screen::new(Size::new(8, 3).unwrap()).unwrap();
+                screen.write_output(b"A\r\nB\r\nC\r\nD\r\nE\r\nF\r\nG");
+                screen
+            },
+            |_| {},
+            crossbeam_channel::never(),
+            mpsc::channel().0,
+        );
         session.scroll(2);
         session.copy_command(CopyCommand::Start);
         session

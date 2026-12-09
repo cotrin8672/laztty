@@ -1,9 +1,8 @@
-use crate::{
-    CellWidth, Style, Terminal,
-    render_state::{PackedCell, PackedRow},
-    vt,
+use crate::{CellWidth, PackedCell, Style, Terminal};
+use libghostty_vt::{
+    Error, grid_ref,
+    point::{Coordinate, Point, Space},
 };
-use std::ptr::null_mut;
 
 #[derive(Clone, Copy)]
 pub enum GridSpace {
@@ -13,11 +12,11 @@ pub enum GridSpace {
 }
 
 impl GridSpace {
-    pub(super) fn native(self) -> vt::PointTag::Type {
+    pub(crate) fn native(self) -> Space {
         match self {
-            Self::Active => vt::PointTag::ACTIVE,
-            Self::Viewport => vt::PointTag::VIEWPORT,
-            Self::Screen => vt::PointTag::SCREEN,
+            Self::Active => Space::Active,
+            Self::Viewport => Space::Viewport,
+            Self::Screen => Space::Screen,
         }
     }
 }
@@ -29,21 +28,19 @@ pub struct GridPoint {
 }
 
 impl GridPoint {
-    pub(super) fn native(self, space: GridSpace) -> vt::Point {
-        vt::Point {
-            tag: space.native(),
-            value: vt::PointValue {
-                coordinate: vt::PointCoordinate {
-                    x: self.x,
-                    y: self.y,
-                },
-            },
+    pub(crate) fn native(self, space: GridSpace) -> Point {
+        let point = Coordinate {
+            x: self.x,
+            y: self.y,
+        };
+        match space {
+            GridSpace::Active => Point::Active(point),
+            GridSpace::Viewport => Point::Viewport(point),
+            GridSpace::Screen => Point::Screen(point),
         }
     }
-}
 
-impl GridPoint {
-    pub(super) fn from_native(point: vt::PointCoordinate) -> Self {
+    pub(crate) fn from_native(point: Coordinate) -> Self {
         Self {
             x: point.x,
             y: point.y,
@@ -51,56 +48,35 @@ impl GridPoint {
     }
 }
 
-/// An untracked cell snapshot. The shared borrow keeps the terminal alive and
-/// rules out overwriting, pruning, or reflowing the cell before it is read.
 pub struct GridRef<'a> {
     terminal: &'a Terminal,
-    native: vt::GridRef,
+    pub(crate) inner: grid_ref::GridRef<'a>,
 }
 
 impl GridRef<'_> {
     pub fn position(&self, space: GridSpace) -> Option<GridPoint> {
-        // SAFETY: The snapshot was obtained from this terminal, still shared
-        // for the lifetime of this GridRef.
-        unsafe { self.terminal.native_grid_position(space, &self.native) }
-    }
-
-    /// FFI adapters may pass the checked value directly to Ghostty.
-    ///
-    /// SAFETY: Do not retain the copied native reference or use it once the
-    /// borrow ends or a native operation invalidates grid references.
-    pub(super) unsafe fn native_for(&self, terminal: &Terminal) -> Option<vt::GridRef> {
-        std::ptr::eq(self.terminal, terminal).then_some(self.native)
-    }
-
-    fn packed_row(&self) -> Option<PackedRow> {
-        // SAFETY: This GridRef keeps the source terminal borrowed for the read.
-        unsafe { PackedRow::from_grid(&self.native) }
+        self.terminal.position(self.inner, space)
     }
 
     pub fn packed_cell(&self) -> Option<PackedCell> {
-        // SAFETY: This GridRef keeps the source terminal borrowed for the read.
-        unsafe { PackedCell::from_grid(&self.native) }
+        self.inner.cell().ok().map(PackedCell)
     }
 
     pub fn style(&self) -> Style {
-        let mut style = vt::Style::default();
-        // SAFETY: The grid reference is current and the output is a Style.
-        unsafe { vt::ghostty_grid_ref_style(&self.native, &mut style) };
-        Style(style)
+        self.inner.style().map(Style).unwrap_or_default()
     }
 }
 
 pub struct TextCell {
     pub text: String,
-    pub hyperlink: Option<String>,
-    pub hidden: bool,
     pub width: CellWidth,
+    pub hidden: bool,
+    pub hyperlink: Option<String>,
 }
 
 impl TextCell {
     pub fn spacer(&self) -> bool {
-        matches!(self.width, CellWidth::SpacerTail | CellWidth::SpacerHead)
+        matches!(self.width, CellWidth::SpacerHead | CellWidth::SpacerTail)
     }
 
     pub fn tail(&self) -> bool {
@@ -114,43 +90,35 @@ impl Terminal {
     }
 
     pub fn history_rows(&self) -> u32 {
-        let scrollbar = self.scrollbar();
-        (scrollbar.total - scrollbar.len) as u32
+        self.inner
+            .scrollback_rows()
+            .unwrap_or_default()
+            .min(u32::MAX as usize) as u32
     }
 
     pub fn grid_ref(&self, space: GridSpace, col: u16, row: u32) -> Option<GridRef<'_>> {
         let point = GridPoint { x: col, y: row }.native(space);
-        let mut reference = vt::GridRef::default();
-        let status = unsafe { vt::ghostty_terminal_grid_ref(self.raw(), point, &mut reference) };
-        (status == vt::Result::SUCCESS).then_some(GridRef {
+        let inner = self.inner.grid_ref(point).ok()?;
+        Some(GridRef {
             terminal: self,
-            native: reference,
+            inner,
         })
     }
 
-    /// SAFETY: The raw reference must still belong to the currently borrowed
-    /// grid of this terminal. Use GridRef::position for Rust snapshots.
-    pub(super) unsafe fn native_grid_position(
+    pub(crate) fn position(
         &self,
+        reference: grid_ref::GridRef<'_>,
         space: GridSpace,
-        reference: &vt::GridRef,
     ) -> Option<GridPoint> {
-        let mut point = vt::PointCoordinate::default();
-        let status = unsafe {
-            vt::ghostty_terminal_point_from_grid_ref(
-                self.raw(),
-                reference,
-                space.native(),
-                &mut point,
-            )
-        };
-        (status == vt::Result::SUCCESS).then(|| GridPoint::from_native(point))
+        self.inner
+            .point_from_grid_ref(reference, space.native())
+            .ok()?
+            .map(GridPoint::from_native)
     }
 
-    /// Whether this physical row continues into the next row.
     pub fn row_wrap(&self, row: u32) -> bool {
         self.grid_ref(GridSpace::Screen, 0, row)
-            .and_then(|reference| reference.packed_row()?.wrap())
+            .and_then(|reference| reference.inner.row().ok()?.is_wrapped().ok())
             .unwrap_or(false)
     }
 
@@ -158,89 +126,56 @@ impl Terminal {
         let reference = self.grid_ref(GridSpace::Screen, col, screen_row)?;
         let raw = reference.packed_cell()?;
         let width = raw.width();
-        let codepoint = raw.codepoint();
-        let cluster = raw.has_cluster();
-        let style = reference.style();
-        let hidden = style.invisible();
+        let hidden = raw.has_styling() && reference.style().invisible();
         let text = if hidden {
             String::new()
-        } else if cluster {
+        } else if raw.has_cluster() {
             grapheme(&reference)
-        } else if let Some(codepoint) = char::from_u32(codepoint).filter(|&ch| ch != '\0') {
-            String::from(codepoint)
         } else {
-            String::new()
+            char::from_u32(raw.codepoint())
+                .filter(|&ch| ch != '\0')
+                .map_or_else(String::new, |ch| ch.to_string())
         };
-        let hyperlink = if with_link && !hidden {
-            hyperlink(&reference)
-        } else {
-            None
-        };
+        let hyperlink = (with_link && !hidden)
+            .then(|| hyperlink(&reference))
+            .flatten();
         Some(TextCell {
             text,
-            hyperlink,
-            hidden,
             width,
+            hidden,
+            hyperlink,
         })
     }
 }
 
 fn grapheme(reference: &GridRef<'_>) -> String {
-    let mut small = [0; 16];
-    let mut written = 0;
-    let native = unsafe {
-        vt::ghostty_grid_ref_graphemes(
-            &reference.native,
-            small.as_mut_ptr(),
-            small.len(),
-            &mut written,
-        )
-    };
-    match native {
-        vt::Result::SUCCESS => small[..written]
-            .iter()
-            .filter_map(|&ch| char::from_u32(ch))
-            .collect(),
-        vt::Result::OUT_OF_SPACE => {
-            let mut points = vec![0; written];
-            if unsafe {
-                vt::ghostty_grid_ref_graphemes(
-                    &reference.native,
-                    points.as_mut_ptr(),
-                    points.len(),
-                    &mut written,
-                )
-            } == vt::Result::SUCCESS
-            {
-                points[..written]
-                    .iter()
-                    .filter_map(|&ch| char::from_u32(ch))
-                    .collect()
-            } else {
-                String::new()
-            }
+    let mut small = ['\0'; 16];
+    match reference.inner.graphemes(&mut small) {
+        Ok(written) => small[..written].iter().collect(),
+        Err(Error::OutOfSpace { required }) => {
+            let mut buffer = vec!['\0'; required];
+            reference
+                .inner
+                .graphemes(&mut buffer)
+                .ok()
+                .map_or_else(String::new, |written| buffer[..written].iter().collect())
         }
         _ => String::new(),
     }
 }
 
 fn hyperlink(reference: &GridRef<'_>) -> Option<String> {
-    let mut length = 0;
-    if unsafe { vt::ghostty_grid_ref_hyperlink_uri(&reference.native, null_mut(), 0, &mut length) }
-        != vt::Result::OUT_OF_SPACE
-    {
-        return None;
-    }
-    let mut bytes = vec![0; length];
-    let result = unsafe {
-        vt::ghostty_grid_ref_hyperlink_uri(
-            &reference.native,
-            bytes.as_mut_ptr(),
-            bytes.len(),
-            &mut length,
-        )
+    let mut small = [0; 256];
+    let bytes = match reference.inner.hyperlink_uri(&mut small) {
+        Ok(0) => return None,
+        Ok(n) => small[..n].to_vec(),
+        Err(Error::OutOfSpace { required }) => {
+            let mut bytes = vec![0; required];
+            let n = reference.inner.hyperlink_uri(&mut bytes).ok()?;
+            bytes.truncate(n);
+            bytes
+        }
+        _ => return None,
     };
-    (result == vt::Result::SUCCESS)
-        .then(|| String::from_utf8(bytes).ok())
-        .flatten()
+    String::from_utf8(bytes).ok()
 }

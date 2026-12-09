@@ -52,7 +52,11 @@ impl Terminal {
         self.native.scrollbar()
     }
 
-    pub(super) fn render_snapshot(&self, overscan: Option<Overscan>) -> Option<RenderSnapshot<'_>> {
-        self.native.render_snapshot(overscan)
+    pub(super) fn with_render_snapshot<T>(
+        &self,
+        overscan: Option<Overscan>,
+        read: impl FnOnce(&mut RenderSnapshot<'_>) -> Option<T>,
+    ) -> Option<T> {
+        self.native.with_render_snapshot(overscan, read)
     }
 }

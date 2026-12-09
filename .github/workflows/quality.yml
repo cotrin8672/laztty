@@ -102,17 +102,19 @@ jobs:
     timeout-minutes: 20
     env:
       RUSTUP_TOOLCHAIN: stable
-      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
+      - uses: ./.github/actions/ghostty-vt
+        id: ghostty
       - name: Restore Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: scroll-mutation-v1
+          key: ghostty-${{ steps.ghostty.outputs.fingerprint }}
           cache-bin: 'false'
           cache-workspace-crates: 'false'
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
@@ -202,13 +204,15 @@ jobs:
     needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
+      - uses: ./.github/actions/ghostty-vt
+        id: ghostty
+        with:
+          save-downloads: 'true'
       - run: rustup component add --toolchain stable llvm-tools-preview
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
@@ -217,6 +221,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: linux-core-coverage
+          key: ghostty-${{ steps.ghostty.outputs.fingerprint }}
           cache-bin: 'false'
           workspaces: . -> target/llvm-cov-target
       - name: Generate Rust coverage reports
@@ -357,17 +362,36 @@ jobs:
           cache-bin: 'false'
           workspaces: . -> target/miri
           cache-directories: ~/.cache/miri
-      - name: Interpret the APC, writer, and clipboard callback tests
+      - name: Interpret laztty's APC boundary and snapshot writer tests
         run: |
-          command=(cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p laztty-ghostty --lib '::miri_')
-          "${command[@]}" -- --list > "$RUNNER_TEMP/miri-tests.txt"
-          for scope in '::miri_apc_' '::miri_writer_' '::miri_kitty_clipboard_read_' \
-                       '::miri_kitty_clipboard_write_' '::miri_legacy_clipboard_write_'; do
-            grep -F "$scope" "$RUNNER_TEMP/miri-tests.txt" | grep ': test$'
-          done
-          count=$(grep -c ': test$' "$RUNNER_TEMP/miri-tests.txt")
-          "${command[@]}" 2>&1 | tee "$RUNNER_TEMP/miri.log"
-          grep -F "test result: ok. $count passed; 0 failed; 0 ignored;" "$RUNNER_TEMP/miri.log"
+          cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p laztty-ghostty --lib checked_apc
+          cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p laztty-ghostty --lib bounded_writer
+      - name: Resolve the libghostty-rs revision
+        id: upstream
+        run: |
+          python - <<'PY'
+          import os
+          import tomllib
+
+          with open("Cargo.lock", "rb") as lock:
+              packages = tomllib.load(lock)["package"]
+          ghostty, = (p for p in packages if p["name"] == "libghostty-vt")
+          revision = ghostty["source"].rsplit("#", 1)[1]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"rev={revision}", file=output)
+          PY
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: Uzaaft/libghostty-rs
+          ref: ${{ steps.upstream.outputs.rev }}
+          path: target/libghostty-rs-src
+          persist-credentials: false
+      - name: Interpret the pinned upstream bindings and callback tests
+        working-directory: target/libghostty-rs-src
+        run: |
+          cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p libghostty-vt-sys --lib
+          cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p libghostty-vt --lib alloc::tests::
+          cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p libghostty-vt --lib miri_soundness
 
   timings:
     name: Ubuntu history regression timings
@@ -376,13 +400,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      GHOSTTY_VT_RS_SYS_BUILD: prebuilt
       PROPTEST_RNG_SEED: '37'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
+      # Timings include the Cargo build, so the native archive is prepared beforehand.
+      - uses: ./.github/actions/ghostty-vt
       - run: rustup toolchain install 1.100.1 --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

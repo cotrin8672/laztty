@@ -6,38 +6,57 @@ impl TerminalSession {
         if !rows.is_finite() || rows == 0. {
             return 0.;
         }
-        let screen = self.shared.screen.lock().unwrap();
-        let max = screen.ghostty.max_scroll_offset() as f64;
-        let position = (screen.ghostty.scroll_offset() as f64 + screen.scroll_fraction).min(max);
+        let display = self.latest_display();
+        let max = display.scroll_limit as f64;
+        let position =
+            (display.frame.scroll_offset as f64 + display.frame.scroll_fraction).min(max);
         rows.clamp(-position, max - position)
     }
 
     /// Scroll history in rows, retaining the fraction for pixel placement.
     pub fn scroll_precise(&self, rows: f64) -> bool {
-        let changed = self.scroll_precise_for_frame(rows);
-        if changed {
-            self.shared.dirty();
-        }
-        changed
+        self.worker.update(true, move |screen| {
+            let changed = screen.scroll_precise(rows);
+            (changed, changed)
+        })
     }
 
     /// Move during an existing paint, which presents the changed viewport.
     pub fn scroll_precise_for_frame(&self, rows: f64) -> bool {
-        self.shared.screen.lock().unwrap().scroll_precise(rows)
+        self.worker.update(false, move |screen| {
+            let changed = screen.scroll_precise(rows);
+            (changed, changed)
+        })
     }
 
     /// Apply a wheel step against the current modes, which may differ from
     /// the most recently displayed frame in an attached GUI.
     pub fn scroll_history_for_frame(&self, rows: f64, shift: bool) -> bool {
-        self.shared
-            .screen
-            .lock()
-            .unwrap()
-            .scroll_history(rows, shift)
+        self.worker.update(false, move |screen| {
+            let changed = screen.scroll_history(rows, shift);
+            (changed, changed)
+        })
+    }
+
+    /// Apply an animation step on the terminal thread. The receiver becomes
+    /// ready after the updated viewport can be painted.
+    pub fn schedule_history_scroll(
+        &self,
+        rows: f64,
+        shift: bool,
+        copy_mode: bool,
+    ) -> std::sync::mpsc::Receiver<()> {
+        self.worker.schedule_redraw(move |screen| {
+            if copy_mode {
+                screen.scroll_precise(rows)
+            } else {
+                screen.scroll_history(rows, shift)
+            }
+        })
     }
 
     pub fn scroll_fraction(&self) -> f64 {
-        self.shared.screen.lock().unwrap().scroll_fraction
+        self.latest_display().frame.scroll_fraction
     }
 }
 
@@ -107,8 +126,8 @@ fn scroll_position(offset: usize, max: usize, fraction: f64, delta: f64) -> (usi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Shared, Size};
-    use std::sync::{Arc, Mutex, mpsc};
+    use crate::Size;
+    use std::sync::mpsc;
 
     #[test]
     fn scroll_fraction_reverses_and_discards_boundary_overflow() {
@@ -149,28 +168,21 @@ mod tests {
 
     #[test]
     fn in_frame_scroll_clamps_at_fractional_edges_and_reuses_the_current_paint() {
-        let mut screen = Screen::new(Size::new(8, 2).unwrap()).unwrap();
-        screen.write_output(b"A\r\nB\r\nC\r\nD\r\nE");
-        let max = screen.ghostty.max_scroll_offset() as f64;
-        assert!(max >= 2.);
         let (notify, events) = mpsc::channel();
-        let session = TerminalSession {
-            #[cfg(windows)]
-            interrupt: None,
-            shared: Arc::new(Shared {
-                screen: Mutex::new(screen),
-                notify: Box::new(move |_| {
-                    notify.send(()).unwrap();
-                }),
-                pending: Default::default(),
-                output_interval_ns: Default::default(),
-                input_revision: Default::default(),
-                ended: Default::default(),
-            }),
-            master: Default::default(),
-            writer: mpsc::channel().0,
-            killer: Default::default(),
-        };
+        let session = TerminalSession::test_session(
+            || {
+                let mut screen = Screen::new(Size::new(8, 2).unwrap()).unwrap();
+                screen.write_output(b"A\r\nB\r\nC\r\nD\r\nE");
+                screen
+            },
+            move |_| {
+                notify.send(()).unwrap();
+            },
+            crossbeam_channel::never(),
+            mpsc::channel().0,
+        );
+        let max = session.latest_display().scroll_limit as f64;
+        assert!(max >= 2.);
         assert_eq!(session.clamp_scroll_delta(-4.), 0.);
         assert_eq!(session.clamp_scroll_delta(100.), max);
         assert!(session.scroll_precise_for_frame(max - 0.25));
@@ -182,24 +194,14 @@ mod tests {
         assert_eq!(events.try_recv(), Ok(()));
         assert_eq!(session.scroll_fraction(), 0.5);
 
-        session
-            .shared
-            .screen
-            .lock()
-            .unwrap()
-            .write_output(b"\x1b[?1000h");
+        session.test_write(b"\x1b[?1000h");
         assert!(session.modes().mouse_reporting);
         assert!(!session.scroll_history_for_frame(-0.25, false));
         assert_eq!(session.scroll_fraction(), 0.5);
         assert!(session.scroll_history_for_frame(-0.25, true));
         assert_eq!(session.scroll_fraction(), 0.25);
 
-        session
-            .shared
-            .screen
-            .lock()
-            .unwrap()
-            .write_output(b"\x1b[?1000l\x1b[?1049h");
+        session.test_write(b"\x1b[?1000l\x1b[?1049h");
         assert!(session.modes().alternate_screen);
         assert!(!session.scroll_history_for_frame(1., true));
         assert_eq!(session.scroll_fraction(), 0.);

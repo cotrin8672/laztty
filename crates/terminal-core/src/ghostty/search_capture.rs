@@ -16,7 +16,7 @@ pub(crate) enum SearchCapture {
 }
 
 impl Terminal {
-    pub(crate) fn search_capture(&self) -> Option<SearchCapture> {
+    pub(crate) fn search_capture(&mut self) -> Option<SearchCapture> {
         let scrollback = self.history_rows();
         let (cols, rows) = self.grid_size();
         // The snapshot includes both screens and can serialize an unfinished
@@ -155,7 +155,7 @@ struct SnapshotRow {
 }
 
 impl Snapshot {
-    fn capture(terminal: &Terminal, cols: u16, rows: u16, scrollback: u32) -> Option<Self> {
+    fn capture(terminal: &mut Terminal, cols: u16, rows: u16, scrollback: u32) -> Option<Self> {
         let total = usize::from(rows) + scrollback as usize;
         let expected = (usize::from(cols).saturating_mul(total)).saturating_mul(5);
         let bytes = terminal.native.capture_snapshot(expected)?;

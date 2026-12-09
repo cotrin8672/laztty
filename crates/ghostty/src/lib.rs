@@ -1,4 +1,6 @@
-//! Typed Rust bindings for the pinned libghostty-vt ABI.
+//! Laztty terminal types and host policy backed by libghostty-vt.
+#![forbid(unsafe_code)]
+
 mod clipboard;
 mod formatter;
 mod grid;
@@ -13,10 +15,6 @@ mod render_state;
 mod selection;
 mod style;
 mod values;
-mod writer;
-
-use anyhow::{Result, ensure};
-use ghostty_vt_rs_sys as vt;
 
 pub use clipboard::{
     ClipboardBackend, ClipboardCommand, ClipboardData, ClipboardError, ClipboardFormat,
@@ -35,8 +33,8 @@ pub use physical_key::PhysicalKey;
 pub use pin::Pin;
 pub use program_status::{ProgramStatusRecord, ProgramStatusReport, ProgramStatusState};
 pub use render_state::{
-    GraphemeRead, Overscan, PackedCell, PackedRow, RenderCell, RenderCells, RenderCursor,
-    RenderRow, RenderRows, RenderSnapshot,
+    Overscan, PackedCell, PackedRow, RenderCell, RenderCells, RenderCursor, RenderRow, RenderRows,
+    RenderSnapshot,
 };
 pub use selection::{SelectionKind, SelectionRange, SelectionSnapshot};
 pub use style::{CellWidth, RenderColors, Style};
@@ -61,12 +59,4 @@ pub struct Scrollbar {
     pub total: u64,
     pub offset: u64,
     pub len: u64,
-}
-
-fn check(result: vt::Result::Type, context: &str) -> Result<()> {
-    ensure!(
-        result == vt::Result::SUCCESS,
-        "libghostty-vt could not {context} ({result})"
-    );
-    Ok(())
 }

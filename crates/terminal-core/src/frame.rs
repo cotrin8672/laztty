@@ -4,7 +4,7 @@ pub use laztty_ghostty::{
 };
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
-use std::{sync::MutexGuard, time::Instant};
+use std::{sync::Arc, time::Instant};
 
 impl TerminalSession {
     pub fn snapshot(&self) -> Frame {
@@ -12,22 +12,26 @@ impl TerminalSession {
     }
 
     pub fn frame_with_overscan(&self, include_preceding: bool) -> Frame {
-        self.display_screen().frame_for_display(include_preceding)
+        self.frame_with_history(include_preceding).0
     }
 
-    /// Read the display and its history state under the same lock.
+    /// Read a completed frame and its coordinates from the same publication.
     pub fn frame_with_history(&self, include_preceding: bool) -> (Frame, FrameHistory) {
-        let mut screen = self.display_screen();
-        let frame = screen.frame_for_display(include_preceding);
-        (frame, screen.frame_history())
+        self.acknowledge_redraw();
+        let display = self.latest_display();
+        let mut frame = display.frame.clone();
+        if !include_preceding {
+            frame.omit_preceding();
+        }
+        (frame, display.history)
     }
 
-    pub(crate) fn display_screen(&self) -> MutexGuard<'_, Screen> {
-        self.acknowledge_redraw();
-        self.shared.screen.lock().unwrap()
+    pub(crate) fn latest_display(&self) -> Arc<crate::worker::Display> {
+        self.shared.display.lock().unwrap().clone()
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct FrameHistory {
     pub rows: u32,
     /// Held output can show older cells and has no live copy coordinate.

@@ -2,9 +2,7 @@
 
 use super::Terminal;
 use crate::{Cell, Cursor, Frame, PrecedingRow, Screen, Underline};
-use laztty_ghostty::{
-    CellWidth, GraphemeRead, Overscan, RenderCell, RenderColors, RenderRow, RenderSnapshot,
-};
+use laztty_ghostty::{CellWidth, Overscan, RenderCell, RenderColors, RenderRow, RenderSnapshot};
 use std::ops::RangeInclusive;
 
 struct Viewport {
@@ -24,7 +22,7 @@ fn viewport_cells(
     let len = usize::from(cols) * usize::from(rows);
     let mut viewport = Vec::with_capacity(len);
     let mut selection = Vec::new();
-    let mut text_buffer = Vec::new();
+    let mut text_buffer = String::new();
     let preceding = if preceding {
         let mut result = PrecedingRow {
             cells: Vec::with_capacity(usize::from(cols)),
@@ -63,7 +61,7 @@ fn append_row(
     viewport: &mut Vec<Cell>,
     selection: &mut Vec<RangeInclusive<usize>>,
     colors: &RenderColors,
-    text_buffer: &mut Vec<u8>,
+    text_buffer: &mut String,
 ) -> Option<()> {
     let row_start = viewport.len();
     let mut cells = row.cells()?;
@@ -84,8 +82,8 @@ fn append_row(
     Some(())
 }
 
-fn display_cell(cell: &RenderCell<'_>, colors: &RenderColors, text_buffer: &mut Vec<u8>) -> Cell {
-    let width = cell.raw().width();
+fn display_cell(cell: &RenderCell<'_>, colors: &RenderColors, text_buffer: &mut String) -> Cell {
+    let width = cell.raw().map_or(CellWidth::Narrow, |raw| raw.width());
     let style = cell.style().unwrap_or_default();
     let inverse = style.inverse();
     let visible = !style.invisible();
@@ -123,25 +121,11 @@ fn display_cell(cell: &RenderCell<'_>, colors: &RenderColors, text_buffer: &mut 
     }
 }
 
-fn cell_text(cell: &RenderCell<'_>, scratch: &mut Vec<u8>) -> String {
-    let mut small = [0; 32];
-    let bytes = match cell.graphemes(&mut small) {
-        GraphemeRead::Written(len) => &small[..len],
-        GraphemeRead::NeedsSpace(len) => {
-            scratch.resize(len, 0);
-            let GraphemeRead::Written(len) = cell.graphemes(scratch) else {
-                return String::new();
-            };
-            &scratch[..len]
-        }
-        _ => return String::new(),
-    };
-    // Kitty's virtual placement marker and combining marks are image
-    // metadata. The cell still contributes its background and selection.
-    if bytes == b" " || bytes.starts_with("\u{10eeee}".as_bytes()) {
+fn cell_text(cell: &RenderCell<'_>, text: &mut String) -> String {
+    if cell.graphemes(text).is_none() || text == " " || text.starts_with('􎻮') {
         String::new()
     } else {
-        String::from_utf8_lossy(bytes).into_owned()
+        text.clone()
     }
 }
 
@@ -168,59 +152,60 @@ impl Terminal {
             && screen.scroll_fraction > 0.0
             && self.scroll_offset() < self.max_scroll_offset();
         let overscan = request.then_some(Overscan { above: 1, below: 0 });
-        let mut snapshot = self.render_snapshot(overscan)?;
-        let preceding = request && snapshot.overscan()?.above == 1;
-        let cols = self.cols();
-        let rows = self.rows();
-        let colors = snapshot.colors()?;
-        let native_cursor = snapshot.cursor()?;
-        let default_bg = colors.background();
-        let default_fg = colors.foreground();
-        let cursor_bg = colors.cursor().unwrap_or(default_fg);
-        let modes = self.modes();
-        let input_position = native_cursor.position;
-        let cursor = input_position
-            .filter(|_| native_cursor.visible)
-            .map(|(col, row)| Cursor {
-                row,
-                col,
-                shape: native_cursor.shape,
-                blinking: native_cursor.blinking,
-            });
-        let mut viewport = viewport_cells(&mut snapshot, cols, rows, &colors, preceding)?;
-        let (cursor, preceding_cursor) = self.copy_cursor(cursor, preceding);
-        if let Some(row) = &mut viewport.preceding {
-            row.cursor = preceding_cursor;
-        }
-        Some(Frame {
-            selection: viewport.selection,
-            cursor_fg: screen.cursor_foreground.unwrap_or(default_bg),
-            cursor_bg,
-            cursor_border: screen.cursor_border.unwrap_or(cursor_bg),
-            cols,
-            rows,
-            cells: viewport.cells,
-            preceding: viewport.preceding,
-            cursor,
-            input_position,
-            title: screen.title.clone(),
-            user_vars: screen.user_vars.clone(),
-            directory: screen.directory.display.clone(),
-            progress: screen.displayed_progress(),
-            command_results: self.visible_command_results(preceding),
-            scroll_offset: self.scroll_offset(),
-            scroll_fraction: if preceding {
-                screen.scroll_fraction
-            } else {
-                0.0
-            },
-            default_fg,
-            default_bg,
-            modes,
-            inline_anchor: self.inline_anchor_for_frame(),
-            webviews: self.placements_with_overscan(preceding),
-            images: snapshot.images(),
-            next_image_frame: None,
+        self.with_render_snapshot(overscan, |snapshot| {
+            let preceding = request && snapshot.overscan()?.above == 1;
+            let cols = self.cols();
+            let rows = self.rows();
+            let colors = snapshot.colors()?;
+            let native_cursor = snapshot.cursor()?;
+            let default_bg = colors.background();
+            let default_fg = colors.foreground();
+            let cursor_bg = colors.cursor().unwrap_or(default_fg);
+            let modes = self.modes();
+            let input_position = native_cursor.position;
+            let cursor = input_position
+                .filter(|_| native_cursor.visible)
+                .map(|(col, row)| Cursor {
+                    row,
+                    col,
+                    shape: native_cursor.shape,
+                    blinking: native_cursor.blinking,
+                });
+            let mut viewport = viewport_cells(snapshot, cols, rows, &colors, preceding)?;
+            let (cursor, preceding_cursor) = self.copy_cursor(cursor, preceding);
+            if let Some(row) = &mut viewport.preceding {
+                row.cursor = preceding_cursor;
+            }
+            Some(Frame {
+                selection: viewport.selection,
+                cursor_fg: screen.cursor_foreground.unwrap_or(default_bg),
+                cursor_bg,
+                cursor_border: screen.cursor_border.unwrap_or(cursor_bg),
+                cols,
+                rows,
+                cells: viewport.cells,
+                preceding: viewport.preceding,
+                cursor,
+                input_position,
+                title: screen.title.clone(),
+                user_vars: screen.user_vars.clone(),
+                directory: screen.directory.display.clone(),
+                progress: screen.displayed_progress(),
+                command_results: self.visible_command_results(preceding),
+                scroll_offset: self.scroll_offset(),
+                scroll_fraction: if preceding {
+                    screen.scroll_fraction
+                } else {
+                    0.0
+                },
+                default_fg,
+                default_bg,
+                modes,
+                inline_anchor: self.inline_anchor_for_frame(),
+                webviews: self.placements_with_overscan(preceding),
+                images: snapshot.images(),
+                next_image_frame: None,
+            })
         })
     }
 }

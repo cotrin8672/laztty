@@ -10,6 +10,7 @@ apc-fuzzing = []
 [dependencies]
 anyhow = "1"
 base64 = "0.23"
+crossbeam-channel = "0.5"
 laztty-ghostty = { path = "../ghostty" }
 linkify = "0.12"
 portable-pty = "0.9"

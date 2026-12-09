@@ -1,28 +1,35 @@
-use crate::{PhysicalKey, vt};
+use crate::PhysicalKey;
+use libghostty_vt::key::{KittyKeyFlags, Mods};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct KittyKeyboardFlags(pub(crate) vt::KittyKeyFlags);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KittyKeyboardFlags(pub(crate) KittyKeyFlags);
+
+impl Default for KittyKeyboardFlags {
+    fn default() -> Self {
+        Self(KittyKeyFlags::DISABLED)
+    }
+}
 
 impl KittyKeyboardFlags {
     pub fn is_empty(self) -> bool {
-        self.0 == vt::KITTY_KEY_DISABLED
+        self.0.is_empty()
     }
 
     pub fn report_event_types(self) -> bool {
-        self.0 & vt::KITTY_KEY_REPORT_EVENTS != 0
+        self.0.contains(KittyKeyFlags::REPORT_EVENTS)
     }
 
     pub fn report_all_keys(self) -> bool {
-        self.0 & vt::KITTY_KEY_REPORT_ALL != 0
+        self.0.contains(KittyKeyFlags::REPORT_ALL)
     }
 
     pub fn disambiguate(self) -> bool {
-        self.0 & vt::KITTY_KEY_DISAMBIGUATE != 0
+        self.0.contains(KittyKeyFlags::DISAMBIGUATE)
     }
 
     pub fn report_associated_text(self) -> bool {
-        self.0 & vt::KITTY_KEY_REPORT_ASSOCIATED != 0
+        self.0.contains(KittyKeyFlags::REPORT_ASSOCIATED)
     }
 }
 
@@ -49,17 +56,23 @@ pub struct KeyModifiers {
 }
 
 impl KeyModifiers {
-    pub(crate) fn native(self) -> vt::Mods {
-        (u16::from(self.shift) * vt::MODS_SHIFT)
-            | (u16::from(self.alt) * vt::MODS_ALT)
-            | (u16::from(self.ctrl) * vt::MODS_CTRL)
-            | (u16::from(self.super_key) * vt::MODS_SUPER)
-            | (u16::from(self.caps_lock) * vt::MODS_CAPS_LOCK)
-            | (u16::from(self.num_lock) * vt::MODS_NUM_LOCK)
-            | (u16::from(self.shift && self.right_shift) * vt::MODS_SHIFT_SIDE)
-            | (u16::from(self.alt && self.right_alt) * vt::MODS_ALT_SIDE)
-            | (u16::from(self.ctrl && self.right_ctrl) * vt::MODS_CTRL_SIDE)
-            | (u16::from(self.super_key && self.right_super) * vt::MODS_SUPER_SIDE)
+    pub(crate) fn native(self) -> Mods {
+        // Side bits are only meaningful with their modifier, so never send one alone.
+        [
+            (self.shift, Mods::SHIFT),
+            (self.alt, Mods::ALT),
+            (self.ctrl, Mods::CTRL),
+            (self.super_key, Mods::SUPER),
+            (self.caps_lock, Mods::CAPS_LOCK),
+            (self.num_lock, Mods::NUM_LOCK),
+            (self.shift && self.right_shift, Mods::SHIFT_SIDE),
+            (self.alt && self.right_alt, Mods::ALT_SIDE),
+            (self.ctrl && self.right_ctrl, Mods::CTRL_SIDE),
+            (self.super_key && self.right_super, Mods::SUPER_SIDE),
+        ]
+        .into_iter()
+        .filter(|(set, _)| *set)
+        .fold(Mods::empty(), |mods, (_, bit)| mods | bit)
     }
 }
 
@@ -117,4 +130,31 @@ pub struct MousePixels {
     pub y: u32,
     pub cell_width: u32,
     pub cell_height: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn side_bits_require_their_modifier() {
+        let right_only = KeyModifiers {
+            right_shift: true,
+            right_alt: true,
+            right_ctrl: true,
+            right_super: true,
+            ..KeyModifiers::default()
+        };
+        assert_eq!(right_only.native(), Mods::empty());
+        let right_ctrl = KeyModifiers {
+            ctrl: true,
+            right_ctrl: true,
+            caps_lock: true,
+            ..KeyModifiers::default()
+        };
+        assert_eq!(
+            right_ctrl.native(),
+            Mods::CTRL | Mods::CTRL_SIDE | Mods::CAPS_LOCK
+        );
+    }
 }

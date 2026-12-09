@@ -3,7 +3,6 @@
 fn windows_media_requires_opt_in_and_windows_shm_is_unsupported() {
     use super::{NativeEvent, NativeTerminal};
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use ghostty_vt_rs_sys as vt;
     use std::{fs, path::Path};
 
     fn query(terminal: &mut NativeTerminal, medium: char, payload: &[u8]) -> String {
@@ -48,26 +47,14 @@ fn windows_media_requires_opt_in_and_windows_shm_is_unsupported() {
     );
     assert!(upload.is_file());
 
-    let temp_directory = vt::String {
-        ptr: bytes(&allowed).as_ptr(),
-        len: bytes(&allowed).len(),
-    };
-    // SAFETY: The pinned API copies bool options and the borrowed temp path.
-    unsafe {
-        for option in [
-            vt::TerminalOption::KITTY_IMAGE_MEDIUM_FILE,
-            vt::TerminalOption::KITTY_IMAGE_MEDIUM_SHARED_MEM,
-        ] {
-            assert_eq!(terminal.set(option, &true), vt::Result::SUCCESS);
-        }
-        assert_eq!(
-            terminal.set(
-                vt::TerminalOption::KITTY_IMAGE_MEDIUM_TEMP_FILE,
-                &temp_directory
-            ),
-            vt::Result::SUCCESS,
-        );
-    }
+    terminal
+        .inner
+        .set_kitty_image_from_file_allowed(true)
+        .unwrap()
+        .set_kitty_image_from_shared_mem_allowed(true)
+        .unwrap()
+        .set_kitty_image_temp_file_dir(Some(&allowed))
+        .unwrap();
     assert_eq!(query(&mut terminal, 'f', bytes(&regular)), "OK");
     assert!(regular.is_file());
     assert_eq!(

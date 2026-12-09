@@ -1,10 +1,6 @@
 use super::{Effects, NativeTerminal};
-use crate::check;
-use crate::program_status::ProgramStatusReport;
-use crate::{ProgressState, TerminalProgress};
-use anyhow::Result;
-use ghostty_vt_rs_sys as vt;
-use std::{ffi::c_void, ptr::from_mut, slice};
+use crate::{ProgramStatusReport, ProgressState, TerminalProgress};
+use libghostty_vt::{Terminal, effect, report::SizeReportSize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SemanticPrompt {
@@ -25,304 +21,122 @@ pub enum NativeEvent {
     Bell,
 }
 
-const _: vt::TerminalWritePtyFn = Some(write_pty);
-const _: vt::TerminalTitleChangedFn = Some(title_changed);
-const _: vt::TerminalPwdChangedFn = Some(pwd_changed);
-const _: vt::TerminalProgramStatusFn = Some(program_status);
-const _: vt::TerminalProgressReportFn = Some(progress);
-const _: vt::TerminalSemanticPromptFn = Some(semantic_prompt);
-const _: vt::TerminalResetFn = Some(reset);
-const _: vt::TerminalBellFn = Some(bell);
-const _: vt::TerminalSizeFn = Some(size);
-
 impl NativeTerminal {
-    pub(super) fn install_event_callbacks(&mut self) -> Result<()> {
-        for (option, callback, context) in [
-            (
-                vt::TerminalOption::WRITE_PTY,
-                write_pty as *const c_void,
-                "set PTY write callback",
-            ),
-            (
-                vt::TerminalOption::TITLE_CHANGED,
-                title_changed as *const c_void,
-                "set title callback",
-            ),
-            (
-                vt::TerminalOption::PWD_CHANGED,
-                pwd_changed as *const c_void,
-                "set directory callback",
-            ),
-            (
-                vt::TerminalOption::PROGRAM_STATUS,
-                program_status as *const c_void,
-                "set program status callback",
-            ),
-            (
-                vt::TerminalOption::PROGRESS_REPORT,
-                progress as *const c_void,
-                "set progress report callback",
-            ),
-            (
-                vt::TerminalOption::SEMANTIC_PROMPT,
-                semantic_prompt as *const c_void,
-                "set semantic prompt callback",
-            ),
-            (
-                vt::TerminalOption::RESET,
-                reset as *const c_void,
-                "set terminal reset callback",
-            ),
-            (
-                vt::TerminalOption::BELL,
-                bell as *const c_void,
-                "set bell callback",
-            ),
-            (
-                vt::TerminalOption::SIZE,
-                size as *const c_void,
-                "set size callback",
-            ),
-        ] {
-            // SAFETY: Each selector is paired with its declared C callback.
-            // The terminal owns userdata through its synchronous invocations.
-            check(
-                unsafe { vt::ghostty_terminal_set(self.raw(), option, callback) },
-                context,
-            )?;
-        }
-        Ok(())
-    }
-
     pub fn take_events(&mut self) -> Vec<NativeEvent> {
-        self.effects().events.take()
+        std::mem::take(&mut self.effects_mut().events)
     }
 
     pub fn reset_event_pending(&self) -> bool {
-        matches!(
-            self.effects().events.borrow().last(),
-            Some(NativeEvent::Reset)
-        )
+        matches!(self.effects().events.last(), Some(NativeEvent::Reset))
     }
 
     pub fn win32_input(&self) -> bool {
-        self.effects().win32_input.get()
+        self.effects().win32_input
     }
 
     pub fn set_win32_input(&mut self, enabled: bool) {
-        self.effects().win32_input.set(enabled);
+        self.effects_mut().win32_input = enabled;
     }
 }
 
-unsafe extern "C" fn write_pty(
-    _terminal: vt::Terminal,
-    userdata: *mut c_void,
-    bytes: *const u8,
-    len: usize,
-) {
-    // SAFETY: The callback receives the terminal's live Effects allocation.
-    let Some(effects) = (unsafe { userdata.cast::<Effects>().as_ref() }) else {
-        return;
-    };
-    if len == 0 || bytes.is_null() || len > isize::MAX as usize {
-        return;
-    }
-    // SAFETY: The response slice is valid for the callback. Copy it now.
-    let bytes = unsafe { slice::from_raw_parts(bytes, len) };
-    let bytes = match bytes {
-        b"\x1b[?9001;0$y" if effects.win32_input.get() => b"\x1b[?9001;1$y",
-        b"\x1b[?9001;0$y" => b"\x1b[?9001;2$y",
-        _ => bytes,
-    };
-    effects
-        .events
-        .borrow_mut()
-        .push(NativeEvent::PtyWrite(bytes.to_vec()));
-}
-
-enum TextProperty {
-    Title,
-    Directory,
-}
-
-unsafe fn text_event(terminal: vt::Terminal, userdata: *mut c_void, property: TextProperty) {
-    // SAFETY: The callback receives the terminal's live Effects allocation.
-    let Some(effects) = (unsafe { userdata.cast::<Effects>().as_ref() }) else {
-        return;
-    };
-    let mut value = vt::String::default();
-    let field = match property {
-        TextProperty::Title => vt::TerminalData::TITLE,
-        TextProperty::Directory => vt::TerminalData::PWD,
-    };
-    // SAFETY: These read-only fields write GhosttyString, and the callback
-    // documentation permits reading them synchronously from the terminal.
-    let status = unsafe { vt::ghostty_terminal_get(terminal, field, from_mut(&mut value).cast()) };
-    if status != vt::Result::SUCCESS || value.len > isize::MAX as usize {
-        return;
-    }
-    let text = if value.len == 0 {
-        &[]
-    } else if value.ptr.is_null() {
-        return;
-    } else {
-        // SAFETY: The property borrows terminal memory. Nothing below mutates
-        // Ghostty and all event fields are copied before the callback returns.
-        unsafe { slice::from_raw_parts(value.ptr, value.len) }
-    };
-    let event = match property {
-        TextProperty::Title => NativeEvent::Title(String::from_utf8_lossy(text).into_owned()),
-        TextProperty::Directory => {
-            let Ok(value) = std::str::from_utf8(text) else {
-                return;
-            };
-            NativeEvent::Directory(value.to_owned())
+impl effect::OnPtyWrite for Effects {
+    fn on_pty_write<'t>(&mut self, _: &'t Terminal<'_>, bytes: &'t [u8]) {
+        let bytes = match bytes {
+            b"\x1b[?9001;0$y" if self.win32_input => b"\x1b[?9001;1$y",
+            b"\x1b[?9001;0$y" => b"\x1b[?9001;2$y",
+            bytes => bytes,
+        };
+        if !bytes.is_empty() {
+            self.events.push(NativeEvent::PtyWrite(bytes.to_vec()));
         }
-    };
-    effects.events.borrow_mut().push(event);
-}
-
-unsafe extern "C" fn title_changed(terminal: vt::Terminal, userdata: *mut c_void) {
-    // SAFETY: Forward the live callback arguments to the title property read.
-    unsafe { text_event(terminal, userdata, TextProperty::Title) };
-}
-
-unsafe extern "C" fn pwd_changed(terminal: vt::Terminal, userdata: *mut c_void) {
-    // SAFETY: Forward the live callback arguments to the pwd property read.
-    unsafe { text_event(terminal, userdata, TextProperty::Directory) };
-}
-
-unsafe extern "C" fn program_status(
-    _terminal: vt::Terminal,
-    userdata: *mut c_void,
-    report: *const vt::TerminalProgramStatus,
-) {
-    // SAFETY: Ghostty passes the live Effects and report for this callback.
-    let (Some(effects), Some(report)) =
-        (unsafe { (userdata.cast::<Effects>().as_ref(), report.as_ref()) })
-    else {
-        return;
-    };
-    // SAFETY: Report strings are valid through the callback, and copied now.
-    if let Some(report) = unsafe { ProgramStatusReport::from_native(report) } {
-        effects
-            .events
-            .borrow_mut()
-            .push(NativeEvent::ProgramStatus(report));
     }
 }
 
-unsafe extern "C" fn bell(_terminal: vt::Terminal, userdata: *mut c_void) {
-    // SAFETY: This is the userdata allocation owned by the native terminal.
-    if let Some(effects) = unsafe { userdata.cast::<Effects>().as_ref() } {
-        effects.events.borrow_mut().push(NativeEvent::Bell);
+impl effect::OnTitleChanged for Effects {
+    fn on_title_changed(&mut self, terminal: &Terminal<'_>) {
+        if let Ok(title) = terminal.title() {
+            self.events.push(NativeEvent::Title(
+                String::from_utf8_lossy(title).into_owned(),
+            ));
+        }
     }
 }
 
-unsafe extern "C" fn progress(
-    _terminal: vt::Terminal,
-    userdata: *mut c_void,
-    report: *const vt::TerminalProgressReport,
-) {
-    // SAFETY: Ghostty passes the live Effects and report for this callback.
-    let (Some(effects), Some(report)) =
-        (unsafe { (userdata.cast::<Effects>().as_ref(), report.as_ref()) })
-    else {
-        return;
-    };
-    let state = match report.state {
-        vt::TerminalProgressState::REMOVE => None,
-        vt::TerminalProgressState::SET => Some(ProgressState::Normal),
-        vt::TerminalProgressState::ERROR => Some(ProgressState::Error),
-        vt::TerminalProgressState::INDETERMINATE => Some(ProgressState::Indeterminate),
-        vt::TerminalProgressState::PAUSE => Some(ProgressState::Paused),
-        _ => return,
-    };
-    let progress = state.map(|state| TerminalProgress {
-        state,
-        percent: u8::try_from(report.progress)
-            .ok()
-            .filter(|&percent| percent <= 100),
-    });
-    effects
-        .events
-        .borrow_mut()
-        .push(NativeEvent::Progress(progress));
-}
-
-unsafe extern "C" fn semantic_prompt(
-    _terminal: vt::Terminal,
-    userdata: *mut c_void,
-    event: *const vt::TerminalSemanticPrompt,
-) {
-    use vt::SemanticPromptKind::{
-        GHOSTTY_SEMANTIC_PROMPT_COMMAND_END, GHOSTTY_SEMANTIC_PROMPT_INPUT_START,
-        GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START, GHOSTTY_SEMANTIC_PROMPT_PROMPT_START,
-    };
-    // SAFETY: Ghostty passes these borrowed pointers for the duration of the callback.
-    let (Some(effects), Some(event)) =
-        (unsafe { (userdata.cast::<Effects>().as_ref(), event.as_ref()) })
-    else {
-        return;
-    };
-    let prompt = match event.kind {
-        GHOSTTY_SEMANTIC_PROMPT_PROMPT_START
-            if event.prompt_kind
-                == vt::SemanticPromptPromptKind::GHOSTTY_SEMANTIC_PROMPT_PROMPT_PRIMARY =>
+impl effect::OnPwdChanged for Effects {
+    fn on_pwd_changed(&mut self, terminal: &Terminal<'_>) {
+        if let Ok(bytes) = terminal.pwd()
+            && let Ok(directory) = std::str::from_utf8(bytes)
         {
-            SemanticPrompt::PrimaryPrompt
+            self.events
+                .push(NativeEvent::Directory(directory.to_owned()));
         }
-        GHOSTTY_SEMANTIC_PROMPT_INPUT_START | GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START => {
-            SemanticPrompt::CommandStart
-        }
-        GHOSTTY_SEMANTIC_PROMPT_COMMAND_END => {
-            SemanticPrompt::CommandEnd(event.has_exit_code.then_some(event.exit_code))
-        }
-        _ => return,
-    };
-    effects
-        .events
-        .borrow_mut()
-        .push(NativeEvent::SemanticPrompt(prompt));
-}
-
-unsafe extern "C" fn reset(_terminal: vt::Terminal, userdata: *mut c_void) {
-    // SAFETY: This is the userdata allocation owned by the native terminal.
-    if let Some(effects) = unsafe { userdata.cast::<Effects>().as_ref() } {
-        effects.win32_input.set(false);
-        effects.events.borrow_mut().push(NativeEvent::Reset);
     }
 }
 
-unsafe extern "C" fn size(
-    terminal: vt::Terminal,
-    userdata: *mut c_void,
-    output: *mut vt::SizeReportSize,
-) -> bool {
-    let mut size = vt::SizeReportSize::default();
-    // SAFETY: This is the userdata allocation owned by the native terminal.
-    if let Some(effects) = unsafe { userdata.cast::<Effects>().as_ref() } {
-        (size.cell_width, size.cell_height) = effects.cell_size.get();
+impl effect::OnProgramStatus for Effects {
+    fn on_program_status<'t>(&mut self, _: &'t Terminal<'_>, report: effect::ProgramStatus<'t>) {
+        if let Some(report) = ProgramStatusReport::from_native(report) {
+            self.events.push(NativeEvent::ProgramStatus(report));
+        }
     }
-    // SAFETY: COLS and ROWS write u16 into storage live through the calls.
-    let read = unsafe {
-        vt::ghostty_terminal_get(
-            terminal,
-            vt::TerminalData::COLS,
-            from_mut(&mut size.columns).cast(),
-        ) == vt::Result::SUCCESS
-            && vt::ghostty_terminal_get(
-                terminal,
-                vt::TerminalData::ROWS,
-                from_mut(&mut size.rows).cast(),
-            ) == vt::Result::SUCCESS
-    };
-    if !read || output.is_null() {
-        return false;
+}
+
+impl effect::OnProgressReport for Effects {
+    fn on_progress_report<'t>(&mut self, _: &'t Terminal<'_>, report: effect::ProgressReport<'t>) {
+        let state = match report.state() {
+            Ok(effect::ProgressState::Remove) => None,
+            Ok(effect::ProgressState::Set) => Some(ProgressState::Normal),
+            Ok(effect::ProgressState::Error) => Some(ProgressState::Error),
+            Ok(effect::ProgressState::Indeterminate) => Some(ProgressState::Indeterminate),
+            Ok(effect::ProgressState::Pause) => Some(ProgressState::Paused),
+            _ => return,
+        };
+        self.events
+            .push(NativeEvent::Progress(state.map(|state| TerminalProgress {
+                state,
+                percent: report.progress(),
+            })));
     }
-    // SAFETY: The size callback receives writable storage of the ABI type.
-    unsafe { output.write(size) };
-    true
+}
+
+impl effect::OnSemanticPrompt for Effects {
+    fn on_semantic_prompt<'t>(&mut self, _: &'t Terminal<'_>, report: effect::SemanticPrompt<'t>) {
+        use effect::SemanticPromptKind::{CommandEnd, InputStart, OutputStart, PromptStart};
+        let prompt = match report.kind() {
+            Ok(PromptStart) if matches!(report.prompt_kind(), Ok(effect::PromptKind::Primary)) => {
+                SemanticPrompt::PrimaryPrompt
+            }
+            Ok(InputStart | OutputStart) => SemanticPrompt::CommandStart,
+            Ok(CommandEnd) => SemanticPrompt::CommandEnd(report.exit_code()),
+            _ => return,
+        };
+        self.events.push(NativeEvent::SemanticPrompt(prompt));
+    }
+}
+
+impl effect::OnReset for Effects {
+    fn on_reset(&mut self, _: &Terminal<'_>) {
+        self.win32_input = false;
+        self.events.push(NativeEvent::Reset);
+    }
+}
+
+impl effect::OnBell for Effects {
+    fn on_bell(&mut self, _: &Terminal<'_>) {
+        self.events.push(NativeEvent::Bell);
+    }
+}
+
+impl effect::OnSize for Effects {
+    fn on_size(&mut self, terminal: &Terminal<'_>) -> Option<SizeReportSize> {
+        let (cell_width, cell_height) = self.cell_size;
+        Some(SizeReportSize {
+            columns: terminal.cols().ok()?,
+            rows: terminal.rows().ok()?,
+            cell_width,
+            cell_height,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -405,7 +219,7 @@ mod tests {
     #[test]
     fn pixel_size_queries_and_in_band_resize_use_physical_cell_geometry() {
         let mut terminal = NativeTerminal::new(12, 4).unwrap();
-        terminal.effects().cell_size.set((8, 16));
+        terminal.set_cell_size(8, 16);
         terminal.write(b"\x1b[14t\x1b[16t\x1b[?2048h");
         assert_eq!(
             terminal.take_events(),

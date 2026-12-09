@@ -27,6 +27,16 @@ class QualityPlanTest(unittest.TestCase):
                     ["mutation", "geometry", "coverage", "host-coverage", "miri"],
                 )
 
+    def test_native_ghostty_build_changes_run_linux_and_windows_coverage(self):
+        self.assertEqual(
+            required_jobs("all", "pull_request", [".github/actions/ghostty-vt/action.yml"]),
+            ["mutation", "geometry", "coverage", "host-coverage"],
+        )
+        self.assertEqual(
+            required_jobs("reused", "push", [".github/actions/ghostty-vt/action.yml"]),
+            ["timings"],
+        )
+
     def test_unknown_diff_runs_all_applicable_checks(self):
         self.assertEqual(
             required_jobs("all", "pull_request", None),

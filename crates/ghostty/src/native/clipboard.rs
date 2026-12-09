@@ -1,18 +1,11 @@
-use super::{Effects, NativeTerminal, check};
+use super::{Effects, NativeTerminal};
 use crate::{
     ClipboardBackend, ClipboardData, ClipboardError, ClipboardFormat,
     clipboard::{ClipboardCommand, MAX_CLIPBOARD_BYTES, password},
 };
 use anyhow::{Result, ensure};
-use ghostty_vt_rs_sys as vt;
-use std::{ffi::c_void, ptr, slice, str, sync::Arc};
-
-#[cfg(test)]
-mod tests;
-
-const _: vt::TerminalClipboardWriteFn = Some(clipboard_write);
-const _: vt::TerminalClipboardWriteFn = Some(kitty_write);
-const _: vt::TerminalClipboardReadFn = Some(kitty_read);
+use libghostty_vt::{Terminal, effect, mode::Mode, paste::Options};
+use std::{io, sync::Arc};
 
 pub(super) struct PasteSnapshot {
     password: Vec<u8>,
@@ -22,96 +15,55 @@ pub(super) struct PasteSnapshot {
 impl NativeTerminal {
     pub fn install_clipboard(&mut self, backend: Arc<dyn ClipboardBackend>) -> Result<()> {
         ensure!(
-            self.effects().clipboard_backend.set(backend).is_ok(),
+            self.effects().clipboard_backend.is_none(),
             "clipboard backend already installed"
         );
-        check(
-            self.set_clipboard_read(true),
-            "install clipboard read callback",
-        )
+        let mut effects = std::mem::take(self.effects_mut());
+        effects.clipboard_backend = Some(backend);
+        self.install_callbacks(effects, true, false)
     }
 
     pub fn begin_clipboard(&mut self, command: ClipboardCommand) {
-        let callback = match command {
-            ClipboardCommand::LegacyWrite => clipboard_write as *const c_void,
-            ClipboardCommand::Kitty(_) if self.effects().clipboard_backend.get().is_some() => {
-                kitty_write as *const c_void
-            }
-            ClipboardCommand::LegacyRead => {
-                self.set_clipboard_read(false);
-                ptr::null()
-            }
-            _ => ptr::null(),
-        };
-        self.effects().clipboard_command.replace(Some(command));
-        self.set_clipboard_write(callback);
+        let backend = self.effects().clipboard_backend.is_some();
+        let read = backend && !matches!(command, ClipboardCommand::LegacyRead);
+        let write = matches!(command, ClipboardCommand::LegacyWrite)
+            || (backend && matches!(command, ClipboardCommand::Kitty(_)));
+        let mut effects = std::mem::take(self.effects_mut());
+        effects.clipboard_command = Some(command);
+        // libghostty-rs registers each effect with its handler. Toggle the
+        // clipboard effects at the OSC boundary where host policy applies.
+        let _ = self.install_callbacks(effects, read, write);
     }
 
     pub fn end_clipboard(&mut self) -> Option<String> {
-        if matches!(
-            self.effects().clipboard_command.take(),
-            Some(ClipboardCommand::LegacyRead)
-        ) && self.effects().clipboard_backend.get().is_some()
-        {
-            self.set_clipboard_read(true);
-        }
-        self.set_clipboard_write(ptr::null());
-        self.effects().clipboard_write.take()
-    }
-
-    fn set_clipboard_write(&mut self, callback: *const c_void) {
-        // SAFETY: CLIPBOARD_WRITE takes the corresponding function pointer or NULL.
-        unsafe {
-            vt::ghostty_terminal_set(self.raw(), vt::TerminalOption::CLIPBOARD_WRITE, callback)
-        };
-    }
-
-    fn set_clipboard_read(&mut self, enabled: bool) -> vt::Result::Type {
-        let callback = if enabled {
-            kitty_read as *const c_void
-        } else {
-            ptr::null()
-        };
-        // SAFETY: CLIPBOARD_READ takes the corresponding function pointer or NULL.
-        unsafe {
-            vt::ghostty_terminal_set(self.raw(), vt::TerminalOption::CLIPBOARD_READ, callback)
-        }
+        let mut effects = std::mem::take(self.effects_mut());
+        let text = effects.clipboard_write.take();
+        effects.clipboard_command = None;
+        let read = effects.clipboard_backend.is_some();
+        let _ = self.install_callbacks(effects, read, false);
+        text
     }
 
     pub fn clipboard_paste_events(&self) -> bool {
-        self.effects().clipboard_backend.get().is_some() && self.mode(5522)
+        self.effects().clipboard_backend.is_some()
+            && self.inner.mode(Mode::PASTE_EVENTS).unwrap_or(false)
     }
 
     pub fn announce_clipboard(&mut self, contents: &[ClipboardData]) -> Result<()> {
         let mimes: Vec<_> = contents
             .iter()
-            .map(|item| native_string(item.mime.as_bytes()))
+            .map(|item| effect::ClipboardMime::new(item.mime.as_bytes()))
             .collect();
-        let request = vt::Paste {
-            size: size_of::<vt::Paste>(),
-            location: vt::ClipboardLocation::STANDARD,
-            source: vt::PasteSource::CLIPBOARD,
-            mimes: mimes.as_ptr(),
-            mimes_len: mimes.len(),
-            reader: vt::MimeReader {
-                read: Some(no_text_reader),
-                userdata: ptr::null_mut(),
-            },
-            allow_unsafe: false,
-        };
-        // SAFETY: The MIME strings and their array are borrowed for this call.
-        // The caller checked mode 5522 under the pane lock. A paste event
-        // enumerates its types without calling the reader.
-        check(
-            unsafe { vt::ghostty_terminal_paste(self.raw(), &request, ptr::null_mut()) },
-            "announce clipboard formats",
-        )
+        self.inner.paste(Options::new(), &mimes, |_, _| {
+            Err(io::Error::other(
+                "clipboard format announcement has no text reader",
+            ))
+        })?;
+        Ok(())
     }
 
     pub fn remember_paste(&mut self, reply: &[u8], contents: Vec<ClipboardData>) {
-        // Match the password Ghostty actually granted to the snapshot from
-        // this paste. Older passwords must never see a newer clipboard.
-        let snapshot = reply
+        self.effects_mut().paste = reply
             .strip_prefix(b"\x1b]5522;")
             .and_then(|reply| reply.split(|&byte| byte == 0x1b).next())
             .and_then(password)
@@ -119,242 +71,170 @@ impl NativeTerminal {
                 password: password.to_vec(),
                 contents,
             });
-        self.effects().paste.replace(snapshot);
     }
 }
 
-unsafe extern "C" fn no_text_reader(_: *mut c_void, _: vt::String, _: vt::Writer) -> bool {
-    false
-}
-
-fn native_string(bytes: &[u8]) -> vt::String {
-    vt::String {
-        ptr: bytes.as_ptr(),
-        len: bytes.len(),
+impl effect::OnClipboardWrite for Effects {
+    fn on_clipboard_write<'t>(
+        &mut self,
+        _: &'t Terminal<'_>,
+        write: effect::ClipboardWrite<'t>,
+    ) -> effect::Replied {
+        use effect::ClipboardWriteError as Error;
+        let result = if write.location() != effect::ClipboardLocation::Standard {
+            Err(Error::Unsupported)
+        } else {
+            match self.clipboard_command {
+                Some(ClipboardCommand::LegacyWrite) => self.legacy_write(&write),
+                Some(ClipboardCommand::Kitty(_)) => self.kitty_write(&write),
+                _ => Err(Error::Unsupported),
+            }
+        };
+        // A reply can call the PTY write effect. All handler accesses above
+        // are finished, and the reply and its buffers live on this stack.
+        write.reply(result).finish()
     }
 }
 
-/// # Safety
-/// The C request must keep the array and its contents live for the borrow.
-unsafe fn borrowed_array<'a, T>(ptr: *const T, len: usize) -> Option<&'a [T]> {
-    if len == 0 {
-        Some(&[])
-    } else if ptr.is_null() || len > isize::MAX as usize / size_of::<T>() {
-        None
-    } else {
-        Some(unsafe { slice::from_raw_parts(ptr, len) })
-    }
-}
-
-unsafe extern "C" fn kitty_write(
-    _: vt::Terminal,
-    userdata: *mut c_void,
-    request: *const vt::ClipboardWrite,
-) {
-    // SAFETY: These pointers are owned by the live terminal for this callback.
-    let (Some(effects), Some(write)) = (unsafe { userdata.cast::<Effects>().as_ref() }, unsafe {
-        request.as_ref()
-    }) else {
-        return;
-    };
-    let Some(reply) = write.reply else { return };
-    let status = if write.location == vt::ClipboardLocation::STANDARD
-        && let Some(backend) = effects.clipboard_backend.get()
-    {
-        // SAFETY: The C write and every referenced representation remain live
-        // until we return, including while the backend borrows the bytes.
-        let result = unsafe { write_representations(backend.as_ref(), write) };
-        match result {
-            Ok(()) => vt::ClipboardWriteResult::SUCCESS,
-            Err(ClipboardError::Unsupported) => vt::ClipboardWriteResult::UNSUPPORTED,
-            Err(ClipboardError::Busy) => vt::ClipboardWriteResult::BUSY,
-            Err(ClipboardError::InvalidData) => vt::ClipboardWriteResult::INVALID_DATA,
-            Err(ClipboardError::Io) => vt::ClipboardWriteResult::IO_ERROR,
-        }
-    } else {
-        vt::ClipboardWriteResult::UNSUPPORTED
-    };
-    // SAFETY: Ghostty borrows this sized reply only synchronously.
-    unsafe {
-        reply(
-            request,
-            &vt::ClipboardWriteReply {
-                size: size_of::<vt::ClipboardWriteReply>(),
-                result: status,
-                remember: false,
-            },
-        )
-    };
-}
-
-unsafe fn write_representations(
-    backend: &dyn ClipboardBackend,
-    write: &vt::ClipboardWrite,
-) -> Result<(), ClipboardError> {
-    let mut contents = Vec::new();
-    for item in unsafe { borrowed_array(write.contents, write.contents_len) }
-        .ok_or(ClipboardError::InvalidData)?
-    {
-        let mime = unsafe { borrowed_array(item.mime.ptr, item.mime.len) }
-            .ok_or(ClipboardError::InvalidData)?;
-        let bytes = unsafe { borrowed_array(item.data.ptr, item.data.len) }
-            .ok_or(ClipboardError::InvalidData)?;
-        let mime = str::from_utf8(mime).map_err(|_| ClipboardError::InvalidData)?;
-        contents.push(ClipboardFormat { mime, bytes });
-    }
-    backend.write(&contents)
-}
-
-unsafe extern "C" fn kitty_read(
-    _: vt::Terminal,
-    userdata: *mut c_void,
-    request: *const vt::ClipboardRead,
-) {
-    // SAFETY: Both pointers and the referenced MIME list are live in this callback.
-    let (Some(effects), Some(read)) = (unsafe { userdata.cast::<Effects>().as_ref() }, unsafe {
-        request.as_ref()
-    }) else {
-        return;
-    };
-    let Some(reply) = read.reply else { return };
-    let command = effects.clipboard_command.borrow();
-    let Some(ClipboardCommand::Kitty(password)) = command.as_ref() else {
-        return;
-    };
-    let Some(backend) = effects.clipboard_backend.get() else {
-        return;
-    };
-    let mut contents = Vec::new();
-    let mut available = Vec::new();
-    let mut snapshot = effects.paste.borrow_mut();
-    let mut status = vt::ClipboardReadResult::DENIED;
-    if read.location != vt::ClipboardLocation::STANDARD {
-        status = vt::ClipboardReadResult::UNSUPPORTED;
-    } else if read.list && read.mimes_len == 0 {
-        available.extend(
+impl Effects {
+    fn legacy_write(
+        &mut self,
+        write: &effect::ClipboardWrite<'_>,
+    ) -> Result<(), effect::ClipboardWriteError> {
+        use effect::ClipboardWriteError as Error;
+        let mut items = write.contents();
+        let text = match items.len() {
+            0 => "",
+            1 => {
+                let item = items.next().ok_or(Error::InvalidData)?;
+                if !(1..=MAX_CLIPBOARD_BYTES).contains(&item.data.len()) {
+                    return Err(Error::InvalidData);
+                }
+                let text = std::str::from_utf8(item.data).map_err(|_| Error::InvalidData)?;
+                if text.contains('\0') {
+                    return Err(Error::InvalidData);
+                }
+                text
+            }
+            _ => return Err(Error::InvalidData),
+        };
+        if let Some(backend) = &self.clipboard_backend {
+            let content = ClipboardFormat {
+                mime: "text/plain",
+                bytes: text.as_bytes(),
+            };
             backend
+                .write(if text.is_empty() {
+                    &[]
+                } else {
+                    std::slice::from_ref(&content)
+                })
+                .map_err(write_error)?;
+        } else {
+            self.clipboard_write = Some(text.to_owned());
+        }
+        Ok(())
+    }
+
+    fn kitty_write(
+        &self,
+        write: &effect::ClipboardWrite<'_>,
+    ) -> Result<(), effect::ClipboardWriteError> {
+        use effect::ClipboardWriteError as Error;
+        let backend = self.clipboard_backend.as_ref().ok_or(Error::Unsupported)?;
+        let contents = write
+            .contents()
+            .map(|item| {
+                let mime = std::str::from_utf8(item.mime).map_err(|_| Error::InvalidData)?;
+                Ok(ClipboardFormat {
+                    mime,
+                    bytes: item.data,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        backend.write(&contents).map_err(write_error)
+    }
+}
+
+fn write_error(error: ClipboardError) -> effect::ClipboardWriteError {
+    use effect::ClipboardWriteError as Error;
+    match error {
+        ClipboardError::Unsupported => Error::Unsupported,
+        ClipboardError::Busy => Error::Busy,
+        ClipboardError::InvalidData => Error::InvalidData,
+        ClipboardError::Io => Error::IoError,
+    }
+}
+
+impl effect::OnClipboardRead for Effects {
+    fn on_clipboard_read<'t>(
+        &mut self,
+        _: &'t Terminal<'_>,
+        read: effect::ClipboardRead<'t>,
+    ) -> effect::Replied {
+        use effect::ClipboardReadError as Error;
+        let Some(ClipboardCommand::Kitty(password)) = self.clipboard_command.as_ref() else {
+            return read.reply(Err(Error::Denied)).finish();
+        };
+        let Some(backend) = &self.clipboard_backend else {
+            return read.reply(Err(Error::Unsupported)).finish();
+        };
+        if read.location() != effect::ClipboardLocation::Standard {
+            return read.reply(Err(Error::Unsupported)).finish();
+        }
+        let requested = read.mimes();
+        if read.list() && requested.len() == 0 {
+            let available: Vec<_> = backend
                 .formats()
                 .into_iter()
-                .map(|mime| native_string(mime.as_bytes())),
-        );
-        status = vt::ClipboardReadResult::SUCCESS;
-    } else if read.granted
-        && let Some(paste) = snapshot.as_ref()
-        && password.as_deref() == Some(paste.password.as_slice())
-        && let Some(requested) = unsafe { borrowed_array(read.mimes, read.mimes_len) }
-    {
-        if read.list {
-            available.extend(
-                paste
-                    .contents
-                    .iter()
-                    .map(|item| native_string(item.mime.as_bytes())),
-            );
+                .map(|mime| effect::ClipboardMime::new(mime.as_bytes()))
+                .collect();
+            return read
+                .reply(Ok(&[]))
+                .with_available_mimes(&available)
+                .finish();
         }
-        for mime in requested {
-            let Some(mime) = (unsafe { borrowed_array(mime.ptr, mime.len) }) else {
-                continue;
-            };
-            if let Some(item) = paste
+        if !read.granted()
+            || !self
+                .paste
+                .as_ref()
+                .is_some_and(|paste| password.as_deref() == Some(paste.password.as_slice()))
+        {
+            return read.reply(Err(Error::Denied)).finish();
+        }
+
+        let snapshot;
+        let paste = if requested.len() != 0 {
+            // Reading a granted snapshot consumes it before a reply can reenter
+            // the PTY callback. The owned copy lives until the reply returns.
+            snapshot = self.paste.take();
+            snapshot.as_ref()
+        } else {
+            self.paste.as_ref()
+        };
+        let Some(paste) = paste else {
+            return read.reply(Err(Error::Denied)).finish();
+        };
+        let available: Vec<_> = if read.list() {
+            paste
                 .contents
                 .iter()
-                .find(|item| item.mime.as_bytes() == mime)
-            {
-                contents.push(vt::ClipboardContent {
-                    mime: native_string(item.mime.as_bytes()),
-                    data: native_string(&item.bytes),
-                });
-            }
-        }
-        status = vt::ClipboardReadResult::SUCCESS;
-    }
-    // SAFETY: The arrays and snapshot remain borrowed until this reply returns.
-    unsafe {
-        reply(
-            request,
-            &vt::ClipboardReadReply {
-                size: size_of::<vt::ClipboardReadReply>(),
-                result: status,
-                contents: contents.as_ptr(),
-                contents_len: contents.len(),
-                available: available.as_ptr(),
-                available_len: available.len(),
-                remember: false,
-            },
-        )
-    };
-    if status == vt::ClipboardReadResult::SUCCESS && read.mimes_len != 0 {
-        snapshot.take();
-    }
-}
-
-unsafe extern "C" fn clipboard_write(
-    _terminal: vt::Terminal,
-    userdata: *mut c_void,
-    request: *const vt::ClipboardWrite,
-) {
-    // SAFETY: Ghostty borrows the request for this call and userdata points to
-    // the terminal's live Effects. Neither reference leaves the callback.
-    let (Some(effects), Some(write)) = (unsafe { userdata.cast::<Effects>().as_ref() }, unsafe {
-        request.as_ref()
-    }) else {
-        return;
-    };
-    if write.location != vt::ClipboardLocation::STANDARD {
-        return;
-    }
-
-    let text = match write.contents_len {
-        0 => String::new(),
-        1 => {
-            // SAFETY: A single representation and its bytes are borrowed
-            // through the callback, which copies them before it returns.
-            let Some(content) = (unsafe { write.contents.as_ref() }) else {
-                return;
-            };
-            let data = content.data;
-            if data.ptr.is_null() || !(1..=MAX_CLIPBOARD_BYTES).contains(&data.len) {
-                return;
-            }
-            let bytes = unsafe { slice::from_raw_parts(data.ptr, data.len) };
-            let Ok(text) = str::from_utf8(bytes) else {
-                return;
-            };
-            if text.contains('\0') {
-                return;
-            }
-            text.to_owned()
-        }
-        _ => return,
-    };
-    if let Some(backend) = effects.clipboard_backend.get() {
-        let content = ClipboardFormat {
-            mime: "text/plain",
-            bytes: text.as_bytes(),
-        };
-        let contents = if text.is_empty() {
-            &[][..]
+                .map(|item| effect::ClipboardMime::new(item.mime.as_bytes()))
+                .collect()
         } else {
-            std::slice::from_ref(&content)
+            Vec::new()
         };
-        if backend.write(contents).is_err() {
-            return;
-        }
-    } else {
-        effects.clipboard_write.set(Some(text));
-    }
-    if let Some(reply) = write.reply {
-        // SAFETY: Both structs are live and the reply is synchronous. This
-        // callback is only enabled for OSC 52, which discards the status.
-        unsafe {
-            reply(
-                request,
-                &vt::ClipboardWriteReply {
-                    size: size_of::<vt::ClipboardWriteReply>(),
-                    result: vt::ClipboardWriteResult::SUCCESS,
-                    remember: false,
-                },
-            )
-        };
+        let contents: Vec<_> = requested
+            .filter_map(|mime| {
+                let item = paste
+                    .contents
+                    .iter()
+                    .find(|item| item.mime.as_bytes() == mime)?;
+                Some(effect::ClipboardReplyContent::new(mime, &item.bytes))
+            })
+            .collect();
+        read.reply(Ok(&contents))
+            .with_available_mimes(&available)
+            .finish()
     }
 }

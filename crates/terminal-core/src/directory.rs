@@ -40,17 +40,17 @@ impl Directory {
 impl super::TerminalSession {
     /// Text for a pane label, including remote directories reported by OSC 7.
     pub fn display_directory(&self) -> Option<std::sync::Arc<str>> {
-        self.shared.screen.lock().unwrap().directory.display.clone()
+        self.latest_display().frame.directory.clone()
     }
 
     pub fn working_directory(&self) -> Option<PathBuf> {
-        let raw = {
-            let screen = self.shared.screen.lock().unwrap();
+        let raw = self.worker.query(|screen| {
             if screen.directory.source == Source::Remote {
-                return None;
+                None
+            } else {
+                screen.directory.display.clone()
             }
-            screen.directory.display.clone()?
-        };
+        })?;
         let path = if raw.as_ref() == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
             std::env::home_dir()?.join(raw.get(2..).unwrap_or(""))
         } else {

@@ -1,4 +1,4 @@
-use crate::vt;
+use libghostty_vt::color::Rgb as NativeRgb;
 use serde::{Deserialize, Serialize};
 use std::{ops::Mul, sync::Arc};
 
@@ -10,12 +10,12 @@ pub struct Rgb {
 }
 
 impl Rgb {
-    pub(crate) fn native(self) -> vt::ColorRgb {
+    pub(crate) fn native(self) -> NativeRgb {
         let Self { r, g, b } = self;
-        vt::ColorRgb { r, g, b }
+        NativeRgb { r, g, b }
     }
 
-    pub(crate) fn from_native(vt::ColorRgb { r, g, b }: vt::ColorRgb) -> Self {
+    pub(crate) fn from_native(NativeRgb { r, g, b }: NativeRgb) -> Self {
         Self { r, g, b }
     }
 }

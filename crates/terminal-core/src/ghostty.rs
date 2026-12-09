@@ -59,12 +59,6 @@ pub(crate) struct Terminal {
     native: NativeTerminal,
 }
 
-// SAFETY: The terminal and its dependent native resources move as one owner.
-// The pane's Screen mutex serializes all access, including callbacks on the
-// calling thread. Neither the handle nor tracked references cross threads on
-// their own, and the callback allocation stays at a stable address.
-unsafe impl Send for Terminal {}
-
 struct Anchor {
     id: InlineTicket,
     pin: Pin,
@@ -493,6 +487,7 @@ impl Terminal {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn placements(&self) -> Vec<WebviewPlacement> {
         self.placements_with_overscan(false)
     }
@@ -604,7 +599,7 @@ impl Terminal {
                 if let Some(point) = anchor.pin.point(GridSpace::Active) {
                     let column = anchor.column.min(size.cols - 1);
                     if column != point.x {
-                        anchor.pin.move_active(&self.native, column, point.y);
+                        anchor.pin.move_active(&mut self.native, column, point.y);
                     }
                     anchor.last_row = point.y;
                 }

@@ -1,9 +1,7 @@
 #![forbid(unsafe_code)]
 
 use super::Terminal;
-use laztty_ghostty::{
-    CellWidth, GraphemeRead, Overscan, PackedCell, RenderCell, RenderRow, RenderSnapshot,
-};
+use laztty_ghostty::{CellWidth, Overscan, PackedCell, RenderCell, RenderRow, RenderSnapshot};
 
 /// Owned cells and row metadata from one revision of the active Ghostty
 /// screen, available for search and for vi motions that cross many cells.
@@ -178,9 +176,11 @@ impl Terminal {
         // This render state is also used for the viewport. Reusing it keeps
         // Ghostty's consumed dirty rows in one place. Restoring zero overscan
         // forces the next viewport update to rebuild its visible rows.
-        let mut snapshot = self.render_snapshot(Some(overscan))?;
         let (cols, rows) = self.grid_size();
-        capture_text_history(&mut snapshot, cols, rows, scrollback as u32)
+        let padding = self.native.plain_padding_word();
+        self.with_render_snapshot(Some(overscan), |snapshot| {
+            capture_text_history(snapshot, cols, rows, scrollback as u32, padding)
+        })
     }
 }
 
@@ -189,6 +189,7 @@ fn capture_text_history(
     cols: u16,
     rows: u16,
     scrollback: u32,
+    padding: Option<PackedCell>,
 ) -> Option<TextHistory> {
     let row_count = rows as usize + scrollback as usize;
     let mut history = TextHistory {
@@ -199,12 +200,12 @@ fn capture_text_history(
         lines: Vec::with_capacity(row_count),
     };
     let mut iterator = snapshot.rows()?;
-    let mut cluster_buffer = Vec::new();
-    let padding = PackedCell::plain_padding_word();
+    let mut cluster_buffer = String::new();
     while let Some(mut row) = iterator.next_row() {
         let raw = row.raw()?;
-        let cells = row.raw_cells(cols)?;
-        history.cells.extend_from_slice(cells);
+        let start = history.cells.len();
+        history.cells.extend(row.raw_cells(cols)?);
+        let cells = &history.cells[start..];
         let (styled, graphemes, wrap) = (raw.styled()?, raw.grapheme()?, raw.wrap()?);
         let nondefault_cols = padding.map_or(cells.len(), |padding| {
             cells
@@ -237,24 +238,27 @@ fn read_special_cells(
     cells: &[PackedCell],
     styled: bool,
     graphemes: bool,
-    buffer: &mut Vec<u8>,
+    buffer: &mut String,
 ) -> Option<Vec<SpecialCell>> {
     let mut iterator = row.cells()?;
     let mut special = Vec::new();
     // Style IDs are local to the native page. Reuse a decision only within this row.
-    let mut last_style = (0, false);
+    let mut last_style = None;
     for (col, &raw) in cells.iter().enumerate() {
-        let style = if styled { raw.style_id() } else { 0 };
+        let style = styled.then(|| raw.style_id()).flatten();
         let cluster = graphemes && raw.has_cluster();
-        let hidden = if style == 0 {
-            false
-        } else if style == last_style.0 {
-            last_style.1
+        let hidden = if let Some(id) = style {
+            if let Some((previous, hidden)) = last_style
+                && previous == id
+            {
+                hidden
+            } else {
+                let hidden = iterator.select(col as u16)?.style()?.invisible();
+                last_style = Some((id, hidden));
+                hidden
+            }
         } else {
-            let native = iterator.select(col as u16)?.style()?;
-            let hidden = native.invisible();
-            last_style = (style, hidden);
-            hidden
+            false
         };
         let cluster = if cluster && !hidden {
             Some(history_cluster(&iterator.select(col as u16)?, buffer)?)
@@ -272,14 +276,7 @@ fn read_special_cells(
     Some(special)
 }
 
-fn history_cluster(cell: &RenderCell<'_>, buffer: &mut Vec<u8>) -> Option<Box<str>> {
-    let mut read = cell.graphemes(buffer);
-    if let GraphemeRead::NeedsSpace(len) = read {
-        buffer.resize(len, 0);
-        read = cell.graphemes(buffer);
-    }
-    let GraphemeRead::Written(len) = read else {
-        return None;
-    };
-    std::str::from_utf8(&buffer[..len]).ok().map(Box::from)
+fn history_cluster(cell: &RenderCell<'_>, buffer: &mut String) -> Option<Box<str>> {
+    cell.graphemes(buffer)?;
+    Some(Box::from(buffer.as_str()))
 }

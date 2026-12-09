@@ -79,7 +79,8 @@ jobs:
              { git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base"; } &&
              git diff --quiet "$base" "$GITHUB_SHA" -- \
                crates/ghostty crates/terminal-core Cargo.toml Cargo.lock .cargo rust-toolchain rust-toolchain.toml \
-               .github/actions/windows-build .github/actions/windows-cargo-build-cache .github/actions/windows-cargo-sources \
+               .github/actions/ghostty-vt .github/actions/windows-build .github/actions/windows-cargo-build-cache \
+               .github/actions/windows-cargo-sources \
                .github/workflows/runtime-quality.yml .github/workflows/windows.yml \
                tools/build_windows.py; then
             changed=false

@@ -1,163 +1,122 @@
 mod clipboard;
 mod events;
-mod graphics_png;
 mod input;
 mod snapshot;
 
 #[cfg(test)]
 mod graphics_conformance;
 
-use crate::{
-    ClipboardBackend, CursorShape, Rgb, SYNCHRONIZED_OUTPUT_MODE, Scroll, check,
-    clipboard::ClipboardCommand, render_state::RenderState,
+use crate::{CursorShape, Rgb, Scroll, render_state::RenderState};
+use anyhow::{Result, ensure};
+use libghostty_vt::{
+    Error, Terminal,
+    color::Palette,
+    effect::{OnRenderHold, OnUnknownSequence, UnknownSequence},
+    mode::{Kind, Mode},
+    sys::{PNG_DECODER, RustPngDecoder},
+    terminal::{Boundary, CursorStyle, ScrollViewport, StringEnd, StringIntroducer, WriteStop},
 };
-use anyhow::{Context, Result, ensure};
-use ghostty_vt_rs_sys as vt;
-use std::{
-    cell::{Cell, OnceCell, RefCell},
-    ffi::c_void,
-    ptr::{NonNull, from_ref, null, null_mut},
-    slice,
-    sync::Arc,
-};
+use std::sync::{Arc, OnceLock};
 
 pub use events::{NativeEvent, SemanticPrompt};
 
 pub const HISTORY_LINES: usize = 10_000;
-const HISTORY_BYTES: usize = usize::MAX;
 const KITTY_IMAGE_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Default)]
 struct Effects {
-    apc: Cell<Option<Vec<u8>>>,
-    osc: Cell<Option<Vec<u8>>>,
-    capture_limit: Cell<usize>,
-    capture_boundaries: Cell<u32>,
-    render_held: Cell<bool>,
-    win32_input: Cell<bool>,
-    events: RefCell<Vec<NativeEvent>>,
-    clipboard_write: Cell<Option<String>>,
-    clipboard_backend: OnceCell<Arc<dyn ClipboardBackend>>,
-    clipboard_command: RefCell<Option<ClipboardCommand>>,
-    paste: RefCell<Option<clipboard::PasteSnapshot>>,
-    cell_size: Cell<(u32, u32)>,
+    apc: Option<Vec<u8>>,
+    osc: Option<Vec<u8>>,
+    capture_limit: usize,
+    capture_boundaries: Option<Boundary>,
+    render_held: bool,
+    win32_input: bool,
+    events: Vec<NativeEvent>,
+    clipboard_write: Option<String>,
+    clipboard_backend: Option<Arc<dyn crate::ClipboardBackend>>,
+    clipboard_command: Option<crate::ClipboardCommand>,
+    paste: Option<clipboard::PasteSnapshot>,
+    cell_size: (u32, u32),
 }
 
-/// Owned terminal handle and its synchronous callback storage.
+/// A thread-affine terminal and the resources used to render and encode input.
 pub struct NativeTerminal {
-    // Release the render iterators and encoders before the native terminal.
     pub(crate) render: RenderState,
     encoders: input::Encoders,
     applied_cell_size: (u32, u32),
-    owner: TerminalOwner,
-}
-
-struct TerminalOwner {
-    handle: NonNull<vt::TerminalImpl>,
-    effects: NonNull<Effects>,
-}
-
-impl Drop for TerminalOwner {
-    fn drop(&mut self) {
-        // SAFETY: The handle has one owner. Callback storage remains live
-        // until the terminal can no longer invoke the callbacks.
-        unsafe {
-            vt::ghostty_terminal_free(self.handle.as_ptr());
-            drop(Box::from_raw(self.effects.as_ptr()));
-        }
-    }
+    pub(crate) plain_cell: Option<crate::PackedCell>,
+    pub(crate) inner: Terminal<'static>,
 }
 
 impl NativeTerminal {
     pub fn new(cols: u16, rows: u16) -> Result<Self> {
         check_dimensions(cols, rows)?;
-        graphics_png::install()?;
-        let render = RenderState::new()?;
-        let mut handle = null_mut();
-        // SAFETY: Pass a live out pointer and use Ghostty's default allocator.
-        check(
-            unsafe { vt::ghostty_terminal_new(null(), &mut handle, cols, rows) },
-            "create terminal",
-        )?;
-        let handle = NonNull::new(handle).context("libghostty-vt returned no terminal handle")?;
+        static PNG: RustPngDecoder = RustPngDecoder::new();
+        static INSTALLED: OnceLock<Result<(), Error>> = OnceLock::new();
+        (*INSTALLED.get_or_init(|| PNG_DECODER.install(&PNG)))?;
         let mut terminal = Self {
-            render,
-            owner: TerminalOwner {
-                handle,
-                effects: NonNull::from(Box::leak(Box::new(Effects::default()))),
-            },
+            plain_cell: None,
+            render: RenderState::new()?,
             encoders: input::Encoders::default(),
             applied_cell_size: (0, 0),
+            inner: Terminal::new(cols, rows)?,
         };
-        terminal.install_callbacks()?;
-        terminal.configure();
+        terminal.plain_cell = terminal
+            .grid_ref(crate::GridSpace::Active, 0, 0)
+            .and_then(|grid| grid.packed_cell());
+        terminal.install_callbacks(Effects::default(), false, false)?;
+        terminal
+            .inner
+            .set_kitty_image_storage_limit(Some(KITTY_IMAGE_LIMIT_BYTES))?;
+        terminal.inner.set_scrollback_max_bytes(Some(usize::MAX))?;
+        terminal
+            .inner
+            .set_scrollback_max_lines(Some(HISTORY_LINES))?;
+        // Keep grapheme clustering and the Alt+key ESC prefix after a reset.
+        for id in [2027, 1036] {
+            let mode = Mode::new(id, Kind::Dec);
+            terminal
+                .inner
+                .set_default_mode(mode, true)?
+                .set_mode(mode, true)?;
+        }
         Ok(terminal)
     }
 
-    pub(crate) fn raw(&self) -> vt::Terminal {
-        self.owner.handle.as_ptr()
-    }
-
     fn effects(&self) -> &Effects {
-        // SAFETY: TerminalOwner frees the allocation after the native handle.
-        unsafe { self.owner.effects.as_ref() }
+        self.inner
+            .effect_handler()
+            .expect("laztty terminal effects")
     }
 
-    fn install_callbacks(&mut self) -> Result<()> {
-        // SAFETY: This handle owns its callback state. Ghostty borrows the
-        // userdata and executes the callbacks synchronously on the caller's thread.
-        unsafe {
-            check(
-                vt::ghostty_terminal_set(
-                    self.raw(),
-                    vt::TerminalOption::USERDATA,
-                    self.owner.effects.as_ptr().cast(),
-                ),
-                "set terminal callback state",
-            )?;
-            check(
-                vt::ghostty_terminal_set(
-                    self.raw(),
-                    vt::TerminalOption::UNKNOWN_SEQUENCE,
-                    unknown_sequence as *const c_void,
-                ),
-                "set APC callback",
-            )?;
-            check(
-                vt::ghostty_terminal_set(
-                    self.raw(),
-                    vt::TerminalOption::RENDER_HOLD,
-                    render_hold as *const c_void,
-                ),
-                "set synchronized output callback",
-            )?;
+    fn effects_mut(&mut self) -> &mut Effects {
+        self.inner
+            .effect_handler_mut()
+            .expect("laztty terminal effects")
+    }
+
+    fn install_callbacks(&mut self, state: Effects, read: bool, write: bool) -> Result<()> {
+        let mut effects = self
+            .inner
+            .register_effects(state)?
+            .with_on_unknown_sequence()?
+            .with_on_render_hold()?
+            .with_on_pty_write()?
+            .with_on_title_changed()?
+            .with_on_pwd_changed()?
+            .with_on_program_status()?
+            .with_on_progress_report()?
+            .with_on_semantic_prompt()?
+            .with_on_reset()?
+            .with_on_bell()?
+            .with_on_size()?;
+        if read {
+            effects = effects.with_on_clipboard_read()?;
         }
-        self.install_event_callbacks()
-    }
-
-    // SAFETY: T must be the documented C input type for this option. This
-    // helper is private to the typed setters below, which pass copied values.
-    unsafe fn set<T>(&mut self, option: vt::TerminalOption::Type, value: &T) -> vt::Result::Type {
-        unsafe { vt::ghostty_terminal_set(self.raw(), option, from_ref(value).cast()) }
-    }
-
-    fn configure(&mut self) {
-        // SAFETY: Pass uint64_t for image storage, size_t for history, and
-        // TerminalModeConfig for DEC modes.
-        unsafe {
-            self.set(
-                vt::TerminalOption::KITTY_IMAGE_STORAGE_LIMIT,
-                &KITTY_IMAGE_LIMIT_BYTES,
-            );
-            self.set(vt::TerminalOption::SCROLLBACK_MAX_BYTES, &HISTORY_BYTES);
-            self.set(vt::TerminalOption::SCROLLBACK_MAX_LINES, &HISTORY_LINES);
-            // Keep grapheme clustering and the existing Alt+key ESC prefix.
-            for mode in [2027, 1036] {
-                let mode = vt::TerminalModeConfig { mode, value: true };
-                self.set(vt::TerminalOption::MODE_DEFAULT, &mode);
-                self.set(vt::TerminalOption::MODE, &mode);
-            }
+        if write {
+            effects.with_on_clipboard_write()?;
         }
+        Ok(())
     }
 
     pub fn set_colors(
@@ -167,113 +126,71 @@ impl NativeTerminal {
         background: Rgb,
         cursor: Option<Rgb>,
     ) {
-        let palette = palette.map(Rgb::native);
-        let foreground = foreground.native();
-        let background = background.native();
-        let cursor = cursor.map(Rgb::native);
-        // SAFETY: Palette takes 256 ColorRgb values. The other options take
-        // one value, and null restores the cursor's default color.
-        unsafe {
-            self.set(vt::TerminalOption::COLOR_PALETTE, &palette);
-            self.set(vt::TerminalOption::COLOR_FOREGROUND, &foreground);
-            self.set(vt::TerminalOption::COLOR_BACKGROUND, &background);
-            let cursor = cursor
-                .as_ref()
-                .map_or(null(), |value| from_ref(value).cast());
-            vt::ghostty_terminal_set(self.raw(), vt::TerminalOption::COLOR_CURSOR, cursor);
-        }
+        let _ = self
+            .inner
+            .set_default_color_palette(Some(Palette(palette.map(Rgb::native))));
+        let _ = self.inner.set_default_fg_color(Some(foreground.native()));
+        let _ = self.inner.set_default_bg_color(Some(background.native()));
+        let _ = self.inner.set_default_cursor_color(cursor.map(Rgb::native));
     }
 
     pub fn set_default_cursor(&mut self, shape: CursorShape, blinking: bool) {
         let shape = match shape {
-            CursorShape::Block => vt::CursorStyle::BLOCK,
-            CursorShape::Beam => vt::CursorStyle::BAR,
-            CursorShape::Underline => vt::CursorStyle::UNDERLINE,
+            CursorShape::Block => CursorStyle::Block,
+            CursorShape::Beam => CursorStyle::Bar,
+            CursorShape::Underline => CursorStyle::Underline,
         };
-        // SAFETY: The options copy a CursorStyle and a bool, respectively.
-        unsafe {
-            self.set(vt::TerminalOption::DEFAULT_CURSOR_STYLE, &shape);
-            self.set(vt::TerminalOption::DEFAULT_CURSOR_BLINK, &blinking);
-        }
+        let _ = self.inner.set_default_cursor_style(Some(shape));
+        let _ = self.inner.set_default_cursor_blink(Some(blinking));
     }
 
     pub fn set_apc_limit(&mut self, bytes: usize) -> bool {
-        // SAFETY: The option copies a size_t.
-        if unsafe { self.set(vt::TerminalOption::UNKNOWN_MAX_BYTES, &bytes) } != vt::Result::SUCCESS
-        {
+        if self.inner.set_unknown_max_bytes(bytes).is_err() {
             return false;
         }
-        self.effects().capture_limit.set(bytes);
+        self.effects_mut().capture_limit = bytes;
         true
     }
 
     pub fn clear_scrollback(&mut self) {
-        // SAFETY: The option copies a size_t. Setting zero discards retained
-        // history without interrupting any partial escape sequence.
-        unsafe {
-            self.set(vt::TerminalOption::SCROLLBACK_MAX_BYTES, &0usize);
-            self.set(vt::TerminalOption::SCROLLBACK_MAX_BYTES, &HISTORY_BYTES);
-        }
+        let _ = self.inner.set_scrollback_max_bytes(Some(0));
+        let _ = self.inner.set_scrollback_max_bytes(Some(usize::MAX));
     }
 
     pub fn scroll(&mut self, action: Scroll) {
-        let mut viewport = vt::TerminalScrollViewport::default();
-        viewport.tag = match action {
-            Scroll::Top => vt::TerminalScrollViewportTag::TOP,
-            Scroll::Bottom => vt::TerminalScrollViewportTag::BOTTOM,
-            Scroll::Row(row) => {
-                viewport.value.row = row;
-                vt::TerminalScrollViewportTag::ROW
-            }
-            Scroll::Prompts(prompts) => {
-                viewport.value.delta_prompt = isize::from(prompts);
-                vt::TerminalScrollViewportTag::DELTA_PROMPT
-            }
-            Scroll::Delta(lines) => {
-                viewport.value.delta = (lines as isize).saturating_neg();
-                vt::TerminalScrollViewportTag::DELTA
-            }
+        let scroll = match action {
+            Scroll::Top => ScrollViewport::Top,
+            Scroll::Bottom => ScrollViewport::Bottom,
+            Scroll::Row(row) => ScrollViewport::Row(row),
+            Scroll::Prompts(prompts) => ScrollViewport::DeltaPrompt(isize::from(prompts)),
+            Scroll::Delta(lines) => ScrollViewport::Delta((lines as isize).saturating_neg()),
         };
-        // SAFETY: The tag and payload are constructed together and the
-        // handle remains exclusively borrowed through viewport mutation.
-        unsafe { vt::ghostty_terminal_scroll_viewport(self.raw(), viewport) };
+        let _ = self.inner.scroll_viewport(scroll);
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<()> {
         check_dimensions(cols, rows)?;
-        let (cell_width, cell_height) = self.effects().cell_size.get();
-        // SAFETY: This owner has exclusive access, including to the effects
-        // used by Ghostty's synchronous callbacks and in-band size replies.
-        check(
-            unsafe { vt::ghostty_terminal_resize(self.raw(), cols, rows, cell_width, cell_height) },
-            "resize terminal",
-        )?;
+        let (cell_width, cell_height) = self.effects().cell_size;
+        self.inner.resize(cols, rows, cell_width, cell_height)?;
         self.applied_cell_size = (cell_width, cell_height);
         Ok(())
     }
 
     pub fn cell_size_changed(&self) -> bool {
-        self.effects().cell_size.get() != self.applied_cell_size
+        self.effects().cell_size != self.applied_cell_size
     }
 
     pub fn render_held(&self) -> bool {
-        self.effects().render_held.get()
+        self.effects().render_held
     }
 
     pub fn release_render_hold(&mut self) {
-        let mode = vt::TerminalModeConfig {
-            mode: SYNCHRONIZED_OUTPUT_MODE,
-            value: false,
-        };
-        // SAFETY: MODE copies TerminalModeConfig and does not invoke render_hold.
-        unsafe { self.set(vt::TerminalOption::MODE, &mode) };
-        self.effects().render_held.set(false);
+        let _ = self.inner.set_mode(Mode::SYNC_OUTPUT, false);
+        self.effects_mut().render_held = false;
     }
 
     pub fn write(&mut self, data: &[u8]) {
-        // SAFETY: The exclusive borrow serializes terminal changes. Ghostty
-        // borrows exactly this slice for the duration of the call.
-        unsafe { vt::ghostty_terminal_vt_write(self.raw(), data.as_ptr(), data.len()) };
+        self.inner.vt_write(data);
     }
 
     pub fn write_until_apc<'input>(
@@ -281,53 +198,22 @@ impl NativeTerminal {
         data: &'input [u8],
         watch_inline: bool,
     ) -> Result<ApcWrite<'input>, ApcWriteError> {
-        let mut boundaries = vt::TerminalBoundary::APC_START | vt::TerminalBoundary::APC_END;
+        let mut boundaries = Boundary::APC_START | Boundary::APC_END;
         if watch_inline {
-            boundaries |= vt::TerminalBoundary::OSC_END;
+            boundaries |= Boundary::OSC_END;
         }
-        let (status, stop) = self.write_until(data, boundaries);
-        ApcWrite::checked(
-            data,
-            status,
-            stop,
-            self.effects().apc.take(),
-            self.effects().osc.take(),
-        )
+        self.effects_mut().capture_boundaries = Some(boundaries);
+        let stop = self
+            .inner
+            .vt_write_until(data, boundaries)
+            .map(|stop| stop.map(Stop::from));
+        let effects = self.effects_mut();
+        effects.capture_boundaries = None;
+        ApcWrite::checked(data, stop, effects.apc.take(), effects.osc.take())
     }
 
     pub fn at_ground(&self) -> bool {
-        let mut ground = false;
-        // SAFETY: VT_GROUND writes a bool, and this does not change the stream.
-        let status = unsafe {
-            vt::ghostty_terminal_get(
-                self.raw(),
-                vt::TerminalData::VT_GROUND,
-                std::ptr::from_mut(&mut ground).cast(),
-            )
-        };
-        status == vt::Result::SUCCESS && ground
-    }
-
-    fn write_until(
-        &mut self,
-        data: &[u8],
-        boundaries: u32,
-    ) -> (vt::Result::Type, vt::TerminalWriteStop) {
-        self.effects().capture_boundaries.set(boundaries);
-        let mut stop = vt::sized!(vt::TerminalWriteStop);
-        // SAFETY: Input and size-initialized result storage are live for the
-        // full call. The callback only records an owned command in Effects.
-        let status = unsafe {
-            vt::ghostty_terminal_vt_write_until(
-                self.raw(),
-                data.as_ptr(),
-                data.len(),
-                boundaries,
-                &mut stop,
-            )
-        };
-        self.effects().capture_boundaries.set(0);
-        (status, stop)
+        self.inner.is_vt_ground().unwrap_or(false)
     }
 }
 
@@ -358,55 +244,68 @@ pub struct ApcWrite<'input> {
     pub boundary: ApcBoundary,
 }
 
+struct Stop {
+    consumed: usize,
+    reached: Boundary,
+    introducer: Option<StringIntroducer>,
+    end: Option<StringEnd>,
+    byte: Option<u8>,
+}
+
+impl From<WriteStop> for Stop {
+    fn from(stop: WriteStop) -> Self {
+        Self {
+            consumed: stop.consumed,
+            reached: stop.reached,
+            introducer: stop.introducer,
+            end: stop.end,
+            byte: stop.byte,
+        }
+    }
+}
+
 impl<'input> ApcWrite<'input> {
     fn checked(
         data: &'input [u8],
-        status: vt::Result::Type,
-        stop: vt::TerminalWriteStop,
+        stop: Result<Option<Stop>, Error>,
         apc: Option<Vec<u8>>,
         osc: Option<Vec<u8>>,
     ) -> Result<Self, ApcWriteError> {
-        if status == vt::Result::INVALID_VALUE {
-            // The C contract guarantees that no bytes were consumed.
-            return Err(ApcWriteError::Rejected);
-        }
+        let stop = match stop {
+            Err(Error::InvalidValue) => return Err(ApcWriteError::Rejected),
+            Err(_) => return Err(ApcWriteError::InvalidProgress),
+            Ok(stop) => stop,
+        };
+        let count = stop.as_ref().map_or(data.len(), |stop| stop.consumed);
         let consumed = data
-            .get(..stop.consumed)
+            .get(..count)
             .filter(|bytes| !bytes.is_empty())
             .ok_or(ApcWriteError::InvalidProgress)?;
-        let (payload, boundary) = match (status, stop.reached) {
-            (vt::Result::NO_VALUE, 0) if consumed.len() == data.len() => {
-                (consumed, ApcBoundary::None)
-            }
-            (vt::Result::SUCCESS, vt::TerminalBoundary::APC_START) => {
-                let start =
-                    stop.introducer == vt::TerminalStringIntroducer::ESC && stop.byte == b'_';
-                (
-                    consumed,
-                    if start {
-                        ApcBoundary::Start
-                    } else {
-                        ApcBoundary::None
-                    },
-                )
-            }
-            (vt::Result::SUCCESS, vt::TerminalBoundary::APC_END) => {
-                let (_, payload) = consumed
-                    .split_last()
-                    .ok_or(ApcWriteError::InvalidProgress)?;
-                let content = match stop.end {
-                    vt::TerminalStringEnd::ST_ESC => apc,
-                    _ => None,
-                };
-                (payload, ApcBoundary::End(content))
-            }
-            (vt::Result::SUCCESS, vt::TerminalBoundary::OSC_END) => {
+        let (payload, boundary) = match stop {
+            None => (consumed, ApcBoundary::None),
+            Some(stop) if stop.reached == Boundary::APC_START => (
+                consumed,
+                if stop.introducer == Some(StringIntroducer::Esc) && stop.byte == Some(b'_') {
+                    ApcBoundary::Start
+                } else {
+                    ApcBoundary::None
+                },
+            ),
+            Some(stop) if stop.reached == Boundary::APC_END => (
+                &consumed[..consumed.len() - 1],
+                ApcBoundary::End(if stop.end == Some(StringEnd::StEsc) {
+                    apc
+                } else {
+                    None
+                }),
+            ),
+            Some(stop) if stop.reached == Boundary::OSC_END => {
                 let boundary = match (osc, stop.end) {
-                    (Some(content), vt::TerminalStringEnd::ST_ESC) => ApcBoundary::OscEnd {
+                    (Some(content), Some(StringEnd::StEsc)) => ApcBoundary::OscEnd {
                         content,
                         needs_st: true,
                     },
-                    (Some(content), vt::TerminalStringEnd::BEL) => ApcBoundary::OscEnd {
+                    (Some(content), Some(StringEnd::Bel)) => ApcBoundary::OscEnd {
                         content,
                         needs_st: false,
                     },
@@ -424,59 +323,39 @@ impl<'input> ApcWrite<'input> {
     }
 }
 
-const _: vt::TerminalUnknownSequenceFn = Some(unknown_sequence);
-const _: vt::TerminalRenderHoldFn = Some(render_hold);
-
-unsafe extern "C" fn unknown_sequence(
-    _terminal: vt::Terminal,
-    userdata: *mut c_void,
-    sequence: *const vt::TerminalUnknownSequence,
-) {
-    // SAFETY: NativeTerminal retains Effects until after Ghostty is freed.
-    // Ghostty borrows the tagged sequence and its content for this callback.
-    let (Some(effects), Some(sequence)) =
-        (unsafe { (userdata.cast::<Effects>().as_ref(), sequence.as_ref()) })
-    else {
-        return;
-    };
-    let boundaries = effects.capture_boundaries.get();
-    let limit = effects.capture_limit.get();
-    match sequence.tag {
-        vt::TerminalUnknownSequenceTag::GHOSTTY_TERMINAL_UNKNOWN_SEQUENCE_APC
-            if boundaries & vt::TerminalBoundary::APC_END != 0 =>
-        {
-            // SAFETY: The tag identifies the initialized APC union member.
-            let apc = unsafe { sequence.value.apc };
-            effects
-                .apc
-                .set(unsafe { copy_sequence(apc.content, apc.truncated, limit) });
+impl OnUnknownSequence for Effects {
+    fn on_unknown_sequence<'t>(&mut self, _: &'t Terminal<'_>, sequence: UnknownSequence<'t>) {
+        match sequence {
+            UnknownSequence::Apc {
+                content,
+                truncated: false,
+                ..
+            } if self
+                .capture_boundaries
+                .is_some_and(|boundaries| boundaries.contains(Boundary::APC_END))
+                && content.len() <= self.capture_limit =>
+            {
+                self.apc = Some(content.to_vec());
+            }
+            UnknownSequence::Osc {
+                content,
+                truncated: false,
+                ..
+            } if self
+                .capture_boundaries
+                .is_some_and(|boundaries| boundaries.contains(Boundary::OSC_END))
+                && content.len() <= self.capture_limit =>
+            {
+                self.osc = Some(content.to_vec());
+            }
+            _ => {}
         }
-        vt::TerminalUnknownSequenceTag::GHOSTTY_TERMINAL_UNKNOWN_SEQUENCE_OSC
-            if boundaries & vt::TerminalBoundary::OSC_END != 0 =>
-        {
-            // SAFETY: The tag identifies the initialized OSC union member.
-            let osc = unsafe { sequence.value.osc };
-            effects
-                .osc
-                .set(unsafe { copy_sequence(osc.content, osc.truncated, limit) });
-        }
-        _ => (),
     }
 }
 
-// SAFETY: The sequence and its content must still be live in the native callback.
-unsafe fn copy_sequence(content: vt::String, truncated: bool, limit: usize) -> Option<Vec<u8>> {
-    if truncated || content.ptr.is_null() || content.len > limit.min(isize::MAX as usize) {
-        return None;
-    }
-    // SAFETY: Ghostty lends the content for the duration of the callback.
-    Some(unsafe { slice::from_raw_parts(content.ptr, content.len) }.to_vec())
-}
-
-unsafe extern "C" fn render_hold(_terminal: vt::Terminal, userdata: *mut c_void, held: bool) {
-    // SAFETY: Ghostty supplies the live Effects allocation of this terminal.
-    if let Some(effects) = unsafe { userdata.cast::<Effects>().as_ref() } {
-        effects.render_held.set(held);
+impl OnRenderHold for Effects {
+    fn on_render_hold(&mut self, _: &Terminal<'_>, held: bool) {
+        self.render_held = held;
     }
 }
 
@@ -484,218 +363,102 @@ unsafe extern "C" fn render_hold(_terminal: vt::Terminal, userdata: *mut c_void,
 mod tests {
     use super::*;
 
-    #[test]
-    fn native_ground_state_tracks_a_split_control_sequence() {
-        let mut terminal = NativeTerminal::new(12, 4).unwrap();
-        assert!(terminal.at_ground());
-        terminal.write(b"\x1b[");
-        assert!(!terminal.at_ground());
-        terminal.write(b"?1");
-        assert!(!terminal.at_ground());
-        terminal.write(b"htext");
-        assert!(terminal.at_ground());
+    fn stop(reached: Boundary, consumed: usize) -> Stop {
+        Stop {
+            consumed,
+            reached,
+            introducer: None,
+            end: None,
+            byte: None,
+        }
     }
 
     #[test]
     fn checked_apc_distinguishes_rejection_from_invalid_progress() {
-        let input = b"abc";
-        let mut stop = vt::sized!(vt::TerminalWriteStop);
+        let data = b"abc";
         assert_eq!(
-            ApcWrite::checked(input, vt::Result::INVALID_VALUE, stop, None, None).err(),
+            ApcWrite::checked(data, Err(Error::InvalidValue), None, None).err(),
             Some(ApcWriteError::Rejected)
         );
-        stop.reached = vt::TerminalBoundary::APC_END;
-        for invalid in [0, input.len() + 1, usize::MAX] {
-            stop.consumed = invalid;
+        for count in [0, data.len() + 1, usize::MAX] {
             assert_eq!(
-                ApcWrite::checked(input, vt::Result::SUCCESS, stop, None, None).err(),
+                ApcWrite::checked(data, Ok(Some(stop(Boundary::APC_END, count))), None, None).err(),
                 Some(ApcWriteError::InvalidProgress),
-                "consumed {invalid} bytes"
             );
         }
-        stop.consumed = input.len();
-        for (status, reached) in [
-            (vt::Result::SUCCESS, 0),
-            (vt::Result::NO_VALUE, vt::TerminalBoundary::APC_START),
-        ] {
-            stop.reached = reached;
-            assert_eq!(
-                ApcWrite::checked(input, status, stop, None, None).err(),
-                Some(ApcWriteError::InvalidProgress),
-                "status {status}, reached {reached}"
-            );
-        }
-    }
-
-    #[test]
-    fn checked_apc_requires_full_progress_without_a_boundary() {
-        let input = b"abc";
-        let mut stop = vt::sized!(vt::TerminalWriteStop);
-        stop.consumed = input.len() - 1;
-        assert_eq!(
-            ApcWrite::checked(input, vt::Result::NO_VALUE, stop, None, None).err(),
-            Some(ApcWriteError::InvalidProgress)
-        );
-        stop.consumed = input.len();
-        let report = ApcWrite::checked(input, vt::Result::NO_VALUE, stop, None, None).unwrap();
-        assert_eq!(report.consumed, input);
-        assert_eq!(report.payload, input);
+        let report = ApcWrite::checked(data, Ok(None), None, None).unwrap();
+        assert_eq!(report.consumed, data);
+        assert_eq!(report.payload, data);
         assert!(matches!(report.boundary, ApcBoundary::None));
     }
 
     #[test]
     fn checked_apc_recognizes_only_the_escape_apc_start() {
-        let mut stop = vt::sized!(vt::TerminalWriteStop);
-        stop.reached = vt::TerminalBoundary::APC_START;
-        stop.consumed = 1;
         for (introducer, byte, starts_apc) in [
-            (vt::TerminalStringIntroducer::ESC, b'_', true),
-            (vt::TerminalStringIntroducer::ESC, b'X', false),
-            (vt::TerminalStringIntroducer::C1, 0x9f, false),
+            (StringIntroducer::Esc, b'_', true),
+            (StringIntroducer::Esc, b'X', false),
+            (StringIntroducer::C1, b'_', false),
         ] {
-            stop.introducer = introducer;
-            stop.byte = byte;
-            let input = [byte, b'a'];
-            let report = ApcWrite::checked(&input, vt::Result::SUCCESS, stop, None, None).unwrap();
-            assert_eq!(report.consumed, &[byte]);
-            assert_eq!(report.payload, &[byte]);
-            assert!(
-                matches!(
-                    (starts_apc, report.boundary),
-                    (true, ApcBoundary::Start) | (false, ApcBoundary::None)
-                ),
-                "introducer {introducer}, byte {byte:#x}"
-            );
+            let data = [byte, b't'];
+            let stop = Stop {
+                introducer: Some(introducer),
+                byte: Some(byte),
+                ..stop(Boundary::APC_START, 1)
+            };
+            let report = ApcWrite::checked(&data, Ok(Some(stop)), None, None).unwrap();
+            assert_eq!(report.consumed, &data[..1]);
+            assert_eq!(report.payload, report.consumed);
+            assert_eq!(matches!(report.boundary, ApcBoundary::Start), starts_apc);
         }
     }
 
     #[test]
-    fn checked_apc_excludes_the_end_byte_and_only_forwards_a_command_at_escape_st() {
-        let mut stop = vt::sized!(vt::TerminalWriteStop);
-        stop.reached = vt::TerminalBoundary::APC_END;
-        let command = b"Ounmount";
-        for (end, prefix, input, forwards_command) in [
-            (
-                vt::TerminalStringEnd::ST_ESC,
-                b"Ounmount\x1b",
-                &b"Ounmount\x1b\\tail"[..],
-                true,
-            ),
-            (
-                vt::TerminalStringEnd::CANCELLED,
-                b"Ounmount\x18",
-                &b"Ounmount\x18tail"[..],
-                false,
-            ),
-        ] {
-            stop.end = end;
-            stop.byte = prefix[prefix.len() - 1];
-            stop.consumed = prefix.len();
-            let report = ApcWrite::checked(
-                input,
-                vt::Result::SUCCESS,
-                stop,
-                Some(command.to_vec()),
-                None,
-            )
-            .unwrap();
-            assert_eq!(report.consumed, prefix);
-            assert_eq!(report.payload, b"Ounmount");
+    fn checked_apc_does_not_forward_cancelled_apc_or_osc() {
+        for (byte, end) in [(b'', StringEnd::StEsc), (b'', StringEnd::Cancelled)] {
+            let data = [b'q', byte, b't'];
+            let stop = Stop {
+                end: Some(end),
+                ..stop(Boundary::APC_END, 2)
+            };
+            let report = ApcWrite::checked(&data, Ok(Some(stop)), Some(vec![b'q']), None).unwrap();
+            assert_eq!(report.consumed, &data[..2]);
+            assert_eq!(report.payload, b"q");
             let ApcBoundary::End(content) = report.boundary else {
-                panic!("expected APC end for {end}");
+                panic!("expected APC end");
             };
-            assert_eq!(
-                content.as_deref(),
-                forwards_command.then_some(command.as_slice())
-            );
+            assert_eq!(content.is_some(), end == StringEnd::StEsc);
         }
-    }
-
-    #[test]
-    fn checked_apc_distinguishes_osc_terminators_for_inline_anchors() {
-        let ticket = b"0123456789abcdef0123456789abcdef";
-        let mut stop = vt::sized!(vt::TerminalWriteStop);
-        stop.reached = vt::TerminalBoundary::OSC_END;
-        stop.consumed = 1;
-        for (end, byte, inline, expected_needs_st) in [
-            (
-                vt::TerminalStringEnd::ST_ESC,
-                b'\x1b',
-                Some(ticket.to_vec()),
-                Some(true),
-            ),
-            (
-                vt::TerminalStringEnd::BEL,
-                b'\x07',
-                Some(ticket.to_vec()),
-                Some(false),
-            ),
-            (
-                vt::TerminalStringEnd::CANCELLED,
-                b'\x18',
-                Some(ticket.to_vec()),
-                None,
-            ),
-            (vt::TerminalStringEnd::BEL, b'\x07', None, None),
+        for (end, needs_st) in [
+            (StringEnd::StEsc, Some(true)),
+            (StringEnd::Bel, Some(false)),
+            (StringEnd::Cancelled, None),
         ] {
-            stop.end = end;
-            stop.byte = byte;
-            let input = [byte, b'a'];
-            let report =
-                ApcWrite::checked(&input, vt::Result::SUCCESS, stop, None, inline).unwrap();
-            assert_eq!(report.consumed, &[byte]);
-            assert_eq!(report.payload, &[byte]);
-            match report.boundary {
-                ApcBoundary::OscEnd {
-                    content: actual,
-                    needs_st,
-                } => {
-                    assert_eq!(actual, ticket);
-                    assert_eq!(Some(needs_st), expected_needs_st, "end {end}");
+            let stop = Stop {
+                end: Some(end),
+                ..stop(Boundary::OSC_END, 1)
+            };
+            let report = ApcWrite::checked(b";", Ok(Some(stop)), None, Some(vec![b'q'])).unwrap();
+            let actual = match report.boundary {
+                ApcBoundary::OscEnd { content, needs_st } => {
+                    assert_eq!(content, b"q");
+                    Some(needs_st)
                 }
-                ApcBoundary::None => assert_eq!(expected_needs_st, None, "end {end}"),
-                _ => panic!("unexpected OSC boundary for end {end}"),
-            }
+                ApcBoundary::None => None,
+                _ => panic!("unexpected OSC boundary"),
+            };
+            assert_eq!(actual, needs_st);
         }
     }
 
     #[test]
-    fn miri_apc_callback_accepts_valid_and_rejects_invalid_content() {
-        let effects = Effects::default();
-        effects.capture_limit.set(1024);
-        effects
-            .capture_boundaries
-            .set(vt::TerminalBoundary::APC_END);
-        let userdata = from_ref(&effects).cast_mut().cast();
-        let bytes = b"Ounmount";
-        let mut apc = vt::TerminalUnknownStringSequence {
-            truncated: false,
-            content: vt::String {
-                ptr: bytes.as_ptr(),
-                len: bytes.len(),
-            },
-        };
-        let invoke = |apc| {
-            let sequence = vt::TerminalUnknownSequence {
-                tag: vt::TerminalUnknownSequenceTag::GHOSTTY_TERMINAL_UNKNOWN_SEQUENCE_APC,
-                value: vt::TerminalUnknownSequenceValue { apc },
-            };
-            // SAFETY: Effects and the tagged sequence remain live. The
-            // callback skips oversized or null content before borrowing bytes.
-            unsafe { unknown_sequence(null_mut(), userdata, &sequence) };
-        };
-        invoke(apc);
-        assert_eq!(effects.apc.take().as_deref(), Some(bytes.as_slice()));
-        apc.truncated = true;
-        invoke(apc);
-        assert!(effects.apc.take().is_none());
-        apc.truncated = false;
-        apc.content.len = 1025;
-        invoke(apc);
-        assert!(effects.apc.take().is_none());
-        apc.content.len = bytes.len();
-        apc.content.ptr = null();
-        invoke(apc);
-        assert!(effects.apc.take().is_none());
+    fn native_ground_state_tracks_a_split_control_sequence() {
+        let mut terminal = NativeTerminal::new(12, 4).unwrap();
+        assert!(terminal.at_ground());
+        terminal.write(b"[");
+        assert!(!terminal.at_ground());
+        terminal.write(b"?1");
+        assert!(!terminal.at_ground());
+        terminal.write(b"htext");
+        assert!(terminal.at_ground());
     }
 }

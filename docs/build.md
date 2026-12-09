@@ -4,7 +4,7 @@
 
 Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++ によるデスクトップ開発」と Windows SDK、Git、Zig 0.17.1 を用意する。`zig.exe` のあるディレクトリを `PATH` に追加し、ビルドするシェルで `zig version` が `0.17.1` を返すことを確認する。Windows x64 用の公式 ZIP の SHA-256 は `b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e`。[Zig 公式ダウンロード](https://ziglang.org/download/)
 
-`ghostty-vt-rs-sys` 0.3.1 のビルドスクリプトが libghostty-vt 1.0.2 のソース（`573c4a21e02311ae87844af26b6a7a179f82858e`）と Zig パッケージを取得する。初回のビルドにはネットワーク接続が必要になる。日常利用向けの実行ファイルは libghostty-vt を静的にリンクする。[ghostty-vt-rs-sys 0.3.1](https://crates.io/crates/ghostty-vt-rs-sys/0.3.1)
+端末処理は固定リビジョン `89a9fb1ff115026ec3c0c52953f9fe8ba520b96c` の `libghostty-rs` を使う。`libghostty-vt-sys` は `pkg-config` で libghostty-vt 1.0.2（`573c4a21e02311ae87844af26b6a7a179f82858e`）の静的ライブラリを見つけるか、そのソースを Zig でビルドする。初回にソースからビルドする場合はネットワーク接続が必要になる。[固定版のビルドスクリプト](https://github.com/Uzaaft/libghostty-rs/blob/89a9fb1ff115026ec3c0c52953f9fe8ba520b96c/crates/libghostty-vt-sys/build.rs)
 
 ## 日常利用向けの実行ファイル
 
@@ -31,7 +31,7 @@ gh release download vX.Y.Z --pattern laztty.json --output bucket/laztty.json --c
 
 型検査は `cargo check --locked -p laztty`、ウィンドウを起動して確認するときは `cargo run --locked -p laztty` を使う。端末の挙動だけを変更した場合は `cargo test --locked -p laztty-core` で ConPTY と VT のテストを実行できる。Nushell、Neovim、bat をインストールした環境では `cargo test --locked -p laztty-core --test conpty -- --include-ignored` でシェルへの記号入力と貼り付け、エディターでの編集・終了、実際の CLI の色出力も確認できる。
 
-開発ビルドと配布ビルドの両方を行うときは、同じシェルで `$env:GHOSTTY_VT_RS_SYS_CACHE_DIR = Join-Path $PWD 'target/ghostty-vt'` を設定すると、Ghostty のソースと Zig のビルド結果を再利用できる。Git が `Filename too long` を報告する環境では、この変数に書き込める短い絶対パスを指定する。
+開発ビルドと配布ビルドで同じネイティブライブラリを使うには、固定版を一度インストールし、`PKG_CONFIG_PATH` にインストール先の `lib/pkgconfig` を設定する。`pkg-config --modversion libghostty-vt-static` で `1.0.2` を確認する。C ヘッダーとの ABI 照合を実行する場合は、同じインストール先の `include` を `LAZTTY_GHOSTTY_ABI_INCLUDE` に設定する。CI は検証済みのソースと Zig パッケージから静的ライブラリを作り、インストール先をキャッシュする。[CI のネイティブビルド](../.github/actions/ghostty-vt/action.yml)
 
 開発ビルドでは外部クレートのデバッグ情報を省き、端末本体・レンダラー・コアのデバッグ情報とインクリメンタルコンパイルを有効にしている。外部クレート内部をデバッガでステップ実行するときは、ルートの Cargo.toml で `[profile.dev.package."*"]` の `debug` を一時的に `true` にすると、依存関係のデバッグ情報も生成される。
 

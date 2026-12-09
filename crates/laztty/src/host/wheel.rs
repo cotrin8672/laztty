@@ -2,7 +2,7 @@ use super::{Host, pointer::history_wheel_allowed};
 use crate::wheel_curve::WheelCurve;
 use laztty_core::{Cursor, Modes};
 use laztty_session::PaneId;
-use std::time::Instant;
+use std::{sync::mpsc::TryRecvError, time::Instant};
 
 pub(super) struct WheelAnimation {
     pane: PaneId,
@@ -80,6 +80,14 @@ impl Host {
     }
 
     pub(super) fn advance_wheel_frame(&mut self, now: Instant) {
+        if let Some(step) = &self.wheel_step {
+            if step.try_recv() == Err(TryRecvError::Empty) {
+                return;
+            }
+            self.wheel_step = None;
+            // Paint the completed step before sampling the curve again.
+            return;
+        }
         let interval = self.frame_interval();
         let Some(motion) = self
             .wheel_animation
@@ -120,13 +128,19 @@ impl Host {
                 && !self.dragging
                 && self.app_button.is_none()
                 && self.split_drag.is_none()
-                && self.history_scroll_allowed(pane, session.modes())
+                && self.history_scroll_allowed(pane, session.display_modes())
         });
         let Some(session) = session else {
             return false;
         };
         let bounded = session.clamp_scroll_delta(rows);
-        if session.scroll_precise_for_frame(bounded) {
+
+        if bounded != 0. {
+            self.wheel_step = Some(session.schedule_history_scroll(
+                bounded,
+                self.modifiers.shift,
+                self.copy_mode && pane == self.session.active_id(),
+            ));
             self.scroll_pending = true;
             self.pressed_link = None;
         }
@@ -134,6 +148,9 @@ impl Host {
     }
 
     pub(super) fn finish_wheel_frame(&mut self, presented: bool, now: Instant) {
+        if self.wheel_step.is_some() {
+            return;
+        }
         let interval = self.frame_interval();
         if let Some(motion) = &mut self.wheel_animation
             && motion.curve.deadline.is_none()
