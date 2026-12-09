@@ -1372,12 +1372,7 @@ impl Host {
             crate::search::draw(search, &mut frame, fg, bg);
         }
         if let Some(preedit) = &self.keyboard.preedit {
-            let color = self
-                .options
-                .palette
-                .compose_cursor
-                .unwrap_or(frame.cursor_bg);
-            frame.show_preedit_clause(&preedit.text, preedit.caret, preedit.target.clone(), color);
+            preedit.paint(&mut frame, self.options.palette.compose_cursor);
         }
         self.present_panes(frame)
     }

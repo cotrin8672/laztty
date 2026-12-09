@@ -3,7 +3,9 @@ mod physical;
 
 use self::physical::{filter_alt_graph, key_text, physical_key, single_printable, terminal_key};
 pub(crate) use self::physical::{is_modifier, key_modifiers};
-use laztty_core::{Key, KeyAction, KeyModifiers, Modifiers, PhysicalKey, PhysicalKeyEvent};
+use laztty_core::{
+    Frame, Key, KeyAction, KeyModifiers, Modifiers, PhysicalKey, PhysicalKeyEvent, Rgb,
+};
 use laztty_session::PaneId;
 use std::{
     collections::{HashMap, VecDeque},
@@ -27,9 +29,16 @@ use winit::{
 };
 
 pub(crate) struct Preedit {
-    pub text: String,
-    pub caret: usize,
-    pub target: Option<Range<usize>>,
+    text: String,
+    caret: usize,
+    target: Option<Range<usize>>,
+}
+
+impl Preedit {
+    pub(crate) fn paint(&self, frame: &mut Frame, color: Option<Rgb>) {
+        let color = color.unwrap_or(frame.cursor_bg);
+        frame.show_preedit_clause(&self.text, self.caret, self.target.clone(), color);
+    }
 }
 
 pub(crate) struct NativeInput {
@@ -721,6 +730,13 @@ mod tests {
         append_text(&mut output, &text, repeats, alt);
         assert_eq!(output, "😀😀");
         assert!(keyboard.next(false).is_none());
+    }
+
+    #[test]
+    fn alt_text_prefixes_each_repeated_unicode_scalar() {
+        let mut output = String::new();
+        append_text(&mut output, "A界💡", 2, true);
+        assert_eq!(output, "\x1bA\x1bA\x1b界\x1b界\x1b💡\x1b💡");
     }
 
     #[test]
