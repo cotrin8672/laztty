@@ -39,6 +39,7 @@ impl Server {
                         clipboard: session.take_clipboard(id),
                         copied,
                         notice,
+                        dnd: session.take_dnd(id),
                     };
                     if wire::write(&mut writer, &reply).is_err() {
                         writer.cancel();

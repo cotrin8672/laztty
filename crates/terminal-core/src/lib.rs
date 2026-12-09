@@ -33,7 +33,9 @@ pub use input::{
     Key, KeyAction, KeyDispatch, KeyModifiers, KittyKeyboardFlags, Modifiers, MouseButton,
     MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent,
 };
-pub use kitty_drop::{KittyDropPosition, KittyDropStatus};
+pub use kitty_drop::{
+    DndBytes, DndEvent, DndInput, DndKey, KittyDndPort, KittyDropPosition, KittyDropStatus,
+};
 pub use selection::SelectionKind;
 #[cfg(feature = "apc-fuzzing")]
 #[doc(hidden)]
@@ -222,6 +224,11 @@ pub enum TerminalEvent {
     UserVarSet {
         name: String,
         value: String,
+    },
+    /// OSC 72 drag and drop for the GUI attachment `owner` (0 for a direct window).
+    KittyDnd {
+        owner: u64,
+        event: DndEvent,
     },
 }
 

@@ -41,6 +41,7 @@ impl Display {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Worker(Sender<Command>);
 
 impl Worker {
@@ -193,6 +194,9 @@ impl Owner {
         }
         for (name, value) in controls.drain_user_var_events() {
             (self.shared.notify)(TerminalEvent::UserVarSet { name, value });
+        }
+        for (owner, event) in self.screen.kitty_drop.take_events() {
+            (self.shared.notify)(TerminalEvent::KittyDnd { owner, event });
         }
     }
 

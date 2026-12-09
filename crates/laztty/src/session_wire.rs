@@ -1,18 +1,21 @@
 use crate::{config::Direction, session_frame::WireFrame};
 use anyhow::{Result, ensure};
 use laztty_core::{
-    ColorOutput, CursorShape, Key, KeyAction, KeyModifiers, Modifiers, MouseEvent, MousePixels,
-    PhysicalKey, PhysicalKeyEvent, Rgb, TerminalProgress,
+    ColorOutput, CursorShape, DndEvent, DndInput, Key, KeyAction, KeyModifiers, Modifiers,
+    MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent, Rgb, TerminalProgress,
 };
 use laztty_session::SshHost;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::BTreeSet,
     io::{self, Read, Write},
+    path::PathBuf,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
 pub const VERSION: u32 = 1;
+/// The server accepts `Command::KittyDnd` and sends `WindowReply::dnd`.
+pub const FEATURE_KITTY_DND: &str = "kitty-dnd";
 pub const USER_VAR_QUEUE_CAPACITY: usize = 256;
 pub const SESSION_CHANGED_MESSAGE: u32 = WM_APP + 8;
 const LIMIT: usize = 64 << 20;
@@ -108,6 +111,9 @@ pub enum Reply {
         server_pid: u32,
         build: String,
         instance: String,
+        /// Optional protocol features. Version 1 peers omit and ignore it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
     },
     Sessions(Vec<String>),
     Controlled(ControlReply),
@@ -174,6 +180,15 @@ pub struct WindowReply {
     pub copied: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// OSC 72 events for drops and drags this window owns, in pane order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dnd: Vec<PaneDnd>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PaneDnd {
+    pub pane: u64,
+    pub event: DndEvent,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -278,6 +293,13 @@ pub enum Command {
         row: i32,
         scroll_offset: u32,
         screen_revision: u64,
+    },
+    /// A native drag and drop request. Sent only to servers with `FEATURE_KITTY_DND`.
+    KittyDnd {
+        pane: u64,
+        input: DndInput,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fallback_paths: Vec<PathBuf>,
     },
 }
 

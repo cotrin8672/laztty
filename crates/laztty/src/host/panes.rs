@@ -236,6 +236,8 @@ impl Host {
         let panes = outcome.panes();
         for &pane in panes {
             self.renderer.forget_pane_images(pane);
+            self.notifications.dnd.forget_pane(pane);
+            self.file_drag.forget_pane(pane);
         }
         let natural = outcome.reason() == EndReason::ChildExited;
         if natural {

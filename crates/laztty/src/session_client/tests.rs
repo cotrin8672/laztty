@@ -37,6 +37,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
                 build: "test".into(),
                 instance: "window-client-test".into(),
                 server_pid: 1,
+                features: Vec::new(),
             },
         )
         .unwrap();
@@ -88,6 +89,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
                 }),
                 copied: None,
                 notice: None,
+                dnd: Vec::new(),
             },
         )
         .unwrap();
@@ -149,6 +151,7 @@ fn coalesced_window_snapshots_keep_bounded_ordered_user_var_events() {
     let client = SessionClient {
         window_started: true,
         local_pipe: false,
+        features: Vec::new(),
         reader: Box::new(peer.try_clone().unwrap()),
         writer: Box::new(peer),
         lifetime: ConnectionLifetime(Arc::new(Disconnect {
@@ -197,6 +200,7 @@ fn coalesced_window_snapshots_keep_bounded_ordered_user_var_events() {
                 clipboard: None,
                 copied: None,
                 notice: None,
+                dnd: Vec::new(),
             },
         )
         .unwrap();
@@ -221,6 +225,7 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
     let client = SessionClient {
         window_started: false,
         local_pipe: false,
+        features: Vec::new(),
         reader: Box::new(peer.try_clone().unwrap()),
         writer: Box::new(PausePollFlush {
             peer,
@@ -278,6 +283,7 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
             }),
             copied: None,
             notice: None,
+            dnd: Vec::new(),
         },
     )
     .unwrap();

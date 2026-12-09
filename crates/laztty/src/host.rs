@@ -10,7 +10,7 @@ mod chrome_tests;
 mod clipboard_test;
 pub(crate) mod compose;
 mod copy_mode;
-mod dropped_files;
+pub(crate) mod dropped_files;
 mod forms;
 pub(crate) mod keyboard;
 pub(crate) mod motion;
@@ -101,12 +101,18 @@ struct TerminalNotifications {
     clipboard_write: Mutex<Option<String>>,
     clipboard_owner: Option<Arc<ClipboardOwner>>,
     user_vars: UserVarNotifications,
+    dnd: Arc<crate::dnd::DndHub>,
 }
 
 impl TerminalNotifications {
     fn notify(&self, pane_id: PaneId, event: TerminalEvent) {
         match event {
             TerminalEvent::Output => (),
+            TerminalEvent::KittyDnd { event, .. } => {
+                // The hub wakes the window only for work on the UI thread.
+                self.dnd.deliver(pane_id, event);
+                return;
+            }
             TerminalEvent::ClipboardWrite(text) => {
                 *self.clipboard_write.lock().unwrap() = Some(text)
             }
@@ -413,12 +419,16 @@ impl Host {
         let (w, h) = window.inner_size().into();
         let (cols, rows) = grid_for_client(&renderer, w, h);
         let (user_vars, user_var_events) = UserVarNotifications::new(&options.user_var_handlers);
+        let dnd_proxy = proxy.clone();
         let notifications = Arc::new(TerminalNotifications {
             proxy: proxy.clone(),
             queued: AtomicBool::new(false),
             clipboard_write: Mutex::default(),
             clipboard_owner: ClipboardOwner::start().map(Arc::new),
             user_vars,
+            dnd: crate::dnd::DndHub::new(move || {
+                let _ = dnd_proxy.send_event(Wake::Output);
+            }),
         });
         let (session, forms) = spawn_terminal(
             &options,
@@ -726,6 +736,8 @@ pub(crate) struct WindowDispatch {
     pending: RefCell<VecDeque<WindowEvent>>,
     error: RefCell<Option<anyhow::Error>>,
     file_drop_target: RefCell<Option<dropped_files::Registration>>,
+    /// A native drag from this window is in its modal loop.
+    dragging: Cell<bool>,
     proxy: EventLoopProxy<Wake>,
     taskbar: taskbar::TaskbarProgress,
     window: Arc<Window>,
@@ -741,6 +753,7 @@ impl Drop for WindowDispatch {
             }
         }
         if let Model::Direct(host) = self.model.get_mut() {
+            host.dnd_hub().close();
             host.close_forms();
             drop(host.session_end.take());
             host.session.for_each(TerminalSession::shutdown);
@@ -760,7 +773,6 @@ impl WindowDispatch {
         let window = Arc::new(window);
         let (w, h) = window.inner_size().into();
         let hwnd = hwnd(&window)?;
-        let direct = client.is_none();
         let model = match client {
             Some(client) => {
                 Model::Attached(Box::new(crate::session_window::AttachedWindow::create(
@@ -784,6 +796,7 @@ impl WindowDispatch {
             pending: RefCell::default(),
             error: RefCell::default(),
             file_drop_target: RefCell::default(),
+            dragging: Cell::new(false),
             proxy,
             taskbar: taskbar::TaskbarProgress::new(hwnd),
             window,
@@ -795,13 +808,11 @@ impl WindowDispatch {
                 std::io::Error::last_os_error()
             );
         }
-        if direct {
-            match dropped_files::Registration::register(hwnd, &dispatch) {
-                Ok(registration) => *dispatch.file_drop_target.borrow_mut() = Some(registration),
-                Err(error) => {
-                    eprintln!("laztty: register OLE file drops: {error}");
-                    unsafe { DragAcceptFiles(hwnd, 1) };
-                }
+        match dropped_files::Registration::register(hwnd, &dispatch) {
+            Ok(registration) => *dispatch.file_drop_target.borrow_mut() = Some(registration),
+            Err(error) => {
+                eprintln!("laztty: register OLE file drops: {error}");
+                unsafe { DragAcceptFiles(hwnd, 1) };
             }
         }
         dispatch.show(maximized, w, h)?;
@@ -860,8 +871,23 @@ impl WindowDispatch {
     }
 
     fn drain(&self) {
+        // A native drag runs a modal loop that dispatches window events. Start
+        // it only after releasing the model, so those events reach the window.
+        while let Some((plan, hub)) = self.drain_model() {
+            if self.dragging.replace(true) {
+                break;
+            }
+            crate::dnd::outgoing::run(plan, &hub);
+            self.dragging.set(false);
+        }
+        if self.outcome.get().0 {
+            let _ = self.proxy.send_event(Wake::Exit);
+        }
+    }
+
+    fn drain_model(&self) -> Option<(crate::dnd::outgoing::DragPlan, Arc<crate::dnd::DndHub>)> {
         let Ok(mut model) = self.model.try_borrow_mut() else {
-            return;
+            return None;
         };
         while !self.outcome.get().0 {
             let Some(event) = self.pending.borrow_mut().pop_front() else {
@@ -900,8 +926,15 @@ impl WindowDispatch {
                 }
             }
         }
-        if self.outcome.get().0 {
-            let _ = self.proxy.send_event(Wake::Exit);
+        if self.outcome.get().0 || self.dragging.get() || self.error.borrow().is_some() {
+            return None;
+        }
+        match &mut *model {
+            Model::Direct(host) => host
+                .file_drag
+                .take_drag()
+                .map(|plan| (plan, host.dnd_hub())),
+            Model::Attached(window) => window.take_drag(),
         }
     }
 
@@ -929,10 +962,7 @@ impl Host {
         self.run_due_timers(Instant::now());
         match event {
             WindowEvent::CheckDeadlines | WindowEvent::TaskbarButtonCreated => (),
-            WindowEvent::FilesDropped(point, paths) => {
-                self.cancel_wheel_animation();
-                self.finish_file_drop(point, &paths)?;
-            }
+            WindowEvent::FilesDropped(point, paths) => self.legacy_file_drop(point, paths)?,
             WindowEvent::FlushKeyboard => self.flush_keyboard(true)?,
             WindowEvent::Wake(Wake::PointerCancelled) => {
                 // ReleaseCapture precedes winit's public button-up event. A new
@@ -948,6 +978,7 @@ impl Host {
             }
             WindowEvent::Wake(Wake::Output) => {
                 self.notifications.queued.store(false, Ordering::Release);
+                self.handle_dnd_events();
                 self.poll_user_vars();
                 if self.exit {
                     return Ok(());

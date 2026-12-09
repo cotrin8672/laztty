@@ -1,4 +1,5 @@
 mod clipboard;
+mod dnd;
 mod input;
 mod launch;
 mod output_wake;
@@ -112,6 +113,12 @@ impl Server {
                 build: self.build.clone(),
                 instance: self.instance.clone(),
                 server_pid: std::process::id(),
+                // Guests cannot exchange files with the owner's desktop.
+                features: if access == Access::Guest {
+                    Vec::new()
+                } else {
+                    vec![wire::FEATURE_KITTY_DND.into()]
+                },
             },
         )?;
         let mut attachment = None;

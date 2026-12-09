@@ -157,6 +157,7 @@ impl Host {
         self.dragging = false;
         self.set_drag_scroll(0);
         self.app_button = None;
+        self.cancel_dnd_gesture();
     }
 
     pub(super) fn pane_at_pointer(&self, point: POINT) -> Option<(PanePlacement, (u16, i32))> {
@@ -593,6 +594,17 @@ impl Host {
                 (col, mouse_row, mouse_pixels),
                 ticks,
             );
+        }
+        // A pane offering drags hears of the gesture alongside ordinary mouse input.
+        match input {
+            PointerInput::Button(ElementState::Pressed, MouseButton::Left) => {
+                self.dnd_gesture(Some(true), pt)?
+            }
+            PointerInput::Button(ElementState::Released, MouseButton::Left) => {
+                self.dnd_gesture(Some(false), pt)?
+            }
+            PointerInput::Move => self.dnd_gesture(None, pt)?,
+            _ => (),
         }
         let mods = self.modifiers;
         let modes = self.session.modes();
