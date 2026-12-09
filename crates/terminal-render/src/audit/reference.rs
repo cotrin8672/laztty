@@ -1,6 +1,9 @@
 //! Native Rune glyphs drawn without the terminal adapter's cell bounds.
 use super::{PAD_X, PAD_Y, Renderer, STRIDE, TILE_COLS, TILE_H, TILE_W, read_texture};
-use crate::rune_grid::{ProbeGlyph, symbols};
+use crate::{
+    rune_font::{night_blue_spans_next, private_icon},
+    rune_grid::{ProbeGlyph, symbols},
+};
 use bytemuck::Zeroable;
 use laztty_core::Frame;
 use rune::{
@@ -81,14 +84,16 @@ impl Reference {
         for i in 0..count {
             let col = i % TILE_COLS * TILE_W + PAD_X;
             let row = i / TILE_COLS * TILE_H + PAD_Y;
-            let cell = &frame.cells[row * STRIDE + col];
-            let icon = icon(&cell.text);
-            let span = 1 + u16::from(cell.wide || icon);
+            let line = &frame.cells[row * STRIDE..(row + 1) * STRIDE];
+            let cell = &line[col];
+            let icon = private_icon(&cell.text);
+            let span =
+                1 + u16::from(cell.wide || icon || night_blue_spans_next(cell, line.get(col + 1)));
             let width = cw * u32::from(span);
             let style = if icon {
                 font.symbol_style(cell.bold, cell.italic)
             } else {
-                font.cell_style(&cell.text, cell.bold, cell.italic)
+                font.cell_style(&cell.text, cell.bold, cell.italic, span)
             };
             let stroke = (font.synthetic_bold() && cell.bold).then(|| Stroke {
                 text: &cell.text,
@@ -267,19 +272,6 @@ struct Stroke<'a> {
     origin: [f32; 2],
 }
 
-fn icon(text: &str) -> bool {
-    let mut chars = text.chars();
-    matches!(
-        chars.next(),
-        Some(
-            '\u{e000}'..='\u{e09f}'
-            | '\u{e0d8}'..='\u{f8ff}'
-            | '\u{f0000}'..='\u{ffffd}'
-            | '\u{100000}'..='\u{10fffd}',
-        )
-    ) && chars.next().is_none()
-}
-
 pub(super) fn unbounded_cpu_masks(
     renderer: &mut Renderer,
     frame: &Frame,
@@ -297,11 +289,15 @@ pub(super) fn unbounded_cpu_masks(
         .map(|&(i, _)| {
             let col = i % TILE_COLS * TILE_W + PAD_X;
             let row = i / TILE_COLS * TILE_H + PAD_Y;
-            let cell = &frame.cells[row * STRIDE + col];
-            let style = if icon(&cell.text) {
+            let line = &frame.cells[row * STRIDE..(row + 1) * STRIDE];
+            let cell = &line[col];
+            let icon = private_icon(&cell.text);
+            let columns =
+                1 + u16::from(cell.wide || icon || night_blue_spans_next(cell, line.get(col + 1)));
+            let style = if icon {
                 font.symbol_style(cell.bold, cell.italic)
             } else {
-                font.cell_style(&cell.text, cell.bold, cell.italic)
+                font.cell_style(&cell.text, cell.bold, cell.italic, columns)
             };
             let left = ((col - PAD_X) as u32 * cw) as f32;
             let top = ((row - PAD_Y) as u32 * ch) as f32;
