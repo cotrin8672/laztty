@@ -6,11 +6,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 #[cfg(test)]
 mod chrome_tests;
+mod clipboard_read;
 #[cfg(test)]
 mod clipboard_test;
 pub(crate) mod compose;
 mod copy_mode;
-mod dropped_files;
+pub(crate) mod dropped_files;
 mod forms;
 pub(crate) mod keyboard;
 pub(crate) mod motion;
@@ -41,9 +42,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use forms::{CliForm, PaneForms};
 use keyboard::ShortcutState;
-use laztty_core::{
-    ClipboardBackend, Modifiers, MouseButton, TerminalEvent, TerminalHooks, TerminalSession,
-};
+use laztty_core::{ClipboardBackend, Modifiers, TerminalEvent, TerminalHooks, TerminalSession};
 use laztty_render::Renderer;
 use laztty_session::{EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PaneProgram, SshHost};
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
@@ -93,23 +92,32 @@ pub(crate) enum Wake {
     PointerCancelled,
     ClosePane,
     CloseTab,
+    KittyDnd,
 }
 
 struct TerminalNotifications {
     proxy: EventLoopProxy<Wake>,
     queued: AtomicBool,
     clipboard_write: Mutex<Option<String>>,
+    clipboard_read: clipboard_read::PendingRead,
     clipboard_owner: Option<Arc<ClipboardOwner>>,
     user_vars: UserVarNotifications,
+    dnd: Arc<crate::dnd::DndHub>,
 }
 
 impl TerminalNotifications {
     fn notify(&self, pane_id: PaneId, event: TerminalEvent) {
         match event {
             TerminalEvent::Output => (),
+            TerminalEvent::KittyDnd { event, .. } => {
+                // The hub wakes the window only for work on the UI thread.
+                self.dnd.deliver(pane_id, event);
+                return;
+            }
             TerminalEvent::ClipboardWrite(text) => {
                 *self.clipboard_write.lock().unwrap() = Some(text)
             }
+            TerminalEvent::ClipboardRead(request) => self.clipboard_read.replace(pane_id, request),
             TerminalEvent::UserVarSet { name, value } => {
                 if !self.user_vars.send(pane_id, name, value) {
                     return;
@@ -413,16 +421,26 @@ impl Host {
         let (w, h) = window.inner_size().into();
         let (cols, rows) = grid_for_client(&renderer, w, h);
         let (user_vars, user_var_events) = UserVarNotifications::new(&options.user_var_handlers);
+        let dnd_proxy = proxy.clone();
         let notifications = Arc::new(TerminalNotifications {
             proxy: proxy.clone(),
             queued: AtomicBool::new(false),
             clipboard_write: Mutex::default(),
+            clipboard_read: Default::default(),
             clipboard_owner: ClipboardOwner::start().map(Arc::new),
             user_vars,
+            dnd: crate::dnd::DndHub::new(move || {
+                let _ = dnd_proxy.send_event(Wake::KittyDnd);
+            }),
         });
         let (session, forms) = spawn_terminal(
             &options,
-            options.command.clone(),
+            (
+                options.command.clone(),
+                options
+                    .kitty_graphics
+                    .for_local_pty(options.ssh_host.is_none()),
+            ),
             &options.cwd,
             (cols, rows),
             renderer.cell_size(),
@@ -469,6 +487,7 @@ impl Host {
             notifications,
             user_var_events,
             user_var_error: None,
+            clipboard_reads: Default::default(),
             output_proxy: proxy.clone(),
             session,
             session_end: None,
@@ -518,6 +537,7 @@ impl Host {
             pointer_inside: false,
             wheel_remainder: 0.,
             wheel_animation: None,
+            wheel_step: None,
             scroll_pending: false,
             app_button: None,
             options,
@@ -571,13 +591,14 @@ fn inherited_named_pane_env() -> &'static [&'static str] {
 
 fn spawn_terminal(
     options: &Options,
-    command: Vec<String>,
+    launch: (Vec<String>, laztty_core::KittyGraphicsOptions),
     cwd: &std::path::Path,
     cells: (u16, u16),
     cell_size: (u32, u32),
     pane_id: PaneId,
     notifications: Arc<TerminalNotifications>,
 ) -> Result<(TerminalSession, Option<PaneForms>)> {
+    let (command, kitty_graphics) = launch;
     let forms = PaneForms::start(notifications.proxy.clone())
         .map_err(|error| eprintln!("laztty: form IPC unavailable: {error:#}"))
         .ok();
@@ -607,6 +628,7 @@ fn spawn_terminal(
         TerminalHooks {
             notify: move |event| notifications.notify(pane_id, event),
             clipboard,
+            kitty_graphics,
         },
     )
     .context("launch terminal process")?;
@@ -640,6 +662,7 @@ struct Host {
     notifications: Arc<TerminalNotifications>,
     user_var_events: Receiver<UserVarEvent>,
     user_var_error: Option<String>,
+    clipboard_reads: crate::clipboard::ReadGate<(PaneId, laztty_core::ClipboardReadRequest)>,
     output_proxy: EventLoopProxy<Wake>,
     hwnd: HWND,
     session: Multiplexer,
@@ -691,8 +714,9 @@ struct Host {
     pointer_inside: bool,
     wheel_remainder: f64,
     wheel_animation: Option<wheel::WheelAnimation>,
+    wheel_step: Option<std::sync::mpsc::Receiver<()>>,
     scroll_pending: bool,
-    app_button: Option<MouseButton>,
+    app_button: Option<pointer::AppButton>,
     options: Options,
     config_error: Option<String>,
     exit: bool,
@@ -718,12 +742,23 @@ enum Model {
     Attached(Box<crate::session_window::AttachedWindow>),
 }
 
+impl Model {
+    fn close_dnd(&self) {
+        match self {
+            Self::Direct(host) => host.notifications.dnd.close(),
+            Self::Attached(window) => window.close_dnd(),
+        }
+    }
+}
+
 pub(crate) struct WindowDispatch {
     model: RefCell<Model>,
     outcome: Cell<(bool, Option<Instant>)>,
     pending: RefCell<VecDeque<WindowEvent>>,
     error: RefCell<Option<anyhow::Error>>,
     file_drop_target: RefCell<Option<dropped_files::Registration>>,
+    /// A native drag from this window is in its modal loop.
+    dragging: Cell<bool>,
     proxy: EventLoopProxy<Wake>,
     taskbar: taskbar::TaskbarProgress,
     window: Arc<Window>,
@@ -739,6 +774,7 @@ impl Drop for WindowDispatch {
             }
         }
         if let Model::Direct(host) = self.model.get_mut() {
+            host.dnd_hub().close();
             host.close_forms();
             drop(host.session_end.take());
             host.session.for_each(TerminalSession::shutdown);
@@ -758,7 +794,6 @@ impl WindowDispatch {
         let window = Arc::new(window);
         let (w, h) = window.inner_size().into();
         let hwnd = hwnd(&window)?;
-        let direct = client.is_none();
         let model = match client {
             Some(client) => {
                 Model::Attached(Box::new(crate::session_window::AttachedWindow::create(
@@ -782,6 +817,7 @@ impl WindowDispatch {
             pending: RefCell::default(),
             error: RefCell::default(),
             file_drop_target: RefCell::default(),
+            dragging: Cell::new(false),
             proxy,
             taskbar: taskbar::TaskbarProgress::new(hwnd),
             window,
@@ -793,13 +829,11 @@ impl WindowDispatch {
                 std::io::Error::last_os_error()
             );
         }
-        if direct {
-            match dropped_files::Registration::register(hwnd, &dispatch) {
-                Ok(registration) => *dispatch.file_drop_target.borrow_mut() = Some(registration),
-                Err(error) => {
-                    eprintln!("laztty: register OLE file drops: {error}");
-                    unsafe { DragAcceptFiles(hwnd, 1) };
-                }
+        match dropped_files::Registration::register(hwnd, &dispatch) {
+            Ok(registration) => *dispatch.file_drop_target.borrow_mut() = Some(registration),
+            Err(error) => {
+                eprintln!("laztty: register OLE file drops: {error}");
+                unsafe { DragAcceptFiles(hwnd, 1) };
             }
         }
         dispatch.show(maximized, w, h)?;
@@ -858,8 +892,23 @@ impl WindowDispatch {
     }
 
     fn drain(&self) {
+        // A native drag runs a modal loop that dispatches window events. Start
+        // it only after releasing the model, so those events reach the window.
+        while let Some((plan, hub)) = self.drain_model() {
+            if self.dragging.replace(true) {
+                break;
+            }
+            crate::dnd::outgoing::run(plan, &hub);
+            self.dragging.set(false);
+        }
+        if self.outcome.get().0 {
+            let _ = self.proxy.send_event(Wake::Exit);
+        }
+    }
+
+    fn drain_model(&self) -> Option<(crate::dnd::outgoing::DragPlan, Arc<crate::dnd::DndHub>)> {
         let Ok(mut model) = self.model.try_borrow_mut() else {
-            return;
+            return None;
         };
         while !self.outcome.get().0 {
             let Some(event) = self.pending.borrow_mut().pop_front() else {
@@ -884,6 +933,9 @@ impl WindowDispatch {
             match outcome {
                 Ok(next) => {
                     self.outcome.set(next);
+                    if next.0 {
+                        model.close_dnd();
+                    }
                     if refresh_progress && !next.0 {
                         let progress = match &*model {
                             Model::Direct(host) => host.session.progress(),
@@ -893,13 +945,21 @@ impl WindowDispatch {
                     }
                 }
                 Err(error) => {
+                    model.close_dnd();
                     self.fail(error);
                     break;
                 }
             }
         }
-        if self.outcome.get().0 {
-            let _ = self.proxy.send_event(Wake::Exit);
+        if self.outcome.get().0 || self.dragging.get() || self.error.borrow().is_some() {
+            return None;
+        }
+        match &mut *model {
+            Model::Direct(host) => host
+                .file_drag
+                .take_drag()
+                .map(|plan| (plan, host.dnd_hub())),
+            Model::Attached(window) => window.take_drag(),
         }
     }
 
@@ -927,10 +987,7 @@ impl Host {
         self.run_due_timers(Instant::now());
         match event {
             WindowEvent::CheckDeadlines | WindowEvent::TaskbarButtonCreated => (),
-            WindowEvent::FilesDropped(point, paths) => {
-                self.cancel_wheel_animation();
-                self.finish_file_drop(point, &paths)?;
-            }
+            WindowEvent::FilesDropped(point, paths) => self.legacy_file_drop(point, paths)?,
             WindowEvent::FlushKeyboard => self.flush_keyboard(true)?,
             WindowEvent::Wake(Wake::PointerCancelled) => {
                 // ReleaseCapture precedes winit's public button-up event. A new
@@ -946,6 +1003,7 @@ impl Host {
             }
             WindowEvent::Wake(Wake::Output) => {
                 self.notifications.queued.store(false, Ordering::Release);
+                self.poll_clipboard();
                 self.poll_user_vars();
                 if self.exit {
                     return Ok(());
@@ -974,6 +1032,7 @@ impl Host {
                 self.web_assets_deadline = Some(Instant::now() + WEB_ASSETS_DELAY);
             }
             WindowEvent::Wake(Wake::WebView) => self.poll_webview()?,
+            WindowEvent::Wake(Wake::KittyDnd) => self.handle_dnd_events(),
             WindowEvent::Wake(Wake::FormRequest) => self.poll_form_requests(),
             WindowEvent::Wake(Wake::ClosePane) => self.close_active_pane()?,
             WindowEvent::Wake(Wake::CloseTab) => self.close_active_tab()?,
@@ -1240,8 +1299,7 @@ impl Host {
             && !self.copy_mode
             && !self.dragging
         {
-            self.session
-                .snapshot_at_pointer_with_overscan(col, row, overscan)
+            self.session.displayed_frame_at_pointer(col, row, overscan)
         } else {
             (self.session.frame_with_overscan(overscan), false)
         };
@@ -1251,8 +1309,8 @@ impl Host {
             && !self.dragging
             && self.app_button.is_none()
         {
-            link_cursor =
-                !session.modes().mouse_reporting && session.link_target_at(col, row).is_some();
+            link_cursor = !session.display_modes().mouse_reporting
+                && session.displayed_pointer_is_link(col, row);
         }
         let tabs: Vec<_> = self
             .session

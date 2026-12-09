@@ -1,0 +1,14 @@
+[package]
+name = "laztty-ghostty"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+libghostty-vt = { path = "../../vendor/libghostty-vt-0.2.1", features = ["png", "pkg-config"] }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+base64 = "0.23"
+tempfile = "3"

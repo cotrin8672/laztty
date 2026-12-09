@@ -12,5 +12,11 @@
   "bin": [
     "laztty.exe",
     "laztty-view.exe"
+  ],
+  "shortcuts": [
+    [
+      "laztty.exe",
+      "laztty"
+    ]
   ]
 }

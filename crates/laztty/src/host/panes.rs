@@ -44,6 +44,7 @@ impl Host {
 
     fn prepare_pane_switch(&mut self) -> Result<()> {
         self.restore_terminal_focus();
+        self.release_app_button();
         self.cancel_pointer();
         if let Some(search) = self.search.take() {
             self.session.end_search(search);
@@ -60,6 +61,7 @@ impl Host {
         self.image_deadline = None;
         self.copy_mode = false;
         self.copy_exit_key = None;
+        self.clipboard_reads.cancel();
         self.keyboard.reset_composition();
         self.hover_cell = None;
         self.hover_pane = None;
@@ -144,6 +146,10 @@ impl Host {
             let program = command.first().context("missing shell executable")?.clone();
             (command, PaneProgram::Local(program))
         };
+        let kitty_graphics = self
+            .options
+            .kitty_graphics
+            .for_local_pty(ssh_host.is_none());
         // Starting a shell can block the GUI thread while the old PTY keeps
         // producing output. Retain the source before that wait and reflow.
         let before = direction.filter(|_| self.animations_enabled).map(|_| {
@@ -157,7 +163,7 @@ impl Host {
         let reservation = self.session.reserve_pane();
         let (session, forms) = spawn_terminal(
             &self.options,
-            command,
+            (command, kitty_graphics),
             &cwd,
             cells,
             self.renderer.cell_size(),
@@ -236,6 +242,8 @@ impl Host {
         let panes = outcome.panes();
         for &pane in panes {
             self.renderer.forget_pane_images(pane);
+            self.notifications.dnd.forget_pane(pane);
+            self.file_drag.forget_pane(pane);
         }
         let natural = outcome.reason() == EndReason::ChildExited;
         if natural {

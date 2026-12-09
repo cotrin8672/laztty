@@ -4,7 +4,7 @@ use super::{
     Terminal,
     history::{TextGlyph, TextHistory, TextRow},
 };
-use ghostty_vt_rs_sys as vt;
+use laztty_ghostty::CellWidth;
 use std::ops::Range;
 
 mod kitty_guard;
@@ -16,7 +16,7 @@ pub(crate) enum SearchCapture {
 }
 
 impl Terminal {
-    pub(crate) fn search_capture(&self) -> Option<SearchCapture> {
+    pub(crate) fn search_capture(&mut self) -> Option<SearchCapture> {
         let scrollback = self.history_rows();
         let (cols, rows) = self.grid_size();
         // The snapshot includes both screens and can serialize an unfinished
@@ -24,6 +24,7 @@ impl Terminal {
         // Retain any uncertainty about partial transfers until a full reset.
         if scrollback >= u32::from(rows)
             && !self.alternate()
+            && !self.used_text_sizing()
             && !self.kitty_apc.may_have_partial_image()
             && self.at_ground()
             && let Some(snapshot) = Snapshot::capture(self, cols, rows, scrollback)
@@ -124,10 +125,7 @@ impl<'a> SearchRow<'a> {
                 }
                 if continues {
                     for col in count..usize::from(snapshot.cols) {
-                        visit(
-                            col,
-                            TextGlyph::captured(0, vt::CellWide::NARROW, false, None),
-                        );
+                        visit(col, TextGlyph::captured(0, CellWidth::Narrow, false, None));
                     }
                 }
             }
@@ -158,7 +156,7 @@ struct SnapshotRow {
 }
 
 impl Snapshot {
-    fn capture(terminal: &Terminal, cols: u16, rows: u16, scrollback: u32) -> Option<Self> {
+    fn capture(terminal: &mut Terminal, cols: u16, rows: u16, scrollback: u32) -> Option<Self> {
         let total = usize::from(rows) + scrollback as usize;
         let expected = (usize::from(cols).saturating_mul(total)).saturating_mul(5);
         let bytes = terminal.native.capture_snapshot(expected)?;
@@ -308,7 +306,7 @@ fn snapshot_page(
         let start = usize::from(col) * row.cell_bytes;
         let cells = &bytes[row.cells.clone()];
         let (base, style, width) = decode_cell(cells.get(start..start + row.cell_bytes)?);
-        if base == 0 || matches!(width, vt::CellWide::SPACER_HEAD | vt::CellWide::SPACER_TAIL) {
+        if base == 0 || matches!(width, CellWidth::SpacerHead | CellWidth::SpacerTail) {
             return None;
         }
         if !invisible.get(style).copied().unwrap_or(false) {
@@ -331,14 +329,14 @@ fn snapshot_page(
     Some((grid, invisible))
 }
 
-fn decode_cell(bytes: &[u8]) -> (u32, usize, vt::CellWide::Type) {
+fn decode_cell(bytes: &[u8]) -> (u32, usize, CellWidth) {
     let raw = match bytes {
-        [x] => return (u32::from(*x), 0, vt::CellWide::NARROW),
+        [x] => return (u32::from(*x), 0, CellWidth::Narrow),
         [x, y] => {
             return (
                 u32::from(u16::from_le_bytes([*x, *y])),
                 0,
-                vt::CellWide::NARROW,
+                CellWidth::Narrow,
             );
         }
         [a, b, c, d] => u64::from(u32::from_le_bytes([*a, *b, *c, *d])),
@@ -353,10 +351,10 @@ fn decode_cell(bytes: &[u8]) -> (u32, usize, vt::CellWide::Type) {
     };
     let style = ((raw >> 26) & 0xffff) as usize;
     let width = match (raw >> 42) & 3 {
-        0 => vt::CellWide::NARROW,
-        1 => vt::CellWide::WIDE,
-        2 => vt::CellWide::SPACER_TAIL,
-        _ => vt::CellWide::SPACER_HEAD,
+        0 => CellWidth::Narrow,
+        1 => CellWidth::Wide,
+        2 => CellWidth::SpacerTail,
+        _ => CellWidth::SpacerHead,
     };
     (base, style, width)
 }
@@ -434,7 +432,7 @@ mod tests {
         );
         let rendered = SearchCapture::Rendered(terminal.text_history().unwrap());
         assert_eq!(compact.geometry(), rendered.geometry());
-        type Cell = (vt::CellWide::Type, bool, bool, String);
+        type Cell = (CellWidth, bool, bool, String);
         type Row = (bool, Vec<Cell>);
         fn collect(history: &SearchCapture) -> Vec<Row> {
             let mut rows = Vec::new();

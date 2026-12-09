@@ -1,18 +1,25 @@
 use crate::{config::Direction, session_frame::WireFrame};
 use anyhow::{Result, ensure};
 use laztty_core::{
-    ColorOutput, CursorShape, Key, KeyAction, KeyModifiers, Modifiers, MouseEvent, MousePixels,
-    PhysicalKeyEvent, Rgb, TerminalProgress,
+    ColorOutput, CursorShape, Key, KeyAction, KeyModifiers, KittyGraphicsOptions, Modifiers,
+    MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent, Rgb, TerminalProgress,
 };
+use laztty_core::{DndEvent, DndInput};
 use laztty_session::SshHost;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::BTreeSet,
     io::{self, Read, Write},
+    path::PathBuf,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
+mod view;
+pub use view::{read_view, write_legacy_view, write_view};
+
 pub const VERSION: u32 = 1;
+/// The server accepts `Command::KittyDnd` and sends `WindowReply::dnd`.
+pub const FEATURE_KITTY_DND: &str = "kitty-dnd";
 pub const USER_VAR_QUEUE_CAPACITY: usize = 256;
 pub const SESSION_CHANGED_MESSAGE: u32 = WM_APP + 8;
 const LIMIT: usize = 64 << 20;
@@ -28,6 +35,8 @@ pub struct Launch {
     pub grid: (u16, u16),
     pub cell_px: (u32, u32),
     pub color: ColorOutput,
+    #[serde(default)]
+    pub kitty_graphics: KittyGraphicsOptions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<LaunchStyle>,
 }
@@ -49,11 +58,15 @@ pub enum Request {
     Hello {
         version: u32,
         build: String,
+        #[serde(default)]
+        large_views: bool,
     },
     // Force attach-only access for a stdio bridge running in the owner's logon.
     BridgeHello {
         version: u32,
         build: String,
+        #[serde(default)]
+        large_views: bool,
     },
     List,
     Create {
@@ -85,6 +98,18 @@ pub enum Request {
     WindowFocus {
         focused: bool,
         epoch: u64,
+        /// The window accepts `ClipboardWrite::part` and `WindowReply::clipboard_read`.
+        /// A v1 window omits it and keeps the single-message 1 MiB write limit.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clipboard_transfer: bool,
+    },
+    /// The window's decision about `WindowReply::clipboard_read`. Only sent to
+    /// a server that offered a read. `None` denies; text may arrive in parts.
+    ClipboardReply {
+        id: u64,
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<ClipboardPart>,
     },
     Command {
         layout: Option<u64>,
@@ -108,6 +133,9 @@ pub enum Reply {
         server_pid: u32,
         build: String,
         instance: String,
+        /// Optional protocol features. Version 1 peers omit and ignore it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
     },
     Sessions(Vec<String>),
     Controlled(ControlReply),
@@ -167,6 +195,9 @@ pub struct PaneInfo {
 
 #[derive(Serialize, Deserialize)]
 pub struct WindowReply {
+    /// OSC 72 events for drops and drags this window owns, in pane order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dnd: Vec<PaneDnd>,
     pub view: Reply,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clipboard: Option<ClipboardWrite>,
@@ -174,12 +205,100 @@ pub struct WindowReply {
     pub copied: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard_read: Option<ClipboardReadPrompt>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PaneDnd {
+    pub pane: u64,
+    pub event: DndEvent,
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct ClipboardWrite {
     pub epoch: u64,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<ClipboardPart>,
+}
+
+/// An OSC 52 query from a pane, offered to the focused window that shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardReadPrompt {
+    pub id: u64,
+    pub pane: u64,
+}
+
+/// One UTF-8 slice of a clipboard text larger than one message carries.
+/// `offset` and `total` count bytes; `serial` names the whole text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardPart {
+    pub serial: u64,
+    pub offset: u64,
+    pub total: u64,
+}
+
+/// Clipboard text in one message stays far below `LIMIT` even when JSON
+/// escapes every byte and the same reply carries a full frame.
+pub const CLIPBOARD_PART_BYTES: usize = 1 << 20;
+/// A v1 window receives a write only when it fits in one message, as before.
+pub const LEGACY_CLIPBOARD_BYTES: usize = 1 << 20;
+
+/// The slice of `text` that starts at `offset`. Text that fits in one part is
+/// sent whole without a part header, as v1 did.
+pub fn clipboard_part(serial: u64, text: &str, offset: usize) -> (Option<ClipboardPart>, &str) {
+    if offset == 0 && text.len() <= CLIPBOARD_PART_BYTES {
+        return (None, text);
+    }
+    let end = text.floor_char_boundary(offset.saturating_add(CLIPBOARD_PART_BYTES));
+    let part = ClipboardPart {
+        serial,
+        offset: offset as u64,
+        total: text.len() as u64,
+    };
+    (Some(part), &text[offset..end])
+}
+
+/// Reassembles parts in order. A part that does not continue the current text
+/// discards it, so only a whole text is ever returned.
+#[derive(Default)]
+pub struct ClipboardParts(Option<(ClipboardPart, String)>);
+
+impl ClipboardParts {
+    pub fn accept(&mut self, part: Option<ClipboardPart>, text: String) -> Option<String> {
+        let Some(part) = part else {
+            self.0 = None;
+            return Some(text);
+        };
+        if part.offset == 0 {
+            self.0 = Some((part, String::new()));
+        }
+        let (first, mut whole) = self.0.take()?;
+        let end = part.offset.checked_add(text.len() as u64)?;
+        if (first.serial, first.total) != (part.serial, part.total)
+            || whole.len() as u64 != part.offset
+            || end > part.total
+            || text.is_empty()
+        {
+            return None;
+        }
+        whole.push_str(&text);
+        if end == part.total {
+            return Some(whole);
+        }
+        self.0 = Some((first, whole));
+        None
+    }
+
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    /// An incomplete text is waiting for its next part.
+    pub fn waiting(&self) -> bool {
+        self.0.is_some()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -250,6 +369,11 @@ pub enum Command {
     Input {
         pane: u64,
         input: Input,
+        /// Deliver to the view's current selection. The sender sets this while
+        /// its own selection change has not reached a presented scene yet.
+        /// `pane` remains the presented target for peers without this field.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        follow_selection: bool,
     },
     FocusPane(u64),
     FocusDirection(Direction),
@@ -279,6 +403,13 @@ pub enum Command {
         scroll_offset: u32,
         screen_revision: u64,
     },
+    /// A native drag and drop request. Sent only to servers with `FEATURE_KITTY_DND`.
+    KittyDnd {
+        pane: u64,
+        input: DndInput,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fallback_paths: Vec<PathBuf>,
+    },
 }
 
 impl Command {
@@ -299,6 +430,23 @@ impl Command {
                 | Self::FocusDirection(_)
                 | Self::CloseTab { .. }
                 | Self::ClosePane(_)
+        )
+    }
+
+    /// Whether the command can move the sending view to another pane.
+    pub fn changes_selection(&self) -> bool {
+        matches!(
+            self,
+            Self::FocusPane(_)
+                | Self::FocusDirection(_)
+                | Self::FocusTab(_)
+                | Self::RelativeTab(_)
+                | Self::NewTab
+                | Self::OpenSsh(_)
+                | Self::Split(_)
+                | Self::Open { .. }
+                | Self::ClosePane(_)
+                | Self::CloseTab { .. }
         )
     }
 }
@@ -329,18 +477,22 @@ pub enum Input {
 
 #[derive(Serialize, Deserialize)]
 pub struct Physical {
-    pub key: laztty_core::PhysicalKey::Type,
+    pub key: u32,
     pub action: KeyAction,
     pub modifiers: KeyModifiers,
     pub consumed_modifiers: KeyModifiers,
     pub unshifted: Option<char>,
     pub text: Option<String>,
     pub composing: bool,
+    /// Preserve the raw interrupt fallback when Kitty keyboard mode is off,
+    /// including for Windows applications using Win32 input mode.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_interrupt: bool,
 }
 impl Physical {
     pub fn event(&self) -> PhysicalKeyEvent<'_> {
         PhysicalKeyEvent {
-            key: self.key,
+            key: PhysicalKey::from_code(self.key),
             action: self.action,
             modifiers: self.modifiers,
             consumed_modifiers: self.consumed_modifiers,
@@ -351,10 +503,33 @@ impl Physical {
     }
 }
 
+impl From<PhysicalKeyEvent<'_>> for Physical {
+    fn from(event: PhysicalKeyEvent<'_>) -> Self {
+        Self {
+            key: event.key.code(),
+            action: event.action,
+            modifiers: event.modifiers,
+            consumed_modifiers: event.consumed_modifiers,
+            unshifted: event.unshifted,
+            text: event.text.map(str::to_owned),
+            composing: event.composing,
+            legacy_interrupt: false,
+        }
+    }
+}
+
 pub fn read<T: DeserializeOwned>(reader: &mut impl Read) -> Result<T> {
+    let size = read_length(reader)?;
+    read_body(reader, size)
+}
+
+fn read_length(reader: &mut impl Read) -> io::Result<usize> {
     let mut header = [0; 4];
     reader.read_exact(&mut header)?;
-    let size = u32::from_le_bytes(header) as usize;
+    Ok(u32::from_le_bytes(header) as usize)
+}
+
+fn read_body<T: DeserializeOwned>(reader: &mut impl Read, size: usize) -> Result<T> {
     ensure!(
         (1..=LIMIT).contains(&size),
         "invalid session message length"
@@ -365,26 +540,34 @@ pub fn read<T: DeserializeOwned>(reader: &mut impl Read) -> Result<T> {
 }
 
 pub fn write<T: Serialize>(writer: &mut impl Write, message: &T) -> Result<()> {
-    let mut body = LimitedBody(Vec::new());
+    let mut body = LimitedBody::default();
     serde_json::to_writer(&mut body, message)?;
-    let LimitedBody(body) = body;
+    write_body(writer, &body.bytes)
+}
+
+fn write_body(writer: &mut impl Write, body: &[u8]) -> Result<()> {
     writer.write_all(&(body.len() as u32).to_le_bytes())?;
-    writer.write_all(&body)?;
+    writer.write_all(body)?;
     writer.flush()?;
     Ok(())
 }
 
-struct LimitedBody(Vec<u8>);
+#[derive(Default)]
+struct LimitedBody {
+    bytes: Vec<u8>,
+    exceeded_limit: bool,
+}
 
 impl Write for LimitedBody {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > LIMIT - self.0.len() {
+        if bytes.len() > LIMIT - self.bytes.len() {
+            self.exceeded_limit = true;
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "session message exceeds size limit",
             ));
         }
-        self.0.extend_from_slice(bytes);
+        self.bytes.extend_from_slice(bytes);
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -395,6 +578,157 @@ impl Write for LimitedBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_v1_handshakes_do_not_enable_large_views() {
+        let local =
+            serde_json::from_str::<Request>(r#"{"Hello":{"version":1,"build":"abc"}}"#).unwrap();
+        let bridge =
+            serde_json::from_str::<Request>(r#"{"BridgeHello":{"version":1,"build":"abc"}}"#)
+                .unwrap();
+        assert!(matches!(
+            local,
+            Request::Hello {
+                large_views: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            bridge,
+            Request::BridgeHello {
+                large_views: false,
+                ..
+            }
+        ));
+    }
+    #[test]
+    fn physical_input_keeps_v1_wire_key_numbers() {
+        let modifiers = concat!(
+            r#"{"shift":false,"alt":false,"ctrl":false,"super_key":false,"caps_lock":false,"num_lock":false,"#,
+            r#""right_shift":false,"right_alt":false,"right_ctrl":false,"right_super":false}"#,
+        );
+        for (key, code) in [
+            (PhysicalKey::UNIDENTIFIED, 0),
+            (PhysicalKey::A, 20),
+            (PhysicalKey::PASTE, 175),
+            (PhysicalKey::from_code(u32::MAX), u32::MAX),
+        ] {
+            let body = format!(
+                concat!(
+                    r#"{{"Physical":{{"event":{{"key":{},"action":"Repeat","modifiers":{},"consumed_modifiers":{},"#,
+                    r#""unshifted":"a","text":"a","composing":false}},"legacy":null,"mods":{{"shift":false,"alt":false,"ctrl":false}}}}}}"#,
+                ),
+                code, modifiers, modifiers,
+            );
+            let mut v1 = (body.len() as u32).to_le_bytes().to_vec();
+            v1.extend(body.bytes());
+
+            let Input::Physical {
+                event,
+                legacy,
+                mods,
+            } = read(&mut v1.as_slice()).unwrap()
+            else {
+                panic!("expected physical input");
+            };
+            assert_eq!(event.event().key, key);
+
+            let mut encoded = Vec::new();
+            write(
+                &mut encoded,
+                &Input::Physical {
+                    event: Physical::from(event.event()),
+                    legacy,
+                    mods,
+                },
+            )
+            .unwrap();
+            assert_eq!(encoded, v1, "v1 key code {code}");
+        }
+    }
+
+    #[test]
+    fn clipboard_extensions_are_optional_for_v1_peers() {
+        let v1_focus = r#"{"WindowFocus":{"focused":true,"epoch":2}}"#;
+        let focus: Request = serde_json::from_str(v1_focus).unwrap();
+        assert!(matches!(
+            focus,
+            Request::WindowFocus {
+                clipboard_transfer: false,
+                ..
+            }
+        ));
+        let without = Request::WindowFocus {
+            focused: true,
+            epoch: 2,
+            clipboard_transfer: false,
+        };
+        assert_eq!(serde_json::to_string(&without).unwrap(), v1_focus);
+        let reply: WindowReply =
+            serde_json::from_str(r#"{"view":"Unchanged","clipboard":{"epoch":1,"text":"a"}}"#)
+                .unwrap();
+        assert!(reply.clipboard.unwrap().part.is_none() && reply.clipboard_read.is_none());
+        let small = ClipboardWrite {
+            epoch: 1,
+            text: "a".into(),
+            part: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&small).unwrap(),
+            r#"{"epoch":1,"text":"a"}"#
+        );
+    }
+
+    #[test]
+    fn clipboard_parts_split_on_characters_and_reject_gaps() {
+        let text = format!("{}日本", "x".repeat(CLIPBOARD_PART_BYTES - 1));
+        let (first, head) = clipboard_part(4, &text, 0);
+        assert_eq!(head.len(), CLIPBOARD_PART_BYTES - 1, "no split inside 日");
+        let (second, tail) = clipboard_part(4, &text, head.len());
+        assert_eq!(tail, "日本");
+        // Escaped JSON for a full part of control characters fits in one message.
+        let controls = "\u{1}".repeat(CLIPBOARD_PART_BYTES * 2);
+        let (part, slice) = clipboard_part(5, &controls, 0);
+        let mut message = Vec::new();
+        write(
+            &mut message,
+            &ClipboardWrite {
+                epoch: 1,
+                text: slice.into(),
+                part,
+            },
+        )
+        .unwrap();
+
+        let mut parts = ClipboardParts::default();
+        assert_eq!(parts.accept(first, head.into()), None);
+        assert!(parts.waiting());
+        assert_eq!(parts.accept(second, tail.into()), Some(text.clone()));
+        assert!(!parts.waiting());
+        // Out of order, repeated or overlong parts discard the incomplete text.
+        for (index, bad) in [
+            second,
+            Some(ClipboardPart {
+                serial: 5,
+                ..second.unwrap()
+            }),
+            Some(ClipboardPart {
+                total: 1,
+                ..second.unwrap()
+            }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(parts.accept(first, head.into()), None);
+            let text = if index == 0 { head } else { tail };
+            assert_eq!(parts.accept(bad, text.into()), None, "{index}");
+            assert!(!parts.waiting(), "{index}");
+            assert_eq!(parts.accept(second, tail.into()), None, "{index}");
+        }
+        assert_eq!(parts.accept(None, "whole".into()), Some("whole".into()));
+    }
+
     #[test]
     fn reads_messages_individually_and_rejects_invalid_lengths() {
         let mut data = Vec::new();
@@ -408,5 +742,33 @@ mod tests {
             assert!(read::<Request>(&mut size.to_le_bytes().as_slice()).is_err());
         }
         assert!(read::<Request>(&mut &data[..6]).is_err());
+    }
+
+    #[test]
+    fn follow_selection_is_an_optional_input_field() {
+        let input = |follow_selection| Command::Input {
+            pane: 7,
+            input: Input::Text("q".into()),
+            follow_selection,
+        };
+        let explicit = serde_json::to_string(&input(false)).unwrap();
+        assert!(!explicit.contains("follow_selection"));
+        let Command::Input {
+            follow_selection, ..
+        } = serde_json::from_str::<Command>(r#"{"Input":{"pane":7,"input":{"Text":"q"}}}"#)
+            .unwrap()
+        else {
+            panic!("expected input");
+        };
+        assert!(!follow_selection);
+
+        // A peer without the field keeps the explicit pane.
+        #[derive(Deserialize)]
+        enum Previous {
+            Input { pane: u64 },
+        }
+        let followed = serde_json::to_string(&input(true)).unwrap();
+        let Previous::Input { pane } = serde_json::from_str::<Previous>(&followed).unwrap();
+        assert_eq!(pane, 7);
     }
 }

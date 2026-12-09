@@ -13,7 +13,7 @@ uv run --no-project --python 3.13 python tools/bench_rust_tests.py --toolchain 1
 
 初回の `--no-run --timings` は Cargo 出力先の `cargo-timings/` にビルド単位の所要時間と、並列に実行された区間を保存する。テストランナーの比較には、同じビルド済みバイナリを使った試行の中央値と各試行を読む。端末に出るビルド時間やテスト実行時間と、スクリプトが計るコマンド全体の実時間を区別する。`Blocking waiting for file lock` が出た試行は他の Cargo コマンドの待ち時間も含む。 [Cargo のビルド計時](https://doc.rust-lang.org/cargo/reference/timings.html)
 
-`--offline` は Cargo のレジストリと Git 依存の取得を制限する。Ghostty のソースと Zig パッケージも既存キャッシュから使う場合は、固定版を確認して `GHOSTTY_VT_RS_SYS_CACHE_DIR` と `ZIG_LOCAL_PKG_DIR` を指定する。空の `CARGO_TARGET_DIR` を使った比較では、Cargo の依存取得と Ghostty・Zig のキャッシュの状態も記録する。 [ビルド手順](build.md) · [Windows CI のビルド設定](../.github/actions/windows-build/action.yml)
+`--offline` は Cargo のレジストリと Git 依存の取得を制限する。Ghostty のソースと Zig パッケージも既存キャッシュから使う場合は、固定版を確認して 同じ静的ライブラリを `PKG_CONFIG_PATH` で指定する。空の `CARGO_TARGET_DIR` を使った比較では、Cargo の依存取得と Ghostty・Zig のキャッシュの状態も記録する。 [ビルド手順](build.md) · [Windows CI のビルド設定](../.github/actions/windows-build/action.yml)
 
 nextest はテストごとにプロセスを起動する。導入を判断するときはプロセス起動の費用と、複数バイナリにまたがる並行実行の効果を同じテスト集合で確認する。ドキュメントテストは `cargo test --locked --workspace --doc` で実行する。 [nextest の実行方式](https://nexte.st/docs/design/how-it-works/) · [ドキュメントテスト](https://nexte.st/docs/running/)
 

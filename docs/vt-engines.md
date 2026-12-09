@@ -89,12 +89,8 @@ target/release/examples/history_probe.exe --registered
 
 各コマンドは初回を `first`、追記後の 7 回を `after_output` として出力する。別の版と比較するときは、同じプローブのソースを各版の端末コアにリンクし、実行順を入れ替える。Alacritty を使った旧版の通常ペインは `--ordinary-alacritty` で測る。以前の測定で同名パッケージが共有の `target` から旧バイナリを再利用したため、版ごとに出力先を分け、実行前に SHA-256 を照合する。[プローブのソース](../crates/terminal-core/examples/history_probe.rs) · [入力データの SHA-256](measurements/vt-engines.json)
 
-### Rust と C の境界
+### 端末の所有と描画
 
-セルの短命な参照は、それを取得した端末の不変借用に結び付ける。書き込みやリサイズをまたぐ位置には Ghostty の追跡参照を使い、同じ端末からだけ付け替えられる。追跡参照は所有するペインと一緒に移動し、ネイティブ端末より先に破棄する。履歴検索が画面ロックを解除した後に読むセルは、取得時に Rust が所有する値にコピーする。[グリッド参照](../crates/terminal-core/src/ghostty/grid.rs) [追跡参照](../crates/terminal-core/src/ghostty/pin.rs)
+ペインごとのパーサースレッドは `libghostty-rs` の `Terminal` を生成し、PTY 出力、キーのエンコード、リサイズ、選択を処理する。入力とビューポート操作は、キューにある PTY 出力より先に処理できる。セル、画像、WebView の位置を同じ時点の `Frame` にまとめて公開し、GUI は公開済みフレームを描画する。[パーサースレッド](../crates/terminal-core/src/worker.rs)
 
-本体は `ghostty-vt-rs-sys` 0.3.1 と libghostty-vt 1.0.2 を使う。端末の取得項目と C の出力型の対応を `ghostty/properties.rs` にまとめ、呼び出し側には型が固定されたメソッドを公開する。描画状態と行・セルのイテレーターは `ghostty/render_state.rs` が所有する。行・セルを借りている間は描画状態を更新できない。ConPTY の読み取りと描画はペインの mutex で直列化する。この版の C API は、I/O と描画のスレッドがロックを共有して端末を参照する方法を案内している。[Ghostty 1.0.2 の描画ガイド](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/dist/doxygen/pages/guides/rendering.md#L4-L12)
-
-既存の安全な Rust API では `libghostty-vt` 0.2.2 がグリッド参照の追跡に対応し、`ghostty-vt` 0.9.0 は `vt_write_until_ground` も提供する。後者の停止点はパーサーが次のシーケンスを受け付ける状態に限られる。Orzma の APC 開始・終了位置と、受理した APC のペイロードをその位置で処理するため、本体では C API を使う。両クレートとも `Terminal` が `!Send` で、それぞれ異なる `-sys` クレートから `links = "ghostty-vt"` を指定する。現在の依存関係と同じ実行ファイルに追加すると、Cargo の依存解決で競合する。[libghostty-vt 0.2.2 の Terminal](https://docs.rs/libghostty-vt/0.2.2/libghostty_vt/struct.Terminal.html) [ghostty-vt 0.9.0 の実装](https://github.com/prabirshrestha/gpui-cn/blob/29fd092d3f25685deb8dc11eec9cc8a5c731a80f/crates/ghostty-vt/src/terminal.rs#L237-L265) [Cargo の `links`](https://doc.rust-lang.org/cargo/reference/resolver.html#links)
-
-`ghostty-vt` 0.9.0 は libghostty-vt 1.0.1 の配布ライブラリと `rust-lld` を使い、独立した Windows x64 MSVC プログラムでキーのエンコードと端末のフォーマットを確認した。キーエンコーダーはオプションを明示して単独で使用できる。フォーマッターは生きている同じ `Terminal` を借りる。移行には一つのネイティブライブラリに依存関係をそろえ、APC の停止位置とペイロードの取得を安全な API に追加する必要がある。`!Send` の端末を採用するなら、端末の所有スレッドで出力処理、リサイズ、配置更新、スナップショット取得の順序を保つ設計も必要になる。[ghostty-vt-sys の Windows ビルド](https://github.com/prabirshrestha/gpui-cn/blob/29fd092d3f25685deb8dc11eec9cc8a5c731a80f/crates/ghostty-vt-sys/README.md)
+ワークスペース内の `laztty-ghostty` は libghostty-vt 1.0.2 に対応する固定版の Safe API を使う。セルの短命な借用と追跡参照は上流が管理する。Orzma の APC は `vt_write_until` で開始・終了位置を取得し、コールバックから内容をコピーする。端末コアが Orzma の配置とキー入力の方針を管理し、`PhysicalKey` はセッション v1 の整数コードを保持する。[固定版の Safe API](https://github.com/Uzaaft/libghostty-rs/tree/89a9fb1ff115026ec3c0c52953f9fe8ba520b96c/crates/libghostty-vt) · [PhysicalKey](../crates/ghostty/src/physical_key.rs)

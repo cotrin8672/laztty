@@ -1,15 +1,42 @@
-use crate::session_wire::ClipboardWrite;
+use crate::session_wire::{
+    ClipboardReadPrompt, ClipboardWrite, LEGACY_CLIPBOARD_BYTES, clipboard_part,
+};
+use laztty_core::ClipboardReadRequest;
 use laztty_session::PaneId;
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone, Default)]
-pub(super) struct Clipboard(Arc<Mutex<Vec<FocusedView>>>);
+pub(super) struct Clipboard(Arc<Mutex<State>>);
+
+#[derive(Default)]
+struct State {
+    focused: Vec<FocusedView>,
+    /// Undecided OSC 52 queries, at most one per view. Dropping one releases
+    /// the pane's query without a reply.
+    reads: Vec<Read>,
+    serial: u64,
+}
 
 struct FocusedView {
     id: u64,
     pane: PaneId,
     epoch: u64,
-    pending: Option<String>,
+    transfer: bool,
+    pending: Option<Pending>,
+}
+
+struct Pending {
+    serial: u64,
+    text: String,
+    offset: usize,
+}
+
+struct Read {
+    id: u64,
+    view: u64,
+    pane: PaneId,
+    request: ClipboardReadRequest,
+    offered: bool,
 }
 
 impl Clipboard {
@@ -20,45 +47,102 @@ impl Clipboard {
         }
     }
 
-    pub fn focus(&self, id: u64, pane: PaneId, epoch: Option<u64>) {
-        let mut focused = self.0.lock().unwrap();
-        focused.retain(|view| view.id != id);
+    pub fn focus(&self, id: u64, pane: PaneId, epoch: Option<u64>, transfer: bool) {
+        let mut state = self.0.lock().unwrap();
+        state.focused.retain(|view| view.id != id);
         if let Some(epoch) = epoch {
             // A new foreground view supersedes an undelivered write for this
             // pane, including when two desktops have focused session windows.
-            for view in focused.iter_mut().filter(|view| view.pane == pane) {
+            for view in state.focused.iter_mut().filter(|view| view.pane == pane) {
                 view.pending = None;
             }
-            focused.push(FocusedView {
+            state.focused.push(FocusedView {
                 id,
                 pane,
                 epoch,
+                transfer,
                 pending: None,
             });
         }
+        // A read stays with the view that was asked. Its prompt may take the
+        // keyboard focus while the user decides.
     }
 
     pub fn detach(&self, id: u64) {
-        self.0.lock().unwrap().retain(|view| view.id != id);
+        let mut state = self.0.lock().unwrap();
+        state.focused.retain(|view| view.id != id);
+        state.reads.retain(|read| read.view != id);
     }
 
     pub fn select(&self, id: u64, pane: PaneId) {
-        let mut focused = self.0.lock().unwrap();
-        if let Some(view) = focused.iter_mut().find(|view| view.id == id)
+        let mut state = self.0.lock().unwrap();
+        if let Some(view) = state.focused.iter_mut().find(|view| view.id == id)
             && view.pane != pane
         {
             view.pane = pane;
             view.pending = None;
         }
+        state
+            .reads
+            .retain(|read| read.view != id || read.pane == pane);
     }
 
+    /// The next write for this view: a whole text or the next part of it.
     pub fn take(&self, id: u64) -> Option<ClipboardWrite> {
-        let mut focused = self.0.lock().unwrap();
-        let view = focused.iter_mut().find(|view| view.id == id)?;
-        Some(ClipboardWrite {
+        let mut state = self.0.lock().unwrap();
+        let view = state.focused.iter_mut().find(|view| view.id == id)?;
+        let pending = view.pending.as_mut()?;
+        if !view.transfer {
+            let pending = view.pending.take()?;
+            return (pending.text.len() <= LEGACY_CLIPBOARD_BYTES).then_some(ClipboardWrite {
+                epoch: view.epoch,
+                text: pending.text,
+                part: None,
+            });
+        }
+        let (part, text) = clipboard_part(pending.serial, &pending.text, pending.offset);
+        let write = ClipboardWrite {
             epoch: view.epoch,
-            text: view.pending.take()?,
+            text: text.to_owned(),
+            part,
+        };
+        pending.offset += text.len();
+        if pending.offset == pending.text.len() {
+            view.pending = None;
+        }
+        Some(write)
+    }
+
+    /// A query not yet offered to this view.
+    pub fn offer_read(&self, id: u64) -> Option<ClipboardReadPrompt> {
+        let mut state = self.0.lock().unwrap();
+        let read = state
+            .reads
+            .iter_mut()
+            .find(|read| read.view == id && !read.offered)?;
+        read.offered = true;
+        Some(ClipboardReadPrompt {
+            id: read.id,
+            pane: read.pane,
         })
+    }
+
+    /// Only the view that was offered the query can answer it, and only while
+    /// it still shows the querying pane. Anything else releases nothing here.
+    pub fn answer_read(&self, id: u64, request: u64, text: Option<String>) {
+        let mut state = self.0.lock().unwrap();
+        let Some(index) = state
+            .reads
+            .iter()
+            .position(|read| read.view == id && read.offered && read.id == request)
+        else {
+            return;
+        };
+        let read = state.reads.swap_remove(index);
+        drop(state);
+        if let Some(text) = text {
+            read.request.answer(text);
+        }
     }
 }
 
@@ -75,54 +159,55 @@ impl Source {
 
     pub fn write(&self, text: String) {
         let Some(&pane) = self.pane.get() else { return };
-        let mut focused = self.clipboard.0.lock().unwrap();
-        if let Some(view) = focused.iter_mut().rev().find(|view| view.pane == pane) {
-            view.pending = Some(text);
+        let mut state = self.clipboard.0.lock().unwrap();
+        state.serial += 1;
+        let serial = state.serial;
+        if let Some(view) = state
+            .focused
+            .iter_mut()
+            .rev()
+            .find(|view| view.pane == pane)
+        {
+            // A later write replaces an earlier one, even when some of its
+            // parts have been sent. The window discards the incomplete text.
+            view.pending = Some(Pending {
+                serial,
+                text,
+                offset: 0,
+            });
+        }
+    }
+
+    /// Route a query to the window focused on this pane. Without one, or for
+    /// a v1 window that cannot answer, the request is released here.
+    pub fn read(&self, request: ClipboardReadRequest) {
+        let Some(&pane) = self.pane.get() else { return };
+        let mut state = self.clipboard.0.lock().unwrap();
+        let Some(view) = state
+            .focused
+            .iter()
+            .rev()
+            .find(|view| view.pane == pane)
+            .filter(|view| view.transfer)
+            .map(|view| view.id)
+        else {
+            return;
+        };
+        let previous = state.reads.iter().position(|read| read.view == view);
+        state.serial += 1;
+        let read = Read {
+            id: state.serial,
+            view,
+            pane,
+            request,
+            offered: false,
+        };
+        match previous {
+            Some(index) => state.reads[index] = read,
+            None => state.reads.push(read),
         }
     }
 }
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn writes_follow_the_emitting_pane_and_do_not_survive_detach() {
-        let clipboard = Clipboard::default();
-        let first = clipboard.source();
-        first.clone().bind(3);
-        let other = clipboard.source();
-        other.clone().bind(4);
-
-        first.write("detached".into());
-        clipboard.focus(11, 3, Some(1));
-        assert!(clipboard.take(11).is_none());
-
-        clipboard.focus(12, 4, Some(1));
-        first.write("one".into());
-        other.write("different pane".into());
-        clipboard.focus(13, 3, Some(2));
-        assert!(clipboard.take(11).is_none());
-        assert!(clipboard.take(13).is_none());
-        assert_eq!(clipboard.take(12).unwrap().text, "different pane");
-
-        first.write(String::new());
-        let clear = clipboard.take(13).unwrap();
-        assert_eq!(clear.epoch, 2);
-        assert!(clear.text.is_empty());
-        assert!(clipboard.take(13).is_none());
-        assert!(clipboard.take(11).is_none());
-
-        first.write("stale".into());
-        clipboard.detach(13);
-        clipboard.detach(11);
-        clipboard.focus(21, 3, Some(1));
-        assert!(clipboard.take(21).is_none());
-        first.write("old pane".into());
-        clipboard.select(21, 4);
-        assert!(clipboard.take(21).is_none());
-        first.write("background pane".into());
-        assert!(clipboard.take(21).is_none());
-        other.write("foreground pane".into());
-        assert_eq!(clipboard.take(21).unwrap().text, "foreground pane");
-    }
-}
+mod tests;

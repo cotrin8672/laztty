@@ -104,11 +104,10 @@ impl TerminalSession {
         if self.exited() {
             return false;
         }
-        let registered = self.shared.screen.lock().unwrap().ghostty.register(id);
-        if registered {
-            self.shared.dirty();
-        }
-        registered
+        self.worker.update(true, move |screen| {
+            let registered = screen.ghostty.register(id);
+            (registered, registered)
+        })
     }
 
     /// Mount at an absolute cell of the active screen, even in scrollback or DECOM.
@@ -116,25 +115,21 @@ impl TerminalSession {
         let id = InlineTicket::parse(id.as_bytes()).context("invalid WebView instance")?;
         let size = Extent::new(cols, rows).context("invalid WebView rectangle size")?;
         anyhow::ensure!(!self.exited(), "terminal closed");
-        self.shared
-            .screen
-            .lock()
-            .unwrap()
-            .ghostty
-            .mount(id, col, row, size)?;
-        self.shared.dirty();
-        Ok(())
+        self.worker.update(true, move |screen| {
+            let result = screen.ghostty.mount(id, col, row, size);
+            let changed = result.is_ok();
+            (result, changed)
+        })
     }
 
     pub fn unmount_webview(&self, id: &str) -> bool {
         let Some(id) = InlineTicket::parse(id.as_bytes()) else {
             return false;
         };
-        let unmounted = self.shared.screen.lock().unwrap().ghostty.unmount(Some(id));
-        if unmounted {
-            self.shared.dirty();
-        }
-        unmounted
+        self.worker.update(true, move |screen| {
+            let changed = screen.ghostty.unmount(Some(id));
+            (changed, changed)
+        })
     }
 
     /// Invalidate a registration and release any placement it owns.
@@ -142,11 +137,10 @@ impl TerminalSession {
         let Some(id) = InlineTicket::parse(id.as_bytes()) else {
             return false;
         };
-        let removed = self.shared.screen.lock().unwrap().ghostty.remove(id);
-        if removed {
-            self.shared.dirty();
-        }
-        removed
+        self.worker.update(true, move |screen| {
+            let changed = screen.ghostty.remove(id);
+            (changed, changed)
+        })
     }
 
     /// Visible placements ordered back to front for drawing and hit testing.
@@ -158,27 +152,26 @@ impl TerminalSession {
         &self,
         include_preceding: bool,
     ) -> Vec<WebviewPlacement> {
-        let screen = self.shared.screen.lock().unwrap();
-        let preceding = include_preceding
-            && screen.scroll_fraction > 0.0
-            && screen.ghostty.scroll_offset() < screen.ghostty.max_scroll_offset();
-        if preceding {
-            screen.ghostty.placements_with_overscan(true)
-        } else {
-            screen.ghostty.placements()
-        }
+        let display = self.latest_display();
+        display
+            .frame
+            .webviews
+            .iter()
+            .filter(|view| include_preceding || view.row + i32::from(view.rows) > 0)
+            .cloned()
+            .collect()
     }
 
     pub fn webview_state(&self, id: &str) -> WebviewState {
         let Some(id) = InlineTicket::parse(id.as_bytes()) else {
             return WebviewState::Unregistered;
         };
-        self.shared.screen.lock().unwrap().ghostty.state(id)
+        self.worker.query(move |screen| screen.ghostty.state(id))
     }
 
     /// Consume the changes since the previous call, including hidden placements.
     pub fn take_webview_changes(&self) -> Vec<WebviewChange> {
-        self.shared.screen.lock().unwrap().ghostty.take_changes()
+        self.worker.query(|screen| screen.ghostty.take_changes())
     }
 }
 

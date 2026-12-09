@@ -1,42 +1,57 @@
-/// A representation captured by an explicit paste action.
-pub struct ClipboardData {
-    pub mime: &'static str,
-    pub bytes: Vec<u8>,
+pub use laztty_ghostty::{ClipboardBackend, ClipboardData, ClipboardError, ClipboardFormat};
+pub(crate) use laztty_ghostty::{ClipboardCommand, password};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+
+/// The latest complete OSC 52 query of the standard clipboard. Ghostty's read
+/// callback must reply before it returns, so the pane keeps the query and its
+/// terminator until the host decides. A later query supersedes an earlier one.
+#[derive(Default)]
+pub(crate) struct LegacyReads {
+    next: u64,
+    pending: Option<(u64, u8)>,
+    announced: u64,
 }
 
-pub struct ClipboardFormat<'a> {
-    pub mime: &'a str,
-    pub bytes: &'a [u8],
-}
+impl LegacyReads {
+    pub fn query(&mut self, terminator: u8) {
+        self.next += 1;
+        self.pending = Some((self.next, terminator));
+    }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClipboardError {
-    Unsupported,
-    Busy,
-    InvalidData,
-    Io,
-}
+    /// A query not yet offered to the host.
+    pub fn take_new(&mut self) -> Option<u64> {
+        let (id, _) = self.pending?;
+        (id != self.announced).then(|| {
+            self.announced = id;
+            id
+        })
+    }
 
-/// Synchronous operations on the host clipboard. These can run on the PTY
-/// parser thread and must never wait for the terminal window thread.
-pub trait ClipboardBackend: Send + Sync {
-    /// Called after the PTY is opened so the host can check its transport.
-    fn supports_kitty(&self) -> bool;
-    fn formats(&self) -> Vec<&'static str>;
-    fn write(&self, contents: &[ClipboardFormat<'_>]) -> Result<(), ClipboardError>;
-}
+    /// Release the query. Only the current query yields a reply, and only once.
+    pub fn answer(&mut self, id: u64, text: Option<&str>) -> Option<Vec<u8>> {
+        let (_, terminator) = self.pending.filter(|(pending, _)| *pending == id)?;
+        self.pending = None;
+        let text = text?;
+        let mut reply = b"\x1b]52;c;".to_vec();
+        reply.extend(STANDARD.encode(text).bytes());
+        reply.extend_from_slice(if terminator == 0x07 {
+            b"\x07"
+        } else {
+            b"\x1b\\"
+        });
+        Some(reply)
+    }
 
-pub(crate) enum ClipboardCommand {
-    LegacyWrite,
-    LegacyRead,
-    Kitty(Option<Vec<u8>>),
-}
+    /// A full reset (RIS) ends the program's query; a later answer is ignored.
+    pub fn reset(&mut self) {
+        self.pending = None;
+    }
 
-pub(crate) fn password(metadata: &[u8]) -> Option<&[u8]> {
-    metadata
-        .split(|&byte| byte == b':')
-        .find_map(|field| field.strip_prefix(b"pw="))
-        .filter(|value| (1..=128).contains(&value.len()))
+    #[cfg(test)]
+    pub fn pending(&self) -> Option<u64> {
+        self.pending.map(|(id, _)| id)
+    }
 }
 
 #[cfg(test)]

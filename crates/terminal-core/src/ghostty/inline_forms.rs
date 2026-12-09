@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use super::{MAX_APC_BYTES, Terminal, grid::GridSpace, pin::Pin};
+use super::{GridSpace, MAX_APC_BYTES, Pin, Terminal};
 use crate::{InlineAnchor, inline_anchors::InlineTicket};
 
 #[derive(Default)]

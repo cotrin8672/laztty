@@ -1,36 +1,22 @@
 use super::{HistorySearch, MatchType, TerminalSession};
-use crate::{Screen, SelectionKind, Shared, Size};
+
+use crate::{Screen, SelectionKind, Size};
 use portable_pty::native_pty_system;
 use proptest::{prelude::*, test_runner::TestCaseResult};
 use std::ops::RangeInclusive;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::mpsc;
 
 fn terminal(cols: u16, rows: u16) -> TerminalSession {
-    let shared = Arc::new(Shared {
-        screen: Mutex::new(Screen::new(Size::new(cols, rows).unwrap()).unwrap()),
-        notify: Box::new(|_| {}),
-        pending: Default::default(),
-        output_interval_ns: Default::default(),
-        input_revision: Default::default(),
-        ended: Default::default(),
-    });
-    TerminalSession {
-        #[cfg(windows)]
-        interrupt: None,
-        shared,
-        master: Default::default(),
-        writer: mpsc::channel().0,
-        killer: Default::default(),
-    }
+    TerminalSession::test_session(
+        move || Screen::new(Size::new(cols, rows).unwrap()).unwrap(),
+        |_| {},
+        crossbeam_channel::never(),
+        mpsc::channel().0,
+    )
 }
 
 fn write(terminal: &TerminalSession, text: &str) {
-    terminal
-        .shared
-        .screen
-        .lock()
-        .unwrap()
-        .write_output(text.as_bytes());
+    terminal.test_write(text.as_bytes());
 }
 
 fn assert_matches(
@@ -280,4 +266,21 @@ proptest! {
             compare_with_fresh_search(&terminal, &mut cached)?;
         }
     }
+}
+
+#[test]
+fn sized_text_can_be_copied_from_a_lower_cell_and_is_found_once() {
+    if !laztty_ghostty::TEXT_SIZING_AVAILABLE {
+        return;
+    }
+    let terminal = terminal(12, 5);
+    write(&terminal, "X\x1b]66;s=2:w=2;AB\x07Y");
+    terminal.selection_start(2, 1, false, SelectionKind::Simple);
+    terminal.selection_extend(2, 1, true);
+    let mut search = terminal.begin_search();
+    assert_eq!(search.query(), "AB");
+    assert_matches(&terminal, &mut search, Some("AB"), &[(1..=4, true)]);
+
+    search.set_query("XABY".into(), MatchType::CaseSensitive);
+    assert_matches(&terminal, &mut search, Some("XABY"), &[(0..=5, true)]);
 }

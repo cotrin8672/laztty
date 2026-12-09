@@ -37,6 +37,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
                 build: "test".into(),
                 instance: "window-client-test".into(),
                 server_pid: 1,
+                features: Vec::new(),
             },
         )
         .unwrap();
@@ -61,14 +62,19 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
             wire::read(&mut server).unwrap(),
             Request::WindowFocus {
                 focused: true,
-                epoch: 1
+                epoch: 1,
+                clipboard_transfer: true,
             }
         ));
         for expected in ["first", "second"] {
             let request = wire::read(&mut server).unwrap();
             assert!(matches!(request, Request::Command {
                 layout: None,
-                command: Command::Input { pane: 7, input: Input::Text(text) },
+                command: Command::Input {
+                    pane: 7,
+                    input: Input::Text(text),
+                    follow_selection: false,
+                },
             } if text == expected));
         }
         assert!(matches!(
@@ -81,13 +87,16 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
         wire::write(
             &mut server,
             &WindowReply {
+                dnd: Vec::new(),
                 view: Reply::Unchanged,
                 clipboard: Some(ClipboardWrite {
                     text: "osc52".into(),
                     epoch: 1,
+                    part: None,
                 }),
                 copied: None,
                 notice: None,
+                clipboard_read: None,
             },
         )
         .unwrap();
@@ -126,6 +135,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
             .send(Command::Input {
                 pane: 7,
                 input: Input::Text(text.into()),
+                follow_selection: false,
             })
             .unwrap();
     }
@@ -149,6 +159,7 @@ fn coalesced_window_snapshots_keep_bounded_ordered_user_var_events() {
     let client = SessionClient {
         window_started: true,
         local_pipe: false,
+        features: Vec::new(),
         reader: Box::new(peer.try_clone().unwrap()),
         writer: Box::new(peer),
         lifetime: ConnectionLifetime(Arc::new(Disconnect {
@@ -193,10 +204,12 @@ fn coalesced_window_snapshots_keep_bounded_ordered_user_var_events() {
         wire::write(
             &mut server,
             &WindowReply {
+                dnd: Vec::new(),
                 view: Reply::Snapshot(snapshot),
                 clipboard: None,
                 copied: None,
                 notice: None,
+                clipboard_read: None,
             },
         )
         .unwrap();
@@ -213,6 +226,234 @@ fn coalesced_window_snapshots_keep_bounded_ordered_user_var_events() {
     }
 }
 
+fn attached_window(
+    peer: TcpStream,
+    server: &mut TcpStream,
+) -> (WindowConnection, mpsc::Receiver<()>) {
+    // Supply the v1 replies up front. The test still checks the client's
+    // requests and exercises the same handshake path as an attachment.
+    wire::write(
+        server,
+        &serde_json::json!({"Hello": {
+            "version": wire::VERSION, "build": "test",
+            "instance": "clipboard-client-test", "server_pid": 1
+        }}),
+    )
+    .unwrap();
+    let shutdown = peer.try_clone().unwrap();
+    let mut client = SessionClient::from_stream(
+        peer.try_clone().unwrap(),
+        peer,
+        move || {
+            let _ = shutdown.shutdown(Shutdown::Both);
+        },
+        Some("test"),
+    )
+    .unwrap();
+    assert!(matches!(wire::read(server).unwrap(), Request::Hello { .. }));
+    wire::write(server, &Reply::Ok).unwrap();
+    client.prepare_window().unwrap();
+    assert!(matches!(wire::read(server).unwrap(), Request::StartWindow));
+    let (wake, ready) = mpsc::channel();
+    let window = client
+        .start(move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
+    (window, ready)
+}
+
+#[test]
+fn large_clipboard_writes_and_read_replies_travel_in_ordered_parts() {
+    use crate::session_wire::{ClipboardParts, ClipboardReadPrompt, clipboard_part};
+    let (peer, mut server) = connected_streams();
+    let (window, ready) = attached_window(peer, &mut server);
+    window.focus(true).unwrap();
+    // Answer each poll with one reply, skipping focus updates.
+    let mut reply = |clipboard: Option<ClipboardWrite>, clipboard_read| {
+        loop {
+            match wire::read(&mut server).unwrap() {
+                Request::Poll { .. } => break,
+                Request::WindowFocus {
+                    clipboard_transfer, ..
+                } => assert!(clipboard_transfer),
+                _ => panic!("unexpected request"),
+            }
+        }
+        let message = serde_json::json!({
+            "view": Reply::Unchanged,
+            "clipboard": clipboard,
+            "clipboard_read": clipboard_read,
+        });
+        wire::write(&mut server, &message).unwrap();
+        ready.recv_timeout(TIMEOUT).unwrap();
+    };
+    let text = "日本語".repeat(wire::CLIPBOARD_PART_BYTES / 4);
+    let write = |serial, offset| {
+        let (part, slice) = clipboard_part(serial, &text, offset);
+        Some(ClipboardWrite {
+            epoch: 1,
+            text: slice.to_owned(),
+            part,
+        })
+    };
+    let (_, first) = clipboard_part(1, &text, 0);
+    reply(write(1, 0), None);
+    assert!(window.take_clipboard().is_none(), "only part of the text");
+    // A part of a different text is an error; the incomplete text is dropped.
+    reply(write(2, first.len()), None);
+    reply(write(1, first.len()), None);
+    assert!(window.take_clipboard().is_none());
+    let mut offset = 0;
+    while offset < text.len() {
+        let (_, slice) = clipboard_part(3, &text, offset);
+        reply(write(3, offset), None);
+        offset += slice.len();
+    }
+    assert_eq!(window.take_clipboard().as_deref(), Some(text.as_str()));
+
+    let prompt = ClipboardReadPrompt { id: 9, pane: 7 };
+    reply(None, Some(prompt));
+    assert_eq!(window.take_clipboard_read(), Some(prompt));
+    assert_eq!(window.take_clipboard_read(), None);
+    window.answer_clipboard_read(9, Some(text.clone()));
+    let mut parts = ClipboardParts::default();
+    let received = loop {
+        match wire::read(&mut server).unwrap() {
+            Request::ClipboardReply {
+                id: 9,
+                text: Some(slice),
+                part,
+            } => {
+                assert!(part.is_some() && slice.len() <= wire::CLIPBOARD_PART_BYTES);
+                if let Some(whole) = parts.accept(part, slice) {
+                    break whole;
+                }
+            }
+            Request::Poll { .. } | Request::WindowFocus { .. } => {}
+            _ => panic!("unexpected request"),
+        }
+    };
+    assert_eq!(received, text);
+    window.answer_clipboard_read(10, None);
+    loop {
+        match wire::read(&mut server).unwrap() {
+            Request::ClipboardReply {
+                id: 10,
+                text: None,
+                part: None,
+            } => break,
+            Request::Poll { .. } | Request::WindowFocus { .. } => {}
+            _ => panic!("unexpected request"),
+        }
+    }
+}
+
+#[test]
+fn selection_stays_pending_until_a_poll_written_after_it_replies() {
+    let (peer, mut server) = connected_streams();
+    let shutdown = peer.try_clone().unwrap();
+    let client = SessionClient {
+        window_started: true,
+        local_pipe: false,
+        features: Vec::new(),
+        reader: Box::new(peer.try_clone().unwrap()),
+        writer: Box::new(peer),
+        lifetime: ConnectionLifetime(Arc::new(Disconnect {
+            stopped: AtomicBool::new(false),
+            cancel: Box::new(move || {
+                let _ = shutdown.shutdown(Shutdown::Both);
+            }),
+        })),
+    };
+    let (wake, ready) = mpsc::channel();
+    let window = client
+        .start(move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
+    let snapshot = |revision| Snapshot {
+        revision,
+        layout_revision: 1,
+        grid: (80, 24),
+        active: 7,
+        tab: 0,
+        tabs: 2,
+        labels: Vec::new(),
+        panes: Vec::new(),
+        scroll_ack: None,
+        user_var_events: Vec::new(),
+    };
+    let reply = |view| WindowReply {
+        dnd: Vec::new(),
+        view,
+        clipboard: None,
+        clipboard_read: None,
+        copied: None,
+        notice: Some("reply".into()),
+    };
+
+    assert!(matches!(
+        wire::read(&mut server).unwrap(),
+        Request::Poll { after: None }
+    ));
+    assert!(!window.selection_pending());
+    window.send(Command::FocusTab(0)).unwrap();
+    assert!(window.selection_pending());
+    assert!(matches!(
+        wire::read(&mut server).unwrap(),
+        Request::Command {
+            command: Command::FocusTab(0),
+            ..
+        }
+    ));
+    // This view was requested before the switch.
+    wire::write(&mut server, &reply(Reply::Snapshot(snapshot(1)))).unwrap();
+    ready.recv_timeout(TIMEOUT).unwrap();
+    assert!(window.take_update().unwrap().is_ok());
+    assert!(window.selection_pending());
+
+    // A pending snapshot from a later poll ends it once the window takes it.
+    assert!(matches!(
+        wire::read(&mut server).unwrap(),
+        Request::Poll { after: Some(1) }
+    ));
+    wire::write(&mut server, &reply(Reply::Snapshot(snapshot(2)))).unwrap();
+    ready.recv_timeout(TIMEOUT).unwrap();
+    assert!(window.selection_pending());
+    assert!(window.take_update().unwrap().is_ok());
+    assert!(!window.selection_pending());
+
+    // An unchanged view also confirms a rejected selection change. Answer the
+    // poll already written so the next one follows the command.
+    assert!(matches!(
+        wire::read(&mut server).unwrap(),
+        Request::Poll { after: Some(2) }
+    ));
+    window
+        .send(Command::FocusDirection(crate::config::Direction::Left))
+        .unwrap();
+    assert!(window.selection_pending());
+    assert!(matches!(
+        wire::read(&mut server).unwrap(),
+        Request::Command {
+            command: Command::FocusDirection(_),
+            ..
+        }
+    ));
+    wire::write(&mut server, &reply(Reply::Unchanged)).unwrap();
+    ready.recv_timeout(TIMEOUT).unwrap();
+    assert!(window.selection_pending());
+    assert!(matches!(
+        wire::read(&mut server).unwrap(),
+        Request::Poll { after: Some(2) }
+    ));
+    wire::write(&mut server, &reply(Reply::Unchanged)).unwrap();
+    ready.recv_timeout(TIMEOUT).unwrap();
+    assert!(window.take_update().is_none());
+    assert!(!window.selection_pending());
+}
+
 #[test]
 fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
     let (peer, mut server) = connected_streams();
@@ -221,6 +462,7 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
     let client = SessionClient {
         window_started: false,
         local_pipe: false,
+        features: Vec::new(),
         reader: Box::new(peer.try_clone().unwrap()),
         writer: Box::new(PausePollFlush {
             peer,
@@ -257,6 +499,7 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
             .send(Command::Input {
                 pane: 7,
                 input: Input::Text(index.to_string()),
+                follow_selection: false,
             })
             .unwrap();
     }
@@ -271,13 +514,16 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
     wire::write(
         &mut server,
         &WindowReply {
+            dnd: Vec::new(),
             view: Reply::Unchanged,
             clipboard: Some(ClipboardWrite {
                 epoch: 1,
                 text: "old focus".into(),
+                part: None,
             }),
             copied: None,
             notice: None,
+            clipboard_read: None,
         },
     )
     .unwrap();
@@ -289,7 +535,8 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
         wire::read(&mut server).unwrap(),
         Request::WindowFocus {
             focused: true,
-            epoch: 3
+            epoch: 3,
+            clipboard_transfer: true,
         }
     ));
     let mut index = 0;
@@ -302,6 +549,7 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
                     Command::Input {
                         pane: 7,
                         input: Input::Text(text),
+                        follow_selection: false,
                     },
             } => {
                 assert_eq!(text, index.to_string());

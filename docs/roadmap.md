@@ -6,7 +6,7 @@
 
 ## Kitty Graphics Protocol
 
-同梱 ConPTY からの直接転送を実装した。Windows でのファイル・一時ファイル転送の製品設定と、共有メモリ転送は今後の対象。[画像の表示例と媒体ごとの対応状況](kitty-graphics.md)
+同梱 ConPTY からの直接転送と、ローカルペインで明示的に有効にするファイル・一時ファイル・Windows 共有メモリの転送を実装した。[画像の表示例と媒体ごとの対応状況](kitty-graphics.md)
 
 ## スクロールの時間補間
 

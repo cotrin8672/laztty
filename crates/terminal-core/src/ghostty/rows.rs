@@ -156,7 +156,7 @@ impl Terminal {
             }
             if let Some(&(_, col, row)) = affected.iter().find(|(id, _, _)| *id == anchor.id) {
                 let point =
-                    row.filter(|row| anchor.pin.move_active(&self.native, col, (*row).into()));
+                    row.filter(|row| anchor.pin.move_active(&mut self.native, col, (*row).into()));
                 let Some(row) = point else {
                     evicted.push(anchor.id);
                     return false;
@@ -180,7 +180,7 @@ impl Terminal {
             cols: 0..=cols - 1,
             rows: 0..=rows - 1,
         };
-        Parser::new().advance(&mut margins, &self.scrolling_region_bytes()?);
+        Parser::new().advance(&mut margins, &self.native.scrolling_region_bytes()?);
         Some(margins)
     }
 

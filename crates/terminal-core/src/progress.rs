@@ -1,24 +1,9 @@
 use crate::{Screen, TerminalSession};
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ProgressState {
-    Normal,
-    Error,
-    Indeterminate,
-    Paused,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TerminalProgress {
-    pub state: ProgressState,
-    /// Percentage from 0 to 100, when known and determinate.
-    pub percent: Option<u8>,
-}
+pub use laztty_ghostty::{ProgressState, TerminalProgress};
 
 impl TerminalSession {
     pub fn progress(&self) -> Option<TerminalProgress> {
-        self.shared.screen.lock().unwrap().displayed_progress()
+        self.latest_display().frame.progress
     }
 }
 

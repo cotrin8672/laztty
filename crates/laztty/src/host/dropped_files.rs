@@ -4,18 +4,41 @@ mod ole;
 mod tests;
 
 use super::Host;
+use crate::dnd::{
+    DndHub, PaneLink,
+    incoming::{DropData, DropOffer},
+    outgoing::DragPlan,
+};
 use anyhow::Result;
-use laztty_core::{KittyDropPosition, KittyDropStatus};
+use laztty_core::{DndEvent, DndInput, KittyDropPosition, KittyDropStatus};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use windows_sys::Win32::{
     Foundation::POINT,
-    UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP},
+    UI::{
+        Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP},
+        WindowsAndMessaging::{GetSystemMetrics, SM_CXDRAG, SM_CYDRAG},
+    },
 };
 
+pub(crate) use ole::DropHost;
 pub(super) use ole::Registration;
+
+/// The system drag rectangle around the press point.
+pub(crate) fn beyond_drag_threshold(start: POINT, point: POINT) -> bool {
+    // SAFETY: Reads system metrics.
+    let (dx, dy) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+    (point.x - start.x).abs() > dx.max(1) || (point.y - start.y).abs() > dy.max(1)
+}
+
+/// Quote dropped paths for the pane's shell.
+pub(crate) fn shell_paste_text(paths: &[PathBuf], program: Option<&str>) -> String {
+    let quoting = program.map_or(Quoting::Windows, Quoting::for_program);
+    arguments(paths.iter().filter_map(|path| path.to_str()), quoting)
+}
 
 /// A WM_DROPFILES message transfers ownership to the window procedure.
 pub(super) unsafe fn take_drop(drop: HDROP) -> Option<(POINT, Vec<PathBuf>)> {
@@ -59,14 +82,234 @@ unsafe fn read_paths(drop: HDROP) -> Vec<PathBuf> {
     paths
 }
 
+struct Gesture {
+    id: u64,
+    pane: PaneId,
+    start: POINT,
+    position: KittyDropPosition,
+    offered: bool,
+}
+
 #[derive(Default)]
-pub(super) struct FileDrag {
-    pane: Option<PaneId>,
+pub(crate) struct FileDrag {
+    pub(crate) pane: Option<(PaneId, u64)>,
     // A TUI that opts out during this drag must never get a fallback paste.
-    protocol_panes: BTreeSet<PaneId>,
+    pub(crate) protocol_panes: BTreeSet<PaneId>,
+    gesture: Option<Gesture>,
+    pending_drag: Option<(u64, DragPlan)>,
+    next_id: u64,
+}
+
+impl FileDrag {
+    pub(crate) fn next_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    pub(crate) fn press(&mut self, start: POINT, pane: PaneId, position: KittyDropPosition) {
+        self.gesture = Some(Gesture {
+            id: self.next_id(),
+            pane,
+            start,
+            position,
+            offered: false,
+        });
+    }
+
+    pub(crate) fn move_gesture(&mut self, point: POINT) -> Option<(PaneId, DndInput)> {
+        let gesture = self.gesture.as_mut()?;
+        if gesture.offered || !beyond_drag_threshold(gesture.start, point) {
+            return None;
+        }
+        gesture.offered = true;
+        Some((
+            gesture.pane,
+            DndInput::Gesture {
+                gesture: gesture.id,
+                position: gesture.position,
+            },
+        ))
+    }
+
+    pub(crate) fn cancel_gesture(&mut self) -> Option<(PaneId, DndInput)> {
+        let gesture = self.gesture.take()?;
+        gesture.offered.then_some((
+            gesture.pane,
+            DndInput::CancelGesture {
+                gesture: gesture.id,
+            },
+        ))
+    }
+
+    fn owns_gesture(&self, pane: PaneId, id: u64) -> bool {
+        self.gesture
+            .as_ref()
+            .is_some_and(|g| g.offered && (g.pane, g.id) == (pane, id))
+    }
+
+    pub(crate) fn handle_event(
+        &mut self,
+        hub: &DndHub,
+        pane: PaneId,
+        link: PaneLink,
+        event: DndEvent,
+    ) {
+        match event {
+            DndEvent::DragStart {
+                generation,
+                gesture,
+                operations,
+                mimes,
+                presented,
+                machine,
+            } => {
+                if self.pending_drag.is_some()
+                    || hub.dragging()
+                    || !self.owns_gesture(pane, gesture)
+                {
+                    let _ = link.send(DndInput::Started {
+                        generation,
+                        error: Some("EPERM".into()),
+                    });
+                    return;
+                }
+                self.pending_drag = Some((
+                    gesture,
+                    DragPlan {
+                        pane,
+                        link,
+                        generation,
+                        operations,
+                        mimes,
+                        presented: presented
+                            .into_iter()
+                            .map(|data| data.map(|data| data.0))
+                            .collect(),
+                        remote: machine.is_some_and(|machine| machine != crate::dnd::machine_id()),
+                    },
+                ));
+            }
+            DndEvent::Read { generation, key } => {
+                let _ = link.send(DndInput::ReadError {
+                    generation,
+                    key,
+                    error: "EIO".into(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn take_drag(&mut self) -> Option<DragPlan> {
+        let (gesture, plan) = self.pending_drag.take()?;
+        if self.owns_gesture(plan.pane, gesture) {
+            return Some(plan);
+        }
+        let _ = plan.link.send(DndInput::Started {
+            generation: plan.generation,
+            error: Some("EPERM".into()),
+        });
+        None
+    }
+
+    pub(super) fn forget_pane(&mut self, pane: PaneId) {
+        if self
+            .pending_drag
+            .as_ref()
+            .is_some_and(|(_, drag)| drag.pane == pane)
+        {
+            self.pending_drag = None;
+        }
+        if self
+            .gesture
+            .as_ref()
+            .is_some_and(|gesture| gesture.pane == pane)
+        {
+            self.gesture = None;
+        }
+        if self.pane.is_some_and(|(target, _)| target == pane) {
+            self.pane = None;
+        }
+        self.protocol_panes.remove(&pane);
+    }
+}
+
+fn accepted(status: KittyDropStatus) -> u8 {
+    status.operation()
+}
+
+impl DropHost for Host {
+    fn drag_over(&mut self, point: Option<POINT>, offer: DropOffer, ops: u8) -> Result<u8> {
+        self.move_file_drag(point, offer, ops)
+    }
+
+    fn drag_end(&mut self) -> Result<()> {
+        self.end_file_drag()
+    }
+
+    fn drop_at(&mut self, point: POINT, offer: DropOffer, ops: u8, data: DropData) -> Result<u8> {
+        self.cancel_wheel_animation();
+        let dropped = self.drop_files_at(point, offer, ops, data);
+        let end = self.end_file_drag();
+        let accepted = dropped?;
+        end?;
+        Ok(accepted)
+    }
 }
 
 impl Host {
+    pub(super) fn dnd_hub(&self) -> Arc<DndHub> {
+        self.notifications.dnd.clone()
+    }
+
+    fn pane_link(&self, pane: PaneId) -> Option<PaneLink> {
+        self.session
+            .session(pane)
+            .map(|session| PaneLink::Direct(session.kitty_dnd_port()))
+    }
+
+    /// Requests of panes that need the UI thread: starting a native drag.
+    pub(super) fn handle_dnd_events(&mut self) {
+        let hub = self.dnd_hub();
+        for (pane, event) in hub.take_ui() {
+            let Some(link) = self.pane_link(pane) else {
+                continue;
+            };
+            self.file_drag.handle_event(&hub, pane, link, event);
+        }
+    }
+
+    pub(super) fn cancel_dnd_gesture(&mut self) {
+        if let Some((pane, input)) = self.file_drag.cancel_gesture()
+            && let Some(link) = self.pane_link(pane)
+        {
+            let _ = link.send(input);
+        }
+    }
+
+    /// Offer a drag to the pane once the pressed pointer moves past the drag threshold.
+    pub(super) fn dnd_gesture(&mut self, pressed: Option<bool>, point: POINT) -> Result<()> {
+        match pressed {
+            Some(true) => {
+                self.cancel_dnd_gesture();
+                if let Some((pane, position)) = self.file_drop_position(point)
+                    && !self.file_drop_is_local_ui(pane)
+                {
+                    self.file_drag.press(point, pane, position);
+                }
+            }
+            Some(false) => self.cancel_dnd_gesture(),
+            None => {
+                if let Some((pane, input)) = self.file_drag.move_gesture(point)
+                    && let Some(link) = self.pane_link(pane)
+                {
+                    link.send(input)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn file_drop_position(&self, point: POINT) -> Option<(PaneId, KittyDropPosition)> {
         let (pane, col, y) = self.pane_at_pixel(point)?;
         let (x, _) = self
@@ -83,10 +326,10 @@ impl Host {
     }
 
     fn leave_file_drag_pane(&mut self) -> Result<()> {
-        if let Some(pane) = self.file_drag.pane.take()
-            && let Some(session) = self.session.session(pane)
+        if let Some((pane, _)) = self.file_drag.pane.take()
+            && let Some(link) = self.pane_link(pane)
         {
-            session.kitty_drag_left()?;
+            link.send(DndInput::Leave)?;
         }
         Ok(())
     }
@@ -96,57 +339,81 @@ impl Host {
         self.leave_file_drag_pane()
     }
 
-    fn move_file_drag(&mut self, point: Option<POINT>) -> Result<bool> {
+    fn move_file_drag(&mut self, point: Option<POINT>, offer: DropOffer, ops: u8) -> Result<u8> {
         let destination = point.and_then(|point| self.file_drop_position(point));
         let pane = destination.map(|(pane, _)| pane);
-        if pane != self.file_drag.pane {
+        if pane != self.file_drag.pane.map(|(owner, _)| owner) {
             self.leave_file_drag_pane()?;
         }
         let Some((pane, position)) = destination else {
-            return Ok(false);
+            return Ok(0);
         };
         let protocol = self.file_drag.protocol_panes.contains(&pane);
+        // Shells and local prompts receive dropped paths as a copy.
+        let fallback = u8::from(offer.files && ops & 1 != 0);
         if self.file_drop_is_local_ui(pane) {
             self.leave_file_drag_pane()?;
-            return Ok(!self.copy_mode && !protocol);
+            return Ok(if !self.copy_mode && !protocol {
+                fallback
+            } else {
+                0
+            });
         }
-        let Some(session) = self.session.session(pane) else {
-            return Ok(false);
+        let Some(link) = self.pane_link(pane) else {
+            return Ok(0);
         };
-        self.file_drag.pane = Some(pane);
-        let status = session.kitty_drag_moved(position)?;
+        let hover = self
+            .file_drag
+            .pane
+            .map(|(_, id)| id)
+            .unwrap_or_else(|| self.file_drag.next_id());
+        self.file_drag.pane = Some((pane, hover));
+        let status = link
+            .send(DndInput::Hover {
+                hover,
+                position,
+                mimes: offer.mimes(),
+                operations: ops,
+            })?
+            .unwrap_or(KittyDropStatus::Disabled);
         if status != KittyDropStatus::Disabled {
             self.file_drag.protocol_panes.insert(pane);
         }
         Ok(match status {
-            KittyDropStatus::Copy => true,
-            KittyDropStatus::Disabled => !protocol,
-            KittyDropStatus::Reject => false,
+            KittyDropStatus::Disabled if !protocol => fallback,
+            status => accepted(status),
         })
     }
 
-    pub(super) fn finish_file_drop(&mut self, point: POINT, paths: &[PathBuf]) -> Result<bool> {
-        let dropped = self.drop_files_at(point, paths);
-        let end = self.end_file_drag();
-        let accepted = dropped?;
-        end?;
-        Ok(accepted)
+    pub(super) fn legacy_file_drop(&mut self, point: POINT, paths: Vec<PathBuf>) -> Result<()> {
+        let data = DropData {
+            paths,
+            ..Default::default()
+        };
+        DropHost::drop_at(self, point, DropOffer::FILES, 1, data).map(|_| ())
     }
 
-    fn drop_files_at(&mut self, point: POINT, paths: &[PathBuf]) -> Result<bool> {
+    fn drop_files_at(
+        &mut self,
+        point: POINT,
+        offer: DropOffer,
+        ops: u8,
+        data: DropData,
+    ) -> Result<u8> {
         let Some((pane, position)) = self.file_drop_position(point) else {
-            return Ok(false);
+            return Ok(0);
         };
-        if paths.is_empty() {
-            return Ok(false);
+        if data.is_empty() {
+            return Ok(0);
         }
-        if self.file_drag.pane != Some(pane) {
+        if self.file_drag.pane.map(|(owner, _)| owner) != Some(pane) {
             self.leave_file_drag_pane()?;
         }
         let protocol = self.file_drag.protocol_panes.contains(&pane);
+        let paths = &data.paths;
         if self.file_drop_is_local_ui(pane) {
-            if self.copy_mode || protocol {
-                return Ok(false);
+            if self.copy_mode || protocol || paths.is_empty() {
+                return Ok(0);
             }
             let text = paths
                 .iter()
@@ -159,21 +426,51 @@ impl Host {
                 palette.type_text(&text);
             }
             self.invalidate();
-            return Ok(true);
+            return Ok(1);
+        }
+        let Some(link) = self.pane_link(pane) else {
+            return Ok(0);
+        };
+        let mimes = offer.mimes();
+        let hub = self.dnd_hub();
+        // Register the transfer before the pane can request data.
+        let same_window = hub.dragging();
+        let paths = paths.clone();
+        let transfer = self.file_drag.next_id();
+        crate::dnd::incoming::serve(
+            &hub,
+            pane,
+            transfer,
+            link.clone(),
+            mimes.clone(),
+            data,
+            same_window,
+        );
+        let status = match link.send(DndInput::Drop {
+            transfer,
+            position,
+            mimes,
+            operations: ops,
+            machine: crate::dnd::machine_id().into(),
+        }) {
+            Ok(status) => status.unwrap_or(KittyDropStatus::Disabled),
+            Err(error) => {
+                hub.stop_reader(pane, transfer);
+                return Err(error);
+            }
+        };
+        if matches!(status, KittyDropStatus::Copy | KittyDropStatus::Move) {
+            // The pane now owns this completed drop until the client reads it.
+            self.file_drag.pane = None;
+            return Ok(accepted(status));
+        }
+        hub.stop_reader(pane, transfer);
+        if protocol || status == KittyDropStatus::Reject || paths.is_empty() {
+            return Ok(0);
         }
         let Some(session) = self.session.session(pane) else {
-            return Ok(false);
+            return Ok(0);
         };
-        match session.kitty_drop_files(position, paths)? {
-            KittyDropStatus::Copy => {
-                // The pane now owns this completed drop until the client reads it.
-                self.file_drag.pane = None;
-                return Ok(true);
-            }
-            KittyDropStatus::Reject => return Ok(false),
-            KittyDropStatus::Disabled if protocol => return Ok(false),
-            KittyDropStatus::Disabled => {}
-        }
         let quoting = if session.modes().alternate_screen {
             Quoting::Windows
         } else {
@@ -190,7 +487,7 @@ impl Host {
             session.paste(&text)?;
         }
         self.invalidate();
-        Ok(true)
+        Ok(1)
     }
 }
 

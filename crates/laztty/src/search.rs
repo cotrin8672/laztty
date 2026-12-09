@@ -29,19 +29,41 @@ pub fn draw(search: &HistorySearch, frame: &mut Frame, foreground: Rgb, backgrou
         if active && *range.end() >= bottom && *range.start() >= cols {
             bar = 0;
         }
-        for cell in &mut frame.cells[range] {
-            let (fg, bg) = if active {
-                (foreground, background)
-            } else {
-                (frame.default_bg, frame.default_fg)
-            };
-            cell.fg = fg;
-            cell.bg = bg;
-            cell.default_background = false;
+        let overlapping = |part: &std::ops::RangeInclusive<usize>| {
+            part.start() <= range.end() && part.end() >= range.start()
+        };
+        let parts: Vec<_> = frame
+            .sized_text
+            .iter()
+            .filter(|block| {
+                block
+                    .spans(frame.cols, frame.rows)
+                    .any(|part| overlapping(&part))
+            })
+            .flat_map(|block| block.spans(frame.cols, frame.rows))
+            .collect();
+        for range in std::iter::once(range).chain(parts) {
+            for cell in &mut frame.cells[range] {
+                let (fg, bg) = if active {
+                    (foreground, background)
+                } else {
+                    (frame.default_bg, frame.default_fg)
+                };
+                cell.fg = fg;
+                cell.bg = bg;
+                cell.default_background = false;
+            }
         }
     }
     let fg = frame.default_bg;
     let bg = frame.default_fg;
+    let bar_row = (bar / cols) as i32;
+    for block in &mut frame.sized_text {
+        block
+            .clips
+            .retain(|clip| block.origin[1] + i32::from(clip.offset[1]) != bar_row);
+    }
+    frame.sized_text.retain(|block| !block.clips.is_empty());
     let cells = &mut frame.cells[bar..bar + cols];
     cells.fill(blank(fg, bg, false));
     let prefix = if cols >= 12 { "Search: " } else { "/" };
@@ -78,6 +100,7 @@ pub fn draw(search: &HistorySearch, frame: &mut Frame, foreground: Rgb, backgrou
         shape: CursorShape::Beam,
         blinking: false,
     });
+    frame.extra_cursors.clear();
     frame.cursor_fg = fg;
     frame.cursor_border = fg;
 }

@@ -396,3 +396,75 @@ fn contextual_operators_gpu_pixels_and_boundaries() -> TestResult {
     println!("GPU evidence: {}", destination.display());
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a DX12 adapter"]
+fn text_sizing_preserves_glyph_origin_when_only_the_lower_row_is_visible() -> TestResult {
+    use laztty_core::{SizedText, SizedTextClip};
+    let mut scene = Offscreen::with_adapter(RuneFont::new(96, None, 12., true)?, false)?;
+    let (cw, ch) = scene.font.cell_size();
+    let (cw, ch) = (cw as usize, ch as usize);
+    let cells = vec![cell(""); 4 * 4];
+    let blank = scene.render(&cells, 4, GridCursors::default())?;
+    let mut block = SizedText {
+        origin: [1, 1],
+        size: [2, 2],
+        fraction: [0, 0],
+        align: [0, 0],
+        text: "H".into(),
+        clips: vec![SizedTextClip {
+            offset: [0, 0],
+            size: [2, 2],
+        }],
+    };
+    let cursors = |block: &SizedText| {
+        scene.render(
+            &cells,
+            4,
+            GridCursors {
+                sized_text: std::slice::from_ref(block),
+                ..GridCursors::default()
+            },
+        )
+    };
+    let mut render = cursors;
+    let full = render(&block)?;
+    block.clips[0] = SizedTextClip {
+        offset: [0, 1],
+        size: [2, 1],
+    };
+    let lower = render(&block)?;
+    block.fraction = [1, 2];
+    block.align = [1, 1];
+    block.clips[0] = SizedTextClip {
+        offset: [0, 0],
+        size: [2, 2],
+    };
+    let fractional = render(&block)?;
+
+    let stride = cw * 4 * 4;
+    let row = |pixels: &[u8], y: usize| pixels[y * stride..(y + 1) * stride].to_vec();
+    assert_ne!(
+        full[ch * stride..2 * ch * stride],
+        blank[ch * stride..2 * ch * stride]
+    );
+    assert_ne!(
+        full[2 * ch * stride..3 * ch * stride],
+        blank[2 * ch * stride..3 * ch * stride]
+    );
+    assert_ne!(
+        fractional[2 * ch * stride..3 * ch * stride],
+        blank[2 * ch * stride..3 * ch * stride]
+    );
+    for y in 0..4 * ch {
+        let in_lower_row = (2 * ch..3 * ch).contains(&y);
+        assert_eq!(
+            row(&lower, y),
+            row(if in_lower_row { &full } else { &blank }, y)
+        );
+        if !in_lower_row {
+            assert_eq!(row(&fractional, y), row(&blank, y));
+        }
+    }
+    Ok(())
+}

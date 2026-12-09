@@ -1,10 +1,12 @@
 use super::{Screen, TerminalSession};
-use serde::{Deserialize, Serialize};
-use std::ops::{Mul, RangeInclusive};
-use std::{
-    sync::{Arc, MutexGuard},
-    time::Instant,
+pub use laztty_ghostty::{
+    CursorShape, Image, ImageLayer, ImagePlacement, Modes, Rgb, UnderlineStyle,
 };
+use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
+use std::{sync::Arc, time::Instant};
+
+pub const MAX_FRAME_IMAGE_BYTES: usize = 256 << 20;
 
 impl TerminalSession {
     pub fn snapshot(&self) -> Frame {
@@ -12,46 +14,30 @@ impl TerminalSession {
     }
 
     pub fn frame_with_overscan(&self, include_preceding: bool) -> Frame {
-        self.display_screen().frame_for_display(include_preceding)
+        self.frame_with_history(include_preceding).0
     }
 
-    /// Read the display and its history state under the same lock.
+    /// Read a completed frame and its coordinates from the same publication.
     pub fn frame_with_history(&self, include_preceding: bool) -> (Frame, FrameHistory) {
-        let mut screen = self.display_screen();
-        let frame = screen.frame_for_display(include_preceding);
-        (frame, screen.frame_history())
+        self.acknowledge_redraw();
+        let display = self.latest_display();
+        let mut frame = display.frame.clone();
+        if !include_preceding {
+            frame.omit_preceding();
+        }
+        (frame, display.history)
     }
 
-    pub(crate) fn display_screen(&self) -> MutexGuard<'_, Screen> {
-        self.acknowledge_redraw();
-        self.shared.screen.lock().unwrap()
+    pub(crate) fn latest_display(&self) -> Arc<crate::worker::Display> {
+        self.shared.display.lock().unwrap().clone()
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct FrameHistory {
     pub rows: u32,
     /// Held output can show older cells and has no live copy coordinate.
     pub screen_revision: Option<u64>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Rgb {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-}
-
-impl Mul<f32> for Rgb {
-    type Output = Self;
-
-    fn mul(self, scale: f32) -> Self {
-        let channel = |value| (f32::from(value) * scale).clamp(0.0, 255.0) as u8;
-        Self {
-            r: channel(self.r),
-            g: channel(self.g),
-            b: channel(self.b),
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -74,6 +60,8 @@ pub struct Frame {
     /// The row just above the visible cells, when requested for pixel scrolling.
     pub preceding: Option<PrecedingRow>,
     pub cursor: Option<Cursor>,
+    /// Active screen-space extra cursors from the Kitty multiple cursors protocol.
+    pub extra_cursors: Vec<crate::ExtraCursor>,
     /// Visible insertion position, including when a TUI hides the cursor shape.
     pub input_position: Option<(u16, u16)>,
     pub title: String,
@@ -94,6 +82,7 @@ pub struct Frame {
     pub webviews: Vec<crate::WebviewPlacement>,
     /// Image placements in back-to-front order within each image layer.
     pub images: Vec<ImagePlacement>,
+    pub sized_text: Vec<SizedText>,
     /// When to capture another frame for an active graphics animation.
     pub next_image_frame: Option<Instant>,
 }
@@ -115,42 +104,81 @@ impl Frame {
         self.command_results.retain(|mark| mark.row >= 0);
         self.webviews
             .retain(|view| view.row + i32::from(view.rows) > 0);
+        for block in &mut self.sized_text {
+            block.clip_to([0, 0, i32::from(self.cols), i32::from(self.rows)]);
+        }
+        self.sized_text.retain(|block| !block.clips.is_empty());
         removed
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct Image {
-    pub id: u32,
-    /// A globally unique generation of this image's contents from Ghostty.
-    pub generation: u64,
-    pub width: u32,
-    pub height: u32,
-    /// Packed rows of straight RGBA pixels, starting at the top left.
-    pub rgba: Arc<[u8]>,
+/// Text that occupies multiple terminal cells or uses a fractional font size.
+/// Its full origin can be outside the viewport; clips are actual occupied cells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SizedText {
+    pub origin: [i32; 2],
+    pub size: [u8; 2],
+    pub fraction: [u8; 2],
+    pub align: [u8; 2],
+    pub text: String,
+    pub clips: Vec<SizedTextClip>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum ImageLayer {
-    BelowBackground,
-    BelowText,
-    AboveText,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SizedTextClip {
+    pub offset: [u8; 2],
+    pub size: [u8; 2],
 }
 
-#[derive(Clone, Debug)]
-pub struct ImagePlacement {
-    pub image: Image,
-    pub layer: ImageLayer,
-    pub z: i32,
-    /// Top-left cell relative to the viewport. An image may start offscreen.
-    pub col: i32,
-    pub row: i32,
-    /// X/Y offset from that cell's origin in physical pixels.
-    pub offset: [u32; 2],
-    /// Destination width and height in physical pixels.
-    pub size: [u32; 2],
-    /// Source x, y, width and height in image pixels.
-    pub source: [u32; 4],
+impl SizedText {
+    /// The absolute rectangles of occupied cells in this frame.
+    pub fn rectangles(&self) -> impl Iterator<Item = [i32; 4]> + '_ {
+        self.clips.iter().map(|clip| {
+            let x = self.origin[0] + i32::from(clip.offset[0]);
+            let y = self.origin[1] + i32::from(clip.offset[1]);
+            [
+                x,
+                y,
+                x + i32::from(clip.size[0]),
+                y + i32::from(clip.size[1]),
+            ]
+        })
+    }
+
+    pub fn contains(&self, col: u16, row: u16) -> bool {
+        let [x, y] = [i32::from(col), i32::from(row)];
+        self.rectangles()
+            .any(|[left, top, right, bottom]| x >= left && x < right && y >= top && y < bottom)
+    }
+
+    pub fn spans(&self, cols: u16, rows: u16) -> impl Iterator<Item = RangeInclusive<usize>> + '_ {
+        self.rectangles().flat_map(move |[x, y, right, bottom]| {
+            let x = x.max(0) as usize;
+            let right = right.max(0).min(i32::from(cols)) as usize;
+            (y.max(0)..bottom.min(i32::from(rows))).filter_map(move |row| {
+                let base = row as usize * usize::from(cols);
+                (x < right).then(|| base + x..=base + right - 1)
+            })
+        })
+    }
+
+    /// Restrict actual occupancy while preserving the glyph origin and scale.
+    pub fn clip_to(&mut self, bounds: [i32; 4]) {
+        self.clips.retain_mut(|clip| {
+            let x = self.origin[0] + i32::from(clip.offset[0]);
+            let y = self.origin[1] + i32::from(clip.offset[1]);
+            let left = x.max(bounds[0]);
+            let top = y.max(bounds[1]);
+            let right = (x + i32::from(clip.size[0])).min(bounds[2]);
+            let bottom = (y + i32::from(clip.size[1])).min(bounds[3]);
+            if left >= right || top >= bottom {
+                return false;
+            }
+            clip.offset = [(left - self.origin[0]) as u8, (top - self.origin[1]) as u8];
+            clip.size = [(right - left) as u8, (bottom - top) as u8];
+            true
+        });
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -170,25 +198,9 @@ pub struct Cell {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum UnderlineStyle {
-    Single,
-    Double,
-    Curly,
-    Dotted,
-    Dashed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Underline {
     pub style: UnderlineStyle,
     pub color: Option<Rgb>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CursorShape {
-    Block,
-    Beam,
-    Underline,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -297,16 +309,6 @@ impl Frame {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
-pub struct Modes {
-    pub app_cursor: bool,
-    pub bracketed_paste: bool,
-    pub alternate_screen: bool,
-    pub alternate_scroll: bool,
-    pub focus_reporting: bool,
-    pub mouse_reporting: bool,
-}
-
 #[derive(Default)]
 pub(crate) struct ConfiguredColors {
     pub(crate) ansi: [Option<Rgb>; 16],
@@ -376,14 +378,23 @@ impl Screen {
 
     pub(crate) fn frame_for_display(&mut self, include_preceding: bool) -> Frame {
         let next_image_frame = self.ghostty.tick_image_animation(Instant::now());
-        let mut frame = self.frame_with_overscan(include_preceding);
+        let mut frame = self.frame_with_overscan_and_clear_hold(include_preceding, true);
         frame.next_image_frame = next_image_frame;
         frame
     }
 
+    #[cfg(any(test, feature = "apc-fuzzing"))]
     pub(crate) fn frame_with_overscan(&self, include_preceding: bool) -> Frame {
+        self.frame_with_overscan_and_clear_hold(include_preceding, false)
+    }
+
+    pub(crate) fn frame_with_overscan_and_clear_hold(
+        &self,
+        include_preceding: bool,
+        use_held_clear: bool,
+    ) -> Frame {
         self.ghostty
-            .frame_with_overscan(self, include_preceding)
+            .frame_with_overscan(self, include_preceding, use_held_clear)
             .unwrap_or_else(|| {
                 let (cols, rows) = self.ghostty.grid_size();
                 let default_fg = self.configured_colors.foreground();
@@ -411,6 +422,7 @@ impl Screen {
                     cells: vec![blank; usize::from(cols) * usize::from(rows)],
                     preceding: None,
                     cursor: None,
+                    extra_cursors: Vec::new(),
                     input_position: None,
                     title: self.title.clone(),
                     user_vars: self.user_vars.clone(),
@@ -425,6 +437,7 @@ impl Screen {
                     inline_anchor: None,
                     webviews: Vec::new(),
                     images: Vec::new(),
+                    sized_text: Vec::new(),
                     next_image_frame: None,
                 }
             })

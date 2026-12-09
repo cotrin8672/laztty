@@ -36,14 +36,11 @@ impl TerminalSession {
         let Some(ticket) = InlineTicket::parse(ticket.as_bytes()) else {
             return false;
         };
+
         !self.exited()
             && self
-                .shared
-                .screen
-                .lock()
-                .unwrap()
-                .ghostty
-                .register_inline(ticket)
+                .worker
+                .query(move |screen| screen.ghostty.register_inline(ticket))
     }
 
     /// Return the placement's signed row, including rows outside the viewport.
@@ -51,23 +48,15 @@ impl TerminalSession {
         let Some(ticket) = InlineTicket::parse(ticket.as_bytes()) else {
             return InlineAnchor::Retired;
         };
-        self.shared
-            .screen
-            .lock()
-            .unwrap()
-            .ghostty
-            .inline_anchor(ticket)
+        self.worker
+            .query(move |screen| screen.ghostty.inline_anchor(ticket))
     }
 
     /// Invalidate a pending marker or remove a placement.
     pub fn remove_inline_anchor(&self, ticket: &str) {
         if let Some(ticket) = InlineTicket::parse(ticket.as_bytes()) {
-            self.shared
-                .screen
-                .lock()
-                .unwrap()
-                .ghostty
-                .remove_inline(ticket);
+            self.worker
+                .query(move |screen| screen.ghostty.remove_inline(ticket));
         }
     }
 }

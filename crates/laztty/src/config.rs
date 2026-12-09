@@ -32,6 +32,7 @@ pub struct Config {
     pub backdrop_toggle_opacity: Option<f32>,
     pub win32_system_backdrop: Option<Backdrop>,
     pub colors: Colors,
+    pub clipboard_read: ClipboardReadPolicy,
     pub keys: Vec<Binding>,
     pub key_tables: HashMap<String, Vec<Binding>>,
     pub leader: Option<Leader>,
@@ -44,6 +45,7 @@ pub struct Config {
     pub initial_rows: Option<u16>,
     pub default_cursor_style: CursorStyle,
     pub cursor_blink_rate: Option<u32>,
+    pub kitty_graphics: laztty_core::KittyGraphicsOptions,
     #[serde(skip)]
     pub(crate) user_var_handlers: UserVarHandlers,
 }
@@ -58,6 +60,19 @@ pub struct GridWebViewConfig {
     pub row: u16,
     pub columns: NonZeroU16,
     pub rows: NonZeroU16,
+}
+
+/// Whether a program in the focused pane may read the clipboard with OSC 52.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipboardReadPolicy {
+    /// Ask in a dialog for each query.
+    #[default]
+    Ask,
+    /// Answer without asking.
+    Allow,
+    /// Never answer.
+    Deny,
 }
 
 #[derive(Default, Clone, Copy, Deserialize)]
@@ -884,6 +899,24 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_read_defaults_to_asking_and_accepts_explicit_policies() {
+        let policy = |source| {
+            evaluate(Path::new("test.lua"), source)
+                .unwrap()
+                .clipboard_read
+        };
+        assert_eq!(policy("return {}"), ClipboardReadPolicy::Ask);
+        assert_eq!(
+            policy("return {clipboard_read='allow'}"),
+            ClipboardReadPolicy::Allow
+        );
+        assert_eq!(
+            policy("return {clipboard_read='deny'}"),
+            ClipboardReadPolicy::Deny
+        );
+    }
+
+    #[test]
     fn rejects_malformed_settings_and_unsupported_actions() {
         for source in [
             "return { typo=true }",
@@ -902,6 +935,8 @@ mod tests {
             "return 7",
             "return { default_prog={} }",
             "return { color_output='force' }",
+            "return { clipboard_read='always' }",
+            "return { clipboard_read=true }",
             "return {keys={{key='F1',action={kind='BadAction'}}}}",
             "local l=require 'laztty'; l.on('typo',function() end); return {}",
         ] {

@@ -4,17 +4,17 @@
 
 Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++ によるデスクトップ開発」と Windows SDK、Git、Zig 0.17.1 を用意する。`zig.exe` のあるディレクトリを `PATH` に追加し、ビルドするシェルで `zig version` が `0.17.1` を返すことを確認する。Windows x64 用の公式 ZIP の SHA-256 は `b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e`。[Zig 公式ダウンロード](https://ziglang.org/download/)
 
-`ghostty-vt-rs-sys` 0.3.1 のビルドスクリプトが libghostty-vt 1.0.2 のソース（`573c4a21e02311ae87844af26b6a7a179f82858e`）と Zig パッケージを取得する。初回のビルドにはネットワーク接続が必要になる。日常利用向けの実行ファイルは libghostty-vt を静的にリンクする。[ghostty-vt-rs-sys 0.3.1](https://crates.io/crates/ghostty-vt-rs-sys/0.3.1)
+端末処理は固定リビジョン `89a9fb1ff115026ec3c0c52953f9fe8ba520b96c` の `libghostty-rs` を使う。安全な Rust ラッパーを同梱し、配布ビルドと CI が適用する OSC 66 のネイティブ差分に型付きの API を追加している。`libghostty-vt-sys` は同じ上流リビジョンを使い、`pkg-config` で libghostty-vt 1.0.2（`573c4a21e02311ae87844af26b6a7a179f82858e`）の静的ライブラリを見つけるか、そのソースを Zig でビルドする。初回にソースからビルドする場合はネットワーク接続が必要になる。[固定版のビルドスクリプト](https://github.com/Uzaaft/libghostty-rs/blob/89a9fb1ff115026ec3c0c52953f9fe8ba520b96c/crates/libghostty-vt-sys/build.rs)
 
 ## 日常利用向けの実行ファイル
 
-`uv run --script tools/build_windows.py` は Release ビルドを行い、実行ファイルのアーキテクチャに合わせて Microsoft 製の `conpty.dll` と `OpenConsole.exe` をコピーする。初回は公式 NuGet の固定バージョンを取得する。以後は SHA-256 が一致するローカルキャッシュを使用する。出力先の exe はスクリプトの最終行で確認できる。別の場所に置く場合はライセンスを含む出力フォルダーごとコピーする。通常の Cargo ビルドと Windows 内蔵 ConPTY も利用できる。[Microsoft.Windows.Console.ConPTY](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
+`uv run --script tools/build_windows.py` は PowerShell 7（`pwsh`）で固定版 Ghostty ソースを取得・検証し、Windows の Kitty Graphics 共有メモリ差分を適用する。Release ビルド後、実行ファイルのアーキテクチャに合わせて Microsoft 製の `conpty.dll` と `OpenConsole.exe` をコピーする。初回は公式 NuGet の固定バージョンを取得し、以後は SHA-256 が一致するローカルキャッシュを使う。出力先の exe はスクリプトの最終行で確認できる。別の場所に置く場合はライセンスを含む出力フォルダーごとコピーする。[Microsoft.Windows.Console.ConPTY](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
 
 ## Windows CI
 
 開発時の検査と配布 ZIP の Scoop インストール試験は並行で実行する。リリースタグでは `check` の成功後に `release` が実行され、そのタグの CI が検証した ZIP とマニフェストを GitHub Release に公開する。配布用 bucket の更新に進む前に、公開ジョブと両方の添付ファイルを確認する。[Windows ワークフロー](../.github/workflows/windows.yml)
 
-Cargo の依存関係と Ghostty のリンク成果物は開発・配布ジョブごとにキャッシュする。両ジョブで共有するキャッシュは固定版の Zig ZIP と Ghostty パッケージのアーカイブで、展開前に毎回 SHA-256 を照合する。[共通の準備処理](../.github/actions/windows-build/action.yml)
+Windows の Cargo 取得物は `Cargo.lock` 単位で共有する。`dev` と `main` への push でキャッシュを用意し、開発・配布・Windows カバレッジなどのジョブが復元する。ビルド成果物はジョブの設定、Rust の版、固定したネイティブ依存ごとにキャッシュし、ワークスペースの成果物を除いて保存する。固定版の Zig ZIP と Ghostty パッケージのアーカイブは展開前に毎回 SHA-256 を照合する。[共有キャッシュの準備](../.github/workflows/windows-cargo-sources.yml) · [共通のビルド準備](../.github/actions/windows-build/action.yml)
 
 ### Scoop bucket の更新
 
@@ -31,7 +31,17 @@ gh release download vX.Y.Z --pattern laztty.json --output bucket/laztty.json --c
 
 型検査は `cargo check --locked -p laztty`、ウィンドウを起動して確認するときは `cargo run --locked -p laztty` を使う。端末の挙動だけを変更した場合は `cargo test --locked -p laztty-core` で ConPTY と VT のテストを実行できる。Nushell、Neovim、bat をインストールした環境では `cargo test --locked -p laztty-core --test conpty -- --include-ignored` でシェルへの記号入力と貼り付け、エディターでの編集・終了、実際の CLI の色出力も確認できる。
 
-開発ビルドと配布ビルドの両方を行うときは、同じシェルで `$env:GHOSTTY_VT_RS_SYS_CACHE_DIR = Join-Path $PWD 'target/ghostty-vt'` を設定すると、Ghostty のソースと Zig のビルド結果を再利用できる。Git が `Filename too long` を報告する環境では、この変数に書き込める短い絶対パスを指定する。
+Cargo から Windows の共有メモリ対応版をビルドするには、次の PowerShell 7 コマンドで配布版と同じソースを指定する。固定版の上流ソースから通常どおり Cargo でビルドした場合も、直接転送と明示的に有効にしたファイル・一時ファイル転送は利用できる。
+
+```powershell
+$native = & ./.github/actions/ghostty-vt/prepare-source.ps1 -Root ./target/ghostty-native
+$env:GHOSTTY_SOURCE_DIR = $native.source
+$env:GHOSTTY_ZIG_SYSTEM_DIR = $native.deps
+$env:LAZTTY_REQUIRE_WINDOWS_KGP_SHM = '1'
+cargo test --locked -p laztty-ghostty --lib native::graphics_conformance
+```
+
+静的ライブラリを事前にビルドする場合は、同じ差分を適用した固定版をインストールし、`GHOSTTY_SOURCE_DIR` を外して `PKG_CONFIG_PATH` にインストール先の `lib/pkgconfig` を設定する。`pkg-config --modversion libghostty-vt-static` で `1.0.2` を確認する。C ヘッダーとの ABI 照合は、同じインストール先の `include` を `LAZTTY_GHOSTTY_ABI_INCLUDE` に指定する。CI はこの手順で静的ライブラリをビルドし、固定アーカイブとソース差分の内容を含むキーで保存する。[CI のネイティブビルド](../.github/actions/ghostty-vt/action.yml)
 
 開発ビルドでは外部クレートのデバッグ情報を省き、端末本体・レンダラー・コアのデバッグ情報とインクリメンタルコンパイルを有効にしている。外部クレート内部をデバッガでステップ実行するときは、ルートの Cargo.toml で `[profile.dev.package."*"]` の `debug` を一時的に `true` にすると、依存関係のデバッグ情報も生成される。
 

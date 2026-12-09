@@ -69,6 +69,14 @@ impl Scene {
                 .is_some_and(|text| text <= MAX_FRAME_TEXT_BYTES),
             "session frame exceeds the text limit"
         );
+        ensure!(
+            panes
+                .iter()
+                .try_fold(0usize, |total, pane| total
+                    .checked_add(pane.frame.image_byte_count()))
+                .is_some_and(|bytes| bytes <= laztty_core::MAX_FRAME_IMAGE_BYTES),
+            "session frame exceeds the image limit"
+        );
         let labels = labels
             .into_iter()
             .enumerate()
@@ -147,11 +155,16 @@ impl Scene {
 
 impl AttachedWindow {
     pub(super) fn update_split(&mut self, next: &Scene) {
-        let Some(previous) = &self.scene else { return };
-        if next.layout_revision == previous.layout_revision {
+        if self
+            .scene
+            .as_ref()
+            .is_none_or(|previous| next.layout_revision == previous.layout_revision)
+        {
             return;
         }
         self.pointer.layout_changed();
+        self.cancel_dnd_gesture();
+        let previous = self.scene.as_ref().unwrap();
         let body = self.body_grid();
         let cell = self.renderer.cell_size();
         let after = next.panes.iter().map(|p| p.placement).collect::<Vec<_>>();

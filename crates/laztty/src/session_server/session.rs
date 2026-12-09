@@ -3,20 +3,24 @@ mod control;
 use super::{
     SessionKey, Wake,
     clipboard::Clipboard,
+    dnd::DndOutbox,
     input,
     launch::{Geometry, SpawnContext},
     view::{Location, UpdateWindow, View, fallback_index, tab_order},
 };
+use crate::session_wire::PaneDnd;
 use crate::{
     config::Direction,
+    host::dropped_files::shell_paste_text,
     session_frame::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, WireFrame},
     session_wire::{
-        ClipboardWrite, Command, Control, ControlReply, Launch, PaneFrame, Reply, ScrollAck,
-        Snapshot, TabSummary, USER_VAR_QUEUE_CAPACITY, UserVarEvent, WheelScroll,
+        ClipboardReadPrompt, ClipboardWrite, Command, Control, ControlReply, Input, Launch,
+        PaneFrame, Reply, ScrollAck, Snapshot, TabSummary, USER_VAR_QUEUE_CAPACITY, UserVarEvent,
+        WheelScroll,
     },
 };
 use anyhow::{Context, Result, ensure};
-use laztty_core::{Frame, FrameHistory, TerminalSession};
+use laztty_core::{DndEvent, DndInput, Frame, FrameHistory, KittyDropStatus, TerminalSession};
 use laztty_session::{
     EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PanePlacement, SshHost, TabId,
 };
@@ -31,12 +35,15 @@ pub(super) struct Session {
     key: SessionKey,
     id: String,
     live: Mutex<Option<Live>>,
+    /// Kept outside `live` so terminal workers never wait for the session lock.
+    dnd: DndOutbox,
 }
 
 struct Live {
     mux: Multiplexer,
     launch: SpawnContext,
     clipboard: Clipboard,
+    dnd: DndOutbox,
     geometry: Geometry,
     last: Location,
     views: BTreeMap<u64, View>,
@@ -49,7 +56,9 @@ impl Session {
         let key = wake.key().clone();
         let ssh_host = launch.ssh_host.take();
         let clipboard = Clipboard::default();
-        let (launch, argv, geometry) = SpawnContext::new(wake, &id, launch, clipboard.clone())?;
+        let dnd = DndOutbox::default();
+        let (launch, argv, geometry) =
+            SpawnContext::new(wake, &id, launch, clipboard.clone(), dnd.clone())?;
         let cwd = launch.directory.clone();
         let (terminal, program, source) =
             launch.start(FIRST_PANE_ID, argv, ssh_host, &cwd, geometry)?;
@@ -63,12 +72,14 @@ impl Session {
                 mux,
                 launch,
                 clipboard,
+                dnd: dnd.clone(),
                 geometry,
                 last,
                 views: BTreeMap::new(),
                 size_owner: None,
                 layout_revision: 1,
             })),
+            dnd,
         })
     }
 
@@ -106,10 +117,12 @@ impl Session {
         let live = guard.as_mut().context("session has ended")?;
         live.views.insert(id, View::new(live.last, live.geometry));
         live.size_owner.get_or_insert(id);
+        self.dnd.attach(id);
         Ok(())
     }
 
     pub fn detach(&self, id: u64) {
+        self.dnd.detach(id);
         let mut guard = self.live.lock().unwrap();
         let Some(live) = guard.as_mut() else { return };
         live.clipboard.detach(id);
@@ -118,8 +131,11 @@ impl Session {
             if !view.user_var_names.is_empty() {
                 live.update_watches();
             }
-            live.mux
-                .for_each(|terminal| terminal.forget_attachment_viewport(id));
+            live.mux.for_each(|terminal| {
+                terminal.forget_attachment_viewport(id);
+                // Tell the TUI that this window's drops and drags have ended.
+                terminal.kitty_dnd_detach(id);
+            });
         }
         if live.size_owner == Some(id) {
             live.size_owner = live.views.first_key_value().map(|(&owner, _)| owner);
@@ -132,12 +148,12 @@ impl Session {
         }
     }
 
-    pub fn focus_window(&self, id: u64, focused: bool, epoch: u64) -> Result<()> {
+    pub fn focus_window(&self, id: u64, focused: bool, epoch: u64, transfer: bool) -> Result<()> {
         let guard = self.live.lock().unwrap();
         let live = guard.as_ref().context("session has ended")?;
         let view = live.views.get(&id).context("attachment has ended")?;
         live.clipboard
-            .focus(id, view.location.pane, focused.then_some(epoch));
+            .focus(id, view.location.pane, focused.then_some(epoch), transfer);
         Ok(())
     }
 
@@ -145,10 +161,26 @@ impl Session {
         self.live.lock().unwrap().as_ref()?.clipboard.take(id)
     }
 
+    pub fn offer_clipboard_read(&self, id: u64) -> Option<ClipboardReadPrompt> {
+        self.live.lock().unwrap().as_ref()?.clipboard.offer_read(id)
+    }
+
+    pub fn answer_clipboard_read(&self, id: u64, request: u64, text: Option<String>) {
+        let clipboard = match self.live.lock().unwrap().as_ref() {
+            Some(live) => live.clipboard.clone(),
+            None => return,
+        };
+        clipboard.answer_read(id, request, text);
+    }
+
     pub fn scroll(&self, id: u64, layout: u64, scroll: WheelScroll) -> Result<()> {
         let mut guard = self.live.lock().unwrap();
         let live = guard.as_mut().context("session has ended")?;
         live.apply_scroll(id, layout, scroll)
+    }
+
+    pub fn take_dnd(&self, id: u64) -> Vec<PaneDnd> {
+        self.dnd.take(id)
     }
 
     pub fn watch_user_vars(&self, id: u64, names: BTreeSet<String>) -> Result<()> {
@@ -333,11 +365,71 @@ impl Live {
                     .command_output_from_frame(col, row, scroll_offset, screen_revision);
                 return Ok((output.map_or(Reply::Ok, Reply::CopiedOutput), false));
             }
+            Command::KittyDnd {
+                pane,
+                input,
+                fallback_paths,
+            } => {
+                // Pointer requests start transfers and need the pane on screen.
+                // Replies of a running transfer follow it across tab changes.
+                // A pane that ended or left the screen declines without a notice.
+                let pointer = matches!(
+                    input,
+                    DndInput::Hover { .. } | DndInput::Drop { .. } | DndInput::Gesture { .. }
+                );
+                let terminal = self
+                    .mux
+                    .session(pane)
+                    .filter(|_| !pointer || self.mux.visible_rect(pane).is_some());
+                let failure = match input {
+                    DndInput::Hover { hover, .. } => Some(DndEvent::DropStatus {
+                        hover,
+                        status: KittyDropStatus::Reject,
+                    }),
+                    DndInput::Drop { transfer, .. } => Some(DndEvent::DropRejected { transfer }),
+                    _ => None,
+                };
+                let is_file_drop =
+                    matches!(input, DndInput::Drop { operations, .. } if operations & 1 != 0);
+                match terminal.and_then(|terminal| terminal.kitty_dnd(id, input).ok()) {
+                    Some(KittyDropStatus::Disabled)
+                        if is_file_drop && !fallback_paths.is_empty() =>
+                    {
+                        let terminal = terminal.unwrap();
+                        let program = if terminal.modes().alternate_screen {
+                            None
+                        } else {
+                            self.mux.program(pane)
+                        };
+                        let text = shell_paste_text(&fallback_paths, program);
+                        terminal.clear_selection();
+                        terminal.paste(&text)?;
+                    }
+                    None => {
+                        if let Some(failure) = failure {
+                            self.dnd.push(id, pane, failure);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             Command::TakeSize => {
                 self.apply_geometry(self.views[&id].preferred)?;
                 self.size_owner = Some(id);
             }
-            Command::Input { pane, input } => {
+            Command::Input {
+                pane,
+                input,
+                follow_selection,
+            } => {
+                // Requests from one window apply in order, so the view's
+                // selection already includes the sender's earlier tab and pane
+                // changes. Pointer input stays at the pane it was aimed at.
+                let pane = if follow_selection && !matches!(input, Input::Mouse { .. }) {
+                    location.pane
+                } else {
+                    pane
+                };
                 if input::handle(
                     &self.mux,
                     &mut self.views,
@@ -489,6 +581,9 @@ impl Live {
     }
 
     fn finish_removal(&mut self, outcome: EndOutcome, previous_tabs: &[TabId]) -> bool {
+        for &pane in outcome.panes() {
+            self.dnd.end_pane(pane);
+        }
         if outcome.last_pane().is_some() {
             return true;
         }
@@ -669,6 +764,7 @@ impl Capture {
 }
 
 fn encode_panes(panes: &[(PanePlacement, Frame, FrameHistory)]) -> Result<Vec<PaneFrame>> {
+    let mut remaining_images = laztty_core::MAX_FRAME_IMAGE_BYTES;
     let panes: Vec<_> = panes
         .iter()
         .map(|(pane, frame, history)| {
@@ -676,7 +772,7 @@ fn encode_panes(panes: &[(PanePlacement, Frame, FrameHistory)]) -> Result<Vec<Pa
             Ok(PaneFrame {
                 id: pane.id,
                 rect: [rect.x, rect.y, rect.w, rect.h],
-                frame: WireFrame::from_frame(frame)?,
+                frame: WireFrame::from_frame(frame, &mut remaining_images)?,
                 history_rows: history.rows,
                 screen_revision: history.screen_revision,
             })

@@ -1,12 +1,14 @@
 use super::*;
-use crate::session_wire::{Command, Input, Snapshot};
-use laztty_core::{ColorOutput, Key, Modifiers};
-use std::io::Write;
+use crate::session_wire::{Command, Input, Physical, Snapshot};
+use laztty_core::{ColorOutput, Key, KeyAction, KeyModifiers, Modifiers, PhysicalKey};
+use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 const NAME: &str = "isolated-session-test";
 const SSH_PROBE: &str = "ssh_profile_probe_child";
 const SSH_PROBE_ENV: &str = "LAZTTY_TEST_SSH_PROFILE_PROBE";
+const PTY_PROBE: &str = "session_server::tests::pty_probe_child";
+const PTY_PROBE_ENV: &str = "LAZTTY_TEST_SESSION_PTY_PROBE";
 
 #[test]
 fn output_wakes_coalesce_and_rearm_before_processing() {
@@ -97,6 +99,7 @@ fn detached_session_keeps_its_children_and_reaps_the_last_pane() {
         Command::Input {
             pane: b,
             input: Input::Paste("after attach\r\n".into()),
+            follow_selection: false,
         },
     );
     harness.wait(&mut reattached, |snapshot| {
@@ -271,15 +274,66 @@ fn ssh_profile_probe_child() {
 }
 
 #[test]
+fn pty_probe_child() {
+    use windows_sys::Win32::System::Console::{
+        ENABLE_VIRTUAL_TERMINAL_INPUT, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+    };
+
+    if std::env::var_os(PTY_PROBE_ENV).is_none() {
+        return;
+    }
+    // SAFETY: The probe changes the input mode of its own child console.
+    assert_ne!(
+        unsafe {
+            SetConsoleMode(
+                GetStdHandle(STD_INPUT_HANDLE),
+                ENABLE_VIRTUAL_TERMINAL_INPUT,
+            )
+        },
+        0,
+        "{}",
+        std::io::Error::last_os_error()
+    );
+    let mut input = std::io::stdin().lock();
+    let mut output = std::io::stdout().lock();
+    write!(output, "\r\nREADY={}\r\n", std::process::id()).unwrap();
+    output.flush().unwrap();
+    let mut line = Vec::new();
+    let mut bytes = [0; 256];
+    loop {
+        let len = input.read(&mut bytes).unwrap();
+        if len == 0 {
+            return;
+        }
+        for &byte in &bytes[..len] {
+            if !matches!(byte, b'\r' | b'\n') {
+                line.push(byte);
+                continue;
+            }
+            if line == b"QUIT" {
+                return;
+            }
+            let text = std::str::from_utf8(&line).unwrap();
+            write!(output, "ACK[{text}]\r\n").unwrap();
+            output.flush().unwrap();
+            line.clear();
+        }
+    }
+}
+
+#[test]
 fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
     let harness = Harness::new();
-    let mut launch = fixture();
     // The prompt follows every log newline and emits no newline of its own.
-    launch.argv[3] = concat!(
+    let script = concat!(
         "0..39 | ForEach-Object { [Console]::WriteLine(('row-{0:00}' -f $_)) }; ",
         "[Console]::Write('WHEEL-READY>'); [void][Console]::ReadLine()"
-    )
-    .into();
+    );
+    let launch = launch_fixture(
+        ["powershell.exe", "-NoProfile", "-Command", script]
+            .map(str::to_owned)
+            .to_vec(),
+    );
     let mut view = None;
     harness.ok(
         &mut view,
@@ -352,19 +406,99 @@ fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
     }
 }
 
-fn fixture() -> Launch {
-    let script = concat!(
-        "$utf8=[Text.UTF8Encoding]::new($false); ",
-        "[Console]::InputEncoding=$utf8; [Console]::OutputEncoding=$utf8; ",
-        "[Console]::WriteLine('READY='+$PID); ",
-        "while ($null -ne ($line=[Console]::ReadLine())) { ",
-        "if ($line -eq 'QUIT') { break }; [Console]::WriteLine('ACK['+$line+']') }"
+#[test]
+fn followed_input_reaches_the_tab_selected_just_before_it() {
+    let harness = Harness::new();
+    let mut view = None;
+    harness.ok(
+        &mut view,
+        Request::Create {
+            name: NAME.into(),
+            launch: fixture(),
+        },
     );
-    let argv = ["powershell.exe", "-NoProfile", "-Command", script]
-        .map(str::to_owned)
-        .to_vec();
+    harness.wait(&mut view, ready_pid);
+    let initial = harness.snapshot(&mut view);
+    let a = initial.active;
+    harness.command(&mut view, Some(initial.layout_revision), Command::NewTab);
+    harness.wait(&mut view, ready_pid);
+    let presented = harness.snapshot(&mut view);
+    let b = presented.active;
+    assert_ne!(a, b);
+
+    // The window still presents B when the switch and the next keys are sent.
+    harness.command(
+        &mut view,
+        Some(presented.layout_revision),
+        Command::FocusTab(0),
+    );
+    let key = |action| Input::Physical {
+        event: Physical {
+            key: PhysicalKey::Q.code(),
+            action,
+            modifiers: KeyModifiers::default(),
+            consumed_modifiers: KeyModifiers::default(),
+            unshifted: Some('q'),
+            text: Some("q".into()),
+            composing: false,
+            legacy_interrupt: false,
+        },
+        legacy: None,
+        mods: Modifiers::default(),
+    };
+    for (input, follow_selection) in [
+        (key(KeyAction::Press), true),
+        // The window addresses a held key to its presented pane. The server
+        // keeps the repeat and release with the pane that took the press.
+        (key(KeyAction::Repeat), false),
+        (key(KeyAction::Release), false),
+        (Input::Text("w".into()), true),
+        // Explicitly addressed input keeps its pane.
+        (Input::Text("kept".into()), false),
+        (Input::Key(Key::Enter, Modifiers::default()), true),
+    ] {
+        harness.command(
+            &mut view,
+            None,
+            Command::Input {
+                pane: b,
+                input,
+                follow_selection,
+            },
+        );
+    }
+    harness.wait(&mut view, |snapshot| {
+        let active = snapshot.active;
+        (active == a && screen(snapshot).iter().any(|line| line == "ACK[qqw]")).then_some(())
+    });
+    let layout = harness.snapshot(&mut view).layout_revision;
+    harness.command(&mut view, Some(layout), Command::FocusTab(1));
+    harness.enter_line(&mut view, b, "B");
+    harness.wait(&mut view, |snapshot| {
+        screen(snapshot)
+            .iter()
+            .any(|line| line == "ACK[keptB]")
+            .then_some(())
+    });
+    harness.ok(&mut view, Request::Close { name: NAME.into() });
+}
+
+fn fixture() -> Launch {
+    let executable = std::env::current_exe().unwrap().into_os_string();
+    let mut launch = launch_fixture(vec![
+        executable.into_string().unwrap(),
+        "--exact".into(),
+        PTY_PROBE.into(),
+        "--nocapture".into(),
+    ]);
+    launch.env.push((PTY_PROBE_ENV.into(), "1".into()));
+    launch
+}
+
+fn launch_fixture(argv: Vec<String>) -> Launch {
     Launch {
         default_command: argv.clone(),
+        kitty_graphics: Default::default(),
         argv,
         ssh_host: None,
         cwd: std::env::current_dir()
@@ -431,10 +565,19 @@ impl Harness {
             Input::Text(line.into()),
             Input::Key(Key::Enter, Modifiers::default()),
         ] {
-            self.command(view, None, Command::Input { pane, input });
+            self.command(
+                view,
+                None,
+                Command::Input {
+                    pane,
+                    input,
+                    follow_selection: false,
+                },
+            );
         }
     }
 
+    #[track_caller]
     fn wait<T>(&self, view: &mut Option<Attachment>, inspect: impl Fn(Snapshot) -> Option<T>) -> T {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {

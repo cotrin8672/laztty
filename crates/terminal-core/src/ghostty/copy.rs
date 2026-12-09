@@ -4,9 +4,8 @@ mod vi;
 
 use self::vi::{Direction, ViGrid};
 use super::{
-    Pin, Terminal,
+    Pin, SelectionRange, Terminal,
     grid::{GridPoint, GridSpace},
-    selection::SelectionRange,
 };
 use crate::{CopyCommand, Cursor, CursorShape, Scroll, SelectionKind};
 
@@ -303,6 +302,12 @@ impl Terminal {
         }
         self.mouse_selection = None;
         self.install_selection(range);
+    }
+
+    pub(crate) fn copy_active(&self) -> bool {
+        self.copy
+            .as_ref()
+            .is_some_and(|copy| copy.alternate == self.alternate())
     }
 
     pub(crate) fn copy_cursor(

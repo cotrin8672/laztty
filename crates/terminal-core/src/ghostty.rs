@@ -1,25 +1,22 @@
 mod command_results;
 mod copy;
-mod formatter;
+#[cfg(test)]
+mod graphics_conformance;
 mod grid;
 mod history;
 mod hold;
 mod images;
 mod inline_forms;
-mod native;
-mod pin;
-mod properties;
+mod input;
 #[cfg(test)]
 mod reference_tests;
 mod render;
-mod render_state;
 mod rows;
 mod search_capture;
 mod selection;
 mod viewport;
-mod writer;
 
-pub(crate) use native::NativeEvent;
+pub(crate) use laztty_ghostty::NativeEvent;
 
 use crate::inline_anchors::InlineTicket;
 use crate::webview_placement::{
@@ -27,14 +24,13 @@ use crate::webview_placement::{
 };
 use crate::{CursorShape, Scroll, Size, frame::ConfiguredColors};
 use anyhow::{Result, ensure};
-use ghostty_vt_rs_sys as vt;
 use grid::GridSpace;
-use native::{ApcBoundary, ApcWriteError, NativeTerminal};
-use pin::Pin;
+use laztty_ghostty::{ApcBoundary, ApcWriteError, Scrollbar, Terminal as NativeTerminal};
+use laztty_ghostty::{Pin, SelectionRange};
 use std::collections::HashSet;
 
-const HISTORY_BYTES: usize = usize::MAX;
-const HISTORY_LINES: usize = 10_000;
+#[cfg(test)]
+use laztty_ghostty::HISTORY_LINES;
 const MAX_PLACEMENTS: usize = 12;
 const MAX_PENDING_CHANGES: usize = 4096;
 
@@ -50,7 +46,6 @@ pub(crate) struct Terminal {
     registrations: HashSet<InlineTicket>,
     /// Back to front, ordered by the most recent successful mount of each instance.
     anchors: Vec<Anchor>,
-    render: render_state::RenderState,
     changes: Vec<PlacementChange>,
     delivered: Vec<InlineTicket>,
     hold: Option<hold::HeldFrame>,
@@ -60,15 +55,9 @@ pub(crate) struct Terminal {
     kitty_apc: search_capture::KittyApcPrefix,
     command_results: [command_results::CommandResults; 2],
     attached_viewports: viewport::AttachedViewports,
-    // Drop the render state and all tracked pins before their native terminal.
+    // Drop the tracked pins before their native terminal.
     native: NativeTerminal,
 }
-
-// SAFETY: The terminal and its dependent native resources move as one owner.
-// The pane's Screen mutex serializes all access, including callbacks on the
-// calling thread. Neither the handle nor tracked references cross threads on
-// their own, and the callback allocation stays at a stable address.
-unsafe impl Send for Terminal {}
 
 struct Anchor {
     id: InlineTicket,
@@ -116,10 +105,14 @@ impl PlacementChange {
 }
 
 impl Anchor {
-    fn following_pin(&self, terminal: &native::NativeTerminal, rows: u16) -> Option<Pin> {
+    fn following_pin(&self, terminal: &NativeTerminal, rows: u16) -> Option<Pin> {
         let point = self.pin.point(GridSpace::Active)?;
         (point.y + 1 < u32::from(rows))
-            .then(|| Pin::new(terminal, GridSpace::Active, point.x, point.y + 1).ok())
+            .then(|| {
+                terminal
+                    .pin_at(GridSpace::Active, point.x, point.y + 1)
+                    .ok()
+            })
             .flatten()
     }
 
@@ -127,7 +120,7 @@ impl Anchor {
         &self,
         alternate: bool,
         cols: u16,
-        scrollbar: vt::TerminalScrollbar,
+        scrollbar: Scrollbar,
         preceding: bool,
     ) -> Option<(u16, i32)> {
         if self.alternate != alternate {
@@ -153,7 +146,7 @@ impl Anchor {
         &self,
         alternate: bool,
         cols: u16,
-        scrollbar: vt::TerminalScrollbar,
+        scrollbar: Scrollbar,
         preceding: bool,
     ) -> Option<WebviewPlacement> {
         let (col, row) = self.visible_origin(alternate, cols, scrollbar, preceding)?;
@@ -168,10 +161,6 @@ impl Anchor {
 }
 
 impl Terminal {
-    fn handle(&self) -> vt::Terminal {
-        self.native.raw()
-    }
-
     pub(crate) fn new(size: Size) -> Result<Self> {
         let mut terminal = Self {
             apc_payload_len: None,
@@ -179,7 +168,6 @@ impl Terminal {
             inline_forms: Default::default(),
             registrations: HashSet::new(),
             anchors: Vec::new(),
-            render: render_state::RenderState::new()?,
             changes: Vec::new(),
             delivered: Vec::new(),
             hold: None,
@@ -189,29 +177,40 @@ impl Terminal {
             kitty_apc: Default::default(),
             command_results: Default::default(),
             attached_viewports: Default::default(),
-            native: NativeTerminal::new(size)?,
+            native: NativeTerminal::new(size.cols, size.rows)?,
         };
         terminal.set_colors(&Default::default());
         terminal.set_default_cursor(CursorShape::Block, true);
         Ok(terminal)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn set_text_sizing(&mut self, enabled: bool) {
+        self.native.set_text_sizing(enabled);
+    }
+
+    fn used_text_sizing(&self) -> bool {
+        self.native.used_text_sizing()
+    }
+
+    pub(crate) fn set_kitty_graphics_options(
+        &mut self,
+        options: crate::KittyGraphicsOptions,
+    ) -> Result<()> {
+        self.native.set_kitty_graphics_options(options)
+    }
+
     pub(crate) fn set_colors(&mut self, colors: &ConfiguredColors) {
-        let palette: [_; 256] = std::array::from_fn(|i| render::to_vt_rgb(colors.palette(i)));
+        let palette: [_; 256] = std::array::from_fn(|i| colors.palette(i));
         self.native.set_colors(
             &palette,
-            render::to_vt_rgb(colors.foreground()),
-            render::to_vt_rgb(colors.background()),
-            colors.cursor.map(render::to_vt_rgb),
+            colors.foreground(),
+            colors.background(),
+            colors.cursor,
         );
     }
 
     pub(crate) fn set_default_cursor(&mut self, shape: CursorShape, blinking: bool) {
-        let shape = match shape {
-            CursorShape::Block => vt::CursorStyle::BLOCK,
-            CursorShape::Beam => vt::CursorStyle::BAR,
-            CursorShape::Underline => vt::CursorStyle::UNDERLINE,
-        };
         self.native.set_default_cursor(shape, blinking);
     }
 
@@ -321,12 +320,16 @@ impl Terminal {
                 ApcBoundary::Start if !self.registrations.is_empty() => {
                     self.apc_payload_len = Some(0)
                 }
-                ApcBoundary::End(command) => {
+                ApcBoundary::End(content) => {
                     if self.apc_payload_len.take().is_some() {
-                        self.awaiting_st = command;
+                        self.awaiting_st = content.as_deref().and_then(Command::parse);
                     }
                 }
-                ApcBoundary::InlineEnd { ticket, needs_st } => self.inline_end(ticket, needs_st),
+                ApcBoundary::OscEnd { content, needs_st } => {
+                    if let Some(ticket) = InlineTicket::parse_osc(&content) {
+                        self.inline_end(ticket, needs_st);
+                    }
+                }
                 ApcBoundary::Start | ApcBoundary::None => {}
             }
             self.check_alternate_tail();
@@ -500,6 +503,7 @@ impl Terminal {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn placements(&self) -> Vec<WebviewPlacement> {
         self.placements_with_overscan(false)
     }
@@ -575,6 +579,10 @@ impl Terminal {
         }
     }
 
+    fn pin_at(&self, space: GridSpace, col: u16, row: u32) -> Result<Pin> {
+        self.native.pin_at(space, col, row)
+    }
+
     pub(crate) fn scroll_offset(&self) -> usize {
         let scrollbar = self.scrollbar();
         scrollbar
@@ -592,7 +600,7 @@ impl Terminal {
 
     pub(crate) fn resize(&mut self, size: Size) -> Result<()> {
         let shorter = size.rows < self.rows();
-        self.native.resize(size)?;
+        self.native.resize(size.cols, size.rows)?;
         self.reconcile_attached_viewports_after_resize();
         self.observe_hold(None);
         let mut evicted = Vec::new();
@@ -607,7 +615,7 @@ impl Terminal {
                 if let Some(point) = anchor.pin.point(GridSpace::Active) {
                     let column = anchor.column.min(size.cols - 1);
                     if column != point.x {
-                        anchor.pin.move_active(&self.native, column, point.y);
+                        anchor.pin.move_active(&mut self.native, column, point.y);
                     }
                     anchor.last_row = point.y;
                 }
@@ -675,14 +683,6 @@ fn push_change(
             .map(|anchor| PlacementChange::Mounted(anchor.id, anchor.extent)),
     );
     *changes = compacted;
-}
-
-fn check(result: vt::Result::Type, context: &str) -> Result<()> {
-    ensure!(
-        result == vt::Result::SUCCESS,
-        "libghostty-vt could not {context} ({result})"
-    );
-    Ok(())
 }
 
 #[cfg(test)]
