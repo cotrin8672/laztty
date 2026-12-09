@@ -104,7 +104,7 @@ impl AttachedWindow {
             let _ = dnd_proxy.send_event(Wake::KittyDnd);
         });
         let kitty_dnd_enabled = client.supports_kitty_dnd();
-        let client = client.start_with_dnd(
+        let client = client.start(
             move || {
                 if !notify_pending.swap(true, Ordering::AcqRel) {
                     let _ = notify_proxy.send_event(Wake::Output);
