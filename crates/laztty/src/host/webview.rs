@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     config::Action,
-    watch::WebAssetsWatcher,
+    watch::PathWatcher,
     webview::{FocusEvent, Page, Placement, WebView},
 };
 use anyhow::Result;
@@ -48,7 +48,7 @@ pub(super) enum WebViewTarget {
 pub(super) struct PaneWebView {
     pub(super) owner: PaneId,
     pub(super) interactive: bool,
-    assets: Option<WebAssetsWatcher>,
+    assets: Option<PathWatcher>,
     pub(super) view: Option<WebView>,
     buttons: u32,
 }
@@ -151,7 +151,7 @@ impl Host {
             return;
         };
         let proxy = self.output_proxy.clone();
-        let assets = WebAssetsWatcher::new(&config.html, move || {
+        let assets = PathWatcher::web_assets(&config.html, move || {
             let _ = proxy.send_event(Wake::WebAssetsChanged);
         })
         .map_err(|error| eprintln!("laztty: watch WebView2 assets: {error:#}"))

@@ -38,7 +38,7 @@ use crate::options::{Background, Options};
 use crate::palette::CommandPalette;
 use crate::{
     config::{Action, LaunchTarget},
-    watch::ConfigWatcher,
+    watch::PathWatcher,
 };
 use anyhow::{Context, Result, ensure};
 use dropped_files::DropHost;
@@ -456,7 +456,7 @@ impl Host {
             .config_path
             .as_deref()
             .map(|path| {
-                ConfigWatcher::new(path, move || {
+                PathWatcher::file(path, move || {
                     let _ = config.send_event(Wake::ConfigChanged);
                 })
             })
@@ -715,7 +715,7 @@ struct Host {
     options: Options,
     config_error: Option<String>,
     exit: bool,
-    config_watcher: Option<ConfigWatcher>,
+    config_watcher: Option<PathWatcher>,
     // Renderer is declared first so its composition surface drops before the HWND.
     window: Arc<Window>,
 }
