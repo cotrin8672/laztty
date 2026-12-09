@@ -217,20 +217,34 @@ fn coalesced_window_snapshots_keep_bounded_ordered_user_var_events() {
     }
 }
 
-fn attached_window(peer: TcpStream) -> (WindowConnection, mpsc::Receiver<()>) {
+fn attached_window(
+    peer: TcpStream,
+    server: &mut TcpStream,
+) -> (WindowConnection, mpsc::Receiver<()>) {
+    // Supply the v1 replies up front. The test still checks the client's
+    // requests and exercises the same handshake path as an attachment.
+    wire::write(
+        server,
+        &serde_json::json!({"Hello": {
+            "version": wire::VERSION, "build": "test",
+            "instance": "clipboard-client-test", "server_pid": 1
+        }}),
+    )
+    .unwrap();
     let shutdown = peer.try_clone().unwrap();
-    let client = SessionClient {
-        window_started: true,
-        local_pipe: false,
-        reader: Box::new(peer.try_clone().unwrap()),
-        writer: Box::new(peer),
-        lifetime: ConnectionLifetime(Arc::new(Disconnect {
-            stopped: AtomicBool::new(false),
-            cancel: Box::new(move || {
-                let _ = shutdown.shutdown(Shutdown::Both);
-            }),
-        })),
-    };
+    let mut client = SessionClient::from_stream(
+        peer.try_clone().unwrap(),
+        peer,
+        move || {
+            let _ = shutdown.shutdown(Shutdown::Both);
+        },
+        Some("test"),
+    )
+    .unwrap();
+    assert!(matches!(wire::read(server).unwrap(), Request::Hello { .. }));
+    wire::write(server, &Reply::Ok).unwrap();
+    client.prepare_window().unwrap();
+    assert!(matches!(wire::read(server).unwrap(), Request::StartWindow));
     let (wake, ready) = mpsc::channel();
     let window = client
         .start(move || {
@@ -244,7 +258,7 @@ fn attached_window(peer: TcpStream) -> (WindowConnection, mpsc::Receiver<()>) {
 fn large_clipboard_writes_and_read_replies_travel_in_ordered_parts() {
     use crate::session_wire::{ClipboardParts, ClipboardReadPrompt, clipboard_part};
     let (peer, mut server) = connected_streams();
-    let (window, ready) = attached_window(peer);
+    let (window, ready) = attached_window(peer, &mut server);
     window.focus(true).unwrap();
     // Answer each poll with one reply, skipping focus updates.
     let mut reply = |clipboard: Option<ClipboardWrite>, clipboard_read| {
@@ -257,13 +271,11 @@ fn large_clipboard_writes_and_read_replies_travel_in_ordered_parts() {
                 _ => panic!("unexpected request"),
             }
         }
-        let message = WindowReply {
-            view: Reply::Unchanged,
-            clipboard,
-            copied: None,
-            notice: None,
-            clipboard_read,
-        };
+        let message = serde_json::json!({
+            "view": Reply::Unchanged,
+            "clipboard": clipboard,
+            "clipboard_read": clipboard_read,
+        });
         wire::write(&mut server, &message).unwrap();
         ready.recv_timeout(TIMEOUT).unwrap();
     };
