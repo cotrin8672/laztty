@@ -40,6 +40,7 @@ use crate::{
     watch::ConfigWatcher,
 };
 use anyhow::{Context, Result, ensure};
+use dropped_files::DropHost;
 use forms::{CliForm, PaneForms};
 use keyboard::ShortcutState;
 use laztty_core::{ClipboardBackend, Modifiers, TerminalEvent, TerminalHooks, TerminalSession};

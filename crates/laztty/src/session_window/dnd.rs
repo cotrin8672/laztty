@@ -10,7 +10,7 @@ use crate::{
 };
 use anyhow::Result;
 use laztty_core::{DndInput, KittyDropPosition, KittyDropStatus};
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 use windows_sys::Win32::Foundation::POINT;
 
 impl AttachedWindow {
@@ -75,21 +75,9 @@ impl AttachedWindow {
         }
         Ok(())
     }
+}
 
-    pub(super) fn legacy_file_drop(&mut self, point: POINT, paths: Vec<PathBuf>) -> Result<()> {
-        DropHost::drop_at(
-            self,
-            point,
-            DropOffer::FILES,
-            1,
-            DropData {
-                paths,
-                ..Default::default()
-            },
-        )?;
-        Ok(())
-    }
-
+impl DropHost for AttachedWindow {
     fn handle_drop(
         &mut self,
         point: POINT,
@@ -97,6 +85,7 @@ impl AttachedWindow {
         ops: u8,
         data: DropData,
     ) -> Result<u8> {
+        self.cancel_wheel();
         let Some((pane, position)) = self.drop_position(point) else {
             return Ok(0);
         };
@@ -155,9 +144,7 @@ impl AttachedWindow {
         }
         Ok(operation)
     }
-}
 
-impl DropHost for AttachedWindow {
     fn drag_over(&mut self, point: Option<POINT>, offer: DropOffer, ops: u8) -> Result<u8> {
         let destination = point.and_then(|point| self.drop_position(point));
         if self.file_drag.pane.map(|(pane, _)| pane) != destination.map(|(pane, _)| pane) {
@@ -171,18 +158,8 @@ impl DropHost for AttachedWindow {
         let Some(link) = self.dnd_link(pane) else {
             return Ok(fallback);
         };
-        let hover = self
-            .file_drag
-            .pane
-            .map(|(_, id)| id)
-            .unwrap_or_else(|| self.file_drag.next_id());
-        self.file_drag.pane = Some((pane, hover));
-        link.send(DndInput::Hover {
-            hover,
-            position,
-            mimes: offer.mimes(),
-            operations: ops,
-        })?;
+        let (hover, input) = self.file_drag.hover(pane, position, offer, ops);
+        link.send(input)?;
         Ok(match self.dnd.status(pane, hover) {
             Some(KittyDropStatus::Disabled) => fallback,
             None => 0,
@@ -196,14 +173,5 @@ impl DropHost for AttachedWindow {
     fn drag_end(&mut self) -> Result<()> {
         self.file_drag.protocol_panes.clear();
         self.leave_dnd_pane()
-    }
-
-    fn drop_at(&mut self, point: POINT, offer: DropOffer, ops: u8, data: DropData) -> Result<u8> {
-        self.cancel_wheel();
-        let dropped = self.handle_drop(point, offer, ops, data);
-        let end = self.drag_end();
-        let operation = dropped?;
-        end?;
-        Ok(operation)
     }
 }

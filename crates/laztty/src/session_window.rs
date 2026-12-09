@@ -5,6 +5,7 @@ mod pointer;
 mod scene;
 mod wheel;
 
+use crate::host::dropped_files::DropHost;
 use crate::host::{
     motion::{SplitTransition, client_animations_enabled},
     split_motion::SplitFrame,
