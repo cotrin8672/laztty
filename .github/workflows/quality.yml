@@ -88,7 +88,8 @@ jobs:
           plan=(python tools/ci_quality_checks.py plan "$check" "$GITHUB_EVENT_NAME")
           if [[ "$before" =~ ^[a-f0-9]{40}$ && "$before" != 0000000000000000000000000000000000000000 ]] &&
              { git cat-file -e "$before^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$before"; }; then
-            git diff --name-only -z "$before" "$SOURCE_SHA" | "${plan[@]}" >> "$GITHUB_OUTPUT"
+            # Include the old path when a file moves out of a checked directory.
+            git diff --no-renames --name-only -z "$before" "$SOURCE_SHA" | "${plan[@]}" >> "$GITHUB_OUTPUT"
           else
             "${plan[@]}" --all-paths >> "$GITHUB_OUTPUT"
           fi
