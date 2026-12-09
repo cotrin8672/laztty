@@ -259,6 +259,11 @@ pub enum Command {
     Input {
         pane: u64,
         input: Input,
+        /// Deliver to the view's current selection. The sender sets this while
+        /// its own selection change has not reached a presented scene yet.
+        /// `pane` remains the presented target for peers without this field.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        follow_selection: bool,
     },
     FocusPane(u64),
     FocusDirection(Direction),
@@ -310,6 +315,23 @@ impl Command {
                 | Self::ClosePane(_)
         )
     }
+
+    /// Whether the command can move the sending view to another pane.
+    pub fn changes_selection(&self) -> bool {
+        matches!(
+            self,
+            Self::FocusPane(_)
+                | Self::FocusDirection(_)
+                | Self::FocusTab(_)
+                | Self::RelativeTab(_)
+                | Self::NewTab
+                | Self::OpenSsh(_)
+                | Self::Split(_)
+                | Self::Open { .. }
+                | Self::ClosePane(_)
+                | Self::CloseTab { .. }
+        )
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -345,6 +367,10 @@ pub struct Physical {
     pub unshifted: Option<char>,
     pub text: Option<String>,
     pub composing: bool,
+    /// Preserve the raw interrupt fallback when Kitty keyboard mode is off,
+    /// including for Windows applications using Win32 input mode.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_interrupt: bool,
 }
 impl Physical {
     pub fn event(&self) -> PhysicalKeyEvent<'_> {
@@ -370,6 +396,7 @@ impl From<PhysicalKeyEvent<'_>> for Physical {
             unshifted: event.unshifted,
             text: event.text.map(str::to_owned),
             composing: event.composing,
+            legacy_interrupt: false,
         }
     }
 }
@@ -516,5 +543,33 @@ mod tests {
             assert!(read::<Request>(&mut size.to_le_bytes().as_slice()).is_err());
         }
         assert!(read::<Request>(&mut &data[..6]).is_err());
+    }
+
+    #[test]
+    fn follow_selection_is_an_optional_input_field() {
+        let input = |follow_selection| Command::Input {
+            pane: 7,
+            input: Input::Text("q".into()),
+            follow_selection,
+        };
+        let explicit = serde_json::to_string(&input(false)).unwrap();
+        assert!(!explicit.contains("follow_selection"));
+        let Command::Input {
+            follow_selection, ..
+        } = serde_json::from_str::<Command>(r#"{"Input":{"pane":7,"input":{"Text":"q"}}}"#)
+            .unwrap()
+        else {
+            panic!("expected input");
+        };
+        assert!(!follow_selection);
+
+        // A peer without the field keeps the explicit pane.
+        #[derive(Deserialize)]
+        enum Previous {
+            Input { pane: u64 },
+        }
+        let followed = serde_json::to_string(&input(true)).unwrap();
+        let Previous::Input { pane } = serde_json::from_str::<Previous>(&followed).unwrap();
+        assert_eq!(pane, 7);
     }
 }

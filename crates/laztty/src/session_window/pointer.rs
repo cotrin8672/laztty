@@ -108,6 +108,25 @@ impl AttachedWindow {
         self.pointer.wheel = None;
     }
 
+    /// The server released this view's held buttons when it selected another
+    /// pane. A press on the newly selected pane selected it and remains held.
+    pub(super) fn pointer_focus_changed(&mut self) {
+        let Some((button, last)) = self.pointer.press else {
+            return;
+        };
+        let Some(scene) = &self.scene else { return };
+        if scene.active == last.pane {
+            return;
+        }
+        let visible = scene.contains(last.pane);
+        self.pointer.press = None;
+        if visible {
+            // This press may have reached the server after the switch. The
+            // server delivers this only if it still holds the button there.
+            self.report_mouse(last, MouseEvent::Release(button), Modifiers::default());
+        }
+    }
+
     pub(super) fn mouse_button(&mut self, state: ElementState, button: WindowMouseButton) {
         let Some(button) = terminal_button(button) else {
             return;

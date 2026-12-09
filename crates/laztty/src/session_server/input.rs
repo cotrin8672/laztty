@@ -102,6 +102,19 @@ impl InputState {
         }
     }
 
+    /// Selecting another pane or changing the layout releases every held
+    /// button before the client sees the new snapshot. A release or drag
+    /// motion for that gesture may still arrive; it must not reach any pane.
+    fn delivers(&self, pane: PaneId, event: MouseEvent) -> bool {
+        match event {
+            MouseEvent::Release(button) | MouseEvent::Move(Some(button)) => self
+                .buttons
+                .iter()
+                .any(|held| held.pane == pane && held.button == button),
+            _ => true,
+        }
+    }
+
     fn key_index(&self, key: u32) -> Option<usize> {
         self.keys.iter().position(|held| held.event.key == key)
     }
@@ -145,6 +158,9 @@ pub(super) fn handle(
             mods,
             pixels,
         } => {
+            if !views[&id].input.delivers(pane, event) {
+                return Ok(false);
+            }
             let rect = mux.visible_rect(pane).context("pane is not visible")?;
             ensure!(
                 col < rect.w && row < rect.h,
@@ -271,30 +287,39 @@ fn physical(
     let (dispatch, followed) = terminal.follow_attachment_after_input(id, || {
         let dispatch = terminal.physical_key(event.event())?;
         if matches!(dispatch, KeyDispatch::Legacy) {
-            legacy_input(terminal, legacy, mods, event.text.as_deref())?;
+            if event.legacy_interrupt {
+                terminal.clear_selection();
+                terminal.write(&[3])?;
+            } else {
+                legacy_input(terminal, legacy, mods, event.text.as_deref())?;
+            }
         }
         Ok(dispatch)
     })?;
-    match dispatch {
-        KeyDispatch::Legacy => Ok(followed),
+    let report_release = match dispatch {
+        KeyDispatch::Legacy => false,
         KeyDispatch::Handled { report_release } => {
             if !event.composing && (event.text.is_some() || legacy.is_some()) {
                 terminal.clear_selection();
             }
-            if event.action == KeyAction::Press {
-                let state = &mut views.get_mut(&id).unwrap().input;
-                if let Some(index) = index {
-                    state.keys.swap_remove(index);
-                }
-                state.keys.push(HeldKey {
-                    pane,
-                    event,
-                    report_release,
-                });
-            }
-            Ok(followed)
+            report_release
         }
+    };
+    if event.action == KeyAction::Press {
+        // Remember legacy presses too. A press may follow the view's selection
+        // to a pane the window has not presented yet, and its repeats must
+        // reach the same pane.
+        let state = &mut views.get_mut(&id).unwrap().input;
+        if let Some(index) = index {
+            state.keys.swap_remove(index);
+        }
+        state.keys.push(HeldKey {
+            pane,
+            event,
+            report_release,
+        });
     }
+    Ok(followed)
 }
 
 fn legacy_input(
@@ -355,5 +380,43 @@ pub(super) fn align_focus(mux: &Multiplexer, views: &mut BTreeMap<u64, View>, id
     let pane = view.location.pane;
     if view.input.focused.is_some() {
         let _ = set_focus(mux, views, id, pane);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_button_reports_reach_only_the_pane_still_holding_that_button() {
+        let held = |pane, button| HeldButton {
+            pane,
+            button,
+            col: 0,
+            row: 0,
+            mods: Modifiers::default(),
+            pixels: MousePixels {
+                x: 0,
+                y: 0,
+                cell_width: 9,
+                cell_height: 18,
+            },
+        };
+        // A pane switch released the drag in pane 1. A newer press holds pane 2.
+        let state = InputState {
+            buttons: vec![held(2, MouseButton::Left)],
+            ..InputState::default()
+        };
+        for (pane, event, delivered) in [
+            (1, MouseEvent::Release(MouseButton::Left), false),
+            (1, MouseEvent::Move(Some(MouseButton::Left)), false),
+            (2, MouseEvent::Release(MouseButton::Right), false),
+            (2, MouseEvent::Move(Some(MouseButton::Left)), true),
+            (2, MouseEvent::Release(MouseButton::Left), true),
+            (1, MouseEvent::Press(MouseButton::Left), true),
+            (1, MouseEvent::Move(None), true),
+        ] {
+            assert_eq!(state.delivers(pane, event), delivered);
+        }
     }
 }

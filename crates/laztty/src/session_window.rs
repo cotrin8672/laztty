@@ -238,6 +238,7 @@ impl AttachedWindow {
         self.renderer.show_status_line(footer);
         self.scene = Some(next);
         if former != self.active_pane() {
+            self.pointer_focus_changed();
             self.keys.preedit = None;
             self.shortcut.leader_deadline = None;
             self.blink.stop();
@@ -373,13 +374,20 @@ impl AttachedWindow {
         self.scene.as_ref().map(|scene| scene.active)
     }
 
+    /// Sends input for the selected pane. After this window changes the tab or
+    /// pane, the server resolves the target until a scene shows the change.
     fn input(&mut self, input: Input) {
         if let Some(pane) = self.active_pane() {
-            self.input_at(pane, input);
+            let follow_selection = self.client.selection_pending();
+            self.input_to(pane, follow_selection, input);
         }
     }
 
     fn input_at(&mut self, pane: u64, input: Input) {
+        self.input_to(pane, false, input);
+    }
+
+    fn input_to(&mut self, pane: u64, follow_selection: bool, input: Input) {
         if matches!(
             input,
             Input::Text(_)
@@ -393,7 +401,11 @@ impl AttachedWindow {
         {
             self.cancel_wheel();
         }
-        self.send(Command::Input { pane, input });
+        self.send(Command::Input {
+            pane,
+            input,
+            follow_selection,
+        });
     }
 
     fn send(&mut self, command: Command) -> bool {

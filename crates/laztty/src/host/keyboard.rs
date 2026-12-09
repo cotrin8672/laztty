@@ -207,11 +207,7 @@ impl Host {
             return Ok(());
         }
         let interrupt = matches!(route, KeyRoute::Interrupt);
-        let remapped_interrupt = interrupt
-            && (key.vk != u16::from(b'C')
-                || !mods.ctrl
-                || mods.alt
-                || key.shortcut_modifiers().super_key);
+        let remapped_interrupt = interrupt && key.remaps_interrupt();
         if self.dispatch_kitty_key(&key, remapped_interrupt)? {
             self.keyboard.suppress_character(&key);
             return Ok(());

@@ -41,9 +41,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use forms::{CliForm, PaneForms};
 use keyboard::ShortcutState;
-use laztty_core::{
-    ClipboardBackend, Modifiers, MouseButton, TerminalEvent, TerminalHooks, TerminalSession,
-};
+use laztty_core::{ClipboardBackend, Modifiers, TerminalEvent, TerminalHooks, TerminalSession};
 use laztty_render::Renderer;
 use laztty_session::{EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PaneProgram, SshHost};
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
@@ -701,7 +699,7 @@ struct Host {
     wheel_animation: Option<wheel::WheelAnimation>,
     wheel_step: Option<std::sync::mpsc::Receiver<()>>,
     scroll_pending: bool,
-    app_button: Option<MouseButton>,
+    app_button: Option<pointer::AppButton>,
     options: Options,
     config_error: Option<String>,
     exit: bool,
