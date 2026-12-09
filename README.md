@@ -158,6 +158,16 @@ ConPTY 同梱版では、エクスプローラーなどから対応 TUI のペ�
 
 対応 TUI からファイルをドラッグすると、同じ Windows マシンではファイルパスを、SSH 先からはファイルの内容を Windows の仮想ファイルとして渡します。SSH 先の対応 TUI も、ドロップされたローカルファイルやディレクトリの内容を要求できます。[kitty の仕様](https://sw.kovidgoyal.net/kitty/dnd-protocol/)
 
+### Kitty Text Sizing
+
+ConPTY 同梱版では OSC 66 の文字サイズと幅の指定が使えます。ペイン内で PowerShell の次の行を実行すると、`Hello` が 2 倍の高さで表示されます。
+
+```powershell
+[Console]::Write("`e]66;s=2;Hello`a`r`n`r`n")
+```
+
+明示幅、分数倍率と位置合わせ、部分描画に対応しています。`w=0` の文字幅は Ghostty の Unicode テーブルに従います。画面を縮めて複数行の文字が途中で分断される場合は、その文字を消去します。対応確認には、プログラムからのカーソル位置照会（CPR）を使えます。[Kitty Text Sizing の仕様](https://sw.kovidgoyal.net/kitty/text-sizing-protocol/)
+
 ### 進捗を表示する（OSC 9;4）
 
 対応する CLI の進捗はタブに表示され、アクティブなペインの進捗は Windows のタスクバーにも反映されます。PowerShell から次のように表示と消去を試せます。

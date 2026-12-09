@@ -9,7 +9,7 @@ members = [
     "crates/terminal-render",
 ]
 default-members = ["crates/laztty"]
-exclude = ["vendor/orzma-vt-host-0.6.1"]
+exclude = ["vendor/libghostty-vt-0.2.1", "vendor/orzma-vt-host-0.6.1"]
 resolver = "3"
 
 [workspace.package]

@@ -356,6 +356,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
     let client = SessionClient {
         window_started: true,
         local_pipe: false,
+        features: Vec::new(),
         reader: Box::new(peer.try_clone().unwrap()),
         writer: Box::new(peer),
         lifetime: ConnectionLifetime(Arc::new(Disconnect {
@@ -384,8 +385,10 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
         user_var_events: Vec::new(),
     };
     let reply = |view| WindowReply {
+        dnd: Vec::new(),
         view,
         clipboard: None,
+        clipboard_read: None,
         copied: None,
         notice: Some("reply".into()),
     };

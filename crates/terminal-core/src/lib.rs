@@ -355,6 +355,8 @@ impl TerminalSession {
         let pair = native_pty_system()
             .openpty(size.pty())
             .context("open pseudoterminal")?;
+        #[cfg(windows)]
+        let text_sizing = bundled_conpty_loaded();
         let clipboard = hooks.clipboard.filter(|backend| backend.supports_kitty());
         let mut reader = pair.master.try_clone_reader()?;
         let mut output = pair.master.take_writer()?;
@@ -414,6 +416,8 @@ impl TerminalSession {
         let (worker, shared) = worker::start(
             move || {
                 let mut screen = Screen::new(size)?;
+                #[cfg(windows)]
+                screen.ghostty.set_text_sizing(text_sizing);
                 if hooks.kitty_graphics != KittyGraphicsOptions::default() {
                     screen
                         .ghostty
@@ -890,11 +894,29 @@ impl TerminalSession {
     }
 }
 
+/// Whether portable-pty loaded the ConPTY DLL shipped alongside this exe.
+/// Call after opening the PTY.
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn bundled_conpty_loaded() -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+
+    let Ok(executable) = std::env::current_exe() else {
+        return false;
+    };
+    let dll = executable.with_file_name("conpty.dll");
+    let path: Vec<_> = dll.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: The string is terminated. GetModuleHandleW does not load a DLL.
+    unsafe { !GetModuleHandleW(path.as_ptr()).is_null() }
+}
+
 #[cfg(test)]
 mod tests {
     mod multiple_cursors;
     mod osc_effects;
     mod resize;
+    mod text_sizing;
 
     use super::*;
     use crate::control_strings::ControlStrings;

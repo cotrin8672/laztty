@@ -1,6 +1,6 @@
 //! Retained Rune cell rows, drawn into the host's existing composition passes.
 use crate::{GridPlacement, PaneFocus, rune_font::RuneFont};
-use laztty_core::{Cell, CommandResultMark, Cursor, ExtraCursor, Rgb};
+use laztty_core::{Cell, CommandResultMark, Cursor, ExtraCursor, Rgb, SizedText};
 use rune::render::{Instance, KIND_GLYPH, Renderer};
 use rune::{Cx, El, Env, Runtime, grid};
 use std::{ops::Range, rc::Rc};
@@ -36,6 +36,7 @@ pub(crate) struct GridCursors<'a> {
     pub caret: Option<(u16, u16)>,
     pub selection: &'a [std::ops::RangeInclusive<usize>],
     pub command_results: &'a [CommandResultMark],
+    pub sized_text: &'a [SizedText],
     pub pane: Option<GridPane<'a>>,
 }
 
@@ -184,7 +185,11 @@ impl RuneGrid {
             .iter()
             .chain(&rt.state.pinned)
             .any(|row| !row.tiles.is_empty());
-        let text = if has_tiles || cursors.pane.is_some() || p.origin != (0, 0) {
+        let text = if has_tiles
+            || !cursors.sized_text.is_empty()
+            || cursors.pane.is_some()
+            || p.origin != (0, 0)
+        {
             self.frame_text.clone_from(&rt.instances);
             if cursors.pane.is_some() {
                 self.pane_tint
@@ -201,6 +206,17 @@ impl RuneGrid {
                     &mut self.pane_tint,
                 );
                 rt.state = scene;
+            }
+            if !cursors.sized_text.is_empty() {
+                tiles::append_sized(
+                    &mut self.frame_text,
+                    rt,
+                    font,
+                    cells,
+                    &mut self.fitted_quads,
+                    cursors,
+                    &mut self.pane_tint,
+                );
             }
             let (dx, dy) = (p.origin.0 as f32, p.origin.1 as f32);
             for item in &mut self.frame_text {

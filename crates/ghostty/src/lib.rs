@@ -24,6 +24,7 @@ pub use input::{
     KeyAction, KeyModifiers, KittyKeyboardFlags, Modifiers, MouseButton, MouseEvent, MousePixels,
     PhysicalKeyEvent,
 };
+pub use libghostty_vt::text_sizing::{AVAILABLE as TEXT_SIZING_AVAILABLE, SizedCell};
 pub use native::{
     ApcBoundary, ApcWrite, ApcWriteError, HISTORY_LINES, KittyGraphicsOptions, NativeEvent,
     NativeTerminal as Terminal, SemanticPrompt,

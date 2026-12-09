@@ -379,7 +379,7 @@ jobs:
 
           with open("Cargo.lock", "rb") as lock:
               packages = tomllib.load(lock)["package"]
-          ghostty, = (p for p in packages if p["name"] == "libghostty-vt")
+          ghostty, = (p for p in packages if p["name"] == "libghostty-vt-sys")
           revision = ghostty["source"].rsplit("#", 1)[1]
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print(f"rev={revision}", file=output)

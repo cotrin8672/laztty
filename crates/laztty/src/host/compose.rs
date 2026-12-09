@@ -494,7 +494,12 @@ fn scroll_pane(
     for extra in &mut extra_cursors {
         extra.row += 1;
     }
+    let mut sized_text = std::mem::take(&mut frame.sized_text);
+    for block in &mut sized_text {
+        block.origin[1] += 1;
+    }
     let moving = Frame {
+        sized_text,
         cells,
         rows,
         selection,
@@ -553,6 +558,19 @@ fn blank_cell(fg: Rgb, bg: Rgb) -> Cell {
     }
 }
 
+fn place_sized_text(blocks: &mut Vec<laztty_core::SizedText>, pane: PaneRect, grid: (u16, u16)) {
+    let x = i32::from(pane.x);
+    let y = i32::from(pane.y);
+    let right = i32::from(pane.w.min(grid.0.saturating_sub(pane.x)));
+    let bottom = i32::from(pane.h.min(grid.1.saturating_sub(pane.y)));
+    for block in blocks.iter_mut() {
+        block.clip_to([0, 0, right, bottom]);
+        block.origin[0] += x;
+        block.origin[1] += y;
+    }
+    blocks.retain(|block| !block.clips.is_empty());
+}
+
 fn compose_frames(
     grid: (u16, u16),
     active_id: PaneId,
@@ -596,6 +614,7 @@ fn compose_frames(
         grid,
     )
     .collect();
+    place_sized_text(&mut output.sized_text, placement.rect, grid);
     output.cols = grid.0;
     output.rows = grid.1;
     output.cursor = output
@@ -634,7 +653,9 @@ fn compose_frames(
         color: output.default_bg,
     });
     let mut inactive = Vec::new();
-    for (placement, frame) in frames {
+    for (placement, mut frame) in frames {
+        place_sized_text(&mut frame.sized_text, placement.rect, grid);
+        output.sized_text.append(&mut frame.sized_text);
         let PaneRect { x, y, w, h } = placement.rect;
         backgrounds.push(PaneBackground {
             rect: [x, y, w, h],

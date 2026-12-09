@@ -24,9 +24,10 @@ if ($Describe) {
     }
 }
 
-$patch = Join-Path $PSScriptRoot 'windows-kitty-shared-memory.patch'
+$patches = @(Join-Path $PSScriptRoot 'kitty-text-sizing.patch')
+if ($IsWindows) { $patches += Join-Path $PSScriptRoot 'windows-kitty-shared-memory.patch' }
 $identity = "$sourceSha-$depsSha"
-if ($IsWindows) { $identity += "-$((Get-FileHash -LiteralPath $patch).Hash)" }
+foreach ($patch in $patches) { $identity += "-$((Get-FileHash -LiteralPath $patch).Hash)" }
 $revision = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
     [Text.Encoding]::UTF8.GetBytes($identity)
 ))
@@ -69,17 +70,17 @@ if (-not (Test-Path -LiteralPath $tree -PathType Container)) {
         if ((Get-Content -Raw -LiteralPath (Join-Path $stagedSource 'LIB_VERSION')).Trim() -cne $version) {
             throw "The source tarball is not libghostty-vt $version."
         }
-        if ($IsWindows) {
-            # The local cache can be under the laztty worktree. Apply paths
-            # relative to the extracted Ghostty tarball.
-            $previousCeiling = $env:GIT_CEILING_DIRECTORIES
-            $env:GIT_CEILING_DIRECTORIES = $stage
-            try {
+        # The local cache can be under the laztty worktree. Apply paths
+        # relative to the extracted Ghostty tarball.
+        $previousCeiling = $env:GIT_CEILING_DIRECTORIES
+        $env:GIT_CEILING_DIRECTORIES = $stage
+        try {
+            foreach ($patch in $patches) {
                 & git -C $stagedSource apply --no-index $patch
-                if ($LASTEXITCODE -ne 0) { throw 'Unable to apply the Ghostty Windows patch.' }
-            } finally {
-                $env:GIT_CEILING_DIRECTORIES = $previousCeiling
+                if ($LASTEXITCODE -ne 0) { throw "Unable to apply the Ghostty patch $patch." }
             }
+        } finally {
+            $env:GIT_CEILING_DIRECTORIES = $previousCeiling
         }
         try {
             [IO.Directory]::Move($stage, $tree)
