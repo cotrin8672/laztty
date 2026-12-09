@@ -165,7 +165,7 @@ fn find_matches(history: &SearchCapture, pattern: &Regex, hits: &mut Vec<(i64, i
             }
             cell.append_to(&mut text);
             let index = first + col as i64;
-            let wide = i64::from(cell.width == laztty_ghostty::CellWidth::Wide);
+            let wide = i64::from(cell.columns.saturating_sub(1));
             positions.push((text.len(), index, index + wide));
             if cell.occupied() {
                 end = (text.len(), positions.len());

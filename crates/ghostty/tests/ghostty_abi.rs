@@ -1,4 +1,4 @@
-use libghostty_vt::ffi as vt;
+use libghostty_vt::{ffi as vt, text_sizing};
 use std::{ffi::c_void, fmt::Write, fs, process::Command};
 
 // Keep these Rust signatures paired with the C assertions below.
@@ -70,6 +70,26 @@ _Static_assert(_Generic((GhosttyTerminalSemanticPromptFn)0, SemanticPrompt: 1, d
     check_layout!(GhosttyPoint: vt::Point, tag, value);
     check_layout!(GhosttyPointCoordinate: vt::PointCoordinate, x, y);
     check_layout!(GhosttyGridRef: vt::GridRef, node, x, y);
+    if text_sizing::AVAILABLE {
+        c.push_str(
+            r#"
+typedef GhosttyResult (*SizedText)(const GhosttyGridRef *, GhosttySizedText *);
+typedef bool (*HasSizedText)(GhosttyRow);
+typedef void (*SetTextSizing)(GhosttyTerminal, bool);
+typedef bool (*UsedTextSizing)(GhosttyTerminal);
+_Static_assert(_Generic(&ghostty_grid_ref_sized_text, SizedText: 1, default: 0),
+               "ghostty_grid_ref_sized_text signature differs from Rust");
+_Static_assert(_Generic(&ghostty_row_has_sized_text, HasSizedText: 1, default: 0),
+               "ghostty_row_has_sized_text signature differs from Rust");
+_Static_assert(_Generic(&ghostty_terminal_set_text_sizing, SetTextSizing: 1, default: 0),
+               "ghostty_terminal_set_text_sizing signature differs from Rust");
+_Static_assert(_Generic(&ghostty_terminal_used_text_sizing, UsedTextSizing: 1, default: 0),
+               "ghostty_terminal_used_text_sizing signature differs from Rust");
+            "#,
+        );
+        check_layout!(GhosttySizedText: text_sizing::RawSizedText,
+            text, len, cols, rows, x, y, numerator, denominator, valign, halign, text_span);
+    }
     check_layout!(GhosttySelection: vt::Selection, start, end, rectangle);
     check_layout!(GhosttyStyle: vt::Style, fg_color, bg_color, underline_color, flags, reserved);
     check_layout!(GhosttyTerminalScrollbar: vt::TerminalScrollbar, total, offset, len);

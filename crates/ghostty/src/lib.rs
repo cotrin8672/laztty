@@ -17,14 +17,14 @@ mod style;
 mod values;
 
 pub use clipboard::{
-    ClipboardBackend, ClipboardCommand, ClipboardData, ClipboardError, ClipboardFormat,
-    MAX_CLIPBOARD_BYTES, password,
+    ClipboardBackend, ClipboardCommand, ClipboardData, ClipboardError, ClipboardFormat, password,
 };
 pub use grid::{GridPoint, GridRef, GridSpace, TextCell};
 pub use input::{
     KeyAction, KeyModifiers, KittyKeyboardFlags, Modifiers, MouseButton, MouseEvent, MousePixels,
     PhysicalKeyEvent,
 };
+pub use libghostty_vt::text_sizing::{AVAILABLE as TEXT_SIZING_AVAILABLE, SizedCell};
 pub use native::{
     ApcBoundary, ApcWrite, ApcWriteError, HISTORY_LINES, KittyGraphicsOptions, NativeEvent,
     NativeTerminal as Terminal, SemanticPrompt,

@@ -18,6 +18,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import struct
@@ -273,6 +274,53 @@ def fixture_argv(label: str, folder: Path):
     return [sys._base_executable, "-u", str(SCRIPT), "--fixture", label, str(folder)]
 
 
+def text_sizing_probe():
+    """Report the replies received by the real console client."""
+    get_handle = bind(KERNEL, "GetStdHandle", wt.HANDLE, wt.DWORD)
+    get_mode = bind(KERNEL, "GetConsoleMode", wt.BOOL, wt.HANDLE, ct.POINTER(wt.DWORD))
+    set_mode = bind(KERNEL, "SetConsoleMode", wt.BOOL, wt.HANDLE, wt.DWORD)
+    read = bind(KERNEL, "ReadConsoleW", wt.BOOL, wt.HANDLE, ct.c_void_p,
+                wt.DWORD, ct.POINTER(wt.DWORD), ct.c_void_p)
+    write = bind(KERNEL, "WriteConsoleW", wt.BOOL, wt.HANDLE, wt.LPCWSTR,
+                 wt.DWORD, ct.POINTER(wt.DWORD), ct.c_void_p)
+    stdin, stdout = get_handle(-10), get_handle(-11)
+    input_mode, output_mode = wt.DWORD(), wt.DWORD()
+    checked(get_mode(stdin, ct.byref(input_mode)))
+    checked(get_mode(stdout, ct.byref(output_mode)))
+    count = wt.DWORD()
+
+    def send(text):
+        checked(write(stdout, text, len(text), ct.byref(count), None))
+        assert count.value == len(text)
+
+    checked(set_mode(stdin, 0x200))  # ENABLE_VIRTUAL_TERMINAL_INPUT
+    try:
+        checked(set_mode(stdout, output_mode.value | 5))  # processed VT output
+        replies = []
+        buffer = ct.create_unicode_buffer(2)
+        for request in (
+            "\x1b[2J\x1b[H\x1b[6n",
+            "\x1b]66;w=2; \x07\x1b[6n",
+            "\x1b]66;s=2; \x1b\\\x1b[6n",
+            "\x1b[4;1H\x1b]66;w=2:c=1; \x07\x1b[6n",
+        ):
+            send(request)
+            reply = ""
+            for _ in range(32):
+                checked(read(stdin, buffer, 1, ct.byref(count), None))
+                assert count.value == 1
+                reply += buffer[0]
+                if reply.endswith("R"):
+                    break
+            assert re.fullmatch(r"\x1b\[\d+;\d+R", reply), reply
+            replies.append(reply[2:-1])
+        send("\x1b[6;1H\x1b]66;s=2:w=2;XY\x07"
+             "\x1b[9;1HWOSC66 " + " ".join(replies) + " !")
+    finally:
+        checked(set_mode(stdout, output_mode))
+        checked(set_mode(stdin, input_mode))
+
+
 def fixture(label: str, folder: Path):
     def exit_gate():
         deadline = time.monotonic() + 120
@@ -294,6 +342,9 @@ def fixture(label: str, folder: Path):
     print(f"WREADY {label} {pid} !", flush=True)
     for line in sys.stdin:
         parts = line.strip().split()
+        if parts == ["text-sizing"]:
+            text_sizing_probe()
+            continue
         if parts == ["repeat-user-var"]:
             sequence = "\x1b]1337;SetUserVar=repeat=c2FtZQ==\x07"
             noise = "\x1b]1337;SetUserVar=noise=c2FtZQ==\x07"
@@ -722,6 +773,22 @@ def run_checks(binary: Path, working: Path, report: dict):
                     }}}})
                 assert reply == {"CopiedOutput": "semantic-output"}, reply
             record("ConPTY progress, command result, output copy and user variables retained on attach")
+
+            write_line(first, a, "text-sizing")
+            sizing_marker = "WOSC66 1;1 1;3 1;5 4;2 !"
+            sized = snapshot_until(first, lambda snap: contains_line(snap, a, sizing_marker),
+                                   "the ConPTY child received all four OSC 66 cursor reports")
+            def sized_pane(snapshot):
+                return next(p for p in snapshot["panes"] if p["id"] == a)["frame"].get("sized_text", [])
+            xy = next(block for block in sized_pane(sized) if block["text"] == "XY")
+            assert xy["origin"] == [0, 5] and xy["size"] == [4, 2], xy
+            assert xy["clips"] == [{"offset": [0, 0], "size": [4, 1]},
+                                   {"offset": [0, 1], "size": [4, 1]}], xy
+            for client in (second, third):
+                attached = snapshot_until(client, lambda snap: contains_line(snap, a, sizing_marker),
+                                          "attached client received the sized-text frame")
+                assert sized_pane(attached) == sized_pane(sized)
+            record("OSC 66 width, scale and partial sizing through bundled ConPTY and attach")
 
             write_line(first, a, "history")
             bottom_marker = f"WVIEWPORT A {a_pid} !"

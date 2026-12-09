@@ -39,9 +39,10 @@ fn animated_cursor_pixels() -> TestResult {
     let start = Instant::now();
     let target = |cursor| {
         Target::new(
-            CursorAnimation {
+            &CursorAnimation {
                 pane: 1,
-                cursor,
+                cursor: Some(cursor),
+                extra_cursors: Vec::new(),
                 frame_interval,
             },
             &terminal,
@@ -63,7 +64,7 @@ fn animated_cursor_pixels() -> TestResult {
             frame_interval,
         );
         let target = target(destination);
-        (old.sample(target, moved, frame_interval), target)
+        (old.sample(target.clone(), moved, frame_interval), target)
     };
     let background = Rgb { r: 220, g: 0, b: 0 };
     let foreground = Rgb { r: 0, g: 220, b: 0 };
@@ -83,7 +84,7 @@ fn animated_cursor_pixels() -> TestResult {
             blinking: false,
         };
         let (moving, target) = motion(destination);
-        let sample = moving.sample(target, moved + frame_interval / 2, frame_interval);
+        let sample = moving.sample(target.clone(), moved + frame_interval / 2, frame_interval);
         let [x, top] = sample
             .position()
             .expect("interpolated pixel position")

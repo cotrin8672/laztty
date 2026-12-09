@@ -3,14 +3,15 @@ mod cells;
 mod images;
 #[cfg(test)]
 mod tests;
+mod text_sizing;
 
 use anyhow::{Context, Result, ensure};
 use bounds::{BoundedText, BoundedVec};
 use cells::CellRuns;
 use images::FrameImages;
 use laztty_core::{
-    CommandResultMark, Cursor, Frame, InlineAnchor, Modes, PrecedingRow, Rgb, TerminalProgress,
-    WebviewPlacement,
+    CommandResultMark, Cursor, ExtraCursor, Frame, InlineAnchor, MAX_EXTRA_CURSORS, Modes,
+    PrecedingRow, Rgb, TerminalProgress, WebviewPlacement,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -45,6 +46,8 @@ pub(crate) struct WireFrame {
     cursor_bg: Rgb,
     cursor_border: Rgb,
     cursor: Option<Cursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extra_cursors: Option<BoundedVec<ExtraCursor, MAX_EXTRA_CURSORS>>,
     input_position: Option<(u16, u16)>,
     title: BoundedText<MAX_TITLE_BYTES>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,6 +66,8 @@ pub(crate) struct WireFrame {
     webviews: BoundedVec<WebviewPlacement, MAX_WEBVIEW_PLACEMENTS>,
     cells: CellRuns,
     images: FrameImages,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sized_text: Option<text_sizing::SizedTextList>,
     next_image_delay_ns: Option<u64>,
 }
 
@@ -105,6 +110,7 @@ impl WireFrame {
             preceding.is_some(),
             &frame.command_results,
         )?;
+        validate_extra_cursors(frame.cols, frame.rows, &frame.extra_cursors)?;
         Ok(Self {
             cols: frame.cols,
             rows: frame.rows,
@@ -116,6 +122,8 @@ impl WireFrame {
             cursor_bg: frame.cursor_bg,
             cursor_border: frame.cursor_border,
             cursor: frame.cursor,
+            extra_cursors: (!frame.extra_cursors.is_empty())
+                .then(|| BoundedVec(frame.extra_cursors.clone())),
             input_position: frame.input_position,
             title: BoundedText(frame.title.clone()),
             user_vars: (!frame.user_vars.is_empty()).then(|| {
@@ -152,6 +160,12 @@ impl WireFrame {
                 total_count,
             )?,
             images: FrameImages::encode(&frame.images, remaining_images)?,
+            sized_text: text_sizing::encode(
+                &frame.sized_text,
+                frame.cols,
+                frame.rows,
+                preceding.is_some(),
+            )?,
             next_image_delay_ns,
         })
     }
@@ -173,7 +187,9 @@ impl WireFrame {
 
     /// The decoded text size, verified against the runs before allocating cells.
     pub(crate) fn text_byte_count(&self) -> usize {
-        self.cells.text_byte_count()
+        self.cells
+            .text_byte_count()
+            .saturating_add(text_sizing::text_byte_count(self.sized_text.as_ref()))
     }
 
     pub(crate) fn into_frame(self) -> Result<Frame> {
@@ -188,6 +204,16 @@ impl WireFrame {
             &self.webviews.0,
         )?;
         validate_progress(self.progress)?;
+        text_sizing::validate(
+            self.sized_text.as_ref(),
+            self.cols,
+            self.rows,
+            self.preceding_selection.is_some(),
+        )?;
+        ensure!(
+            self.text_byte_count() <= MAX_FRAME_TEXT_BYTES,
+            "terminal frame exceeds text limit"
+        );
         let command_results = self.command_results.map_or_else(Vec::new, |marks| marks.0);
         validate_command_results(
             self.cols,
@@ -195,6 +221,10 @@ impl WireFrame {
             self.preceding_selection.is_some(),
             &command_results,
         )?;
+        let extra_cursors = self
+            .extra_cursors
+            .map_or_else(Vec::new, |cursors| cursors.0);
+        validate_extra_cursors(self.cols, self.rows, &extra_cursors)?;
         let selection = decode_selection(self.selection, viewport_count)?;
         let preceding_selection = self
             .preceding_selection
@@ -208,6 +238,7 @@ impl WireFrame {
                     .context("invalid image animation delay")
             })
             .transpose()?;
+        let sized_text = text_sizing::decode(self.sized_text);
         let images = self.images.decode()?;
         let mut cells = self.cells.decode(total_count)?;
         let preceding = preceding_selection.map(|selection| PrecedingRow {
@@ -225,6 +256,7 @@ impl WireFrame {
             cells,
             preceding,
             cursor: self.cursor,
+            extra_cursors,
             input_position: self.input_position,
             title: self.title.0,
             user_vars: Arc::new(
@@ -247,6 +279,7 @@ impl WireFrame {
             inline_anchor: self.inline_anchor,
             webviews: self.webviews.0,
             images,
+            sized_text,
             next_image_frame,
         })
     }
@@ -256,6 +289,17 @@ pub(crate) fn validate_progress(progress: Option<TerminalProgress>) -> Result<()
     ensure!(
         progress.is_none_or(|progress| progress.percent.is_none_or(|percent| percent <= 100)),
         "invalid terminal progress percentage"
+    );
+    Ok(())
+}
+
+fn validate_extra_cursors(cols: u16, rows: u16, cursors: &[ExtraCursor]) -> Result<()> {
+    ensure!(
+        cursors.len() <= MAX_EXTRA_CURSORS
+            && cursors
+                .iter()
+                .all(|cursor| cursor.col < cols && cursor.row < rows),
+        "terminal frame has an out-of-grid extra cursor"
     );
     Ok(())
 }

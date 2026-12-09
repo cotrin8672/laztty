@@ -4,12 +4,21 @@ use rune::{Family, TextStyle};
 
 const FAMILY: &str = "Laztty Emoji Flags";
 const FONT: &[u8] = include_bytes!("../../assets/laztty-emoji-flags.ttf");
+pub(super) const NIGHT_BLUE_FAMILY: &str = "Laztty Night Blue";
+pub(super) const NIGHT_BLUE_ADVANCE: f32 = 800. / 1024.;
+const NIGHT_BLUE_FONT: &[u8] = include_bytes!("../../assets/laztty-night-blue.ttf");
+const NIGHT_BLUE: [&str; 2] = ["\u{10f000}", "\u{10f001}"];
 
 pub(super) fn register() {
     static REGISTER: Once = Once::new();
     REGISTER.call_once(|| {
         rune::text::add_font(FONT);
+        rune::text::add_font(NIGHT_BLUE_FONT);
     });
+}
+
+pub(crate) fn is_night_blue(text: &str) -> bool {
+    NIGHT_BLUE.contains(&text)
 }
 
 pub(super) fn flag_style(text: &str, style: TextStyle) -> TextStyle {
@@ -42,6 +51,34 @@ pub(super) fn flag_style(text: &str, style: TextStyle) -> TextStyle {
 mod tests {
     use super::*;
     use rune::text::{RichLayoutOptions, TextLayout, TextSystem, resolved_family_of};
+
+    #[test]
+    fn night_blue_shapes_both_variants_as_one_color_glyph() {
+        use crate::rune_font::{RuneFont, private_icon};
+
+        let font = RuneFont::new(96, Some("Consolas"), 24., false).unwrap();
+        let mut text = TextSystem::new(&[], ("Consolas", "Consolas"));
+        for logo in NIGHT_BLUE {
+            assert!(!private_icon(logo), "{logo:?}");
+            let layout = text.layout_rich_with(
+                logo,
+                &[],
+                font.cell_style(logo, true, true, 2),
+                1.,
+                None,
+                RichLayoutOptions::default().byte_order(true),
+            );
+            let mut quads = Vec::new();
+            text.glyphs_for_layout(&layout, 1., [0.; 2], false, &mut quads);
+            assert_eq!(
+                resolved_family_of(&TextLayout::Single(layout)).as_deref(),
+                Some(NIGHT_BLUE_FAMILY),
+                "{logo:?}"
+            );
+            assert_eq!(quads.len(), 1, "{logo:?}");
+            assert!(text.color_glyph_opt(quads[0].color).is_some(), "{logo:?}");
+        }
+    }
 
     #[test]
     fn bundled_font_shapes_region_and_subdivision_flags_in_color() {

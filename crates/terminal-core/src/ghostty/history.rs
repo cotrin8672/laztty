@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 use super::Terminal;
-use laztty_ghostty::{CellWidth, Overscan, PackedCell, RenderCell, RenderRow, RenderSnapshot};
+use laztty_ghostty::{
+    CellWidth, GridSpace, Overscan, PackedCell, RenderCell, RenderRow, RenderSnapshot,
+};
 
 /// Owned cells and row metadata from one revision of the active Ghostty
 /// screen, available for search and for vi motions that cross many cells.
@@ -23,6 +25,7 @@ struct SpecialCell {
     col: usize,
     hidden: bool,
     cluster: Option<Box<str>>,
+    sized_span: Option<u8>,
 }
 
 pub(crate) struct TextRow<'a> {
@@ -35,6 +38,7 @@ pub(crate) struct TextRow<'a> {
 pub(crate) struct TextGlyph<'a> {
     pub(crate) base: Option<char>,
     pub(crate) width: CellWidth,
+    pub(crate) columns: u8,
     pub(crate) hidden: bool,
     cluster: Option<&'a str>,
 }
@@ -130,17 +134,29 @@ impl<'a> TextGlyph<'a> {
         Self {
             base: char::from_u32(codepoint).filter(|&ch| ch != '\0'),
             width,
+            columns: if width == CellWidth::Wide { 2 } else { 1 },
             hidden,
             cluster,
         }
     }
 
     fn from_packed(raw: PackedCell, special: Option<&'a SpecialCell>) -> Self {
+        let span = special.and_then(|cell| cell.sized_span);
+        let cluster = special.and_then(|cell| cell.cluster.as_deref());
+        let width = if span == Some(0) {
+            CellWidth::SpacerTail
+        } else {
+            raw.width()
+        };
         Self {
-            base: char::from_u32(raw.codepoint()).filter(|&ch| ch != '\0'),
-            width: raw.width(),
+            base: cluster
+                .and_then(|text| text.chars().next())
+                .or_else(|| char::from_u32(raw.codepoint()))
+                .filter(|&ch| ch != '\0'),
+            width,
+            columns: span.unwrap_or(if width == CellWidth::Wide { 2 } else { 1 }),
             hidden: special.is_some_and(|cell| cell.hidden),
-            cluster: special.and_then(|cell| cell.cluster.as_deref()),
+            cluster,
         }
     }
 
@@ -149,7 +165,7 @@ impl<'a> TextGlyph<'a> {
     }
 
     pub(crate) fn occupied(&self) -> bool {
-        self.base.is_some() || self.width != CellWidth::Narrow
+        self.base.is_some() || self.width != CellWidth::Narrow || self.columns > 1
     }
 
     pub(super) fn has_cluster(&self) -> bool {
@@ -179,12 +195,13 @@ impl Terminal {
         let (cols, rows) = self.grid_size();
         let padding = self.native.plain_padding_word();
         self.with_render_snapshot(Some(overscan), |snapshot| {
-            capture_text_history(snapshot, cols, rows, scrollback as u32, padding)
+            capture_text_history(self, snapshot, cols, rows, scrollback as u32, padding)
         })
     }
 }
 
 fn capture_text_history(
+    terminal: &Terminal,
     snapshot: &mut RenderSnapshot<'_>,
     cols: u16,
     rows: u16,
@@ -201,6 +218,7 @@ fn capture_text_history(
     };
     let mut iterator = snapshot.rows()?;
     let mut cluster_buffer = String::new();
+    let text_sizing_used = terminal.used_text_sizing();
     while let Some(mut row) = iterator.next_row() {
         let raw = row.raw()?;
         let start = history.cells.len();
@@ -213,7 +231,7 @@ fn capture_text_history(
                 .rposition(|&cell| cell != padding)
                 .map_or(0, |last| last + 1)
         });
-        let special = if styled || graphemes {
+        let mut special = if styled || graphemes {
             read_special_cells(
                 &mut row,
                 &cells[..nondefault_cols],
@@ -224,6 +242,28 @@ fn capture_text_history(
         } else {
             Vec::new()
         };
+        if text_sizing_used && raw.has_sized_text() {
+            let y = history.lines.len() as u32;
+            for col in 0..nondefault_cols {
+                let Some(reference) = terminal.grid_ref(GridSpace::Screen, col as u16, y) else {
+                    continue;
+                };
+                let Some(sized) = reference.sized_text() else {
+                    continue;
+                };
+                let hidden = reference.style().invisible();
+                let value = SpecialCell {
+                    col,
+                    hidden,
+                    cluster: (sized.text_span > 0 && !hidden).then(|| sized.text.into()),
+                    sized_span: Some(sized.text_span),
+                };
+                match special.binary_search_by_key(&col, |cell| cell.col) {
+                    Ok(index) => special[index] = value,
+                    Err(index) => special.insert(index, value),
+                }
+            }
+        }
         history.lines.push(Line {
             wrap,
             nondefault_cols,
@@ -270,6 +310,7 @@ fn read_special_cells(
                 col,
                 hidden,
                 cluster,
+                sized_span: None,
             });
         }
     }

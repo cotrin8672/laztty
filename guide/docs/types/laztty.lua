@@ -28,6 +28,7 @@
 
 ---@class (exact) laztty.Config
 ---@field default_prog? string[] # 実行ファイルと引数
+---@field clipboard_read? 'ask'|'allow'|'deny' # OSC 52 によるクリップボードの読み取り (既定は 'ask')
 ---@field font? string # フォントファミリー
 ---@field font_size? number # ポイント (0 < pt <= 256)
 ---@field win32_system_backdrop? "Acrylic"|"Disable" # Windows の背景素材

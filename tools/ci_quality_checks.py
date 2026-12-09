@@ -30,10 +30,25 @@ MIRI_INPUTS = (
     rf"{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}"
 )
 GUIDE_INPUTS = r"^guide/|^\.github/workflows/pages\.yml$|^\.github/actions/build-guide/"
+DESKTOP_INPUTS = (
+    rf"{CARGO_INPUTS}|{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}|{WINDOWS_ACTIONS}|"
+    r"^crates/(laztty|session|surface-ipc|terminal-core|terminal-render)/|^vendor/|"
+    r"^tests/fixtures/distribution-desktop/|^tools/distribution_desktop/|"
+    r"^tools/(build_windows|package_windows|check_distribution_desktop|check_session_protocol_windows|ci_quality_checks)\.py$"
+)
 
 
 def matches(pattern, paths):
     return paths is None or any(re.search(pattern, path) for path in paths)
+
+
+def desktop_required(event, paths):
+    if event not in {"pull_request", "merge_group"}:
+        return False
+    return paths is None or any(
+        not path.endswith((".md", ".rst", ".adoc")) and re.search(DESKTOP_INPUTS, path)
+        for path in paths
+    )
 
 
 def required_jobs(check, event, paths):
@@ -85,6 +100,7 @@ def main():
     if args.command == "plan":
         paths = None if args.all_paths else sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\0")
         print(f"required={json.dumps(required_jobs(args.check, args.event, paths), separators=(',', ':'))}")
+        print(f"desktop_required={json.dumps(desktop_required(args.event, paths))}")
         return
 
     required = json.loads(os.environ["REQUIRED_JOBS"])

@@ -155,11 +155,16 @@ impl Scene {
 
 impl AttachedWindow {
     pub(super) fn update_split(&mut self, next: &Scene) {
-        let Some(previous) = &self.scene else { return };
-        if next.layout_revision == previous.layout_revision {
+        if self
+            .scene
+            .as_ref()
+            .is_none_or(|previous| next.layout_revision == previous.layout_revision)
+        {
             return;
         }
         self.pointer.layout_changed();
+        self.cancel_dnd_gesture();
+        let previous = self.scene.as_ref().unwrap();
         let body = self.body_grid();
         let cell = self.renderer.cell_size();
         let after = next.panes.iter().map(|p| p.placement).collect::<Vec<_>>();

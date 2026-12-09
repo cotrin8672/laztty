@@ -2,10 +2,11 @@
 
 use crate::{
     Screen,
-    clipboard::{ClipboardCommand, MAX_CLIPBOARD_BYTES, password},
+    clipboard::{ClipboardCommand, password},
     directory::DirectoryReport,
     ghostty::{RowCommand, SYNCHRONIZED_OUTPUT_MODE},
     kitty_drop::{DropRequest, KittyDrop},
+    multiple_cursors::CsiCapture,
 };
 use vte::{Params, Parser, Perform};
 
@@ -20,15 +21,25 @@ pub(crate) struct ControlStrings {
     status_waiting_for_st: Vec<Vec<u8>>,
     osc_waiting_for_st: Option<OscEffect>,
     user_var_events: Vec<(String, String)>,
+    mc_capture: CsiCapture,
 }
 
 enum OscEffect {
     Directory(DirectoryReport),
     UserVar(String, String),
     Clipboard(ClipboardCommand),
+    /// OSC 52 query of the standard clipboard, answered after a host decision.
+    ClipboardRead,
     KittyDrop(DropRequest),
     Native,
     ExpireProgramStatus,
+}
+
+#[derive(Clone, Copy)]
+enum ExtraCursorEffect {
+    None,
+    ClearOnScreenSwitch,
+    Reset,
 }
 
 enum Boundary {
@@ -36,9 +47,12 @@ enum Boundary {
     Screen {
         reset_fraction: bool,
         win32: Option<bool>,
+        extra_cursors: ExtraCursorEffect,
     },
     Hold,
     ScrollbackErase,
+    EraseDisplay,
+    MultipleCursors,
     StatusString,
     Osc(OscEffect),
 }
@@ -78,6 +92,7 @@ impl Perform for Receiver<'_> {
                 Some(Boundary::Screen {
                     reset_fraction: true,
                     win32: Some(false),
+                    extra_cursors: ExtraCursorEffect::Reset,
                 })
             }
             b'M' => Some(Boundary::Rows(RowCommand::ReverseIndex)),
@@ -89,11 +104,24 @@ impl Perform for Receiver<'_> {
     }
 
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
+        // The bounded raw capture validates this CSI. VTE's 32-parameter
+        // limit sets ignore even for a valid Kitty cursor batch.
+        if intermediates == b"> " && action == 'q' {
+            self.boundary = Some(Boundary::MultipleCursors);
+            return;
+        }
         if ignore {
             return;
         }
         if action == 'J' && matches!(intermediates, b"" | b"?") && params.iter().eq([&[3][..]]) {
             self.boundary = Some(Boundary::ScrollbackErase);
+            return;
+        }
+        if action == 'J'
+            && intermediates.is_empty()
+            && params.iter().any(|param| matches!(param, [2 | 22]))
+        {
+            self.boundary = Some(Boundary::EraseDisplay);
             return;
         }
         if intermediates.is_empty() {
@@ -102,6 +130,7 @@ impl Perform for Receiver<'_> {
                 self.boundary = Some(Boundary::Screen {
                     reset_fraction: false,
                     win32: None,
+                    extra_cursors: ExtraCursorEffect::None,
                 });
             } else {
                 self.boundary = RowCommand::parse(action, params).map(Boundary::Rows);
@@ -110,6 +139,7 @@ impl Perform for Receiver<'_> {
             self.boundary = Some(Boundary::Screen {
                 reset_fraction: false,
                 win32: None,
+                extra_cursors: ExtraCursorEffect::Reset,
             });
         } else if intermediates == b"?" && matches!(action, 'h' | 'l' | 'r') {
             let reset_fraction = params
@@ -124,6 +154,11 @@ impl Perform for Receiver<'_> {
                 self.boundary = Some(Boundary::Screen {
                     reset_fraction,
                     win32,
+                    extra_cursors: if reset_fraction {
+                        ExtraCursorEffect::ClearOnScreenSwitch
+                    } else {
+                        ExtraCursorEffect::None
+                    },
                 });
             } else if params
                 .iter()
@@ -138,18 +173,16 @@ impl Perform for Receiver<'_> {
         self.boundary = match params {
             [b"7", ..] => Some(OscEffect::Directory(DirectoryReport::FileUri)),
             [b"9", b"9", ..] => Some(OscEffect::Directory(DirectoryReport::WindowsPath)),
+            [b"52", b"c" | b"", b"?"] => Some(OscEffect::ClipboardRead),
             [b"52", _, b"?"] => Some(OscEffect::Clipboard(ClipboardCommand::LegacyRead)),
-            [b"52", b"c" | b"", payload]
-                if payload.len() <= MAX_CLIPBOARD_BYTES.div_ceil(3) * 4 =>
-            {
-                Some(OscEffect::Clipboard(ClipboardCommand::LegacyWrite))
-            }
+            [b"52", b"c" | b"", _] => Some(OscEffect::Clipboard(ClipboardCommand::LegacyWrite)),
             [b"5522", metadata, ..] => Some(OscEffect::Clipboard(ClipboardCommand::Kitty(
                 password(metadata).map(<[u8]>::to_vec),
             ))),
             [b"72", fields] => DropRequest::parse(fields, b"").map(OscEffect::KittyDrop),
-            [b"72", fields, payload] => {
-                DropRequest::parse(fields, payload).map(OscEffect::KittyDrop)
+            // Error descriptions may contain the parameter separator.
+            [b"72", fields, payload @ ..] => {
+                DropRequest::parse(fields, &payload.join(&b';')).map(OscEffect::KittyDrop)
             }
             [b"1337", field] if field.starts_with(b"SetUserVar=") => {
                 crate::user_vars::parse(field).map(|(name, value)| OscEffect::UserVar(name, value))
@@ -192,10 +225,11 @@ impl ControlStrings {
                 && !data.contains(&0x1b)
                 && (!watch_index || !data.iter().copied().any(is_index))
                 && screen.ghostty.at_ground();
-            if plain && !self.status_request {
+            if plain && !self.status_request && self.mc_capture.is_idle() {
                 // Between sequences ASCII text does not carry observer state.
                 // Native ground is authoritative even after malformed input.
                 self.parser = Parser::new();
+                self.mc_capture.reset();
                 screen.ghostty.write(data);
                 return changed || !held;
             }
@@ -208,6 +242,7 @@ impl ControlStrings {
             let n = self.parser.advance_until_terminated(&mut receiver, data);
             let boundary = receiver.boundary;
             let (chunk, rest) = data.split_at(n);
+            self.mc_capture.advance(chunk);
             match boundary {
                 Some(Boundary::Rows(command)) => {
                     let preceding = last_parameter_byte(&chunk[..n - 1]).or(self.preceding);
@@ -218,12 +253,14 @@ impl ControlStrings {
                 Some(Boundary::Screen {
                     reset_fraction,
                     win32,
+                    extra_cursors,
                 }) => {
                     let (final_byte, prefix) = chunk.split_last().unwrap();
                     screen.ghostty.write(prefix);
                     if let Some(enabled) = win32 {
                         screen.ghostty.set_win32_input(enabled);
                     }
+                    let was_alternate = screen.ghostty.alternate();
                     let ris = *final_byte == b'c';
                     if ris {
                         screen.collect_native_events();
@@ -234,14 +271,46 @@ impl ControlStrings {
                     if reset_fraction {
                         screen.scroll_fraction = 0.0;
                     }
+                    match extra_cursors {
+                        ExtraCursorEffect::Reset => screen.multiple_cursors.reset(),
+                        ExtraCursorEffect::ClearOnScreenSwitch
+                            if was_alternate != screen.ghostty.alternate() =>
+                        {
+                            screen.multiple_cursors.clear_immediately();
+                        }
+                        ExtraCursorEffect::None | ExtraCursorEffect::ClearOnScreenSwitch => {}
+                    }
                     if ris {
                         screen.ghostty.reset_search_capture_after_ris();
                         screen.ghostty.reset_attached_history();
                         screen.kitty_drop.reset_transfer();
+                        screen.clipboard_reads.reset();
                         KittyDrop::discard_unwritten_data(&mut screen.pty_replies);
                     }
                 }
-                Some(Boundary::ScrollbackErase) => screen.ghostty.write_scrollback_erase(chunk),
+                Some(Boundary::ScrollbackErase) => {
+                    screen.ghostty.write_scrollback_erase(chunk);
+                    screen.multiple_cursors.clear_immediately();
+                }
+                Some(Boundary::EraseDisplay) => {
+                    screen.ghostty.write(chunk);
+                    screen.multiple_cursors.clear_immediately();
+                }
+                Some(Boundary::MultipleCursors) => {
+                    let raw_params = self.mc_capture.take_ready();
+                    screen.ghostty.write(chunk);
+                    // Preserve FIFO ordering with native PTY replies (e.g. DA1).
+                    screen.collect_native_events();
+                    if let Some(raw_params) = raw_params {
+                        let grid = screen.ghostty.grid_size();
+                        let primary = screen.ghostty.cursor_position();
+                        if let Some(reply) =
+                            screen.multiple_cursors.apply(&raw_params, grid, primary)
+                        {
+                            screen.pty_replies.push(reply);
+                        }
+                    }
+                }
                 Some(Boundary::StatusString) => self.status_reply(screen, chunk),
                 Some(Boundary::Osc(effect)) => {
                     let (terminator, prefix) = chunk.split_last().unwrap();
@@ -304,6 +373,16 @@ impl ControlStrings {
                 screen.clipboard_write = Some(text);
             }
             screen.collect_native_events();
+            return;
+        }
+        if let OscEffect::ClipboardRead = effect {
+            // Ghostty completes the OSC without a read handler. The pane keeps
+            // an owned query instead of replying inside the borrowed callback.
+            screen
+                .ghostty
+                .write_clipboard_terminator(ClipboardCommand::LegacyRead, terminator);
+            screen.collect_native_events();
+            screen.clipboard_reads.query(terminator);
             return;
         }
         screen.ghostty.write(&[terminator]);
@@ -501,6 +580,90 @@ mod tests {
                 );
                 assert!(screen.take_replies().is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn osc52_query_is_held_until_the_complete_terminator_and_replies_once() {
+        for (sequence, end) in [
+            (b"\x1b]52;c;?\x07".as_slice(), b"\x07".as_slice()),
+            (b"\x1b]52;;?\x1b\\", b"\x1b\\"),
+            (b"\x1b]52;c;?\x1b\\", b"\x1b\\"),
+        ] {
+            for split in 0..sequence.len() {
+                let mut screen = Screen::new(Size::new(10, 2).unwrap()).unwrap();
+                let mut controls = ControlStrings::default();
+                controls.advance(&mut screen, &sequence[..split]);
+                assert_eq!(screen.clipboard_reads.take_new(), None, "split {split}");
+                controls.advance(&mut screen, &sequence[split..]);
+                assert!(
+                    screen.take_replies().is_empty(),
+                    "no reply before a decision"
+                );
+                let id = screen.clipboard_reads.take_new().expect("owned query");
+                assert_eq!(screen.clipboard_reads.take_new(), None, "announced once");
+                let reply = screen.clipboard_reads.answer(id, Some("日本語")).unwrap();
+                assert_eq!(reply, [b"\x1b]52;c;5pel5pys6Kqe".as_slice(), end].concat());
+                assert_eq!(screen.clipboard_reads.answer(id, Some("again")), None);
+                assert_eq!(screen.clipboard_write, None);
+            }
+        }
+    }
+
+    #[test]
+    fn osc52_query_is_ignored_when_cancelled_or_for_other_targets() {
+        let mut screen = Screen::new(Size::new(10, 2).unwrap()).unwrap();
+        let mut controls = ControlStrings::default();
+        for sequence in [
+            b"\x1b]52;c;?\x1bX".as_slice(),
+            b"\x1b]52;c;?\x18",
+            b"\x1b]52;p;?\x07",
+            b"\x1b]52;s0;?\x1b\\",
+        ] {
+            for byte in sequence {
+                controls.advance(&mut screen, std::slice::from_ref(byte));
+            }
+            assert_eq!(screen.clipboard_reads.pending(), None, "{sequence:?}");
+            assert!(screen.take_replies().is_empty(), "{sequence:?}");
+        }
+        // A newer query supersedes an undecided one, and a denial has no reply.
+        controls.advance(&mut screen, b"\x1b]52;c;?\x07\x1b]52;;?\x07");
+        let newer = screen.clipboard_reads.take_new().unwrap();
+        assert_eq!(screen.clipboard_reads.answer(newer - 1, Some("old")), None);
+        assert_eq!(screen.clipboard_reads.answer(newer, None), None);
+        assert_eq!(screen.clipboard_reads.pending(), None);
+        // A full reset ends an undecided query; a later approval has no reply.
+        controls.advance(&mut screen, b"\x1b]52;c;?\x07");
+        let reset = screen.clipboard_reads.take_new().unwrap();
+        controls.advance(&mut screen, b"\x1bc");
+        assert_eq!(screen.clipboard_reads.pending(), None);
+        assert_eq!(screen.clipboard_reads.answer(reset, Some("late")), None);
+        assert!(screen.take_replies().is_empty());
+    }
+
+    #[test]
+    fn osc52_writes_larger_than_one_mebibyte_arrive_whole_across_pty_reads() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let text = "日本語 text\r\n".repeat(80_000);
+        assert!(text.len() > 1 << 20);
+        for end in [b"\x07".as_slice(), b"\x1b\\"] {
+            let sequence = [
+                b"\x1b]52;c;".as_slice(),
+                STANDARD.encode(&text).as_bytes(),
+                end,
+            ]
+            .concat();
+            let mut screen = Screen::new(Size::new(10, 2).unwrap()).unwrap();
+            let mut controls = ControlStrings::default();
+            // ConPTY reads are 16 KiB; also split between ESC and backslash.
+            let (body, last) = sequence.split_at(sequence.len() - 1);
+            for chunk in body.chunks(16384) {
+                controls.advance(&mut screen, chunk);
+                assert_eq!(screen.clipboard_write, None);
+            }
+            controls.advance(&mut screen, last);
+            assert_eq!(screen.clipboard_write.as_deref(), Some(text.as_str()));
+            assert!(screen.take_replies().is_empty());
         }
     }
 

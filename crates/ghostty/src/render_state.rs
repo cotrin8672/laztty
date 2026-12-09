@@ -277,6 +277,10 @@ pub struct StyleId(style::Id);
 pub struct PackedRow(Row);
 
 impl PackedRow {
+    pub fn has_sized_text(&self) -> bool {
+        self.0.has_sized_text()
+    }
+
     pub fn wrap(&self) -> Option<bool> {
         self.0.is_wrapped().ok()
     }

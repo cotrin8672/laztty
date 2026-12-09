@@ -60,6 +60,8 @@ pub struct Frame {
     /// The row just above the visible cells, when requested for pixel scrolling.
     pub preceding: Option<PrecedingRow>,
     pub cursor: Option<Cursor>,
+    /// Active screen-space extra cursors from the Kitty multiple cursors protocol.
+    pub extra_cursors: Vec<crate::ExtraCursor>,
     /// Visible insertion position, including when a TUI hides the cursor shape.
     pub input_position: Option<(u16, u16)>,
     pub title: String,
@@ -80,6 +82,7 @@ pub struct Frame {
     pub webviews: Vec<crate::WebviewPlacement>,
     /// Image placements in back-to-front order within each image layer.
     pub images: Vec<ImagePlacement>,
+    pub sized_text: Vec<SizedText>,
     /// When to capture another frame for an active graphics animation.
     pub next_image_frame: Option<Instant>,
 }
@@ -101,7 +104,80 @@ impl Frame {
         self.command_results.retain(|mark| mark.row >= 0);
         self.webviews
             .retain(|view| view.row + i32::from(view.rows) > 0);
+        for block in &mut self.sized_text {
+            block.clip_to([0, 0, i32::from(self.cols), i32::from(self.rows)]);
+        }
+        self.sized_text.retain(|block| !block.clips.is_empty());
         removed
+    }
+}
+
+/// Text that occupies multiple terminal cells or uses a fractional font size.
+/// Its full origin can be outside the viewport; clips are actual occupied cells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SizedText {
+    pub origin: [i32; 2],
+    pub size: [u8; 2],
+    pub fraction: [u8; 2],
+    pub align: [u8; 2],
+    pub text: String,
+    pub clips: Vec<SizedTextClip>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SizedTextClip {
+    pub offset: [u8; 2],
+    pub size: [u8; 2],
+}
+
+impl SizedText {
+    /// The absolute rectangles of occupied cells in this frame.
+    pub fn rectangles(&self) -> impl Iterator<Item = [i32; 4]> + '_ {
+        self.clips.iter().map(|clip| {
+            let x = self.origin[0] + i32::from(clip.offset[0]);
+            let y = self.origin[1] + i32::from(clip.offset[1]);
+            [
+                x,
+                y,
+                x + i32::from(clip.size[0]),
+                y + i32::from(clip.size[1]),
+            ]
+        })
+    }
+
+    pub fn contains(&self, col: u16, row: u16) -> bool {
+        let [x, y] = [i32::from(col), i32::from(row)];
+        self.rectangles()
+            .any(|[left, top, right, bottom]| x >= left && x < right && y >= top && y < bottom)
+    }
+
+    pub fn spans(&self, cols: u16, rows: u16) -> impl Iterator<Item = RangeInclusive<usize>> + '_ {
+        self.rectangles().flat_map(move |[x, y, right, bottom]| {
+            let x = x.max(0) as usize;
+            let right = right.max(0).min(i32::from(cols)) as usize;
+            (y.max(0)..bottom.min(i32::from(rows))).filter_map(move |row| {
+                let base = row as usize * usize::from(cols);
+                (x < right).then(|| base + x..=base + right - 1)
+            })
+        })
+    }
+
+    /// Restrict actual occupancy while preserving the glyph origin and scale.
+    pub fn clip_to(&mut self, bounds: [i32; 4]) {
+        self.clips.retain_mut(|clip| {
+            let x = self.origin[0] + i32::from(clip.offset[0]);
+            let y = self.origin[1] + i32::from(clip.offset[1]);
+            let left = x.max(bounds[0]);
+            let top = y.max(bounds[1]);
+            let right = (x + i32::from(clip.size[0])).min(bounds[2]);
+            let bottom = (y + i32::from(clip.size[1])).min(bounds[3]);
+            if left >= right || top >= bottom {
+                return false;
+            }
+            clip.offset = [(left - self.origin[0]) as u8, (top - self.origin[1]) as u8];
+            clip.size = [(right - left) as u8, (bottom - top) as u8];
+            true
+        });
     }
 }
 
@@ -302,14 +378,23 @@ impl Screen {
 
     pub(crate) fn frame_for_display(&mut self, include_preceding: bool) -> Frame {
         let next_image_frame = self.ghostty.tick_image_animation(Instant::now());
-        let mut frame = self.frame_with_overscan(include_preceding);
+        let mut frame = self.frame_with_overscan_and_clear_hold(include_preceding, true);
         frame.next_image_frame = next_image_frame;
         frame
     }
 
+    #[cfg(any(test, feature = "apc-fuzzing"))]
     pub(crate) fn frame_with_overscan(&self, include_preceding: bool) -> Frame {
+        self.frame_with_overscan_and_clear_hold(include_preceding, false)
+    }
+
+    pub(crate) fn frame_with_overscan_and_clear_hold(
+        &self,
+        include_preceding: bool,
+        use_held_clear: bool,
+    ) -> Frame {
         self.ghostty
-            .frame_with_overscan(self, include_preceding)
+            .frame_with_overscan(self, include_preceding, use_held_clear)
             .unwrap_or_else(|| {
                 let (cols, rows) = self.ghostty.grid_size();
                 let default_fg = self.configured_colors.foreground();
@@ -337,6 +422,7 @@ impl Screen {
                     cells: vec![blank; usize::from(cols) * usize::from(rows)],
                     preceding: None,
                     cursor: None,
+                    extra_cursors: Vec::new(),
                     input_position: None,
                     title: self.title.clone(),
                     user_vars: self.user_vars.clone(),
@@ -351,6 +437,7 @@ impl Screen {
                     inline_anchor: None,
                     webviews: Vec::new(),
                     images: Vec::new(),
+                    sized_text: Vec::new(),
                     next_image_frame: None,
                 }
             })

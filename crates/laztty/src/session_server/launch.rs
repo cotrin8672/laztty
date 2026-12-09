@@ -1,6 +1,7 @@
 use super::{
     Wake,
     clipboard::{Clipboard, Source},
+    dnd::DndOutbox,
 };
 use crate::{
     session_frame::MAX_FRAME_CELLS,
@@ -52,6 +53,7 @@ impl Geometry {
 pub(super) struct SpawnContext {
     wake: Wake,
     clipboard: Clipboard,
+    dnd: DndOutbox,
     env: Vec<(String, String)>,
     color: ColorOutput,
     kitty_graphics: KittyGraphicsOptions,
@@ -69,6 +71,7 @@ impl SpawnContext {
         id: &str,
         launch: Launch,
         clipboard: Clipboard,
+        dnd: DndOutbox,
     ) -> Result<(Self, Vec<String>, Geometry)> {
         let geometry = Geometry::new(launch.grid, launch.cell_px)?;
         let mut env = environment(launch.env)?;
@@ -82,6 +85,7 @@ impl SpawnContext {
             Self {
                 wake,
                 clipboard,
+                dnd,
                 env,
                 color: launch.color,
                 kitty_graphics: launch.kitty_graphics,
@@ -128,6 +132,7 @@ impl SpawnContext {
         env.push(("LAZTTY_PANE_ID".into(), pane.to_string()));
         let source = self.clipboard.source();
         let clipboard = source.clone();
+        let dnd = self.dnd.clone();
         let terminal = TerminalSession::spawn_from_launcher(
             argv,
             geometry.grid,
@@ -139,6 +144,10 @@ impl SpawnContext {
                 notify: move |event| match event {
                     TerminalEvent::Output => wake.ready(),
                     TerminalEvent::ClipboardWrite(text) => clipboard.write(text),
+                    TerminalEvent::ClipboardRead(request) => {
+                        clipboard.read(request);
+                        wake.ready();
+                    }
                     TerminalEvent::UserVarSet { name, value }
                         if user_var_names.read().unwrap().contains(&name) =>
                     {
@@ -153,6 +162,8 @@ impl SpawnContext {
                             wake.ready();
                         }
                     }
+                    // The owning window collects these with its next poll.
+                    TerminalEvent::KittyDnd { owner, event } => dnd.push(owner, pane, event),
                     _ => {}
                 },
                 clipboard: None,

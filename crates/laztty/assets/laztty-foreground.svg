@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">laztty Night Blue</title>
+  <g fill="none" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 43.75 48 66.375 26 89" stroke="#F7F8FF" stroke-width="8"/>
+    <path d="M77 81v8" stroke="#9CB9FF"/>
+    <path d="M55 89h44" stroke="#F7F8FF" stroke-width="8"/>
+    <g transform="rotate(20 77 56)" stroke="#5D92EE">
+      <circle cx="77" cy="56" r="17"/>
+      <ellipse cx="77" cy="56" rx="7.25" ry="17"/>
+      <path d="M60 56h34"/>
+      <path d="M77 31a25 25 0 0 1 0 50" stroke="#9CB9FF"/>
+    </g>
+  </g>
+</svg>

@@ -1,55 +1,95 @@
 # laztty
 
-laztty は、CLI・TUI が端末のセル領域に操作可能な HTML を表示できる、Windows 優先のネイティブターミナルを目指すプロジェクトです。たとえば Nushell のコマンドが出力の途中にグラフを置き、グラフをクリックすると、そのイベントがコマンドに戻ります。通常の文字出力、選択、シェルへの入力は端末が受け持ちます。
+<img align="right" width="88" src="crates/laztty/assets/laztty.svg" alt="laztty Night Blue アイコン">
 
-## 現在動くもの
+laztty は、**操作できる Web ページを端末の出力行の中に表示できる** Windows 向けのネイティブターミナルです。CLI・TUI から HTML のフォームやグラフを開き、入力やクリックの結果をプログラムへ返せます。WebView は端末のセルに配置され、文字と一緒にスクロールします。
 
-各ペインの ConPTY 出力は Ghostty が処理します。文字、履歴、選択範囲、WebView の配置は同じ端末グリッドに基づきます。Rune と wgpu で描いた端末を WebView2 と合成します。タブと分割ペイン、全画面 TUI、背景透過、Windows 11 の Desktop Acrylic に対応しています。Acrylic 使用時は、外周とペイン間の余白に背後の色が透け、角丸のペイン面には端末の背景色が薄く重なります。分割すると既存のペインが縮みながら新しいペインが開き、閉じると残るペインがその場所へ広がります。
+![laztty v0.1.0 で HTML フォームを表示し、ペインを開閉してから送信結果を JSON で受け取る](docs/images/laztty-webview-demo.gif)
 
-![laztty で Rust ファイルを編集中の Neovim](docs/images/neovim-rust.png)
+[実機デモの MP4](docs/images/laztty-webview-demo.mp4) · [設定ガイド](https://cotrin8672.github.io/laztty/)
 
-## Windows で試す
+## インストール
 
 Windows x64 では Scoop でインストールできます。bucket の追加は初回だけです。
 
 ```powershell
 scoop bucket add laztty https://github.com/cotrin8672/laztty
 scoop install laztty/laztty
-laztty --help
+laztty -- powershell.exe
 ```
 
-更新は `scoop update` のあとに `scoop update laztty` を実行します。ZIP で使う場合は `laztty-windows-x64.zip` を展開し、`laztty.exe` を起動します。[最新の GitHub Release](https://github.com/cotrin8672/laztty/releases/latest)
+組み込み設定では `nu` を使い、見つからない場合は `%COMSPEC%` で起動します。更新は `scoop update` のあとに `scoop update laztty` を実行します。ZIP で使う場合は `laztty-windows-x64.zip` を展開して、配布フォルダーから `laztty.exe` を起動します。[最新リリース](https://github.com/cotrin8672/laztty/releases/latest)
 
-ソースからのビルドには Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++ によるデスクトップ開発」、Windows SDK、Git、PATH 上の Zig 0.17.1 が必要です。実行確認環境は Windows 11 x64 のデスクトップです。[ビルドに必要なツール](docs/build.md#必要なツール) · [Rust のセットアップ](https://rustup.rs/)
+## ペイン内 WebView を試す
 
-リポジトリのルートから、Microsoft の ConPTY を同梱した日常利用向けのビルドを作れます。スクリプトが最後に表示する `laztty.exe` を起動します。引数なしでは Nushell、UDEV Gothic 35NFLG 11 pt、Cyberdream 配色、Acrylic、最大化で開きます。配布ディレクトリには CLI 用の `laztty-view.exe`、同一バージョンの `conpty.dll` と `OpenConsole.exe`、LuaLS の型宣言 `types/laztty.lua` が入ります。[Microsoft の ConPTY パッケージ](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
+WebView の表示には WebView2 Runtime が必要です。
+
+### WebView と画像を試す
+
+インストールした laztty の組み込みデモを起動できます。
 
 ```powershell
-uv run --script tools/build_windows.py
-.\target\windows-x64\daily\laztty.exe
+laztty test webview
+laztty test kgp
 ```
 
-開発中は Windows 標準の ConPTY を使って直接起動することもできます。
+WebView のデモでは HTML フォームに入力し、**Verify** で入力値を確認できます。**Close** でフォームを閉じ、端末にフォーカスを戻して Enter を押すと終了します。`laztty test` はフォームと画像を一緒に表示します。起動済みの laztty 内から `laztty test --here` を実行すると、その出力位置に表示します。
+
+### CLI からフォームを開いて JSON を受け取る
+
+laztty 内のシェルで、このリポジトリのルートから実行します。コマンドの出力位置に 36 列 × 8 行の HTML フォームが開きます。
 
 ```powershell
-cargo run --locked --release -- nu
-cargo run --locked --release -- --background acrylic --opacity 0.55 -- pwsh
-cargo run --locked --release -- --background transparent --opacity 0.75 -- nvim --clean
+laztty-view --cols 36 --rows 8 .\examples\webview-form.html
 ```
 
-通常起動では `%USERPROFILE%\.config\laztty\laztty.lua` を読みます。ファイルがなければ組み込み設定を使います。[Lua 設定ガイド](guide/docs/config/index.md)
+「日本語テキスト」に `日本` と入力して「送信」を押すと、フォームが閉じ、`laztty-view` が標準出力に UTF-8 の JSON を 1 行書きます。フォーカスは同じペインのシェルに戻ります。
 
-下部のステータスバーを左ドラッグするとウィンドウを移動できます。縁をドラッグするとサイズ変更、本文を Ctrl+Shift+左ドラッグすると移動できます。本文で Alt+左ドラッグすると、表やログから矩形範囲を選択できます。マウスボタンを離すと選択した文字をコピーします。通常起動時に Windows が Acrylic を提供できない場合は、不透明な背景でシェルを開きます。
+```json
+{"text":"日本"}
+```
 
-通常画面の履歴では、ポインター下のペインを縦ホイール 1 目盛りにつき 3 行、約 120 ms かけてスクロールします。端数の目盛りやピクセル単位の入力は、その移動量をすぐに反映します。出力行に結び付いた画像と WebView も文字と一緒に動きます。[スクロールの検証](docs/validation.md#ホイールの時間補間)
+開いているフォームは出力行と一緒にスクロールし、履歴を戻すと同じ行に再表示されます。HTML の相対パスはシェルの作業フォルダーが基準です。[フォームのソース](examples/webview-form.html) · [WebView の仕様](docs/protocol.md#laztty-view-のフォーム往復)
 
-ドラッグで範囲、ダブルクリックで単語、トリプルクリックで論理行を選択します。キーボードでタブやペインを操作するには [Lua のキーマップ](guide/docs/config/keys.md) を設定します。
+### APC とソケットで HTML を配置する
 
-エクスプローラーからファイルやフォルダーをドロップすると、編集中の行にパスを挿入します。複数選択にも対応し、続けて引数を入力できます。パスの引用形式は起動したシェルに合わせます。Neovim などの代替画面では Windows 形式を使います。
+リポジトリのルートでペイン内向けのサンプルをビルドします。
 
-出力やスクロール履歴の HTTP・HTTPS リンクは、ポインターを重ねて左クリックすると既定のブラウザーで開きます。画面端で折り返した URL と、CLI が OSC 8 で設定した表示名付きリンクに対応します。リンク上をドラッグすると文字を選択できます。
+```powershell
+cargo build --locked --release -p laztty-surface --example webview_protocol
+```
 
-OSC 133 を送るシェルでは、出力を Ctrl+Alt+左クリックするとコマンドの出力全体をコピーできます。終了コードを受け取ると、コマンドの行頭に成功・失敗の印が付きます。[シェル統合の設定](guide/docs/config/index.md#シェル統合)
+laztty のペインからリポジトリのルートで、次のどちらかを実行します。ソケットは Windows 標準の ConPTY でも使えます。APC は ConPTY 1.25.261109001 を同梱した配布版と開発ビルドで試せます。[開発ビルドの手順](#開発と検証)
+
+```powershell
+.\target\release\examples\webview_protocol.exe socket
+.\target\release\examples\webview_protocol.exe apc
+```
+
+Enter を押すと日本語入力欄のある HTML が表示されます。入力欄に文字を書き、上端の案内行をクリックして Enter を押すと、入力値を保ったまま HTML が移動し、表示領域が広がります。次の Enter で表示を解除し、もう一度押すとシェルへ戻ります。途中で終了するときは案内行をクリックして Ctrl+C を押します。[サンプルのソース](crates/surface-ipc/examples/webview_protocol.rs) · [配置の仕様](docs/protocol.md#webview-の登録と配置)
+
+## 端末の操作と設定
+
+- **タブとペイン**は Lua のキー割り当てから操作できます。分割・閉じる操作では、端末の文字やペイン内 WebView がレイアウトの変化に追従します。Windows 11 の Desktop Acrylic ではウィンドウの外周やペイン間の隙間に背後が透けます。[キー割り当て](guide/docs/config/keys.md)
+- **履歴**は通常画面で縦ホイール 1 目盛りにつき 3 行ずつ滑らかにスクロールします。出力に結びついた WebView と Kitty Graphics Protocol の画像も、文字と一緒に動きます。[スクロールの検証](docs/validation.md#ホイールの時間補間) · [画像表示](docs/kitty-graphics.md)
+- **テキスト選択**では、ドラッグで範囲、ダブルクリックで単語、トリプルクリックで論理行を選べます。Alt+左ドラッグで矩形選択し、ボタンを離すと選択範囲をコピーします。HTTP・HTTPS のリンクと OSC 8 で付けたリンクはクリックで開きます。
+- **シェル統合**では、OSC 133 を送るシェルで Ctrl+Alt+左クリックするとコマンドの出力をコピーできます。終了コードを受け取ると、コマンドの行頭に成功・失敗の印が付きます。[シェル統合の設定](guide/docs/config/index.md#シェル統合)
+- **ウィンドウ**はステータスバーまたは本文の Ctrl+Shift+左ドラッグで移動し、縁をドラッグしてサイズを変更できます。エクスプローラーのファイルやフォルダーをペインへドロップすると、起動したシェルに合わせた形式でパスを挿入します。
+
+起動シェル、配色、フォント、キーマップは `%USERPROFILE%\.config\laztty\laztty.lua` で設定します。通常起動のウィンドウはファイルを保存すると再読み込みします。[Lua 設定ガイド](guide/docs/config/index.md)
+
+### Night Blue グリフ
+
+端末内でも Night Blue を1文字で表示できます。背景ありは `U+10F000`、背景なしは `U+10F001` です。直後に空白があれば2セル分を使って描画し、続けて文字を置くと1セルに収まります。プロンプトやステータス行で大きく表示するには、グリフの後ろに半角スペースを1つ入れます。
+
+```powershell
+"A{0} B" -f ([char]::ConvertFromUtf32(0x10F000))
+"A{0} B" -f ([char]::ConvertFromUtf32(0x10F001))
+```
+
+![laztty の実画面で、漢字と同じ2セル分の幅に表示した背景あり・なしの Night Blue グリフと、隣に文字を置いた1セル表示を比較](docs/images/laztty-night-blue-glyphs.png)
+
+## 名前付きセッションと SSH
 
 ### SSH プロファイルで開く
 
@@ -73,7 +113,7 @@ laztty session list
 laztty session attach work
 ```
 
-`session list` は生きている名前を JSON 配列で表示します。別の GUI から同じ名前に attach することもできます。同じペインを開いていても、各 GUI は独立して履歴をスクロールできます。ペインが OSC 52 で送ったテキストは、そのペインを選択してフォーカスしている GUI のクリップボードに届きます。
+`session list` は生きている名前を JSON 配列で表示します。別の GUI から同じ名前に attach することもできます。同じペインを開いていても、各 GUI は独立して履歴をスクロールできます。ペインが OSC 52 で送ったテキストは、そのペインを選択してフォーカスしている GUI のクリップボードに届きます。1 MiB を超える書き込みは分割して転送し、全体が揃ってから反映します。OSC 52 の読み取り要求は同じ GUI が `clipboard_read` の設定（既定は確認ダイアログ）に従って答えます。
 
 キーマップや GUI の接続なしでも、別のシェルからペインを調べ、分割やタブ作成ができます。
 
@@ -110,54 +150,23 @@ laztty session attach work --ssh desktop-home --take-size
 
 名前付きセッションの GUI はキー入力、貼り付け、マウス入力、タブ、ペイン分割に対応します。履歴検索、選択コピー、コマンドパレット、ペイン内 WebView が必要なときは通常起動の `laztty` を使ってください。
 
-### CLI からフォームを開いて JSON を受け取る
+## TUI との連携
 
-リポジトリのルートで開いた laztty 内のシェルから次を実行します。コマンドの出力位置に 36 列 × 8 行のフォームが開き、端末の出力と一緒にスクロールします。フォームが開いている間は、その行まで履歴を戻すと再表示されます。
+### 対応 TUI とのドラッグ＆ドロップ（OSC 72）
 
-```powershell
-.\target\windows-x64\daily\laztty-view.exe --cols 36 --rows 8 .\examples\webview-form.html
-```
+ConPTY 同梱版では、エクスプローラーなどから対応 TUI のペインにファイル、リンク、テキスト、PNG をドロップできます。通常のシェルにファイルをドロップすると、ファイルのパスを入力します。名前付きセッションに接続したウィンドウでも同じ操作が使えます。
 
-「日本語テキスト」をクリックし、Windows の日本語 IME で「にほん」を「日本」に変換して Enter で確定します。「送信」をクリックするとフォームが閉じ、コマンドは UTF-8 の JSON を標準出力に 1 行書き、同じペインのシェルに戻ります。
+対応 TUI からファイルをドラッグすると、同じ Windows マシンではファイルパスを、SSH 先からはファイルの内容を Windows の仮想ファイルとして渡します。SSH 先の対応 TUI も、ドロップされたローカルファイルやディレクトリの内容を要求できます。[kitty の仕様](https://sw.kovidgoyal.net/kitty/dnd-protocol/)
 
-```json
-{"text":"日本"}
-```
+### Kitty Text Sizing
 
-HTML の相対パスは、コマンドを実行したシェルの作業フォルダーが基準です。配布フォルダーが PATH にある場合は、同じ引数で `laztty-view` を実行できます。[フォームのソース](examples/webview-form.html) · [コマンドの仕様](docs/protocol.md#laztty-view-のフォーム往復)
-
-### APC とソケットで HTML を配置する
-
-リポジトリのルートでペイン内向けのサンプルをビルドします。
+ConPTY 同梱版では OSC 66 の文字サイズと幅の指定が使えます。ペイン内で PowerShell の次の行を実行すると、`Hello` が 2 倍の高さで表示されます。
 
 ```powershell
-cargo build --locked --release -p laztty-surface --example webview_protocol
+[Console]::Write("`e]66;s=2;Hello`a`r`n`r`n")
 ```
 
-laztty のペインからリポジトリのルートで、次のどちらかを実行します。ソケットは Windows 標準の ConPTY でも使えます。APC は上の Windows ビルド手順で作った、ConPTY 1.25.261109001 同梱版で試せます。
-
-```powershell
-.\target\release\examples\webview_protocol.exe socket
-.\target\release\examples\webview_protocol.exe apc
-```
-
-Enter を押すと日本語入力欄のある HTML が表示されます。入力欄に文字を書き、上端の案内行をクリックして Enter を押すと、入力値を保ったまま HTML が移動し、表示領域が広がります。次の Enter で表示を解除し、もう一度押すとシェルへ戻ります。途中で終了するときは案内行をクリックして Ctrl+C を押します。[サンプルのソース](crates/surface-ipc/examples/webview_protocol.rs) · [配置の仕様](docs/protocol.md#webview-の登録と配置)
-
-### WebView と画像を試す
-
-ConPTY 同梱の配布フォルダーで次を実行すると、組み込みのプロファイルで確認用ウィンドウが開きます。
-
-```powershell
-.\laztty.exe test
-```
-
-赤・緑・青の画像と、WebView2 の入力フォームが表示されます。フォームに文字を入力して **Verify** を押すと、ページに `Verified:` と入力した値が表示されます。**Close** でフォームを閉じ、端末側にフォーカスを戻して Enter を押すと終了します。ウィンドウを直接閉じることもできます。
-
-`test webview` と `test kgp` で表示するデモを選べます。起動済みの laztty ペインで `laztty test --here` を実行すると、その出力位置に表示されます。同梱の `laztty-view.exe` は `laztty.exe` と同じフォルダーに置き、フォームの表示には WebView2 Runtime を使います。
-
-### エクスプローラーから対応 TUI にファイルを渡す（OSC 72）
-
-ConPTY 同梱版では、ローカルファイルをドロップ先のペインにドラッグできます。kitty のドロッププロトコルに対応した TUI がコピーを受諾すると、ドロップ後に `text/uri-list` としてファイルの URI を取得できます。通常のシェルでは従来どおりパスを入力します。[kitty の仕様](https://sw.kovidgoyal.net/kitty/dnd-protocol/)
+明示幅、分数倍率と位置合わせ、部分描画に対応しています。`w=0` の文字幅は Ghostty の Unicode テーブルに従います。画面を縮めて複数行の文字が途中で分断される場合は、その文字を消去します。対応確認には、プログラムからのカーソル位置照会（CPR）を使えます。[Kitty Text Sizing の仕様](https://sw.kovidgoyal.net/kitty/text-sizing-protocol/)
 
 ### 進捗を表示する（OSC 9;4）
 
@@ -180,6 +189,19 @@ ConPTY 同梱版では、ローカルファイルをドロップ先のペイン�
 子タスクは `id=build/test` のようなパスで個別に更新できます。`working` と `blocked` の表示は次のシェルプロンプト（OSC 133 A）で消え、`done` と `error` は残ります。対応状況を `OSC 7501 ; ? ST` で問い合わせるプログラムには、応答を受信できる ConPTY 同梱版を使ってください。[Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)
 
 ## 開発と検証
+
+Rust stable の MSVC ツールチェーン、Visual Studio Build Tools、Windows SDK、Git、Zig が必要です。固定版とセットアップ手順はビルドガイドを参照してください。[Windows での開発ビルド](docs/build.md#必要なツール)
+
+リポジトリのルートで、ConPTY を同梱した開発用の配布フォルダーを作れます。
+
+```powershell
+uv run --script tools/build_windows.py
+.\target\windows-x64\daily\laztty.exe -- powershell.exe
+```
+
+配布フォルダーには `laztty-view.exe`、`conpty.dll`、`OpenConsole.exe`、LuaLS の型定義 `types/laztty.lua` が入ります。Windows 標準の ConPTY を使って直接起動する場合は `cargo run --locked --release --bin laztty -- powershell.exe` を実行します。
+
+Night Blue のグリフを再生成するには `uv run --script tools/generate_night_blue_font.py` を実行します。アプリアイコンと背景なしの SVG から内蔵カラーフォントを生成します。
 
 ```powershell
 cargo fmt --all --check

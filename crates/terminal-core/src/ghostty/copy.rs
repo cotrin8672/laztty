@@ -304,6 +304,12 @@ impl Terminal {
         self.install_selection(range);
     }
 
+    pub(crate) fn copy_active(&self) -> bool {
+        self.copy
+            .as_ref()
+            .is_some_and(|copy| copy.alternate == self.alternate())
+    }
+
     pub(crate) fn copy_cursor(
         &self,
         ordinary: Option<Cursor>,

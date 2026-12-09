@@ -53,7 +53,11 @@ pub struct GridRef<'a> {
     pub(crate) inner: grid_ref::GridRef<'a>,
 }
 
-impl GridRef<'_> {
+impl<'terminal> GridRef<'terminal> {
+    pub fn sized_text(&self) -> Option<crate::SizedCell<'terminal>> {
+        self.inner.sized_text()
+    }
+
     pub fn position(&self, space: GridSpace) -> Option<GridPoint> {
         self.terminal.position(self.inner, space)
     }
@@ -125,10 +129,24 @@ impl Terminal {
     pub fn text_cell(&self, col: u16, screen_row: u32, with_link: bool) -> Option<TextCell> {
         let reference = self.grid_ref(GridSpace::Screen, col, screen_row)?;
         let raw = reference.packed_cell()?;
-        let width = raw.width();
+        let sized = self
+            .used_text_sizing()
+            .then(|| reference.sized_text())
+            .flatten();
+        let width = if sized.is_some_and(|cell| cell.text_span == 0) {
+            CellWidth::SpacerTail
+        } else {
+            raw.width()
+        };
         let hidden = raw.has_styling() && reference.style().invisible();
         let text = if hidden {
             String::new()
+        } else if let Some(cell) = sized {
+            if cell.text_span != 0 {
+                cell.text.to_owned()
+            } else {
+                String::new()
+            }
         } else if raw.has_cluster() {
             grapheme(&reference)
         } else {

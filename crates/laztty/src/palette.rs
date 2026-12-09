@@ -345,6 +345,7 @@ impl CommandPalette {
         if self.mode == Mode::Launcher {
             frame.input_position = None;
             frame.cursor = None;
+            frame.extra_cursors.clear();
             return;
         }
         let col = (left + (prefix.len() + suffix_width).min(width - 1)) as u16;
@@ -356,6 +357,7 @@ impl CommandPalette {
             blinking: false,
             shape: CursorShape::Beam,
         });
+        frame.extra_cursors.clear();
         frame.cursor_bg = light;
         frame.cursor_border = light;
     }
