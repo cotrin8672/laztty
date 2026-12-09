@@ -3,7 +3,10 @@ use super::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES};
 use anyhow::{Context, Result, ensure};
 use laztty_core::{Cell, Rgb, Underline};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    hash::{Hash, Hasher},
+};
 
 const MAX_GLYPH_BYTES: usize = 16 << 10;
 const INDEX_BITS: u32 = 20;
@@ -37,6 +40,27 @@ struct CellValue(
     Option<Underline>,
 );
 
+#[derive(PartialEq, Eq)]
+struct CellKey<'a>(&'a Cell);
+
+impl Hash for CellKey<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let cell = self.0;
+        cell.text.hash(state);
+        // Hash the fixed-width style fields together instead of one byte at a time.
+        state.write(&[
+            cell.fg.r,
+            cell.fg.g,
+            cell.fg.b,
+            cell.bg.r,
+            cell.bg.g,
+            cell.bg.b,
+            encode_flags(cell),
+        ]);
+        cell.underline.hash(state);
+    }
+}
+
 impl CellRuns {
     pub(super) fn encode<'a>(
         cells: impl Iterator<Item = &'a Cell>,
@@ -67,7 +91,7 @@ impl CellRuns {
                 continue;
             }
             previous = Some(cell);
-            let id = *ids.entry(cell).or_insert_with(|| {
+            let id = *ids.entry(CellKey(cell)).or_insert_with(|| {
                 let id = dictionary.len() as u64;
                 dictionary.push(CellValue::encode(cell));
                 id
@@ -149,17 +173,11 @@ fn unpack(run: u64) -> Result<(usize, usize)> {
 
 impl CellValue {
     fn encode(cell: &Cell) -> Self {
-        let flags = (u8::from(cell.default_background) * DEFAULT_BACKGROUND)
-            | (u8::from(cell.bold) * BOLD)
-            | (u8::from(cell.italic) * ITALIC)
-            | (u8::from(cell.strikeout) * STRIKEOUT)
-            | (u8::from(cell.wide) * WIDE)
-            | (u8::from(cell.wide_spacer) * WIDE_SPACER);
         Self(
             BoundedText(cell.text.clone()),
             [cell.fg.r, cell.fg.g, cell.fg.b],
             [cell.bg.r, cell.bg.g, cell.bg.b],
-            flags,
+            encode_flags(cell),
             cell.underline,
         )
     }
@@ -189,4 +207,13 @@ impl CellValue {
             wide_spacer: flags & WIDE_SPACER != 0,
         })
     }
+}
+
+fn encode_flags(cell: &Cell) -> u8 {
+    (u8::from(cell.default_background) * DEFAULT_BACKGROUND)
+        | (u8::from(cell.bold) * BOLD)
+        | (u8::from(cell.italic) * ITALIC)
+        | (u8::from(cell.strikeout) * STRIKEOUT)
+        | (u8::from(cell.wide) * WIDE)
+        | (u8::from(cell.wide_spacer) * WIDE_SPACER)
 }
