@@ -34,6 +34,18 @@ $env.config.shell_integration.osc9_9 = true
 
 PowerShell では `$PROFILE` のプロンプトに作業ディレクトリと終了コードの通知を追加できます。Bash・Zsh・Fish を SSH 先で使う場合は、接続先のシェル設定に追加します。[Nushell の設定項目](https://www.nushell.sh/book/config_reference.html#terminal-integration) · [PowerShell と Unix 系シェルの設定例](https://learn.microsoft.com/en-us/windows/terminal/tutorials/shell-integration#how-to-enable-shell-integration-marks)
 
+## クリップボードの読み取り
+
+ペインのプログラムは OSC 52 でクリップボードへ書き込めます。読み取りの要求は、そのペインを選択してフォーカスしているウィンドウだけが受け付け、`clipboard_read` で扱いを決めます。名前付きセッションでも、要求したペインを表示している GUI の設定に従います。
+
+```lua
+config.clipboard_read = 'ask' -- 既定。要求ごとにダイアログで確認する
+-- config.clipboard_read = 'allow' -- 確認せずに読ませる
+-- config.clipboard_read = 'deny' -- 常に拒否する
+```
+
+確認中も画面の更新と出力は止まりません。拒否した要求、確認中に別のペインへ移った要求、ペインやウィンドウを閉じた要求には何も返しません。
+
 ## 次に変えるもの
 
 別のファイルを試すには `laztty --config-file .\sample.lua` で起動します。通常ウィンドウでは設定ファイルを保存すると再読み込みされます。編集中のエラーは画面下端に表示され、修正するまで直前の設定で操作を続けられます。起動済みのシェルは維持され、`default_prog` の変更は次に開くタブやペインから適用されます。

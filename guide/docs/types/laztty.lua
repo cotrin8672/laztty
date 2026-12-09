@@ -35,6 +35,7 @@
 ---@field colors? laztty.Colors
 ---@field default_cursor_style? laztty.CursorStyle
 ---@field cursor_blink_rate? integer # 点滅の間隔 (ms)
+---@field clipboard_read? 'ask'|'allow'|'deny' # OSC 52 によるクリップボードの読み取り (既定は 'ask')
 ---@field keys? laztty.KeyBinding[]
 ---@field leader? {key: string, mods?: string, timeout_milliseconds?: integer}
 ---@field key_tables? table<string, laztty.KeyBinding[]>

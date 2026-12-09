@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 #[cfg(test)]
 mod chrome_tests;
+mod clipboard_read;
 #[cfg(test)]
 mod clipboard_test;
 pub(crate) mod compose;
@@ -99,6 +100,7 @@ struct TerminalNotifications {
     proxy: EventLoopProxy<Wake>,
     queued: AtomicBool,
     clipboard_write: Mutex<Option<String>>,
+    clipboard_read: clipboard_read::PendingRead,
     clipboard_owner: Option<Arc<ClipboardOwner>>,
     user_vars: UserVarNotifications,
 }
@@ -110,6 +112,7 @@ impl TerminalNotifications {
             TerminalEvent::ClipboardWrite(text) => {
                 *self.clipboard_write.lock().unwrap() = Some(text)
             }
+            TerminalEvent::ClipboardRead(request) => self.clipboard_read.replace(pane_id, request),
             TerminalEvent::UserVarSet { name, value } => {
                 if !self.user_vars.send(pane_id, name, value) {
                     return;
@@ -417,6 +420,7 @@ impl Host {
             proxy: proxy.clone(),
             queued: AtomicBool::new(false),
             clipboard_write: Mutex::default(),
+            clipboard_read: Default::default(),
             clipboard_owner: ClipboardOwner::start().map(Arc::new),
             user_vars,
         });
@@ -469,6 +473,7 @@ impl Host {
             notifications,
             user_var_events,
             user_var_error: None,
+            clipboard_reads: Default::default(),
             output_proxy: proxy.clone(),
             session,
             session_end: None,
@@ -641,6 +646,7 @@ struct Host {
     notifications: Arc<TerminalNotifications>,
     user_var_events: Receiver<UserVarEvent>,
     user_var_error: Option<String>,
+    clipboard_reads: crate::clipboard::ReadGate<(PaneId, laztty_core::ClipboardReadRequest)>,
     output_proxy: EventLoopProxy<Wake>,
     hwnd: HWND,
     session: Multiplexer,
@@ -948,6 +954,7 @@ impl Host {
             }
             WindowEvent::Wake(Wake::Output) => {
                 self.notifications.queued.store(false, Ordering::Release);
+                self.poll_clipboard();
                 self.poll_user_vars();
                 if self.exit {
                     return Ok(());

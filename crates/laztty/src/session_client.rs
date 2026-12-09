@@ -1,8 +1,8 @@
 use crate::{
     session_pipe::{self, Scope},
     session_wire::{
-        self as wire, ClipboardWrite, Command, Reply, Request, Snapshot, USER_VAR_QUEUE_CAPACITY,
-        WheelScroll, WindowReply,
+        self as wire, ClipboardParts, ClipboardReadPrompt, ClipboardWrite, Command, Reply, Request,
+        Snapshot, USER_VAR_QUEUE_CAPACITY, WheelScroll, WindowReply, clipboard_part,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -199,6 +199,11 @@ struct WindowState {
     notice: Option<String>,
     copied: Option<String>,
     clipboard: Option<ClipboardWrite>,
+    /// Parts of a large write. The system clipboard keeps its contents until
+    /// a whole write is ready.
+    clipboard_parts: ClipboardParts,
+    clipboard_read: Option<ClipboardReadPrompt>,
+    clipboard_reply: Option<(u64, Option<String>)>,
 }
 
 struct WindowWorker {
@@ -227,6 +232,7 @@ impl WindowWorker {
                 clipboard,
                 copied,
                 notice,
+                clipboard_read,
             } = wire::read(&mut reader)?;
             let update = match view {
                 Reply::Snapshot(snapshot) => Some(WindowUpdate::Snapshot(snapshot)),
@@ -236,8 +242,11 @@ impl WindowWorker {
                 _ => bail!("unexpected session window view"),
             };
             let ended = matches!(update, Some(WindowUpdate::Ended));
-            let notify =
-                update.is_some() || clipboard.is_some() || copied.is_some() || notice.is_some();
+            let notify = update.is_some()
+                || clipboard.is_some()
+                || copied.is_some()
+                || notice.is_some()
+                || clipboard_read.is_some();
             let refresh = {
                 let mut state = self.state.lock().unwrap();
                 ensure!(state.polling, "unexpected session window poll response");
@@ -260,8 +269,17 @@ impl WindowWorker {
                     }
                     state.latest = Some(Ok(update));
                 }
-                if let Some(clipboard) = clipboard {
-                    state.clipboard = Some(clipboard);
+                if let Some(ClipboardWrite { epoch, text, part }) = clipboard
+                    && let Some(text) = state.clipboard_parts.accept(part, text)
+                {
+                    state.clipboard = Some(ClipboardWrite {
+                        epoch,
+                        text,
+                        part: None,
+                    });
+                }
+                if let Some(read) = clipboard_read {
+                    state.clipboard_read = Some(read);
                 }
                 if let Some(copied) = copied {
                     state.copied = Some(copied);
@@ -296,6 +314,7 @@ impl WindowWorker {
         let mut deadline = Instant::now();
         let mut sent_focus_epoch = 0;
         while !self.disconnect.closed() {
+            self.write_clipboard_reply(&mut writer)?;
             let now = Instant::now();
             if now >= deadline {
                 self.write_focus(&mut writer, &mut sent_focus_epoch)?;
@@ -343,10 +362,51 @@ impl WindowWorker {
     fn write_focus(&self, writer: &mut impl Write, sent_epoch: &mut u64) -> Result<()> {
         let (focused, epoch) = self.state.lock().unwrap().focus;
         if epoch != *sent_epoch {
-            wire::write(writer, &Request::WindowFocus { focused, epoch })?;
+            wire::write(
+                writer,
+                &Request::WindowFocus {
+                    focused,
+                    epoch,
+                    clipboard_transfer: true,
+                },
+            )?;
             *sent_epoch = epoch;
         }
         Ok(())
+    }
+
+    /// Send the decision about an offered read. Text larger than one message
+    /// goes in consecutive parts on this writer, ahead of later requests.
+    fn write_clipboard_reply(&self, writer: &mut impl Write) -> Result<()> {
+        let Some((id, text)) = self.state.lock().unwrap().clipboard_reply.take() else {
+            return Ok(());
+        };
+        let Some(text) = text else {
+            return wire::write(
+                writer,
+                &Request::ClipboardReply {
+                    id,
+                    text: None,
+                    part: None,
+                },
+            );
+        };
+        let mut offset = 0;
+        loop {
+            let (part, slice) = clipboard_part(id, &text, offset);
+            wire::write(
+                writer,
+                &Request::ClipboardReply {
+                    id,
+                    text: Some(slice.to_owned()),
+                    part,
+                },
+            )?;
+            offset += slice.len();
+            if offset >= text.len() {
+                return Ok(());
+            }
+        }
     }
 
     fn finish(&self, result: Result<()>) {
@@ -381,6 +441,18 @@ impl WindowConnection {
         let clipboard = state.clipboard.take()?;
         let (focused, epoch) = state.focus;
         (focused && epoch == clipboard.epoch).then_some(clipboard.text)
+    }
+
+    /// The latest OSC 52 query offered to this window. A newer offer replaces
+    /// an undecided one; the server has already released the older query.
+    pub fn take_clipboard_read(&self) -> Option<ClipboardReadPrompt> {
+        self.window.state.lock().unwrap().clipboard_read.take()
+    }
+
+    /// Answer an offered query with clipboard text, or deny it with `None`.
+    pub fn answer_clipboard_read(&self, id: u64, text: Option<String>) {
+        // The writer sends this within one poll interval.
+        self.window.state.lock().unwrap().clipboard_reply = Some((id, text));
     }
 
     pub fn take_notice(&self) -> Option<String> {

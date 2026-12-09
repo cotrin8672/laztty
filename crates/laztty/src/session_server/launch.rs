@@ -135,6 +135,10 @@ impl SpawnContext {
                 notify: move |event| match event {
                     TerminalEvent::Output => wake.ready(),
                     TerminalEvent::ClipboardWrite(text) => clipboard.write(text),
+                    TerminalEvent::ClipboardRead(request) => {
+                        clipboard.read(request);
+                        wake.ready();
+                    }
                     TerminalEvent::UserVarSet { name, value }
                         if user_var_names.read().unwrap().contains(&name) =>
                     {

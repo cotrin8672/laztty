@@ -1,7 +1,7 @@
 use super::{Effects, NativeTerminal};
 use crate::{
     ClipboardBackend, ClipboardData, ClipboardError, ClipboardFormat,
-    clipboard::{ClipboardCommand, MAX_CLIPBOARD_BYTES, password},
+    clipboard::{ClipboardCommand, password},
 };
 use anyhow::{Result, ensure};
 use libghostty_vt::{Terminal, effect, mode::Mode, paste::Options};
@@ -107,7 +107,7 @@ impl Effects {
             0 => "",
             1 => {
                 let item = items.next().ok_or(Error::InvalidData)?;
-                if !(1..=MAX_CLIPBOARD_BYTES).contains(&item.data.len()) {
+                if item.data.is_empty() {
                     return Err(Error::InvalidData);
                 }
                 let text = std::str::from_utf8(item.data).map_err(|_| Error::InvalidData)?;
