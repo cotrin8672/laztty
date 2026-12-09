@@ -10,7 +10,7 @@ use crate::{
     session_wire::{Command, Input, Physical},
 };
 use anyhow::{Result, ensure};
-use laztty_core::{KeyAction, KeyModifiers, Modifiers, PhysicalKeyEvent};
+use laztty_core::{Key, KeyAction, KeyModifiers, Modifiers, PhysicalKeyEvent};
 use std::time::Instant;
 use windows_sys::Win32::{
     Foundation::{LPARAM, WPARAM},
@@ -24,6 +24,24 @@ use winit::{
     keyboard::ModifiersState,
     window::Fullscreen,
 };
+
+/// The legacy form of a mapped interrupt, which writes ETX like Ctrl+C.
+const INTERRUPT: Key = Key::ControlLetter {
+    letter: b'C',
+    scan: 0x2e,
+};
+const INTERRUPT_MODIFIERS: Modifiers = Modifiers {
+    shift: false,
+    alt: false,
+    ctrl: true,
+};
+
+#[derive(Clone, Copy)]
+enum KeyRoute {
+    Forward,
+    Consumed,
+    Interrupt,
+}
 
 impl AttachedWindow {
     pub(super) fn set_modifiers(&mut self, state: ModifiersState) {
@@ -88,12 +106,17 @@ impl AttachedWindow {
                 KeyboardEvent::SystemF4(key) => {
                     self.send_standalone_text(&mut text, commit);
                     let mods = key.shortcut_modifiers();
-                    if !is_window_close_chord(VK_F4, mods) {
+                    // A held close chord is a mapped interrupt and repeats as one.
+                    if !is_window_close_chord(VK_F4, mods) || self.keys.held(&key).is_some() {
                         self.process_key(key)?;
                         continue;
                     }
-                    if self.handle_shortcut(VK_F4, mods, key.repeat())? {
-                        continue;
+                    match self.resolve_shortcut(VK_F4, mods, key.repeat())? {
+                        KeyRoute::Forward => (),
+                        route => {
+                            self.route_key(&key, route);
+                            continue;
+                        }
                     }
                     let handle = hwnd(&self.window)?;
                     ensure!(
@@ -123,31 +146,52 @@ impl AttachedWindow {
     }
 
     fn process_key(&mut self, key: KeyPress) -> Result<()> {
-        let mut physical = key.physical(false);
-        let pane = if let Some(held) = self.keys.held(&key) {
-            held.retarget(&mut physical)
-        } else {
-            self.keys.suppress_character(&key);
-            if self.handle_shortcut(key.vk, key.shortcut_modifiers(), key.repeat())? || key.repeat()
-            {
-                return Ok(());
-            }
-            let Some(pane) = self.active_pane() else {
-                return Ok(());
-            };
-            self.keys.clear_surrogate();
-            pane
-        };
+        if let Some(held) = self.keys.held(&key) {
+            let (pane, interrupt) = (held.pane, held.interrupt());
+            self.send_key(&key, pane, interrupt);
+            return Ok(());
+        }
         self.keys.suppress_character(&key);
-        self.keys.remember(&key, pane, physical, true);
-        let legacy = key.legacy_key(self.keys.composing);
+        let route = self.resolve_shortcut(key.vk, key.shortcut_modifiers(), key.repeat())?;
+        self.route_key(&key, route);
+        Ok(())
+    }
+
+    fn route_key(&mut self, key: &KeyPress, route: KeyRoute) {
+        if matches!(route, KeyRoute::Consumed) || key.repeat() {
+            return;
+        }
+        let Some(pane) = self.active_pane() else {
+            return;
+        };
+        self.keys.clear_surrogate();
+        self.send_key(key, pane, matches!(route, KeyRoute::Interrupt));
+    }
+
+    /// Send a key using the pane's keyboard protocol. A mapped interrupt
+    /// reports Ctrl+C like direct launch and falls back to ETX in legacy input.
+    fn send_key(&mut self, key: &KeyPress, pane: u64, interrupt: bool) {
+        let mut physical = key.physical(interrupt && key.remaps_interrupt());
+        if let Some(held) = self.keys.held(key) {
+            held.retarget(&mut physical);
+        }
+        self.keys.suppress_character(key);
+        let (legacy, mods) = if interrupt {
+            self.keys.remember_interrupt(key, pane, physical);
+            (Some(INTERRUPT), INTERRUPT_MODIFIERS)
+        } else {
+            self.keys.remember(key, pane, physical, true);
+            (key.legacy_key(self.keys.composing), key.mods)
+        };
+        let follow_selection = !key.repeat() && self.client.selection_pending();
         for _ in 0..key.repeats {
-            self.input_at(
+            self.input_to(
                 pane,
+                follow_selection && physical.action == KeyAction::Press,
                 Input::Physical {
-                    event: wire_event(physical),
+                    event: wire_event(physical, interrupt),
                     legacy,
-                    mods: key.mods,
+                    mods,
                 },
             );
             physical.action = KeyAction::Repeat;
@@ -155,10 +199,9 @@ impl AttachedWindow {
         if !key.repeat() {
             self.note_key_input();
         }
-        Ok(())
     }
 
-    fn handle_shortcut(&mut self, vk: u16, mods: KeyModifiers, repeat: bool) -> Result<bool> {
+    fn resolve_shortcut(&mut self, vk: u16, mods: KeyModifiers, repeat: bool) -> Result<KeyRoute> {
         let (shortcut, leader_changed) =
             self.shortcut
                 .resolve(vk, mods, repeat, false, Instant::now());
@@ -166,11 +209,14 @@ impl AttachedWindow {
             self.window.request_redraw();
         }
         match shortcut {
+            // Attached windows have no selection to copy. The pane decides how
+            // the interrupt key is encoded, as it does for an unbound Ctrl+C.
+            Shortcut::Action(Action::CopyOrInterrupt) => return Ok(KeyRoute::Interrupt),
             Shortcut::Action(action) => self.perform(action, None)?,
             Shortcut::Leader(_) | Shortcut::Consumed => (),
-            Shortcut::Pass => return Ok(false),
+            Shortcut::Pass => return Ok(KeyRoute::Forward),
         }
-        Ok(true)
+        Ok(KeyRoute::Consumed)
     }
 
     fn note_key_input(&mut self) {
@@ -190,7 +236,7 @@ impl AttachedWindow {
         self.input_at(
             held.pane,
             Input::Physical {
-                event: wire_event(held.release(modifiers)),
+                event: wire_event(held.release(modifiers), false),
                 legacy: None,
                 mods: self.keys.mods,
             },
@@ -261,9 +307,12 @@ impl AttachedWindow {
                     Command::ClosePane(pane)
                 }
             }
-            Action::ScrollByLine(lines) => return self.scroll_shortcut(-i32::from(lines)),
+            Action::ScrollByLine(lines) => {
+                self.action_input(source_pane, Input::Scroll(-i32::from(lines)));
+                return Ok(());
+            }
             Action::ScrollByPrompt(prompts) => {
-                self.input(Input::ScrollByPrompt(prompts));
+                self.action_input(source_pane, Input::ScrollByPrompt(prompts));
                 return Ok(());
             }
             Action::ScrollByPage(pages) => {
@@ -271,20 +320,24 @@ impl AttachedWindow {
                     .scene
                     .as_ref()
                     .map_or(1, |scene| scene.active_frame().rows);
-                return self.scroll_shortcut(-i32::from(pages) * i32::from(rows));
+                self.action_input(
+                    source_pane,
+                    Input::Scroll(-i32::from(pages) * i32::from(rows)),
+                );
+                return Ok(());
             }
             Action::PasteFrom => {
                 if let Some(text) = get_clipboard(hwnd(&self.window)?) {
-                    self.input(Input::Paste(text));
+                    self.action_input(source_pane, Input::Paste(text));
                 }
                 return Ok(());
             }
             Action::SendString(text) => {
-                self.input(Input::Text(text));
+                self.action_input(source_pane, Input::Text(text));
                 return Ok(());
             }
             Action::CopyOrInterrupt => {
-                self.input(Input::Text("\x03".into()));
+                self.action_input(source_pane, Input::Text("\x03".into()));
                 return Ok(());
             }
             Action::ActivateKeyTable(table) => {
@@ -354,9 +407,12 @@ impl AttachedWindow {
         } == IDYES)
     }
 
-    fn scroll_shortcut(&mut self, rows: i32) -> Result<()> {
-        self.input(Input::Scroll(rows));
-        Ok(())
+    fn action_input(&mut self, source_pane: Option<u64>, input: Input) {
+        if let Some(pane) = source_pane {
+            self.input_at(pane, input);
+        } else {
+            self.input(input);
+        }
     }
 
     fn unsupported(&mut self, name: &str) -> Result<()> {
@@ -397,7 +453,7 @@ impl AttachedWindow {
     }
 }
 
-fn wire_event(event: PhysicalKeyEvent<'_>) -> Physical {
+fn wire_event(event: PhysicalKeyEvent<'_>, legacy_interrupt: bool) -> Physical {
     Physical {
         key: event.key,
         action: event.action,
@@ -406,5 +462,6 @@ fn wire_event(event: PhysicalKeyEvent<'_>) -> Physical {
         unshifted: event.unshifted,
         text: event.text.map(str::to_owned),
         composing: event.composing,
+        legacy_interrupt,
     }
 }

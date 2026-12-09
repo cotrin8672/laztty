@@ -1,6 +1,6 @@
 use super::*;
-use crate::session_wire::{Command, Input, Snapshot};
-use laztty_core::{ColorOutput, Key, Modifiers};
+use crate::session_wire::{Command, Input, Physical, Snapshot};
+use laztty_core::{ColorOutput, Key, KeyAction, KeyModifiers, Modifiers, PhysicalKey};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -97,6 +97,7 @@ fn detached_session_keeps_its_children_and_reaps_the_last_pane() {
         Command::Input {
             pane: b,
             input: Input::Paste("after attach\r\n".into()),
+            follow_selection: false,
         },
     );
     harness.wait(&mut reattached, |snapshot| {
@@ -352,6 +353,83 @@ fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
     }
 }
 
+#[test]
+fn followed_input_reaches_the_tab_selected_just_before_it() {
+    let harness = Harness::new();
+    let mut view = None;
+    harness.ok(
+        &mut view,
+        Request::Create {
+            name: NAME.into(),
+            launch: fixture(),
+        },
+    );
+    harness.wait(&mut view, ready_pid);
+    let initial = harness.snapshot(&mut view);
+    let a = initial.active;
+    harness.command(&mut view, Some(initial.layout_revision), Command::NewTab);
+    harness.wait(&mut view, ready_pid);
+    let presented = harness.snapshot(&mut view);
+    let b = presented.active;
+    assert_ne!(a, b);
+
+    // The window still presents B when the switch and the next keys are sent.
+    harness.command(
+        &mut view,
+        Some(presented.layout_revision),
+        Command::FocusTab(0),
+    );
+    let key = |action| Input::Physical {
+        event: Physical {
+            key: PhysicalKey::Q,
+            action,
+            modifiers: KeyModifiers::default(),
+            consumed_modifiers: KeyModifiers::default(),
+            unshifted: Some('q'),
+            text: Some("q".into()),
+            composing: false,
+            legacy_interrupt: false,
+        },
+        legacy: None,
+        mods: Modifiers::default(),
+    };
+    for (input, follow_selection) in [
+        (key(KeyAction::Press), true),
+        // The window addresses a held key to its presented pane. The server
+        // keeps the repeat and release with the pane that took the press.
+        (key(KeyAction::Repeat), false),
+        (key(KeyAction::Release), false),
+        (Input::Text("w".into()), true),
+        // Explicitly addressed input keeps its pane.
+        (Input::Text("kept".into()), false),
+        (Input::Key(Key::Enter, Modifiers::default()), true),
+    ] {
+        harness.command(
+            &mut view,
+            None,
+            Command::Input {
+                pane: b,
+                input,
+                follow_selection,
+            },
+        );
+    }
+    harness.wait(&mut view, |snapshot| {
+        let active = snapshot.active;
+        (active == a && screen(snapshot).iter().any(|line| line == "ACK[qqw]")).then_some(())
+    });
+    let layout = harness.snapshot(&mut view).layout_revision;
+    harness.command(&mut view, Some(layout), Command::FocusTab(1));
+    harness.enter_line(&mut view, b, "B");
+    harness.wait(&mut view, |snapshot| {
+        screen(snapshot)
+            .iter()
+            .any(|line| line == "ACK[keptB]")
+            .then_some(())
+    });
+    harness.ok(&mut view, Request::Close { name: NAME.into() });
+}
+
 fn fixture() -> Launch {
     let script = concat!(
         "$utf8=[Text.UTF8Encoding]::new($false); ",
@@ -431,7 +509,15 @@ impl Harness {
             Input::Text(line.into()),
             Input::Key(Key::Enter, Modifiers::default()),
         ] {
-            self.command(view, None, Command::Input { pane, input });
+            self.command(
+                view,
+                None,
+                Command::Input {
+                    pane,
+                    input,
+                    follow_selection: false,
+                },
+            );
         }
     }
 

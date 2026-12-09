@@ -179,6 +179,7 @@ impl SessionClient {
             commands,
             window,
             displayed_layout: Cell::new(None),
+            selections: Cell::new(0),
             _lifetime: lifetime,
         })
     }
@@ -195,6 +196,12 @@ struct WindowState {
     polling: bool,
     refresh_after_poll: bool,
     focus: (bool, u64),
+    /// Selection commands written before the poll in flight.
+    polled_selections: u64,
+    /// Selection commands reflected by `latest`.
+    latest_selections: u64,
+    /// Selection commands reflected by the snapshot the window last took.
+    taken_selections: u64,
     latest: Option<Result<WindowUpdate>>,
     notice: Option<String>,
     copied: Option<String>,
@@ -242,6 +249,15 @@ impl WindowWorker {
                 let mut state = self.state.lock().unwrap();
                 ensure!(state.polling, "unexpected session window poll response");
                 state.polling = false;
+                // The server captures a view after applying every request
+                // written before its poll. Unchanged confirms the newest view
+                // the window has, whether it is still pending or already taken.
+                let synced = state.polled_selections;
+                if update.is_some() || state.latest.is_some() {
+                    state.latest_selections = synced;
+                } else {
+                    state.taken_selections = synced;
+                }
                 if let Some(mut update) = update {
                     if let WindowUpdate::Snapshot(snapshot) = &mut update {
                         state.after = Some(snapshot.revision);
@@ -295,6 +311,7 @@ impl WindowWorker {
         }
         let mut deadline = Instant::now();
         let mut sent_focus_epoch = 0;
+        let mut written_selections = 0u64;
         while !self.disconnect.closed() {
             let now = Instant::now();
             if now >= deadline {
@@ -305,6 +322,7 @@ impl WindowWorker {
                         None
                     } else {
                         state.polling = true;
+                        state.polled_selections = written_selections;
                         Some(Request::Poll { after: state.after })
                     }
                 };
@@ -330,6 +348,9 @@ impl WindowWorker {
                         Request::Scroll { .. } | Request::PaneCommand { .. }
                     ) {
                         deadline = Instant::now();
+                    }
+                    if changes_selection(&request) {
+                        written_selections = written_selections.wrapping_add(1);
                     }
                     wire::write(&mut writer, &request)?;
                 }
@@ -363,7 +384,17 @@ pub struct WindowConnection {
     commands: mpsc::SyncSender<Request>,
     window: Arc<WindowWorker>,
     displayed_layout: Cell<Option<u64>>,
+    /// Selection commands queued by this window, in request order.
+    selections: Cell<u64>,
     _lifetime: ConnectionLifetime,
+}
+
+fn changes_selection(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Command { command, .. } | Request::PaneCommand { command, .. }
+            if command.changes_selection()
+    )
 }
 
 impl WindowConnection {
@@ -388,11 +419,20 @@ impl WindowConnection {
     }
 
     pub fn take_update(&self) -> Option<Result<WindowUpdate>> {
-        let update = self.window.state.lock().unwrap().latest.take();
+        let mut state = self.window.state.lock().unwrap();
+        let update = state.latest.take();
         if let Some(Ok(WindowUpdate::Snapshot(snapshot))) = &update {
             self.displayed_layout.set(Some(snapshot.layout_revision));
+            state.taken_selections = state.latest_selections;
         }
         update
+    }
+
+    /// Whether a tab or pane change queued by this window may be missing from
+    /// the last snapshot it took. Unaddressed input should then follow the
+    /// server's selection for this view, which applies requests in order.
+    pub fn selection_pending(&self) -> bool {
+        self.window.state.lock().unwrap().taken_selections != self.selections.get()
     }
 
     pub fn focus(&self, focused: bool) -> Result<()> {
@@ -434,8 +474,14 @@ impl WindowConnection {
 
     fn try_send(&self, request: Request) -> Result<()> {
         ensure!(!self.window.disconnect.closed(), "session disconnected");
+        let selects = changes_selection(&request);
         match self.commands.try_send(request) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                if selects {
+                    self.selections.set(self.selections.get().wrapping_add(1));
+                }
+                Ok(())
+            }
             Err(mpsc::TrySendError::Full(_)) => bail!("session input queue is full"),
             Err(mpsc::TrySendError::Disconnected(_)) => bail!("session disconnected"),
         }

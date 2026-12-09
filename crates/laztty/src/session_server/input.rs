@@ -287,30 +287,39 @@ fn physical(
     let (dispatch, followed) = terminal.follow_attachment_after_input(id, || {
         let dispatch = terminal.physical_key(event.event())?;
         if matches!(dispatch, KeyDispatch::Legacy) {
-            legacy_input(terminal, legacy, mods, event.text.as_deref())?;
+            if event.legacy_interrupt {
+                terminal.clear_selection();
+                terminal.write(&[3])?;
+            } else {
+                legacy_input(terminal, legacy, mods, event.text.as_deref())?;
+            }
         }
         Ok(dispatch)
     })?;
-    match dispatch {
-        KeyDispatch::Legacy => Ok(followed),
+    let report_release = match dispatch {
+        KeyDispatch::Legacy => false,
         KeyDispatch::Handled { report_release } => {
             if !event.composing && (event.text.is_some() || legacy.is_some()) {
                 terminal.clear_selection();
             }
-            if event.action == KeyAction::Press {
-                let state = &mut views.get_mut(&id).unwrap().input;
-                if let Some(index) = index {
-                    state.keys.swap_remove(index);
-                }
-                state.keys.push(HeldKey {
-                    pane,
-                    event,
-                    report_release,
-                });
-            }
-            Ok(followed)
+            report_release
         }
+    };
+    if event.action == KeyAction::Press {
+        // Remember legacy presses too. A press may follow the view's selection
+        // to a pane the window has not presented yet, and its repeats must
+        // reach the same pane.
+        let state = &mut views.get_mut(&id).unwrap().input;
+        if let Some(index) = index {
+            state.keys.swap_remove(index);
+        }
+        state.keys.push(HeldKey {
+            pane,
+            event,
+            report_release,
+        });
     }
+    Ok(followed)
 }
 
 fn legacy_input(

@@ -26,6 +26,7 @@ WM_KEYDOWN, WM_KEYUP = 0x100, 0x101
 WM_IME_CHAR = 0x286
 VK_TAB, VK_SHIFT, VK_CONTROL = 0x09, 0x10, 0x11
 VK_ESCAPE, VK_SPACE, VK_LSHIFT, VK_LCONTROL = 0x1B, 0x20, 0xA0, 0xA2
+VK_F6 = 0x75
 FOCUS_EVENTS_ON, FOCUS_EVENTS_OFF = CSI + "?1004h", CSI + "?1004l"
 QUERY = CSI + "?u"
 
@@ -267,7 +268,7 @@ def console_child(directory):
     wait_until(finished, 30, "test completion")
 
 
-def verify(directory, hwnd):
+def verify(directory, hwnd, mapped_interrupt):
     create_window = signature(user, "CreateWindowExW", w.HWND, w.DWORD, w.LPCWSTR, w.LPCWSTR,
                               w.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                               w.HWND, w.HMENU, w.HINSTANCE, ctypes.c_void_p)
@@ -275,12 +276,14 @@ def verify(directory, hwnd):
     alternate = checked(create_window(0, "STATIC", "Isolated focus target", 0x90000000,
                                       0, 0, 100, 100, None, None, None, None), "Create focus target")
     try:
-        run_checks(directory, hwnd, alternate)
+        run_checks(directory, hwnd, alternate, mapped_interrupt)
     finally:
         destroy_window(alternate)
 
 
-def run_checks(directory, hwnd, alternate):
+def run_checks(directory, hwnd, alternate, mapped_interrupt):
+    # A copy_or_interrupt mapping on Ctrl+C reports the same key as unbound Ctrl+C.
+    ctrl_c = "Mapped Ctrl+C" if mapped_interrupt else "Ctrl+C"
     offset = 0
     failures = []
 
@@ -331,7 +334,9 @@ def run_checks(directory, hwnd, alternate):
     check_input("Legacy plain text and native repeat count", "aaa", lambda: repeat(ord("A")))
     with hold_modifier(hwnd, VK_CONTROL, VK_LCONTROL):
         check_input("Legacy Ctrl+I", "\t", lambda: tap(hwnd, ord("I")))
-        check_input("Legacy Ctrl+C", "\x03", lambda: tap(hwnd, ord("C")))
+        check_input(f"Legacy {ctrl_c}", "\x03", lambda: tap(hwnd, ord("C")))
+    if mapped_interrupt:
+        check_input("Legacy F6 mapped to interrupt", "\x03", lambda: tap(hwnd, VK_F6))
     check_input("Legacy Tab", "\t", lambda: tap(hwnd, VK_TAB))
     query(1, 3)
     with hold_modifier(hwnd, 0x5B, 0x5B):  # VK_LWIN is kitty Super.
@@ -342,10 +347,16 @@ def run_checks(directory, hwnd, alternate):
     with hold_modifier(hwnd, VK_CONTROL, VK_LCONTROL):
         check_input("Ctrl+I press and release", CSI + "105;5u" + CSI + "105;5:3u",
                     lambda: tap(hwnd, ord("I")))
-        check_input("Ctrl+C press and release", CSI + "99;5u" + CSI + "99;5:3u",
+        check_input(f"{ctrl_c} press and release", CSI + "99;5u" + CSI + "99;5:3u",
                     lambda: tap(hwnd, ord("C")))
+        check_input(f"{ctrl_c} press, two repeats and release",
+                    CSI + "99;5u" + (CSI + "99;5:2u") * 2 + CSI + "99;5:3u", lambda: repeat(ord("C")))
         check_input("Ctrl+Space press, two repeats and release",
                     CSI + "32;5u" + (CSI + "32;5:2u") * 2 + CSI + "32;5:3u", lambda: repeat(VK_SPACE))
+    if mapped_interrupt:
+        # The release keeps the key identity reported by the press, with the actual modifiers.
+        check_input("F6 mapped to interrupt reports Ctrl+C", CSI + "99;5u" + CSI + "99;1:3u",
+                    lambda: tap(hwnd, VK_F6))
     check_input("Tab with disambiguation", "\t", lambda: tap(hwnd, VK_TAB))
     escape = CSI + "27u"
     check_input("Escape press, two repeats and release",
@@ -363,6 +374,11 @@ def run_checks(directory, hwnd, alternate):
                     CSI + "57441;2u" + CSI + "97:65;2;65u" + CSI + "97:65;2:3u",
                     lambda: tap(hwnd, ord("A")))
     check_input("Shift release", CSI + "57441;1:3u", lambda: None)
+    with hold_modifier(hwnd, VK_CONTROL, VK_LCONTROL):
+        # A control character is never reported as associated text.
+        check_input(f"Ctrl and {ctrl_c} with all keys reported",
+                    CSI + "57442;5u" + CSI + "99;5u" + CSI + "99;5:3u", lambda: tap(hwnd, ord("C")))
+    check_input("Ctrl release", CSI + "57442;1:3u", lambda: None)
     check_input("Posted IME character messages with all keys reported",
                 "".join(CSI + f"0;;{ord(char)}u" for char in ime_text), committed_text)
     query(3, 31)
@@ -382,6 +398,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/windows-x64/daily/laztty.exe"))
     parser.add_argument("--named", action="store_true", help="exercise a named session through its GUI")
+    parser.add_argument("--mapped-interrupt", action="store_true",
+                        help="map Ctrl+C and F6 to copy_or_interrupt")
     parser.add_argument("--console-child", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.console_child:
@@ -401,13 +419,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix="laztty-keyboard-") as temp, private_desktop() as desktop:
         directory = Path(temp)
         config = directory / "keyboard.lua"
+        interrupt = """keymap.set('<C-c>', act.copy_or_interrupt())
+keymap.set('<F6>', act.copy_or_interrupt())
+""" if args.mapped_interrupt else ""
         config.write_text("""local laztty = require 'laztty'
 local act, keymap = laztty.action, laztty.keymap
 keymap.set('<A-F4>', act.toggle_maximize_window())
 keymap.set('<Super-y>', act.send_string('bound-super'))
 keymap.set('v', act.send_string('bound-plain'))
-return {}
-""", encoding="utf-8")
+""" + interrupt + "return {}\n", encoding="utf-8")
         command = [str(binary), *session, "--config-file", str(config), "--", sys._base_executable,
                    str(Path(__file__).resolve()), "--console-child", temp]
         name, handle = desktop
@@ -426,7 +446,7 @@ return {}
                 finally:
                     kernel.CloseHandle(process)
                 with attached_keyboard(thread):
-                    verify(directory, hwnd)
+                    verify(directory, hwnd, args.mapped_interrupt)
                     maximized = signature(user, "IsZoomed", w.BOOL, w.HWND)
                     is_window = signature(user, "IsWindow", w.BOOL, w.HWND)
                     before = maximized(hwnd)

@@ -11,7 +11,7 @@ use crate::{
     config::Direction,
     session_frame::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, WireFrame},
     session_wire::{
-        ClipboardWrite, Command, Control, ControlReply, Launch, PaneFrame, Reply, ScrollAck,
+        ClipboardWrite, Command, Control, ControlReply, Input, Launch, PaneFrame, Reply, ScrollAck,
         Snapshot, TabSummary, USER_VAR_QUEUE_CAPACITY, UserVarEvent, WheelScroll,
     },
 };
@@ -337,7 +337,19 @@ impl Live {
                 self.apply_geometry(self.views[&id].preferred)?;
                 self.size_owner = Some(id);
             }
-            Command::Input { pane, input } => {
+            Command::Input {
+                pane,
+                input,
+                follow_selection,
+            } => {
+                // Requests from one window apply in order, so the view's
+                // selection already includes the sender's earlier tab and pane
+                // changes. Pointer input stays at the pane it was aimed at.
+                let pane = if follow_selection && !matches!(input, Input::Mouse { .. }) {
+                    location.pane
+                } else {
+                    pane
+                };
                 if input::handle(
                     &self.mux,
                     &mut self.views,
