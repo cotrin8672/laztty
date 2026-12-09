@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import ctypes as ct
 import msvcrt
 import os
+from pathlib import Path
 import subprocess
 import threading
 import time
@@ -156,6 +157,28 @@ def child_processes(pid):
         return psutil.Process(pid).children(recursive=True)
     except psutil.NoSuchProcess:
         return []
+
+
+def private_webviews(case):
+    # WebView2 can start a browser outside the Laztty process tree. Match its
+    # exclusive test profile so cleanup is limited to this run.
+    processes = set()
+    root = case.resolve()
+    for process in psutil.process_iter(["name"]):
+        if process.info["name"] != "msedgewebview2.exe":
+            continue
+        try:
+            for arg in process.cmdline():
+                if not arg.startswith("--user-data-dir="):
+                    continue
+                profile = Path(arg.removeprefix("--user-data-dir=").strip('"')).resolve()
+                if profile.is_relative_to(root):
+                    processes.add(process)
+                    processes.update(process.children(recursive=True))
+                break
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return processes
 
 
 def reap(children):

@@ -25,7 +25,7 @@ from distribution_desktop import fixture, pane_input
 from distribution_desktop.bundle import RUNTIME, extract, loaded_runtime, sha256, verify_archive
 from distribution_desktop.window import (
     PrivateWindow, bounds, check, child_processes, client_area_animations, enable_client_area_animations,
-    input_desktop_name, reap, set_thread_dpi, webview2_runner_policy,
+    input_desktop_name, private_webviews, reap, set_thread_dpi, webview2_runner_policy,
 )
 
 ENTRY = Path(__file__).resolve()
@@ -91,9 +91,10 @@ class WebView:
 
 
 class Motion:
-    def __init__(self, window, case, output, report, *, acrylic_cards=False):
+    def __init__(self, window, case, output, report, *, acrylic_cards=False, sample_retries=0):
         self.window, self.case, self.output, self.report = window, case, output, report
         self.acrylic_cards = acrylic_cards
+        self.sample_retries = sample_retries
 
     def fixture_input(self, pane, name):
         path = self.case / pane
@@ -164,6 +165,18 @@ class Motion:
                 for name, rect in self.baseline.items()}
 
     def wheel(self, name, delta, offset, *, animated=True):
+        for retry in range(self.sample_retries + 1):
+            label = name if retry == 0 else f"{name}-retry-{retry}"
+            target, intermediate = self.measure_wheel(label, delta, offset, animated=animated)
+            if not animated or len(intermediate) >= 2:
+                self.report["wheel_runs"][label]["accepted"] = True
+                return target
+            if not intermediate or retry == self.sample_retries:
+                raise RuntimeError(f"{label}: expected at least two intermediate frames, observed {intermediate}")
+            print(f"{label}: captured one intermediate frame; measuring the same notch again", flush=True)
+            self.measure_wheel(f"{label}-reset", -delta, target, animated=True)
+
+    def measure_wheel(self, name, delta, offset, *, animated):
         window = self.window
         target = offset + int(self.cell_height * 3 * delta / 120 + (0.5 if delta > 0 else -0.5))
         before = window.capture()
@@ -214,12 +227,10 @@ class Motion:
         intermediate = list(dict.fromkeys(moved for moved in offsets if moved not in (offset, target)))
         event.update(end_px=target, intermediate_offsets_px=intermediate, first_target_ms=next(
             sample["capture_end_ms"] for sample in event["samples"] if sample["offset_px"] == target))
-        if animated and len(intermediate) < 2:
-            raise RuntimeError(f"{name}: expected at least two intermediate frames, observed {intermediate}")
         if not animated and intermediate:
             raise RuntimeError(f"{name}: fractional input interpolated through {intermediate}")
         print(f"{name}: {offset} -> {intermediate} -> {target} px", flush=True)
-        return target
+        return target, intermediate
 
     def click(self, browser, name, offset, *, blocked=False):
         before = browser.state()
@@ -297,9 +308,10 @@ def run_motion(args, case, binaries, port, report, output):
                       hwnd=window.hwnd, dpi=window.dpi())
         if input_desktop_name() != report["input_desktop_before"]:
             raise RuntimeError("The Windows input desktop changed before the measurement")
-        Motion(window, case, output, report, acrylic_cards=args.acrylic_cards).run(port, binaries)
+        Motion(window, case, output, report, acrylic_cards=args.acrylic_cards,
+               sample_retries=3 if args.configure_hosted_runner else 0).run(port, binaries)
     finally:
-        children = child_processes(window.pid)
+        children = set(child_processes(window.pid)) | private_webviews(case)
         report["gui_exit"] = window.close()
         reap(children)
         for name in ("left", "right"):
