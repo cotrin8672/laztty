@@ -603,7 +603,7 @@ fn compose_frames(
     let grid = (grid.0.max(1), grid.1.max(1));
     let blank = blank_cell(output.default_fg, output.default_bg);
     let original_size = (output.cols, output.rows);
-    let original_cells = std::mem::replace(
+    let mut original_cells = std::mem::replace(
         &mut output.cells,
         vec![blank; usize::from(grid.0) * usize::from(grid.1)],
     );
@@ -636,7 +636,7 @@ fn compose_frames(
     blit(
         &mut output,
         &mut occupied,
-        &original_cells,
+        &mut original_cells,
         original_size,
         &original_selection,
         placement.rect,
@@ -664,7 +664,7 @@ fn compose_frames(
         blit(
             &mut output,
             &mut occupied,
-            &frame.cells,
+            &mut frame.cells,
             (frame.cols, frame.rows),
             &frame.selection,
             placement.rect,
@@ -778,7 +778,7 @@ fn place_command_results(
 fn blit(
     output: &mut Frame,
     occupied: &mut [bool],
-    cells: &[Cell],
+    cells: &mut [Cell],
     source: (u16, u16),
     selection: &[std::ops::RangeInclusive<usize>],
     rect: PaneRect,
@@ -799,7 +799,7 @@ fn blit(
         if count == 0 {
             continue;
         }
-        output.cells[target..target + count].clone_from_slice(&cells[start..start + count]);
+        output.cells[target..target + count].swap_with_slice(&mut cells[start..start + count]);
         let last = &mut output.cells[target + count - 1];
         if last.wide {
             // A snapshot racing a pane resize must not draw across the divider.
