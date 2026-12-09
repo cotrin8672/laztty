@@ -13,10 +13,12 @@ use winit::{
     dpi::PhysicalSize,
     event::{StartCause, WindowEvent as WinitEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    platform::windows::WindowAttributesExtWindows,
+    platform::windows::{IconExtWindows, WindowAttributesExtWindows},
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
-    window::{CursorIcon, Theme, Window, WindowId},
+    window::{CursorIcon, Icon, Theme, Window, WindowId},
 };
+
+const APP_ICON_RESOURCE: u16 = 1;
 
 pub fn run(options: Options, client: Option<SessionClient>) -> Result<()> {
     let event_loop = EventLoop::<Wake>::with_user_event()
@@ -81,11 +83,16 @@ pub(crate) fn create_gui_window(
     event_loop: &ActiveEventLoop,
     options: &mut Options,
 ) -> Result<(Renderer, Window)> {
+    let window_icon = Icon::from_resource(APP_ICON_RESOURCE, None).ok();
+    let taskbar_icon =
+        Icon::from_resource(APP_ICON_RESOURCE, Some(PhysicalSize::new(256, 256))).ok();
     let window = event_loop
         .create_window(
             Window::default_attributes()
                 .with_title("laztty")
                 .with_class_name("LazttyWindow")
+                .with_window_icon(window_icon)
+                .with_taskbar_icon(taskbar_icon)
                 .with_visible(false)
                 .with_decorations(!options.resize_only)
                 .with_theme(Some(Theme::Dark))

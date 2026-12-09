@@ -184,6 +184,15 @@ impl Terminal {
         Ok(terminal)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn set_text_sizing(&mut self, enabled: bool) {
+        self.native.set_text_sizing(enabled);
+    }
+
+    fn used_text_sizing(&self) -> bool {
+        self.native.used_text_sizing()
+    }
+
     pub(crate) fn set_kitty_graphics_options(
         &mut self,
         options: crate::KittyGraphicsOptions,

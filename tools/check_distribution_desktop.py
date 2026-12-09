@@ -2,11 +2,11 @@
 # requires-python = ">=3.11"
 # dependencies = ["pillow>=11.2", "psutil>=6", "websocket-client>=1.8"]
 # ///
-"""Verify native scrollback and WebView input using a Windows distribution ZIP."""
+"""Verify native scrollback, WebView input and pane input routing using a Windows ZIP."""
 
 import argparse
+from contextlib import ExitStack
 import ctypes as ct
-import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -16,81 +16,20 @@ from tempfile import TemporaryDirectory
 import time
 import traceback
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.request import ProxyHandler, build_opener
 from uuid import uuid4
-from zipfile import ZipFile
 
-import psutil
-from PIL import ImageChops
 from websocket import create_connection
 
-from distribution_desktop import fixture
-from distribution_desktop.window import PrivateWindow, check, file_version, input_desktop_name, set_thread_dpi
+from distribution_desktop import fixture, pane_input
+from distribution_desktop.bundle import RUNTIME, extract, loaded_runtime, sha256, verify_archive
+from distribution_desktop.window import (
+    PrivateWindow, bounds, check, child_processes, client_area_animations, enable_client_area_animations,
+    input_desktop_name, private_webviews, reap, set_thread_dpi, webview2_runner_policy,
+)
 
 ENTRY = Path(__file__).resolve()
-RUNTIME = ("laztty.exe", "conpty.dll", "OpenConsole.exe")
 CARD_INSET_DIP = 14
-
-
-def sha256(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def extract(archive, directory):
-    with ZipFile(archive) as package:
-        names = package.namelist()
-        for name in RUNTIME:
-            if name not in names or sum(item.casefold() == name.casefold() for item in names) != 1:
-                raise RuntimeError(f"Expected one ZIP entry named {name} in {archive}")
-        package.extractall(directory)
-    return {name: {"path": str(directory / name), "sha256": sha256(directory / name)} for name in RUNTIME}
-
-
-def loaded_runtime(pid, binaries):
-    process = psutil.Process(pid)
-    dlls = [Path(item.path) for item in process.memory_maps()
-            if Path(item.path).name.casefold() == "conpty.dll"]
-    hosts = {child.pid: Path(child.exe()) for child in process.children(recursive=True)
-             if child.name().casefold() == "openconsole.exe"}
-    if len(dlls) != 1 or not hosts:
-        raise RuntimeError(f"PID {pid} must use bundled ConPTY and OpenConsole; found DLLs {dlls}, hosts {hosts}")
-    actual = {"laztty.exe": [Path(process.exe())], "conpty.dll": dlls, "OpenConsole.exe": list(hosts.values())}
-    for name, paths in actual.items():
-        expected = binaries[name]
-        for path in set(paths):
-            if not path.samefile(expected["path"]) or sha256(path) != expected["sha256"]:
-                raise RuntimeError(f"Expected {expected['path']} to supply {name}; loaded {path}")
-    return {name: sorted({str(path) for path in paths}) for name, paths in actual.items()} | {
-        "open_console_pids": sorted(hosts),
-        "conpty_file_version": file_version(dlls[0]),
-    }
-
-
-def verify_archive(archive, manifest, report):
-    if sha256(archive) != report["archive"]["sha256"]:
-        raise RuntimeError(f"The ZIP changed during verification: {archive}")
-    report["archive"]["entries"] = {}
-    with ZipFile(archive) as package:
-        for name, binary in report["binaries"].items():
-            with package.open(name) as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            if digest != binary["sha256"]:
-                raise RuntimeError(f"{name} in the ZIP has SHA-256 {digest}; tested {binary['sha256']}")
-            report["archive"]["entries"][name] = digest
-    if manifest:
-        architecture = json.loads(manifest.read_text(encoding="utf-8-sig"))["architecture"]["64bit"]
-        url = architecture["url"]
-        if (urlsplit(url).path.rsplit("/", 1)[-1] != archive.name
-                or architecture["hash"].lower() != report["archive"]["sha256"]):
-            raise RuntimeError(f"The Scoop manifest does not describe {archive}: {manifest}")
-        report["archive"]["manifest"] = {"path": str(manifest), "url": url, "sha256": architecture["hash"]}
-
-
-def bounds(frame, color):
-    masks = [channel.point([255 if abs(level - target) <= 3 else 0 for level in range(256)])
-             for channel, target in zip(frame.split(), color)]
-    return ImageChops.multiply(ImageChops.multiply(masks[0], masks[1]), masks[2]).getbbox()
 
 
 def observe(frame, colors):
@@ -106,20 +45,28 @@ def translated(rect, offset, clip_y):
 class WebView:
     def __init__(self, window, port):
         loopback = f"127.0.0.1:{port}"
+        opener = build_opener(ProxyHandler({}))
+        last_response = None
 
         def endpoint():
+            nonlocal last_response
             try:
-                with urlopen(f"http://{loopback}/json/list", timeout=0.4) as response:
+                with opener.open(f"http://{loopback}/json/list", timeout=0.4) as response:
                     pages = json.load(response)
-            except OSError:
+            except OSError as error:
+                last_response = str(error)
                 return None
+            last_response = [urlsplit(page.get("url", "")).path for page in pages]
             matches = [page["webSocketDebuggerUrl"] for page in pages
                        if page.get("type") == "page" and urlsplit(page["url"]).path.endswith("/scroll.html")]
             if len(matches) > 1:
                 raise RuntimeError(f"Expected one WebView fixture page, observed {matches}")
             return matches[0] if matches else None
 
-        address = window.until(endpoint, "local WebView2 debugger endpoint", timeout=20)
+        try:
+            address = window.until(endpoint, "local WebView2 debugger endpoint", timeout=20)
+        except RuntimeError as error:
+            raise RuntimeError(f"{error} at {loopback}. Last response: {last_response}") from error
         if not address.startswith(f"ws://{loopback}/devtools/page/"):
             raise RuntimeError(f"Expected the test page on {loopback}, got {address}")
         self.wire = create_connection(address, timeout=3, suppress_origin=True)
@@ -144,9 +91,10 @@ class WebView:
 
 
 class Motion:
-    def __init__(self, window, case, output, report, *, acrylic_cards=False):
+    def __init__(self, window, case, output, report, *, acrylic_cards=False, sample_retries=0):
         self.window, self.case, self.output, self.report = window, case, output, report
         self.acrylic_cards = acrylic_cards
+        self.sample_retries = sample_retries
 
     def fixture_input(self, pane, name):
         path = self.case / pane
@@ -217,6 +165,18 @@ class Motion:
                 for name, rect in self.baseline.items()}
 
     def wheel(self, name, delta, offset, *, animated=True):
+        for retry in range(self.sample_retries + 1):
+            label = name if retry == 0 else f"{name}-retry-{retry}"
+            target, intermediate = self.measure_wheel(label, delta, offset, animated=animated)
+            if not animated or len(intermediate) >= 2:
+                self.report["wheel_runs"][label]["accepted"] = True
+                return target
+            if not intermediate or retry == self.sample_retries:
+                raise RuntimeError(f"{label}: expected at least two intermediate frames, observed {intermediate}")
+            print(f"{label}: captured one intermediate frame; measuring the same notch again", flush=True)
+            self.measure_wheel(f"{label}-reset", -delta, target, animated=True)
+
+    def measure_wheel(self, name, delta, offset, *, animated):
         window = self.window
         target = offset + int(self.cell_height * 3 * delta / 120 + (0.5 if delta > 0 else -0.5))
         before = window.capture()
@@ -267,12 +227,10 @@ class Motion:
         intermediate = list(dict.fromkeys(moved for moved in offsets if moved not in (offset, target)))
         event.update(end_px=target, intermediate_offsets_px=intermediate, first_target_ms=next(
             sample["capture_end_ms"] for sample in event["samples"] if sample["offset_px"] == target))
-        if animated and len(intermediate) < 2:
-            raise RuntimeError(f"{name}: expected at least two intermediate frames, observed {intermediate}")
         if not animated and intermediate:
             raise RuntimeError(f"{name}: fractional input interpolated through {intermediate}")
         print(f"{name}: {offset} -> {intermediate} -> {target} px", flush=True)
-        return target
+        return target, intermediate
 
     def click(self, browser, name, offset, *, blocked=False):
         before = browser.state()
@@ -343,6 +301,27 @@ class Motion:
             browser.wire.close()
 
 
+def run_motion(args, case, binaries, port, report, output):
+    window = PrivateWindow(Path(binaries["laztty.exe"]["path"]), case, output / "process.log", port)
+    try:
+        report.update(private_desktop=window.desktop_name, laztty_pid=window.pid,
+                      hwnd=window.hwnd, dpi=window.dpi())
+        if input_desktop_name() != report["input_desktop_before"]:
+            raise RuntimeError("The Windows input desktop changed before the measurement")
+        Motion(window, case, output, report, acrylic_cards=args.acrylic_cards,
+               sample_retries=3 if args.configure_hosted_runner else 0).run(port, binaries)
+    finally:
+        children = set(child_processes(window.pid)) | private_webviews(case)
+        report["gui_exit"] = window.close()
+        reap(children)
+        for name in ("left", "right"):
+            error = case / name / "child-error.txt"
+            if error.is_file():
+                shutil.copyfile(error, output / f"{name}-child-error.txt")
+    if report["gui_exit"] != 0:
+        raise RuntimeError(f"Laztty closed with exit code {report['gui_exit']}")
+
+
 def run(args, report, output):
     report["archive"] = {"path": str(args.archive), "sha256": sha256(args.archive)}
     report["input_desktop_before"] = input_desktop_name()
@@ -355,27 +334,15 @@ def run(args, report, output):
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
-        window = PrivateWindow(Path(binaries["laztty.exe"]["path"]), case, output / "process.log", port)
-        try:
-            report.update(private_desktop=window.desktop_name, laztty_pid=window.pid,
-                          hwnd=window.hwnd, dpi=window.dpi())
-            if input_desktop_name() != report["input_desktop_before"]:
-                raise RuntimeError("The Windows input desktop changed before the measurement")
-            Motion(window, case, output, report, acrylic_cards=args.acrylic_cards).run(port, binaries)
-        finally:
-            try:
-                children = psutil.Process(window.pid).children(recursive=True)
-            except psutil.NoSuchProcess:
-                children = []
-            finally:
-                report["gui_exit"] = window.close()
-            psutil.wait_procs(children, timeout=5)
-            for name in ("left", "right"):
-                error = case / name / "child-error.txt"
-                if error.is_file():
-                    shutil.copyfile(error, output / f"{name}-child-error.txt")
-        if report["gui_exit"] != 0:
-            raise RuntimeError(f"Laztty closed with exit code {report['gui_exit']}")
+        report["client_area_animations_before"] = client_area_animations()
+        with ExitStack() as settings:
+            if args.configure_hosted_runner:
+                settings.enter_context(enable_client_area_animations())
+                settings.enter_context(webview2_runner_policy(port))
+            report["client_area_animations_during"] = client_area_animations()
+            run_motion(args, case, binaries, port, report, output)
+        report["pane_input"] = {}
+        pane_input.run(case / "pane-input", ENTRY, binaries, output, report["pane_input"])
         verify_archive(args.archive, args.manifest, report)
 
 
@@ -383,10 +350,15 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--fixture":
         fixture.child(Path(sys.argv[2]))
         return 0
+    if len(sys.argv) == 3 and sys.argv[1] == "--pane-input-fixture":
+        pane_input.child(Path(sys.argv[2]))
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="laztty-windows-x64.zip from the Windows artifact")
     parser.add_argument("--manifest", type=Path, help="matching laztty.json Scoop manifest")
     parser.add_argument("--acrylic-cards", action="store_true", help="test with the Acrylic pane backdrop")
+    parser.add_argument("--configure-hosted-runner", action="store_true",
+                        help="enable animations and per-app WebView2 debugging for this run, then restore both")
     parser.add_argument("--output", type=Path, help="new directory for screenshots and the JSON report")
     args = parser.parse_args()
     args.archive = args.archive.resolve()

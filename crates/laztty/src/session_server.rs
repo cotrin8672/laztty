@@ -1,4 +1,5 @@
 mod clipboard;
+mod dnd;
 mod input;
 mod launch;
 mod output_wake;
@@ -118,6 +119,12 @@ impl Server {
                 build: self.build.clone(),
                 instance: self.instance.clone(),
                 server_pid: std::process::id(),
+                // Guests cannot exchange files with the owner's desktop.
+                features: if access == Access::Guest {
+                    Vec::new()
+                } else {
+                    vec![wire::FEATURE_KITTY_DND.into()]
+                },
             },
         )?;
         let mut attachment = None;
@@ -158,7 +165,9 @@ impl Server {
                 bail!("session handshake already completed")
             }
             Request::StartWindow => bail!("attach to a session before starting a window"),
-            Request::WindowFocus { .. } => bail!("start a session window before sending focus"),
+            Request::WindowFocus { .. } | Request::ClipboardReply { .. } => {
+                bail!("start a session window before sending focus or clipboard replies")
+            }
             Request::List => {
                 let names = self
                     .sessions
@@ -329,6 +338,8 @@ fn guest_can_request(request: &Request) -> bool {
         | Request::WatchUserVars { .. }
         | Request::StartWindow
         | Request::WindowFocus { .. }
+        // Clipboard text from the window is input the window could also paste.
+        | Request::ClipboardReply { .. }
         | Request::Poll { .. }
         | Request::Scroll { .. } => true,
         Request::Command {

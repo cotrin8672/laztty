@@ -143,6 +143,14 @@ impl NativeTerminal {
         let _ = self.inner.set_default_cursor_blink(Some(blinking));
     }
 
+    pub fn set_text_sizing(&mut self, enabled: bool) {
+        self.inner.set_text_sizing(enabled);
+    }
+
+    pub fn used_text_sizing(&self) -> bool {
+        self.inner.used_text_sizing()
+    }
+
     pub fn set_apc_limit(&mut self, bytes: usize) -> bool {
         if self.inner.set_unknown_max_bytes(bytes).is_err() {
             return false;

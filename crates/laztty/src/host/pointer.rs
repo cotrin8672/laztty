@@ -20,6 +20,18 @@ pub(super) enum PointerInput {
     Wheel(i32),
 }
 
+/// A button reported to the application, with the pane that received the
+/// press and the last position reported to it.
+#[derive(Clone, Copy)]
+pub(super) struct AppButton {
+    pane: PaneId,
+    button: MouseButton,
+    col: u16,
+    row: u16,
+    mods: Modifiers,
+    pixels: MousePixels,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct SplitDrag {
     pane: PaneId,
@@ -157,6 +169,23 @@ impl Host {
         self.dragging = false;
         self.set_drag_scroll(0);
         self.app_button = None;
+        self.cancel_dnd_gesture();
+    }
+
+    /// Before another pane becomes active, end an application drag in the
+    /// pane that received its press. The next active pane receives no release.
+    pub(super) fn release_app_button(&mut self) {
+        if let Some(held) = self.app_button.take()
+            && let Some(session) = self.session.session(held.pane)
+        {
+            let _ = session.mouse_at(
+                MouseEvent::Release(held.button),
+                held.col,
+                held.row,
+                held.mods,
+                held.pixels,
+            );
+        }
     }
 
     pub(super) fn pane_at_pointer(&self, point: POINT) -> Option<(PanePlacement, (u16, i32))> {
@@ -594,6 +623,17 @@ impl Host {
                 ticks,
             );
         }
+        // A pane offering drags hears of the gesture alongside ordinary mouse input.
+        match input {
+            PointerInput::Button(ElementState::Pressed, MouseButton::Left) => {
+                self.dnd_gesture(Some(true), pt)?
+            }
+            PointerInput::Button(ElementState::Released, MouseButton::Left) => {
+                self.dnd_gesture(Some(false), pt)?
+            }
+            PointerInput::Move => self.dnd_gesture(None, pt)?,
+            _ => (),
+        }
         let mods = self.modifiers;
         let modes = self.session.modes();
         let report = !mods.shift && !self.dragging && modes.mouse_reporting;
@@ -606,7 +646,14 @@ impl Host {
                 && !mods.shift
                 && !mods.ctrl => {}
             PointerInput::Button(ElementState::Pressed, button) if report => {
-                self.app_button = Some(button);
+                self.app_button = Some(AppButton {
+                    pane: self.session.active_id(),
+                    button,
+                    col,
+                    row: mouse_row,
+                    mods,
+                    pixels: mouse_pixels,
+                });
                 self.session.mouse_at(
                     MouseEvent::Press(button),
                     col,
@@ -616,7 +663,7 @@ impl Host {
                 )?;
             }
             PointerInput::Button(ElementState::Released, button)
-                if self.app_button == Some(button) =>
+                if self.app_button.is_some_and(|held| held.button == button) =>
             {
                 self.session.mouse_at(
                     MouseEvent::Release(button),
@@ -627,13 +674,18 @@ impl Host {
                 )?;
                 self.app_button = None;
             }
-            PointerInput::Move if report => self.session.mouse_at(
-                MouseEvent::Move(self.app_button),
-                col,
-                mouse_row,
-                mods,
-                mouse_pixels,
-            )?,
+            PointerInput::Move if report => {
+                if let Some(held) = &mut self.app_button {
+                    (held.col, held.row, held.pixels) = (col, mouse_row, mouse_pixels);
+                }
+                self.session.mouse_at(
+                    MouseEvent::Move(self.app_button.map(|held| held.button)),
+                    col,
+                    mouse_row,
+                    mods,
+                    mouse_pixels,
+                )?
+            }
             PointerInput::Button(ElementState::Pressed, MouseButton::Left)
                 if mods.ctrl && mods.alt && !mods.shift && !modes.mouse_reporting =>
             {

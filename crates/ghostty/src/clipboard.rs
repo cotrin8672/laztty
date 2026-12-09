@@ -1,5 +1,3 @@
-pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
-
 /// A representation captured by an explicit paste action.
 pub struct ClipboardData {
     pub mime: &'static str,

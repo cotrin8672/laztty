@@ -126,7 +126,7 @@ impl Screen {
             .collect();
         for attachment in attachments {
             let frame = self.with_attachment_viewport(attachment, |screen| {
-                screen.ghostty.frame_with_overscan(screen, true)
+                screen.ghostty.frame_with_overscan(screen, true, true)
             });
             if let Some(frame) = frame {
                 self.ghostty

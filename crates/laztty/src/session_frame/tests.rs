@@ -88,6 +88,7 @@ fn frame() -> Frame {
             shape: CursorShape::Beam,
             blinking: true,
         }),
+        extra_cursors: Vec::new(),
         input_position: Some((2, 1)),
         title: "Title 日".into(),
         user_vars: Default::default(),
@@ -114,6 +115,7 @@ fn frame() -> Frame {
             cols: 2,
             rows: 2,
         }],
+        sized_text: Vec::new(),
         images: vec![
             image.clone(),
             ImagePlacement {
@@ -142,6 +144,27 @@ fn decode(value: Value) -> Result<Frame> {
 #[test]
 fn transfers_the_full_presented_frame_with_shared_pixels() {
     let mut original = frame();
+    original.extra_cursors = vec![ExtraCursor {
+        col: 1,
+        row: 0,
+        shape: CursorShape::Underline,
+        blinking: true,
+        fg: Rgb {
+            r: 10,
+            g: 20,
+            b: 30,
+        },
+        bg: Rgb {
+            r: 40,
+            g: 50,
+            b: 60,
+        },
+        border: Rgb {
+            r: 70,
+            g: 80,
+            b: 90,
+        },
+    }];
     original.progress = Some(TerminalProgress {
         state: ProgressState::Paused,
         percent: Some(37),
@@ -201,10 +224,40 @@ fn blank_grid_uses_a_single_cell_and_run() {
     let wire: Value = serde_json::from_slice(&encoded).unwrap();
     assert_eq!(wire["cells"]["dictionary"].as_array().unwrap().len(), 1);
     assert_eq!(wire["cells"]["runs"].as_array().unwrap().len(), 1);
-    assert!(wire.get("progress").is_none() && wire.get("command_results").is_none());
+    assert!(
+        wire.get("progress").is_none()
+            && wire.get("command_results").is_none()
+            && wire.get("extra_cursors").is_none()
+    );
     let decoded = decode(wire).unwrap();
     assert_eq!(decoded.cells, frame.cells);
-    assert!(decoded.progress.is_none() && decoded.command_results.is_empty());
+    assert!(
+        decoded.progress.is_none()
+            && decoded.command_results.is_empty()
+            && decoded.extra_cursors.is_empty()
+    );
+}
+
+#[test]
+fn rejects_invalid_extra_cursors() {
+    for (col, row) in [(3, 0), (0, 2)] {
+        let mut value = wire_value();
+        value["extra_cursors"] = json!([{
+            "col": col,
+            "row": row,
+            "shape": "Block",
+            "blinking": false,
+            "fg": {"r": 0, "g": 0, "b": 0},
+            "bg": {"r": 255, "g": 255, "b": 255},
+            "border": {"r": 255, "g": 255, "b": 255}
+        }]);
+        assert!(
+            decode(value)
+                .unwrap_err()
+                .to_string()
+                .contains("extra cursor")
+        );
+    }
 }
 
 #[test]
@@ -348,4 +401,35 @@ fn deserialization_enforces_sequence_and_string_limits() {
     assert!(serde_json::from_str::<BoundedVec<u16, 2>>("[1,2,3]").is_err());
     assert!(serde_json::from_str::<BoundedText<3>>("\"日\"").is_ok());
     assert!(serde_json::from_str::<BoundedText<3>>("\"日本\"").is_err());
+}
+
+#[test]
+fn sized_text_transfers_visible_parts_and_validates_clip_bounds() {
+    use laztty_core::{SizedText, SizedTextClip};
+    let mut original = frame();
+    original.sized_text.push(SizedText {
+        origin: [-1, -1],
+        size: [2, 2],
+        fraction: [2, 3],
+        align: [2, 1],
+        text: "AB".into(),
+        clips: vec![SizedTextClip {
+            offset: [1, 1],
+            size: [1, 1],
+        }],
+    });
+    let wire = encode(&original);
+    let mut json = serde_json::to_value(&wire).unwrap();
+    assert_eq!(
+        decode(json.clone()).unwrap().sized_text,
+        original.sized_text
+    );
+
+    json["sized_text"][0]["clips"][0]["offset"] = json!([0, 1]);
+    assert!(
+        decode(json)
+            .unwrap_err()
+            .to_string()
+            .contains("clip outside frame")
+    );
 }

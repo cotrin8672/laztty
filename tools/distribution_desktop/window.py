@@ -1,15 +1,19 @@
 """Launch, drive and capture the owned window on a separate Windows desktop."""
 
+from contextlib import contextmanager
 import ctypes as ct
 import msvcrt
 import os
+from pathlib import Path
 import subprocess
 import threading
 import time
 from ctypes import wintypes as wt
 from uuid import uuid4
+import winreg
 
-from PIL import Image
+from PIL import Image, ImageChops
+import psutil
 
 
 def api(dll, name, result, *params):
@@ -75,6 +79,7 @@ enum_desktop = api(user32, "EnumDesktopWindows", wt.BOOL, wt.HANDLE, WindowEnum,
 owner = api(user32, "GetWindowThreadProcessId", wt.DWORD, wt.HWND, ct.POINTER(wt.DWORD))
 window_class = api(user32, "GetClassNameW", ct.c_int, wt.HWND, wt.LPWSTR, ct.c_int)
 set_thread_dpi = api(user32, "SetThreadDpiAwarenessContext", wt.HANDLE, wt.HANDLE)
+system_parameters = api(user32, "SystemParametersInfoW", wt.BOOL, wt.UINT, wt.UINT, ct.c_void_p, wt.UINT)
 window_dpi = api(user32, "GetDpiForWindow", wt.UINT, wt.HWND)
 client_to_screen = api(user32, "ClientToScreen", wt.BOOL, wt.HWND, ct.POINTER(wt.POINT))
 client_rect = api(user32, "GetClientRect", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT))
@@ -101,6 +106,8 @@ WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
 WM_MOUSEWHEEL = 0x020A
+SPI_GETCLIENTAREAANIMATION = 0x1042
+SPI_SETCLIENTAREAANIMATION = 0x1043
 
 
 def object_name(handle):
@@ -139,8 +146,102 @@ def pack_point(x, y):
     return (x & 0xFFFF) | ((y & 0xFFFF) << 16)
 
 
+def bounds(frame, color):
+    masks = [channel.point([255 if abs(level - target) <= 3 else 0 for level in range(256)])
+             for channel, target in zip(frame.split(), color)]
+    return ImageChops.multiply(ImageChops.multiply(masks[0], masks[1]), masks[2]).getbbox()
+
+
+def child_processes(pid):
+    try:
+        return psutil.Process(pid).children(recursive=True)
+    except psutil.NoSuchProcess:
+        return []
+
+
+def private_webviews(case):
+    # WebView2 can start a browser outside the Laztty process tree. Match its
+    # exclusive test profile so cleanup is limited to this run.
+    processes = set()
+    root = case.resolve()
+    for process in psutil.process_iter(["name"]):
+        if process.info["name"] != "msedgewebview2.exe":
+            continue
+        try:
+            for arg in process.cmdline():
+                if not arg.startswith("--user-data-dir="):
+                    continue
+                profile = Path(arg.removeprefix("--user-data-dir=").strip('"')).resolve()
+                if profile.is_relative_to(root):
+                    processes.add(process)
+                    processes.update(process.children(recursive=True))
+                break
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return processes
+
+
+def reap(children):
+    _, pending = psutil.wait_procs(children, timeout=5)
+    for process in pending:
+        try:
+            process.kill()
+        except psutil.NoSuchProcess:
+            pass
+    _, pending = psutil.wait_procs(pending, timeout=3)
+    if pending:
+        raise RuntimeError(f"Test window descendants did not exit: {[process.pid for process in pending]}")
+
+
+def client_area_animations():
+    enabled = wt.BOOL()
+    check(system_parameters(SPI_GETCLIENTAREAANIMATION, 0, ct.byref(enabled), 0))
+    return bool(enabled.value)
+
+
+@contextmanager
+def enable_client_area_animations():
+    previous = client_area_animations()
+    if not previous:
+        # Set the session value without writing the user profile or broadcasting a change.
+        check(system_parameters(SPI_SETCLIENTAREAANIMATION, 0, ct.c_void_p(1), 0))
+    try:
+        if not client_area_animations():
+            raise RuntimeError("Could not enable Windows client area animations for the test")
+        yield
+    finally:
+        if not previous:
+            check(system_parameters(SPI_SETCLIENTAREAANIMATION, 0, None, 0))
+
+
+def debug_arguments(port):
+    return f"--remote-debugging-port={port} --remote-debugging-address=127.0.0.1"
+
+
+@contextmanager
+def webview2_runner_policy(port):
+    # Elevated WebView2 ignores browser arguments supplied by the environment.
+    path = r"Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+    name = "laztty.exe"
+    access = winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, path, access=access) as key:
+        try:
+            previous = winreg.QueryValueEx(key, name)
+        except FileNotFoundError:
+            previous = None
+        winreg.SetValueEx(key, name, 0, winreg.REG_SZ, debug_arguments(port))
+        try:
+            yield
+        finally:
+            if previous is None:
+                winreg.DeleteValue(key, name)
+            else:
+                value, value_type = previous
+                winreg.SetValueEx(key, name, 0, value_type, value)
+
+
 class PrivateWindow:
-    def __init__(self, binary, case, log_path, port):
+    def __init__(self, binary, case, log_path, port, *, arguments=()):
         self.process = ProcessInfo()
         self.hwnd = None
         self.desktop_name = f"laztty_verification_{uuid4().hex}"
@@ -152,12 +253,12 @@ class PrivateWindow:
             inherited_ipc = {"ORZMA_SOCK", "ORZMA_TOKEN", "LAZTTY_SURFACE_PIPE", "LAZTTY_SURFACE_TOKEN"}
             env = {key: value for key, value in os.environ.items()
                    if key.upper() not in inherited_ipc and not key.upper().startswith("WEBVIEW2_")}
-            env.update(LOCALAPPDATA=str(case), WEBVIEW2_USER_DATA_FOLDER=str(case / "profile"),
-                       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=
-                       f"--remote-debugging-port={port} --remote-debugging-address=127.0.0.1")
+            env.update(LOCALAPPDATA=str(case), WEBVIEW2_USER_DATA_FOLDER=str(case / "profile"))
+            if port is not None:
+                env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = debug_arguments(port)
             entries = (f"{key}={env[key]}" for key in sorted(env, key=str.upper))
             environment = ct.create_unicode_buffer("\0".join(entries) + "\0\0")
-            launch = [str(binary), "--config-file", str(case / "laztty.lua")]
+            launch = [str(binary), *arguments, "--config-file", str(case / "laztty.lua")]
             command = ct.create_unicode_buffer(subprocess.list2cmdline(launch))
             with log_path.open("wb") as log, open(os.devnull, "rb") as null:
                 startup.stdin = msvcrt.get_osfhandle(null.fileno())

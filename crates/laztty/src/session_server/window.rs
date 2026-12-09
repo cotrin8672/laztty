@@ -1,7 +1,7 @@
 use super::{Attachment, GUEST_REQUEST_DENIED, Server, guest_can_request};
 use crate::{
     session_pipe::{Access, Pipe},
-    session_wire::{self as wire, Reply, Request, WindowReply},
+    session_wire::{self as wire, ClipboardParts, Reply, Request, WindowReply},
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -36,10 +36,12 @@ impl Server {
                     let view = session.poll(id, after, None).unwrap_or_else(error_reply);
                     let Feedback { copied, notice } = std::mem::take(&mut *updates.lock().unwrap());
                     let reply = WindowReply {
+                        dnd: session.take_dnd(id),
                         view,
                         clipboard: session.take_clipboard(id),
                         copied,
                         notice,
+                        clipboard_read: session.offer_clipboard_read(id),
                     };
                     let result = if large_views {
                         wire::write_view(&mut writer, &reply)
@@ -69,6 +71,7 @@ impl Server {
         // Requests arrive in input order while frame capture, encoding and
         // transport writes run on a separate worker. The window asks for one
         // view at a time, carrying command feedback with the next view.
+        let mut clipboard_reply = ClipboardParts::default();
         loop {
             let request = wire::read(pipe)?;
             if access == Access::Guest && !guest_can_request(&request) {
@@ -86,10 +89,32 @@ impl Server {
                     .session
                     .scroll(attachment.id, layout, scroll)
                     .map(|()| Reply::Ok),
-                Request::WindowFocus { focused, epoch } => attachment
+                Request::WindowFocus {
+                    focused,
+                    epoch,
+                    clipboard_transfer,
+                } => attachment
                     .session
-                    .focus_window(attachment.id, focused, epoch)
+                    .focus_window(attachment.id, focused, epoch, clipboard_transfer)
                     .map(|()| Reply::Ok),
+                Request::ClipboardReply { id, text, part } => {
+                    let text = match text {
+                        Some(text) => match clipboard_reply.accept(part, text) {
+                            Some(text) => Some(text),
+                            None if clipboard_reply.waiting() => continue,
+                            // An out-of-order part discards the text and denies.
+                            None => None,
+                        },
+                        None => {
+                            clipboard_reply.clear();
+                            None
+                        }
+                    };
+                    attachment
+                        .session
+                        .answer_clipboard_read(attachment.id, id, text);
+                    continue;
+                }
                 Request::Command { layout, command } => {
                     self.command(attachment, layout, None, command)
                 }

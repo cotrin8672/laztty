@@ -1,14 +1,17 @@
 #![forbid(unsafe_code)]
 
 use super::Terminal;
-use crate::{Cell, Cursor, Frame, PrecedingRow, Screen, Underline};
-use laztty_ghostty::{CellWidth, Overscan, RenderCell, RenderColors, RenderRow, RenderSnapshot};
+use crate::{Cell, Cursor, Frame, PrecedingRow, Screen, SizedText, SizedTextClip, Underline};
+use laztty_ghostty::{
+    CellWidth, GridSpace, Overscan, RenderCell, RenderColors, RenderRow, RenderSnapshot,
+};
 use std::ops::RangeInclusive;
 
 struct Viewport {
     cells: Vec<Cell>,
     selection: Vec<RangeInclusive<usize>>,
     preceding: Option<PrecedingRow>,
+    sized_rows: Vec<i32>,
 }
 
 fn viewport_cells(
@@ -17,20 +20,26 @@ fn viewport_cells(
     rows: u16,
     colors: &RenderColors,
     preceding: bool,
+    text_sizing_used: bool,
 ) -> Option<Viewport> {
     let mut iterator = snapshot.rows()?;
     let len = usize::from(cols) * usize::from(rows);
     let mut viewport = Vec::with_capacity(len);
     let mut selection = Vec::new();
     let mut text_buffer = String::new();
+    let mut sized_rows = Vec::new();
     let preceding = if preceding {
         let mut result = PrecedingRow {
             cells: Vec::with_capacity(usize::from(cols)),
             selection: Vec::new(),
             cursor: None,
         };
+        let mut row = iterator.next_row()?;
+        if text_sizing_used && row.raw().is_some_and(|row| row.has_sized_text()) {
+            sized_rows.push(-1);
+        }
         append_row(
-            &mut iterator.next_row()?,
+            &mut row,
             &mut result.cells,
             &mut result.selection,
             colors,
@@ -41,6 +50,9 @@ fn viewport_cells(
         None
     };
     while let Some(mut row) = iterator.next_row() {
+        if text_sizing_used && row.raw().is_some_and(|row| row.has_sized_text()) {
+            sized_rows.push((viewport.len() / usize::from(cols)) as i32);
+        }
         append_row(
             &mut row,
             &mut viewport,
@@ -53,6 +65,7 @@ fn viewport_cells(
         cells: viewport,
         selection,
         preceding,
+        sized_rows,
     })
 }
 
@@ -122,7 +135,7 @@ fn display_cell(cell: &RenderCell<'_>, colors: &RenderColors, text_buffer: &mut 
 }
 
 fn cell_text(cell: &RenderCell<'_>, text: &mut String) -> String {
-    if cell.graphemes(text).is_none() || text == " " || text.starts_with('􎻮') {
+    if cell.graphemes(text).is_none() || text == " " || text == "\0" || text.starts_with('􎻮') {
         String::new()
     } else {
         text.clone()
@@ -130,15 +143,66 @@ fn cell_text(cell: &RenderCell<'_>, text: &mut String) -> String {
 }
 
 impl Terminal {
+    fn collect_sized_text(&self, rows: &[i32], scroll_offset: usize) -> Vec<SizedText> {
+        let mut blocks: Vec<SizedText> = Vec::new();
+        let mut index = std::collections::HashMap::new();
+        let viewport_start = i64::from(self.history_rows()) - scroll_offset as i64;
+        for &y in rows {
+            let Ok(screen_row) = u32::try_from(viewport_start + i64::from(y)) else {
+                continue;
+            };
+            for x in 0..self.cols() {
+                let Some(reference) = self.grid_ref(GridSpace::Screen, x, screen_row) else {
+                    continue;
+                };
+                let Some(cell) = reference.sized_text() else {
+                    continue;
+                };
+                if reference.style().invisible() {
+                    continue;
+                }
+                let [dx, dy] = cell.offset;
+                let origin = [i32::from(x) - i32::from(dx), y - i32::from(dy)];
+                let key = (origin, cell.size, cell.fraction, cell.align, cell.text);
+                let block = *index.entry(key).or_insert_with(|| {
+                    let index = blocks.len();
+                    blocks.push(SizedText {
+                        origin,
+                        size: cell.size,
+                        fraction: cell.fraction,
+                        align: cell.align,
+                        text: cell.text.to_owned(),
+                        clips: Vec::new(),
+                    });
+                    index
+                });
+                let clips = &mut blocks[block].clips;
+                if let Some(last) = clips.last_mut()
+                    && last.offset[1] == dy
+                    && last.offset[0] + last.size[0] == dx
+                {
+                    last.size[0] += 1;
+                } else {
+                    clips.push(SizedTextClip {
+                        offset: [dx, dy],
+                        size: [1, 1],
+                    });
+                }
+            }
+        }
+        blocks
+    }
+
     #[cfg(test)]
     pub(crate) fn frame(&self, screen: &Screen) -> Option<Frame> {
-        self.frame_with_overscan(screen, false)
+        self.frame_with_overscan(screen, false, false)
     }
 
     pub(crate) fn frame_with_overscan(
         &self,
         screen: &Screen,
         include_preceding: bool,
+        use_held_clear: bool,
     ) -> Option<Frame> {
         if let Some(held) = &self.hold {
             let mut frame = held.frame.clone()?;
@@ -171,28 +235,60 @@ impl Terminal {
                     shape: native_cursor.shape,
                     blinking: native_cursor.blinking,
                 });
-            let mut viewport = viewport_cells(snapshot, cols, rows, &colors, preceding)?;
+            let mut viewport = viewport_cells(
+                snapshot,
+                cols,
+                rows,
+                &colors,
+                preceding,
+                self.used_text_sizing(),
+            )?;
             let (cursor, preceding_cursor) = self.copy_cursor(cursor, preceding);
             if let Some(row) = &mut viewport.preceding {
                 row.cursor = preceding_cursor;
             }
+            let cursor_fg = screen.cursor_foreground.unwrap_or(default_bg);
+            let cursor_border = screen.cursor_border.unwrap_or(cursor_bg);
+            let scroll_offset = self.scroll_offset();
+            let extra_cursors = if self.copy_active() {
+                Vec::new()
+            } else {
+                screen.multiple_cursors.resolve_for_frame(
+                    &crate::multiple_cursors::ResolveContext {
+                        cols,
+                        rows,
+                        scroll_offset,
+                        main_shape: native_cursor.shape,
+                        blinking: native_cursor.blinking,
+                        colors: &colors,
+                        default_fg,
+                        default_bg,
+                        cursor_fg,
+                        cursor_bg,
+                        cursor_border,
+                        cells: &viewport.cells,
+                    },
+                    use_held_clear,
+                )
+            };
             Some(Frame {
                 selection: viewport.selection,
-                cursor_fg: screen.cursor_foreground.unwrap_or(default_bg),
+                cursor_fg,
                 cursor_bg,
-                cursor_border: screen.cursor_border.unwrap_or(cursor_bg),
+                cursor_border,
                 cols,
                 rows,
                 cells: viewport.cells,
                 preceding: viewport.preceding,
                 cursor,
+                extra_cursors,
                 input_position,
                 title: screen.title.clone(),
                 user_vars: screen.user_vars.clone(),
                 directory: screen.directory.display.clone(),
                 progress: screen.displayed_progress(),
                 command_results: self.visible_command_results(preceding),
-                scroll_offset: self.scroll_offset(),
+                scroll_offset,
                 scroll_fraction: if preceding {
                     screen.scroll_fraction
                 } else {
@@ -204,6 +300,7 @@ impl Terminal {
                 inline_anchor: self.inline_anchor_for_frame(),
                 webviews: self.placements_with_overscan(preceding),
                 images: snapshot.images(),
+                sized_text: self.collect_sized_text(&viewport.sized_rows, scroll_offset),
                 next_image_frame: None,
             })
         })

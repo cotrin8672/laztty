@@ -1,4 +1,5 @@
 //! GUI for an attached session. Only the server owns the terminal processes.
+mod dnd;
 mod keyboard;
 mod pointer;
 mod scene;
@@ -10,14 +11,19 @@ use crate::host::{
 };
 use crate::{
     config::{USER_VAR_CALLBACK_BUDGET, USER_VAR_CALLBACKS_PER_WAKE},
+    dnd::DndHub,
     gui::{hwnd, window_dpi as dpi},
-    host::{Wake, WindowEvent as GuiEvent, grid_for_client, keyboard::ShortcutState},
+    host::{
+        Wake, WindowEvent as GuiEvent, dropped_files::FileDrag, grid_for_client,
+        keyboard::ShortcutState,
+    },
     input_state::Blink,
     keyboard::Keyboard,
     options::Options,
     session_client::{SessionClient, WindowConnection, WindowUpdate},
     session_wire::{
-        Command, Input, SESSION_CHANGED_MESSAGE, USER_VAR_QUEUE_CAPACITY, UserVarEvent,
+        ClipboardReadPrompt, Command, Input, SESSION_CHANGED_MESSAGE, USER_VAR_QUEUE_CAPACITY,
+        UserVarEvent,
     },
     status_line::{StatusLine, WindowTitle},
 };
@@ -56,6 +62,9 @@ pub(crate) struct AttachedWindow {
     shortcut: ShortcutState,
     keys: Keyboard,
     pointer: pointer::Pointer,
+    file_drag: FileDrag,
+    dnd: Arc<DndHub>,
+    kitty_dnd_enabled: bool,
     status: StatusLine,
     title: WindowTitle,
     notice: Option<(String, Instant)>,
@@ -68,6 +77,7 @@ pub(crate) struct AttachedWindow {
     retrying_present: bool,
     wheel: wheel::Wheel,
     zoom: i32,
+    clipboard_reads: crate::clipboard::ReadGate<ClipboardReadPrompt>,
 }
 
 impl AttachedWindow {
@@ -88,11 +98,19 @@ impl AttachedWindow {
         let queued = Arc::new(AtomicBool::new(false));
         let notify_pending = queued.clone();
         let notify_proxy = proxy.clone();
-        let client = client.start(move || {
-            if !notify_pending.swap(true, Ordering::AcqRel) {
-                let _ = notify_proxy.send_event(Wake::Output);
-            }
-        })?;
+        let dnd_proxy = proxy.clone();
+        let dnd = DndHub::new(move || {
+            let _ = dnd_proxy.send_event(Wake::KittyDnd);
+        });
+        let kitty_dnd_enabled = client.supports_kitty_dnd();
+        let client = client.start_with_dnd(
+            move || {
+                if !notify_pending.swap(true, Ordering::AcqRel) {
+                    let _ = notify_proxy.send_event(Wake::Output);
+                }
+            },
+            Some(dnd.clone()),
+        )?;
         let focused = window.has_focus();
         if focused {
             client.focus(true)?;
@@ -119,6 +137,9 @@ impl AttachedWindow {
             scene: None,
             keys: Keyboard::default(),
             pointer: pointer::Pointer::default(),
+            file_drag: FileDrag::default(),
+            dnd,
+            kitty_dnd_enabled,
             status,
             title: WindowTitle::default(),
             notice: None,
@@ -131,6 +152,7 @@ impl AttachedWindow {
             retrying_present: false,
             wheel: wheel::Wheel::default(),
             zoom: 0,
+            clipboard_reads: Default::default(),
         };
         if let Some(message) = watch_notice {
             state.show_notice(format!("Session update notifications: {message}"));
@@ -175,9 +197,18 @@ impl AttachedWindow {
                 self.queued.store(false, Ordering::Release);
                 let ended = self.update_from_server()?;
                 if !ended {
+                    self.decide_clipboard_reads()?;
                     self.poll_user_vars();
                 }
                 ended
+            }
+            GuiEvent::FilesDropped(point, paths) => {
+                self.legacy_file_drop(point, paths)?;
+                false
+            }
+            GuiEvent::Wake(Wake::KittyDnd) => {
+                self.handle_dnd_events();
+                false
             }
             GuiEvent::Winit(WindowEvent::CloseRequested | WindowEvent::Destroyed) => true,
             GuiEvent::Winit(event) => {
@@ -187,6 +218,35 @@ impl AttachedWindow {
             _ => false,
         };
         Ok((ended, self.check_timers(Instant::now())))
+    }
+
+    /// Apply the clipboard read policy to queries from the server, after the
+    /// snapshot that came with them selected the active pane.
+    fn decide_clipboard_reads(&mut self) -> Result<()> {
+        let answered = self.clipboard_reads.poll();
+        let immediate = self.client.take_clipboard_read().and_then(|prompt| {
+            let eligible = self.window.has_focus() && self.active_pane() == Some(prompt.pane);
+            let queued = self.queued.clone();
+            let proxy = self.output_proxy.clone();
+            self.clipboard_reads
+                .offer(self.options.clipboard_read, eligible, prompt, || {
+                    crate::clipboard::ask_read(move || {
+                        if !queued.swap(true, Ordering::AcqRel) {
+                            let _ = proxy.send_event(Wake::Output);
+                        }
+                    })
+                })
+        });
+        for (prompt, allowed) in answered.into_iter().chain(immediate) {
+            // The dialog may have taken the focus; the pane must still be shown.
+            let text = if allowed && self.active_pane() == Some(prompt.pane) {
+                crate::clipboard::get(hwnd(&self.window)?)
+            } else {
+                None
+            };
+            self.client.answer_clipboard_read(prompt.id, text);
+        }
+        Ok(())
     }
 
     fn update_from_server(&mut self) -> Result<bool> {
@@ -238,6 +298,7 @@ impl AttachedWindow {
         self.renderer.show_status_line(footer);
         self.scene = Some(next);
         if former != self.active_pane() {
+            self.pointer_focus_changed();
             self.keys.preedit = None;
             self.shortcut.leader_deadline = None;
             self.blink.stop();
@@ -373,13 +434,20 @@ impl AttachedWindow {
         self.scene.as_ref().map(|scene| scene.active)
     }
 
+    /// Sends input for the selected pane. After this window changes the tab or
+    /// pane, the server resolves the target until a scene shows the change.
     fn input(&mut self, input: Input) {
         if let Some(pane) = self.active_pane() {
-            self.input_at(pane, input);
+            let follow_selection = self.client.selection_pending();
+            self.input_to(pane, follow_selection, input);
         }
     }
 
     fn input_at(&mut self, pane: u64, input: Input) {
+        self.input_to(pane, false, input);
+    }
+
+    fn input_to(&mut self, pane: u64, follow_selection: bool, input: Input) {
         if matches!(
             input,
             Input::Text(_)
@@ -393,7 +461,11 @@ impl AttachedWindow {
         {
             self.cancel_wheel();
         }
-        self.send(Command::Input { pane, input });
+        self.send(Command::Input {
+            pane,
+            input,
+            follow_selection,
+        });
     }
 
     fn send(&mut self, command: Command) -> bool {

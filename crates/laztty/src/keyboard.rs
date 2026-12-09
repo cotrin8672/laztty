@@ -390,6 +390,28 @@ impl Keyboard {
         key: PhysicalKeyEvent<'_>,
         report_release: bool,
     ) {
+        self.hold(press, pane, key, report_release, false);
+    }
+
+    /// Hold a key whose shortcut sends the interrupt chord, so its repeats
+    /// keep that meaning instead of resolving the shortcut again.
+    pub fn remember_interrupt(
+        &mut self,
+        press: &KeyPress,
+        pane: PaneId,
+        key: PhysicalKeyEvent<'_>,
+    ) {
+        self.hold(press, pane, key, true, true);
+    }
+
+    fn hold(
+        &mut self,
+        press: &KeyPress,
+        pane: PaneId,
+        key: PhysicalKeyEvent<'_>,
+        report_release: bool,
+        interrupt: bool,
+    ) {
         if !press.repeat() {
             self.held.insert(
                 press.identity(),
@@ -399,6 +421,7 @@ impl Keyboard {
                     unshifted: key.unshifted,
                     text: key.text.filter(|_| report_release).map(str::to_owned),
                     report_release,
+                    interrupt,
                 },
             );
         }
@@ -537,6 +560,15 @@ impl KeyPress {
         )
     }
 
+    /// Whether an interrupt shortcut on this key must report the Ctrl+C chord
+    /// instead of the key itself.
+    pub fn remaps_interrupt(&self) -> bool {
+        self.vk != u16::from(b'C')
+            || !self.mods.ctrl
+            || self.mods.alt
+            || self.shortcut_modifiers().super_key
+    }
+
     pub fn physical(&self, remapped_interrupt: bool) -> PhysicalKeyEvent<'_> {
         let action = if self.repeat() {
             KeyAction::Repeat
@@ -589,9 +621,14 @@ pub(crate) struct HeldKey {
     unshifted: Option<char>,
     text: Option<String>,
     report_release: bool,
+    interrupt: bool,
 }
 
 impl HeldKey {
+    pub fn interrupt(&self) -> bool {
+        self.interrupt
+    }
+
     pub fn retarget(&self, event: &mut PhysicalKeyEvent<'_>) -> PaneId {
         event.key = self.key;
         event.unshifted = self.unshifted;
@@ -736,6 +773,47 @@ mod tests {
             assert_eq!(key.physical(false).key, PhysicalKey::F4);
             assert!(matches!(key.legacy_key(false), Some(Key::Function(4))));
         }
+    }
+
+    #[test]
+    fn a_remapped_interrupt_reports_ctrl_c_and_keeps_its_meaning_while_held() {
+        let mut keyboard = Keyboard::default();
+        keyboard.push_native(
+            NativeInput {
+                message: WM_SYSKEYDOWN,
+                wp: WPARAM::from(VK_F4),
+                lp: (1 << 29) | 0x003e0001,
+                physical_mods: KeyModifiers {
+                    caps_lock: true,
+                    ..Default::default()
+                },
+            },
+            Modifiers::default(),
+            false,
+        );
+        let Some(KeyboardEvent::SystemF4(key)) = keyboard.next(false) else {
+            panic!("system F4 press");
+        };
+        assert!(key.remaps_interrupt());
+        let physical = key.physical(true);
+        assert_eq!(physical.key, PhysicalKey::C);
+        assert_eq!(physical.action, KeyAction::Press);
+        assert_eq!(
+            physical.modifiers,
+            KeyModifiers {
+                ctrl: true,
+                caps_lock: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(physical.text, None);
+
+        keyboard.remember_interrupt(&key, 7, physical);
+        let held = keyboard.held(&key).expect("held interrupt");
+        assert!(held.interrupt());
+        assert_eq!(held.pane, 7);
+        keyboard.remember(&key, 8, key.physical(false), true);
+        assert!(!keyboard.held(&key).expect("held key").interrupt());
     }
 
     #[test]

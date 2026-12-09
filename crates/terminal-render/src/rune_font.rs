@@ -1,3 +1,4 @@
+use laztty_core::Cell;
 use rune::{
     Family, Runtime, TextStyle,
     text::{LineHeightMode, RichLayoutOptions, TextSystem, ascii_metrics, ink, lend},
@@ -10,10 +11,40 @@ use windows::{
 use std::cell::RefCell;
 
 mod bounds;
-mod emoji;
+mod color_fonts;
 use bounds::RasterBounds;
+pub(crate) use color_fonts::is_night_blue;
 
 const MONO_FALLBACKS: &str = "Cascadia Mono, Consolas, Courier New, ui-monospace";
+
+pub(crate) fn private_icon(text: &str) -> bool {
+    if is_night_blue(text) {
+        return false;
+    }
+    let mut chars = text.chars();
+    matches!(
+        chars.next(),
+        Some(
+            '\u{e000}'..='\u{e09f}'
+            | '\u{e0d8}'..='\u{f8ff}'
+            | '\u{f0000}'..='\u{ffffd}'
+            | '\u{100000}'..='\u{10fffd}',
+        )
+    ) && chars.next().is_none()
+}
+
+pub(crate) fn night_blue_spans_next(cell: &Cell, next: Option<&Cell>) -> bool {
+    is_night_blue(&cell.text)
+        && next.is_some_and(|next| {
+            matches!(next.text.as_str(), "" | " ")
+                && !next.wide
+                && !next.wide_spacer
+                && next.bg == cell.bg
+                && next.default_background == cell.default_background
+                && next.underline.is_none()
+                && !next.strikeout
+        })
+}
 
 pub(crate) struct RuneFont {
     dpi: u32,
@@ -21,6 +52,7 @@ pub(crate) struct RuneFont {
     mono: String,
     symbols: String,
     regular: TextStyle,
+    cap_center_y: f32,
     fixed_pitch: [bool; 4],
     bounds: RefCell<RasterBounds>,
     synthetic_bold: bool,
@@ -62,7 +94,7 @@ impl RuneFont {
                 |family| format!("{family}, {MONO_FALLBACKS}"),
             );
         let symbols = with_nerd_families(&mono);
-        emoji::register();
+        color_fonts::register();
         let mut text = TextSystem::new(&[], (&symbols, &mono));
         // Measure the face Rune actually resolves, at scale 1 because the
         // terminal already supplies its geometry in physical pixels.
@@ -120,14 +152,21 @@ impl RuneFont {
                     .is_some_and(|(_, advance, fixed)| fixed && (width - advance).abs() < 0.001)
             })
         });
+        let mut bounds = RasterBounds::new(text);
+        let cap_center_y = bounds
+            .measure("H", regular, 0.)
+            .map_or(height * 0.5, |([_, top, _, bottom], _)| {
+                (top + bottom) * 0.5
+            });
         Ok(Self {
             dpi,
             cell: (width as u32, height as u32),
             mono,
             symbols,
             regular,
+            cap_center_y,
             fixed_pitch,
-            bounds: RefCell::new(RasterBounds::new(text)),
+            bounds: RefCell::new(bounds),
             synthetic_bold,
         })
     }
@@ -160,8 +199,26 @@ impl RuneFont {
         styled(self.regular, bold && !self.synthetic_bold, italic)
     }
 
-    pub(crate) fn cell_style(&self, text: &str, bold: bool, italic: bool) -> TextStyle {
-        emoji::flag_style(text, self.style(bold, italic))
+    pub(crate) fn cell_style(
+        &self,
+        text: &str,
+        bold: bool,
+        italic: bool,
+        columns: u16,
+    ) -> TextStyle {
+        if is_night_blue(text) {
+            let mut style = self
+                .regular
+                .family(Family::Named(color_fonts::NIGHT_BLUE_FAMILY));
+            if columns > 1 {
+                style.size *= 1.2;
+            }
+            let available = (self.cell.0 as f32 * f32::from(columns)).min(self.cell.1 as f32);
+            style.size = style.size.min(available / color_fonts::NIGHT_BLUE_ADVANCE);
+            style
+        } else {
+            color_fonts::flag_style(text, self.style(bold, italic))
+        }
     }
 
     pub(crate) fn ligature_style(&self, bold: bool, italic: bool) -> TextStyle {
@@ -187,6 +244,22 @@ impl RuneFont {
         mut style: TextStyle,
         bold: bool,
     ) -> Option<CellFit> {
+        if is_night_blue(text) {
+            let width = self.cell.0 as f32 * f32::from(columns);
+            let advance = style.size * color_fonts::NIGHT_BLUE_ADVANCE;
+            let y = self.bounds.borrow_mut().measure(text, style, 0.).map_or(
+                0.,
+                |([_, top, _, bottom], _)| {
+                    let offset = (self.cap_center_y - (top + bottom) * 0.5).round();
+                    offset.clamp(-top, (self.cell.1 as f32 - bottom).max(-top))
+                },
+            );
+            return Some(CellFit {
+                style,
+                offset: [(width - advance).max(0.) / 2., y],
+                raster: CellRaster::Glyph { stroke: 0. },
+            });
+        }
         let mut stroke = if bold && self.synthetic_bold {
             style.size / 48.0
         } else {
@@ -228,7 +301,7 @@ impl RuneFont {
         }
         let natural_overflow = overflows(natural);
         // Oversized single-column ornaments retain the earlier outline fit.
-        // Wide glyphs and private-use icons already occupy two columns.
+        // Wide glyphs and font-dependent icons can already use two columns.
         let fit_outline =
             natural_overflow && columns == 1 && !text.is_ascii() && text.chars().count() == 1;
         let (left, right) = if fit_outline {

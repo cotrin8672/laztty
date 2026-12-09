@@ -4,7 +4,7 @@
 
 Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++ によるデスクトップ開発」と Windows SDK、Git、Zig 0.17.1 を用意する。`zig.exe` のあるディレクトリを `PATH` に追加し、ビルドするシェルで `zig version` が `0.17.1` を返すことを確認する。Windows x64 用の公式 ZIP の SHA-256 は `b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e`。[Zig 公式ダウンロード](https://ziglang.org/download/)
 
-端末処理は固定リビジョン `89a9fb1ff115026ec3c0c52953f9fe8ba520b96c` の `libghostty-rs` を使う。`libghostty-vt-sys` は `pkg-config` で libghostty-vt 1.0.2（`573c4a21e02311ae87844af26b6a7a179f82858e`）の静的ライブラリを見つけるか、そのソースを Zig でビルドする。初回にソースからビルドする場合はネットワーク接続が必要になる。[固定版のビルドスクリプト](https://github.com/Uzaaft/libghostty-rs/blob/89a9fb1ff115026ec3c0c52953f9fe8ba520b96c/crates/libghostty-vt-sys/build.rs)
+端末処理は固定リビジョン `89a9fb1ff115026ec3c0c52953f9fe8ba520b96c` の `libghostty-rs` を使う。安全な Rust ラッパーを同梱し、配布ビルドと CI が適用する OSC 66 のネイティブ差分に型付きの API を追加している。`libghostty-vt-sys` は同じ上流リビジョンを使い、`pkg-config` で libghostty-vt 1.0.2（`573c4a21e02311ae87844af26b6a7a179f82858e`）の静的ライブラリを見つけるか、そのソースを Zig でビルドする。初回にソースからビルドする場合はネットワーク接続が必要になる。[固定版のビルドスクリプト](https://github.com/Uzaaft/libghostty-rs/blob/89a9fb1ff115026ec3c0c52953f9fe8ba520b96c/crates/libghostty-vt-sys/build.rs)
 
 ## 日常利用向けの実行ファイル
 

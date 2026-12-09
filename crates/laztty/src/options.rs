@@ -126,6 +126,7 @@ pub struct Options {
     pub synthetic_bold: bool,
     pub resize_only: bool,
     pub keys: KeyMap,
+    pub clipboard_read: config::ClipboardReadPolicy,
     pub report_unmodified_auxiliary_buttons: bool,
     pub palette: Palette,
     pub config_path: Option<PathBuf>,
@@ -287,6 +288,7 @@ impl Options {
             )),
             keys: KeyMap::new_with_tables(cfg.keys, cfg.leader, cfg.key_tables)
                 .with_context(location)?,
+            clipboard_read: cfg.clipboard_read,
             report_unmodified_auxiliary_buttons: cfg
                 .report_unmodified_auxiliary_buttons
                 .unwrap_or(true),
