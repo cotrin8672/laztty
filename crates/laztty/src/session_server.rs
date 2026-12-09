@@ -28,6 +28,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) const NAMED_PANE_ENV: [&str; 4] = [
+    "LAZTTY_EXE",
+    "LAZTTY_SESSION",
+    "LAZTTY_SESSION_ID",
+    "LAZTTY_PANE_ID",
+];
+
 const GUEST_REQUEST_DENIED: &str = "this request requires the session server's Windows logon";
 
 enum Slot {

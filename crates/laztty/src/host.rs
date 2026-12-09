@@ -1,4 +1,5 @@
 use crate::gui::{create_gui_window, hwnd, window_dpi};
+use crate::session_server::NAMED_PANE_ENV;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::ptr::{from_ref, null, null_mut};
@@ -46,7 +47,7 @@ use keyboard::ShortcutState;
 use laztty_core::{ClipboardBackend, Modifiers, TerminalEvent, TerminalHooks, TerminalSession};
 use laztty_render::Renderer;
 use laztty_session::{EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PaneProgram, SshHost};
-use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
+use laztty_surface::PANE_IPC_ENV;
 use socket_webview::SocketWebViews;
 use user_vars::{UserVarEvent, UserVarNotifications};
 use webview::{PaneWebView, WebViewTarget};
@@ -74,13 +75,6 @@ const DRAG_INTERVAL: Duration = Duration::from_millis(50);
 const SEARCH_DELAY: Duration = Duration::from_millis(100);
 const CONFIRM_CLOSE: u32 = WM_APP + 7;
 const NON_RUDE_WINDOW: *const u16 = windows_sys::w!("NonRudeHWND");
-const PANE_IPC_ENV: [&str; 4] = [PIPE_ENV, TOKEN_ENV, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV];
-const NAMED_PANE_ENV: [&str; 4] = [
-    "LAZTTY_EXE",
-    "LAZTTY_SESSION",
-    "LAZTTY_SESSION_ID",
-    "LAZTTY_PANE_ID",
-];
 
 #[derive(Clone, Copy)]
 pub(crate) enum Wake {

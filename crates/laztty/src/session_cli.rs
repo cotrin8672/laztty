@@ -7,7 +7,7 @@ use crate::{
     session_wire::{Launch, LaunchStyle, Reply, Request},
 };
 use anyhow::{Context, Result, bail, ensure};
-use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
+use laztty_surface::PANE_IPC_ENV;
 use std::{collections::BTreeSet, iter::Peekable};
 use windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE;
 
@@ -189,7 +189,7 @@ fn launch(options: &Options) -> Result<Launch> {
             .into_string()
             .map_err(|_| anyhow::anyhow!("non-Unicode environment key"))?;
         if key.starts_with('=')
-            || [PIPE_ENV, TOKEN_ENV, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV]
+            || PANE_IPC_ENV
                 .iter()
                 .any(|private| key.eq_ignore_ascii_case(private))
         {

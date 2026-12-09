@@ -27,6 +27,7 @@ pub const PIPE_ENV: &str = "LAZTTY_SURFACE_PIPE";
 pub const TOKEN_ENV: &str = "LAZTTY_SURFACE_TOKEN";
 pub const ORZMA_SOCK_ENV: &str = "ORZMA_SOCK";
 pub const ORZMA_TOKEN_ENV: &str = "ORZMA_TOKEN";
+pub const PANE_IPC_ENV: [&str; 4] = [PIPE_ENV, TOKEN_ENV, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV];
 pub const PIPE_PREFIX: &str = r"\\.\pipe\laztty-surface-";
 pub const MAX_EVENT: usize = 64 * 1024;
 pub const MAX_OPEN_LINE: usize = 256 * 1024;
