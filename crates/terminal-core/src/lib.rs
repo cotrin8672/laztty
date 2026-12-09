@@ -28,6 +28,7 @@ mod worker;
 pub use clipboard::{ClipboardBackend, ClipboardData, ClipboardError, ClipboardFormat};
 pub use copy_mode::{CopyCommand, CopyMotion};
 pub use search::{HistorySearch, MatchType};
+pub use worker::ClipboardReadRequest;
 
 pub use frame::*;
 pub use inline_anchors::InlineAnchor;
@@ -89,6 +90,7 @@ struct Screen {
     kitty_drop: kitty_drop::KittyDrop,
     multiple_cursors: multiple_cursors::MultipleCursors,
     clipboard_write: Option<String>,
+    clipboard_reads: clipboard::LegacyReads,
     program_status: program_status::ProgramStatuses,
     progress: Option<TerminalProgress>,
 }
@@ -110,6 +112,7 @@ impl Screen {
             kitty_drop: Default::default(),
             multiple_cursors: Default::default(),
             clipboard_write: None,
+            clipboard_reads: Default::default(),
             program_status: Default::default(),
             progress: None,
         })
@@ -224,6 +227,9 @@ pub enum TerminalEvent {
     Output,
     /// UTF-8 text from OSC 52. Empty text clears the system clipboard.
     ClipboardWrite(String),
+    /// An OSC 52 query of the standard clipboard. Dropping the request
+    /// releases it without a reply; a later query supersedes it.
+    ClipboardRead(ClipboardReadRequest),
     /// An accepted OSC 1337 SetUserVar, including assignments of the same value.
     UserVarSet {
         name: String,
@@ -930,6 +936,56 @@ mod tests {
         });
         output.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(session.snapshot().cells[1].text, "B");
+    }
+
+    #[test]
+    fn clipboard_query_is_answered_released_or_superseded_through_its_request() {
+        const TIMEOUT: Duration = Duration::from_secs(2);
+        let (events, requests) = mpsc::channel();
+        let (write, reads) = crossbeam_channel::bounded(2);
+        let (replies, received) = mpsc::channel();
+        let session = TerminalSession::test_session(
+            || Screen::new(Size::new(8, 2).unwrap()).unwrap(),
+            move |event| {
+                if let TerminalEvent::ClipboardRead(request) = event {
+                    let _ = events.send(request);
+                }
+            },
+            reads,
+            replies,
+        );
+        // The PTY read boundary falls between ESC and backslash.
+        write.send(b"\x1b]52;c;?\x1b".to_vec()).unwrap();
+        write.send(b"\\".to_vec()).unwrap();
+        let request = requests.recv_timeout(TIMEOUT).unwrap();
+        request.answer("hi".into());
+        assert_eq!(
+            received.recv_timeout(TIMEOUT).unwrap(),
+            b"\x1b]52;c;aGk=\x1b\\"
+        );
+
+        // A denial (drop) and a superseded request release without a reply.
+        write.send(b"\x1b]52;c;?\x07".to_vec()).unwrap();
+        drop(requests.recv_timeout(TIMEOUT).unwrap());
+        write.send(b"\x1b]52;c;?\x07".to_vec()).unwrap();
+        let older = requests.recv_timeout(TIMEOUT).unwrap();
+        write.send(b"\x1b]52;;?\x07".to_vec()).unwrap();
+        let newer = requests.recv_timeout(TIMEOUT).unwrap();
+        older.answer("stale".into());
+        write.send(b"\x1b[5n".to_vec()).unwrap();
+        assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), b"\x1b[0n");
+        newer.answer("ok".into());
+        assert_eq!(
+            received.recv_timeout(TIMEOUT).unwrap(),
+            b"\x1b]52;c;b2s=\x07"
+        );
+
+        // A closed pane makes the request inert without keeping its worker alive.
+        write.send(b"\x1b]52;c;?\x07".to_vec()).unwrap();
+        let orphan = requests.recv_timeout(TIMEOUT).unwrap();
+        drop(session);
+        orphan.answer("closed".into());
+        assert!(received.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
     #[test]

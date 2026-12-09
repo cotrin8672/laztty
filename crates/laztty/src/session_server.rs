@@ -158,7 +158,9 @@ impl Server {
                 bail!("session handshake already completed")
             }
             Request::StartWindow => bail!("attach to a session before starting a window"),
-            Request::WindowFocus { .. } => bail!("start a session window before sending focus"),
+            Request::WindowFocus { .. } | Request::ClipboardReply { .. } => {
+                bail!("start a session window before sending focus or clipboard replies")
+            }
             Request::List => {
                 let names = self
                     .sessions
@@ -329,6 +331,8 @@ fn guest_can_request(request: &Request) -> bool {
         | Request::WatchUserVars { .. }
         | Request::StartWindow
         | Request::WindowFocus { .. }
+        // Clipboard text from the window is input the window could also paste.
+        | Request::ClipboardReply { .. }
         | Request::Poll { .. }
         | Request::Scroll { .. } => true,
         Request::Command {

@@ -3,12 +3,59 @@ use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender, after, never, select_biased, unbounded};
 use std::{
     ops::RangeInclusive,
-    sync::{Arc, Mutex, atomic::Ordering, mpsc},
+    sync::{Arc, Mutex, Weak, atomic::Ordering, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
 type Command = Box<dyn FnOnce(&mut Owner) + Send>;
+
+/// An owned OSC 52 clipboard query from one pane. Answering never waits for
+/// the terminal worker. Dropping the request releases it without a reply, and
+/// a closed pane or a newer query from the pane makes it inert.
+pub struct ClipboardReadRequest {
+    id: u64,
+    worker: Weak<Sender<Command>>,
+    observer: Option<mpsc::Sender<(u64, Option<String>)>>,
+}
+
+impl ClipboardReadRequest {
+    /// A request without a pane. It reports its answer, or `None` when it is
+    /// released, to `observer`. For host routing tests.
+    #[doc(hidden)]
+    pub fn observed(id: u64, observer: mpsc::Sender<(u64, Option<String>)>) -> Self {
+        Self {
+            id,
+            worker: Weak::new(),
+            observer: Some(observer),
+        }
+    }
+
+    /// Reply with UTF-8 text from the standard clipboard.
+    pub fn answer(mut self, text: String) {
+        self.finish(Some(text));
+    }
+
+    fn finish(&mut self, text: Option<String>) {
+        let id = self.id;
+        if let Some(observer) = self.observer.take() {
+            let _ = observer.send((id, text.clone()));
+        }
+        if let Some(worker) = std::mem::take(&mut self.worker).upgrade() {
+            let _ = worker.send(Box::new(move |owner: &mut Owner| {
+                if let Some(reply) = owner.screen.clipboard_reads.answer(id, text.as_deref()) {
+                    let _ = owner.replies.send(reply);
+                }
+            }));
+        }
+    }
+}
+
+impl Drop for ClipboardReadRequest {
+    fn drop(&mut self) {
+        self.finish(None);
+    }
+}
 
 /// A complete view produced on the same thread as the Ghostty terminal.
 pub(super) struct Display {
@@ -41,7 +88,9 @@ impl Display {
     }
 }
 
-pub(super) struct Worker(Sender<Command>);
+/// The only strong sender. Read requests hold weak senders, so they never keep
+/// a closed pane's worker and Ghostty terminal alive.
+pub(super) struct Worker(Arc<Sender<Command>>);
 
 impl Worker {
     pub fn query<T: Send + 'static>(&self, f: impl FnOnce(&mut Screen) -> T + Send + 'static) -> T {
@@ -113,6 +162,8 @@ pub(super) fn start(
     replies: mpsc::Sender<Vec<u8>>,
 ) -> Result<(Worker, Arc<Shared>)> {
     let (send, commands) = unbounded::<Command>();
+    let send = Arc::new(send);
+    let requests = Arc::downgrade(&send);
     let (ready, initialized) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("laztty-vt".into())
@@ -140,6 +191,7 @@ pub(super) fn start(
                     screen,
                     shared,
                     replies,
+                    requests,
                     next_image,
                     next_repaint: Instant::now(),
                     dirty: false,
@@ -155,6 +207,7 @@ struct Owner {
     screen: Screen,
     shared: Arc<Shared>,
     replies: mpsc::Sender<Vec<u8>>,
+    requests: Weak<Sender<Command>>,
     next_image: Option<Instant>,
     next_repaint: Instant,
     dirty: bool,
@@ -190,6 +243,13 @@ impl Owner {
         }
         if let Some(text) = self.screen.clipboard_write.take() {
             (self.shared.notify)(TerminalEvent::ClipboardWrite(text));
+        }
+        if let Some(id) = self.screen.clipboard_reads.take_new() {
+            (self.shared.notify)(TerminalEvent::ClipboardRead(ClipboardReadRequest {
+                id,
+                worker: self.requests.clone(),
+                observer: None,
+            }));
         }
         for (name, value) in controls.drain_user_var_events() {
             (self.shared.notify)(TerminalEvent::UserVarSet { name, value });
@@ -230,6 +290,7 @@ impl Owner {
                         self.flush_effects(&mut controls);
                     }
                     Err(_) => {
+                        self.screen.clipboard_reads.reset();
                         self.screen.ghostty.release_render_hold();
                         self.screen.multiple_cursors.commit_pending_clear();
                         self.flush_effects(&mut controls);

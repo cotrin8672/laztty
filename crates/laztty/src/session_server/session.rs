@@ -11,8 +11,9 @@ use crate::{
     config::Direction,
     session_frame::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, WireFrame},
     session_wire::{
-        ClipboardWrite, Command, Control, ControlReply, Input, Launch, PaneFrame, Reply, ScrollAck,
-        Snapshot, TabSummary, USER_VAR_QUEUE_CAPACITY, UserVarEvent, WheelScroll,
+        ClipboardReadPrompt, ClipboardWrite, Command, Control, ControlReply, Input, Launch,
+        PaneFrame, Reply, ScrollAck, Snapshot, TabSummary, USER_VAR_QUEUE_CAPACITY, UserVarEvent,
+        WheelScroll,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -132,17 +133,29 @@ impl Session {
         }
     }
 
-    pub fn focus_window(&self, id: u64, focused: bool, epoch: u64) -> Result<()> {
+    pub fn focus_window(&self, id: u64, focused: bool, epoch: u64, transfer: bool) -> Result<()> {
         let guard = self.live.lock().unwrap();
         let live = guard.as_ref().context("session has ended")?;
         let view = live.views.get(&id).context("attachment has ended")?;
         live.clipboard
-            .focus(id, view.location.pane, focused.then_some(epoch));
+            .focus(id, view.location.pane, focused.then_some(epoch), transfer);
         Ok(())
     }
 
     pub fn take_clipboard(&self, id: u64) -> Option<ClipboardWrite> {
         self.live.lock().unwrap().as_ref()?.clipboard.take(id)
+    }
+
+    pub fn offer_clipboard_read(&self, id: u64) -> Option<ClipboardReadPrompt> {
+        self.live.lock().unwrap().as_ref()?.clipboard.offer_read(id)
+    }
+
+    pub fn answer_clipboard_read(&self, id: u64, request: u64, text: Option<String>) {
+        let clipboard = match self.live.lock().unwrap().as_ref() {
+            Some(live) => live.clipboard.clone(),
+            None => return,
+        };
+        clipboard.answer_read(id, request, text);
     }
 
     pub fn scroll(&self, id: u64, layout: u64, scroll: WheelScroll) -> Result<()> {

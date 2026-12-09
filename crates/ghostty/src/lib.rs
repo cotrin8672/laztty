@@ -17,8 +17,7 @@ mod style;
 mod values;
 
 pub use clipboard::{
-    ClipboardBackend, ClipboardCommand, ClipboardData, ClipboardError, ClipboardFormat,
-    MAX_CLIPBOARD_BYTES, password,
+    ClipboardBackend, ClipboardCommand, ClipboardData, ClipboardError, ClipboardFormat, password,
 };
 pub use grid::{GridPoint, GridRef, GridSpace, TextCell};
 pub use input::{

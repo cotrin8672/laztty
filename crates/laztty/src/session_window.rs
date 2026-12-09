@@ -17,7 +17,8 @@ use crate::{
     options::Options,
     session_client::{SessionClient, WindowConnection, WindowUpdate},
     session_wire::{
-        Command, Input, SESSION_CHANGED_MESSAGE, USER_VAR_QUEUE_CAPACITY, UserVarEvent,
+        ClipboardReadPrompt, Command, Input, SESSION_CHANGED_MESSAGE, USER_VAR_QUEUE_CAPACITY,
+        UserVarEvent,
     },
     status_line::{StatusLine, WindowTitle},
 };
@@ -68,6 +69,7 @@ pub(crate) struct AttachedWindow {
     retrying_present: bool,
     wheel: wheel::Wheel,
     zoom: i32,
+    clipboard_reads: crate::clipboard::ReadGate<ClipboardReadPrompt>,
 }
 
 impl AttachedWindow {
@@ -131,6 +133,7 @@ impl AttachedWindow {
             retrying_present: false,
             wheel: wheel::Wheel::default(),
             zoom: 0,
+            clipboard_reads: Default::default(),
         };
         if let Some(message) = watch_notice {
             state.show_notice(format!("Session update notifications: {message}"));
@@ -175,6 +178,7 @@ impl AttachedWindow {
                 self.queued.store(false, Ordering::Release);
                 let ended = self.update_from_server()?;
                 if !ended {
+                    self.decide_clipboard_reads()?;
                     self.poll_user_vars();
                 }
                 ended
@@ -187,6 +191,35 @@ impl AttachedWindow {
             _ => false,
         };
         Ok((ended, self.check_timers(Instant::now())))
+    }
+
+    /// Apply the clipboard read policy to queries from the server, after the
+    /// snapshot that came with them selected the active pane.
+    fn decide_clipboard_reads(&mut self) -> Result<()> {
+        let answered = self.clipboard_reads.poll();
+        let immediate = self.client.take_clipboard_read().and_then(|prompt| {
+            let eligible = self.window.has_focus() && self.active_pane() == Some(prompt.pane);
+            let queued = self.queued.clone();
+            let proxy = self.output_proxy.clone();
+            self.clipboard_reads
+                .offer(self.options.clipboard_read, eligible, prompt, || {
+                    crate::clipboard::ask_read(move || {
+                        if !queued.swap(true, Ordering::AcqRel) {
+                            let _ = proxy.send_event(Wake::Output);
+                        }
+                    })
+                })
+        });
+        for (prompt, allowed) in answered.into_iter().chain(immediate) {
+            // The dialog may have taken the focus; the pane must still be shown.
+            let text = if allowed && self.active_pane() == Some(prompt.pane) {
+                crate::clipboard::get(hwnd(&self.window)?)
+            } else {
+                None
+            };
+            self.client.answer_clipboard_read(prompt.id, text);
+        }
+        Ok(())
     }
 
     fn update_from_server(&mut self) -> Result<bool> {

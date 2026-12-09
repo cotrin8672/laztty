@@ -61,7 +61,8 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
             wire::read(&mut server).unwrap(),
             Request::WindowFocus {
                 focused: true,
-                epoch: 1
+                epoch: 1,
+                clipboard_transfer: true,
             }
         ));
         for expected in ["first", "second"] {
@@ -89,9 +90,11 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
                 clipboard: Some(ClipboardWrite {
                     text: "osc52".into(),
                     epoch: 1,
+                    part: None,
                 }),
                 copied: None,
                 notice: None,
+                clipboard_read: None,
             },
         )
         .unwrap();
@@ -202,6 +205,7 @@ fn coalesced_window_snapshots_keep_bounded_ordered_user_var_events() {
                 clipboard: None,
                 copied: None,
                 notice: None,
+                clipboard_read: None,
             },
         )
         .unwrap();
@@ -215,6 +219,129 @@ fn coalesced_window_snapshots_keep_bounded_ordered_user_var_events() {
     assert_eq!(latest.user_var_events.len(), USER_VAR_QUEUE_CAPACITY);
     for (index, event) in latest.user_var_events.iter().enumerate() {
         assert_eq!(event.value, index.to_string());
+    }
+}
+
+fn attached_window(
+    peer: TcpStream,
+    server: &mut TcpStream,
+) -> (WindowConnection, mpsc::Receiver<()>) {
+    // Supply the v1 replies up front. The test still checks the client's
+    // requests and exercises the same handshake path as an attachment.
+    wire::write(
+        server,
+        &serde_json::json!({"Hello": {
+            "version": wire::VERSION, "build": "test",
+            "instance": "clipboard-client-test", "server_pid": 1
+        }}),
+    )
+    .unwrap();
+    let shutdown = peer.try_clone().unwrap();
+    let mut client = SessionClient::from_stream(
+        peer.try_clone().unwrap(),
+        peer,
+        move || {
+            let _ = shutdown.shutdown(Shutdown::Both);
+        },
+        Some("test"),
+    )
+    .unwrap();
+    assert!(matches!(wire::read(server).unwrap(), Request::Hello { .. }));
+    wire::write(server, &Reply::Ok).unwrap();
+    client.prepare_window().unwrap();
+    assert!(matches!(wire::read(server).unwrap(), Request::StartWindow));
+    let (wake, ready) = mpsc::channel();
+    let window = client
+        .start(move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
+    (window, ready)
+}
+
+#[test]
+fn large_clipboard_writes_and_read_replies_travel_in_ordered_parts() {
+    use crate::session_wire::{ClipboardParts, ClipboardReadPrompt, clipboard_part};
+    let (peer, mut server) = connected_streams();
+    let (window, ready) = attached_window(peer, &mut server);
+    window.focus(true).unwrap();
+    // Answer each poll with one reply, skipping focus updates.
+    let mut reply = |clipboard: Option<ClipboardWrite>, clipboard_read| {
+        loop {
+            match wire::read(&mut server).unwrap() {
+                Request::Poll { .. } => break,
+                Request::WindowFocus {
+                    clipboard_transfer, ..
+                } => assert!(clipboard_transfer),
+                _ => panic!("unexpected request"),
+            }
+        }
+        let message = serde_json::json!({
+            "view": Reply::Unchanged,
+            "clipboard": clipboard,
+            "clipboard_read": clipboard_read,
+        });
+        wire::write(&mut server, &message).unwrap();
+        ready.recv_timeout(TIMEOUT).unwrap();
+    };
+    let text = "日本語".repeat(wire::CLIPBOARD_PART_BYTES / 4);
+    let write = |serial, offset| {
+        let (part, slice) = clipboard_part(serial, &text, offset);
+        Some(ClipboardWrite {
+            epoch: 1,
+            text: slice.to_owned(),
+            part,
+        })
+    };
+    let (_, first) = clipboard_part(1, &text, 0);
+    reply(write(1, 0), None);
+    assert!(window.take_clipboard().is_none(), "only part of the text");
+    // A part of a different text is an error; the incomplete text is dropped.
+    reply(write(2, first.len()), None);
+    reply(write(1, first.len()), None);
+    assert!(window.take_clipboard().is_none());
+    let mut offset = 0;
+    while offset < text.len() {
+        let (_, slice) = clipboard_part(3, &text, offset);
+        reply(write(3, offset), None);
+        offset += slice.len();
+    }
+    assert_eq!(window.take_clipboard().as_deref(), Some(text.as_str()));
+
+    let prompt = ClipboardReadPrompt { id: 9, pane: 7 };
+    reply(None, Some(prompt));
+    assert_eq!(window.take_clipboard_read(), Some(prompt));
+    assert_eq!(window.take_clipboard_read(), None);
+    window.answer_clipboard_read(9, Some(text.clone()));
+    let mut parts = ClipboardParts::default();
+    let received = loop {
+        match wire::read(&mut server).unwrap() {
+            Request::ClipboardReply {
+                id: 9,
+                text: Some(slice),
+                part,
+            } => {
+                assert!(part.is_some() && slice.len() <= wire::CLIPBOARD_PART_BYTES);
+                if let Some(whole) = parts.accept(part, slice) {
+                    break whole;
+                }
+            }
+            Request::Poll { .. } | Request::WindowFocus { .. } => {}
+            _ => panic!("unexpected request"),
+        }
+    };
+    assert_eq!(received, text);
+    window.answer_clipboard_read(10, None);
+    loop {
+        match wire::read(&mut server).unwrap() {
+            Request::ClipboardReply {
+                id: 10,
+                text: None,
+                part: None,
+            } => break,
+            Request::Poll { .. } | Request::WindowFocus { .. } => {}
+            _ => panic!("unexpected request"),
+        }
     }
 }
 
@@ -383,9 +510,11 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
             clipboard: Some(ClipboardWrite {
                 epoch: 1,
                 text: "old focus".into(),
+                part: None,
             }),
             copied: None,
             notice: None,
+            clipboard_read: None,
         },
     )
     .unwrap();
@@ -397,7 +526,8 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
         wire::read(&mut server).unwrap(),
         Request::WindowFocus {
             focused: true,
-            epoch: 3
+            epoch: 3,
+            clipboard_transfer: true,
         }
     ));
     let mut index = 0;
