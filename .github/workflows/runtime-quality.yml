@@ -69,8 +69,7 @@ jobs:
         id: ghostty
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: linux-corpus-${{ inputs.corpus_only && 'replay' || 'full' }}
-          key: ghostty-${{ steps.ghostty.outputs.fingerprint }}
+          shared-key: linux-corpus-${{ inputs.corpus_only && 'replay' || 'full' }}-ghostty-${{ steps.ghostty.outputs.fingerprint }}
           cache-bin: 'false'
           workspaces: |
             .
@@ -143,8 +142,7 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: ${{ env.RUNTIME_NIGHTLY }}
         with:
-          shared-key: linux-asan
-          key: ghostty-${{ steps.ghostty.outputs.fingerprint }}
+          shared-key: linux-asan-ghostty-${{ steps.ghostty.outputs.fingerprint }}
           cache-bin: 'false'
       - name: Test the terminal core and Ghostty wrapper with Rust AddressSanitizer
         # The pinned native libghostty-vt archive keeps its ReleaseFast build flags.
