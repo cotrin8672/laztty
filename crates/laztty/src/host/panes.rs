@@ -144,6 +144,10 @@ impl Host {
             let program = command.first().context("missing shell executable")?.clone();
             (command, PaneProgram::Local(program))
         };
+        let kitty_graphics = self
+            .options
+            .kitty_graphics
+            .for_local_pty(ssh_host.is_none());
         // Starting a shell can block the GUI thread while the old PTY keeps
         // producing output. Retain the source before that wait and reflow.
         let before = direction.filter(|_| self.animations_enabled).map(|_| {
@@ -157,7 +161,7 @@ impl Host {
         let reservation = self.session.reserve_pane();
         let (session, forms) = spawn_terminal(
             &self.options,
-            command,
+            (command, kitty_graphics),
             &cwd,
             cells,
             self.renderer.cell_size(),

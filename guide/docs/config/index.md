@@ -34,6 +34,21 @@ $env.config.shell_integration.osc9_9 = true
 
 PowerShell では `$PROFILE` のプロンプトに作業ディレクトリと終了コードの通知を追加できます。Bash・Zsh・Fish を SSH 先で使う場合は、接続先のシェル設定に追加します。[Nushell の設定項目](https://www.nushell.sh/book/config_reference.html#terminal-integration) · [PowerShell と Unix 系シェルの設定例](https://learn.microsoft.com/en-us/windows/terminal/tutorials/shell-integration#how-to-enable-shell-integration-marks)
 
+## Kitty Graphics
+
+ローカルアプリでファイルや共有メモリによる画像転送を使うには、利用する設定ファイルに次を追加します。
+
+```lua
+config.kitty_graphics = {
+  allow_local_media = true,
+  image_storage_mib = 128,
+}
+```
+
+`allow_local_media` の既定値は `false` です。設定を有効にすると、ペイン内のアプリから PTY ホストのローカルファイルと共有メモリを読み込めます。`--ssh` や SSH 起動アクションで開いたペインには直接転送が適用されます。ローカルシェルの中から `ssh` を起動すると、その出力もローカルペインの設定で処理されます。
+
+`image_storage_mib` は通常画面と代替画面それぞれの画像保存上限です。1〜256 MiB の整数を指定でき、既定値は 64 MiB です。通常ウィンドウでは次に作成するペインから設定が適用されます。名前付きセッションは作成時の設定をホストが保持します。[各転送媒体の仕様](https://github.com/cotrin8672/laztty/blob/dev/docs/kitty-graphics.md)
+
 ## 次に変えるもの
 
 別のファイルを試すには `laztty --config-file .\sample.lua` で起動します。通常ウィンドウでは設定ファイルを保存すると再読み込みされます。編集中のエラーは画面下端に表示され、修正するまで直前の設定で操作を続けられます。起動済みのシェルは維持され、`default_prog` の変更は次に開くタブやペインから適用されます。

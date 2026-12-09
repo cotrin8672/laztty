@@ -35,6 +35,7 @@
 ---@field colors? laztty.Colors
 ---@field default_cursor_style? laztty.CursorStyle
 ---@field cursor_blink_rate? integer # 点滅の間隔 (ms)
+---@field kitty_graphics? {allow_local_media?: boolean, image_storage_mib?: integer} # ローカル転送許可と画面ごとの保存上限 (MiB)
 ---@field keys? laztty.KeyBinding[]
 ---@field leader? {key: string, mods?: string, timeout_milliseconds?: integer}
 ---@field key_tables? table<string, laztty.KeyBinding[]>

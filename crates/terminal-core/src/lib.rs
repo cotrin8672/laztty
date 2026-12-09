@@ -34,6 +34,7 @@ pub use input::{
     MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent,
 };
 pub use kitty_drop::{KittyDropPosition, KittyDropStatus};
+pub use laztty_ghostty::KittyGraphicsOptions;
 pub use selection::SelectionKind;
 #[cfg(feature = "apc-fuzzing")]
 #[doc(hidden)]
@@ -228,6 +229,7 @@ pub enum TerminalEvent {
 pub struct TerminalHooks<F> {
     pub notify: F,
     pub clipboard: Option<Arc<dyn ClipboardBackend>>,
+    pub kitty_graphics: KittyGraphicsOptions,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -274,6 +276,7 @@ impl TerminalSession {
                     }
                 },
                 clipboard: None,
+                kitty_graphics: KittyGraphicsOptions::default(),
             },
         )
     }
@@ -393,6 +396,11 @@ impl TerminalSession {
         let (worker, shared) = worker::start(
             move || {
                 let mut screen = Screen::new(size)?;
+                if hooks.kitty_graphics != KittyGraphicsOptions::default() {
+                    screen
+                        .ghostty
+                        .set_kitty_graphics_options(hooks.kitty_graphics)?;
+                }
                 screen.ghostty.set_cell_size(cell_size.0, cell_size.1);
                 if screen.ghostty.cell_size_changed() {
                     screen.ghostty.resize(size)?;

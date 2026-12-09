@@ -170,7 +170,12 @@ pub(crate) fn run() -> Result<()> {
     let mut input = standard_file(STD_INPUT_HANDLE)?;
     let mut output = standard_file(STD_OUTPUT_HANDLE)?;
     let request = wire::read(&mut input)?;
-    let Request::Hello { version, .. } = request else {
+    let Request::Hello {
+        version,
+        large_views,
+        ..
+    } = request
+    else {
         return wire::write(
             &mut output,
             &Reply::Error("session handshake required".into()),
@@ -195,6 +200,7 @@ pub(crate) fn run() -> Result<()> {
         &Request::BridgeHello {
             version,
             build: build.clone(),
+            large_views,
         },
     )?;
     let reply = wire::read::<Reply>(&mut pipe)?;

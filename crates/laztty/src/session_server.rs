@@ -91,11 +91,17 @@ impl Server {
     }
 
     fn serve(&self, pipe: &mut Pipe, scope: Scope, access: Access, peer_pid: u32) -> Result<()> {
-        let (version, build, access) = match wire::read(pipe)? {
-            Request::Hello { version, build } => (version, build, access),
-            Request::BridgeHello { version, build } if scope == Scope::SshShare => {
-                (version, build, Access::Guest)
-            }
+        let (version, build, access, large_views) = match wire::read(pipe)? {
+            Request::Hello {
+                version,
+                build,
+                large_views,
+            } => (version, build, access, large_views),
+            Request::BridgeHello {
+                version,
+                build,
+                large_views,
+            } if scope == Scope::SshShare => (version, build, Access::Guest, large_views),
             _ => {
                 wire::write(pipe, &Reply::Error("session handshake required".into()))?;
                 return Ok(());
@@ -121,7 +127,7 @@ impl Server {
                 && let Some(attachment) = &attachment
             {
                 wire::write(pipe, &Reply::Ok)?;
-                return self.serve_window(pipe, attachment, access);
+                return self.serve_window(pipe, attachment, access, large_views);
             }
             let reply = if access == Access::Guest && !guest_can_request(&request) {
                 Reply::Error(GUEST_REQUEST_DENIED.into())
@@ -129,7 +135,15 @@ impl Server {
                 self.request(&mut attachment, request, peer_pid)
                     .unwrap_or_else(|error| Reply::Error(format!("{error:#}")))
             };
-            wire::write(pipe, &reply)?;
+            if matches!(reply, Reply::Snapshot(_)) {
+                if large_views {
+                    wire::write_view(pipe, &reply)?;
+                } else {
+                    wire::write_legacy_view(pipe, reply, |reply| reply)?;
+                }
+            } else {
+                wire::write(pipe, &reply)?;
+            }
         }
     }
 

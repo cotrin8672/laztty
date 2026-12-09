@@ -16,7 +16,7 @@ pub struct PaneImage {
 }
 
 // Bound source storage as well as the number of tiny textures and placements.
-const TEXTURE_BYTES: usize = 256 << 20;
+const TEXTURE_BYTES: usize = laztty_core::MAX_FRAME_IMAGE_BYTES;
 const TEXTURE_COUNT: usize = 512;
 const PLACEMENT_COUNT: usize = 16_384;
 

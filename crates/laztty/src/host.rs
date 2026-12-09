@@ -422,7 +422,12 @@ impl Host {
         });
         let (session, forms) = spawn_terminal(
             &options,
-            options.command.clone(),
+            (
+                options.command.clone(),
+                options
+                    .kitty_graphics
+                    .for_local_pty(options.ssh_host.is_none()),
+            ),
             &options.cwd,
             (cols, rows),
             renderer.cell_size(),
@@ -572,13 +577,14 @@ fn inherited_named_pane_env() -> &'static [&'static str] {
 
 fn spawn_terminal(
     options: &Options,
-    command: Vec<String>,
+    launch: (Vec<String>, laztty_core::KittyGraphicsOptions),
     cwd: &std::path::Path,
     cells: (u16, u16),
     cell_size: (u32, u32),
     pane_id: PaneId,
     notifications: Arc<TerminalNotifications>,
 ) -> Result<(TerminalSession, Option<PaneForms>)> {
+    let (command, kitty_graphics) = launch;
     let forms = PaneForms::start(notifications.proxy.clone())
         .map_err(|error| eprintln!("laztty: form IPC unavailable: {error:#}"))
         .ok();
@@ -608,6 +614,7 @@ fn spawn_terminal(
         TerminalHooks {
             notify: move |event| notifications.notify(pane_id, event),
             clipboard,
+            kitty_graphics,
         },
     )
     .context("launch terminal process")?;

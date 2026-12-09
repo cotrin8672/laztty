@@ -59,9 +59,18 @@ def main():
     args = parser.parse_args()
     if os.name != "nt":
         raise SystemExit("Run on Windows with the Rust MSVC toolchain.")
+    ghostty = json.loads(subprocess.check_output([
+        "pwsh", "-NoProfile", "-File",
+        str(ROOT / ".github/actions/ghostty-vt/prepare-source.ps1"),
+        "-Root", str(ROOT / "target" / "ghostty-native"), "-AsJson",
+    ], cwd=ROOT, encoding="utf-8"))
+    build_env = os.environ | {
+        "GHOSTTY_SOURCE_DIR": ghostty["source"],
+        "GHOSTTY_ZIG_SYSTEM_DIR": ghostty["deps"],
+    }
     build = subprocess.run(["cargo", "build", "--locked", "--release", "-p", "laztty",
                             "-p", "laztty-surface",
-                            "--message-format=json-render-diagnostics"], cwd=ROOT,
+                            "--message-format=json-render-diagnostics"], cwd=ROOT, env=build_env,
                            stdout=subprocess.PIPE, encoding="utf-8", check=True)
     artifacts = [json.loads(line) for line in build.stdout.splitlines()]
     paths = [Path(artifact["executable"]) for artifact in artifacts if artifact.get("executable")]

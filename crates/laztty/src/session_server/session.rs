@@ -669,6 +669,7 @@ impl Capture {
 }
 
 fn encode_panes(panes: &[(PanePlacement, Frame, FrameHistory)]) -> Result<Vec<PaneFrame>> {
+    let mut remaining_images = laztty_core::MAX_FRAME_IMAGE_BYTES;
     let panes: Vec<_> = panes
         .iter()
         .map(|(pane, frame, history)| {
@@ -676,7 +677,7 @@ fn encode_panes(panes: &[(PanePlacement, Frame, FrameHistory)]) -> Result<Vec<Pa
             Ok(PaneFrame {
                 id: pane.id,
                 rect: [rect.x, rect.y, rect.w, rect.h],
-                frame: WireFrame::from_frame(frame)?,
+                frame: WireFrame::from_frame(frame, &mut remaining_images)?,
                 history_rows: history.rows,
                 screen_revision: history.screen_revision,
             })

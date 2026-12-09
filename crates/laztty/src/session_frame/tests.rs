@@ -126,8 +126,13 @@ fn frame() -> Frame {
     }
 }
 
+fn encode(frame: &Frame) -> WireFrame {
+    let mut remaining = laztty_core::MAX_FRAME_IMAGE_BYTES;
+    WireFrame::from_frame(frame, &mut remaining).unwrap()
+}
+
 fn wire_value() -> Value {
-    serde_json::to_value(WireFrame::from_frame(&frame()).unwrap()).unwrap()
+    serde_json::to_value(encode(&frame())).unwrap()
 }
 
 fn decode(value: Value) -> Result<Frame> {
@@ -153,7 +158,7 @@ fn transfers_the_full_presented_frame_with_shared_pixels() {
             exit_code: 7,
         },
     ];
-    let frame = WireFrame::from_frame(&original).unwrap();
+    let frame = encode(&original);
     assert_eq!(frame.cell_count(), 9);
     assert_eq!(
         frame.text_byte_count(),
@@ -191,7 +196,7 @@ fn blank_grid_uses_a_single_cell_and_run() {
     frame.cells = vec![frame.cells[2].clone(); 220 * 60];
     frame.preceding = None;
     frame.images.clear();
-    let encoded = serde_json::to_vec(&WireFrame::from_frame(&frame).unwrap()).unwrap();
+    let encoded = serde_json::to_vec(&encode(&frame)).unwrap();
     assert!(encoded.len() < 1024, "{} wire bytes", encoded.len());
     let wire: Value = serde_json::from_slice(&encoded).unwrap();
     assert_eq!(wire["cells"]["dictionary"].as_array().unwrap().len(), 1);
@@ -224,7 +229,7 @@ fn rejects_progress_and_command_results_outside_the_presented_grid() {
     }
     let mut frame = frame();
     frame.preceding = None;
-    let mut value = serde_json::to_value(WireFrame::from_frame(&frame).unwrap()).unwrap();
+    let mut value = serde_json::to_value(encode(&frame)).unwrap();
     value["command_results"] = json!([{"col": 0, "row": -1, "exit_code": 0}]);
     assert!(
         decode(value)
@@ -232,6 +237,72 @@ fn rejects_progress_and_command_results_outside_the_presented_grid() {
             .to_string()
             .contains("coordinates")
     );
+}
+
+#[test]
+fn transfers_a_presented_image_over_64_mib_on_the_view_wire() {
+    let mut frame = frame();
+    let width = 4096;
+    let height = 4097;
+    let size = (width * height * 4) as usize;
+    let mut rgba = vec![17; size];
+    rgba[size - 4..].copy_from_slice(&[3, 7, 21, 255]);
+    let rgba: Arc<[u8]> = Arc::from(rgba);
+    for placement in &mut frame.images {
+        placement.image.width = width;
+        placement.image.height = height;
+        placement.image.rgba = rgba.clone();
+    }
+    let encoded = encode(&frame);
+    assert_eq!(encoded.image_byte_count(), size);
+    let mut bytes = Vec::new();
+    crate::session_wire::write_view(&mut bytes, &encoded).unwrap();
+    crate::session_wire::write(&mut bytes, &crate::session_wire::Request::List).unwrap();
+    assert!(crate::session_wire::read::<WireFrame>(&mut bytes.as_slice()).is_err());
+    let mut wire = bytes.as_slice();
+    let decoded: WireFrame = crate::session_wire::read_view(&mut wire).unwrap();
+    assert!(matches!(
+        crate::session_wire::read(&mut wire).unwrap(),
+        crate::session_wire::Request::List
+    ));
+    assert!(wire.is_empty());
+    let decoded = decoded.into_frame().unwrap();
+    assert_eq!(decoded.images.len(), 2);
+    assert_eq!(&decoded.images[0].image.rgba[..], &rgba[..]);
+    assert!(Arc::ptr_eq(
+        &decoded.images[0].image.rgba,
+        &decoded.images[1].image.rgba
+    ));
+
+    // A legacy viewer advertises no large-view support. It still receives
+    // the pane and text using the original envelope and pixel representation.
+    use crate::session_wire::{PaneFrame, Reply, Snapshot, read, write_legacy_view};
+    let reply = Reply::Snapshot(Snapshot {
+        revision: 1,
+        layout_revision: 1,
+        grid: (frame.cols, frame.rows),
+        active: 0,
+        tab: 0,
+        tabs: 1,
+        labels: Vec::new(),
+        panes: vec![PaneFrame {
+            id: 0,
+            rect: [0, 0, frame.cols, frame.rows],
+            frame: encoded,
+            history_rows: 0,
+            screen_revision: None,
+        }],
+        scroll_ack: None,
+        user_var_events: Vec::new(),
+    });
+    let mut legacy = Vec::new();
+    write_legacy_view(&mut legacy, reply, |view| view).unwrap();
+    let Reply::Snapshot(mut received) = read(&mut legacy.as_slice()).unwrap() else {
+        panic!("expected legacy snapshot")
+    };
+    let received = received.panes.pop().unwrap().frame.into_frame().unwrap();
+    assert_eq!(received.cells, frame.cells);
+    assert!(received.images.is_empty());
 }
 
 #[test]

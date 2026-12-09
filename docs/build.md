@@ -8,7 +8,7 @@ Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++
 
 ## 日常利用向けの実行ファイル
 
-`uv run --script tools/build_windows.py` は Release ビルドを行い、実行ファイルのアーキテクチャに合わせて Microsoft 製の `conpty.dll` と `OpenConsole.exe` をコピーする。初回は公式 NuGet の固定バージョンを取得する。以後は SHA-256 が一致するローカルキャッシュを使用する。出力先の exe はスクリプトの最終行で確認できる。別の場所に置く場合はライセンスを含む出力フォルダーごとコピーする。通常の Cargo ビルドと Windows 内蔵 ConPTY も利用できる。[Microsoft.Windows.Console.ConPTY](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
+`uv run --script tools/build_windows.py` は PowerShell 7（`pwsh`）で固定版 Ghostty ソースを取得・検証し、Windows の Kitty Graphics 共有メモリ差分を適用する。Release ビルド後、実行ファイルのアーキテクチャに合わせて Microsoft 製の `conpty.dll` と `OpenConsole.exe` をコピーする。初回は公式 NuGet の固定バージョンを取得し、以後は SHA-256 が一致するローカルキャッシュを使う。出力先の exe はスクリプトの最終行で確認できる。別の場所に置く場合はライセンスを含む出力フォルダーごとコピーする。[Microsoft.Windows.Console.ConPTY](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
 
 ## Windows CI
 
@@ -31,7 +31,17 @@ gh release download vX.Y.Z --pattern laztty.json --output bucket/laztty.json --c
 
 型検査は `cargo check --locked -p laztty`、ウィンドウを起動して確認するときは `cargo run --locked -p laztty` を使う。端末の挙動だけを変更した場合は `cargo test --locked -p laztty-core` で ConPTY と VT のテストを実行できる。Nushell、Neovim、bat をインストールした環境では `cargo test --locked -p laztty-core --test conpty -- --include-ignored` でシェルへの記号入力と貼り付け、エディターでの編集・終了、実際の CLI の色出力も確認できる。
 
-開発ビルドと配布ビルドで同じネイティブライブラリを使うには、固定版を一度インストールし、`PKG_CONFIG_PATH` にインストール先の `lib/pkgconfig` を設定する。`pkg-config --modversion libghostty-vt-static` で `1.0.2` を確認する。C ヘッダーとの ABI 照合を実行する場合は、同じインストール先の `include` を `LAZTTY_GHOSTTY_ABI_INCLUDE` に設定する。CI は検証済みのソースと Zig パッケージから静的ライブラリを作り、インストール先をキャッシュする。[CI のネイティブビルド](../.github/actions/ghostty-vt/action.yml)
+Cargo から Windows の共有メモリ対応版をビルドするには、次の PowerShell 7 コマンドで配布版と同じソースを指定する。固定版の上流ソースから通常どおり Cargo でビルドした場合も、直接転送と明示的に有効にしたファイル・一時ファイル転送は利用できる。
+
+```powershell
+$native = & ./.github/actions/ghostty-vt/prepare-source.ps1 -Root ./target/ghostty-native
+$env:GHOSTTY_SOURCE_DIR = $native.source
+$env:GHOSTTY_ZIG_SYSTEM_DIR = $native.deps
+$env:LAZTTY_REQUIRE_WINDOWS_KGP_SHM = '1'
+cargo test --locked -p laztty-ghostty --lib native::graphics_conformance
+```
+
+静的ライブラリを事前にビルドする場合は、同じ差分を適用した固定版をインストールし、`GHOSTTY_SOURCE_DIR` を外して `PKG_CONFIG_PATH` にインストール先の `lib/pkgconfig` を設定する。`pkg-config --modversion libghostty-vt-static` で `1.0.2` を確認する。C ヘッダーとの ABI 照合は、同じインストール先の `include` を `LAZTTY_GHOSTTY_ABI_INCLUDE` に指定する。CI はこの手順で静的ライブラリをビルドし、固定アーカイブとソース差分の内容を含むキーで保存する。[CI のネイティブビルド](../.github/actions/ghostty-vt/action.yml)
 
 開発ビルドでは外部クレートのデバッグ情報を省き、端末本体・レンダラー・コアのデバッグ情報とインクリメンタルコンパイルを有効にしている。外部クレート内部をデバッガでステップ実行するときは、ルートの Cargo.toml で `[profile.dev.package."*"]` の `debug` を一時的に `true` にすると、依存関係のデバッグ情報も生成される。
 

@@ -1,0 +1,133 @@
+diff --git a/src/terminal/kitty/graphics_image.zig b/src/terminal/kitty/graphics_image.zig
+index 6d515c3..f864f5b 100644
+--- a/src/terminal/kitty/graphics_image.zig
++++ b/src/terminal/kitty/graphics_image.zig
+@@ -201,9 +201,21 @@ pub const LoadingImage = struct {
+         t: command.Transmission,
+         path: []const u8,
+     ) !void {
++        if (comptime builtin.target.os.tag == .windows) {
++            const mapping = try kitty_windows.SharedMemory.open(path);
++            defer mapping.close();
++
++            const range = try self.sharedMemoryRange(t, mapping.size);
++            assert(self.data.items.len == 0);
++            const dest = try alloc.alloc(u8, range.end - range.start);
++            errdefer alloc.free(dest);
++            try mapping.read(range.start, dest);
++            self.data = .fromOwnedSlice(dest);
++            return;
++        }
++
+         // android does not support POSIX shared memory.
+-        // windows is currently unsupported, does it support shm?
+-        if (comptime builtin.target.abi.isAndroid() or builtin.target.os.tag == .windows) {
++        if (comptime builtin.target.abi.isAndroid()) {
+             return error.UnsupportedMedium;
+         }
+ 
+diff --git a/src/terminal/kitty/windows.zig b/src/terminal/kitty/windows.zig
+index 41d2b62..fe1b180 100644
+--- a/src/terminal/kitty/windows.zig
++++ b/src/terminal/kitty/windows.zig
+@@ -1,5 +1,4 @@
+-//! Windows path checks for the Kitty graphics protocol file and
+-//! temporary file mediums.
++//! Windows file path checks and shared memory for the Kitty graphics protocol.
+ //!
+ //! On POSIX the file transmission blocklist is a few prefixes
+ //! (`/proc`, `/sys`, `/dev`) applied to the canonical path of the
+@@ -9,9 +8,91 @@
+ //! object namespaces reach raw volumes and named pipes, where the
+ //! open or the read can block.
+ //!
+-//! Everything here is pure string logic, so it is tested on every host.
+-
+ const std = @import("std");
++const win = std.os.windows;
++
++pub const SharedMemory = struct {
++    handle: win.HANDLE,
++    view: [*]const u8,
++    size: usize,
++
++    pub fn open(name: []const u8) error{InvalidData}!SharedMemory {
++        // Use the caller's Windows session namespace and normal access checks.
++        const prefix = std.unicode.utf8ToUtf16LeStringLiteral("Local\\");
++        const basename = if (std.mem.startsWith(u8, name, "Local\\"))
++            name[prefix.len..]
++        else
++            name;
++        var name_buf: [260:0]u16 = undefined; // MAX_PATH for Win32 object names.
++        if (basename.len == 0 or std.mem.findAny(u8, basename, "\x00\\") != null)
++            return error.InvalidData;
++        const len = std.unicode.calcUtf16LeLen(basename) catch return error.InvalidData;
++        const end = prefix.len + len;
++        if (end > name_buf.len) return error.InvalidData;
++        @memcpy(name_buf[0..prefix.len], prefix);
++        _ = std.unicode.utf8ToUtf16Le(name_buf[prefix.len..end], basename) catch unreachable;
++        name_buf[end] = 0;
++
++        const handle = OpenFileMappingW(FILE_MAP_READ, .FALSE, name_buf[0..end :0]) orelse
++            return error.InvalidData;
++        errdefer win.CloseHandle(handle);
++        const view = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 0) orelse
++            return error.InvalidData;
++        errdefer _ = UnmapViewOfFile(view);
++
++        // The readable extent may include page padding. The protocol's S/O
++        // and raw pixel dimensions select the bytes within that extent.
++        var info: MemoryBasicInformation = undefined;
++        if (VirtualQuery(view, &info, @sizeOf(MemoryBasicInformation)) !=
++            @sizeOf(MemoryBasicInformation) or info.state != MEM_COMMIT or
++            info.kind != MEM_MAPPED or info.size == 0)
++        {
++            return error.InvalidData;
++        }
++        return .{ .handle = handle, .view = view, .size = info.size };
++    }
++
++    pub fn read(self: SharedMemory, offset: usize, dest: []u8) error{InvalidData}!void {
++        std.debug.assert(offset <= self.size and dest.len <= self.size - offset);
++        if (dest.len == 0) return;
++        // A file-backed view can fault during a load. Have Windows copy our
++        // mapped range so an in-page error returns a protocol error.
++        var read_len: usize = undefined;
++        if (ReadProcessMemory(win.GetCurrentProcess(), self.view + offset, dest.ptr, dest.len, &read_len) ==
++            .FALSE or read_len != dest.len)
++        {
++            return error.InvalidData;
++        }
++    }
++
++    pub fn close(self: SharedMemory) void {
++        // Windows releases the name with its last handle; the sender owns
++        // its handle and keeps it alive until the terminal has read the image.
++        _ = UnmapViewOfFile(self.view);
++        win.CloseHandle(self.handle);
++    }
++
++    const FILE_MAP_READ = 0x0004;
++    const MEM_COMMIT = 0x1000;
++    const MEM_MAPPED = 0x40000;
++
++    const MemoryBasicInformation = extern struct {
++        base_address: ?*anyopaque,
++        allocation_base: ?*anyopaque,
++        allocation_protect: win.DWORD,
++        // PartitionId in the 64-bit Win32 ABI fits in the alignment padding.
++        size: usize,
++        state: win.DWORD,
++        protect: win.DWORD,
++        kind: win.DWORD,
++    };
++
++    extern "kernel32" fn OpenFileMappingW(win.DWORD, win.BOOL, win.LPCWSTR) callconv(.winapi) ?win.HANDLE;
++    extern "kernel32" fn MapViewOfFile(win.HANDLE, win.DWORD, win.DWORD, win.DWORD, usize) callconv(.winapi) ?[*]const u8;
++    extern "kernel32" fn UnmapViewOfFile([*]const u8) callconv(.winapi) win.BOOL;
++    extern "kernel32" fn VirtualQuery([*]const u8, *MemoryBasicInformation, usize) callconv(.winapi) usize;
++    extern "kernel32" fn ReadProcessMemory(win.HANDLE, [*]const u8, [*]u8, usize, *usize) callconv(.winapi) win.BOOL;
++};
+ 
+ pub const Error = error{
+     /// A UNC path such as `\\server\share`, in any mix of `\` and `/`.

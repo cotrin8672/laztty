@@ -26,8 +26,8 @@ pub use input::{
     PhysicalKeyEvent,
 };
 pub use native::{
-    ApcBoundary, ApcWrite, ApcWriteError, HISTORY_LINES, NativeEvent, NativeTerminal as Terminal,
-    SemanticPrompt,
+    ApcBoundary, ApcWrite, ApcWriteError, HISTORY_LINES, KittyGraphicsOptions, NativeEvent,
+    NativeTerminal as Terminal, SemanticPrompt,
 };
 pub use physical_key::PhysicalKey;
 pub use pin::Pin;
