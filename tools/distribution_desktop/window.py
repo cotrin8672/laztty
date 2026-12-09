@@ -12,6 +12,7 @@ from uuid import uuid4
 import winreg
 
 from PIL import Image, ImageChops
+import psutil
 
 
 def api(dll, name, result, *params):
@@ -77,6 +78,7 @@ enum_desktop = api(user32, "EnumDesktopWindows", wt.BOOL, wt.HANDLE, WindowEnum,
 owner = api(user32, "GetWindowThreadProcessId", wt.DWORD, wt.HWND, ct.POINTER(wt.DWORD))
 window_class = api(user32, "GetClassNameW", ct.c_int, wt.HWND, wt.LPWSTR, ct.c_int)
 set_thread_dpi = api(user32, "SetThreadDpiAwarenessContext", wt.HANDLE, wt.HANDLE)
+system_parameters = api(user32, "SystemParametersInfoW", wt.BOOL, wt.UINT, wt.UINT, ct.c_void_p, wt.UINT)
 window_dpi = api(user32, "GetDpiForWindow", wt.UINT, wt.HWND)
 client_to_screen = api(user32, "ClientToScreen", wt.BOOL, wt.HWND, ct.POINTER(wt.POINT))
 client_rect = api(user32, "GetClientRect", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT))
@@ -103,6 +105,8 @@ WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
 WM_MOUSEWHEEL = 0x020A
+SPI_GETCLIENTAREAANIMATION = 0x1042
+SPI_SETCLIENTAREAANIMATION = 0x1043
 
 
 def object_name(handle):
@@ -145,6 +149,46 @@ def bounds(frame, color):
     masks = [channel.point([255 if abs(level - target) <= 3 else 0 for level in range(256)])
              for channel, target in zip(frame.split(), color)]
     return ImageChops.multiply(ImageChops.multiply(masks[0], masks[1]), masks[2]).getbbox()
+
+
+def child_processes(pid):
+    try:
+        return psutil.Process(pid).children(recursive=True)
+    except psutil.NoSuchProcess:
+        return []
+
+
+def reap(children):
+    _, pending = psutil.wait_procs(children, timeout=5)
+    for process in pending:
+        try:
+            process.kill()
+        except psutil.NoSuchProcess:
+            pass
+    _, pending = psutil.wait_procs(pending, timeout=3)
+    if pending:
+        raise RuntimeError(f"Test window descendants did not exit: {[process.pid for process in pending]}")
+
+
+def client_area_animations():
+    enabled = wt.BOOL()
+    check(system_parameters(SPI_GETCLIENTAREAANIMATION, 0, ct.byref(enabled), 0))
+    return bool(enabled.value)
+
+
+@contextmanager
+def enable_client_area_animations():
+    previous = client_area_animations()
+    if not previous:
+        # Set the session value without writing the user profile or broadcasting a change.
+        check(system_parameters(SPI_SETCLIENTAREAANIMATION, 0, ct.c_void_p(1), 0))
+    try:
+        if not client_area_animations():
+            raise RuntimeError("Could not enable Windows client area animations for the test")
+        yield
+    finally:
+        if not previous:
+            check(system_parameters(SPI_SETCLIENTAREAANIMATION, 0, None, 0))
 
 
 def debug_arguments(port):

@@ -15,7 +15,7 @@ import psutil
 from check_session_protocol_windows import Wire, endpoint
 from . import fixture
 from .bundle import loaded_runtime
-from .window import PrivateWindow, api, bounds, check, kernel32
+from .window import PrivateWindow, api, bounds, check, child_processes, kernel32, reap
 
 COLORS = {"left": fixture.GRID, "right": fixture.COLORS["stationary_sibling"]}
 FOCUS_KEYS = {"left": 0x71, "right": 0x72}  # F2 and F3, bound by fixture.prepare.
@@ -83,25 +83,6 @@ def session_server(binary, case, output, build, name):
         server.kill()
         server.wait(timeout=8)
         reap(children)
-
-
-def child_processes(pid):
-    try:
-        return psutil.Process(pid).children(recursive=True)
-    except psutil.NoSuchProcess:
-        return []
-
-
-def reap(children):
-    _, pending = psutil.wait_procs(children, timeout=5)
-    for process in pending:
-        try:
-            process.kill()
-        except psutil.NoSuchProcess:
-            pass
-    _, pending = psutil.wait_procs(pending, timeout=3)
-    if pending:
-        raise RuntimeError(f"Test pane processes did not exit: {[process.pid for process in pending]}")
 
 
 def require_children(owner, panes):

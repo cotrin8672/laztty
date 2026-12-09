@@ -5,7 +5,7 @@
 """Verify native scrollback, WebView input and pane input routing using a Windows ZIP."""
 
 import argparse
-from contextlib import nullcontext
+from contextlib import ExitStack
 import ctypes as ct
 import json
 from pathlib import Path
@@ -19,13 +19,13 @@ from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 from uuid import uuid4
 
-import psutil
 from websocket import create_connection
 
 from distribution_desktop import fixture, pane_input
 from distribution_desktop.bundle import RUNTIME, extract, loaded_runtime, sha256, verify_archive
 from distribution_desktop.window import (
-    PrivateWindow, bounds, check, input_desktop_name, set_thread_dpi, webview2_runner_policy,
+    PrivateWindow, bounds, check, child_processes, client_area_animations, enable_client_area_animations,
+    input_desktop_name, reap, set_thread_dpi, webview2_runner_policy,
 )
 
 ENTRY = Path(__file__).resolve()
@@ -299,13 +299,9 @@ def run_motion(args, case, binaries, port, report, output):
             raise RuntimeError("The Windows input desktop changed before the measurement")
         Motion(window, case, output, report, acrylic_cards=args.acrylic_cards).run(port, binaries)
     finally:
-        try:
-            children = psutil.Process(window.pid).children(recursive=True)
-        except psutil.NoSuchProcess:
-            children = []
-        finally:
-            report["gui_exit"] = window.close()
-        psutil.wait_procs(children, timeout=5)
+        children = child_processes(window.pid)
+        report["gui_exit"] = window.close()
+        reap(children)
         for name in ("left", "right"):
             error = case / name / "child-error.txt"
             if error.is_file():
@@ -326,8 +322,12 @@ def run(args, report, output):
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
-        policy = webview2_runner_policy(port) if args.runner_webview2_policy else nullcontext()
-        with policy:
+        report["client_area_animations_before"] = client_area_animations()
+        with ExitStack() as settings:
+            if args.configure_hosted_runner:
+                settings.enter_context(enable_client_area_animations())
+                settings.enter_context(webview2_runner_policy(port))
+            report["client_area_animations_during"] = client_area_animations()
             run_motion(args, case, binaries, port, report, output)
         report["pane_input"] = {}
         pane_input.run(case / "pane-input", ENTRY, binaries, output, report["pane_input"])
@@ -345,8 +345,8 @@ def main():
     parser.add_argument("archive", type=Path, help="laztty-windows-x64.zip from the Windows artifact")
     parser.add_argument("--manifest", type=Path, help="matching laztty.json Scoop manifest")
     parser.add_argument("--acrylic-cards", action="store_true", help="test with the Acrylic pane backdrop")
-    parser.add_argument("--runner-webview2-policy", action="store_true",
-                        help="set and restore a per-app WebView2 debugging policy on an elevated CI runner")
+    parser.add_argument("--configure-hosted-runner", action="store_true",
+                        help="enable animations and per-app WebView2 debugging for this run, then restore both")
     parser.add_argument("--output", type=Path, help="new directory for screenshots and the JSON report")
     args = parser.parse_args()
     args.archive = args.archive.resolve()
