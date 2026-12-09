@@ -1,14 +1,9 @@
 #![forbid(unsafe_code)]
 
-use super::{Terminal, grid::GridSpace, pin::Pin};
+use super::{GridSpace, Pin, Terminal};
 use crate::CommandResultMark;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SemanticPrompt {
-    PrimaryPrompt,
-    CommandStart,
-    CommandEnd(Option<i32>),
-}
+use laztty_ghostty::SemanticPrompt;
 
 #[derive(Default)]
 pub(super) struct CommandResults {

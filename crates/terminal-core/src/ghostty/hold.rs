@@ -9,7 +9,7 @@ use std::{
 
 // Match the legacy VTE synchronized output timeout.
 const HOLD_TIMEOUT: Duration = Duration::from_millis(150);
-pub(crate) const SYNCHRONIZED_OUTPUT_MODE: u16 = 2026;
+pub(crate) use laztty_ghostty::SYNCHRONIZED_OUTPUT_MODE;
 
 pub(super) struct HeldFrame {
     pub(super) frame: Option<Frame>,

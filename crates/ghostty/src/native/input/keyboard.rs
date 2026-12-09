@@ -1,15 +1,8 @@
-use super::Handle;
-use crate::{
-    Key, KeyAction, Modifiers, PhysicalKey, PhysicalKeyEvent,
-    ghostty::{Terminal, check},
-    input::{associated_text_bytes, modified_space, win32_key},
-};
+use super::{Handle, NativeTerminal};
+use crate::{KeyAction, PhysicalKeyEvent, check};
 use anyhow::{Result, ensure};
 use ghostty_vt_rs_sys as vt;
 use std::ptr::null;
-
-#[cfg(test)]
-mod tests;
 
 pub(super) struct Keyboard {
     encoder: Handle<vt::KeyEncoderImpl>,
@@ -64,7 +57,7 @@ impl Keyboard {
                 "set key action",
             )?;
             check(
-                vt::ghostty_key_event_set_key(raw_event, input.key),
+                vt::ghostty_key_event_set_key(raw_event, input.key.native()),
                 "set key",
             )?;
             check(
@@ -166,111 +159,13 @@ fn encode_key_bytes(
     Ok(stack[..length].to_vec())
 }
 
-impl Terminal {
-    fn encode_key(&mut self, event: PhysicalKeyEvent<'_>) -> Result<Vec<u8>> {
-        let handle = self.native.raw();
-        let encoder = match &mut self.native.encoders.key {
+impl NativeTerminal {
+    pub fn encode_key(&mut self, event: PhysicalKeyEvent<'_>) -> Result<Vec<u8>> {
+        let handle = self.raw();
+        let encoder = match &mut self.encoders.key {
             Some(encoder) => encoder,
             slot => slot.insert(Keyboard::new()?),
         };
         encoder.encode(handle, event)
-    }
-
-    pub(crate) fn key_bytes(&mut self, key: Key, mods: Modifiers) -> Result<Vec<u8>> {
-        let win32 = self.native.win32_input();
-        // ConPTY drops a Ctrl+Space NUL in VT input mode. Preserve the
-        // disambiguated chord for full-screen apps and console input otherwise.
-        if matches!(key, Key::Space)
-            && mods.ctrl
-            && (self.kitty_keyboard_flags().disambiguate() || (win32 && self.alternate()))
-        {
-            return Ok(modified_space(mods));
-        }
-        if win32 {
-            return Ok(win32_key(key, mods));
-        }
-        let mut event = PhysicalKeyEvent {
-            modifiers: mods.into(),
-            ..Default::default()
-        };
-        event.key = match key {
-            Key::Up => PhysicalKey::ARROW_UP,
-            Key::Down => PhysicalKey::ARROW_DOWN,
-            Key::Left => PhysicalKey::ARROW_LEFT,
-            Key::Right => PhysicalKey::ARROW_RIGHT,
-            Key::Home => PhysicalKey::HOME,
-            Key::End => PhysicalKey::END,
-            Key::Insert => PhysicalKey::INSERT,
-            Key::Delete => PhysicalKey::DELETE,
-            Key::PageUp => PhysicalKey::PAGE_UP,
-            Key::PageDown => PhysicalKey::PAGE_DOWN,
-            Key::Function(n @ 1..=12) => PhysicalKey::F1 + u32::from(n - 1),
-            Key::Function(_) => return Ok(Vec::new()),
-            Key::Enter => PhysicalKey::ENTER,
-            Key::Tab => PhysicalKey::TAB,
-            Key::Backspace => PhysicalKey::BACKSPACE,
-            Key::Escape => PhysicalKey::ESCAPE,
-            Key::Space => {
-                event.unshifted = Some(' ');
-                event.text = Some(" ");
-                PhysicalKey::SPACE
-            }
-            Key::ControlLetter { letter, .. } if letter.is_ascii_uppercase() => {
-                let index = usize::from(letter - b'A');
-                let letters = if mods.shift {
-                    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                } else {
-                    "abcdefghijklmnopqrstuvwxyz"
-                };
-                event.modifiers.ctrl = true;
-                event.unshifted = Some(char::from(letter.to_ascii_lowercase()));
-                event.text = Some(&letters[index..=index]);
-                PhysicalKey::A + index as u32
-            }
-            Key::ControlLetter { .. } => return Ok(Vec::new()),
-        };
-        self.encode_key(event)
-    }
-
-    /// Returns no encoded event while the terminal uses legacy input.
-    pub(crate) fn physical_key_bytes(
-        &mut self,
-        event: PhysicalKeyEvent<'_>,
-    ) -> Result<Option<(Vec<u8>, bool)>> {
-        let flags = self.kitty_keyboard_flags();
-        if flags.is_empty() {
-            return Ok(None);
-        }
-        let bytes = self.encode_key(event)?;
-        // Plain UTF-8 output has no paired release. Ghostty also reserves
-        // these three release events for the report-all-keys mode.
-        let escape = bytes.starts_with(b"\x1b[");
-        let report_release = event.action == KeyAction::Press
-            && flags.report_event_types()
-            && escape
-            && (flags.report_all_keys()
-                || !matches!(
-                    event.key,
-                    PhysicalKey::ENTER | PhysicalKey::TAB | PhysicalKey::BACKSPACE
-                ));
-        if flags.report_all_keys() && flags.report_associated_text() && !escape && !bytes.is_empty()
-        {
-            // With no key identity Ghostty falls back to UTF-8 text. The
-            // text-only form uses key zero when associated text is requested.
-            return Ok(Some((
-                associated_text_bytes(event.text.unwrap_or_default()),
-                false,
-            )));
-        }
-        Ok(Some((bytes, report_release)))
-    }
-
-    pub(crate) fn ime_commit_bytes(&self, text: &str) -> Vec<u8> {
-        let flags = self.kitty_keyboard_flags();
-        if flags.report_all_keys() && flags.report_associated_text() {
-            associated_text_bytes(text)
-        } else {
-            self.text_bytes(text)
-        }
     }
 }

@@ -180,7 +180,7 @@ impl Terminal {
             cols: 0..=cols - 1,
             rows: 0..=rows - 1,
         };
-        Parser::new().advance(&mut margins, &self.scrolling_region_bytes()?);
+        Parser::new().advance(&mut margins, &self.native.scrolling_region_bytes()?);
         Some(margins)
     }
 

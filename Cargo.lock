@@ -1729,10 +1729,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
- "ghostty-vt-rs-sys",
+ "laztty-ghostty",
  "linkify",
  "percent-encoding",
- "png 0.18.1",
  "portable-pty",
  "proptest",
  "regex",
@@ -1744,6 +1743,18 @@ dependencies = [
  "url",
  "vte",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "laztty-ghostty"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "ghostty-vt-rs-sys",
+ "png 0.18.1",
+ "serde",
+ "tempfile",
 ]
 
 [[package]]

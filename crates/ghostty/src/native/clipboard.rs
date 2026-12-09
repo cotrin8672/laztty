@@ -1,8 +1,7 @@
 use super::{Effects, NativeTerminal, check};
 use crate::{
     ClipboardBackend, ClipboardData, ClipboardError, ClipboardFormat,
-    clipboard::{ClipboardCommand, password},
-    control_strings::MAX_CLIPBOARD_BYTES,
+    clipboard::{ClipboardCommand, MAX_CLIPBOARD_BYTES, password},
 };
 use anyhow::{Result, ensure};
 use ghostty_vt_rs_sys as vt;
@@ -21,10 +20,7 @@ pub(super) struct PasteSnapshot {
 }
 
 impl NativeTerminal {
-    pub(in crate::ghostty) fn install_clipboard(
-        &mut self,
-        backend: Arc<dyn ClipboardBackend>,
-    ) -> Result<()> {
+    pub fn install_clipboard(&mut self, backend: Arc<dyn ClipboardBackend>) -> Result<()> {
         ensure!(
             self.effects().clipboard_backend.set(backend).is_ok(),
             "clipboard backend already installed"
@@ -35,7 +31,7 @@ impl NativeTerminal {
         )
     }
 
-    pub(in crate::ghostty) fn begin_clipboard(&mut self, command: ClipboardCommand) {
+    pub fn begin_clipboard(&mut self, command: ClipboardCommand) {
         let callback = match command {
             ClipboardCommand::LegacyWrite => clipboard_write as *const c_void,
             ClipboardCommand::Kitty(_) if self.effects().clipboard_backend.get().is_some() => {
@@ -51,7 +47,7 @@ impl NativeTerminal {
         self.set_clipboard_write(callback);
     }
 
-    pub(in crate::ghostty) fn end_clipboard(&mut self) -> Option<String> {
+    pub fn end_clipboard(&mut self) -> Option<String> {
         if matches!(
             self.effects().clipboard_command.take(),
             Some(ClipboardCommand::LegacyRead)
@@ -82,14 +78,11 @@ impl NativeTerminal {
         }
     }
 
-    pub(in crate::ghostty) fn clipboard_paste_events(&self) -> bool {
+    pub fn clipboard_paste_events(&self) -> bool {
         self.effects().clipboard_backend.get().is_some() && self.mode(5522)
     }
 
-    pub(in crate::ghostty) fn announce_clipboard(
-        &mut self,
-        contents: &[ClipboardData],
-    ) -> Result<()> {
+    pub fn announce_clipboard(&mut self, contents: &[ClipboardData]) -> Result<()> {
         let mimes: Vec<_> = contents
             .iter()
             .map(|item| native_string(item.mime.as_bytes()))
@@ -115,11 +108,7 @@ impl NativeTerminal {
         )
     }
 
-    pub(in crate::ghostty) fn remember_paste(
-        &mut self,
-        reply: &[u8],
-        contents: Vec<ClipboardData>,
-    ) {
+    pub fn remember_paste(&mut self, reply: &[u8], contents: Vec<ClipboardData>) {
         // Match the password Ghostty actually granted to the snapshot from
         // this paste. Older passwords must never see a newer clipboard.
         let snapshot = reply

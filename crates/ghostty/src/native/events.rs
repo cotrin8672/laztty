@@ -1,13 +1,20 @@
 use super::{Effects, NativeTerminal};
-use crate::ghostty::{check, command_results::SemanticPrompt};
+use crate::check;
 use crate::program_status::ProgramStatusReport;
 use crate::{ProgressState, TerminalProgress};
 use anyhow::Result;
 use ghostty_vt_rs_sys as vt;
 use std::{ffi::c_void, ptr::from_mut, slice};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SemanticPrompt {
+    PrimaryPrompt,
+    CommandStart,
+    CommandEnd(Option<i32>),
+}
+
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum NativeEvent {
+pub enum NativeEvent {
     PtyWrite(Vec<u8>),
     Title(String),
     Reset,
@@ -87,22 +94,22 @@ impl NativeTerminal {
         Ok(())
     }
 
-    pub(in crate::ghostty) fn take_events(&mut self) -> Vec<NativeEvent> {
+    pub fn take_events(&mut self) -> Vec<NativeEvent> {
         self.effects().events.take()
     }
 
-    pub(in crate::ghostty) fn reset_event_pending(&self) -> bool {
+    pub fn reset_event_pending(&self) -> bool {
         matches!(
             self.effects().events.borrow().last(),
             Some(NativeEvent::Reset)
         )
     }
 
-    pub(in crate::ghostty) fn win32_input(&self) -> bool {
+    pub fn win32_input(&self) -> bool {
         self.effects().win32_input.get()
     }
 
-    pub(in crate::ghostty) fn set_win32_input(&mut self, enabled: bool) {
+    pub fn set_win32_input(&mut self, enabled: bool) {
         self.effects().win32_input.set(enabled);
     }
 }
@@ -321,11 +328,10 @@ unsafe extern "C" fn size(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Size;
 
     #[test]
     fn native_callbacks_keep_replies_and_events_in_stream_order() {
-        let mut terminal = NativeTerminal::new(Size::new(12, 4).unwrap()).unwrap();
+        let mut terminal = NativeTerminal::new(12, 4).unwrap();
         let stream = b"\x1b]2;test title\x07\x07abc\x1b[6n\x1b[18t\x1b]7;file://localhost/C:/a%20b\x07\x1b]9;9;\"C:\\a;b\"\x1b\\\x1bc";
         for part in stream.chunks(2) {
             terminal.write(part);
@@ -356,7 +362,7 @@ mod tests {
 
     #[test]
     fn terminal_answers_color_and_status_string_queries_and_ignores_clipboard() {
-        let mut terminal = NativeTerminal::new(Size::new(12, 4).unwrap()).unwrap();
+        let mut terminal = NativeTerminal::new(12, 4).unwrap();
         terminal.write(b"\x1b]10;#123456\x07\x1b]10;?\x07\x1bP$qm\x1b\\\x1b]52;c;?\x07");
         let events = terminal.take_events();
         let [NativeEvent::PtyWrite(color), NativeEvent::PtyWrite(sgr)] = events.as_slice() else {
@@ -371,7 +377,7 @@ mod tests {
 
     #[test]
     fn win32_query_is_answered_once_and_reset_clears_the_mode() {
-        let mut terminal = NativeTerminal::new(Size::new(12, 4).unwrap()).unwrap();
+        let mut terminal = NativeTerminal::new(12, 4).unwrap();
         terminal.set_win32_input(true);
         terminal.write(b"\x1b[?9001$p\x1bc\x1b[?9001$p");
         let events = terminal.take_events();
@@ -398,7 +404,7 @@ mod tests {
 
     #[test]
     fn pixel_size_queries_and_in_band_resize_use_physical_cell_geometry() {
-        let mut terminal = NativeTerminal::new(Size::new(12, 4).unwrap()).unwrap();
+        let mut terminal = NativeTerminal::new(12, 4).unwrap();
         terminal.effects().cell_size.set((8, 16));
         terminal.write(b"\x1b[14t\x1b[16t\x1b[?2048h");
         assert_eq!(
@@ -409,7 +415,7 @@ mod tests {
                 NativeEvent::PtyWrite(b"\x1b[48;4;12;64;96t".to_vec()),
             ]
         );
-        terminal.resize(Size::new(16, 5).unwrap()).unwrap();
+        terminal.resize(16, 5).unwrap();
         assert_eq!(
             terminal.take_events(),
             [NativeEvent::PtyWrite(b"\x1b[48;5;16;80;128t".to_vec())]

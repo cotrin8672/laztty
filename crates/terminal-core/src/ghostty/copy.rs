@@ -4,9 +4,8 @@ mod vi;
 
 use self::vi::{Direction, ViGrid};
 use super::{
-    Pin, Terminal,
+    Pin, SelectionRange, Terminal,
     grid::{GridPoint, GridSpace},
-    selection::SelectionRange,
 };
 use crate::{CopyCommand, Cursor, CursorShape, Scroll, SelectionKind};
 

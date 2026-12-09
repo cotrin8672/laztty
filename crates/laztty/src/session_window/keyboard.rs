@@ -10,7 +10,7 @@ use crate::{
     session_wire::{Command, Input, Physical},
 };
 use anyhow::{Result, ensure};
-use laztty_core::{KeyAction, KeyModifiers, Modifiers, PhysicalKeyEvent};
+use laztty_core::{KeyAction, KeyModifiers, Modifiers};
 use std::time::Instant;
 use windows_sys::Win32::{
     Foundation::{LPARAM, WPARAM},
@@ -145,7 +145,7 @@ impl AttachedWindow {
             self.input_at(
                 pane,
                 Input::Physical {
-                    event: wire_event(physical),
+                    event: Physical::from(physical),
                     legacy,
                     mods: key.mods,
                 },
@@ -190,7 +190,7 @@ impl AttachedWindow {
         self.input_at(
             held.pane,
             Input::Physical {
-                event: wire_event(held.release(modifiers)),
+                event: Physical::from(held.release(modifiers)),
                 legacy: None,
                 mods: self.keys.mods,
             },
@@ -394,17 +394,5 @@ impl AttachedWindow {
             Err(error) => self.show_notice(error.to_string()),
         }
         Ok(())
-    }
-}
-
-fn wire_event(event: PhysicalKeyEvent<'_>) -> Physical {
-    Physical {
-        key: event.key,
-        action: event.action,
-        modifiers: event.modifiers,
-        consumed_modifiers: event.consumed_modifiers,
-        unshifted: event.unshifted,
-        text: event.text.map(str::to_owned),
-        composing: event.composing,
     }
 }

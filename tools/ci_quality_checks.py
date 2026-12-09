@@ -18,10 +18,10 @@ QUALITY_HARNESS = (
     rf"{WINDOWS_ACTIONS}|^\.github/workflows/quality\.yml$|"
     r"^tools/(bench_rust_tests|check_quality_mutants|check_vt_reference|ci_quality_checks|test_ci_quality_checks)\.py$"
 )
-CORE_COVERAGE = rf"{COVERAGE_INPUTS}|^crates/(terminal-core|session)/((src|tests)/|.*\.rs$)|^tools/check_vt_reference\.py$"
+CORE_COVERAGE = rf"{COVERAGE_INPUTS}|^crates/(ghostty|terminal-core|session)/((src|tests)/|.*\.rs$)|^tools/check_vt_reference\.py$"
 WINDOWS_COVERAGE = rf"{COVERAGE_INPUTS}|^crates/[^/]+/((src|tests)/|.*\.rs$)|^vendor/|{WINDOWS_ACTIONS}"
 MIRI_INPUTS = (
-    r"^crates/terminal-core/(src/.*\.rs|build\.rs|Cargo\.toml)$|^Cargo\.(toml|lock)$|"
+    r"^crates/(ghostty|terminal-core)/(src/.*\.rs|build\.rs|Cargo\.toml)$|^Cargo\.(toml|lock)$|"
     rf"{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}"
 )
 GUIDE_INPUTS = r"^guide/|^\.github/workflows/pages\.yml$|^\.github/actions/build-guide/"

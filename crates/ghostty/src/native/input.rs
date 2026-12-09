@@ -1,11 +1,7 @@
 mod keyboard;
 
 use super::NativeTerminal;
-use crate::{
-    KeyModifiers, Modes, Modifiers, MouseButton, MouseEvent, MousePixels,
-    ghostty::{Terminal, check},
-    input::{paste_bytes, text_bytes},
-};
+use crate::{KeyModifiers, Modes, Modifiers, MouseButton, MouseEvent, MousePixels, check};
 use anyhow::{Context, Result, ensure};
 use ghostty_vt_rs_sys as vt;
 use keyboard::Keyboard;
@@ -229,27 +225,19 @@ impl NativeTerminal {
     }
 }
 
-impl Terminal {
-    pub(crate) fn modes(&self) -> Modes {
+impl NativeTerminal {
+    pub fn modes(&self) -> Modes {
         Modes {
-            app_cursor: self.native.mode(1),
-            bracketed_paste: self.native.mode(BRACKETED_PASTE),
+            app_cursor: self.mode(1),
+            bracketed_paste: self.mode(BRACKETED_PASTE),
             alternate_screen: self.alternate(),
-            alternate_scroll: self.native.mode(1007),
-            focus_reporting: self.native.mode(FOCUS_REPORTING),
-            mouse_reporting: self.native.mouse_reporting(),
+            alternate_scroll: self.mode(1007),
+            focus_reporting: self.mode(FOCUS_REPORTING),
+            mouse_reporting: self.mouse_reporting(),
         }
     }
 
-    pub(crate) fn set_win32_input(&mut self, enabled: bool) {
-        self.native.set_win32_input(enabled);
-    }
-
-    pub(crate) fn take_events(&mut self) -> Vec<super::NativeEvent> {
-        self.native.take_events()
-    }
-
-    pub(crate) fn mouse_bytes(
+    pub fn mouse_bytes(
         &mut self,
         event: MouseEvent,
         col: u16,
@@ -257,10 +245,10 @@ impl Terminal {
         mods: Modifiers,
         pixels: Option<MousePixels>,
     ) -> Result<Vec<u8>> {
-        if !self.native.mouse_reporting() {
+        if !self.mouse_reporting() {
             return Ok(Vec::new());
         }
-        let (cell_width, cell_height) = self.native.effects().cell_size.get();
+        let (cell_width, cell_height) = self.effects().cell_size.get();
         let pixels = match pixels {
             Some(pixels) => pixels,
             None if cell_width > 0 && cell_height > 0 => MousePixels {
@@ -275,7 +263,7 @@ impl Terminal {
             },
             // A cell-only caller without any pixel geometry cannot represent
             // this negotiated format. Callers with real geometry always can.
-            None if self.native.mode(1016) => return Ok(Vec::new()),
+            None if self.mode(1016) => return Ok(Vec::new()),
             None => MousePixels {
                 x: u32::from(col),
                 y: u32::from(row),
@@ -284,31 +272,24 @@ impl Terminal {
             },
         };
         let size = self.grid_size();
-        let handle = self.native.raw();
-        let encoder = match &mut self.native.encoders.mouse {
+        let handle = self.raw();
+        let encoder = match &mut self.encoders.mouse {
             Some(encoder) => encoder,
             slot => slot.insert(Mouse::new()?),
         };
         encoder.encode(handle, size, event, pixels, mods)
     }
 
-    pub(crate) fn set_cell_size(&mut self, width: u32, height: u32) {
-        self.native
-            .effects()
-            .cell_size
-            .set(if width > 0 && height > 0 {
-                (width, height)
-            } else {
-                (0, 0)
-            });
+    pub fn set_cell_size(&mut self, width: u32, height: u32) {
+        self.effects().cell_size.set(if width > 0 && height > 0 {
+            (width, height)
+        } else {
+            (0, 0)
+        });
     }
 
-    pub(crate) fn cell_size_changed(&self) -> bool {
-        self.native.cell_size_changed()
-    }
-
-    pub(crate) fn focus_bytes(&self, focused: bool) -> Result<Vec<u8>> {
-        if !self.native.mode(FOCUS_REPORTING) {
+    pub fn focus_bytes(&self, focused: bool) -> Result<Vec<u8>> {
+        if !self.mode(FOCUS_REPORTING) {
             return Ok(Vec::new());
         }
         let event = if focused {
@@ -322,179 +303,7 @@ impl Terminal {
         })
     }
 
-    pub(crate) fn text_bytes(&self, text: &str) -> Vec<u8> {
-        text_bytes(text, self.native.win32_input())
-    }
-
-    pub(crate) fn paste_bytes(&self, text: &str) -> Vec<u8> {
-        paste_bytes(
-            text,
-            self.native.mode(BRACKETED_PASTE),
-            self.native.win32_input(),
-        )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Key, Size};
-
-    #[test]
-    fn keys_focus_and_paste_read_ghostty_mode_state() {
-        let mut terminal = Terminal::new(Size::new(20, 8).unwrap()).unwrap();
-        let plain = Modifiers::default();
-        assert_eq!(terminal.key_bytes(Key::Up, plain).unwrap(), b"\x1b[A");
-        assert!(terminal.focus_bytes(true).unwrap().is_empty());
-        assert_eq!(terminal.paste_bytes("a\r\nb"), b"a\rb");
-
-        for chunk in b"\x1b[?1;1004;2004h".chunks(2) {
-            terminal.write(chunk);
-        }
-        assert_eq!(terminal.key_bytes(Key::Up, plain).unwrap(), b"\x1bOA");
-        assert_eq!(
-            terminal
-                .key_bytes(
-                    Key::Tab,
-                    Modifiers {
-                        shift: true,
-                        ..plain
-                    }
-                )
-                .unwrap(),
-            b"\x1b[Z"
-        );
-        assert_eq!(
-            terminal
-                .key_bytes(Key::Enter, Modifiers { alt: true, ..plain })
-                .unwrap(),
-            b"\x1b\r"
-        );
-        assert_eq!(
-            terminal
-                .key_bytes(
-                    Key::ControlLetter {
-                        letter: b'C',
-                        scan: 46
-                    },
-                    Modifiers {
-                        ctrl: true,
-                        ..plain
-                    }
-                )
-                .unwrap(),
-            b"\x03"
-        );
-        assert_eq!(terminal.focus_bytes(true).unwrap(), b"\x1b[I");
-        assert_eq!(terminal.focus_bytes(false).unwrap(), b"\x1b[O");
-        assert_eq!(
-            terminal.paste_bytes("a\n\x1bb\u{9b}c\x03d"),
-            b"\x1b[200~a\nbcd\x1b[201~"
-        );
-    }
-
-    #[test]
-    fn native_mouse_encoder_respects_drag_modes_and_coordinates() {
-        let mut terminal = Terminal::new(Size::new(40, 15).unwrap()).unwrap();
-        let plain = Modifiers::default();
-        let left = MouseButton::Left;
-        assert!(
-            terminal
-                .mouse_bytes(MouseEvent::Press(left), 4, 2, plain, None)
-                .unwrap()
-                .is_empty()
-        );
-        terminal.write(b"\x1b[?1002;1006h");
-        assert_eq!(
-            terminal
-                .mouse_bytes(MouseEvent::Press(left), 4, 2, plain, None)
-                .unwrap(),
-            b"\x1b[<0;5;3M"
-        );
-        assert_eq!(
-            terminal
-                .mouse_bytes(MouseEvent::Release(left), 4, 2, plain, None)
-                .unwrap(),
-            b"\x1b[<0;5;3m"
-        );
-        assert!(
-            terminal
-                .mouse_bytes(MouseEvent::Move(None), 4, 2, plain, None)
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            terminal
-                .mouse_bytes(MouseEvent::Move(Some(left)), 4, 2, plain, None)
-                .unwrap(),
-            b"\x1b[<32;5;3M"
-        );
-        assert_eq!(
-            terminal
-                .mouse_bytes(MouseEvent::WheelDown, 4, 2, plain, None)
-                .unwrap(),
-            b"\x1b[<65;5;3M"
-        );
-    }
-
-    #[test]
-    fn pixel_mouse_reports_use_actual_coordinates_or_the_known_cell_center() {
-        let mut terminal = Terminal::new(Size::new(40, 15).unwrap()).unwrap();
-        let plain = Modifiers::default();
-        let event = MouseEvent::Press(MouseButton::Left);
-        let pixels = MousePixels {
-            x: 38,
-            y: 41,
-            cell_width: 8,
-            cell_height: 16,
-        };
-
-        terminal.write(b"\x1b[?1002;1006h");
-        assert_eq!(
-            terminal
-                .mouse_bytes(event, 4, 2, plain, Some(pixels))
-                .unwrap(),
-            b"\x1b[<0;5;3M"
-        );
-        terminal.write(b"\x1b[?1016h");
-        assert!(terminal.modes().mouse_reporting);
-        assert_eq!(
-            terminal
-                .mouse_bytes(event, 4, 2, plain, Some(pixels))
-                .unwrap(),
-            b"\x1b[<0;38;41M"
-        );
-
-        assert!(
-            terminal
-                .mouse_bytes(event, 4, 2, plain, None)
-                .unwrap()
-                .is_empty()
-        );
-        terminal.set_cell_size(8, 16);
-        assert_eq!(
-            terminal.mouse_bytes(event, 4, 2, plain, None).unwrap(),
-            b"\x1b[<0;36;40M"
-        );
-    }
-
-    #[test]
-    fn win32_records_and_alternate_ctrl_space_preserve_conpty_workarounds() {
-        let mut terminal = Terminal::new(Size::new(20, 8).unwrap()).unwrap();
-        let ctrl = Modifiers {
-            ctrl: true,
-            ..Modifiers::default()
-        };
-        terminal.set_win32_input(true);
-        assert_eq!(
-            terminal.text_bytes("日"),
-            b"\x1b[0;0;26085;1;0;1_\x1b[0;0;26085;0;0;1_"
-        );
-        assert_eq!(
-            terminal.key_bytes(Key::Space, ctrl).unwrap(),
-            b"\x1b[32;57;0;1;8;1_\x1b[32;57;0;0;8;1_"
-        );
-        terminal.write(b"\x1b[?1049h");
-        assert_eq!(terminal.key_bytes(Key::Space, ctrl).unwrap(), b"\x1b[32;5u");
+    pub fn bracketed_paste(&self) -> bool {
+        self.mode(BRACKETED_PASTE)
     }
 }

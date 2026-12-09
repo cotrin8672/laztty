@@ -3,7 +3,7 @@ use crate::session_wire::{Input, Physical};
 use anyhow::{Context, Result, ensure};
 use laztty_core::{
     Key, KeyAction, KeyDispatch, KeyModifiers, Modifiers, MouseButton, MouseEvent, MousePixels,
-    PhysicalKey, PhysicalKeyEvent, TerminalSession,
+    PhysicalKeyEvent, TerminalSession,
 };
 use laztty_session::{Multiplexer, PaneId};
 use std::collections::BTreeMap;
@@ -102,7 +102,7 @@ impl InputState {
         }
     }
 
-    fn key_index(&self, key: PhysicalKey::Type) -> Option<usize> {
+    fn key_index(&self, key: u32) -> Option<usize> {
         self.keys.iter().position(|held| held.event.key == key)
     }
 

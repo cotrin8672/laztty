@@ -1,0 +1,15 @@
+[package]
+name = "laztty-ghostty"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+ghostty-vt-rs-sys = "=0.3.1"
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+base64 = "0.23"
+tempfile = "3"

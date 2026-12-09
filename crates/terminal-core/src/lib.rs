@@ -69,15 +69,7 @@ impl Size {
         }
     }
 }
-#[derive(Clone, Copy)]
-pub(crate) enum Scroll {
-    Delta(i32),
-    Prompts(i16),
-    Row(usize),
-    #[cfg(test)]
-    Top,
-    Bottom,
-}
+pub(crate) use laztty_ghostty::Scroll;
 
 struct Screen {
     revision: u64,

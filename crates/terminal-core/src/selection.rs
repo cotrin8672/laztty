@@ -2,13 +2,7 @@
 
 use super::{Screen, TerminalSession};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SelectionKind {
-    Simple,
-    Block,
-    Word,
-    Line,
-}
+pub use laztty_ghostty::SelectionKind;
 
 impl Screen {
     pub(crate) fn pointer_row(&self, row: i32) -> Option<u32> {

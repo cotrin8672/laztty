@@ -1,7 +1,6 @@
 use super::{
     Terminal, check,
     grid::{GridPoint, GridSpace},
-    native::NativeTerminal,
 };
 use anyhow::{Result, ensure};
 use ghostty_vt_rs_sys as vt;
@@ -10,13 +9,13 @@ use std::ptr::{NonNull, null_mut};
 /// Ghostty owns the tracked position while this handle owns its registration.
 /// The native coordinate may move, disappear, or become inactive after writes
 /// and resize. Moving a pin always requires the terminal that created it.
-pub(super) struct Pin {
+pub struct Pin {
     handle: NonNull<vt::TrackedGridRefImpl>,
     owner: vt::Terminal,
 }
 
 impl Pin {
-    pub(super) fn new(terminal: &NativeTerminal, space: GridSpace, x: u16, y: u32) -> Result<Self> {
+    fn new(terminal: &Terminal, space: GridSpace, x: u16, y: u32) -> Result<Self> {
         let point = GridPoint { x, y }.native(space);
         let mut handle = null_mut();
         let owner = terminal.raw();
@@ -32,22 +31,22 @@ impl Pin {
         Ok(Self { handle, owner })
     }
 
-    pub(super) fn point(&self, space: GridSpace) -> Option<GridPoint> {
+    pub fn point(&self, space: GridSpace) -> Option<GridPoint> {
         let mut point = vt::PointCoordinate::default();
         // SAFETY: A tracked reference retains its own registration and returns
         // no value when its terminal/screen can no longer resolve the position.
         let result = unsafe {
             vt::ghostty_tracked_grid_ref_point(self.handle.as_ptr(), space.native(), &mut point)
         };
-        (result == vt::Result::SUCCESS).then(|| point.into())
+        (result == vt::Result::SUCCESS).then(|| GridPoint::from_native(point))
     }
 
-    pub(super) fn has_value(&self) -> bool {
+    pub fn has_value(&self) -> bool {
         // SAFETY: The handle is owned here and has not been freed.
         unsafe { vt::ghostty_tracked_grid_ref_has_value(self.handle.as_ptr()) }
     }
 
-    pub(super) fn move_active(&mut self, terminal: &NativeTerminal, x: u16, y: u32) -> bool {
+    pub fn move_active(&mut self, terminal: &Terminal, x: u16, y: u32) -> bool {
         let owner = terminal.raw();
         if owner != self.owner {
             return false;
@@ -69,26 +68,24 @@ impl Drop for Pin {
 }
 
 impl Terminal {
-    pub(super) fn pin_at(&self, space: GridSpace, col: u16, row: u32) -> Result<Pin> {
-        Pin::new(&self.native, space, col, row)
+    pub fn pin_at(&self, space: GridSpace, col: u16, row: u32) -> Result<Pin> {
+        Pin::new(self, space, col, row)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Size;
 
     #[test]
     fn cannot_retarget_a_pin_using_another_terminal() {
-        let size = Size::new(8, 3).unwrap();
-        let origin = Terminal::new(size).unwrap();
-        let other = Terminal::new(size).unwrap();
+        let origin = Terminal::new(8, 3).unwrap();
+        let other = Terminal::new(8, 3).unwrap();
         let mut pin = origin.pin_at(GridSpace::Active, 2, 1).unwrap();
-        assert!(!pin.move_active(&other.native, 4, 2));
+        assert!(!pin.move_active(&other, 4, 2));
         let position = pin.point(GridSpace::Active).unwrap();
         assert_eq!((position.x, position.y), (2, 1));
-        assert!(pin.move_active(&origin.native, 4, 2));
+        assert!(pin.move_active(&origin, 4, 2));
         let position = pin.point(GridSpace::Active).unwrap();
         assert_eq!((position.x, position.y), (4, 2));
     }

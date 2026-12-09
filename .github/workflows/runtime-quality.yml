@@ -139,7 +139,7 @@ jobs:
       - name: Compile the ABI assertions with the linked Ghostty build's C headers
         shell: pwsh
         run: |
-          cargo +stable test --locked -p laztty-core --test ghostty_abi -- --include-ignored --color never |
+          cargo +stable test --locked -p laztty-ghostty --test ghostty_abi -- --include-ignored --color never |
             Tee-Object -Variable abiOutput
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($abiOutput -cnotcontains 'test pinned_ghostty_headers_match_the_rust_bindings ... ok') {
@@ -170,8 +170,8 @@ jobs:
         with:
           shared-key: linux-asan
           cache-bin: 'false'
-      - name: Test terminal-core with Rust AddressSanitizer
+      - name: Test the terminal core and Ghostty wrapper with Rust AddressSanitizer
         # The pinned native libghostty-vt archive keeps its upstream build flags.
         env:
           RUSTFLAGS: -Zsanitizer=address
-        run: cargo "+$RUNTIME_NIGHTLY" test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p laztty-core --lib
+        run: cargo "+$RUNTIME_NIGHTLY" test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p laztty-core -p laztty-ghostty --lib

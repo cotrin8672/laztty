@@ -1,5 +1,4 @@
-use super::{Terminal, selection::SelectionSnapshot, vt};
-use crate::KittyKeyboardFlags;
+use crate::{KittyKeyboardFlags, Scrollbar, Terminal, selection::SelectionSnapshot, vt};
 use std::{marker::PhantomData, ptr::from_mut};
 
 struct Property<T> {
@@ -21,7 +20,7 @@ impl<T: Default> Property<T> {
         // SAFETY: The selector fixes its C output type, and the borrowed
         // terminal and result storage remain live for this call.
         let result = unsafe {
-            vt::ghostty_terminal_get(terminal.handle(), self.field, from_mut(&mut value).cast())
+            vt::ghostty_terminal_get(terminal.raw(), self.field, from_mut(&mut value).cast())
         };
         (result, value)
     }
@@ -49,7 +48,7 @@ const CURSOR_SGR_STYLE: Property<vt::Style> =
     unsafe { Property::new(vt::TerminalData::CURSOR_SGR_STYLE) };
 
 impl Terminal {
-    pub(crate) fn underline_color_status(&self) -> Option<String> {
+    pub fn underline_color_status(&self) -> Option<String> {
         let color = CURSOR_SGR_STYLE.required(self).underline_color;
         match color.kind() {
             vt::StyleColorTag::PALETTE => {
@@ -66,31 +65,32 @@ impl Terminal {
         }
     }
 
-    pub(super) fn cols(&self) -> u16 {
+    pub fn cols(&self) -> u16 {
         COLS.required(self)
     }
 
-    pub(super) fn rows(&self) -> u16 {
+    pub fn rows(&self) -> u16 {
         ROWS.required(self)
     }
 
-    pub(super) fn cursor_position(&self) -> (u16, u16) {
+    pub fn cursor_position(&self) -> (u16, u16) {
         (CURSOR_X.required(self), CURSOR_Y.required(self))
     }
 
-    pub(super) fn alternate(&self) -> bool {
+    pub fn alternate(&self) -> bool {
         ACTIVE_SCREEN.required(self) == vt::TerminalScreen::ALTERNATE
     }
 
-    pub(crate) fn kitty_keyboard_flags(&self) -> KittyKeyboardFlags {
+    pub fn kitty_keyboard_flags(&self) -> KittyKeyboardFlags {
         KittyKeyboardFlags(KITTY_KEYBOARD_FLAGS.required(self))
     }
 
-    pub(super) fn scrollbar(&self) -> vt::TerminalScrollbar {
-        SCROLLBAR.required(self)
+    pub fn scrollbar(&self) -> Scrollbar {
+        let vt::TerminalScrollbar { total, offset, len } = SCROLLBAR.required(self);
+        Scrollbar { total, offset, len }
     }
 
-    pub(super) fn native_selection(&self) -> Option<SelectionSnapshot<'_>> {
+    pub fn native_selection(&self) -> Option<SelectionSnapshot<'_>> {
         let (result, selection) = SELECTION.read(self);
         // SAFETY: On success, Ghostty returned endpoints from this screen.
         (result == vt::Result::SUCCESS)

@@ -342,10 +342,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
- "ghostty-vt-rs-sys",
+ "laztty-ghostty",
  "linkify",
  "percent-encoding",
- "png",
  "portable-pty",
  "regex",
  "serde",
@@ -362,6 +361,16 @@ version = "0.0.0"
 dependencies = [
  "laztty-core",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "laztty-ghostty"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ghostty-vt-rs-sys",
+ "png",
+ "serde",
 ]
 
 [[package]]

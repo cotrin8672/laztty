@@ -1,4 +1,4 @@
-use super::{Terminal, grid::GridSpace, selection::SelectionSnapshot, writer::collect_bytes};
+use crate::{GridSpace, Terminal, selection::SelectionSnapshot, writer::collect_bytes};
 use ghostty_vt_rs_sys as vt;
 use std::ptr::{NonNull, from_ref, null, null_mut};
 
@@ -14,7 +14,7 @@ impl<'terminal> Formatter<'terminal> {
         // SAFETY: The default allocator is valid. The terminal remains
         // borrowed until the formatter is freed.
         let status =
-            unsafe { vt::ghostty_formatter_terminal_new(null(), &mut handle, terminal.handle()) };
+            unsafe { vt::ghostty_formatter_terminal_new(null(), &mut handle, terminal.raw()) };
         (status == vt::Result::SUCCESS).then_some(())?;
         Some(Self {
             handle: NonNull::new(handle)?,
@@ -94,13 +94,13 @@ impl Drop for Formatter<'_> {
 }
 
 impl Terminal {
-    pub(super) fn selection_bytes(&self, selection: &SelectionSnapshot<'_>) -> Option<Vec<u8>> {
+    pub fn selection_bytes(&self, selection: &SelectionSnapshot<'_>) -> Option<Vec<u8>> {
         let formatter = Formatter::new(self)?;
         formatter.selection(selection)?;
         formatter.bytes()
     }
 
-    pub(super) fn scrolling_region_bytes(&self) -> Option<Vec<u8>> {
+    pub fn scrolling_region_bytes(&self) -> Option<Vec<u8>> {
         let formatter = Formatter::new(self)?;
         formatter.scrolling_region()?;
         formatter.bytes()
@@ -110,15 +110,18 @@ impl Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SelectionKind, Size};
+    use crate::{GridPoint, SelectionRange};
 
     #[test]
     fn formatter_streams_a_selection_larger_than_the_native_buffer() {
-        let mut terminal = Terminal::new(Size::new(80, 30).unwrap()).unwrap();
+        let mut terminal = Terminal::new(80, 30).unwrap();
         let text = "é".repeat(80 * 30);
         terminal.write(text.as_bytes());
-        terminal.selection_start(0, 0, false, SelectionKind::Simple);
-        terminal.selection_extend(79, 29, true);
+        assert!(terminal.set_selection(Some(SelectionRange {
+            start: GridPoint { x: 0, y: 0 },
+            end: GridPoint { x: 79, y: 29 },
+            rectangle: false,
+        })));
         let selection = terminal.native_selection().unwrap();
         let formatter = Formatter::new(&terminal).unwrap();
         formatter.selection(&selection).unwrap();
@@ -135,16 +138,18 @@ mod tests {
 
     #[test]
     fn formatter_accepts_empty_output_and_rejects_a_foreign_selection() {
-        let size = Size::new(10, 3).unwrap();
-        let mut terminal = Terminal::new(size).unwrap();
-        terminal.selection_start(0, 0, false, SelectionKind::Simple);
-        terminal.selection_extend(0, 0, true);
+        let mut terminal = Terminal::new(10, 3).unwrap();
+        assert!(terminal.set_selection(Some(SelectionRange {
+            start: GridPoint { x: 0, y: 0 },
+            end: GridPoint { x: 0, y: 0 },
+            rectangle: false,
+        })));
         let selection = terminal.native_selection().unwrap();
         let formatter = Formatter::new(&terminal).unwrap();
         formatter.selection(&selection).unwrap();
         assert_eq!(formatter.bytes(), Some(Vec::new()));
 
-        let other = Terminal::new(size).unwrap();
+        let other = Terminal::new(10, 3).unwrap();
         let formatter = Formatter::new(&other).unwrap();
         assert!(formatter.selection(&selection).is_none());
     }

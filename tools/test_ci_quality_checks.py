@@ -20,10 +20,12 @@ class QualityPlanTest(unittest.TestCase):
             required_jobs("all", "pull_request", ["crates/laztty/src/host.rs"]),
             ["mutation", "geometry", "host-coverage"],
         )
-        self.assertEqual(
-            required_jobs("all", "pull_request", ["crates/terminal-core/src/lib.rs"]),
-            ["mutation", "geometry", "coverage", "host-coverage", "miri"],
-        )
+        for path in ("crates/terminal-core/src/lib.rs", "crates/ghostty/src/native.rs"):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    required_jobs("all", "pull_request", [path]),
+                    ["mutation", "geometry", "coverage", "host-coverage", "miri"],
+                )
 
     def test_unknown_diff_runs_all_applicable_checks(self):
         self.assertEqual(

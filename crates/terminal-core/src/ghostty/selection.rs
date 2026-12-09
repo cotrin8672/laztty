@@ -1,123 +1,9 @@
 use super::{
     Pin, Terminal,
-    grid::{GridPoint, GridRef, GridSpace},
+    grid::{GridPoint, GridSpace},
 };
 use crate::SelectionKind;
-use ghostty_vt_rs_sys as vt;
-use std::ptr::{self, from_ref, null};
-
-/// Inclusive coordinates on the current screen, including its history.
-pub(super) struct SelectionRange {
-    pub(super) start: GridPoint,
-    pub(super) end: GridPoint,
-    pub(super) rectangle: bool,
-}
-
-/// A selection over the terminal's grid at the time it was borrowed.
-pub(super) struct SelectionSnapshot<'terminal> {
-    terminal: &'terminal Terminal,
-    native: vt::Selection,
-}
-
-impl<'terminal> SelectionSnapshot<'terminal> {
-    /// Both native endpoints must be valid snapshots of this terminal's
-    /// active screen. Use only for successful native selection queries.
-    pub(super) unsafe fn from_native(terminal: &'terminal Terminal, native: vt::Selection) -> Self {
-        Self { terminal, native }
-    }
-
-    /// The returned ABI value may only be used with this terminal while the
-    /// borrow is live. The caller must not retain the untracked grid refs.
-    pub(super) unsafe fn native_for(&self, terminal: &Terminal) -> Option<&vt::Selection> {
-        ptr::eq(self.terminal, terminal).then_some(&self.native)
-    }
-
-    fn from_range(terminal: &'terminal Terminal, range: SelectionRange) -> Option<Self> {
-        let start = terminal.grid_ref(GridSpace::Screen, range.start.x, range.start.y)?;
-        let end = terminal.grid_ref(GridSpace::Screen, range.end.x, range.end.y)?;
-        // SAFETY: Both endpoints have just been resolved from the same grid.
-        let (start, end) = unsafe { (start.native_for(terminal)?, end.native_for(terminal)?) };
-        Some(Self {
-            terminal,
-            native: vt::Selection {
-                start,
-                end,
-                rectangle: range.rectangle,
-            },
-        })
-    }
-
-    fn expand(
-        terminal: &'terminal Terminal,
-        reference: GridRef<'terminal>,
-        kind: SelectionKind,
-    ) -> Option<Self> {
-        // SAFETY: Use this grid ref only for the duration of the select call.
-        let reference = unsafe { reference.native_for(terminal) }?;
-        let mut native = vt::Selection::default();
-        let result = match kind {
-            SelectionKind::Word => {
-                let mut options = vt::sized!(vt::TerminalSelectWordOptions);
-                options.ref_ = reference;
-                // SAFETY: The initialized options refer to this borrowed terminal.
-                unsafe {
-                    vt::ghostty_terminal_select_word(terminal.handle(), &options, &mut native)
-                }
-            }
-            SelectionKind::Line => {
-                let mut options = vt::sized!(vt::TerminalSelectLineOptions);
-                options.ref_ = reference;
-                // SAFETY: The initialized options refer to this borrowed terminal.
-                unsafe {
-                    vt::ghostty_terminal_select_line(terminal.handle(), &options, &mut native)
-                }
-            }
-            _ => return None,
-        };
-        (result == vt::Result::SUCCESS).then_some(Self { terminal, native })
-    }
-
-    fn span_to(self, end: Self) -> Option<Self> {
-        ptr::eq(self.terminal, end.terminal).then_some(Self {
-            terminal: self.terminal,
-            native: vt::Selection {
-                start: self.native.start,
-                end: end.native.end,
-                rectangle: false,
-            },
-        })
-    }
-
-    fn endpoint_in_row(&self, contains: impl Fn(u32) -> bool) -> bool {
-        [&self.native.start, &self.native.end]
-            .into_iter()
-            .any(|endpoint| {
-                // SAFETY: The endpoints are snapshots of this borrowed terminal.
-                unsafe {
-                    self.terminal
-                        .native_grid_position(GridSpace::Screen, endpoint)
-                }
-                .is_some_and(|point| contains(point.y))
-            })
-    }
-
-    fn apply(terminal: &Terminal, selection: Option<&Self>) -> bool {
-        let value = if let Some(selection) = selection {
-            // SAFETY: The FFI copies the endpoints into a tracked selection.
-            let Some(value) = (unsafe { selection.native_for(terminal) }) else {
-                return false;
-            };
-            from_ref(value).cast()
-        } else {
-            null()
-        };
-        // SAFETY: SELECTION accepts a GhosttySelection or NULL. Changing the
-        // tracked selection leaves the screen's cells and pages intact.
-        (unsafe {
-            vt::ghostty_terminal_set(terminal.handle(), vt::TerminalOption::SELECTION, value)
-        }) == vt::Result::SUCCESS
-    }
-}
+use laztty_ghostty::SelectionRange;
 
 pub(super) struct MouseSelection {
     anchor: Pin,
@@ -162,10 +48,10 @@ impl Terminal {
 
     pub(crate) fn selection_extend(&mut self, col: u16, row: u32, right: bool) {
         let selection = self.pointer_selection(col, row, right);
-        self.selection_contents = self.apply_selection(selection.as_ref());
+        self.install_selection(selection);
     }
 
-    fn pointer_selection(&self, col: u16, row: u32, right: bool) -> Option<SelectionSnapshot<'_>> {
+    fn pointer_selection(&self, col: u16, row: u32, right: bool) -> Option<SelectionRange> {
         let mouse = self
             .mouse_selection
             .as_ref()
@@ -176,14 +62,7 @@ impl Terminal {
         let end = target.position(GridSpace::Screen)?;
         let (start, end) = match mouse.kind {
             SelectionKind::Word | SelectionKind::Line => {
-                let anchor = self.grid_ref(GridSpace::Screen, start.x, start.y)?;
-                let anchor_range = SelectionSnapshot::expand(self, anchor, mouse.kind)?;
-                let target_range = SelectionSnapshot::expand(self, target, mouse.kind)?;
-                return if (start.y, start.x) <= (end.y, end.x) {
-                    anchor_range.span_to(target_range)
-                } else {
-                    target_range.span_to(anchor_range)
-                };
+                return self.native.expanded_selection(start, end, mouse.kind);
             }
             SelectionKind::Block => {
                 let a = start.x + u16::from(mouse.right);
@@ -216,32 +95,29 @@ impl Terminal {
                 (point(a.min(b)), point(a.max(b) - 1))
             }
         };
-        SelectionSnapshot::from_range(
-            self,
-            SelectionRange {
-                start,
-                end,
-                rectangle: mouse.kind == SelectionKind::Block,
-            },
-        )
+        Some(SelectionRange {
+            start,
+            end,
+            rectangle: mouse.kind == SelectionKind::Block,
+        })
     }
 
     pub(super) fn install_selection(&mut self, range: Option<SelectionRange>) {
-        let selection = range.and_then(|range| SelectionSnapshot::from_range(self, range));
-        self.selection_contents = self.apply_selection(selection.as_ref());
+        self.selection_contents = self.apply_selection(range);
     }
 
-    fn apply_selection(&self, selection: Option<&SelectionSnapshot<'_>>) -> Option<Vec<u8>> {
-        if !SelectionSnapshot::apply(self, selection) {
-            SelectionSnapshot::apply(self, None);
+    fn apply_selection(&mut self, range: Option<SelectionRange>) -> Option<Vec<u8>> {
+        if !self.native.set_selection(range) {
+            self.native.set_selection(None);
             return None;
         }
-        selection?;
-        self.selection_bytes(&self.native_selection()?)
+        range?;
+        self.native
+            .selection_bytes(&self.native.native_selection()?)
     }
 
     pub(crate) fn clear_selection(&mut self) -> bool {
-        let changed = self.native_selection().is_some();
+        let changed = self.native.native_selection().is_some();
         self.mouse_selection = None;
         if let Some(copy) = &mut self.copy {
             copy.clear_selection();
@@ -254,7 +130,7 @@ impl Terminal {
         // A write cannot replace rows fully above the active screen. Native
         // tracked selection endpoints already handle history eviction.
         self.selection_contents.is_some()
-            && self.native_selection().is_some_and(|selection| {
+            && self.native.native_selection().is_some_and(|selection| {
                 let history = self.history_rows();
                 selection.endpoint_in_row(|row| row >= history)
             })
@@ -264,6 +140,7 @@ impl Terminal {
         let history = self.history_rows();
         (history != 0
             && self
+                .native
                 .native_selection()
                 .is_some_and(|selection| selection.endpoint_in_row(|row| row < history)))
         .then_some(history)
@@ -281,9 +158,10 @@ impl Terminal {
         let Some(original) = self.selection_contents.as_ref() else {
             return;
         };
-        let selection = self.native_selection();
+        let selection = self.native.native_selection();
         if selection.is_none_or(|selection| {
-            might_write_selection && self.selection_bytes(&selection).as_ref() != Some(original)
+            might_write_selection
+                && self.native.selection_bytes(&selection).as_ref() != Some(original)
         }) {
             self.clear_selection();
         }
@@ -292,25 +170,14 @@ impl Terminal {
     pub(super) fn refresh_selection_contents(&mut self) {
         if self.selection_contents.is_some() {
             self.selection_contents = self
+                .native
                 .native_selection()
-                .and_then(|selection| self.selection_bytes(&selection));
+                .and_then(|selection| self.native.selection_bytes(&selection));
         }
     }
 
     pub(crate) fn command_output(&self, col: u16, row: u32) -> Option<String> {
-        let cell = self.grid_ref(GridSpace::Screen, col, row)?;
-        // SAFETY: The reference and returned selection borrow this unchanged grid.
-        let selection = unsafe {
-            let reference = cell.native_for(self)?;
-            let mut native = vt::Selection::default();
-            if vt::ghostty_terminal_select_output(self.handle(), &reference, &mut native)
-                != vt::Result::SUCCESS
-            {
-                return None;
-            }
-            SelectionSnapshot::from_native(self, native)
-        };
-        let text = String::from_utf8(self.selection_bytes(&selection)?).ok()?;
+        let text = String::from_utf8(self.native.command_output_bytes(col, row)?).ok()?;
         (!text.is_empty()).then(|| text.replace('\n', "\r\n"))
     }
 
@@ -349,7 +216,7 @@ mod tests {
             end: GridPoint { x: 0, y: u32::MAX },
             rectangle: false,
         }));
-        assert!(terminal.native_selection().is_none());
+        assert!(terminal.native.native_selection().is_none());
         assert!(terminal.selected_text().is_none());
     }
 

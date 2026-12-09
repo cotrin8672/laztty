@@ -2,14 +2,12 @@
 
 use crate::{
     Screen,
-    clipboard::{ClipboardCommand, password},
+    clipboard::{ClipboardCommand, MAX_CLIPBOARD_BYTES, password},
     directory::DirectoryReport,
     ghostty::{RowCommand, SYNCHRONIZED_OUTPUT_MODE},
     kitty_drop::{DropRequest, KittyDrop},
 };
 use vte::{Params, Parser, Perform};
-
-pub(crate) const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 
 /// The boundary observer does not own or render a VT grid. It only lets the
 /// pane apply host policy before or after the byte that Ghostty interprets.

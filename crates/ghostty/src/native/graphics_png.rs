@@ -1,4 +1,4 @@
-use crate::ghostty::check;
+use crate::check;
 use anyhow::Result;
 use ghostty_vt_rs_sys as vt;
 use png::{BitDepth, ColorType, Decoder, Transformations};

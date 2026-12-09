@@ -1,4 +1,4 @@
-use super::{Terminal, grid::GridSpace, hold::HeldFrame, pin::Pin};
+use super::{Pin, Terminal, grid::GridSpace, hold::HeldFrame};
 use crate::{Frame, FrameHistory, Screen, Scroll, TerminalSession};
 use anyhow::Result;
 use std::{collections::BTreeMap, sync::atomic::Ordering};

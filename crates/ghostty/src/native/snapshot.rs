@@ -1,5 +1,5 @@
 use super::NativeTerminal;
-use crate::ghostty::writer::collect_bytes;
+use crate::writer::collect_bytes;
 use ghostty_vt_rs_sys as vt;
 use std::ptr::from_mut;
 
@@ -8,7 +8,7 @@ use std::ptr::from_mut;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 impl NativeTerminal {
-    pub(in crate::ghostty) fn capture_snapshot(&self, expected: usize) -> Option<Vec<u8>> {
+    pub fn capture_snapshot(&self, expected: usize) -> Option<Vec<u8>> {
         // The encoder visits both screens, even when the alternate is inactive.
         // The caller also checks for partial transfers, which are not counted here.
         let mut usage = vt::sized!(vt::TerminalMemoryUsage);
@@ -39,12 +39,11 @@ impl NativeTerminal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Size;
 
     #[test]
     fn snapshot_refuses_resident_images_on_either_screen() {
         for alternate in [false, true] {
-            let mut terminal = NativeTerminal::new(Size::new(20, 4).unwrap()).unwrap();
+            let mut terminal = NativeTerminal::new(20, 4).unwrap();
             assert!(terminal.capture_snapshot(1024).is_some());
             if alternate {
                 terminal.write(b"\x1b[?47h");

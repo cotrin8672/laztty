@@ -1,6 +1,6 @@
 # Kitty Graphics Protocol の対応状況
 
-配布用 ConPTY が受け取った KGP の APC を libghostty-vt が処理し、配置を Rune の端末グリッドと同じ wgpu 描画先に合成する。通常画面と代替画面は独立した画像ストレージを持ち、上限はそれぞれ 64 MiB。転送媒体は直接転送（`t=d`）を使う。[端末の初期化](../crates/terminal-core/src/ghostty/native.rs) · [画像の描画](../crates/terminal-render/src/images.rs)
+配布用 ConPTY が受け取った KGP の APC を libghostty-vt が処理し、配置を Rune の端末グリッドと同じ wgpu 描画先に合成する。通常画面と代替画面は独立した画像ストレージを持ち、上限はそれぞれ 64 MiB。転送媒体は直接転送（`t=d`）を使う。[端末の初期化](../crates/ghostty/src/native.rs) · [画像の描画](../crates/terminal-render/src/images.rs)
 
 ## 配布版での表示確認
 

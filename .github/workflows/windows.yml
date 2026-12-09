@@ -78,7 +78,7 @@ jobs:
           if [[ "$base" =~ ^[a-f0-9]{40}$ && "$base" != 0000000000000000000000000000000000000000 ]] &&
              { git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base"; } &&
              git diff --quiet "$base" "$GITHUB_SHA" -- \
-               crates/terminal-core Cargo.toml Cargo.lock .cargo rust-toolchain rust-toolchain.toml \
+               crates/ghostty crates/terminal-core Cargo.toml Cargo.lock .cargo rust-toolchain rust-toolchain.toml \
                .github/actions/windows-build .github/actions/windows-cargo-build-cache .github/actions/windows-cargo-sources \
                .github/workflows/runtime-quality.yml .github/workflows/windows.yml \
                tools/build_windows.py; then
@@ -105,7 +105,7 @@ jobs:
         if: steps.ghostty_abi.outputs.changed == 'true'
         shell: pwsh
         run: |
-          cargo +stable test --locked --workspace --test ghostty_abi -- --include-ignored --color never |
+          cargo +stable test --locked -p laztty-ghostty --test ghostty_abi -- --include-ignored --color never |
             Tee-Object -Variable abiOutput
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($abiOutput -cnotcontains 'test pinned_ghostty_headers_match_the_rust_bindings ... ok') {

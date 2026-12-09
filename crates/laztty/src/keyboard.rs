@@ -585,7 +585,7 @@ impl KeyPress {
 
 pub(crate) struct HeldKey {
     pub pane: PaneId,
-    key: PhysicalKey::Type,
+    key: PhysicalKey,
     unshifted: Option<char>,
     text: Option<String>,
     report_release: bool,
