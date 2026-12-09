@@ -103,10 +103,15 @@ impl Cache {
                 };
                 col.hash(owner);
                 c.text.hash(owner);
-                c.fg.hash(owner);
-                c.bold.hash(owner);
-                c.italic.hash(owner);
-                c.wide.hash(owner);
+                // Batch the consecutive RGB and style bytes in their hash order.
+                owner.write(&[
+                    c.fg.r,
+                    c.fg.g,
+                    c.fg.b,
+                    u8::from(c.bold),
+                    u8::from(c.italic),
+                    u8::from(c.wide),
+                ]);
                 if is_night_blue(&c.text) {
                     night_blue_spans_next(c, line.get(col + 1)).hash(owner);
                 }
@@ -115,8 +120,7 @@ impl Cache {
                     .first()
                     .is_some_and(u8::is_ascii_punctuation)
                 {
-                    c.bg.hash(owner);
-                    c.default_background.hash(owner);
+                    owner.write(&[c.bg.r, c.bg.g, c.bg.b, u8::from(c.default_background)]);
                     c.underline.hash(owner);
                     c.strikeout.hash(owner);
                 }
