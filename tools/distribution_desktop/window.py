@@ -9,7 +9,7 @@ import time
 from ctypes import wintypes as wt
 from uuid import uuid4
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 
 def api(dll, name, result, *params):
@@ -139,8 +139,14 @@ def pack_point(x, y):
     return (x & 0xFFFF) | ((y & 0xFFFF) << 16)
 
 
+def bounds(frame, color):
+    masks = [channel.point([255 if abs(level - target) <= 3 else 0 for level in range(256)])
+             for channel, target in zip(frame.split(), color)]
+    return ImageChops.multiply(ImageChops.multiply(masks[0], masks[1]), masks[2]).getbbox()
+
+
 class PrivateWindow:
-    def __init__(self, binary, case, log_path, port):
+    def __init__(self, binary, case, log_path, port, *, arguments=()):
         self.process = ProcessInfo()
         self.hwnd = None
         self.desktop_name = f"laztty_verification_{uuid4().hex}"
@@ -152,12 +158,14 @@ class PrivateWindow:
             inherited_ipc = {"ORZMA_SOCK", "ORZMA_TOKEN", "LAZTTY_SURFACE_PIPE", "LAZTTY_SURFACE_TOKEN"}
             env = {key: value for key, value in os.environ.items()
                    if key.upper() not in inherited_ipc and not key.upper().startswith("WEBVIEW2_")}
-            env.update(LOCALAPPDATA=str(case), WEBVIEW2_USER_DATA_FOLDER=str(case / "profile"),
-                       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=
-                       f"--remote-debugging-port={port} --remote-debugging-address=127.0.0.1")
+            env.update(LOCALAPPDATA=str(case), WEBVIEW2_USER_DATA_FOLDER=str(case / "profile"))
+            if port is not None:
+                env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+                    f"--remote-debugging-port={port} --remote-debugging-address=127.0.0.1"
+                )
             entries = (f"{key}={env[key]}" for key in sorted(env, key=str.upper))
             environment = ct.create_unicode_buffer("\0".join(entries) + "\0\0")
-            launch = [str(binary), "--config-file", str(case / "laztty.lua")]
+            launch = [str(binary), *arguments, "--config-file", str(case / "laztty.lua")]
             command = ct.create_unicode_buffer(subprocess.list2cmdline(launch))
             with log_path.open("wb") as log, open(os.devnull, "rb") as null:
                 startup.stdin = msvcrt.get_osfhandle(null.fileno())

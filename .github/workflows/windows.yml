@@ -183,9 +183,42 @@ jobs:
           key: ${{ steps.build.outputs.build-cache-key }}
           save: 'true'
 
+  desktop:
+    name: Desktop E2E
+    needs: [distribution, quality]
+    if: needs.quality.outputs.desktop-required == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    outputs:
+      passed: ${{ steps.verify.outputs.passed }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+          path: target/package
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install the Python script runner
+        run: python -m pip install uv==0.12.19
+      - name: Verify scroll, WebView clicks and pane input using the packaged ZIP
+        id: verify
+        run: |
+          uv run --python 3.13 --script tools/check_distribution_desktop.py target/package/laztty-windows-x64.zip --manifest target/package/laztty.json --output target/desktop-e2e
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'passed=true' >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-desktop-e2e
+          path: target/desktop-e2e/
+
   check:
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows') }}
-    needs: [debug, distribution, quality, runtime]
+    needs: [debug, distribution, quality, runtime, desktop]
     runs-on: ubuntu-latest
     steps:
       - name: Require Windows tests, distribution, and applicable quality checks
@@ -199,6 +232,9 @@ jobs:
           CORPUS_PASSED: ${{ needs.runtime.outputs.corpus-passed }}
           ABI_REQUIRED: ${{ needs.debug.outputs.abi-required }}
           ABI_RESULT: ${{ needs.debug.outputs.abi-result }}
+          DESKTOP_REQUIRED: ${{ needs.quality.outputs.desktop-required }}
+          DESKTOP_RESULT: ${{ needs.desktop.result }}
+          DESKTOP_PASSED: ${{ needs.desktop.outputs.passed }}
           REQUIRE_INTEGRATION_CHECKS: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         run: |
           printf 'Windows debug: %s\nWindows distribution: %s\n' "$DEBUG_RESULT" "$DISTRIBUTION_RESULT"
@@ -216,6 +252,15 @@ jobs:
             test "$QUALITY_PASSED" = true
             test "$RUNTIME_RESULT" = success
             test "$CORPUS_PASSED" = true
+            printf 'Desktop E2E: required=%s, result=%s (%s)\n' "$DESKTOP_REQUIRED" "$DESKTOP_RESULT" "$DESKTOP_PASSED"
+            case "$DESKTOP_REQUIRED" in
+              true)
+                test "$DESKTOP_RESULT" = success
+                test "$DESKTOP_PASSED" = true
+                ;;
+              false) ;;
+              *) echo '::error::Missing desktop E2E check decision.'; exit 1 ;;
+            esac
           fi
 
   release:

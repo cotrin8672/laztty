@@ -2,10 +2,36 @@
 
 import unittest
 
-from ci_quality_checks import failed_jobs, required_jobs
+from ci_quality_checks import desktop_required, failed_jobs, required_jobs
 
 
 class QualityPlanTest(unittest.TestCase):
+    def test_desktop_runs_for_windows_behavior_packaging_and_fixture_changes(self):
+        for path in (
+            "crates/laztty/src/host/keyboard.rs", "crates/session/src/mux.rs",
+            "crates/terminal-core/src/lib.rs", "crates/terminal-render/src/lib.rs",
+            "crates/surface-ipc/src/lib.rs", "vendor/ghostty/build.zig", "Cargo.lock",
+            "tools/build_windows.py", "tools/package_windows.py",
+            "tools/distribution_desktop/pane_input.py", "tests/fixtures/distribution-desktop/scroll.html",
+            ".github/actions/windows-build/action.yml", ".github/workflows/windows.yml",
+        ):
+            for event in ("pull_request", "merge_group"):
+                with self.subTest(path=path, event=event):
+                    self.assertTrue(desktop_required(event, [path]))
+
+    def test_desktop_skips_docs_and_non_distribution_changes(self):
+        for path in ("README.md", "guide/zensical.toml", "crates/laztty/README.md",
+                     "crates/composition-probe/src/main.rs", "docs/quality.md"):
+            with self.subTest(path=path):
+                self.assertFalse(desktop_required("pull_request", [path]))
+        self.assertFalse(desktop_required("pull_request", []))
+
+    def test_desktop_requires_a_run_if_the_pr_diff_is_unknown(self):
+        self.assertTrue(desktop_required("pull_request", None))
+        self.assertTrue(desktop_required("merge_group", None))
+        self.assertFalse(desktop_required("push", None))
+        self.assertFalse(desktop_required("workflow_dispatch", None))
+
     def test_guide_and_guide_build_changes_require_documentation_on_pull_requests(self):
         for path in ("guide/zensical.toml", ".github/actions/build-guide/action.yml", ".github/workflows/pages.yml"):
             for event in ("pull_request", "merge_group"):
