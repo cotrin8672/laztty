@@ -47,6 +47,7 @@ def main():
             "hash": digest,
         }},
         "bin": bins,
+        "shortcuts": [["laztty.exe", "laztty"]],
     }
     (args.output / "laztty.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 

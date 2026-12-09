@@ -1,12 +1,14 @@
 use super::*;
 use crate::session_wire::{Command, Input, Physical, Snapshot};
 use laztty_core::{ColorOutput, Key, KeyAction, KeyModifiers, Modifiers, PhysicalKey};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 const NAME: &str = "isolated-session-test";
 const SSH_PROBE: &str = "ssh_profile_probe_child";
 const SSH_PROBE_ENV: &str = "LAZTTY_TEST_SSH_PROFILE_PROBE";
+const PTY_PROBE: &str = "session_server::tests::pty_probe_child";
+const PTY_PROBE_ENV: &str = "LAZTTY_TEST_SESSION_PTY_PROBE";
 
 #[test]
 fn output_wakes_coalesce_and_rearm_before_processing() {
@@ -272,15 +274,66 @@ fn ssh_profile_probe_child() {
 }
 
 #[test]
+fn pty_probe_child() {
+    use windows_sys::Win32::System::Console::{
+        ENABLE_VIRTUAL_TERMINAL_INPUT, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+    };
+
+    if std::env::var_os(PTY_PROBE_ENV).is_none() {
+        return;
+    }
+    // SAFETY: The probe changes the input mode of its own child console.
+    assert_ne!(
+        unsafe {
+            SetConsoleMode(
+                GetStdHandle(STD_INPUT_HANDLE),
+                ENABLE_VIRTUAL_TERMINAL_INPUT,
+            )
+        },
+        0,
+        "{}",
+        std::io::Error::last_os_error()
+    );
+    let mut input = std::io::stdin().lock();
+    let mut output = std::io::stdout().lock();
+    write!(output, "\r\nREADY={}\r\n", std::process::id()).unwrap();
+    output.flush().unwrap();
+    let mut line = Vec::new();
+    let mut bytes = [0; 256];
+    loop {
+        let len = input.read(&mut bytes).unwrap();
+        if len == 0 {
+            return;
+        }
+        for &byte in &bytes[..len] {
+            if !matches!(byte, b'\r' | b'\n') {
+                line.push(byte);
+                continue;
+            }
+            if line == b"QUIT" {
+                return;
+            }
+            let text = std::str::from_utf8(&line).unwrap();
+            write!(output, "ACK[{text}]\r\n").unwrap();
+            output.flush().unwrap();
+            line.clear();
+        }
+    }
+}
+
+#[test]
 fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
     let harness = Harness::new();
-    let mut launch = fixture();
     // The prompt follows every log newline and emits no newline of its own.
-    launch.argv[3] = concat!(
+    let script = concat!(
         "0..39 | ForEach-Object { [Console]::WriteLine(('row-{0:00}' -f $_)) }; ",
         "[Console]::Write('WHEEL-READY>'); [void][Console]::ReadLine()"
-    )
-    .into();
+    );
+    let launch = launch_fixture(
+        ["powershell.exe", "-NoProfile", "-Command", script]
+            .map(str::to_owned)
+            .to_vec(),
+    );
     let mut view = None;
     harness.ok(
         &mut view,
@@ -431,16 +484,18 @@ fn followed_input_reaches_the_tab_selected_just_before_it() {
 }
 
 fn fixture() -> Launch {
-    let script = concat!(
-        "$utf8=[Text.UTF8Encoding]::new($false); ",
-        "[Console]::InputEncoding=$utf8; [Console]::OutputEncoding=$utf8; ",
-        "[Console]::WriteLine('READY='+$PID); ",
-        "while ($null -ne ($line=[Console]::ReadLine())) { ",
-        "if ($line -eq 'QUIT') { break }; [Console]::WriteLine('ACK['+$line+']') }"
-    );
-    let argv = ["powershell.exe", "-NoProfile", "-Command", script]
-        .map(str::to_owned)
-        .to_vec();
+    let executable = std::env::current_exe().unwrap().into_os_string();
+    let mut launch = launch_fixture(vec![
+        executable.into_string().unwrap(),
+        "--exact".into(),
+        PTY_PROBE.into(),
+        "--nocapture".into(),
+    ]);
+    launch.env.push((PTY_PROBE_ENV.into(), "1".into()));
+    launch
+}
+
+fn launch_fixture(argv: Vec<String>) -> Launch {
     Launch {
         default_command: argv.clone(),
         kitty_graphics: Default::default(),
@@ -522,6 +577,7 @@ impl Harness {
         }
     }
 
+    #[track_caller]
     fn wait<T>(&self, view: &mut Option<Attachment>, inspect: impl Fn(Snapshot) -> Option<T>) -> T {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {

@@ -117,8 +117,8 @@ jobs:
       - name: Restore Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: scroll-mutation-v1
-          key: ghostty-${{ steps.ghostty.outputs.fingerprint }}
+          # rust-cache ignores `key` when `shared-key` is set.
+          shared-key: scroll-mutation-v1-ghostty-${{ steps.ghostty.outputs.fingerprint }}
           cache-bin: 'false'
           cache-workspace-crates: 'false'
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
@@ -177,10 +177,20 @@ jobs:
         with:
           build-cache-scope: windows-geometry-mutation-v1
           save-downloads: ${{ matrix.cache_writer && 'true' || 'false' }}
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
-        with:
-          tool: cargo-mutants@27.1.0
-          fallback: none
+      - name: Install pinned cargo-mutants
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP 'laztty-cargo-mutants'
+          $archive = "$tools.zip"
+          $url = 'https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-x86_64-pc-windows-msvc.zip'
+          $sha256 = '2a2f00e47d4b458262a41501b0820aa26015fd35779903d2c8b30b2993f36791'
+          curl.exe --fail --silent --show-error --location --retry 3 --retry-all-errors --output $archive $url
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $sha256) {
+            throw 'The cargo-mutants archive failed SHA-256 verification.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $tools
+          $tools >> $env:GITHUB_PATH
       - name: Run the host baseline and mutate ${{ matrix.label }} calculations
         shell: pwsh
         env:
@@ -224,8 +234,7 @@ jobs:
           fallback: none
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: linux-core-coverage
-          key: ghostty-${{ steps.ghostty.outputs.fingerprint }}
+          shared-key: linux-core-coverage-ghostty-${{ steps.ghostty.outputs.fingerprint }}
           cache-bin: 'false'
           workspaces: . -> target/llvm-cov-target
       - name: Generate Rust coverage reports
