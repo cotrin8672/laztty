@@ -132,13 +132,14 @@ fn cell_text(cell: &RenderCell<'_>, text: &mut String) -> String {
 impl Terminal {
     #[cfg(test)]
     pub(crate) fn frame(&self, screen: &Screen) -> Option<Frame> {
-        self.frame_with_overscan(screen, false)
+        self.frame_with_overscan(screen, false, false)
     }
 
     pub(crate) fn frame_with_overscan(
         &self,
         screen: &Screen,
         include_preceding: bool,
+        use_held_clear: bool,
     ) -> Option<Frame> {
         if let Some(held) = &self.hold {
             let mut frame = held.frame.clone()?;
@@ -176,23 +177,48 @@ impl Terminal {
             if let Some(row) = &mut viewport.preceding {
                 row.cursor = preceding_cursor;
             }
+            let cursor_fg = screen.cursor_foreground.unwrap_or(default_bg);
+            let cursor_border = screen.cursor_border.unwrap_or(cursor_bg);
+            let scroll_offset = self.scroll_offset();
+            let extra_cursors = if self.copy_active() {
+                Vec::new()
+            } else {
+                screen.multiple_cursors.resolve_for_frame(
+                    &crate::multiple_cursors::ResolveContext {
+                        cols,
+                        rows,
+                        scroll_offset,
+                        main_shape: native_cursor.shape,
+                        blinking: native_cursor.blinking,
+                        colors: &colors,
+                        default_fg,
+                        default_bg,
+                        cursor_fg,
+                        cursor_bg,
+                        cursor_border,
+                        cells: &viewport.cells,
+                    },
+                    use_held_clear,
+                )
+            };
             Some(Frame {
                 selection: viewport.selection,
-                cursor_fg: screen.cursor_foreground.unwrap_or(default_bg),
+                cursor_fg,
                 cursor_bg,
-                cursor_border: screen.cursor_border.unwrap_or(cursor_bg),
+                cursor_border,
                 cols,
                 rows,
                 cells: viewport.cells,
                 preceding: viewport.preceding,
                 cursor,
+                extra_cursors,
                 input_position,
                 title: screen.title.clone(),
                 user_vars: screen.user_vars.clone(),
                 directory: screen.directory.display.clone(),
                 progress: screen.displayed_progress(),
                 command_results: self.visible_command_results(preceding),
-                scroll_offset: self.scroll_offset(),
+                scroll_offset,
                 scroll_fraction: if preceding {
                     screen.scroll_fraction
                 } else {

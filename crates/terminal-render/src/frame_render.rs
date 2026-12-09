@@ -87,6 +87,7 @@ impl Renderer {
             scrolled,
             images,
             cursor_position,
+            extra_positions,
             split,
         }: FrameOverlays<'_>,
     ) -> Result<()> {
@@ -142,6 +143,9 @@ impl Renderer {
             GridCursors {
                 active: cursor,
                 active_position: cursor_position,
+                extra: &frame.extra_cursors,
+                extra_positions,
+                extra_focused: focused,
                 inactive,
                 caret: frame.input_position,
                 selection: &frame.selection,
@@ -222,6 +226,8 @@ impl Renderer {
                         focused: active && focused,
                     }),
                     active_position: cursor_position,
+                    extra: &frame.extra_cursors,
+                    extra_focused: active && focused,
                     caret: frame.input_position,
                     selection: &frame.selection,
                     command_results: &frame.command_results,

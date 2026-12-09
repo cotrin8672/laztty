@@ -34,6 +34,7 @@ pub(crate) fn frame(cols: u16, rows: u16, text: &str) -> Frame {
             row: 0,
             shape: CursorShape::Block,
         }),
+        extra_cursors: Vec::new(),
         input_position: Some((1, 0)),
         title: text.into(),
         user_vars: Default::default(),
@@ -452,7 +453,7 @@ fn copy_cursor_can_animate_in_history_and_pins_only_during_the_edge_scroll() {
     frame.scroll_offset = 42;
     frame.scroll_fraction = 0.5;
     let animation = cursor.animation(placement.id, &frame, true).unwrap();
-    assert_eq!((animation.cursor.col, animation.cursor.row), (1, 0));
+    assert_eq!(animation.cursor.map(|c| (c.col, c.row)), Some((1, 0)));
 
     cursor.copy_mode = false;
     assert!(cursor.animation(placement.id, &frame, true).is_none());
@@ -554,4 +555,80 @@ fn closing_viewport_draws_detached_ink_without_placing_its_surfaces() {
     assert_eq!(expanding.frame.rows, 2);
     assert_eq!(expanding.frame.cells[0].text, "previous");
     assert_eq!(composed.frame.cells[5].text, "stationary");
+}
+
+#[test]
+fn extra_cursors_offset_in_split_panes_and_animate_when_main_cursor_is_hidden() {
+    use laztty_core::ExtraCursor;
+
+    let extra = |col, row, border| ExtraCursor {
+        col,
+        row,
+        shape: CursorShape::Beam,
+        blinking: true,
+        fg: Rgb { r: 0, g: 0, b: 0 },
+        bg: border,
+        border,
+    };
+    let mut left = frame(3, 2, "L");
+    let mut right = frame(4, 2, "R");
+    let left_color = Rgb {
+        r: 10,
+        g: 20,
+        b: 30,
+    };
+    let right_color = Rgb {
+        r: 40,
+        g: 50,
+        b: 60,
+    };
+    left.extra_cursors.push(extra(2, 1, left_color));
+    right.extra_cursors.push(extra(1, 1, right_color));
+    right.cursor = None;
+
+    let composed = compose_frames(
+        (8, 2),
+        2,
+        vec![(pane(1, 0, 0, 3, 2), left), (pane(2, 4, 0, 4, 2), right)],
+        None,
+        None,
+        false,
+    );
+    assert_eq!(composed.frame.extra_cursors.len(), 1);
+    assert_eq!(
+        (
+            composed.frame.extra_cursors[0].col,
+            composed.frame.extra_cursors[0].row
+        ),
+        (5, 1)
+    );
+    assert!(
+        composed
+            .inactive_cursors
+            .iter()
+            .any(|&(c, color)| (c.col, c.row) == (2, 1) && color == left_color)
+    );
+
+    let paint_cursor = PaintCursor {
+        focused: true,
+        composing: false,
+        blink_rate: 0,
+        compose_color: None,
+        animate: true,
+        copy_mode: false,
+        pin_copy_cursor: false,
+        frame_interval: Duration::from_millis(16),
+    };
+    let animation = paint_cursor
+        .animation(2, &composed.frame, false)
+        .expect("extra cursors animate even when main cursor is hidden");
+    assert!(animation.cursor.is_none());
+    assert_eq!(animation.extra_cursors.len(), 1);
+    assert_eq!(
+        (
+            animation.extra_cursors[0].col,
+            animation.extra_cursors[0].row
+        ),
+        (5, 1)
+    );
 }

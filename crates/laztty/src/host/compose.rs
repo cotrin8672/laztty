@@ -45,20 +45,18 @@ pub(crate) struct PaintCursor {
 
 impl PaintCursor {
     fn animation(&self, pane: PaneId, frame: &Frame, positioned: bool) -> Option<CursorAnimation> {
-        frame
-            .cursor
-            .filter(|_| {
-                self.animate
-                    && self.focused
-                    && !self.composing
-                    && (self.copy_mode
-                        || (!positioned && frame.scroll_offset == 0 && frame.scroll_fraction == 0.))
-            })
-            .map(|cursor| CursorAnimation {
-                pane,
-                cursor,
-                frame_interval: self.frame_interval,
-            })
+        let allowed = self.animate
+            && self.focused
+            && !self.composing
+            && (self.copy_mode
+                || (!positioned && frame.scroll_offset == 0 && frame.scroll_fraction == 0.));
+        let has_cursor = frame.cursor.is_some() || !frame.extra_cursors.is_empty();
+        (allowed && has_cursor).then(|| CursorAnimation {
+            pane,
+            cursor: frame.cursor,
+            extra_cursors: frame.extra_cursors.clone(),
+            frame_interval: self.frame_interval,
+        })
     }
 }
 
@@ -129,10 +127,20 @@ impl ComposedFrame {
         let position = frame
             .cursor
             .filter(|c| cursor.focused && c.blinking && !cursor.composing && cursor.blink_rate > 0)
-            .map(|c| (c.col, c.row));
+            .map(|c| (c.col, c.row))
+            .or_else(|| {
+                frame
+                    .extra_cursors
+                    .first()
+                    .filter(|c| {
+                        cursor.focused && c.blinking && !cursor.composing && cursor.blink_rate > 0
+                    })
+                    .map(|c| (c.col, c.row))
+            });
         blink.sync(Instant::now(), position, cursor.blink_rate);
         if !blink.visible {
             frame.cursor = None;
+            frame.extra_cursors.retain(|c| !c.blinking);
         }
         if cursor.composing
             && let Some(color) = cursor.compose_color
@@ -194,6 +202,7 @@ pub(crate) fn compose_viewport(
         .map(|(pane, frame, opacity)| {
             let mut frame = frame.clone();
             frame.cursor = None;
+            frame.extra_cursors.clear();
             frame.input_position = None;
             frame.next_image_frame = None;
             ((pane, frame), opacity)
@@ -481,6 +490,10 @@ fn scroll_pane(
     for mark in &mut command_results {
         mark.row += 1;
     }
+    let mut extra_cursors = std::mem::take(&mut frame.extra_cursors);
+    for extra in &mut extra_cursors {
+        extra.row += 1;
+    }
     let moving = Frame {
         cells,
         rows,
@@ -494,6 +507,7 @@ fn scroll_pane(
                 cursor
             })
             .or(preceding.cursor),
+        extra_cursors,
         input_position: frame.input_position.map(|(col, row)| (col, row + 1)),
         ..frame.clone()
     };
@@ -587,6 +601,15 @@ fn compose_frames(
     output.cursor = output
         .cursor
         .and_then(|cursor| place_cursor(cursor, placement.rect, grid));
+    output.extra_cursors = std::mem::take(&mut output.extra_cursors)
+        .into_iter()
+        .filter_map(|mut extra| {
+            let (col, row) = place_cell(extra.col, extra.row, placement.rect, grid)?;
+            extra.col = col;
+            extra.row = row;
+            Some(extra)
+        })
+        .collect();
     output.input_position = output
         .input_position
         .and_then(|(col, row)| place_cell(col, row, placement.rect, grid));
@@ -635,6 +658,19 @@ fn compose_frames(
             .and_then(|cursor| place_cursor(cursor, placement.rect, grid))
         {
             inactive.push((cursor, frame.cursor_border));
+        }
+        for extra in frame.extra_cursors {
+            if let Some((col, row)) = place_cell(extra.col, extra.row, placement.rect, grid) {
+                inactive.push((
+                    Cursor {
+                        col,
+                        row,
+                        shape: extra.shape,
+                        blinking: extra.blinking,
+                    },
+                    extra.border,
+                ));
+            }
         }
     }
     let separator = split_color.unwrap_or(output.default_fg * 0.66);

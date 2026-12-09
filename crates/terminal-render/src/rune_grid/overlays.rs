@@ -1,10 +1,10 @@
 //! Cell fills, decorations and the pixel-positioned caret share the terminal grid's scissor.
 use super::{
-    GridCursors, GridPlacement,
+    GridCursor, GridCursors, GridPlacement,
     rows::{active, color},
 };
 use bytemuck::Zeroable;
-use laztty_core::{Cell, CursorShape, Rgb, UnderlineStyle};
+use laztty_core::{Cell, Cursor, CursorShape, Rgb, UnderlineStyle};
 use rune::render::Instance;
 
 fn rect(list: &mut Vec<Instance>, rect: [f32; 4], fill: [f32; 4], clip: [f32; 4]) {
@@ -223,73 +223,98 @@ impl Overlays {
                 );
             }
         }
-        let Some(c) = cursors
-            .active
-            .filter(|c| c.cursor.col < cols && c.cursor.row < rows)
-        else {
-            return;
+        let mut draw_cursor = |c: GridCursor, animated_position: Option<[f32; 2]>| {
+            let mut bounds = box_at(c.cursor.col, c.cursor.row);
+            if c.focused
+                && let Some([x, y]) = animated_position
+            {
+                bounds[0] = x;
+                bounds[1] = y;
+            }
+            let [x, y, w, h] = bounds;
+            let mut scope = clip;
+            if c.focused
+                && animated_position.is_some()
+                && let Some(pane) = cursors.pane
+            {
+                let [col, row, w, h] = pane.focus.active;
+                let px = origin[0] + f32::from(col) * cw;
+                let py = origin[1] + f32::from(row) * ch;
+                scope = intersection(
+                    scope,
+                    [px, py, px + f32::from(w) * cw, py + f32::from(h) * ch],
+                );
+            }
+            let ink = |c: Rgb| color(c, true).premul_srgb(1.);
+            if !c.focused {
+                outline(over, bounds, ink(c.border), scope);
+                return;
+            }
+            match c.cursor.shape {
+                CursorShape::Block => {
+                    rect(over, bounds, ink(c.background), scope);
+                    let cursor_clip = intersection(scope, [x, y, x + w, y + h]);
+                    for i in 0..underlines.len() + glyphs.len() + decorations {
+                        let g = if i < underlines.len() {
+                            underlines[i]
+                        } else if i < underlines.len() + glyphs.len() {
+                            glyphs[i - underlines.len()]
+                        } else {
+                            over[i - underlines.len() - glyphs.len()]
+                        };
+                        let [gx, gy, gw, gh] = g.rect;
+                        if gx >= cursor_clip[2]
+                            || gy >= cursor_clip[3]
+                            || gx + gw <= cursor_clip[0]
+                            || gy + gh <= cursor_clip[1]
+                        {
+                            continue;
+                        }
+                        let mut selected = g;
+                        selected.clip = intersection(g.clip, cursor_clip);
+                        if selected.clip[2] <= selected.clip[0]
+                            || selected.clip[3] <= selected.clip[1]
+                        {
+                            continue;
+                        }
+                        selected.fill = color(c.foreground, true).premul_srgb(g.fill[3]);
+                        over.push(selected);
+                    }
+                    if c.border != c.background {
+                        outline(over, bounds, ink(c.border), scope);
+                    }
+                }
+                CursorShape::Beam => rect(over, [x, y, 2f32.min(w), h], ink(c.border), scope),
+                CursorShape::Underline => rect(over, [x, y + h - 2., w, 2.], ink(c.border), scope),
+            }
         };
-        let mut bounds = box_at(c.cursor.col, c.cursor.row);
-        if c.focused
-            && let Some([x, y]) = cursors.active_position
-        {
-            bounds[0] = x;
-            bounds[1] = y;
-        }
-        let [x, y, w, h] = bounds;
-        let mut scope = clip;
-        if c.focused
-            && cursors.active_position.is_some()
-            && let Some(pane) = cursors.pane
-        {
-            let [col, row, w, h] = pane.focus.active;
-            let px = origin[0] + f32::from(col) * cw;
-            let py = origin[1] + f32::from(row) * ch;
-            scope = intersection(
-                scope,
-                [px, py, px + f32::from(w) * cw, py + f32::from(h) * ch],
+        let aligned_extras = cursors.extra_positions.len() == cursors.extra.len();
+        for (index, extra) in cursors.extra.iter().enumerate() {
+            if extra.col >= cols || extra.row >= rows {
+                continue;
+            }
+            let position = aligned_extras.then(|| cursors.extra_positions[index]);
+            draw_cursor(
+                GridCursor {
+                    cursor: Cursor {
+                        col: extra.col,
+                        row: extra.row,
+                        shape: extra.shape,
+                        blinking: extra.blinking,
+                    },
+                    foreground: extra.fg,
+                    background: extra.bg,
+                    border: extra.border,
+                    focused: cursors.extra_focused,
+                },
+                position,
             );
         }
-        let ink = |c: Rgb| color(c, true).premul_srgb(1.);
-        if !c.focused {
-            outline(over, bounds, ink(c.border), scope);
-            return;
-        }
-        match c.cursor.shape {
-            CursorShape::Block => {
-                rect(over, bounds, ink(c.background), scope);
-                let cursor_clip = intersection(scope, [x, y, x + w, y + h]);
-                for i in 0..underlines.len() + glyphs.len() + decorations {
-                    let g = if i < underlines.len() {
-                        underlines[i]
-                    } else if i < underlines.len() + glyphs.len() {
-                        glyphs[i - underlines.len()]
-                    } else {
-                        over[i - underlines.len() - glyphs.len()]
-                    };
-                    let [gx, gy, gw, gh] = g.rect;
-                    if gx >= cursor_clip[2]
-                        || gy >= cursor_clip[3]
-                        || gx + gw <= cursor_clip[0]
-                        || gy + gh <= cursor_clip[1]
-                    {
-                        continue;
-                    }
-                    let mut selected = g;
-                    selected.clip = intersection(g.clip, cursor_clip);
-                    if selected.clip[2] <= selected.clip[0] || selected.clip[3] <= selected.clip[1]
-                    {
-                        continue;
-                    }
-                    selected.fill = color(c.foreground, true).premul_srgb(g.fill[3]);
-                    over.push(selected);
-                }
-                if c.border != c.background {
-                    outline(over, bounds, ink(c.border), scope);
-                }
-            }
-            CursorShape::Beam => rect(over, [x, y, 2f32.min(w), h], ink(c.border), scope),
-            CursorShape::Underline => rect(over, [x, y + h - 2., w, 2.], ink(c.border), scope),
+        if let Some(c) = cursors
+            .active
+            .filter(|c| c.cursor.col < cols && c.cursor.row < rows)
+        {
+            draw_cursor(c, cursors.active_position);
         }
     }
 }

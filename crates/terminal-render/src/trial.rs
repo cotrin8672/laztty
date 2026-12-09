@@ -344,6 +344,7 @@ pub(super) fn fixture() -> Frame {
         rows: 36,
         cells,
         cursor: None,
+        extra_cursors: Vec::new(),
         input_position: None,
         cursor_fg: default_bg,
         cursor_bg: default_fg,

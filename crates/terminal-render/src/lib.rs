@@ -128,6 +128,7 @@ struct FrameOverlays<'a> {
     scrolled: &'a [ScrolledPane],
     images: &'a [PaneImage],
     cursor_position: Option<[f32; 2]>,
+    extra_positions: &'a [[f32; 2]],
     split: SplitLayers<'a>,
 }
 
@@ -422,6 +423,7 @@ impl Renderer {
                     scrolled,
                     images,
                     cursor_position: None,
+                    extra_positions: &[],
                     split,
                 },
             )
@@ -458,7 +460,7 @@ impl Renderer {
     ) -> Result<bool> {
         let now = Instant::now();
         let animation = animation.filter(|_| focused);
-        let motion = animation.and_then(|animation| {
+        let motion = animation.as_ref().and_then(|animation| {
             let pane = self
                 .pane_focus
                 .as_ref()
@@ -478,6 +480,10 @@ impl Renderer {
             )
         });
         let cursor_position = motion.as_ref().and_then(Motion::position);
+        let extra_positions = motion
+            .as_ref()
+            .and_then(Motion::extra_positions)
+            .unwrap_or(&[]);
         let presented = self.with_device_recovery(|renderer| {
             renderer.present_frame(
                 frame,
@@ -487,13 +493,14 @@ impl Renderer {
                     scrolled,
                     images,
                     cursor_position,
+                    extra_positions,
                     split: SplitLayers::default(),
                 },
             )
         })?;
         if presented {
             self.cursor_motion = motion.unwrap_or_default();
-        } else if let Some(animation) = animation.filter(|_| motion.is_some()) {
+        } else if let Some(animation) = animation.as_ref().filter(|_| motion.is_some()) {
             self.cursor_motion
                 .retry_present(now, animation.frame_interval);
         } else {
