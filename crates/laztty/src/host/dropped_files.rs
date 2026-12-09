@@ -452,14 +452,12 @@ impl DropHost for Host {
         let Some(session) = self.session.session(pane) else {
             return Ok(0);
         };
-        let quoting = if session.modes().alternate_screen {
-            Quoting::Windows
+        let program = if session.modes().alternate_screen {
+            None
         } else {
-            self.session
-                .program(pane)
-                .map_or(Quoting::Windows, Quoting::for_program)
+            self.session.program(pane)
         };
-        let text = arguments(paths.iter().filter_map(|path| path.to_str()), quoting);
+        let text = shell_paste_text(&paths, program);
         if pane == self.session.active_id() {
             self.clear_selection();
             self.session.paste(&text)?;

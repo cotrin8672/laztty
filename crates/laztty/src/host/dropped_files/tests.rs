@@ -45,6 +45,15 @@ const CHILD: &str = "host::dropped_files::tests::console_fixture";
 const KEYS: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(0);
 const FIXTURE_MARKER: &str = "osc72-child";
 
+#[test]
+fn dropped_shell_paths_keep_shell_specific_quotes() {
+    let paths = [PathBuf::from(r"C:\日本語\O'Brien x")];
+    let quote = |program| super::shell_paste_text(&paths, program);
+    assert_eq!(quote(None), r#""C:\日本語\O'Brien x" "#);
+    assert_eq!(quote(Some("nu.exe")), r#""C:\\日本語\\O'Brien x" "#);
+    assert_eq!(quote(Some("PowerShell.exe")), r"'C:\日本語\O''Brien x' ");
+}
+
 // Build the same CF_HDROP IDataObject Explorer offers, without changing the clipboard.
 fn shell_data_object(path: &Path) -> Result<IDataObject> {
     let wide = |path: &Path| {
