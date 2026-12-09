@@ -1,6 +1,7 @@
 use super::{get_clipboard, set_clipboard, wide};
 use laztty_core::TerminalSession;
 use std::{
+    io::{self, BufRead, Write},
     ptr::{null, null_mut},
     sync::mpsc,
     time::{Duration, Instant},
@@ -36,6 +37,26 @@ fn private_station_unicode_copy_and_repeated_paste() {
 }
 
 const SAMPLE: &str = "日本語\r\n二行目\r\n";
+const READY: &str = "LAZTTY-PASTE-READY";
+
+#[test]
+#[ignore = "launched as the ConPTY child by the paste tests"]
+fn unicode_paste_pty_child() {
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    writeln!(output, "{READY}").unwrap();
+    output.flush().unwrap();
+    for _ in 0..4 {
+        let mut line = String::new();
+        assert_ne!(
+            input.read_line(&mut line).unwrap(),
+            0,
+            "paste input ended early"
+        );
+        writeln!(output, "ACK[{}]", line.trim_end_matches(['\r', '\n'])).unwrap();
+        output.flush().unwrap();
+    }
+}
 
 #[test]
 fn unicode_payload_pastes_twice_into_conpty() {
@@ -48,19 +69,18 @@ fn unicode_payload_pastes_twice_into_conpty() {
 
 fn verify_pastes(paste: impl FnOnce(&TerminalSession)) {
     let (tx, rx) = mpsc::channel();
-    // Windows PowerShell otherwise inherits a runner-specific OEM code page.
-    let script = concat!(
-        "$utf8=[Text.UTF8Encoding]::new($false); ",
-        "[Console]::InputEncoding=$utf8; [Console]::OutputEncoding=$utf8; ",
-        "[Console]::WriteLine('READY'); 1..4 | ForEach-Object { ",
-        "$s=[Console]::ReadLine(); [Console]::WriteLine('ACK['+$s+']') }"
-    );
+
     let session = TerminalSession::spawn(
         vec![
-            "powershell.exe".into(),
-            "-NoProfile".into(),
-            "-Command".into(),
-            script.into(),
+            std::env::current_exe()
+                .unwrap()
+                .into_os_string()
+                .into_string()
+                .unwrap(),
+            "--exact".into(),
+            "host::clipboard_test::unicode_paste_pty_child".into(),
+            "--ignored".into(),
+            "--nocapture".into(),
         ],
         70,
         15,
@@ -83,14 +103,28 @@ fn verify_pastes(paste: impl FnOnce(&TerminalSession)) {
             .join("\n")
     };
     let deadline = Instant::now() + Duration::from_secs(15);
-    while !screen().contains("READY") {
-        assert!(Instant::now() < deadline);
+
+    loop {
+        let frame = screen();
+        if frame.lines().any(|line| line.trim_end() == READY) {
+            break;
+        }
+        assert!(
+            !session.exited() && Instant::now() < deadline,
+            "waiting for {READY} (PTY exited={}): {frame}",
+            session.exited()
+        );
         let _ = rx.recv_timeout(Duration::from_millis(100));
     }
 
     paste(&session);
+    let deadline = Instant::now() + Duration::from_secs(15);
     while !session.exited() {
-        assert!(Instant::now() < deadline, "{}", screen());
+        assert!(
+            Instant::now() < deadline,
+            "waiting for the four paste replies: {}",
+            screen()
+        );
         let _ = rx.recv_timeout(Duration::from_millis(100));
     }
     let received = screen();
