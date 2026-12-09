@@ -155,9 +155,11 @@ ConPTY 同梱の配布フォルダーで次を実行すると、組み込みの�
 
 `test webview` と `test kgp` で表示するデモを選べます。起動済みの laztty ペインで `laztty test --here` を実行すると、その出力位置に表示されます。同梱の `laztty-view.exe` は `laztty.exe` と同じフォルダーに置き、フォームの表示には WebView2 Runtime を使います。
 
-### エクスプローラーから対応 TUI にファイルを渡す（OSC 72）
+### 対応 TUI とのドラッグ＆ドロップ（OSC 72）
 
-ConPTY 同梱版では、ローカルファイルをドロップ先のペインにドラッグできます。kitty のドロッププロトコルに対応した TUI がコピーを受諾すると、ドロップ後に `text/uri-list` としてファイルの URI を取得できます。通常のシェルでは従来どおりパスを入力します。[kitty の仕様](https://sw.kovidgoyal.net/kitty/dnd-protocol/)
+ConPTY 同梱版では、エクスプローラーなどから対応 TUI のペインにファイル、リンク、テキスト、PNG をドロップできます。通常のシェルにファイルをドロップすると、ファイルのパスを入力します。名前付きセッションに接続したウィンドウでも同じ操作が使えます。
+
+対応 TUI からファイルをドラッグすると、同じ Windows マシンではファイルパスを、SSH 先からはファイルの内容を Windows の仮想ファイルとして渡します。SSH 先の対応 TUI も、ドロップされたローカルファイルやディレクトリの内容を要求できます。[kitty の仕様](https://sw.kovidgoyal.net/kitty/dnd-protocol/)
 
 ### 進捗を表示する（OSC 9;4）
 
