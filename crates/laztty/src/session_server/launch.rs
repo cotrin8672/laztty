@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     session_frame::MAX_FRAME_CELLS,
-    session_wire::{Launch, LaunchStyle, USER_VAR_QUEUE_CAPACITY, UserVarEvent},
+    session_wire::{Launch, LaunchStyle, PaneEvent, SHELL_EVENT_QUEUE_CAPACITY, ShellEventFilter},
 };
 use anyhow::{Context, Result, ensure};
 use laztty_core::{
@@ -14,7 +14,7 @@ use laztty_core::{
 use laztty_session::{PaneId, PaneProgram, SshHost};
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Arc, RwLock, mpsc},
 };
@@ -60,9 +60,9 @@ pub(super) struct SpawnContext {
     style: Option<LaunchStyle>,
     pub default_command: Vec<String>,
     pub directory: PathBuf,
-    user_var_names: Arc<RwLock<BTreeSet<String>>>,
-    user_var_input: mpsc::SyncSender<UserVarEvent>,
-    pub user_vars: mpsc::Receiver<UserVarEvent>,
+    shell_event_filter: Arc<RwLock<ShellEventFilter>>,
+    shell_event_input: mpsc::SyncSender<PaneEvent>,
+    pub shell_events: mpsc::Receiver<PaneEvent>,
 }
 
 impl SpawnContext {
@@ -80,7 +80,7 @@ impl SpawnContext {
         if let Some(executable) = std::env::current_exe()?.to_str() {
             env.push(("LAZTTY_EXE".into(), executable.into()));
         }
-        let (user_var_input, user_vars) = mpsc::sync_channel(USER_VAR_QUEUE_CAPACITY);
+        let (shell_event_input, shell_events) = mpsc::sync_channel(SHELL_EVENT_QUEUE_CAPACITY);
         Ok((
             Self {
                 wake,
@@ -92,17 +92,17 @@ impl SpawnContext {
                 style: launch.style,
                 default_command: launch.default_command,
                 directory: PathBuf::from(launch.cwd),
-                user_var_names: Arc::default(),
-                user_var_input,
-                user_vars,
+                shell_event_filter: Arc::default(),
+                shell_event_input,
+                shell_events,
             },
             launch.argv,
             geometry,
         ))
     }
 
-    pub fn watch_user_vars(&self, names: BTreeSet<String>) {
-        *self.user_var_names.write().unwrap() = names;
+    pub fn watch_shell_events(&self, filter: ShellEventFilter) {
+        *self.shell_event_filter.write().unwrap() = filter;
     }
 
     pub fn start(
@@ -126,8 +126,8 @@ impl SpawnContext {
             "invalid command argument"
         );
         let wake = self.wake.clone();
-        let user_vars = self.user_var_input.clone();
-        let user_var_names = self.user_var_names.clone();
+        let shell_events = self.shell_event_input.clone();
+        let shell_event_filter = self.shell_event_filter.clone();
         let mut env = self.env.clone();
         env.push(("LAZTTY_PANE_ID".into(), pane.to_string()));
         let source = self.clipboard.source();
@@ -148,23 +148,20 @@ impl SpawnContext {
                         clipboard.read(request);
                         wake.ready();
                     }
-                    TerminalEvent::UserVarSet { name, value }
-                        if user_var_names.read().unwrap().contains(&name) =>
-                    {
-                        if user_vars
-                            .try_send(UserVarEvent {
-                                pane_id: pane,
-                                name,
-                                value,
-                            })
-                            .is_ok()
+                    TerminalEvent::Shell(event) => {
+                        if shell_event_filter.read().unwrap().accepts(&event)
+                            && shell_events
+                                .try_send(PaneEvent {
+                                    pane_id: pane,
+                                    event,
+                                })
+                                .is_ok()
                         {
                             wake.ready();
                         }
                     }
                     // The owning window collects these with its next poll.
                     TerminalEvent::KittyDnd { owner, event } => dnd.push(owner, pane, event),
-                    _ => {}
                 },
                 clipboard: None,
                 kitty_graphics: self.kitty_graphics.for_local_pty(ssh_host.is_none()),

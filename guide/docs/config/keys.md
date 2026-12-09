@@ -135,3 +135,18 @@ return config
 - `act.reset_font_size()`
 - `act.toggle_full_screen()`
 - `act.toggle_backdrop()`
+
+## コマンドの終了通知
+
+設定の読み込み中に `laztty.on_command_finished(handler)` を登録すると、フォーカス中のウィンドウで選択しているペインの終了コードを Lua で受け取れます。シェルが OSC 133 の実行開始と終了コードを送ったときに呼び出され、`event.pane_id` と `event.exit_code` が整数で渡ります。履歴検索などの入力取り消しは対象外です。コールバックはアクションまたは `nil` を返します。
+
+ウィンドウのカーソル色を終了コードに応じて変えるには、設定に次のハンドラを追加します。`set_cursor_color()` は通常のカーソル色に戻します。
+
+```lua
+local laztty = require 'laztty'
+
+laztty.on_command_finished(function(event)
+  local color = event.exit_code == 0 and '#9ad794' or '#f07878'
+  return laztty.action.set_cursor_color(color)
+end)
+```

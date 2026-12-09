@@ -10,8 +10,8 @@ use bounds::{BoundedText, BoundedVec};
 use cells::CellRuns;
 use images::FrameImages;
 use laztty_core::{
-    CommandResultMark, Cursor, ExtraCursor, Frame, InlineAnchor, MAX_EXTRA_CURSORS, Modes,
-    PrecedingRow, Rgb, TerminalProgress, WebviewPlacement,
+    Cursor, ExtraCursor, Frame, InlineAnchor, MAX_EXTRA_CURSORS, Modes, PrecedingRow, Rgb,
+    TerminalProgress, WebviewPlacement,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -25,7 +25,6 @@ pub(crate) const MAX_FRAME_TEXT_BYTES: usize = 16 << 20;
 const MAX_SELECTION_RANGES: usize = 32_767;
 const MAX_TITLE_BYTES: usize = 1 << 20;
 const MAX_WEBVIEW_PLACEMENTS: usize = 12;
-const MAX_COMMAND_RESULTS: usize = u16::MAX as usize + 1;
 type WireUserVars = BoundedVec<
     (
         BoundedText<{ laztty_core::UserVars::MAX_NAME }>,
@@ -54,8 +53,6 @@ pub(crate) struct WireFrame {
     user_vars: Option<WireUserVars>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     progress: Option<TerminalProgress>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    command_results: Option<BoundedVec<CommandResultMark, MAX_COMMAND_RESULTS>>,
     directory: Option<BoundedText<MAX_TITLE_BYTES>>,
     scroll_offset: u32,
     scroll_fraction: f64,
@@ -104,12 +101,6 @@ impl WireFrame {
             &frame.webviews,
         )?;
         validate_progress(frame.progress)?;
-        validate_command_results(
-            frame.cols,
-            frame.rows,
-            preceding.is_some(),
-            &frame.command_results,
-        )?;
         validate_extra_cursors(frame.cols, frame.rows, &frame.extra_cursors)?;
         Ok(Self {
             cols: frame.cols,
@@ -136,8 +127,6 @@ impl WireFrame {
                 )
             }),
             progress: frame.progress,
-            command_results: (!frame.command_results.is_empty())
-                .then(|| BoundedVec(frame.command_results.clone())),
             directory: frame
                 .directory
                 .as_ref()
@@ -214,13 +203,6 @@ impl WireFrame {
             self.text_byte_count() <= MAX_FRAME_TEXT_BYTES,
             "terminal frame exceeds text limit"
         );
-        let command_results = self.command_results.map_or_else(Vec::new, |marks| marks.0);
-        validate_command_results(
-            self.cols,
-            self.rows,
-            self.preceding_selection.is_some(),
-            &command_results,
-        )?;
         let extra_cursors = self
             .extra_cursors
             .map_or_else(Vec::new, |cursors| cursors.0);
@@ -269,7 +251,6 @@ impl WireFrame {
                 .context("invalid pane user variables")?,
             ),
             progress: self.progress,
-            command_results,
             directory: self.directory.map(|dir| Arc::from(dir.0)),
             scroll_offset: self.scroll_offset as usize,
             scroll_fraction: self.scroll_fraction,
@@ -300,23 +281,6 @@ fn validate_extra_cursors(cols: u16, rows: u16, cursors: &[ExtraCursor]) -> Resu
                 .iter()
                 .all(|cursor| cursor.col < cols && cursor.row < rows),
         "terminal frame has an out-of-grid extra cursor"
-    );
-    Ok(())
-}
-
-fn validate_command_results(
-    cols: u16,
-    rows: u16,
-    preceding: bool,
-    marks: &[CommandResultMark],
-) -> Result<()> {
-    let first = -i32::from(preceding);
-    ensure!(
-        marks.len() <= usize::from(rows) + usize::from(preceding)
-            && marks
-                .iter()
-                .all(|mark| mark.col < cols && (first..i32::from(rows)).contains(&mark.row)),
-        "invalid terminal command result coordinates"
     );
     Ok(())
 }

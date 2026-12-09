@@ -20,7 +20,6 @@ pub(crate) struct ControlStrings {
     status_request: bool,
     status_waiting_for_st: Vec<Vec<u8>>,
     osc_waiting_for_st: Option<OscEffect>,
-    user_var_events: Vec<(String, String)>,
     mc_capture: CsiCapture,
 }
 
@@ -262,12 +261,14 @@ impl ControlStrings {
                     }
                     let was_alternate = screen.ghostty.alternate();
                     let ris = *final_byte == b'c';
-                    if ris {
-                        screen.collect_native_events();
-                    }
+                    screen.collect_native_events();
+                    let alternate = screen.ghostty.alternate();
                     screen
                         .ghostty
                         .write_screen_change(std::slice::from_ref(final_byte));
+                    if !alternate && screen.ghostty.alternate() {
+                        screen.command_running[1] = false;
+                    }
                     if reset_fraction {
                         screen.scroll_fraction = 0.0;
                     }
@@ -331,10 +332,6 @@ impl ControlStrings {
         changed
     }
 
-    pub(crate) fn drain_user_var_events(&mut self) -> impl Iterator<Item = (String, String)> + '_ {
-        self.user_var_events.drain(..)
-    }
-
     fn status_reply(&mut self, screen: &mut Screen, chunk: &[u8]) {
         let (terminator, prefix) = chunk.split_last().unwrap();
         screen.ghostty.write(prefix);
@@ -394,7 +391,9 @@ impl ControlStrings {
         match effect {
             OscEffect::UserVar(name, value) => {
                 crate::UserVars::update(&mut screen.user_vars, &name, &value);
-                self.user_var_events.push((name, value));
+                screen
+                    .shell_events
+                    .push(crate::ShellEvent::UserVarSet { name, value });
             }
             OscEffect::KittyDrop(request) if terminator == 0x1b => {
                 screen.kitty_drop.respond(request, &mut screen.pty_replies);
@@ -542,7 +541,7 @@ mod tests {
             controls.advance(&mut screen, std::slice::from_ref(byte));
         }
         assert!(screen.user_vars.is_empty());
-        assert_eq!(controls.drain_user_var_events().next(), None);
+        assert!(screen.shell_events.is_empty());
         controls.advance(&mut screen, b"\\");
         assert_eq!(screen.user_vars.iter().next().unwrap().1, "日本");
         controls.advance(&mut screen, b"\x1b]1337;SetUserVar=key=YQ==\x1bX");
@@ -552,8 +551,11 @@ mod tests {
         controls.advance(&mut screen, b"\x1b]1337;SetUserVar=key=\x07");
         assert_eq!(screen.user_vars.iter().next().unwrap().1, "");
         assert_eq!(
-            controls.drain_user_var_events().collect::<Vec<_>>(),
-            ["日本", "日本", ""].map(|value| ("key".to_owned(), value.to_owned()))
+            screen.shell_events,
+            ["日本", "日本", ""].map(|value| crate::ShellEvent::UserVarSet {
+                name: "key".into(),
+                value: value.into(),
+            })
         );
     }
 
