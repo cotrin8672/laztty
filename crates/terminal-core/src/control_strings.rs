@@ -18,10 +18,14 @@ pub(crate) struct ControlStrings {
     preceding: Option<u8>,
     margin_commands_seen: bool,
     status_request: bool,
-    status_waiting_for_st: Vec<Vec<u8>>,
-    osc_waiting_for_st: Option<OscEffect>,
+    waiting_for_st: Option<WaitingForSt>,
     user_var_events: Vec<(String, String)>,
     mc_capture: CsiCapture,
+}
+
+enum WaitingForSt {
+    Osc(OscEffect),
+    StatusReplies(Vec<Vec<u8>>),
 }
 
 enum OscEffect {
@@ -50,8 +54,9 @@ enum Boundary {
         extra_cursors: ExtraCursorEffect,
     },
     Hold,
-    ScrollbackErase,
-    EraseDisplay,
+    EraseDisplay {
+        scrollback: bool,
+    },
     MultipleCursors,
     StatusString,
     Osc(OscEffect),
@@ -114,14 +119,14 @@ impl Perform for Receiver<'_> {
             return;
         }
         if action == 'J' && matches!(intermediates, b"" | b"?") && params.iter().eq([&[3][..]]) {
-            self.boundary = Some(Boundary::ScrollbackErase);
+            self.boundary = Some(Boundary::EraseDisplay { scrollback: true });
             return;
         }
         if action == 'J'
             && intermediates.is_empty()
             && params.iter().any(|param| matches!(param, [2 | 22]))
         {
-            self.boundary = Some(Boundary::EraseDisplay);
+            self.boundary = Some(Boundary::EraseDisplay { scrollback: false });
             return;
         }
         if intermediates.is_empty() {
@@ -203,20 +208,17 @@ impl ControlStrings {
     pub(crate) fn advance(&mut self, screen: &mut Screen, mut data: &[u8]) -> bool {
         let mut changed = false;
         while !data.is_empty() {
-            if let Some(effect) = self.osc_waiting_for_st.take() {
-                if data[0] == b'\\' {
-                    self.finish_osc(screen, effect, 0x1b);
-                } else {
+            match (self.waiting_for_st.take(), data[0]) {
+                (Some(WaitingForSt::Osc(effect)), b'\\') => self.finish_osc(screen, effect, 0x1b),
+                (Some(WaitingForSt::Osc(_)), _) => {
                     // Ghostty dispatches an OSC at ESC. Cancel the OSC first,
                     // then give ESC back to the parser for the next sequence.
                     screen.ghostty.write(b"\x18\x1b");
                 }
-            }
-            if !self.status_waiting_for_st.is_empty() {
-                let replies = std::mem::take(&mut self.status_waiting_for_st);
-                if data[0] == b'\\' {
+                (Some(WaitingForSt::StatusReplies(replies)), b'\\') => {
                     screen.pty_replies.extend(replies);
                 }
+                _ => {}
             }
             let held = screen.ghostty.hold_deadline().is_some();
             let watch_tail = screen.ghostty.alternate_tail_at_risk();
@@ -288,12 +290,12 @@ impl ControlStrings {
                         KittyDrop::discard_unwritten_data(&mut screen.pty_replies);
                     }
                 }
-                Some(Boundary::ScrollbackErase) => {
-                    screen.ghostty.write_scrollback_erase(chunk);
-                    screen.multiple_cursors.clear_immediately();
-                }
-                Some(Boundary::EraseDisplay) => {
-                    screen.ghostty.write(chunk);
+                Some(Boundary::EraseDisplay { scrollback }) => {
+                    if scrollback {
+                        screen.ghostty.write_scrollback_erase(chunk);
+                    } else {
+                        screen.ghostty.write(chunk);
+                    }
                     screen.multiple_cursors.clear_immediately();
                 }
                 Some(Boundary::MultipleCursors) => {
@@ -317,7 +319,7 @@ impl ControlStrings {
                     screen.ghostty.write(prefix);
                     match terminator {
                         0x07 => self.finish_osc(screen, effect, *terminator),
-                        0x1b => self.osc_waiting_for_st = Some(effect),
+                        0x1b => self.waiting_for_st = Some(WaitingForSt::Osc(effect)),
                         _ => screen.ghostty.write(std::slice::from_ref(terminator)),
                     }
                 }
@@ -357,7 +359,7 @@ impl ControlStrings {
             }
         }
         match terminator {
-            0x1b => self.status_waiting_for_st = replies,
+            0x1b => self.waiting_for_st = Some(WaitingForSt::StatusReplies(replies)),
             0x9c => screen.pty_replies.extend(replies),
             _ => {}
         }
@@ -745,6 +747,25 @@ mod tests {
         assert_eq!(screen.ghostty.state(id), WebviewState::Unplaced);
         controls.advance(&mut screen, b"\\");
         assert_eq!(screen.ghostty.state(id), WebviewState::Visible);
+    }
+
+    #[test]
+    fn rejected_terminators_can_start_the_other_control_string() {
+        // DCS loses its reply when ESC starts OSC instead of terminating DCS.
+        // The same OSC must also be discarded when ESC starts the next DCS.
+        let output = b"\x1bP$qm\x1b]52;c;dGV4dA==\x1bP$qm\x1b\\";
+        for split in 0..=output.len() {
+            let mut screen = Screen::new(Size::new(10, 2).unwrap()).unwrap();
+            let mut controls = ControlStrings::default();
+            controls.advance(&mut screen, &output[..split]);
+            controls.advance(&mut screen, &output[split..]);
+            assert!(screen.clipboard_write.is_none(), "split {split}");
+            assert_eq!(
+                screen.take_replies(),
+                [b"\x1bP1$r0m\x1b\\"],
+                "split {split}"
+            );
+        }
     }
 
     #[test]
