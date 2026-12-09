@@ -126,33 +126,6 @@ jobs:
             ${{ runner.temp }}/apc-stream-fuzz.log
           retention-days: 7
 
-  ghostty-abi:
-    if: ${{ !inputs.corpus_only }}
-    needs: source
-    runs-on: windows-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ needs.source.outputs.sha }}
-          persist-credentials: false
-      - uses: ./.github/actions/windows-build
-        id: build
-      - name: Compile the ABI assertions with the linked Ghostty build's C headers
-        shell: pwsh
-        run: |
-          cargo +stable test --locked -p laztty-ghostty --test ghostty_abi -- --include-ignored --color never |
-            Tee-Object -Variable abiOutput
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($abiOutput -cnotcontains 'test pinned_ghostty_headers_match_the_rust_bindings ... ok') {
-            throw 'The required Ghostty ABI test did not pass.'
-          }
-      - uses: ./.github/actions/windows-cargo-build-cache
-        if: steps.build.outputs.build-cache-hit != 'true'
-        with:
-          key: ${{ steps.build.outputs.build-cache-key }}
-          save: 'true'
-
   address-sanitizer:
     if: ${{ !inputs.corpus_only }}
     needs: source
