@@ -1,5 +1,6 @@
 """Launch, drive and capture the owned window on a separate Windows desktop."""
 
+from contextlib import contextmanager
 import ctypes as ct
 import msvcrt
 import os
@@ -8,6 +9,7 @@ import threading
 import time
 from ctypes import wintypes as wt
 from uuid import uuid4
+import winreg
 
 from PIL import Image, ImageChops
 
@@ -145,6 +147,32 @@ def bounds(frame, color):
     return ImageChops.multiply(ImageChops.multiply(masks[0], masks[1]), masks[2]).getbbox()
 
 
+def debug_arguments(port):
+    return f"--remote-debugging-port={port} --remote-debugging-address=127.0.0.1"
+
+
+@contextmanager
+def webview2_runner_policy(port):
+    # Elevated WebView2 ignores browser arguments supplied by the environment.
+    path = r"Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+    name = "laztty.exe"
+    access = winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, path, access=access) as key:
+        try:
+            previous = winreg.QueryValueEx(key, name)
+        except FileNotFoundError:
+            previous = None
+        winreg.SetValueEx(key, name, 0, winreg.REG_SZ, debug_arguments(port))
+        try:
+            yield
+        finally:
+            if previous is None:
+                winreg.DeleteValue(key, name)
+            else:
+                value, value_type = previous
+                winreg.SetValueEx(key, name, 0, value_type, value)
+
+
 class PrivateWindow:
     def __init__(self, binary, case, log_path, port, *, arguments=()):
         self.process = ProcessInfo()
@@ -160,9 +188,7 @@ class PrivateWindow:
                    if key.upper() not in inherited_ipc and not key.upper().startswith("WEBVIEW2_")}
             env.update(LOCALAPPDATA=str(case), WEBVIEW2_USER_DATA_FOLDER=str(case / "profile"))
             if port is not None:
-                env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
-                    f"--remote-debugging-port={port} --remote-debugging-address=127.0.0.1"
-                )
+                env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = debug_arguments(port)
             entries = (f"{key}={env[key]}" for key in sorted(env, key=str.upper))
             environment = ct.create_unicode_buffer("\0".join(entries) + "\0\0")
             launch = [str(binary), *arguments, "--config-file", str(case / "laztty.lua")]

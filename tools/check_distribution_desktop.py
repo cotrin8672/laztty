@@ -5,6 +5,7 @@
 """Verify native scrollback, WebView input and pane input routing using a Windows ZIP."""
 
 import argparse
+from contextlib import nullcontext
 import ctypes as ct
 import json
 from pathlib import Path
@@ -15,7 +16,7 @@ from tempfile import TemporaryDirectory
 import time
 import traceback
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.request import ProxyHandler, build_opener
 from uuid import uuid4
 
 import psutil
@@ -23,7 +24,9 @@ from websocket import create_connection
 
 from distribution_desktop import fixture, pane_input
 from distribution_desktop.bundle import RUNTIME, extract, loaded_runtime, sha256, verify_archive
-from distribution_desktop.window import PrivateWindow, bounds, check, input_desktop_name, set_thread_dpi
+from distribution_desktop.window import (
+    PrivateWindow, bounds, check, input_desktop_name, set_thread_dpi, webview2_runner_policy,
+)
 
 ENTRY = Path(__file__).resolve()
 CARD_INSET_DIP = 14
@@ -42,20 +45,28 @@ def translated(rect, offset, clip_y):
 class WebView:
     def __init__(self, window, port):
         loopback = f"127.0.0.1:{port}"
+        opener = build_opener(ProxyHandler({}))
+        last_response = None
 
         def endpoint():
+            nonlocal last_response
             try:
-                with urlopen(f"http://{loopback}/json/list", timeout=0.4) as response:
+                with opener.open(f"http://{loopback}/json/list", timeout=0.4) as response:
                     pages = json.load(response)
-            except OSError:
+            except OSError as error:
+                last_response = str(error)
                 return None
+            last_response = [urlsplit(page.get("url", "")).path for page in pages]
             matches = [page["webSocketDebuggerUrl"] for page in pages
                        if page.get("type") == "page" and urlsplit(page["url"]).path.endswith("/scroll.html")]
             if len(matches) > 1:
                 raise RuntimeError(f"Expected one WebView fixture page, observed {matches}")
             return matches[0] if matches else None
 
-        address = window.until(endpoint, "local WebView2 debugger endpoint", timeout=20)
+        try:
+            address = window.until(endpoint, "local WebView2 debugger endpoint", timeout=20)
+        except RuntimeError as error:
+            raise RuntimeError(f"{error} at {loopback}. Last response: {last_response}") from error
         if not address.startswith(f"ws://{loopback}/devtools/page/"):
             raise RuntimeError(f"Expected the test page on {loopback}, got {address}")
         self.wire = create_connection(address, timeout=3, suppress_origin=True)
@@ -279,6 +290,30 @@ class Motion:
             browser.wire.close()
 
 
+def run_motion(args, case, binaries, port, report, output):
+    window = PrivateWindow(Path(binaries["laztty.exe"]["path"]), case, output / "process.log", port)
+    try:
+        report.update(private_desktop=window.desktop_name, laztty_pid=window.pid,
+                      hwnd=window.hwnd, dpi=window.dpi())
+        if input_desktop_name() != report["input_desktop_before"]:
+            raise RuntimeError("The Windows input desktop changed before the measurement")
+        Motion(window, case, output, report, acrylic_cards=args.acrylic_cards).run(port, binaries)
+    finally:
+        try:
+            children = psutil.Process(window.pid).children(recursive=True)
+        except psutil.NoSuchProcess:
+            children = []
+        finally:
+            report["gui_exit"] = window.close()
+        psutil.wait_procs(children, timeout=5)
+        for name in ("left", "right"):
+            error = case / name / "child-error.txt"
+            if error.is_file():
+                shutil.copyfile(error, output / f"{name}-child-error.txt")
+    if report["gui_exit"] != 0:
+        raise RuntimeError(f"Laztty closed with exit code {report['gui_exit']}")
+
+
 def run(args, report, output):
     report["archive"] = {"path": str(args.archive), "sha256": sha256(args.archive)}
     report["input_desktop_before"] = input_desktop_name()
@@ -291,27 +326,9 @@ def run(args, report, output):
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
-        window = PrivateWindow(Path(binaries["laztty.exe"]["path"]), case, output / "process.log", port)
-        try:
-            report.update(private_desktop=window.desktop_name, laztty_pid=window.pid,
-                          hwnd=window.hwnd, dpi=window.dpi())
-            if input_desktop_name() != report["input_desktop_before"]:
-                raise RuntimeError("The Windows input desktop changed before the measurement")
-            Motion(window, case, output, report, acrylic_cards=args.acrylic_cards).run(port, binaries)
-        finally:
-            try:
-                children = psutil.Process(window.pid).children(recursive=True)
-            except psutil.NoSuchProcess:
-                children = []
-            finally:
-                report["gui_exit"] = window.close()
-            psutil.wait_procs(children, timeout=5)
-            for name in ("left", "right"):
-                error = case / name / "child-error.txt"
-                if error.is_file():
-                    shutil.copyfile(error, output / f"{name}-child-error.txt")
-        if report["gui_exit"] != 0:
-            raise RuntimeError(f"Laztty closed with exit code {report['gui_exit']}")
+        policy = webview2_runner_policy(port) if args.runner_webview2_policy else nullcontext()
+        with policy:
+            run_motion(args, case, binaries, port, report, output)
         report["pane_input"] = {}
         pane_input.run(case / "pane-input", ENTRY, binaries, output, report["pane_input"])
         verify_archive(args.archive, args.manifest, report)
@@ -328,6 +345,8 @@ def main():
     parser.add_argument("archive", type=Path, help="laztty-windows-x64.zip from the Windows artifact")
     parser.add_argument("--manifest", type=Path, help="matching laztty.json Scoop manifest")
     parser.add_argument("--acrylic-cards", action="store_true", help="test with the Acrylic pane backdrop")
+    parser.add_argument("--runner-webview2-policy", action="store_true",
+                        help="set and restore a per-app WebView2 debugging policy on an elevated CI runner")
     parser.add_argument("--output", type=Path, help="new directory for screenshots and the JSON report")
     args = parser.parse_args()
     args.archive = args.archive.resolve()

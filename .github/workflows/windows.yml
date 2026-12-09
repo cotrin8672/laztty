@@ -207,7 +207,7 @@ jobs:
       - name: Verify scroll, WebView clicks and pane input using the packaged ZIP
         id: verify
         run: |
-          uv run --python 3.13 --script tools/check_distribution_desktop.py target/package/laztty-windows-x64.zip --manifest target/package/laztty.json --output target/desktop-e2e
+          uv run --python 3.13 --script tools/check_distribution_desktop.py target/package/laztty-windows-x64.zip --manifest target/package/laztty.json --output target/desktop-e2e --runner-webview2-policy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           'passed=true' >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
