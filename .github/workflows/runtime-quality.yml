@@ -73,7 +73,7 @@ jobs:
           log="$RUNNER_TEMP/corpus-replay.log"
           cargo +stable test --locked --manifest-path fuzz/Cargo.toml --features apc-stream --test corpus -- --color never 2>&1 | tee "$log"
           for test in replays_grid_placement_corpus replays_apc_stream_corpus; do
-            if ! grep -Fxq "test $test ... ok" "$log"; then
+            if ! grep -Eq "^test ${test}::.+[[:blank:]]+[.]{3} ok$" "$log"; then
               printf '::error::Required corpus test %s did not pass\n' "$test"
               exit 1
             fi

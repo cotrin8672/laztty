@@ -18,6 +18,13 @@ arbitrary = "1"
 laztty-core = { path = "../crates/terminal-core", optional = true, features = ["apc-fuzzing"] }
 libfuzzer-sys = { version = "0.4", optional = true }
 
+[dev-dependencies]
+datatest-stable = "0.3.3"
+
+[[test]]
+name = "corpus"
+harness = false
+
 [[bin]]
 name = "grid_placement"
 path = "fuzz_targets/grid_placement.rs"
