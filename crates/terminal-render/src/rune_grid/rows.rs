@@ -26,8 +26,23 @@ pub(super) fn color(rgb: Rgb, active: bool) -> Color {
 
 #[derive(Default)]
 pub(super) struct Cache {
-    narrow: HashMap<u64, Rc<Row>>,
-    pinned: HashMap<u64, Rc<Row>>,
+    narrow: HashMap<u64, CachedRow>,
+    pinned: HashMap<u64, CachedRow>,
+    boundaries: Vec<u8>,
+}
+
+struct CachedRow {
+    row: Rc<Row>,
+    used: bool,
+}
+
+impl CachedRow {
+    fn new(row: Row) -> Self {
+        Self {
+            row: Rc::new(row),
+            used: false,
+        }
+    }
 }
 
 pub(super) struct Row {
@@ -57,15 +72,15 @@ impl Cache {
         rows: u16,
         cursors: GridCursors<'_>,
     ) -> bool {
-        let mut next = Cache::default();
+        self.boundaries.resize(cols.into(), 0);
         let mut changed = false;
         for (row, line) in cells
             .chunks_exact(usize::from(cols))
             .take(usize::from(rows))
             .enumerate()
         {
-            let boundaries = ligatures::row_boundaries(
-                cols,
+            ligatures::row_boundaries(
+                &mut self.boundaries,
                 row as u16,
                 cursors.caret,
                 cursors.selection,
@@ -76,54 +91,55 @@ impl Cache {
             let mut wide = DefaultHasher::new();
             cols.hash(&mut narrow);
             cols.hash(&mut wide);
-            boundaries.hash(&mut narrow);
+            self.boundaries.hash(&mut narrow);
             for (col, c) in line.iter().enumerate() {
+                if c.text.is_empty() || c.text == " " || c.wide_spacer {
+                    continue;
+                }
                 let owner = if pinned(font, c) {
                     &mut wide
                 } else {
                     &mut narrow
                 };
-                if !c.text.is_empty() && c.text != " " && !c.wide_spacer {
-                    col.hash(owner);
-                    c.text.hash(owner);
-                    c.fg.hash(owner);
-                    c.bold.hash(owner);
-                    c.italic.hash(owner);
-                    c.wide.hash(owner);
-                    if is_night_blue(&c.text) {
-                        night_blue_spans_next(c, line.get(col + 1)).hash(owner);
-                    }
-                    if c.text
-                        .as_bytes()
-                        .first()
-                        .is_some_and(u8::is_ascii_punctuation)
-                    {
-                        c.bg.hash(owner);
-                        c.default_background.hash(owner);
-                        c.underline.hash(owner);
-                        c.strikeout.hash(owner);
-                    }
+                col.hash(owner);
+                c.text.hash(owner);
+                c.fg.hash(owner);
+                c.bold.hash(owner);
+                c.italic.hash(owner);
+                c.wide.hash(owner);
+                if is_night_blue(&c.text) {
+                    night_blue_spans_next(c, line.get(col + 1)).hash(owner);
+                }
+                if c.text
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_punctuation)
+                {
+                    c.bg.hash(owner);
+                    c.default_background.hash(owner);
+                    c.underline.hash(owner);
+                    c.strikeout.hash(owner);
                 }
             }
-            let key = narrow.finish();
-            let r = next.narrow.entry(key).or_insert_with(|| {
-                self.narrow
-                    .remove(&key)
-                    .unwrap_or_else(|| Rc::new(narrow_row(font, line, &boundaries)))
-            });
-            changed |= replace(&mut scene.narrow, row, r);
-            let key = wide.finish();
-            let r = next.pinned.entry(key).or_insert_with(|| {
-                self.pinned
-                    .remove(&key)
-                    .unwrap_or_else(|| Rc::new(pinned_row(font, line)))
-            });
-            changed |= replace(&mut scene.pinned, row, r);
+            let r = self
+                .narrow
+                .entry(narrow.finish())
+                .or_insert_with(|| CachedRow::new(narrow_row(font, line, &self.boundaries)));
+            r.used = true;
+            changed |= replace(&mut scene.narrow, row, &r.row);
+            let r = self
+                .pinned
+                .entry(wide.finish())
+                .or_insert_with(|| CachedRow::new(pinned_row(font, line)));
+            r.used = true;
+            changed |= replace(&mut scene.pinned, row, &r.row);
         }
         changed |= scene.narrow.len() != usize::from(rows);
         scene.narrow.truncate(rows.into());
         scene.pinned.truncate(rows.into());
-        *self = next;
+        // Keep the rows from this frame for the next one, reusing the tables.
+        self.narrow.retain(|_, row| std::mem::take(&mut row.used));
+        self.pinned.retain(|_, row| std::mem::take(&mut row.used));
         changed
     }
 }

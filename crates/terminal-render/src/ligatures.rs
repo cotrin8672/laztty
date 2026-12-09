@@ -6,16 +6,16 @@ const SELECTED: u8 = 1;
 const CARET: u8 = 2;
 
 pub(crate) fn row_boundaries(
-    cols: u16,
+    boundaries: &mut [u8],
     row: u16,
     caret: Option<(u16, u16)>,
     selection: &[RangeInclusive<usize>],
     inactive: &[(Cursor, Rgb)],
     extra: &[ExtraCursor],
-) -> Vec<u8> {
-    let mut boundaries = vec![0; usize::from(cols)];
-    let start = usize::from(row) * usize::from(cols);
-    let end = start + usize::from(cols);
+) {
+    boundaries.fill(0);
+    let start = usize::from(row) * boundaries.len();
+    let end = start + boundaries.len();
     for range in selection {
         let first = (*range.start()).max(start);
         let last = range.end().saturating_add(1).min(end);
@@ -39,7 +39,6 @@ pub(crate) fn row_boundaries(
     for cursor in extra {
         protect(cursor.col, cursor.row);
     }
-    boundaries
 }
 
 fn eligible(cell: &Cell) -> bool {
@@ -143,21 +142,18 @@ mod tests {
             blinking: false,
         };
         let selection = std::iter::once(6..=7).collect::<Vec<_>>();
-        assert_eq!(
-            row_boundaries(
-                5,
-                1,
-                Some((3, 1)),
-                &selection,
-                &[(cursor, Rgb { r: 0, g: 0, b: 0 })],
-                &[]
-            ),
-            vec![0, 1, 1, 2, 2]
+        let mut boundaries = [0; 5];
+        row_boundaries(
+            &mut boundaries,
+            1,
+            Some((3, 1)),
+            &selection,
+            &[(cursor, Rgb { r: 0, g: 0, b: 0 })],
+            &[],
         );
-        assert_eq!(
-            row_boundaries(5, 0, Some((3, 1)), &selection, &[], &[]),
-            vec![0; 5]
-        );
+        assert_eq!(boundaries, [0, 1, 1, 2, 2]);
+        row_boundaries(&mut boundaries, 0, Some((3, 1)), &selection, &[], &[]);
+        assert_eq!(boundaries, [0; 5]);
     }
 
     #[test]
