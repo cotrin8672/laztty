@@ -14,6 +14,8 @@ mod server;
 #[cfg(windows)]
 mod socket;
 #[cfg(windows)]
+pub mod windows_security;
+#[cfg(windows)]
 pub use control::{
     ForwardChord, MountId, MountSpec, Navigation, PageOutcome, SocketHost, WebviewAsset,
     WebviewCommand, WebviewEvent,

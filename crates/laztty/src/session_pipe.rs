@@ -11,7 +11,8 @@ pub(crate) use build::build_id;
 pub(crate) use io_pipe::Pipe;
 
 use anyhow::{Context, Result};
-use identity::{Identity, PipeSecurity};
+use identity::Identity;
+use laztty_surface::windows_security::{SecurityDescriptor, checked};
 use std::{
     fs::OpenOptions,
     io,
@@ -103,7 +104,7 @@ impl Endpoint {
         unsafe { Pipe::from_client(runtime, file.into_raw_handle()) }
     }
 
-    fn create(&self, security: &PipeSecurity, first: bool) -> io::Result<Pipe> {
+    fn create(&self, security: &SecurityDescriptor, first: bool) -> io::Result<Pipe> {
         let (runtime, _entered) = io_pipe::enter()?;
         let mut attributes = security.attributes();
         // The attributes and the descriptor owned by security outlive pipe creation.
@@ -242,14 +243,6 @@ fn connected(pipe: &Pipe) -> io::Result<bool> {
         Err(error) if win_error(&error, ERROR_PIPE_CONNECTED) => Ok(true),
         Err(error) if win_error(&error, ERROR_NO_DATA) => Ok(false),
         Err(error) => Err(error),
-    }
-}
-
-fn checked(ok: i32) -> io::Result<()> {
-    if ok == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
     }
 }
 
