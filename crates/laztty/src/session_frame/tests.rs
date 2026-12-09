@@ -138,6 +138,27 @@ fn decode(value: Value) -> Result<Frame> {
 #[test]
 fn transfers_the_full_presented_frame_with_shared_pixels() {
     let mut original = frame();
+    original.extra_cursors = vec![ExtraCursor {
+        col: 1,
+        row: 0,
+        shape: CursorShape::Underline,
+        blinking: true,
+        fg: Rgb {
+            r: 10,
+            g: 20,
+            b: 30,
+        },
+        bg: Rgb {
+            r: 40,
+            g: 50,
+            b: 60,
+        },
+        border: Rgb {
+            r: 70,
+            g: 80,
+            b: 90,
+        },
+    }];
     original.progress = Some(TerminalProgress {
         state: ProgressState::Paused,
         percent: Some(37),
@@ -212,37 +233,7 @@ fn blank_grid_uses_a_single_cell_and_run() {
 }
 
 #[test]
-fn transfers_and_validates_optional_extra_cursors() {
-    let mut original = frame();
-    let extra = ExtraCursor {
-        col: 1,
-        row: 0,
-        shape: CursorShape::Underline,
-        blinking: true,
-        fg: Rgb {
-            r: 10,
-            g: 20,
-            b: 30,
-        },
-        bg: Rgb {
-            r: 40,
-            g: 50,
-            b: 60,
-        },
-        border: Rgb {
-            r: 70,
-            g: 80,
-            b: 90,
-        },
-    };
-    original.extra_cursors = vec![extra];
-    let encoded = serde_json::to_vec(&WireFrame::from_frame(&original).unwrap()).unwrap();
-    let decoded = serde_json::from_slice::<WireFrame>(&encoded)
-        .unwrap()
-        .into_frame()
-        .unwrap();
-    assert_eq!(decoded.extra_cursors, [extra]);
-
+fn rejects_invalid_extra_cursors() {
     for (col, row) in [(3, 0), (0, 2)] {
         let mut value = wire_value();
         value["extra_cursors"] = json!([{
