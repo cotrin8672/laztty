@@ -93,6 +93,7 @@ pub(crate) enum Wake {
     PointerCancelled,
     ClosePane,
     CloseTab,
+    KittyDnd,
 }
 
 struct TerminalNotifications {
@@ -427,7 +428,7 @@ impl Host {
             clipboard_owner: ClipboardOwner::start().map(Arc::new),
             user_vars,
             dnd: crate::dnd::DndHub::new(move || {
-                let _ = dnd_proxy.send_event(Wake::Output);
+                let _ = dnd_proxy.send_event(Wake::KittyDnd);
             }),
         });
         let (session, forms) = spawn_terminal(
@@ -730,6 +731,15 @@ enum Model {
     Attached(Box<crate::session_window::AttachedWindow>),
 }
 
+impl Model {
+    fn close_dnd(&self) {
+        match self {
+            Self::Direct(host) => host.notifications.dnd.close(),
+            Self::Attached(window) => window.close_dnd(),
+        }
+    }
+}
+
 pub(crate) struct WindowDispatch {
     model: RefCell<Model>,
     outcome: Cell<(bool, Option<Instant>)>,
@@ -912,6 +922,9 @@ impl WindowDispatch {
             match outcome {
                 Ok(next) => {
                     self.outcome.set(next);
+                    if next.0 {
+                        model.close_dnd();
+                    }
                     if refresh_progress && !next.0 {
                         let progress = match &*model {
                             Model::Direct(host) => host.session.progress(),
@@ -921,6 +934,7 @@ impl WindowDispatch {
                     }
                 }
                 Err(error) => {
+                    model.close_dnd();
                     self.fail(error);
                     break;
                 }
@@ -978,7 +992,6 @@ impl Host {
             }
             WindowEvent::Wake(Wake::Output) => {
                 self.notifications.queued.store(false, Ordering::Release);
-                self.handle_dnd_events();
                 self.poll_user_vars();
                 if self.exit {
                     return Ok(());
@@ -1007,6 +1020,7 @@ impl Host {
                 self.web_assets_deadline = Some(Instant::now() + WEB_ASSETS_DELAY);
             }
             WindowEvent::Wake(Wake::WebView) => self.poll_webview()?,
+            WindowEvent::Wake(Wake::KittyDnd) => self.handle_dnd_events(),
             WindowEvent::Wake(Wake::FormRequest) => self.poll_form_requests(),
             WindowEvent::Wake(Wake::ClosePane) => self.close_active_pane()?,
             WindowEvent::Wake(Wake::CloseTab) => self.close_active_tab()?,

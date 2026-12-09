@@ -122,6 +122,9 @@ impl Source {
         payload: &[u8],
         events: &mut Vec<(u64, DndEvent)>,
     ) -> Option<Vec<u8>> {
+        if meta.id != 0 && meta.id != self.id() {
+            return None;
+        }
         let end = !meta.more && payload.is_empty();
         match (meta.kind, &self.state) {
             (Some(b'p'), State::Preparing { .. }) => {
@@ -219,9 +222,15 @@ impl Source {
         payload: Vec<u8>,
         events: &mut Vec<(u64, DndEvent)>,
     ) -> Option<Vec<u8>> {
+        if !(meta.kind == Some(b'o') && meta.x == 1) && meta.id != 0 && meta.id != self.id() {
+            return None;
+        }
         match meta.kind? {
             b'o' if meta.x == 1 => {
                 let machine = String::from_utf8(payload).ok()?.trim().to_owned();
+                if self.offer.as_ref().is_some_and(|offer| offer.id != meta.id) {
+                    self.cancel(events);
+                }
                 self.offer = Some(Registration {
                     id: meta.id,
                     machine: (!machine.is_empty()).then_some(machine),

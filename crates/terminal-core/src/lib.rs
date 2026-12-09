@@ -33,14 +33,14 @@ pub use input::{
     Key, KeyAction, KeyDispatch, KeyModifiers, KittyKeyboardFlags, Modifiers, MouseButton,
     MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent,
 };
-pub use kitty_drop::{
-    DndBytes, DndEvent, DndInput, DndKey, KittyDndPort, KittyDropPosition, KittyDropStatus,
-};
+pub use kitty_drop::{KittyDropPosition, KittyDropStatus};
 pub use selection::SelectionKind;
 #[cfg(feature = "apc-fuzzing")]
 #[doc(hidden)]
 pub use webview_placement::check_apc_stream;
 pub use webview_placement::{WebviewChange, WebviewPlacement, WebviewState};
+
+pub use kitty_drop::{DndBytes, DndEvent, DndInput, DndKey, KittyDndPort};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -209,7 +209,7 @@ pub struct TerminalSession {
     #[cfg(windows)]
     interrupt: Option<Arc<interrupt::InterruptWatch>>,
     shared: Arc<Shared>,
-    worker: worker::Worker,
+    worker: Arc<worker::Worker>,
     master: Master,
     writer: mpsc::Sender<Vec<u8>>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
@@ -477,7 +477,7 @@ impl TerminalSession {
             #[cfg(windows)]
             interrupt,
             shared,
-            worker,
+            worker: Arc::new(worker),
             master,
             writer,
             killer,
@@ -858,7 +858,7 @@ impl TerminalSession {
             #[cfg(windows)]
             interrupt: None,
             shared,
-            worker,
+            worker: Arc::new(worker),
             master: Default::default(),
             writer,
             killer: Default::default(),

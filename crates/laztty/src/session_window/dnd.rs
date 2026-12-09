@@ -35,6 +35,10 @@ impl AttachedWindow {
             .map(|plan| (plan, self.dnd.clone()))
     }
 
+    pub(crate) fn close_dnd(&self) {
+        self.dnd.close();
+    }
+
     pub(super) fn press_dnd_gesture(
         &mut self,
         point: POINT,

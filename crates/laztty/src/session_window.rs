@@ -98,7 +98,7 @@ impl AttachedWindow {
         let notify_proxy = proxy.clone();
         let dnd_proxy = proxy.clone();
         let dnd = DndHub::new(move || {
-            let _ = dnd_proxy.send_event(Wake::Output);
+            let _ = dnd_proxy.send_event(Wake::KittyDnd);
         });
         let kitty_dnd_enabled = client.supports_kitty_dnd();
         let client = client.start_with_dnd(
@@ -194,13 +194,16 @@ impl AttachedWindow {
                 self.queued.store(false, Ordering::Release);
                 let ended = self.update_from_server()?;
                 if !ended {
-                    self.handle_dnd_events();
                     self.poll_user_vars();
                 }
                 ended
             }
             GuiEvent::FilesDropped(point, paths) => {
                 self.legacy_file_drop(point, paths)?;
+                false
+            }
+            GuiEvent::Wake(Wake::KittyDnd) => {
+                self.handle_dnd_events();
                 false
             }
             GuiEvent::Winit(WindowEvent::CloseRequested | WindowEvent::Destroyed) => true,

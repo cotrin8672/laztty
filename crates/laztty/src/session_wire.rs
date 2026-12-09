@@ -1,9 +1,10 @@
 use crate::{config::Direction, session_frame::WireFrame};
 use anyhow::{Result, ensure};
 use laztty_core::{
-    ColorOutput, CursorShape, DndEvent, DndInput, Key, KeyAction, KeyModifiers, Modifiers,
-    MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent, Rgb, TerminalProgress,
+    ColorOutput, CursorShape, Key, KeyAction, KeyModifiers, Modifiers, MouseEvent, MousePixels,
+    PhysicalKey, PhysicalKeyEvent, Rgb, TerminalProgress,
 };
+use laztty_core::{DndEvent, DndInput};
 use laztty_session::SshHost;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -173,6 +174,9 @@ pub struct PaneInfo {
 
 #[derive(Serialize, Deserialize)]
 pub struct WindowReply {
+    /// OSC 72 events for drops and drags this window owns, in pane order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dnd: Vec<PaneDnd>,
     pub view: Reply,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clipboard: Option<ClipboardWrite>,
@@ -180,9 +184,6 @@ pub struct WindowReply {
     pub copied: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
-    /// OSC 72 events for drops and drags this window owns, in pane order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub dnd: Vec<PaneDnd>,
 }
 
 #[derive(Serialize, Deserialize)]

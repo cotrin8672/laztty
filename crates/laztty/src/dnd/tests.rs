@@ -122,3 +122,18 @@ fn virtual_paths_use_only_listed_entries_and_preserve_windows_names() {
         .collect();
     assert_eq!(String::from_utf16(&name).unwrap(), "旅行\\_CON.txt");
 }
+
+#[test]
+fn yazi_and_standard_windows_file_uris_use_the_same_native_path() {
+    use super::outgoing::windows_file_path;
+    let path = std::path::Path::new(r"C:\Users\Test\drag me.txt");
+    assert_eq!(
+        windows_file_path("file://C%3A%5CUsers%5CTest%5Cdrag%20me.txt").as_deref(),
+        Some(path)
+    );
+    assert_eq!(
+        windows_file_path("file:///C:/Users/Test/drag%20me.txt").as_deref(),
+        Some(path)
+    );
+    assert_eq!(windows_file_path("file://%5C%5C.%5CCON"), None);
+}

@@ -79,19 +79,31 @@ struct Session {
     accepted: Cell<bool>,
     effect: Cell<DROPEFFECT>,
     performed: Cell<Option<u32>>,
+    logical: Cell<Option<u32>>,
     cache: RefCell<HashMap<u32, Option<Vec<u8>>>>,
     tree: RefCell<Option<Option<Rc<Vec<VirtualFile>>>>>,
     uris: Vec<String>,
 }
 
 fn effect_operation(effect: DROPEFFECT) -> u8 {
-    if effect.contains(DROPEFFECT_MOVE) {
-        2
-    } else if effect.contains(DROPEFFECT_COPY) {
-        1
-    } else {
-        0
+    match effect.0 & (DROPEFFECT_COPY.0 | DROPEFFECT_MOVE.0) {
+        value if value == DROPEFFECT_COPY.0 => 1,
+        value if value == DROPEFFECT_MOVE.0 => 2,
+        _ => 0,
     }
+}
+
+fn confirmed_operation(
+    effect: DROPEFFECT,
+    performed: Option<u32>,
+    logical: Option<u32>,
+    allowed: u8,
+) -> Option<u8> {
+    [logical, performed, Some(effect.0)]
+        .into_iter()
+        .flatten()
+        .map(|effect| effect_operation(DROPEFFECT(effect)))
+        .find(|&op| op != 0 && allowed & op != 0)
 }
 
 pub(crate) fn parse_uris(data: &[u8]) -> Vec<String> {
@@ -609,6 +621,7 @@ struct DataObject {
     session: Rc<Session>,
     formats: Vec<(FORMATETC, Payload)>,
     performed_format: u16,
+    logical_format: u16,
 }
 
 impl DataObject {
@@ -703,11 +716,14 @@ impl IDataObject_Impl for DataObject_Impl {
         else {
             return Err(E_NOTIMPL.into());
         };
-        if format.cfFormat != self.performed_format {
+        let result = if format.cfFormat == self.performed_format {
+            &self.session.performed
+        } else if format.cfFormat == self.logical_format {
+            &self.session.logical
+        } else {
             return Err(E_NOTIMPL.into());
-        }
-        // The target confirms the operation it performed.
-        self.session.performed.set(read_dword(medium));
+        };
+        result.set(read_dword(medium));
         if release.as_bool() {
             // SAFETY: With `release`, this object owns the medium.
             unsafe { ReleaseStgMedium(medium as *const STGMEDIUM as *mut STGMEDIUM) };
@@ -818,6 +834,7 @@ pub(crate) fn run(plan: DragPlan, hub: &DndHub) {
         accepted: Cell::new(false),
         effect: Cell::new(DROPEFFECT_NONE),
         performed: Cell::new(None),
+        logical: Cell::new(None),
         cache: RefCell::default(),
         tree: RefCell::default(),
         uris,
@@ -834,6 +851,7 @@ pub(crate) fn run(plan: DragPlan, hub: &DndHub) {
         session: session.clone(),
         formats,
         performed_format: registered_format("Performed DropEffect"),
+        logical_format: registered_format("Logical Performed DropEffect"),
     }
     .into();
     let source: IDropSource = DropSource {
@@ -843,21 +861,44 @@ pub(crate) fn run(plan: DragPlan, hub: &DndHub) {
     let mut effect = DROPEFFECT_NONE;
     // SAFETY: Both COM objects live in this STA for the whole modal loop.
     let result = unsafe { DoDragDrop(&data, &source, allowed, &mut effect) };
-    let finished = if result == DRAGDROP_S_DROP && !session.cancelled() {
-        // An optimized move returns no effect and reports the move it performed.
-        let performed = session.performed.get().map(DROPEFFECT).unwrap_or(effect);
-        DndInput::Finished {
-            generation,
-            cancelled: false,
-            operation: Some(effect_operation(performed)),
-        }
-    } else {
-        DndInput::Finished {
-            generation,
-            cancelled: true,
-            operation: None,
-        }
+    let operation = (result == DRAGDROP_S_DROP && !session.cancelled())
+        .then(|| {
+            confirmed_operation(
+                effect,
+                session.performed.get(),
+                session.logical.get(),
+                session.plan.operations,
+            )
+        })
+        .flatten();
+    let finished = DndInput::Finished {
+        generation,
+        cancelled: operation.is_none(),
+        operation,
     };
     hub.finish_drag();
     let _ = session.send(finished);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_completion_uses_only_a_confirmed_operation() {
+        assert_eq!(confirmed_operation(DROPEFFECT_NONE, None, None, 3), None);
+        assert_eq!(
+            confirmed_operation(DROPEFFECT_COPY | DROPEFFECT_MOVE, None, None, 3),
+            None
+        );
+        assert_eq!(confirmed_operation(DROPEFFECT_COPY, None, None, 3), Some(1));
+        assert_eq!(
+            confirmed_operation(DROPEFFECT_NONE, Some(0), Some(DROPEFFECT_MOVE.0), 3),
+            Some(2)
+        );
+        assert_eq!(
+            confirmed_operation(DROPEFFECT_NONE, Some(DROPEFFECT_MOVE.0), None, 1),
+            None
+        );
+    }
 }

@@ -260,6 +260,54 @@ mod tests {
     }
 
     #[test]
+    fn pre_sent_mime_data_is_reassembled_across_bounded_window_replies() {
+        use crate::dnd::DndHub;
+        let outbox = DndOutbox::default();
+        outbox.attach(1);
+        let bytes: Vec<u8> = (0..8_000_000).map(|offset| (offset % 251) as u8).collect();
+        outbox.push(
+            1,
+            3,
+            DndEvent::DragStart {
+                generation: 2,
+                gesture: 1,
+                operations: 1,
+                mimes: vec!["image/png".into(), "text/plain".into()],
+                presented: vec![Some(DndBytes(bytes.clone())), Some(DndBytes(Vec::new()))],
+                machine: None,
+            },
+        );
+        let hub = DndHub::new(|| {});
+        let mut replies = 0;
+        loop {
+            let reply = outbox.take(1);
+            if reply.is_empty() {
+                break;
+            }
+            assert!(
+                reply
+                    .iter()
+                    .map(|item| payload_size(&item.event))
+                    .sum::<usize>()
+                    <= REPLY_BUDGET
+            );
+            for PaneDnd { pane, event } in reply {
+                hub.deliver(pane, event);
+            }
+            replies += 1;
+        }
+        assert!(replies > 1);
+        let mut pending = hub.take_ui();
+        assert_eq!(pending.len(), 1);
+        let (pane, DndEvent::DragStart { presented, .. }) = pending.pop().unwrap() else {
+            panic!("expected a completed drag offer");
+        };
+        assert_eq!(pane, 3);
+        assert_eq!(presented[0].as_ref().unwrap().0, bytes);
+        assert!(presented[1].as_ref().unwrap().0.is_empty());
+    }
+
+    #[test]
     fn a_window_that_stops_polling_gets_its_drag_cancelled() {
         let outbox = DndOutbox::default();
         outbox.attach(1);

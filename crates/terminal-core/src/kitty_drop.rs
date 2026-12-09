@@ -14,7 +14,10 @@ use crate::{Shared, TerminalEvent, TerminalSession};
 use anyhow::{Result, anyhow};
 use codec::{Meta, data_records, error_payload, message, record};
 use serde::{Deserialize, Serialize};
-use std::{fmt::Write as _, sync::Arc, sync::mpsc};
+use std::{
+    fmt::Write as _,
+    sync::{Arc, Weak, mpsc},
+};
 
 const URI_LIST: &str = "text/uri-list";
 const MAX_LIST: usize = 1024 * 1024;
@@ -353,7 +356,7 @@ impl KittyDrop {
         let DropRequest { meta, payload } = request;
         if matches!(meta.kind, Some(b'q')) {
             // A query may appear inside a chain and does not interrupt it.
-            return Some(message(meta.id, format_args!("t=q"), "T=1"));
+            return Some(message(meta.id, format_args!("t=q"), ""));
         }
         let meta = match self.chain.take() {
             Some(chain)
@@ -714,6 +717,7 @@ impl KittyDrop {
                     format_args!("t=R:{header}"),
                     &error_payload(&error),
                 );
+                self.end_drop(0);
             }
             _ => unreachable!(),
         }
@@ -789,9 +793,9 @@ impl KittyDrop {
 /// A handle for sending native drag results to a pane from any thread.
 #[derive(Clone)]
 pub struct KittyDndPort {
-    worker: crate::worker::Worker,
+    worker: Weak<crate::worker::Worker>,
     writer: mpsc::Sender<Vec<u8>>,
-    shared: Arc<Shared>,
+    shared: Weak<Shared>,
 }
 
 impl KittyDndPort {
@@ -799,8 +803,15 @@ impl KittyDndPort {
     /// the client's current answer; for a gesture `Copy` means a drag was offered.
     pub fn send(&self, owner: u64, input: DndInput) -> Result<KittyDropStatus> {
         let writer = self.writer.clone();
-        let shared = self.shared.clone();
-        self.worker.query(move |screen| {
+        let shared = self
+            .shared
+            .upgrade()
+            .ok_or_else(|| anyhow!("terminal closed"))?;
+        let worker = self
+            .worker
+            .upgrade()
+            .ok_or_else(|| anyhow!("terminal closed"))?;
+        worker.try_query(move |screen| {
             let (status, replies) = screen.kitty_drop.input(owner, input);
             for (owner, event) in screen.kitty_drop.take_events() {
                 (shared.notify)(TerminalEvent::KittyDnd { owner, event });
@@ -811,13 +822,16 @@ impl KittyDndPort {
                     .map_err(|_| anyhow!("terminal input closed"))?;
             }
             Ok(status)
-        })
+        })?
     }
 
     /// Cancel drops and drags of an attachment that disconnected.
     pub fn detach(&self, owner: u64) {
+        let Some(worker) = self.worker.upgrade() else {
+            return;
+        };
         let writer = self.writer.clone();
-        self.worker.query(move |screen| {
+        let _ = worker.try_query(move |screen| {
             for bytes in screen.kitty_drop.detach(owner) {
                 let _ = writer.send(bytes);
             }
@@ -833,9 +847,9 @@ impl KittyDndPort {
 impl TerminalSession {
     pub fn kitty_dnd_port(&self) -> KittyDndPort {
         KittyDndPort {
-            worker: self.worker.clone(),
+            worker: Arc::downgrade(&self.worker),
             writer: self.writer.clone(),
-            shared: self.shared.clone(),
+            shared: Arc::downgrade(&self.shared),
         }
     }
 

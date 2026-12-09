@@ -55,7 +55,7 @@ fn osc72_waits_for_st_and_answers_once_before_device_attributes() {
     controls.advance(&mut screen, b"\\\x1b[c");
     let replies = screen.take_replies();
     assert_eq!(replies.len(), 2);
-    assert_eq!(replies[0], b"\x1b]72;t=q:i=42;T=1\x1b\\");
+    assert_eq!(replies[0], b"\x1b]72;t=q:i=42;\x1b\\");
     assert!(replies[1].starts_with(b"\x1b[?"));
 
     controls.advance(&mut screen, b"\x1b]72;t=a\x1bX\x1b]72;t=a\x18");
@@ -246,20 +246,6 @@ fn drop_reads_are_forwarded_and_answered_in_complete_encoded_chunks() {
         },
     );
     assert!(link.starts_with("\x1b]72;t=r:x=1:y=2:Y=0:X=1:T=2:m=1:i=4;Li4vdGFyZ2V0\x1b\\"));
-    let (_, error) = input(
-        &mut state,
-        0,
-        DndInput::ReadError {
-            generation,
-            key: DndKey {
-                x: 3,
-                y: 0,
-                handle: 7,
-            },
-            error: "ENOENT:gone".into(),
-        },
-    );
-    assert_eq!(error, "\x1b]72;t=R:x=3:y=0:Y=7:i=4;ENOENT:gone\x1b\\");
     // Responses from an older drop are discarded.
     let stale = DndInput::ReadError {
         generation: generation - 1,
@@ -292,6 +278,37 @@ fn drop_reads_are_forwarded_and_answered_in_complete_encoded_chunks() {
     assert!(input(&mut state, 0, late).1.is_empty());
     assert!(
         request(&mut state, "t=r:x=1:i=4", b"")
+            .unwrap()
+            .contains(";EPERM")
+    );
+}
+
+#[test]
+fn a_failed_payload_read_terminates_the_drop() {
+    let mut state = KittyDrop::default();
+    let generation = dropped(&mut state, Some("1:remote"));
+    assert!(request(&mut state, "t=r:x=1", b"").is_none());
+    state.take_events();
+    let (_, error) = input(
+        &mut state,
+        0,
+        DndInput::ReadError {
+            generation,
+            key: DndKey {
+                x: 1,
+                y: 0,
+                handle: 0,
+            },
+            error: "ENOENT:gone".into(),
+        },
+    );
+    assert_eq!(error, "\x1b]72;t=R:x=1:y=0:Y=0:i=4;ENOENT:gone\x1b\\");
+    assert!(matches!(
+        state.take_events().as_slice(),
+        [(0, DndEvent::DropFinished { generation: current, operation: 0 })] if *current == generation
+    ));
+    assert!(
+        request(&mut state, "t=r:x=1", b"")
             .unwrap()
             .contains(";EPERM")
     );

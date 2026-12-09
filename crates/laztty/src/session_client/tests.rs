@@ -82,6 +82,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
         wire::write(
             &mut server,
             &WindowReply {
+                dnd: Vec::new(),
                 view: Reply::Unchanged,
                 clipboard: Some(ClipboardWrite {
                     text: "osc52".into(),
@@ -89,7 +90,6 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
                 }),
                 copied: None,
                 notice: None,
-                dnd: Vec::new(),
             },
         )
         .unwrap();
@@ -196,11 +196,11 @@ fn coalesced_window_snapshots_keep_bounded_ordered_user_var_events() {
         wire::write(
             &mut server,
             &WindowReply {
+                dnd: Vec::new(),
                 view: Reply::Snapshot(snapshot),
                 clipboard: None,
                 copied: None,
                 notice: None,
-                dnd: Vec::new(),
             },
         )
         .unwrap();
@@ -276,6 +276,7 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
     wire::write(
         &mut server,
         &WindowReply {
+            dnd: Vec::new(),
             view: Reply::Unchanged,
             clipboard: Some(ClipboardWrite {
                 epoch: 1,
@@ -283,7 +284,6 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
             }),
             copied: None,
             notice: None,
-            dnd: Vec::new(),
         },
     )
     .unwrap();

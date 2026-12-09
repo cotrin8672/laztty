@@ -140,8 +140,6 @@ impl SpawnContext {
                 notify: move |event| match event {
                     TerminalEvent::Output => wake.ready(),
                     TerminalEvent::ClipboardWrite(text) => clipboard.write(text),
-                    // The owning window collects these with its next poll.
-                    TerminalEvent::KittyDnd { owner, event } => dnd.push(owner, pane, event),
                     TerminalEvent::UserVarSet { name, value }
                         if user_var_names.read().unwrap().contains(&name) =>
                     {
@@ -156,6 +154,8 @@ impl SpawnContext {
                             wake.ready();
                         }
                     }
+                    // The owning window collects these with its next poll.
+                    TerminalEvent::KittyDnd { owner, event } => dnd.push(owner, pane, event),
                     _ => {}
                 },
                 clipboard: None,

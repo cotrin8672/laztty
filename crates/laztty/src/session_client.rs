@@ -2,8 +2,8 @@ use crate::{
     dnd::DndHub,
     session_pipe::{self, Scope},
     session_wire::{
-        self as wire, ClipboardWrite, Command, PaneDnd, Reply, Request, Snapshot,
-        USER_VAR_QUEUE_CAPACITY, WheelScroll, WindowReply,
+        self as wire, ClipboardWrite, Command, Reply, Request, Snapshot, USER_VAR_QUEUE_CAPACITY,
+        WheelScroll, WindowReply,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -255,18 +255,12 @@ impl WindowWorker {
         }
         loop {
             let WindowReply {
+                dnd,
                 view,
                 clipboard,
                 copied,
                 notice,
-                dnd,
             } = wire::read(&mut reader)?;
-            if let Some(hub) = &self.dnd {
-                // The hub wakes the window itself when it has UI work.
-                for PaneDnd { pane, event } in dnd {
-                    hub.deliver(pane, event);
-                }
-            }
             let update = match view {
                 Reply::Snapshot(snapshot) => Some(WindowUpdate::Snapshot(snapshot)),
                 Reply::Unchanged => None,
@@ -274,6 +268,12 @@ impl WindowWorker {
                 Reply::Error(message) => bail!("{message}"),
                 _ => bail!("unexpected session window view"),
             };
+            if let Some(hub) = &self.dnd {
+                // The hub wakes the window itself when it has UI work.
+                for wire::PaneDnd { pane, event } in dnd {
+                    hub.deliver(pane, event);
+                }
+            }
             let ended = matches!(update, Some(WindowUpdate::Ended));
             let notify =
                 update.is_some() || clipboard.is_some() || copied.is_some() || notice.is_some();

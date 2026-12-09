@@ -8,13 +8,14 @@ use super::{
     launch::{Geometry, SpawnContext},
     view::{Location, UpdateWindow, View, fallback_index, tab_order},
 };
+use crate::session_wire::PaneDnd;
 use crate::{
     config::Direction,
     host::dropped_files::shell_paste_text,
     session_frame::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, WireFrame},
     session_wire::{
-        ClipboardWrite, Command, Control, ControlReply, Launch, PaneDnd, PaneFrame, Reply,
-        ScrollAck, Snapshot, TabSummary, USER_VAR_QUEUE_CAPACITY, UserVarEvent, WheelScroll,
+        ClipboardWrite, Command, Control, ControlReply, Launch, PaneFrame, Reply, ScrollAck,
+        Snapshot, TabSummary, USER_VAR_QUEUE_CAPACITY, UserVarEvent, WheelScroll,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -159,14 +160,14 @@ impl Session {
         self.live.lock().unwrap().as_ref()?.clipboard.take(id)
     }
 
-    pub fn take_dnd(&self, id: u64) -> Vec<PaneDnd> {
-        self.dnd.take(id)
-    }
-
     pub fn scroll(&self, id: u64, layout: u64, scroll: WheelScroll) -> Result<()> {
         let mut guard = self.live.lock().unwrap();
         let live = guard.as_mut().context("session has ended")?;
         live.apply_scroll(id, layout, scroll)
+    }
+
+    pub fn take_dnd(&self, id: u64) -> Vec<PaneDnd> {
+        self.dnd.take(id)
     }
 
     pub fn watch_user_vars(&self, id: u64, names: BTreeSet<String>) -> Result<()> {
