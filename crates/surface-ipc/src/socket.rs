@@ -1,11 +1,12 @@
 use super::{
     ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, ServerEvent, SocketHost, WebviewAsset,
-    security::{UserOnly, hex, random_bytes},
+    security::{UserOnly, random_bytes},
     server::{self, AnchorReady, Emit, HANDSHAKE, MAX_CLIENTS, Owner},
 };
 use anyhow::{Context, Result};
 use cap_std::{ambient_authority, fs::Dir};
 use crossbeam_channel::{Sender, bounded};
+use data_encoding::HEXLOWER;
 use orzma_webview_host::{
     control_socket::{ConnectionId, ControlEvent},
     host::{HostOutput, ValidatedRegistration},
@@ -89,7 +90,7 @@ pub(super) struct Endpoint {
 impl Endpoint {
     pub fn bind(emit: Emit) -> Result<Self> {
         let directory = std::path::absolute(std::env::temp_dir())?
-            .join(format!("laztty-{}", hex(&random_bytes::<8>()?)));
+            .join(format!("laztty-{}", HEXLOWER.encode(&random_bytes::<8>()?)));
         let path = directory.join("s.sock");
         uds_windows::from_path(&path).context("temporary directory cannot hold an AF_UNIX path")?;
         UserOnly::create_socket_directory(&directory).context("create private socket directory")?;

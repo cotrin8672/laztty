@@ -25,9 +25,5 @@ pub(super) fn sha256(mut source: impl Read) -> Result<String> {
         }
         hash.update(&buffer[..count]);
     }
-    Ok(hash
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(data_encoding::HEXLOWER.encode(&hash.finalize()))
 }

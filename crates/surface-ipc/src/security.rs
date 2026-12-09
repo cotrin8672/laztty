@@ -2,6 +2,7 @@ use crate::windows_security::{
     SecurityDescriptor, SidString, TokenInformationError, checked, process_token, token_information,
 };
 use anyhow::{Context, Result};
+use data_encoding::HEXLOWER;
 use std::{os::windows::ffi::OsStrExt, path::Path};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use windows_sys::Win32::{
@@ -13,32 +14,19 @@ use windows_sys::Win32::{
 pub(super) fn credentials() -> Result<(String, String)> {
     let random = random_bytes::<48>()?;
     Ok((
-        format!("{}{}", crate::PIPE_PREFIX, hex(&random[..16])),
-        hex(&random[16..]),
+        format!("{}{}", crate::PIPE_PREFIX, HEXLOWER.encode(&random[..16])),
+        HEXLOWER.encode(&random[16..]),
     ))
 }
 
 pub(super) fn anchor_ticket() -> Result<String> {
-    Ok(hex(&random_bytes::<16>()?))
+    Ok(HEXLOWER.encode(&random_bytes::<16>()?))
 }
 
 pub(super) fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     let mut random = [0u8; N];
     getrandom::fill(&mut random).context("fill random bytes from the system")?;
     Ok(random)
-}
-
-pub(super) fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    bytes
-        .iter()
-        .flat_map(|b| {
-            [
-                char::from(DIGITS[(b >> 4) as usize]),
-                char::from(DIGITS[(b & 15) as usize]),
-            ]
-        })
-        .collect()
 }
 
 pub(super) struct UserOnly(SecurityDescriptor);
