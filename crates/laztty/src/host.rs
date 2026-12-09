@@ -38,6 +38,7 @@ use crate::options::{Background, Options};
 use crate::palette::CommandPalette;
 use crate::{
     config::{Action, LaunchTarget},
+    session_wire::UserVarEvent,
     watch::PathWatcher,
 };
 use anyhow::{Context, Result, ensure};
@@ -49,7 +50,7 @@ use laztty_render::Renderer;
 use laztty_session::{EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PaneProgram, SshHost};
 use laztty_surface::PANE_IPC_ENV;
 use socket_webview::SocketWebViews;
-use user_vars::{UserVarEvent, UserVarNotifications};
+use user_vars::UserVarNotifications;
 use webview::{PaneWebView, WebViewTarget};
 use windows_sys::Win32::{
     Foundation::*,

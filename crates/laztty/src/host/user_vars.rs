@@ -1,4 +1,4 @@
-use super::{Host, PaneId};
+use super::{Host, PaneId, UserVarEvent};
 use crate::config::{USER_VAR_CALLBACK_BUDGET, USER_VAR_CALLBACKS_PER_WAKE, UserVarHandlers};
 use std::{
     collections::BTreeSet,
@@ -8,12 +8,6 @@ use std::{
     },
     time::Instant,
 };
-
-pub(super) struct UserVarEvent {
-    pane_id: PaneId,
-    name: String,
-    value: String,
-}
 
 pub(super) struct UserVarNotifications {
     names: RwLock<BTreeSet<String>>,
