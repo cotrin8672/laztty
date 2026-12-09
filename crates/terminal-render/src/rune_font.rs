@@ -52,6 +52,7 @@ pub(crate) struct RuneFont {
     mono: String,
     symbols: String,
     regular: TextStyle,
+    cap_center_y: f32,
     fixed_pitch: [bool; 4],
     bounds: RefCell<RasterBounds>,
     synthetic_bold: bool,
@@ -151,14 +152,21 @@ impl RuneFont {
                     .is_some_and(|(_, advance, fixed)| fixed && (width - advance).abs() < 0.001)
             })
         });
+        let mut bounds = RasterBounds::new(text);
+        let cap_center_y = bounds
+            .measure("H", regular, 0.)
+            .map_or(height * 0.5, |([_, top, _, bottom], _)| {
+                (top + bottom) * 0.5
+            });
         Ok(Self {
             dpi,
             cell: (width as u32, height as u32),
             mono,
             symbols,
             regular,
+            cap_center_y,
             fixed_pitch,
-            bounds: RefCell::new(RasterBounds::new(text)),
+            bounds: RefCell::new(bounds),
             synthetic_bold,
         })
     }
@@ -239,9 +247,16 @@ impl RuneFont {
         if is_night_blue(text) {
             let width = self.cell.0 as f32 * f32::from(columns);
             let advance = style.size * color_fonts::NIGHT_BLUE_ADVANCE;
+            let y = self.bounds.borrow_mut().measure(text, style, 0.).map_or(
+                0.,
+                |([_, top, _, bottom], _)| {
+                    let offset = (self.cap_center_y - (top + bottom) * 0.5).round();
+                    offset.clamp(-top, (self.cell.1 as f32 - bottom).max(-top))
+                },
+            );
             return Some(CellFit {
                 style,
-                offset: [(width - advance).max(0.) / 2., 0.],
+                offset: [(width - advance).max(0.) / 2., y],
                 raster: CellRaster::Glyph { stroke: 0. },
             });
         }
