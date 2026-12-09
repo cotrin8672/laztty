@@ -48,7 +48,7 @@ runs:
         $compiler = rustc +stable --version --verbose
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $rustRevision = ($compiler -match '^commit-hash: ') -replace '^commit-hash: ', ''
-        $buildPrefix = "windows-cargo-build-v1-$env:RUNNER_ARCH-$env:BUILD_SCOPE-$rustRevision-$env:LAZTTY_CI_ZIG_SHA256-$env:LAZTTY_CI_GHOSTTY_SHA256-$env:CARGO_LOCK-"
+        $buildPrefix = "windows-cargo-build-v2-$env:RUNNER_ARCH-$env:BUILD_SCOPE-$rustRevision-$env:LAZTTY_CI_ZIG_SHA256-$env:LAZTTY_CI_GHOSTTY_SHA256-$env:CARGO_LOCK-"
         "prefix=$buildPrefix" >> $env:GITHUB_OUTPUT
         "key=$buildPrefix$env:CARGO_MANIFESTS" >> $env:GITHUB_OUTPUT
     - uses: ./.github/actions/windows-cargo-build-cache

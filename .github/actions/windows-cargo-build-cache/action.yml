@@ -23,9 +23,11 @@ runs:
       run: |
         @'
         value<<BUILD_OUTPUTS
+        target/cargo-ci/CACHEDIR.TAG
         target/cargo-ci/*/.fingerprint
         target/cargo-ci/*/build
         target/cargo-ci/*/deps
+        target/cargo-ci/llvm-cov-target/CACHEDIR.TAG
         target/cargo-ci/llvm-cov-target/*/.fingerprint
         target/cargo-ci/llvm-cov-target/*/build
         target/cargo-ci/llvm-cov-target/*/deps
@@ -44,13 +46,19 @@ runs:
       id: clean
       shell: pwsh
       run: |
-        foreach ($targetDir in 'target/cargo-ci', 'target/cargo-ci/llvm-cov-target') {
-          if (Test-Path -LiteralPath $targetDir -PathType Container) {
-            cargo +stable clean --workspace --frozen --target-dir $targetDir
-            if ($LASTEXITCODE -ne 0) {
-              Write-Output '::warning::Cargo workspace cleanup failed. Skipping the build cache upload.'
-              exit 0
-            }
+        # llvm-cov can use a Cargo target inside an untagged parent directory.
+        $targetDirs = 'target/cargo-ci', 'target/cargo-ci/llvm-cov-target' | Where-Object {
+          Test-Path -LiteralPath (Join-Path $_ 'CACHEDIR.TAG') -PathType Leaf
+        }
+        if (-not $targetDirs) {
+          Write-Output '::warning::Cargo did not tag a target directory for this build cache.'
+          exit 0
+        }
+        foreach ($targetDir in $targetDirs) {
+          cargo +stable clean --workspace --frozen --target-dir $targetDir
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output '::warning::Cargo workspace cleanup failed. Skipping the build cache upload.'
+            exit 0
           }
         }
         'ready=true' >> $env:GITHUB_OUTPUT
