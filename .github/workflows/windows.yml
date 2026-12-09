@@ -76,12 +76,14 @@ jobs:
              { git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base"; } &&
              git diff --quiet "$base" "$GITHUB_SHA" -- \
                crates/terminal-core Cargo.toml Cargo.lock .cargo rust-toolchain rust-toolchain.toml \
-               .github/actions/windows-build .github/workflows/runtime-quality.yml .github/workflows/windows.yml \
+               .github/actions/windows-build .github/actions/windows-cargo-build-cache .github/actions/windows-cargo-sources \
+               .github/workflows/runtime-quality.yml .github/workflows/windows.yml \
                tools/build_windows.py; then
             changed=false
           fi
           printf 'changed=%s\n' "$changed" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/windows-build
+        id: build
         with:
           save-downloads: 'true'
       - run: cargo +stable fmt --all --check
@@ -123,6 +125,11 @@ jobs:
             & $probe $mode
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - uses: ./.github/actions/windows-cargo-build-cache
+        if: steps.build.outputs.build-cache-hit != 'true'
+        with:
+          key: ${{ steps.build.outputs.build-cache-key }}
+          save: 'true'
 
   distribution:
     if: github.event_name != 'workflow_dispatch' || inputs.suite == 'windows'
@@ -132,6 +139,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/windows-build
+        id: build
       - name: Build the Windows distribution
         run: python tools/build_windows.py --output-dir target/distribution
       - name: Exercise the bundled session server and mux control
@@ -165,6 +173,11 @@ jobs:
           name: windows-x64
           path: target/package/
           if-no-files-found: error
+      - uses: ./.github/actions/windows-cargo-build-cache
+        if: steps.build.outputs.build-cache-hit != 'true'
+        with:
+          key: ${{ steps.build.outputs.build-cache-key }}
+          save: 'true'
 
   check:
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows') }}

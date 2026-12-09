@@ -1,0 +1,62 @@
+name: Windows Cargo build cache
+description: Restore or save Cargo dependency build outputs for one Windows job.
+inputs:
+  key:
+    description: Cache key for the job's Rust, native dependencies and manifests.
+    required: true
+  restore-prefix:
+    description: Fallback key prefix for earlier manifests in the same build configuration.
+    default: ''
+  save:
+    description: Clean and save the job's build outputs.
+    default: 'false'
+outputs:
+  cache-hit:
+    description: Whether the exact key was restored.
+    value: ${{ steps.build.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Select Cargo dependency build paths
+      id: paths
+      shell: pwsh
+      run: |
+        @'
+        value<<BUILD_OUTPUTS
+        target/cargo-ci/*/.fingerprint
+        target/cargo-ci/*/build
+        target/cargo-ci/*/deps
+        target/cargo-ci/llvm-cov-target/*/.fingerprint
+        target/cargo-ci/llvm-cov-target/*/build
+        target/cargo-ci/llvm-cov-target/*/deps
+        BUILD_OUTPUTS
+        '@ >> $env:GITHUB_OUTPUT
+    - name: Restore Windows Cargo build outputs
+      if: inputs.save != 'true'
+      id: build
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.paths.outputs.value }}
+        key: ${{ inputs.key }}
+        restore-keys: ${{ inputs.restore-prefix }}
+    - name: Clean workspace artifacts before caching dependencies
+      if: inputs.save == 'true'
+      id: clean
+      shell: pwsh
+      run: |
+        foreach ($targetDir in 'target/cargo-ci', 'target/cargo-ci/llvm-cov-target') {
+          if (Test-Path -LiteralPath $targetDir -PathType Container) {
+            cargo +stable clean --workspace --frozen --target-dir $targetDir
+            if ($LASTEXITCODE -ne 0) {
+              Write-Output '::warning::Cargo workspace cleanup failed. Skipping the build cache upload.'
+              exit 0
+            }
+          }
+        }
+        'ready=true' >> $env:GITHUB_OUTPUT
+    - name: Save Windows Cargo build outputs
+      if: steps.clean.outputs.ready == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.paths.outputs.value }}
+        key: ${{ inputs.key }}
