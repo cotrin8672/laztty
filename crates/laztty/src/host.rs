@@ -1134,10 +1134,6 @@ impl Host {
         self.window.request_redraw();
     }
 
-    fn dpi(&self) -> u32 {
-        (self.window.scale_factor() * 96.).round() as u32
-    }
-
     fn reload(&mut self, force: bool) {
         if let Some(watcher) = &mut self.config_watcher
             && let Err(error) = watcher.refresh()
@@ -1176,7 +1172,7 @@ impl Host {
         new.apply_backdrop(previous, |enable| set_acrylic(self.hwnd, enable))?;
         let old_acrylic = previous == Background::Acrylic;
         let acrylic = new.background == Background::Acrylic;
-        let dpi = self.dpi();
+        let dpi = window_dpi(&self.window);
         let (zoom_steps, font_size) =
             scaled_font_size(new.font_size, self.zoom_steps, new.font_zoom_factor);
         if let Err(error) =
@@ -1229,7 +1225,7 @@ impl Host {
 
     fn resize(&mut self, refit: bool) -> Result<()> {
         let (w, h) = self.window.inner_size().into();
-        let dpi = self.dpi();
+        let dpi = window_dpi(&self.window);
         self.update_socket_panes();
         if self.window.is_minimized() == Some(true) {
             self.blink.stop();
@@ -1398,7 +1394,7 @@ impl Host {
     }
 
     fn zoom_by(&mut self, delta: Option<i32>) -> Result<()> {
-        let dpi = self.dpi();
+        let dpi = window_dpi(&self.window);
         let opacity = self.backdrop().1;
         if crate::gui::zoom_font(
             &mut self.renderer,
