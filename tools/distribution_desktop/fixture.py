@@ -107,16 +107,18 @@ def mount(console, control, *, cols=VIEW_COLS, rows=VIEW_ROWS):
                  + f"{ESC}_Omount;n={reply['instance']},r={rows},c={cols}{ST}")
 
 
-def child(case, *, history_lines=None):
+def claim_pane(case):
     for pane in (case / "left", case / "right"):
         try:
             (pane / "claimed").touch(exist_ok=False)
         except FileExistsError:
             continue
-        break
-    else:
-        raise RuntimeError("The fixture launched more than two ConPTY children")
+        return pane
+    raise RuntimeError("The fixture launched more than two ConPTY children")
 
+
+def child(case, *, history_lines=None):
+    pane = claim_pane(case)
     control = None
     try:
         console = Console()
@@ -148,18 +150,24 @@ def child(case, *, history_lines=None):
             control.close()
 
 
-def prepare(case, entry, *, acrylic_cards=False):
+def prepare(case, entry, *, acrylic_cards=False, fixture_mode="--fixture"):
     for pane in ("left", "right"):
         (case / pane).mkdir()
-    argv = (sys.executable, str(entry), "--fixture", str(case))
+    argv = (sys.executable, str(entry), fixture_mode, str(case))
     launch = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in argv)
     backdrop = "  win32_system_backdrop = 'Acrylic',\n" if acrylic_cards else ""
     opacity = 0 if acrylic_cards else 1
+    focus_bindings = """
+    { key = 'F2', action = laztty.action.ActivatePaneDirection 'Left' },
+    { key = 'F3', action = laztty.action.ActivatePaneDirection 'Right' },
+""" if fixture_mode == "--pane-input-fixture" else ""
     (case / "laztty.lua").write_text(f"""local laztty = require 'laztty'
 return {{
   default_prog = {{ {launch} }},
   font = 'Consolas', font_size = 12, window_background_opacity = {opacity},
 {backdrop}  colors = {{ background = '#17283f', foreground = '#efefef' }},
-  keys = {{ {{ key = 'F9', action = laztty.action.SplitPane {{ direction = 'Right' }} }} }},
+  keys = {{
+    {{ key = 'F9', action = laztty.action.SplitPane {{ direction = 'Right' }} }},
+{focus_bindings}  }},
 }}
 """, encoding="utf-8")
