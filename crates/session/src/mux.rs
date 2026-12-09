@@ -328,9 +328,8 @@ impl<S> Multiplexer<S> {
         nearest_axis: bool,
     ) -> Option<LayoutNode<PaneId>> {
         let tab = &mut self.tabs[self.active_tab];
-        let bounds = Rect::sized(self.size.0, self.size.1);
         let (direction, delta) =
-            divider_delta(&tab.layout, id, direction, bounds, cells, nearest_axis)?;
+            divider_delta(&tab.layout, id, direction, self.size, cells, nearest_axis)?;
         let before = tab.layout.clone();
         let changed = tab.layout.resize_leaf(id, direction, delta);
         if placements(&tab.layout, self.size)
