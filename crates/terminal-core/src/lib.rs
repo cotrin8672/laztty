@@ -15,6 +15,7 @@ mod kitty_drop;
 mod launcher;
 mod links;
 mod multiple_cursors;
+pub use multiple_cursors::{ExtraCursor, MAX_EXTRA_CURSORS};
 mod program_status;
 mod progress;
 mod user_vars;
@@ -35,7 +36,6 @@ pub use input::{
     MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent,
 };
 pub use kitty_drop::{KittyDropPosition, KittyDropStatus};
-pub use multiple_cursors::{ExtraCursor, MAX_EXTRA_CURSORS};
 pub use selection::SelectionKind;
 #[cfg(feature = "apc-fuzzing")]
 #[doc(hidden)]
