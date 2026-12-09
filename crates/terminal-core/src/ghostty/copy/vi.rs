@@ -1,9 +1,6 @@
 #![forbid(unsafe_code)]
 
-use super::super::{
-    Terminal, TextHistory,
-    grid::{GridPoint, GridSpace},
-};
+use super::super::{GridPoint, GridSpace, Terminal, TextHistory};
 use crate::CopyMotion;
 use laztty_ghostty::CellWidth;
 use std::cell::{Cell as Counter, OnceCell};
@@ -64,8 +61,8 @@ pub(super) struct ViGrid<'a> {
 
 impl<'a> ViGrid<'a> {
     pub(super) fn new(terminal: &'a Terminal) -> Self {
-        let (cols, rows) = terminal.grid_size();
-        let scrollbar = terminal.scrollbar();
+        let (cols, rows) = terminal.native.grid_size();
+        let scrollbar = terminal.native.scrollbar();
         Self {
             terminal,
             reads: Counter::new(0),
@@ -105,6 +102,7 @@ impl<'a> ViGrid<'a> {
         }
         let reference = self
             .terminal
+            .native
             .grid_ref(GridSpace::Screen, point.x, point.y)?;
         let cell = reference.packed_cell()?;
         let hidden = cell.has_styling() && reference.style().invisible();
@@ -126,7 +124,7 @@ impl<'a> ViGrid<'a> {
         if let Some(history) = self.bulk_history() {
             history.row(y).is_some_and(|row| row.wrap)
         } else {
-            self.terminal.row_wrap(y)
+            self.terminal.native.row_wrap(y)
         }
     }
 

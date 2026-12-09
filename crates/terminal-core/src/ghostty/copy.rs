@@ -3,10 +3,7 @@
 mod vi;
 
 use self::vi::{Direction, ViGrid};
-use super::{
-    Pin, SelectionRange, Terminal,
-    grid::{GridPoint, GridSpace},
-};
+use super::{GridPoint, GridSpace, Pin, SelectionRange, Terminal};
 use crate::{CopyCommand, Cursor, CursorShape, Scroll, SelectionKind};
 
 #[derive(Clone, Copy)]
@@ -71,7 +68,7 @@ impl CopyMode {
 impl Terminal {
     fn open_copy_mode(&mut self) -> Option<CopyMode> {
         let grid = ViGrid::new(self);
-        let (x, y) = self.cursor_position();
+        let (x, y) = self.native.cursor_position();
         let row = grid.last_row + 1 - u32::from(grid.rows) + u32::from(y);
         let point = if (grid.viewport_top..=grid.viewport_bottom()).contains(&row) {
             grid.glyph_start(GridPoint { x, y: row })
@@ -88,13 +85,15 @@ impl Terminal {
             selection: None,
             pending_jump: None,
             last_jump: None,
-            alternate: self.alternate(),
+            alternate: self.native.alternate(),
         })
     }
 
     fn take_copy(&mut self) -> Option<CopyMode> {
         let copy = self.copy.take()?;
-        if copy.alternate == self.alternate() && copy.cursor.point(GridSpace::Screen).is_some() {
+        if copy.alternate == self.native.alternate()
+            && copy.cursor.point(GridSpace::Screen).is_some()
+        {
             Some(copy)
         } else {
             self.open_copy_mode()
@@ -197,9 +196,9 @@ impl Terminal {
     }
 
     pub(crate) fn copy_jump_pending(&self) -> bool {
-        self.copy
-            .as_ref()
-            .is_some_and(|copy| copy.alternate == self.alternate() && copy.pending_jump.is_some())
+        self.copy.as_ref().is_some_and(|copy| {
+            copy.alternate == self.native.alternate() && copy.pending_jump.is_some()
+        })
     }
 
     pub(crate) fn copy_jump_target(&mut self, target: char) -> bool {
@@ -307,7 +306,7 @@ impl Terminal {
     pub(crate) fn copy_active(&self) -> bool {
         self.copy
             .as_ref()
-            .is_some_and(|copy| copy.alternate == self.alternate())
+            .is_some_and(|copy| copy.alternate == self.native.alternate())
     }
 
     pub(crate) fn copy_cursor(
@@ -318,7 +317,7 @@ impl Terminal {
         let Some(copy) = self
             .copy
             .as_ref()
-            .filter(|copy| copy.alternate == self.alternate())
+            .filter(|copy| copy.alternate == self.native.alternate())
         else {
             return (ordinary, None);
         };
@@ -344,7 +343,7 @@ impl Terminal {
 
     pub(super) fn copy_line_selection(&self) -> bool {
         self.copy.as_ref().is_some_and(|copy| {
-            copy.alternate == self.alternate()
+            copy.alternate == self.native.alternate()
                 && copy
                     .selection
                     .as_ref()

@@ -17,13 +17,13 @@ pub(crate) enum SearchCapture {
 
 impl Terminal {
     pub(crate) fn search_capture(&mut self) -> Option<SearchCapture> {
-        let scrollback = self.history_rows();
-        let (cols, rows) = self.grid_size();
+        let scrollback = self.native.history_rows();
+        let (cols, rows) = self.native.grid_size();
         // The snapshot includes both screens and can serialize an unfinished
         // Kitty transfer even at VT ground, before image memory is reported.
         // Retain any uncertainty about partial transfers until a full reset.
         if scrollback >= u32::from(rows)
-            && !self.alternate()
+            && !self.native.alternate()
             && !self.used_text_sizing()
             && !self.kitty_apc.may_have_partial_image()
             && self.at_ground()

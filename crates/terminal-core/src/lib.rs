@@ -424,7 +424,7 @@ impl TerminalSession {
                         .set_kitty_graphics_options(hooks.kitty_graphics)?;
                 }
                 screen.ghostty.set_cell_size(cell_size.0, cell_size.1);
-                if screen.ghostty.cell_size_changed() {
+                if screen.ghostty.native().cell_size_changed() {
                     screen.ghostty.resize(size)?;
                 }
                 if let Some(clipboard) = clipboard {
@@ -560,7 +560,7 @@ impl TerminalSession {
         });
     }
     pub fn modes(&self) -> Modes {
-        self.worker.query(|screen| screen.ghostty.modes())
+        self.worker.query(|screen| screen.ghostty.native().modes())
     }
 
     /// Modes from the completed display, for pointer feedback while painting.
@@ -616,7 +616,9 @@ impl TerminalSession {
 
     pub fn focus(&self, focused: bool) -> Result<()> {
         // Focus replies leave the user's scrollback position in place.
-        self.screen_input(false, move |screen| screen.ghostty.focus_bytes(focused))
+        self.screen_input(false, move |screen| {
+            screen.ghostty.native().focus_bytes(focused)
+        })
     }
     pub fn key(&self, key: Key, mods: Modifiers) -> Result<()> {
         self.encode_input(move |terminal| terminal.key_bytes(key, mods))
@@ -625,7 +627,7 @@ impl TerminalSession {
     /// Keyboard flags for this pane's currently active screen.
     pub fn kitty_keyboard_flags(&self) -> KittyKeyboardFlags {
         self.worker
-            .query(|screen| screen.ghostty.kitty_keyboard_flags())
+            .query(|screen| screen.ghostty.native().kitty_keyboard_flags())
     }
 
     /// Send a physical event using the negotiated keyboard protocol. Pair a
@@ -685,7 +687,7 @@ impl TerminalSession {
     pub fn commit_characters(&self, text: &str) -> Result<()> {
         let text = text.to_owned();
         self.encode_input(move |terminal| {
-            let flags = terminal.kitty_keyboard_flags();
+            let flags = terminal.native().kitty_keyboard_flags();
             if !flags.report_all_keys() || !flags.report_associated_text() {
                 return Ok(terminal.text_bytes(&text));
             }
@@ -762,9 +764,11 @@ impl TerminalSession {
         let master = self.master.lock().unwrap();
         let has_pty = master.is_some();
         let change = self.worker.query(move |screen| -> Result<_> {
-            let (cols, rows) = screen.ghostty.grid_size();
+            let (cols, rows) = screen.ghostty.native().grid_size();
             let grid_changed = (cols, rows) != (size.cols, size.rows);
-            if grid_changed && !has_pty || !grid_changed && !screen.ghostty.cell_size_changed() {
+            if grid_changed && !has_pty
+                || !grid_changed && !screen.ghostty.native().cell_size_changed()
+            {
                 // An exited ConPTY may still have output to drain at its previous size.
                 return Ok(None);
             }
@@ -1261,7 +1265,7 @@ mod tests {
         for chunk in b"\x1b[?1004;9001h".chunks(2) {
             controls.advance(&mut mode, chunk);
         }
-        assert!(mode.ghostty.modes().focus_reporting);
+        assert!(mode.ghostty.native().modes().focus_reporting);
         controls.advance(&mut mode, b"\x1b[?9001$p");
         assert_eq!(mode.take_replies(), [b"\x1b[?9001;1$y"]);
         controls.advance(&mut mode, b"\x1b[?9001l\x1b[?9001$p");

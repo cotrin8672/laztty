@@ -38,7 +38,7 @@ impl CommandResults {
 
 impl Terminal {
     pub(crate) fn semantic_prompt(&mut self, event: SemanticPrompt) {
-        let screen = usize::from(self.alternate());
+        let screen = usize::from(self.native.alternate());
         match event {
             SemanticPrompt::CommandEnd(exit_code) => self.command_results[screen].finish(exit_code),
             SemanticPrompt::PrimaryPrompt | SemanticPrompt::CommandStart => {
@@ -47,7 +47,7 @@ impl Terminal {
                 if event == SemanticPrompt::PrimaryPrompt
                     || self.command_results[screen].start.is_none()
                 {
-                    let (_, row) = self.cursor_position();
+                    let (_, row) = self.native.cursor_position();
                     self.command_results[screen].start =
                         self.pin_at(GridSpace::Active, 0, row.into()).ok();
                 }
@@ -66,11 +66,11 @@ impl Terminal {
     }
 
     pub(super) fn visible_command_results(&self, preceding: bool) -> Vec<CommandResultMark> {
-        let results = &self.command_results[usize::from(self.alternate())].results;
+        let results = &self.command_results[usize::from(self.native.alternate())].results;
         if results.is_empty() {
             return Vec::new();
         }
-        let viewport = self.scrollbar();
+        let viewport = self.native.scrollbar();
         let offset = viewport.offset as i64;
         let visible = if preceding { -1 } else { 0 }..viewport.len as i64;
         let mut marks: Vec<_> = results

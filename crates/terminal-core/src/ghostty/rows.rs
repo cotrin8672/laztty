@@ -74,7 +74,7 @@ impl Terminal {
             .split_last()
             .expect("CSI boundary includes the final byte");
         self.write(prefix);
-        let alternate = self.alternate();
+        let alternate = self.native.alternate();
         if !self
             .anchors
             .iter()
@@ -98,7 +98,7 @@ impl Terminal {
         };
         // A normal-screen scroll starting at the top and spanning the full
         // width can retain rows in history. Let Ghostty move those pins.
-        let width = self.cols();
+        let width = self.native.cols();
         let full_width = *cols.start() == 0 && *cols.end() == width - 1;
         let moves_into_history = !alternate
             && matches!(command, RowCommand::Index | RowCommand::ScrollUp(_))
@@ -109,7 +109,7 @@ impl Terminal {
             return;
         }
         if at_cursor {
-            let (x, y) = self.cursor_position();
+            let (x, y) = self.native.cursor_position();
             if !cols.contains(&x)
                 || !rows.contains(&y)
                 || (matches!(command, RowCommand::ReverseIndex) && y != *rows.start())
@@ -148,7 +148,7 @@ impl Terminal {
         let might_write_selection = self.selection_intersects_active();
         self.vt_write(std::slice::from_ref(final_byte));
         self.invalidate_changed_selection(might_write_selection);
-        let height = self.rows();
+        let height = self.native.rows();
         let mut evicted = Vec::new();
         self.anchors.retain_mut(|anchor| {
             if anchor.alternate != alternate {
@@ -175,7 +175,7 @@ impl Terminal {
     }
 
     fn margins(&self) -> Option<Margins> {
-        let (cols, rows) = self.grid_size();
+        let (cols, rows) = self.native.grid_size();
         let mut margins = Margins {
             cols: 0..=cols - 1,
             rows: 0..=rows - 1,

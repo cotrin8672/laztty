@@ -117,11 +117,11 @@ mod tests {
         assert_eq!(old.images[0].size, [10, 20]);
 
         screen.ghostty.set_cell_size(12, 24);
-        assert!(screen.ghostty.cell_size_changed());
+        assert!(screen.ghostty.native.cell_size_changed());
         screen.ghostty.resize(Size::new(8, 4).unwrap()).unwrap();
         let new = screen.frame();
         assert_eq!(new.images[0].size, [12, 24]);
-        assert!(!screen.ghostty.cell_size_changed());
+        assert!(!screen.ghostty.native.cell_size_changed());
         assert!(Arc::ptr_eq(
             &old.images[0].image.rgba,
             &new.images[0].image.rgba

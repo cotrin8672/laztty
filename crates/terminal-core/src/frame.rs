@@ -362,7 +362,7 @@ impl ConfiguredColors {
 impl Screen {
     pub(crate) fn frame_history(&self) -> FrameHistory {
         FrameHistory {
-            rows: self.ghostty.history_rows(),
+            rows: self.ghostty.native().history_rows(),
             screen_revision: self
                 .ghostty
                 .hold_deadline()
@@ -396,7 +396,7 @@ impl Screen {
         self.ghostty
             .frame_with_overscan(self, include_preceding, use_held_clear)
             .unwrap_or_else(|| {
-                let (cols, rows) = self.ghostty.grid_size();
+                let (cols, rows) = self.ghostty.native().grid_size();
                 let default_fg = self.configured_colors.foreground();
                 let default_bg = self.configured_colors.background();
                 let cursor_bg = self.configured_colors.cursor.unwrap_or(default_fg);
@@ -433,7 +433,7 @@ impl Screen {
                     scroll_fraction: 0.0,
                     default_fg,
                     default_bg,
-                    modes: self.ghostty.modes(),
+                    modes: self.ghostty.native().modes(),
                     inline_anchor: None,
                     webviews: Vec::new(),
                     images: Vec::new(),

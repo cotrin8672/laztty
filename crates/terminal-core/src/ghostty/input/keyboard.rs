@@ -29,7 +29,7 @@ fn kitty_flags_follow_each_screen_and_take_precedence_over_win32_input() {
     assert!(terminal.physical_key_bytes(ctrl_i).unwrap().is_none());
     terminal.write(b"\x1b[>1u\x1b[?u");
     assert_key(&mut terminal, ctrl_i, b"\x1b[105;5u", false);
-    assert!(terminal.kitty_keyboard_flags().disambiguate());
+    assert!(terminal.native.kitty_keyboard_flags().disambiguate());
     assert!(matches!(
         terminal.take_events().as_slice(),
         [crate::ghostty::NativeEvent::PtyWrite(bytes)] if bytes == b"\x1b[?1u"

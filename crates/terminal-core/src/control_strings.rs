@@ -260,7 +260,7 @@ impl ControlStrings {
                     if let Some(enabled) = win32 {
                         screen.ghostty.set_win32_input(enabled);
                     }
-                    let was_alternate = screen.ghostty.alternate();
+                    let was_alternate = screen.ghostty.native().alternate();
                     let ris = *final_byte == b'c';
                     if ris {
                         screen.collect_native_events();
@@ -274,7 +274,7 @@ impl ControlStrings {
                     match extra_cursors {
                         ExtraCursorEffect::Reset => screen.multiple_cursors.reset(),
                         ExtraCursorEffect::ClearOnScreenSwitch
-                            if was_alternate != screen.ghostty.alternate() =>
+                            if was_alternate != screen.ghostty.native().alternate() =>
                         {
                             screen.multiple_cursors.clear_immediately();
                         }
@@ -302,8 +302,8 @@ impl ControlStrings {
                     // Preserve FIFO ordering with native PTY replies (e.g. DA1).
                     screen.collect_native_events();
                     if let Some(raw_params) = raw_params {
-                        let grid = screen.ghostty.grid_size();
-                        let primary = screen.ghostty.cursor_position();
+                        let grid = screen.ghostty.native().grid_size();
+                        let primary = screen.ghostty.native().cursor_position();
                         if let Some(reply) =
                             screen.multiple_cursors.apply(&raw_params, grid, primary)
                         {
@@ -345,7 +345,7 @@ impl ControlStrings {
         let mut replies = screen.pty_replies.split_off(first);
         // Ghostty forwards the DCS response on unhook. Only publish after
         // receiving ST, and complete SGR 58 using its typed cursor style.
-        if let Some(underline) = screen.ghostty.underline_color_status() {
+        if let Some(underline) = screen.ghostty.native().underline_color_status() {
             for reply in &mut replies {
                 if reply.starts_with(b"\x1bP1$r")
                     && reply.ends_with(b"m\x1b\\")
@@ -738,7 +738,7 @@ mod tests {
         );
         controls.advance(&mut screen, &MOUNT[..MOUNT.len() - 1]);
         assert!(screen.ghostty.register(id));
-        assert_eq!(screen.ghostty.history_rows(), 2);
+        assert_eq!(screen.ghostty.native().history_rows(), 2);
         controls.advance(&mut screen, b"\\");
         assert_eq!(screen.ghostty.state(id), WebviewState::Unplaced);
         controls.advance(&mut screen, &MOUNT[..MOUNT.len() - 1]);
