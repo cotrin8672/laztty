@@ -32,11 +32,11 @@ impl Terminal {
         self.native.rows()
     }
 
-    pub(super) fn cursor_position(&self) -> (u16, u16) {
+    pub(crate) fn cursor_position(&self) -> (u16, u16) {
         self.native.cursor_position()
     }
 
-    pub(super) fn alternate(&self) -> bool {
+    pub(crate) fn alternate(&self) -> bool {
         self.native.alternate()
     }
 

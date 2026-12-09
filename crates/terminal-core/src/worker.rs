@@ -201,10 +201,12 @@ impl Owner {
         let mut input_revision = 0;
         let mut interactive_until = Instant::now();
         loop {
+            let clear_deadline = self.screen.multiple_cursors.clear_deadline();
             let deadline = [
-                self.dirty.then_some(self.next_repaint),
+                (self.dirty && clear_deadline.is_none()).then_some(self.next_repaint),
                 self.screen.ghostty.hold_deadline(),
-                self.next_image,
+                clear_deadline,
+                self.next_image.filter(|_| clear_deadline.is_none()),
             ]
             .into_iter()
             .flatten()
@@ -229,6 +231,7 @@ impl Owner {
                     }
                     Err(_) => {
                         self.screen.ghostty.release_render_hold();
+                        self.screen.multiple_cursors.commit_pending_clear();
                         self.flush_effects(&mut controls);
                         self.screen.program_status.expire_transient();
                         self.screen.update_progress(None);
@@ -254,12 +257,22 @@ impl Owner {
             {
                 self.dirty |= self.screen.ghostty.release_render_hold();
             }
+            if self
+                .screen
+                .multiple_cursors
+                .clear_deadline()
+                .is_some_and(|at| at <= now)
+            {
+                self.dirty |= self.screen.multiple_cursors.commit_pending_clear();
+            }
+            let clear_held = self.screen.multiple_cursors.clear_deadline().is_some();
             // Avoid building another full frame for every PTY chunk during
             // a key burst while the host already has a redraw queued.
             let interactive =
                 now < interactive_until && !self.shared.pending.load(Ordering::Acquire);
-            if self.next_image.is_some_and(|at| at <= now)
-                || (self.dirty && (now >= self.next_repaint || interactive))
+            if !clear_held
+                && (self.next_image.is_some_and(|at| at <= now)
+                    || (self.dirty && (now >= self.next_repaint || interactive)))
             {
                 self.publish(true);
             }

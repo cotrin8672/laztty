@@ -14,6 +14,7 @@ mod kitty_drop;
 #[cfg(windows)]
 mod launcher;
 mod links;
+mod multiple_cursors;
 mod program_status;
 mod progress;
 mod user_vars;
@@ -34,6 +35,7 @@ pub use input::{
     MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent,
 };
 pub use kitty_drop::{KittyDropPosition, KittyDropStatus};
+pub use multiple_cursors::{ExtraCursor, MAX_EXTRA_CURSORS};
 pub use selection::SelectionKind;
 #[cfg(feature = "apc-fuzzing")]
 #[doc(hidden)]
@@ -84,6 +86,7 @@ struct Screen {
     scroll_fraction: f64,
     pty_replies: Vec<Vec<u8>>,
     kitty_drop: kitty_drop::KittyDrop,
+    multiple_cursors: multiple_cursors::MultipleCursors,
     clipboard_write: Option<String>,
     program_status: program_status::ProgramStatuses,
     progress: Option<TerminalProgress>,
@@ -104,6 +107,7 @@ impl Screen {
             scroll_fraction: 0.0,
             pty_replies: Vec::new(),
             kitty_drop: Default::default(),
+            multiple_cursors: Default::default(),
             clipboard_write: None,
             program_status: Default::default(),
             progress: None,
@@ -118,7 +122,7 @@ impl Screen {
         let frame = if self.ghostty.needs_hold_frame() {
             self.collect_native_events();
             self.capture_attached_hold_frames();
-            self.ghostty.frame_with_overscan(self, true)
+            self.ghostty.frame_with_overscan(self, true, true)
         } else {
             None
         };
@@ -149,6 +153,7 @@ impl Screen {
             NativeEvent::Reset => {
                 self.title.clear();
                 self.ghostty.reset_command_results();
+                self.multiple_cursors.reset();
             }
             NativeEvent::Directory(value) => {
                 if let Some(report) = directory_report {
@@ -777,7 +782,12 @@ impl TerminalSession {
             let _ = self.writer.send(reply);
         }
         resized?;
-        self.worker.update(true, |_| ((), true));
+        self.worker.update(true, move |screen| {
+            if grid_changed {
+                screen.multiple_cursors.clip_to(size.cols, size.rows);
+            }
+            ((), true)
+        });
         Ok(())
     }
     pub fn scroll(&self, lines: i32) {
@@ -861,6 +871,7 @@ impl TerminalSession {
 
 #[cfg(test)]
 mod tests {
+    mod multiple_cursors;
     mod osc_effects;
     mod resize;
 

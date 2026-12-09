@@ -70,6 +70,7 @@ impl Cache {
                 cursors.caret,
                 cursors.selection,
                 cursors.inactive,
+                cursors.extra,
             );
             let mut narrow = DefaultHasher::new();
             let mut wide = DefaultHasher::new();

@@ -78,6 +78,7 @@ pub fn draw(search: &HistorySearch, frame: &mut Frame, foreground: Rgb, backgrou
         shape: CursorShape::Beam,
         blinking: false,
     });
+    frame.extra_cursors.clear();
     frame.cursor_fg = fg;
     frame.cursor_border = fg;
 }

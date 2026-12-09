@@ -36,6 +36,7 @@ impl SplitPaint {
         let selection = std::mem::take(&mut frame.selection);
         let command_results = std::mem::take(&mut frame.command_results);
         let cursor = frame.cursor.take();
+        let extra_cursors = std::mem::take(&mut frame.extra_cursors);
         let input_position = frame.input_position.take();
         let Some(clip) = geometry.clip else { return };
         let (mut origin, color) = (geometry.origin, frame.default_bg);
@@ -48,6 +49,7 @@ impl SplitPaint {
                 selection,
                 command_results,
                 cursor,
+                extra_cursors,
                 input_position,
                 ..frame.clone()
             }

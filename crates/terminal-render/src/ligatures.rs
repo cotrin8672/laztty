@@ -1,5 +1,5 @@
 //! Row boundaries around the existing font provider's contextual run shaping.
-use laztty_core::{Cell, Cursor, Rgb};
+use laztty_core::{Cell, Cursor, ExtraCursor, Rgb};
 use std::ops::{Range, RangeInclusive};
 
 const SELECTED: u8 = 1;
@@ -11,6 +11,7 @@ pub(crate) fn row_boundaries(
     caret: Option<(u16, u16)>,
     selection: &[RangeInclusive<usize>],
     inactive: &[(Cursor, Rgb)],
+    extra: &[ExtraCursor],
 ) -> Vec<u8> {
     let mut boundaries = vec![0; usize::from(cols)];
     let start = usize::from(row) * usize::from(cols);
@@ -33,6 +34,9 @@ pub(crate) fn row_boundaries(
         protect(col, row);
     }
     for &(cursor, _) in inactive {
+        protect(cursor.col, cursor.row);
+    }
+    for cursor in extra {
         protect(cursor.col, cursor.row);
     }
     boundaries
@@ -145,12 +149,13 @@ mod tests {
                 1,
                 Some((3, 1)),
                 &selection,
-                &[(cursor, Rgb { r: 0, g: 0, b: 0 })]
+                &[(cursor, Rgb { r: 0, g: 0, b: 0 })],
+                &[]
             ),
             vec![0, 1, 1, 2, 2]
         );
         assert_eq!(
-            row_boundaries(5, 0, Some((3, 1)), &selection, &[]),
+            row_boundaries(5, 0, Some((3, 1)), &selection, &[], &[]),
             vec![0; 5]
         );
     }

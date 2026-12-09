@@ -6,6 +6,7 @@ use crate::{
     directory::DirectoryReport,
     ghostty::{RowCommand, SYNCHRONIZED_OUTPUT_MODE},
     kitty_drop::{DropRequest, KittyDrop},
+    multiple_cursors::CsiCapture,
 };
 use vte::{Params, Parser, Perform};
 
@@ -20,6 +21,7 @@ pub(crate) struct ControlStrings {
     status_waiting_for_st: Vec<Vec<u8>>,
     osc_waiting_for_st: Option<OscEffect>,
     user_var_events: Vec<(String, String)>,
+    mc_capture: CsiCapture,
 }
 
 enum OscEffect {
@@ -31,14 +33,24 @@ enum OscEffect {
     ExpireProgramStatus,
 }
 
+#[derive(Clone, Copy)]
+enum ExtraCursorEffect {
+    None,
+    ClearOnScreenSwitch,
+    Reset,
+}
+
 enum Boundary {
     Rows(RowCommand),
     Screen {
         reset_fraction: bool,
         win32: Option<bool>,
+        extra_cursors: ExtraCursorEffect,
     },
     Hold,
     ScrollbackErase,
+    EraseDisplay,
+    MultipleCursors,
     StatusString,
     Osc(OscEffect),
 }
@@ -78,6 +90,7 @@ impl Perform for Receiver<'_> {
                 Some(Boundary::Screen {
                     reset_fraction: true,
                     win32: Some(false),
+                    extra_cursors: ExtraCursorEffect::Reset,
                 })
             }
             b'M' => Some(Boundary::Rows(RowCommand::ReverseIndex)),
@@ -89,11 +102,24 @@ impl Perform for Receiver<'_> {
     }
 
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
+        // The bounded raw capture validates this CSI. VTE's 32-parameter
+        // limit sets ignore even for a valid Kitty cursor batch.
+        if intermediates == b"> " && action == 'q' {
+            self.boundary = Some(Boundary::MultipleCursors);
+            return;
+        }
         if ignore {
             return;
         }
         if action == 'J' && matches!(intermediates, b"" | b"?") && params.iter().eq([&[3][..]]) {
             self.boundary = Some(Boundary::ScrollbackErase);
+            return;
+        }
+        if action == 'J'
+            && intermediates.is_empty()
+            && params.iter().any(|param| matches!(param, [2 | 22]))
+        {
+            self.boundary = Some(Boundary::EraseDisplay);
             return;
         }
         if intermediates.is_empty() {
@@ -102,6 +128,7 @@ impl Perform for Receiver<'_> {
                 self.boundary = Some(Boundary::Screen {
                     reset_fraction: false,
                     win32: None,
+                    extra_cursors: ExtraCursorEffect::None,
                 });
             } else {
                 self.boundary = RowCommand::parse(action, params).map(Boundary::Rows);
@@ -110,6 +137,7 @@ impl Perform for Receiver<'_> {
             self.boundary = Some(Boundary::Screen {
                 reset_fraction: false,
                 win32: None,
+                extra_cursors: ExtraCursorEffect::Reset,
             });
         } else if intermediates == b"?" && matches!(action, 'h' | 'l' | 'r') {
             let reset_fraction = params
@@ -124,6 +152,11 @@ impl Perform for Receiver<'_> {
                 self.boundary = Some(Boundary::Screen {
                     reset_fraction,
                     win32,
+                    extra_cursors: if reset_fraction {
+                        ExtraCursorEffect::ClearOnScreenSwitch
+                    } else {
+                        ExtraCursorEffect::None
+                    },
                 });
             } else if params
                 .iter()
@@ -192,10 +225,11 @@ impl ControlStrings {
                 && !data.contains(&0x1b)
                 && (!watch_index || !data.iter().copied().any(is_index))
                 && screen.ghostty.at_ground();
-            if plain && !self.status_request {
+            if plain && !self.status_request && self.mc_capture.is_idle() {
                 // Between sequences ASCII text does not carry observer state.
                 // Native ground is authoritative even after malformed input.
                 self.parser = Parser::new();
+                self.mc_capture.reset();
                 screen.ghostty.write(data);
                 return changed || !held;
             }
@@ -208,6 +242,7 @@ impl ControlStrings {
             let n = self.parser.advance_until_terminated(&mut receiver, data);
             let boundary = receiver.boundary;
             let (chunk, rest) = data.split_at(n);
+            self.mc_capture.advance(chunk);
             match boundary {
                 Some(Boundary::Rows(command)) => {
                     let preceding = last_parameter_byte(&chunk[..n - 1]).or(self.preceding);
@@ -218,12 +253,14 @@ impl ControlStrings {
                 Some(Boundary::Screen {
                     reset_fraction,
                     win32,
+                    extra_cursors,
                 }) => {
                     let (final_byte, prefix) = chunk.split_last().unwrap();
                     screen.ghostty.write(prefix);
                     if let Some(enabled) = win32 {
                         screen.ghostty.set_win32_input(enabled);
                     }
+                    let was_alternate = screen.ghostty.alternate();
                     let ris = *final_byte == b'c';
                     if ris {
                         screen.collect_native_events();
@@ -234,6 +271,15 @@ impl ControlStrings {
                     if reset_fraction {
                         screen.scroll_fraction = 0.0;
                     }
+                    match extra_cursors {
+                        ExtraCursorEffect::Reset => screen.multiple_cursors.reset(),
+                        ExtraCursorEffect::ClearOnScreenSwitch
+                            if was_alternate != screen.ghostty.alternate() =>
+                        {
+                            screen.multiple_cursors.clear_immediately();
+                        }
+                        ExtraCursorEffect::None | ExtraCursorEffect::ClearOnScreenSwitch => {}
+                    }
                     if ris {
                         screen.ghostty.reset_search_capture_after_ris();
                         screen.ghostty.reset_attached_history();
@@ -241,7 +287,29 @@ impl ControlStrings {
                         KittyDrop::discard_unwritten_data(&mut screen.pty_replies);
                     }
                 }
-                Some(Boundary::ScrollbackErase) => screen.ghostty.write_scrollback_erase(chunk),
+                Some(Boundary::ScrollbackErase) => {
+                    screen.ghostty.write_scrollback_erase(chunk);
+                    screen.multiple_cursors.clear_immediately();
+                }
+                Some(Boundary::EraseDisplay) => {
+                    screen.ghostty.write(chunk);
+                    screen.multiple_cursors.clear_immediately();
+                }
+                Some(Boundary::MultipleCursors) => {
+                    let raw_params = self.mc_capture.take_ready();
+                    screen.ghostty.write(chunk);
+                    // Preserve FIFO ordering with native PTY replies (e.g. DA1).
+                    screen.collect_native_events();
+                    if let Some(raw_params) = raw_params {
+                        let grid = screen.ghostty.grid_size();
+                        let primary = screen.ghostty.cursor_position();
+                        if let Some(reply) =
+                            screen.multiple_cursors.apply(&raw_params, grid, primary)
+                        {
+                            screen.pty_replies.push(reply);
+                        }
+                    }
+                }
                 Some(Boundary::StatusString) => self.status_reply(screen, chunk),
                 Some(Boundary::Osc(effect)) => {
                     let (terminator, prefix) = chunk.split_last().unwrap();

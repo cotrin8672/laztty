@@ -58,6 +58,8 @@ pub struct Frame {
     /// The row just above the visible cells, when requested for pixel scrolling.
     pub preceding: Option<PrecedingRow>,
     pub cursor: Option<Cursor>,
+    /// Active screen-space extra cursors from the Kitty multiple cursors protocol.
+    pub extra_cursors: Vec<crate::ExtraCursor>,
     /// Visible insertion position, including when a TUI hides the cursor shape.
     pub input_position: Option<(u16, u16)>,
     pub title: String,
@@ -300,14 +302,23 @@ impl Screen {
 
     pub(crate) fn frame_for_display(&mut self, include_preceding: bool) -> Frame {
         let next_image_frame = self.ghostty.tick_image_animation(Instant::now());
-        let mut frame = self.frame_with_overscan(include_preceding);
+        let mut frame = self.frame_with_overscan_and_clear_hold(include_preceding, true);
         frame.next_image_frame = next_image_frame;
         frame
     }
 
+    #[cfg(any(test, feature = "apc-fuzzing"))]
     pub(crate) fn frame_with_overscan(&self, include_preceding: bool) -> Frame {
+        self.frame_with_overscan_and_clear_hold(include_preceding, false)
+    }
+
+    pub(crate) fn frame_with_overscan_and_clear_hold(
+        &self,
+        include_preceding: bool,
+        use_held_clear: bool,
+    ) -> Frame {
         self.ghostty
-            .frame_with_overscan(self, include_preceding)
+            .frame_with_overscan(self, include_preceding, use_held_clear)
             .unwrap_or_else(|| {
                 let (cols, rows) = self.ghostty.grid_size();
                 let default_fg = self.configured_colors.foreground();
@@ -335,6 +346,7 @@ impl Screen {
                     cells: vec![blank; usize::from(cols) * usize::from(rows)],
                     preceding: None,
                     cursor: None,
+                    extra_cursors: Vec::new(),
                     input_position: None,
                     title: self.title.clone(),
                     user_vars: self.user_vars.clone(),

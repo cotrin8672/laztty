@@ -75,4 +75,7 @@ impl RenderColors {
     pub fn cursor(&self) -> Option<Rgb> {
         self.0.cursor.map(Rgb::from_native)
     }
+    pub fn palette(&self, index: u8) -> Rgb {
+        Rgb::from_native(self.0.palette[usize::from(index)])
+    }
 }
