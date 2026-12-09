@@ -5,13 +5,11 @@ mod geometry;
 use geometry::GridPlacement;
 
 pub fn check_grid_placement(input: &[u8]) {
-    let mut bytes = [0; 20];
-    if input.len() > bytes.len() {
+    if input.len() > 20 {
         return;
     }
-    bytes[..input.len()].copy_from_slice(input);
-    let [w, h, x, y, cols, rows, cw, ch, pane_col, pane_row] =
-        std::array::from_fn(|i| u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]));
+    let [w, h, x, y, cols, rows, cw, ch, pane_col, pane_row]: [u16; 10] =
+        arbitrary::Unstructured::new(input).arbitrary().unwrap();
     let grid = GridPlacement {
         viewport: (u32::from(w % 8193), u32::from(h % 8193)),
         origin: (i32::from(x as i16), i32::from(y as i16)),
