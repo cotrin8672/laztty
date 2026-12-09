@@ -1169,14 +1169,34 @@ mod tests {
             g: 30,
             b: 40,
         };
+        let foreground = Rgb {
+            r: 180,
+            g: 190,
+            b: 200,
+        };
         screen.configured_colors.background = Some(background);
+        screen.configured_colors.foreground = Some(foreground);
         screen.configured_colors.ansi[1] = Some(coral);
+        screen.configured_colors.ansi[9] = Some(foreground);
         screen.apply_ghostty_colors();
-        controls.advance(&mut screen, b"\x1b[31mA\x1b[38;2;1;2;3mB");
+        controls.advance(&mut screen, b"\x1b[1;31mA\x1b[38;2;1;2;3mB\x1b[0mC");
         let frame = screen.frame();
+        assert!(frame.cells[0].bold);
         assert_eq!(frame.cells[0].fg, coral);
         assert_eq!(frame.cells[0].bg, background);
         assert_eq!(frame.cells[1].fg, Rgb { r: 1, g: 2, b: 3 });
+        assert_eq!(frame.cells[2].fg, foreground);
+        controls.advance(&mut screen, b"\x1b]10;#a0b0c0\x07");
+        assert_eq!(
+            screen.frame().cells[2].fg,
+            Rgb {
+                r: 0xa0,
+                g: 0xb0,
+                b: 0xc0,
+            }
+        );
+        controls.advance(&mut screen, b"\x1b]110\x07");
+        assert_eq!(screen.frame().cells[2].fg, foreground);
         controls.advance(&mut screen, b"\x1b]4;1;#abcdef\x07");
         assert_eq!(
             screen.frame().cells[0].fg,
