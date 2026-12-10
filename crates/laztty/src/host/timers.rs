@@ -1,9 +1,22 @@
 use super::{DRAG_INTERVAL, Host};
-use crate::input_state::take_due;
+use crate::{
+    input_state::take_due,
+    window_state::{min_common_deadline, tick_common_timers},
+};
 use std::time::Instant;
 
 impl Host {
     pub(super) fn next_deadline(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let common = min_common_deadline(
+            now,
+            self.frame_interval(),
+            &self.chrome,
+            &self.blink,
+            self.shortcuts.borrow().leader_deadline,
+            self.split_transition.as_ref(),
+            &self.renderer,
+        );
         [
             self.config_deadline,
             self.web_assets_deadline,
@@ -11,14 +24,8 @@ impl Host {
             self.search_deadline,
             self.image_deadline,
             self.drag_deadline,
-            self.blink.next_deadline(),
-            self.shortcuts.borrow().leader_deadline,
             self.wheel_deadline(),
-            self.renderer.cursor_animation_deadline(),
-            self.split_transition
-                .as_ref()
-                .and_then(|motion| motion.deadline),
-            self.chrome.deadline(Instant::now(), self.frame_interval()),
+            common,
         ]
         .into_iter()
         .flatten()
@@ -41,26 +48,17 @@ impl Host {
         let search_due = take_due(&mut self.search_deadline, now);
         let image_due = take_due(&mut self.image_deadline, now);
         let wheel_due = self.wheel_due(now);
-        let cursor_due = self.renderer.cursor_animation_due(now);
-        let split_due = self
-            .split_transition
-            .as_mut()
-            .is_some_and(|motion| take_due(&mut motion.deadline, now));
-        let blink_changed = self.blink.tick(now);
-        let leader_expired = self.shortcuts.borrow_mut().expire_leader(now);
         let hwnd = self.hwnd;
-        let chrome_due = self
-            .chrome
-            .tick(now, || crate::chrome::cursor_in_client(hwnd));
-        if chrome_due
-            || search_due
-            || image_due
-            || wheel_due
-            || blink_changed
-            || cursor_due
-            || split_due
-            || leader_expired
-        {
+        let common_due = tick_common_timers(
+            now,
+            &mut self.chrome,
+            &mut self.blink,
+            &mut self.shortcuts.borrow_mut().leader_deadline,
+            &mut self.split_transition,
+            &mut self.renderer,
+            || crate::chrome::cursor_in_client(hwnd),
+        );
+        if common_due || search_due || image_due || wheel_due {
             self.invalidate();
         }
         if take_due(&mut self.drag_deadline, now) && self.dragging && self.drag_scroll != 0 {

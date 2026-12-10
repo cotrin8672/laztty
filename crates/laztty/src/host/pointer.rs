@@ -544,11 +544,12 @@ impl Host {
                         ChromeHit::Button(button),
                         PointerInput::Button(ElementState::Pressed, MouseButton::Left),
                     ) => self.chrome.press(button),
-                    (ChromeHit::Tab(_), PointerInput::Move) => {
-                        self.window.set_cursor(CursorIcon::Pointer)
-                    }
-                    (ChromeHit::Button(_), PointerInput::Move) => {
-                        self.window.set_cursor(CursorIcon::Default)
+                    (_, PointerInput::Move) => {
+                        if let Some(icon) =
+                            crate::window_state::chrome_cursor_icon(Some(hit), false)
+                        {
+                            self.window.set_cursor(icon);
+                        }
                     }
                     _ => (),
                 }
@@ -560,7 +561,9 @@ impl Host {
                     self.invalidate();
                 }
                 self.hover_pane = None;
-                self.window.set_cursor(CursorIcon::Default);
+                if let Some(icon) = crate::window_state::chrome_cursor_icon(None, true) {
+                    self.window.set_cursor(icon);
+                }
                 return Ok(());
             }
             if let Some(split) = self.split_at_pointer(pt) {
@@ -713,12 +716,22 @@ impl Host {
         match input {
             PointerInput::Button(
                 ElementState::Pressed,
-                MouseButton::Middle | MouseButton::Right,
-            ) if !self.options.report_unmodified_auxiliary_buttons
-                && !mods.alt
-                && !mods.shift
-                && !mods.ctrl => {}
-            PointerInput::Button(ElementState::Pressed, button) if report => {
+                button @ (MouseButton::Middle | MouseButton::Right),
+            ) if !mods.shift
+                && !crate::window_state::report_mouse_press(
+                    true,
+                    self.options.report_unmodified_auxiliary_buttons,
+                    mods,
+                    button,
+                ) => {}
+            PointerInput::Button(ElementState::Pressed, button)
+                if crate::window_state::report_mouse_press(
+                    report,
+                    self.options.report_unmodified_auxiliary_buttons,
+                    mods,
+                    button,
+                ) =>
+            {
                 self.app_button = Some(AppButton {
                     pane: self.session.active_id(),
                     button,

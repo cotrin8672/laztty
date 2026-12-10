@@ -50,6 +50,8 @@ mod watch;
 mod webview;
 #[cfg(windows)]
 mod wheel_curve;
+#[cfg(windows)]
+mod window_state;
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {

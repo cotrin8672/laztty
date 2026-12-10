@@ -148,8 +148,12 @@ impl AttachedWindow {
 
     /// Follow the pointer for the title bar unless a terminal button owns it.
     pub(super) fn chrome_pointer(&mut self, point: Option<POINT>) {
-        let point = point.filter(|_| self.pointer.press.is_none());
-        if self.chrome.pointer_moved(point, std::time::Instant::now()) {
+        if crate::window_state::chrome_pointer_moved(
+            &mut self.chrome,
+            point,
+            self.pointer.press.is_some(),
+            std::time::Instant::now(),
+        ) {
             self.window.request_redraw();
         }
     }
@@ -164,19 +168,12 @@ impl AttachedWindow {
             .then(|| {
                 if let Some(drag) = self.pointer.drag.or_else(|| self.divider_at_pointer()) {
                     Some(drag.cursor())
-                } else if let Some(hit) = self.chrome_at_pointer() {
-                    Some(match hit {
-                        ChromeHit::Tab(_) => CursorIcon::Pointer,
-                        ChromeHit::Button(_) => CursorIcon::Default,
-                    })
-                } else if self
-                    .pointer
-                    .position
-                    .is_some_and(|point| self.chrome.covers(point))
-                {
-                    Some(CursorIcon::Default)
                 } else {
-                    None
+                    let covered = self
+                        .pointer
+                        .position
+                        .is_some_and(|point| self.chrome.covers(point));
+                    crate::window_state::chrome_cursor_icon(self.chrome_at_pointer(), covered)
                 }
             })
             .flatten();
@@ -305,13 +302,12 @@ impl AttachedWindow {
         {
             self.press_dnd_gesture(point, hit.pane, hit.drop_position());
         }
-        if mods.shift
-            || !hit.modes.mouse_reporting
-            || (!self.options.report_unmodified_auxiliary_buttons
-                && button != MouseButton::Left
-                && !mods.ctrl
-                && !mods.alt)
-        {
+        if !crate::window_state::report_mouse_press(
+            hit.modes.mouse_reporting,
+            self.options.report_unmodified_auxiliary_buttons,
+            mods,
+            button,
+        ) {
             return;
         }
         if let Some((held, last)) = self.pointer.press.replace((button, hit)) {
@@ -528,18 +524,22 @@ impl AttachedWindow {
 
     /// The revealed Maximize button, reported to Windows for snap layouts.
     pub(crate) fn maximize_hit(&self, point: POINT) -> bool {
-        self.window.fullscreen().is_none()
-            && self.pointer.press.is_none()
-            && !self.chrome.pressing()
-            && self.chrome.maximize_contains(point)
+        crate::window_state::chrome_maximize_hit(
+            &self.window,
+            &self.chrome,
+            self.pointer.press.is_some(),
+            point,
+        )
     }
 
     /// The revealed title bar around its buttons drags the window.
     pub(crate) fn caption_hit(&self, point: POINT) -> bool {
-        self.window.fullscreen().is_none()
-            && self.pointer.press.is_none()
-            && !self.chrome.pressing()
-            && self.chrome.caption_contains(point)
+        crate::window_state::chrome_caption_hit(
+            &self.window,
+            &self.chrome,
+            self.pointer.press.is_some(),
+            point,
+        )
     }
 }
 
