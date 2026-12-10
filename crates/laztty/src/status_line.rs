@@ -46,6 +46,7 @@ fn deserialize_color<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Rgb, 
     crate::config::parse_rgb(&String::deserialize(deserializer)?).map_err(de::Error::custom)
 }
 
+/// Footer contents. Tabs live in the sidebar; the footer reads out the active view.
 #[derive(PartialEq, Eq)]
 struct Labels {
     cols: u16,
@@ -53,7 +54,8 @@ struct Labels {
     directory: String,
     program: String,
     progress: Option<TerminalProgress>,
-    tabs: Vec<TabLabel>,
+    program_status: Option<String>,
+    ssh_host: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -107,7 +109,6 @@ pub struct StatusLine {
     program: String,
     alternate_screen: Option<bool>,
     labels: Option<Labels>,
-    tab_ranges: Vec<(std::ops::Range<u16>, usize)>,
 }
 
 impl StatusLine {
@@ -123,7 +124,6 @@ impl StatusLine {
                 .to_ascii_lowercase(),
             alternate_screen: None,
             labels: None,
-            tab_ranges: Vec::new(),
         }
     }
 
@@ -178,6 +178,7 @@ impl StatusLine {
             .rsplit(['/', '\\'])
             .next()
             .unwrap_or("");
+        let active = tabs.iter().find(|tab| tab.active);
         let labels = Labels {
             cols,
             mode,
@@ -188,28 +189,49 @@ impl StatusLine {
             },
             program: program.to_ascii_lowercase(),
             progress: frame.progress,
-            tabs: tabs.to_vec(),
+            program_status: active.and_then(|tab| tab.program_status.clone()),
+            ssh_host: active.and_then(|tab| tab.ssh_host.clone()),
         };
         self.update_labels(cells, labels);
     }
 
     fn update_labels(&mut self, cells: &mut Vec<Cell>, labels: Labels) {
         if cells.is_empty() || self.labels.as_ref() != Some(&labels) {
-            let (row, ranges) = labels.cells(self.options);
-            *cells = row;
-            self.tab_ranges = ranges;
+            *cells = labels.cells(self.options);
             self.labels = Some(labels);
         }
     }
+}
 
-    pub fn tab_at(&self, col: u16) -> Option<usize> {
-        self.tab_ranges
-            .iter()
-            .find_map(|(range, index)| range.contains(&col).then_some(*index))
+/// The label a tab shows: its SSH host and program status, else its directory.
+pub(crate) fn tab_title(tab: &TabLabel) -> Cow<'_, str> {
+    title_text(
+        tab.ssh_host.as_deref(),
+        tab.program_status.as_deref(),
+        &tab.directory,
+    )
+}
+
+fn title_text<'a>(
+    ssh_host: Option<&'a str>,
+    program_status: Option<&'a str>,
+    directory: &'a str,
+) -> Cow<'a, str> {
+    match (ssh_host, program_status) {
+        (Some(host), Some(status)) => Cow::Owned(format!("{host} · {status}")),
+        (Some(host), None) => Cow::Borrowed(host),
+        (None, Some(status)) => Cow::Borrowed(status),
+        (None, None) => Cow::Borrowed(
+            directory
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(""),
+        ),
     }
 }
 
-fn shorten(s: &str, limit: usize) -> String {
+pub(crate) fn shorten(s: &str, limit: usize) -> String {
     if s.width() <= limit {
         return s.to_owned();
     }
@@ -262,14 +284,14 @@ fn push_progress(label: &mut Row, progress: TerminalProgress, accent: Rgb, backg
 }
 
 impl Labels {
-    fn cells(&self, options: StatusLineOptions) -> (Vec<Cell>, Vec<(std::ops::Range<u16>, usize)>) {
+    fn cells(&self, options: StatusLineOptions) -> Vec<Cell> {
         let base = options.background;
         let surface = options.surface;
         let accent = options.accent;
         let blank = blank(accent, base, false);
         let cols = usize::from(self.cols);
         if cols == 0 {
-            return (Vec::new(), Vec::new());
+            return Vec::new();
         }
         let mut row = Row {
             cells: vec![blank; cols],
@@ -313,77 +335,41 @@ impl Labels {
             ),
             _ => ("", accent),
         };
-        let mut tabs = self.tabs.clone();
-        if tabs.is_empty() {
-            tabs.push(TabLabel {
-                index: 0,
-                active: true,
-                directory: self.directory.clone(),
-                program: self.program.clone(),
-                program_status: None,
-                progress: self.progress,
-                ssh_host: None,
-            });
-        }
-        for tab in tabs.iter_mut().filter(|tab| tab.active) {
-            tab.directory.clone_from(&self.directory);
-            tab.program.clone_from(&self.program);
-            tab.progress = self.progress;
-        }
-        let available = cols.saturating_sub(row.pos + 10);
-        let count = (available / 6).max(1).min(tabs.len());
-        let active = tabs.iter().position(|tab| tab.active).unwrap_or(0);
-        let first = active.saturating_sub(count - 1).min(tabs.len() - count);
-        let mut ranges = Vec::new();
-        for tab in &tabs[first..first + count] {
-            let width = (available / count).min(usize::from(options.tab_max_width.get()));
-            if width == 0 {
-                break;
-            }
+        // The active view's readout. It is status, not a control: the whole
+        // footer drags the window.
+        let width = cols
+            .saturating_sub(row.pos + 10)
+            .min(usize::from(options.tab_max_width.get()));
+        if width > 1 {
             let start = row.pos;
             let mut blank = row.cells[0].clone();
-            blank.bg = if tab.active { surface } else { base };
+            blank.bg = surface;
             let mut label = Row {
                 cells: vec![blank.clone(); width - 1],
                 pos: 0,
             };
-            let foreground = if tab.active { accent } else { accent * 0.75 };
-            let background = blank.bg;
-            label.push(
-                &format!(" {} ", tab.index + 1),
-                foreground,
-                background,
-                tab.active,
-            );
-            if let Some(progress) = tab.progress {
+            let (foreground, background) = (accent, surface);
+            label.push(" ", foreground, background, false);
+            if let Some(progress) = self.progress {
                 push_progress(&mut label, progress, foreground, background);
             }
-            if tab.program_status.is_none() {
-                let (glyph, color) = icon(&tab.program);
+            if self.program_status.is_none() {
+                let (glyph, color) = icon(&self.program);
                 label.glyph(glyph, 2, color, background, false);
             }
-            let text = match (tab.ssh_host.as_deref(), tab.program_status.as_deref()) {
-                (Some(host), Some(status)) => Cow::Owned(format!("{host} · {status}")),
-                (Some(host), None) => Cow::Borrowed(host),
-                (None, Some(status)) => Cow::Borrowed(status),
-                (None, None) => Cow::Borrowed(
-                    tab.directory
-                        .trim_end_matches(['/', '\\'])
-                        .rsplit(['/', '\\'])
-                        .next()
-                        .unwrap_or(""),
-                ),
-            };
+            let text = title_text(
+                self.ssh_host.as_deref(),
+                self.program_status.as_deref(),
+                &self.directory,
+            );
             let limit = width.saturating_sub(label.pos + 2);
             label.push(
                 &format!(" {} ", shorten(&text, limit)),
                 foreground,
                 background,
-                tab.program_status.is_some(),
+                self.program_status.is_some(),
             );
-            if tabs.len() == 1 {
-                label.cells.truncate((label.pos + 1).min(label.cells.len()));
-            }
+            label.cells.truncate((label.pos + 1).min(label.cells.len()));
             blank.text = "".into();
             blank.fg = background;
             blank.bg = base;
@@ -391,9 +377,6 @@ impl Labels {
             let width = label.cells.len();
             row.cells[start..start + width].clone_from_slice(&label.cells);
             row.pos += width;
-            if tabs.len() > 1 {
-                ranges.push((start as u16..row.pos as u16, tab.index));
-            }
         }
         if cols >= row.pos + 10 {
             row.pos = cols - 10;
@@ -402,7 +385,7 @@ impl Labels {
             row.glyph("󰍹", 2, base, accent, true);
             row.push("local ", base, accent, true);
         }
-        (row.cells, ranges)
+        row.cells
     }
 }
 
@@ -439,56 +422,39 @@ mod tests {
         assert_eq!(title.update("", None, None).as_deref(), Some("laztty"));
     }
 
-    #[test]
-    fn footer_shows_each_tabs_status_inside_its_own_hit_range() {
-        let mut labels = Labels {
-            cols: 100,
+    fn labels(cols: u16) -> Labels {
+        Labels {
+            cols,
             mode: "NORMAL",
             directory: "active-dir".into(),
             program: "nu".into(),
             progress: None,
-            tabs: ["Working 42%", "Blocked (auth)"]
-                .into_iter()
-                .enumerate()
-                .map(|(index, status)| TabLabel {
-                    index,
-                    active: index == 0,
-                    directory: format!("project-{index}"),
-                    program: "nu".into(),
-                    program_status: Some(status.into()),
-                    progress: None,
-                    ssh_host: None,
-                })
-                .collect(),
-        };
-        let text = |cells: &[Cell], range: &std::ops::Range<u16>| {
-            cells[usize::from(range.start)..usize::from(range.end)]
-                .iter()
-                .map(|cell| cell.text.as_str())
-                .collect::<String>()
-        };
-        let options = StatusLineOptions::default();
-        let (cells, ranges) = labels.cells(options);
-        assert!(text(&cells, &ranges[0].0).contains("Working 42%"));
-        assert!(text(&cells, &ranges[1].0).contains("Blocked (auth)"));
-        assert!(!text(&cells, &ranges[0].0).contains("Blocked"));
-        labels.tabs[1].program_status = None;
-        let (cells, updated_ranges) = labels.cells(options);
-        assert_eq!(ranges, updated_ranges);
-        assert!(text(&cells, &ranges[1].0).contains("project-1"));
-        assert!(text(&cells, &ranges[0].0).contains("Working 42%"));
-        labels.tabs[0].ssh_host = Some("lab".into());
-        labels.tabs[0].program_status = Some("Busy".into());
-        let (cells, updated_ranges) = labels.cells(options);
-        assert_eq!(ranges, updated_ranges);
-        assert!(text(&cells, &ranges[0].0).contains("lab · Busy"));
-        labels.tabs[0].program_status = None;
-        let (cells, _) = labels.cells(options);
-        assert!(text(&cells, &ranges[0].0).contains("lab"));
+            program_status: None,
+            ssh_host: None,
+        }
+    }
+
+    fn row_text(cells: &[Cell]) -> String {
+        cells.iter().map(|cell| cell.text.as_str()).collect()
     }
 
     #[test]
-    fn footer_progress_refreshes_and_clears_inside_each_tab_range() {
+    fn footer_reads_out_the_active_views_status_host_and_directory() {
+        let options = StatusLineOptions::default();
+        let mut labels = labels(100);
+        assert!(row_text(&labels.cells(options)).contains("active-dir"));
+        labels.program_status = Some("Working 42%".into());
+        assert!(row_text(&labels.cells(options)).contains("Working 42%"));
+        labels.ssh_host = Some("lab".into());
+        labels.program_status = Some("Busy".into());
+        assert!(row_text(&labels.cells(options)).contains("lab · Busy"));
+        labels.program_status = None;
+        let text = row_text(&labels.cells(options));
+        assert!(text.contains("lab") && !text.contains("active-dir"));
+    }
+
+    #[test]
+    fn footer_takes_the_active_tabs_status_and_the_frames_progress() {
         let tabs: Vec<_> = (0..2)
             .map(|index| TabLabel {
                 index,
@@ -511,92 +477,51 @@ mod tests {
         let mut line = StatusLine::new("nu", Path::new("."), StatusLineOptions::default());
         let mut cells = Vec::new();
         line.update_snapshot(&mut cells, &frame, "NORMAL", 100, &tabs);
-        let ranges = line.tab_ranges.clone();
-        let text = |cells: &[Cell], tab: usize| {
-            let (range, _) = &ranges[tab];
-            cells[usize::from(range.start)..usize::from(range.end)]
-                .iter()
-                .map(|cell| cell.text.as_str())
-                .collect::<String>()
-        };
-        assert!(text(&cells, 0).contains("42%  job0"));
-        assert!(text(&cells, 1).contains("Ⅱ17%  job1"));
+        let text = row_text(&cells);
+        assert!(text.contains("42%  job0"));
+        assert!(
+            !text.contains("job1"),
+            "other tabs are listed in the sidebar"
+        );
 
         frame.progress = None;
         line.update_snapshot(&mut cells, &frame, "NORMAL", 100, &tabs);
-        assert_eq!(line.tab_ranges, ranges);
-        assert!(text(&cells, 0).contains("job0"));
-        assert!(!text(&cells, 0).contains('%'));
-        assert!(text(&cells, 1).contains("Ⅱ17%  job1"));
+        let text = row_text(&cells);
+        assert!(text.contains("job0") && !text.contains('%'));
     }
 
     #[test]
-    fn footer_keeps_the_active_tab_visible_and_hit_ranges_exclude_readouts() {
-        let mut labels = Labels {
-            cols: 55,
-            mode: "NORMAL",
-            directory: "active".into(),
-            program: "nu".into(),
-            progress: None,
-            tabs: (0..10)
-                .map(|index| TabLabel {
-                    index,
-                    active: index == 9,
-                    directory: format!("project-{index}"),
-                    program: "nu".into(),
-                    program_status: None,
-                    progress: None,
-                    ssh_host: None,
-                })
-                .collect(),
-        };
+    fn footer_fills_its_width_and_closes_the_readout_with_a_narrow_cap() {
         let options = StatusLineOptions::default();
-        let (cells, ranges) = labels.cells(options);
-        assert_eq!(cells.len(), 55);
-        assert_eq!(ranges.last().map(|(_, index)| *index), Some(9));
-        let mut line = StatusLine::new("nu", Path::new("."), options);
-        line.tab_ranges = ranges;
-        assert_eq!(line.tab_at(0), None);
-        assert_eq!(line.tab_at(54), None);
-        for (range, index) in &line.tab_ranges {
-            assert_eq!(line.tab_at(range.start), Some(*index));
-            assert_eq!(line.tab_at(range.end - 1), Some(*index));
-            let last = &cells[usize::from(range.end - 1)];
+        for cols in [1, 12, 55, 100] {
+            assert_eq!(labels(cols).cells(options).len(), usize::from(cols));
+        }
+        let cells = labels(100).cells(options);
+        let readout_end = cells
+            .iter()
+            .rposition(|cell| cell.bg == options.surface)
+            .unwrap();
+        {
+            let last = &cells[readout_end + 1];
             assert_eq!(last.text, "");
             assert!(!last.wide_spacer && !last.wide);
+            assert_eq!((last.fg, last.bg), (options.surface, options.background));
         }
-        labels.tabs.retain(|tab| tab.active);
-        assert!(
-            labels.cells(options).1.is_empty(),
-            "the whole single-tab footer can drag the window"
-        );
     }
 
     #[test]
-    fn changing_options_refreshes_cached_colors_and_hit_ranges() {
-        let labels = || Labels {
-            cols: 100,
-            mode: "NORMAL",
-            directory: "active".into(),
-            program: "nu".into(),
-            progress: None,
-            tabs: (0..2)
-                .map(|index| TabLabel {
-                    index,
-                    active: index == 0,
-                    directory: format!("project-{index}"),
-                    program: "nu".into(),
-                    program_status: None,
-                    progress: None,
-                    ssh_host: None,
-                })
-                .collect(),
+    fn changing_options_refreshes_cached_colors_and_readout_width() {
+        let status = || Labels {
+            program_status: Some("a status long enough to fill the readout".into()),
+            ..labels(100)
         };
+        let surface_cells =
+            |cells: &[Cell], surface| cells.iter().filter(|cell| cell.bg == surface).count();
         let defaults = StatusLineOptions::default();
         let mut line = StatusLine::new("nu", Path::new("."), defaults);
         let mut cells = Vec::new();
-        line.update_labels(&mut cells, labels());
-        assert_eq!(line.tab_ranges[0].0.len(), 24);
+        line.update_labels(&mut cells, status());
+        let wide = surface_cells(&cells, defaults.surface);
 
         let options = StatusLineOptions {
             background: Rgb { r: 1, g: 2, b: 3 },
@@ -606,14 +531,12 @@ mod tests {
             ..defaults
         };
         line.set_options(options);
-        line.update_labels(&mut cells, labels());
-        let (active, _) = &line.tab_ranges[0];
-        assert_eq!(active.len(), 12);
-        let cell = &cells[usize::from(active.start)];
-        assert_eq!((cell.fg, cell.bg), (options.accent, options.surface));
-        assert_eq!(line.tab_at(active.end), Some(1));
-        let outside_tabs = line.tab_ranges[1].0.end;
-        assert_eq!(line.tab_at(outside_tabs), None);
-        assert_eq!(cells[usize::from(outside_tabs)].bg, options.background);
+        line.update_labels(&mut cells, status());
+        assert_eq!(surface_cells(&cells, options.surface), wide - 12);
+        assert_eq!(
+            (cells[0].fg, cells[0].bg),
+            (options.background, options.accent)
+        );
+        assert_eq!(cells[99].bg, options.accent, "right-hand readout");
     }
 }

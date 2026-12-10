@@ -119,10 +119,12 @@ pub(crate) fn create_gui_window(
     renderer.set_pane_focus_glow(options.palette.pane_focus_glow());
     renderer.set_synthetic_bold(options.synthetic_bold);
     renderer.show_status_line(options.show_status_line);
+    renderer.set_sidebar_columns(options.status_line.tab_max_width.get());
     let (cw, _) = renderer.cell_size();
     let (cols, rows) = options.initial_grid;
+    let terminal_width = cw * u32::from(cols) + 2 * renderer.card_inset();
     let _ = window.request_inner_size(PhysicalSize::new(
-        cw * u32::from(cols) + 2 * renderer.card_inset(),
+        terminal_width + renderer.sidebar_width_for(u32::MAX),
         renderer.initial_client_height(rows) + 2 * renderer.card_inset(),
     ));
     let (w, h) = window.inner_size().into();

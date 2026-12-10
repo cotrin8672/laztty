@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod audit;
 mod background;
+mod chrome_shapes;
 mod composition_surface;
 mod cursor_animation;
 mod frame_render;
@@ -22,6 +23,8 @@ mod rune_grid;
 mod trial;
 
 use background::WindowBackground;
+pub use chrome_shapes::ChromeShape;
+use chrome_shapes::{ShapeBuffer, ShapePipeline};
 pub use cursor_animation::CursorAnimation;
 use cursor_animation::{Motion, Target};
 pub use geometry::GridPlacement;
@@ -122,6 +125,50 @@ pub struct SplitLayers<'a> {
     pub fading: Option<PaneFade>,
 }
 
+/// Row-major cells drawn over the window backdrop, outside the pane cards.
+#[derive(Clone, PartialEq)]
+pub struct ChromeCells {
+    pub cols: u16,
+    pub rows: u16,
+    /// Pixel offset of the cell grid from the layer's placement origin.
+    pub offset: (i32, i32),
+    /// Vertical step between rows in pixels. Zero uses the cell height.
+    pub row_stride: u32,
+    pub cells: Vec<Cell>,
+}
+
+/// Retained chrome layers. Each keeps its grid and glyph atlas while hidden.
+#[derive(Clone, Copy)]
+pub enum ChromeLayer {
+    Sidebar = 0,
+    TitleButtons = 1,
+}
+
+/// Where a chrome layer appears this frame: its origin and a hard clip
+/// (x, y, width, height) in client pixels.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ChromePlacement {
+    pub origin: (i32, i32),
+    pub clip: [u32; 4],
+}
+
+#[derive(Default)]
+struct ChromeSlot {
+    cells: Option<ChromeCells>,
+    shapes: Vec<ChromeShape>,
+    placement: Option<ChromePlacement>,
+    grid: Option<Box<RuneGrid>>,
+    shape_buffer: ShapeBuffer,
+    /// Origin and viewport of the uploaded cell instances.
+    prepared: Option<((i32, i32), (u32, u32))>,
+    /// Origin and viewport of the uploaded shape instances.
+    shapes_prepared: Option<((i32, i32), (u32, u32))>,
+}
+
+/// Columns the terminal keeps before the sidebar narrows, and the narrowest sidebar shown.
+const SIDEBAR_MIN_TERMINAL_COLS: u32 = 40;
+const SIDEBAR_MIN_COLS: u32 = 8;
+
 #[derive(Default)]
 struct FrameOverlays<'a> {
     inactive: &'a [(Cursor, Rgb)],
@@ -151,6 +198,10 @@ pub struct Renderer {
     font_points: f32,
     opacity: f32,
     status_line: Option<Vec<Cell>>,
+    sidebar_cols: u16,
+    chrome_offset: u32,
+    chrome: [ChromeSlot; 2],
+    chrome_shapes: Option<ShapePipeline>,
     fullscreen_layout: bool,
     pane_focus: Option<PaneFocus>,
     cursor_motion: Motion,
@@ -221,6 +272,10 @@ impl Renderer {
             font_points,
             opacity: opacity.clamp(0., 1.),
             status_line: None,
+            sidebar_cols: 0,
+            chrome_offset: 0,
+            chrome: Default::default(),
+            chrome_shapes: None,
             fullscreen_layout: false,
             pane_focus: None,
             cursor_motion: Motion::default(),
@@ -272,6 +327,84 @@ impl Renderer {
         self.status_line.as_mut()
     }
 
+    /// Widest tab sidebar, in cells. It appears with the status line.
+    pub fn set_sidebar_columns(&mut self, cols: u16) {
+        self.sidebar_cols = cols;
+    }
+
+    /// Sidebar cells for a client width. The sidebar narrows before the
+    /// terminal drops below a usable width, then disappears.
+    pub fn sidebar_columns_for(&self, client_width: u32) -> u16 {
+        if self.status_line.is_none() {
+            return 0;
+        }
+        let cw = self.cell_size().0.max(1);
+        let total = client_width.saturating_sub(3 * self.card_inset()) / cw;
+        let cols =
+            u32::from(self.sidebar_cols).min(total.saturating_sub(SIDEBAR_MIN_TERMINAL_COLS));
+        if cols < SIDEBAR_MIN_COLS {
+            0
+        } else {
+            cols as u16
+        }
+    }
+
+    /// Pixels left of the terminal cards taken by the sidebar and its inset.
+    pub fn sidebar_width_for(&self, client_width: u32) -> u32 {
+        match self.sidebar_columns_for(client_width) {
+            0 => 0,
+            cols => u32::from(cols) * self.cell_size().0 + self.card_inset(),
+        }
+    }
+
+    pub fn sidebar_width(&self) -> u32 {
+        self.sidebar_width_for(self.size.0)
+    }
+
+    /// Translate the terminal content down by `pixels` without changing the grid.
+    /// Content past the bottom edge is clipped by the cards and viewport.
+    pub fn set_chrome_offset(&mut self, pixels: u32) {
+        self.chrome_offset = pixels;
+    }
+
+    pub fn chrome_offset(&self) -> u32 {
+        self.chrome_offset
+    }
+
+    /// Replace a layer's cells. Call only when they change; the next frame
+    /// lays them out and uploads them once.
+    pub fn set_chrome_cells(&mut self, layer: ChromeLayer, cells: ChromeCells) {
+        let slot = &mut self.chrome[layer as usize];
+        if slot.cells.as_ref() != Some(&cells) {
+            slot.cells = Some(cells);
+            slot.prepared = None;
+        }
+    }
+
+    /// Replace a layer's vector shapes. Call only when they change; the next
+    /// frame uploads them once.
+    pub fn set_chrome_shapes(&mut self, layer: ChromeLayer, shapes: Vec<ChromeShape>) {
+        let slot = &mut self.chrome[layer as usize];
+        if slot.shapes != shapes {
+            slot.shapes = shapes;
+            slot.shapes_prepared = None;
+        }
+    }
+
+    /// Show a layer at a placement, or hide it while keeping its resources.
+    /// A new origin re-uploads the instances; a new clip only changes the draw.
+    pub fn place_chrome(&mut self, layer: ChromeLayer, placement: Option<ChromePlacement>) {
+        self.chrome[layer as usize].placement = placement;
+    }
+
+    /// Columns the footer row paints, through the final partial column.
+    pub fn footer_columns(&self) -> u16 {
+        self.size
+            .0
+            .div_ceil(self.cell_size().0.max(1))
+            .min(u32::from(u16::MAX)) as u16
+    }
+
     pub fn set_fullscreen_layout(&mut self, fullscreen: bool) {
         self.fullscreen_layout = fullscreen;
     }
@@ -311,6 +444,12 @@ impl Renderer {
         }
         for pane in &mut self.scrolled {
             pane.clear_cache();
+        }
+        for slot in &mut self.chrome {
+            if let Some(grid) = &mut slot.grid {
+                grid.clear_cache();
+            }
+            slot.prepared = None;
         }
     }
 
@@ -548,6 +687,13 @@ impl Renderer {
         );
         self.footer = None;
         self.scrolled.clear();
+        self.chrome_shapes = None;
+        for slot in &mut self.chrome {
+            slot.grid = None;
+            slot.shape_buffer = ShapeBuffer::default();
+            slot.prepared = None;
+            slot.shapes_prepared = None;
+        }
         self.scrolled_before_split = None;
         Ok(())
     }
@@ -556,7 +702,10 @@ impl Renderer {
         let inset = self.card_inset();
         GridPlacement {
             viewport: self.size,
-            origin: (inset as i32, (self.content_top() + inset) as i32),
+            origin: (
+                (self.sidebar_width() + inset) as i32,
+                (self.content_top() + inset + self.chrome_offset) as i32,
+            ),
         }
     }
 }

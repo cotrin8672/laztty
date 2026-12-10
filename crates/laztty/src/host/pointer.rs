@@ -1,6 +1,6 @@
 use super::split_motion::PanePixels;
-use super::{Host, is_window_drag_chord, open_web_link, status_line_contains};
-use crate::wheel_curve::is_notched;
+use super::{Host, is_window_drag_chord, open_web_link};
+use crate::{chrome::ChromeHit, wheel_curve::is_notched};
 use anyhow::{Context, Result};
 use laztty_core::{Key, Modes, Modifiers, MouseButton, MouseEvent, MousePixels, SelectionKind};
 use laztty_render::GridPlacement;
@@ -66,10 +66,6 @@ pub(crate) fn mouse_pixels(
     }
 }
 
-pub(crate) fn footer_column(point: POINT, client: (u32, u32), (cw, ch): (u32, u32)) -> Option<u16> {
-    status_line_contains(point, client, ch).then(|| (point.x as u32 / cw) as u16)
-}
-
 impl Host {
     pub(super) fn pointer_event(&mut self, event: WindowEvent) -> Result<()> {
         let input = match event {
@@ -86,6 +82,7 @@ impl Host {
             WindowEvent::CursorLeft { .. } => {
                 self.webview_pointer_left();
                 self.pointer_inside = false;
+                self.chrome_pointer(None);
                 if let Some(session) = self.hover_pane.and_then(|pane| self.session.session(pane)) {
                     session.clear_displayed_pointer();
                 }
@@ -97,8 +94,10 @@ impl Host {
                 return Ok(());
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.pointer_position = Some(client_point(position));
+                let point = client_point(position);
+                self.pointer_position = Some(point);
                 self.pointer_inside = true;
+                self.chrome_pointer(Some(point));
                 PointerInput::Move
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -142,7 +141,7 @@ impl Host {
                 if !self.dragging
                     && self.app_button.is_none()
                     && hovered.is_none()
-                    && self.footer_tab_at(point).is_none()
+                    && self.chrome.tab_at(point).is_none()
                 {
                     return Ok(());
                 }
@@ -163,6 +162,9 @@ impl Host {
     }
 
     pub(super) fn cancel_pointer(&mut self) {
+        if self.chrome.cancel_press(std::time::Instant::now()) {
+            self.invalidate();
+        }
         self.cancel_wheel_animation();
         self.split_drag = None;
         self.pressed_link = None;
@@ -284,7 +286,7 @@ impl Host {
         let active = self.session.active_id();
         let target = if self.dragging || self.app_button.is_some() {
             Some(active)
-        } else if self.footer_tab_at(point).is_some() {
+        } else if self.chrome.tab_at(point).is_some() {
             None
         } else {
             hovered
@@ -322,14 +324,6 @@ impl Host {
             self.invalidate();
         }
         true
-    }
-
-    fn footer_tab_at(&self, point: POINT) -> Option<usize> {
-        if !self.status_line_visible() {
-            return None;
-        }
-        let col = footer_column(point, (self.size.0, self.size.1), self.renderer.cell_size())?;
-        self.status_line.tab_at(col)
     }
 
     fn split_at_pointer(&self, point: POINT) -> Option<SplitDrag> {
@@ -464,27 +458,55 @@ impl Host {
             }
             return Ok(());
         }
+        if matches!(
+            input,
+            PointerInput::Button(ElementState::Released, MouseButton::Left)
+        ) && let Some(button) = self
+            .chrome
+            .release(self.pointer_inside.then_some(pt), std::time::Instant::now())
+        {
+            if let Some(button) = button {
+                self.taskbar_order_pending = true;
+                crate::chrome::press_window_button(&self.window, self.hwnd, button);
+            }
+            self.invalidate();
+            return Ok(());
+        }
+        let chrome = (!self.dragging && self.app_button.is_none())
+            .then(|| self.chrome.hit(pt))
+            .flatten();
         if !self.dragging
             && self.app_button.is_none()
+            && chrome.is_none()
             && !matches!(input, PointerInput::Wheel(_))
             && self.webview_pointer(input, pt)?
         {
             return Ok(());
         }
         if !self.dragging && self.app_button.is_none() {
-            if let Some(tab) = self.footer_tab_at(pt) {
+            if let Some(hit) = chrome {
                 if self.hover_cell.take().is_some() {
                     self.invalidate();
                 }
                 self.hover_pane = None;
-                match input {
-                    PointerInput::Button(ElementState::Pressed, MouseButton::Left) => {
-                        self.activate_tab(tab)?
-                    }
-                    PointerInput::Wheel(ticks) => {
+                match (hit, input) {
+                    (
+                        ChromeHit::Tab(tab),
+                        PointerInput::Button(ElementState::Pressed, MouseButton::Left),
+                    ) => self.activate_tab(tab)?,
+                    (ChromeHit::Tab(_), PointerInput::Wheel(ticks)) => {
                         self.activate_tab(self.session.relative_tab(-ticks))?
                     }
-                    PointerInput::Move => self.window.set_cursor(CursorIcon::Pointer),
+                    (
+                        ChromeHit::Button(button),
+                        PointerInput::Button(ElementState::Pressed, MouseButton::Left),
+                    ) => self.chrome.press(button),
+                    (ChromeHit::Tab(_), PointerInput::Move) => {
+                        self.window.set_cursor(CursorIcon::Pointer)
+                    }
+                    (ChromeHit::Button(_), PointerInput::Move) => {
+                        self.window.set_cursor(CursorIcon::Default)
+                    }
                     _ => (),
                 }
                 return Ok(());

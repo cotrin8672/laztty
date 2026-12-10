@@ -67,6 +67,7 @@ pub(crate) struct AttachedWindow {
     dnd: Arc<DndHub>,
     kitty_dnd_enabled: bool,
     status: StatusLine,
+    chrome: crate::chrome::WindowChrome,
     title: WindowTitle,
     notice: Option<(String, Instant)>,
     shell_events: VecDeque<PaneEvent>,
@@ -143,6 +144,7 @@ impl AttachedWindow {
             dnd,
             kitty_dnd_enabled,
             status,
+            chrome: Default::default(),
             title: WindowTitle::default(),
             notice: None,
             shell_events: VecDeque::new(),
@@ -207,6 +209,14 @@ impl AttachedWindow {
             }
             GuiEvent::FilesDropped(point, paths) => {
                 self.legacy_file_drop(point, paths)?;
+                false
+            }
+            GuiEvent::NonClientMove(point) => {
+                self.chrome_pointer(Some(point));
+                false
+            }
+            GuiEvent::NonClientLeave => {
+                self.chrome_pointer(None);
                 false
             }
             GuiEvent::Wake(Wake::KittyDnd) => {
@@ -400,6 +410,7 @@ impl AttachedWindow {
         let (w, h) = self.window.inner_size().into();
         if w == 0 || h == 0 || self.window.is_minimized() == Some(true) {
             self.cancel_wheel();
+            self.chrome.reset();
             self.split_transition = None;
             self.presented_split = None;
             self.renderer.reset_cursor_animation();
@@ -522,10 +533,15 @@ impl AttachedWindow {
             .as_mut()
             .is_some_and(|motion| crate::input_state::take_due(&mut motion.deadline, now));
         let leader_expired = self.shortcut.expire_leader(now);
-        if self.blink.tick(now) || cursor_due || split_due || leader_expired {
+        let hwnd = hwnd(&self.window).ok();
+        let chrome_due = self
+            .chrome
+            .tick(now, || hwnd.and_then(crate::chrome::cursor_in_client));
+        if self.blink.tick(now) || cursor_due || split_due || leader_expired || chrome_due {
             self.window.request_redraw();
         }
         [
+            self.chrome.deadline(now, self.frame_interval),
             self.blink.next_deadline(),
             self.shortcut.leader_deadline,
             self.renderer.cursor_animation_deadline(),

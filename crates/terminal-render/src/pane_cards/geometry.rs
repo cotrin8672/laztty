@@ -88,6 +88,14 @@ pub(super) fn append_cards(
             facing_padding(pane.bounds, neighbors, margin, gutter, separator)
         })
         .collect();
+    // The grid holds whole cells, so up to a cell less one pixel remains past its
+    // last row and column. Cards on those edges absorb it, leaving the same
+    // backdrop gap at every outer edge instead of a band above the footer.
+    let grid_end = style
+        .placement
+        .clip_grid(style.grid_size, style.cell_size)
+        .map(|[x, y, w, h]| [(x + w).min(content_limit[0]), (y + h).min(content_limit[1])]);
+    let outer_end = limit.map(|v| v.saturating_sub(card_style.inset.saturating_sub(margin)));
     let radius = CardStyle::pixels(10, card_style.dpi) as f32;
     // Composite a single darker tint over the pane's themed workspace color.
     // At zero opacity the gutters reveal DWM directly and the pane only adds the tint.
@@ -100,12 +108,19 @@ pub(super) fn append_cards(
     for (index, pane) in panes.iter().enumerate() {
         let pad = separated_padding(index, panes, &padding);
         let [x, y, right, bottom] = pane.bounds;
-        let outer = [
+        let mut outer = [
             x.saturating_sub(pad[0]),
             y.saturating_sub(pad[1]),
             right.saturating_add(pad[2]).min(limit[0]),
             bottom.saturating_add(pad[3]).min(limit[1]),
         ];
+        if let Some(end) = grid_end {
+            for axis in 0..2 {
+                if pane.bounds[axis + 2] >= end[axis] {
+                    outer[axis + 2] = outer[axis + 2].max(outer_end[axis]);
+                }
+            }
+        }
         let content = pane.bounds.map(|v| v as f32);
         let bounds = outer.map(|v| v as f32);
         let x_pad = (content[0] - bounds[0]).min(bounds[2] - content[2]);
@@ -200,4 +215,90 @@ fn separated_padding(index: usize, panes: &[Pane], padding: &[[u32; 4]]) -> [u32
         }
     }
     safe
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{GridPlacement, PaneBackground};
+
+    const CELL: (u32, u32) = (9, 19);
+    const INSET: u32 = 14;
+    const FOOTER: u32 = 19;
+
+    /// Four columns and three rows at 96 DPI, with spare pixels past the grid.
+    fn cards(extra: (u32, u32), top: i32, focus: Option<&PaneFocus>) -> Vec<Card> {
+        let width = 2 * INSET + 4 * CELL.0 + extra.0;
+        let height = 1 + 2 * INSET + 3 * CELL.1 + FOOTER + extra.1;
+        let style = BackgroundStyle {
+            color: Rgb {
+                r: 10,
+                g: 20,
+                b: 30,
+            },
+            opacity: 0.5,
+            placement: GridPlacement {
+                viewport: (width, height),
+                origin: (INSET as i32, top),
+            },
+            grid_size: (4, 3),
+            cell_size: CELL,
+            cards: None,
+        };
+        let card_style = CardStyle {
+            dpi: 96,
+            glow: None,
+            inset: INSET,
+            bottom: height - FOOTER,
+        };
+        let mut cards = Vec::new();
+        append_cards(&mut cards, style, card_style, focus, SplitLayers::default());
+        cards
+    }
+
+    #[test]
+    fn edge_cards_absorb_the_partial_cell_so_outer_gaps_match() {
+        // Without spare pixels, the card keeps its 6 px padding.
+        let exact = cards((0, 0), 15, None);
+        assert_eq!(exact[0].bounds, [8., 9., 56., 78.]);
+        for extra in [(5, 7), (8, 18), (1, 1)] {
+            let card = cards(extra, 15, None)[0];
+            let (width, footer_top) = (64 + extra.0, 86 + extra.1);
+            // 8 px of backdrop on every side: left/top past the 1 px content top, right/bottom.
+            assert_eq!(
+                card.bounds,
+                [8., 9., (width - 8) as f32, (footer_top - 8) as f32]
+            );
+            assert_eq!(card.content, [14., 15., 50., 72.], "whole cells only");
+        }
+    }
+
+    #[test]
+    fn only_panes_on_the_far_edges_extend_in_a_split() {
+        let rect = |y| [0, y, 4, 1];
+        let focus = PaneFocus {
+            active: rect(0),
+            dividers: Vec::new(),
+            backgrounds: [rect(0), rect(2)]
+                .map(|rect| PaneBackground {
+                    rect,
+                    color: Rgb { r: 1, g: 2, b: 3 },
+                })
+                .to_vec(),
+        };
+        let [upper, lower] = cards((5, 7), 15, Some(&focus))[..] else {
+            panic!("two cards");
+        };
+        assert_eq!(upper.bounds[3], 34. + 6., "the divider gap is unchanged");
+        assert_eq!(lower.bounds[3], 93. - 8.);
+        assert_eq!([upper.bounds[2], lower.bounds[2]], [61., 61.]);
+        assert_eq!(lower.content[3], 72.);
+    }
+
+    #[test]
+    fn translated_content_is_clipped_inside_the_same_card_bottom() {
+        let card = cards((5, 7), 15 + 26, None)[0];
+        assert_eq!(card.bounds, [8., 35., 61., 85.]);
+        assert_eq!(card.content, [14., 41., 50., 79.], "rows clip at the inset");
+    }
 }

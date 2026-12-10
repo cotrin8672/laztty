@@ -1,8 +1,10 @@
 use super::{AttachedWindow, scene::Pane};
 use crate::{
+    chrome::{ChromeHit, press_window_button},
+    gui::hwnd,
     host::pointer::{
-        WheelMode, client_point, footer_column, mouse_pixels, shifted_row, terminal_button,
-        wheel_event, wheel_key, wheel_mode, wheel_rows, wheel_ticks,
+        WheelMode, client_point, mouse_pixels, shifted_row, terminal_button, wheel_event,
+        wheel_key, wheel_mode, wheel_rows, wheel_ticks,
     },
     host::split_motion::PanePixels,
     session_wire::{Command, Input},
@@ -15,6 +17,7 @@ use windows_sys::Win32::Foundation::POINT;
 use winit::{
     dpi::PhysicalPosition,
     event::{ElementState, MouseButton as WindowMouseButton, MouseScrollDelta},
+    window::CursorIcon,
 };
 
 #[derive(Default)]
@@ -23,6 +26,8 @@ pub(super) struct Pointer {
     press: Option<(MouseButton, Hit)>,
     wheel: Option<(u64, WheelMode, f64)>,
     presented_history: HashMap<u64, HistoryViewport>,
+    /// The icon shown over the window chrome; `None` keeps the window's text cursor.
+    chrome_cursor: Option<CursorIcon>,
 }
 
 struct HistoryViewport {
@@ -83,6 +88,8 @@ impl AttachedWindow {
     pub(super) fn move_pointer(&mut self, position: PhysicalPosition<f64>) {
         let point = client_point(position);
         self.pointer.position = Some(point);
+        self.chrome_pointer(Some(point));
+        self.chrome_cursor();
         self.move_dnd_gesture(point);
         let mods = self.keys.mods;
         if let Some((button, last)) = self.pointer.press {
@@ -100,9 +107,39 @@ impl AttachedWindow {
 
     pub(super) fn leave_pointer(&mut self) {
         self.pointer.position = None;
+        self.chrome_pointer(None);
+    }
+
+    /// Follow the pointer for the title bar unless a terminal button owns it.
+    pub(super) fn chrome_pointer(&mut self, point: Option<POINT>) {
+        let point = point.filter(|_| self.pointer.press.is_none());
+        if self.chrome.pointer_moved(point, std::time::Instant::now()) {
+            self.window.request_redraw();
+        }
+    }
+
+    /// Like the direct window: a hand over tabs and the arrow over the title
+    /// buttons, back to the window's text cursor elsewhere.
+    fn chrome_cursor(&mut self) {
+        let icon = self
+            .pointer
+            .press
+            .is_none()
+            .then(|| self.chrome_at_pointer())
+            .flatten()
+            .map(|hit| match hit {
+                ChromeHit::Tab(_) => CursorIcon::Pointer,
+                ChromeHit::Button(_) => CursorIcon::Default,
+            });
+        if std::mem::replace(&mut self.pointer.chrome_cursor, icon) != icon {
+            self.window.set_cursor(icon.unwrap_or(CursorIcon::Text));
+        }
     }
 
     pub(super) fn release_pointer(&mut self) {
+        if self.chrome.cancel_press(std::time::Instant::now()) {
+            self.window.request_redraw();
+        }
         self.cancel_dnd_gesture();
         self.cancel_wheel();
         if let Some((button, last)) = self.pointer.press.take() {
@@ -138,6 +175,18 @@ impl AttachedWindow {
         if state == ElementState::Released {
             if button == MouseButton::Left {
                 self.cancel_dnd_gesture();
+                // After CursorLeft the position is unknown; the release still
+                // ends the press and schedules the dismissal.
+                if let Some(released) = self
+                    .chrome
+                    .release(self.pointer.position, std::time::Instant::now())
+                {
+                    if let (Some(button), Ok(hwnd)) = (released, hwnd(&self.window)) {
+                        press_window_button(&self.window, hwnd, button);
+                    }
+                    self.window.request_redraw();
+                    return;
+                }
             }
             if let Some((held, last)) = self.pointer.press.filter(|(held, _)| *held == button) {
                 self.pointer.press = None;
@@ -147,10 +196,17 @@ impl AttachedWindow {
             return;
         }
         self.cancel_wheel();
-        if button == MouseButton::Left
-            && let Some(tab) = self.tab_at_pointer()
-        {
-            self.send(Command::FocusTab(tab));
+        if let Some(hit) = self.chrome_at_pointer() {
+            // The sidebar selects this view's tab; other views keep their own.
+            match (hit, button) {
+                (ChromeHit::Tab(tab), MouseButton::Left) => {
+                    self.send(Command::FocusTab(tab));
+                }
+                (ChromeHit::Button(window_button), MouseButton::Left) => {
+                    self.chrome.press(window_button);
+                }
+                _ => (),
+            }
             return;
         }
         let Some(hit) = self.hit(None) else {
@@ -317,28 +373,20 @@ impl AttachedWindow {
         Some((hit.pane, hit.drop_position()))
     }
 
-    fn tab_at_pointer(&self) -> Option<usize> {
-        if !self.layout_displayed() {
-            return None;
-        }
-        let col = self.footer_column(self.pointer.position?, (self.size.0, self.size.1))?;
-        self.status.tab_at(col)
+    fn chrome_at_pointer(&self) -> Option<ChromeHit> {
+        let hit = self.chrome.hit(self.pointer.position?)?;
+        // Tab rows map to the displayed scene; buttons work at any time.
+        (matches!(hit, ChromeHit::Button(_)) || self.layout_displayed()).then_some(hit)
     }
 
-    pub(crate) fn status_caption_hit(&self, point: POINT, client: (u32, u32)) -> bool {
+    /// The footer and the revealed title bar around its buttons drag the window.
+    pub(crate) fn caption_hit(&self, point: POINT, client: (u32, u32)) -> bool {
+        let footer = self.renderer.reserved_height() > self.renderer.content_top()
+            && crate::host::status_line_contains(point, client, self.renderer.cell_size().1);
         self.window.fullscreen().is_none()
             && self.pointer.press.is_none()
-            && self
-                .footer_column(point, client)
-                .is_some_and(|col| self.status.tab_at(col).is_none())
-    }
-
-    fn footer_column(&self, point: POINT, client: (u32, u32)) -> Option<u16> {
-        if self.renderer.reserved_height() > self.renderer.content_top() {
-            footer_column(point, client, self.renderer.cell_size())
-        } else {
-            None
-        }
+            && !self.chrome.pressing()
+            && (footer || self.chrome.caption_contains(point))
     }
 }
 

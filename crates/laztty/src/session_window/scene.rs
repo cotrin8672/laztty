@@ -240,6 +240,7 @@ impl AttachedWindow {
     pub(super) fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
             self.cancel_wheel();
+            self.chrome.reset();
             self.blink.stop();
             self.renderer.reset_cursor_animation();
             self.split_transition = None;
@@ -281,6 +282,39 @@ impl AttachedWindow {
                 (placement, frame)
             })
             .collect();
+        // Before composing: the title bar offset moves every pane layer together.
+        let foreground = self
+            .options
+            .palette
+            .foreground
+            .or_else(|| {
+                scene
+                    .panes
+                    .iter()
+                    .find(|pane| pane.placement.id == scene.active)
+                    .or_else(|| scene.panes.first())
+                    .map(|pane| pane.frame.default_fg)
+            })
+            .unwrap_or(laztty_core::Rgb {
+                r: 230,
+                g: 232,
+                b: 235,
+            });
+        let chrome_frame = crate::chrome::ChromeFrame {
+            tabs: &scene.labels,
+            options: self.options.status_line,
+            foreground,
+            dpi: self.size.2,
+            maximized: self.window.is_maximized(),
+            title_bar: !self.window.is_decorated() && self.window.fullscreen().is_none(),
+            animate: self.animations_enabled,
+        };
+        self.chrome.paint(
+            &mut self.renderer,
+            (self.size.0, self.size.1),
+            chrome_frame,
+            std::time::Instant::now(),
+        );
         let mut scroll_offsets = HashMap::new();
         let composite = compose_viewport(
             Viewport {
@@ -300,12 +334,14 @@ impl AttachedWindow {
                 }
             },
         );
+        // The footer spans the whole window, independent of the sidebar and PTY.
+        let footer_cols = self.renderer.footer_columns();
         if let Some(status) = self.renderer.status_cells() {
             self.status.update_snapshot(
                 status,
                 scene.active_frame(),
                 "NORMAL",
-                scene.grid.0,
+                footer_cols,
                 &scene.labels,
             );
         }
