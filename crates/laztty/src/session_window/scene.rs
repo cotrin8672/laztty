@@ -276,17 +276,7 @@ impl AttachedWindow {
                         .is_none_or(|id| id == placement.id)
                     && let Some(preedit) = &self.keys.preedit
                 {
-                    let color = self
-                        .options
-                        .palette
-                        .compose_cursor
-                        .unwrap_or(frame.cursor_bg);
-                    frame.show_preedit_clause(
-                        &preedit.text,
-                        preedit.caret,
-                        preedit.target.clone(),
-                        color,
-                    );
+                    preedit.paint(&mut frame, self.options.palette.compose_cursor);
                 }
                 (placement, frame)
             })

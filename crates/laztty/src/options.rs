@@ -1,4 +1,5 @@
 use crate::config::{self, KeyMap, Palette};
+use crate::session_wire::LaunchStyle;
 use anyhow::Context;
 use anyhow::{Result, ensure};
 use clap::{
@@ -308,6 +309,21 @@ impl Options {
             kitty_graphics: cfg.kitty_graphics,
             shell_handlers: cfg.shell_handlers,
         }))
+    }
+
+    pub(crate) fn launch_style(&self) -> LaunchStyle {
+        let (cursor, cursor_blinking) = self.cursor_style.terminal();
+        let palette = &self.palette;
+        LaunchStyle {
+            foreground: palette.foreground,
+            background: palette.background,
+            ansi: palette.ansi,
+            cursor,
+            cursor_blinking,
+            cursor_foreground: palette.cursor_fg,
+            cursor_background: palette.cursor_bg,
+            cursor_border: palette.cursor_border,
+        }
     }
 
     pub fn config_is_unchanged(&self) -> bool {

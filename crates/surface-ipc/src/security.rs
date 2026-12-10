@@ -1,35 +1,26 @@
-use anyhow::{Context, Result, ensure};
-use std::{
-    ffi::c_void,
-    io, mem,
-    os::windows::{
-        ffi::OsStrExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    },
-    path::Path,
-    ptr,
+use crate::windows_security::{
+    SecurityDescriptor, SidString, TokenInformationError, checked, process_token, token_information,
 };
+use anyhow::{Context, Result};
+use data_encoding::HEXLOWER;
+use std::{os::windows::ffi::OsStrExt, path::Path};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use windows_sys::Win32::{
-    Foundation::LocalFree,
-    Security::{
-        Authorization::*, GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-        TokenUser,
-    },
+    Security::{SECURITY_ATTRIBUTES, TOKEN_USER, TokenUser},
     Storage::FileSystem::CreateDirectoryW,
-    System::Threading::{GetCurrentProcess, OpenProcessToken},
+    System::Threading::GetCurrentProcess,
 };
 
 pub(super) fn credentials() -> Result<(String, String)> {
     let random = random_bytes::<48>()?;
     Ok((
-        format!("{}{}", crate::PIPE_PREFIX, hex(&random[..16])),
-        hex(&random[16..]),
+        format!("{}{}", crate::PIPE_PREFIX, HEXLOWER.encode(&random[..16])),
+        HEXLOWER.encode(&random[16..]),
     ))
 }
 
 pub(super) fn anchor_ticket() -> Result<String> {
-    Ok(hex(&random_bytes::<16>()?))
+    Ok(HEXLOWER.encode(&random_bytes::<16>()?))
 }
 
 pub(super) fn random_bytes<const N: usize>() -> Result<[u8; N]> {
@@ -38,36 +29,7 @@ pub(super) fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     Ok(random)
 }
 
-pub(super) fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    bytes
-        .iter()
-        .flat_map(|b| {
-            [
-                char::from(DIGITS[(b >> 4) as usize]),
-                char::from(DIGITS[(b & 15) as usize]),
-            ]
-        })
-        .collect()
-}
-
-struct Local(*mut c_void);
-impl Drop for Local {
-    fn drop(&mut self) {
-        unsafe {
-            LocalFree(self.0);
-        }
-    }
-}
-fn checked(ok: i32) -> io::Result<()> {
-    if ok == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-pub(super) struct UserOnly(Local);
+pub(super) struct UserOnly(SecurityDescriptor);
 impl UserOnly {
     pub fn new() -> Result<Self> {
         Self::with_access("", "GA")
@@ -77,58 +39,19 @@ impl UserOnly {
         // A protected DACL granting access to the actual token user works for
         // elevated terminals too, where the default object owner may be a group.
         unsafe {
-            let mut handle = ptr::null_mut();
-            checked(OpenProcessToken(
-                GetCurrentProcess(),
-                TOKEN_QUERY,
-                &mut handle,
-            ))?;
-            let token = OwnedHandle::from_raw_handle(handle);
-            let mut size = 0;
-            GetTokenInformation(
-                token.as_raw_handle(),
-                TokenUser,
-                ptr::null_mut(),
-                0,
-                &mut size,
-            );
-            ensure!(size > 0, "cannot get token user length");
-            let mut user = vec![0usize; (size as usize).div_ceil(mem::size_of::<usize>())];
-            checked(GetTokenInformation(
-                token.as_raw_handle(),
-                TokenUser,
-                user.as_mut_ptr().cast(),
-                size,
-                &mut size,
-            ))?;
+            let token = process_token(GetCurrentProcess())?;
+            let user = match token_information(&token, TokenUser) {
+                Ok(user) => user,
+                Err(TokenInformationError::Size(_)) => {
+                    anyhow::bail!("cannot get token user length")
+                }
+                Err(TokenInformationError::Read(error)) => return Err(error.into()),
+            };
             let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
-            let mut sid_string = ptr::null_mut();
-            checked(ConvertSidToStringSidW(sid, &mut sid_string))?;
-            let _sid_allocation = Local(sid_string.cast());
-            let mut len = 0;
-            while *sid_string.add(len) != 0 {
-                len += 1;
-            }
-            let sid = String::from_utf16(std::slice::from_raw_parts(sid_string, len))?;
-            let sddl: Vec<u16> = format!("D:P(A;{flags};{access};;;{sid})\0")
-                .encode_utf16()
-                .collect();
-            let mut descriptor = ptr::null_mut();
-            checked(ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut descriptor,
-                ptr::null_mut(),
-            ))?;
-            Ok(Self(Local(descriptor)))
-        }
-    }
-
-    fn attributes(&self) -> SECURITY_ATTRIBUTES {
-        SECURITY_ATTRIBUTES {
-            nLength: mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: self.0.0,
-            bInheritHandle: 0,
+            let sid_text = SidString::new(sid)?;
+            let sid = sid_text.to_utf8()?;
+            let sddl = format!("D:P(A;{flags};{access};;;{sid})");
+            Ok(Self(SecurityDescriptor::from_sddl(&sddl)?))
         }
     }
 
@@ -137,12 +60,12 @@ impl UserOnly {
         let acl = Self::with_access("OICI", "FA")?;
         let path: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         // The path and descriptor remain alive through CreateDirectoryW.
-        checked(unsafe { CreateDirectoryW(path.as_ptr(), &acl.attributes()) })?;
+        checked(unsafe { CreateDirectoryW(path.as_ptr(), &acl.0.attributes()) })?;
         Ok(())
     }
 
     pub fn listen(&self, path: &str, first: bool) -> Result<NamedPipeServer> {
-        let mut security = self.attributes();
+        let mut security = self.0.attributes();
         // Both structures remain alive through CreateNamedPipeW.
         unsafe {
             ServerOptions::new()
@@ -161,8 +84,12 @@ impl UserOnly {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::windows_security::LocalAllocation;
+    use std::{ffi::c_void, mem, os::windows::io::AsRawHandle, ptr};
     use windows_sys::Win32::Security::{
-        ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetFileSecurityW,
+        ACCESS_ALLOWED_ACE, ACL,
+        Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT},
+        DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetFileSecurityW,
         GetSecurityDescriptorControl, GetSecurityDescriptorDacl, SE_DACL_PROTECTED,
     };
 
@@ -216,7 +143,7 @@ mod tests {
                 ),
                 0
             );
-            let _descriptor = Local(descriptor);
+            let _descriptor = LocalAllocation::from_raw(descriptor);
             let (mut control, mut revision) = (0, 0);
             checked(GetSecurityDescriptorControl(
                 descriptor,
@@ -225,7 +152,10 @@ mod tests {
             ))
             .unwrap();
             assert_ne!(control & SE_DACL_PROTECTED, 0);
-            assert_single_user_ace(actual, descriptor_dacl(acl.0.0));
+            assert_single_user_ace(
+                actual,
+                descriptor_dacl(acl.0.attributes().lpSecurityDescriptor),
+            );
         }
     }
 
@@ -258,7 +188,10 @@ mod tests {
                     &mut size,
                 ))
                 .unwrap();
-                assert_single_user_ace(descriptor_dacl(descriptor), descriptor_dacl(acl.0.0));
+                assert_single_user_ace(
+                    descriptor_dacl(descriptor),
+                    descriptor_dacl(acl.0.attributes().lpSecurityDescriptor),
+                );
             }
         }
     }

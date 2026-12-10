@@ -1,15 +1,11 @@
 use super::{NativeEvent, Terminal};
 use crate::{
-    Key, KeyAction, Modes, Modifiers, MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent,
+    Key, KeyAction, Modifiers, MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent,
     input::{associated_text_bytes, modified_space, paste_bytes, text_bytes, win32_key},
 };
 use anyhow::Result;
 
 impl Terminal {
-    pub(crate) fn modes(&self) -> Modes {
-        self.native.modes()
-    }
-
     pub(crate) fn set_win32_input(&mut self, enabled: bool) {
         self.native.set_win32_input(enabled);
     }
@@ -33,14 +29,6 @@ impl Terminal {
         self.native.set_cell_size(width, height);
     }
 
-    pub(crate) fn cell_size_changed(&self) -> bool {
-        self.native.cell_size_changed()
-    }
-
-    pub(crate) fn focus_bytes(&self, focused: bool) -> Result<Vec<u8>> {
-        self.native.focus_bytes(focused)
-    }
-
     pub(crate) fn text_bytes(&self, text: &str) -> Vec<u8> {
         text_bytes(text, self.native.win32_input())
     }
@@ -59,7 +47,8 @@ impl Terminal {
         // disambiguated chord for full-screen apps and console input otherwise.
         if matches!(key, Key::Space)
             && mods.ctrl
-            && (self.kitty_keyboard_flags().disambiguate() || (win32 && self.alternate()))
+            && (self.native.kitty_keyboard_flags().disambiguate()
+                || (win32 && self.native.alternate()))
         {
             return Ok(modified_space(mods));
         }
@@ -116,7 +105,7 @@ impl Terminal {
         &mut self,
         event: PhysicalKeyEvent<'_>,
     ) -> Result<Option<(Vec<u8>, bool)>> {
-        let flags = self.kitty_keyboard_flags();
+        let flags = self.native.kitty_keyboard_flags();
         if flags.is_empty() {
             return Ok(None);
         }
@@ -145,7 +134,7 @@ impl Terminal {
     }
 
     pub(crate) fn ime_commit_bytes(&self, text: &str) -> Vec<u8> {
-        let flags = self.kitty_keyboard_flags();
+        let flags = self.native.kitty_keyboard_flags();
         if flags.report_all_keys() && flags.report_associated_text() {
             associated_text_bytes(text)
         } else {
@@ -167,7 +156,7 @@ mod tests {
         let mut terminal = Terminal::new(Size::new(20, 8).unwrap()).unwrap();
         let plain = Modifiers::default();
         assert_eq!(terminal.key_bytes(Key::Up, plain).unwrap(), b"\x1b[A");
-        assert!(terminal.focus_bytes(true).unwrap().is_empty());
+        assert!(terminal.native.focus_bytes(true).unwrap().is_empty());
         assert_eq!(terminal.paste_bytes("a\r\nb"), b"a\rb");
 
         for chunk in b"\x1b[?1;1004;2004h".chunks(2) {
@@ -207,8 +196,8 @@ mod tests {
                 .unwrap(),
             b"\x03"
         );
-        assert_eq!(terminal.focus_bytes(true).unwrap(), b"\x1b[I");
-        assert_eq!(terminal.focus_bytes(false).unwrap(), b"\x1b[O");
+        assert_eq!(terminal.native.focus_bytes(true).unwrap(), b"\x1b[I");
+        assert_eq!(terminal.native.focus_bytes(false).unwrap(), b"\x1b[O");
         assert_eq!(
             terminal.paste_bytes("a\n\x1bb\u{9b}c\x03d"),
             b"\x1b[200~a\nbcd\x1b[201~"
@@ -279,7 +268,7 @@ mod tests {
             b"\x1b[<0;5;3M"
         );
         terminal.write(b"\x1b[?1016h");
-        assert!(terminal.modes().mouse_reporting);
+        assert!(terminal.native.modes().mouse_reporting);
         assert_eq!(
             terminal
                 .mouse_bytes(event, 4, 2, plain, Some(pixels))

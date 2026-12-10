@@ -148,13 +148,13 @@ impl Terminal {
     fn collect_sized_text(&self, rows: &[i32], scroll_offset: usize) -> Vec<SizedText> {
         let mut blocks: Vec<SizedText> = Vec::new();
         let mut index = std::collections::HashMap::new();
-        let viewport_start = i64::from(self.history_rows()) - scroll_offset as i64;
+        let viewport_start = i64::from(self.native.history_rows()) - scroll_offset as i64;
         for &y in rows {
             let Ok(screen_row) = u32::try_from(viewport_start + i64::from(y)) else {
                 continue;
             };
-            for x in 0..self.cols() {
-                let Some(reference) = self.grid_ref(GridSpace::Screen, x, screen_row) else {
+            for x in 0..self.native.cols() {
+                let Some(reference) = self.native.grid_ref(GridSpace::Screen, x, screen_row) else {
                     continue;
                 };
                 let Some(cell) = reference.sized_text() else {
@@ -218,16 +218,16 @@ impl Terminal {
             && screen.scroll_fraction > 0.0
             && self.scroll_offset() < self.max_scroll_offset();
         let overscan = request.then_some(Overscan { above: 1, below: 0 });
-        self.with_render_snapshot(overscan, |snapshot| {
+        self.native.with_render_snapshot(overscan, |snapshot| {
             let preceding = request && snapshot.overscan()?.above == 1;
-            let cols = self.cols();
-            let rows = self.rows();
+            let cols = self.native.cols();
+            let rows = self.native.rows();
             let colors = snapshot.colors()?;
             let native_cursor = snapshot.cursor()?;
             let default_bg = colors.background();
             let default_fg = colors.foreground();
             let cursor_bg = colors.cursor().unwrap_or(default_fg);
-            let modes = self.modes();
+            let modes = self.native.modes();
             let input_position = native_cursor.position;
             let cursor = input_position
                 .filter(|_| native_cursor.visible)

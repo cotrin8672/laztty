@@ -1,17 +1,21 @@
 use anyhow::{Context, Result, ensure};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
-pub struct ConfigWatcher {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    File,
+    Tree,
+}
+
+pub struct PathWatcher {
     watcher: RecommendedWatcher,
-    entry: PathBuf,
+    path: PathBuf,
+    scope: Scope,
     watched: Vec<PathBuf>,
 }
 
-fn affects_path(path: &Path, event: &Event) -> bool {
+fn affects_path(path: &Path, scope: Scope, event: &Event) -> bool {
     if event.need_rescan() {
         return true;
     }
@@ -22,123 +26,82 @@ fn affects_path(path: &Path, event: &Event) -> bool {
         EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
     );
     !event.kind.is_access()
-        && event
-            .paths
-            .iter()
-            .any(|changed| changed == path || (structural && path.starts_with(changed)))
+        && event.paths.iter().any(|changed| {
+            changed == path
+                || (structural && path.starts_with(changed))
+                || (scope == Scope::Tree && changed.starts_with(path))
+        })
 }
 
-impl ConfigWatcher {
-    pub fn new(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Self> {
-        let entry = std::path::absolute(path)?;
-        let watched_entry = entry.clone();
-        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+fn watch_targets(path: &Path, scope: Scope) -> impl Iterator<Item = (&Path, RecursiveMode)> {
+    let start = match scope {
+        Scope::File => path.parent(),
+        Scope::Tree => Some(path),
+    };
+    let mut directories: Vec<_> = start.into_iter().flat_map(Path::ancestors).collect();
+    if scope == Scope::File {
+        // Start with the outermost existing ancestor for a configuration file.
+        directories.sort_unstable();
+    }
+    directories.into_iter().map(move |dir| {
+        let mode = if scope == Scope::Tree && dir == path {
+            RecursiveMode::Recursive
+        } else {
+            RecursiveMode::NonRecursive
+        };
+        (dir, mode)
+    })
+}
+
+impl PathWatcher {
+    pub fn file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Self> {
+        Self::new(std::path::absolute(path)?, Scope::File, changed)
+    }
+
+    pub fn web_assets(entry: &Path, changed: impl Fn() + Send + 'static) -> Result<Self> {
+        let root = entry
+            .parent()
+            .context("HTML entry has no parent directory")?;
+        Self::new(root.to_owned(), Scope::Tree, changed)
+    }
+
+    fn new(path: PathBuf, scope: Scope, changed: impl Fn() + Send + 'static) -> Result<Self> {
+        let watched_path = path.clone();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
             if event
                 .as_ref()
-                .map_or(true, |event| affects_path(&watched_entry, event))
+                .map_or(true, |event| affects_path(&watched_path, scope, event))
             {
                 changed();
             }
         })?;
         let mut result = Self {
             watcher,
-            entry,
-            watched: Vec::new(),
-        };
-        result.refresh()?;
-        Ok(result)
-    }
-    /// Rearm before reading, including the first read after registration.
-    /// Ancestor watches detect replacement of the config directory even when
-    /// deletion and recreation occur at the same pathname between notifications.
-    pub fn refresh(&mut self) -> Result<()> {
-        let directories = self
-            .entry
-            .parent()
-            .into_iter()
-            .flat_map(Path::ancestors)
-            .collect::<BTreeSet<_>>();
-        watch_directories(
-            &mut self.watcher,
-            &mut self.watched,
-            directories
-                .iter()
-                .map(|dir| (*dir, RecursiveMode::NonRecursive)),
-        )
-    }
-}
-
-pub struct WebAssetsWatcher {
-    watcher: RecommendedWatcher,
-    root: PathBuf,
-    watched: Vec<PathBuf>,
-}
-
-impl WebAssetsWatcher {
-    pub fn new(entry: &Path, changed: impl Fn() + Send + 'static) -> Result<Self> {
-        let root = entry
-            .parent()
-            .context("HTML entry has no parent directory")?
-            .to_owned();
-        let watched_root = root.clone();
-        let watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-            if event.as_ref().map_or(true, |event| {
-                affects_path(&watched_root, event)
-                    || (!event.kind.is_access()
-                        && event
-                            .paths
-                            .iter()
-                            .any(|path| path.starts_with(&watched_root)))
-            }) {
-                changed();
-            }
-        })?;
-        let mut result = Self {
-            watcher,
-            root,
+            path,
+            scope,
             watched: Vec::new(),
         };
         result.refresh()?;
         Ok(result)
     }
 
+    /// Rearm before reading. Ancestors also catch replacement when a settings
+    /// directory or a web build output disappears and is recreated.
     pub fn refresh(&mut self) -> Result<()> {
-        let root = self.root.as_path();
-        // The root may be removed or recreated by a build. Watch its ancestors
-        // for replacement and its contents for edits to built assets.
-        watch_directories(
-            &mut self.watcher,
-            &mut self.watched,
-            root.ancestors().map(|dir| {
-                let mode = if dir == root {
-                    RecursiveMode::Recursive
-                } else {
-                    RecursiveMode::NonRecursive
-                };
-                (dir, mode)
-            }),
-        )
-    }
-}
-
-fn watch_directories<'a>(
-    watcher: &mut RecommendedWatcher,
-    watched: &mut Vec<PathBuf>,
-    directories: impl IntoIterator<Item = (&'a Path, RecursiveMode)>,
-) -> Result<()> {
-    for path in watched.drain(..) {
-        let _ = watcher.unwatch(&path);
-    }
-    for (dir, mode) in directories {
-        if dir.is_dir() {
-            watcher
-                .watch(dir, mode)
-                .with_context(|| format!("watch {}", dir.display()))?;
-            watched.push(dir.to_owned());
+        for path in self.watched.drain(..) {
+            let _ = self.watcher.unwatch(&path);
         }
+        for (dir, mode) in watch_targets(&self.path, self.scope) {
+            if dir.is_dir() {
+                self.watcher
+                    .watch(dir, mode)
+                    .with_context(|| format!("watch {}", dir.display()))?;
+                self.watched.push(dir.to_owned());
+            }
+        }
+        ensure!(!self.watched.is_empty(), "no existing directory to watch");
+        Ok(())
     }
-    ensure!(!watched.is_empty(), "no existing directory to watch");
-    Ok(())
 }
 
 #[cfg(test)]
@@ -153,11 +116,59 @@ mod tests {
         let modified = Event::new(EventKind::Modify(ModifyKind::Any));
         assert!(!affects_path(
             &profile,
+            Scope::File,
             &modified.clone().add_path(parent.into())
         ));
-        assert!(affects_path(&profile, &modified.add_path(profile.clone())));
+        assert!(affects_path(
+            &profile,
+            Scope::File,
+            &modified.add_path(profile.clone())
+        ));
         let removed = Event::new(EventKind::Remove(notify::event::RemoveKind::Folder));
-        assert!(affects_path(&profile, &removed.add_path(parent.into())));
+        assert!(affects_path(
+            &profile,
+            Scope::File,
+            &removed.add_path(parent.into())
+        ));
+    }
+
+    #[test]
+    fn file_and_tree_register_the_same_ancestors_in_their_original_order() {
+        use RecursiveMode::{NonRecursive, Recursive};
+        let parent = Path::new("settings");
+        let root = parent.join("site");
+        let entry = root.join("index.html");
+        assert_eq!(
+            watch_targets(&entry, Scope::File).collect::<Vec<_>>(),
+            [
+                (Path::new(""), NonRecursive),
+                (parent, NonRecursive),
+                (root.as_path(), NonRecursive),
+            ]
+        );
+        assert_eq!(
+            watch_targets(&root, Scope::Tree).collect::<Vec<_>>(),
+            [
+                (root.as_path(), Recursive),
+                (parent, NonRecursive),
+                (Path::new(""), NonRecursive),
+            ]
+        );
+    }
+
+    #[test]
+    fn tree_filters_descendants_and_both_scopes_honor_rescan() {
+        use notify::event::{AccessKind, Flag};
+        let root = Path::new("build");
+        let asset = root.join("site").join("main.js");
+        let changed = Event::new(EventKind::Modify(ModifyKind::Any)).add_path(asset.clone());
+        assert!(!affects_path(root, Scope::File, &changed));
+        assert!(affects_path(root, Scope::Tree, &changed));
+        let access = Event::new(EventKind::Access(AccessKind::Any)).add_path(asset);
+        assert!(!affects_path(root, Scope::Tree, &access));
+        let rescan = access.set_flag(Flag::Rescan);
+        assert!(affects_path(root, Scope::File, &rescan));
+        assert!(affects_path(root, Scope::Tree, &rescan));
     }
 
     #[test]
@@ -167,7 +178,7 @@ mod tests {
         let assets = output.join("assets");
         fs::create_dir_all(&assets).unwrap();
         let (tx, rx) = mpsc::channel();
-        let _watcher = WebAssetsWatcher::new(&output.join("index.html"), move || {
+        let _watcher = PathWatcher::web_assets(&output.join("index.html"), move || {
             let _ = tx.send(());
         })
         .unwrap();
@@ -179,7 +190,7 @@ mod tests {
             .expect("built asset change");
     }
 
-    fn changed(rx: &mpsc::Receiver<()>, watcher: &mut ConfigWatcher) {
+    fn changed(rx: &mpsc::Receiver<()>, watcher: &mut PathWatcher) {
         rx.recv_timeout(Duration::from_secs(5))
             .expect("config notification");
         watcher.refresh().unwrap();
@@ -195,7 +206,7 @@ mod tests {
         let parent = temp.path().join("settings").join("nested");
         let config = parent.join("laztty.lua");
         let (tx, rx) = mpsc::channel();
-        let mut watcher = ConfigWatcher::new(&config, move || {
+        let mut watcher = PathWatcher::file(&config, move || {
             let _ = tx.send(());
         })
         .unwrap();

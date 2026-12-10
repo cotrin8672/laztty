@@ -170,14 +170,9 @@ impl SessionClient {
             .any(|feature| feature == wire::FEATURE_KITTY_DND)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn start(self, wake: impl Fn() + Send + Sync + 'static) -> Result<WindowConnection> {
-        self.start_with_dnd(wake, None)
-    }
-
     /// Start streaming. Drag and drop events go to `dnd` from the receive
     /// thread, so transfers keep running during a modal native drag.
-    pub fn start_with_dnd(
+    pub fn start(
         self,
         wake: impl Fn() + Send + Sync + 'static,
         dnd: Option<Arc<DndHub>>,

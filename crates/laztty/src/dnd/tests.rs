@@ -2,6 +2,25 @@ use super::*;
 use laztty_core::DndKey;
 
 #[test]
+fn hmac_preserves_kitty_dnd_machine_identifier_digests() {
+    for (guid, expected) in [
+        (
+            "00112233-4455-6677-8899-aabbccddeeff",
+            "855b566936522f78d62032aaa3e53acbdb59ce779555a18d5b9baeabea723d79",
+        ),
+        (
+            "00112233-4455-6677-8899-AABBCCDDEEFF",
+            "8f671e71176f7abccd313205bb6f665cf1ec42fac00359b251f35c934bedb3ba",
+        ),
+    ] {
+        assert_eq!(
+            hmac_sha256_hex(b"tty-dnd-protocol-machine-id", guid.as_bytes()),
+            expected
+        );
+    }
+}
+
+#[test]
 fn replaced_drop_never_reads_the_new_native_payload_for_an_old_generation() {
     let hub = DndHub::new(|| {});
     let (jobs, original) = mpsc::channel();

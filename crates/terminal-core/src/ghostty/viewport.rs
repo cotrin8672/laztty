@@ -1,4 +1,4 @@
-use super::{Pin, Terminal, grid::GridSpace, hold::HeldFrame};
+use super::{GridSpace, Pin, Terminal, hold::HeldFrame};
 use crate::{Frame, FrameHistory, Screen, Scroll, TerminalSession};
 use anyhow::Result;
 use std::{collections::BTreeMap, sync::atomic::Ordering};
@@ -75,7 +75,7 @@ impl TerminalSession {
         input: impl FnOnce() -> Result<T>,
     ) -> Result<(T, bool)> {
         let browsing_primary = self.worker.query(move |screen| {
-            !screen.ghostty.alternate()
+            !screen.ghostty.native.alternate()
                 && screen
                     .ghostty
                     .attached_viewports
@@ -114,7 +114,7 @@ impl Screen {
     }
 
     pub(crate) fn capture_attached_hold_frames(&mut self) {
-        if self.ghostty.alternate() {
+        if self.ghostty.native.alternate() {
             return;
         }
         let attachments: Vec<_> = self
@@ -142,7 +142,7 @@ impl Screen {
         attachment: u64,
         scroll: impl FnOnce(&mut Screen) -> bool,
     ) -> bool {
-        if self.ghostty.alternate() {
+        if self.ghostty.native.alternate() {
             return false;
         }
         self.with_attachment_viewport(attachment, |screen| {
@@ -193,7 +193,7 @@ impl Screen {
     }
 
     fn attachment_position(&mut self, attachment: u64, bottom: usize) -> (usize, f64) {
-        if self.ghostty.alternate() {
+        if self.ghostty.native.alternate() {
             return (bottom, 0.);
         }
         let history = &mut self.ghostty.attached_viewports.history;
@@ -242,7 +242,7 @@ impl Terminal {
         if self.attached_viewports.history.is_empty() {
             return;
         }
-        if !self.alternate() && self.history_rows() == 0 {
+        if !self.native.alternate() && self.native.history_rows() == 0 {
             self.reset_attached_history();
             return;
         }

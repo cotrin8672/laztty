@@ -1,7 +1,4 @@
-use super::{
-    Pin, Terminal,
-    grid::{GridPoint, GridSpace},
-};
+use super::{GridPoint, GridSpace, Pin, Terminal};
 use crate::SelectionKind;
 use laztty_ghostty::SelectionRange;
 
@@ -15,13 +12,13 @@ pub(super) struct MouseSelection {
 impl Terminal {
     /// The row is in screen coordinates, including retained history.
     pub(crate) fn selection_start(&mut self, col: u16, row: u32, right: bool, kind: SelectionKind) {
-        let cols = self.cols();
+        let cols = self.native.cols();
         self.mouse_selection = self
             .pin_at(GridSpace::Screen, col.min(cols - 1), row)
             .ok()
             .map(|anchor| MouseSelection {
                 anchor,
-                alternate: self.alternate(),
+                alternate: self.native.alternate(),
                 right,
                 kind,
             });
@@ -34,7 +31,7 @@ impl Terminal {
         } else {
             SelectionKind::Simple
         };
-        let alternate = self.alternate();
+        let alternate = self.native.alternate();
         if let Some(mouse) = &mut self.mouse_selection
             && mouse.alternate == alternate
             && mouse.anchor.has_value()
@@ -55,9 +52,11 @@ impl Terminal {
         let mouse = self
             .mouse_selection
             .as_ref()
-            .filter(|mouse| mouse.alternate == self.alternate())?;
-        let cols = self.cols();
-        let target = self.grid_ref(GridSpace::Screen, col.min(cols - 1), row)?;
+            .filter(|mouse| mouse.alternate == self.native.alternate())?;
+        let cols = self.native.cols();
+        let target = self
+            .native
+            .grid_ref(GridSpace::Screen, col.min(cols - 1), row)?;
         let start = mouse.anchor.point(GridSpace::Screen)?;
         let end = target.position(GridSpace::Screen)?;
         let (start, end) = match mouse.kind {
@@ -131,13 +130,13 @@ impl Terminal {
         // tracked selection endpoints already handle history eviction.
         self.selection_contents.is_some()
             && self.native.native_selection().is_some_and(|selection| {
-                let history = self.history_rows();
+                let history = self.native.history_rows();
                 selection.endpoint_in_row(|row| row >= history)
             })
     }
 
     pub(super) fn selected_history(&self) -> Option<u32> {
-        let history = self.history_rows();
+        let history = self.native.history_rows();
         (history != 0
             && self
                 .native
@@ -149,7 +148,7 @@ impl Terminal {
     pub(super) fn invalidate_purged_selection(&mut self, prior_history: Option<u32>) {
         // A deleted tracked endpoint can clamp to a surviving native row.
         // The old selection cannot cover the new cells at that coordinate.
-        if prior_history.is_some_and(|rows| self.history_rows() < rows) {
+        if prior_history.is_some_and(|rows| self.native.history_rows() < rows) {
             self.clear_selection();
         }
     }

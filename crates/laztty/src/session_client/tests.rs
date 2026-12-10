@@ -5,6 +5,19 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+fn start_window(client: SessionClient) -> (WindowConnection, mpsc::Receiver<()>) {
+    let (wake, ready) = mpsc::channel();
+    let window = client
+        .start(
+            move || {
+                let _ = wake.send(());
+            },
+            None,
+        )
+        .unwrap();
+    (window, ready)
+}
+
 fn connected_streams() -> (TcpStream, TcpStream) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -122,12 +135,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
             name: "test".into(),
         })
         .unwrap();
-    let (wake, next) = mpsc::channel();
-    let window = client
-        .start(move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+    let (window, next) = start_window(client);
     poll.recv_timeout(TIMEOUT).unwrap();
     window.focus(true).unwrap();
     window.focus(true).unwrap();
@@ -170,12 +178,7 @@ fn coalesced_window_snapshots_keep_bounded_ordered_shell_events() {
             }),
         })),
     };
-    let (wake, ready) = mpsc::channel();
-    let window = client
-        .start(move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+    let (window, ready) = start_window(client);
 
     let mut expected_after = None;
     let split = SHELL_EVENT_QUEUE_CAPACITY / 2;
@@ -265,13 +268,7 @@ fn attached_window(
     wire::write(server, &Reply::Ok).unwrap();
     client.prepare_window().unwrap();
     assert!(matches!(wire::read(server).unwrap(), Request::StartWindow));
-    let (wake, ready) = mpsc::channel();
-    let window = client
-        .start(move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
-    (window, ready)
+    start_window(client)
 }
 
 #[test]
@@ -377,12 +374,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
             }),
         })),
     };
-    let (wake, ready) = mpsc::channel();
-    let window = client
-        .start(move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+    let (window, ready) = start_window(client);
     let snapshot = |revision| Snapshot {
         revision,
         layout_revision: 1,
@@ -487,12 +479,7 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
             }),
         })),
     };
-    let (wake, ready) = mpsc::channel();
-    let window = client
-        .start(move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+    let (window, ready) = start_window(client);
 
     assert!(matches!(
         wire::read(&mut server).unwrap(),

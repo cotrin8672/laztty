@@ -1,7 +1,6 @@
 mod copy;
 #[cfg(test)]
 mod graphics_conformance;
-mod grid;
 mod history;
 mod hold;
 mod images;
@@ -23,9 +22,8 @@ use crate::webview_placement::{
 };
 use crate::{CursorShape, Scroll, Size, frame::ConfiguredColors};
 use anyhow::{Result, ensure};
-use grid::GridSpace;
 use laztty_ghostty::{ApcBoundary, ApcWriteError, Scrollbar, Terminal as NativeTerminal};
-use laztty_ghostty::{Pin, SelectionRange};
+use laztty_ghostty::{GridPoint, GridSpace, Pin, SelectionRange};
 use std::collections::HashSet;
 
 #[cfg(test)]
@@ -159,6 +157,11 @@ impl Anchor {
 }
 
 impl Terminal {
+    /// Read the native terminal without bypassing pane policy on writes.
+    pub(crate) fn native(&self) -> &NativeTerminal {
+        &self.native
+    }
+
     pub(crate) fn new(size: Size) -> Result<Self> {
         let mut terminal = Self {
             apc_payload_len: None,
@@ -340,21 +343,21 @@ impl Terminal {
             return data.len();
         }
         data.len()
-            .min(usize::from(self.rows().saturating_sub(1).max(1)))
+            .min(usize::from(self.native.rows().saturating_sub(1).max(1)))
     }
 
     pub(crate) fn alternate_tail_at_risk(&self) -> bool {
         self.anchors
             .iter()
             .any(|anchor| anchor.alternate && anchor.following.is_none())
-            && self.alternate()
+            && self.native.alternate()
     }
 
     fn check_alternate_tail(&mut self) {
         if !self.alternate_tail_at_risk() {
             return;
         }
-        let rows = self.rows();
+        let rows = self.native.rows();
         for anchor in &mut self.anchors {
             if anchor.alternate && anchor.following.is_none() {
                 anchor.following = anchor.following_pin(&self.native, rows);
@@ -369,7 +372,7 @@ impl Terminal {
     fn dispatch(&mut self, command: Command) {
         match command {
             Command::Mount(id, size) => {
-                let (col, row) = self.cursor_position();
+                let (col, row) = self.native.cursor_position();
                 let _ = self.mount(id, col, row, size);
             }
             Command::Unmount(id) => {
@@ -407,14 +410,14 @@ impl Terminal {
         let mut anchor = Anchor {
             id,
             pin: self.pin_at(GridSpace::Active, col, row.into())?,
-            alternate: self.alternate(),
+            alternate: self.native.alternate(),
             column: col,
             extent,
             following: None,
             last_row: row.into(),
         };
         if anchor.alternate {
-            anchor.following = anchor.following_pin(&self.native, self.rows());
+            anchor.following = anchor.following_pin(&self.native, self.native.rows());
         }
         if let Some(previous) = previous {
             self.anchors.remove(previous);
@@ -488,7 +491,12 @@ impl Terminal {
             held.state(id)
         } else if let Some(anchor) = self.anchors.iter().find(|anchor| anchor.id == id) {
             if anchor
-                .visible_origin(self.alternate(), self.cols(), self.scrollbar(), false)
+                .visible_origin(
+                    self.native.alternate(),
+                    self.native.cols(),
+                    self.native.scrollbar(),
+                    false,
+                )
                 .is_some()
             {
                 WebviewState::Visible
@@ -521,9 +529,9 @@ impl Terminal {
         if self.anchors.is_empty() {
             return Vec::new();
         }
-        let alternate = self.alternate();
-        let cols = self.cols();
-        let scrollbar = self.scrollbar();
+        let alternate = self.native.alternate();
+        let cols = self.native.cols();
+        let scrollbar = self.native.scrollbar();
         self.anchors
             .iter()
             .filter_map(|anchor| anchor.placement(alternate, cols, scrollbar, preceding))
@@ -531,8 +539,9 @@ impl Terminal {
     }
 
     fn reconcile(&mut self) {
-        let alternate = self.anchors.iter().any(|anchor| anchor.alternate) && self.alternate();
-        let rows = if alternate { self.rows() } else { 0 };
+        let alternate =
+            self.anchors.iter().any(|anchor| anchor.alternate) && self.native.alternate();
+        let rows = if alternate { self.native.rows() } else { 0 };
         let mut region_top = None;
         let mut evicted = Vec::new();
         let mut anchors = std::mem::take(&mut self.anchors);
@@ -581,14 +590,14 @@ impl Terminal {
     }
 
     pub(crate) fn scroll_offset(&self) -> usize {
-        let scrollbar = self.scrollbar();
+        let scrollbar = self.native.scrollbar();
         scrollbar
             .total
             .saturating_sub(scrollbar.offset + scrollbar.len) as usize
     }
 
     pub(crate) fn max_scroll_offset(&self) -> usize {
-        self.history_rows() as usize
+        self.native.history_rows() as usize
     }
 
     pub(crate) fn scroll(&mut self, action: Scroll) {
@@ -596,7 +605,7 @@ impl Terminal {
     }
 
     pub(crate) fn resize(&mut self, size: Size) -> Result<()> {
-        let shorter = size.rows < self.rows();
+        let shorter = size.rows < self.native.rows();
         self.native.resize(size.cols, size.rows)?;
         self.reconcile_attached_viewports_after_resize();
         self.observe_hold(None);
@@ -629,7 +638,7 @@ impl Terminal {
     }
 
     pub(crate) fn clear_scrollback(&mut self) {
-        if !self.alternate() {
+        if !self.native.alternate() {
             let selection = self.selected_history();
             self.native.clear_scrollback();
             self.reset_attached_history();
@@ -645,7 +654,7 @@ impl Terminal {
         self.write(prefix);
         let selection = self.selected_history();
         self.write(std::slice::from_ref(last));
-        if !self.alternate() && self.history_rows() == 0 {
+        if !self.native.alternate() && self.native.history_rows() == 0 {
             self.reset_attached_history();
         }
         self.invalidate_purged_selection(selection);
