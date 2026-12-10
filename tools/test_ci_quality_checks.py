@@ -65,7 +65,7 @@ class QualityPlanTest(unittest.TestCase):
         )
         self.assertEqual(
             required_jobs("reused", "push", [".github/actions/ghostty-vt/action.yml"]),
-            ["timings"],
+            ["coverage", "host-coverage", "timings"],
         )
 
     def test_unknown_diff_runs_all_applicable_checks(self):
@@ -81,6 +81,18 @@ class QualityPlanTest(unittest.TestCase):
     def test_manual_selection_and_verified_push_reuse(self):
         self.assertEqual(required_jobs("host-coverage", "workflow_dispatch", None), ["host-coverage"])
         self.assertEqual(required_jobs("reused", "push", ["crates/laztty/src/lib.rs"]), [])
+        self.assertEqual(
+            required_jobs("reused", "push", ["Cargo.lock"]),
+            ["coverage", "host-coverage"],
+        )
+        self.assertEqual(
+            required_jobs("reused", "push", ["crates/terminal-core/Cargo.toml"]),
+            ["coverage", "host-coverage"],
+        )
+        self.assertEqual(
+            required_jobs("reused", "push", [".cargo/config.toml"]),
+            ["coverage", "host-coverage"],
+        )
         self.assertEqual(required_jobs("reused", "push", ["tools/ci_quality_checks.py"]), ["timings"])
 
     def test_only_required_jobs_must_succeed(self):

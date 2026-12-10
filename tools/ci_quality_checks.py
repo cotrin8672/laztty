@@ -14,6 +14,7 @@ NATIVE_GHOSTTY = r"^\.github/actions/ghostty-vt/"
 WINDOWS_ACTIONS = rf"^\.github/actions/(windows-build|windows-cargo-build-cache|windows-cargo-sources)/|{NATIVE_GHOSTTY}"
 CARGO_INPUTS = r"(^|/)Cargo\.(lock|toml)$"
 RUST_CONFIGURATION = r"^(\.cargo/config(\.toml)?|rust-toolchain(\.toml)?)$"
+CACHE_WARM_INPUTS = rf"{CARGO_INPUTS}|{RUST_CONFIGURATION}|{NATIVE_GHOSTTY}"
 QUALITY_WORKFLOWS = r"^\.github/workflows/(quality|windows)\.yml$"
 COVERAGE_INPUTS = rf"{CARGO_INPUTS}|{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}|^tools/check_line_coverage\.py$|^tests/fixtures/"
 QUALITY_HARNESS = (
@@ -57,7 +58,12 @@ def required_jobs(check, event, paths):
 
     timing = event == "workflow_dispatch" or (event == "push" and matches(QUALITY_HARNESS, paths))
     if check == "reused":
-        return ["timings"] if timing else []
+        jobs = []
+        if matches(CACHE_WARM_INPUTS, paths):
+            jobs.extend(["coverage", "host-coverage"])
+        if timing:
+            jobs.append("timings")
+        return jobs
     if check != "all":
         raise ValueError(f"unknown quality check {check!r}")
 

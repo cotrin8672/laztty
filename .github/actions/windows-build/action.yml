@@ -39,15 +39,20 @@ runs:
         GHOSTTY_BUILD: ${{ steps.ghostty.outputs.fingerprint }}
         CARGO_LOCK: ${{ hashFiles('Cargo.lock') }}
         CARGO_MANIFESTS: ${{ hashFiles('**/Cargo.toml', '.cargo/config', '.cargo/config.toml', 'rust-toolchain', 'rust-toolchain.toml') }}
+        PARTIAL_LOCK: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
       run: |
         $compiler = rustc +stable --version --verbose
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $rustRevision = ($compiler -match '^commit-hash: ') -replace '^commit-hash: ', ''
         if (-not $env:GHOSTTY_BUILD) { throw 'Missing the libghostty-vt build fingerprint.' }
         # libghostty-vt-sys bundles the static archive into its rlib.
-        $buildPrefix = "windows-cargo-build-v3-$env:RUNNER_ARCH-$env:BUILD_SCOPE-$rustRevision-$env:GHOSTTY_BUILD-$env:CARGO_LOCK-"
-        "prefix=$buildPrefix" >> $env:GITHUB_OUTPUT
+        $toolPrefix = "windows-cargo-build-v3-$env:RUNNER_ARCH-$env:BUILD_SCOPE-$rustRevision-$env:GHOSTTY_BUILD-"
+        $buildPrefix = "$toolPrefix$env:CARGO_LOCK-"
         "key=$buildPrefix$env:CARGO_MANIFESTS" >> $env:GITHUB_OUTPUT
+        # PRs and merge queue runs can restore unchanged dependency .rlibs from earlier lockfiles,
+        # while branch pushes keep exact lockfile matching so default-branch caches never accumulate stale deps.
+        $restore = if ($env:PARTIAL_LOCK -eq 'true') { "$buildPrefix`n$toolPrefix" } else { $buildPrefix }
+        "prefix<<PREFIXES`n$restore`nPREFIXES" >> $env:GITHUB_OUTPUT
     - uses: ./.github/actions/windows-cargo-build-cache
       id: build-cache
       with:
