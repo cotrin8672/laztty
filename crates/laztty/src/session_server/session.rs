@@ -6,13 +6,15 @@ use super::{
     dnd::DndOutbox,
     input,
     launch::{Geometry, SpawnContext},
-    view::{Location, UpdateWindow, View, fallback_index, tab_order},
+    view::{EncodedPaneCells, Location, UpdateWindow, View, fallback_index, tab_order},
 };
 use crate::session_wire::PaneDnd;
 use crate::{
     config::Direction,
     host::dropped_files::shell_paste_text,
-    session_frame::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, WireFrame},
+    session_frame::{
+        CELL_CACHE_BYTES, EncodedCells, MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, WireFrame,
+    },
     session_wire::{
         ClipboardReadPrompt, ClipboardWrite, Command, Control, ControlReply, Input, Launch,
         PaneEvent, PaneFrame, Reply, SHELL_EVENT_QUEUE_CAPACITY, ScrollAck, ShellEventFilter,
@@ -697,6 +699,7 @@ impl Live {
             .filter_map(|(_, frame, _)| frame.next_image_frame)
             .min();
         Ok(Some(Capture {
+            encoded_cells: view.encoded_cells.clone(),
             revision: view.revision,
             layout_revision: self.layout_revision,
             grid: self.geometry.grid,
@@ -719,6 +722,7 @@ fn resolve_cwd(directory: PathBuf, requested: Option<&str>) -> PathBuf {
 }
 
 struct Capture {
+    encoded_cells: EncodedPaneCells,
     revision: u64,
     layout_revision: u64,
     grid: (u16, u16),
@@ -733,7 +737,10 @@ struct Capture {
 
 impl Capture {
     fn encode(mut self) -> Result<Snapshot> {
-        let panes = encode_panes(&self.panes).or_else(|error| {
+        // This lock belongs to this attachment's encoding cache. The live
+        // session lock is already released and other attachments can encode.
+        let mut cache = self.encoded_cells.lock().unwrap();
+        let panes = encode_panes(&self.panes, &cache).or_else(|error| {
             // Keep the viewport available when its optional preceding rows
             // take a valid snapshot past the wire limits.
             let mut trimmed = false;
@@ -741,11 +748,25 @@ impl Capture {
                 trimmed |= frame.omit_preceding();
             }
             if trimmed {
-                encode_panes(&self.panes)
+                encode_panes(&self.panes, &cache)
             } else {
                 Err(error)
             }
         })?;
+        let mut previous = std::mem::take(&mut *cache);
+        let mut remaining = CELL_CACHE_BYTES;
+        *cache = panes
+            .iter()
+            .zip(self.panes)
+            .filter_map(|(pane, (_, frame, _))| {
+                let cells = pane.frame.cache_encoded_cells(
+                    frame,
+                    previous.remove(&pane.id),
+                    &mut remaining,
+                )?;
+                Some((pane.id, cells))
+            })
+            .collect();
         Ok(Snapshot {
             revision: self.revision,
             layout_revision: self.layout_revision,
@@ -761,7 +782,10 @@ impl Capture {
     }
 }
 
-fn encode_panes(panes: &[(PanePlacement, Frame, FrameHistory)]) -> Result<Vec<PaneFrame>> {
+fn encode_panes(
+    panes: &[(PanePlacement, Frame, FrameHistory)],
+    cache: &BTreeMap<PaneId, EncodedCells>,
+) -> Result<Vec<PaneFrame>> {
     let mut remaining_images = laztty_core::MAX_FRAME_IMAGE_BYTES;
     let panes: Vec<_> = panes
         .iter()
@@ -770,7 +794,7 @@ fn encode_panes(panes: &[(PanePlacement, Frame, FrameHistory)]) -> Result<Vec<Pa
             Ok(PaneFrame {
                 id: pane.id,
                 rect: [rect.x, rect.y, rect.w, rect.h],
-                frame: WireFrame::from_frame(frame, &mut remaining_images)?,
+                frame: WireFrame::encode(frame, &mut remaining_images, cache.get(&pane.id))?,
                 history_rows: history.rows,
                 screen_revision: history.screen_revision,
             })
