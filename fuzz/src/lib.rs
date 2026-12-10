@@ -1,8 +1,4 @@
-// Compile the renderer's pure grid math on hosts without the Windows renderer.
-#[path = "../../crates/terminal-render/src/geometry.rs"]
-mod geometry;
-
-use geometry::GridPlacement;
+use laztty_geometry::GridPlacement;
 
 pub fn check_grid_placement(input: &[u8]) {
     if input.len() > 20 {

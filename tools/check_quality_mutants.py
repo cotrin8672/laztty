@@ -10,10 +10,12 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HOST_FILTERS = ("host::pointer::tests", "host::webview::tests", "wheel_curve::tests")
 CORE_FILTERS = {
     "scroll": ("fractional_scroll::tests",),
     "apc": ("native::tests::checked_apc",),
+    "webview": ("surface::tests",),
+    "grid": ("grid::tests",),
+    "geometry": ("surface::tests", "grid::tests"),
 }
 SCOPES = {
     "scroll": (
@@ -21,11 +23,11 @@ SCOPES = {
          r"replace <= with > in scroll_position"),
     ),
     "webview": (
-        ("laztty", "crates/laztty/src/host/webview.rs", ("placement", "pointer_in_viewport"),
-         r"replace \|\| with && in placement|replace && with \|\| in pointer_in_viewport"),
+        ("laztty-geometry", "crates/window-geometry/src/surface.rs", ("place_surface", "pointer_in_viewport"),
+         r"replace \|\| with && in place_surface|replace && with \|\| in pointer_in_viewport"),
     ),
     "grid": (
-        ("laztty-render", "crates/terminal-render/src/geometry.rs", ("clip_grid",),
+        ("laztty-geometry", "crates/window-geometry/src/grid.rs", ("clip_grid",),
          r"replace && with \|\| in .*\bclip_grid\b"),
     ),
     "apc": (
@@ -125,22 +127,19 @@ def main():
     parser.add_argument("--in-place", action="store_true", help="Reuse builds in a disposable checkout")
     args = parser.parse_args()
 
-    geometry = args.scope in ("geometry", "webview", "grid")
-    filters = HOST_FILTERS if geometry else CORE_FILTERS[args.scope]
-    if geometry:
-        # cargo-mutants 27.1.0 uses the mutated package for its baseline even
-        # with --test-package (#662). Build the exact test binary here first.
-        baseline = ["cargo", "test", "--locked", "-p", "laztty", "--bin", "laztty"]
-        require_tests(baseline, filters)
-        subprocess.run([*baseline, "--", *filters], cwd=ROOT, check=True)
-    else:
-        package, *_ = SCOPES[args.scope][0]
+    filters = CORE_FILTERS[args.scope]
+    packages = []
+    for package, *_ in SCOPES[args.scope]:
+        if package not in packages:
+            packages.append(package)
+    for package in packages:
         require_tests(["cargo", "test", "--locked", "-p", package, "--lib"], filters)
 
     incomplete = []
     for package, source, functions, sample in SCOPES[args.scope]:
-        report_scope = "geometry" if geometry else args.scope
-        output = ROOT / "target" / "quality" / f"{report_scope}-mutation" / package
+        report_scope = "geometry" if args.scope in ("geometry", "webview", "grid") else args.scope
+        label = f"{package}-{Path(source).stem}"
+        output = ROOT / "target" / "quality" / f"{report_scope}-mutation" / label
         output.mkdir(parents=True, exist_ok=True)
         pattern = sample if args.mode == "sample" else r"\b(?:" + "|".join(functions) + r")\b"
         command, planned = prepare_scope(package, source, functions, pattern, output, shard=args.shard)
@@ -149,30 +148,25 @@ def main():
         else:
             command.extend(["--jobs", "1", "--copy-target=false"])
         command.extend(["--build-timeout", "300", "--timeout", "60", "--output", str(output)])
-        # Limit both Cargo's no-run build and its test invocation to the same binary.
-        if geometry:
-            command.extend(["--cargo-arg=--bin=laztty", "--baseline", "skip",
-                            "--test-package", "laztty"])
-        else:
-            command.append("--cargo-arg=--lib")
+        command.append("--cargo-arg=--lib")
         command.extend(["--", "--", *filters])
 
         start = time.monotonic()
         result = subprocess.run(command, cwd=ROOT, check=False)
         elapsed = time.monotonic() - start
         if (output / "mutants.out" / "outcomes.json").is_file():
-            outcomes = describe_outcome(package, output, elapsed)
+            outcomes = describe_outcome(label, output, elapsed)
         elif result.returncode in (0, 2):
-            raise SystemExit(f"Missing mutation outcomes for {package}")
+            raise SystemExit(f"Missing mutation outcomes for {label}")
         if result.returncode not in (0, 2):
             return result.returncode
         if outcomes["total_mutants"] != planned or outcomes["caught"] + outcomes["missed"] == 0:
-            raise SystemExit(f"Mutation results for {package} did not test the planned viable scope")
+            raise SystemExit(f"Mutation results for {label} did not test the planned viable scope")
         # A generated change that Rust rejects cannot produce a testable binary.
         # The small hand-picked sample also checks that its sentinels still compile.
         required = planned if args.mode == "sample" else planned - outcomes["unviable"]
         if outcomes["caught"] != required:
-            incomplete.append(f"{package}: {outcomes['caught']} of {required} required mutations caught")
+            incomplete.append(f"{label}: {outcomes['caught']} of {required} required mutations caught")
     if incomplete:
         raise SystemExit("\n".join(incomplete))
     return 0
