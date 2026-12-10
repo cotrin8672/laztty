@@ -4,8 +4,8 @@ use crate::{
     clipboard::get as get_clipboard,
     config::{Action, Shortcut},
     keyboard::{
-        HeldKey, KeyPress, KeyboardEvent, NativeInput, append_text, is_window_close_chord,
-        uses_ime_commit,
+        HeldKey, KeyPress, KeyRoute, KeyboardEvent, NativeInput, ShortcutDecision, append_text,
+        is_window_close_chord, prepare_shortcut_step, uses_ime_commit,
     },
     session_wire::{Command, Input, Physical},
 };
@@ -35,13 +35,6 @@ const INTERRUPT_MODIFIERS: Modifiers = Modifiers {
     alt: false,
     ctrl: true,
 };
-
-#[derive(Clone, Copy)]
-enum KeyRoute {
-    Forward,
-    Consumed,
-    Interrupt,
-}
 
 impl AttachedWindow {
     pub(super) fn set_modifiers(&mut self, state: ModifiersState) {
@@ -206,51 +199,57 @@ impl AttachedWindow {
     }
 
     fn resolve_shortcut(&mut self, vk: u16, mods: KeyModifiers, repeat: bool) -> Result<KeyRoute> {
-        let (shortcut, leader_changed) =
-            self.shortcut
-                .resolve(vk, mods, repeat, false, Instant::now());
-        if leader_changed {
-            if self.shortcut.leader_is_active(Instant::now())
+        let (handlers, active, vars) = match &self.scene {
+            Some(scene) => (
+                Some(&self.options.shell_handlers),
+                scene.active,
+                Some(&scene.active_frame().user_vars),
+            ),
+            None => (None, 0, None),
+        };
+        let mut callback_error = None;
+        let step = prepare_shortcut_step(
+            &mut self.shortcut,
+            vk,
+            mods,
+            repeat,
+            false,
+            Instant::now(),
+            |index| {
+                let (Some(handlers), Some(vars)) = (handlers, vars) else {
+                    return Shortcut::Pass;
+                };
+                match handlers.key(index, active, vars) {
+                    Ok(action) => action.map_or(Shortcut::Pass, Shortcut::Action),
+                    Err(error) => {
+                        callback_error = Some(error);
+                        Shortcut::Pass
+                    }
+                }
+            },
+        );
+        if let Some(error) = callback_error {
+            self.show_notice(format!("{error:#}"));
+        }
+        if step.leader_changed {
+            if step.cancel_composition
                 && let Ok(handle) = hwnd(&self.window)
             {
                 self.keys.cancel_composition(handle);
             }
             self.window.request_redraw();
         }
-        let (shortcut, lua) = match shortcut {
-            Shortcut::Action(Action::KeyCallback(index)) => (self.key_callback(index), true),
-            shortcut => (shortcut, false),
-        };
-        match shortcut {
+        match step.decision {
             // Attached windows have no selection to copy. The pane decides how
             // the interrupt key is encoded, as it does for an unbound Ctrl+C.
-            Shortcut::Action(Action::CopyOrInterrupt) => return Ok(KeyRoute::Interrupt),
-            Shortcut::Action(action) => match self.perform(action, None) {
-                Err(error) if lua => self.show_notice(format!("Lua key function: {error:#}")),
+            ShortcutDecision::CopyOrInterrupt => return Ok(KeyRoute::Interrupt),
+            ShortcutDecision::Action { action, from_lua } => match self.perform(action, None) {
+                Err(error) if from_lua => self.show_notice(format!("Lua key function: {error:#}")),
                 result => result?,
             },
-            Shortcut::Leader(_) | Shortcut::Consumed => (),
-            Shortcut::Pass => return Ok(KeyRoute::Forward),
+            ShortcutDecision::Route(route) => return Ok(route),
         }
         Ok(KeyRoute::Consumed)
-    }
-
-    /// Runs a key function. A nil result or an error sends the key to the pane.
-    fn key_callback(&mut self, index: usize) -> Shortcut {
-        let Some(scene) = &self.scene else {
-            return Shortcut::Pass;
-        };
-        let result =
-            self.options
-                .shell_handlers
-                .key(index, scene.active, &scene.active_frame().user_vars);
-        match result {
-            Ok(action) => action.map_or(Shortcut::Pass, Shortcut::Action),
-            Err(error) => {
-                self.show_notice(format!("{error:#}"));
-                Shortcut::Pass
-            }
-        }
     }
 
     fn note_key_input(&mut self) {

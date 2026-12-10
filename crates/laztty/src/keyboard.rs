@@ -3,6 +3,7 @@ mod physical;
 
 use self::physical::{filter_alt_graph, key_text, physical_key, single_printable, terminal_key};
 pub(crate) use self::physical::{is_modifier, key_modifiers};
+use crate::config::{Action, KeyMap, KeyTableActivation, PrintableShortcut, Shortcut};
 use laztty_core::{
     Frame, Key, KeyAction, KeyModifiers, Modifiers, PhysicalKey, PhysicalKeyEvent, Rgb,
 };
@@ -776,6 +777,212 @@ fn preedit(text: String, cursor: Option<(usize, usize)>, hwnd: HWND) -> Option<P
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyRoute {
+    Forward,
+    Consumed,
+    Interrupt,
+}
+
+pub(crate) struct ShortcutState {
+    keys: KeyMap,
+    pub(crate) leader_deadline: Option<Instant>,
+    pub(crate) key_tables: Vec<KeyTableActivation>,
+}
+
+impl ShortcutState {
+    pub(crate) fn new(keys: KeyMap) -> Self {
+        Self {
+            keys,
+            leader_deadline: None,
+            key_tables: Vec::new(),
+        }
+    }
+
+    pub(crate) fn bind_webview(
+        state: &std::rc::Rc<std::cell::RefCell<Self>>,
+        view: &crate::webview::WebView,
+    ) {
+        let keys = state.borrow().printable_shortcuts();
+        view.set_modal_shortcuts(&keys);
+        let state = std::rc::Rc::clone(state);
+        view.set_shortcuts(std::rc::Rc::new(move |vk, mods, repeat| {
+            state.borrow_mut().resolve_webview(vk, mods, repeat)
+        }));
+    }
+
+    pub(crate) fn resolve_webview(
+        &mut self,
+        vk: u16,
+        mods: KeyModifiers,
+        repeat: bool,
+    ) -> (Shortcut, Option<Vec<PrintableShortcut>>) {
+        let table_count = self.key_tables.len();
+        let (shortcut, _) = self.resolve(vk, mods, repeat, true, Instant::now());
+        let capture = (self.key_tables.len() != table_count).then(|| self.printable_shortcuts());
+        (shortcut, capture)
+    }
+
+    pub(crate) fn printable_shortcuts(&self) -> Vec<PrintableShortcut> {
+        self.keys.printable_shortcuts(&self.key_tables)
+    }
+
+    pub(crate) fn leader_is_active(&self, now: Instant) -> bool {
+        self.leader_deadline.is_some_and(|end| now < end)
+    }
+
+    pub(crate) fn expire_leader(&mut self, now: Instant) -> bool {
+        crate::input_state::take_due(&mut self.leader_deadline, now)
+    }
+
+    pub(crate) fn resolve(
+        &mut self,
+        vk: u16,
+        mods: KeyModifiers,
+        repeat: bool,
+        webview: bool,
+        now: Instant,
+    ) -> (Shortcut, bool) {
+        let before = self.leader_deadline;
+        self.expire_leader(now);
+        let shortcut = match self.route(vk, mods, repeat, webview, now) {
+            // A key function reads the terminal pane, which a focused page is
+            // not. Direct bindings already pass to the page; a key after the
+            // leader or in a key table stays captured like an unbound one.
+            Shortcut::Action(Action::KeyCallback(_)) if webview => Shortcut::Consumed,
+            shortcut => shortcut,
+        };
+        (shortcut, self.leader_deadline != before)
+    }
+
+    fn route(
+        &mut self,
+        vk: u16,
+        mods: KeyModifiers,
+        repeat: bool,
+        webview: bool,
+        now: Instant,
+    ) -> Shortcut {
+        let vk = match vk {
+            VK_LCONTROL | VK_RCONTROL => VK_CONTROL,
+            VK_LSHIFT | VK_RSHIFT => VK_SHIFT,
+            VK_LMENU | VK_RMENU => VK_MENU,
+            vk => vk,
+        };
+        let modifier = matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN);
+        if !self.key_tables.is_empty() && modifier {
+            return Shortcut::Consumed;
+        }
+        for index in (0..self.key_tables.len()).rev() {
+            let table = &self.key_tables[index];
+            let action = self.keys.table_lookup(&table.name, vk, mods).cloned();
+            if table.one_shot {
+                self.key_tables.remove(index);
+            }
+            if let Some(action) = action {
+                return Shortcut::Action(action);
+            }
+        }
+        let prefix = self.keys.leader_timeout(vk, mods);
+        if prefix.is_some() && repeat {
+            return Shortcut::Consumed;
+        }
+        if self.leader_is_active(now) {
+            // A modifier may be pressed between the prefix and the bound key.
+            if modifier {
+                return Shortcut::Consumed;
+            }
+            self.leader_deadline = None;
+            return self
+                .keys
+                .with_leader(vk, mods)
+                .cloned()
+                .map_or(Shortcut::Consumed, Shortcut::Action);
+        }
+        if let Some(timeout) = prefix {
+            self.leader_deadline = Some(now + timeout);
+            return Shortcut::Leader(timeout);
+        }
+        let action = if webview {
+            self.keys.webview_lookup(vk, mods)
+        } else {
+            self.keys.lookup(vk, mods)
+        };
+        action.cloned().map_or(Shortcut::Pass, Shortcut::Action)
+    }
+}
+
+pub(crate) enum ShortcutDecision {
+    Action { action: Action, from_lua: bool },
+    CopyOrInterrupt,
+    Route(KeyRoute),
+}
+
+pub(crate) struct ShortcutStep {
+    pub leader_changed: bool,
+    pub cancel_composition: bool,
+    pub decision: ShortcutDecision,
+}
+
+pub(crate) struct ResolvedShortcut {
+    pub shortcut: Shortcut,
+    pub leader_changed: bool,
+    pub cancel_composition: bool,
+}
+
+impl ShortcutState {
+    pub(crate) fn resolve_step(
+        &mut self,
+        vk: u16,
+        mods: KeyModifiers,
+        repeat: bool,
+        webview: bool,
+        now: Instant,
+    ) -> ResolvedShortcut {
+        let (shortcut, leader_changed) = self.resolve(vk, mods, repeat, webview, now);
+        let cancel_composition = leader_changed && !webview && self.leader_is_active(now);
+        ResolvedShortcut {
+            shortcut,
+            leader_changed,
+            cancel_composition,
+        }
+    }
+}
+
+pub(crate) fn finish_shortcut_step(
+    resolved: ResolvedShortcut,
+    key_callback: impl FnOnce(usize) -> Shortcut,
+) -> ShortcutStep {
+    let (shortcut, from_lua) = match resolved.shortcut {
+        Shortcut::Action(Action::KeyCallback(index)) => (key_callback(index), true),
+        shortcut => (shortcut, false),
+    };
+    let decision = match shortcut {
+        Shortcut::Action(Action::CopyOrInterrupt) => ShortcutDecision::CopyOrInterrupt,
+        Shortcut::Action(action) => ShortcutDecision::Action { action, from_lua },
+        Shortcut::Consumed | Shortcut::Leader(_) => ShortcutDecision::Route(KeyRoute::Consumed),
+        Shortcut::Pass => ShortcutDecision::Route(KeyRoute::Forward),
+    };
+    ShortcutStep {
+        leader_changed: resolved.leader_changed,
+        cancel_composition: resolved.cancel_composition,
+        decision,
+    }
+}
+
+pub(crate) fn prepare_shortcut_step(
+    state: &mut ShortcutState,
+    vk: u16,
+    mods: KeyModifiers,
+    repeat: bool,
+    webview: bool,
+    now: Instant,
+    key_callback: impl FnOnce(usize) -> Shortcut,
+) -> ShortcutStep {
+    let resolved = state.resolve_step(vk, mods, repeat, webview, now);
+    finish_shortcut_step(resolved, key_callback)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -985,5 +1192,205 @@ mod tests {
         assert!(!keyboard.composing);
         assert!(keyboard.preedit.is_none());
         assert_eq!(keyboard.composition_pane, None);
+    }
+
+    #[test]
+    fn leader_reports_repaint_transitions_and_expires_at_its_deadline() {
+        let config = crate::config::evaluate(
+            std::path::Path::new("leader.lua"),
+            r#"local laztty = require 'laztty'
+            laztty.keymap.set('<leader>x', laztty.action.send_string('used'))
+            return {leader = {key = 'q', mods = 'CTRL', timeout_milliseconds = 1000}}"#,
+        )
+        .unwrap();
+        let keys = KeyMap::new(config.keys, config.leader).unwrap();
+        let mut state = ShortcutState::new(keys);
+        let start = Instant::now();
+        let timeout = std::time::Duration::from_millis(1000);
+        let ctrl = KeyModifiers {
+            ctrl: true,
+            ..KeyModifiers::default()
+        };
+        let plain = KeyModifiers::default();
+        let prefix = u16::from(b'Q');
+        let just_before = start + timeout - std::time::Duration::from_millis(1);
+        let end = start + timeout;
+
+        let (shortcut, repaint) = state.resolve(prefix, ctrl, false, false, start);
+        assert!(matches!(shortcut, Shortcut::Leader(delay) if delay == timeout));
+        assert!(repaint);
+        assert_eq!(state.leader_deadline, Some(end));
+        assert!(matches!(
+            state.resolve(VK_SHIFT, plain, false, false, just_before),
+            (Shortcut::Consumed, false)
+        ));
+        assert!(matches!(
+            state.resolve(prefix, ctrl, true, false, just_before),
+            (Shortcut::Consumed, false)
+        ));
+        assert!(state.leader_is_active(just_before));
+        assert!(!state.expire_leader(just_before));
+        assert!(state.expire_leader(end));
+        assert!(!state.expire_leader(end));
+        assert_eq!(state.leader_deadline, None);
+
+        for (key, bound) in [(b'X', true), (b'Z', false)] {
+            assert!(matches!(
+                state.resolve(prefix, ctrl, false, false, end),
+                (Shortcut::Leader(_), true)
+            ));
+            let (shortcut, repaint) = state.resolve(u16::from(key), plain, false, false, end);
+            assert!(matches!(
+                (shortcut, bound),
+                (Shortcut::Action(Action::SendString(_)), true) | (Shortcut::Consumed, false)
+            ));
+            assert!(repaint);
+            assert!(!state.leader_is_active(end));
+            assert_eq!(state.leader_deadline, None);
+        }
+    }
+
+    #[test]
+    fn one_shot_webview_capture_expires_without_a_queued_action() {
+        let config = crate::config::evaluate(
+            std::path::Path::new("one-shot.lua"),
+            r#"local laztty = require 'laztty'
+            laztty.keymap.set('z', laztty.action.send_string('z'), { table = 'once' })
+            return {leader = {key = 'F8'}}"#,
+        )
+        .unwrap();
+        let keys = KeyMap::new_with_tables(config.keys, config.leader, config.key_tables).unwrap();
+        let chord = PrintableShortcut {
+            vk: u16::from(b'Z'),
+            shift: false,
+            super_key: false,
+        };
+        for (vk, repeated) in [(VK_F9, false), (VK_F8, true)] {
+            let mut state = ShortcutState::new(keys.clone());
+            state.key_tables.push(KeyTableActivation {
+                name: "once".into(),
+                one_shot: true,
+            });
+            assert!(state.printable_shortcuts().contains(&chord));
+            let (outcome, capture) = state.resolve_webview(vk, KeyModifiers::default(), repeated);
+            assert!(matches!(
+                (outcome, repeated),
+                (Shortcut::Pass, false) | (Shortcut::Consumed, true)
+            ));
+            assert!(!capture.expect("changed capture").contains(&chord));
+            assert!(state.key_tables.is_empty());
+        }
+    }
+
+    #[test]
+    fn key_functions_reach_the_terminal_but_not_a_focused_page() {
+        let config = crate::config::evaluate(
+            std::path::Path::new("functions.lua"),
+            r#"local laztty = require 'laztty'
+            laztty.keymap.set('h', function() end)
+            laztty.keymap.set('<leader>h', function() end)
+            return {leader = {key = 'F8'}}"#,
+        )
+        .unwrap();
+        let keys = KeyMap::new_with_tables(config.keys, config.leader, config.key_tables).unwrap();
+        let mut state = ShortcutState::new(keys);
+        let h = u16::from(b'H');
+        let none = KeyModifiers::default();
+        assert!(matches!(
+            state.resolve(h, none, false, false, Instant::now()).0,
+            Shortcut::Action(Action::KeyCallback(0))
+        ));
+        assert!(!state.printable_shortcuts().iter().any(|key| key.vk == h));
+        assert!(matches!(
+            state.resolve_webview(h, none, false).0,
+            Shortcut::Pass
+        ));
+        assert!(matches!(
+            state.resolve_webview(VK_F8, none, false).0,
+            Shortcut::Leader(_)
+        ));
+        assert!(matches!(
+            state.resolve_webview(h, none, false).0,
+            Shortcut::Consumed
+        ));
+        assert_eq!(state.leader_deadline, None);
+    }
+
+    #[test]
+    fn prepare_shortcut_step_tracks_leader_cancel_and_lua_origin() {
+        let config = crate::config::evaluate(
+            std::path::Path::new("prepare-step.lua"),
+            r#"local laztty = require 'laztty'
+            laztty.keymap.set('h', function() end)
+            laztty.keymap.set('j', laztty.action.CopyOrInterrupt)
+            laztty.keymap.set('m', laztty.action.send_string('direct'))
+            return {leader = {key = 'F8'}}"#,
+        )
+        .unwrap();
+        let keys = KeyMap::new_with_tables(config.keys, config.leader, config.key_tables).unwrap();
+        let mut state = ShortcutState::new(keys);
+        let none = KeyModifiers::default();
+        let now = Instant::now();
+
+        let webview_leader =
+            prepare_shortcut_step(&mut state, VK_F8, none, false, true, now, |_| {
+                Shortcut::Pass
+            });
+        assert!(webview_leader.leader_changed);
+        assert!(!webview_leader.cancel_composition);
+        state.expire_leader(now + std::time::Duration::from_secs(10));
+
+        let leader = prepare_shortcut_step(&mut state, VK_F8, none, false, false, now, |_| {
+            Shortcut::Pass
+        });
+        assert!(leader.leader_changed);
+        assert!(leader.cancel_composition);
+        assert!(matches!(
+            leader.decision,
+            ShortcutDecision::Route(KeyRoute::Consumed)
+        ));
+
+        state.expire_leader(now + std::time::Duration::from_secs(10));
+        let from_callback =
+            prepare_shortcut_step(&mut state, u16::from(b'H'), none, false, false, now, |_| {
+                Shortcut::Action(Action::SendString("ok".into()))
+            });
+        assert!(matches!(
+            from_callback.decision,
+            ShortcutDecision::Action {
+                action: Action::SendString(_),
+                from_lua: true
+            }
+        ));
+
+        let direct =
+            prepare_shortcut_step(&mut state, u16::from(b'M'), none, false, false, now, |_| {
+                Shortcut::Pass
+            });
+        assert!(matches!(
+            direct.decision,
+            ShortcutDecision::Action {
+                action: Action::SendString(_),
+                from_lua: false
+            }
+        ));
+
+        let copy_int =
+            prepare_shortcut_step(&mut state, u16::from(b'J'), none, false, false, now, |_| {
+                Shortcut::Pass
+            });
+        assert!(matches!(
+            copy_int.decision,
+            ShortcutDecision::CopyOrInterrupt
+        ));
+
+        let pass =
+            prepare_shortcut_step(&mut state, u16::from(b'K'), none, false, false, now, |_| {
+                Shortcut::Pass
+            });
+        assert!(matches!(
+            pass.decision,
+            ShortcutDecision::Route(KeyRoute::Forward)
+        ));
     }
 }

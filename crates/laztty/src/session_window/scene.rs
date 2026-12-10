@@ -241,11 +241,13 @@ impl AttachedWindow {
     pub(super) fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
             self.cancel_wheel();
-            self.chrome.reset();
-            self.blink.stop();
-            self.renderer.reset_cursor_animation();
-            self.split_transition = None;
-            self.presented_split = None;
+            crate::window_state::reset_minimized_motion(
+                &mut self.chrome,
+                &mut self.blink,
+                &mut self.split_transition,
+                &mut self.presented_split,
+                &mut self.renderer,
+            );
             return Ok(());
         }
         self.refresh_title();
@@ -307,7 +309,7 @@ impl AttachedWindow {
             foreground,
             dpi: self.size.2,
             maximized: self.window.is_maximized(),
-            title_bar: !self.window.is_decorated() && self.window.fullscreen().is_none(),
+            title_bar: crate::window_state::title_bar_enabled(&self.window),
             animate: self.animations_enabled,
         };
         self.chrome.paint(

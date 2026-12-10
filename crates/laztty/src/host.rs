@@ -35,6 +35,7 @@ use std::sync::{
 
 use crate::clipboard::{ClipboardOwner, get as get_clipboard, set as set_clipboard};
 use crate::input_state::{Blink, Clicks};
+use crate::keyboard::ShortcutState;
 use crate::options::{Background, Options};
 use crate::palette::CommandPalette;
 use crate::session_wire::PaneEvent;
@@ -45,7 +46,6 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use dropped_files::DropHost;
 use forms::{CliForm, PaneForms};
-use keyboard::ShortcutState;
 use laztty_core::{ClipboardBackend, Modifiers, TerminalEvent, TerminalHooks, TerminalSession};
 use laztty_render::Renderer;
 use laztty_session::{EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PaneProgram, SshHost};
@@ -1017,33 +1017,29 @@ impl WindowDispatch {
 impl Host {
     /// The revealed title bar around its buttons drags the window.
     fn caption_hit(&self, point: POINT) -> bool {
-        self.window.fullscreen().is_none()
-            && !self.dragging
-            && self.app_button.is_none()
-            && self.split_drag.is_none()
-            && !self.chrome.pressing()
-            && self.chrome.caption_contains(point)
+        let blocked = self.dragging || self.app_button.is_some() || self.split_drag.is_some();
+        crate::window_state::chrome_caption_hit(&self.window, &self.chrome, blocked, point)
     }
 
     /// The revealed Maximize button, reported to Windows for snap layouts.
     fn maximize_hit(&self, point: POINT) -> bool {
-        self.window.fullscreen().is_none()
-            && !self.dragging
-            && self.app_button.is_none()
-            && self.split_drag.is_none()
-            && !self.chrome.pressing()
-            && self.chrome.maximize_contains(point)
+        let blocked = self.dragging || self.app_button.is_some() || self.split_drag.is_some();
+        crate::window_state::chrome_maximize_hit(&self.window, &self.chrome, blocked, point)
     }
 
     fn title_bar_enabled(&self) -> bool {
-        !self.window.is_decorated() && self.window.fullscreen().is_none()
+        crate::window_state::title_bar_enabled(&self.window)
     }
 
     /// Follow the pointer for the title bar unless a terminal gesture owns it.
     fn chrome_pointer(&mut self, point: Option<POINT>) {
-        let point = point
-            .filter(|_| !self.dragging && self.app_button.is_none() && self.split_drag.is_none());
-        if self.chrome.pointer_moved(point, Instant::now()) {
+        let blocked = self.dragging || self.app_button.is_some() || self.split_drag.is_some();
+        if crate::window_state::chrome_pointer_moved(
+            &mut self.chrome,
+            point,
+            blocked,
+            Instant::now(),
+        ) {
             self.invalidate();
         }
     }
@@ -1190,11 +1186,12 @@ impl Host {
                 }
             }
             WindowEvent::Message(WM_SETTINGCHANGE, _, _) => {
-                self.animations_enabled = motion::client_animations_enabled();
-                if !self.animations_enabled {
+                if !crate::window_state::apply_setting_change(
+                    &mut self.animations_enabled,
+                    &mut self.split_transition,
+                    &mut self.renderer,
+                ) {
                     self.settle_wheel_animation();
-                    self.split_transition = None;
-                    self.renderer.reset_cursor_animation();
                 }
                 self.invalidate();
             }
@@ -1328,11 +1325,13 @@ impl Host {
         let dpi = window_dpi(&self.window);
         self.update_socket_panes();
         if self.window.is_minimized() == Some(true) {
-            self.blink.stop();
-            self.chrome.reset();
-            self.split_transition = None;
-            self.presented_split = None;
-            self.renderer.reset_cursor_animation();
+            crate::window_state::reset_minimized_motion(
+                &mut self.chrome,
+                &mut self.blink,
+                &mut self.split_transition,
+                &mut self.presented_split,
+                &mut self.renderer,
+            );
             self.image_deadline = None;
             self.cancel_wheel_animation();
             self.place_webview((0, 0));
@@ -1371,10 +1370,13 @@ impl Host {
 
     fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
-            self.chrome.reset();
-            self.split_transition = None;
-            self.presented_split = None;
-            self.renderer.reset_cursor_animation();
+            crate::window_state::reset_minimized_motion(
+                &mut self.chrome,
+                &mut self.blink,
+                &mut self.split_transition,
+                &mut self.presented_split,
+                &mut self.renderer,
+            );
             self.image_deadline = None;
             self.cancel_wheel_animation();
             return Ok(());
