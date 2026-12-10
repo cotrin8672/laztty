@@ -26,14 +26,20 @@ use windows_sys::Win32::{
 };
 use winit::window::Window;
 
-const REVEAL_DIP: u32 = 26;
+/// Title bar height, matching the native Windows 11 caption.
+const REVEAL_DIP: u32 = 32;
 const HOTZONE_DIP: u32 = 16;
 /// Extra height that keeps an open title bar open while the pointer settles.
 const HYSTERESIS_DIP: u32 = 8;
 const DISMISS_DELAY: Duration = Duration::from_millis(200);
 const REVEAL_DURATION: Duration = Duration::from_millis(120);
 const SETTLE_LIMIT: Duration = Duration::from_millis(250);
-const BUTTON_COLS: u16 = 5;
+/// Windows 11 caption button metrics: 46 DIP wide slots flush with the
+/// window's top-right corner, as tall as the band, with 10 DIP glyphs.
+const BUTTON_WIDTH_DIP: u32 = 46;
+const BUTTON_ICON_DIP: f32 = 10.;
+/// The caption hover fill (`SubtleFillColorSecondary`) over the backdrop.
+const BUTTON_HOVER_ALPHA: f32 = 0.08;
 const BUTTONS: [WindowButton; 3] = [
     WindowButton::Minimize,
     WindowButton::Maximize,
@@ -48,9 +54,14 @@ const ICON_GAP_DIP: u32 = 8;
 const SELECTED_PILL_ALPHA: f32 = 0.14;
 const HOVER_PILL_ALPHA: f32 = 0.06;
 const CLOSE_HOVER: Rgb = Rgb {
-    r: 240,
-    g: 120,
-    b: 120,
+    r: 196,
+    g: 43,
+    b: 28,
+};
+const CLOSE_HOVER_ICON: Rgb = Rgb {
+    r: 255,
+    g: 255,
+    b: 255,
 };
 
 fn dips(value: u32, dpi: u32) -> u32 {
@@ -223,16 +234,11 @@ struct Layout {
     /// Where the cards end; sidebar rows clip here.
     bottom: u32,
     buttons_x: i32,
+    button_width: u32,
 }
 
 impl Layout {
-    fn new(
-        renderer: &Renderer,
-        client: (u32, u32),
-        dpi: u32,
-        offset: u32,
-        maximized: bool,
-    ) -> Self {
+    fn new(renderer: &Renderer, client: (u32, u32), dpi: u32, offset: u32) -> Self {
         let cell = renderer.cell_size();
         let inset = renderer.card_inset();
         let band = dips(REVEAL_DIP, dpi).max(cell.1);
@@ -266,12 +272,9 @@ impl Layout {
             title_cols: title_cols.min(u32::from(u16::MAX)) as u16,
             dpi,
         });
-        // Maximized, Close meets the screen corner; otherwise it aligns with the cards.
-        let right = if maximized {
-            0
-        } else {
-            inset.saturating_sub(dips(6, dpi))
-        };
+        // Like the native caption, Close meets the window's top-right corner;
+        // DWM rounds that corner of its hover fill on a restored window.
+        let button_width = dips(BUTTON_WIDTH_DIP, dpi);
         Self {
             client,
             cell,
@@ -283,16 +286,13 @@ impl Layout {
             bar_x,
             sidebar,
             bottom,
-            buttons_x: client.0 as i32 - (right + buttons_width(cell)) as i32,
+            buttons_x: client.0 as i32 - buttons_width(button_width) as i32,
+            button_width,
         }
     }
 
     fn bar_width(&self) -> u32 {
         self.client.0.saturating_sub(self.bar_x)
-    }
-
-    fn band_top(&self) -> i32 {
-        self.offset as i32 - self.band as i32
     }
 
     fn in_bar(&self, point: POINT) -> bool {
@@ -318,7 +318,7 @@ impl Layout {
             return None;
         }
         let x = point.x - self.buttons_x;
-        let width = i32::from(BUTTON_COLS) * self.cell.0 as i32;
+        let width = self.button_width.max(1) as i32;
         (x >= 0)
             .then(|| BUTTONS.get((x / width) as usize).copied())
             .flatten()
@@ -336,8 +336,19 @@ impl Layout {
     }
 }
 
-fn buttons_width((cw, _): (u32, u32)) -> u32 {
-    u32::from(BUTTON_COLS) * BUTTONS.len() as u32 * cw
+fn buttons_width(button_width: u32) -> u32 {
+    BUTTONS.len() as u32 * button_width
+}
+
+/// Inputs of the window button shapes; they are rebuilt only when it changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ButtonsKey {
+    hover: Option<WindowButton>,
+    maximized: bool,
+    foreground: Rgb,
+    width: u32,
+    band: u32,
+    dpi: u32,
 }
 
 #[derive(PartialEq)]
@@ -358,7 +369,7 @@ pub(crate) struct WindowChrome {
     tab_rows: Vec<usize>,
     sidebar_key: Option<SidebarKey>,
     title_bar_key: Option<(u32, u32)>,
-    buttons_key: Option<(Option<WindowButton>, bool, StatusLineOptions)>,
+    buttons_key: Option<ButtonsKey>,
     hover: Option<WindowButton>,
     hovered_tab: Option<usize>,
     pressed: Option<WindowButton>,
@@ -383,7 +394,7 @@ impl WindowChrome {
         let band = dips(REVEAL_DIP, frame.dpi).max(renderer.cell_size().1);
         let offset = (self.reveal.progress(now) * band as f32).round() as u32;
         renderer.set_chrome_overlay(offset);
-        let layout = Layout::new(renderer, client, frame.dpi, offset, frame.maximized);
+        let layout = Layout::new(renderer, client, frame.dpi, offset);
         self.place_sidebar(
             renderer,
             &layout,
@@ -393,30 +404,25 @@ impl WindowChrome {
         );
         self.place_title_bar(renderer, &layout);
         let buttons = (offset > 0).then(|| {
-            let key = (self.hover, frame.maximized, frame.options);
+            let key = ButtonsKey {
+                hover: self.hover,
+                maximized: frame.maximized,
+                foreground: frame.foreground,
+                width: layout.button_width,
+                band: layout.band,
+                dpi: frame.dpi,
+            };
             if self.buttons_key != Some(key) {
-                renderer.set_chrome_cells(
-                    ChromeLayer::TitleButtons,
-                    ChromeCells {
-                        cols: BUTTON_COLS * BUTTONS.len() as u16,
-                        rows: 1,
-                        offset: (0, 0),
-                        row_stride: 0,
-                        cells: button_cells(self.hover, frame.maximized, frame.options),
-                    },
-                );
+                renderer.set_chrome_shapes(ChromeLayer::TitleButtons, button_shapes(key));
                 self.buttons_key = Some(key);
             }
-            let ch = layout.cell.1;
             let clip_x = layout.buttons_x.max(layout.bar_x as i32).max(0) as u32;
-            let clip_right = (layout.buttons_x + buttons_width(layout.cell) as i32)
+            let clip_right = (layout.buttons_x + buttons_width(layout.button_width) as i32)
                 .clamp(clip_x as i32, layout.client.0 as i32) as u32;
             ChromePlacement {
-                origin: (
-                    layout.buttons_x,
-                    layout.band_top() + (layout.band - ch) as i32 / 2,
-                ),
-                // The band ends at the content edge as it slides in.
+                // The buttons rest where the open bar shows them; the reveal
+                // only uncovers them as the card edge moves down past them.
+                origin: (layout.buttons_x, 0),
                 clip: [clip_x, 0, clip_right - clip_x, offset],
             }
         });
@@ -534,6 +540,14 @@ impl WindowChrome {
         self.layout
             .as_ref()
             .is_some_and(|layout| layout.in_bar(point) && layout.button_at(point).is_none())
+    }
+
+    /// Whether `point` is on the fully revealed Maximize button. The window
+    /// reports it as `HTMAXBUTTON` so Windows 11 shows its snap layouts.
+    pub(crate) fn maximize_contains(&self, point: POINT) -> bool {
+        self.layout
+            .as_ref()
+            .is_some_and(|layout| layout.button_at(point) == Some(WindowButton::Maximize))
     }
 
     /// Whether `point` lies under the foreground top title-bar overlay band.
@@ -882,29 +896,76 @@ fn title_bar_shapes(width: u32, height: u32) -> Vec<ChromeShape> {
     }]
 }
 
-fn button_cells(
-    hover: Option<WindowButton>,
-    maximized: bool,
-    options: StatusLineOptions,
-) -> Vec<Cell> {
-    let mut cells = Vec::with_capacity(usize::from(BUTTON_COLS) * BUTTONS.len());
-    for button in BUTTONS {
-        let (fg, bg, idle) = match (button, hover == Some(button)) {
-            (WindowButton::Close, true) => (options.background, CLOSE_HOVER, false),
-            (_, true) => (options.accent, options.surface, false),
-            _ => (options.accent, options.background, true),
+/// The Windows 11 caption buttons: Segoe Fluent `ChromeMinimize`,
+/// `ChromeMaximize`, `ChromeRestore`, and `ChromeClose` glyphs drawn as 1 DIP
+/// strokes in the theme foreground, one `width` x `band` slot per button,
+/// relative to the layer origin. Hover fills the whole slot, red for Close.
+fn button_shapes(key: ButtonsKey) -> Vec<ChromeShape> {
+    let scale = key.dpi as f32 / 96.;
+    let (w, h) = (key.width as f32, key.band as f32);
+    let size = (BUTTON_ICON_DIP * scale).round();
+    let half = size * 0.5;
+    let stroke = scale.max(1.);
+    // Centre odd-width strokes on a pixel so they stay crisp.
+    let snap = |v: f32| v.floor() + 0.5 * (stroke.round() as u32 % 2) as f32;
+    let mut shapes = Vec::with_capacity(BUTTONS.len() * 3);
+    for (index, button) in BUTTONS.into_iter().enumerate() {
+        let x = index as f32 * w;
+        let mut icon = key.foreground;
+        if key.hover == Some(button) {
+            let (color, alpha) = if button == WindowButton::Close {
+                icon = CLOSE_HOVER_ICON;
+                (CLOSE_HOVER, 1.)
+            } else {
+                (key.foreground, BUTTON_HOVER_ALPHA)
+            };
+            shapes.push(ChromeShape::Box {
+                rect: [x, 0., w, h],
+                radius: 0.,
+                stroke: 0.,
+                color,
+                alpha,
+            });
+        }
+        let alpha = 1.;
+        let line = |from: [f32; 2], to: [f32; 2]| ChromeShape::Line {
+            from,
+            to,
+            width: stroke,
+            color: icon,
+            alpha,
         };
-        let glyph = match button {
-            WindowButton::Minimize => "\u{2500}",
-            WindowButton::Maximize if maximized => "\u{2750}",
-            WindowButton::Maximize => "\u{25a1}",
-            WindowButton::Close => "\u{2715}",
+        let outline = |left: f32, top: f32, side: f32| ChromeShape::Box {
+            rect: [left, top, side, side],
+            radius: scale,
+            stroke,
+            color: icon,
+            alpha,
         };
-        let start = cells.len();
-        cells.resize(start + usize::from(BUTTON_COLS), blank(fg, bg, idle));
-        cells[start + usize::from(BUTTON_COLS) / 2].text = glyph.into();
+        let (cx, cy) = (snap(x + w * 0.5), snap(h * 0.5));
+        let (left, top) = ((x + w * 0.5 - half).round(), (h * 0.5 - half).round());
+        match button {
+            WindowButton::Minimize => shapes.push(line([cx - half, cy], [cx + half, cy])),
+            WindowButton::Maximize if key.maximized => {
+                // Restore: a front window and the corner of the one behind it.
+                let back = (2. * scale).round();
+                let front = size - back;
+                shapes.push(outline(left, top + back, front));
+                let (bx, by) = (snap(left + back), snap(top));
+                let right = snap(left + size - stroke);
+                let bottom = snap(top + front - stroke);
+                shapes.push(line([bx, by], [right, by]));
+                shapes.push(line([right, by], [right, bottom]));
+            }
+            WindowButton::Maximize => shapes.push(outline(left, top, size)),
+            WindowButton::Close => {
+                let reach = half * 0.9;
+                shapes.push(line([cx - reach, cy - reach], [cx + reach, cy + reach]));
+                shapes.push(line([cx + reach, cy - reach], [cx - reach, cy + reach]));
+            }
+        }
     }
-    cells
+    shapes
 }
 
 #[cfg(test)]

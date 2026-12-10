@@ -531,6 +531,14 @@ impl AttachedWindow {
         (matches!(hit, ChromeHit::Button(_)) || self.layout_displayed()).then_some(hit)
     }
 
+    /// The revealed Maximize button, reported to Windows for snap layouts.
+    pub(crate) fn maximize_hit(&self, point: POINT) -> bool {
+        self.window.fullscreen().is_none()
+            && self.pointer.press.is_none()
+            && !self.chrome.pressing()
+            && self.chrome.maximize_contains(point)
+    }
+
     /// The revealed title bar around its buttons drags the window.
     pub(crate) fn caption_hit(&self, point: POINT) -> bool {
         self.window.fullscreen().is_none()

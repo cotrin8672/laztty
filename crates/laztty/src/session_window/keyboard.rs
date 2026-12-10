@@ -67,7 +67,8 @@ impl AttachedWindow {
 
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
         if !synthetic {
-            self.keys.push_key(event, self.keys.mods);
+            let skip_late_text = self.ime_gate.take_skipped();
+            self.keys.push_key(event, self.keys.mods, skip_late_text);
             self.flush_keyboard(false)?;
         }
         Ok(())
@@ -209,6 +210,11 @@ impl AttachedWindow {
             self.shortcut
                 .resolve(vk, mods, repeat, false, Instant::now());
         if leader_changed {
+            if self.shortcut.leader_is_active(Instant::now())
+                && let Ok(handle) = hwnd(&self.window)
+            {
+                self.keys.cancel_composition(handle);
+            }
             self.window.request_redraw();
         }
         let (shortcut, lua) = match shortcut {
@@ -274,6 +280,12 @@ impl AttachedWindow {
     pub(super) fn ime(&mut self, event: Ime) -> Result<()> {
         let pane = self.active_pane();
         let handle = hwnd(&self.window)?;
+        if self.shortcut.leader_is_active(Instant::now()) {
+            if !matches!(event, Ime::Disabled) {
+                self.keys.cancel_composition(handle);
+            }
+            return Ok(());
+        }
         self.keys.push_ime(event, handle, pane);
         self.flush_keyboard(false)?;
         self.window.request_redraw();

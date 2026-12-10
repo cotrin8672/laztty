@@ -44,6 +44,7 @@ struct Pane<S> {
     rect: PaneRect,
     directory: PathBuf,
     program: PaneProgram,
+    focused_at: u64,
 }
 
 pub enum PaneProgram {
@@ -116,6 +117,7 @@ pub struct Multiplexer<S = TerminalSession> {
     active_tab: usize,
     next_pane_id: PaneId,
     next_tab_id: u64,
+    focus_seq: u64,
     size: (u16, u16),
 }
 
@@ -127,10 +129,18 @@ impl<S> Multiplexer<S> {
             active_tab: 0,
             next_pane_id: FIRST_PANE_ID,
             next_tab_id: 0,
+            focus_seq: 0,
             size,
         };
         result.add_tab(session, directory, program);
         result
+    }
+
+    fn record_focus(&mut self, id: PaneId) {
+        self.focus_seq = self.focus_seq.wrapping_add(1);
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane.focused_at = self.focus_seq;
+        }
     }
 
     pub fn reserve_pane(&mut self) -> PaneReservation {
@@ -156,6 +166,7 @@ impl<S> Multiplexer<S> {
                 rect: PaneRect::sized(0, 0),
                 directory,
                 program,
+                focused_at: 0,
             },
         );
         if let Some(direction) = split {
@@ -172,6 +183,7 @@ impl<S> Multiplexer<S> {
             });
             self.active_tab = self.tabs.len() - 1;
         }
+        self.record_focus(id);
         self.layout(self.size);
         id
     }
@@ -250,6 +262,7 @@ impl<S> Multiplexer<S> {
         let changed = index != self.active_tab || self.tabs[index].active != id;
         self.active_tab = index;
         self.tabs[index].active = id;
+        self.record_focus(id);
         changed
     }
 
@@ -304,11 +317,58 @@ impl<S> Multiplexer<S> {
     }
 
     pub fn neighbor(&self, direction: Direction) -> Option<PaneId> {
-        self.tabs[self.active_tab].layout.neighbor(
-            self.active_id(),
-            direction,
-            Rect::sized(self.size.0, self.size.1),
-        )
+        let target = self.active_id();
+        let rects = self.tabs[self.active_tab]
+            .layout
+            .compute_rects(Rect::sized(self.size.0, self.size.1));
+        let me = rects.iter().find(|(p, _)| *p == target).map(|(_, r)| *r)?;
+        // Prefer the nearest candidate (smallest gap), breaking ties by most
+        // recently focused pane so back-and-forth navigation returns to the
+        // pane the user came from, then by largest shared edge.
+        let mut best: Option<(PaneId, u32, u64, u32)> = None;
+        for (pane, r) in rects {
+            if pane == target {
+                continue;
+            }
+            let (on_side, gap, overlap) = match direction {
+                Direction::Left => (
+                    r.right() <= u32::from(me.x),
+                    u32::from(me.x).saturating_sub(r.right()),
+                    span_overlap(u32::from(r.y), r.bottom(), u32::from(me.y), me.bottom()),
+                ),
+                Direction::Right => (
+                    u32::from(r.x) >= me.right(),
+                    u32::from(r.x).saturating_sub(me.right()),
+                    span_overlap(u32::from(r.y), r.bottom(), u32::from(me.y), me.bottom()),
+                ),
+                Direction::Above => (
+                    r.bottom() <= u32::from(me.y),
+                    u32::from(me.y).saturating_sub(r.bottom()),
+                    span_overlap(u32::from(r.x), r.right(), u32::from(me.x), me.right()),
+                ),
+                Direction::Below => (
+                    u32::from(r.y) >= me.bottom(),
+                    u32::from(r.y).saturating_sub(me.bottom()),
+                    span_overlap(u32::from(r.x), r.right(), u32::from(me.x), me.right()),
+                ),
+            };
+            if on_side && overlap > 0 {
+                let focused_at = self.panes.get(&pane).map_or(0, |p| p.focused_at);
+                let better = match best {
+                    None => true,
+                    Some((_, best_gap, best_focus, best_overlap)) => {
+                        gap < best_gap
+                            || (gap == best_gap
+                                && (focused_at > best_focus
+                                    || (focused_at == best_focus && overlap > best_overlap)))
+                    }
+                };
+                if better {
+                    best = Some((pane, gap, focused_at, overlap));
+                }
+            }
+        }
+        best.map(|(p, _, _, _)| p)
     }
 
     pub fn adjust(&mut self, id: PaneId, direction: Direction, cells: i32) -> bool {
@@ -326,13 +386,12 @@ impl<S> Multiplexer<S> {
         direction: Direction,
         cells: i32,
         nearest_axis: bool,
-    ) -> Option<LayoutNode<PaneId>> {
-        // A pane outside the active tab can still be resized; its tab owns the divider.
-        let index = self
+    ) -> Option<(usize, LayoutNode<PaneId>)> {
+        let tab_index = self
             .tabs
             .iter()
             .position(|tab| tab.layout.contains_pane(id))?;
-        let tab = &mut self.tabs[index];
+        let tab = &mut self.tabs[tab_index];
         let (direction, delta) =
             divider_delta(&tab.layout, id, direction, self.size, cells, nearest_axis)?;
         let before = tab.layout.clone();
@@ -345,7 +404,7 @@ impl<S> Multiplexer<S> {
             return None;
         }
         self.layout(self.size);
-        changed.then_some(before)
+        changed.then_some((tab_index, before))
     }
 
     pub fn close_pane(&mut self, id: PaneId) -> EndOutcome<S> {
@@ -412,6 +471,7 @@ impl<S> Multiplexer<S> {
             .tabs
             .iter()
             .position(|tab| tab.layout.contains_pane(id))?;
+        let mut new_active = None;
         let tab = &mut self.tabs[index];
         match tab.layout.remove_leaf(id) {
             LeafRemoval::WasRoot => {
@@ -424,10 +484,15 @@ impl<S> Multiplexer<S> {
             }
             LeafRemoval::Removed => {
                 if tab.active == id {
-                    tab.active = tab.layout.panes()[0];
+                    let next = tab.layout.panes()[0];
+                    tab.active = next;
+                    new_active = Some(next);
                 }
             }
             LeafRemoval::NotFound => return None,
+        }
+        if let Some(next) = new_active {
+            self.record_focus(next);
         }
         self.panes.remove(&id).map(|pane| pane.session)
     }
@@ -451,4 +516,8 @@ impl<S> Multiplexer<S> {
             }
         }
     }
+}
+
+fn span_overlap(a0: u32, a1: u32, b0: u32, b1: u32) -> u32 {
+    a1.min(b1).saturating_sub(a0.max(b0))
 }
