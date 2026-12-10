@@ -573,7 +573,13 @@ impl Live {
     }
 
     fn adjust(&mut self, direction: Direction, cells: i32) -> Result<bool> {
-        let resized = self.mux.adjust_and_resize(direction.into(), cells)?;
+        self.adjust_pane(self.mux.active_id(), direction, cells)
+    }
+
+    fn adjust_pane(&mut self, pane_id: PaneId, direction: Direction, cells: i32) -> Result<bool> {
+        let resized = self
+            .mux
+            .adjust_pane_and_resize(pane_id, direction.into(), cells)?;
         if resized {
             self.layout_changed();
         }

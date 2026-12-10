@@ -42,6 +42,7 @@ fn layout(offset: u32) -> Layout {
         sidebar: Some(sidebar_layout()),
         bottom: 567,
         buttons_x: BUTTONS_X,
+        button_width: 45,
     }
 }
 
@@ -561,20 +562,65 @@ fn tabs_sharing_a_directory_get_distinct_titles() {
 }
 
 #[test]
-fn buttons_show_hover_and_the_restore_glyph_when_maximized() {
-    let options = StatusLineOptions::default();
-    let cells = button_cells(Some(WindowButton::Close), true, options);
-    let cols = usize::from(BUTTON_COLS);
-    assert_eq!(cells.len(), 3 * cols);
-    let glyphs: Vec<_> = cells
-        .iter()
-        .filter(|cell| !cell.text.is_empty())
-        .map(|cell| cell.text.as_str())
-        .collect();
-    assert_eq!(glyphs, ["\u{2500}", "\u{2750}", "\u{2715}"]);
-    assert!(cells[..2 * cols].iter().all(|cell| cell.default_background));
-    assert!(cells[2 * cols..].iter().all(|cell| cell.bg == CLOSE_HOVER));
-    let normal = button_cells(Some(WindowButton::Maximize), false, options);
-    assert_eq!(normal[cols + cols / 2].text, "\u{25a1}");
-    assert_eq!(normal[cols].bg, options.surface);
+fn buttons_follow_the_windows_11_caption() {
+    let key = ButtonsKey {
+        hover: None,
+        maximized: false,
+        foreground: FOREGROUND,
+        width: 46,
+        band: 32,
+        dpi: 96,
+    };
+    let paint = |shapes: &[ChromeShape]| -> Vec<(Rgb, f32)> {
+        shapes
+            .iter()
+            .map(|shape| match *shape {
+                ChromeShape::Box { color, alpha, .. } | ChromeShape::Line { color, alpha, .. } => {
+                    (color, alpha)
+                }
+                ChromeShape::Backdrop { .. } => unreachable!("buttons draw no backdrop"),
+            })
+            .collect()
+    };
+    // Idle: no fills, one stroke each for minimize and maximize and two for
+    // close, all in the opaque theme foreground rather than an accent colour.
+    let idle = button_shapes(key);
+    assert_eq!(idle.len(), 4);
+    assert!(paint(&idle).iter().all(|&paint| paint == (FOREGROUND, 1.)));
+    let ChromeShape::Box { rect, .. } = idle[1] else {
+        panic!("maximize is an outlined box");
+    };
+    assert_eq!(
+        rect,
+        [64., 11., 10., 10.],
+        "centred in its slot and the band"
+    );
+
+    let close = button_shapes(ButtonsKey {
+        hover: Some(WindowButton::Close),
+        ..key
+    });
+    let ChromeShape::Box {
+        rect, color, alpha, ..
+    } = close[2]
+    else {
+        panic!("close hover fills its slot under the icon");
+    };
+    assert_eq!((color, alpha), (CLOSE_HOVER, 1.));
+    assert_eq!(rect, [92., 0., 46., 32.], "the whole slot, square");
+    assert!(
+        paint(&close[3..])
+            .iter()
+            .all(|&paint| paint == (CLOSE_HOVER_ICON, 1.))
+    );
+
+    // Minimize, the neutral hover fill, the restore window and the corner of
+    // the one behind it, then close.
+    let restore = button_shapes(ButtonsKey {
+        hover: Some(WindowButton::Maximize),
+        maximized: true,
+        ..key
+    });
+    assert_eq!(restore.len(), 7);
+    assert_eq!(paint(&restore)[1], (FOREGROUND, BUTTON_HOVER_ALPHA));
 }

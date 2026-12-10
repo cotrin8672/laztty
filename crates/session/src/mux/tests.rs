@@ -254,3 +254,56 @@ fn simultaneous_final_exits_empty_the_mux_once() {
     assert_eq!(mux.active_tab_id(), None);
     assert!(mux.reap_where(|exited| *exited).panes().is_empty());
 }
+
+#[test]
+fn neighbor_prefers_most_recently_focused_pane_among_nearest_candidates() {
+    let mut mux = mux();
+    let top_left = mux.active_id();
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
+    let right = mux.active_id();
+    mux.activate(top_left);
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Below);
+    let bottom_left = mux.active_id();
+
+    // Give top_left a larger shared edge with right (14 vs 10 cells) so edge
+    // overlap alone would always pick top_left over bottom_left.
+    assert!(mux.adjust(top_left, Direction::Below, 2));
+    assert!(
+        mux.visible()
+            .iter()
+            .find(|p| p.id == top_left)
+            .unwrap()
+            .rect
+            .h
+            > mux
+                .visible()
+                .iter()
+                .find(|p| p.id == bottom_left)
+                .unwrap()
+                .rect
+                .h
+    );
+    assert_eq!(mux.neighbor(Direction::Right), Some(right));
+    mux.activate(right);
+    assert_eq!(mux.neighbor(Direction::Left), Some(bottom_left));
+
+    // Visiting top_left then returning right switches the remembered left pane.
+    mux.activate(top_left);
+    assert_eq!(mux.neighbor(Direction::Right), Some(right));
+    mux.activate(right);
+    assert_eq!(mux.neighbor(Direction::Left), Some(top_left));
+}
+
+#[test]
+fn neighbor_prefers_nearest_pane_even_when_a_farther_pane_was_focused_more_recently() {
+    let mut mux = mux();
+    let left = mux.active_id();
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
+    let middle = mux.active_id();
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
+    let right = mux.active_id();
+
+    mux.activate(left);
+    mux.activate(right);
+    assert_eq!(mux.neighbor(Direction::Left), Some(middle));
+}

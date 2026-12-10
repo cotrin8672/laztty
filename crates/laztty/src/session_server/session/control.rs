@@ -48,11 +48,8 @@ impl Live {
             } => {
                 ensure!(cells > 0, "resize cells must be positive");
                 self.require_pane(pane_id)?;
-                let previous = self.mux.active_id();
-                self.mux.activate(pane_id);
-                let resized = self.adjust(direction, cells);
-                self.mux.activate(previous);
-                Ok(ControlReply::Resized { resized: resized? })
+                let resized = self.adjust_pane(pane_id, direction, cells)?;
+                Ok(ControlReply::Resized { resized })
             }
         }
     }
