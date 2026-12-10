@@ -18,14 +18,15 @@ Windows の Cargo 取得物は `Cargo.lock` 単位で共有する。`dev` と `m
 
 ### Scoop bucket の更新
 
-配布用 bucket はこのリポジトリの `main` に置く。タグの CI が GitHub Release に ZIP と `laztty.json` を公開した後、そのリリースのマニフェストを同じ内容で `bucket/laztty.json` に置く。
+配布用 bucket はこのリポジトリの `main` に置き、`bucket/laztty.json` に Scoop 公式の `checkver`（`github`）と `autoupdate` を定義して正本とする。タグの CI が GitHub Release に ZIP を公開すると、[Scoop autoupdate ワークフロー](../.github/workflows/scoop-autoupdate.yml) が固定版 Scoop の `bin/checkver.ps1 -App laztty -Dir bucket -Update` を実行し、`main` 宛ての配布 PR を自動作成する。
+
+手動で更新する場合は、GitHub Actions の `Scoop autoupdate` を手動実行するか、リリースの `laztty.json` を `bucket/laztty.json` へ反映して `main` 宛ての PR を作る。
 
 ```powershell
-New-Item -ItemType Directory -Force bucket | Out-Null
-gh release download vX.Y.Z --pattern laztty.json --output bucket/laztty.json --clobber
+gh workflow run scoop-autoupdate.yml --ref main
 ```
 
-マニフェストのバージョンと ZIP のタグが一致することを確認し、`main` 宛ての配布 PR に含める。公開後に `scoop bucket add laztty https://github.com/cotrin8672/laztty` と `scoop install laztty/laztty` で確認する。
+公開後に `scoop bucket add laztty https://github.com/cotrin8672/laztty` と `scoop install laztty/laztty` で確認する。
 
 ## 開発時のコマンド
 
