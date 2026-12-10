@@ -174,7 +174,8 @@ impl Screen {
             NativeEvent::ProgramStatus(report) => self.program_status.report(report),
             NativeEvent::Progress(report) => self.update_progress(report),
             NativeEvent::SemanticPrompt(prompt) => {
-                let running = &mut self.command_running[usize::from(self.ghostty.alternate())];
+                let running =
+                    &mut self.command_running[usize::from(self.ghostty.native().alternate())];
                 match prompt {
                     SemanticPrompt::PrimaryPrompt => *running = false,
                     SemanticPrompt::OutputStart => *running = true,

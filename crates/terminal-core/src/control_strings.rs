@@ -268,7 +268,7 @@ impl ControlStrings {
                     screen
                         .ghostty
                         .write_screen_change(std::slice::from_ref(final_byte));
-                    if !alternate && screen.ghostty.alternate() {
+                    if !alternate && screen.ghostty.native().alternate() {
                         screen.command_running[1] = false;
                     }
                     if reset_fraction {
