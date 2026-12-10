@@ -4,16 +4,21 @@ use libghostty_vt::{
     render::{ImageIteration, ImageIterator, ImageLayer as NativeLayer, ImageProtocol, Snapshot},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
+
+const MAX_RETAINED_IMAGE_BYTES: usize = 16 << 20;
+const MAX_RETAINED_IMAGES: usize = 512;
 
 #[derive(Default)]
 pub(crate) struct RenderImages {
     iterator: Option<ImageIterator<'static>>,
     placement_generation: Option<u64>,
     placements: Vec<ImagePlacement>,
+    storage_generation: Option<u64>,
+    retained: HashMap<u64, Image>,
 }
 
 impl RenderImages {
@@ -23,7 +28,22 @@ impl RenderImages {
         terminal: &Terminal,
     ) -> Option<Vec<ImagePlacement>> {
         let generation = state.image_placements_generation().ok()?;
-        if self.placement_generation == Some(generation) {
+        let unchanged = self.placement_generation == Some(generation);
+        let mut graphics = None;
+        let storage_generation =
+            if !self.retained.is_empty() || (!unchanged && !self.placements.is_empty()) {
+                graphics_generation(terminal, &mut graphics)
+            } else {
+                None
+            };
+        // Scrolling can change the placements without changing native storage.
+        // Discard hidden pixels on native mutations, including screen switches.
+        let same_storage =
+            storage_generation.is_some() && self.storage_generation == storage_generation;
+        if !same_storage {
+            self.retained.clear();
+        }
+        if unchanged {
             return Some(self.placements.clone());
         }
         let iterator = match &mut self.iterator {
@@ -37,38 +57,91 @@ impl RenderImages {
             .iter()
             .map(|placement| (placement.image.generation, placement.image.clone()))
             .collect();
-        let mut graphics = None;
         let mut placements = Vec::new();
         while let Some(placement) = iterator.next() {
-            if let Some(placement) = image_placement(terminal, placement, &mut cache, &mut graphics)
-            {
+            if let Some(placement) = image_placement(
+                terminal,
+                placement,
+                &mut cache,
+                &self.retained,
+                &mut graphics,
+            ) {
                 placements.push(placement);
             }
         }
         placements.sort_by_key(|placement| (placement.layer, placement.z, placement.image.id));
+        if same_storage {
+            for placement in &placements {
+                let generation = &placement.image.generation;
+                cache.remove(generation);
+                self.retained.remove(generation);
+            }
+            // Only keep pixels from the most recent capture that lost visibility.
+            if !cache.is_empty() {
+                self.retain_departed(cache);
+            }
+        }
+        self.storage_generation = if !placements.is_empty() && storage_generation.is_none() {
+            graphics_generation(terminal, &mut graphics)
+        } else {
+            storage_generation
+        };
         self.placement_generation = Some(generation);
         self.placements = placements;
         Some(self.placements.clone())
     }
+
+    fn retain_departed(&mut self, mut departed: HashMap<u64, Image>) {
+        self.retained.clear();
+        let mut remaining = MAX_RETAINED_IMAGE_BYTES;
+        for placement in &self.placements {
+            if self.retained.len() == MAX_RETAINED_IMAGES {
+                break;
+            }
+            if let Some(image) = departed.remove(&placement.image.generation)
+                && image.rgba.len() <= remaining
+            {
+                remaining -= image.rgba.len();
+                self.retained.insert(image.generation, image);
+            }
+        }
+    }
+}
+
+fn graphics_generation<'t>(
+    terminal: &'t Terminal,
+    graphics: &mut Option<Option<Graphics<'t>>>,
+) -> Option<u64> {
+    graphics
+        .get_or_insert_with(|| terminal.inner.kitty_graphics().ok())
+        .as_ref()?
+        .generation()
+        .ok()
 }
 
 fn image_placement<'t>(
     terminal: &'t Terminal,
     placement: &ImageIteration<'_, '_>,
     cache: &mut HashMap<u64, Image>,
+    retained: &HashMap<u64, Image>,
     graphics: &mut Option<Option<Graphics<'t>>>,
 ) -> Option<ImagePlacement> {
     if !matches!(placement.protocol(), Ok(ImageProtocol::Kitty)) {
         return None;
     }
     let generation = placement.image_generation().ok()?;
-    let image = if let Some(image) = cache.get(&generation) {
-        image.clone()
-    } else {
-        let graphics = graphics.get_or_insert_with(|| terminal.inner.kitty_graphics().ok());
-        let image = pixels(graphics.as_ref()?, placement.image_id().ok()?, generation)?;
-        cache.insert(generation, image.clone());
-        image
+    let entry = cache.entry(generation);
+    let image = match &entry {
+        Entry::Occupied(image) => image.get().clone(),
+        Entry::Vacant(_) => {
+            let id = placement.image_id().ok()?;
+            if let Some(image) = retained.get(&generation).filter(|image| image.id == id) {
+                image.clone()
+            } else {
+                let graphics = graphics.get_or_insert_with(|| terminal.inner.kitty_graphics().ok());
+                pixels(graphics.as_ref()?, id, generation)?
+            }
+        }
     };
     let layer = match placement.layer().ok()? {
         NativeLayer::BelowBackground => ImageLayer::BelowBackground,
@@ -91,7 +164,7 @@ fn image_placement<'t>(
     {
         return None;
     }
-    Some(ImagePlacement {
+    let placement = ImagePlacement {
         image,
         layer,
         z: placement.z().ok()?,
@@ -103,7 +176,11 @@ fn image_placement<'t>(
         ],
         size,
         source: [x, y, width, height],
-    })
+    };
+    if let Entry::Vacant(entry) = entry {
+        entry.insert(placement.image.clone());
+    }
+    Some(placement)
 }
 
 fn pixels(graphics: &Graphics<'_>, id: u32, generation: u64) -> Option<Image> {
@@ -159,5 +236,58 @@ impl Terminal {
             .tick_animation(now_ms)
             .ok()??;
         epoch.checked_add(Duration::from_millis(next_ms))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_images_respect_pixel_and_count_budgets() {
+        let placement = |generation, rgba: Arc<[u8]>, width, height| ImagePlacement {
+            image: Image {
+                id: generation as u32,
+                generation,
+                width,
+                height,
+                rgba,
+            },
+            layer: ImageLayer::AboveText,
+            z: 0,
+            col: 0,
+            row: 0,
+            offset: [0; 2],
+            size: [width, height],
+            source: [0, 0, width, height],
+        };
+        let mut images = RenderImages::default();
+        let max_size = placement(1, vec![0; MAX_RETAINED_IMAGE_BYTES].into(), 4096, 1024);
+        images.placements = vec![
+            max_size.clone(),
+            max_size,
+            placement(2, Arc::from([1; 4]), 1, 1),
+        ];
+        let departed = |images: &RenderImages| {
+            images
+                .placements
+                .iter()
+                .map(|placement| (placement.image.generation, placement.image.clone()))
+                .collect()
+        };
+        images.retain_departed(departed(&images));
+        assert_eq!(images.retained.len(), 1);
+        assert_eq!(images.retained[&1].rgba.len(), MAX_RETAINED_IMAGE_BYTES);
+
+        images.placements = (1..=MAX_RETAINED_IMAGES as u64 + 1)
+            .map(|generation| placement(generation, Arc::from([1; 4]), 1, 1))
+            .collect();
+        images.retain_departed(departed(&images));
+        assert_eq!(images.retained.len(), MAX_RETAINED_IMAGES);
+        assert!(
+            !images
+                .retained
+                .contains_key(&(MAX_RETAINED_IMAGES as u64 + 1))
+        );
     }
 }

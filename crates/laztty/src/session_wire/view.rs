@@ -27,18 +27,20 @@ pub fn write_view<T: Serialize>(writer: &mut impl Write, message: &T) -> Result<
     let chunks = ChunkWriter {
         writer,
         budget: VIEW_LIMIT,
-        started: false,
+        packet: None,
     };
     let mut body = BufWriter::with_capacity(CHUNK_BYTES, chunks);
-    serde_json::to_writer(&mut body, message)?;
-    if !body.get_ref().started {
-        let (chunks, bytes) = body.into_parts();
-        return write_body(chunks.writer, &bytes?);
+    let serialized = serde_json::to_writer(&mut body, message);
+    // A failed transport write may already have emitted a packet prefix.
+    // Take the buffer without retrying it on drop.
+    let (mut chunks, bytes) = body.into_parts();
+    serialized?;
+    let bytes = bytes?;
+    if chunks.packet.is_none() {
+        return write_body(chunks.writer, &bytes);
     }
-    let chunks = body.into_inner().map_err(|error| error.into_error())?;
-    chunks.writer.write_all(&0u32.to_le_bytes())?;
-    chunks.writer.flush()?;
-    Ok(())
+    chunks.write_all(&bytes)?;
+    chunks.finish()
 }
 
 pub fn write_legacy_view<T: Serialize>(
@@ -83,7 +85,35 @@ fn omit_excess_images(reply: &mut Reply, mut budget: usize) -> bool {
 struct ChunkWriter<'a, W> {
     writer: &'a mut W,
     budget: usize,
-    started: bool,
+    packet: Option<Vec<u8>>,
+}
+
+impl<W: Write> ChunkWriter<'_, W> {
+    fn finish(mut self) -> Result<()> {
+        let packet = self.packet.as_mut().expect("a chunked view has started");
+        append_packet(self.writer, packet, &0u32.to_le_bytes())?;
+        self.flush()?;
+        Ok(())
+    }
+}
+
+// Group framing bytes and payload across chunk boundaries while keeping each
+// transport write within the named pipe's 64 KiB submission limit.
+fn append_packet(
+    writer: &mut impl Write,
+    packet: &mut Vec<u8>,
+    mut bytes: &[u8],
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let (part, tail) = bytes.split_at(bytes.len().min(CHUNK_BYTES - packet.len()));
+        packet.extend_from_slice(part);
+        if packet.len() == CHUNK_BYTES {
+            writer.write_all(packet)?;
+            packet.clear();
+        }
+        bytes = tail;
+    }
+    Ok(())
 }
 
 impl<W: Write> Write for ChunkWriter<'_, W> {
@@ -98,20 +128,28 @@ impl<W: Write> Write for ChunkWriter<'_, W> {
                 "session view exceeds size limit",
             ));
         }
-        if !self.started {
-            self.writer.write_all(&0u32.to_le_bytes())?;
-            self.started = true;
-        }
-        self.writer.write_all(&(len as u32).to_le_bytes())?;
-        self.writer.write_all(&bytes[..len])?;
+        let packet = self.packet.get_or_insert_with(|| {
+            let mut packet = Vec::with_capacity(CHUNK_BYTES);
+            packet.extend_from_slice(&0u32.to_le_bytes());
+            packet
+        });
+        append_packet(self.writer, packet, &(len as u32).to_le_bytes())?;
+        append_packet(self.writer, packet, &bytes[..len])?;
         self.budget -= len;
         Ok(len)
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        if let Some(packet) = &mut self.packet {
+            self.writer.write_all(packet)?;
+            packet.clear();
+        }
         self.writer.flush()
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 struct ChunkReader<'a, R> {
     reader: &'a mut R,

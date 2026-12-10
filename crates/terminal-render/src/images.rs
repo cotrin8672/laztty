@@ -182,7 +182,10 @@ impl ImageRenderer {
         if self.cache_changed || self.draws != draws || self.viewport != viewport {
             self.viewport = viewport;
             std::mem::swap(&mut self.draws, &mut draws);
-            self.prepare_scene(device, queue);
+            // A viewport change alone has no GPU work when both scenes are empty.
+            if self.cache_changed || !self.draws.is_empty() || !draws.is_empty() {
+                self.prepare_scene(device, queue);
+            }
             self.cache_changed = false;
         }
         self.next_draws = draws;

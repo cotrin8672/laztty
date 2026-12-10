@@ -134,8 +134,26 @@ impl CsiCapture {
         }
     }
 
-    pub(crate) fn advance(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
+    pub(crate) fn advance(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            if self.is_idle() {
+                // Only ESC can start this capture. Most CSI sequences can
+                // return to idle immediately when their first byte is known.
+                let Some(escape) = bytes.iter().position(|&byte| byte == 0x1b) else {
+                    return;
+                };
+                bytes = &bytes[escape..];
+                if let [0x1b, b'[', first, rest @ ..] = bytes
+                    && *first != b'>'
+                    && *first != 0x1b
+                    && !is_ignored_in_csi(*first)
+                {
+                    bytes = rest;
+                    continue;
+                }
+            }
+            let (&byte, rest) = bytes.split_first().unwrap();
+            bytes = rest;
             if byte == 0x1b {
                 self.state = CaptureState::Esc;
                 self.params.clear();
@@ -639,5 +657,37 @@ fn parse_coord_group(
             })
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    #[test]
+    fn captures_the_same_csi_across_byte_boundaries() {
+        type CaptureCase = (&'static [u8], bool, Option<&'static [u8]>);
+        let cases: &[CaptureCase] = &[
+            (b"plain\x1b[31mcolored\x1b[0m", true, None),
+            (b"\x1b[31mcolored\x1b[>6;2:3 q", false, Some(b"6;2:3")),
+            (b"\x1b[\x00>\x7f6;\x072:3 q", false, Some(b"6;2:3")),
+            (b"\x1b[\x1b[>6;2:3 q", false, Some(b"6;2:3")),
+            (b"\x1b[>\x1a6 q", true, None),
+            (b"\x1b[0mplain\x1b[", false, None),
+            (b"\x1b[>6;2:3 qplain", true, None),
+        ];
+        for &(bytes, idle, params) in cases {
+            for split in 0..=bytes.len() {
+                let mut capture = CsiCapture::default();
+                capture.advance(&bytes[..split]);
+                capture.advance(&bytes[split..]);
+                assert_eq!(capture.is_idle(), idle, "{bytes:?} at {split}");
+                assert_eq!(
+                    capture.take_ready().as_deref(),
+                    params,
+                    "{bytes:?} at {split}"
+                );
+            }
+        }
     }
 }

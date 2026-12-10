@@ -349,6 +349,22 @@ fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
             .any(|line| line == "WHEEL-READY>")
             .then_some(ids)
     });
+    // A forced refresh still returns every field but shares the cells of the
+    // previously captured view. The wheel steps below then change those cells.
+    let mut refresh = || {
+        let Reply::Snapshot(snapshot) = harness
+            .server
+            .request(&mut view, Request::Poll { after: None }, std::process::id())
+            .unwrap()
+        else {
+            panic!("expected a full view");
+        };
+        snapshot.panes.into_iter().find(|p| p.id == pane).unwrap()
+    };
+    let first = refresh();
+    let second = refresh();
+    assert!(first.frame.shares_encoded_cells(&second.frame));
+
     let mut step = |after, layout, serial, rows, moved| {
         let input = Request::Scroll {
             after,

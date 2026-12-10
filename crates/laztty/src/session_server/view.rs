@@ -1,8 +1,13 @@
 use super::{input::InputState, launch::Geometry};
+use crate::session_frame::EncodedCells;
 use crate::session_wire::{PaneEvent, SESSION_CHANGED_MESSAGE, ScrollAck, ShellEventFilter};
 use anyhow::{Result, ensure};
 use laztty_session::{Multiplexer, PaneId, TabId};
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW};
 
 #[derive(Clone, Copy)]
@@ -20,8 +25,11 @@ impl Location {
     }
 }
 
+pub(super) type EncodedPaneCells = Arc<Mutex<BTreeMap<PaneId, EncodedCells>>>;
+
 pub(super) struct View {
     pub location: Location,
+    pub encoded_cells: EncodedPaneCells,
     pub preferred: Geometry,
     pub input: InputState,
     pub image_deadline: Option<Instant>,
@@ -37,6 +45,7 @@ impl View {
     pub fn new(location: Location, preferred: Geometry) -> Self {
         Self {
             location,
+            encoded_cells: EncodedPaneCells::default(),
             preferred,
             input: InputState::default(),
             image_deadline: None,

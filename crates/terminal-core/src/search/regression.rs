@@ -38,6 +38,38 @@ fn assert_matches(
 }
 
 #[test]
+fn snapshot_search_preserves_ascii_padding_and_wrapped_lines() {
+    let mut screen = Screen::new(Size::new(12, 2).unwrap()).unwrap();
+    screen.write_output(
+        concat!(
+            "  alpha  \r\n",
+            "A\x1b[5GB\r\n",
+            "123456789012alpha\r\n",
+            "e\u{301} é\r\n",
+            "tail",
+        )
+        .as_bytes(),
+    );
+    let history = screen.ghostty.search_capture().unwrap();
+    assert!(matches!(history, super::SearchCapture::Snapshot(_)));
+
+    for (pattern, text) in [
+        ("^ {2}alpha {2}$", Some("  alpha  ")),
+        ("^A {3}B$", Some("A   B")),
+        ("12alpha$", Some("12alpha")),
+        ("\u{301}", Some("e\u{301}")),
+        ("é$", Some("é")),
+        ("^|$", None),
+    ] {
+        let mut hits = Vec::new();
+        super::find_matches(&history, &super::Regex::new(pattern).unwrap(), &mut hits);
+        assert_eq!(hits.len(), usize::from(text.is_some()), "{pattern}");
+        let copied = hits.first().map(|hit| history.text_for_hit(*hit));
+        assert_eq!(copied.as_deref(), text, "{pattern}");
+    }
+}
+
+#[test]
 fn selection_and_regex_matches_keep_grapheme_cell_ranges() {
     let terminal = terminal(8, 8);
     write(

@@ -97,10 +97,12 @@ fn append_row(
 
 fn display_cell(cell: &RenderCell<'_>, colors: &RenderColors, text_buffer: &mut String) -> Cell {
     let width = cell.raw().map_or(CellWidth::Narrow, |raw| raw.width());
-    let style = cell.style().unwrap_or_default();
+    let (style, mut fg) = match cell.style() {
+        Some(style) => (style, style.foreground_color(colors)),
+        None => (Default::default(), cell.foreground(colors.foreground())),
+    };
     let inverse = style.inverse();
     let visible = !style.invisible();
-    let mut fg = cell.foreground(colors.foreground());
     let bg = cell.background();
     let bg_set = bg.is_some();
     let mut bg = bg.unwrap_or_else(|| colors.background());
