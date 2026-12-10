@@ -26,21 +26,20 @@ use windows_sys::Win32::{
 };
 use winit::window::Window;
 
-const REVEAL_DIP: u32 = 26;
+/// Title bar height, matching the native Windows 11 caption.
+const REVEAL_DIP: u32 = 32;
 const HOTZONE_DIP: u32 = 16;
 /// Extra height that keeps an open title bar open while the pointer settles.
 const HYSTERESIS_DIP: u32 = 8;
 const DISMISS_DELAY: Duration = Duration::from_millis(200);
 const REVEAL_DURATION: Duration = Duration::from_millis(120);
 const SETTLE_LIMIT: Duration = Duration::from_millis(250);
-/// Width of each window button; the height is the title bar band.
-const BUTTON_WIDTH_DIP: u32 = 40;
-/// Icon square, hover inset, and hover radius of the window buttons.
+/// Windows 11 caption button metrics: 46 DIP wide slots flush with the
+/// window's top-right corner, as tall as the band, with 10 DIP glyphs.
+const BUTTON_WIDTH_DIP: u32 = 46;
 const BUTTON_ICON_DIP: f32 = 10.;
-const BUTTON_HOVER_INSET_DIP: f32 = 3.;
-const BUTTON_HOVER_RADIUS_DIP: f32 = 6.;
-const BUTTON_ICON_ALPHA: f32 = 0.72;
-const BUTTON_HOVER_ALPHA: f32 = 0.10;
+/// The caption hover fill (`SubtleFillColorSecondary`) over the backdrop.
+const BUTTON_HOVER_ALPHA: f32 = 0.08;
 const BUTTONS: [WindowButton; 3] = [
     WindowButton::Minimize,
     WindowButton::Maximize,
@@ -239,13 +238,7 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(
-        renderer: &Renderer,
-        client: (u32, u32),
-        dpi: u32,
-        offset: u32,
-        maximized: bool,
-    ) -> Self {
+    fn new(renderer: &Renderer, client: (u32, u32), dpi: u32, offset: u32) -> Self {
         let cell = renderer.cell_size();
         let inset = renderer.card_inset();
         let band = dips(REVEAL_DIP, dpi).max(cell.1);
@@ -279,13 +272,9 @@ impl Layout {
             title_cols: title_cols.min(u32::from(u16::MAX)) as u16,
             dpi,
         });
-        // Maximized, Close meets the screen corner; otherwise it aligns with the cards.
+        // Like the native caption, Close meets the window's top-right corner;
+        // DWM rounds that corner of its hover fill on a restored window.
         let button_width = dips(BUTTON_WIDTH_DIP, dpi);
-        let right = if maximized {
-            0
-        } else {
-            inset.saturating_sub(dips(6, dpi))
-        };
         Self {
             client,
             cell,
@@ -297,7 +286,7 @@ impl Layout {
             bar_x,
             sidebar,
             bottom,
-            buttons_x: client.0 as i32 - (right + buttons_width(button_width)) as i32,
+            buttons_x: client.0 as i32 - buttons_width(button_width) as i32,
             button_width,
         }
     }
@@ -405,7 +394,7 @@ impl WindowChrome {
         let band = dips(REVEAL_DIP, frame.dpi).max(renderer.cell_size().1);
         let offset = (self.reveal.progress(now) * band as f32).round() as u32;
         renderer.set_chrome_overlay(offset);
-        let layout = Layout::new(renderer, client, frame.dpi, offset, frame.maximized);
+        let layout = Layout::new(renderer, client, frame.dpi, offset);
         self.place_sidebar(
             renderer,
             &layout,
@@ -551,6 +540,14 @@ impl WindowChrome {
         self.layout
             .as_ref()
             .is_some_and(|layout| layout.in_bar(point) && layout.button_at(point).is_none())
+    }
+
+    /// Whether `point` is on the fully revealed Maximize button. The window
+    /// reports it as `HTMAXBUTTON` so Windows 11 shows its snap layouts.
+    pub(crate) fn maximize_contains(&self, point: POINT) -> bool {
+        self.layout
+            .as_ref()
+            .is_some_and(|layout| layout.button_at(point) == Some(WindowButton::Maximize))
     }
 
     /// Whether `point` lies under the foreground top title-bar overlay band.
@@ -899,9 +896,10 @@ fn title_bar_shapes(width: u32, height: u32) -> Vec<ChromeShape> {
     }]
 }
 
-/// Thin outline icons in the theme foreground over a rounded hover plate, one
-/// `width` x `band` slot per button, relative to the layer origin. Close turns
-/// red under the pointer, as on the native caption.
+/// The Windows 11 caption buttons: Segoe Fluent `ChromeMinimize`,
+/// `ChromeMaximize`, `ChromeRestore`, and `ChromeClose` glyphs drawn as 1 DIP
+/// strokes in the theme foreground, one `width` x `band` slot per button,
+/// relative to the layer origin. Hover fills the whole slot, red for Close.
 fn button_shapes(key: ButtonsKey) -> Vec<ChromeShape> {
     let scale = key.dpi as f32 / 96.;
     let (w, h) = (key.width as f32, key.band as f32);
@@ -910,28 +908,26 @@ fn button_shapes(key: ButtonsKey) -> Vec<ChromeShape> {
     let stroke = scale.max(1.);
     // Centre odd-width strokes on a pixel so they stay crisp.
     let snap = |v: f32| v.floor() + 0.5 * (stroke.round() as u32 % 2) as f32;
-    let inset = (BUTTON_HOVER_INSET_DIP * scale).round();
     let mut shapes = Vec::with_capacity(BUTTONS.len() * 3);
     for (index, button) in BUTTONS.into_iter().enumerate() {
         let x = index as f32 * w;
         let mut icon = key.foreground;
-        let mut alpha = BUTTON_ICON_ALPHA;
         if key.hover == Some(button) {
-            let (color, plate) = if button == WindowButton::Close {
+            let (color, alpha) = if button == WindowButton::Close {
                 icon = CLOSE_HOVER_ICON;
                 (CLOSE_HOVER, 1.)
             } else {
                 (key.foreground, BUTTON_HOVER_ALPHA)
             };
             shapes.push(ChromeShape::Box {
-                rect: [x + inset, inset, w - 2. * inset, h - 2. * inset],
-                radius: BUTTON_HOVER_RADIUS_DIP * scale,
+                rect: [x, 0., w, h],
+                radius: 0.,
                 stroke: 0.,
                 color,
-                alpha: plate,
+                alpha,
             });
-            alpha = 1.;
         }
+        let alpha = 1.;
         let line = |from: [f32; 2], to: [f32; 2]| ChromeShape::Line {
             from,
             to,
@@ -941,7 +937,7 @@ fn button_shapes(key: ButtonsKey) -> Vec<ChromeShape> {
         };
         let outline = |left: f32, top: f32, side: f32| ChromeShape::Box {
             rect: [left, top, side, side],
-            radius: 1.5 * scale,
+            radius: scale,
             stroke,
             color: icon,
             alpha,

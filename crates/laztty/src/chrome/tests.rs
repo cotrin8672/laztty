@@ -562,13 +562,13 @@ fn tabs_sharing_a_directory_get_distinct_titles() {
 }
 
 #[test]
-fn buttons_are_neutral_icons_with_a_red_close_hover_and_a_restore_glyph() {
+fn buttons_follow_the_windows_11_caption() {
     let key = ButtonsKey {
         hover: None,
         maximized: false,
         foreground: FOREGROUND,
-        width: 40,
-        band: 26,
+        width: 46,
+        band: 32,
         dpi: 96,
     };
     let paint = |shapes: &[ChromeShape]| -> Vec<(Rgb, f32)> {
@@ -582,21 +582,17 @@ fn buttons_are_neutral_icons_with_a_red_close_hover_and_a_restore_glyph() {
             })
             .collect()
     };
-    // Idle: no plates, one stroke each for minimize and maximize and two for
-    // close, all in the theme foreground rather than an accent colour.
+    // Idle: no fills, one stroke each for minimize and maximize and two for
+    // close, all in the opaque theme foreground rather than an accent colour.
     let idle = button_shapes(key);
     assert_eq!(idle.len(), 4);
-    assert!(
-        paint(&idle)
-            .iter()
-            .all(|&paint| paint == (FOREGROUND, BUTTON_ICON_ALPHA))
-    );
+    assert!(paint(&idle).iter().all(|&paint| paint == (FOREGROUND, 1.)));
     let ChromeShape::Box { rect, .. } = idle[1] else {
         panic!("maximize is an outlined box");
     };
     assert_eq!(
         rect,
-        [55., 8., 10., 10.],
+        [64., 11., 10., 10.],
         "centred in its slot and the band"
     );
 
@@ -608,17 +604,17 @@ fn buttons_are_neutral_icons_with_a_red_close_hover_and_a_restore_glyph() {
         rect, color, alpha, ..
     } = close[2]
     else {
-        panic!("close hover draws a plate under its icon");
+        panic!("close hover fills its slot under the icon");
     };
     assert_eq!((color, alpha), (CLOSE_HOVER, 1.));
-    assert_eq!(rect, [83., 3., 34., 20.]);
+    assert_eq!(rect, [92., 0., 46., 32.], "the whole slot, square");
     assert!(
         paint(&close[3..])
             .iter()
             .all(|&paint| paint == (CLOSE_HOVER_ICON, 1.))
     );
 
-    // Minimize, the neutral hover plate, the restore window and the corner of
+    // Minimize, the neutral hover fill, the restore window and the corner of
     // the one behind it, then close.
     let restore = button_shapes(ButtonsKey {
         hover: Some(WindowButton::Maximize),
