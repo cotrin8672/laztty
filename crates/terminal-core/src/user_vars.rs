@@ -9,6 +9,8 @@ impl UserVars {
     pub const MAX_KEYS: usize = 64;
     pub const MAX_NAME: usize = 128;
     pub const MAX_VALUE: usize = 4096;
+    /// Set by an editor while it runs in the pane.
+    pub const EDITOR_MARKER: &str = "IS_NVIM";
 
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -41,6 +43,12 @@ impl UserVars {
         Arc::make_mut(vars)
             .0
             .insert(name.to_owned(), value.to_owned());
+    }
+
+    pub(crate) fn remove(vars: &mut Arc<Self>, name: &str) {
+        if vars.0.contains_key(name) {
+            Arc::make_mut(vars).0.remove(name);
+        }
     }
 
     pub fn valid_name(name: &str) -> bool {

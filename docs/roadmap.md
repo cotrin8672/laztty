@@ -23,3 +23,7 @@
 - ワークスペース復元と旧セッションを維持する更新は [セッションサーバーの計画と担当別仕様](session-server.md) に従う。GUI 切断中の実行、複数 GUI と SSH からの接続の実装状況は [名前付きセッションの実装と検証](session-server/delivery.md#名前付きセッションの実装と検証) を参照。
 - 設定 API からの Surface 操作、SSH 先からの Surface 操作、Flow 配置、他 OS の HTML バックエンド。現行の配置と SDK 互換性は [Surface プロトコル](protocol.md) を参照。
 - カスタムタブバーでは、ビルド済み HTML にウィンドウごとのタブ状態と作成・切り替え・終了を公開する構成を検討する。購読はページの寿命に合わせ、開発時の再読み込みはビルド成果物を使う。[既存アプリの調査](component-configuration-survey.md)
+
+## プラグイン構想
+
+Lua 設定と将来の Wasm 拡張、WebView 付き TUI マネージャーの検討は [プラグイン構想](plugin-ecosystem-plan.md) を参照。

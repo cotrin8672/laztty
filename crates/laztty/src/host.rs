@@ -1741,7 +1741,7 @@ impl Host {
                     self.invalidate();
                 }
             }
-            Action::DisableDefaultAssignment => (),
+            Action::DisableDefaultAssignment | Action::KeyCallback(_) => (),
         }
         Ok(())
     }

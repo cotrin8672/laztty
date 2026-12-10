@@ -8,9 +8,9 @@ local config = laztty.config_builder()
 local act = laztty.action
 
 config.keys = {
-  { key = 't', mods = 'CTRL|SHIFT', action = act.SpawnTab },
-  { key = 'F8', action = act.SplitPane { direction = 'Right' } },
-  { key = 'F9', action = act.ReloadConfiguration },
+  { key = 't', mods = 'CTRL|SHIFT', action = act.spawn_tab() },
+  { key = 'F8', action = act.split_pane { direction = 'right' } },
+  { key = 'F9', action = act.reload_configuration() },
 }
 
 return config
@@ -34,8 +34,8 @@ return config
 ## 書き方・優先順位・修飾キーの制約
 
 - `map.set(lhs, action)` は通常の割り当て、第 3 引数の `{ table = '名前' }` は名前付きキーテーブル内の割り当てです。`map.set` は設定ファイルの読み込み中に登録した内容を、返されたテーブルの `config.keys` / `config.key_tables` の末尾へ追加するため、同じキーでは `config.keys` より `map.set` が優先します。
-- 先に登録した同じキーの割り当てを打ち消すには `act.disable_default_assignment()` / `act.DisableDefaultAssignment` を使えます（laztty 自体に既定のキー割り当てはないため、自分の設定内の先行割り当てを取り除く動作になります）。
-- 通常 GUI で WebView にフォーカスがあるときも大半のショートカットは laztty が処理しますが、`CopyTo`・`CopyOrInterrupt`・`PasteFrom` は WebView 側の標準クリップボード操作へ渡します。
+- 先に登録した同じキーの割り当てを打ち消すには `act.disable_default_assignment()` を使えます（laztty 自体に既定のキー割り当てはないため、自分の設定内の先行割り当てを取り除く動作になります）。
+- 通常 GUI で WebView にフォーカスがあるときも大半のショートカットは laztty が処理しますが、`copy_to`・`copy_or_interrupt`・`paste_from` は WebView 側の標準クリップボード操作へ、[関数を割り当てたキー](#key-functions)は WebView へ渡します。
 
 | 項目 | 指定できる値 |
 | --- | --- |
@@ -57,13 +57,43 @@ local act, map = laztty.action, laztty.keymap
 config.leader = { key = 'q', mods = 'CTRL', timeout_milliseconds = 1000 }
 config.colors = { compose_cursor = '#ffbd5e' }
 
-for key, direction in pairs({ h = 'Left', j = 'Down', k = 'Up', l = 'Right' }) do
-  map.set('<leader>' .. key, act.SplitPane { direction = direction })
-  map.set('<M-' .. key .. '>', act.ActivatePaneDirection(direction))
+for key, direction in pairs({ h = 'left', j = 'down', k = 'up', l = 'right' }) do
+  map.set('<leader>' .. key, act.split_pane { direction = direction })
+  map.set('<M-' .. key .. '>', act.activate_pane_direction(direction))
 end
-map.set('<C-S-t>', act.SpawnTab)
+map.set('<C-S-t>', act.spawn_tab())
 return config
 ```
+
+## キーに関数を割り当てる { #key-functions }
+
+`config.keys`・`config.key_tables` の `action` と `map.set` の第 2 引数には、アクションの代わりに関数も指定できます。キーを押すたびに、**フォーカス中のウィンドウで選択しているペイン**の状態を受け取って呼び出されます。引数には整数の `event.pane_id` と、ペインのユーザー変数を名前から値へ引ける表 `event.user_vars` が渡ります。関数は実行するアクションを返すか、`nil` を返してキーをそのままペインへ送ります。
+
+次の設定では、Neovim が動いているペインでは Ctrl+h / j / k / l を Neovim に渡し、それ以外のペインでは laztty のペインを移動します。Neovim 側では [smart-splits.nvim 連携](https://github.com/cotrin8672/laztty/blob/dev/integrations/neovim/README.md) が `IS_NVIM` を設定し、Neovim のウィンドウの端で laztty のペインへ移ります。
+
+```lua
+local laztty = require 'laztty'
+local config = laztty.config_builder()
+local act, map = laztty.action, laztty.keymap
+
+for key, direction in pairs({ h = 'left', j = 'down', k = 'up', l = 'right' }) do
+  map.set('<C-' .. key .. '>', function(event)
+    if event.user_vars.IS_NVIM == 'true' then
+      return nil
+    end
+    return act.activate_pane_direction(direction)
+  end)
+end
+
+return config
+```
+
+- `event.user_vars` には、ペインのプログラムが `OSC 1337;SetUserVar` で設定した値が Base64 デコード後の文字列で入ります。設定されていない名前は `nil` です。キーテーブルや `<leader>` 付きの割り当てにも関数を指定できます。
+- 関数はキー入力の処理中に同期で呼び出されます。実行時間の上限は 10 ms で、超えた場合やエラー・アクション以外の戻り値の場合は、エラーを表示してキーをペインへ送ります（通常 GUI は画面下端、名前付きセッションはタイトルバー）。
+- 関数を割り当てていないキーは Lua を呼び出しません。
+- WebView にフォーカスがあるときは関数を呼び出さず、キーを WebView へ渡します（Leader の後やキーテーブル内のキーは消費します）。キーリピートとエラー時の扱いは[アクション・イベント一覧](actions.md#key-functions)を参照してください。
+- smart-splits.nvim 連携は Neovim の中断・終了時に `IS_NVIM` を空文字列にします。Lua では空文字列も真として扱われるため、`if event.user_vars.IS_NVIM then` ではなく `== 'true'` で判定してください。
+- シェルが OSC 133 のプロンプト開始を送ると、そのペインの `IS_NVIM` を消します。Neovim が終了処理を経ずに終わっても、シェルに戻れば通常のペイン移動に戻ります。
 
 ## ペインのユーザー変数でアクションを実行する { #user-var-actions }
 
@@ -99,13 +129,13 @@ return config
 local laztty = require 'laztty'
 local config = laztty.config_builder()
 local act, map = laztty.action, laztty.keymap
-map.set('<C-S-1>', act.SpawnSshInNewTab { host = 'devbox' })
-map.set('<C-S-2>', act.SpawnSshInNewWindow { host = 'devbox' })
-map.set('<F8>', act.SplitPane { direction = 'Right' })
+map.set('<C-S-1>', act.spawn_ssh_in_new_tab { host = 'devbox' })
+map.set('<C-S-2>', act.spawn_ssh_in_new_window { host = 'devbox' })
+map.set('<F8>', act.split_pane { direction = 'right' })
 return config
 ```
 
-`host` には `~/.ssh/config` の `Host` 名を指定します。半角英数字とピリオド、アンダースコア、ハイフンが使えます。先頭はハイフン以外にします。開いたタブにはホスト名が表示され、F8 を押すと同じ接続先への新しい SSH シェルが開きます。`SpawnSshInNewTab` は名前付きセッションでも使えます（`SpawnSshInNewWindow` は通常 GUI のみ）。
+`host` には `~/.ssh/config` の `Host` 名を指定します。半角英数字とピリオド、アンダースコア、ハイフンが使えます。先頭はハイフン以外にします。開いたタブにはホスト名が表示され、F8 を押すと同じ接続先への新しい SSH シェルが開きます。`spawn_ssh_in_new_tab` は名前付きセッションでも使えます（`spawn_ssh_in_new_window` は通常 GUI のみ）。
 
 ## コマンドの終了通知 { #command-finished }
 

@@ -35,7 +35,7 @@ enum OscEffect {
     ClipboardRead,
     KittyDrop(DropRequest),
     Native,
-    ExpireProgramStatus,
+    PromptStart,
 }
 
 #[derive(Clone, Copy)]
@@ -191,7 +191,7 @@ impl Perform for Receiver<'_> {
             [b"1337", field] if field.starts_with(b"SetUserVar=") => {
                 crate::user_vars::parse(field).map(|(name, value)| OscEffect::UserVar(name, value))
             }
-            [b"133", b"A", ..] => Some(OscEffect::ExpireProgramStatus),
+            [b"133", b"A", ..] => Some(OscEffect::PromptStart),
             [b"9", b"4", ..] | [b"0" | b"2" | b"133" | b"7501", ..] => Some(OscEffect::Native),
             _ => None,
         }
@@ -400,7 +400,11 @@ impl ControlStrings {
             OscEffect::KittyDrop(request) if terminator == 0x1b => {
                 screen.kitty_drop.respond(request, &mut screen.pty_replies);
             }
-            OscEffect::ExpireProgramStatus => screen.program_status.expire_transient(),
+            OscEffect::PromptStart => {
+                screen.program_status.expire_transient();
+                // A crashed editor cannot clear its marker, so the next prompt does.
+                crate::UserVars::remove(&mut screen.user_vars, crate::UserVars::EDITOR_MARKER);
+            }
             _ => {}
         }
     }
@@ -559,6 +563,22 @@ mod tests {
                 value: value.into(),
             })
         );
+    }
+
+    #[test]
+    fn prompt_start_clears_only_the_editor_marker() {
+        let mut screen = Screen::new(crate::Size::new(20, 3).unwrap()).unwrap();
+        let mut controls = ControlStrings::default();
+        // dHJ1ZQ== is "true".
+        controls.advance(&mut screen, b"\x1b]1337;SetUserVar=IS_NVIM=dHJ1ZQ==\x07");
+        controls.advance(&mut screen, b"\x1b]1337;SetUserVar=other=dHJ1ZQ==\x07");
+        controls.advance(&mut screen, b"\x1b]133;A\x07");
+        let names: Vec<_> = screen
+            .user_vars
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(names, ["other"]);
     }
 
     #[test]
