@@ -1,6 +1,6 @@
 //! Retained Rune cell rows, drawn into the host's existing composition passes.
 use crate::{GridPlacement, PaneFocus, rune_font::RuneFont};
-use laztty_core::{Cell, CommandResultMark, Cursor, ExtraCursor, Rgb, SizedText};
+use laztty_core::{Cell, Cursor, ExtraCursor, Rgb, SizedText};
 use rune::render::{Instance, KIND_GLYPH, Renderer};
 use rune::{Cx, El, Env, Runtime, grid};
 use std::{ops::Range, rc::Rc};
@@ -35,7 +35,6 @@ pub(crate) struct GridCursors<'a> {
     pub inactive: &'a [(Cursor, Rgb)],
     pub caret: Option<(u16, u16)>,
     pub selection: &'a [std::ops::RangeInclusive<usize>],
-    pub command_results: &'a [CommandResultMark],
     pub sized_text: &'a [SizedText],
     pub pane: Option<GridPane<'a>>,
 }

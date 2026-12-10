@@ -116,11 +116,17 @@
 ---@field ToggleFullScreen laztty.UnitAction
 ---@field toggle_backdrop fun(): laztty.Action
 ---@field ToggleBackdrop laztty.UnitAction
+---@field set_cursor_color fun(color?: string): laztty.Action
+---@field SetCursorColor fun(color?: string): laztty.Action
 
 ---@class (exact) laztty.UserVarEvent
 ---@field pane_id integer # 送信元ペインの ID
 ---@field name string
 ---@field value string # Base64 デコード後の UTF-8
+
+---@class (exact) laztty.CommandFinishedEvent
+---@field pane_id integer # 送信元ペインの ID
+---@field exit_code integer
 
 ---@class laztty.Module
 ---@field action laztty.Actions
@@ -137,5 +143,8 @@ function laztty.font(family) end
 ---@param name string
 ---@param handler laztty.Action|fun(event: laztty.UserVarEvent): laztty.Action?
 function laztty.on_user_var_set(name, handler) end
+
+---@param handler fun(event: laztty.CommandFinishedEvent): laztty.Action?
+function laztty.on_command_finished(handler) end
 
 return laztty

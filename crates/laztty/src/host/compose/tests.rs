@@ -39,7 +39,6 @@ pub(crate) fn frame(cols: u16, rows: u16, text: &str) -> Frame {
         title: text.into(),
         user_vars: Default::default(),
         progress: None,
-        command_results: Vec::new(),
         directory: None,
         scroll_offset: 0,
         scroll_fraction: 0.,
@@ -132,22 +131,10 @@ fn split_waits_for_first_presentation_and_retries_missed_final_frame() {
 }
 
 #[test]
-fn panes_share_one_grid_with_local_cursor_selection_and_result_offsets() {
-    let mut left = frame(3, 2, "L");
+fn panes_share_one_grid_with_local_cursor_and_selection_offsets() {
+    let left = frame(3, 2, "L");
     let mut right = frame(4, 2, "R");
     right.selection.push(0..=2);
-    let success = CommandResultMark {
-        col: 0,
-        row: 0,
-        exit_code: 0,
-    };
-    let failure = CommandResultMark {
-        col: 0,
-        row: 1,
-        exit_code: 7,
-    };
-    left.command_results.push(success);
-    right.command_results.push(failure);
     let composed = compose_frames(
         (8, 2),
         2,
@@ -168,10 +155,6 @@ fn panes_share_one_grid_with_local_cursor_selection_and_result_offsets() {
     assert_eq!(grid.input_position, Some((5, 0)));
     assert_eq!(grid.selection.len(), 1);
     assert_eq!(grid.selection[0], 4..=6);
-    assert_eq!(
-        grid.command_results,
-        [CommandResultMark { col: 4, ..failure }, success]
-    );
     assert_eq!(inactive.len(), 1);
     assert_eq!((inactive[0].0.col, inactive[0].0.row), (1, 0));
 }
@@ -313,18 +296,6 @@ fn split_clips_composed_history_layers_and_hides_the_new_caret_until_visible() {
         selection: std::iter::once(0..=0).collect(),
     });
     retained.selection.push(1..=1);
-    retained.command_results = vec![
-        CommandResultMark {
-            col: 0,
-            row: -1,
-            exit_code: 0,
-        },
-        CommandResultMark {
-            col: 0,
-            row: 0,
-            exit_code: 5,
-        },
-    ];
     retained.scroll_fraction = 5. / 16.;
     retained.webviews.push(WebviewPlacement {
         id: "history-view".into(),
@@ -403,15 +374,6 @@ fn split_clips_composed_history_layers_and_hides_the_new_caret_until_visible() {
     assert_eq!(old.frame.cells[10].text, "S");
     assert_eq!(old.frame.selection, [0..=0, 11..=11]);
     assert_eq!(
-        old.frame
-            .command_results
-            .iter()
-            .map(|mark| (mark.col, mark.row, mark.exit_code))
-            .collect::<Vec<_>>(),
-        [(0, 0, 0), (0, 1, 5)]
-    );
-    assert!(midway.frame.command_results.is_empty());
-    assert_eq!(
         old.frame.cursor.map(|cursor| (cursor.col, cursor.row)),
         Some((1, 1))
     );
@@ -440,6 +402,7 @@ fn copy_cursor_can_animate_in_history_and_pins_only_during_the_edge_scroll() {
         composing: false,
         blink_rate: 0,
         compose_color: None,
+        cursor_color: None,
         animate: true,
         copy_mode: true,
         pin_copy_cursor: false,
@@ -615,6 +578,7 @@ fn extra_cursors_offset_in_split_panes_and_animate_when_main_cursor_is_hidden() 
         composing: false,
         blink_rate: 0,
         compose_color: None,
+        cursor_color: None,
         animate: true,
         copy_mode: false,
         pin_copy_cursor: false,

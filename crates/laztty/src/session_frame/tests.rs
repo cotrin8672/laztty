@@ -93,7 +93,6 @@ fn frame() -> Frame {
         title: "Title 日".into(),
         user_vars: Default::default(),
         progress: None,
-        command_results: Vec::new(),
         directory: Some(Arc::from("C:\\Users\\shell")),
         scroll_offset: 217,
         scroll_fraction: 0.25,
@@ -169,18 +168,6 @@ fn transfers_the_full_presented_frame_with_shared_pixels() {
         state: ProgressState::Paused,
         percent: Some(37),
     });
-    original.command_results = vec![
-        CommandResultMark {
-            col: 0,
-            row: -1,
-            exit_code: 0,
-        },
-        CommandResultMark {
-            col: 0,
-            row: 1,
-            exit_code: 7,
-        },
-    ];
     let frame = encode(&original);
     assert_eq!(frame.cell_count(), 9);
     assert_eq!(
@@ -193,10 +180,6 @@ fn transfers_the_full_presented_frame_with_shared_pixels() {
     assert_eq!(value["images"]["assets"].as_array().unwrap().len(), 1);
     assert_eq!(value["images"]["assets"][0]["rgba"], "AP8B/gL9A/w");
     assert_eq!(value["progress"], json!({"state": "Paused", "percent": 37}));
-    assert_eq!(
-        value["command_results"],
-        json!([{"col": 0, "row": -1, "exit_code": 0}, {"col": 0, "row": 1, "exit_code": 7}])
-    );
 
     let mut decoded = serde_json::from_slice::<WireFrame>(&wire)
         .unwrap()
@@ -224,18 +207,10 @@ fn blank_grid_uses_a_single_cell_and_run() {
     let wire: Value = serde_json::from_slice(&encoded).unwrap();
     assert_eq!(wire["cells"]["dictionary"].as_array().unwrap().len(), 1);
     assert_eq!(wire["cells"]["runs"].as_array().unwrap().len(), 1);
-    assert!(
-        wire.get("progress").is_none()
-            && wire.get("command_results").is_none()
-            && wire.get("extra_cursors").is_none()
-    );
+    assert!(wire.get("progress").is_none() && wire.get("extra_cursors").is_none());
     let decoded = decode(wire).unwrap();
     assert_eq!(decoded.cells, frame.cells);
-    assert!(
-        decoded.progress.is_none()
-            && decoded.command_results.is_empty()
-            && decoded.extra_cursors.is_empty()
-    );
+    assert!(decoded.progress.is_none() && decoded.extra_cursors.is_empty());
 }
 
 #[test]
@@ -258,38 +233,6 @@ fn rejects_invalid_extra_cursors() {
                 .contains("extra cursor")
         );
     }
-}
-
-#[test]
-fn rejects_progress_and_command_results_outside_the_presented_grid() {
-    let mut value = wire_value();
-    value["progress"] = json!({"state": "Normal", "percent": 101});
-    assert!(
-        decode(value)
-            .unwrap_err()
-            .to_string()
-            .contains("percentage")
-    );
-    for (col, row) in [(0, -2), (0, 2), (3, 0)] {
-        let mut value = wire_value();
-        value["command_results"] = json!([{"col": col, "row": row, "exit_code": 0}]);
-        assert!(
-            decode(value)
-                .unwrap_err()
-                .to_string()
-                .contains("coordinates")
-        );
-    }
-    let mut frame = frame();
-    frame.preceding = None;
-    let mut value = serde_json::to_value(encode(&frame)).unwrap();
-    value["command_results"] = json!([{"col": 0, "row": -1, "exit_code": 0}]);
-    assert!(
-        decode(value)
-            .unwrap_err()
-            .to_string()
-            .contains("coordinates")
-    );
 }
 
 #[test]
@@ -346,7 +289,7 @@ fn transfers_a_presented_image_over_64_mib_on_the_view_wire() {
             screen_revision: None,
         }],
         scroll_ack: None,
-        user_var_events: Vec::new(),
+        shell_events: Vec::new(),
     });
     let mut legacy = Vec::new();
     write_legacy_view(&mut legacy, reply, |view| view).unwrap();
@@ -431,5 +374,17 @@ fn sized_text_transfers_visible_parts_and_validates_clip_bounds() {
             .unwrap_err()
             .to_string()
             .contains("clip outside frame")
+    );
+}
+
+#[test]
+fn rejects_out_of_range_progress() {
+    let mut value = wire_value();
+    value["progress"] = json!({"state": "Normal", "percent": 101});
+    assert!(
+        decode(value)
+            .unwrap_err()
+            .to_string()
+            .contains("percentage")
     );
 }

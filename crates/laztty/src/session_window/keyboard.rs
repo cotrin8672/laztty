@@ -257,6 +257,11 @@ impl AttachedWindow {
 
     pub(super) fn perform(&mut self, action: Action, source_pane: Option<u64>) -> Result<()> {
         let command = match action {
+            Action::SetCursorColor { color } => {
+                self.cursor_color = color.as_deref().map(crate::config::parse_rgb).transpose()?;
+                self.window.request_redraw();
+                return Ok(());
+            }
             Action::SpawnTab => Command::NewTab,
             Action::SpawnSshInNewTab(entry) => Command::OpenSsh(entry.host),
             Action::SpawnCommandInNewTab(entry) => {

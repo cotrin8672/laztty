@@ -1,18 +1,10 @@
 use crate::{
-    CommandResultMark, ProgressState, Screen, Scroll, Size, TerminalProgress,
+    ProgressState, Screen, Scroll, ShellEvent, Size, TerminalProgress,
     control_strings::ControlStrings,
 };
 
 fn progress(state: ProgressState, percent: Option<u8>) -> Option<TerminalProgress> {
     Some(TerminalProgress { state, percent })
-}
-
-fn mark(row: i32, exit_code: i32) -> CommandResultMark {
-    CommandResultMark {
-        col: 0,
-        row,
-        exit_code,
-    }
 }
 
 #[test]
@@ -81,7 +73,10 @@ fn cancelled_progress_keeps_the_previous_report() {
 fn command_end_waits_for_complete_st_and_can_retry_after_cancellation() {
     let mut screen = Screen::new(Size::new(20, 3).unwrap()).unwrap();
     let mut controls = ControlStrings::default();
-    controls.advance(&mut screen, b"\x1b]133;A\x07PS> \x1b]133;B\x07exit -42");
+    controls.advance(
+        &mut screen,
+        b"\x1b]133;A\x07PS> \x1b]133;B\x07exit -42\r\n\x1b]133;C\x07",
+    );
     for bytes in [
         b"\x1b]133;D;7\x1b[0m".as_slice(),
         b"\x1b]133;D;7\x18",
@@ -90,100 +85,70 @@ fn command_end_waits_for_complete_st_and_can_retry_after_cancellation() {
         for byte in bytes {
             controls.advance(&mut screen, std::slice::from_ref(byte));
             screen.collect_native_events();
-            assert!(screen.frame().command_results.is_empty(), "input {bytes:?}");
+            assert!(screen.shell_events.is_empty(), "input {bytes:?}");
         }
     }
     controls.advance(&mut screen, b"\x1b]133;D;-42\x1b");
-    assert!(screen.frame().command_results.is_empty());
+    assert!(screen.shell_events.is_empty());
     controls.advance(&mut screen, b"\\\r\n");
-    assert_eq!(screen.frame().command_results, [mark(0, -42)]);
-
     controls.advance(&mut screen, b"\x1b]133;D;8\x07");
-    assert_eq!(screen.frame().command_results, [mark(0, -42)]);
+    assert_eq!(
+        screen.shell_events,
+        [ShellEvent::CommandFinished { exit_code: -42 }]
+    );
 }
 
 #[test]
-fn implicit_or_unreported_exit_never_creates_a_result() {
+fn only_started_commands_with_reported_exit_codes_notify() {
     let mut screen = Screen::new(Size::new(20, 6).unwrap()).unwrap();
     screen.write_output(
         concat!(
             "\x1b]133;D;0\x07",
-            "\x1b]133;A\x07> \x1b]133;D\x07\r\n",
-            "\x1b]133;A\x07> \x1b]133;D\x07\r\n",
+            "\x1b]133;A\x07> \x1b]133;B\x07\x1b]133;D;0\x07\r\n",
+            "\x1b]133;A\x07> \x1b]133;C\x07\x1b]133;D\x07\x1b]133;D;9\x07\r\n",
             "\x1b]133;C\x07\x1b]133;D;0\x07\r\n",
             "\x1b]133;A\x07> multi\r\n\x1b]133;P;k=s\x07>> line",
             "\x1b]133;C\x07\r\n\x1b]133;D;2\x07",
         )
         .as_bytes(),
     );
-    assert_eq!(screen.frame().command_results, [mark(2, 0), mark(3, 2)]);
-}
-
-#[test]
-fn history_result_follows_its_prompt_through_reflow_and_overscan() {
-    let mut screen = Screen::new(Size::new(14, 3).unwrap()).unwrap();
-    screen.write_output(
-        concat!(
-            "abcdefghij\r\n\x1b]133;A\x1b\\> run\x1b]133;B\x07\r\n",
-            "\x1b]133;C\x07one\r\ntwo\r\nthree\r\n\x1b]133;D;0\x07",
-        )
-        .as_bytes(),
+    assert_eq!(
+        screen.shell_events,
+        [0, 2].map(|exit_code| ShellEvent::CommandFinished { exit_code })
     );
-    assert!(screen.frame().command_results.is_empty());
-    screen.ghostty.scroll(Scroll::Top);
-    assert_eq!(screen.frame().command_results, [mark(1, 0)]);
-
-    screen.ghostty.resize(Size::new(7, 3).unwrap()).unwrap();
-    screen.ghostty.scroll(Scroll::Top);
-    let frame = screen.frame();
-    assert_eq!(frame.command_results, [mark(2, 0)]);
-    assert_eq!(frame.cells[14].text, ">");
-
-    screen.ghostty.scroll(Scroll::Delta(-3));
-    screen.scroll_fraction = 0.5;
-    screen.write_output(b"\x1b[?2026h");
-    let frame = screen.frame_with_overscan(true);
-    assert_eq!(frame.preceding.unwrap().cells[0].text, ">");
-    assert_eq!(frame.command_results, [mark(-1, 0)]);
-    assert!(screen.frame().command_results.is_empty());
-    screen.write_output(b"\x1b[?2026l");
-
-    screen.write_output(b"\x1b[3J");
-    screen.ghostty.scroll(Scroll::Top);
-    assert!(screen.frame().command_results.is_empty());
 }
 
 #[test]
-fn command_marks_leave_with_evicted_history_and_reset() {
+fn command_notification_does_not_depend_on_the_prompt_remaining_in_history() {
     let mut screen = Screen::new(Size::new(20, 3).unwrap()).unwrap();
-    screen.write_output(b"\x1b]133;A\x07> run\x1b]133;D;3\x07\r\n\x1b]133;A\x07> long-running");
-    assert_eq!(screen.frame().command_results, [mark(0, 3)]);
-
-    let output = b"\r\nline".repeat(11_000);
-    screen.write_output(&output);
+    screen.write_output(b"\x1b]133;A\x07> long-running\r\n\x1b]133;C\x07");
+    screen.write_output(&b"line\r\n".repeat(11_000));
     screen.write_output(b"\x1b]133;D;7\x07");
-    assert!(screen.frame().command_results.is_empty());
+    assert_eq!(
+        std::mem::take(&mut screen.shell_events),
+        [ShellEvent::CommandFinished { exit_code: 7 }]
+    );
     screen.ghostty.scroll(Scroll::Top);
-    assert!(screen.frame().command_results.is_empty());
+    screen.ghostty.resize(Size::new(7, 3).unwrap()).unwrap();
+    screen.frame_with_overscan(true);
+    assert!(screen.shell_events.is_empty());
+}
 
-    screen.ghostty.scroll(Scroll::Bottom);
-    screen.write_output(b"\x1b]133;A\x07> run\x1b]133;D;1\x07");
-    assert_eq!(screen.frame().command_results, [mark(2, 1)]);
-    screen.write_output(b"\x1b]133;A\x07\x1bc\x1b]133;D;9\x07");
-    assert!(screen.frame().command_results.is_empty());
+#[test]
+fn a_reset_cancels_a_pending_command() {
+    let mut screen = Screen::new(Size::new(20, 3).unwrap()).unwrap();
+    screen.write_output(b"\x1b]133;A\x07> run\r\n\x1b]133;C\x07\x1bc\x1b]133;D;9\x07");
+    assert!(screen.shell_events.is_empty());
 }
 
 #[test]
 fn alternate_prompt_does_not_displace_the_primary_command() {
     let mut screen = Screen::new(Size::new(20, 3).unwrap()).unwrap();
-    screen.write_output(b"\x1b]133;A\x07> first\x1b]133;D;0\x07\r\n\x1b]133;A\x07> fullscreen");
-    screen.write_output(b"\x1b[?1049h");
-    assert!(screen.frame().command_results.is_empty());
-    screen.write_output(b"\x1b]133;A\x07> alternate\x1b]133;D;42\x07");
-    assert_eq!(
-        screen.frame().command_results.first().unwrap().exit_code,
-        42
-    );
+    screen.write_output(b"\x1b]133;A\x07> fullscreen\r\n\x1b]133;C\x07\x1b[?1049h");
+    screen.write_output(b"\x1b]133;A\x07> alternate\r\n\x1b]133;C\x07\x1b]133;D;42\x07");
     screen.write_output(b"\x1b[?1049l\x1b]133;D;2\x07");
-    assert_eq!(screen.frame().command_results, [mark(0, 0), mark(1, 2)]);
+    assert_eq!(
+        screen.shell_events,
+        [42, 2].map(|exit_code| ShellEvent::CommandFinished { exit_code })
+    );
 }

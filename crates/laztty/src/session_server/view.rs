@@ -1,11 +1,8 @@
 use super::{input::InputState, launch::Geometry};
-use crate::session_wire::{SESSION_CHANGED_MESSAGE, ScrollAck, UserVarEvent};
+use crate::session_wire::{PaneEvent, SESSION_CHANGED_MESSAGE, ScrollAck, ShellEventFilter};
 use anyhow::{Result, ensure};
 use laztty_session::{Multiplexer, PaneId, TabId};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Instant,
-};
+use std::{collections::BTreeMap, time::Instant};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW};
 
 #[derive(Clone, Copy)]
@@ -29,8 +26,8 @@ pub(super) struct View {
     pub input: InputState,
     pub image_deadline: Option<Instant>,
     pub scroll_ack: Option<ScrollAck>,
-    pub user_var_names: BTreeSet<String>,
-    pub user_var_events: Vec<UserVarEvent>,
+    pub shell_event_filter: ShellEventFilter,
+    pub shell_events: Vec<PaneEvent>,
     pub window: Option<UpdateWindow>,
     pub revision: u64,
     chosen: BTreeMap<TabId, PaneId>,
@@ -44,8 +41,8 @@ impl View {
             input: InputState::default(),
             image_deadline: None,
             scroll_ack: None,
-            user_var_names: BTreeSet::new(),
-            user_var_events: Vec::new(),
+            shell_event_filter: ShellEventFilter::default(),
+            shell_events: Vec::new(),
             window: None,
             revision: 1,
             chosen: BTreeMap::from([(location.tab, location.pane)]),
