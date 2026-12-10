@@ -614,6 +614,12 @@ mod tests {
             config.keys = {
                 { key = 'l', mods = 'CTRL', action = function() return act.spawn_tab() end },
                 { key = 'k', mods = 'CTRL', action = function() return 'Up' end },
+                { key = 'j', mods = 'CTRL', action = function()
+                    return { kind = 'KeyCallback', value = 0 }
+                end },
+            }
+            config.key_tables = {
+                direct = { { key = 'y', action = function() return act.pop_key_table() end } },
             }
             return config
             "#,
@@ -646,6 +652,12 @@ mod tests {
             Some(Action::SpawnTab)
         ));
         assert!(key(index("k", "CTRL", None), &vars(&[])).is_err());
+        let error = key(index("j", "CTRL", None), &vars(&[])).err().unwrap();
+        assert!(format!("{error:#}").contains("expected a laztty action"));
+        assert!(matches!(
+            key(index("y", "", Some("direct")), &vars(&[])).unwrap(),
+            Some(Action::PopKeyTable)
+        ));
         let error = key(index("x", "", Some("modal")), &vars(&[]))
             .err()
             .unwrap();

@@ -35,7 +35,7 @@ return config
 
 - `map.set(lhs, action)` は通常の割り当て、第 3 引数の `{ table = '名前' }` は名前付きキーテーブル内の割り当てです。`map.set` は設定ファイルの読み込み中に登録した内容を、返されたテーブルの `config.keys` / `config.key_tables` の末尾へ追加するため、同じキーでは `config.keys` より `map.set` が優先します。
 - 先に登録した同じキーの割り当てを打ち消すには `act.disable_default_assignment()` を使えます（laztty 自体に既定のキー割り当てはないため、自分の設定内の先行割り当てを取り除く動作になります）。
-- 通常 GUI で WebView にフォーカスがあるときも大半のショートカットは laztty が処理しますが、`CopyTo`・`CopyOrInterrupt`・`PasteFrom` は WebView 側の標準クリップボード操作へ渡します。
+- 通常 GUI で WebView にフォーカスがあるときも大半のショートカットは laztty が処理しますが、`copy_to`・`copy_or_interrupt`・`paste_from` は WebView 側の標準クリップボード操作へ、[関数を割り当てたキー](#key-functions)は WebView へ渡します。
 
 | 項目 | 指定できる値 |
 | --- | --- |
@@ -91,7 +91,8 @@ return config
 - `event.user_vars` には、ペインのプログラムが `OSC 1337;SetUserVar` で設定した値が Base64 デコード後の文字列で入ります。設定されていない名前は `nil` です。キーテーブルや `<leader>` 付きの割り当てにも関数を指定できます。
 - 関数はキー入力の処理中に同期で呼び出されます。実行時間の上限は 10 ms で、超えた場合やエラー・アクション以外の戻り値の場合は、エラーを表示してキーをペインへ送ります（通常 GUI は画面下端、名前付きセッションはタイトルバー）。
 - 関数を割り当てていないキーは Lua を呼び出しません。
-- WebView にフォーカスがあるときは関数を呼び出さず、キーを WebView へ渡します。
+- WebView にフォーカスがあるときは関数を呼び出さず、キーを WebView へ渡します（Leader の後やキーテーブル内のキーは消費します）。キーリピートとエラー時の扱いは[アクション・イベント一覧](actions.md#key-functions)を参照してください。
+- smart-splits.nvim 連携は Neovim の中断・終了時に `IS_NVIM` を空文字列にします。Lua では空文字列も真として扱われるため、`if event.user_vars.IS_NVIM then` ではなく `== 'true'` で判定してください。
 - シェルが OSC 133 のプロンプト開始を送ると、そのペインの `IS_NVIM` を消します。Neovim が終了処理を経ずに終わっても、シェルに戻れば通常のペイン移動に戻ります。
 
 ## ペインのユーザー変数でアクションを実行する { #user-var-actions }

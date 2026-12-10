@@ -172,10 +172,11 @@ end
 local function set_pane_marker(on)
   -- dHJ1ZQ== is "true". An empty value clears the marker.
   local sequence = ('\27]1337;SetUserVar=IS_NVIM=%s\7'):format(on and 'dHJ1ZQ==' or '')
+  -- A marker that cannot be written must not break smart-splits setup.
   if vim.api.nvim_ui_send then
-    vim.api.nvim_ui_send(sequence)
+    pcall(vim.api.nvim_ui_send, sequence)
   else
-    vim.fn.chansend(vim.v.stderr, sequence)
+    pcall(vim.fn.chansend, vim.v.stderr, sequence)
   end
 end
 
@@ -193,12 +194,15 @@ function M.activate()
   end
   -- smart-splits may load after VimEnter, so mark the pane now as well.
   set_pane_marker(true)
+  local group = vim.api.nvim_create_augroup('laztty_pane_marker', { clear = true })
   vim.api.nvim_create_autocmd('VimResume', {
+    group = group,
     callback = function()
       set_pane_marker(true)
     end,
   })
   vim.api.nvim_create_autocmd({ 'VimSuspend', 'VimLeavePre' }, {
+    group = group,
     callback = function()
       set_pane_marker(false)
     end,

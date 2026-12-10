@@ -50,11 +50,6 @@ impl ShortcutState {
     ) -> (Shortcut, Option<Vec<PrintableShortcut>>) {
         let table_count = self.key_tables.len();
         let (shortcut, _) = self.resolve(vk, mods, repeat, true, Instant::now());
-        // A key function reads the terminal pane, which a focused page is not.
-        let shortcut = match shortcut {
-            Shortcut::Action(Action::KeyCallback(_)) => Shortcut::Pass,
-            shortcut => shortcut,
-        };
         let capture = (self.key_tables.len() != table_count).then(|| self.printable_shortcuts());
         (shortcut, capture)
     }
@@ -81,7 +76,13 @@ impl ShortcutState {
     ) -> (Shortcut, bool) {
         let before = self.leader_deadline;
         self.expire_leader(now);
-        let shortcut = self.route(vk, mods, repeat, webview, now);
+        let shortcut = match self.route(vk, mods, repeat, webview, now) {
+            // A key function reads the terminal pane, which a focused page is
+            // not. Direct bindings already pass to the page; a key after the
+            // leader or in a key table stays captured like an unbound one.
+            Shortcut::Action(Action::KeyCallback(_)) if webview => Shortcut::Consumed,
+            shortcut => shortcut,
+        };
         (shortcut, self.leader_deadline != before)
     }
 
@@ -437,9 +438,9 @@ impl Host {
         if leader_changed {
             self.invalidate();
         }
-        let shortcut = match shortcut {
-            Shortcut::Action(Action::KeyCallback(index)) => self.key_callback(index),
-            shortcut => shortcut,
+        let (shortcut, lua) = match shortcut {
+            Shortcut::Action(Action::KeyCallback(index)) => (self.key_callback(index), true),
+            shortcut => (shortcut, false),
         };
         match shortcut {
             Shortcut::Action(Action::CopyOrInterrupt) => {
@@ -450,7 +451,10 @@ impl Host {
                 });
             }
             Shortcut::Action(action) => {
-                self.perform(action)?;
+                match self.perform(action) {
+                    Err(error) if lua => self.report_lua_error("Lua key function", error),
+                    result => result?,
+                }
                 return Ok(KeyRoute::Consumed);
             }
             Shortcut::Consumed | Shortcut::Leader(_) => return Ok(KeyRoute::Consumed),
@@ -474,7 +478,7 @@ impl Host {
         match self.options.shell_handlers.key(index, pane, &vars) {
             Ok(action) => action.map_or(Shortcut::Pass, Shortcut::Action),
             Err(error) => {
-                self.report_lua_error(error);
+                self.report_lua_error("Lua error", error);
                 Shortcut::Pass
             }
         }
@@ -602,7 +606,8 @@ mod tests {
         ));
         assert!(matches!(
             state.resolve_webview(h, none, false).0,
-            Shortcut::Pass
+            Shortcut::Consumed
         ));
+        assert_eq!(state.leader_deadline, None);
     }
 }

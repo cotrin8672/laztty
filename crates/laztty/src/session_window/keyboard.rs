@@ -211,15 +211,18 @@ impl AttachedWindow {
         if leader_changed {
             self.window.request_redraw();
         }
-        let shortcut = match shortcut {
-            Shortcut::Action(Action::KeyCallback(index)) => self.key_callback(index),
-            shortcut => shortcut,
+        let (shortcut, lua) = match shortcut {
+            Shortcut::Action(Action::KeyCallback(index)) => (self.key_callback(index), true),
+            shortcut => (shortcut, false),
         };
         match shortcut {
             // Attached windows have no selection to copy. The pane decides how
             // the interrupt key is encoded, as it does for an unbound Ctrl+C.
             Shortcut::Action(Action::CopyOrInterrupt) => return Ok(KeyRoute::Interrupt),
-            Shortcut::Action(action) => self.perform(action, None)?,
+            Shortcut::Action(action) => match self.perform(action, None) {
+                Err(error) if lua => self.show_notice(format!("Lua key function: {error:#}")),
+                result => result?,
+            },
             Shortcut::Leader(_) | Shortcut::Consumed => (),
             Shortcut::Pass => return Ok(KeyRoute::Forward),
         }
