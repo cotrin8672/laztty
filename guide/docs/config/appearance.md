@@ -63,16 +63,15 @@ config.colors = {
 
 名前付きセッションでは、端末色（`foreground`・`background`・`ansi`・`brights`・`cursor_*`）は `session new` 作成時の値が保持され、`pane_focus_glow`・`split`・`compose_cursor` 等は接続する GUI 側の設定を使います。全 12 項目の表は [設定項目リファレンス（`colors`）](reference.md#colors-fields) を参照してください。
 
-## ウィンドウ枠・ズーム・ステータス行
+## ウィンドウ枠・ズーム・サイドバー
 
-ズーム倍率、合成太字、ウィンドウ枠、ステータス行の配色と幅も外観に合わせて調整できます。
+ズーム倍率、合成太字、ウィンドウ枠、タブサイドバーおよび上端ホバーのタイトルバーの配色と幅も外観に合わせて調整できます。
 
 ```lua
 config.font_zoom_factor = 1.15
 config.synthetic_bold = true
 config.window_decorations = 'RESIZE'
 config.backdrop_toggle_opacity = 0.7
-config.show_status_line = true
 config.status_line = {
   background = '#181825',
   surface = '#313244',
@@ -82,6 +81,6 @@ config.status_line = {
 }
 ```
 
-- `window_decorations` は `'RESIZE'`（タイトルバーなし・リサイズ枠あり）または `'TITLE | RESIZE'`（別名 `'TITLE|RESIZE'`・`'FULL'`）を選べます。
-- `show_status_line` が `false` でも、タブが 2 つ以上あるときはステータス行を自動で表示します。
+- `window_decorations` は `'RESIZE'`（タイトルバーなし・リサイズ枠あり。上端ホバーでタイトルバーとウィンドウボタンを表示）または `'TITLE | RESIZE'`（別名 `'TITLE|RESIZE'`・`'FULL'`）を選べます。
+- タブ一覧は左サイドバーに表示されます。`status_line` でサイドバーと上端ホバーのタイトルバーの配色・幅を調整します（`show_status_line` は互換性のために受理されますが、下部ステータスバー廃止に伴い現在の描画では使用されません）。
 - 起動時のウィンドウ寸法や最大化は `initial_cols`・`initial_rows`・`start_maximized` で指定できます（[設定項目リファレンス](reference.md#launch-terminal)）。
