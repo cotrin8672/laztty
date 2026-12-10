@@ -2,6 +2,7 @@
 //! Pane events arrive on terminal or session threads. Data for an active
 //! transfer bypasses the UI thread, which may be inside a modal drag loop.
 pub(crate) mod incoming;
+pub(crate) mod medium;
 pub(crate) mod outgoing;
 #[cfg(test)]
 mod tests;

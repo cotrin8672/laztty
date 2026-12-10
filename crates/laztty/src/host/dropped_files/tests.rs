@@ -54,6 +54,136 @@ fn dropped_shell_paths_keep_shell_specific_quotes() {
     assert_eq!(quote(Some("PowerShell.exe")), r"'C:\日本語\O''Brien x' ");
 }
 
+#[test]
+fn file_drag_state_machine_tracks_gesture_threshold_hover_and_forget() {
+    use crate::session_wire::{Command, Request};
+    use laztty_core::{DndEvent, DndInput, KittyDropPosition};
+
+    let mut drag = super::FileDrag::default();
+    let start = POINT { x: 100, y: 100 };
+    let pos = KittyDropPosition {
+        col: 1,
+        row: 2,
+        x: 10,
+        y: 20,
+    };
+    drag.press(start, 7, pos);
+    // Cancelling before the threshold is exceeded clears the press without emitting CancelGesture.
+    assert!(drag.cancel_gesture().is_none());
+    drag.press(start, 7, pos);
+    // Exact boundary (+4, +4) and minimum clamp `(0, 0) -> max(1)` stay below threshold.
+    assert!(
+        drag.move_gesture_within(POINT { x: 104, y: 104 }, (4, 4))
+            .is_none()
+    );
+    assert!(
+        drag.move_gesture_within(POINT { x: 101, y: 100 }, (0, 0))
+            .is_none()
+    );
+    let (pane, input) = drag
+        .move_gesture_within(POINT { x: 105, y: 100 }, (4, 4))
+        .expect("past threshold triggers gesture");
+    assert_eq!(pane, 7);
+    let gesture_id = match input {
+        DndInput::Gesture { gesture, .. } => gesture,
+        other => panic!("unexpected input: {other:?}"),
+    };
+    // Moving further does not re-trigger the same offered gesture.
+    assert!(
+        drag.move_gesture_within(POINT { x: 130, y: 100 }, (4, 4))
+            .is_none()
+    );
+
+    let (sender, rx) = crate::session_client::DndSender::for_test();
+    let hub = crate::dnd::DndHub::new(|| {});
+    let link = crate::dnd::PaneLink::Session { pane: 7, sender };
+    // Mismatched gesture id does not set pending_drag.
+    drag.handle_event(
+        &hub,
+        7,
+        link.clone(),
+        DndEvent::DragStart {
+            generation: 1,
+            gesture: gesture_id + 99,
+            operations: 1,
+            mimes: vec![],
+            presented: vec![],
+            machine: None,
+        },
+    );
+    assert!(drag.take_drag().is_none());
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        Request::Command {
+            command: Command::KittyDnd {
+                input: DndInput::Started {
+                    generation: 1,
+                    error: Some(_),
+                },
+                ..
+            },
+            ..
+        }
+    ));
+
+    // Matching gesture authorizes take_drag, and forget_pane clears hover/protocol/gesture.
+    drag.handle_event(
+        &hub,
+        7,
+        link,
+        DndEvent::DragStart {
+            generation: 2,
+            gesture: gesture_id,
+            operations: 1,
+            mimes: vec!["text/plain".into()],
+            presented: vec![],
+            machine: None,
+        },
+    );
+    let plan = drag.take_drag().expect("matching gesture yields plan");
+    assert_eq!((plan.pane, plan.generation), (7, 2));
+
+    // Cancel after gesture offered emits CancelGesture.
+    let (cancelled_pane, cancel_input) = drag.cancel_gesture().expect("offered gesture cancels");
+    assert_eq!(cancelled_pane, 7);
+    assert!(matches!(
+        cancel_input,
+        DndInput::CancelGesture { gesture } if gesture == gesture_id
+    ));
+
+    let (hover_id, _) = drag.hover(7, pos, crate::dnd::incoming::DropOffer::FILES, 1);
+    drag.protocol_panes.insert(7);
+    assert_eq!(drag.pane, Some((7, hover_id)));
+    // Missing link still clears pane and protocol_panes in end_drag.
+    assert!(drag.end_drag(|_| None).is_ok());
+    assert!(drag.pane.is_none());
+    assert!(drag.protocol_panes.is_empty());
+
+    // Live link receives Leave on end_drag, and forget_pane also clears pending gesture.
+    let (sender2, rx2) = crate::session_client::DndSender::for_test();
+    let link2 = crate::dnd::PaneLink::Session {
+        pane: 7,
+        sender: sender2,
+    };
+    drag.hover(7, pos, crate::dnd::incoming::DropOffer::FILES, 1);
+    drag.protocol_panes.insert(7);
+    drag.end_drag(|_| Some(link2)).expect("leave sent");
+    assert!(matches!(
+        rx2.try_recv().unwrap(),
+        Request::Command {
+            command: Command::KittyDnd {
+                input: DndInput::Leave,
+                ..
+            },
+            ..
+        }
+    ));
+    drag.press(start, 7, pos);
+    drag.move_gesture_within(POINT { x: 110, y: 100 }, (4, 4));
+    drag.forget_pane(7);
+    assert!(drag.cancel_gesture().is_none());
+}
+
 // Build the same CF_HDROP IDataObject Explorer offers, without changing the clipboard.
 fn shell_data_object(path: &Path) -> Result<IDataObject> {
     let wide = |path: &Path| {

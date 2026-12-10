@@ -507,6 +507,21 @@ pub(crate) struct DndSender {
 }
 
 impl DndSender {
+    #[cfg(test)]
+    pub(crate) fn for_test() -> (Self, mpsc::Receiver<Request>) {
+        let (commands, rx) = mpsc::sync_channel(16);
+        let (data, _) = mpsc::sync_channel(16);
+        let sender = Self {
+            commands,
+            disconnect: Arc::new(Disconnect {
+                stopped: AtomicBool::new(false),
+                cancel: Box::new(|| {}),
+            }),
+            data,
+        };
+        (sender, rx)
+    }
+
     pub(crate) fn send(&self, pane: u64, input: DndInput) -> Result<()> {
         self.submit(pane, input, Vec::new())
     }

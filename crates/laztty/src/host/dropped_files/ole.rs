@@ -1,7 +1,7 @@
-use super::read_paths;
 use crate::{
     dnd::{
         incoming::{DropData, DropOffer, operations},
+        medium::{file_paths, format_etc, with_global},
         registered_format,
     },
     host::{Host, WindowDispatch},
@@ -12,19 +12,20 @@ use std::{
     rc::{Rc, Weak},
 };
 use windows::Win32::{
-    Foundation::{E_POINTER, HWND, POINTL, S_OK},
+    Foundation::{E_POINTER, HWND, POINT as WinPoint, POINTL, S_OK},
+    Graphics::Gdi::ScreenToClient,
     System::{
-        Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL},
+        Com::{IDataObject, TYMED_HGLOBAL},
         Ole::{
             CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE,
             DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, OleInitialize, OleUninitialize,
-            RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+            RegisterDragDrop, RevokeDragDrop,
         },
         SystemServices::MODIFIERKEYS_FLAGS,
     },
 };
 use windows_core::{Ref, Result, implement};
-use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::ScreenToClient};
+use windows_sys::Win32::Foundation::POINT;
 
 /// A window that accepts native drops on its panes.
 pub(crate) trait DropHost {
@@ -121,12 +122,17 @@ struct FileDropTarget {
 
 impl FileDropTarget {
     fn client_point(&self, point: &POINTL) -> Option<POINT> {
-        let mut point = POINT {
+        let mut point = WinPoint {
             x: point.x,
             y: point.y,
         };
         // SAFETY: The receiver has a live HWND and writes only to this local POINT.
-        (unsafe { ScreenToClient(self.hwnd.0, &mut point) } != 0).then_some(point)
+        unsafe { ScreenToClient(self.hwnd, &mut point) }
+            .as_bool()
+            .then_some(POINT {
+                x: point.x,
+                y: point.y,
+            })
     }
 
     fn with_host<T>(
@@ -240,19 +246,11 @@ fn update_effect(effect: *mut DROPEFFECT, update: impl FnOnce(u8) -> u8) -> Resu
     Ok(())
 }
 
-fn format(format: u16) -> FORMATETC {
-    FORMATETC {
-        cfFormat: format,
-        dwAspect: DVASPECT_CONTENT.0,
-        lindex: -1,
-        tymed: TYMED_HGLOBAL.0 as u32,
-        ..Default::default()
-    }
-}
-
 fn offered(data: &IDataObject) -> DropOffer {
     // SAFETY: Query only the supported formats while the data object is borrowed.
-    let has = |cf: u16| cf != 0 && (unsafe { data.QueryGetData(&format(cf)) }) == S_OK;
+    let has = |cf: u16| {
+        cf != 0 && (unsafe { data.QueryGetData(&format_etc(cf, TYMED_HGLOBAL.0)) }) == S_OK
+    };
     DropOffer {
         files: has(CF_HDROP.0),
         text: has(CF_UNICODETEXT.0),
@@ -264,7 +262,7 @@ fn offered(data: &IDataObject) -> DropOffer {
 fn dropped(data: &IDataObject, offer: DropOffer) -> DropData {
     DropData {
         paths: if offer.files {
-            file_paths(data).unwrap_or_default()
+            file_paths(data, CF_HDROP.0).unwrap_or_default()
         } else {
             Vec::new()
         },
@@ -285,21 +283,6 @@ fn dropped(data: &IDataObject, offer: DropOffer) -> DropData {
     }
 }
 
-fn file_paths(data: &IDataObject) -> Option<Vec<PathBuf>> {
-    // SAFETY: GetData transfers a medium for the format. Release it after the
-    // HGLOBAL names have been copied, regardless of the returned medium type.
-    unsafe {
-        let mut medium = data.GetData(&format(CF_HDROP.0)).ok()?;
-        let paths = if medium.tymed == TYMED_HGLOBAL.0 as u32 && !medium.u.hGlobal.0.is_null() {
-            Some(read_paths(medium.u.hGlobal.0))
-        } else {
-            None
-        };
-        ReleaseStgMedium(&mut medium);
-        paths
-    }
-}
-
 fn unicode_text(data: &IDataObject, format: u16) -> Option<String> {
     with_global(data, format, |bytes| {
         let units: Vec<_> = bytes
@@ -312,33 +295,4 @@ fn unicode_text(data: &IDataObject, format: u16) -> Option<String> {
             .collect();
         String::from_utf16_lossy(&units)
     })
-}
-
-fn with_global<T>(data: &IDataObject, format_id: u16, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
-    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-    const MAX_BYTES: usize = 64 << 20;
-    // SAFETY: Map the returned HGLOBAL only after checking the format and size.
-    // Copy its data before unlocking and releasing the medium.
-    unsafe {
-        let mut medium = data.GetData(&format(format_id)).ok()?;
-        let result = (|| {
-            if medium.tymed != TYMED_HGLOBAL.0 as u32 || medium.u.hGlobal.0.is_null() {
-                return None;
-            }
-            let handle = medium.u.hGlobal.0;
-            let size = GlobalSize(handle);
-            if size == 0 || size > MAX_BYTES {
-                return None;
-            }
-            let start = GlobalLock(handle).cast::<u8>();
-            if start.is_null() {
-                return None;
-            }
-            let result = read(std::slice::from_raw_parts(start, size));
-            GlobalUnlock(handle);
-            Some(result)
-        })();
-        ReleaseStgMedium(&mut medium);
-        result
-    }
 }

@@ -222,7 +222,7 @@ unsafe extern "system" fn window_proc(
                 dispatch.enqueue(WindowEvent::TaskbarButtonCreated);
             }
             WM_DROPFILES => {
-                if let Some((point, paths)) = dropped_files::take_drop(wp as _) {
+                if let Some((point, paths)) = crate::dnd::medium::take_drop(wp as isize) {
                     dispatch.enqueue(WindowEvent::FilesDropped(point, paths));
                 }
                 return 0;
