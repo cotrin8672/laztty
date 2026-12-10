@@ -284,7 +284,7 @@ impl AttachedWindow {
                 .into_iter()
                 .take(remaining),
         );
-        let next = Scene::decode(snapshot)?;
+        let next = Scene::decode(snapshot, self.scene.as_mut())?;
         self.wheel_scene_changed(&next);
         self.update_split(&next);
         let former = self.active_pane();

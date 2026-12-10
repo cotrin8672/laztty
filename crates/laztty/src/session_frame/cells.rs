@@ -2,10 +2,12 @@ use super::bounds::{BoundedText, BoundedVec};
 use super::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES};
 use anyhow::{Context, Result, ensure};
 use laztty_core::{Cell, Rgb, Underline};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::HashMap,
     hash::{Hash, Hasher},
+    mem::size_of,
+    sync::Arc,
 };
 
 const MAX_GLYPH_BYTES: usize = 16 << 10;
@@ -21,8 +23,58 @@ const WIDE: u8 = 1 << 4;
 const WIDE_SPACER: u8 = 1 << 5;
 const CELL_FLAGS: u8 = DEFAULT_BACKGROUND | BOLD | ITALIC | STRIKEOUT | WIDE | WIDE_SPACER;
 
-#[derive(Serialize, Deserialize)]
-pub(super) struct CellRuns {
+/// An immutable cell table with the same JSON representation as CellRuns.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct CellTable(Arc<CellRuns>);
+
+impl Serialize for CellTable {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for CellTable {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        CellRuns::deserialize(deserializer).map(|runs| Self(Arc::new(runs)))
+    }
+}
+
+impl CellTable {
+    pub(super) fn encode<'a>(
+        cells: impl Iterator<Item = &'a Cell>,
+        expected: usize,
+    ) -> Result<Self> {
+        CellRuns::encode(cells, expected).map(|runs| Self(Arc::new(runs)))
+    }
+
+    pub(super) fn decode(&self, expected: usize) -> Result<Vec<Cell>> {
+        self.0.decode(expected)
+    }
+
+    pub(super) fn text_byte_count(&self) -> usize {
+        self.0.text_byte_count()
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        let runs = &self.0;
+        size_of::<CellRuns>()
+            + runs.dictionary.0.capacity() * size_of::<CellValue>()
+            + runs.runs.0.capacity() * size_of::<u64>()
+            + runs
+                .dictionary
+                .0
+                .iter()
+                .map(CellValue::text_capacity)
+                .sum::<usize>()
+    }
+
+    pub(super) fn shares_runs(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+struct CellRuns {
     text_bytes: u32,
     // Identical cells, including text and styling, share a dictionary entry.
     dictionary: BoundedVec<CellValue, MAX_FRAME_CELLS>,
@@ -31,7 +83,7 @@ pub(super) struct CellRuns {
 }
 
 /// Text, foreground RGB, background RGB, flags and underline.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
 struct CellValue(
     BoundedText<MAX_GLYPH_BYTES>,
     [u8; 3],
@@ -110,7 +162,7 @@ impl CellRuns {
         self.text_bytes as usize
     }
 
-    pub(super) fn decode(self, expected: usize) -> Result<Vec<Cell>> {
+    fn decode(&self, expected: usize) -> Result<Vec<Cell>> {
         let declared_text = self.text_byte_count();
         ensure!(
             declared_text <= MAX_FRAME_TEXT_BYTES,
@@ -149,16 +201,13 @@ impl CellRuns {
             text_bytes == declared_text,
             "invalid terminal grid text length"
         );
-        let dictionary = self
-            .dictionary
-            .0
-            .into_iter()
-            .map(CellValue::decode)
-            .collect::<Result<Vec<_>>>()?;
+        for entry in &self.dictionary.0 {
+            ensure!(entry.3 & !CELL_FLAGS == 0, "invalid terminal cell flags");
+        }
         let mut cells = Vec::with_capacity(expected);
-        for run in self.runs.0 {
+        for &run in &self.runs.0 {
             let (id, length) = unpack(run)?;
-            cells.extend((0..length).map(|_| dictionary[id].clone()));
+            cells.extend(std::iter::repeat_n(self.dictionary.0[id].cell(), length));
         }
         Ok(cells)
     }
@@ -182,30 +231,34 @@ impl CellValue {
         )
     }
 
-    fn decode(self) -> Result<Cell> {
+    fn text_capacity(&self) -> usize {
+        let Self(BoundedText(text), ..) = self;
+        text.capacity()
+    }
+
+    fn cell(&self) -> Cell {
         let Self(BoundedText(text), [fg_r, fg_g, fg_b], [bg_r, bg_g, bg_b], flags, underline) =
             self;
-        ensure!(flags & !CELL_FLAGS == 0, "invalid terminal cell flags");
-        Ok(Cell {
-            text,
+        Cell {
+            text: text.clone(),
             fg: Rgb {
-                r: fg_r,
-                g: fg_g,
-                b: fg_b,
+                r: *fg_r,
+                g: *fg_g,
+                b: *fg_b,
             },
             bg: Rgb {
-                r: bg_r,
-                g: bg_g,
-                b: bg_b,
+                r: *bg_r,
+                g: *bg_g,
+                b: *bg_b,
             },
             default_background: flags & DEFAULT_BACKGROUND != 0,
             bold: flags & BOLD != 0,
             italic: flags & ITALIC != 0,
-            underline,
+            underline: *underline,
             strikeout: flags & STRIKEOUT != 0,
             wide: flags & WIDE != 0,
             wide_spacer: flags & WIDE_SPACER != 0,
-        })
+        }
     }
 }
 

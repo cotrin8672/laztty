@@ -4,7 +4,7 @@ use serde::{
 };
 use std::{fmt, marker::PhantomData};
 
-#[derive(Serialize)]
+#[derive(Serialize, PartialEq, Eq)]
 #[serde(transparent)]
 pub(super) struct BoundedVec<T, const LIMIT: usize>(pub(super) Vec<T>);
 
@@ -42,7 +42,7 @@ impl<'de, T: Deserialize<'de>, const LIMIT: usize> Deserialize<'de> for BoundedV
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, PartialEq, Eq)]
 #[serde(transparent)]
 pub(super) struct BoundedText<const LIMIT: usize>(pub(super) String);
 
