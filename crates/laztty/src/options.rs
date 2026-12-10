@@ -139,7 +139,7 @@ pub struct Options {
     pub cursor_style: config::CursorStyle,
     pub blink_rate: u32,
     pub kitty_graphics: laztty_core::KittyGraphicsOptions,
-    pub(crate) user_var_handlers: config::UserVarHandlers,
+    pub(crate) shell_handlers: config::ShellHandlers,
 }
 
 impl Options {
@@ -306,7 +306,7 @@ impl Options {
             cursor_style: cfg.default_cursor_style,
             blink_rate: cfg.cursor_blink_rate.unwrap_or(500),
             kitty_graphics: cfg.kitty_graphics,
-            user_var_handlers: cfg.user_var_handlers,
+            shell_handlers: cfg.shell_handlers,
         }))
     }
 

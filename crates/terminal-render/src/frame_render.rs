@@ -149,7 +149,6 @@ impl Renderer {
                 inactive,
                 caret: frame.input_position,
                 selection: &frame.selection,
-                command_results: &frame.command_results,
                 sized_text: &frame.sized_text,
                 pane: self.pane_focus.as_ref().map(|focus| GridPane { focus }),
             },
@@ -231,7 +230,6 @@ impl Renderer {
                     extra_focused: active && focused,
                     caret: frame.input_position,
                     selection: &frame.selection,
-                    command_results: &frame.command_results,
                     sized_text: &frame.sized_text,
                     pane: Some(GridPane { focus: &focus }),
                     ..GridCursors::default()

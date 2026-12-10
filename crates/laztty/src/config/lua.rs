@@ -1,5 +1,7 @@
 use super::{Action, Config};
+use crate::session_wire::{PaneEvent, ShellEventFilter};
 use anyhow::{Context, Result, ensure};
+use laztty_core::ShellEvent;
 use mlua::{Function, HookTriggers, Lua, LuaSerdeExt, Table, Value, VmState, chunk::ChunkMode};
 use std::{
     cell::RefCell,
@@ -10,11 +12,17 @@ use std::{
 };
 
 #[derive(Default)]
-pub(crate) struct UserVarHandlers(Option<UserVarRuntime>);
+pub(crate) struct ShellHandlers(Option<ShellRuntime>);
 
-struct UserVarRuntime {
-    handlers: BTreeMap<String, UserVarHandler>,
+struct ShellRuntime {
+    handlers: Handlers,
     lua: Lua,
+}
+
+#[derive(Default)]
+struct Handlers {
+    user_vars: BTreeMap<String, UserVarHandler>,
+    command_finished: Option<Function>,
 }
 
 enum UserVarHandler {
@@ -22,44 +30,58 @@ enum UserVarHandler {
     Callback(Function),
 }
 
-impl UserVarHandlers {
-    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+impl ShellHandlers {
+    pub(crate) fn filter(&self) -> ShellEventFilter {
         self.0
-            .iter()
-            .flat_map(|runtime| runtime.handlers.keys().map(String::as_str))
+            .as_ref()
+            .map_or_else(ShellEventFilter::default, |runtime| ShellEventFilter {
+                user_vars: runtime.handlers.user_vars.keys().cloned().collect(),
+                command_finished: runtime.handlers.command_finished.is_some(),
+            })
     }
 
-    pub(crate) fn dispatch(&self, pane_id: u64, name: &str, value: &str) -> Result<Option<Action>> {
+    pub(crate) fn dispatch(&self, event: &PaneEvent) -> Result<Option<Action>> {
         let Some(runtime) = &self.0 else {
             return Ok(None);
         };
-        match runtime.handlers.get(name) {
-            Some(UserVarHandler::Action(action)) => Ok(Some(action.clone())),
-            Some(UserVarHandler::Callback(callback)) => runtime
-                .call(callback, pane_id, name, value)
-                .with_context(|| format!("Lua handler for user variable {name:?}")),
-            None => Ok(None),
-        }
+        let callback = match &event.event {
+            ShellEvent::UserVarSet { name, .. } => match runtime.handlers.user_vars.get(name) {
+                Some(UserVarHandler::Action(action)) => return Ok(Some(action.clone())),
+                Some(UserVarHandler::Callback(callback)) => Some(callback),
+                None => None,
+            },
+            ShellEvent::CommandFinished { .. } => runtime.handlers.command_finished.as_ref(),
+        };
+        let Some(callback) = callback else {
+            return Ok(None);
+        };
+        runtime
+            .call(callback, event)
+            .with_context(|| match &event.event {
+                ShellEvent::UserVarSet { name, .. } => {
+                    format!("Lua handler for user variable {name:?}")
+                }
+                ShellEvent::CommandFinished { .. } => "Lua handler for command completion".into(),
+            })
     }
 }
 
-impl UserVarRuntime {
-    fn call(
-        &self,
-        callback: &Function,
-        pane_id: u64,
-        name: &str,
-        value: &str,
-    ) -> mlua::Result<Option<Action>> {
-        let pane_id = i64::try_from(pane_id)
+impl ShellRuntime {
+    fn call(&self, callback: &Function, event: &PaneEvent) -> mlua::Result<Option<Action>> {
+        let pane_id = i64::try_from(event.pane_id)
             .map_err(|_| mlua::Error::runtime("pane ID exceeds the Lua integer range"))?;
         let lua = &self.lua;
-        let event = lua.create_table_with_capacity(0, 3)?;
-        event.set("pane_id", pane_id)?;
-        event.set("name", name)?;
-        event.set("value", value)?;
-        set_deadline(lua, 10, "Lua user variable handler timed out")?;
-        let result = callback.call::<Value>(event);
+        let data = lua.create_table_with_capacity(0, 3)?;
+        data.set("pane_id", pane_id)?;
+        match &event.event {
+            ShellEvent::UserVarSet { name, value } => {
+                data.set("name", name.as_str())?;
+                data.set("value", value.as_str())?;
+            }
+            ShellEvent::CommandFinished { exit_code } => data.set("exit_code", *exit_code)?,
+        }
+        set_deadline(lua, 10, "Lua shell event handler timed out")?;
+        let result = callback.call::<Value>(data);
         lua.remove_hook();
         match result? {
             Value::Nil => Ok(None),
@@ -92,7 +114,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
         .eval()?;
     let finish: Function = api.get("finish")?;
     api.set("finish", Value::Nil)?;
-    let handlers = Rc::new(RefCell::new(Some(BTreeMap::new())));
+    let handlers = Rc::new(RefCell::new(Some(Handlers::default())));
     api.set(
         "on_user_var_set",
         lua.create_function({
@@ -120,7 +142,23 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
                         ));
                     }
                 };
-                handlers.insert(name.to_owned(), handler);
+                handlers.user_vars.insert(name.to_owned(), handler);
+                Ok(())
+            }
+        })?,
+    )?;
+    api.set(
+        "on_command_finished",
+        lua.create_function({
+            let handlers = handlers.clone();
+            move |_, callback: Function| {
+                let mut handlers = handlers.borrow_mut();
+                let handlers = handlers.as_mut().ok_or_else(|| {
+                    mlua::Error::runtime(
+                        "on_command_finished must be called while loading the configuration",
+                    )
+                })?;
+                handlers.command_finished = Some(callback);
                 Ok(())
             }
         })?,
@@ -175,9 +213,9 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
         super::key_chords(&binding.key, &binding.mods)?;
     }
     let handlers = handlers.borrow_mut().take().unwrap();
-    if !handlers.is_empty() {
+    if !handlers.user_vars.is_empty() || handlers.command_finished.is_some() {
         lua.remove_hook();
-        cfg.user_var_handlers = UserVarHandlers(Some(UserVarRuntime { handlers, lua }));
+        cfg.shell_handlers = ShellHandlers(Some(ShellRuntime { handlers, lua }));
     }
     Ok(cfg)
 }
@@ -185,6 +223,37 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_finished_callback_can_set_and_reset_the_cursor_color() {
+        let source = r##"
+            local laztty = require 'laztty'
+            laztty.on_command_finished(function(event)
+                assert(event.pane_id == 27 and math.type(event.exit_code) == 'integer')
+                if event.exit_code ~= 0 then
+                    return laztty.action.set_cursor_color('#f07878')
+                end
+                return laztty.action.set_cursor_color()
+            end)
+            return {}
+        "##;
+        let cfg = evaluate(Path::new("laztty.lua"), source).unwrap();
+        assert!(cfg.shell_handlers.filter().command_finished);
+        let result = |exit_code| {
+            cfg.shell_handlers.dispatch(&PaneEvent {
+                pane_id: 27,
+                event: ShellEvent::CommandFinished { exit_code },
+            })
+        };
+        assert!(matches!(
+            result(-42).unwrap(),
+            Some(Action::SetCursorColor { color: Some(color) }) if color == "#f07878"
+        ));
+        assert!(matches!(
+            result(0).unwrap(),
+            Some(Action::SetCursorColor { color: None })
+        ));
+    }
 
     #[test]
     fn user_var_handlers_receive_each_event_and_reload_from_config() {
@@ -196,7 +265,7 @@ mod tests {
             Options::parse(["--config-file".into(), path.display().to_string()].into_iter())
                 .unwrap()
                 .unwrap()
-                .user_var_handlers
+                .shell_handlers
         };
         std::fs::write(
             &path,
@@ -218,30 +287,66 @@ mod tests {
             "#,
         )
         .unwrap();
+        let user_var = |pane_id, name: &str, value: &str| PaneEvent {
+            pane_id,
+            event: ShellEvent::UserVarSet {
+                name: name.into(),
+                value: value.into(),
+            },
+        };
         let handlers = load();
-        assert!(handlers.dispatch(27, "unregistered", "").unwrap().is_none());
-        assert!(handlers.dispatch(27, "navigate", "").unwrap().is_none());
-        let error = handlers.dispatch(u64::MAX, "navigate", "").err().unwrap();
+        assert!(
+            handlers
+                .dispatch(&user_var(27, "unregistered", ""))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            handlers
+                .dispatch(&user_var(27, "navigate", ""))
+                .unwrap()
+                .is_none()
+        );
+        let error = handlers
+            .dispatch(&user_var(u64::MAX, "navigate", ""))
+            .err()
+            .unwrap();
         assert!(format!("{error:#}").contains("Lua integer range"));
         assert!(matches!(
-            handlers.dispatch(27, "navigate", "日本").unwrap(),
+            handlers
+                .dispatch(&user_var(27, "navigate", "日本"))
+                .unwrap(),
             Some(Action::AdjustPaneSize(Direction::Right, 1))
         ));
-        assert!(handlers.dispatch(27, "navigate", "invalid").is_err());
-        let error = handlers.dispatch(27, "navigate", "timeout").err().unwrap();
+        assert!(
+            handlers
+                .dispatch(&user_var(27, "navigate", "invalid"))
+                .is_err()
+        );
+        let error = handlers
+            .dispatch(&user_var(27, "navigate", "timeout"))
+            .err()
+            .unwrap();
         assert!(format!("{error:#}").contains("timed out"));
         assert!(matches!(
-            handlers.dispatch(27, "navigate", "日本").unwrap(),
+            handlers
+                .dispatch(&user_var(27, "navigate", "日本"))
+                .unwrap(),
             Some(Action::AdjustPaneSize(Direction::Right, 2))
         ));
         assert!(matches!(
-            handlers.dispatch(27, "fallback", "set").unwrap(),
+            handlers.dispatch(&user_var(27, "fallback", "set")).unwrap(),
             Some(Action::ActivatePaneDirection(Direction::Left))
         ));
         std::fs::write(&path, "return {}").unwrap();
         let handlers = load();
-        assert!(handlers.names().next().is_none());
-        assert!(handlers.dispatch(27, "navigate", "日本").unwrap().is_none());
+        assert!(handlers.filter().is_empty());
+        assert!(
+            handlers
+                .dispatch(&user_var(27, "navigate", "日本"))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -258,7 +363,7 @@ mod tests {
                 split_pane = {{direction='right'}}, activate_pane_direction = {'Left'},
                 adjust_pane_size = {'down',2}, activate_tab_relative = {-1}, activate_tab = {-1},
                 close_current_tab = {{confirm=false}}, close_current_pane = {{confirm=true}},
-                activate_key_table = {{name='resize',one_shot=true}},
+                activate_key_table = {{name='resize',one_shot=true}}, set_cursor_color = {'#f07878'},
             }
             local count = 0
             for name, factory in pairs(act) do
@@ -271,11 +376,11 @@ mod tests {
                     count = count + 1
                 end
             end
-            assert(count == 37)
+            assert(count == 38)
             return {key_tables={resize={}}}
         "#;
         let cfg = evaluate(Path::new("actions.lua"), source).unwrap();
-        assert_eq!(cfg.keys.len(), 37);
+        assert_eq!(cfg.keys.len(), 38);
     }
 
     #[test]
