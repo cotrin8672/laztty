@@ -1,0 +1,105 @@
+/// Compute padding around a pane card's four edges based on neighboring panes.
+pub fn facing_padding(
+    bounds: [u32; 4],
+    neighbors: &[[u32; 4]],
+    margin: u32,
+    gutter: u32,
+    separator: [u32; 2],
+) -> [u32; 4] {
+    let mut nearest = [u32::MAX; 4];
+    for &other in neighbors {
+        for axis in 0..2 {
+            let cross = 1 - axis;
+            if bounds[cross + 2] <= other[cross] || other[cross + 2] <= bounds[cross] {
+                continue;
+            }
+            if let Some(gap) = bounds[axis].checked_sub(other[axis + 2]) {
+                nearest[axis] = nearest[axis].min(gap);
+            }
+            if let Some(gap) = other[axis].checked_sub(bounds[axis + 2]) {
+                nearest[axis + 2] = nearest[axis + 2].min(gap);
+            }
+        }
+    }
+    std::array::from_fn(|edge| {
+        if nearest[edge] <= separator[edge % 2] {
+            let available = nearest[edge].saturating_sub(gutter);
+            // Give one side the remainder so odd separator sizes retain the same gutter.
+            (available + u32::from(edge < 2)) / 2
+        } else {
+            margin
+        }
+    })
+}
+
+/// Clamp a pane card's padding so diagonally facing padded cards do not touch.
+pub fn separated_padding(index: usize, panes: &[[u32; 4]], padding: &[[u32; 4]]) -> [u32; 4] {
+    let bounds = panes[index];
+    let own = padding[index];
+    let mut safe = own;
+    for (&other, pad) in panes.iter().zip(padding) {
+        for axis in 0..2 {
+            let cross = 1 - axis;
+            let end = cross + 2;
+            // The facing edges of diagonal panes may still meet once padded.
+            if bounds[end].saturating_add(own[end]) <= other[cross].saturating_sub(pad[cross])
+                || other[end].saturating_add(pad[end]) <= bounds[cross].saturating_sub(own[cross])
+            {
+                continue;
+            }
+            if let Some(gap) = bounds[axis].checked_sub(other[axis + 2]) {
+                safe[axis] = safe[axis].min(gap.saturating_sub(1).div_ceil(2));
+            }
+            if let Some(gap) = other[axis].checked_sub(bounds[axis + 2]) {
+                safe[axis + 2] = safe[axis + 2].min(gap.saturating_sub(1) / 2);
+            }
+        }
+    }
+    safe
+}
+
+/// Largest corner radius that keeps logical pane corners inside the rounded card.
+pub fn corner_safe_radius(outer: [f32; 4], content: [f32; 4]) -> f32 {
+    let x_pad = (content[0] - outer[0]).min(outer[2] - content[2]);
+    let y_pad = (content[1] - outer[1]).min(outer[3] - content[3]);
+    x_pad + y_pad + (2. * x_pad * y_pad).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn facing_padding_splits_odd_separator_gaps_while_preserving_gutter() {
+        // Vertical split with a 19 px separator and 6 px gutter leaves 13 px:
+        // upper bottom gets 6 px and lower top gets 7 px.
+        let upper = [14, 15, 50, 34];
+        let lower = [14, 53, 50, 72];
+        let panes = [upper, lower];
+        let up_pad = facing_padding(upper, &panes, 6, 6, [9, 19]);
+        let low_pad = facing_padding(lower, &panes, 6, 6, [9, 19]);
+        assert_eq!(up_pad, [6, 6, 6, 6]);
+        assert_eq!(low_pad, [6, 7, 6, 6]);
+        assert_eq!((lower[1] - low_pad[1]) - (upper[3] + up_pad[3]), 6);
+    }
+
+    #[test]
+    fn separated_padding_prevents_diagonal_cards_from_touching() {
+        let panes = [[10, 10, 30, 30], [33, 33, 53, 53]];
+        let padding = [[6, 6, 6, 6], [6, 6, 6, 6]];
+        let first = separated_padding(0, &panes, &padding);
+        let second = separated_padding(1, &panes, &padding);
+        assert_eq!(first[2], 1);
+        assert_eq!(second[0], 1);
+        assert!(panes[0][2] + first[2] < panes[1][0] - second[0]);
+    }
+
+    #[test]
+    fn corner_safe_radius_matches_exact_padding_envelope() {
+        let outer = [8., 9., 56., 78.];
+        let content = [14., 15., 50., 72.];
+        let radius = corner_safe_radius(outer, content);
+        let expected = 6. + 6. + (72.0_f32).sqrt();
+        assert!((radius - expected).abs() < 1e-5);
+    }
+}

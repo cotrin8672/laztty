@@ -6,6 +6,7 @@ publish.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 laztty-core = { path = "../terminal-core" }
+laztty-geometry = { path = "../window-geometry" }
 bytemuck = { version = "1", features = ["derive"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b", default-features = false, features = ["embedded-fonts", "png"] }
 wgpu = "=30.0.1"

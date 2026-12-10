@@ -38,6 +38,7 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 url = "2"
 laztty-core = { path = "../terminal-core" }
+laztty-geometry = { path = "../window-geometry" }
 laztty-render = { path = "../terminal-render" }
 laztty-session = { path = "../session" }
 laztty-surface = { path = "../surface-ipc" }

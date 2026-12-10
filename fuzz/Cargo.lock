@@ -486,8 +486,13 @@ dependencies = [
  "arbitrary",
  "datatest-stable",
  "laztty-core",
+ "laztty-geometry",
  "libfuzzer-sys",
 ]
+
+[[package]]
+name = "laztty-geometry"
+version = "0.1.0"
 
 [[package]]
 name = "laztty-ghostty"

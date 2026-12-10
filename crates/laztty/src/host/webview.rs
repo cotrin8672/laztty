@@ -10,6 +10,7 @@ use crate::{
 };
 use anyhow::Result;
 use laztty_core::{InlineAnchor, Modifiers, MouseButton, WebviewPlacement};
+use laztty_geometry::{PixelPoint, PixelRect, SurfacePlacement, place_surface};
 use laztty_render::GridPlacement;
 use laztty_session::{PaneId, PanePlacement, PaneRect};
 use laztty_surface::CellSize;
@@ -946,51 +947,70 @@ fn button_message(button: MouseButton) -> (u32, u32, u32) {
     }
 }
 
+fn to_rect(rect: PixelRect) -> RECT {
+    RECT {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    }
+}
+
+fn to_surface_placement(placement: Placement) -> SurfacePlacement {
+    SurfacePlacement {
+        bounds: PixelRect {
+            left: placement.bounds.left,
+            top: placement.bounds.top,
+            right: placement.bounds.right,
+            bottom: placement.bounds.bottom,
+        },
+        clip: PixelRect {
+            left: placement.clip.left,
+            top: placement.clip.top,
+            right: placement.clip.right,
+            bottom: placement.clip.bottom,
+        },
+    }
+}
+
 fn pointer_in_viewport(placement: Placement, point: POINT) -> (POINT, bool) {
-    let point = POINT {
-        x: point.x.saturating_sub(placement.bounds.left),
-        y: point.y.saturating_sub(placement.bounds.top),
-    };
-    let inside = (placement.clip.left..placement.clip.right).contains(&point.x)
-        && (placement.clip.top..placement.clip.bottom).contains(&point.y);
-    (point, inside)
+    let (point, inside) = laztty_geometry::pointer_in_viewport(
+        to_surface_placement(placement),
+        PixelPoint {
+            x: point.x,
+            y: point.y,
+        },
+    );
+    (
+        POINT {
+            x: point.x,
+            y: point.y,
+        },
+        inside,
+    )
 }
 
 fn placement(
-    (column, row): (i32, i32),
+    origin: (i32, i32),
     size: CellSize,
     cell_size: (u32, u32),
     grid: GridPlacement,
-    [pane_left, pane_top, pane_width, pane_height]: [u32; 4],
+    pane_clip: [u32; 4],
     displacement: u32,
     overlay_top: u32,
 ) -> Option<Placement> {
-    let pane_right = i64::from(pane_left) + i64::from(pane_width);
-    let pane_bottom = i64::from(pane_top) + i64::from(pane_height);
-    let (left, top) = grid.cell_pixel((column, row), cell_size);
-    let top = top.checked_add(i64::from(displacement))?;
-    let right = left.checked_add(i64::from(size.cols) * i64::from(cell_size.0))?;
-    let bottom = top.checked_add(i64::from(size.rows) * i64::from(cell_size.1))?;
-    let clip_left = left.max(i64::from(pane_left));
-    let clip_top = top.max(i64::from(pane_top)).max(i64::from(overlay_top));
-    let clip_right = right.min(pane_right);
-    let clip_bottom = bottom.min(pane_bottom);
-    if clip_right <= clip_left || clip_bottom <= clip_top {
-        return None;
-    }
+    let placed = place_surface(
+        origin,
+        (size.cols, size.rows),
+        cell_size,
+        grid,
+        pane_clip,
+        displacement,
+        overlay_top,
+    )?;
     Some(Placement {
-        bounds: RECT {
-            left: i32::try_from(left).ok()?,
-            top: i32::try_from(top).ok()?,
-            right: i32::try_from(right).ok()?,
-            bottom: i32::try_from(bottom).ok()?,
-        },
-        clip: RECT {
-            left: i32::try_from(clip_left - left).ok()?,
-            top: i32::try_from(clip_top - top).ok()?,
-            right: i32::try_from(clip_right - left).ok()?,
-            bottom: i32::try_from(clip_bottom - top).ok()?,
-        },
+        bounds: to_rect(placed.bounds),
+        clip: to_rect(placed.clip),
     })
 }
 
