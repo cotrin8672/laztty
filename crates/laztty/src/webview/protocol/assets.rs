@@ -2,19 +2,20 @@ mod stream;
 
 use std::{
     cell::RefCell,
+    collections::VecDeque,
     io,
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
+    thread,
 };
 
 use cap_std::fs::Dir;
 use laztty_surface::WebviewAsset;
 use percent_encoding::percent_decode_str;
-use rayon::{ThreadPool, ThreadPoolBuilder};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Deferral, ICoreWebView2Environment, ICoreWebView2WebResourceRequestedEventArgs,
 };
@@ -130,17 +131,14 @@ impl ResourceResponses {
         Ok(())
     }
 
-    fn reserve_work(&self) -> Option<(&'static ThreadPool, WorkPermit)> {
-        static POOL: OnceLock<Option<ThreadPool>> = OnceLock::new();
+    fn reserve_work(&self) -> Option<(&'static AssetPool, WorkPermit)> {
+        static POOL: OnceLock<Option<AssetPool>> = OnceLock::new();
         if self.pending.borrow().len() >= MAX_PAGE_REQUESTS {
             return None;
         }
         let pool = POOL
             .get_or_init(|| {
-                ThreadPoolBuilder::new()
-                    .num_threads(ASSET_WORKERS)
-                    .thread_name(|index| format!("webview-assets-{index}"))
-                    .build()
+                AssetPool::new(ASSET_WORKERS)
                     .map_err(|error| eprintln!("laztty: start WebView asset workers: {error}"))
                     .ok()
             })
@@ -194,24 +192,122 @@ impl Drop for Deferral {
     }
 }
 
+struct AssetPool {
+    shared: Arc<AssetPoolQueue>,
+    workers: Vec<thread::JoinHandle<()>>,
+}
+
+struct AssetPoolState {
+    jobs: VecDeque<Box<dyn FnOnce() + Send>>,
+    closed: bool,
+}
+
+struct AssetPoolQueue {
+    state: Mutex<AssetPoolState>,
+    available: Condvar,
+}
+
+impl AssetPool {
+    fn new(num_threads: usize) -> io::Result<Self> {
+        let shared = Arc::new(AssetPoolQueue {
+            state: Mutex::new(AssetPoolState {
+                jobs: VecDeque::new(),
+                closed: false,
+            }),
+            available: Condvar::new(),
+        });
+        let mut workers = Vec::with_capacity(num_threads);
+        for index in 0..num_threads {
+            let queue = shared.clone();
+            let handle = thread::Builder::new()
+                .name(format!("webview-assets-{index}"))
+                .spawn(move || worker_loop(&queue));
+            match handle {
+                Ok(handle) => workers.push(handle),
+                Err(error) => {
+                    shared.close();
+                    for worker in workers {
+                        let _ = worker.join();
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(Self { shared, workers })
+    }
+
+    fn spawn(&self, job: impl FnOnce() + Send + 'static) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.jobs.push_back(Box::new(job));
+        self.shared.available.notify_one();
+    }
+}
+
+impl AssetPoolQueue {
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        self.available.notify_all();
+    }
+}
+
+impl Drop for AssetPool {
+    fn drop(&mut self) {
+        self.shared.close();
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn worker_loop(queue: &AssetPoolQueue) {
+    loop {
+        let job = {
+            let mut state = queue.state.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(job) = state.jobs.pop_front() {
+                    break Some(job);
+                }
+                if state.closed {
+                    break None;
+                }
+                state = queue
+                    .available
+                    .wait(state)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let Some(job) = job else {
+            return;
+        };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+    }
+}
+
 static ASSET_WORK: AtomicUsize = AtomicUsize::new(0);
 
-struct WorkPermit;
+struct WorkPermit {
+    counter: &'static AtomicUsize,
+}
 
 impl WorkPermit {
     fn acquire() -> Option<Self> {
-        ASSET_WORK
+        Self::acquire_from(&ASSET_WORK, MAX_ASSET_WORK)
+    }
+
+    fn acquire_from(counter: &'static AtomicUsize, limit: usize) -> Option<Self> {
+        counter
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-                (count < MAX_ASSET_WORK).then_some(count + 1)
+                (count < limit).then_some(count + 1)
             })
             .ok()?;
-        Some(Self)
+        Some(Self { counter })
     }
 }
 
 impl Drop for WorkPermit {
     fn drop(&mut self) {
-        ASSET_WORK.fetch_sub(1, Ordering::Relaxed);
+        self.counter.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -421,5 +517,36 @@ mod tests {
         );
         assert_eq!(count, 0);
         Ok(())
+    }
+
+    #[test]
+    fn asset_pool_runs_jobs_survives_panics_and_drains_on_drop() {
+        let pool = AssetPool::new(1).unwrap();
+        pool.spawn(|| panic!("boom"));
+        let (tx, rx) = mpsc::channel();
+        for i in 0..4 {
+            let tx = tx.clone();
+            pool.spawn(move || {
+                let _ = tx.send(i);
+            });
+        }
+        drop(tx);
+        drop(pool);
+        let results: Vec<_> = rx.iter().collect();
+        assert_eq!(results, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn work_permit_enforces_limit_and_releases_on_drop() {
+        static TEST_WORK: AtomicUsize = AtomicUsize::new(0);
+        let mut permits = Vec::new();
+        while let Some(permit) = WorkPermit::acquire_from(&TEST_WORK, MAX_ASSET_WORK) {
+            permits.push(permit);
+            assert!(permits.len() <= MAX_ASSET_WORK);
+        }
+        assert_eq!(permits.len(), MAX_ASSET_WORK);
+        assert!(WorkPermit::acquire_from(&TEST_WORK, MAX_ASSET_WORK).is_none());
+        permits.pop();
+        assert!(WorkPermit::acquire_from(&TEST_WORK, MAX_ASSET_WORK).is_some());
     }
 }
