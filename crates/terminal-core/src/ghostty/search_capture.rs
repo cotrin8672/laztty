@@ -184,7 +184,7 @@ impl Snapshot {
 // Read only the common PAGE variants in Ghostty's published snapshot v1 format.
 // https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/src/terminal/snapshot/snapshot.ksy
 fn primary_pages(bytes: &[u8]) -> Option<Vec<Range<usize>>> {
-    let mut records = Reader::new(bytes);
+    let mut records = Reader(bytes);
     if records.take(10)? != b"GHOSTSNP\x01\x00" {
         return None;
     }
@@ -196,12 +196,12 @@ fn primary_pages(bytes: &[u8]) -> Option<Vec<Range<usize>>> {
         let tag = records.u16()?;
         let len = records.u32()? as usize;
         records.take(4)?; // Native records are created in this call, including their CRC32C.
-        let start = records.offset;
+        let start = bytes.len() - records.remaining().len();
         let payload = records.take(len)?;
         match tag {
             1 if !ready => {} // Terminal-wide settings don't change serialized cells.
             2 | 4 if (tag == 4) == ready => {
-                let key = Reader::new(payload).u16()?;
+                let key = Reader(payload).u16()?;
                 if key > 1 {
                     return None;
                 }
@@ -210,7 +210,7 @@ fn primary_pages(bytes: &[u8]) -> Option<Vec<Range<usize>>> {
             3 => {
                 if primary {
                     let pages = if ready { &mut history } else { &mut visible };
-                    pages.push(start..records.offset);
+                    pages.push(start..start + len);
                 }
             }
             5 if !ready && payload.is_empty() => {
@@ -233,7 +233,7 @@ fn snapshot_page(
     cols: u16,
     style_index: usize,
 ) -> Option<(Vec<SnapshotRow>, Vec<bool>)> {
-    let mut page = Reader::new(bytes.get(range.clone())?);
+    let mut page = Reader(bytes.get(range.clone())?);
     if page.u16()? != cols {
         return None;
     }
@@ -281,10 +281,11 @@ fn snapshot_page(
             return None;
         }
         let cell_bytes = 1 << ((flags >> 4) & 3);
-        let start = range.start + page.offset;
-        page.take(usize::from(count) * cell_bytes)?;
+        let start = range.end - page.remaining().len();
+        let cell_len = usize::from(count) * cell_bytes;
+        page.take(cell_len)?;
         grid.push(SnapshotRow {
-            cells: start..range.start + page.offset,
+            cells: start..start + cell_len,
             cell_bytes,
             styles: style_index,
             wrap: flags & 1 != 0,
@@ -302,7 +303,7 @@ fn snapshot_page(
         if count == 0 {
             return None;
         }
-        let mut suffix = Reader::new(page.take(count * 4)?);
+        let mut suffix = Reader(page.take(count * 4)?);
         let start = usize::from(col) * row.cell_bytes;
         let cells = &bytes[row.cells.clone()];
         let (base, style, width) = decode_cell(cells.get(start..start + row.cell_bytes)?);
@@ -359,25 +360,15 @@ fn decode_cell(bytes: &[u8]) -> (u32, usize, CellWidth) {
     (base, style, width)
 }
 
-struct Reader<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
+struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
-    }
-
     fn take(&mut self, len: usize) -> Option<&'a [u8]> {
-        let end = self.offset.checked_add(len)?;
-        let bytes = self.bytes.get(self.offset..end)?;
-        self.offset = end;
-        Some(bytes)
+        self.0.split_off(..len)
     }
 
     fn remaining(&self) -> &[u8] {
-        &self.bytes[self.offset..]
+        self.0
     }
 
     fn u16(&mut self) -> Option<u16> {
