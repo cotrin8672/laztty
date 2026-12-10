@@ -334,6 +334,29 @@ impl Renderer {
         self.sidebar_cols = cols;
     }
 
+    /// Sidebar width in cells as configured or last resized.
+    pub fn sidebar_columns(&self) -> u16 {
+        self.sidebar_cols
+    }
+
+    /// Widen or narrow the displayed sidebar by `delta` columns.
+    pub fn adjust_sidebar(&mut self, delta: i32, client_width: u32) -> bool {
+        let shown = match self.sidebar_columns_for(client_width) {
+            0 => self.sidebar_cols,
+            cols => cols,
+        };
+        self.resize_sidebar(i32::from(shown) + delta, client_width)
+    }
+
+    /// Resize the sidebar to `cols`, within what `client_width` allows, and
+    /// report whether the displayed width changed.
+    pub fn resize_sidebar(&mut self, cols: i32, client_width: u32) -> bool {
+        let before = self.sidebar_columns_for(client_width);
+        let total = client_width.saturating_sub(3 * self.card_inset()) / self.cell_size().0.max(1);
+        self.sidebar_cols = clamp_sidebar_columns(cols, total);
+        self.sidebar_columns_for(client_width) != before
+    }
+
     /// Sidebar cells for a client width. The sidebar narrows before the
     /// terminal drops below a usable width, then disappears.
     pub fn sidebar_columns_for(&self, client_width: u32) -> u16 {
@@ -721,5 +744,27 @@ impl Renderer {
                 (self.content_top() + inset) as i32,
             ),
         }
+    }
+}
+
+/// A resized sidebar keeps the minimum width and leaves a usable terminal.
+/// When the window cannot fit both, it takes the minimum and is then hidden.
+fn clamp_sidebar_columns(cols: i32, total_cols: u32) -> u16 {
+    let widest = total_cols
+        .saturating_sub(SIDEBAR_MIN_TERMINAL_COLS)
+        .max(SIDEBAR_MIN_COLS);
+    cols.clamp(SIDEBAR_MIN_COLS as i32, widest as i32) as u16
+}
+
+#[cfg(test)]
+mod sidebar_tests {
+    use super::clamp_sidebar_columns;
+
+    #[test]
+    fn resized_sidebar_keeps_its_minimum_and_a_usable_terminal() {
+        assert_eq!(clamp_sidebar_columns(-3, 120), 8);
+        assert_eq!(clamp_sidebar_columns(30, 120), 30);
+        assert_eq!(clamp_sidebar_columns(100, 120), 80);
+        assert_eq!(clamp_sidebar_columns(20, 30), 8);
     }
 }

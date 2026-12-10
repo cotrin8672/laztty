@@ -1,3 +1,4 @@
+use super::dividers::{self, SplitDrag};
 use super::split_motion::PanePixels;
 use super::{Host, is_window_drag_chord, open_web_link};
 use crate::{chrome::ChromeHit, wheel_curve::is_notched};
@@ -30,12 +31,6 @@ pub(super) struct AppButton {
     row: u16,
     mods: Modifiers,
     pixels: MousePixels,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct SplitDrag {
-    pane: PaneId,
-    direction: Direction,
 }
 
 pub(crate) fn client_point(position: PhysicalPosition<f64>) -> POINT {
@@ -168,6 +163,7 @@ impl Host {
         }
         self.cancel_wheel_animation();
         self.split_drag = None;
+        self.sidebar_drag = None;
         self.pressed_link = None;
         self.dragging = false;
         self.set_drag_scroll(0);
@@ -339,28 +335,8 @@ impl Host {
         {
             return None;
         }
-        let (col, row) = self.body_cell_at(point)?;
-        self.session.visible().into_iter().find_map(|pane| {
-            let direction = if u32::from(col) == pane.rect.right()
-                && col < self.grid_cells.0
-                && row >= pane.rect.y
-                && u32::from(row) < pane.rect.bottom()
-            {
-                Direction::Right
-            } else if u32::from(row) == pane.rect.bottom()
-                && row < self.grid_cells.1
-                && col >= pane.rect.x
-                && u32::from(col) < pane.rect.right()
-            {
-                Direction::Below
-            } else {
-                return None;
-            };
-            Some(SplitDrag {
-                pane: pane.id,
-                direction,
-            })
-        })
+        let cell = self.body_cell_at(point)?;
+        dividers::split_at_cell(&self.session.visible(), self.grid_cells, cell)
     }
 
     fn move_split(&mut self, point: POINT, split: SplitDrag) -> Result<()> {
@@ -373,12 +349,7 @@ impl Host {
             self.split_drag = None;
             return Ok(());
         };
-        let (col, row) = self.body_cell(point);
-        let delta = match split.direction {
-            Direction::Right => col - i64::from(pane.rect.right()),
-            _ => row - i64::from(pane.rect.bottom()),
-        };
-        let delta = delta.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+        let delta = dividers::split_delta(split, pane.rect, self.body_cell(point));
         let mut changed = self.session.adjust(split.pane, split.direction, delta);
         if !changed && delta != 0 {
             for _ in 0..delta
@@ -460,6 +431,44 @@ impl Host {
                     self.split_drag = None
                 }
                 _ => (),
+            }
+            return Ok(());
+        }
+        if let Some(grab) = self.sidebar_drag {
+            self.window.set_cursor(CursorIcon::ColResize);
+            match input {
+                PointerInput::Move => {
+                    if dividers::drag_sidebar(&mut self.renderer, self.size.0, pt.x, grab) {
+                        self.relayout_sessions()?;
+                        self.invalidate();
+                    }
+                }
+                PointerInput::Button(ElementState::Released, MouseButton::Left) => {
+                    self.sidebar_drag = None
+                }
+                _ => (),
+            }
+            return Ok(());
+        }
+        if !self.dragging
+            && self.app_button.is_none()
+            && !matches!(input, PointerInput::Wheel(_))
+            && !self.chrome.covers(pt)
+            && let Some(grab) =
+                dividers::sidebar_grab_at(&self.renderer, self.size.0, self.size.2, pt.x)
+        {
+            self.webview_pointer_left();
+            if self.hover_cell.take().is_some() {
+                self.invalidate();
+            }
+            self.hover_pane = None;
+            self.window.set_cursor(CursorIcon::ColResize);
+            if matches!(
+                input,
+                PointerInput::Button(ElementState::Pressed, MouseButton::Left)
+            ) {
+                self.cancel_pointer();
+                self.sidebar_drag = Some(grab);
             }
             return Ok(());
         }

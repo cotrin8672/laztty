@@ -170,6 +170,12 @@ impl SessionClient {
             .any(|feature| feature == wire::FEATURE_KITTY_DND)
     }
 
+    pub fn supports_adjust_pane(&self) -> bool {
+        self.features
+            .iter()
+            .any(|feature| feature == wire::FEATURE_ADJUST_PANE)
+    }
+
     /// Start streaming. Drag and drop events go to `dnd` from the receive
     /// thread, so transfers keep running during a modal native drag.
     pub fn start(
@@ -178,6 +184,7 @@ impl SessionClient {
         dnd: Option<Arc<DndHub>>,
     ) -> Result<WindowConnection> {
         let dnd = dnd.filter(|_| self.supports_kitty_dnd());
+        let adjust_pane = self.supports_adjust_pane();
         let Self {
             reader,
             writer,
@@ -209,6 +216,7 @@ impl SessionClient {
             window,
             displayed_layout: Cell::new(None),
             selections: Cell::new(0),
+            adjust_pane,
             _lifetime: lifetime,
             dnd_data,
         })
@@ -550,6 +558,7 @@ pub struct WindowConnection {
     displayed_layout: Cell<Option<u64>>,
     /// Selection commands queued by this window, in request order.
     selections: Cell<u64>,
+    adjust_pane: bool,
     _lifetime: ConnectionLifetime,
     dnd_data: mpsc::SyncSender<Request>,
 }
@@ -639,6 +648,11 @@ impl WindowConnection {
             None
         };
         self.try_send(Request::Command { layout, command })
+    }
+
+    /// Whether the server can move one pane's divider directly.
+    pub fn supports_adjust_pane(&self) -> bool {
+        self.adjust_pane
     }
 
     pub fn send_from_pane(&self, pane_id: u64, command: Command) -> Result<()> {

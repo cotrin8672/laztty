@@ -135,6 +135,8 @@
 ---@field ActivatePaneDirection fun(direction: laztty.Direction): laztty.Action # 指定方向の隣接ペインへ移動する
 ---@field adjust_pane_size (fun(direction: laztty.Direction, cells: integer): laztty.Action)|(fun(resize: laztty.PaneResize): laztty.Action) # ペイン境界をセル単位で調整 (cells は 1〜65535)
 ---@field AdjustPaneSize (fun(direction: laztty.Direction, cells: integer): laztty.Action)|(fun(resize: laztty.PaneResize): laztty.Action) # ペイン境界をセル単位で調整 (cells は 1〜65535)
+---@field adjust_sidebar_width fun(columns: integer): laztty.Action # このウィンドウのサイドバー幅を列単位で変える (0 以外の -32768〜32767、正で広げる)
+---@field AdjustSidebarWidth fun(columns: integer): laztty.Action # このウィンドウのサイドバー幅を列単位で変える (0 以外の -32768〜32767、正で広げる)
 ---@field activate_tab_relative fun(offset: integer): laztty.Action # 相対位置でタブを切り替える
 ---@field ActivateTabRelative fun(offset: integer): laztty.Action # 相対位置でタブを切り替える
 ---@field activate_tab fun(index: integer): laztty.Action # 番号でタブを選択する（0 始まり、負数は末尾基準で先頭 0 に丸める）
