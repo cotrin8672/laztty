@@ -607,12 +607,12 @@ mod tests {
             laztty.keymap.set('<C-h>', function(event)
                 assert(event.pane_id == 27 and math.type(event.pane_id) == 'integer')
                 if event.user_vars.IS_NVIM == 'true' then return nil end
-                return act.ActivatePaneDirection 'Left'
+                return act.activate_pane_direction('left')
             end)
             laztty.keymap.set('x', function() while true do end end, { table = 'modal' })
             local config = laztty.config_builder()
             config.keys = {
-                { key = 'l', mods = 'CTRL', action = function() return act.SpawnTab end },
+                { key = 'l', mods = 'CTRL', action = function() return act.spawn_tab() end },
                 { key = 'k', mods = 'CTRL', action = function() return 'Up' end },
             }
             return config

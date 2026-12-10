@@ -76,12 +76,12 @@ local laztty = require 'laztty'
 local config = laztty.config_builder()
 local act, map = laztty.action, laztty.keymap
 
-for key, direction in pairs({ h = 'Left', j = 'Down', k = 'Up', l = 'Right' }) do
+for key, direction in pairs({ h = 'left', j = 'down', k = 'up', l = 'right' }) do
   map.set('<C-' .. key .. '>', function(event)
     if event.user_vars.IS_NVIM == 'true' then
       return nil
     end
-    return act.ActivatePaneDirection(direction)
+    return act.activate_pane_direction(direction)
   end)
 end
 
