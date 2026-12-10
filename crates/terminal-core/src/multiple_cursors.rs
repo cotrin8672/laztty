@@ -666,7 +666,8 @@ mod capture_tests {
 
     #[test]
     fn captures_the_same_csi_across_byte_boundaries() {
-        let cases: &[(&[u8], bool, Option<&[u8]>)] = &[
+        type CaptureCase = (&'static [u8], bool, Option<&'static [u8]>);
+        let cases: &[CaptureCase] = &[
             (b"plain\x1b[31mcolored\x1b[0m", true, None),
             (b"\x1b[31mcolored\x1b[>6;2:3 q", false, Some(b"6;2:3")),
             (b"\x1b[\x00>\x7f6;\x072:3 q", false, Some(b"6;2:3")),
