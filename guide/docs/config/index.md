@@ -62,16 +62,10 @@ return config
 
 ```mermaid
 flowchart TD
-    Start["起動時の設定選択"] --> Flag{"CLI オプション"}
-    Flag -->|"--no-config"| Empty["空の設定（ファイル内省略値）"]
-    Flag -->|"--config-file PATH"| Explicit["指定した .lua を読込"]
-    Flag -->|"指定なし"| Xdg{"XDG_CONFIG_HOME が非空か"}
-    Xdg -->|"はい"| PathXdg["%XDG_CONFIG_HOME%/laztty/laztty.lua"]
-    Xdg -->|"いいえ"| PathUser["%USERPROFILE%/.config/laztty/laztty.lua"]
-    PathXdg --> Exists{"ファイルが存在するか"}
-    PathUser --> Exists
-    Exists -->|"はい"| UserFile["laztty.lua を読込（省略項目はファイル内省略値）"]
-    Exists -->|"いいえ"| Bundled["組み込みプロファイル（11 pt・80x25・nu・Acrylic）"]
+    CLI{"CLI 指定"} -->|"あり"| Opt["CLI 指定に従う"]
+    CLI -->|"なし"| Find{"候補ファイル"}
+    Find -->|"あり"| User["laztty.lua"]
+    Find -->|"なし"| Bundled["組み込み設定"]
 ```
 
 CLI の `--no-config` と `--config-file` は後勝ちで優先します。`--config-file PATH` で指定した `.lua` ファイルが存在しない場合はエラーになります。どちらも指定しない場合は、`XDG_CONFIG_HOME` が非空なら `%XDG_CONFIG_HOME%\laztty\laztty.lua` だけを候補とし、空または未設定なら `%USERPROFILE%\.config\laztty\laztty.lua` を候補とします。選んだ候補ファイルが見つからない場合に組み込みプロファイルを使います。CLI の `--font`・`--font-size`・`--background`・`--opacity`・`--decorations` は読み込んだ設定の該当項目を上書きします。
@@ -98,16 +92,13 @@ CLI の `--no-config` と `--config-file` は後勝ちで優先します。`--co
 
 ```mermaid
 flowchart TD
-    subgraph Direct["通常 GUI（laztty）"]
-        D1["起動時に laztty.lua を読込"] --> D2["保存または ReloadConfiguration で再読込"]
-        D2 --> D3["外観・キー・イベント・色・ステータス行は即反映"]
-        D2 --> D4["default_prog・color_output・kitty_graphics は新規ペインから"]
-    end
-    subgraph Session["名前付きセッション（laztty session）"]
-        S1["session new で作成"] --> S2["サーバーが起動・端末配色・初期カーソル・KGP を保持"]
-        S3["session attach で接続"] --> S4["GUI が外観・キー・イベント・クリップボードを読込"]
-        S4 --> S5["保存時の自動再読込なし（再接続で反映）"]
-    end
+    Mode{"起動モード"} -->|"通常 GUI"| G1["起動時に読込"]
+    G1 --> G2["保存で自動再読込"]
+    G2 --> G3["即反映・新規から"]
+
+    Mode -->|"名前付き"| S1["作成: サーバー保持"]
+    S1 --> S2["接続: GUI が読込"]
+    S2 --> S3["再接続で GUI 更新"]
 ```
 
 | 設定グループ | 通常 GUI（起動後・保存時再読込） | 名前付きセッション（作成時・接続時） |
