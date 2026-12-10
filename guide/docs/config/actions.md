@@ -1,14 +1,14 @@
 # アクション・イベント一覧
 
-`laztty.action` が提供する全 **38 アクション** を用途別に引けます。キー割り当ての書き方と実用例は [キーマップとイベント](keys.md)、設定項目全体は [設定項目リファレンス](reference.md) を参照してください。
+`laztty.action` が提供する全 **39 アクション** を用途別に引けます。キー割り当ての書き方と実用例は [キーマップとイベント](keys.md)、設定項目全体は [設定項目リファレンス](reference.md) を参照してください。
 
-- [起動・ランチャー（7 種）](#launch) · [ペイン・タブ操作（7 種）](#panes-tabs) · [スクロール・履歴・検索（5 種）](#scroll-search)
+- [起動・ランチャー（7 種）](#launch) · [ペイン・タブ操作（8 種）](#panes-tabs) · [スクロール・履歴・検索（5 種）](#scroll-search)
 - [コピー・貼り付け・送信（5 種）](#clipboard-send) · [キーテーブル・パレット・設定（5 種）](#keys-config) · [外観・ウィンドウ・フォーカス（9 種）](#appearance-window)
 - [イベント API（2 種）とペイン選択・登録の契約](#events)
 
 ## 呼び出し方と名前付きセッションの対応
 
-- 全 38 種に **snake_case** の関数と **PascalCase** の別名があります。
+- 全 39 種に **snake_case** の関数と **PascalCase** の別名があります。
 - 引数なしの PascalCase（例: `act.SpawnTab`）は値のままでも、`act.SpawnTab()` と呼び出しても使えます。省略可能な引数を持つ `SetCursorColor` は関数として `act.SetCursorColor('#9ad794')` または `act.SetCursorColor()` のように呼び出します。
 - 名前付きセッション（`laztty session new` / `attach`）では、**11 種が未対応**です（`show_launcher`、`spawn_window`、`spawn_command_in_new_window`、`spawn_ssh_in_new_window`、`search`、`clear_scrollback`、`activate_copy_mode`、`copy_to`、`activate_command_palette`、`reload_configuration`、`release_webview_focus`）。接続中のウィンドウでこれらを実行すると、タイトルバーに短い通知を表示して操作を続けます。
 
@@ -24,7 +24,7 @@
 | `spawn_command_in_new_window(cmd)` / `SpawnCommandInNewWindow(cmd)` | `{ args = string[], cwd? = string, label? = string }` | 指定コマンドで新しいウィンドウを開く | <span class="laztty-badge laztty-badge--no">未対応</span> |
 | `spawn_ssh_in_new_window(profile)` / `SpawnSshInNewWindow(profile)` | `{ host = string }` | 指定 SSH プロファイルで新しいウィンドウを開く | <span class="laztty-badge laztty-badge--no">未対応</span> |
 
-## ペイン・タブ操作（7 種） { #panes-tabs }
+## ペイン・タブ操作（8 種） { #panes-tabs }
 
 方向指定（`direction`）は `'Left'` / `'Right'` / `'Up'` / `'Down'` で、大文字小文字を区別しません。
 
@@ -33,7 +33,7 @@
 | `split_pane(opts)` / `SplitPane(opts)` | `{ direction = Direction }` | 現在のペインを分割（SSH ペインでは同じ接続先の新しい SSH シェルを開く） | <span class="laztty-badge laztty-badge--ok">対応</span> |
 | `activate_pane_direction(dir)` / `ActivatePaneDirection(dir)` | `Direction` | 指定方向の隣接ペインへフォーカスを移す | <span class="laztty-badge laztty-badge--ok">対応</span> |
 | `adjust_pane_size(dir, cells)` または `adjust_pane_size({ dir, cells })` / `AdjustPaneSize(...)` | `Direction`, 整数 `cells`（`1`〜`65535`） | アクティブな分割境界をセル単位で調整する | <span class="laztty-badge laztty-badge--ok">対応</span> |
-| `adjust_sidebar_width(columns)` / `AdjustSidebarWidth(columns)` | 0 以外の整数 `columns`（`-32768`〜`32767`、正で広げる） | このウィンドウのタブサイドバーの幅を列単位で変える。ドラッグと同じ最小幅・端末の最小幅で制限され、設定ファイルは書き換えず、設定の再読み込みで設定値に戻る | <span class="laztty-badge laztty-badge--ok">対応</span> |
+| `adjust_sidebar_width(columns)` / `AdjustSidebarWidth(columns)` | 0 以外の整数 `columns`（`-32768`〜`32767`、正で広げる） | このウィンドウのタブサイドバーの幅を列単位で変える。サイドバー境界のドラッグと同じく、サイドバーの最小幅と端末の最小列数で制限される。設定ファイルは書き換えず、設定の再読み込みで `status_line.tab_max_width` の幅に戻る | <span class="laztty-badge laztty-badge--ok">対応</span> |
 | `activate_tab_relative(offset)` / `ActivateTabRelative(offset)` | 整数 `offset`（`i32`、例: `-1`, `1`） | 現在のタブから相対移動する | <span class="laztty-badge laztty-badge--ok">対応</span> |
 | `activate_tab(index)` / `ActivateTab(index)` | 整数 `index`（`0` 始まり、負数は末尾基準） | 指定番号のタブを選択する。正の範囲外は無視し、タブ数を超える負数は先頭タブ `0` に丸める | <span class="laztty-badge laztty-badge--ok">対応</span> |
 | `close_current_pane(opts)` / `CloseCurrentPane(opts)` | `{ confirm = boolean }`（必須） | 現在のペインを閉じる。`confirm = true` で確認ダイアログを表示 | <span class="laztty-badge laztty-badge--ok">対応</span> |

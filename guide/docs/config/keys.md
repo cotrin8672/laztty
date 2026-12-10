@@ -28,6 +28,7 @@ map.set('<leader>h', act.split_pane { direction = 'right' })
 map.set('<Super-y>', act.send_string('hello'))
 map.set('<leader>r', act.activate_key_table { name = 'resize', one_shot = true })
 map.set('h', act.adjust_pane_size('left', 2), { table = 'resize' })
+map.set('-', act.adjust_sidebar_width(-2), { table = 'resize' })
 return config
 ```
 
@@ -126,8 +127,8 @@ end)
 
 ## 全アクションとイベントの仕様を引く
 
-全 **38 アクション**（`set_cursor_color` を含む）の引数・範囲・名前付きセッションでの対応可否（未対応 11 種と `CopyOrInterrupt` のモード差）およびイベント 2 API の契約は、専用ページに用途別でまとめています。
+全 **39 アクション**（`set_cursor_color` を含む）の引数・範囲・名前付きセッションでの対応可否（未対応 11 種と `CopyOrInterrupt` のモード差）およびイベント 2 API の契約は、専用ページに用途別でまとめています。
 
-- [アクション・イベント一覧（全 38 種 + イベント 2 API）](actions.md)
+- [アクション・イベント一覧（全 39 種 + イベント 2 API）](actions.md)
 - [設定項目リファレンス（`keys`・`key_tables`・`leader`）](reference.md#keymaps)
 - [エディター補完（LuaLS）](editor.md)

@@ -539,11 +539,11 @@ mod tests {
                 "adjust_pane_size expects direction and cell count",
             ),
             (
-                "local a = require('laztty').action; a.AdjustSidebarWidth(0); return {}",
+                "local a = require('laztty').action; a.adjust_sidebar_width(0); return {}",
                 "adjust_sidebar_width expects a non-zero column count",
             ),
             (
-                "local a = require('laztty').action; a.AdjustSidebarWidth(1.5); return {}",
+                "local a = require('laztty').action; a.adjust_sidebar_width(1.5); return {}",
                 "adjust_sidebar_width expects a non-zero column count",
             ),
             (
