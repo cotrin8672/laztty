@@ -15,7 +15,7 @@ loom = "0.7.2"
 # Runs the JavaScript shipped to WebView2 in protocol tests.
 rquickjs = "0.15"
 tempfile = "3"
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell_Common"] }
+windows-sys = { version = "0.101", features = ["Win32_UI_Shell_Common"] }
 
 [target.'cfg(windows)'.dependencies]
 anyhow = "1"
@@ -55,7 +55,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
 ] }
 windows-core = "0.62"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
@@ -64,9 +64,12 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_DataExchange",
     "Win32_System_IO",
     "Win32_System_JobObjects",
+    "Win32_System_Memory",
     "Win32_System_Pipes",
+    "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_StationsAndDesktops",
     "Win32_UI_Controls",
