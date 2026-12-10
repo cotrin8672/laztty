@@ -4,6 +4,7 @@ use laztty_surface::windows_security::{
     SecurityDescriptor, SidString, TokenInformationError, process_token,
 };
 use std::{
+    collections::HashMap,
     ffi::OsString,
     fs::File,
     io,
@@ -11,6 +12,9 @@ use std::{
         ffi::OsStringExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::SystemTime,
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_NOT_FOUND, HANDLE},
@@ -18,6 +22,7 @@ use windows_sys::Win32::{
         PSID, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_USER,
         TokenIntegrityLevel, TokenLogonSid, TokenUser,
     },
+    Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
     System::Threading::{
         GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
@@ -68,9 +73,9 @@ impl Identity {
         let access = self.access_to(&peer, scope)?;
         if scope == Scope::SshShare {
             let image = image_path(&process)?;
-            let file = File::open(image).context("open the session pipe peer's executable")?;
+            let file = File::open(&image).context("open the session pipe peer's executable")?;
             ensure!(
-                sha256(file)? == build,
+                cached_sha256(Path::new(&image), file)? == build,
                 "the SSH-shared session pipe peer is from a different laztty build"
             );
         }
@@ -149,6 +154,59 @@ fn logon_sid(token: &OwnedHandle) -> Result<Option<String>> {
         1 => unsafe { sid_string((*groups).Groups[0].Sid).map(Some) },
         _ => bail!("the process has multiple Windows logon SIDs"),
     }
+}
+
+/// Digest of a peer executable, reused while its identity, length and
+/// modification time stay the same.
+pub(super) fn cached_sha256(path: &Path, file: File) -> Result<String> {
+    let stamp = file_stamp(&file);
+    if let Some(stamp) = stamp
+        && let Some((cached_stamp, hash)) = sha256_cache().lock().unwrap().get(path)
+        && *cached_stamp == stamp
+    {
+        return Ok(hash.clone());
+    }
+    let hash = sha256(file)?;
+    if let Some(stamp) = stamp {
+        let mut cache = sha256_cache().lock().unwrap();
+        // Executables are a small fixed set; the cap only bounds stranger paths.
+        if cache.len() >= 16 && !cache.contains_key(path) {
+            cache.clear();
+        }
+        cache.insert(path.to_path_buf(), (stamp, hash.clone()));
+    }
+    Ok(hash)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: SystemTime,
+    volume: u32,
+    index: u64,
+}
+
+fn file_stamp(file: &File) -> Option<FileStamp> {
+    let metadata = file.metadata().ok()?;
+    let modified = metadata.modified().ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    if ok == 0 {
+        return None;
+    }
+    Some(FileStamp {
+        len: metadata.len(),
+        modified,
+        volume: info.dwVolumeSerialNumber,
+        index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    })
+}
+
+type ExeDigestCache = Mutex<HashMap<PathBuf, (FileStamp, String)>>;
+
+fn sha256_cache() -> &'static ExeDigestCache {
+    static CACHE: OnceLock<ExeDigestCache> = OnceLock::new();
+    CACHE.get_or_init(Mutex::default)
 }
 
 fn image_path(process: &OwnedHandle) -> Result<OsString> {
@@ -266,6 +324,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn executable_digest_is_cached_until_the_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("laztty.exe");
+        std::fs::write(&path, b"first").unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let first = cached_sha256(&path, File::open(&path).unwrap()).unwrap();
+        assert_eq!(first, sha256(&b"first"[..]).unwrap());
+
+        // Same path, length and modification time: the cached digest is reused.
+        std::fs::write(&path, b"other").unwrap();
+        set_modified(&path, modified);
+        assert_eq!(
+            cached_sha256(&path, File::open(&path).unwrap()).unwrap(),
+            first
+        );
+
+        // A changed modification time invalidates the entry.
+        set_modified(&path, modified + std::time::Duration::from_secs(60));
+        let second = cached_sha256(&path, File::open(&path).unwrap()).unwrap();
+        assert_eq!(second, sha256(&b"other"[..]).unwrap());
+        assert_ne!(second, first);
+
+        // Replacing the file with a distinct inode/file index also invalidates even with matching mtime.
+        let replacement = dir.path().join("replacement.exe");
+        std::fs::write(&replacement, b"third").unwrap();
+        set_modified(&replacement, modified + std::time::Duration::from_secs(60));
+        std::fs::rename(&replacement, &path).unwrap();
+        let third = cached_sha256(&path, File::open(&path).unwrap()).unwrap();
+        assert_eq!(third, sha256(&b"third"[..]).unwrap());
+    }
+
+    fn set_modified(path: &Path, modified: SystemTime) {
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
     }
 
     #[test]

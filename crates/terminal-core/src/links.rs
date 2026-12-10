@@ -2,7 +2,10 @@
 
 use super::{Frame, Screen, TerminalSession, Underline, UnderlineStyle};
 use linkify::{LinkFinder, LinkKind};
-use std::ops::{Range, RangeInclusive};
+use std::{
+    collections::VecDeque,
+    ops::{Range, RangeInclusive},
+};
 
 struct Link {
     target: String,
@@ -117,21 +120,60 @@ fn find_link(
     cell: impl Fn(i64) -> Option<LinkCell>,
     wraps: impl Fn(i64) -> bool,
 ) -> Option<Link> {
-    let lead = if cell(index)?.tail && index.rem_euclid(width) > 0 {
+    struct CachedCells<F> {
+        start: i64,
+        entries: VecDeque<Option<LinkCell>>,
+        fetch: F,
+    }
+
+    impl<F: Fn(i64) -> Option<LinkCell>> CachedCells<F> {
+        fn new(origin: i64, fetch: F) -> Self {
+            Self {
+                start: origin,
+                entries: VecDeque::new(),
+                fetch,
+            }
+        }
+
+        fn get(&mut self, index: i64) -> Option<&LinkCell> {
+            if self.entries.is_empty() {
+                self.start = index;
+                self.entries.push_back((self.fetch)(index));
+                return self.entries[0].as_ref();
+            }
+            if index < self.start {
+                for i in (index..self.start).rev() {
+                    self.entries.push_front((self.fetch)(i));
+                }
+                self.start = index;
+                return self.entries[0].as_ref();
+            }
+            let end = self.start + self.entries.len() as i64;
+            if index >= end {
+                for i in end..=index {
+                    self.entries.push_back((self.fetch)(i));
+                }
+            }
+            self.entries[(index - self.start) as usize].as_ref()
+        }
+    }
+
+    let mut cells = CachedCells::new(index, cell);
+    let lead = if cells.get(index)?.tail && index.rem_euclid(width) > 0 {
         index - 1
     } else {
         index
     };
-    let lead_cell = cell(lead)?;
+    let lead_cell = cells.get(lead)?;
     if lead_cell.hidden {
         return None;
     }
-    let explicit = lead_cell.target;
+    let explicit = lead_cell.target.clone();
     if explicit.as_deref().is_some_and(|uri| !web_address(uri)) {
         return None;
     }
-    let belongs = |i| {
-        cell(i).is_some_and(|c| {
+    let belongs = |cells: &mut CachedCells<_>, i: i64| {
+        cells.get(i).is_some_and(|c| {
             !c.hidden
                 && (c.target == explicit || c.spacer)
                 && (explicit.is_some()
@@ -139,7 +181,7 @@ fn find_link(
                     || c.text.chars().next().is_some_and(|ch| !ch.is_whitespace()))
         })
     };
-    if !belongs(index) {
+    if !belongs(&mut cells, index) {
         return None;
     }
     let joined_after = |i: i64| (i + 1).rem_euclid(width) != 0 || wraps(i.div_euclid(width));
@@ -152,13 +194,13 @@ fn find_link(
     };
     let (mut a, mut b) = (index, index);
     // Bound work on mouse motion over unbroken machine-generated output.
-    while a > scan.start && joined_after(a - 1) && belongs(a - 1) {
+    while a > scan.start && joined_after(a - 1) && belongs(&mut cells, a - 1) {
         if explicit.is_none() && index - a >= 8192 {
             return None;
         }
         a -= 1;
     }
-    while b + 1 < scan.end && joined_after(b) && belongs(b + 1) {
+    while b + 1 < scan.end && joined_after(b) && belongs(&mut cells, b + 1) {
         if explicit.is_none() && b - a >= 8192 {
             return None;
         }
@@ -170,7 +212,7 @@ fn find_link(
         let mut text = String::new();
         let mut offsets = Vec::new();
         for i in a..=b {
-            let c = cell(i)?;
+            let c = cells.get(i)?;
             if !c.spacer {
                 text.push_str(&c.text);
             }

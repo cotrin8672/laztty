@@ -227,23 +227,40 @@ impl Host {
         if self.chrome.covers(point) {
             return None;
         }
-        let cell = self.renderer.cell_size();
-        let body = self.body_grid((self.size.0, self.size.1));
         self.session.visible().into_iter().find_map(|pane| {
-            let pixels =
-                PanePixels::live_terminal(self.presented_split.as_ref(), pane, body, cell)?;
-            let point = (point.x, point.y);
-            if !pixels.contains(point) {
-                return None;
-            }
-            let grid = GridPlacement {
-                origin: pixels.origin,
-                ..body
-            };
-            let (x, y) = grid.local_pixel(point);
-            let col = u16::try_from(x / i64::from(cell.0)).ok()?;
+            let (col, y) = self.pane_pixel_at(pane, point)?;
             Some((pane, col, y))
         })
+    }
+
+    fn pane_pixel_at(&self, pane: PanePlacement, point: POINT) -> Option<(u16, i64)> {
+        let cell = self.renderer.cell_size();
+        let body = self.body_grid((self.size.0, self.size.1));
+        let pixels = PanePixels::live_terminal(self.presented_split.as_ref(), pane, body, cell)?;
+        let point = (point.x, point.y);
+        if !pixels.contains(point) {
+            return None;
+        }
+        let grid = GridPlacement {
+            origin: pixels.origin,
+            ..body
+        };
+        let (x, y) = grid.local_pixel(point);
+        let col = u16::try_from(x / i64::from(cell.0)).ok()?;
+        Some((col, y))
+    }
+
+    fn active_pane_cell_at(&self, rect: PaneRect, point: POINT) -> Option<(u16, i32)> {
+        if self.chrome.covers(point) {
+            return None;
+        }
+        let pane = PanePlacement {
+            id: self.session.active_id(),
+            rect,
+        };
+        let (col, y) = self.pane_pixel_at(pane, point)?;
+        let row = shifted_row(y, self.renderer.cell_size().1, self.scroll_pixels(pane.id));
+        Some((col, row))
     }
 
     pub(super) fn scroll_pixels(&self, pane: PaneId) -> u32 {
@@ -499,6 +516,7 @@ impl Host {
         {
             return Ok(());
         }
+        let mut known_body_cell = None;
         if !self.dragging && self.app_button.is_none() {
             if let Some(hit) = chrome {
                 self.webview_pointer_left();
@@ -568,6 +586,8 @@ impl Host {
                     return Ok(());
                 } else if matches!(input, PointerInput::Move) && pane.id != self.session.active_id()
                 {
+                    let hovered_changed =
+                        self.hover_pane != Some(pane.id) || self.hover_cell != Some(local);
                     self.hover_pane = Some(pane.id);
                     self.hover_cell = Some(local);
                     let link = self.session.session(pane.id).is_some_and(|session| {
@@ -579,8 +599,12 @@ impl Host {
                     } else {
                         CursorIcon::Text
                     });
-                    self.invalidate();
+                    if hovered_changed {
+                        self.invalidate();
+                    }
                     return Ok(());
+                } else if pane.id == self.session.active_id() {
+                    known_body_cell = Some(local);
                 }
             } else {
                 if matches!(input, PointerInput::Button(ElementState::Pressed, _))
@@ -603,7 +627,7 @@ impl Host {
             pane.cell_pixel((0, i32::from(self.cells.1)), self.renderer.cell_size());
         let (col, row, right) = self.pointer_cell(pt);
         let (mouse_row, mouse_pixels) = self.mouse_position(pt, self.session.active_id(), rect);
-        let body_cell = self.cell_under_pointer(pt);
+        let body_cell = known_body_cell.or_else(|| self.active_pane_cell_at(rect, pt));
         if matches!(input, PointerInput::Move) && !self.link_cursor {
             self.window.set_cursor(CursorIcon::Text);
         }

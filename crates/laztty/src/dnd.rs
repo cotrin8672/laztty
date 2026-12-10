@@ -26,11 +26,24 @@ use windows_sys::Win32::System::{
 };
 
 pub(super) fn registered_format(name: &str) -> u16 {
+    static CACHE: OnceLock<Mutex<HashMap<String, u16>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Mutex::default);
+    if let Some(&id) = cache.lock().unwrap().get(name) {
+        return id;
+    }
     let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     // SAFETY: The name is a null-terminated UTF-16 string.
-    unsafe {
+    let id = unsafe {
         windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW(wide.as_ptr()) as u16
+    };
+    if id != 0 {
+        let mut cache = cache.lock().unwrap();
+        // Format names are a fixed small set; the cap only guards against strangers.
+        if cache.len() < 256 {
+            cache.insert(name.to_owned(), id);
+        }
     }
+    id
 }
 
 /// Sends drag and drop requests to one pane.

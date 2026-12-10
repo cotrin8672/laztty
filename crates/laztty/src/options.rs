@@ -7,7 +7,7 @@ use clap::{
     parser::ValueSource,
 };
 use laztty_session::SshHost;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const AFTER_HELP: &str = "\
 Run laztty test [all|webview|kgp] to try the graphics features.
@@ -229,6 +229,7 @@ impl Options {
                 window_args,
             },
             config::default_path(),
+            None,
         )
     }
 
@@ -237,7 +238,27 @@ impl Options {
     }
 
     pub(crate) fn reload(&self) -> Result<Self> {
-        Self::build(self.parsed.clone(), config::default_path())
+        Self::build(
+            self.parsed.clone(),
+            self.config_path.clone().or_else(config::default_path),
+            None,
+        )
+    }
+
+    pub(crate) fn reload_with_source(&self, config_text: Option<String>) -> Result<Self> {
+        Self::build(
+            self.parsed.clone(),
+            self.config_path.clone().or_else(config::default_path),
+            Some(config_text),
+        )
+    }
+
+    pub(crate) fn read_config_source(&self) -> Result<Option<String>> {
+        let Some(path) = &self.config_path else {
+            return Ok(None);
+        };
+        let explicit = self.parsed.window.config_file.is_some();
+        read_config_file(path, explicit)
     }
 
     fn load_with_default_path(
@@ -265,10 +286,15 @@ impl Options {
                 window_args,
             },
             config_path,
+            None,
         )?))
     }
 
-    fn build(parsed: ParsedArgs, mut config_path: Option<PathBuf>) -> Result<Self> {
+    fn build(
+        parsed: ParsedArgs,
+        mut config_path: Option<PathBuf>,
+        preloaded_text: Option<Option<String>>,
+    ) -> Result<Self> {
         let WindowArgs {
             background,
             opacity,
@@ -290,13 +316,12 @@ impl Options {
         } else if let Some(path) = config_file {
             config_path = Some(path);
         }
-        let config_text = match &config_path {
-            Some(path) => match std::fs::read_to_string(path) {
-                Ok(text) => Some(text),
-                Err(e) if !explicit && e.kind() == std::io::ErrorKind::NotFound => None,
-                Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+        let config_text = match preloaded_text {
+            Some(text) => text,
+            None => match &config_path {
+                Some(path) => read_config_file(path, explicit)?,
+                None => None,
             },
-            None => None,
         };
         let bundled = use_bundled && config_text.is_none();
         let cfg = match (&config_path, &config_text) {
@@ -450,6 +475,14 @@ impl Options {
             self.opacity = 1.;
         }
         Ok(())
+    }
+}
+
+fn read_config_file(path: &Path, explicit: bool) -> Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if !explicit && e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("read {}", path.display())),
     }
 }
 
@@ -768,5 +801,27 @@ mod tests {
                 .font_size,
             14.
         );
+    }
+
+    #[test]
+    fn read_config_source_and_reload_with_source_match_disk_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("laztty.lua");
+        let missing_default =
+            Options::load_with_default_path(std::iter::empty(), Some(path.clone()))
+                .unwrap()
+                .unwrap();
+        assert_eq!(missing_default.read_config_source().unwrap(), None);
+
+        std::fs::write(&path, "return { font_size=21 }").unwrap();
+        let source = missing_default.read_config_source().unwrap();
+        assert_eq!(source.as_deref(), Some("return { font_size=21 }"));
+        let reloaded = missing_default.reload_with_source(source).unwrap();
+        assert_eq!(reloaded.font_size, 21.);
+        assert!(reloaded.config_is_unchanged());
+
+        let explicit = parse(&["--config-file", path.to_str().unwrap()]).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(explicit.read_config_source().is_err());
     }
 }

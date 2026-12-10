@@ -245,6 +245,10 @@ impl Model {
         }
 
         let visible = mux.visible();
+        for (index, _tab) in self.tabs.iter().enumerate() {
+            let expected = crate::mux::layout::placements(&mux.tabs[index].layout, self.size);
+            prop_assert_eq!(mux.visible_in(index), expected);
+        }
         if let Some((index, tab)) = self
             .tabs
             .iter()

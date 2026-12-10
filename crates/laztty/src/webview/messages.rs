@@ -38,15 +38,13 @@ fn read_web_message<T>(
     )
 }
 
-pub(super) fn read_json_message(
+pub(super) fn read_json_text(
     args: &ICoreWebView2WebMessageReceivedEventArgs,
     max_units: usize,
-) -> windows::core::Result<Option<(Value, usize)>> {
+) -> windows::core::Result<Option<String>> {
     read_web_message(args, |wide| {
         let wide = wide.filter(|wide| wide.len() <= max_units)?;
-        let json = String::from_utf16(wide).ok()?;
-        let value = serde_json::from_str(&json).ok()?;
-        Some((value, json.len()))
+        String::from_utf16(wide).ok()
     })
 }
 

@@ -1223,10 +1223,28 @@ impl Host {
         if self.options.config_path.is_none() {
             return;
         }
-        if !force && self.config_error.is_none() && self.options.config_is_unchanged() {
+        let source = match self.options.read_config_source() {
+            Ok(source) => Some(source),
+            Err(error) => {
+                if !force {
+                    eprintln!("laztty: {error:#}");
+                    self.config_error = Some(
+                        format!("Config error: {}", error.root_cause()).replace(['\r', '\n'], " "),
+                    );
+                    self.invalidate();
+                    return;
+                }
+                None
+            }
+        };
+        if !force
+            && self.config_error.is_none()
+            && let Some(source) = &source
+            && self.options.config_text == *source
+        {
             return;
         }
-        let result = self.apply_config(force);
+        let result = self.apply_config(force, source);
         if result.is_ok()
             && let Some(watcher) = &mut self.config_watcher
         {
@@ -1243,8 +1261,11 @@ impl Host {
         self.invalidate();
     }
 
-    fn apply_config(&mut self, force: bool) -> Result<()> {
-        let mut new = self.options.reload()?;
+    fn apply_config(&mut self, force: bool, preloaded: Option<Option<String>>) -> Result<()> {
+        let mut new = match preloaded {
+            Some(text) => self.options.reload_with_source(text)?,
+            None => self.options.reload()?,
+        };
         if self.options.config_text.is_some() && new.config_text.is_none() {
             anyhow::bail!("configuration file disappeared");
         }
@@ -1499,11 +1520,6 @@ impl Host {
         )?);
         self.invalidate();
         Ok(())
-    }
-
-    fn cell_under_pointer(&self, pt: POINT) -> Option<(u16, i32)> {
-        let (pane, cell) = self.pane_at_pointer(pt)?;
-        (pane.id == self.session.active_id()).then_some(cell)
     }
 
     fn refresh_hover_position(&mut self) {

@@ -396,14 +396,17 @@ impl<S> Multiplexer<S> {
             divider_delta(&tab.layout, id, direction, self.size, cells, nearest_axis)?;
         let before = tab.layout.clone();
         let changed = tab.layout.resize_leaf(id, direction, delta);
-        if placements(&tab.layout, self.size)
+        let updated = placements(&tab.layout, self.size);
+        if updated
             .iter()
             .any(|pane| pane.rect.w < 2 || pane.rect.h < 1)
         {
             tab.layout = before;
             return None;
         }
-        self.layout(self.size);
+        for placement in updated {
+            self.panes.get_mut(&placement.id).unwrap().rect = placement.rect;
+        }
         changed.then_some((tab_index, before))
     }
 
@@ -504,7 +507,16 @@ impl<S> Multiplexer<S> {
     pub fn visible_in(&self, index: usize) -> Vec<PanePlacement> {
         self.tabs
             .get(index)
-            .map(|tab| placements(&tab.layout, self.size))
+            .map(|tab| {
+                tab.layout
+                    .panes()
+                    .into_iter()
+                    .map(|id| PanePlacement {
+                        id,
+                        rect: self.panes[&id].rect,
+                    })
+                    .collect()
+            })
             .unwrap_or_default()
     }
 

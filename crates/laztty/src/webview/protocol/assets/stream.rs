@@ -26,6 +26,10 @@ pub(super) enum Body {
 
 impl Body {
     pub(super) fn into_stream(self, length: u64) -> IStream {
+        let length = match &self {
+            Self::Inline(bytes) => length.min(bytes.len() as u64),
+            Self::File(_) => length,
+        };
         AssetStream {
             body: self,
             length,
@@ -45,6 +49,61 @@ struct AssetStream {
 }
 
 impl AssetStream {
+    /// # Safety
+    ///
+    /// `destination` must be valid for writes of at least `count` bytes, and
+    /// must not overlap any internal buffer.
+    unsafe fn read_into(&self, destination: *mut u8, count: usize) -> io::Result<usize> {
+        let mut position = self
+            .position
+            .lock()
+            .map_err(|_| io::Error::other("asset stream lock poisoned"))?;
+        let count = self.length.saturating_sub(*position).min(count as u64) as usize;
+        if count == 0 {
+            return Ok(0);
+        }
+        let actual = match &self.body {
+            Body::Inline(bytes) => {
+                let start = usize::try_from(*position).unwrap_or(bytes.len());
+                let slice = start
+                    .checked_add(count)
+                    .and_then(|end| bytes.get(start..end))
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "inline bounds"))?;
+                // SAFETY: caller guarantees `destination` is valid for `count` bytes.
+                unsafe {
+                    ptr::copy_nonoverlapping(slice.as_ptr(), destination, count);
+                }
+                count
+            }
+            Body::File(file) => {
+                let mut scratch = [0u8; 16 * 1024];
+                let mut written = 0;
+                while written < count {
+                    let want = (count - written).min(scratch.len());
+                    match file.seek_read(&mut scratch[..want], *position + written as u64) {
+                        Ok(0) => break,
+                        Ok(size) => {
+                            // SAFETY: `destination.add(written)` has `count - written >= size` bytes writable.
+                            unsafe {
+                                ptr::copy_nonoverlapping(
+                                    scratch.as_ptr(),
+                                    destination.add(written),
+                                    size,
+                                );
+                            }
+                            written += size;
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
+                        Err(error) => return Err(error),
+                    }
+                }
+                written
+            }
+        };
+        *position += actual as u64;
+        Ok(actual)
+    }
+
     fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
         let mut position = self
             .position
@@ -60,8 +119,12 @@ impl AssetStream {
         }
         let count = match &self.body {
             Body::Inline(bytes) => {
-                let start = *position as usize;
-                buffer[..count].copy_from_slice(&bytes[start..start + count]);
+                let start = usize::try_from(*position).unwrap_or(bytes.len());
+                let slice = start
+                    .checked_add(count)
+                    .and_then(|end| bytes.get(start..end))
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "inline bounds"))?;
+                buffer[..count].copy_from_slice(slice);
                 count
             }
             Body::File(file) => {
@@ -94,15 +157,8 @@ impl ISequentialStream_Impl for AssetStream_Impl {
         if data.is_null() || count as u64 > isize::MAX as u64 {
             return E_POINTER;
         }
-        // IStream callers can supply uninitialized output storage. Initialize
-        // it before borrowing it as the standard library's Read buffer.
-        let buffer = unsafe {
-            let bytes = data.cast::<u8>();
-            let length = self.length.min(u64::from(count)) as usize;
-            ptr::write_bytes(bytes, 0, length);
-            std::slice::from_raw_parts_mut(bytes, length)
-        };
-        match self.read(buffer) {
+        // SAFETY: `data` is non-null and COM caller guarantees `count` writable bytes.
+        match unsafe { self.read_into(data.cast::<u8>(), count as usize) } {
             Ok(actual) => {
                 if !read.is_null() {
                     unsafe { read.write(actual as u32) };
