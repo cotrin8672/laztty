@@ -167,6 +167,18 @@ local function request(operation, direction, cells)
   return nil
 end
 
+-- laztty key functions read IS_NVIM to leave keys to Neovim. The next shell
+-- prompt (OSC 133;A) also clears it if Neovim exits without VimLeavePre.
+local function set_pane_marker(on)
+  -- dHJ1ZQ== is "true". An empty value clears the marker.
+  local sequence = ('\27]1337;SetUserVar=IS_NVIM=%s\7'):format(on and 'dHJ1ZQ==' or '')
+  if vim.api.nvim_ui_send then
+    vim.api.nvim_ui_send(sequence)
+  else
+    vim.fn.chansend(vim.v.stderr, sequence)
+  end
+end
+
 function M.detect()
   return get_target() ~= nil
 end
@@ -179,6 +191,18 @@ function M.activate()
   if target then
     start_bridge()
   end
+  -- smart-splits may load after VimEnter, so mark the pane now as well.
+  set_pane_marker(true)
+  vim.api.nvim_create_autocmd('VimResume', {
+    callback = function()
+      set_pane_marker(true)
+    end,
+  })
+  vim.api.nvim_create_autocmd({ 'VimSuspend', 'VimLeavePre' }, {
+    callback = function()
+      set_pane_marker(false)
+    end,
+  })
 end
 
 function M.health()

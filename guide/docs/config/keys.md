@@ -65,6 +65,34 @@ map.set('<C-S-t>', act.SpawnTab)
 return config
 ```
 
+## キーに関数を割り当てる { #key-functions }
+
+`config.keys`・`config.key_tables` の `action` と `map.set` の第 2 引数には、アクションの代わりに関数も指定できます。キーを押すたびに、**フォーカス中のウィンドウで選択しているペイン**の状態を受け取って呼び出されます。引数には整数の `event.pane_id` と、ペインのユーザー変数を名前から値へ引ける表 `event.user_vars` が渡ります。関数は実行するアクションを返すか、`nil` を返してキーをそのままペインへ送ります。
+
+次の設定では、Neovim が動いているペインでは Ctrl+h / j / k / l を Neovim に渡し、それ以外のペインでは laztty のペインを移動します。Neovim 側では [smart-splits.nvim 連携](https://github.com/cotrin8672/laztty/blob/dev/integrations/neovim/README.md) が `IS_NVIM` を設定し、Neovim のウィンドウの端で laztty のペインへ移ります。
+
+```lua
+local laztty = require 'laztty'
+local config = laztty.config_builder()
+local act, map = laztty.action, laztty.keymap
+
+for key, direction in pairs({ h = 'Left', j = 'Down', k = 'Up', l = 'Right' }) do
+  map.set('<C-' .. key .. '>', function(event)
+    if event.user_vars.IS_NVIM == 'true' then
+      return nil
+    end
+    return act.ActivatePaneDirection(direction)
+  end)
+end
+
+return config
+```
+
+- 関数はキー入力の処理中に同期で呼び出されます。実行時間の上限は 10 ms で、超えた場合やエラー・アクション以外の戻り値の場合は、エラーを表示してキーをペインへ送ります（通常 GUI は画面下端、名前付きセッションはタイトルバー）。
+- 関数を割り当てていないキーは Lua を呼び出しません。
+- WebView にフォーカスがあるときは関数を呼び出さず、キーを WebView へ渡します。
+- シェルが OSC 133 のプロンプト開始を送ると、そのペインの `IS_NVIM` を消します。Neovim が終了処理を経ずに終わっても、シェルに戻れば通常のペイン移動に戻ります。
+
 ## ペインのユーザー変数でアクションを実行する { #user-var-actions }
 
 設定の読み込み中に `laztty.on_user_var_set(name, handler)` を登録すると、**フォーカス中のウィンドウで選択しているペイン**が送った `OSC 1337;SetUserVar` でアクションを実行できます。コールバックには整数の `event.pane_id`、文字列の `event.name` と Base64 デコード後の UTF-8 文字列 `event.value` が渡ります。コールバックは実行するアクションまたは `nil` を返します。

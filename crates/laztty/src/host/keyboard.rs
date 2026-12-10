@@ -50,6 +50,11 @@ impl ShortcutState {
     ) -> (Shortcut, Option<Vec<PrintableShortcut>>) {
         let table_count = self.key_tables.len();
         let (shortcut, _) = self.resolve(vk, mods, repeat, true, Instant::now());
+        // A key function reads the terminal pane, which a focused page is not.
+        let shortcut = match shortcut {
+            Shortcut::Action(Action::KeyCallback(_)) => Shortcut::Pass,
+            shortcut => shortcut,
+        };
         let capture = (self.key_tables.len() != table_count).then(|| self.printable_shortcuts());
         (shortcut, capture)
     }
@@ -432,6 +437,10 @@ impl Host {
         if leader_changed {
             self.invalidate();
         }
+        let shortcut = match shortcut {
+            Shortcut::Action(Action::KeyCallback(index)) => self.key_callback(index),
+            shortcut => shortcut,
+        };
         match shortcut {
             Shortcut::Action(Action::CopyOrInterrupt) => {
                 return Ok(if self.copy() {
@@ -452,6 +461,23 @@ impl Host {
             return Ok(KeyRoute::Consumed);
         }
         Ok(KeyRoute::Forward)
+    }
+
+    /// Runs a key function. A nil result or an error sends the key to the pane.
+    fn key_callback(&mut self, index: usize) -> Shortcut {
+        let pane = self.session.active_id();
+        let vars = self
+            .session
+            .session(pane)
+            .map(|session| session.user_vars())
+            .unwrap_or_default();
+        match self.options.shell_handlers.key(index, pane, &vars) {
+            Ok(action) => action.map_or(Shortcut::Pass, Shortcut::Action),
+            Err(error) => {
+                self.report_lua_error(error);
+                Shortcut::Pass
+            }
+        }
     }
 }
 
@@ -545,5 +571,38 @@ mod tests {
             assert!(!capture.expect("changed capture").contains(&chord));
             assert!(state.key_tables.is_empty());
         }
+    }
+
+    #[test]
+    fn key_functions_reach_the_terminal_but_not_a_focused_page() {
+        let config = crate::config::evaluate(
+            std::path::Path::new("functions.lua"),
+            r#"local laztty = require 'laztty'
+            laztty.keymap.set('h', function() end)
+            laztty.keymap.set('<leader>h', function() end)
+            return {leader = {key = 'F8'}}"#,
+        )
+        .unwrap();
+        let keys = KeyMap::new_with_tables(config.keys, config.leader, config.key_tables).unwrap();
+        let mut state = ShortcutState::new(keys);
+        let h = u16::from(b'H');
+        let none = KeyModifiers::default();
+        assert!(matches!(
+            state.resolve(h, none, false, false, Instant::now()).0,
+            Shortcut::Action(Action::KeyCallback(0))
+        ));
+        assert!(!state.printable_shortcuts().iter().any(|key| key.vk == h));
+        assert!(matches!(
+            state.resolve_webview(h, none, false).0,
+            Shortcut::Pass
+        ));
+        assert!(matches!(
+            state.resolve_webview(VK_F8, none, false).0,
+            Shortcut::Leader(_)
+        ));
+        assert!(matches!(
+            state.resolve_webview(h, none, false).0,
+            Shortcut::Pass
+        ));
     }
 }

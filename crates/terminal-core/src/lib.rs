@@ -536,6 +536,10 @@ impl TerminalSession {
         self.latest_display().program_status.clone()
     }
 
+    pub fn user_vars(&self) -> std::sync::Arc<UserVars> {
+        self.latest_display().frame.user_vars.clone()
+    }
+
     /// Allow the next notification even when a hidden pane wasn't drawn.
     pub fn acknowledge_redraw(&self) {
         self.shared.pending.store(false, Ordering::Release);

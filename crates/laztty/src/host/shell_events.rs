@@ -50,17 +50,8 @@ impl Host {
                     .shell_handlers
                     .dispatch(&event)
                     .and_then(|action| action.map_or(Ok(()), |action| self.perform(action)));
-                if let Err(error) = result
-                    && self.shell_event_error.is_none()
-                {
-                    let message = format!("Shell event error: {error:#}")
-                        .chars()
-                        .take(320)
-                        .map(|c| if c.is_control() { ' ' } else { c })
-                        .collect::<String>();
-                    eprintln!("laztty: {message}");
-                    self.shell_event_error = Some(message);
-                    self.invalidate();
+                if let Err(error) = result {
+                    self.report_lua_error(error);
                 }
                 if self.exit {
                     return;
@@ -71,5 +62,20 @@ impl Host {
             }
         }
         self.notifications.wake();
+    }
+
+    /// Shows the first Lua error until the configuration reloads.
+    pub(super) fn report_lua_error(&mut self, error: anyhow::Error) {
+        if self.shell_event_error.is_some() {
+            return;
+        }
+        let message = format!("Shell event error: {error:#}")
+            .chars()
+            .take(320)
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>();
+        eprintln!("laztty: {message}");
+        self.shell_event_error = Some(message);
+        self.invalidate();
     }
 }

@@ -1,7 +1,7 @@
 use super::{Action, Config};
 use crate::session_wire::{PaneEvent, ShellEventFilter};
 use anyhow::{Context, Result, ensure};
-use laztty_core::ShellEvent;
+use laztty_core::{ShellEvent, UserVars};
 use mlua::{Function, HookTriggers, Lua, LuaSerdeExt, Table, Value, VmState, chunk::ChunkMode};
 use std::{
     cell::RefCell,
@@ -23,6 +23,7 @@ struct ShellRuntime {
 struct Handlers {
     user_vars: BTreeMap<String, UserVarHandler>,
     command_finished: Option<Function>,
+    keys: Vec<Function>,
 }
 
 enum UserVarHandler {
@@ -56,7 +57,7 @@ impl ShellHandlers {
             return Ok(None);
         };
         runtime
-            .call(callback, event)
+            .call_event(callback, event)
             .with_context(|| match &event.event {
                 ShellEvent::UserVarSet { name, .. } => {
                     format!("Lua handler for user variable {name:?}")
@@ -64,15 +65,29 @@ impl ShellHandlers {
                 ShellEvent::CommandFinished { .. } => "Lua handler for command completion".into(),
             })
     }
+
+    /// Runs the function bound to a key. `None` sends the key to the pane.
+    pub(crate) fn key(
+        &self,
+        index: usize,
+        pane_id: u64,
+        user_vars: &UserVars,
+    ) -> Result<Option<Action>> {
+        let runtime = self.0.as_ref().context("no Lua key function is loaded")?;
+        let callback = runtime
+            .handlers
+            .keys
+            .get(index)
+            .context("unknown Lua key function")?;
+        runtime
+            .call_key(callback, pane_id, user_vars)
+            .context("Lua key function")
+    }
 }
 
 impl ShellRuntime {
-    fn call(&self, callback: &Function, event: &PaneEvent) -> mlua::Result<Option<Action>> {
-        let pane_id = i64::try_from(event.pane_id)
-            .map_err(|_| mlua::Error::runtime("pane ID exceeds the Lua integer range"))?;
-        let lua = &self.lua;
-        let data = lua.create_table_with_capacity(0, 3)?;
-        data.set("pane_id", pane_id)?;
+    fn call_event(&self, callback: &Function, event: &PaneEvent) -> mlua::Result<Option<Action>> {
+        let data = self.event(event.pane_id, 3)?;
         match &event.event {
             ShellEvent::UserVarSet { name, value } => {
                 data.set("name", name.as_str())?;
@@ -80,13 +95,54 @@ impl ShellRuntime {
             }
             ShellEvent::CommandFinished { exit_code } => data.set("exit_code", *exit_code)?,
         }
-        set_deadline(lua, 10, "Lua shell event handler timed out")?;
+        self.call(callback, data, "Lua shell event handler timed out")
+    }
+
+    fn call_key(
+        &self,
+        callback: &Function,
+        pane_id: u64,
+        user_vars: &UserVars,
+    ) -> mlua::Result<Option<Action>> {
+        let data = self.event(pane_id, 2)?;
+        let vars = self.lua.create_table()?;
+        for (name, value) in user_vars.iter() {
+            vars.set(name.as_str(), value.as_str())?;
+        }
+        data.set("user_vars", vars)?;
+        self.call(callback, data, "Lua key function timed out")
+    }
+
+    fn event(&self, pane_id: u64, fields: usize) -> mlua::Result<Table> {
+        let pane_id = i64::try_from(pane_id)
+            .map_err(|_| mlua::Error::runtime("pane ID exceeds the Lua integer range"))?;
+        let data = self.lua.create_table_with_capacity(0, fields)?;
+        data.set("pane_id", pane_id)?;
+        Ok(data)
+    }
+
+    fn call(
+        &self,
+        callback: &Function,
+        data: Table,
+        timeout: &'static str,
+    ) -> mlua::Result<Option<Action>> {
+        let lua = &self.lua;
+        set_deadline(lua, 10, timeout)?;
         let result = callback.call::<Value>(data);
         lua.remove_hook();
         match result? {
             Value::Nil => Ok(None),
-            action => lua.from_value(action).map(Some),
+            action => action_value(lua, action).map(Some),
         }
+    }
+}
+
+/// Converts a Lua action. Key functions exist only as bound keys, never as results.
+fn action_value(lua: &Lua, value: Value) -> mlua::Result<Action> {
+    match lua.from_value(value)? {
+        Action::KeyCallback(_) => Err(mlua::Error::runtime("expected a laztty action")),
+        action => Ok(action),
     }
 }
 
@@ -135,7 +191,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
                 }
                 let handler = match handler {
                     Value::Function(callback) => UserVarHandler::Callback(callback),
-                    Value::Table(_) => UserVarHandler::Action(lua.from_value(handler)?),
+                    Value::Table(_) => UserVarHandler::Action(action_value(lua, handler)?),
                     _ => {
                         return Err(mlua::Error::runtime(
                             "expected a Lua function or laztty action",
@@ -203,6 +259,32 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
             ensure!(count == length, "{field} must be a list without gaps");
         }
     }
+    let mut keys = Vec::new();
+    let mut lists = Vec::new();
+    if let Some(list) = data.get::<Option<Table>>("keys")? {
+        lists.push(list);
+    }
+    if let Some(tables) = data.get::<Option<Table>>("key_tables")? {
+        for pair in tables.pairs::<Value, Value>() {
+            if let (_, Value::Table(list)) = pair? {
+                lists.push(list);
+            }
+        }
+    }
+    // Serde cannot carry functions, so a bound function becomes its index.
+    for list in lists {
+        for binding in list.sequence_values::<Value>() {
+            if let Value::Table(binding) = binding?
+                && let Value::Function(callback) = binding.get::<Value>("action")?
+            {
+                let action = lua.create_table()?;
+                action.set("kind", "KeyCallback")?;
+                action.set("value", keys.len())?;
+                binding.set("action", action)?;
+                keys.push(callback);
+            }
+        }
+    }
     // Config and its nested settings reject unknown fields during deserialization.
     let mut cfg: Config = lua.from_value(Value::Table(data))?;
     ensure!(
@@ -211,9 +293,16 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
     );
     for binding in cfg.keys.iter().chain(cfg.key_tables.values().flatten()) {
         super::key_chords(&binding.key, &binding.mods)?;
+        if let Action::KeyCallback(index) = binding.action {
+            ensure!(index < keys.len(), "unknown action kind KeyCallback");
+        }
     }
-    let handlers = handlers.borrow_mut().take().unwrap();
-    if !handlers.user_vars.is_empty() || handlers.command_finished.is_some() {
+    let mut handlers = handlers.borrow_mut().take().unwrap();
+    handlers.keys = keys;
+    if !handlers.user_vars.is_empty()
+        || handlers.command_finished.is_some()
+        || !handlers.keys.is_empty()
+    {
         lua.remove_hook();
         cfg.shell_handlers = ShellHandlers(Some(ShellRuntime { handlers, lua }));
     }
@@ -507,6 +596,65 @@ mod tests {
     }
 
     #[test]
+    fn key_functions_read_pane_user_vars_and_return_an_action_or_nil() {
+        use crate::config::Direction;
+
+        let cfg = evaluate(
+            Path::new("laztty.lua"),
+            r#"
+            local laztty = require 'laztty'
+            local act = laztty.action
+            laztty.keymap.set('<C-h>', function(event)
+                assert(event.pane_id == 27 and math.type(event.pane_id) == 'integer')
+                if event.user_vars.IS_NVIM == 'true' then return nil end
+                return act.ActivatePaneDirection 'Left'
+            end)
+            laztty.keymap.set('x', function() while true do end end, { table = 'modal' })
+            local config = laztty.config_builder()
+            config.keys = {
+                { key = 'l', mods = 'CTRL', action = function() return act.SpawnTab end },
+                { key = 'k', mods = 'CTRL', action = function() return 'Up' end },
+            }
+            return config
+            "#,
+        )
+        .unwrap();
+        let index = |key: &str, mods: &str, table: Option<&str>| {
+            let bindings = table.map_or(&cfg.keys, |name| &cfg.key_tables[name]);
+            let binding = bindings
+                .iter()
+                .find(|b| b.key == key && b.mods == mods)
+                .unwrap();
+            let Action::KeyCallback(index) = binding.action else {
+                panic!("{key} is not bound to a function");
+            };
+            index
+        };
+        let vars = |entries: &[(&str, &str)]| {
+            UserVars::from_entries(entries.iter().map(|&(k, v)| (k.into(), v.into()))).unwrap()
+        };
+        let key = |index, user_vars: &UserVars| cfg.shell_handlers.key(index, 27, user_vars);
+
+        let left = index("h", "CTRL", None);
+        assert!(matches!(
+            key(left, &vars(&[])).unwrap(),
+            Some(Action::ActivatePaneDirection(Direction::Left))
+        ));
+        assert!(key(left, &vars(&[("IS_NVIM", "true")])).unwrap().is_none());
+        assert!(matches!(
+            key(index("l", "CTRL", None), &vars(&[])).unwrap(),
+            Some(Action::SpawnTab)
+        ));
+        assert!(key(index("k", "CTRL", None), &vars(&[])).is_err());
+        let error = key(index("x", "", Some("modal")), &vars(&[]))
+            .err()
+            .unwrap();
+        assert!(format!("{error:#}").contains("timed out"));
+        // The runtime stays usable after a timeout.
+        assert!(key(left, &vars(&[("IS_NVIM", "true")])).unwrap().is_none());
+    }
+
+    #[test]
     fn lua_profiles_still_reject_unknown_fields_and_invalid_values() {
         let path = Path::new("laztty.lua");
         for (source, expected) in [
@@ -539,6 +687,14 @@ mod tests {
             (
                 "require('laztty').on_user_var_set('test', 1); return {}",
                 "expected a Lua function or laztty action",
+            ),
+            (
+                "return {keys={{key='a', action={kind='KeyCallback', value=0}}}}",
+                "unknown action kind KeyCallback",
+            ),
+            (
+                "require('laztty').on_user_var_set('test', {kind='KeyCallback', value=0}); return {}",
+                "expected a laztty action",
             ),
         ] {
             let error = super::super::evaluate(path, source).err().expect(source);

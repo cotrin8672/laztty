@@ -265,7 +265,11 @@ pub enum Action {
     ResetFontSize,
     ToggleFullScreen,
     ToggleBackdrop,
-    SetCursorColor { color: Option<String> },
+    SetCursorColor {
+        color: Option<String>,
+    },
+    /// A Lua function bound to a key, by its index in the loaded configuration.
+    KeyCallback(usize),
 }
 
 fn deserialize_tab_index<'de, D: serde::Deserializer<'de>>(
@@ -425,10 +429,11 @@ fn modifier_mask(mods: KeyModifiers) -> u8 {
 }
 
 fn direct_over_webview(action: &Action) -> bool {
-    // Let the focused page handle native clipboard shortcuts.
+    // Let the focused page handle native clipboard shortcuts. Key callbacks
+    // read the terminal pane, which a focused page is not.
     !matches!(
         action,
-        Action::CopyTo | Action::CopyOrInterrupt | Action::PasteFrom
+        Action::CopyTo | Action::CopyOrInterrupt | Action::PasteFrom | Action::KeyCallback(_)
     )
 }
 
