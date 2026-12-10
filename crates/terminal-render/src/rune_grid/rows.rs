@@ -1,5 +1,8 @@
 //! Fixed-column row adaptation. Narrow text and anchored glyphs retain independent shaped rows.
-use super::{GridCursors, RuneFont, Scene, symbols, tiles::Tile};
+use super::{
+    GridCursors, RuneFont, Scene, symbols,
+    tiles::{self, Tile},
+};
 use crate::{
     ligatures,
     rune_font::{CellFit, CellRaster, is_night_blue, night_blue_spans_next, private_icon},
@@ -7,8 +10,10 @@ use crate::{
 use laztty_core::{Cell, Rgb};
 use rune::{Color, GridRow, Shape, Span};
 use std::{
+    cell::RefCell,
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
+    ops::Range,
     rc::Rc,
 };
 
@@ -29,6 +34,7 @@ pub(super) struct Cache {
     narrow: HashMap<u64, CachedRow>,
     pinned: HashMap<u64, CachedRow>,
     boundaries: Vec<u8>,
+    candidates: Vec<Range<usize>>,
 }
 
 struct CachedRow {
@@ -48,6 +54,7 @@ impl CachedRow {
 pub(super) struct Row {
     pub(super) grid: Rc<GridRow>,
     pub(super) tiles: Vec<Tile>,
+    pub(super) drawn: RefCell<Option<tiles::DrawnTiles>>,
 }
 
 fn punctuation(cell: &Cell) -> bool {
@@ -79,20 +86,31 @@ impl Cache {
             .take(usize::from(rows))
             .enumerate()
         {
-            ligatures::row_boundaries(
-                &mut self.boundaries,
-                row as u16,
-                cursors.caret,
-                cursors.selection,
-                cursors.inactive,
-                cursors.extra,
-            );
             let mut narrow = DefaultHasher::new();
             let mut wide = DefaultHasher::new();
             cols.hash(&mut narrow);
             cols.hash(&mut wide);
-            self.boundaries.hash(&mut narrow);
+            let has_eligible_pair = line
+                .windows(2)
+                .any(|pair| ligatures::eligible(&pair[0]) && ligatures::eligible(&pair[1]));
+            if has_eligible_pair {
+                ligatures::row_boundaries(
+                    &mut self.boundaries,
+                    row as u16,
+                    cursors.caret,
+                    cursors.selection,
+                    cursors.inactive,
+                    cursors.extra,
+                );
+            }
             for (col, c) in line.iter().enumerate() {
+                if has_eligible_pair
+                    && ligatures::eligible(c)
+                    && ((col > 0 && ligatures::eligible(&line[col - 1]))
+                        || line.get(col + 1).is_some_and(ligatures::eligible))
+                {
+                    (col, self.boundaries[col]).hash(&mut narrow);
+                }
                 if c.text.is_empty() || c.text == " " || c.wide_spacer {
                     continue;
                 }
@@ -125,10 +143,19 @@ impl Cache {
                     c.strikeout.hash(owner);
                 }
             }
-            let r = self
-                .narrow
-                .entry(narrow.finish())
-                .or_insert_with(|| CachedRow::new(narrow_row(font, line, &self.boundaries)));
+            let r = self.narrow.entry(narrow.finish()).or_insert_with(|| {
+                if has_eligible_pair {
+                    ligatures::candidates_into(
+                        line,
+                        &self.boundaries,
+                        font.cell_size().0,
+                        &mut self.candidates,
+                    );
+                } else {
+                    self.candidates.clear();
+                }
+                CachedRow::new(narrow_row(font, line, &self.candidates))
+            });
             r.used = true;
             changed |= replace(&mut scene.narrow, row, &r.row);
             let r = self
@@ -160,16 +187,14 @@ fn replace(rows: &mut Vec<Rc<Row>>, index: usize, row: &Rc<Row>) -> bool {
     true
 }
 
-fn narrow_row(font: &RuneFont, cells: &[Cell], boundaries: &[u8]) -> Row {
+fn narrow_row(font: &RuneFont, cells: &[Cell], candidates: &[Range<usize>]) -> Row {
     let style = font.style(false, false);
     let mut line = String::with_capacity(cells.len());
     let mut spans: Vec<Span> = Vec::new();
     let mut last = None;
     let mut anchored = Vec::new();
     let mut tiles = Vec::new();
-    let mut eligible = ligatures::candidates(cells, boundaries, font.cell_size().0)
-        .into_iter()
-        .peekable();
+    let mut eligible = candidates.iter().cloned().peekable();
     let mut end = 0;
     for (col, cell) in cells.iter().enumerate() {
         if col >= end && punctuation(cell) && !pinned(font, cell) {
@@ -178,11 +203,15 @@ fn narrow_row(font: &RuneFont, cells: &[Cell], boundaries: &[u8]) -> Row {
             } else {
                 col + 1
             };
-            let text = cells[col..end]
-                .iter()
-                .map(|c| c.text.as_str())
-                .collect::<String>();
             let columns = (end - col) as u16;
+            let text = if columns == 1 {
+                cell.text.clone()
+            } else {
+                cells[col..end]
+                    .iter()
+                    .map(|c| c.text.as_str())
+                    .collect::<String>()
+            };
             let color = color(cell.fg, true);
             let style = if columns > 1 {
                 font.ligature_style(cell.bold, cell.italic)
@@ -239,6 +268,7 @@ fn narrow_row(font: &RuneFont, cells: &[Cell], boundaries: &[u8]) -> Row {
     Row {
         grid: Rc::new(r),
         tiles,
+        drawn: RefCell::new(None),
     }
 }
 
@@ -280,5 +310,6 @@ fn pinned_row(font: &RuneFont, cells: &[Cell]) -> Row {
     Row {
         grid: Rc::new(r.shape(shape)),
         tiles,
+        drawn: RefCell::new(None),
     }
 }

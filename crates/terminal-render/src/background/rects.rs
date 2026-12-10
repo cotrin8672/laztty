@@ -1,5 +1,5 @@
 use super::{BackgroundStyle, GpuSurface, PaneFocus, SplitLayers, pane_rgb};
-use crate::{PositionedDivider, rune_grid::symbols::divider_span};
+use crate::{PositionedDivider, gpu_buffer::UploadBuffer, rune_grid::symbols::divider_span};
 use bytemuck::{Pod, Zeroable};
 
 #[repr(C)]
@@ -11,7 +11,7 @@ struct Vertex {
 
 pub(super) struct BackgroundRects {
     pipeline: wgpu::RenderPipeline,
-    buffer: Option<wgpu::Buffer>,
+    buffer: UploadBuffer,
     vertices: Vec<Vertex>,
 }
 
@@ -52,7 +52,7 @@ impl BackgroundRects {
             });
         Self {
             pipeline,
-            buffer: None,
+            buffer: UploadBuffer::default(),
             vertices: Vec::new(),
         }
     }
@@ -114,24 +114,12 @@ impl BackgroundRects {
         }
 
         let data = bytemuck::cast_slice(&self.vertices);
-        if data.is_empty() {
-            return;
-        }
-        let size = data.len() as u64;
-        if self
-            .buffer
-            .as_ref()
-            .is_none_or(|buffer| buffer.size() < size)
-        {
-            self.buffer = Some(surface.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("pane background vertices"),
-                size: size.next_power_of_two(),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::VERTEX,
-                mapped_at_creation: false,
-            }));
-        }
-        let buffer = self.buffer.as_ref().unwrap();
-        surface.queue.write_buffer(buffer, 0, data);
+        self.buffer.upload(
+            &surface.device,
+            &surface.queue,
+            "pane background vertices",
+            data,
+        );
     }
 
     pub(super) fn draw(
@@ -145,7 +133,7 @@ impl BackgroundRects {
         let clip_height = height - top;
         if let Some(buffer) = self
             .buffer
-            .as_ref()
+            .buffer()
             .filter(|_| size != 0 && width != 0 && clip_height != 0)
         {
             pass.set_scissor_rect(0, top, width, clip_height);
