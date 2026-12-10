@@ -11,6 +11,10 @@ on:
         type: choice
         default: all
         options: [all, mutation, geometry, coverage, host-coverage, dependencies, miri, timings]
+      reuse_verified_merge:
+        description: Reuse verified PR quality checks for a dev merge commit
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       check:
@@ -73,13 +77,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ steps.commit.outputs.sha }}
           REQUESTED_CHECK: ${{ inputs.check || 'all' }}
+          REUSE_VERIFIED_MERGE: ${{ github.event_name == 'workflow_dispatch' && inputs.reuse_verified_merge }}
           PUSH_BEFORE: ${{ github.event.before }}
           MERGE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           check="$REQUESTED_CHECK"
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/dev && "$check" == all ]]; then
-            if previous=$(timeout 30s python tools/verified_pr_quality.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$PUSH_BEFORE") && [[ -n "$previous" ]]; then
+          plan_event="$GITHUB_EVENT_NAME"
+          reuse_before=''
+          if [[ "$GITHUB_REF" == refs/heads/dev && "$check" == all ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+              reuse_before="$PUSH_BEFORE"
+            elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$REUSE_VERIFIED_MERGE" == true ]]; then
+              reuse_before=$(git rev-parse --verify "$SOURCE_SHA^1" 2>/dev/null || true)
+            fi
+          fi
+          if [[ -n "$reuse_before" ]]; then
+            if previous=$(timeout 30s python tools/verified_pr_quality.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$reuse_before") && [[ -n "$previous" ]]; then
               check=reused
+              plan_event=push
               printf 'Reusing successful PR checks: %s\n' "$previous" >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
@@ -88,8 +103,13 @@ jobs:
             pull_request) before=$(git rev-parse --verify "$SOURCE_SHA^1" 2>/dev/null || true) ;;
             merge_group) before="$MERGE_BASE" ;;
             push) before="$PUSH_BEFORE" ;;
+            workflow_dispatch)
+              if [[ "$check" == reused ]]; then
+                before="$reuse_before"
+              fi
+              ;;
           esac
-          plan=(python tools/ci_quality_checks.py plan "$check" "$GITHUB_EVENT_NAME")
+          plan=(python tools/ci_quality_checks.py plan "$check" "$plan_event")
           if [[ "$before" =~ ^[a-f0-9]{40}$ && "$before" != 0000000000000000000000000000000000000000 ]] &&
              { git cat-file -e "$before^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$before"; }; then
             # Include the old path when a file moves out of a checked directory.

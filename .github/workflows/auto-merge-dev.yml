@@ -1,0 +1,42 @@
+name: Auto-merge dev PR
+on:
+  workflow_run:
+    workflows: ['Windows', 'Dev PR ready']
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-merge-dev-${{ github.event.workflow_run.head_branch || github.run_id }}-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  merge:
+    name: Merge eligible owner PR into dev
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.repository.id == 1481106377 &&
+      github.event.workflow_run.head_repository.id == 1481106377
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test dev PR auto-merge policy
+        run: python -m unittest discover -s tools -p test_auto_merge_dev_pr.py
+      - name: Merge eligible dev PR and dispatch follow-up workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/auto_merge_dev_pr.py
