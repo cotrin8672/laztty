@@ -454,7 +454,7 @@ impl Host {
         }
         let body = self.body_grid(client);
         let cell_size = self.renderer.cell_size();
-        let overlay_top = self.renderer.chrome_overlay();
+        let overlay_top = self.renderer.chrome_aperture_top();
         let placements: Vec<_> = cells
             .into_iter()
             .filter_map(|cells| {

@@ -211,6 +211,9 @@ struct Layout {
     hotzone: u32,
     hold: u32,
     offset: u32,
+    /// Top of the clipped card aperture below the revealed title bar and its
+    /// top gutter, in client pixels. Zero while the title bar is hidden.
+    aperture_top: u32,
     /// Left edge of the top title-bar overlay band, in client pixels. Starts
     /// past the sidebar so both share the foreground plane while only the
     /// recessed terminal/card opening is covered.
@@ -276,6 +279,7 @@ impl Layout {
             hotzone: dips(HOTZONE_DIP, dpi),
             hold: band + dips(HYSTERESIS_DIP, dpi),
             offset,
+            aperture_top: renderer.chrome_aperture_top(),
             bar_x,
             sidebar,
             bottom,
@@ -291,7 +295,7 @@ impl Layout {
         self.offset as i32 - self.band as i32
     }
 
-    fn covers(&self, point: POINT) -> bool {
+    fn in_bar(&self, point: POINT) -> bool {
         self.offset > 0
             && point.x >= self.bar_x as i32
             && (point.x as u32) < self.client.0
@@ -299,10 +303,18 @@ impl Layout {
             && (point.y as u32) < self.offset
     }
 
+    fn covers(&self, point: POINT) -> bool {
+        self.aperture_top > 0
+            && point.x >= self.bar_x as i32
+            && (point.x as u32) < self.client.0
+            && point.y >= 0
+            && (point.y as u32) < self.aperture_top
+    }
+
     /// Buttons accept input only once fully revealed, never while sliding
     /// under a resting pointer.
     fn button_at(&self, point: POINT) -> Option<WindowButton> {
-        if self.offset < self.band || !self.covers(point) {
+        if self.offset < self.band || !self.in_bar(point) {
             return None;
         }
         let x = point.x - self.buttons_x;
@@ -524,7 +536,7 @@ impl WindowChrome {
     pub(crate) fn caption_contains(&self, point: POINT) -> bool {
         self.layout
             .as_ref()
-            .is_some_and(|layout| layout.covers(point) && layout.button_at(point).is_none())
+            .is_some_and(|layout| layout.in_bar(point) && layout.button_at(point).is_none())
     }
 
     /// Whether `point` lies under the foreground top title-bar overlay band.

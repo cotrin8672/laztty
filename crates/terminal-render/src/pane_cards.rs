@@ -14,11 +14,28 @@ pub(crate) struct CardStyle {
     pub glow: Option<laztty_core::Rgb>,
     pub inset: u32,
     pub bottom: u32,
+    pub chrome_overlay: u32,
 }
 
 impl CardStyle {
     pub fn pixels(dips: u32, dpi: u32) -> u32 {
         ((u64::from(dips) * u64::from(dpi) + 48) / 96) as u32
+    }
+
+    pub fn margin(dpi: u32) -> u32 {
+        Self::pixels(6, dpi)
+    }
+
+    pub fn top_gutter(self) -> u32 {
+        self.inset.saturating_sub(Self::margin(self.dpi))
+    }
+
+    pub fn aperture_top(self) -> u32 {
+        if self.chrome_overlay > 0 {
+            self.chrome_overlay.saturating_add(self.top_gutter())
+        } else {
+            0
+        }
     }
 }
 

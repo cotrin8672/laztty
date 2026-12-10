@@ -73,6 +73,7 @@ impl Renderer {
                     .size
                     .1
                     .saturating_sub(u32::from(self.status_line.is_some()) * self.cell_size().1),
+                chrome_overlay: self.chrome_overlay,
             }),
         }
     }

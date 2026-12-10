@@ -369,6 +369,21 @@ impl Renderer {
         self.chrome_overlay
     }
 
+    /// Top clip of the pane-card aperture below the foreground chrome overlay,
+    /// in client pixels. Zero when the overlay is hidden.
+    pub fn chrome_aperture_top(&self) -> u32 {
+        if self.chrome_overlay == 0 {
+            return 0;
+        }
+        let gutter = if self.pane_cards_enabled {
+            self.card_inset()
+                .saturating_sub(CardStyle::margin(self.glyphs.dpi()))
+        } else {
+            0
+        };
+        self.chrome_overlay.saturating_add(gutter)
+    }
+
     /// Replace a layer's cells. Call only when they change; the next frame
     /// lays them out and uploads them once.
     pub fn set_chrome_cells(&mut self, layer: ChromeLayer, cells: ChromeCells) {
