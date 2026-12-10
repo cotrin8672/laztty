@@ -62,7 +62,7 @@ impl Host {
         self.copy_mode = false;
         self.copy_exit_key = None;
         self.clipboard_reads.cancel();
-        self.keyboard.reset_composition();
+        self.keyboard.cancel_composition(self.hwnd);
         self.hover_cell = None;
         self.hover_pane = None;
         self.pressed_link = None;

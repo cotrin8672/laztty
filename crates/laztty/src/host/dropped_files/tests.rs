@@ -163,8 +163,13 @@ impl NativeDropTest {
             .chain(command.clone()),
         )?
         .context("fixture options")?;
-        let dispatch =
-            crate::host::WindowDispatch::create(event_loop, options, None, self.proxy.clone())?;
+        let dispatch = crate::host::WindowDispatch::create(
+            event_loop,
+            options,
+            None,
+            self.proxy.clone(),
+            Default::default(),
+        )?;
         let (left_id, right_id) = {
             let mut model = dispatch.model.borrow_mut();
             let crate::host::Model::Direct(host) = &mut *model else {

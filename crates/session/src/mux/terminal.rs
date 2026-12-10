@@ -30,11 +30,20 @@ impl Multiplexer {
     }
 
     pub fn adjust_and_resize(&mut self, direction: Direction, cells: i32) -> Result<bool> {
-        let Some(before) = self.resize_divider(self.active_id(), direction, cells, true) else {
+        self.adjust_pane_and_resize(self.active_id(), direction, cells)
+    }
+
+    pub fn adjust_pane_and_resize(
+        &mut self,
+        id: PaneId,
+        direction: Direction,
+        cells: i32,
+    ) -> Result<bool> {
+        let Some((tab_index, before)) = self.resize_divider(id, direction, cells, true) else {
             return Ok(false);
         };
         if let Err(error) = self.resize_terminals() {
-            self.tabs[self.active_tab].layout = before;
+            self.tabs[tab_index].layout = before;
             self.layout(self.size);
             let _ = self.resize_terminals();
             return Err(error);

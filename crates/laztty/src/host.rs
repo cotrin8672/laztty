@@ -297,10 +297,16 @@ unsafe extern "system" fn window_proc(
                             } as isize;
                         }
                     }
-                    if match &*model {
-                        Model::Direct(host) => host.caption_hit(point),
-                        Model::Attached(host) => host.caption_hit(point),
-                    } {
+                    let (maximize, caption) = match &*model {
+                        Model::Direct(host) => (host.maximize_hit(point), host.caption_hit(point)),
+                        Model::Attached(host) => {
+                            (host.maximize_hit(point), host.caption_hit(point))
+                        }
+                    };
+                    if maximize {
+                        return HTMAXBUTTON as isize;
+                    }
+                    if caption {
                         return HTCAPTION as isize;
                     }
                 }
@@ -326,6 +332,14 @@ unsafe extern "system" fn window_proc(
                 dispatch.enqueue(WindowEvent::NonClientMove(point));
             }
             WM_NCMOUSELEAVE => dispatch.enqueue(WindowEvent::NonClientLeave),
+            // The drawn Maximize button reports HTMAXBUTTON for snap layouts.
+            // Skip the default caption-button tracking, which would paint a
+            // legacy button, and maximize on release like a click.
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wp == HTMAXBUTTON as usize => return 0,
+            WM_NCLBUTTONUP if wp == HTMAXBUTTON as usize => {
+                dispatch.enqueue(WindowEvent::MaximizeButton);
+                return 0;
+            }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 dispatch.deliver(id, wp, lp);
                 if id == WM_SYSKEYDOWN && wp as u16 == VK_F4 {
@@ -431,6 +445,7 @@ impl Host {
         renderer: Renderer,
         options: Options,
         proxy: EventLoopProxy<Wake>,
+        ime_gate: Rc<crate::keyboard::LeaderImeGate>,
     ) -> Result<Self> {
         let hwnd = hwnd(&window)?;
         let dpi = window_dpi(&window);
@@ -521,6 +536,7 @@ impl Host {
             grid_cells: (cols, rows),
             title: crate::status_line::WindowTitle::default(),
             keyboard: Default::default(),
+            ime_gate,
             clicks: Clicks::default(),
             drag_point: POINT { x: 0, y: 0 },
             drag_scroll: 0,
@@ -692,6 +708,7 @@ struct Host {
     grid_cells: (u16, u16),
     title: crate::status_line::WindowTitle,
     keyboard: crate::keyboard::Keyboard,
+    ime_gate: Rc<crate::keyboard::LeaderImeGate>,
     clicks: Clicks,
     drag_point: POINT,
     drag_scroll: i32,
@@ -743,6 +760,8 @@ pub(crate) enum WindowEvent {
     /// Pointer over the non-client area, in client coordinates.
     NonClientMove(POINT),
     NonClientLeave,
+    /// A click released on the Maximize button reported as `HTMAXBUTTON`.
+    MaximizeButton,
     Winit(WinitEvent),
     Wake(Wake),
 }
@@ -769,6 +788,7 @@ pub(crate) struct WindowDispatch {
     file_drop_target: RefCell<Option<dropped_files::Registration>>,
     /// A native drag from this window is in its modal loop.
     dragging: Cell<bool>,
+    ime_gate: Rc<crate::keyboard::LeaderImeGate>,
     proxy: EventLoopProxy<Wake>,
     taskbar: taskbar::TaskbarProgress,
     window: Arc<Window>,
@@ -798,12 +818,14 @@ impl WindowDispatch {
         mut options: Options,
         client: Option<crate::session_client::SessionClient>,
         proxy: EventLoopProxy<Wake>,
+        ime_gate: Rc<crate::keyboard::LeaderImeGate>,
     ) -> Result<Rc<Self>> {
         let maximized = options.start_maximized;
         let (renderer, window) = create_gui_window(event_loop, &mut options)?;
         let window = Arc::new(window);
         let (w, h) = window.inner_size().into();
         let hwnd = hwnd(&window)?;
+        ime_gate.bind(hwnd);
         let model = match client {
             Some(client) => {
                 Model::Attached(Box::new(crate::session_window::AttachedWindow::create(
@@ -812,6 +834,7 @@ impl WindowDispatch {
                     options,
                     client,
                     &proxy,
+                    Rc::clone(&ime_gate),
                 )?))
             }
             None => Model::Direct(Box::new(Host::open(
@@ -819,6 +842,7 @@ impl WindowDispatch {
                 renderer,
                 options,
                 proxy.clone(),
+                Rc::clone(&ime_gate),
             )?)),
         };
         let dispatch = Rc::new(WindowDispatch {
@@ -828,6 +852,7 @@ impl WindowDispatch {
             error: RefCell::default(),
             file_drop_target: RefCell::default(),
             dragging: Cell::new(false),
+            ime_gate,
             proxy,
             taskbar: taskbar::TaskbarProgress::new(hwnd),
             window,
@@ -943,6 +968,13 @@ impl WindowDispatch {
             match outcome {
                 Ok(next) => {
                     self.outcome.set(next);
+                    match &*model {
+                        Model::Direct(host) => self.ime_gate.sync(
+                            host.shortcuts.borrow().leader_deadline,
+                            host.webview_focused(),
+                        ),
+                        Model::Attached(host) => self.ime_gate.sync(host.leader_deadline(), false),
+                    }
                     if next.0 {
                         model.close_dnd();
                     }
@@ -990,6 +1022,16 @@ impl Host {
             && self.chrome.caption_contains(point)
     }
 
+    /// The revealed Maximize button, reported to Windows for snap layouts.
+    fn maximize_hit(&self, point: POINT) -> bool {
+        self.window.fullscreen().is_none()
+            && !self.dragging
+            && self.app_button.is_none()
+            && self.split_drag.is_none()
+            && !self.chrome.pressing()
+            && self.chrome.maximize_contains(point)
+    }
+
     fn title_bar_enabled(&self) -> bool {
         !self.window.is_decorated() && self.window.fullscreen().is_none()
     }
@@ -1012,6 +1054,11 @@ impl Host {
             WindowEvent::FilesDropped(point, paths) => self.legacy_file_drop(point, paths)?,
             WindowEvent::NonClientMove(point) => self.chrome_pointer(Some(point)),
             WindowEvent::NonClientLeave => self.chrome_pointer(None),
+            WindowEvent::MaximizeButton => crate::chrome::press_window_button(
+                &self.window,
+                self.hwnd,
+                crate::chrome::WindowButton::Maximize,
+            ),
             WindowEvent::FlushKeyboard => self.flush_keyboard(true)?,
             WindowEvent::Wake(Wake::PointerCancelled) => {
                 // ReleaseCapture precedes winit's public button-up event. A new
@@ -1099,6 +1146,7 @@ impl Host {
                     self.super_pressed = false;
                     self.cancel_pointer();
                     self.keyboard.reset_focus();
+                    crate::keyboard::cancel_ime_composition(self.hwnd);
                 }
                 self.blink.stop();
                 self.invalidate();
