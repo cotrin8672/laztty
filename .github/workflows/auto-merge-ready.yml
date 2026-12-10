@@ -1,0 +1,20 @@
+name: Dev PR ready
+on:
+  pull_request:
+    branches: [dev]
+    types: [ready_for_review]
+
+permissions: {}
+
+jobs:
+  ready:
+    name: Signal PR ready for review
+    if: >-
+      github.event.pull_request.user.id == 64402144 &&
+      github.event.pull_request.head.repo.id == 1481106377 &&
+      github.event.repository.id == 1481106377
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: No-op relay
+        run: ':'
