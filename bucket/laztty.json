@@ -18,5 +18,13 @@
       "laztty.exe",
       "laztty"
     ]
-  ]
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/cotrin8672/laztty/releases/download/v$version/laztty-windows-x64.zip"
+      }
+    }
+  }
 }
