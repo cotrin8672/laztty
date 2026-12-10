@@ -578,6 +578,7 @@ fn extra_cursors_offset_in_split_panes_and_animate_when_main_cursor_is_hidden() 
         composing: false,
         blink_rate: 0,
         compose_color: None,
+        cursor_color: None,
         animate: true,
         copy_mode: false,
         pin_copy_cursor: false,

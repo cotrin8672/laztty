@@ -289,7 +289,7 @@ fn transfers_a_presented_image_over_64_mib_on_the_view_wire() {
             screen_revision: None,
         }],
         scroll_ack: None,
-        user_var_events: Vec::new(),
+        shell_events: Vec::new(),
     });
     let mut legacy = Vec::new();
     write_legacy_view(&mut legacy, reply, |view| view).unwrap();

@@ -393,7 +393,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
         labels: Vec::new(),
         panes: Vec::new(),
         scroll_ack: None,
-        user_var_events: Vec::new(),
+        shell_events: Vec::new(),
     };
     let reply = |view| WindowReply {
         dnd: Vec::new(),
