@@ -1,4 +1,4 @@
-"""Create the Windows x64 release ZIP and a Scoop manifest for those exact bytes."""
+"""Create the Windows x64 release ZIP and render a Scoop manifest from bucket/laztty.json."""
 import argparse
 import hashlib
 import json
@@ -7,49 +7,96 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_MANIFEST = ROOT / "bucket" / "laztty.json"
+REQUIRED_FILES = (
+    "laztty.exe",
+    "OpenConsole.exe",
+    "conpty.dll",
+    "types/laztty.lua",
+    "Lua-LICENSE.txt",
+    "mlua-LICENSE.txt",
+    "Rune-LICENSE.txt",
+    "Inter-LICENSE.txt",
+    "Qwertty-Term-Sprite-LICENSE.txt",
+    "Noto-Emoji-LICENSE.txt",
+    "integrations/neovim/README.md",
+    "integrations/neovim/lua/laztty/smart_splits.lua",
+)
+X64_BINARIES = ("laztty.exe", "OpenConsole.exe", "conpty.dll")
+
+
+def render_manifest(template: dict, *, version: str, download_base: str, archive_name: str, digest: str) -> dict:
+    manifest = json.loads(json.dumps(template))
+    manifest["version"] = version
+    arch = manifest.setdefault("architecture", {}).setdefault("64bit", {})
+    arch["url"] = f"{download_base.rstrip('/')}/{archive_name}"
+    arch["hash"] = digest
+    return manifest
+
+
+def package_release(
+    source: Path,
+    output: Path,
+    *,
+    version: str,
+    download_base: str,
+    manifest_template: Path = DEFAULT_MANIFEST,
+) -> tuple[Path, Path]:
+    template = json.loads(manifest_template.read_text(encoding="utf-8"))
+    required = list(REQUIRED_FILES)
+    for binary in template.get("bin", []):
+        if isinstance(binary, str) and binary not in required:
+            required.append(binary)
+    for name in required:
+        if not (source / name).is_file():
+            raise ValueError(f"missing distribution file {name}")
+    for name in X64_BINARIES:
+        with (source / name).open("rb") as binary:
+            binary.seek(0x3C)
+            binary.seek(int.from_bytes(binary.read(4), "little"))
+            if binary.read(6) != b"PE\0\0" + struct.pack("<H", 0x8664):
+                raise ValueError(f"{name} is not Windows x64")
+
+    output.mkdir(parents=True, exist_ok=True)
+    archive = output / "laztty-windows-x64.zip"
+    with ZipFile(archive, "w", compression=ZIP_DEFLATED) as package:
+        for path in sorted(source.rglob("*")):
+            if path.is_file():
+                package.write(path, path.relative_to(source))
+    with archive.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+
+    manifest = render_manifest(
+        template,
+        version=version,
+        download_base=download_base,
+        archive_name=archive.name,
+        digest=digest,
+    )
+    manifest_path = output / "laztty.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return archive, manifest_path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--version", required=True)
     parser.add_argument("--download-base", required=True)
+    parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     args = parser.parse_args()
-    for name in ("laztty.exe", "OpenConsole.exe", "conpty.dll", "types/laztty.lua", "Lua-LICENSE.txt",
-                 "mlua-LICENSE.txt", "Rune-LICENSE.txt", "Inter-LICENSE.txt", "Qwertty-Term-Sprite-LICENSE.txt",
-                 "Noto-Emoji-LICENSE.txt", "integrations/neovim/README.md",
-                 "integrations/neovim/lua/laztty/smart_splits.lua"):
-        if not (args.source / name).is_file():
-            parser.error(f"missing distribution file {name}")
-    for name in ("laztty.exe", "OpenConsole.exe", "conpty.dll"):
-        with (args.source / name).open("rb") as binary:
-            binary.seek(0x3c)
-            binary.seek(int.from_bytes(binary.read(4), "little"))
-            if binary.read(6) != b"PE\0\0" + struct.pack("<H", 0x8664):
-                parser.error(f"{name} is not Windows x64")
-    args.output.mkdir(parents=True, exist_ok=True)
-    archive = args.output / "laztty-windows-x64.zip"
-    with ZipFile(archive, "w", compression=ZIP_DEFLATED) as package:
-        for path in sorted(args.source.rglob("*")):
-            if path.is_file():
-                package.write(path, path.relative_to(args.source))
-    with archive.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    bins = ["laztty.exe"]
-    if (args.source / "laztty-view.exe").is_file():
-        bins.append("laztty-view.exe")
-    manifest = {
-        "version": args.version,
-        "description": "Native Windows terminal emulator",
-        "homepage": "https://github.com/cotrin8672/laztty",
-        "license": "Unknown",
-        "architecture": {"64bit": {
-            "url": f"{args.download_base.rstrip('/')}/{archive.name}",
-            "hash": digest,
-        }},
-        "bin": bins,
-        "shortcuts": [["laztty.exe", "laztty"]],
-    }
-    (args.output / "laztty.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    try:
+        package_release(
+            args.source,
+            args.output,
+            version=args.version,
+            download_base=args.download_base,
+            manifest_template=args.manifest,
+        )
+    except ValueError as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":
