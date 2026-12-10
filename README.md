@@ -125,7 +125,7 @@ laztty session new-tab work -- nvim
 
 `panes` はタブとペインの ID、作業ディレクトリ、プログラム、セル位置を JSON で返します。`split` と `new-tab` は `--cwd` と `-- PROGRAM ARG...` を受け取り、作ったタブとペインの ID を返します。コマンドを省略するとセッションの既定プログラムを起動します。作業ディレクトリを省略すると分割は元ペイン、タブ作成はセッションの開始時のディレクトリを使います。
 
-[smart-splits.nvim との連携](integrations/neovim/README.md)では、Neovim の起動時に開いた接続を使って、フォーカス移動とサイズ変更をサーバーに送ります。
+[smart-splits.nvim との連携](integrations/neovim/README.md)では、Neovim の起動時に開いた接続を使って、フォーカス移動とサイズ変更をサーバーに送ります。Neovim はペインに `IS_NVIM` を設定します。[キーに関数を割り当てる](guide/docs/config/keys.md#key-functions)と、この値を見て同じキーを Neovim の中と外で使い分けられます。
 
 最初の GUI が端末サイズを決めます。別のウィンドウにサイズを合わせるには `laztty session attach work --take-size` を使います。個々のペインやタブを明示的に閉じるとその子は終了します。セッション内の全プログラムを終了するには `laztty session close work` を使います。サーバープロセスの停止や Windows の再起動でセッションは終了します。
 

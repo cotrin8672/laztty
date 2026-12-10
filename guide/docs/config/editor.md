@@ -1,6 +1,6 @@
 # エディター補完
 
-LuaLS 向けの型定義を読み込むと、`config.` に続く全 **26** の最上位設定項目、`colors` の全 **12** 項目、`status_line`・`kitty_graphics`・`webview`・`launch_menu`・`leader` などの入れ子項目、全 **39** アクション、さらに `on_user_var_set` / `on_command_finished` のイベント引数（`laztty.UserVarEvent`・`laztty.CommandFinishedEvent`）をエディターから補完できます。
+LuaLS 向けの型定義を読み込むと、`config.` に続く全 **26** の最上位設定項目、`colors` の全 **12** 項目、`status_line`・`kitty_graphics`・`webview`・`launch_menu`・`leader` などの入れ子項目、全 **39** アクション、さらに `on_user_var_set` / `on_command_finished` のイベント引数（`laztty.UserVarEvent`・`laztty.CommandFinishedEvent`）とキーに割り当てた関数の引数（`laztty.KeyEvent`）をエディターから補完できます。
 
 1. [型定義 laztty.lua](../types/laztty.lua)（配布 ZIP では `types/laztty.lua`）を設定フォルダー内の `types/laztty.lua` に置きます。自分が編集する設定ファイルはフォルダー直下の `laztty.lua` です。
 2. 同じ設定フォルダーの直下に次の `.luarc.json` を置きます。

@@ -64,7 +64,7 @@
 ---@class (exact) laztty.KeyBinding
 ---@field key string # キー名（英数字、F1〜F24、Enter・Space・矢印・+・=・- 等）
 ---@field mods? string # CTRL、SHIFT、ALT、SUPER、LEADER を | で区切る（key_tables 内は LEADER 不可。HYPER・META は受理されるが現行 GUI 入力で発火しない）
----@field action laztty.Action
+---@field action laztty.Action|fun(event: laztty.KeyEvent): laztty.Action? # 関数は nil を返すとキーをペインへ送る
 
 ---@class (exact) laztty.Config
 ---@field default_prog? string[] # 実行ファイルと引数（ファイル内省略時は %COMSPEC% / cmd.exe）
@@ -183,8 +183,12 @@
 ---@field pane_id integer # 送信元ペインの ID
 ---@field exit_code integer # シェルが OSC 133 で通知した終了コード
 
+---@class (exact) laztty.KeyEvent
+---@field pane_id integer # 選択中のペインの ID
+---@field user_vars table<string, string> # ペインのユーザー変数（OSC 1337;SetUserVar で設定された値）
+
 ---@class (exact) laztty.Keymap
----@field set fun(lhs: string, action: laztty.Action, options?: {table: string}) # Neovim 形式で割り当てを登録（config.keys より優先。C/A/M/S/Super と先頭の <leader> が有効。Hyper・Meta は受理されるが現行 GUI 入力で発火しない）
+---@field set fun(lhs: string, action: laztty.Action|fun(event: laztty.KeyEvent): laztty.Action?, options?: {table: string}) # Neovim 形式で割り当てを登録（config.keys より優先。C/A/M/S/Super と先頭の <leader> が有効。Hyper・Meta は受理されるが現行 GUI 入力で発火しない）
 
 ---@class laztty.Module
 ---@field action laztty.Actions
