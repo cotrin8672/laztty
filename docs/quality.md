@@ -49,6 +49,8 @@ gh workflow run windows.yml --ref dev -f suite=runtime
 - 端末コアや Ghostty ラッパーの Rust コード・依存を変更した PR では、Miri が laztty の APC と出力上限を実行し、同じ固定版の libghostty-rs の割り当てとクリップボードなどのコールバックを検査する。Ghostty の ABI に関係する変更では、Windows の `debug` が同じビルド環境で固定版 C ヘッダーとの照合も実行する。各 PR、マージキュー、`main` への統合では、保存済みの描画領域と APC の corpus が両方とも再生できたことを必須 `check` で確認する。
 - GitHub の `schedule` は workflow 定義が既定ブランチの `main` に入った時点で有効になる。調べた対象は実行の SHA と成果物で確認する。
 
+同じリポジトリのブランチから `cotrin8672` が開いた `dev` 宛ての PR は、Ready にすると自動マージの対象になる。PR の現在のコミットが最新の `dev` に対する必須 `check` を通過したら、ワークフローがマージする。CI やマージ条件を変更する PR は、差分を確認して手動で取り込む。
+
 ### 依存関係の更新
 
 [Renovate](../.github/renovate.json) は Cargo と GitHub Actions の更新を週次で調べ、候補があれば `dev` 宛てに PR を作る。取り込みはレビュー後に手動で行う。GitHub App の対象にリポジトリが含まれ、設定が既定ブランチの `main` に入ると更新 PR が有効になる。
