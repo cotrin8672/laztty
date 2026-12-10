@@ -8,8 +8,9 @@
 
 ## 呼び出し方と名前付きセッションの対応
 
-- 全 38 種に **snake_case** の関数と **PascalCase** の別名があります。
-- 引数なしの PascalCase（例: `act.SpawnTab`）は値のままでも、`act.SpawnTab()` と呼び出しても使えます。省略可能な引数を持つ `SetCursorColor` は関数として `act.SetCursorColor('#9ad794')` または `act.SetCursorColor()` のように呼び出します。
+- 全 38 種を **snake_case** の関数で呼び出します（例: `act.spawn_tab()`、`act.set_cursor_color('#9ad794')`）。laztty の他の Lua API と同じ命名です。
+- WezTerm の設定から移行しやすいよう、**PascalCase** の別名も受け付けます。引数なしの別名（例: `act.SpawnTab`）は値のままでも呼び出しても使えます。
+- キーにはアクションの代わりに関数も割り当てられます。契約は[キーに割り当てた関数](#key-functions)を参照してください。
 - 名前付きセッション（`laztty session new` / `attach`）では、**11 種が未対応**です（`show_launcher`、`spawn_window`、`spawn_command_in_new_window`、`spawn_ssh_in_new_window`、`search`、`clear_scrollback`、`activate_copy_mode`、`copy_to`、`activate_command_palette`、`reload_configuration`、`release_webview_focus`）。接続中のウィンドウでこれらを実行すると、タイトルバーに短い通知を表示して操作を続けます。
 
 ## 起動・ランチャー（7 種） { #launch }
@@ -98,3 +99,16 @@
 - **キューと実行時間の上限**: 未処理イベントのキュー上限は **256 件** です。1 回のコールバックのタイムアウトは **10 ms**、1 回の起床あたり最大 **16 件 / 合計 4 ms** まで処理します。`on_user_var_set` では同じ値の連続通知も個別に処理されます。
 - **エラー時の扱い**: 通常 GUI ではイベント実行時の最初のエラーを画面下端（および標準エラー）へ表示し、設定を再読み込みすると表示をリセットします。名前付きセッションではウィンドウのタイトルバーに短い通知を表示します。
 - **戻り値のアクション**: コールバックが返したアクションも、名前付きセッションでは上の表と同じ 11 種が未対応です。イベント内で参照する `activate_key_table` のテーブル名や `set_cursor_color` の色文字列は実行時に評価されるため、存在するテーブル名と正しい `#RRGGBB` を指定してください。
+
+### キーに割り当てた関数 { #key-functions }
+
+`config.keys`・`config.key_tables` の `action` と `keymap.set` の第 2 引数には関数も指定できます。実用例は [キーに関数を割り当てる](keys.md#key-functions) を参照してください。
+
+| 引数 | 戻り値 | 呼び出し時点 |
+| --- | --- | --- |
+| `event.pane_id`（整数）、`event.user_vars`（ユーザー変数名から Base64 デコード済みの値への表） | `laztty.Action` または `nil`（キーをペインへ送る） | 割り当てたキーを押したとき。キーリピートでも呼ばれる |
+
+- **対象ペイン**: フォーカス中のウィンドウで選択しているペインの状態を渡します。WebView にフォーカスがあるときは呼び出さず、キーを WebView へ渡します。
+- **実行時間の上限**: キー入力の処理中に同期で実行し、上限はイベントと同じ **10 ms** です。
+- **エラー時の扱い**: タイムアウト、実行時エラー、アクション以外の戻り値では、イベントと同じ場所にエラーを表示し、キーをペインへ送ります。
+- **`IS_NVIM` の自動消去**: シェルが OSC 133 のプロンプト開始（`133;A`）を送ると、そのペインのユーザー変数 `IS_NVIM` を取り除きます。他のユーザー変数は残ります。
