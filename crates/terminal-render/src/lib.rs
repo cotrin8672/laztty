@@ -8,6 +8,7 @@ mod chrome_shapes;
 mod composition_surface;
 mod cursor_animation;
 mod frame_render;
+mod gpu_buffer;
 mod gpu_surface;
 mod images;
 #[cfg(test)]

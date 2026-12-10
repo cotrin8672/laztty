@@ -175,7 +175,7 @@ impl ShapePipeline {
 /// A layer's uploaded shapes.
 #[derive(Default)]
 pub(crate) struct ShapeBuffer {
-    buffer: Option<wgpu::Buffer>,
+    buffer: crate::gpu_buffer::UploadBuffer,
     backdrop_count: u32,
     shape_count: u32,
     scratch: Vec<Instance>,
@@ -206,32 +206,19 @@ impl ShapeBuffer {
         );
         self.shape_count = self.scratch.len() as u32 - self.backdrop_count;
         let bytes: &[u8] = bytemuck::cast_slice(&self.scratch);
-        if bytes.is_empty() {
-            return;
-        }
-        let size = bytes.len() as u64;
-        if self
-            .buffer
-            .as_ref()
-            .is_none_or(|buffer| buffer.size() < size)
-        {
-            self.buffer = Some(surface.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("chrome shape instances"),
-                size: size.next_power_of_two(),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::VERTEX,
-                mapped_at_creation: false,
-            }));
-        }
-        surface
-            .queue
-            .write_buffer(self.buffer.as_ref().unwrap(), 0, bytes);
+        self.buffer.upload(
+            &surface.device,
+            &surface.queue,
+            "chrome shape instances",
+            bytes,
+        );
     }
 
     /// Draw within a scissor of x, y, width, height, already fitted to the target.
     pub fn draw(&self, pipeline: &ShapePipeline, pass: &mut wgpu::RenderPass<'_>, clip: [u32; 4]) {
         let Some(buffer) = self
             .buffer
-            .as_ref()
+            .buffer()
             .filter(|_| self.backdrop_count > 0 || self.shape_count > 0)
         else {
             return;
