@@ -29,7 +29,7 @@
 
 担当は手順の前提が現行実装と食い違ったら、実際の入力・結果を根拠に該当手順を直す。手順の正本は `.agents/skills/` に置き、他プロジェクトで使う個人インストールにも更新を反映する。
 
-独立レビューには Claude Code から **Opus 5.5** を呼び出せる。例として `rtk proxy claude -p --model claude-opus-5-5 --output-format json "この差分のテストで見逃す状態遷移を確認して"` を使う。レビュー結果は JSON の `result`、使用モデルは `modelUsage` のキーで確認する。
+独立レビューには Claude Code から **Opus 5.5** を呼び出せる。例として `rtk proxy claude -p --model claude-opus-5-5 --output-format json "この差分のテストで見逃す状態遷移を確認して"` を使う。レビュー結果は JSON の `result`、使用モデルは `modelUsage` のキーで確認する。Antigravity CLI（`agy`）で Gemini に頼む場合は [agy で独立レビューを頼む](.agents/skills/review-with-antigravity/SKILL.md) の手順を使う。
 
 ## Rust の実装
 
