@@ -30,11 +30,11 @@
 ---@field host string # ~/.ssh/config の Host 名（半角英数字・.・_・-、先頭は - 以外）
 
 ---@class (exact) laztty.StatusLineOptions
----@field background? string # ステータス行の背景色 (#RRGGBB、既定は #181825)
----@field surface? string # ステータス行のサーフェス色 (#RRGGBB、既定は #313244)
----@field accent? string # ステータス行のアクセント色 (#RRGGBB、既定は #89b4fa)
----@field tab_max_width? integer # タブ表示の最大セル幅 (1〜65535、既定は 24)
----@field directory_max_width? integer # 作業フォルダー表示の最大セル幅 (1〜65535、既定は 10)
+---@field background? string # サイドバーとホバータイトルバーの背景基準色 (#RRGGBB、既定は #181825)
+---@field surface? string # ウィンドウボタンのホバー背景色 (#RRGGBB、既定は #313244)
+---@field accent? string # ウィンドウボタンのアクセント色 (#RRGGBB、既定は #89b4fa)
+---@field tab_max_width? integer # サイドバーの最大セル幅 (1〜65535、既定は 24)
+---@field directory_max_width? integer # サイドバー内の作業フォルダー表示の最大セル幅 (1〜65535、既定は 10)
 
 ---@class (exact) laztty.KittyGraphicsOptions
 ---@field allow_local_media? boolean # ローカルファイル・共有メモリ転送の許可 (既定は false、SSH ペインでは無効)
@@ -85,8 +85,8 @@
 ---@field leader? laztty.Leader # Leader 前置キーと待機時間
 ---@field report_unmodified_auxiliary_buttons? boolean # マウス報告有効時に修飾なしの左以外ボタンを送るか（ファイル内省略時は true）
 ---@field start_maximized? boolean # 最大化して起動するか（ファイル内省略時は false）
----@field show_status_line? boolean # ステータス行を常時表示するか（ファイル内省略時は false、複数タブ時は自動表示）
----@field status_line? laztty.StatusLineOptions # ステータス行の配色と最大幅
+---@field show_status_line? boolean # 互換用（下部ステータスバー廃止に伴い現在の描画では未使用）
+---@field status_line? laztty.StatusLineOptions # サイドバーとホバータイトルバーの配色・最大幅
 ---@field webview? laztty.WebViewConfig # ローカル HTML の固定セル配置（通常 GUI のみ）
 ---@field initial_cols? integer # 初期列数 (2〜32767、ファイル内省略時は 100)
 ---@field initial_rows? integer # 初期行数 (1〜32767、ファイル内省略時は 30)

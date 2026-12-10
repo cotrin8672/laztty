@@ -3,7 +3,7 @@
 `laztty.lua` で指定できる最上位 **26 項目**、色 **12 項目**、実装済みの入れ子テーブル、および Lua 実行環境の制約をまとめています。実用例は [はじめての設定](index.md)、[フォント・背景・カーソル](appearance.md)、[キーマップとイベント](keys.md) を参照してください。アクションとイベント API は [アクション・イベント一覧](actions.md) にあります。
 
 - [Lua 実行環境と検証ルール](#lua-runtime)
-- [起動・端末](#launch-terminal) · [フォント・ウィンドウ・背景](#font-window) · [カーソル・色](#cursor-colors) · [ステータス行](#status-line) · [クリップボード・入力](#clipboard-input) · [キーマップ](#keymaps) · [画像・WebView](#graphics-webview)
+- [起動・端末](#launch-terminal) · [フォント・ウィンドウ・背景](#font-window) · [カーソル・色](#cursor-colors) · [サイドバー・タイトルバー](#status-line) · [クリップボード・入力](#clipboard-input) · [キーマップ](#keymaps) · [画像・WebView](#graphics-webview)
 - [色の詳細（`colors` 全 12 項目）](#colors-fields)
 
 !!! note "既定値の見方"
@@ -86,22 +86,24 @@
 
 通常 GUI では 12 項目すべて起動時および再読み込み時に反映されます。
 
-## ステータス行（2 項目） { #status-line }
+## サイドバー・タイトルバー（2 項目） { #status-line }
+
+タブ一覧は左サイドバーに、ウィンドウボタンは上端ホバー時のタイトルバーに表示されます（下部ステータスバーは廃止）。設定キーは互換性のため `status_line`・`show_status_line` のままです。
 
 | 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期（通常 GUI / 名前付きセッション） |
 | --- | --- | --- | --- |
-| `show_status_line` | 真偽値 | `false`（組み込み: `true`）。2 タブ以上では自動で表示 | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI |
+| `show_status_line` | 真偽値 | `false`（組み込み: `true`）。互換用に受理されるが現在の描画では未使用 | 互換用（描画には反映されない） |
 | `status_line` | `StatusLineOptions` テーブル | 下表の既定値（組み込みも同じ） | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI |
 
 ### `status_line` の入れ子項目（5 項目）
 
 | フィールド | 型・範囲 | 既定値 | 説明 |
 | --- | --- | --- | --- |
-| `background` | `#RRGGBB` | `#181825` | ステータス行の背景色 |
-| `surface` | `#RRGGBB` | `#313244` | サーフェス色 |
-| `accent` | `#RRGGBB` | `#89b4fa` | アクセント色 |
-| `tab_max_width` | 整数 `1`〜`65535` | `24` | タブ表示の最大セル幅 |
-| `directory_max_width` | 整数 `1`〜`65535` | `10` | 作業フォルダー表示の最大セル幅 |
+| `background` | `#RRGGBB` | `#181825` | サイドバーとホバータイトルバーの背景基準色 |
+| `surface` | `#RRGGBB` | `#313244` | ウィンドウボタンのホバー背景色 |
+| `accent` | `#RRGGBB` | `#89b4fa` | ウィンドウボタンのアクセント色 |
+| `tab_max_width` | 整数 `1`〜`65535` | `24` | サイドバーの最大セル幅 |
+| `directory_max_width` | 整数 `1`〜`65535` | `10` | サイドバー内の作業フォルダー表示の最大セル幅 |
 
 ## クリップボード・入力（2 項目） { #clipboard-input }
 

@@ -16,7 +16,7 @@ laztty は起動時に `laztty.lua` を読み込みます。キー割り当て�
 
     ---
 
-    フォント、Acrylic 背景、透過、カーソル、色、ステータス行の例を載せています。
+    フォント、Acrylic 背景、透過、カーソル、色、サイドバーとタイトルバーの例を載せています。
 
     [フォント・背景・カーソル](appearance.md)
 
@@ -78,7 +78,7 @@ CLI の `--no-config` と `--config-file` は後勝ちで優先します。`--co
 | `initial_cols` / `initial_rows` | `80` / `25` | `100` / `30` |
 | `win32_system_backdrop` / `window_background_opacity` | `'Acrylic'` / `0`（DWM 不可時は不透明 `1`） | 指定なし（不透明 `1`） |
 | `start_maximized` | `true` | `false` |
-| `show_status_line` | `true` | `false`（2 タブ以上で自動表示） |
+| `show_status_line` | `true`（互換用・未使用） | `false`（互換用・未使用） |
 | `synthetic_bold` | `true` | `false` |
 | `color_output` | `'always'` | `'auto'` |
 | `report_unmodified_auxiliary_buttons` | `false` | `true` |
@@ -103,7 +103,7 @@ flowchart TD
 
 | 設定グループ | 通常 GUI（起動後・保存時再読込） | 名前付きセッション（作成時・接続時） |
 | --- | --- | --- |
-| フォント・背景・枠・ステータス行・点滅間隔 | 起動時および保存時の再読込で即反映 | `new` / `attach` 時の GUI が適用（保存時再読込なし） |
+| フォント・背景・枠・サイドバー（`status_line`）・点滅間隔 | 起動時および保存時の再読込で即反映 | `new` / `attach` 時の GUI が適用（保存時再読込なし） |
 | `keys`・`key_tables`・`leader`・イベント・`clipboard_read` | 起動時および保存時の再読込で即反映 | `new` / `attach` 時の GUI が適用（再接続で更新） |
 | `colors`（`split`・`pane_focus_glow`・`compose_cursor` 等） | 起動時および保存時の再読込で即反映 | `new` / `attach` 時の GUI が描画に使用 |
 | `colors`（端末文字/背景/`ansi`/`brights`/カーソル色）・`default_cursor_style` | 起動時および保存時の再読込で反映 | **`session new` 作成時**の値をサーバーが保持 |
