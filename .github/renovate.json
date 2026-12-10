@@ -1,0 +1,82 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "schedule:weekly"
+  ],
+  "baseBranchPatterns": [
+    "dev"
+  ],
+  "enabledManagers": [
+    "cargo",
+    "custom.regex",
+    "github-actions"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^Cargo\\.toml$/"
+      ],
+      "matchStrings": [
+        "(?:^|\\r?\\n)(?<depName>wgpu-hal|naga|winit|parley_engine)[ \\t]*=[ \\t]*\\{[ \\t]*git[ \\t]*=[ \\t]*\"(?<packageName>https://github\\.com/anomalyco/rune)\"[ \\t]*,[ \\t]*rev[ \\t]*=[ \\t]*\"(?<currentDigest>[0-9a-f]{40})\""
+      ],
+      "datasourceTemplate": "git-refs"
+    }
+  ],
+  "ignorePaths": [
+    "**/vendor/**"
+  ],
+  "prConcurrentLimit": 2,
+  "automerge": false,
+  "packageRules": [
+    {
+      "description": "Group non-major Cargo updates for weekly review",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "cargo dependencies"
+    },
+    {
+      "description": "Group non-major GitHub Actions updates for weekly review",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "groupName": "github-actions"
+    },
+    {
+      "description": "Update Rune and all four workspace patches together",
+      "matchDatasources": [
+        "git-refs"
+      ],
+      "matchPackageNames": [
+        "https://github.com/anomalyco/rune"
+      ],
+      "groupName": "Rune and workspace patches",
+      "minimumGroupSize": 5
+    },
+    {
+      "description": "Disable independent Cargo version updates for Rune-coupled wgpu, winit, and workspace patch crates",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchDepNames": [
+        "wgpu-hal",
+        "naga",
+        "winit",
+        "parley_engine",
+        "wgpu"
+      ],
+      "enabled": false
+    }
+  ]
+}
