@@ -254,3 +254,25 @@ fn simultaneous_final_exits_empty_the_mux_once() {
     assert_eq!(mux.active_tab_id(), None);
     assert!(mux.reap_where(|exited| *exited).panes().is_empty());
 }
+
+#[test]
+fn dragging_a_divider_lands_it_on_the_target_cell_even_from_another_tab() {
+    let mut mux = mux();
+    let left = mux.active_id();
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
+    let right = mux.active_id();
+    mux.add_tab((), PathBuf::from("C:/second"), "cmd".into());
+    let rect = |mux: &Multiplexer<()>, id| {
+        mux.visible_in(0)
+            .into_iter()
+            .find(|pane| pane.id == id)
+            .unwrap()
+            .rect
+    };
+    let edge = rect(&mux, left).right();
+    assert!(mux.adjust(left, Direction::Right, 7));
+    assert_eq!(rect(&mux, left).right(), edge + 7);
+    assert!(mux.adjust(left, Direction::Right, -20));
+    assert_eq!(rect(&mux, left).right(), edge - 13);
+    assert_eq!(u32::from(rect(&mux, right).x), rect(&mux, left).right() + 1);
+}

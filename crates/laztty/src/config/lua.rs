@@ -361,7 +361,7 @@ mod tests {
                 copy_to = {'Clipboard'}, paste_from = {'Clipboard'}, scroll_by_prompt = {-1},
                 scroll_by_page = {1}, scroll_by_line = {3}, send_string = {'hello'},
                 split_pane = {{direction='right'}}, activate_pane_direction = {'Left'},
-                adjust_pane_size = {'down',2}, activate_tab_relative = {-1}, activate_tab = {-1},
+                adjust_pane_size = {'down',2}, adjust_sidebar_width = {-2}, activate_tab_relative = {-1}, activate_tab = {-1},
                 close_current_tab = {{confirm=false}}, close_current_pane = {{confirm=true}},
                 activate_key_table = {{name='resize',one_shot=true}}, set_cursor_color = {'#f07878'},
             }
@@ -376,11 +376,11 @@ mod tests {
                     count = count + 1
                 end
             end
-            assert(count == 38)
+            assert(count == 39)
             return {key_tables={resize={}}}
         "#;
         let cfg = evaluate(Path::new("actions.lua"), source).unwrap();
-        assert_eq!(cfg.keys.len(), 38);
+        assert_eq!(cfg.keys.len(), 39);
     }
 
     #[test]
@@ -391,7 +391,7 @@ mod tests {
         };
         use laztty_core::{ColorOutput, KeyModifiers};
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-            VK_ESCAPE, VK_F9, VK_F12, VK_LEFT, VK_RIGHT,
+            VK_ESCAPE, VK_F9, VK_F12, VK_LEFT, VK_OEM_MINUS, VK_OEM_PLUS, VK_RIGHT,
         };
 
         let dir = tempfile::tempdir().unwrap();
@@ -434,6 +434,8 @@ mod tests {
             config.key_tables = {resize={
                 {key='LeftArrow', action=act.AdjustPaneSize {'Left', 1}},
                 {key='RightArrow', action=act.adjust_pane_size('right', 2)},
+                {key='=', action=act.AdjustSidebarWidth(2)},
+                {key='-', action=act.adjust_sidebar_width(-3)},
                 {key='Escape', action=act.PopKeyTable},
             }}
             laztty.keymap.set('<F9>', act.ActivateKeyTable {name='resize', one_shot=false})
@@ -500,6 +502,10 @@ mod tests {
             assert!(matches!(options.keys.table_lookup("resize", key, plain),
                 Some(Action::AdjustPaneSize(got, count)) if *got == direction && *count == cells));
         }
+        for (key, columns) in [(VK_OEM_PLUS, 2), (VK_OEM_MINUS, -3)] {
+            assert!(matches!(options.keys.table_lookup("resize", key, plain),
+                Some(Action::AdjustSidebarWidth(got)) if *got == columns));
+        }
         assert!(matches!(
             options.keys.table_lookup("resize", VK_ESCAPE, plain),
             Some(Action::PopKeyTable)
@@ -531,6 +537,14 @@ mod tests {
             (
                 "local a = require('laztty').action; a.AdjustPaneSize {'Left', 1, 2}; return {}",
                 "adjust_pane_size expects direction and cell count",
+            ),
+            (
+                "local a = require('laztty').action; a.AdjustSidebarWidth(0); return {}",
+                "adjust_sidebar_width expects a non-zero column count",
+            ),
+            (
+                "local a = require('laztty').action; a.AdjustSidebarWidth(1.5); return {}",
+                "adjust_sidebar_width expects a non-zero column count",
             ),
             (
                 "require('laztty').on_user_var_set('bad;name', function() end); return {}",

@@ -30,11 +30,36 @@ impl Multiplexer {
     }
 
     pub fn adjust_and_resize(&mut self, direction: Direction, cells: i32) -> Result<bool> {
-        let Some(before) = self.resize_divider(self.active_id(), direction, cells, true) else {
+        self.resize_divider_and_terminals(self.active_id(), direction, cells, true)
+    }
+
+    /// Move the divider beside `pane` by `cells` toward `direction`, as a drag does.
+    pub fn adjust_pane_and_resize(
+        &mut self,
+        pane: PaneId,
+        direction: Direction,
+        cells: i32,
+    ) -> Result<bool> {
+        self.resize_divider_and_terminals(pane, direction, cells, false)
+    }
+
+    fn resize_divider_and_terminals(
+        &mut self,
+        id: PaneId,
+        direction: Direction,
+        cells: i32,
+        nearest_axis: bool,
+    ) -> Result<bool> {
+        let Some(before) = self.resize_divider(id, direction, cells, nearest_axis) else {
             return Ok(false);
         };
         if let Err(error) = self.resize_terminals() {
-            self.tabs[self.active_tab].layout = before;
+            let index = self
+                .tabs
+                .iter()
+                .position(|tab| tab.layout.contains_pane(id))
+                .unwrap_or(self.active_tab);
+            self.tabs[index].layout = before;
             self.layout(self.size);
             let _ = self.resize_terminals();
             return Err(error);

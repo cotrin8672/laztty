@@ -21,6 +21,8 @@ pub use view::{read_view, write_legacy_view, write_view};
 pub const VERSION: u32 = 1;
 /// The server accepts `Command::KittyDnd` and sends `WindowReply::dnd`.
 pub const FEATURE_KITTY_DND: &str = "kitty-dnd";
+/// The server accepts `Command::AdjustPane`.
+pub const FEATURE_ADJUST_PANE: &str = "adjust-pane";
 pub const SHELL_EVENT_QUEUE_CAPACITY: usize = 256;
 pub const SESSION_CHANGED_MESSAGE: u32 = WM_APP + 8;
 const LIMIT: usize = 64 << 20;
@@ -432,6 +434,13 @@ pub enum Command {
         direction: Direction,
         cells: i32,
     },
+    /// Move the divider beside `pane` by `cells` toward `direction`. Sent only
+    /// to servers with `FEATURE_ADJUST_PANE`.
+    AdjustPane {
+        pane: u64,
+        direction: Direction,
+        cells: i32,
+    },
     ClosePane(u64),
     CloseTab {
         pane: u64,
@@ -466,6 +475,7 @@ impl Command {
                 | Self::Split(_)
                 | Self::Open { .. }
                 | Self::Adjust { .. }
+                | Self::AdjustPane { .. }
                 | Self::FocusTab(_)
                 | Self::RelativeTab(_)
                 | Self::FocusDirection(_)

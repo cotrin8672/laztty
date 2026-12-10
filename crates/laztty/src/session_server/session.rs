@@ -471,6 +471,18 @@ impl Live {
             Command::Adjust { direction, cells } => {
                 self.adjust(direction, cells)?;
             }
+            Command::AdjustPane {
+                pane,
+                direction,
+                cells,
+            } => {
+                if self
+                    .mux
+                    .adjust_pane_and_resize(pane, direction.into(), cells)?
+                {
+                    self.layout_changed();
+                }
+            }
             Command::ClosePane(pane) => {
                 let previous_tabs = tab_order(&self.mux);
                 let outcome = self.mux.close_pane(pane);

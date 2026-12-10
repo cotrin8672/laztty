@@ -33,6 +33,7 @@
 | `split_pane(opts)` / `SplitPane(opts)` | `{ direction = Direction }` | 現在のペインを分割（SSH ペインでは同じ接続先の新しい SSH シェルを開く） | <span class="laztty-badge laztty-badge--ok">対応</span> |
 | `activate_pane_direction(dir)` / `ActivatePaneDirection(dir)` | `Direction` | 指定方向の隣接ペインへフォーカスを移す | <span class="laztty-badge laztty-badge--ok">対応</span> |
 | `adjust_pane_size(dir, cells)` または `adjust_pane_size({ dir, cells })` / `AdjustPaneSize(...)` | `Direction`, 整数 `cells`（`1`〜`65535`） | アクティブな分割境界をセル単位で調整する | <span class="laztty-badge laztty-badge--ok">対応</span> |
+| `adjust_sidebar_width(columns)` / `AdjustSidebarWidth(columns)` | 0 以外の整数 `columns`（`-32768`〜`32767`、正で広げる） | このウィンドウのタブサイドバーの幅を列単位で変える。ドラッグと同じ最小幅・端末の最小幅で制限され、設定ファイルは書き換えず、設定の再読み込みで設定値に戻る | <span class="laztty-badge laztty-badge--ok">対応</span> |
 | `activate_tab_relative(offset)` / `ActivateTabRelative(offset)` | 整数 `offset`（`i32`、例: `-1`, `1`） | 現在のタブから相対移動する | <span class="laztty-badge laztty-badge--ok">対応</span> |
 | `activate_tab(index)` / `ActivateTab(index)` | 整数 `index`（`0` 始まり、負数は末尾基準） | 指定番号のタブを選択する。正の範囲外は無視し、タブ数を超える負数は先頭タブ `0` に丸める | <span class="laztty-badge laztty-badge--ok">対応</span> |
 | `close_current_pane(opts)` / `CloseCurrentPane(opts)` | `{ confirm = boolean }`（必須） | 現在のペインを閉じる。`confirm = true` で確認ダイアログを表示 | <span class="laztty-badge laztty-badge--ok">対応</span> |

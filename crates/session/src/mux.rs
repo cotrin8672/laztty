@@ -327,7 +327,12 @@ impl<S> Multiplexer<S> {
         cells: i32,
         nearest_axis: bool,
     ) -> Option<LayoutNode<PaneId>> {
-        let tab = &mut self.tabs[self.active_tab];
+        // A pane outside the active tab can still be resized; its tab owns the divider.
+        let index = self
+            .tabs
+            .iter()
+            .position(|tab| tab.layout.contains_pane(id))?;
+        let tab = &mut self.tabs[index];
         let (direction, delta) =
             divider_delta(&tab.layout, id, direction, self.size, cells, nearest_axis)?;
         let before = tab.layout.clone();

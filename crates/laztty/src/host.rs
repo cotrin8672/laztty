@@ -12,6 +12,7 @@ mod clipboard_read;
 mod clipboard_test;
 pub(crate) mod compose;
 mod copy_mode;
+pub(crate) mod dividers;
 pub(crate) mod dropped_files;
 mod forms;
 pub(crate) mod keyboard;
@@ -540,6 +541,7 @@ impl Host {
             backdrop_override: None,
             dragging: false,
             split_drag: None,
+            sidebar_drag: None,
             hover_pane: None,
             hover_cell: None,
             link_cursor: false,
@@ -710,7 +712,8 @@ struct Host {
     zoom_steps: i32,
     backdrop_override: Option<(Background, f32)>,
     dragging: bool,
-    split_drag: Option<pointer::SplitDrag>,
+    split_drag: Option<dividers::SplitDrag>,
+    sidebar_drag: Option<i64>,
     hover_pane: Option<PaneId>,
     hover_cell: Option<(u16, i32)>,
     link_cursor: bool,
@@ -1563,6 +1566,15 @@ impl Host {
                 if self
                     .session
                     .adjust_active_split(direction.into(), i32::from(amount))
+                {
+                    self.relayout_sessions()?;
+                    self.invalidate();
+                }
+            }
+            Action::AdjustSidebarWidth(columns) => {
+                if self
+                    .renderer
+                    .adjust_sidebar(i32::from(columns), self.size.0)
                 {
                     self.relayout_sessions()?;
                     self.invalidate();

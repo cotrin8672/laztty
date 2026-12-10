@@ -130,7 +130,10 @@ impl Server {
                 features: if access == Access::Guest {
                     Vec::new()
                 } else {
-                    vec![wire::FEATURE_KITTY_DND.into()]
+                    vec![
+                        wire::FEATURE_KITTY_DND.into(),
+                        wire::FEATURE_ADJUST_PANE.into(),
+                    ]
                 },
             },
         )?;
@@ -370,6 +373,7 @@ fn guest_can_request(request: &Request) -> bool {
                 | Command::NewTab
                 | Command::Split(_)
                 | Command::Adjust { .. }
+                | Command::AdjustPane { .. }
                 | Command::ClosePane(_)
                 | Command::CloseTab { .. }
                 | Command::TakeSize
