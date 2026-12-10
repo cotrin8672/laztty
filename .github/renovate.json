@@ -1,0 +1,69 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "schedule:weekly"
+  ],
+  "baseBranchPatterns": [
+    "dev"
+  ],
+  "enabledManagers": [
+    "cargo",
+    "github-actions"
+  ],
+  "ignorePaths": [
+    "**/vendor/**"
+  ],
+  "prConcurrentLimit": 2,
+  "automerge": false,
+  "packageRules": [
+    {
+      "description": "Group non-major Cargo updates for weekly review",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "cargo dependencies"
+    },
+    {
+      "description": "Group non-major GitHub Actions updates for weekly review",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "groupName": "github-actions"
+    },
+    {
+      "description": "Keep Rune and its coupled [patch.crates-io], wgpu, and winit pins on dedicated manual upgrades",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchDepNames": [
+        "rune",
+        "wgpu-hal",
+        "naga",
+        "winit",
+        "parley_engine",
+        "wgpu"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Keep the pinned Orzma WebView host outside ordinary updates",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchDepNames": [
+        "orzma_webview_host"
+      ],
+      "enabled": false
+    }
+  ]
+}

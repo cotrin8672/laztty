@@ -49,6 +49,14 @@ gh workflow run windows.yml --ref dev -f suite=runtime
 - 端末コアや Ghostty ラッパーの Rust コード・依存を変更した PR では、Miri が laztty の APC と出力上限を実行し、同じ固定版の libghostty-rs の割り当てとクリップボードなどのコールバックを検査する。Ghostty の ABI に関係する変更では、Windows の `debug` が同じビルド環境で固定版 C ヘッダーとの照合も実行する。各 PR、マージキュー、`main` への統合では、保存済みの描画領域と APC の corpus が両方とも再生できたことを必須 `check` で確認する。
 - GitHub の `schedule` は workflow 定義が既定ブランチの `main` に入った時点で有効になる。調べた対象は実行の SHA と成果物で確認する。
 
+### 依存関係の更新
+
+[Renovate](../.github/renovate.json) は Cargo と GitHub Actions の更新を週次で調べ、候補があれば `dev` 宛てに PR を作る。取り込みはレビュー後に手動で行う。GitHub App の対象にリポジトリが含まれ、設定が既定ブランチの `main` に入ると更新 PR が有効になる。
+
+Rune を更新するときは、上流のコミットを選び、`rune` 本体と `wgpu-hal`、`naga`、`winit`、`parley_engine` の固定コミットを一つの PR で揃える。互換性に必要な `wgpu`・`winit` のバージョンも同じ PR で調整する。`Cargo.lock` を更新し、Windows 向けの依存解決で4件とも Rune 由来のままか確認してから、`Desktop E2E` を含む Windows `check` を通す。Renovate の Cargo マネージャーは `[patch.crates-io]` を更新対象として抽出しないため、Rune に連動する依存と固定している Orzma は個別にレビューする。
+
+Zig と同梱 ConPTY は、それぞれバージョンと公式配布物の SHA-256 を同じ PR で更新する。
+
 ## 行カバレッジの目標
 
 Windows のワークスペース、Windows ホスト、Linux のコア・Ghostty ラッパー・セッションはそれぞれ **80%以上** を目指す。分母は各ターゲットで LLVM が計測した `crates/*/src` 配下の実行可能行、分子はそのうち1回以上実行した行。ワークスペース全体は行数を合算し、ホストは `crates/laztty/src` を個別に集計する。異なる OS の結果は別々に読む。
