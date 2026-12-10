@@ -293,6 +293,7 @@ impl AttachedWindow {
                 composing: self.keys.preedit.is_some() || leader,
                 blink_rate: self.options.blink_rate,
                 compose_color: self.options.palette.compose_cursor,
+                cursor_color: self.cursor_color,
             },
         )?;
         super::SplitTransition::after_paint(

@@ -287,7 +287,6 @@ impl Terminal {
                 user_vars: screen.user_vars.clone(),
                 directory: screen.directory.display.clone(),
                 progress: screen.displayed_progress(),
-                command_results: self.visible_command_results(preceding),
                 scroll_offset,
                 scroll_fraction: if preceding {
                     screen.scroll_fraction

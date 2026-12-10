@@ -11,10 +11,10 @@ use std::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
 mod lua;
-pub(crate) use lua::UserVarHandlers;
+pub(crate) use lua::ShellHandlers;
 
-pub(crate) const USER_VAR_CALLBACKS_PER_WAKE: usize = 16;
-pub(crate) const USER_VAR_CALLBACK_BUDGET: Duration = Duration::from_millis(4);
+pub(crate) const SHELL_CALLBACKS_PER_WAKE: usize = 16;
+pub(crate) const SHELL_CALLBACK_BUDGET: Duration = Duration::from_millis(4);
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -47,7 +47,7 @@ pub struct Config {
     pub cursor_blink_rate: Option<u32>,
     pub kitty_graphics: laztty_core::KittyGraphicsOptions,
     #[serde(skip)]
-    pub(crate) user_var_handlers: UserVarHandlers,
+    pub(crate) shell_handlers: ShellHandlers,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -265,6 +265,7 @@ pub enum Action {
     ResetFontSize,
     ToggleFullScreen,
     ToggleBackdrop,
+    SetCursorColor { color: Option<String> },
 }
 
 fn deserialize_tab_index<'de, D: serde::Deserializer<'de>>(

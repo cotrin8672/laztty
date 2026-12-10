@@ -11,7 +11,7 @@ use crate::host::{
     split_motion::SplitFrame,
 };
 use crate::{
-    config::{USER_VAR_CALLBACK_BUDGET, USER_VAR_CALLBACKS_PER_WAKE},
+    config::{SHELL_CALLBACK_BUDGET, SHELL_CALLBACKS_PER_WAKE},
     dnd::DndHub,
     gui::{hwnd, window_dpi as dpi},
     host::{
@@ -23,8 +23,8 @@ use crate::{
     options::Options,
     session_client::{SessionClient, WindowConnection, WindowUpdate},
     session_wire::{
-        ClipboardReadPrompt, Command, Input, SESSION_CHANGED_MESSAGE, USER_VAR_QUEUE_CAPACITY,
-        UserVarEvent,
+        ClipboardReadPrompt, Command, Input, PaneEvent, SESSION_CHANGED_MESSAGE,
+        SHELL_EVENT_QUEUE_CAPACITY,
     },
     status_line::{StatusLine, WindowTitle},
 };
@@ -69,7 +69,8 @@ pub(crate) struct AttachedWindow {
     status: StatusLine,
     title: WindowTitle,
     notice: Option<(String, Instant)>,
-    user_var_events: VecDeque<UserVarEvent>,
+    shell_events: VecDeque<PaneEvent>,
+    cursor_color: Option<laztty_core::Rgb>,
     blink: Blink,
     focused: bool,
     size: (u32, u32, u32),
@@ -144,7 +145,8 @@ impl AttachedWindow {
             status,
             title: WindowTitle::default(),
             notice: None,
-            user_var_events: VecDeque::new(),
+            shell_events: VecDeque::new(),
+            cursor_color: None,
             blink: Blink::default(),
             focused,
             size: (w, h, dpi),
@@ -199,7 +201,7 @@ impl AttachedWindow {
                 let ended = self.update_from_server()?;
                 if !ended {
                     self.decide_clipboard_reads()?;
-                    self.poll_user_vars();
+                    self.poll_shell_events();
                 }
                 ended
             }
@@ -277,9 +279,9 @@ impl AttachedWindow {
         {
             return Ok(false);
         }
-        let remaining = USER_VAR_QUEUE_CAPACITY - self.user_var_events.len();
-        self.user_var_events.extend(
-            std::mem::take(&mut snapshot.user_var_events)
+        let remaining = SHELL_EVENT_QUEUE_CAPACITY - self.shell_events.len();
+        self.shell_events.extend(
+            std::mem::take(&mut snapshot.shell_events)
                 .into_iter()
                 .take(remaining),
         );
@@ -320,33 +322,33 @@ impl AttachedWindow {
         Ok(false)
     }
 
-    fn poll_user_vars(&mut self) {
+    fn poll_shell_events(&mut self) {
         if !self.focused {
-            self.user_var_events.clear();
+            self.shell_events.clear();
             return;
         }
-        let deadline = Instant::now() + USER_VAR_CALLBACK_BUDGET;
-        for _ in 0..USER_VAR_CALLBACKS_PER_WAKE {
-            let Some(event) = self.user_var_events.pop_front() else {
+        let deadline = Instant::now() + SHELL_CALLBACK_BUDGET;
+        for _ in 0..SHELL_CALLBACKS_PER_WAKE {
+            let Some(event) = self.shell_events.pop_front() else {
                 return;
             };
             if self.active_pane() == Some(event.pane_id) {
                 let result = self
                     .options
-                    .user_var_handlers
-                    .dispatch(event.pane_id, &event.name, &event.value)
+                    .shell_handlers
+                    .dispatch(&event)
                     .and_then(|action| {
                         action.map_or(Ok(()), |action| self.perform(action, Some(event.pane_id)))
                     });
                 if let Err(error) = result {
-                    self.show_notice(format!("User variable handler: {error:#}"));
+                    self.show_notice(format!("Shell event handler: {error:#}"));
                 }
             }
             if Instant::now() >= deadline {
                 break;
             }
         }
-        if !self.user_var_events.is_empty() && !self.queued.swap(true, Ordering::AcqRel) {
+        if !self.shell_events.is_empty() && !self.queued.swap(true, Ordering::AcqRel) {
             let _ = self.output_proxy.send_event(Wake::Output);
         }
     }

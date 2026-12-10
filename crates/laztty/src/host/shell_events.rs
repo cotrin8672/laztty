@@ -1,0 +1,75 @@
+use super::{Host, PaneId};
+use crate::{
+    config::{SHELL_CALLBACK_BUDGET, SHELL_CALLBACKS_PER_WAKE, ShellHandlers},
+    session_wire::{PaneEvent, SHELL_EVENT_QUEUE_CAPACITY, ShellEventFilter},
+};
+use laztty_core::ShellEvent;
+use std::{
+    sync::{
+        RwLock,
+        mpsc::{self, Receiver, SyncSender},
+    },
+    time::Instant,
+};
+
+pub(super) struct ShellNotifications {
+    filter: RwLock<ShellEventFilter>,
+    queue: SyncSender<PaneEvent>,
+}
+
+impl ShellNotifications {
+    pub(super) fn new(handlers: &ShellHandlers) -> (Self, Receiver<PaneEvent>) {
+        let (queue, events) = mpsc::sync_channel(SHELL_EVENT_QUEUE_CAPACITY);
+        let filter = RwLock::new(handlers.filter());
+        (Self { filter, queue }, events)
+    }
+
+    pub(super) fn update(&self, handlers: &ShellHandlers) {
+        *self.filter.write().unwrap() = handlers.filter();
+    }
+
+    pub(super) fn send(&self, pane_id: PaneId, event: ShellEvent) -> bool {
+        if !self.filter.read().unwrap().accepts(&event) {
+            return false;
+        }
+        // The terminal worker also answers requests from the GUI thread.
+        self.queue.try_send(PaneEvent { pane_id, event }).is_ok()
+    }
+}
+
+impl Host {
+    pub(super) fn poll_shell_events(&mut self) {
+        let active_until = Instant::now() + SHELL_CALLBACK_BUDGET;
+        for _ in 0..SHELL_CALLBACKS_PER_WAKE {
+            let Ok(event) = self.shell_events.try_recv() else {
+                return;
+            };
+            if self.focused && event.pane_id == self.session.active_id() {
+                let result = self
+                    .options
+                    .shell_handlers
+                    .dispatch(&event)
+                    .and_then(|action| action.map_or(Ok(()), |action| self.perform(action)));
+                if let Err(error) = result
+                    && self.shell_event_error.is_none()
+                {
+                    let message = format!("Shell event error: {error:#}")
+                        .chars()
+                        .take(320)
+                        .map(|c| if c.is_control() { ' ' } else { c })
+                        .collect::<String>();
+                    eprintln!("laztty: {message}");
+                    self.shell_event_error = Some(message);
+                    self.invalidate();
+                }
+                if self.exit {
+                    return;
+                }
+            }
+            if Instant::now() >= active_until {
+                break;
+            }
+        }
+        self.notifications.wake();
+    }
+}

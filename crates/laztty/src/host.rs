@@ -18,12 +18,12 @@ pub(crate) mod keyboard;
 pub(crate) mod motion;
 mod panes;
 pub(crate) mod pointer;
+mod shell_events;
 mod socket_protocol;
 mod socket_webview;
 pub(crate) mod split_motion;
 mod taskbar;
 mod timers;
-mod user_vars;
 mod webview;
 mod wheel;
 use std::sync::{
@@ -36,9 +36,9 @@ use crate::clipboard::{ClipboardOwner, get as get_clipboard, set as set_clipboar
 use crate::input_state::{Blink, Clicks};
 use crate::options::{Background, Options};
 use crate::palette::CommandPalette;
+use crate::session_wire::PaneEvent;
 use crate::{
     config::{Action, LaunchTarget},
-    session_wire::UserVarEvent,
     watch::PathWatcher,
 };
 use anyhow::{Context, Result, ensure};
@@ -49,8 +49,8 @@ use laztty_core::{ClipboardBackend, Modifiers, TerminalEvent, TerminalHooks, Ter
 use laztty_render::Renderer;
 use laztty_session::{EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PaneProgram, SshHost};
 use laztty_surface::PANE_IPC_ENV;
+use shell_events::ShellNotifications;
 use socket_webview::SocketWebViews;
-use user_vars::UserVarNotifications;
 use webview::{PaneWebView, WebViewTarget};
 use windows_sys::Win32::{
     Foundation::*,
@@ -97,7 +97,7 @@ struct TerminalNotifications {
     clipboard_write: Mutex<Option<String>>,
     clipboard_read: clipboard_read::PendingRead,
     clipboard_owner: Option<Arc<ClipboardOwner>>,
-    user_vars: UserVarNotifications,
+    shell_notifications: ShellNotifications,
     dnd: Arc<crate::dnd::DndHub>,
 }
 
@@ -114,8 +114,8 @@ impl TerminalNotifications {
                 *self.clipboard_write.lock().unwrap() = Some(text)
             }
             TerminalEvent::ClipboardRead(request) => self.clipboard_read.replace(pane_id, request),
-            TerminalEvent::UserVarSet { name, value } => {
-                if !self.user_vars.send(pane_id, name, value) {
+            TerminalEvent::Shell(event) => {
+                if !self.shell_notifications.send(pane_id, event) {
                     return;
                 }
             }
@@ -416,7 +416,7 @@ impl Host {
         let dpi = window_dpi(&window);
         let (w, h) = window.inner_size().into();
         let (cols, rows) = grid_for_client(&renderer, w, h);
-        let (user_vars, user_var_events) = UserVarNotifications::new(&options.user_var_handlers);
+        let (shell_notifications, shell_events) = ShellNotifications::new(&options.shell_handlers);
         let dnd_proxy = proxy.clone();
         let notifications = Arc::new(TerminalNotifications {
             proxy: proxy.clone(),
@@ -424,7 +424,7 @@ impl Host {
             clipboard_write: Mutex::default(),
             clipboard_read: Default::default(),
             clipboard_owner: ClipboardOwner::start().map(Arc::new),
-            user_vars,
+            shell_notifications,
             dnd: crate::dnd::DndHub::new(move || {
                 let _ = dnd_proxy.send_event(Wake::KittyDnd);
             }),
@@ -481,9 +481,10 @@ impl Host {
             file_drag: dropped_files::FileDrag::default(),
             hwnd,
             notifications,
-            user_var_events,
-            user_var_error: None,
             clipboard_reads: Default::default(),
+            shell_events,
+            shell_event_error: None,
+            cursor_color: None,
             output_proxy: proxy.clone(),
             session,
             session_end: None,
@@ -656,9 +657,10 @@ struct Host {
     status_line: crate::status_line::StatusLine,
     file_drag: dropped_files::FileDrag,
     notifications: Arc<TerminalNotifications>,
-    user_var_events: Receiver<UserVarEvent>,
-    user_var_error: Option<String>,
+    shell_event_error: Option<String>,
     clipboard_reads: crate::clipboard::ReadGate<(PaneId, laztty_core::ClipboardReadRequest)>,
+    shell_events: Receiver<PaneEvent>,
+    cursor_color: Option<laztty_core::Rgb>,
     output_proxy: EventLoopProxy<Wake>,
     hwnd: HWND,
     session: Multiplexer,
@@ -1000,7 +1002,7 @@ impl Host {
             WindowEvent::Wake(Wake::Output) => {
                 self.notifications.queued.store(false, Ordering::Release);
                 self.poll_clipboard();
-                self.poll_user_vars();
+                self.poll_shell_events();
                 if self.exit {
                     return Ok(());
                 }
@@ -1211,9 +1213,10 @@ impl Host {
         let webview_changed = self.options.webview != new.webview;
         self.options = new;
         self.notifications
-            .user_vars
-            .update(&self.options.user_var_handlers);
-        self.user_var_error = None;
+            .shell_notifications
+            .update(&self.options.shell_handlers);
+        self.shell_event_error = None;
+        self.cursor_color = None;
         *self.shortcuts.borrow_mut() = ShortcutState::new(self.options.keys.clone());
         self.refresh_webview_shortcuts();
         if webview_changed {
@@ -1501,8 +1504,14 @@ impl Host {
     }
 
     fn perform(&mut self, action: Action) -> Result<()> {
-        self.cancel_wheel_animation();
+        if !matches!(action, Action::SetCursorColor { .. }) {
+            self.cancel_wheel_animation();
+        }
         match action {
+            Action::SetCursorColor { color } => {
+                self.cursor_color = color.as_deref().map(crate::config::parse_rgb).transpose()?;
+                self.invalidate();
+            }
             Action::SpawnTab | Action::SpawnCommandInNewTab(_) | Action::SpawnSshInNewTab(_) => {
                 let entry = match &action {
                     Action::SpawnCommandInNewTab(entry) => Some(LaunchTarget::Command(entry)),

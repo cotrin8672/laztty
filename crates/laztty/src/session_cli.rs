@@ -8,7 +8,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use laztty_surface::PANE_IPC_ENV;
-use std::{collections::BTreeSet, iter::Peekable};
+use std::iter::Peekable;
 use windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE;
 
 mod control;
@@ -92,16 +92,12 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             } else {
                 Request::Attach { name }
             };
-            let names: BTreeSet<_> = options
-                .user_var_handlers
-                .names()
-                .map(str::to_owned)
-                .collect();
+            let filter = options.shell_handlers.filter();
             let ssh = matches!(target, Target::Ssh(_));
             let client = target.with_connection(new, move |mut client| {
                 client.execute(request)?;
-                if !names.is_empty() {
-                    client.execute(Request::WatchUserVars { names })?;
+                if !filter.is_empty() {
+                    client.execute(Request::WatchShellEvents(filter))?;
                 }
                 if take_size {
                     client.execute(Request::Command {

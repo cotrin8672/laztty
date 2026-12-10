@@ -1,4 +1,3 @@
-mod command_results;
 mod copy;
 #[cfg(test)]
 mod graphics_conformance;
@@ -15,7 +14,7 @@ mod search_capture;
 mod selection;
 mod viewport;
 
-pub(crate) use laztty_ghostty::NativeEvent;
+pub(crate) use laztty_ghostty::{NativeEvent, SemanticPrompt};
 
 use crate::inline_anchors::InlineTicket;
 use crate::webview_placement::{
@@ -51,7 +50,6 @@ pub(crate) struct Terminal {
     selection_contents: Option<Vec<u8>>,
     copy: Option<copy::CopyMode>,
     kitty_apc: search_capture::KittyApcPrefix,
-    command_results: [command_results::CommandResults; 2],
     attached_viewports: viewport::AttachedViewports,
     // Drop the tracked pins before their native terminal.
     native: NativeTerminal,
@@ -178,7 +176,6 @@ impl Terminal {
             selection_contents: None,
             copy: None,
             kitty_apc: Default::default(),
-            command_results: Default::default(),
             attached_viewports: Default::default(),
             native: NativeTerminal::new(size.cols, size.rows)?,
         };
@@ -646,7 +643,6 @@ impl Terminal {
             self.native.clear_scrollback();
             self.reset_attached_history();
             self.invalidate_purged_selection(selection);
-            self.prune_command_results();
             self.reconcile();
         }
     }
@@ -662,7 +658,6 @@ impl Terminal {
             self.reset_attached_history();
         }
         self.invalidate_purged_selection(selection);
-        self.prune_command_results();
     }
 }
 
