@@ -13,20 +13,26 @@ use laztty_core::{DndInput, KittyDropPosition, KittyDropStatus};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::POINT;
 
+fn session_link(
+    enabled: bool,
+    client: &crate::session_client::WindowConnection,
+    pane: u64,
+) -> Option<PaneLink> {
+    enabled.then(|| PaneLink::Session {
+        pane,
+        sender: client.dnd_sender(),
+    })
+}
+
 impl AttachedWindow {
     fn dnd_link(&self, pane: u64) -> Option<PaneLink> {
-        self.kitty_dnd_enabled.then(|| PaneLink::Session {
-            pane,
-            sender: self.client.dnd_sender(),
-        })
+        session_link(self.kitty_dnd_enabled, &self.client, pane)
     }
 
     pub(super) fn handle_dnd_events(&mut self) {
-        for (pane, event) in self.dnd.take_ui() {
-            if let Some(link) = self.dnd_link(pane) {
-                self.file_drag.handle_event(&self.dnd, pane, link, event);
-            }
-        }
+        let (enabled, client) = (self.kitty_dnd_enabled, &self.client);
+        self.file_drag
+            .handle_hub_events(&self.dnd, |pane| session_link(enabled, client, pane));
     }
 
     pub(crate) fn take_drag(&mut self) -> Option<(DragPlan, Arc<DndHub>)> {
@@ -52,28 +58,22 @@ impl AttachedWindow {
     }
 
     pub(super) fn move_dnd_gesture(&mut self, point: POINT) {
-        if let Some((pane, input)) = self.file_drag.move_gesture(point)
-            && let Some(link) = self.dnd_link(pane)
-        {
-            let _ = link.send(input);
-        }
+        let (enabled, client) = (self.kitty_dnd_enabled, &self.client);
+        let _ = self
+            .file_drag
+            .move_gesture_with(point, |pane| session_link(enabled, client, pane));
     }
 
     pub(super) fn cancel_dnd_gesture(&mut self) {
-        if let Some((pane, input)) = self.file_drag.cancel_gesture()
-            && let Some(link) = self.dnd_link(pane)
-        {
-            let _ = link.send(input);
-        }
+        let (enabled, client) = (self.kitty_dnd_enabled, &self.client);
+        self.file_drag
+            .cancel_gesture_with(|pane| session_link(enabled, client, pane));
     }
 
     fn leave_dnd_pane(&mut self) -> Result<()> {
-        if let Some((pane, _)) = self.file_drag.pane.take()
-            && let Some(link) = self.dnd_link(pane)
-        {
-            link.send(DndInput::Leave)?;
-        }
-        Ok(())
+        let (enabled, client) = (self.kitty_dnd_enabled, &self.client);
+        self.file_drag
+            .leave_pane(|pane| session_link(enabled, client, pane))
     }
 }
 
@@ -171,7 +171,8 @@ impl DropHost for AttachedWindow {
     }
 
     fn drag_end(&mut self) -> Result<()> {
-        self.file_drag.protocol_panes.clear();
-        self.leave_dnd_pane()
+        let (enabled, client) = (self.kitty_dnd_enabled, &self.client);
+        self.file_drag
+            .end_drag(|pane| session_link(enabled, client, pane))
     }
 }

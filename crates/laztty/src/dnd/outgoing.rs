@@ -2,7 +2,12 @@
 //! local files as CF_HDROP and files of a remote client as virtual file streams.
 //! Data the OS requests during the modal drag arrives on the drag route, not
 //! through the UI thread.
-use super::{DndHub, DragInbox, DragRoute, PaneLink, incoming::URI_LIST, registered_format};
+use super::{
+    DndHub, DragInbox, DragRoute, PaneLink,
+    incoming::URI_LIST,
+    medium::{format_etc, global_medium, read_dword},
+    registered_format,
+};
 use laztty_core::{DndEvent, DndInput, DndKey};
 use std::{
     cell::{Cell, RefCell},
@@ -16,7 +21,7 @@ use std::{
 use windows::Win32::{
     Foundation::{
         DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
-        DV_E_FORMATETC, E_FAIL, E_NOTIMPL, E_OUTOFMEMORY, HGLOBAL, OLE_E_ADVISENOTSUPPORTED, S_OK,
+        DV_E_FORMATETC, E_FAIL, E_NOTIMPL, E_OUTOFMEMORY, OLE_E_ADVISENOTSUPPORTED, S_OK,
     },
     System::{
         Com::{
@@ -29,7 +34,7 @@ use windows::Win32::{
         },
         SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS},
     },
-    UI::Shell::{SHCreateMemStream, SHCreateStdEnumFmtEtc},
+    UI::Shell::{DROPFILES, SHCreateMemStream, SHCreateStdEnumFmtEtc},
 };
 use windows_core::{BOOL, HRESULT, Ref, Result, implement};
 
@@ -231,13 +236,6 @@ impl Session {
     }
 
     fn formats(&self) -> Vec<(FORMATETC, Payload)> {
-        let format = |format: u16, tymed| FORMATETC {
-            cfFormat: format,
-            dwAspect: DVASPECT_CONTENT.0,
-            lindex: -1,
-            tymed: tymed as u32,
-            ..Default::default()
-        };
         let hglobal = TYMED_HGLOBAL.0;
         let mut formats = Vec::new();
         let lazy_uri =
@@ -245,21 +243,21 @@ impl Session {
         if lazy_uri
             || (!self.plan.remote && self.uris.iter().any(|uri| windows_file_path(uri).is_some()))
         {
-            formats.push((format(CF_HDROP.0, hglobal), Payload::Files));
+            formats.push((format_etc(CF_HDROP.0, hglobal), Payload::Files));
         }
         if self.remote_files() {
             formats.push((
-                format(registered_format("FileGroupDescriptorW"), hglobal),
+                format_etc(registered_format("FileGroupDescriptorW"), hglobal),
                 Payload::Descriptor,
             ));
             formats.push((
-                format(registered_format("FileContents"), TYMED_ISTREAM.0),
+                format_etc(registered_format("FileContents"), TYMED_ISTREAM.0),
                 Payload::Contents,
             ));
         }
         let urls = self.uris.iter().any(|uri| !uri.starts_with("file:"));
         if self.text_index().is_some() || urls || lazy_uri {
-            formats.push((format(CF_UNICODETEXT.0, hglobal), Payload::Text));
+            formats.push((format_etc(CF_UNICODETEXT.0, hglobal), Payload::Text));
         }
         for (index, mime) in self.plan.mimes.iter().enumerate() {
             if mime == URI_LIST || mime.starts_with("text/plain") {
@@ -272,7 +270,7 @@ impl Session {
                     .iter()
                     .any(|(format, _)| format.cfFormat == format_id)
             {
-                formats.push((format(format_id, hglobal), Payload::Mime(index as u32)));
+                formats.push((format_etc(format_id, hglobal), Payload::Mime(index as u32)));
             }
         }
         formats
@@ -549,8 +547,9 @@ pub(crate) fn file_group_descriptor(files: &[VirtualFile]) -> Vec<u8> {
 
 /// DROPFILES followed by wide, double-null-terminated paths.
 pub(crate) fn drop_files(paths: &[PathBuf]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(20);
-    bytes.extend_from_slice(&20u32.to_le_bytes());
+    let header_bytes = size_of::<DROPFILES>() as u32;
+    let mut bytes = Vec::with_capacity(header_bytes as usize);
+    bytes.extend_from_slice(&header_bytes.to_le_bytes());
     bytes.extend_from_slice(&[0; 12]);
     bytes.extend_from_slice(&1u32.to_le_bytes());
     for path in paths {
@@ -561,59 +560,6 @@ pub(crate) fn drop_files(paths: &[PathBuf]) -> Vec<u8> {
     }
     bytes.extend_from_slice(&[0, 0]);
     bytes
-}
-
-fn hglobal(bytes: &[u8]) -> Result<HGLOBAL> {
-    use windows_sys::Win32::{
-        Foundation::GlobalFree,
-        System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
-    };
-    // SAFETY: Allocate, fill and unlock a movable block owned by the medium.
-    unsafe {
-        let handle = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1));
-        if handle.is_null() {
-            return Err(E_OUTOFMEMORY.into());
-        }
-        let target = GlobalLock(handle);
-        if target.is_null() {
-            GlobalFree(handle);
-            return Err(E_OUTOFMEMORY.into());
-        }
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), target.cast(), bytes.len());
-        GlobalUnlock(handle);
-        Ok(HGLOBAL(handle))
-    }
-}
-
-fn global_medium(bytes: &[u8]) -> Result<STGMEDIUM> {
-    Ok(STGMEDIUM {
-        tymed: TYMED_HGLOBAL.0 as u32,
-        u: STGMEDIUM_0 {
-            hGlobal: hglobal(bytes)?,
-        },
-        pUnkForRelease: ManuallyDrop::new(None),
-    })
-}
-
-fn read_dword(medium: &STGMEDIUM) -> Option<u32> {
-    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-    if medium.tymed != TYMED_HGLOBAL.0 as u32 {
-        return None;
-    }
-    // SAFETY: The caller provides a live HGLOBAL medium for the call.
-    unsafe {
-        let handle = medium.u.hGlobal.0;
-        if handle.is_null() || GlobalSize(handle) < 4 {
-            return None;
-        }
-        let data = GlobalLock(handle);
-        if data.is_null() {
-            return None;
-        }
-        let value = data.cast::<u32>().read_unaligned();
-        GlobalUnlock(handle);
-        Some(value)
-    }
 }
 
 #[implement(IDataObject, Agile = false)]
@@ -900,5 +846,23 @@ mod tests {
             confirmed_operation(DROPEFFECT_NONE, Some(DROPEFFECT_MOVE.0), None, 1),
             None
         );
+    }
+
+    #[test]
+    fn drop_files_writes_wide_header_and_double_null_terminated_paths() {
+        let bytes = drop_files(&[PathBuf::from("C:\\a.txt"), PathBuf::from("b")]);
+        assert_eq!(size_of::<DROPFILES>(), 20);
+        assert_eq!(&bytes[0..4], &20u32.to_le_bytes());
+        assert_eq!(&bytes[4..16], &[0; 12]);
+        assert_eq!(&bytes[16..20], &1u32.to_le_bytes());
+        let units: Vec<u16> = bytes[20..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
+            .collect();
+        let expected: Vec<u16> = "C:\\a.txt\0b\0\0".encode_utf16().collect();
+        assert_eq!(units, expected);
     }
 }
