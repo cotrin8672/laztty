@@ -1,0 +1,85 @@
+"""Unit tests for tools/package_windows.py and the canonical Scoop manifest."""
+import hashlib
+import json
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
+import unittest
+
+import package_windows
+
+
+def write_fake_x64_pe(path: Path) -> None:
+    pe_offset = 0x80
+    buf = bytearray(pe_offset + 6)
+    buf[0x3C:0x40] = struct.pack("<I", pe_offset)
+    buf[pe_offset:pe_offset + 6] = b"PE\0\0" + struct.pack("<H", 0x8664)
+    path.write_bytes(buf)
+
+
+def populate_distribution(root: Path) -> None:
+    for name in package_windows.REQUIRED_FILES:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if name in package_windows.X64_BINARIES:
+            write_fake_x64_pe(path)
+        else:
+            path.write_text(f"fixture: {name}\n", encoding="utf-8")
+    write_fake_x64_pe(root / "laztty-view.exe")
+
+
+class PackageWindowsTests(unittest.TestCase):
+    def test_canonical_manifest_has_official_checkver_and_autoupdate(self):
+        manifest = json.loads(package_windows.DEFAULT_MANIFEST.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["checkver"], "github")
+        self.assertEqual(
+            manifest["autoupdate"]["architecture"]["64bit"]["url"],
+            "https://github.com/cotrin8672/laztty/releases/download/v$version/laztty-windows-x64.zip",
+        )
+        self.assertIn("laztty.exe", manifest["bin"])
+        self.assertIn("laztty-view.exe", manifest["bin"])
+
+    def test_package_release_renders_from_canonical_manifest(self):
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "dist"
+            output = Path(tmp) / "out"
+            populate_distribution(source)
+
+            archive, manifest_path = package_windows.package_release(
+                source,
+                output,
+                version="0.4.0",
+                download_base="https://example.invalid/releases/download/v0.4.0/",
+            )
+
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            rendered = json.loads(manifest_path.read_text(encoding="utf-8"))
+            canonical = json.loads(package_windows.DEFAULT_MANIFEST.read_text(encoding="utf-8"))
+
+            self.assertEqual(rendered["version"], "0.4.0")
+            self.assertEqual(
+                rendered["architecture"]["64bit"]["url"],
+                "https://example.invalid/releases/download/v0.4.0/laztty-windows-x64.zip",
+            )
+            self.assertEqual(rendered["architecture"]["64bit"]["hash"], digest)
+            for key in ("description", "homepage", "license", "bin", "shortcuts", "checkver", "autoupdate"):
+                self.assertEqual(rendered[key], canonical[key])
+
+    def test_package_release_rejects_missing_manifest_bin(self):
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "dist"
+            output = Path(tmp) / "out"
+            populate_distribution(source)
+            (source / "laztty-view.exe").unlink()
+
+            with self.assertRaisesRegex(ValueError, "missing distribution file laztty-view.exe"):
+                package_windows.package_release(
+                    source,
+                    output,
+                    version="0.4.0",
+                    download_base="https://example.invalid/releases/download/v0.4.0",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

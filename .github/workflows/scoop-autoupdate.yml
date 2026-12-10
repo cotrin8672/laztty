@@ -1,0 +1,102 @@
+name: Scoop autoupdate
+
+on:
+  workflow_run:
+    workflows: ['Windows']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional explicit version (e.g. 0.3.0) to pass to checkver.ps1
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scoop-autoupdate
+  cancel-in-progress: false
+
+jobs:
+  autoupdate:
+    name: Update Scoop manifest via checkver
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        startsWith(github.event.workflow_run.head_branch, 'v')
+      )
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          token: ${{ secrets.SCOOP_AUTOUPDATE_TOKEN || github.token }}
+
+      - name: Prepare pinned Scoop checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ScoopInstaller/Scoop
+          ref: e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f
+          path: target/scoop/apps/scoop/current
+          persist-credentials: false
+
+      - name: Run Scoop checkver autoupdate
+        id: checkver
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.SCOOP_AUTOUPDATE_TOKEN || github.token }}
+          EXPLICIT_VERSION: ${{ inputs.version || '' }}
+        run: |
+          $checkverArgs = @('-App', 'laztty', '-Dir', 'bucket', '-Update', '-ThrowError')
+          if ($env:EXPLICIT_VERSION) {
+            $checkverArgs += @('-Version', $env:EXPLICIT_VERSION)
+          }
+          pwsh -NoProfile -File target/scoop/apps/scoop/current/bin/checkver.ps1 @checkverArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          git diff --quiet -- bucket/laztty.json
+          if ($LASTEXITCODE -eq 0) {
+            'changed=false' >> $env:GITHUB_OUTPUT
+            Write-Host 'bucket/laztty.json is already up to date.'
+            exit 0
+          }
+
+          $manifest = Get-Content -Raw bucket/laztty.json | ConvertFrom-Json
+          "changed=true" >> $env:GITHUB_OUTPUT
+          "version=$($manifest.version)" >> $env:GITHUB_OUTPUT
+
+      - name: Open or update Scoop manifest PR
+        if: steps.checkver.outputs.changed == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.SCOOP_AUTOUPDATE_TOKEN || github.token }}
+          VERSION: ${{ steps.checkver.outputs.version }}
+        run: |
+          $branch = "scoop/v$env:VERSION"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -B $branch
+          git add bucket/laztty.json
+          git commit -m "Publish laztty v$env:VERSION to Scoop"
+          git push --force origin "HEAD:refs/heads/$branch"
+
+          $existing = gh pr list --repo "$env:GITHUB_REPOSITORY" --base main --head $branch --state open --json number --jq '.[0].number'
+          if ($existing) {
+            Write-Host "Updated existing PR #$existing for $branch."
+            exit 0
+          }
+
+          $body = "Scoop の公式 ``checkver`` / ``autoupdate`` により ``bucket/laztty.json`` を ``v$env:VERSION`` へ更新します。"
+          gh pr create `
+            --repo "$env:GITHUB_REPOSITORY" `
+            --base main `
+            --head $branch `
+            --title "Publish laztty v$env:VERSION to Scoop" `
+            --body $body

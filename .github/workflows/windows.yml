@@ -155,6 +155,8 @@ jobs:
       - name: Package release and Scoop manifest
         shell: pwsh
         run: |
+          python -m unittest discover -s tools -p test_package_windows.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $version = "0.0.0-ci.$env:GITHUB_RUN_ID"
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             if ($env:GITHUB_REF_NAME -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
