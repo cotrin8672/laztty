@@ -37,6 +37,10 @@ for _, kind in ipairs({
   register(kind, function(value) return {kind = kind, value = value} end)
 end
 
+register('SetCursorColor', function(color)
+  return {kind = 'SetCursorColor', value = {color = color}}
+end)
+
 for kind, target in pairs({Search = 'CurrentSelectionOrEmptyString', ClearScrollback = 'ScrollbackOnly',
     CopyTo = 'Clipboard', PasteFrom = 'Clipboard'}) do
   register(kind, function(value)

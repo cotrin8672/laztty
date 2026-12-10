@@ -5,7 +5,7 @@ use libghostty_vt::{Terminal, effect, report::SizeReportSize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SemanticPrompt {
     PrimaryPrompt,
-    CommandStart,
+    OutputStart,
     CommandEnd(Option<i32>),
 }
 
@@ -101,12 +101,12 @@ impl effect::OnProgressReport for Effects {
 
 impl effect::OnSemanticPrompt for Effects {
     fn on_semantic_prompt<'t>(&mut self, _: &'t Terminal<'_>, report: effect::SemanticPrompt<'t>) {
-        use effect::SemanticPromptKind::{CommandEnd, InputStart, OutputStart, PromptStart};
+        use effect::SemanticPromptKind::{CommandEnd, OutputStart, PromptStart};
         let prompt = match report.kind() {
             Ok(PromptStart) if matches!(report.prompt_kind(), Ok(effect::PromptKind::Primary)) => {
                 SemanticPrompt::PrimaryPrompt
             }
-            Ok(InputStart | OutputStart) => SemanticPrompt::CommandStart,
+            Ok(OutputStart) => SemanticPrompt::OutputStart,
             Ok(CommandEnd) => SemanticPrompt::CommandEnd(report.exit_code()),
             _ => return,
         };

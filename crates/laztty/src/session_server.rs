@@ -187,11 +187,13 @@ impl Server {
                 *attachment = Some(self.attach(self.get(&name)?)?);
                 Ok(Reply::Ok)
             }
-            Request::WatchUserVars { names } => {
+            Request::WatchShellEvents(filter) => {
                 let attachment = attachment
                     .as_ref()
                     .context("attach to a session before watching user variables")?;
-                attachment.session.watch_user_vars(attachment.id, names)?;
+                attachment
+                    .session
+                    .watch_shell_events(attachment.id, filter)?;
                 Ok(Reply::Ok)
             }
             Request::WatchView { hwnd } => {
@@ -335,7 +337,7 @@ fn guest_can_request(request: &Request) -> bool {
     match request {
         Request::List
         | Request::Attach { .. }
-        | Request::WatchUserVars { .. }
+        | Request::WatchShellEvents(_)
         | Request::StartWindow
         | Request::WindowFocus { .. }
         // Clipboard text from the window is input the window could also paste.

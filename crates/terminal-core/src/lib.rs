@@ -93,6 +93,8 @@ struct Screen {
     multiple_cursors: multiple_cursors::MultipleCursors,
     clipboard_write: Option<String>,
     clipboard_reads: clipboard::LegacyReads,
+    command_running: [bool; 2],
+    shell_events: Vec<ShellEvent>,
     program_status: program_status::ProgramStatuses,
     progress: Option<TerminalProgress>,
 }
@@ -115,6 +117,8 @@ impl Screen {
             multiple_cursors: Default::default(),
             clipboard_write: None,
             clipboard_reads: Default::default(),
+            command_running: [false; 2],
+            shell_events: Vec::new(),
             program_status: Default::default(),
             progress: None,
         })
@@ -150,7 +154,7 @@ impl Screen {
         event: ghostty::NativeEvent,
         directory_report: Option<directory::DirectoryReport>,
     ) {
-        use ghostty::NativeEvent;
+        use ghostty::{NativeEvent, SemanticPrompt};
         match event {
             NativeEvent::Title(title) => {
                 self.directory.title(&title);
@@ -158,7 +162,7 @@ impl Screen {
             }
             NativeEvent::Reset => {
                 self.title.clear();
-                self.ghostty.reset_command_results();
+                self.command_running = [false; 2];
                 self.multiple_cursors.reset();
             }
             NativeEvent::Directory(value) => {
@@ -169,7 +173,22 @@ impl Screen {
             NativeEvent::PtyWrite(bytes) => self.pty_replies.push(bytes),
             NativeEvent::ProgramStatus(report) => self.program_status.report(report),
             NativeEvent::Progress(report) => self.update_progress(report),
-            NativeEvent::SemanticPrompt(prompt) => self.ghostty.semantic_prompt(prompt),
+            NativeEvent::SemanticPrompt(prompt) => {
+                let running = &mut self.command_running[usize::from(self.ghostty.alternate())];
+                match prompt {
+                    SemanticPrompt::PrimaryPrompt => *running = false,
+                    SemanticPrompt::OutputStart => *running = true,
+                    SemanticPrompt::CommandEnd(exit_code) => {
+                        // Nushell can report the previous exit code when it cancels input.
+                        if std::mem::take(running)
+                            && let Some(exit_code) = exit_code
+                        {
+                            self.shell_events
+                                .push(ShellEvent::CommandFinished { exit_code });
+                        }
+                    }
+                }
+            }
             NativeEvent::Bell => {}
         }
     }
@@ -232,16 +251,21 @@ pub enum TerminalEvent {
     /// An OSC 52 query of the standard clipboard. Dropping the request
     /// releases it without a reply; a later query supersedes it.
     ClipboardRead(ClipboardReadRequest),
-    /// An accepted OSC 1337 SetUserVar, including assignments of the same value.
-    UserVarSet {
-        name: String,
-        value: String,
-    },
-    /// OSC 72 drag and drop for the GUI attachment `owner` (0 for a direct window).
+    /// OSC 72 drag and drop for the GUI attachment owner (0 for a direct window).
     KittyDnd {
         owner: u64,
         event: DndEvent,
     },
+    Shell(ShellEvent),
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ShellEvent {
+    /// An accepted OSC 1337 SetUserVar, including assignments of the same value.
+    UserVarSet { name: String, value: String },
+    /// A reported OSC 133 exit code after the shell started command output.
+    CommandFinished { exit_code: i32 },
 }
 
 pub struct TerminalHooks<F> {

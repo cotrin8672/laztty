@@ -253,7 +253,7 @@ impl Owner {
         ))
     }
 
-    fn flush_effects(&mut self, controls: &mut crate::control_strings::ControlStrings) {
+    fn flush_effects(&mut self) {
         for bytes in self.screen.take_replies() {
             let _ = self.replies.send(bytes);
         }
@@ -267,8 +267,8 @@ impl Owner {
                 observer: None,
             }));
         }
-        for (name, value) in controls.drain_user_var_events() {
-            (self.shared.notify)(TerminalEvent::UserVarSet { name, value });
+        for event in self.screen.shell_events.drain(..) {
+            (self.shared.notify)(TerminalEvent::Shell(event));
         }
         for (owner, event) in self.screen.kitty_drop.take_events() {
             (self.shared.notify)(TerminalEvent::KittyDnd { owner, event });
@@ -306,13 +306,13 @@ impl Owner {
                         self.dirty |= controls.advance(&mut self.screen, &bytes);
                         self.screen.normalize_scroll_fraction();
                         self.screen.revision = self.screen.revision.wrapping_add(1);
-                        self.flush_effects(&mut controls);
+                        self.flush_effects();
                     }
                     Err(_) => {
                         self.screen.clipboard_reads.reset();
                         self.screen.ghostty.release_render_hold();
                         self.screen.multiple_cursors.commit_pending_clear();
-                        self.flush_effects(&mut controls);
+                        self.flush_effects();
                         self.screen.program_status.expire_transient();
                         self.screen.update_progress(None);
                         self.publish(false);
