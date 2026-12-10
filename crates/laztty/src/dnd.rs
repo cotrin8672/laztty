@@ -7,8 +7,9 @@ pub(crate) mod outgoing;
 mod tests;
 
 use anyhow::Result;
+use hmac::{Hmac, KeyInit, Mac};
 use laztty_core::{DndEvent, DndInput, KittyDndPort, KittyDropStatus};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use std::{
     collections::{HashMap, VecDeque},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -455,18 +456,7 @@ fn machine_guid() -> Option<String> {
 
 /// RFC 2104 HMAC with SHA-256, hex encoded.
 fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
-    let mut block = [0u8; 64];
-    if key.len() > block.len() {
-        block[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        block[..key.len()].copy_from_slice(key);
-    }
-    let pad = |value: u8| block.map(|byte| byte ^ value);
-    let mut inner = Sha256::new();
-    inner.update(pad(0x36));
-    inner.update(message);
-    let mut outer = Sha256::new();
-    outer.update(pad(0x5c));
-    outer.update(inner.finalize());
-    data_encoding::HEXLOWER.encode(&outer.finalize())
+    let mut hmac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts keys of any length");
+    hmac.update(message);
+    data_encoding::HEXLOWER.encode(&hmac.finalize().into_bytes())
 }
