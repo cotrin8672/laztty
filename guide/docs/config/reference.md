@@ -128,7 +128,7 @@
 | --- | --- | --- | --- | --- |
 | `KeyBinding` | `key` | `string` | 必須 | キー名（英数字、F1〜F24、`Enter`・`Space`・矢印・`+`・`=`・`-` 等） |
 | `KeyBinding` | `mods` | `string` | 任意 | `CTRL`・`SHIFT`・`ALT`（`M`）・`SUPER`（`WIN`）・`LEADER` を <code>&#124;</code> 区切り。`key_tables` 内では `LEADER` 不可。`HYPER`・`META` は受理されるが現行 GUI 入力で発火しない |
-| `KeyBinding` | `action` | `laztty.Action` | 必須 | `laztty.action.*` で作成したアクション |
+| `KeyBinding` | `action` | `laztty.Action` または関数 | 必須 | `laztty.action.*` で作成したアクション。関数は[キーに関数を割り当てる](keys.md#key-functions)を参照 |
 | `leader` | `key` | `string` | 必須 | Leader 前置キー名 |
 | `leader` | `mods` | `string` | 任意 | 修飾キー（`LEADER` 不可、`HYPER`・`META` は現行 GUI 入力で発火しない） |
 | `leader` | `timeout_milliseconds` | 整数（`u32`） | 任意 | 待機時間（ミリ秒、省略時は `1000`） |

@@ -211,15 +211,40 @@ impl AttachedWindow {
         if leader_changed {
             self.window.request_redraw();
         }
+        let (shortcut, lua) = match shortcut {
+            Shortcut::Action(Action::KeyCallback(index)) => (self.key_callback(index), true),
+            shortcut => (shortcut, false),
+        };
         match shortcut {
             // Attached windows have no selection to copy. The pane decides how
             // the interrupt key is encoded, as it does for an unbound Ctrl+C.
             Shortcut::Action(Action::CopyOrInterrupt) => return Ok(KeyRoute::Interrupt),
-            Shortcut::Action(action) => self.perform(action, None)?,
+            Shortcut::Action(action) => match self.perform(action, None) {
+                Err(error) if lua => self.show_notice(format!("Lua key function: {error:#}")),
+                result => result?,
+            },
             Shortcut::Leader(_) | Shortcut::Consumed => (),
             Shortcut::Pass => return Ok(KeyRoute::Forward),
         }
         Ok(KeyRoute::Consumed)
+    }
+
+    /// Runs a key function. A nil result or an error sends the key to the pane.
+    fn key_callback(&mut self, index: usize) -> Shortcut {
+        let Some(scene) = &self.scene else {
+            return Shortcut::Pass;
+        };
+        let result =
+            self.options
+                .shell_handlers
+                .key(index, scene.active, &scene.active_frame().user_vars);
+        match result {
+            Ok(action) => action.map_or(Shortcut::Pass, Shortcut::Action),
+            Err(error) => {
+                self.show_notice(format!("{error:#}"));
+                Shortcut::Pass
+            }
+        }
     }
 
     fn note_key_input(&mut self) {
@@ -392,7 +417,7 @@ impl AttachedWindow {
             }
             Action::ReloadConfiguration => return self.unsupported("Reloading configuration"),
             Action::ReleaseWebViewFocus => return self.unsupported("WebView controls"),
-            Action::DisableDefaultAssignment => return Ok(()),
+            Action::DisableDefaultAssignment | Action::KeyCallback(_) => return Ok(()),
         };
         if let Some(pane) = source_pane {
             self.client.send_from_pane(pane, command)?;

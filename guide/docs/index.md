@@ -24,7 +24,7 @@ laztty は Windows 向けのネイティブターミナルです。起動シェ�
 
     ---
 
-    `config.keys`、`keymap.set`、Leader キー、キーテーブル、SSH 起動、`on_user_var_set`、`on_command_finished` の書き方を説明します。
+    `config.keys`、`keymap.set`、Leader キー、キーテーブル、キーへの関数の割り当て、SSH 起動、`on_user_var_set`、`on_command_finished` の書き方を説明します。
 
     [キーマップガイドへ](config/keys.md)
 
@@ -41,6 +41,6 @@ laztty は Windows 向けのネイティブターミナルです。起動シェ�
 ## 名前付きセッションと外部ツール
 
 - 名前付きセッションのペインは、別のシェルから `laztty session panes work`、`laztty session split work --pane-id 0 --right`、`laztty session new-tab work -- nvim` で調べたり増やしたりできます。オプションと出力は [README の「GUI を閉じても端末を残す」](https://github.com/cotrin8672/laztty/blob/dev/README.md#gui-を閉じても端末を残す) を参照してください。
-- Neovim の smart-splits.nvim v3 から laztty のペインへ移動・リサイズするアダプターがあります。設定は [Neovim 連携の手順](https://github.com/cotrin8672/laztty/blob/dev/integrations/neovim/README.md) を参照してください。
+- Neovim の smart-splits.nvim v3 から laztty のペインへ移動・リサイズするアダプターがあります。設定は [Neovim 連携の手順](https://github.com/cotrin8672/laztty/blob/dev/integrations/neovim/README.md) を参照してください。同じ Ctrl+h / j / k / l を Neovim の中と外で使い分けるには、[キーに関数を割り当てる](config/keys.md#key-functions) を参照してください。
 - ペインのプログラムが送る `OSC 1337;SetUserVar` で Lua からアクションを実行するには、[キーマップの `on_user_var_set`](config/keys.md#user-var-actions) と [イベント API の契約](config/actions.md#events) を参照してください。
 - エディターで設定名やアクションを補完するには、[エディター補完（LuaLS）](config/editor.md) を参照してください。
