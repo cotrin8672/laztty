@@ -387,19 +387,14 @@ fn buttons_caption_and_sidebar_rows_follow_the_painted_offset() {
     // Title bar overlay band covers only the terminal/card width under the buttons.
     let bar_width = open.layout.unwrap().bar_width();
     assert_eq!(bar_width, 800 - SIDEBAR_WIDTH);
-    let background = StatusLineOptions::default().background;
     assert_eq!(
-        title_bar_shapes(bar_width, 26, background),
-        vec![ChromeShape::Box {
+        title_bar_shapes(bar_width, 26),
+        vec![ChromeShape::Backdrop {
             rect: [0., 0., bar_width as f32, 26.],
-            radius: 0.,
-            stroke: 0.,
-            color: background,
-            alpha: 1.0,
         }]
     );
-    assert!(title_bar_shapes(0, 26, background).is_empty());
-    assert!(title_bar_shapes(bar_width, 0, background).is_empty());
+    assert!(title_bar_shapes(0, 26).is_empty());
+    assert!(title_bar_shapes(bar_width, 0).is_empty());
 }
 
 #[test]

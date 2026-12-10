@@ -357,7 +357,7 @@ pub(crate) struct WindowChrome {
     last_paint: Option<Instant>,
     tab_rows: Vec<usize>,
     sidebar_key: Option<SidebarKey>,
-    title_bar_key: Option<(u32, u32, Rgb)>,
+    title_bar_key: Option<(u32, u32)>,
     buttons_key: Option<(Option<WindowButton>, bool, StatusLineOptions)>,
     hover: Option<WindowButton>,
     hovered_tab: Option<usize>,
@@ -391,7 +391,7 @@ impl WindowChrome {
             frame.options,
             frame.foreground,
         );
-        self.place_title_bar(renderer, &layout, frame.options.background);
+        self.place_title_bar(renderer, &layout);
         let buttons = (offset > 0).then(|| {
             let key = (self.hover, frame.maximized, frame.options);
             if self.buttons_key != Some(key) {
@@ -493,18 +493,15 @@ impl WindowChrome {
         );
     }
 
-    fn place_title_bar(&mut self, renderer: &mut Renderer, layout: &Layout, background: Rgb) {
+    fn place_title_bar(&mut self, renderer: &mut Renderer, layout: &Layout) {
         let width = layout.bar_width();
         if layout.offset == 0 || width == 0 {
             renderer.place_chrome(ChromeLayer::TitleBar, None);
             return;
         }
-        let key = (width, layout.band, background);
+        let key = (width, layout.band);
         if self.title_bar_key != Some(key) {
-            renderer.set_chrome_shapes(
-                ChromeLayer::TitleBar,
-                title_bar_shapes(width, layout.band, background),
-            );
+            renderer.set_chrome_shapes(ChromeLayer::TitleBar, title_bar_shapes(width, layout.band));
             self.title_bar_key = Some(key);
         }
         renderer.place_chrome(
@@ -874,18 +871,14 @@ fn sidebar_shapes(
     shapes
 }
 
-/// Solid themed band drawn above terminal cards and images, and under the
+/// Swapchain backdrop band drawn above terminal cards and images, and under the
 /// caption buttons, clipped to the current reveal height.
-fn title_bar_shapes(width: u32, height: u32, background: Rgb) -> Vec<ChromeShape> {
+fn title_bar_shapes(width: u32, height: u32) -> Vec<ChromeShape> {
     if width == 0 || height == 0 {
         return Vec::new();
     }
-    vec![ChromeShape::Box {
+    vec![ChromeShape::Backdrop {
         rect: [0., 0., width as f32, height as f32],
-        radius: 0.,
-        stroke: 0.,
-        color: background,
-        alpha: 1.0,
     }]
 }
 

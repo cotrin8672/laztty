@@ -14,6 +14,7 @@ pub(crate) struct BackgroundStyle {
     pub placement: GridPlacement,
     pub grid_size: (u16, u16),
     pub cell_size: (u32, u32),
+    pub chrome_overlay: u32,
     pub cards: Option<CardStyle>,
 }
 
@@ -105,7 +106,7 @@ impl WindowBackground {
                 focus.cloned().map(|pane| (style, pane))
             };
         }
-        rects.draw(pass, style.placement.viewport);
+        rects.draw(pass, style.placement.viewport, style.chrome_overlay);
     }
 
     pub fn remember(&mut self, style: BackgroundStyle, focus: Option<&PaneFocus>, split: bool) {

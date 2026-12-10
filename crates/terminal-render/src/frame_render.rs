@@ -65,6 +65,7 @@ impl Renderer {
             placement: self.grid_placement(),
             grid_size: (frame.cols, frame.rows),
             cell_size: self.cell_size(),
+            chrome_overlay: self.chrome_overlay,
             cards: self.pane_cards_enabled.then(|| CardStyle {
                 dpi: self.glyphs.dpi(),
                 glow: focused.then_some(self.pane_focus_glow),
@@ -274,19 +275,37 @@ impl Renderer {
         } else {
             self.footer = None;
         }
+        let clear = if layered {
+            wgpu::Color::TRANSPARENT
+        } else {
+            style.clear_color()
+        };
+        let backdrop = [
+            clear.r as f32,
+            clear.g as f32,
+            clear.b as f32,
+            clear.a as f32,
+        ];
+        let backdrop_bits = backdrop.map(f32::to_bits);
         for slot in &mut self.chrome {
             let Some(placement) = slot.placement else {
                 continue;
             };
             let key = (placement.origin, self.size);
-            if slot.shapes_prepared != Some(key) {
+            let shape_key = (placement.origin, self.size, backdrop_bits);
+            if slot.shapes_prepared != Some(shape_key) {
                 if !slot.shapes.is_empty() {
                     self.chrome_shapes
                         .get_or_insert_with(|| ShapePipeline::new(&self.surface));
                 }
-                slot.shape_buffer
-                    .upload(&self.surface, &slot.shapes, placement.origin, self.size);
-                slot.shapes_prepared = Some(key);
+                slot.shape_buffer.upload(
+                    &self.surface,
+                    &slot.shapes,
+                    placement.origin,
+                    self.size,
+                    backdrop,
+                );
+                slot.shapes_prepared = Some(shape_key);
             }
             if let Some(cells) = &slot.cells
                 && slot.prepared != Some(key)
@@ -348,11 +367,6 @@ impl Renderer {
                 );
             }
         }
-        let clear = if layered {
-            wgpu::Color::TRANSPARENT
-        } else {
-            style.clear_color()
-        };
         {
             // A transparent intermediate preserves explicit fills while clipping every
             // terminal layer together, including images and positioned pane snapshots.

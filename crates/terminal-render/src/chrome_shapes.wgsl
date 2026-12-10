@@ -51,3 +51,8 @@ fn shape(s: Shape) -> @location(0) vec4<f32> {
     }
     return s.fill * (1.0 - smoothstep(-0.5, 0.5, distance));
 }
+
+@fragment
+fn solid(s: Shape) -> @location(0) vec4<f32> {
+    return s.fill;
+}

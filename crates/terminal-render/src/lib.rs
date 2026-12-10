@@ -153,6 +153,8 @@ pub struct ChromePlacement {
     pub clip: [u32; 4],
 }
 
+type ChromeShapeUploadKey = ((i32, i32), (u32, u32), [u32; 4]);
+
 #[derive(Default)]
 struct ChromeSlot {
     cells: Option<ChromeCells>,
@@ -162,8 +164,8 @@ struct ChromeSlot {
     shape_buffer: ShapeBuffer,
     /// Origin and viewport of the uploaded cell instances.
     prepared: Option<((i32, i32), (u32, u32))>,
-    /// Origin and viewport of the uploaded shape instances.
-    shapes_prepared: Option<((i32, i32), (u32, u32))>,
+    /// Origin, viewport, and pass backdrop RGBA bits of the uploaded shape instances.
+    shapes_prepared: Option<ChromeShapeUploadKey>,
 }
 
 /// Columns the terminal keeps before the sidebar narrows, and the narrowest sidebar shown.

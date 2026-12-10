@@ -134,10 +134,21 @@ impl BackgroundRects {
         surface.queue.write_buffer(buffer, 0, data);
     }
 
-    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, (width, height): (u32, u32)) {
+    pub(super) fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        (width, height): (u32, u32),
+        top: u32,
+    ) {
         let size = size_of_val(self.vertices.as_slice()) as u64;
-        if let Some(buffer) = self.buffer.as_ref().filter(|_| size != 0) {
-            pass.set_scissor_rect(0, 0, width, height);
+        let top = top.min(height);
+        let clip_height = height - top;
+        if let Some(buffer) = self
+            .buffer
+            .as_ref()
+            .filter(|_| size != 0 && width != 0 && clip_height != 0)
+        {
+            pass.set_scissor_rect(0, top, width, clip_height);
             pass.set_pipeline(&self.pipeline);
             pass.set_vertex_buffer(0, buffer.slice(..size));
             pass.draw(0..self.vertices.len() as u32, 0..1);

@@ -258,6 +258,7 @@ mod tests {
             },
             grid_size: (4, 3),
             cell_size: CELL,
+            chrome_overlay,
             cards: None,
         };
         let card_style = CardStyle {
