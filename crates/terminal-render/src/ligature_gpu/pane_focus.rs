@@ -5,7 +5,7 @@ use crate::{
     trial::{HiddenWindow, fixture},
 };
 use laztty_core::{Frame, Rgb};
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 use windows::{Win32::UI::WindowsAndMessaging::IsWindowVisible, core::w};
 
 fn render(renderer: &mut Renderer, frame: &Frame) -> TestResult<Vec<u8>> {
@@ -100,10 +100,10 @@ fn inactive_pane_hsb_focus_and_alpha_gpu() -> TestResult {
     let mut frame = fixture();
     frame.cols = cols;
     frame.rows = 3;
-    frame.cells = cells;
+    frame.cells = Arc::new(cells);
     frame.default_bg = BG;
     let footer = Frame {
-        cells: vec![cell("F"); usize::from(cols)],
+        cells: Arc::new(vec![cell("F"); usize::from(cols)]),
         rows: 1,
         ..frame.clone()
     };

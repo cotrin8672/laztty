@@ -35,7 +35,7 @@ pub(super) fn observe(output: &[u8], cuts: impl IntoIterator<Item = usize>) -> O
     }
     let frame = screen.frame_with_overscan(false);
     Observation {
-        cells: frame.cells.into_iter().map(|cell| cell.text).collect(),
+        cells: frame.cells.iter().map(|cell| cell.text.clone()).collect(),
         cursor: frame.input_position,
         placements: frame.webviews,
         changes: screen.ghostty.take_changes(),

@@ -36,8 +36,10 @@ fn blank_frame(cols: u16, rows: u16) -> Frame {
     let mut frame = crate::trial::fixture();
     frame.cols = cols;
     frame.rows = rows;
-    frame.cells.truncate(usize::from(cols) * usize::from(rows));
-    for cell in &mut frame.cells {
+    frame
+        .cells_mut()
+        .truncate(usize::from(cols) * usize::from(rows));
+    for cell in frame.cells_mut() {
         cell.text.clear();
         cell.wide = false;
         cell.wide_spacer = false;
@@ -144,11 +146,12 @@ fn kitty_layers_and_clipped_source_pixels() -> Result<()> {
         renderer.resize(width, height, 96)?;
         let mut frame = blank_frame(6, 2);
         let default = frame.default_bg;
-        for cell in &mut frame.cells[1..3] {
+        let cells = frame.cells_mut();
+        for cell in &mut cells[1..3] {
             cell.default_background = false;
         }
-        frame.cells[2].strikeout = true;
-        frame.cells[3].strikeout = true;
+        cells[2].strikeout = true;
+        cells[3].strikeout = true;
         renderer.set_pane_focus(Some(PaneFocus {
             active: [0, 0, 5, 2],
             dividers: Vec::new(),
@@ -196,7 +199,7 @@ fn kitty_layers_and_clipped_source_pixels() -> Result<()> {
         scrolled.placement.size = [8, 6];
         scrolled.placement.source = [1, 0, 1, 3];
         let mut preceding = blank_frame(5, 2);
-        preceding.cells[4].default_background = false;
+        preceding.cells_mut()[4].default_background = false;
         let shifted = [ScrolledPane {
             rect: [0, 1, 5, 1],
             offset: 3,

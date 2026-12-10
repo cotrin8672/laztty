@@ -21,8 +21,10 @@ fn empty(cols: u16, rows: u16) -> Frame {
     let mut frame = fixture();
     frame.cols = cols;
     frame.rows = rows;
-    frame.cells.truncate(usize::from(cols) * usize::from(rows));
-    for cell in &mut frame.cells {
+    frame
+        .cells_mut()
+        .truncate(usize::from(cols) * usize::from(rows));
+    for cell in frame.cells_mut() {
         cell.text.clear();
         cell.wide = false;
         cell.wide_spacer = false;
@@ -31,8 +33,9 @@ fn empty(cols: u16, rows: u16) -> Frame {
 }
 
 fn fill(frame: &mut Frame, index: usize, color: Rgb) {
-    frame.cells[index].bg = color;
-    frame.cells[index].default_background = false;
+    let cells = frame.cells_mut();
+    cells[index].bg = color;
+    cells[index].default_background = false;
 }
 
 fn bgra(color: Rgb) -> [u8; 4] {

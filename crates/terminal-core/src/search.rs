@@ -387,8 +387,8 @@ mod tests {
             screen
                 .frame()
                 .cells
-                .into_iter()
-                .map(|cell| cell.text)
+                .iter()
+                .map(|cell| cell.text.as_str())
                 .collect::<String>()
         };
         let before = viewport_text(&screen);

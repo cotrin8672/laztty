@@ -281,8 +281,9 @@ impl CommandPalette {
         }
         let prompt = format!("{prefix}{suffix}");
         let blank = blank(light, dark, launcher);
+        let cells = frame.cells_mut();
         if launcher {
-            frame.cells.fill(blank.clone());
+            cells.fill(blank.clone());
         }
         for line in 0..=height {
             let index = first + line.saturating_sub(1);
@@ -293,11 +294,11 @@ impl CommandPalette {
                 (light, dark)
             };
             let start = (top + line) * cols + left;
-            if left > 0 && frame.cells[start].wide_spacer {
-                frame.cells[start - 1].text.clear();
-                frame.cells[start - 1].wide = false;
+            if left > 0 && cells[start].wide_spacer {
+                cells[start - 1].text.clear();
+                cells[start - 1].wide = false;
             }
-            let cells = &mut frame.cells[start..start + width];
+            let cells = &mut cells[start..start + width];
             if !launcher {
                 cells.fill(Cell {
                     fg,

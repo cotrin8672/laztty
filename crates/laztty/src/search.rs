@@ -42,12 +42,14 @@ pub fn draw(search: &HistorySearch, frame: &mut Frame, foreground: Rgb, backgrou
             })
             .flat_map(|block| block.spans(frame.cols, frame.rows))
             .collect();
+        let default_fg = frame.default_fg;
+        let default_bg = frame.default_bg;
         for range in std::iter::once(range).chain(parts) {
-            for cell in &mut frame.cells[range] {
+            for cell in &mut frame.cells_mut()[range] {
                 let (fg, bg) = if active {
                     (foreground, background)
                 } else {
-                    (frame.default_bg, frame.default_fg)
+                    (default_bg, default_fg)
                 };
                 cell.fg = fg;
                 cell.bg = bg;
@@ -64,7 +66,7 @@ pub fn draw(search: &HistorySearch, frame: &mut Frame, foreground: Rgb, backgrou
             .retain(|clip| block.origin[1] + i32::from(clip.offset[1]) != bar_row);
     }
     frame.sized_text.retain(|block| !block.clips.is_empty());
-    let cells = &mut frame.cells[bar..bar + cols];
+    let cells = &mut frame.cells_mut()[bar..bar + cols];
     cells.fill(blank(fg, bg, false));
     let prefix = if cols >= 12 { "Search: " } else { "/" };
     let available = cols.saturating_sub(prefix.len() + 1);

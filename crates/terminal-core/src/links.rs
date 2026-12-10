@@ -97,18 +97,35 @@ impl Screen {
 }
 
 fn underline_link(frame: &mut Frame, cells: RangeInclusive<usize>) {
-    let preceding = frame.preceding.iter_mut().flat_map(|row| &mut row.cells);
     let start = *cells.start();
-    let length = *cells.end() - start + 1;
-    for cell in preceding
-        .chain(frame.cells.iter_mut())
-        .skip(start)
-        .take(length)
+    let end = *cells.end();
+    let length = end - start + 1;
+    let preceding_len = frame.preceding.as_ref().map_or(0, |row| row.cells.len());
+    let mut touched = 0;
+    if start < preceding_len
+        && let Some(row) = &mut frame.preceding
     {
-        cell.underline.get_or_insert(Underline {
-            style: UnderlineStyle::Single,
-            color: None,
-        });
+        for cell in row.cells.iter_mut().skip(start).take(length) {
+            cell.underline.get_or_insert(Underline {
+                style: UnderlineStyle::Single,
+                color: None,
+            });
+            touched += 1;
+        }
+    }
+    if end >= preceding_len && touched < length {
+        let vp_skip = start.saturating_sub(preceding_len);
+        for cell in frame
+            .cells_mut()
+            .iter_mut()
+            .skip(vp_skip)
+            .take(length - touched)
+        {
+            cell.underline.get_or_insert(Underline {
+                style: UnderlineStyle::Single,
+                color: None,
+            });
+        }
     }
 }
 

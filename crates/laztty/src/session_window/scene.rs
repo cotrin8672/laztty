@@ -144,7 +144,8 @@ impl Scene {
             for index in reused {
                 let prior = &mut previous.panes[index].frame;
                 let frame = &mut panes[index].frame;
-                frame.cells = std::mem::take(&mut prior.cells);
+                frame.cells =
+                    std::mem::replace(&mut prior.cells, laztty_core::Frame::empty_cells());
                 if let Some((row, old_row)) = frame.preceding.as_mut().zip(prior.preceding.as_mut())
                 {
                     row.cells = std::mem::take(&mut old_row.cells);
