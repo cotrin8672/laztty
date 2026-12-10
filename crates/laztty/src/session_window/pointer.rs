@@ -6,7 +6,10 @@ use crate::{
         WheelMode, client_point, mouse_pixels, shifted_row, terminal_button, wheel_event,
         wheel_key, wheel_mode, wheel_rows, wheel_ticks,
     },
-    host::split_motion::PanePixels,
+    host::{
+        dividers::{self, SplitDrag},
+        split_motion::PanePixels,
+    },
     session_wire::{Command, Input},
     wheel_curve::is_notched,
 };
@@ -28,7 +31,36 @@ pub(super) struct Pointer {
     presented_history: HashMap<u64, HistoryViewport>,
     /// The icon shown over the window chrome; `None` keeps the window's text cursor.
     chrome_cursor: Option<CursorIcon>,
+    /// A layout boundary the left button is dragging.
+    drag: Option<Drag>,
+    /// The layout revision and time of the last divider move sent. The next
+    /// move waits for the server's reply to it, since a command naming an
+    /// older layout is rejected.
+    divider_sent: Option<(u64, std::time::Instant)>,
 }
+
+#[derive(Clone, Copy)]
+enum Drag {
+    /// The sidebar boundary, grabbed this many pixels from its edge.
+    Sidebar(i64),
+    Split(SplitDrag),
+}
+
+impl Drag {
+    fn cursor(self) -> CursorIcon {
+        match self {
+            Self::Split(SplitDrag {
+                direction: laztty_session::Direction::Below,
+                ..
+            }) => CursorIcon::RowResize,
+            _ => CursorIcon::ColResize,
+        }
+    }
+}
+
+/// Wait this long for a divider move to reach a new layout before the same
+/// layout may be sent another.
+const DIVIDER_REPLY_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 
 struct HistoryViewport {
     scroll_offset: u32,
@@ -89,6 +121,11 @@ impl AttachedWindow {
         let point = client_point(position);
         self.pointer.position = Some(point);
         self.chrome_pointer(Some(point));
+        if let Some(drag) = self.pointer.drag {
+            self.drag_divider(point, drag);
+            self.chrome_cursor();
+            return;
+        }
         self.chrome_cursor();
         self.move_dnd_gesture(point);
         let mods = self.keys.mods;
@@ -126,7 +163,9 @@ impl AttachedWindow {
             .press
             .is_none()
             .then(|| {
-                if let Some(hit) = self.chrome_at_pointer() {
+                if let Some(drag) = self.pointer.drag.or_else(|| self.divider_at_pointer()) {
+                    Some(drag.cursor())
+                } else if let Some(hit) = self.chrome_at_pointer() {
                     Some(match hit {
                         ChromeHit::Tab(_) => CursorIcon::Pointer,
                         ChromeHit::Button(_) => CursorIcon::Default,
@@ -148,6 +187,7 @@ impl AttachedWindow {
     }
 
     pub(super) fn release_pointer(&mut self) {
+        self.pointer.drag = None;
         if self.chrome.cancel_press(std::time::Instant::now()) {
             self.window.request_redraw();
         }
@@ -183,6 +223,22 @@ impl AttachedWindow {
             return;
         };
         let mods = self.keys.mods;
+        if button == MouseButton::Left {
+            if state == ElementState::Released && self.pointer.drag.take().is_some() {
+                self.chrome_cursor();
+                return;
+            }
+            if state == ElementState::Pressed
+                && self.pointer.press.is_none()
+                && let Some(drag) = self.divider_at_pointer()
+            {
+                self.cancel_wheel();
+                self.cancel_dnd_gesture();
+                self.pointer.divider_sent = None;
+                self.pointer.drag = Some(drag);
+                return;
+            }
+        }
         if state == ElementState::Released {
             if button == MouseButton::Left {
                 self.cancel_dnd_gesture();
@@ -386,6 +442,87 @@ impl AttachedWindow {
     pub(super) fn drop_position(&self, point: POINT) -> Option<(u64, KittyDropPosition)> {
         let hit = self.hit_at(point, None)?;
         Some((hit.pane, hit.drop_position()))
+    }
+
+    /// The sidebar or split boundary under the pointer. Not over the title bar
+    /// overlay, the window buttons, or while a split is animating.
+    fn divider_at_pointer(&self) -> Option<Drag> {
+        let point = self.pointer.position?;
+        if self.chrome.covers(point) {
+            return None;
+        }
+        if let Some(grab) =
+            dividers::sidebar_grab_at(&self.renderer, self.size.0, self.size.2, point.x)
+        {
+            return Some(Drag::Sidebar(grab));
+        }
+        let scene = self.scene.as_ref()?;
+        if !self.layout_displayed()
+            || !self.client.supports_adjust_pane()
+            || self
+                .presented_split
+                .as_ref()
+                .is_some_and(|split| split.contains((point.x, point.y)))
+        {
+            return None;
+        }
+        let (col, row) = self.body_cell(point);
+        let panes: Vec<_> = scene.panes.iter().map(|pane| pane.placement).collect();
+        dividers::split_at_cell(
+            &panes,
+            scene.grid,
+            (col.try_into().ok()?, row.try_into().ok()?),
+        )
+        .map(Drag::Split)
+    }
+
+    fn body_cell(&self, point: POINT) -> (i64, i64) {
+        let (cw, ch) = self.renderer.cell_size();
+        let (x, y) = self.body_grid().local_pixel((point.x, point.y));
+        (x.div_euclid(i64::from(cw)), y.div_euclid(i64::from(ch)))
+    }
+
+    fn drag_divider(&mut self, point: POINT, drag: Drag) {
+        match drag {
+            Drag::Sidebar(grab) => {
+                if dividers::drag_sidebar(&mut self.renderer, self.size.0, point.x, grab)
+                    && let Err(error) = self.resize()
+                {
+                    self.show_notice(format!("{error:#}"));
+                }
+            }
+            Drag::Split(split) => {
+                let Some(scene) = &self.scene else { return };
+                let Some(pane) = scene
+                    .panes
+                    .iter()
+                    .find(|pane| pane.placement.id == split.pane)
+                else {
+                    self.pointer.drag = None;
+                    return;
+                };
+                let cells =
+                    dividers::split_delta(split, pane.placement.rect, self.body_cell(point));
+                let revision = scene.layout_revision;
+                let waiting = self.pointer.divider_sent.is_some_and(|(sent, at)| {
+                    sent == revision && at.elapsed() < DIVIDER_REPLY_WAIT
+                });
+                if cells == 0 || waiting || !self.layout_displayed() {
+                    return;
+                }
+                let direction = match split.direction {
+                    laztty_session::Direction::Below => crate::config::Direction::Down,
+                    _ => crate::config::Direction::Right,
+                };
+                if self.send(Command::AdjustPane {
+                    pane: split.pane,
+                    direction,
+                    cells,
+                }) {
+                    self.pointer.divider_sent = Some((revision, std::time::Instant::now()));
+                }
+            }
+        }
     }
 
     fn chrome_at_pointer(&self) -> Option<ChromeHit> {

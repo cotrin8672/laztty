@@ -325,6 +325,15 @@ impl AttachedWindow {
                 direction,
                 cells: i32::from(cells),
             },
+            Action::AdjustSidebarWidth(columns) => {
+                if self
+                    .renderer
+                    .adjust_sidebar(i32::from(columns), self.size.0)
+                {
+                    self.resize()?;
+                }
+                return Ok(());
+            }
             Action::ActivateTabRelative(delta) => Command::RelativeTab(delta),
             Action::ActivateTab(index) => {
                 let tabs = self.scene.as_ref().map_or(0, |scene| scene.tabs);

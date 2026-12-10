@@ -71,6 +71,11 @@ register('AdjustPaneSize', function(value, cells)
   assert(math.type(cells) == 'integer' and cells > 0, 'expected positive cell count')
   return {kind = 'AdjustPaneSize', value = {direction(value), cells}}
 end)
+register('AdjustSidebarWidth', function(columns)
+  assert(math.type(columns) == 'integer' and columns ~= 0 and columns >= -32768 and columns <= 32767,
+    'adjust_sidebar_width expects a non-zero column count between -32768 and 32767')
+  return {kind = 'AdjustSidebarWidth', value = columns}
+end)
 for _, kind in ipairs({'CloseCurrentPane', 'CloseCurrentTab'}) do
   register(kind, function(options) return {kind = kind, value = options.confirm} end)
 end

@@ -248,6 +248,8 @@ pub enum Action {
     SplitPane(Direction),
     ActivatePaneDirection(Direction),
     AdjustPaneSize(Direction, u16),
+    /// Widen (positive) or narrow (negative) this window's tab sidebar by columns.
+    AdjustSidebarWidth(i16),
     ActivateTabRelative(i32),
     ActivateTab(#[serde(deserialize_with = "deserialize_tab_index")] isize),
     CloseCurrentTab(bool),
