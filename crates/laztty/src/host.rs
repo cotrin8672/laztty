@@ -569,13 +569,6 @@ pub(crate) fn set_acrylic(hwnd: HWND, enabled: bool) -> Result<()> {
     Ok(())
 }
 
-fn set_cursor(session: &TerminalSession, options: &Options) {
-    let (shape, blink) = options.cursor_style.terminal();
-    session.set_default_cursor(shape, blink);
-    let colors = &options.palette;
-    session.set_cursor_colors(colors.cursor_fg, colors.cursor_bg, colors.cursor_border);
-}
-
 fn inherited_named_pane_env() -> &'static [&'static str] {
     if std::env::var_os("LAZTTY_SESSION_ID").is_some()
         && std::env::var_os("LAZTTY_PANE_ID").is_some()
@@ -629,9 +622,7 @@ fn spawn_terminal(
         },
     )
     .context("launch terminal process")?;
-    session.set_default_colors(options.palette.foreground, options.palette.background);
-    session.set_ansi_palette(options.palette.ansi);
-    set_cursor(&session, options);
+    options.launch_style().apply(&session);
     Ok((session, forms))
 }
 pub(crate) fn grid_for_client(renderer: &Renderer, w: u32, h: u32) -> (u16, u16) {
@@ -1196,16 +1187,15 @@ impl Host {
         self.resize(true)?;
         self.renderer
             .set_pane_focus_glow(new.palette.pane_focus_glow());
+        let style = new.launch_style();
         if new.palette.foreground != self.options.palette.foreground
             || new.palette.background != self.options.palette.background
             || new.palette.ansi != self.options.palette.ansi
         {
-            self.session.for_each(|session| {
-                session.set_default_colors(new.palette.foreground, new.palette.background);
-                session.set_ansi_palette(new.palette.ansi);
-            });
+            self.session
+                .for_each(|session| style.apply_palette(session));
         }
-        self.session.for_each(|session| set_cursor(session, &new));
+        self.session.for_each(|session| style.apply_cursor(session));
         self.zoom_steps = zoom_steps;
         self.backdrop_override = None;
         self.renderer.set_synthetic_bold(new.synthetic_bold);

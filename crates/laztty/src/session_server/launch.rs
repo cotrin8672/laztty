@@ -169,14 +169,7 @@ impl SpawnContext {
         )
         .context("launch terminal process")?;
         if let Some(style) = &self.style {
-            terminal.set_default_colors(style.foreground, style.background);
-            terminal.set_ansi_palette(style.ansi);
-            terminal.set_default_cursor(style.cursor, style.cursor_blinking);
-            terminal.set_cursor_colors(
-                style.cursor_foreground,
-                style.cursor_background,
-                style.cursor_border,
-            );
+            style.apply(&terminal);
         }
         let program = ssh_host.map_or(PaneProgram::Local(program), PaneProgram::Ssh);
         Ok((terminal, program, source))

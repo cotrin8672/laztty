@@ -3,6 +3,7 @@ use anyhow::{Result, ensure};
 use laztty_core::{
     ColorOutput, CursorShape, Key, KeyAction, KeyModifiers, KittyGraphicsOptions, Modifiers,
     MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent, Rgb, ShellEvent, TerminalProgress,
+    TerminalSession,
 };
 use laztty_core::{DndEvent, DndInput};
 use laztty_session::SshHost;
@@ -51,6 +52,27 @@ pub struct LaunchStyle {
     pub cursor_foreground: Option<Rgb>,
     pub cursor_background: Option<Rgb>,
     pub cursor_border: Option<Rgb>,
+}
+
+impl LaunchStyle {
+    pub(crate) fn apply(&self, terminal: &TerminalSession) {
+        self.apply_palette(terminal);
+        self.apply_cursor(terminal);
+    }
+
+    pub(crate) fn apply_palette(&self, terminal: &TerminalSession) {
+        terminal.set_default_colors(self.foreground, self.background);
+        terminal.set_ansi_palette(self.ansi);
+    }
+
+    pub(crate) fn apply_cursor(&self, terminal: &TerminalSession) {
+        terminal.set_default_cursor(self.cursor, self.cursor_blinking);
+        terminal.set_cursor_colors(
+            self.cursor_foreground,
+            self.cursor_background,
+            self.cursor_border,
+        );
+    }
 }
 
 #[derive(Serialize, Deserialize)]
