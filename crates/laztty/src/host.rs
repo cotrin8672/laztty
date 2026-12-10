@@ -298,14 +298,34 @@ unsafe extern "system" fn window_proc(
                         }
                     }
                     if match &*model {
-                        Model::Direct(host) => host.status_caption_hit(point, size.into()),
-                        Model::Attached(host) => host.status_caption_hit(point, size.into()),
+                        Model::Direct(host) => host.caption_hit(point),
+                        Model::Attached(host) => host.caption_hit(point),
                     } {
                         return HTCAPTION as isize;
                     }
                 }
                 return hit;
             }
+            WM_NCMOUSEMOVE => {
+                // The top resize edge and the revealed caption report no client
+                // moves. They still hold the title bar open.
+                let mut point = POINT {
+                    x: lp as i16 as i32,
+                    y: (lp >> 16) as i16 as i32,
+                };
+                ScreenToClient(hwnd, &mut point);
+                // Ask for WM_NCMOUSELEAVE so leaving through the caption or a
+                // resize edge dismisses the title bar without polling.
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE | TME_NONCLIENT,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                TrackMouseEvent(&mut track);
+                dispatch.enqueue(WindowEvent::NonClientMove(point));
+            }
+            WM_NCMOUSELEAVE => dispatch.enqueue(WindowEvent::NonClientLeave),
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 dispatch.deliver(id, wp, lp);
                 if id == WM_SYSKEYDOWN && wp as u16 == VK_F4 {
@@ -473,11 +493,7 @@ impl Host {
             monitor: None,
             refresh_rate: crate::gui::refresh_rate(window.current_monitor().as_ref()),
             shortcuts: Rc::new(RefCell::new(ShortcutState::new(options.keys.clone()))),
-            status_line: crate::status_line::StatusLine::new(
-                &options.command[0],
-                &options.cwd,
-                options.status_line,
-            ),
+            chrome: Default::default(),
             file_drag: dropped_files::FileDrag::default(),
             hwnd,
             notifications,
@@ -628,7 +644,9 @@ fn spawn_terminal(
 pub(crate) fn grid_for_client(renderer: &Renderer, w: u32, h: u32) -> (u16, u16) {
     let (cw, ch) = renderer.cell_size();
     let margins = renderer.card_inset() * 2;
-    let w = w.saturating_sub(margins);
+    let w = w
+        .saturating_sub(renderer.sidebar_width_for(w))
+        .saturating_sub(margins);
     let h = h
         .saturating_sub(renderer.reserved_height())
         .saturating_sub(margins);
@@ -645,7 +663,7 @@ struct Host {
     monitor: Option<winit::monitor::MonitorHandle>,
     refresh_rate: u32,
     shortcuts: Rc<RefCell<ShortcutState>>,
-    status_line: crate::status_line::StatusLine,
+    chrome: crate::chrome::WindowChrome,
     file_drag: dropped_files::FileDrag,
     notifications: Arc<TerminalNotifications>,
     shell_event_error: Option<String>,
@@ -722,6 +740,9 @@ pub(crate) enum WindowEvent {
     TaskbarButtonCreated,
     Message(u32, WPARAM, LPARAM),
     FilesDropped(POINT, Vec<std::path::PathBuf>),
+    /// Pointer over the non-client area, in client coordinates.
+    NonClientMove(POINT),
+    NonClientLeave,
     Winit(WinitEvent),
     Wake(Wake),
 }
@@ -959,15 +980,27 @@ impl WindowDispatch {
 }
 
 impl Host {
-    fn status_caption_hit(&self, point: POINT, client: (u32, u32)) -> bool {
-        // The tab labels need client input. The rest of the footer can drag the window.
-        self.status_line_visible()
-            && self.window.fullscreen().is_none()
+    /// The revealed title bar around its buttons drags the window.
+    fn caption_hit(&self, point: POINT) -> bool {
+        self.window.fullscreen().is_none()
             && !self.dragging
             && self.app_button.is_none()
             && self.split_drag.is_none()
-            && pointer::footer_column(point, client, self.renderer.cell_size())
-                .is_some_and(|col| self.status_line.tab_at(col).is_none())
+            && !self.chrome.pressing()
+            && self.chrome.caption_contains(point)
+    }
+
+    fn title_bar_enabled(&self) -> bool {
+        !self.window.is_decorated() && self.window.fullscreen().is_none()
+    }
+
+    /// Follow the pointer for the title bar unless a terminal gesture owns it.
+    fn chrome_pointer(&mut self, point: Option<POINT>) {
+        let point = point
+            .filter(|_| !self.dragging && self.app_button.is_none() && self.split_drag.is_none());
+        if self.chrome.pointer_moved(point, Instant::now()) {
+            self.invalidate();
+        }
     }
 
     fn event(&mut self, event: WindowEvent) -> Result<()> {
@@ -977,6 +1010,8 @@ impl Host {
         match event {
             WindowEvent::CheckDeadlines | WindowEvent::TaskbarButtonCreated => (),
             WindowEvent::FilesDropped(point, paths) => self.legacy_file_drop(point, paths)?,
+            WindowEvent::NonClientMove(point) => self.chrome_pointer(Some(point)),
+            WindowEvent::NonClientLeave => self.chrome_pointer(None),
             WindowEvent::FlushKeyboard => self.flush_keyboard(true)?,
             WindowEvent::Wake(Wake::PointerCancelled) => {
                 // ReleaseCapture precedes winit's public button-up event. A new
@@ -1183,7 +1218,7 @@ impl Host {
         }
         self.renderer.set_pane_cards(acrylic);
         self.renderer
-            .show_status_line(new.show_status_line || self.session.tab_count() > 1);
+            .set_sidebar_columns(new.status_line.tab_max_width.get());
         self.resize(true)?;
         self.renderer
             .set_pane_focus_glow(new.palette.pane_focus_glow());
@@ -1199,7 +1234,6 @@ impl Host {
         self.zoom_steps = zoom_steps;
         self.backdrop_override = None;
         self.renderer.set_synthetic_bold(new.synthetic_bold);
-        self.status_line.set_options(new.status_line);
         let webview_changed = self.options.webview != new.webview;
         self.options = new;
         self.notifications
@@ -1223,6 +1257,7 @@ impl Host {
         self.update_socket_panes();
         if self.window.is_minimized() == Some(true) {
             self.blink.stop();
+            self.chrome.reset();
             self.split_transition = None;
             self.presented_split = None;
             self.renderer.reset_cursor_animation();
@@ -1264,6 +1299,7 @@ impl Host {
 
     fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
+            self.chrome.reset();
             self.split_transition = None;
             self.presented_split = None;
             self.renderer.reset_cursor_animation();
@@ -1319,23 +1355,22 @@ impl Host {
                 CursorIcon::Text
             });
         }
-        if let Some(cells) = self.renderer.status_cells() {
-            let mode = if self.search.is_some() {
-                "SEARCH"
-            } else if self.copy_mode {
-                "COPY"
-            } else if self
-                .command_palette
-                .as_ref()
-                .is_some_and(|p| !p.is_launcher())
-            {
-                "PALETTE"
-            } else {
-                "NORMAL"
-            };
-            self.status_line
-                .update(cells, &self.session, &frame, mode, self.grid_cells.0, &tabs);
-        }
+        // Before composing: WebViews clip against the current title bar overlay.
+        let chrome_frame = crate::chrome::ChromeFrame {
+            tabs: &tabs,
+            options: self.options.status_line,
+            foreground: self.options.palette.foreground.unwrap_or(frame.default_fg),
+            dpi: self.size.2,
+            maximized: self.window.is_maximized(),
+            title_bar: self.title_bar_enabled(),
+            animate: self.animations_enabled,
+        };
+        self.chrome.paint(
+            &mut self.renderer,
+            (self.size.0, self.size.1),
+            chrome_frame,
+            Instant::now(),
+        );
         let program_status = tabs
             .iter()
             .find(|tab| tab.active)
@@ -1722,13 +1757,6 @@ fn configured_font_zoom_keeps_the_base_size_and_limits() {
     assert_eq!(scaled_font_size(10., -1, 1.25), (-1, 8.));
     assert_eq!(scaled_font_size(10., i32::MAX, 1.01).1, 256.);
     assert_eq!(scaled_font_size(10., i32::MIN, 1.01).1, 1.);
-}
-
-fn status_line_contains(point: POINT, (width, height): (u32, u32), row_height: u32) -> bool {
-    let (Ok(x), Ok(y)) = (u32::try_from(point.x), u32::try_from(point.y)) else {
-        return false;
-    };
-    x < width && y < height && y >= height.saturating_sub(row_height)
 }
 
 fn is_window_drag_chord(mods: Modifiers, win: bool) -> bool {

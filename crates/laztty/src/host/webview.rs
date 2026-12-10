@@ -95,6 +95,7 @@ impl WebViewCells {
         split: Option<&SplitFrame>,
         body: GridPlacement,
         cell_size: (u32, u32),
+        overlay_top: u32,
     ) -> Option<Placement> {
         let pane = PanePlacement {
             id: self.owner,
@@ -111,6 +112,7 @@ impl WebViewCells {
             },
             pixels.clip?,
             self.displacement,
+            overlay_top,
         )
     }
 }
@@ -452,6 +454,7 @@ impl Host {
         }
         let body = self.body_grid(client);
         let cell_size = self.renderer.cell_size();
+        let overlay_top = self.renderer.chrome_aperture_top();
         let placements: Vec<_> = cells
             .into_iter()
             .filter_map(|cells| {
@@ -460,6 +463,7 @@ impl Host {
                     split,
                     body,
                     cell_size,
+                    overlay_top,
                 )?;
                 Some((cells.target, cells.owner, rect))
             })
@@ -686,6 +690,9 @@ impl Host {
     }
 
     fn webview_hit_at(&self, point: POINT) -> Option<(WebViewTarget, POINT)> {
+        if self.chrome.covers(point) {
+            return None;
+        }
         self.presented_webviews
             .iter()
             .rev()
@@ -956,6 +963,7 @@ fn placement(
     grid: GridPlacement,
     [pane_left, pane_top, pane_width, pane_height]: [u32; 4],
     displacement: u32,
+    overlay_top: u32,
 ) -> Option<Placement> {
     let pane_right = i64::from(pane_left) + i64::from(pane_width);
     let pane_bottom = i64::from(pane_top) + i64::from(pane_height);
@@ -964,7 +972,7 @@ fn placement(
     let right = left.checked_add(i64::from(size.cols) * i64::from(cell_size.0))?;
     let bottom = top.checked_add(i64::from(size.rows) * i64::from(cell_size.1))?;
     let clip_left = left.max(i64::from(pane_left));
-    let clip_top = top.max(i64::from(pane_top));
+    let clip_top = top.max(i64::from(pane_top)).max(i64::from(overlay_top));
     let clip_right = right.min(pane_right);
     let clip_bottom = bottom.min(pane_bottom);
     if clip_right <= clip_left || clip_bottom <= clip_top {

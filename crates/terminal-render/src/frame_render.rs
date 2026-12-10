@@ -1,6 +1,7 @@
 use super::{
-    FrameOverlays, GridPlacement, PaneFocus, Renderer,
+    ChromeSlot, FrameOverlays, GridPlacement, PaneFocus, Renderer,
     background::BackgroundStyle,
+    chrome_shapes::ShapePipeline,
     images::ImageRenderer,
     pane_cards::{CardStyle, PaneCards},
     rune_grid::{GridCursor, GridCursors, GridPane, RuneGrid},
@@ -64,6 +65,7 @@ impl Renderer {
             placement: self.grid_placement(),
             grid_size: (frame.cols, frame.rows),
             cell_size: self.cell_size(),
+            chrome_overlay: self.chrome_overlay,
             cards: self.pane_cards_enabled.then(|| CardStyle {
                 dpi: self.glyphs.dpi(),
                 glow: focused.then_some(self.pane_focus_glow),
@@ -72,6 +74,7 @@ impl Renderer {
                     .size
                     .1
                     .saturating_sub(u32::from(self.status_line.is_some()) * self.cell_size().1),
+                chrome_overlay: self.chrome_overlay,
             }),
         }
     }
@@ -272,6 +275,75 @@ impl Renderer {
         } else {
             self.footer = None;
         }
+        let clear = if layered {
+            wgpu::Color::TRANSPARENT
+        } else {
+            style.clear_color()
+        };
+        let backdrop = [
+            clear.r as f32,
+            clear.g as f32,
+            clear.b as f32,
+            clear.a as f32,
+        ];
+        let backdrop_bits = backdrop.map(f32::to_bits);
+        for slot in &mut self.chrome {
+            let Some(placement) = slot.placement else {
+                continue;
+            };
+            let key = (placement.origin, self.size);
+            let shape_key = (placement.origin, self.size, backdrop_bits);
+            if slot.shapes_prepared != Some(shape_key) {
+                if !slot.shapes.is_empty() {
+                    self.chrome_shapes
+                        .get_or_insert_with(|| ShapePipeline::new(&self.surface));
+                }
+                slot.shape_buffer.upload(
+                    &self.surface,
+                    &slot.shapes,
+                    placement.origin,
+                    self.size,
+                    backdrop,
+                );
+                slot.shapes_prepared = Some(shape_key);
+            }
+            if let Some(cells) = &slot.cells
+                && slot.prepared != Some(key)
+            {
+                let grid = slot.grid.get_or_insert_with(|| {
+                    Box::new(RuneGrid::new(
+                        &self.surface.device,
+                        &self.surface.queue,
+                        self.surface.format,
+                    ))
+                });
+                let origin = (
+                    placement.origin.0 + cells.offset.0,
+                    placement.origin.1 + cells.offset.1,
+                );
+                grid.prepare_with_stride(
+                    &mut self.glyphs,
+                    &cells.cells,
+                    (cells.cols, cells.rows),
+                    GridPlacement {
+                        viewport: self.size,
+                        origin,
+                    },
+                    GridCursors::default(),
+                    cells.row_stride,
+                )?;
+                slot.prepared = Some(key);
+            }
+        }
+        // Terminal text stops at the footer.
+        let body_clip = [
+            0,
+            0,
+            self.size.0,
+            self.size
+                .1
+                .saturating_sub(u32::from(self.status_line.is_some()) * ch),
+        ];
         let mut encoder = self
             .surface
             .device
@@ -295,11 +367,6 @@ impl Renderer {
                 );
             }
         }
-        let clear = if layered {
-            wgpu::Color::TRANSPARENT
-        } else {
-            style.clear_color()
-        };
         {
             // A transparent intermediate preserves explicit fills while clipping every
             // terminal layer together, including images and positioned pane snapshots.
@@ -319,30 +386,42 @@ impl Renderer {
             if let Some(images) = images.filter(|_| images_under_bg) {
                 images.draw(&mut pass, self.size, ImageLayer::BelowBackground);
             }
-            self.body.draw_background(&mut pass);
-            let clips = positioned.map(|(_, clip, _, _, _)| clip);
+            self.body.draw_background_over(&mut pass, Some(body_clip));
+            let clips = positioned.map(|(_, clip, _, _, _)| intersect(clip, body_clip));
             for (grid, clip) in self.scrolled.iter_mut().zip(clips.clone()) {
                 grid.draw_background_over(&mut pass, Some(clip));
             }
             if let Some(images) = images {
                 images.draw(&mut pass, self.size, ImageLayer::BelowText);
             }
-            self.body.draw_text(&mut pass, None);
+            self.body.draw_text(&mut pass, Some(body_clip));
             for (grid, clip) in self.scrolled.iter_mut().zip(clips) {
                 grid.draw_text(&mut pass, Some(clip));
             }
             if let Some(images) = images {
                 images.draw(&mut pass, self.size, ImageLayer::AboveText);
             }
-            if cards.is_none()
-                && let Some(footer) = &mut self.footer
-            {
-                footer.draw(&mut pass);
+            if cards.is_none() {
+                draw_chrome(
+                    &mut self.chrome,
+                    self.chrome_shapes.as_ref(),
+                    self.size,
+                    &mut pass,
+                );
+                if let Some(footer) = &mut self.footer {
+                    footer.draw(&mut pass);
+                }
             }
         }
         if let Some(cards) = cards {
             let mut pass = color_pass(&mut encoder, "terminal pane cards", view, clear);
             cards.draw_content(&mut pass, layered);
+            draw_chrome(
+                &mut self.chrome,
+                self.chrome_shapes.as_ref(),
+                self.size,
+                &mut pass,
+            );
             if let Some(footer) = &mut self.footer {
                 footer.draw(&mut pass);
             }
@@ -350,6 +429,48 @@ impl Renderer {
         self.surface.queue.submit([encoder.finish()]);
         Ok(())
     }
+}
+
+fn draw_chrome(
+    slots: &mut [ChromeSlot],
+    shapes: Option<&ShapePipeline>,
+    viewport: (u32, u32),
+    pass: &mut wgpu::RenderPass<'_>,
+) {
+    for slot in slots {
+        let Some(placement) = slot.placement else {
+            continue;
+        };
+        if let (Some(pipeline), Some(_)) = (shapes, slot.shapes_prepared) {
+            slot.shape_buffer
+                .draw(pipeline, pass, fit_clip(placement.clip, viewport));
+        }
+        if let (Some(grid), Some(_)) = (&mut slot.grid, slot.prepared) {
+            grid.draw_background_over(pass, Some(placement.clip));
+            grid.draw_text(pass, Some(placement.clip));
+        }
+    }
+}
+
+fn fit_clip(clip: [u32; 4], viewport: (u32, u32)) -> [u32; 4] {
+    let [x, y, w, h] = clip;
+    let x = x.min(viewport.0);
+    let y = y.min(viewport.1);
+    [x, y, w.min(viewport.0 - x), h.min(viewport.1 - y)]
+}
+
+/// Overlap of two x, y, width, height rectangles.
+fn intersect(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    let left = a[0].max(b[0]);
+    let top = a[1].max(b[1]);
+    let right = (a[0] + a[2]).min(b[0] + b[2]);
+    let bottom = (a[1] + a[3]).min(b[1] + b[3]);
+    [
+        left,
+        top,
+        right.saturating_sub(left),
+        bottom.saturating_sub(top),
+    ]
 }
 
 fn color_pass<'a>(

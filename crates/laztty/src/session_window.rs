@@ -26,7 +26,7 @@ use crate::{
         ClipboardReadPrompt, Command, Input, PaneEvent, SESSION_CHANGED_MESSAGE,
         SHELL_EVENT_QUEUE_CAPACITY,
     },
-    status_line::{StatusLine, WindowTitle},
+    status_line::WindowTitle,
 };
 use anyhow::{Context, Result};
 use laztty_render::{GridPlacement, Renderer};
@@ -66,7 +66,7 @@ pub(crate) struct AttachedWindow {
     file_drag: FileDrag,
     dnd: Arc<DndHub>,
     kitty_dnd_enabled: bool,
-    status: StatusLine,
+    chrome: crate::chrome::WindowChrome,
     title: WindowTitle,
     notice: Option<(String, Instant)>,
     shell_events: VecDeque<PaneEvent>,
@@ -119,11 +119,6 @@ impl AttachedWindow {
         }
         let (w, h) = window.inner_size().into();
         let dpi = dpi(&window);
-        let status = StatusLine::new(
-            options.command.first().map_or("", String::as_str),
-            &options.cwd,
-            options.status_line,
-        );
         let mut state = Self {
             animations_enabled: client_animations_enabled(),
             frame_interval: crate::gui::monitor_interval(&window),
@@ -142,7 +137,7 @@ impl AttachedWindow {
             file_drag: FileDrag::default(),
             dnd,
             kitty_dnd_enabled,
-            status,
+            chrome: Default::default(),
             title: WindowTitle::default(),
             notice: None,
             shell_events: VecDeque::new(),
@@ -207,6 +202,14 @@ impl AttachedWindow {
             }
             GuiEvent::FilesDropped(point, paths) => {
                 self.legacy_file_drop(point, paths)?;
+                false
+            }
+            GuiEvent::NonClientMove(point) => {
+                self.chrome_pointer(Some(point));
+                false
+            }
+            GuiEvent::NonClientLeave => {
+                self.chrome_pointer(None);
                 false
             }
             GuiEvent::Wake(Wake::KittyDnd) => {
@@ -296,9 +299,6 @@ impl AttachedWindow {
                 }
             }
         }
-        let footer = self.options.show_status_line || next.tabs > 1;
-        let footer_changed = self.renderer.status_cells().is_some() != footer;
-        self.renderer.show_status_line(footer);
         self.scene = Some(next);
         if former != self.active_pane() {
             self.pointer_focus_changed();
@@ -313,10 +313,6 @@ impl AttachedWindow {
                 }
                 self.input(Input::Focus(true));
             }
-        }
-        if footer_changed {
-            self.displayed_layout = None;
-            self.resize()?;
         }
         self.window.request_redraw();
         Ok(false)
@@ -400,6 +396,7 @@ impl AttachedWindow {
         let (w, h) = self.window.inner_size().into();
         if w == 0 || h == 0 || self.window.is_minimized() == Some(true) {
             self.cancel_wheel();
+            self.chrome.reset();
             self.split_transition = None;
             self.presented_split = None;
             self.renderer.reset_cursor_animation();
@@ -522,10 +519,15 @@ impl AttachedWindow {
             .as_mut()
             .is_some_and(|motion| crate::input_state::take_due(&mut motion.deadline, now));
         let leader_expired = self.shortcut.expire_leader(now);
-        if self.blink.tick(now) || cursor_due || split_due || leader_expired {
+        let hwnd = hwnd(&self.window).ok();
+        let chrome_due = self
+            .chrome
+            .tick(now, || hwnd.and_then(crate::chrome::cursor_in_client));
+        if self.blink.tick(now) || cursor_due || split_due || leader_expired || chrome_due {
             self.window.request_redraw();
         }
         [
+            self.chrome.deadline(now, self.frame_interval),
             self.blink.next_deadline(),
             self.shortcut.leader_deadline,
             self.renderer.cursor_animation_deadline(),

@@ -30,6 +30,7 @@ from distribution_desktop.window import (
 
 ENTRY = Path(__file__).resolve()
 CARD_INSET_DIP = 14
+SIDEBAR_COLS = 24
 
 
 def observe(frame, colors):
@@ -109,19 +110,25 @@ class Motion:
         marker = window.until(lambda: bounds(window.capture(), fixture.GRID), "rendered cell ruler")
         inset = (CARD_INSET_DIP * window.dpi() + 48) // 96 if self.acrylic_cards else 0
         cw, ch = (marker[2] - marker[0]) // 4, marker[3] - marker[1]
+        sidebar_width = SIDEBAR_COLS * cw + inset
+        grid_left = sidebar_width + inset
         width, height = window.size()
-        if (marker != (inset, inset, inset + cw * 4, inset + ch)
-                or width != fixture.COLS * cw + 2 * inset or height != fixture.ROWS * ch + 2 * inset):
-            raise RuntimeError(f"Unexpected grid geometry: ruler {marker}, client {width}x{height}, inset {inset}")
+        if (marker != (grid_left, inset, grid_left + cw * 4, inset + ch)
+                or width != fixture.COLS * cw + 2 * inset + sidebar_width
+                or height != fixture.ROWS * ch + 2 * inset):
+            raise RuntimeError(
+                f"Unexpected grid geometry: ruler {marker}, client {width}x{height}, "
+                f"inset {inset}, sidebar {sidebar_width}"
+            )
         self.cell_height = ch
         self.pane_y = (inset, height - inset)
-        self.point = (inset + cw, inset + 8 * ch)  # Terminal cells outside any WebView position.
+        self.point = (grid_left + cw, inset + 8 * ch)  # Terminal cells outside any WebView position.
         self.report.update(cell_px=[cw, ch], client_px=[width, height], wheel_point_px=self.point,
-                           grid_clip_px=[inset, inset, width - inset, height - inset])
+                           grid_clip_px=[grid_left, inset, width - inset, height - inset])
         window.focus_terminal()
         window.key(0x78)  # F9 uses the configured split-pane key binding.
         window.until(lambda: self.fixture_input("right", "ready"), "right ConPTY child")
-        x = inset + (fixture.COLS // 2) * cw
+        x = grid_left + (fixture.COLS // 2) * cw
         sibling = (x, inset, x + 4 * cw, inset + ch)
         window.until(lambda: bounds(window.capture(), fixture.COLORS["stationary_sibling"]) == sibling,
                      "right pane's stationary ruler")
@@ -132,9 +139,9 @@ class Motion:
         temporary.rename(cell_height)
 
         top = inset + fixture.MARKER_ROW * ch
-        left = inset + fixture.VIEW_COL * cw
-        kitty_left = inset + 8 * cw
-        expected = {"cell_bg": (inset, top, inset + 2 * cw, top + ch),
+        left = grid_left + fixture.VIEW_COL * cw
+        kitty_left = grid_left + 8 * cw
+        expected = {"cell_bg": (grid_left, top, grid_left + 2 * cw, top + ch),
                     "kitty": (kitty_left, top, kitty_left + 15, top + ch + 4),
                     "webview": (left, top, left + fixture.VIEW_COLS * cw, top + fixture.VIEW_ROWS * ch),
                     "stationary_sibling": sibling}
@@ -148,7 +155,7 @@ class Motion:
             self.report["live_bounds_px"] = actual
             ink = actual["glyph"]
             if (all(actual[name] == rect for name, rect in expected.items())
-                    and ink and inset + 13 * cw <= ink[0] < ink[2] <= inset + 16 * cw
+                    and ink and grid_left + 13 * cw <= ink[0] < ink[2] <= grid_left + 16 * cw
                     and top <= ink[1] < ink[3] <= top + ch):
                 self.colors = colors
                 self.report["colors_rgb"] = colors

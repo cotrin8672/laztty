@@ -174,15 +174,10 @@ impl ComposedFrame {
 }
 
 pub(crate) fn body_grid(renderer: &Renderer, (width, height): (u32, u32)) -> GridPlacement {
-    let footer = renderer
-        .reserved_height()
-        .saturating_sub(renderer.content_top());
     GridPlacement {
         viewport: (
             width.saturating_sub(renderer.card_inset()),
-            height
-                .saturating_sub(footer)
-                .saturating_sub(renderer.card_inset()),
+            height.saturating_sub(renderer.card_inset()),
         ),
         ..renderer.grid_placement()
     }
@@ -295,10 +290,6 @@ pub(crate) fn compose_viewport(
 }
 
 impl Host {
-    pub(super) fn status_line_visible(&self) -> bool {
-        self.options.show_status_line || self.session.tab_count() > 1
-    }
-
     pub(super) fn body_grid(&self, client: (u32, u32)) -> GridPlacement {
         body_grid(&self.renderer, client)
     }

@@ -26,11 +26,12 @@ pub(super) fn append(
     tint: &mut PaneTint,
 ) {
     let (cw, ch) = (scene.cell.0 as f32, scene.cell.1 as f32);
+    let pitch = scene.row_pitch() as f32;
     runtime.text.set_emit(Emit::Atlas);
     for (row, (narrow, pinned)) in scene.narrow.iter().zip(&scene.pinned).enumerate() {
         for tile in narrow.tiles.iter().chain(&pinned.tiles) {
             let x = f32::from(tile.col) * cw;
-            let y = row as f32 * ch;
+            let y = row as f32 * pitch;
             let clip = [x, y, x + f32::from(tile.columns) * cw, y + ch];
             let [dx, dy] = tile.fit.offset;
             let origin = [x + dx, y + dy];

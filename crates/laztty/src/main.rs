@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod cell_row;
 #[cfg(windows)]
+mod chrome;
+#[cfg(windows)]
 mod clipboard;
 #[cfg(windows)]
 mod config;

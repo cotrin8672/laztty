@@ -82,7 +82,6 @@ fn launch(args: Args) -> Result<Option<Options>> {
     )?
     .context("create the demo window settings")?;
     options.initial_grid = (72, 22);
-    options.show_status_line = false;
     Ok(Some(options))
 }
 
