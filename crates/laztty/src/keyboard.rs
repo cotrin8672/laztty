@@ -8,14 +8,19 @@ use laztty_core::{
 };
 use laztty_session::PaneId;
 use std::{
+    cell::Cell,
     collections::{HashMap, VecDeque},
     ops::Range,
     ptr::null_mut,
+    time::Instant,
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::{
-        Input::Ime::{GCS_CURSORPOS, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext},
+        Input::Ime::{
+            CPS_CANCEL, GCS_CURSORPOS, ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME,
+            ImmReleaseContext, NI_COMPOSITIONSTR,
+        },
         Input::KeyboardAndMouse::*,
         WindowsAndMessaging::{WM_CHAR, WM_KEYDOWN, WM_SYSCHAR, WM_SYSKEYDOWN, WM_UNICHAR},
     },
@@ -82,6 +87,59 @@ impl NativeInput {
 
 pub(crate) fn is_window_close_chord(vk: u16, mods: KeyModifiers) -> bool {
     vk == VK_F4 && mods.alt && !mods.super_key
+}
+
+/// Shared leader state read by the Windows message pump hook to skip
+/// `TranslateMessage` while awaiting the next key after `<leader>`.
+#[derive(Default)]
+pub(crate) struct LeaderImeGate {
+    hwnd: Cell<usize>,
+    leader_deadline: Cell<Option<Instant>>,
+    webview_focused: Cell<bool>,
+    skipped_translation: Cell<bool>,
+}
+
+impl LeaderImeGate {
+    pub(crate) fn bind(&self, hwnd: HWND) {
+        self.hwnd.set(hwnd as usize);
+    }
+
+    pub(crate) fn sync(&self, leader_deadline: Option<Instant>, webview_focused: bool) {
+        self.leader_deadline.set(leader_deadline);
+        self.webview_focused.set(webview_focused);
+    }
+
+    pub(crate) fn should_bypass(&self, hwnd: HWND, message: u32, now: Instant) -> bool {
+        self.hwnd.get() == hwnd as usize
+            && matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN)
+            && !self.webview_focused.get()
+            && self.leader_deadline.get().is_some_and(|end| now < end)
+    }
+
+    pub(crate) fn mark_skipped(&self) {
+        self.skipped_translation.set(true);
+    }
+
+    pub(crate) fn take_skipped(&self) -> bool {
+        self.skipped_translation.replace(false)
+    }
+
+    pub(crate) fn clear_skipped(&self) {
+        self.skipped_translation.set(false);
+    }
+}
+
+pub(crate) fn cancel_ime_composition(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        let imc = ImmGetContext(hwnd);
+        if !imc.is_null() {
+            ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+            ImmReleaseContext(hwnd, imc);
+        }
+    }
 }
 
 enum Pending {
@@ -281,7 +339,7 @@ impl Keyboard {
         false
     }
 
-    pub fn push_key(&mut self, event: KeyEvent, mods: Modifiers) {
+    pub fn push_key(&mut self, event: KeyEvent, mods: Modifiers, skip_late_text: bool) {
         // Rune's winit also exposes bare or delayed WM_CHAR as a key event.
         // The native message already supplied its text and repeat count.
         if event.physical_key
@@ -306,18 +364,20 @@ impl Keyboard {
             .key_without_modifiers()
             .to_text()
             .is_some_and(|text| text.chars().any(|c| !c.is_control()));
-        let late = scan != 0
-            && printable
-            && (!mods.ctrl || mods.alt)
-            && !matches!(event.logical_key, WinitKey::Dead(_))
-            && event.text_with_all_modifiers().is_none()
-            && event.text.is_none();
+        let late = should_wait_for_text(
+            scan,
+            printable,
+            mods,
+            matches!(event.logical_key, WinitKey::Dead(_)),
+            event.text_with_all_modifiers().is_some() || event.text.is_some(),
+            skip_late_text,
+        );
         if let Some(Pending::Key(key)) = self.pending.iter_mut().find(
             |item| matches!(item, Pending::Key(key) if key.event.is_none() && key.scan == scan),
         ) {
             key.mods = mods;
             key.active = false;
-            key.wait_text = late || key.foreign_text;
+            key.wait_text = !skip_late_text && (late || key.foreign_text);
             key.event = Some(event);
         } else {
             let vk = unsafe { MapVirtualKeyW(u32::from(scan), MAPVK_VSC_TO_VK_EX) } as u16;
@@ -450,6 +510,11 @@ impl Keyboard {
         self.composing = false;
         self.composition_pane = None;
         self.preedit = None;
+    }
+
+    pub fn cancel_composition(&mut self, hwnd: HWND) {
+        cancel_ime_composition(hwnd);
+        self.reset_composition();
     }
 
     pub fn reset_focus(&mut self) {
@@ -671,6 +736,17 @@ pub(crate) fn uses_ime_commit(text: &str, alt: bool) -> bool {
     !alt && !text.chars().any(char::is_control)
 }
 
+fn should_wait_for_text(
+    scan: u8,
+    printable: bool,
+    mods: Modifiers,
+    is_dead: bool,
+    has_text: bool,
+    skip_late_text: bool,
+) -> bool {
+    !skip_late_text && scan != 0 && printable && (!mods.ctrl || mods.alt) && !is_dead && !has_text
+}
+
 fn preedit(text: String, cursor: Option<(usize, usize)>, hwnd: HWND) -> Option<Preedit> {
     if text.is_empty() {
         return None;
@@ -842,5 +918,72 @@ mod tests {
         };
         assert_eq!(pane, Some(3));
         assert_eq!(text, "日本語");
+    }
+
+    #[test]
+    fn leader_ime_gate_bypasses_only_active_main_window_keydowns() {
+        let gate = LeaderImeGate::default();
+        let hwnd = std::ptr::without_provenance_mut(0x1234);
+        let other = std::ptr::without_provenance_mut(0x5678);
+        let now = Instant::now();
+        let active = Some(now + std::time::Duration::from_secs(1));
+
+        assert!(!gate.should_bypass(hwnd, WM_KEYDOWN, now));
+        gate.bind(hwnd);
+        gate.sync(active, false);
+
+        assert!(gate.should_bypass(hwnd, WM_KEYDOWN, now));
+        assert!(gate.should_bypass(hwnd, WM_SYSKEYDOWN, now));
+        assert!(!gate.should_bypass(hwnd, WM_CHAR, now));
+        assert!(!gate.should_bypass(other, WM_KEYDOWN, now));
+
+        gate.sync(active, true);
+        assert!(!gate.should_bypass(hwnd, WM_KEYDOWN, now));
+
+        gate.sync(Some(now), false);
+        assert!(!gate.should_bypass(hwnd, WM_KEYDOWN, now));
+
+        assert!(!gate.take_skipped());
+        gate.mark_skipped();
+        assert!(gate.take_skipped());
+        assert!(!gate.take_skipped());
+        gate.mark_skipped();
+        gate.clear_skipped();
+        assert!(!gate.take_skipped());
+    }
+
+    #[test]
+    fn skipped_translation_never_waits_for_late_wm_char() {
+        assert!(should_wait_for_text(
+            0x24,
+            true,
+            Modifiers::default(),
+            false,
+            false,
+            false
+        ));
+        assert!(!should_wait_for_text(
+            0x24,
+            true,
+            Modifiers::default(),
+            false,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn cancel_composition_clears_active_preedit_and_pane() {
+        let mut keyboard = Keyboard::default();
+        keyboard.push_ime(Ime::Enabled, null_mut(), Some(2));
+        keyboard.push_ime(Ime::Preedit("ｊ".into(), Some((0, 1))), null_mut(), Some(2));
+        assert!(keyboard.composing);
+        assert!(keyboard.preedit.is_some());
+        assert_eq!(keyboard.composition_pane, Some(2));
+
+        keyboard.cancel_composition(null_mut());
+        assert!(!keyboard.composing);
+        assert!(keyboard.preedit.is_none());
+        assert_eq!(keyboard.composition_pane, None);
     }
 }

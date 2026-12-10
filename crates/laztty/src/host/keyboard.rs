@@ -156,7 +156,9 @@ impl Host {
 
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
         if !synthetic && !self.webview_focused() {
-            self.keyboard.push_key(event, self.modifiers);
+            let skip_late_text = self.ime_gate.take_skipped();
+            self.keyboard
+                .push_key(event, self.modifiers, skip_late_text);
             self.flush_keyboard(false)?;
         }
         Ok(())
@@ -301,6 +303,12 @@ impl Host {
 
     pub(super) fn ime(&mut self, event: Ime) -> Result<()> {
         if !self.webview_focused() {
+            if self.shortcuts.borrow().leader_is_active(Instant::now()) {
+                if !matches!(event, Ime::Disabled) {
+                    self.keyboard.cancel_composition(self.hwnd);
+                }
+                return Ok(());
+            }
             let commits = matches!(&event, Ime::Commit(_));
             self.keyboard.push_ime(event, self.hwnd, None);
             if commits {
@@ -436,6 +444,9 @@ impl Host {
                 .borrow_mut()
                 .resolve(vk, mods, repeat, webview, Instant::now());
         if leader_changed {
+            if !webview && self.shortcuts.borrow().leader_is_active(Instant::now()) {
+                self.keyboard.cancel_composition(self.hwnd);
+            }
             self.invalidate();
         }
         let (shortcut, lua) = match shortcut {
