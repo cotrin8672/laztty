@@ -7,6 +7,7 @@ members = [
     "crates/surface-ipc",
     "crates/terminal-core",
     "crates/terminal-render",
+    "crates/window-geometry",
 ]
 default-members = ["crates/laztty"]
 exclude = ["vendor/libghostty-vt-0.2.1", "vendor/orzma-vt-host-0.6.1"]
