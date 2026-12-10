@@ -132,6 +132,7 @@ impl Host {
                 if !self.dragging
                     && self.app_button.is_none()
                     && self.split_drag.is_none()
+                    && !self.chrome.covers(point)
                     && self.webview_wheel(delta, point)?
                 {
                     self.wheel_animation = None;
@@ -227,6 +228,9 @@ impl Host {
     }
 
     pub(super) fn pane_at_pixel(&self, point: POINT) -> Option<(PanePlacement, u16, i64)> {
+        if self.chrome.covers(point) {
+            return None;
+        }
         let cell = self.renderer.cell_size();
         let body = self.body_grid((self.size.0, self.size.1));
         self.session.visible().into_iter().find_map(|pane| {
@@ -327,10 +331,11 @@ impl Host {
     }
 
     fn split_at_pointer(&self, point: POINT) -> Option<SplitDrag> {
-        if self
-            .presented_split
-            .as_ref()
-            .is_some_and(|frame| frame.contains((point.x, point.y)))
+        if self.chrome.covers(point)
+            || self
+                .presented_split
+                .as_ref()
+                .is_some_and(|frame| frame.contains((point.x, point.y)))
         {
             return None;
         }
@@ -475,9 +480,11 @@ impl Host {
         let chrome = (!self.dragging && self.app_button.is_none())
             .then(|| self.chrome.hit(pt))
             .flatten();
+        let covered = !self.dragging && self.app_button.is_none() && self.chrome.covers(pt);
         if !self.dragging
             && self.app_button.is_none()
             && chrome.is_none()
+            && (!covered || self.webview_capture.is_some())
             && !matches!(input, PointerInput::Wheel(_))
             && self.webview_pointer(input, pt)?
         {
@@ -485,6 +492,7 @@ impl Host {
         }
         if !self.dragging && self.app_button.is_none() {
             if let Some(hit) = chrome {
+                self.webview_pointer_left();
                 if self.hover_cell.take().is_some() {
                     self.invalidate();
                 }
@@ -509,6 +517,15 @@ impl Host {
                     }
                     _ => (),
                 }
+                return Ok(());
+            }
+            if covered {
+                self.webview_pointer_left();
+                if self.hover_cell.take().is_some() {
+                    self.invalidate();
+                }
+                self.hover_pane = None;
+                self.window.set_cursor(CursorIcon::Default);
                 return Ok(());
             }
             if let Some(split) = self.split_at_pointer(pt) {

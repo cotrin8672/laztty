@@ -282,7 +282,7 @@ impl AttachedWindow {
                 (placement, frame)
             })
             .collect();
-        // Before composing: the title bar offset moves every pane layer together.
+        // Paint the chrome layers and record the current title bar overlay.
         let foreground = self
             .options
             .palette

@@ -2,6 +2,7 @@ use super::*;
 use unicode_width::UnicodeWidthStr;
 
 const CELL: (u32, u32) = (9, 19);
+const SIDEBAR_WIDTH: u32 = 14 + 180;
 const BUTTONS_X: i32 = 800 - 8 - 3 * 45;
 const FOREGROUND: Rgb = Rgb {
     r: 230,
@@ -9,10 +10,10 @@ const FOREGROUND: Rgb = Rgb {
     b: 235,
 };
 
-fn sidebar_layout(offset: u32) -> SidebarLayout {
+fn sidebar_layout() -> SidebarLayout {
     SidebarLayout {
         x: 14,
-        y: 15 + offset as i32,
+        y: 15,
         width: 180,
         pill_height: 28,
         gap: 4,
@@ -35,7 +36,8 @@ fn layout(offset: u32) -> Layout {
         hotzone: 16,
         hold: 34,
         offset,
-        sidebar: Some(sidebar_layout(offset)),
+        bar_x: SIDEBAR_WIDTH,
+        sidebar: Some(sidebar_layout()),
         bottom: 567,
         buttons_x: BUTTONS_X,
     }
@@ -256,6 +258,7 @@ fn buttons_caption_and_sidebar_rows_follow_the_painted_offset() {
     let hidden = chrome(0);
     assert_eq!(hidden.hit(at(790, 5)), None, "no buttons while hidden");
     assert!(!hidden.caption_contains(at(400, 5)));
+    assert!(!hidden.covers(at(400, 5)));
 
     let open = chrome(26);
     let x = BUTTONS_X;
@@ -273,23 +276,64 @@ fn buttons_caption_and_sidebar_rows_follow_the_painted_offset() {
     );
     assert_eq!(open.hit(at(x + 135, 12)), None, "right margin");
     assert_eq!(open.hit(at(x, 26)), None, "below the band");
+    assert!(open.covers(at(SIDEBAR_WIDTH as i32, 25)));
+    assert!(open.covers(at(400, 25)));
+    assert!(!open.covers(at(400, 26)));
+    assert!(
+        !open.covers(at(SIDEBAR_WIDTH as i32 - 1, 25)),
+        "sidebar shares the foreground plane"
+    );
+    assert!(open.caption_contains(at(SIDEBAR_WIDTH as i32, 12)));
     assert!(open.caption_contains(at(x - 1, 12)));
+    assert!(!open.caption_contains(at(SIDEBAR_WIDTH as i32 - 1, 12)));
     assert!(!open.caption_contains(at(x, 12)), "buttons are client area");
     assert!(!open.caption_contains(at(400, 26)));
-    // While sliding in, the band drags but its buttons cannot be activated.
+    // Without a sidebar, the overlay and caption span from x = 0.
+    let mut no_sidebar = chrome(26);
+    no_sidebar.layout = Some(Layout {
+        bar_x: 0,
+        sidebar: None,
+        ..layout(26)
+    });
+    assert!(no_sidebar.covers(at(0, 12)));
+    assert!(no_sidebar.caption_contains(at(0, 12)));
+    // While sliding in, the band drags and covers underlying targets, but its
+    // buttons cannot be activated yet.
     let sliding = chrome(25);
     assert_eq!(sliding.hit(at(x, 6)), None);
     assert!(sliding.caption_contains(at(x, 6)));
+    assert!(sliding.covers(at(x, 6)));
+    assert!(!sliding.covers(at(x, 25)));
 
-    // Sidebar pills translate with the content, gaps are not hit targets, and
-    // only listed rows are tabs.
-    let top = 15 + 26;
+    // Sidebar pills stay at fixed coordinates and remain fully visible and
+    // clickable above the bar's y threshold while the card region is covered.
+    let top = 15;
     let stride = 28 + 4;
-    assert_eq!(open.hit(at(14, top)), Some(ChromeHit::Tab(3)));
+    assert_eq!(hidden.hit(at(14, top)), Some(ChromeHit::Tab(3)));
+    assert_eq!(
+        open.hit(at(14, top)),
+        Some(ChromeHit::Tab(3)),
+        "sidebar tab stays clickable while title bar is open"
+    );
+    assert_eq!(
+        open.hit(at(14, 25)),
+        Some(ChromeHit::Tab(3)),
+        "sidebar tab stays clickable above the bar's y threshold"
+    );
+    assert!(!open.covers(at(14, 20)));
+    assert!(!open.caption_contains(at(14, 20)));
+    assert_eq!(open.hit(at(14, 26)), Some(ChromeHit::Tab(3)));
     assert_eq!(
         open.hit(at(14 + 180 - 1, top + 27)),
         Some(ChromeHit::Tab(3))
     );
+    let partial = chrome(20);
+    assert_eq!(
+        partial.hit(at(14, 19)),
+        Some(ChromeHit::Tab(3)),
+        "sidebar tab stays clickable mid-reveal"
+    );
+    assert_eq!(partial.hit(at(14, 20)), Some(ChromeHit::Tab(3)));
     assert_eq!(open.hit(at(14, top + 28)), None, "gap between pills");
     assert_eq!(open.hit(at(14, top + 31)), None, "gap between pills");
     assert_eq!(open.hit(at(14, top + stride)), Some(ChromeHit::Tab(4)));
@@ -297,15 +341,15 @@ fn buttons_caption_and_sidebar_rows_follow_the_painted_offset() {
         open.hit(at(14 + 180 - 1, top + 2 * stride + 27)),
         Some(ChromeHit::Tab(5))
     );
-    assert_eq!(open.hit(at(14 + 180, top)), None);
-    assert_eq!(open.hit(at(14, top - 1)), None);
+    assert_eq!(open.hit(at(14 + 180, top + stride)), None);
+    assert_eq!(hidden.hit(at(14, top - 1)), None);
     assert_eq!(
         open.hit(at(14, top + 3 * stride)),
         None,
         "row without a tab"
     );
     assert_eq!(open.tab_at(at(14, top + stride)), Some(4));
-    // Rows pushed past the cards' bottom are clipped for input too.
+    // Rows past the cards' bottom are clipped for input too.
     let mut low = chrome(26);
     low.layout = Some(Layout {
         bottom: (top + stride + 5) as u32,
@@ -314,10 +358,15 @@ fn buttons_caption_and_sidebar_rows_follow_the_painted_offset() {
     assert_eq!(low.hit(at(14, top + stride + 4)), Some(ChromeHit::Tab(4)));
     assert_eq!(low.hit(at(14, top + stride + 5)), None);
 
-    // Sidebar row hover tracks the same pill geometry, even without a title bar.
+    // Sidebar row hover tracks the same stationary pill geometry even above
+    // the open title bar's bottom edge.
     let now = Instant::now();
     let mut hovered = chrome(26);
     hovered.title_bar = false;
+    assert!(hovered.pointer_moved(Some(at(20, 20)), now));
+    assert_eq!(hovered.hovered_tab, Some(3));
+    assert!(!hovered.pointer_moved(Some(at(20, 26)), now));
+    assert_eq!(hovered.hovered_tab, Some(3));
     assert!(hovered.pointer_moved(Some(at(20, top + stride + 10)), now));
     assert_eq!(hovered.hovered_tab, Some(4));
     assert!(!hovered.pointer_moved(Some(at(40, top + stride + 12)), now));
@@ -326,6 +375,23 @@ fn buttons_caption_and_sidebar_rows_follow_the_painted_offset() {
         "leaving into gap clears hover"
     );
     assert_eq!(hovered.hovered_tab, None);
+
+    // Title bar overlay band covers only the terminal/card width under the buttons.
+    let bar_width = open.layout.unwrap().bar_width();
+    assert_eq!(bar_width, 800 - SIDEBAR_WIDTH);
+    let background = StatusLineOptions::default().background;
+    assert_eq!(
+        title_bar_shapes(bar_width, 26, background),
+        vec![ChromeShape::Box {
+            rect: [0., 0., bar_width as f32, 26.],
+            radius: 0.,
+            stroke: 0.,
+            color: background,
+            alpha: 1.0,
+        }]
+    );
+    assert!(title_bar_shapes(0, 26, background).is_empty());
+    assert!(title_bar_shapes(bar_width, 0, background).is_empty());
 }
 
 #[test]
@@ -394,7 +460,7 @@ fn sidebar_shapes_draw_selected_and_hover_pills_with_outline_icons() {
         tab(1, false, "C:/work/b"),
         tab(2, false, "C:/work/c"),
     ];
-    let sidebar = sidebar_layout(0);
+    let sidebar = sidebar_layout();
     let shapes = sidebar_shapes(&tabs, sidebar, FOREGROUND, Some(1));
     let pills: Vec<_> = shapes
         .iter()

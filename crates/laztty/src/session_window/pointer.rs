@@ -119,18 +119,29 @@ impl AttachedWindow {
     }
 
     /// Like the direct window: a hand over tabs and the arrow over the title
-    /// buttons, back to the window's text cursor elsewhere.
+    /// bar overlay and buttons, back to the window's text cursor elsewhere.
     fn chrome_cursor(&mut self) {
         let icon = self
             .pointer
             .press
             .is_none()
-            .then(|| self.chrome_at_pointer())
-            .flatten()
-            .map(|hit| match hit {
-                ChromeHit::Tab(_) => CursorIcon::Pointer,
-                ChromeHit::Button(_) => CursorIcon::Default,
-            });
+            .then(|| {
+                if let Some(hit) = self.chrome_at_pointer() {
+                    Some(match hit {
+                        ChromeHit::Tab(_) => CursorIcon::Pointer,
+                        ChromeHit::Button(_) => CursorIcon::Default,
+                    })
+                } else if self
+                    .pointer
+                    .position
+                    .is_some_and(|point| self.chrome.covers(point))
+                {
+                    Some(CursorIcon::Default)
+                } else {
+                    None
+                }
+            })
+            .flatten();
         if std::mem::replace(&mut self.pointer.chrome_cursor, icon) != icon {
             self.window.set_cursor(icon.unwrap_or(CursorIcon::Text));
         }
@@ -212,6 +223,7 @@ impl AttachedWindow {
         let Some(hit) = self.hit(None) else {
             if self.layout_displayed()
                 && let (Some(split), Some(point)) = (&self.presented_split, self.pointer.position)
+                && !self.chrome.covers(point)
                 && let Some(id) = split.retained_source_at((point.x, point.y))
                 && Some(id) != self.active_pane()
             {
@@ -318,6 +330,9 @@ impl AttachedWindow {
         }
         let scene = self.scene.as_ref()?;
         let POINT { x, y } = point;
+        if held_pane.is_none() && self.chrome.covers(point) {
+            return None;
+        }
         let cell = self.renderer.cell_size();
         let body = self.body_grid();
         let point = (x, y);

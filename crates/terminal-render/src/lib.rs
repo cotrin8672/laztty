@@ -141,7 +141,8 @@ pub struct ChromeCells {
 #[derive(Clone, Copy)]
 pub enum ChromeLayer {
     Sidebar = 0,
-    TitleButtons = 1,
+    TitleBar = 1,
+    TitleButtons = 2,
 }
 
 /// Where a chrome layer appears this frame: its origin and a hard clip
@@ -199,8 +200,8 @@ pub struct Renderer {
     opacity: f32,
     status_line: Option<Vec<Cell>>,
     sidebar_cols: u16,
-    chrome_offset: u32,
-    chrome: [ChromeSlot; 2],
+    chrome_overlay: u32,
+    chrome: [ChromeSlot; 3],
     chrome_shapes: Option<ShapePipeline>,
     fullscreen_layout: bool,
     pane_focus: Option<PaneFocus>,
@@ -273,7 +274,7 @@ impl Renderer {
             opacity: opacity.clamp(0., 1.),
             status_line: None,
             sidebar_cols: 0,
-            chrome_offset: 0,
+            chrome_overlay: 0,
             chrome: Default::default(),
             chrome_shapes: None,
             fullscreen_layout: false,
@@ -358,14 +359,14 @@ impl Renderer {
         self.sidebar_width_for(self.size.0)
     }
 
-    /// Translate the terminal content down by `pixels` without changing the grid.
-    /// Content past the bottom edge is clipped by the cards and viewport.
-    pub fn set_chrome_offset(&mut self, pixels: u32) {
-        self.chrome_offset = pixels;
+    /// Height of the foreground top-edge chrome overlay band, in client pixels.
+    /// Underlying terminal, card, split, and sidebar geometry stays fixed.
+    pub fn set_chrome_overlay(&mut self, pixels: u32) {
+        self.chrome_overlay = pixels;
     }
 
-    pub fn chrome_offset(&self) -> u32 {
-        self.chrome_offset
+    pub fn chrome_overlay(&self) -> u32 {
+        self.chrome_overlay
     }
 
     /// Replace a layer's cells. Call only when they change; the next frame
@@ -701,7 +702,7 @@ impl Renderer {
             viewport: self.size,
             origin: (
                 (self.sidebar_width() + inset) as i32,
-                (self.content_top() + inset + self.chrome_offset) as i32,
+                (self.content_top() + inset) as i32,
             ),
         }
     }

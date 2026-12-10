@@ -1,10 +1,12 @@
 //! Window chrome on the backdrop, outside the pane cards: the tab sidebar and
 //! the title bar that the top edge reveals with the window buttons.
 //!
-//! The reveal translates the terminal content with the renderer's grid origin
-//! instead of resizing the grid, so no frame of the animation reaches the PTY.
-//! Hit testing reads the layout of the last painted frame. Cells are rebuilt
-//! only when their inputs change; the renderer keeps each layer's GPU resources.
+//! The reveal draws a foreground mask band over the top of the terminal area
+//! instead of shifting or resizing the grid, so terminal cards, splits,
+//! sidebar rows, and the PTY stay fixed throughout the animation. Hit testing
+//! reads the layout of the last painted frame. Cells and shapes are rebuilt
+//! only when their inputs change; the renderer keeps each layer's GPU
+//! resources.
 use crate::{
     cell_row::{Row, blank},
     status_line::{StatusLineOptions, TabLabel, shorten, tab_title},
@@ -209,6 +211,10 @@ struct Layout {
     hotzone: u32,
     hold: u32,
     offset: u32,
+    /// Left edge of the top title-bar overlay band, in client pixels. Starts
+    /// past the sidebar so both share the foreground plane while only the
+    /// recessed terminal/card opening is covered.
+    bar_x: u32,
     /// Sidebar pills and titles, in client pixels.
     sidebar: Option<SidebarLayout>,
     /// Where the cards end; sidebar rows clip here.
@@ -230,6 +236,7 @@ impl Layout {
         let top = renderer.grid_placement().origin.1;
         let bottom = client.1.saturating_sub(inset);
         let cols = renderer.sidebar_columns_for(client.0);
+        let bar_x = renderer.sidebar_width_for(client.0).min(client.0);
         let width = u32::from(cols) * cell.0;
         let pill_height = dips(PILL_HEIGHT_DIP, dpi).max(cell.1 + dips(6, dpi));
         let gap = dips(PILL_GAP_DIP, dpi);
@@ -238,9 +245,7 @@ impl Layout {
         let icon_height = dips(ICON_HEIGHT_DIP, dpi);
         let icon_gap = dips(ICON_GAP_DIP, dpi);
         let stride = pill_height + gap;
-        // Rows are counted at rest so the list does not change while it moves.
-        let steady_top = top - offset as i32;
-        let available = (bottom as i32 - steady_top).max(0) as u32;
+        let available = (bottom as i32 - top).max(0) as u32;
         let rows = (available + gap) / stride.max(1);
         let text_x = pad_x + icon_width + icon_gap;
         let title_cols = width.saturating_sub(text_x + pad_x) / cell.0.max(1);
@@ -271,20 +276,33 @@ impl Layout {
             hotzone: dips(HOTZONE_DIP, dpi),
             hold: band + dips(HYSTERESIS_DIP, dpi),
             offset,
+            bar_x,
             sidebar,
             bottom,
             buttons_x: client.0 as i32 - (right + buttons_width(cell)) as i32,
         }
     }
 
+    fn bar_width(&self) -> u32 {
+        self.client.0.saturating_sub(self.bar_x)
+    }
+
     fn band_top(&self) -> i32 {
         self.offset as i32 - self.band as i32
+    }
+
+    fn covers(&self, point: POINT) -> bool {
+        self.offset > 0
+            && point.x >= self.bar_x as i32
+            && (point.x as u32) < self.client.0
+            && point.y >= 0
+            && (point.y as u32) < self.offset
     }
 
     /// Buttons accept input only once fully revealed, never while sliding
     /// under a resting pointer.
     fn button_at(&self, point: POINT) -> Option<WindowButton> {
-        if self.offset < self.band || point.y < 0 || point.y >= self.offset as i32 {
+        if self.offset < self.band || !self.covers(point) {
             return None;
         }
         let x = point.x - self.buttons_x;
@@ -295,6 +313,9 @@ impl Layout {
     }
 
     fn sidebar_row(&self, point: POINT) -> Option<usize> {
+        if self.covers(point) {
+            return None;
+        }
         self.sidebar?.row_at(point, self.bottom)
     }
 
@@ -324,6 +345,7 @@ pub(crate) struct WindowChrome {
     last_paint: Option<Instant>,
     tab_rows: Vec<usize>,
     sidebar_key: Option<SidebarKey>,
+    title_bar_key: Option<(u32, u32, Rgb)>,
     buttons_key: Option<(Option<WindowButton>, bool, StatusLineOptions)>,
     hover: Option<WindowButton>,
     hovered_tab: Option<usize>,
@@ -333,7 +355,7 @@ pub(crate) struct WindowChrome {
 }
 
 impl WindowChrome {
-    /// Set the content offset for this frame and place the chrome layers.
+    /// Set the top overlay height for this frame and place the chrome layers.
     pub(crate) fn paint(
         &mut self,
         renderer: &mut Renderer,
@@ -348,7 +370,7 @@ impl WindowChrome {
         }
         let band = dips(REVEAL_DIP, frame.dpi).max(renderer.cell_size().1);
         let offset = (self.reveal.progress(now) * band as f32).round() as u32;
-        renderer.set_chrome_offset(offset);
+        renderer.set_chrome_overlay(offset);
         let layout = Layout::new(renderer, client, frame.dpi, offset, frame.maximized);
         self.place_sidebar(
             renderer,
@@ -357,6 +379,7 @@ impl WindowChrome {
             frame.options,
             frame.foreground,
         );
+        self.place_title_bar(renderer, &layout, frame.options.background);
         let buttons = (offset > 0).then(|| {
             let key = (self.hover, frame.maximized, frame.options);
             if self.buttons_key != Some(key) {
@@ -373,18 +396,16 @@ impl WindowChrome {
                 self.buttons_key = Some(key);
             }
             let ch = layout.cell.1;
+            let clip_x = layout.buttons_x.max(layout.bar_x as i32).max(0) as u32;
+            let clip_right = (layout.buttons_x + buttons_width(layout.cell) as i32)
+                .clamp(clip_x as i32, layout.client.0 as i32) as u32;
             ChromePlacement {
                 origin: (
                     layout.buttons_x,
                     layout.band_top() + (layout.band - ch) as i32 / 2,
                 ),
                 // The band ends at the content edge as it slides in.
-                clip: [
-                    layout.buttons_x.max(0) as u32,
-                    0,
-                    buttons_width(layout.cell),
-                    offset,
-                ],
+                clip: [clip_x, 0, clip_right - clip_x, offset],
             }
         });
         renderer.place_chrome(ChromeLayer::TitleButtons, buttons);
@@ -460,6 +481,29 @@ impl WindowChrome {
         );
     }
 
+    fn place_title_bar(&mut self, renderer: &mut Renderer, layout: &Layout, background: Rgb) {
+        let width = layout.bar_width();
+        if layout.offset == 0 || width == 0 {
+            renderer.place_chrome(ChromeLayer::TitleBar, None);
+            return;
+        }
+        let key = (width, layout.band, background);
+        if self.title_bar_key != Some(key) {
+            renderer.set_chrome_shapes(
+                ChromeLayer::TitleBar,
+                title_bar_shapes(width, layout.band, background),
+            );
+            self.title_bar_key = Some(key);
+        }
+        renderer.place_chrome(
+            ChromeLayer::TitleBar,
+            Some(ChromePlacement {
+                origin: (layout.bar_x as i32, 0),
+                clip: [layout.bar_x, 0, width, layout.offset],
+            }),
+        );
+    }
+
     pub(crate) fn hit(&self, point: POINT) -> Option<ChromeHit> {
         let layout = self.layout.as_ref()?;
         if let Some(button) = layout.button_at(point) {
@@ -478,11 +522,16 @@ impl WindowChrome {
 
     /// The revealed title bar around the buttons drags the window like a caption.
     pub(crate) fn caption_contains(&self, point: POINT) -> bool {
-        self.layout.as_ref().is_some_and(|layout| {
-            layout.offset > 0
-                && layout.in_zone(point, layout.offset)
-                && layout.button_at(point).is_none()
-        })
+        self.layout
+            .as_ref()
+            .is_some_and(|layout| layout.covers(point) && layout.button_at(point).is_none())
+    }
+
+    /// Whether `point` lies under the foreground top title-bar overlay band.
+    pub(crate) fn covers(&self, point: POINT) -> bool {
+        self.layout
+            .as_ref()
+            .is_some_and(|layout| layout.covers(point))
     }
 
     /// Track a client-relative pointer, or `None` after it leaves the client or
@@ -811,6 +860,21 @@ fn sidebar_shapes(
         });
     }
     shapes
+}
+
+/// Solid themed band drawn above terminal cards and images, and under the
+/// caption buttons, clipped to the current reveal height.
+fn title_bar_shapes(width: u32, height: u32, background: Rgb) -> Vec<ChromeShape> {
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    vec![ChromeShape::Box {
+        rect: [0., 0., width as f32, height as f32],
+        radius: 0.,
+        stroke: 0.,
+        color: background,
+        alpha: 1.0,
+    }]
 }
 
 fn button_cells(

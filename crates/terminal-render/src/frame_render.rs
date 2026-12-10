@@ -315,8 +315,7 @@ impl Renderer {
                 slot.prepared = Some(key);
             }
         }
-        // Terminal text stops at the footer, also while the title bar
-        // translates the rows down.
+        // Terminal text stops at the footer.
         let body_clip = [
             0,
             0,

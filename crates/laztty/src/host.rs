@@ -1355,7 +1355,7 @@ impl Host {
                 CursorIcon::Text
             });
         }
-        // Before composing: the title bar offset moves every pane layer together.
+        // Before composing: WebViews clip against the current title bar overlay.
         let chrome_frame = crate::chrome::ChromeFrame {
             tabs: &tabs,
             options: self.options.status_line,
