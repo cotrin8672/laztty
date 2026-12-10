@@ -38,7 +38,14 @@ impl Renderer {
         let default_bg = background
             .as_ref()
             .map(|output| output.texture().create_view(&Default::default()));
-        self.render_with_cursors(frame, focused, &target, default_bg.as_ref(), overlays)?;
+        self.render_with_style(
+            frame,
+            style,
+            focused,
+            &target,
+            default_bg.as_ref(),
+            overlays,
+        )?;
         self.surface.present(output, background)?;
         if default_bg.is_some() {
             self.background
@@ -79,9 +86,23 @@ impl Renderer {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn render_with_cursors(
         &mut self,
         frame: &Frame,
+        focused: bool,
+        view: &wgpu::TextureView,
+        default_bg: Option<&wgpu::TextureView>,
+        overlays: FrameOverlays<'_>,
+    ) -> Result<()> {
+        let style = self.background_style(frame, focused);
+        self.render_with_style(frame, style, focused, view, default_bg, overlays)
+    }
+
+    fn render_with_style(
+        &mut self,
+        frame: &Frame,
+        style: BackgroundStyle,
         focused: bool,
         view: &wgpu::TextureView,
         default_bg: Option<&wgpu::TextureView>,
@@ -94,7 +115,6 @@ impl Renderer {
             split,
         }: FrameOverlays<'_>,
     ) -> Result<()> {
-        let style = self.background_style(frame, focused);
         let layered = self.surface.has_background();
         let fading = split.fading.map(|fade| fade.pane);
         if self.fading_image_pane != fading {

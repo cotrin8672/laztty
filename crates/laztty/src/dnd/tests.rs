@@ -21,6 +21,20 @@ fn hmac_preserves_kitty_dnd_machine_identifier_digests() {
 }
 
 #[test]
+fn registered_formats_keep_stable_nonzero_ids() {
+    for name in [
+        "FileGroupDescriptorW",
+        "FileContents",
+        "PNG",
+        "UniformResourceLocatorW",
+    ] {
+        let id = registered_format(name);
+        assert_ne!(id, 0, "{name}");
+        assert_eq!(registered_format(name), id, "{name}");
+    }
+}
+
+#[test]
 fn replaced_drop_never_reads_the_new_native_payload_for_an_old_generation() {
     let hub = DndHub::new(|| {});
     let (jobs, original) = mpsc::channel();

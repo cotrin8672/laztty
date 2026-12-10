@@ -9,6 +9,8 @@ use windows::{
 };
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 mod bounds;
 mod color_fonts;
@@ -16,6 +18,9 @@ use bounds::RasterBounds;
 pub(crate) use color_fonts::is_night_blue;
 
 const MONO_FALLBACKS: &str = "Cascadia Mono, Consolas, Courier New, ui-monospace";
+
+/// Upper bound on memoized fit results; a full row set is well under this.
+const FIT_CACHE_CAP: usize = 4096;
 
 pub(crate) fn private_icon(text: &str) -> bool {
     if is_night_blue(text) {
@@ -56,14 +61,21 @@ pub(crate) struct RuneFont {
     fixed_pitch: [bool; 4],
     bounds: RefCell<RasterBounds>,
     synthetic_bold: bool,
+    /// `fit` depends only on this font's fixed metrics, the cell text and the
+    /// requested style, so its results stay valid across frames.
+    fits: RefCell<HashMap<FitKey, (TextStyle, Option<CellFit>)>>,
 }
 
+type FitKey = (String, u16, bool, bool);
+
+#[derive(Clone, PartialEq)]
 pub(crate) struct CellFit {
     pub(crate) style: TextStyle,
     pub(crate) offset: [f32; 2],
     pub(crate) raster: CellRaster,
 }
 
+#[derive(Clone, PartialEq)]
 pub(crate) enum CellRaster {
     Glyph {
         stroke: f32,
@@ -168,6 +180,7 @@ impl RuneFont {
             fixed_pitch,
             bounds: RefCell::new(bounds),
             synthetic_bold,
+            fits: RefCell::new(HashMap::new()),
         })
     }
 
@@ -192,7 +205,10 @@ impl RuneFont {
     }
 
     pub(crate) fn set_synthetic_bold(&mut self, enabled: bool) {
-        self.synthetic_bold = enabled;
+        if self.synthetic_bold != enabled {
+            self.synthetic_bold = enabled;
+            self.fits.get_mut().clear();
+        }
     }
 
     pub(crate) fn style(&self, bold: bool, italic: bool) -> TextStyle {
@@ -238,6 +254,38 @@ impl RuneFont {
 
     /// Fits glyph ink at its rendered pixel size to the allocated cells.
     pub(crate) fn fit(
+        &self,
+        text: &str,
+        columns: u16,
+        style: TextStyle,
+        bold: bool,
+    ) -> Option<CellFit> {
+        // The style is cached alongside the result because callers derive it
+        // from the cell (color fonts, icons) as well as from bold and italic.
+        let key = (text.to_owned(), columns, bold, style.italic);
+        let cached = self
+            .fits
+            .borrow()
+            .get(&key)
+            .filter(|(cached, _)| *cached == style)
+            .map(|(_, fit)| fit.clone());
+        if let Some(fit) = cached {
+            return fit;
+        }
+        let fit = self.fit_uncached(text, columns, style, bold);
+        self.memoize(key, style, fit.clone());
+        fit
+    }
+
+    fn memoize(&self, key: FitKey, style: TextStyle, fit: Option<CellFit>) {
+        let mut fits = self.fits.borrow_mut();
+        if fits.len() >= FIT_CACHE_CAP && !fits.contains_key(&key) {
+            fits.clear();
+        }
+        fits.insert(key, (style, fit));
+    }
+
+    fn fit_uncached(
         &self,
         text: &str,
         columns: u16,
@@ -357,30 +405,40 @@ impl RuneFont {
     }
 }
 
+static NERD_FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
+
 fn with_nerd_families(mono: &str) -> String {
     use rune::text::parley::fontique::Collection;
 
     // Rune does not guess system fallbacks for private-use code points.
     // Keep the configured stack first and opt icon cells into installed Nerd faces.
-    let mut installed = Collection::new(Default::default());
-    let mut families: Vec<_> = installed
-        .family_names()
-        .filter(|family| {
-            family.contains("Nerd Font")
-                || [" NFM", " NFP", " NF"]
-                    .iter()
-                    .any(|suffix| family.ends_with(suffix))
-        })
-        .collect();
-    families.sort_unstable_by_key(|&family| {
-        let priority = if family == "Symbols Nerd Font Mono" {
-            0
-        } else if family.ends_with("Nerd Font Mono") || family.ends_with(" NFM") {
-            1
-        } else {
-            2
-        };
-        (priority, family)
+    // The installed set only changes when fonts are installed, so build the
+    // sorted list once instead of on every DPI or resize change.
+    let families = NERD_FAMILIES.get_or_init(|| {
+        let mut installed = Collection::new(Default::default());
+        let mut families: Vec<_> = installed
+            .family_names()
+            .filter(|family| {
+                family.contains("Nerd Font")
+                    || [" NFM", " NFP", " NF"]
+                        .iter()
+                        .any(|suffix| family.ends_with(suffix))
+            })
+            .map(str::to_owned)
+            .collect();
+        families.sort_unstable_by(|a, b| {
+            let priority = |family: &str| {
+                if family == "Symbols Nerd Font Mono" {
+                    0
+                } else if family.ends_with("Nerd Font Mono") || family.ends_with(" NFM") {
+                    1
+                } else {
+                    2
+                }
+            };
+            (priority(a), a).cmp(&(priority(b), b))
+        });
+        families
     });
     let mut symbols = mono.to_owned();
     for family in families {
@@ -402,6 +460,44 @@ fn styled(regular: TextStyle, bold: bool, italic: bool) -> TextStyle {
 mod tests {
     use super::*;
     use rune::text::{TextLayout, resolved_family_of};
+
+    #[test]
+    fn fit_results_are_memoized_within_a_fixed_cap() -> Result<()> {
+        let mut font = RuneFont::new(96, Some("Consolas"), 12.0, false)?;
+        let style = font.style(false, false);
+        let mut text = TextSystem::new(&[], (&font.mono, &font.mono));
+        let (first, second, larger) = lend(&mut text, || {
+            let mut large_style = style;
+            large_style.size *= 1.5;
+            (
+                font.fit("W", 1, style, false),
+                font.fit("W", 1, style, false),
+                font.fit("W", 1, large_style, false),
+            )
+        });
+        assert!(first == second);
+        assert!(larger != first);
+        assert_eq!(font.fits.borrow().len(), 1);
+
+        font.set_synthetic_bold(true);
+        assert!(font.fits.borrow().is_empty());
+
+        let dummy = CellFit {
+            style,
+            offset: [0.; 2],
+            raster: CellRaster::Glyph { stroke: 0. },
+        };
+        for index in 0..FIT_CACHE_CAP + 16 {
+            font.memoize(
+                (format!("glyph{index}"), 1, false, false),
+                style,
+                Some(dummy.clone()),
+            );
+        }
+        assert!(font.fits.borrow().len() <= FIT_CACHE_CAP);
+        assert_eq!(font.fits.borrow().len(), 16);
+        Ok(())
+    }
 
     #[test]
     fn ascii_at_cell_edge_uses_the_original_font_metrics() -> Result<()> {

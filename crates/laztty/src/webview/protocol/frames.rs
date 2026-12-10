@@ -1,20 +1,32 @@
+use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 use url::{Origin, Url};
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
 use windows::core::{HSTRING, IUnknown, Interface};
 
 use super::{
-    Inbox, PRINTABLE_KEY_KIND, ProtocolPage, handle_shortcut_message, keys::PrintableKey,
+    Inbox, PRINTABLE_KEY_KIND, ProtocolPage, handle_shortcut_json, keys::PrintableKey,
     shortcut_capture,
 };
 use crate::webview::{
     allows_local_page,
-    messages::{read_json_message, read_string},
+    messages::{read_json_text, read_string},
 };
+
+#[derive(Deserialize)]
+struct FrameMessageHeader<'a> {
+    #[serde(borrow)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    document: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    nonce: Option<Cow<'a, str>>,
+}
 
 const READY_KIND: &str = "laztty.keyboard-ready";
 const READY_CHANNEL: &str = "laztty.keyboard-state";
@@ -156,17 +168,19 @@ impl KeyboardFrames {
         if !scope.allows(&source) {
             return Ok(());
         }
-        let Some((message, _)) = read_json_message(args, MAX_KEY_MESSAGE)? else {
+        let Some(json) = read_json_text(args, MAX_KEY_MESSAGE)? else {
             return Ok(());
         };
-        let Some(document) = message.get("document").and_then(Value::as_str) else {
+        let Ok(header) = serde_json::from_str::<FrameMessageHeader<'_>>(&json) else {
+            return Ok(());
+        };
+        let Some(document) = header.document.as_deref() else {
             return Ok(());
         };
         let frames = &inbox.keyboard_frames;
-        match message.get("kind").and_then(Value::as_str) {
+        match header.kind.as_deref() {
             Some(READY_KIND)
-                if message.get("nonce").and_then(Value::as_str)
-                    == Some(inbox.shortcut_nonce.as_str())
+                if header.nonce.as_deref() == Some(inbox.shortcut_nonce.as_str())
                     && document.len() == 32
                     && document.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
             {
@@ -192,7 +206,7 @@ impl KeyboardFrames {
                     }),
                 )?;
             }
-            Some(super::SHORTCUT_KEY_KIND | PRINTABLE_KEY_KIND)
+            Some(kind @ (super::SHORTCUT_KEY_KIND | PRINTABLE_KEY_KIND))
                 if frames
                     .frames
                     .borrow()
@@ -201,9 +215,10 @@ impl KeyboardFrames {
                     == Some(document) =>
             {
                 let view = frames.view.get();
-                if !handle_shortcut_message(&message, view, inbox)
-                    && let (Scope::Protocol(page), Some(view)) = (scope, view)
-                    && let Ok(input) = serde_json::from_value::<PrintableKey>(message)
+                if kind == super::SHORTCUT_KEY_KIND {
+                    handle_shortcut_json(&json, view, inbox);
+                } else if let (Scope::Protocol(page), Some(view)) = (scope, view)
+                    && let Ok(input) = serde_json::from_str::<PrintableKey>(&json)
                 {
                     page.on_printable_key(input, view, inbox);
                 }
@@ -235,4 +250,26 @@ fn post_to_frame(
 ) -> windows::core::Result<()> {
     let message = json!({ "document": document, "channel": channel, "frame": payload }).to_string();
     unsafe { frame.PostWebMessageAsJson(&HSTRING::from(message)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_message_header_parses_ready_and_ignores_extra_fields() {
+        let raw = r#"{"kind":"laztty\u002ekeyboard-ready","document":"0123456789abcdef0123456789abcdef","nonce":"n1","extra":{"nested":[1,2,3]}}"#;
+        let header: FrameMessageHeader<'_> = serde_json::from_str(raw).unwrap();
+        assert_eq!(header.kind.as_deref(), Some(READY_KIND));
+        assert_eq!(
+            header.document.as_deref(),
+            Some("0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(header.nonce.as_deref(), Some("n1"));
+
+        let missing: FrameMessageHeader<'_> = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.kind, None);
+        assert_eq!(missing.document, None);
+        assert_eq!(missing.nonce, None);
+    }
 }

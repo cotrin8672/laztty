@@ -395,7 +395,10 @@ mod tests {
     use windows::{
         Win32::{
             Foundation::{S_FALSE, S_OK},
-            System::Com::{IAgileObject, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET},
+            System::Com::{
+                IAgileObject, STATFLAG_NONAME, STATSTG, STREAM_SEEK_CUR, STREAM_SEEK_END,
+                STREAM_SEEK_SET,
+            },
         },
         core::Interface,
     };
@@ -513,6 +516,98 @@ mod tests {
         assert_eq!(&bytes[..3], b"ata");
         assert_eq!(
             unsafe { stream.Read(bytes.as_mut_ptr().cast(), 1, Some(&mut count)) },
+            S_FALSE
+        );
+        assert_eq!(count, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn asset_stream_reads_large_files_and_inline_chunks_across_scratch_boundaries()
+    -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("big.bin");
+        let payload: Vec<u8> = (0..40_000).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &payload)?;
+
+        let assets =
+            AssetSource::Directory(Dir::open_ambient_dir(root.path(), ambient_authority())?);
+        let file_stream = assets
+            .open("/big.bin", false)
+            .unwrap()
+            .body
+            .unwrap()
+            .into_stream(payload.len() as u64);
+        let mut out = vec![0xAAu8; payload.len() + 16];
+        let mut count = 0;
+        assert_eq!(
+            unsafe {
+                file_stream.Read(out.as_mut_ptr().cast(), out.len() as u32, Some(&mut count))
+            },
+            S_FALSE
+        );
+        assert_eq!(count as usize, payload.len());
+        assert_eq!(&out[..payload.len()], payload.as_slice());
+
+        let inline_stream =
+            Body::Inline(Arc::new(payload.clone())).into_stream(payload.len() as u64 + 100);
+        let mut part = vec![0u8; 20_000];
+        assert_eq!(
+            unsafe { inline_stream.Read(part.as_mut_ptr().cast(), 20_000, Some(&mut count)) },
+            S_OK
+        );
+        assert_eq!(count, 20_000);
+        assert_eq!(part.as_slice(), &payload[..20_000]);
+
+        unsafe { inline_stream.Seek(payload.len() as i64 + 10, STREAM_SEEK_SET, None)? };
+        assert_eq!(
+            unsafe { inline_stream.Read(part.as_mut_ptr().cast(), 16, Some(&mut count)) },
+            S_FALSE
+        );
+        assert_eq!(count, 0);
+
+        // Differential seek+read sequence check against a reference slice.
+        let ops = [
+            (0i64, STREAM_SEEK_SET, 123u32),
+            (16_380, STREAM_SEEK_SET, 17_000),
+            (-500, STREAM_SEEK_CUR, 1024),
+            (-100, STREAM_SEEK_END, 256),
+        ];
+        for stream in [
+            assets
+                .open("/big.bin", false)
+                .unwrap()
+                .body
+                .unwrap()
+                .into_stream(payload.len() as u64),
+            Body::Inline(Arc::new(payload.clone())).into_stream(payload.len() as u64),
+        ] {
+            for (disp, origin, want) in ops {
+                let mut pos = 0u64;
+                unsafe { stream.Seek(disp, origin, Some(&mut pos))? };
+                let mut buf = vec![0u8; want as usize];
+                let mut got = 0u32;
+                let hr = unsafe { stream.Read(buf.as_mut_ptr().cast(), want, Some(&mut got)) };
+                let expected_end = (pos as usize + want as usize).min(payload.len());
+                let expected = &payload[pos as usize..expected_end];
+                assert_eq!(got as usize, expected.len());
+                assert_eq!(&buf[..got as usize], expected);
+                assert_eq!(hr, if got == want { S_OK } else { S_FALSE });
+            }
+        }
+
+        // Truncated file shorter than its opened length yields a clean short read.
+        std::fs::write(&path, b"short")?;
+        let truncated = Body::File(Arc::new(std::fs::File::open(&path)?)).into_stream(128);
+        let mut short_buf = vec![0x55u8; 32];
+        assert_eq!(
+            unsafe { truncated.Read(short_buf.as_mut_ptr().cast(), 32, Some(&mut count)) },
+            S_FALSE
+        );
+        assert_eq!(count, 5);
+        assert_eq!(&short_buf[..5], b"short");
+        assert_eq!(
+            unsafe { truncated.Read(short_buf.as_mut_ptr().cast(), 32, Some(&mut count)) },
             S_FALSE
         );
         assert_eq!(count, 0);

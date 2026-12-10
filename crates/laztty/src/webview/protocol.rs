@@ -2,6 +2,7 @@ mod assets;
 mod frames;
 mod keys;
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
@@ -35,7 +36,7 @@ use self::{
 };
 use super::{
     Inbox, Step, configure_page_settings,
-    messages::{read_json_message, read_string},
+    messages::{read_json_text, read_string},
     read_navigation_status,
 };
 pub(crate) use assets::AssetSource;
@@ -394,14 +395,20 @@ impl ProtocolPage {
             if source != current || !Url::parse(&source).is_ok_and(|url| page.site.allows(&url)) {
                 return Ok(());
             }
-            let Some((frame, bytes)) = read_json_message(&args, MAX_PAGE_MESSAGE)? else {
+            let Some(json) = read_json_text(&args, MAX_PAGE_MESSAGE)? else {
                 return Ok(());
             };
-            if handle_shortcut_message(&frame, Some(&sender), &inbox) {
+            let Ok(header) = serde_json::from_str::<MessageKind<'_>>(&json) else {
+                return Ok(());
+            };
+            if header.kind.as_deref() == Some(SHORTCUT_KEY_KIND) {
+                if let Ok(input) = serde_json::from_str::<ShortcutKey>(&json) {
+                    handle_shortcut_input(input, Some(&sender), &inbox);
+                }
                 return Ok(());
             }
-            if frame.get("kind").and_then(Value::as_str) == Some(PRINTABLE_KEY_KIND) {
-                if let Ok(input) = serde_json::from_value::<PrintableKey>(frame) {
+            if header.kind.as_deref() == Some(PRINTABLE_KEY_KIND) {
+                if let Ok(input) = serde_json::from_str::<PrintableKey>(&json) {
                     page.on_printable_key(input, &sender, &inbox);
                 }
                 return Ok(());
@@ -409,9 +416,10 @@ impl ProtocolPage {
             if !page.bridged {
                 return Ok(());
             }
-            let Ok(event) = serde_json::from_value::<NativePageEvent>(frame) else {
+            let Ok(event) = serde_json::from_str::<NativePageEvent>(&json) else {
                 return Ok(());
             };
+            let bytes = json.len();
             if page.has_room(bytes) {
                 page.post(event, bytes, &inbox);
             } else if let NativePageEvent::Call { page_req, .. } = event {
@@ -571,6 +579,12 @@ impl ProtocolPage {
 }
 
 #[derive(Deserialize)]
+struct MessageKind<'a> {
+    #[serde(borrow)]
+    kind: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ShortcutKey {
     nonce: String,
@@ -593,6 +607,23 @@ pub(super) fn printable_script(inbox: &Inbox, page: Option<&ProtocolPage>) -> St
     format!("({PRINTABLE_KEYS_SCRIPT})({nonce}, {rules}, {shortcut_nonce}, {capture});")
 }
 
+pub(super) fn handle_shortcut_json(
+    json: &str,
+    view: Option<&ICoreWebView2>,
+    inbox: &Inbox,
+) -> bool {
+    let Ok(header) = serde_json::from_str::<MessageKind<'_>>(json) else {
+        return false;
+    };
+    if header.kind.as_deref() != Some(SHORTCUT_KEY_KIND) {
+        return false;
+    }
+    let Ok(input) = serde_json::from_str::<ShortcutKey>(json) else {
+        return false;
+    };
+    handle_shortcut_input(input, view, inbox)
+}
+
 pub(super) fn handle_shortcut_message(
     frame: &Value,
     view: Option<&ICoreWebView2>,
@@ -604,6 +635,10 @@ pub(super) fn handle_shortcut_message(
     let Ok(input) = ShortcutKey::deserialize(frame) else {
         return false;
     };
+    handle_shortcut_input(input, view, inbox)
+}
+
+fn handle_shortcut_input(input: ShortcutKey, view: Option<&ICoreWebView2>, inbox: &Inbox) -> bool {
     if input.nonce != inbox.shortcut_nonce {
         return false;
     }
@@ -864,63 +899,41 @@ mod tests {
                 "inputLease": input_lease,
             })
         };
-        assert!(!handle_shortcut_message(
-            &frame("other", b'G', 0, "1"),
-            None,
-            &inbox
+        let handle = |value: Value| handle_shortcut_json(&value.to_string(), None, &inbox);
+        assert!(!handle(frame("other", b'G', 0, "1")));
+        assert!(!handle(
+            json!({ "kind": SHORTCUT_KEY_KIND, "value": "form text" })
         ));
-        assert!(!handle_shortcut_message(
-            &json!({ "kind": SHORTCUT_KEY_KIND, "value": "form text" }),
-            None,
-            &inbox
-        ));
-        assert!(handle_shortcut_message(
-            &frame("this-controller", b'U', 0, "1"),
-            None,
-            &inbox
-        ));
+        assert!(handle(frame("this-controller", b'U', 0, "1")));
         let mut without_super = frame("this-controller", b'G', 0, "1");
         without_super["superKey"] = false.into();
-        assert!(handle_shortcut_message(&without_super, None, &inbox));
+        assert!(handle(without_super));
         assert_eq!(calls.get(), 0);
-        assert!(handle_shortcut_message(
-            &frame("this-controller", b'G', 0, "1"),
-            None,
-            &inbox
-        ));
+        assert!(handle(frame("this-controller", b'G', 0, "1")));
         let deadline = epoch_millis() + 10_000;
         inbox.shortcut_leader_until.set(deadline);
-        assert!(handle_shortcut_message(
-            &frame("this-controller", b'U', deadline, "1"),
-            None,
-            &inbox
-        ));
+        assert!(handle(frame("this-controller", b'U', deadline, "1")));
         assert_eq!(inbox.shortcut_leader_until.get(), 0);
-        assert!(handle_shortcut_message(
-            &frame("this-controller", b'U', deadline, "1"),
-            None,
-            &inbox
-        ));
+        assert!(handle(frame("this-controller", b'U', deadline, "1")));
         assert_eq!(calls.get(), 2);
 
         inbox.update_input_focus(|focus| focus.owned = false, None);
-        assert!(handle_shortcut_message(
-            &frame("this-controller", b'G', 0, "1"),
-            None,
-            &inbox
-        ));
+        assert!(handle(frame("this-controller", b'G', 0, "1")));
         inbox.update_input_focus(|focus| focus.owned = true, None);
-        assert!(handle_shortcut_message(
-            &frame("this-controller", b'G', 0, "1"),
-            None,
-            &inbox
-        ));
+        assert!(handle(frame("this-controller", b'G', 0, "1")));
         assert_eq!(calls.get(), 2);
+        assert!(handle(frame("this-controller", b'G', 0, "2")));
+        assert_eq!(calls.get(), 3);
+        let escaped = frame("this-controller", b'G', 0, "2")
+            .to_string()
+            .replace("laztty.", "laztty\\u002e");
+        assert!(handle_shortcut_json(&escaped, None, &inbox));
+        assert_eq!(calls.get(), 4);
         assert!(handle_shortcut_message(
             &frame("this-controller", b'G', 0, "2"),
             None,
             &inbox
         ));
-        assert_eq!(calls.get(), 3);
+        assert_eq!(calls.get(), 5);
     }
 }
