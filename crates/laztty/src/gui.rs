@@ -1,19 +1,23 @@
 use crate::{
     host::{Wake, WindowDispatch, WindowEvent, set_acrylic},
+    keyboard::LeaderImeGate,
     options::{Background, Options},
     session_client::SessionClient,
 };
 use anyhow::{Context, Result};
 use laztty_render::Renderer;
-use std::{marker::PhantomData, rc::Rc};
+use std::{marker::PhantomData, rc::Rc, time::Instant};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::{
+    Foundation::HWND,
+    UI::WindowsAndMessaging::{DispatchMessageW, MSG},
+};
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
     event::{StartCause, WindowEvent as WinitEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    platform::windows::{IconExtWindows, WindowAttributesExtWindows},
+    platform::windows::{EventLoopBuilderExtWindows, IconExtWindows, WindowAttributesExtWindows},
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
     window::{CursorIcon, Icon, Theme, Window, WindowId},
 };
@@ -21,13 +25,28 @@ use winit::{
 const APP_ICON_RESOURCE: u16 = 1;
 
 pub fn run(options: Options, client: Option<SessionClient>) -> Result<()> {
+    let ime_gate = Rc::new(LeaderImeGate::default());
+    let hook_gate = Rc::clone(&ime_gate);
     let event_loop = EventLoop::<Wake>::with_user_event()
+        .with_msg_hook(move |msg| {
+            // Skip TranslateMessage while awaiting the key after <leader> so an
+            // active IME never captures it as composition text or candidates.
+            let msg = unsafe { &*(msg as *const MSG) };
+            if hook_gate.should_bypass(msg.hwnd, msg.message, Instant::now()) {
+                hook_gate.mark_skipped();
+                unsafe { DispatchMessageW(msg) };
+                hook_gate.clear_skipped();
+                return true;
+            }
+            false
+        })
         .build()
         .context("create winit event loop")?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = Application {
         launch: Some((options, client)),
         state: None,
+        ime_gate,
         proxy: event_loop.create_proxy(),
         error: None,
     };
@@ -170,6 +189,7 @@ pub(crate) fn toggle_backdrop(
 struct Application {
     launch: Option<(Options, Option<SessionClient>)>,
     state: Option<Rc<WindowDispatch>>,
+    ime_gate: Rc<LeaderImeGate>,
     proxy: EventLoopProxy<Wake>,
     error: Option<anyhow::Error>,
 }
@@ -198,7 +218,13 @@ impl ApplicationHandler<Wake> for Application {
         let Some((options, client)) = self.launch.take() else {
             return;
         };
-        match WindowDispatch::create(event_loop, options, client, self.proxy.clone()) {
+        match WindowDispatch::create(
+            event_loop,
+            options,
+            client,
+            self.proxy.clone(),
+            Rc::clone(&self.ime_gate),
+        ) {
             Ok(state) => self.state = Some(state),
             Err(error) => {
                 self.error = Some(error);
