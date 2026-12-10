@@ -1,5 +1,8 @@
 use super::view::View;
-use crate::session_wire::{Input, Physical};
+use crate::{
+    keyboard::append_text,
+    session_wire::{Input, Physical},
+};
 use anyhow::{Context, Result, ensure};
 use laztty_core::{
     Key, KeyAction, KeyDispatch, KeyModifiers, Modifiers, MouseButton, MouseEvent, MousePixels,
@@ -335,10 +338,7 @@ fn legacy_input(
         terminal.clear_selection();
         if mods.alt && !mods.ctrl {
             let mut output = String::new();
-            for ch in text.chars() {
-                output.push('\x1b');
-                output.push(ch);
-            }
+            append_text(&mut output, text, 1, true);
             terminal.text(&output)?;
         } else {
             terminal.text(text)?;

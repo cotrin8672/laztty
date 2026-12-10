@@ -186,7 +186,7 @@ mod tests {
             if alternate {
                 terminal.write(b"\x1b[?47l");
             }
-            assert!(!terminal.alternate() && terminal.at_ground());
+            assert!(!terminal.native.alternate() && terminal.at_ground());
             // The typed native image byte counter excludes an unfinished
             // transfer, but its serialized record is outside the text format.
             let raw = terminal.native.capture_snapshot(1024).unwrap();

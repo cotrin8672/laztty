@@ -192,7 +192,7 @@ fn pty_scrollback_erase_clears_selection_before_history_can_refill() {
             let mut tail = erase[split..].to_vec();
             tail.extend_from_slice(b"\r\nrefilled");
             parser.advance(&mut screen, &tail);
-            assert_eq!(screen.ghostty.history_rows(), 1);
+            assert_eq!(screen.ghostty.native().history_rows(), 1);
             assert!(
                 screen.selected_text().is_none(),
                 "{erase:?} split at {split}"

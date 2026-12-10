@@ -1,5 +1,5 @@
 use super::{
-    Wake,
+    NAMED_PANE_ENV, Wake,
     clipboard::{Clipboard, Source},
     dnd::DndOutbox,
 };
@@ -12,7 +12,7 @@ use laztty_core::{
     ColorOutput, KittyGraphicsOptions, TerminalEvent, TerminalHooks, TerminalSession,
 };
 use laztty_session::{PaneId, PaneProgram, SshHost};
-use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
+use laztty_surface::PANE_IPC_ENV;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -169,14 +169,7 @@ impl SpawnContext {
         )
         .context("launch terminal process")?;
         if let Some(style) = &self.style {
-            terminal.set_default_colors(style.foreground, style.background);
-            terminal.set_ansi_palette(style.ansi);
-            terminal.set_default_cursor(style.cursor, style.cursor_blinking);
-            terminal.set_cursor_colors(
-                style.cursor_foreground,
-                style.cursor_background,
-                style.cursor_border,
-            );
+            style.apply(&terminal);
         }
         let program = ssh_host.map_or(PaneProgram::Local(program), PaneProgram::Ssh);
         Ok((terminal, program, source))
@@ -193,17 +186,42 @@ fn environment(caller: Vec<(String, String)>) -> Result<Vec<(String, String)>> {
         result.insert(key.to_ascii_uppercase(), (key, value));
     }
     // Inherited Surface credentials belong to the originating pane.
-    for key in [
-        PIPE_ENV,
-        TOKEN_ENV,
-        ORZMA_SOCK_ENV,
-        ORZMA_TOKEN_ENV,
-        "LAZTTY_EXE",
-        "LAZTTY_SESSION",
-        "LAZTTY_SESSION_ID",
-        "LAZTTY_PANE_ID",
-    ] {
+    for key in PANE_IPC_ENV.into_iter().chain(NAMED_PANE_ENV) {
         result.remove(&key.to_ascii_uppercase());
     }
     Ok(result.into_values().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_launch_drops_inherited_pane_variables_case_insensitively() {
+        let inherited = [
+            "laztty_surface_pipe",
+            "laztty_surface_token",
+            "orzma_sock",
+            "orzma_token",
+            "laztty_exe",
+            "laztty_session",
+            "laztty_session_id",
+            "laztty_pane_id",
+        ]
+        .into_iter()
+        .map(|key| (key.to_owned(), "old pane".to_owned()))
+        .chain([("Path".into(), "old".into()), ("PATH".into(), "new".into())])
+        .collect();
+
+        assert_eq!(
+            environment(inherited).unwrap(),
+            [("PATH".to_owned(), "new".to_owned())]
+        );
+        assert_eq!(
+            environment(vec![("orzma_sock".into(), "bad\0value".into())])
+                .unwrap_err()
+                .to_string(),
+            "invalid launch environment entry"
+        );
+    }
 }

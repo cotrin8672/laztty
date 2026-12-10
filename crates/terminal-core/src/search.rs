@@ -125,11 +125,11 @@ impl HistorySearch {
 impl Screen {
     fn search_viewport(&self) -> (usize, usize, usize, i32) {
         let terminal = &self.ghostty;
-        let (cols, rows) = terminal.grid_size();
+        let (cols, rows) = terminal.native().grid_size();
         (
             cols.into(),
             rows.into(),
-            terminal.history_rows() as usize,
+            terminal.native().history_rows() as usize,
             terminal.scroll_offset() as i32,
         )
     }

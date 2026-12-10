@@ -17,8 +17,8 @@ impl Screen {
         if self.ghostty.hold_deadline().is_some() {
             return None;
         }
-        let (_, rows) = self.ghostty.grid_size();
-        let top = self.ghostty.history_rows().checked_sub(offset)?;
+        let (_, rows) = self.ghostty.native().grid_size();
+        let top = self.ghostty.native().history_rows().checked_sub(offset)?;
         match row {
             -1 if preceding => top.checked_sub(1),
             row if (0..i32::from(rows)).contains(&row) => top.checked_add(row as u32),
@@ -41,7 +41,7 @@ impl Screen {
     }
 
     fn selection_row(&self, row: i32) -> Option<u32> {
-        self.pointer_row(row.min(i32::from(self.ghostty.grid_size().1) - 1))
+        self.pointer_row(row.min(i32::from(self.ghostty.native().grid_size().1) - 1))
     }
 
     fn begin_selection(&mut self, col: u16, row: i32, right: bool, kind: SelectionKind) -> bool {

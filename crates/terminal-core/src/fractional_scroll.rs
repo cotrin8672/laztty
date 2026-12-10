@@ -62,7 +62,7 @@ impl TerminalSession {
 
 impl Screen {
     pub(crate) fn scroll_history(&mut self, rows: f64, shift: bool) -> bool {
-        let modes = self.ghostty.modes();
+        let modes = self.ghostty.native().modes();
         if modes.alternate_screen || (modes.mouse_reporting && !shift) {
             return false;
         }

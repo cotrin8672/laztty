@@ -94,10 +94,7 @@ impl Terminal {
     }
 
     pub fn history_rows(&self) -> u32 {
-        self.inner
-            .scrollback_rows()
-            .unwrap_or_default()
-            .min(u32::MAX as usize) as u32
+        u32::try_from(self.inner.scrollback_rows().unwrap_or_default()).unwrap_or(u32::MAX)
     }
 
     pub fn grid_ref(&self, space: GridSpace, col: u16, row: u32) -> Option<GridRef<'_>> {

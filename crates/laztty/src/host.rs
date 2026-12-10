@@ -1,4 +1,5 @@
 use crate::gui::{create_gui_window, hwnd, window_dpi};
+use crate::session_server::NAMED_PANE_ENV;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::ptr::{from_ref, null, null_mut};
@@ -38,15 +39,16 @@ use crate::palette::CommandPalette;
 use crate::session_wire::PaneEvent;
 use crate::{
     config::{Action, LaunchTarget},
-    watch::ConfigWatcher,
+    watch::PathWatcher,
 };
 use anyhow::{Context, Result, ensure};
+use dropped_files::DropHost;
 use forms::{CliForm, PaneForms};
 use keyboard::ShortcutState;
 use laztty_core::{ClipboardBackend, Modifiers, TerminalEvent, TerminalHooks, TerminalSession};
 use laztty_render::Renderer;
 use laztty_session::{EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PaneProgram, SshHost};
-use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
+use laztty_surface::PANE_IPC_ENV;
 use shell_events::ShellNotifications;
 use socket_webview::SocketWebViews;
 use webview::{PaneWebView, WebViewTarget};
@@ -74,13 +76,6 @@ const DRAG_INTERVAL: Duration = Duration::from_millis(50);
 const SEARCH_DELAY: Duration = Duration::from_millis(100);
 const CONFIRM_CLOSE: u32 = WM_APP + 7;
 const NON_RUDE_WINDOW: *const u16 = windows_sys::w!("NonRudeHWND");
-const PANE_IPC_ENV: [&str; 4] = [PIPE_ENV, TOKEN_ENV, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV];
-const NAMED_PANE_ENV: [&str; 4] = [
-    "LAZTTY_EXE",
-    "LAZTTY_SESSION",
-    "LAZTTY_SESSION_ID",
-    "LAZTTY_PANE_ID",
-];
 
 #[derive(Clone, Copy)]
 pub(crate) enum Wake {
@@ -462,7 +457,7 @@ impl Host {
             .config_path
             .as_deref()
             .map(|path| {
-                ConfigWatcher::new(path, move || {
+                PathWatcher::file(path, move || {
                     let _ = config.send_event(Wake::ConfigChanged);
                 })
             })
@@ -574,13 +569,6 @@ pub(crate) fn set_acrylic(hwnd: HWND, enabled: bool) -> Result<()> {
     Ok(())
 }
 
-fn set_cursor(session: &TerminalSession, options: &Options) {
-    let (shape, blink) = options.cursor_style.terminal();
-    session.set_default_cursor(shape, blink);
-    let colors = &options.palette;
-    session.set_cursor_colors(colors.cursor_fg, colors.cursor_bg, colors.cursor_border);
-}
-
 fn inherited_named_pane_env() -> &'static [&'static str] {
     if std::env::var_os("LAZTTY_SESSION_ID").is_some()
         && std::env::var_os("LAZTTY_PANE_ID").is_some()
@@ -634,9 +622,7 @@ fn spawn_terminal(
         },
     )
     .context("launch terminal process")?;
-    session.set_default_colors(options.palette.foreground, options.palette.background);
-    session.set_ansi_palette(options.palette.ansi);
-    set_cursor(&session, options);
+    options.launch_style().apply(&session);
     Ok((session, forms))
 }
 pub(crate) fn grid_for_client(renderer: &Renderer, w: u32, h: u32) -> (u16, u16) {
@@ -723,7 +709,7 @@ struct Host {
     options: Options,
     config_error: Option<String>,
     exit: bool,
-    config_watcher: Option<ConfigWatcher>,
+    config_watcher: Option<PathWatcher>,
     // Renderer is declared first so its composition surface drops before the HWND.
     window: Arc<Window>,
 }
@@ -1142,10 +1128,6 @@ impl Host {
         self.window.request_redraw();
     }
 
-    fn dpi(&self) -> u32 {
-        (self.window.scale_factor() * 96.).round() as u32
-    }
-
     fn reload(&mut self, force: bool) {
         if let Some(watcher) = &mut self.config_watcher
             && let Err(error) = watcher.refresh()
@@ -1184,7 +1166,7 @@ impl Host {
         new.apply_backdrop(previous, |enable| set_acrylic(self.hwnd, enable))?;
         let old_acrylic = previous == Background::Acrylic;
         let acrylic = new.background == Background::Acrylic;
-        let dpi = self.dpi();
+        let dpi = window_dpi(&self.window);
         let (zoom_steps, font_size) =
             scaled_font_size(new.font_size, self.zoom_steps, new.font_zoom_factor);
         if let Err(error) =
@@ -1205,16 +1187,15 @@ impl Host {
         self.resize(true)?;
         self.renderer
             .set_pane_focus_glow(new.palette.pane_focus_glow());
+        let style = new.launch_style();
         if new.palette.foreground != self.options.palette.foreground
             || new.palette.background != self.options.palette.background
             || new.palette.ansi != self.options.palette.ansi
         {
-            self.session.for_each(|session| {
-                session.set_default_colors(new.palette.foreground, new.palette.background);
-                session.set_ansi_palette(new.palette.ansi);
-            });
+            self.session
+                .for_each(|session| style.apply_palette(session));
         }
-        self.session.for_each(|session| set_cursor(session, &new));
+        self.session.for_each(|session| style.apply_cursor(session));
         self.zoom_steps = zoom_steps;
         self.backdrop_override = None;
         self.renderer.set_synthetic_bold(new.synthetic_bold);
@@ -1238,7 +1219,7 @@ impl Host {
 
     fn resize(&mut self, refit: bool) -> Result<()> {
         let (w, h) = self.window.inner_size().into();
-        let dpi = self.dpi();
+        let dpi = window_dpi(&self.window);
         self.update_socket_panes();
         if self.window.is_minimized() == Some(true) {
             self.blink.stop();
@@ -1381,12 +1362,7 @@ impl Host {
             crate::search::draw(search, &mut frame, fg, bg);
         }
         if let Some(preedit) = &self.keyboard.preedit {
-            let color = self
-                .options
-                .palette
-                .compose_cursor
-                .unwrap_or(frame.cursor_bg);
-            frame.show_preedit_clause(&preedit.text, preedit.caret, preedit.target.clone(), color);
+            preedit.paint(&mut frame, self.options.palette.compose_cursor);
         }
         self.present_panes(frame)
     }
@@ -1412,7 +1388,7 @@ impl Host {
     }
 
     fn zoom_by(&mut self, delta: Option<i32>) -> Result<()> {
-        let dpi = self.dpi();
+        let dpi = window_dpi(&self.window);
         let opacity = self.backdrop().1;
         if crate::gui::zoom_font(
             &mut self.renderer,

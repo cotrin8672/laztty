@@ -1,4 +1,4 @@
-use super::{Host, PaneId, TerminalNotifications};
+use super::{Host, PaneId};
 use laztty_core::ClipboardReadRequest;
 use std::sync::Mutex;
 
@@ -18,12 +18,6 @@ impl PendingRead {
     }
 }
 
-impl TerminalNotifications {
-    pub(super) fn take_clipboard_read(&self) -> Option<(PaneId, ClipboardReadRequest)> {
-        self.clipboard_read.take()
-    }
-}
-
 impl Host {
     /// Apply OSC 52 writes, then decide queries from the focused active pane.
     /// The dialog runs on its own thread, so output and redraw continue.
@@ -32,7 +26,8 @@ impl Host {
         let answered = self.clipboard_reads.poll();
         let immediate = self
             .notifications
-            .take_clipboard_read()
+            .clipboard_read
+            .take()
             .and_then(|(pane, request)| {
                 let eligible = self.focused && pane == self.session.active_id();
                 let notifications = self.notifications.clone();

@@ -1,29 +1,25 @@
 use super::{Access, Scope, build::sha256, checked};
 use anyhow::{Context, Result, bail, ensure};
+use laztty_surface::windows_security::{
+    SecurityDescriptor, SidString, TokenInformationError, process_token,
+};
 use std::{
-    ffi::{OsString, c_void},
+    ffi::OsString,
     fs::File,
     io,
-    mem::size_of,
     os::windows::{
         ffi::OsStringExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    ptr, slice,
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_NOT_FOUND, HANDLE, LocalFree},
+    Foundation::{ERROR_NOT_FOUND, HANDLE},
     Security::{
-        Authorization::{
-            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-            SDDL_REVISION_1,
-        },
-        GetTokenInformation, PSID, SECURITY_ATTRIBUTES, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
-        TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel, TokenLogonSid,
-        TokenUser,
+        PSID, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_USER,
+        TokenIntegrityLevel, TokenLogonSid, TokenUser,
     },
     System::Threading::{
-        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
     },
 };
@@ -41,10 +37,8 @@ impl Identity {
     }
 
     fn from_process(process: HANDLE) -> Result<Self> {
-        let mut token = ptr::null_mut();
-        checked(unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) })
-            .context("open the Windows process token")?;
-        let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        // The caller keeps the process handle alive through the token query.
+        let token = unsafe { process_token(process) }.context("open the Windows process token")?;
         let user = token_information(&token, TokenUser)?;
         let logon = logon_sid(&token)?;
         let integrity = token_information(&token, TokenIntegrityLevel)?;
@@ -118,7 +112,7 @@ impl Identity {
             .context("the process has no Windows logon SID")
     }
 
-    pub(super) fn security(&self, scope: Scope) -> Result<PipeSecurity> {
+    pub(super) fn security(&self, scope: Scope) -> Result<SecurityDescriptor> {
         let mut sddl = format!("D:P(A;;GA;;;{})", self.require_logon()?);
         if scope == Scope::SshShare {
             use windows_sys::Win32::Storage::FileSystem::{
@@ -130,18 +124,7 @@ impl Identity {
             sddl.push_str(&format!("(A;;{client_rights:#x};;;{})", self.user));
         }
         sddl.push_str(&format!("S:(ML;;NWNR;;;{})", self.integrity));
-        let sddl: Vec<_> = sddl.encode_utf16().chain([0]).collect();
-        let mut descriptor = ptr::null_mut();
-        checked(unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut descriptor,
-                ptr::null_mut(),
-            )
-        })
-        .context("create the session pipe security descriptor")?;
-        Ok(PipeSecurity(LocalAllocation(descriptor)))
+        SecurityDescriptor::from_sddl(&sddl).context("create the session pipe security descriptor")
     }
 }
 
@@ -180,67 +163,20 @@ fn image_path(process: &OwnedHandle) -> Result<OsString> {
 }
 
 fn token_information(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<usize>> {
-    let mut length = 0;
-    unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            class,
-            ptr::null_mut(),
-            0,
-            &mut length,
-        );
-    }
-    if length == 0 {
-        return Err(io::Error::last_os_error())
-            .with_context(|| format!("query Windows token information class {class}"));
-    }
-    let mut buffer = vec![0usize; (length as usize).div_ceil(size_of::<usize>())];
-    checked(unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            class,
-            buffer.as_mut_ptr().cast(),
-            length,
-            &mut length,
-        )
-    })
-    .with_context(|| format!("read Windows token information class {class}"))?;
-    Ok(buffer)
-}
-
-unsafe fn sid_string(sid: PSID) -> Result<String> {
-    let mut text = ptr::null_mut();
-    checked(unsafe { ConvertSidToStringSidW(sid, &mut text) })
-        .context("convert the Windows token SID to text")?;
-    let _allocation = LocalAllocation(text.cast());
-    // The Windows API returns a null-terminated string allocated by LocalAlloc.
-    let mut length = 0;
-    while unsafe { *text.add(length) } != 0 {
-        length += 1;
-    }
-    Ok(String::from_utf16(unsafe {
-        slice::from_raw_parts(text, length)
-    })?)
-}
-
-pub(super) struct PipeSecurity(LocalAllocation);
-
-impl PipeSecurity {
-    pub(super) fn attributes(&self) -> SECURITY_ATTRIBUTES {
-        SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: self.0.0,
-            bInheritHandle: 0,
+    match laztty_surface::windows_security::token_information(token, class) {
+        Ok(buffer) => Ok(buffer),
+        Err(TokenInformationError::Size(error)) => {
+            Err(error).with_context(|| format!("query Windows token information class {class}"))
+        }
+        Err(TokenInformationError::Read(error)) => {
+            Err(error).with_context(|| format!("read Windows token information class {class}"))
         }
     }
 }
 
-struct LocalAllocation(*mut c_void);
-
-impl Drop for LocalAllocation {
-    fn drop(&mut self) {
-        unsafe { LocalFree(self.0) };
-    }
+unsafe fn sid_string(sid: PSID) -> Result<String> {
+    let text = unsafe { SidString::new(sid) }.context("convert the Windows token SID to text")?;
+    Ok(text.to_utf8()?)
 }
 
 #[cfg(test)]
@@ -252,6 +188,83 @@ mod tests {
             user: user.into(),
             logon: Some(logon.into()),
             integrity: integrity.into(),
+        }
+    }
+
+    #[test]
+    fn pipe_descriptors_encode_each_scope_and_the_integrity_label() {
+        use std::ptr::null_mut;
+        use windows_sys::Win32::{
+            Foundation::GENERIC_ALL,
+            Security::{
+                ACCESS_ALLOWED_ACE, GetAce, GetSecurityDescriptorControl,
+                GetSecurityDescriptorDacl, GetSecurityDescriptorSacl, SE_DACL_PROTECTED,
+                SYSTEM_MANDATORY_LABEL_ACE,
+            },
+            Storage::FileSystem::{FILE_READ_DATA, FILE_WRITE_DATA, SYNCHRONIZE},
+        };
+
+        let owner = token("S-1-5-21-1000-2000-3000-4000", "S-1-5-5-2-3", "S-1-16-8192");
+        for scope in [Scope::Logon, Scope::SshShare] {
+            let security = owner.security(scope).unwrap();
+            let ptr = security.attributes().lpSecurityDescriptor;
+            let (mut control, mut revision) = (0, 0);
+            let (mut present, mut defaulted, mut acl, mut ace) = (0, 0, null_mut(), null_mut());
+            // Windows owns the descriptor layout and its pointers stay valid
+            // until security is dropped after these reads.
+            unsafe {
+                checked(GetSecurityDescriptorControl(
+                    ptr,
+                    &mut control,
+                    &mut revision,
+                ))
+                .unwrap();
+                assert_ne!(control & SE_DACL_PROTECTED, 0);
+                checked(GetSecurityDescriptorDacl(
+                    ptr,
+                    &mut present,
+                    &mut acl,
+                    &mut defaulted,
+                ))
+                .unwrap();
+                assert_ne!(present, 0);
+                assert!(!acl.is_null());
+                assert_eq!((*acl).AceCount, if scope == Scope::Logon { 1 } else { 2 });
+                let allow = |index, sid, mask| {
+                    let mut ace = null_mut();
+                    checked(GetAce(acl, index, &mut ace)).unwrap();
+                    let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
+                    assert_eq!((*ace).Header.AceType, 0); // ACCESS_ALLOWED_ACE_TYPE
+                    assert_eq!((*ace).Mask, mask);
+                    assert_eq!(sid_string((&raw mut (*ace).SidStart).cast()).unwrap(), sid);
+                };
+                allow(0, "S-1-5-5-2-3", GENERIC_ALL);
+                if scope == Scope::SshShare {
+                    allow(
+                        1,
+                        "S-1-5-21-1000-2000-3000-4000",
+                        FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE,
+                    );
+                }
+                checked(GetSecurityDescriptorSacl(
+                    ptr,
+                    &mut present,
+                    &mut acl,
+                    &mut defaulted,
+                ))
+                .unwrap();
+                assert_ne!(present, 0);
+                assert!(!acl.is_null());
+                assert_eq!((*acl).AceCount, 1);
+                checked(GetAce(acl, 0, &mut ace)).unwrap();
+                let ace = ace.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
+                assert_eq!((*ace).Header.AceType, 17); // SYSTEM_MANDATORY_LABEL_ACE_TYPE
+                assert_eq!((*ace).Mask, 3); // NO_WRITE_UP | NO_READ_UP
+                assert_eq!(
+                    sid_string((&raw mut (*ace).SidStart).cast()).unwrap(),
+                    "S-1-16-8192"
+                );
+            }
         }
     }
 

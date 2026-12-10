@@ -4,10 +4,10 @@ use crate::{
     session_bridge,
     session_client::SessionClient,
     session_pipe::Scope,
-    session_wire::{Launch, LaunchStyle, Reply, Request},
+    session_wire::{Launch, Reply, Request},
 };
 use anyhow::{Context, Result, bail, ensure};
-use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
+use laztty_surface::PANE_IPC_ENV;
 use std::iter::Peekable;
 use windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE;
 
@@ -185,7 +185,7 @@ fn launch(options: &Options) -> Result<Launch> {
             .into_string()
             .map_err(|_| anyhow::anyhow!("non-Unicode environment key"))?;
         if key.starts_with('=')
-            || [PIPE_ENV, TOKEN_ENV, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV]
+            || PANE_IPC_ENV
                 .iter()
                 .any(|private| key.eq_ignore_ascii_case(private))
         {
@@ -196,8 +196,6 @@ fn launch(options: &Options) -> Result<Launch> {
             .map_err(|_| anyhow::anyhow!("non-Unicode value for {key}"))?;
         env.push((key, value));
     }
-    let (cursor, cursor_blinking) = options.cursor_style.terminal();
-    let palette = &options.palette;
     Ok(Launch {
         argv: options.command.clone(),
         ssh_host: options.ssh_host.clone(),
@@ -212,16 +210,7 @@ fn launch(options: &Options) -> Result<Launch> {
         cell_px: (8, 16),
         color: options.color_output,
         kitty_graphics: options.kitty_graphics,
-        style: Some(LaunchStyle {
-            foreground: palette.foreground,
-            background: palette.background,
-            ansi: palette.ansi,
-            cursor,
-            cursor_blinking,
-            cursor_foreground: palette.cursor_fg,
-            cursor_background: palette.cursor_bg,
-            cursor_border: palette.cursor_border,
-        }),
+        style: Some(options.launch_style()),
     })
 }
 

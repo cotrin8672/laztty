@@ -21,10 +21,10 @@ fn common_vt_recordings_match_reference_display_and_cursor() {
         terminal.write(case.stream.as_bytes());
         let display: Vec<String> = (0..case.rows)
             .map(|row| {
-                let screen_row = terminal.history_rows() + u32::from(row);
+                let screen_row = terminal.native.history_rows() + u32::from(row);
                 let mut line = String::new();
                 for col in 0..case.cols {
-                    let cell = terminal.text_cell(col, screen_row, false).unwrap();
+                    let cell = terminal.native.text_cell(col, screen_row, false).unwrap();
                     if cell.text.is_empty() {
                         line.push(' ');
                     } else {
@@ -35,6 +35,11 @@ fn common_vt_recordings_match_reference_display_and_cursor() {
             })
             .collect();
         assert_eq!(display, case.display, "{}", case.name);
-        assert_eq!(terminal.cursor_position(), case.cursor, "{}", case.name);
+        assert_eq!(
+            terminal.native.cursor_position(),
+            case.cursor,
+            "{}",
+            case.name
+        );
     }
 }

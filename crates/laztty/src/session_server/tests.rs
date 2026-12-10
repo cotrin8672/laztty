@@ -125,73 +125,147 @@ fn detached_session_keeps_its_children_and_reaps_the_last_pane() {
 }
 
 #[test]
-fn configured_style_remains_on_reattach_and_applies_to_added_panes() {
-    use crate::session_wire::LaunchStyle;
-    use laztty_core::{CursorShape, Rgb};
+fn configured_style_matches_direct_and_named_sessions() {
+    use crate::options::Options;
+    use laztty_core::{CursorShape, Frame, Rgb, TerminalEvent, TerminalHooks, TerminalSession};
 
+    let config_dir = tempfile::tempdir().unwrap();
+    let path = config_dir.path().join("laztty.lua");
+    std::fs::write(
+        &path,
+        r##"return {
+            default_cursor_style = "SteadyBar",
+            colors = {
+                foreground = "#132f47", background = "#0d161a",
+                cursor_fg = "#225588", cursor_bg = "#648cc8", cursor_border = "#aa7733",
+                ansi = {"#000000", "#2468ac", "#020202", "#030303",
+                        "#040404", "#050505", "#060606", "#070707"},
+            },
+        }"##,
+    )
+    .unwrap();
+    let options =
+        Options::parse(["--config-file".into(), path.to_str().unwrap().into()].into_iter())
+            .unwrap()
+            .unwrap();
     let harness = Harness::new();
     let mut launch = fixture();
-    let foreground = Rgb {
-        r: 19,
-        g: 47,
-        b: 71,
+    let (notify, ready) = mpsc::channel();
+    let direct = TerminalSession::spawn_with_hooks(
+        launch.argv.clone(),
+        launch.grid,
+        launch.cell_px,
+        launch.color,
+        std::path::Path::new(&launch.cwd),
+        &[(PTY_PROBE_ENV, Some("1"))],
+        TerminalHooks {
+            notify: move |event| {
+                if matches!(event, TerminalEvent::Output) {
+                    let _ = notify.send(());
+                }
+            },
+            clipboard: None,
+            kitty_graphics: Default::default(),
+        },
+    )
+    .unwrap();
+    let style = options.launch_style();
+    style.apply(&direct);
+    let wait_direct = |marker: &str| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let frame = direct.snapshot();
+            let text = frame
+                .cells
+                .iter()
+                .map(|cell| cell.text.as_str())
+                .collect::<String>();
+            if text.contains(marker) {
+                return frame;
+            }
+            ready
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+        }
     };
-    let background = Rgb {
-        r: 13,
-        g: 22,
-        b: 26,
+    let rgb = |r, g, b| Rgb { r, g, b };
+    let foreground = rgb(0x13, 0x2f, 0x47);
+    let background = rgb(0x0d, 0x16, 0x1a);
+    let check_style = |frame: Frame| {
+        assert_eq!(frame.default_fg, foreground);
+        assert_eq!(frame.default_bg, background);
+        assert_eq!(frame.cursor_fg, rgb(0x22, 0x55, 0x88));
+        assert_eq!(frame.cursor_bg, rgb(0x64, 0x8c, 0xc8));
+        assert_eq!(frame.cursor_border, rgb(0xaa, 0x77, 0x33));
+        let cursor = frame.cursor.unwrap();
+        assert_eq!(cursor.shape, CursorShape::Beam);
+        assert!(!cursor.blinking);
+        assert_eq!(
+            frame.cells.iter().find(|cell| cell.text == "§").unwrap().fg,
+            rgb(0x24, 0x68, 0xac)
+        );
     };
-    let cursor = Rgb {
-        r: 100,
-        g: 140,
-        b: 200,
-    };
-    launch.style = Some(LaunchStyle {
-        foreground: Some(foreground),
-        background: Some(background),
-        ansi: [None; 16],
-        cursor: CursorShape::Beam,
-        cursor_blinking: false,
-        cursor_foreground: None,
-        cursor_background: Some(cursor),
-        cursor_border: None,
-    });
-    let mut first = None;
-    harness.ok(
-        &mut first,
-        Request::Create {
+    wait_direct("READY=");
+    direct.write(b"STYLE\r").unwrap();
+    check_style(wait_direct("§"));
+    // The cursor-only part of a reload still runs, without reapplying configured defaults.
+    let live_foreground = rgb(0x11, 0x22, 0x33);
+    direct.set_default_colors(Some(live_foreground), Some(background));
+    style.apply_cursor(&direct);
+    assert_eq!(direct.snapshot().default_fg, live_foreground);
+    direct.shutdown();
+
+    let legacy = serde_json::to_value(&launch).unwrap();
+    assert!(legacy.get("style").is_none());
+    assert!(
+        serde_json::from_value::<Launch>(legacy)
+            .unwrap()
+            .style
+            .is_none()
+    );
+    launch.style = Some(style);
+    let mut request = Vec::new();
+    wire::write(
+        &mut request,
+        &Request::Create {
             name: NAME.into(),
             launch,
         },
-    );
+    )
+    .unwrap();
+    let mut first = None;
+    harness.ok(&mut first, wire::read(&mut request.as_slice()).unwrap());
     let original = harness.wait(&mut first, ready_pid);
     drop(first);
     let mut next = None;
     harness.ok(&mut next, Request::Attach { name: NAME.into() });
     assert_eq!(harness.wait(&mut next, ready_pid), original);
 
-    let check_style = |snapshot: Snapshot| {
-        let frame = snapshot
-            .panes
-            .into_iter()
-            .next()
-            .unwrap()
-            .frame
-            .into_frame()
-            .unwrap();
-        assert_eq!(frame.default_fg, foreground);
-        assert_eq!(frame.default_bg, background);
-        assert_eq!(frame.cursor_bg, cursor);
-        let cursor = frame.cursor.unwrap();
-        assert_eq!(cursor.shape, CursorShape::Beam);
-        assert!(!cursor.blinking);
+    let check_view = |view: &mut Option<Attachment>| {
+        let pane = harness.snapshot(view).active;
+        harness.enter_line(view, pane, "STYLE");
+        harness.wait(view, |snapshot| {
+            let frame = snapshot
+                .panes
+                .into_iter()
+                .find(|p| p.id == pane)?
+                .frame
+                .into_frame()
+                .unwrap();
+            frame
+                .cells
+                .iter()
+                .any(|cell| cell.text == "§")
+                .then_some(frame)
+        })
     };
     let initial = harness.snapshot(&mut next);
     let layout = initial.layout_revision;
-    check_style(initial);
+    check_style(check_view(&mut next));
     harness.command(&mut next, Some(layout), Command::NewTab);
     assert_ne!(harness.wait(&mut next, ready_pid), original);
-    check_style(harness.snapshot(&mut next));
+    check_style(check_view(&mut next));
+    harness.ok(&mut next, Request::Close { name: NAME.into() });
 }
 
 #[test]
@@ -312,6 +386,9 @@ fn pty_probe_child() {
             }
             if line == b"QUIT" {
                 return;
+            }
+            if line == b"STYLE" {
+                write!(output, "\x1b[31m§\x1b[0m\r\n").unwrap();
             }
             let text = std::str::from_utf8(&line).unwrap();
             write!(output, "ACK[{text}]\r\n").unwrap();

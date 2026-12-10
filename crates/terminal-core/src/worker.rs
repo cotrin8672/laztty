@@ -80,7 +80,7 @@ impl Display {
             frame,
             history: screen.frame_history(),
             revision: screen.revision,
-            modes: screen.ghostty.modes(),
+            modes: screen.ghostty.native().modes(),
             scroll_limit: screen.ghostty.max_scroll_offset(),
             program_status: screen.program_status.summary(),
             hover,

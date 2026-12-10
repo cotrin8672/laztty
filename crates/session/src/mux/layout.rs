@@ -26,7 +26,7 @@ pub(super) fn divider_delta(
     layout: &LayoutNode<PaneId>,
     id: PaneId,
     direction: kukaku::Direction,
-    bounds: Rect,
+    size: (u16, u16),
     cells: i32,
     nearest_axis: bool,
 ) -> Option<(kukaku::Direction, f32)> {
@@ -40,42 +40,27 @@ pub(super) fn divider_delta(
         return None;
     };
     let in_a = a.contains_pane(id);
-    let in_b = b.contains_pane(id);
-    if !in_a && !in_b {
+    if !in_a && !b.contains_pane(id) {
         return None;
     }
     let vertical = *orientation == SplitOrientation::Vertical;
-    let extent = if vertical { bounds.w } else { bounds.h };
+    let mut child_size = size;
+    let child_extent = if vertical {
+        &mut child_size.0
+    } else {
+        &mut child_size.1
+    };
+    let extent = *child_extent;
     let first = ((f32::from(extent) * ratio.get()).round() as u16).clamp(
         u16::from(extent > 1),
         extent.saturating_sub(u16::from(extent > 1)),
     );
-    let child_bounds = if vertical {
-        if in_a {
-            Rect::new(bounds.x, bounds.y, first, bounds.h)
-        } else {
-            Rect::new(
-                bounds.x.saturating_add(first),
-                bounds.y,
-                extent - first,
-                bounds.h,
-            )
-        }
-    } else if in_a {
-        Rect::new(bounds.x, bounds.y, bounds.w, first)
-    } else {
-        Rect::new(
-            bounds.x,
-            bounds.y.saturating_add(first),
-            bounds.w,
-            extent - first,
-        )
-    };
+    *child_extent = if in_a { first } else { extent - first };
     divider_delta(
         if in_a { a } else { b },
         id,
         direction,
-        child_bounds,
+        child_size,
         cells,
         nearest_axis,
     )
