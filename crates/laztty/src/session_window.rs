@@ -19,7 +19,7 @@ use crate::{
         keyboard::ShortcutState,
     },
     input_state::Blink,
-    keyboard::Keyboard,
+    keyboard::{Keyboard, LeaderImeGate, cancel_ime_composition},
     options::Options,
     session_client::{SessionClient, WindowConnection, WindowUpdate},
     session_wire::{
@@ -62,6 +62,7 @@ pub(crate) struct AttachedWindow {
     scene: Option<Scene>,
     shortcut: ShortcutState,
     keys: Keyboard,
+    ime_gate: std::rc::Rc<LeaderImeGate>,
     pointer: pointer::Pointer,
     file_drag: FileDrag,
     dnd: Arc<DndHub>,
@@ -89,12 +90,17 @@ impl AttachedWindow {
             .and_then(|scene| scene.active_frame().progress)
     }
 
+    pub(crate) fn leader_deadline(&self) -> Option<Instant> {
+        self.shortcut.leader_deadline
+    }
+
     pub(crate) fn create(
         window: Arc<Window>,
         renderer: Renderer,
         options: Options,
         mut client: SessionClient,
         proxy: &EventLoopProxy<Wake>,
+        ime_gate: std::rc::Rc<LeaderImeGate>,
     ) -> Result<Self> {
         let watch_notice = client.watch_view(hwnd(&window)? as usize as u64)?;
         let queued = Arc::new(AtomicBool::new(false));
@@ -133,6 +139,7 @@ impl AttachedWindow {
             options,
             scene: None,
             keys: Keyboard::default(),
+            ime_gate,
             pointer: pointer::Pointer::default(),
             file_drag: FileDrag::default(),
             dnd,
@@ -302,7 +309,11 @@ impl AttachedWindow {
         self.scene = Some(next);
         if former != self.active_pane() {
             self.pointer_focus_changed();
-            self.keys.preedit = None;
+            if let Ok(handle) = hwnd(&self.window) {
+                self.keys.cancel_composition(handle);
+            } else {
+                self.keys.reset_composition();
+            }
             self.shortcut.leader_deadline = None;
             self.blink.stop();
             if self.focused {
@@ -367,6 +378,9 @@ impl AttachedWindow {
                     self.renderer.reset_cursor_animation();
                     self.flush_keyboard(true)?;
                     self.release_keys();
+                    if let Ok(handle) = hwnd(&self.window) {
+                        cancel_ime_composition(handle);
+                    }
                     self.release_pointer();
                     self.shortcut.leader_deadline = None;
                     self.blink.stop();
