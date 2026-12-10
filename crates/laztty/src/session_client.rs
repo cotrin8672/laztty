@@ -3,7 +3,7 @@ use crate::{
     session_pipe::{self, Scope},
     session_wire::{
         self as wire, ClipboardParts, ClipboardReadPrompt, ClipboardWrite, Command, Reply, Request,
-        Snapshot, USER_VAR_QUEUE_CAPACITY, WheelScroll, WindowReply, clipboard_part,
+        SHELL_EVENT_QUEUE_CAPACITY, Snapshot, WheelScroll, WindowReply, clipboard_part,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -170,14 +170,9 @@ impl SessionClient {
             .any(|feature| feature == wire::FEATURE_KITTY_DND)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn start(self, wake: impl Fn() + Send + Sync + 'static) -> Result<WindowConnection> {
-        self.start_with_dnd(wake, None)
-    }
-
     /// Start streaming. Drag and drop events go to `dnd` from the receive
     /// thread, so transfers keep running during a modal native drag.
-    pub fn start_with_dnd(
+    pub fn start(
         self,
         wake: impl Fn() + Send + Sync + 'static,
         dnd: Option<Arc<DndHub>>,
@@ -315,15 +310,15 @@ impl WindowWorker {
                         state.after = Some(snapshot.revision);
                         if let Some(Ok(WindowUpdate::Snapshot(previous))) = &mut state.latest {
                             // Frames supersede each other. Keep pending OSC occurrences in order.
-                            let mut events = std::mem::take(&mut previous.user_var_events);
+                            let mut events = std::mem::take(&mut previous.shell_events);
                             events.extend(
-                                std::mem::take(&mut snapshot.user_var_events)
+                                std::mem::take(&mut snapshot.shell_events)
                                     .into_iter()
-                                    .take(USER_VAR_QUEUE_CAPACITY.saturating_sub(events.len())),
+                                    .take(SHELL_EVENT_QUEUE_CAPACITY.saturating_sub(events.len())),
                             );
-                            snapshot.user_var_events = events;
+                            snapshot.shell_events = events;
                         } else {
-                            snapshot.user_var_events.truncate(USER_VAR_QUEUE_CAPACITY);
+                            snapshot.shell_events.truncate(SHELL_EVENT_QUEUE_CAPACITY);
                         }
                     }
                     state.latest = Some(Ok(update));

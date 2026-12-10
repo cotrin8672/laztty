@@ -106,6 +106,27 @@ impl FileDrag {
         self.next_id
     }
 
+    pub(crate) fn hover(
+        &mut self,
+        pane: PaneId,
+        position: KittyDropPosition,
+        offer: DropOffer,
+        operations: u8,
+    ) -> (u64, DndInput) {
+        let hover = self
+            .pane
+            .map(|(_, id)| id)
+            .unwrap_or_else(|| self.next_id());
+        self.pane = Some((pane, hover));
+        let input = DndInput::Hover {
+            hover,
+            position,
+            mimes: offer.mimes(),
+            operations,
+        };
+        (hover, input)
+    }
+
     pub(crate) fn press(&mut self, start: POINT, pane: PaneId, position: KittyDropPosition) {
         self.gesture = Some(Gesture {
             id: self.next_id(),
@@ -234,29 +255,6 @@ impl FileDrag {
     }
 }
 
-fn accepted(status: KittyDropStatus) -> u8 {
-    status.operation()
-}
-
-impl DropHost for Host {
-    fn drag_over(&mut self, point: Option<POINT>, offer: DropOffer, ops: u8) -> Result<u8> {
-        self.move_file_drag(point, offer, ops)
-    }
-
-    fn drag_end(&mut self) -> Result<()> {
-        self.end_file_drag()
-    }
-
-    fn drop_at(&mut self, point: POINT, offer: DropOffer, ops: u8, data: DropData) -> Result<u8> {
-        self.cancel_wheel_animation();
-        let dropped = self.drop_files_at(point, offer, ops, data);
-        let end = self.end_file_drag();
-        let accepted = dropped?;
-        end?;
-        Ok(accepted)
-    }
-}
-
 impl Host {
     pub(super) fn dnd_hub(&self) -> Arc<DndHub> {
         self.notifications.dnd.clone()
@@ -333,13 +331,15 @@ impl Host {
         }
         Ok(())
     }
+}
 
-    fn end_file_drag(&mut self) -> Result<()> {
+impl DropHost for Host {
+    fn drag_end(&mut self) -> Result<()> {
         self.file_drag.protocol_panes.clear();
         self.leave_file_drag_pane()
     }
 
-    fn move_file_drag(&mut self, point: Option<POINT>, offer: DropOffer, ops: u8) -> Result<u8> {
+    fn drag_over(&mut self, point: Option<POINT>, offer: DropOffer, ops: u8) -> Result<u8> {
         let destination = point.and_then(|point| self.file_drop_position(point));
         let pane = destination.map(|(pane, _)| pane);
         if pane != self.file_drag.pane.map(|(owner, _)| owner) {
@@ -362,44 +362,25 @@ impl Host {
         let Some(link) = self.pane_link(pane) else {
             return Ok(0);
         };
-        let hover = self
-            .file_drag
-            .pane
-            .map(|(_, id)| id)
-            .unwrap_or_else(|| self.file_drag.next_id());
-        self.file_drag.pane = Some((pane, hover));
-        let status = link
-            .send(DndInput::Hover {
-                hover,
-                position,
-                mimes: offer.mimes(),
-                operations: ops,
-            })?
-            .unwrap_or(KittyDropStatus::Disabled);
+        let (_, input) = self.file_drag.hover(pane, position, offer, ops);
+        let status = link.send(input)?.unwrap_or(KittyDropStatus::Disabled);
         if status != KittyDropStatus::Disabled {
             self.file_drag.protocol_panes.insert(pane);
         }
         Ok(match status {
             KittyDropStatus::Disabled if !protocol => fallback,
-            status => accepted(status),
+            status => status.operation(),
         })
     }
 
-    pub(super) fn legacy_file_drop(&mut self, point: POINT, paths: Vec<PathBuf>) -> Result<()> {
-        let data = DropData {
-            paths,
-            ..Default::default()
-        };
-        DropHost::drop_at(self, point, DropOffer::FILES, 1, data).map(|_| ())
-    }
-
-    fn drop_files_at(
+    fn handle_drop(
         &mut self,
         point: POINT,
         offer: DropOffer,
         ops: u8,
         data: DropData,
     ) -> Result<u8> {
+        self.cancel_wheel_animation();
         let Some((pane, position)) = self.file_drop_position(point) else {
             return Ok(0);
         };
@@ -462,7 +443,7 @@ impl Host {
         if matches!(status, KittyDropStatus::Copy | KittyDropStatus::Move) {
             // The pane now owns this completed drop until the client reads it.
             self.file_drag.pane = None;
-            return Ok(accepted(status));
+            return Ok(status.operation());
         }
         hub.stop_reader(pane, transfer);
         if protocol || status == KittyDropStatus::Reject || paths.is_empty() {
@@ -471,14 +452,12 @@ impl Host {
         let Some(session) = self.session.session(pane) else {
             return Ok(0);
         };
-        let quoting = if session.modes().alternate_screen {
-            Quoting::Windows
+        let program = if session.modes().alternate_screen {
+            None
         } else {
-            self.session
-                .program(pane)
-                .map_or(Quoting::Windows, Quoting::for_program)
+            self.session.program(pane)
         };
-        let text = arguments(paths.iter().filter_map(|path| path.to_str()), quoting);
+        let text = shell_paste_text(&paths, program);
         if pane == self.session.active_id() {
             self.clear_selection();
             self.session.paste(&text)?;

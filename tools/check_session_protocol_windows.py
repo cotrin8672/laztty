@@ -345,10 +345,12 @@ def fixture(label: str, folder: Path):
         if parts == ["text-sizing"]:
             text_sizing_probe()
             continue
-        if parts == ["repeat-user-var"]:
+        if parts == ["repeat-shell-events"]:
             sequence = "\x1b]1337;SetUserVar=repeat=c2FtZQ==\x07"
             noise = "\x1b]1337;SetUserVar=noise=c2FtZQ==\x07"
-            print(noise * 300 + sequence * 2 + "WOSC READY !", flush=True)
+            command = "\x1b]133;A\x07\x1b]133;C\x07\x1b]133;D;7\x07"
+            cancelled = "\x1b]133;A\x07\x1b]133;D;0\x07"
+            print(noise * 300 + (sequence + command) * 2 + cancelled + "WOSC READY !", flush=True)
             continue
         if parts == ["history"]:
             history = "".join(f"WLOG {label} {index:03d}\n" for index in range(96))
@@ -523,9 +525,28 @@ def check_control_cli(binary, working, submit, admin, stack):
         assert result.returncode == 0, (args, result.returncode, result.stdout, result.stderr)
         return json.loads(result.stdout)
 
+    for help_args in ((), ("--help",), ("new", "--help"), ("attach", "--help"), ("list", "--help")):
+        helped = cli(*help_args)
+        assert helped.returncode == 0 and helped.stdout and not helped.stderr, (help_args, helped)
+    attach_help = cli("attach", "--help").stdout
+    assert "--via-ssh" in attach_help and "--ssh-share" in attach_help and "--cwd" not in attach_help, attach_help
+    for invalid_args in (
+        ("unknown",),
+        ("attach", name, "--via-ssh", "desktop", "--ssh-share"),
+        ("attach", name, "--ssh", "desktop", "--ssh-share"),
+        ("attach", name, "--cwd", "."),
+        ("attach", name, "--", "cmd.exe"),
+        ("list", "--via-ssh=-invalid"),
+        ("list", "--via-ssh", "a", "--via-ssh", "b"),
+        ("new", name, "--ssh", "user@host"),
+    ):
+        invalid = cli(*invalid_args)
+        assert invalid.returncode == 2 and not invalid.stdout and invalid.stderr, (invalid_args, invalid)
+
     first = submit({"Create": {"name": name, "launch": launch(working, "CLI")}})
     second = submit({"Attach": {"name": name}})
     a, _ = ready(first, "CLI")
+    assert name in cli_json("list")
     initial, = cli_json("panes", name)
     assert initial["pane_id"] == a and initial["rect"] == [0, 0, *START_GRID], initial
     assert Path(initial["cwd"]).samefile(working), initial
@@ -558,7 +579,7 @@ def check_control_cli(binary, working, submit, admin, stack):
 
     missing = (1 << 64) - 1
     rejected = cli("split", name, "--pane-id", str(missing), "--left")
-    assert rejected.returncode != 0 and not rejected.stdout, rejected
+    assert rejected.returncode == 1 and not rejected.stdout, rejected
     assert f"pane {missing}" in rejected.stderr, rejected
 
     panes = cli_json("panes", name)
@@ -573,26 +594,29 @@ def check_control_cli(binary, working, submit, admin, stack):
         cwd=working, input='{"op":"panes"}\n', capture_output=True, encoding="utf-8", timeout=TIMEOUT,
     )
     assert stale.returncode == 0 and "has been replaced" in json.loads(stale.stdout)["error"], stale
-    require_error(first.exchange({"WatchUserVars": {"names": ["bad;name"]}}), "invalid user variable name")
+    require_error(first.exchange({"WatchShellEvents": {"user_vars": ["bad;name"]}}), "invalid user variable name")
     for attachment in (first, second):
-        attachment.ok({"WatchUserVars": {"names": ["repeat"]}})
+        attachment.ok({"WatchShellEvents": {"user_vars": ["repeat"], "command_finished": True}})
     first.command({"Input": {"pane": a, "input": {"Focus": True}}})
 
     # Unregistered names cannot crowd out repeated notifications for a registered name.
-    first.command({"Input": {"pane": a, "input": {"Text": "repeat-user-var"}}})
+    first.command({"Input": {"pane": a, "input": {"Text": "repeat-shell-events"}}})
     modifiers = {"shift": False, "alt": False, "ctrl": False}
     first.command({"Input": {"pane": a, "input": {"Key": ["Enter", modifiers]}}})
     events = []
 
     def collected(snapshot):
-        events.extend(snapshot.get("user_var_events", []))
-        return len(events) >= 2 and any("WOSC READY !" in line for item in snapshot["panes"]
+        events.extend(snapshot.get("shell_events", []))
+        return len(events) >= 4 and any("WOSC READY !" in line for item in snapshot["panes"]
                                           if item["id"] == a for line in frame_lines(item))
 
-    snapshot_until(first, collected, "both identical OSC occurrences")
-    assert events == [{"pane_id": a, "name": "repeat", "value": "same"}] * 2, events
-    assert not first.snapshot().get("user_var_events"), "poll must not replay consumed events"
-    assert not second.snapshot().get("user_var_events"), "OSC must target the focused attachment"
+    snapshot_until(first, collected, "ordered command and user variable notifications")
+    assert events == [
+        {"pane_id": a, "kind": "user_var_set", "name": "repeat", "value": "same"},
+        {"pane_id": a, "kind": "command_finished", "exit_code": 7},
+    ] * 2, events
+    assert not first.snapshot().get("shell_events"), "poll must not replay consumed events"
+    assert not second.snapshot().get("shell_events"), "OSC must target the focused attachment"
     denied_source = {"PaneCommand": {"pane_id": a, "command": {"FocusDirection": "Right"}}}
     second.ok(denied_source)
     require_focus(second, a)
@@ -763,8 +787,6 @@ def run_checks(binary: Path, working: Path, report: dict):
                 progress = {"state": "Normal", "percent": 42}
                 assert frame.get("progress") == progress, frame.get("progress")
                 assert snap["labels"][snap["tab"]].get("progress") == progress
-                result = {"col": 0, "row": lines.index("> fixture"), "exit_code": 7}
-                assert result in frame.get("command_results", []), frame.get("command_results")
                 reply = client.exchange({"Command": {"layout": snap["layout_revision"],
                     "command": {"CopyOutput": {
                         "pane": a, "col": 2, "row": lines.index("semantic-output"),
@@ -772,7 +794,7 @@ def run_checks(binary: Path, working: Path, report: dict):
                         "screen_revision": pane["screen_revision"],
                     }}}})
                 assert reply == {"CopiedOutput": "semantic-output"}, reply
-            record("ConPTY progress, command result, output copy and user variables retained on attach")
+            record("ConPTY progress, output copy and user variables retained on attach")
 
             write_line(first, a, "text-sizing")
             sizing_marker = "WOSC66 1;1 1;3 1;5 4;2 !"

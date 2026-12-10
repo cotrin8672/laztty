@@ -18,6 +18,7 @@ impl Host {
             self.split_transition
                 .as_ref()
                 .and_then(|motion| motion.deadline),
+            self.chrome.deadline(Instant::now(), self.frame_interval()),
         ]
         .into_iter()
         .flatten()
@@ -47,7 +48,12 @@ impl Host {
             .is_some_and(|motion| take_due(&mut motion.deadline, now));
         let blink_changed = self.blink.tick(now);
         let leader_expired = self.shortcuts.borrow_mut().expire_leader(now);
-        if search_due
+        let hwnd = self.hwnd;
+        let chrome_due = self
+            .chrome
+            .tick(now, || crate::chrome::cursor_in_client(hwnd));
+        if chrome_due
+            || search_due
             || image_due
             || wheel_due
             || blink_changed

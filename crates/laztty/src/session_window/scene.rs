@@ -1,7 +1,9 @@
 use super::AttachedWindow;
 use crate::{
     host::compose::{PaintCursor, Viewport, color_frame_selection, compose_viewport},
-    session_frame::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, validate_progress},
+    session_frame::{
+        CELL_CACHE_BYTES, DecodedCells, MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, validate_progress,
+    },
     session_wire::{ScrollAck, Snapshot},
     status_line::TabLabel,
 };
@@ -25,12 +27,13 @@ pub(super) struct Scene {
 pub(super) struct Pane {
     pub placement: PanePlacement,
     pub frame: Frame,
+    decoded_cells: Option<DecodedCells>,
     pub history_rows: u32,
     pub screen_revision: Option<u64>,
 }
 
 impl Scene {
-    pub fn decode(snapshot: Snapshot) -> Result<Self> {
+    pub fn decode(snapshot: Snapshot, previous: Option<&mut Self>) -> Result<Self> {
         let Snapshot {
             revision,
             layout_revision,
@@ -94,9 +97,15 @@ impl Scene {
             })
             .collect::<Result<Vec<_>>>()?;
         let mut ids = HashSet::with_capacity(panes.len());
-        let panes = panes
+        // A layout change may still need the old frames for the split animation.
+        let mut previous =
+            previous.filter(|scene| scene.layout_revision == layout_revision && scene.tab == tab);
+        let mut reused = Vec::new();
+        let mut remaining_cache = CELL_CACHE_BYTES;
+        let mut panes = panes
             .into_iter()
-            .map(|pane| {
+            .enumerate()
+            .map(|(index, pane)| {
                 let [x, y, w, h] = pane.rect;
                 ensure!(ids.insert(pane.id), "duplicate pane in the session layout");
                 ensure!(
@@ -104,12 +113,23 @@ impl Scene {
                         && y.checked_add(h).is_some_and(|end| end <= grid.1),
                     "pane extends beyond the session grid"
                 );
+                let cached = previous
+                    .as_ref()
+                    .and_then(|scene| scene.panes.get(index))
+                    .filter(|prior| prior.placement.id == pane.id)
+                    .and_then(|prior| Some((&prior.frame, prior.decoded_cells.as_ref()?)));
+                let (frame, decoded_cells, reused_cells) =
+                    pane.frame.decode(cached, &mut remaining_cache)?;
+                if reused_cells {
+                    reused.push(index);
+                }
                 Ok(Pane {
                     placement: PanePlacement {
                         id: pane.id,
                         rect: PaneRect { x, y, w, h },
                     },
-                    frame: pane.frame.into_frame()?,
+                    frame,
+                    decoded_cells,
                     history_rows: pane.history_rows,
                     screen_revision: pane.screen_revision,
                 })
@@ -119,6 +139,18 @@ impl Scene {
             ids.contains(&active),
             "the session's active pane is absent from its visible grid"
         );
+        // Move buffers only after the entire snapshot has passed validation.
+        if let Some(previous) = previous.take() {
+            for index in reused {
+                let prior = &mut previous.panes[index].frame;
+                let frame = &mut panes[index].frame;
+                frame.cells = std::mem::take(&mut prior.cells);
+                if let Some((row, old_row)) = frame.preceding.as_mut().zip(prior.preceding.as_mut())
+                {
+                    row.cells = std::mem::take(&mut old_row.cells);
+                }
+            }
+        }
         Ok(Self {
             revision,
             layout_revision,
@@ -208,6 +240,7 @@ impl AttachedWindow {
     pub(super) fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
             self.cancel_wheel();
+            self.chrome.reset();
             self.blink.stop();
             self.renderer.reset_cursor_animation();
             self.split_transition = None;
@@ -244,21 +277,44 @@ impl AttachedWindow {
                         .is_none_or(|id| id == placement.id)
                     && let Some(preedit) = &self.keys.preedit
                 {
-                    let color = self
-                        .options
-                        .palette
-                        .compose_cursor
-                        .unwrap_or(frame.cursor_bg);
-                    frame.show_preedit_clause(
-                        &preedit.text,
-                        preedit.caret,
-                        preedit.target.clone(),
-                        color,
-                    );
+                    preedit.paint(&mut frame, self.options.palette.compose_cursor);
                 }
                 (placement, frame)
             })
             .collect();
+        // Paint the chrome layers and record the current title bar overlay.
+        let foreground = self
+            .options
+            .palette
+            .foreground
+            .or_else(|| {
+                scene
+                    .panes
+                    .iter()
+                    .find(|pane| pane.placement.id == scene.active)
+                    .or_else(|| scene.panes.first())
+                    .map(|pane| pane.frame.default_fg)
+            })
+            .unwrap_or(laztty_core::Rgb {
+                r: 230,
+                g: 232,
+                b: 235,
+            });
+        let chrome_frame = crate::chrome::ChromeFrame {
+            tabs: &scene.labels,
+            options: self.options.status_line,
+            foreground,
+            dpi: self.size.2,
+            maximized: self.window.is_maximized(),
+            title_bar: !self.window.is_decorated() && self.window.fullscreen().is_none(),
+            animate: self.animations_enabled,
+        };
+        self.chrome.paint(
+            &mut self.renderer,
+            (self.size.0, self.size.1),
+            chrome_frame,
+            std::time::Instant::now(),
+        );
         let mut scroll_offsets = HashMap::new();
         let composite = compose_viewport(
             Viewport {
@@ -278,15 +334,6 @@ impl AttachedWindow {
                 }
             },
         );
-        if let Some(status) = self.renderer.status_cells() {
-            self.status.update_snapshot(
-                status,
-                scene.active_frame(),
-                "NORMAL",
-                scene.grid.0,
-                &scene.labels,
-            );
-        }
         let leader = self.focused
             && self.options.palette.compose_cursor.is_some()
             && self.shortcut.leader_is_active(std::time::Instant::now());
@@ -303,6 +350,7 @@ impl AttachedWindow {
                 composing: self.keys.preedit.is_some() || leader,
                 blink_rate: self.options.blink_rate,
                 compose_color: self.options.palette.compose_cursor,
+                cursor_color: self.cursor_color,
             },
         )?;
         super::SplitTransition::after_paint(
@@ -326,3 +374,6 @@ impl AttachedWindow {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -183,7 +183,7 @@ impl<'a> TextGlyph<'a> {
 
 impl Terminal {
     pub(crate) fn text_history(&self) -> Option<TextHistory> {
-        let scrollbar = self.scrollbar();
+        let scrollbar = self.native.scrollbar();
         let scrollback = scrollbar.total.checked_sub(scrollbar.len)?;
         let overscan = Overscan {
             above: scrollbar.offset.try_into().ok()?,
@@ -192,11 +192,12 @@ impl Terminal {
         // This render state is also used for the viewport. Reusing it keeps
         // Ghostty's consumed dirty rows in one place. Restoring zero overscan
         // forces the next viewport update to rebuild its visible rows.
-        let (cols, rows) = self.grid_size();
+        let (cols, rows) = self.native.grid_size();
         let padding = self.native.plain_padding_word();
-        self.with_render_snapshot(Some(overscan), |snapshot| {
-            capture_text_history(self, snapshot, cols, rows, scrollback as u32, padding)
-        })
+        self.native
+            .with_render_snapshot(Some(overscan), |snapshot| {
+                capture_text_history(self, snapshot, cols, rows, scrollback as u32, padding)
+            })
     }
 }
 
@@ -245,7 +246,8 @@ fn capture_text_history(
         if text_sizing_used && raw.has_sized_text() {
             let y = history.lines.len() as u32;
             for col in 0..nondefault_cols {
-                let Some(reference) = terminal.grid_ref(GridSpace::Screen, col as u16, y) else {
+                let Some(reference) = terminal.native.grid_ref(GridSpace::Screen, col as u16, y)
+                else {
                     continue;
                 };
                 let Some(sized) = reference.sized_text() else {

@@ -28,6 +28,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) const NAMED_PANE_ENV: [&str; 4] = [
+    "LAZTTY_EXE",
+    "LAZTTY_SESSION",
+    "LAZTTY_SESSION_ID",
+    "LAZTTY_PANE_ID",
+];
+
 const GUEST_REQUEST_DENIED: &str = "this request requires the session server's Windows logon";
 
 enum Slot {
@@ -187,11 +194,13 @@ impl Server {
                 *attachment = Some(self.attach(self.get(&name)?)?);
                 Ok(Reply::Ok)
             }
-            Request::WatchUserVars { names } => {
+            Request::WatchShellEvents(filter) => {
                 let attachment = attachment
                     .as_ref()
                     .context("attach to a session before watching user variables")?;
-                attachment.session.watch_user_vars(attachment.id, names)?;
+                attachment
+                    .session
+                    .watch_shell_events(attachment.id, filter)?;
                 Ok(Reply::Ok)
             }
             Request::WatchView { hwnd } => {
@@ -335,7 +344,7 @@ fn guest_can_request(request: &Request) -> bool {
     match request {
         Request::List
         | Request::Attach { .. }
-        | Request::WatchUserVars { .. }
+        | Request::WatchShellEvents(_)
         | Request::StartWindow
         | Request::WindowFocus { .. }
         // Clipboard text from the window is input the window could also paste.

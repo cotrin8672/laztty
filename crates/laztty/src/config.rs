@@ -11,10 +11,10 @@ use std::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
 mod lua;
-pub(crate) use lua::UserVarHandlers;
+pub(crate) use lua::ShellHandlers;
 
-pub(crate) const USER_VAR_CALLBACKS_PER_WAKE: usize = 16;
-pub(crate) const USER_VAR_CALLBACK_BUDGET: Duration = Duration::from_millis(4);
+pub(crate) const SHELL_CALLBACKS_PER_WAKE: usize = 16;
+pub(crate) const SHELL_CALLBACK_BUDGET: Duration = Duration::from_millis(4);
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -47,7 +47,7 @@ pub struct Config {
     pub cursor_blink_rate: Option<u32>,
     pub kitty_graphics: laztty_core::KittyGraphicsOptions,
     #[serde(skip)]
-    pub(crate) user_var_handlers: UserVarHandlers,
+    pub(crate) shell_handlers: ShellHandlers,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -265,6 +265,7 @@ pub enum Action {
     ResetFontSize,
     ToggleFullScreen,
     ToggleBackdrop,
+    SetCursorColor { color: Option<String> },
 }
 
 fn deserialize_tab_index<'de, D: serde::Deserializer<'de>>(
@@ -438,6 +439,24 @@ pub(crate) enum Shortcut {
     Action(Action),
 }
 
+fn compile_bindings(bindings: Vec<Binding>, allow_leader: bool) -> Result<HashMap<Chord, Action>> {
+    let mut map = HashMap::new();
+    for binding in bindings {
+        for chord in key_chords(&binding.key, &binding.mods)? {
+            ensure!(
+                allow_leader || chord.1 & LEADER == 0,
+                "key table bindings cannot require LEADER"
+            );
+            if matches!(binding.action, Action::DisableDefaultAssignment) {
+                map.remove(&chord);
+            } else {
+                map.insert(chord, binding.action.clone());
+            }
+        }
+    }
+    Ok(map)
+}
+
 #[derive(Clone, Default)]
 pub struct KeyMap {
     bindings: HashMap<Chord, Action>,
@@ -455,35 +474,11 @@ impl KeyMap {
         leader: Option<Leader>,
         key_tables: HashMap<String, Vec<Binding>>,
     ) -> Result<Self> {
-        let mut map = HashMap::new();
-        for binding in bindings {
-            let chords = key_chords(&binding.key, &binding.mods)?;
-            for chord in chords {
-                if matches!(binding.action, Action::DisableDefaultAssignment) {
-                    map.remove(&chord);
-                } else {
-                    map.insert(chord, binding.action.clone());
-                }
-            }
-        }
+        let map = compile_bindings(bindings, true)?;
         let mut tables = HashMap::new();
         for (name, bindings) in key_tables {
             ensure!(!name.trim().is_empty(), "key table name cannot be empty");
-            let mut table = HashMap::new();
-            for binding in bindings {
-                for chord in key_chords(&binding.key, &binding.mods)? {
-                    ensure!(
-                        chord.1 & LEADER == 0,
-                        "key table bindings cannot require LEADER"
-                    );
-                    if matches!(binding.action, Action::DisableDefaultAssignment) {
-                        table.remove(&chord);
-                    } else {
-                        table.insert(chord, binding.action.clone());
-                    }
-                }
-            }
-            tables.insert(name, table);
+            tables.insert(name, compile_bindings(bindings, false)?);
         }
         for action in map
             .values()
@@ -829,6 +824,39 @@ mod tests {
             shift: true,
             super_key: true,
         }));
+    }
+
+    #[test]
+    fn named_key_tables_preserve_removals_and_reject_leader_chords() {
+        let binding = |mods: &str, action| Binding {
+            key: "F8".to_owned(),
+            mods: mods.to_owned(),
+            action,
+        };
+        let bindings = || {
+            vec![
+                binding("", Action::ReloadConfiguration),
+                binding("", Action::DisableDefaultAssignment),
+            ]
+        };
+        let tables = HashMap::from([("resize".to_owned(), bindings())]);
+        let map = KeyMap::new_with_tables(bindings(), None, tables).unwrap();
+        assert!(map.lookup(VK_F8, KeyModifiers::default()).is_none());
+        assert!(
+            map.table_lookup("resize", VK_F8, KeyModifiers::default())
+                .is_none()
+        );
+        let tables = HashMap::from([(
+            "resize".to_owned(),
+            vec![binding("LEADER", Action::DisableDefaultAssignment)],
+        )]);
+        let error = KeyMap::new_with_tables(Vec::new(), None, tables)
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "key table bindings cannot require LEADER"
+        );
     }
 
     #[test]

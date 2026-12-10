@@ -10,7 +10,7 @@ use super::{
 use crate::input_state::Blink;
 use anyhow::Result;
 use images::ComposedImages;
-use laztty_core::{Cell, CommandResultMark, Cursor, Frame, Rgb};
+use laztty_core::{Cell, Cursor, Frame, Rgb};
 use laztty_render::{
     CursorAnimation, GridPlacement, PaneBackground, PaneFocus, PositionedBackground, Renderer,
     ScrolledPane,
@@ -37,6 +37,7 @@ pub(crate) struct PaintCursor {
     pub composing: bool,
     pub blink_rate: u32,
     pub compose_color: Option<Rgb>,
+    pub cursor_color: Option<Rgb>,
     pub animate: bool,
     pub copy_mode: bool,
     pub pin_copy_cursor: bool,
@@ -142,9 +143,12 @@ impl ComposedFrame {
             frame.cursor = None;
             frame.extra_cursors.retain(|c| !c.blinking);
         }
-        if cursor.composing
-            && let Some(color) = cursor.compose_color
-        {
+        let color = if cursor.composing {
+            cursor.compose_color.or(cursor.cursor_color)
+        } else {
+            cursor.cursor_color
+        };
+        if let Some(color) = color {
             frame.cursor_bg = color;
             frame.cursor_border = color;
         }
@@ -170,15 +174,10 @@ impl ComposedFrame {
 }
 
 pub(crate) fn body_grid(renderer: &Renderer, (width, height): (u32, u32)) -> GridPlacement {
-    let footer = renderer
-        .reserved_height()
-        .saturating_sub(renderer.content_top());
     GridPlacement {
         viewport: (
             width.saturating_sub(renderer.card_inset()),
-            height
-                .saturating_sub(footer)
-                .saturating_sub(renderer.card_inset()),
+            height.saturating_sub(renderer.card_inset()),
         ),
         ..renderer.grid_placement()
     }
@@ -291,10 +290,6 @@ pub(crate) fn compose_viewport(
 }
 
 impl Host {
-    pub(super) fn status_line_visible(&self) -> bool {
-        self.options.show_status_line || self.session.tab_count() > 1
-    }
-
     pub(super) fn body_grid(&self, client: (u32, u32)) -> GridPlacement {
         body_grid(&self.renderer, client)
     }
@@ -381,7 +376,7 @@ impl Host {
             .config_error
             .as_ref()
             .or(self.webview_error.as_ref())
-            .or(self.user_var_error.as_ref())
+            .or(self.shell_event_error.as_ref())
         {
             let start = frame.cells.len().saturating_sub(usize::from(frame.cols));
             for (cell, c) in frame.cells[start..]
@@ -427,6 +422,7 @@ impl Host {
                 composing: self.keyboard.composing || leader,
                 blink_rate: self.options.blink_rate,
                 compose_color: self.options.palette.compose_cursor,
+                cursor_color: self.cursor_color,
             },
         )?;
         if presented {
@@ -486,10 +482,6 @@ fn scroll_pane(
             .drain(..)
             .map(|range| *range.start() + cols..=*range.end() + cols),
     );
-    let mut command_results = std::mem::take(&mut frame.command_results);
-    for mark in &mut command_results {
-        mark.row += 1;
-    }
     let mut extra_cursors = std::mem::take(&mut frame.extra_cursors);
     for extra in &mut extra_cursors {
         extra.row += 1;
@@ -503,7 +495,6 @@ fn scroll_pane(
         cells,
         rows,
         selection,
-        command_results,
         cursor: frame
             .cursor
             .take()
@@ -603,17 +594,11 @@ fn compose_frames(
     let grid = (grid.0.max(1), grid.1.max(1));
     let blank = blank_cell(output.default_fg, output.default_bg);
     let original_size = (output.cols, output.rows);
-    let original_cells = std::mem::replace(
+    let mut original_cells = std::mem::replace(
         &mut output.cells,
         vec![blank; usize::from(grid.0) * usize::from(grid.1)],
     );
     let original_selection = std::mem::take(&mut output.selection);
-    output.command_results = place_command_results(
-        std::mem::take(&mut output.command_results),
-        placement.rect,
-        grid,
-    )
-    .collect();
     place_sized_text(&mut output.sized_text, placement.rect, grid);
     output.cols = grid.0;
     output.rows = grid.1;
@@ -636,7 +621,7 @@ fn compose_frames(
     blit(
         &mut output,
         &mut occupied,
-        &original_cells,
+        &mut original_cells,
         original_size,
         &original_selection,
         placement.rect,
@@ -664,16 +649,11 @@ fn compose_frames(
         blit(
             &mut output,
             &mut occupied,
-            &frame.cells,
+            &mut frame.cells,
             (frame.cols, frame.rows),
             &frame.selection,
             placement.rect,
         );
-        output.command_results.extend(place_command_results(
-            frame.command_results,
-            placement.rect,
-            grid,
-        ));
         if let Some(cursor) = frame
             .cursor
             .and_then(|cursor| place_cursor(cursor, placement.rect, grid))
@@ -762,23 +742,10 @@ fn place_cursor(mut cursor: Cursor, rect: PaneRect, grid: (u16, u16)) -> Option<
     Some(cursor)
 }
 
-fn place_command_results(
-    marks: Vec<CommandResultMark>,
-    rect: PaneRect,
-    grid: (u16, u16),
-) -> impl Iterator<Item = CommandResultMark> {
-    marks.into_iter().filter_map(move |mut mark| {
-        let (col, row) = place_cell(mark.col, mark.row.try_into().ok()?, rect, grid)?;
-        mark.col = col;
-        mark.row = i32::from(row);
-        Some(mark)
-    })
-}
-
 fn blit(
     output: &mut Frame,
     occupied: &mut [bool],
-    cells: &[Cell],
+    cells: &mut [Cell],
     source: (u16, u16),
     selection: &[std::ops::RangeInclusive<usize>],
     rect: PaneRect,
@@ -799,7 +766,7 @@ fn blit(
         if count == 0 {
             continue;
         }
-        output.cells[target..target + count].clone_from_slice(&cells[start..start + count]);
+        output.cells[target..target + count].swap_with_slice(&mut cells[start..start + count]);
         let last = &mut output.cells[target + count - 1];
         if last.wide {
             // A snapshot racing a pane resize must not draw across the divider.

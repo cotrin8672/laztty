@@ -1,4 +1,4 @@
-# キーマップ
+# キーマップとイベント
 
 laztty のキー割り当ては既定で空です。次の例を設定すると Ctrl+Shift+T でタブを開き、F8 で右に分割し、F9 で設定を再読み込みできます。
 
@@ -16,7 +16,7 @@ config.keys = {
 return config
 ```
 
-同じ割り当てを Neovim 形式でも書けます。`<M-x>` は Alt+X、`<Super-y>` は Windows キー+Y です。Alt+F4 は未設定ならウィンドウを閉じ、割り当てればその操作を実行します。
+同じ割り当てを Neovim 形式の `keymap.set` でも書けます。`<M-x>` は Alt+X、`<Super-y>` は Windows キー+Y です。Alt+F4 は未設定ならウィンドウを閉じ、割り当てればその操作を実行します。
 
 ```lua
 local laztty = require 'laztty'
@@ -31,7 +31,20 @@ map.set('h', act.adjust_pane_size('left', 2), { table = 'resize' })
 return config
 ```
 
-`map.set(lhs, action)` は通常の割り当て、第三引数の `{ table = '名前' }` はキーテーブル内の割り当てです。`config.keys` と併用した場合は `map.set` の割り当てが優先します。修飾キーは Ctrl、Shift、Alt、Super、Hyper、Meta を区別します。英数字、F1〜F24、矢印や Enter などの名前付きキーが使えます。
+## 書き方・優先順位・修飾キーの制約
+
+- `map.set(lhs, action)` は通常の割り当て、第 3 引数の `{ table = '名前' }` は名前付きキーテーブル内の割り当てです。`map.set` は設定ファイルの読み込み中に登録した内容を、返されたテーブルの `config.keys` / `config.key_tables` の末尾へ追加するため、同じキーでは `config.keys` より `map.set` が優先します。
+- 先に登録した同じキーの割り当てを打ち消すには `act.disable_default_assignment()` / `act.DisableDefaultAssignment` を使えます（laztty 自体に既定のキー割り当てはないため、自分の設定内の先行割り当てを取り除く動作になります）。
+- 通常 GUI で WebView にフォーカスがあるときも大半のショートカットは laztty が処理しますが、`CopyTo`・`CopyOrInterrupt`・`PasteFrom` は WebView 側の標準クリップボード操作へ渡します。
+
+| 項目 | 指定できる値 |
+| --- | --- |
+| 有効な修飾キー（`mods`） | `CTRL`（`CONTROL`）、`SHIFT`、`ALT`（`M`）、`SUPER`（`WIN`・`WINDOWS`）、`LEADER`（`keys` のみ。`key_tables` 内と `leader` 自体には指定不可）、`NONE` |
+| 有効な修飾キー（`keymap.set`） | `<C-...>` / `<Ctrl-...>` / `<Control-...>`、`<A-...>` / `<M-...>` / `<Alt-...>`、`<S-...>` / `<Shift-...>`、`<Super-...>` / `<Win-...>` / `<Windows-...>`、先頭の `<leader>` |
+| 対応するキー名（大文字小文字不問） | 英数字 `A`〜`Z`・`0`〜`9`、`F1`〜`F24`、`Enter`、`Tab`、`Esc`（`Escape`）、`Space`、`Insert`、`Delete`、`Home`、`End`、`Backspace`、`PageUp`、`PageDown`、`Up`（`UpArrow`）、`Down`（`DownArrow`）、`Left`（`LeftArrow`）、`Right`（`RightArrow`）、`+`、`=`、`-`、`Add`、`Subtract`、`Numpad0`（`keymap.set` では `<CR>`・`<Return>`・`<BS>`・`<Del>`・`<Ins>` も可） |
+
+!!! warning "`HYPER` と `META` の制約"
+    `mods` の `HYPER`・`META` や `keymap.set` の `<Hyper-...>`・`<Meta-...>` は構文上エラーにならず受理されますが、現行の Windows GUI キー入力が判定する修飾キーは **Ctrl・Shift・Alt・Super（Win）** の 4 種のみです。`HYPER` または `META` を要求する割り当てや `leader` は現行の GUI 入力では発火しません。
 
 ## Leader で分割し、Alt でペインを移動する
 
@@ -54,7 +67,7 @@ return config
 
 ## ペインのユーザー変数でアクションを実行する { #user-var-actions }
 
-設定の読み込み中に `laztty.on_user_var_set(name, handler)` を登録すると、フォーカス中のウィンドウで選択しているペインが送った `OSC 1337;SetUserVar` でアクションを実行できます。コールバックには整数の `event.pane_id`、文字列の `event.name` と Base64 デコード後の `event.value` が渡ります。コールバックは、実行するアクションまたは `nil` を返します。
+設定の読み込み中に `laztty.on_user_var_set(name, handler)` を登録すると、**フォーカス中のウィンドウで選択しているペイン**が送った `OSC 1337;SetUserVar` でアクションを実行できます。コールバックには整数の `event.pane_id`、文字列の `event.name` と Base64 デコード後の UTF-8 文字列 `event.value` が渡ります。コールバックは実行するアクションまたは `nil` を返します。
 
 次の設定では、値が `split-right` のときに右へ分割し、それ以外は無視します。
 
@@ -78,9 +91,9 @@ return config
 [Console]::Write("$([char]27)]1337;SetUserVar=laztty_cmd=c3BsaXQtcmlnaHQ=$([char]7)")
 ```
 
-毎回同じ操作をする場合は、第 2 引数にアクションを直接渡せます。名前は UTF-8 で 1〜128 バイトとし、`;`、`=`、制御文字を含めずに指定します。同じ名前を登録し直すと最後の登録が有効になります。通常起動では設定の再読み込みで登録が新しくなり、名前付きセッションでは GUI を接続し直したときに設定を読み込みます。同じ値の連続通知も個別に扱います。名前付きセッションでは、通知が集中した場合の未処理件数に上限があります。型は [LuaLS の型定義](../types/laztty.lua) の `laztty.UserVarEvent` を参照してください。
+毎回同じ操作をする場合は、第 2 引数にアクションを直接渡せます。名前は UTF-8 で 1〜128 バイトとし、`;`、`=`、制御文字を含めずに指定します。同じ名前を登録し直すと最後の登録が有効になります。同じ値の連続通知も個別に処理されます。登録・キュー・タイムアウト・エラー表示の契約は [アクション・イベント一覧（イベント API）](actions.md#events) と [LuaLS の型定義](../types/laztty.lua) の `laztty.UserVarEvent` を参照してください。
 
-## SSH プロファイルを開く
+## SSH プロファイルを開く { #ssh-profiles }
 
 ```lua
 local laztty = require 'laztty'
@@ -92,46 +105,29 @@ map.set('<F8>', act.SplitPane { direction = 'Right' })
 return config
 ```
 
-`host` には `~/.ssh/config` の `Host` 名を指定します。半角英数字とピリオド、アンダースコア、ハイフンが使えます。先頭はハイフン以外にします。開いたタブにはホスト名が表示され、F8 を押すと同じ接続先への新しい SSH シェルが開きます。`SpawnSshInNewTab` は名前付きセッションでも使えます。
+`host` には `~/.ssh/config` の `Host` 名を指定します。半角英数字とピリオド、アンダースコア、ハイフンが使えます。先頭はハイフン以外にします。開いたタブにはホスト名が表示され、F8 を押すと同じ接続先への新しい SSH シェルが開きます。`SpawnSshInNewTab` は名前付きセッションでも使えます（`SpawnSshInNewWindow` は通常 GUI のみ）。
 
-## アクション
+## コマンドの終了通知 { #command-finished }
 
-各操作に snake_case の関数と PascalCase の別名があります。引数と補完候補は [LuaLS の型定義](../types/laztty.lua) に掲載しています。
+設定の読み込み中に `laztty.on_command_finished(handler)` を登録すると、**フォーカス中のウィンドウで選択しているペイン**の終了コードを Lua で受け取れます。シェルが OSC 133 の実行開始と終了コードを送ったときに呼び出され、`event.pane_id` と `event.exit_code` が整数で渡ります（履歴検索などの入力取り消しは対象外）。コールバックはアクションまたは `nil` を返します。複数回呼ぶと最後の登録が有効になり、関数のみ登録できます。
 
-- `act.show_launcher()`
-- `act.spawn_tab()`
-- `act.spawn_command_in_new_tab(command)`
-- `act.spawn_ssh_in_new_tab({ host = 'devbox' })`
-- `act.spawn_window()`
-- `act.spawn_command_in_new_window(command)`
-- `act.spawn_ssh_in_new_window({ host = 'devbox' })`
-- `act.search(source)`
-- `act.clear_scrollback(target)`
-- `act.activate_command_palette()`
-- `act.activate_copy_mode()`
-- `act.copy_to(target)`
-- `act.paste_from(target)`
-- `act.scroll_by_prompt(prompts)`
-- `act.scroll_by_page(pages)`
-- `act.scroll_by_line(lines)`
-- `act.send_string(text)`
-- `act.split_pane(options)`
-- `act.activate_pane_direction(direction)`
-- `act.adjust_pane_size(direction, cells)`
-- `act.activate_tab_relative(offset)`
-- `act.activate_tab(index)`
-- `act.close_current_tab(options)`
-- `act.activate_key_table(options)`
-- `act.pop_key_table()`
-- `act.release_webview_focus()`
-- `act.close_current_pane(options)`
-- `act.reload_configuration()`
-- `act.disable_default_assignment()`
-- `act.minimize_window()`
-- `act.toggle_maximize_window()`
-- `act.copy_or_interrupt()`
-- `act.increase_font_size()`
-- `act.decrease_font_size()`
-- `act.reset_font_size()`
-- `act.toggle_full_screen()`
-- `act.toggle_backdrop()`
+ウィンドウのカーソル色を終了コードに応じて変えるには、設定に次のハンドラを追加します。`set_cursor_color()` は通常のカーソル色に戻します。
+
+```lua
+local laztty = require 'laztty'
+
+laztty.on_command_finished(function(event)
+  local color = event.exit_code == 0 and '#9ad794' or '#f07878'
+  return laztty.action.set_cursor_color(color)
+end)
+```
+
+シェル側で OSC 133 を有効にする手順は [はじめての設定（シェル統合）](index.md#shell-integration) を参照してください。
+
+## 全アクションとイベントの仕様を引く
+
+全 **38 アクション**（`set_cursor_color` を含む）の引数・範囲・名前付きセッションでの対応可否（未対応 11 種と `CopyOrInterrupt` のモード差）およびイベント 2 API の契約は、専用ページに用途別でまとめています。
+
+- [アクション・イベント一覧（全 38 種 + イベント 2 API）](actions.md)
+- [設定項目リファレンス（`keys`・`key_tables`・`leader`）](reference.md#keymaps)
+- [エディター補完（LuaLS）](editor.md)

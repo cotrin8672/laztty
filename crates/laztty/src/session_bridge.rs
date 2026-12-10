@@ -70,13 +70,31 @@ impl Drop for Process {
     }
 }
 
-fn ssh_command(host: &str) -> Result<Command> {
-    ensure!(
-        !host.is_empty()
-            && !host.starts_with('-')
-            && !host.contains(|c: char| c.is_whitespace() || c.is_control()),
-        "expected an OpenSSH destination or host alias"
-    );
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SshDestination(String);
+
+impl SshDestination {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::str::FromStr for SshDestination {
+    type Err = String;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        if !value.is_empty()
+            && !value.starts_with('-')
+            && !value.contains(|c: char| c.is_whitespace() || c.is_control())
+        {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err("expected an OpenSSH destination or host alias".into())
+        }
+    }
+}
+
+fn ssh_command(host: &SshDestination) -> Command {
     let mut command = Command::new("ssh.exe");
     command
         .args([
@@ -105,20 +123,20 @@ fn ssh_command(host: &str) -> Result<Command> {
             "ServerAliveCountMax=2",
             "--",
         ])
-        .arg(host)
+        .arg(host.as_str())
         .arg("cmd.exe /d /c laztty.exe __session-bridge")
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    Ok(command)
+    command
 }
 
 pub(crate) fn with_connection<T: Send + 'static>(
-    host: &str,
+    host: &SshDestination,
     prepare: impl FnOnce(SessionClient) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let mut child = ssh_command(host)?
+    let mut child = ssh_command(host)
         .spawn()
         .context("start the OpenSSH client (ssh.exe)")?;
     let reader = child.stdout.take().unwrap();
@@ -256,7 +274,8 @@ mod tests {
 
     #[test]
     fn ssh_invokes_the_fixed_remote_command_without_interactive_features() {
-        let command = ssh_command("user@example").unwrap();
+        let destination: SshDestination = "user@example".parse().unwrap();
+        let command = ssh_command(&destination);
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(
             &args[args.len() - 3..],
@@ -275,7 +294,7 @@ mod tests {
             assert!(args.iter().any(|arg| *arg == expected));
         }
         for invalid in ["", "-oProxyCommand=x", "x y", "x\n"] {
-            assert!(ssh_command(invalid).is_err(), "{invalid:?}");
+            assert!(invalid.parse::<SshDestination>().is_err(), "{invalid:?}");
         }
     }
 }

@@ -150,7 +150,7 @@ fn selection_and_cursor_pins_follow_output_into_history() {
     }
     assert_eq!(terminal.selected_text().as_deref(), Some("2345"));
     terminal.write(b"\r\nnew output");
-    assert_eq!(terminal.history_rows(), 1);
+    assert_eq!(terminal.native.history_rows(), 1);
     terminal.copy_command(OtherEnd { horizontal: false });
     assert_eq!(position(&terminal), (2, 0));
     assert_eq!(terminal.scroll_offset(), 1);
@@ -188,12 +188,12 @@ fn keyboard_selection_keeps_wide_cells_and_restores_hidden_shell_cursor() {
         Some("a界bc\r\n01234\r\n")
     );
     assert!(terminal.copy_cursor(None, false).0.is_some());
-    let shell = terminal.cursor_position();
+    let shell = terminal.native.cursor_position();
     terminal.copy_command(Close);
     assert!(terminal.selected_text().is_none());
     assert!(terminal.copy_cursor(None, false).0.is_none());
     assert_eq!(terminal.scroll_offset(), 0);
-    assert_eq!(terminal.cursor_position(), shell);
+    assert_eq!(terminal.native.cursor_position(), shell);
 }
 
 #[test]
@@ -279,7 +279,7 @@ fn resize_and_history_clear_use_current_grid() {
     assert_eq!(position(&terminal), (8, 0));
     terminal.resize(Size::new(9, 3).unwrap()).unwrap();
     terminal.clear_scrollback();
-    assert_eq!(terminal.history_rows(), 0);
+    assert_eq!(terminal.native.history_rows(), 0);
     terminal.copy_command(HistoryTop);
     terminal.copy_command(EndOfContent);
     assert_eq!(position(&terminal), (3, 0));

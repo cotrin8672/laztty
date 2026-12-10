@@ -31,13 +31,35 @@ pub(crate) trait DropHost {
     /// The operation the pane accepts: 0 none, 1 copy, 2 move.
     fn drag_over(&mut self, point: Option<POINT>, offer: DropOffer, ops: u8) -> anyhow::Result<u8>;
     fn drag_end(&mut self) -> anyhow::Result<()>;
-    fn drop_at(
+    fn handle_drop(
         &mut self,
         point: POINT,
         offer: DropOffer,
         ops: u8,
         data: DropData,
     ) -> anyhow::Result<u8>;
+
+    fn drop_at(
+        &mut self,
+        point: POINT,
+        offer: DropOffer,
+        ops: u8,
+        data: DropData,
+    ) -> anyhow::Result<u8> {
+        let dropped = self.handle_drop(point, offer, ops, data);
+        let end = self.drag_end();
+        let operation = dropped?;
+        end?;
+        Ok(operation)
+    }
+
+    fn legacy_file_drop(&mut self, point: POINT, paths: Vec<PathBuf>) -> anyhow::Result<()> {
+        let data = DropData {
+            paths,
+            ..Default::default()
+        };
+        self.drop_at(point, DropOffer::FILES, 1, data).map(|_| ())
+    }
 }
 
 struct OleApartment;

@@ -48,12 +48,12 @@ impl Terminal {
         {
             return;
         }
-        let state = if self.alternate() {
+        let state = if self.native.alternate() {
             TicketState::Retired
         } else {
             // OSC does not print. A pending wrap still belongs to the last
             // cell until the next printable character advances the cursor.
-            let (col, row) = self.cursor_position();
+            let (col, row) = self.native.cursor_position();
             let reference = self.inline_reference_col(col, row.into());
             self.pin_at(GridSpace::Active, reference, row.into())
                 .map_or(TicketState::Retired, |pin| {
@@ -70,14 +70,15 @@ impl Terminal {
     }
 
     fn inline_reference_col(&self, col: u16, row: u32) -> u16 {
-        if col == 0 || self.row_wrap(self.history_rows() + row) {
+        if col == 0 || self.native.row_wrap(self.native.history_rows() + row) {
             return col;
         }
         let cell_at = |x| {
-            self.grid_ref(GridSpace::Active, x, row)
+            self.native
+                .grid_ref(GridSpace::Active, x, row)
                 .and_then(|cell| cell.packed_cell())
         };
-        if !(col..self.cols()).all(|x| cell_at(x).is_some_and(|cell| cell.is_empty())) {
+        if !(col..self.native.cols()).all(|x| cell_at(x).is_some_and(|cell| cell.is_empty())) {
             return col;
         }
         // Ghostty clamps pins in trailing blank cells to the new line width.
@@ -103,17 +104,17 @@ impl Terminal {
         if !anchor.pin.has_value() {
             return InlineAnchor::Retired;
         }
-        if self.alternate() {
+        if self.native.alternate() {
             return InlineAnchor::Hidden;
         }
         let Some(point) = anchor.pin.point(GridSpace::Screen) else {
             return InlineAnchor::Retired;
         };
-        let width = u32::from(self.cols());
+        let width = u32::from(self.native.cols());
         let col = u32::from(point.x) + u32::from(anchor.trailing_cells);
         InlineAnchor::Positioned {
-            row: (i64::from(point.y) + i64::from(col / width) - self.scrollbar().offset as i64)
-                as i32,
+            row: (i64::from(point.y) + i64::from(col / width)
+                - self.native.scrollbar().offset as i64) as i32,
             col: (col % width) as u16,
         }
     }
@@ -182,8 +183,15 @@ mod tests {
                 terminal.inline_anchor(ticket()),
                 InlineAnchor::Positioned { row: 1, col: 0 }
             );
-            assert_eq!(terminal.cursor_position(), (5, 3));
-            assert!(terminal.text_cell(0, 1, false).unwrap().text.is_empty());
+            assert_eq!(terminal.native.cursor_position(), (5, 3));
+            assert!(
+                terminal
+                    .native
+                    .text_cell(0, 1, false)
+                    .unwrap()
+                    .text
+                    .is_empty()
+            );
 
             terminal.write(MARKER);
             assert_eq!(
@@ -202,7 +210,7 @@ mod tests {
             terminal.inline_anchor(ticket()),
             InlineAnchor::Positioned { row: 0, col: 5 }
         );
-        assert_eq!(terminal.cursor_position(), (1, 1));
+        assert_eq!(terminal.native.cursor_position(), (1, 1));
     }
 
     #[test]
@@ -265,7 +273,14 @@ mod tests {
             terminal.inline_anchor(ticket()),
             InlineAnchor::Positioned { row: 0, col: 8 }
         );
-        assert!(terminal.text_cell(8, 0, false).unwrap().text.is_empty());
+        assert!(
+            terminal
+                .native
+                .text_cell(8, 0, false)
+                .unwrap()
+                .text
+                .is_empty()
+        );
 
         terminal.resize(Size::new(4, 5).unwrap()).unwrap();
         terminal.scroll(Scroll::Top);
@@ -288,7 +303,7 @@ mod tests {
             terminal.inline_anchor(ticket()),
             InlineAnchor::Positioned { row: 1, col: 0 }
         );
-        assert_eq!(terminal.cursor_position(), (4, 2));
+        assert_eq!(terminal.native.cursor_position(), (4, 2));
     }
 
     #[test]
@@ -302,7 +317,14 @@ mod tests {
         terminal.write(MARKER);
         terminal.write(b"\x1b[?1049l");
         assert_eq!(terminal.inline_anchor(ticket()), InlineAnchor::Retired);
-        assert!(terminal.text_cell(0, 0, false).unwrap().text.is_empty());
+        assert!(
+            terminal
+                .native
+                .text_cell(0, 0, false)
+                .unwrap()
+                .text
+                .is_empty()
+        );
     }
 
     #[test]

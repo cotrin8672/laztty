@@ -52,14 +52,20 @@ impl Style {
         })
     }
 
+    pub fn foreground_color(&self, colors: &RenderColors) -> Rgb {
+        resolve_color(self.0.fg_color, colors).unwrap_or_else(|| colors.foreground())
+    }
+
     pub fn underline_color(&self, colors: &RenderColors) -> Option<Rgb> {
-        match self.0.underline_color {
-            StyleColor::None => None,
-            StyleColor::Palette(index) => {
-                Some(Rgb::from_native(colors.0.palette[usize::from(index.0)]))
-            }
-            StyleColor::Rgb(color) => Some(Rgb::from_native(color)),
-        }
+        resolve_color(self.0.underline_color, colors)
+    }
+}
+
+fn resolve_color(color: StyleColor, colors: &RenderColors) -> Option<Rgb> {
+    match color {
+        StyleColor::None => None,
+        StyleColor::Palette(index) => Some(colors.palette(index.0)),
+        StyleColor::Rgb(color) => Some(Rgb::from_native(color)),
     }
 }
 

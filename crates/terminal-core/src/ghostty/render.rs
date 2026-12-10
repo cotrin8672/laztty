@@ -97,10 +97,12 @@ fn append_row(
 
 fn display_cell(cell: &RenderCell<'_>, colors: &RenderColors, text_buffer: &mut String) -> Cell {
     let width = cell.raw().map_or(CellWidth::Narrow, |raw| raw.width());
-    let style = cell.style().unwrap_or_default();
+    let (style, mut fg) = match cell.style() {
+        Some(style) => (style, style.foreground_color(colors)),
+        None => (Default::default(), cell.foreground(colors.foreground())),
+    };
     let inverse = style.inverse();
     let visible = !style.invisible();
-    let mut fg = cell.foreground(colors.foreground());
     let bg = cell.background();
     let bg_set = bg.is_some();
     let mut bg = bg.unwrap_or_else(|| colors.background());
@@ -146,13 +148,13 @@ impl Terminal {
     fn collect_sized_text(&self, rows: &[i32], scroll_offset: usize) -> Vec<SizedText> {
         let mut blocks: Vec<SizedText> = Vec::new();
         let mut index = std::collections::HashMap::new();
-        let viewport_start = i64::from(self.history_rows()) - scroll_offset as i64;
+        let viewport_start = i64::from(self.native.history_rows()) - scroll_offset as i64;
         for &y in rows {
             let Ok(screen_row) = u32::try_from(viewport_start + i64::from(y)) else {
                 continue;
             };
-            for x in 0..self.cols() {
-                let Some(reference) = self.grid_ref(GridSpace::Screen, x, screen_row) else {
+            for x in 0..self.native.cols() {
+                let Some(reference) = self.native.grid_ref(GridSpace::Screen, x, screen_row) else {
                     continue;
                 };
                 let Some(cell) = reference.sized_text() else {
@@ -216,16 +218,16 @@ impl Terminal {
             && screen.scroll_fraction > 0.0
             && self.scroll_offset() < self.max_scroll_offset();
         let overscan = request.then_some(Overscan { above: 1, below: 0 });
-        self.with_render_snapshot(overscan, |snapshot| {
+        self.native.with_render_snapshot(overscan, |snapshot| {
             let preceding = request && snapshot.overscan()?.above == 1;
-            let cols = self.cols();
-            let rows = self.rows();
+            let cols = self.native.cols();
+            let rows = self.native.rows();
             let colors = snapshot.colors()?;
             let native_cursor = snapshot.cursor()?;
             let default_bg = colors.background();
             let default_fg = colors.foreground();
             let cursor_bg = colors.cursor().unwrap_or(default_fg);
-            let modes = self.modes();
+            let modes = self.native.modes();
             let input_position = native_cursor.position;
             let cursor = input_position
                 .filter(|_| native_cursor.visible)
@@ -287,7 +289,6 @@ impl Terminal {
                 user_vars: screen.user_vars.clone(),
                 directory: screen.directory.display.clone(),
                 progress: screen.displayed_progress(),
-                command_results: self.visible_command_results(preceding),
                 scroll_offset,
                 scroll_fraction: if preceding {
                     screen.scroll_fraction

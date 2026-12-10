@@ -37,7 +37,7 @@ fn web_address(s: &str) -> bool {
 impl Screen {
     fn link(&self, col: u16, row: i32, include_preceding: bool) -> Option<Link> {
         let terminal = &self.ghostty;
-        let (cols, rows) = terminal.grid_size();
+        let (cols, rows) = terminal.native().grid_size();
         if col >= cols || row < 0 && !include_preceding {
             return None;
         }
@@ -46,7 +46,7 @@ impl Screen {
         let viewport = screen_row - i64::from(row);
         let preceding = i64::from(include_preceding && self.scroll_fraction > 0.0 && viewport > 0);
         let visible = (viewport - preceding) * width..(viewport + i64::from(rows)) * width;
-        let end = (i64::from(terminal.history_rows()) + i64::from(rows)) * width;
+        let end = (i64::from(terminal.native().history_rows()) + i64::from(rows)) * width;
         let index = screen_row * width + i64::from(col);
         find_link(
             index,
@@ -54,7 +54,7 @@ impl Screen {
             visible,
             end,
             |i| {
-                let cell = terminal.text_cell(
+                let cell = terminal.native().text_cell(
                     i.rem_euclid(width) as u16,
                     i.div_euclid(width) as u32,
                     true,
@@ -67,7 +67,7 @@ impl Screen {
                     hidden: cell.hidden,
                 })
             },
-            |row| terminal.row_wrap(row as u32),
+            |row| terminal.native().row_wrap(row as u32),
         )
     }
 

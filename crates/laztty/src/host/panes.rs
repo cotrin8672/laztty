@@ -70,11 +70,6 @@ impl Host {
         self.wheel_remainder = 0.;
         self.blink.stop();
         self.shortcuts.borrow_mut().leader_deadline = None;
-        self.status_line = crate::status_line::StatusLine::new(
-            self.session.active_program(),
-            &self.session.active_directory(),
-            self.options.status_line,
-        );
         let rect = self.session.active_rect();
         self.cells = (rect.w.max(2), rect.h.max(1));
         self.session.focus(self.focused)?;
@@ -105,8 +100,6 @@ impl Host {
     }
 
     pub(super) fn relayout_sessions(&mut self) -> Result<()> {
-        self.renderer
-            .show_status_line(self.options.show_status_line || self.session.tab_count() > 1);
         self.resize(true)
     }
 

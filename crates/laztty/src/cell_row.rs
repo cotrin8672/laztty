@@ -52,14 +52,6 @@ impl Row {
             paint(span, fg, bg, bold)
         });
     }
-
-    pub fn glyph(&mut self, glyph: &str, width: usize, fg: Rgb, bg: Rgb, bold: bool) {
-        if let Some(span) = self.cells.get_mut(self.pos..self.pos + width) {
-            set_glyph(span, glyph);
-            paint(span, fg, bg, bold);
-            self.pos += width;
-        }
-    }
 }
 
 fn paint(span: &mut [Cell], fg: Rgb, bg: Rgb, bold: bool) {

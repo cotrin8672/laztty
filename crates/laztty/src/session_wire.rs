@@ -2,7 +2,8 @@ use crate::{config::Direction, session_frame::WireFrame};
 use anyhow::{Result, ensure};
 use laztty_core::{
     ColorOutput, CursorShape, Key, KeyAction, KeyModifiers, KittyGraphicsOptions, Modifiers,
-    MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent, Rgb, TerminalProgress,
+    MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent, Rgb, ShellEvent, TerminalProgress,
+    TerminalSession,
 };
 use laztty_core::{DndEvent, DndInput};
 use laztty_session::SshHost;
@@ -20,7 +21,7 @@ pub use view::{read_view, write_legacy_view, write_view};
 pub const VERSION: u32 = 1;
 /// The server accepts `Command::KittyDnd` and sends `WindowReply::dnd`.
 pub const FEATURE_KITTY_DND: &str = "kitty-dnd";
-pub const USER_VAR_QUEUE_CAPACITY: usize = 256;
+pub const SHELL_EVENT_QUEUE_CAPACITY: usize = 256;
 pub const SESSION_CHANGED_MESSAGE: u32 = WM_APP + 8;
 const LIMIT: usize = 64 << 20;
 
@@ -53,6 +54,27 @@ pub struct LaunchStyle {
     pub cursor_border: Option<Rgb>,
 }
 
+impl LaunchStyle {
+    pub(crate) fn apply(&self, terminal: &TerminalSession) {
+        self.apply_palette(terminal);
+        self.apply_cursor(terminal);
+    }
+
+    pub(crate) fn apply_palette(&self, terminal: &TerminalSession) {
+        terminal.set_default_colors(self.foreground, self.background);
+        terminal.set_ansi_palette(self.ansi);
+    }
+
+    pub(crate) fn apply_cursor(&self, terminal: &TerminalSession) {
+        terminal.set_default_cursor(self.cursor, self.cursor_blinking);
+        terminal.set_cursor_colors(
+            self.cursor_foreground,
+            self.cursor_background,
+            self.cursor_border,
+        );
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     Hello {
@@ -76,9 +98,7 @@ pub enum Request {
     Attach {
         name: String,
     },
-    WatchUserVars {
-        names: BTreeSet<String>,
-    },
+    WatchShellEvents(ShellEventFilter),
     WatchView {
         hwnd: u64,
     },
@@ -314,14 +334,35 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scroll_ack: Option<ScrollAck>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub user_var_events: Vec<UserVarEvent>,
+    pub shell_events: Vec<PaneEvent>,
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct UserVarEvent {
+pub struct PaneEvent {
     pub pane_id: u64,
-    pub name: String,
-    pub value: String,
+    #[serde(flatten)]
+    pub event: ShellEvent,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct ShellEventFilter {
+    #[serde(default)]
+    pub user_vars: BTreeSet<String>,
+    #[serde(default)]
+    pub command_finished: bool,
+}
+
+impl ShellEventFilter {
+    pub fn is_empty(&self) -> bool {
+        self.user_vars.is_empty() && !self.command_finished
+    }
+
+    pub fn accepts(&self, event: &ShellEvent) -> bool {
+        match event {
+            ShellEvent::UserVarSet { name, .. } => self.user_vars.contains(name),
+            ShellEvent::CommandFinished { .. } => self.command_finished,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]

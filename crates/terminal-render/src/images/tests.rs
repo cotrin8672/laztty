@@ -337,6 +337,17 @@ fn kitty_texture_cache_reuses_generations_within_limits() -> Result<()> {
         let hidden = capture(renderer, &frame, FrameOverlays::default(), None)?;
         assert_eq!(hidden[0][..3], [12; 3]);
         assert!((127..=128).contains(&hidden[0][3]));
+        for (width, height, dpi) in [(cw + 1, ch, 96), (cw + 3, ch + 2, 120)] {
+            renderer.resize(width, height, dpi)?;
+            let resized = capture(renderer, &frame, FrameOverlays::default(), None)?;
+            assert_eq!(resized[0], hidden[0]);
+            let cache = renderer.images.as_ref().unwrap();
+            assert_eq!(cache.viewport, (width, height));
+            assert!(!cache.has_draws());
+            let pixels = &cache.textures[&key].tiles[0].pixels;
+            assert!(cache.scene.images.has_slot(pixels, 0));
+        }
+        renderer.resize(cw, ch, 96)?;
         let mut moved = large_picture();
         moved.origin = (1, 1);
         moved.clip = [1, 1, cw - 1, ch - 1];
@@ -371,6 +382,10 @@ fn kitty_texture_cache_reuses_generations_within_limits() -> Result<()> {
         assert_eq!(updated[0], [0, 255, 0, 255]);
         #[cfg(debug_assertions)]
         assert_eq!(renderer.images.as_ref().unwrap().scene.images.copies, 2);
+        assert_eq!(
+            capture(renderer, &frame, FrameOverlays::default(), None)?[0],
+            hidden[0]
+        );
         renderer.forget_pane_images(1);
         assert!(renderer.images.as_ref().unwrap().textures.is_empty());
         assert_eq!(

@@ -1,8 +1,22 @@
 use super::*;
-use crate::session_wire::{Input, UserVarEvent};
+use crate::session_wire::{Input, PaneEvent};
+use laztty_core::ShellEvent;
 use std::net::{Shutdown, TcpListener, TcpStream};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+fn start_window(client: SessionClient) -> (WindowConnection, mpsc::Receiver<()>) {
+    let (wake, ready) = mpsc::channel();
+    let window = client
+        .start(
+            move || {
+                let _ = wake.send(());
+            },
+            None,
+        )
+        .unwrap();
+    (window, ready)
+}
 
 fn connected_streams() -> (TcpStream, TcpStream) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -121,12 +135,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
             name: "test".into(),
         })
         .unwrap();
-    let (wake, next) = mpsc::channel();
-    let window = client
-        .start(move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+    let (window, next) = start_window(client);
     poll.recv_timeout(TIMEOUT).unwrap();
     window.focus(true).unwrap();
     window.focus(true).unwrap();
@@ -153,7 +162,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
 }
 
 #[test]
-fn coalesced_window_snapshots_keep_bounded_ordered_user_var_events() {
+fn coalesced_window_snapshots_keep_bounded_ordered_shell_events() {
     let (peer, mut server) = connected_streams();
     let shutdown = peer.try_clone().unwrap();
     let client = SessionClient {
@@ -169,16 +178,21 @@ fn coalesced_window_snapshots_keep_bounded_ordered_user_var_events() {
             }),
         })),
     };
-    let (wake, ready) = mpsc::channel();
-    let window = client
-        .start(move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+    let (window, ready) = start_window(client);
 
     let mut expected_after = None;
-    let split = USER_VAR_QUEUE_CAPACITY / 2;
-    for (revision, events) in [(1, 0..split), (2, split..USER_VAR_QUEUE_CAPACITY + 1)] {
+    let split = SHELL_EVENT_QUEUE_CAPACITY / 2;
+    let event = |index: usize| {
+        if index == split {
+            ShellEvent::CommandFinished { exit_code: -42 }
+        } else {
+            ShellEvent::UserVarSet {
+                name: "same-variable".into(),
+                value: index.to_string(),
+            }
+        }
+    };
+    for (revision, events) in [(1, 0..split), (2, split..SHELL_EVENT_QUEUE_CAPACITY + 1)] {
         assert!(matches!(
             wire::read(&mut server).unwrap(),
             Request::Poll { after } if after == expected_after
@@ -193,11 +207,10 @@ fn coalesced_window_snapshots_keep_bounded_ordered_user_var_events() {
             labels: Vec::new(),
             panes: Vec::new(),
             scroll_ack: None,
-            user_var_events: events
-                .map(|index| UserVarEvent {
+            shell_events: events
+                .map(|index| PaneEvent {
                     pane_id: 7,
-                    name: "same-variable".into(),
-                    value: index.to_string(),
+                    event: event(index),
                 })
                 .collect(),
         };
@@ -220,9 +233,10 @@ fn coalesced_window_snapshots_keep_bounded_ordered_user_var_events() {
         panic!("expected the latest window snapshot");
     };
     assert_eq!(latest.revision, 2);
-    assert_eq!(latest.user_var_events.len(), USER_VAR_QUEUE_CAPACITY);
-    for (index, event) in latest.user_var_events.iter().enumerate() {
-        assert_eq!(event.value, index.to_string());
+    assert_eq!(latest.shell_events.len(), SHELL_EVENT_QUEUE_CAPACITY);
+    for (index, notification) in latest.shell_events.iter().enumerate() {
+        assert_eq!(notification.pane_id, 7);
+        assert_eq!(notification.event, event(index));
     }
 }
 
@@ -254,13 +268,7 @@ fn attached_window(
     wire::write(server, &Reply::Ok).unwrap();
     client.prepare_window().unwrap();
     assert!(matches!(wire::read(server).unwrap(), Request::StartWindow));
-    let (wake, ready) = mpsc::channel();
-    let window = client
-        .start(move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
-    (window, ready)
+    start_window(client)
 }
 
 #[test]
@@ -366,12 +374,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
             }),
         })),
     };
-    let (wake, ready) = mpsc::channel();
-    let window = client
-        .start(move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+    let (window, ready) = start_window(client);
     let snapshot = |revision| Snapshot {
         revision,
         layout_revision: 1,
@@ -382,7 +385,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
         labels: Vec::new(),
         panes: Vec::new(),
         scroll_ack: None,
-        user_var_events: Vec::new(),
+        shell_events: Vec::new(),
     };
     let reply = |view| WindowReply {
         dnd: Vec::new(),
@@ -476,12 +479,7 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
             }),
         })),
     };
-    let (wake, ready) = mpsc::channel();
-    let window = client
-        .start(move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+    let (window, ready) = start_window(client);
 
     assert!(matches!(
         wire::read(&mut server).unwrap(),

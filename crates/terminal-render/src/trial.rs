@@ -353,7 +353,6 @@ pub(super) fn fixture() -> Frame {
         title: String::new(),
         user_vars: Default::default(),
         progress: None,
-        command_results: Vec::new(),
         directory: None,
         scroll_offset: 0,
         scroll_fraction: 0.,
@@ -408,18 +407,6 @@ fn rune_body_and_status_pixels() -> Result<()> {
         frame.cells[2].text = "日".into();
         frame.cells[2].wide = true;
         frame.cells[3].wide_spacer = true;
-        frame.command_results = vec![
-            laztty_core::CommandResultMark {
-                col: 0,
-                row: 1,
-                exit_code: 0,
-            },
-            laztty_core::CommandResultMark {
-                col: 0,
-                row: 2,
-                exit_code: 7,
-            },
-        ];
         blank.bg = Rgb {
             r: 40,
             g: 80,
@@ -456,16 +443,6 @@ fn rune_body_and_status_pixels() -> Result<()> {
                 "partial status column"
             );
             assert_eq!(at(width - 1, height - h - 1)[3], 0, "transparent gap");
-            assert_eq!(
-                at(0, body_y + h + h / 2),
-                [148, 215, 154, 255],
-                "success marker"
-            );
-            assert_eq!(
-                at(0, body_y + 2 * h + h / 2),
-                [120, 120, 240, 255],
-                "failure marker"
-            );
             for (left, right) in [(0, w), (2 * w, 4 * w)] {
                 assert!(
                     (body_y..body_y + h).any(|y| (left..right).any(|x| at(x, y)[3] > 0)),

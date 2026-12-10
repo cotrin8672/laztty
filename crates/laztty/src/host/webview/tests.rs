@@ -10,7 +10,7 @@ fn pane_placement(
 ) -> Option<Placement> {
     let grid = body.at_cell((pane.x, pane.y), cell_size);
     let clip = grid.clip_grid((pane.w, pane.h), cell_size)?;
-    placement((column, row), size, cell_size, grid, clip, displacement)
+    placement((column, row), size, cell_size, grid, clip, displacement, 0)
 }
 
 fn body(viewport: (u32, u32)) -> GridPlacement {
@@ -124,7 +124,7 @@ fn moving_split_reveals_only_visible_dom_pixels_without_resizing_the_view() {
         size: CellSize { cols: 8, rows: 3 },
     };
     let view = cells
-        .placement(after[1].rect, Some(&motion.sample(0.5)), body, cell)
+        .placement(after[1].rect, Some(&motion.sample(0.5)), body, cell, 0)
         .unwrap();
     assert_eq!((view.bounds.left, view.bounds.top), (115, 7));
     assert_eq!(
@@ -272,4 +272,85 @@ fn scrolled_anchor_keeps_its_negative_origin_and_only_routes_visible_pixels() {
     assert_eq!((point.x, point.y, inside), (0, 40, true));
     assert!(placed(-4).is_none());
     assert_eq!(placed(1), Some(initial));
+}
+
+#[test]
+fn top_overlay_clips_webview_display_and_hits_without_changing_bounds() {
+    let pane = PaneRect {
+        x: 0,
+        y: 0,
+        w: 20,
+        h: 10,
+    };
+    let size = CellSize { cols: 8, rows: 3 };
+    let cell = (10, 20);
+    let body = GridPlacement {
+        origin: (14, 15),
+        viewport: (300, 240),
+    };
+    let cells = WebViewCells {
+        owner: 1,
+        target: WebViewTarget::Configured,
+        origin: (0, 0),
+        displacement: 0,
+        size,
+    };
+    let base = cells.placement(pane, None, body, cell, 0).unwrap();
+    assert_eq!(
+        base.bounds,
+        RECT {
+            left: 14,
+            top: 15,
+            right: 94,
+            bottom: 75,
+        }
+    );
+    assert_eq!(
+        base.clip,
+        RECT {
+            left: 0,
+            top: 0,
+            right: 80,
+            bottom: 60,
+        }
+    );
+    let (local, inside) = pointer_in_viewport(base, POINT { x: 20, y: 15 });
+    assert_eq!((local.x, local.y, inside), (6, 0, true));
+
+    for (overlay, expected_clip_top) in [(20, 5), (26, 11)] {
+        let masked = cells.placement(pane, None, body, cell, overlay).unwrap();
+        assert_eq!(
+            masked.bounds, base.bounds,
+            "overlay={overlay} must not resize or move the browser viewport"
+        );
+        assert_eq!(
+            masked.clip,
+            RECT {
+                left: 0,
+                top: expected_clip_top,
+                right: 80,
+                bottom: 60,
+            }
+        );
+        assert!(
+            !pointer_in_viewport(
+                masked,
+                POINT {
+                    x: 20,
+                    y: overlay as i32 - 1
+                }
+            )
+            .1
+        );
+        let (local, inside) = pointer_in_viewport(
+            masked,
+            POINT {
+                x: 20,
+                y: overlay as i32,
+            },
+        );
+        assert_eq!((local.x, local.y, inside), (6, expected_clip_top, true));
+    }
+
+    assert!(cells.placement(pane, None, body, cell, 75).is_none());
 }

@@ -17,6 +17,7 @@ serde_json = "1"
 cap-std = "4"
 clap = { version = "4.6", features = ["derive"] }
 crossbeam-channel = "0.5"
+data-encoding = "2.11.1"
 getrandom = "0.4"
 orzma_vt = { path = "../../vendor/orzma-vt-host-0.6.1" }
 orzma_webview_host = { git = "https://github.com/not-elm/orzma", rev = "32c3f49e00e9c4cf96bfa41ba1f74a882b3c3a65", features = ["test-support"] }
@@ -24,7 +25,7 @@ tokio = { version = "1", features = ["rt", "net", "io-util", "macros", "sync", "
 uds-compat = "0.1"
 uds_windows = "1.2"
 url = "2"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization",
     "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading",
 ] }

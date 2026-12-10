@@ -70,11 +70,11 @@ Enter を押すと日本語入力欄のある HTML が表示されます。入�
 
 ## 端末の操作と設定
 
-- **タブとペイン**は Lua のキー割り当てから操作できます。分割・閉じる操作では、端末の文字やペイン内 WebView がレイアウトの変化に追従します。Windows 11 の Desktop Acrylic ではウィンドウの外周やペイン間の隙間に背後が透けます。[キー割り当て](guide/docs/config/keys.md)
+- **タブとペイン**は左サイドバーのクリックや Lua のキー割り当てから操作できます。分割・閉じる操作では、端末の文字やペイン内 WebView がレイアウトの変化に追従します。Windows 11 の Desktop Acrylic ではウィンドウの外周やペイン間の隙間に背後が透けます。[キー割り当て](guide/docs/config/keys.md)
 - **履歴**は通常画面で縦ホイール 1 目盛りにつき 3 行ずつ滑らかにスクロールします。出力に結びついた WebView と Kitty Graphics Protocol の画像も、文字と一緒に動きます。[スクロールの検証](docs/validation.md#ホイールの時間補間) · [画像表示](docs/kitty-graphics.md)
 - **テキスト選択**では、ドラッグで範囲、ダブルクリックで単語、トリプルクリックで論理行を選べます。Alt+左ドラッグで矩形選択し、ボタンを離すと選択範囲をコピーします。HTTP・HTTPS のリンクと OSC 8 で付けたリンクはクリックで開きます。
-- **シェル統合**では、OSC 133 を送るシェルで Ctrl+Alt+左クリックするとコマンドの出力をコピーできます。終了コードを受け取ると、コマンドの行頭に成功・失敗の印が付きます。[シェル統合の設定](guide/docs/config/index.md#シェル統合)
-- **ウィンドウ**はステータスバーまたは本文の Ctrl+Shift+左ドラッグで移動し、縁をドラッグしてサイズを変更できます。エクスプローラーのファイルやフォルダーをペインへドロップすると、起動したシェルに合わせた形式でパスを挿入します。
+- **シェル統合**では、OSC 133 を送るシェルで Ctrl+Alt+左クリックするとコマンドの出力をコピーできます。Lua の `on_command_finished` で終了コードを受け取れます。[シェル統合の設定](guide/docs/config/index.md#シェル統合) · [終了通知](guide/docs/config/keys.md#コマンドの終了通知)
+- **ウィンドウ**は上端にポインターを合わせるとタイトルバーとウィンドウボタンが現れます。タイトルバーのドラッグまたは本文の Ctrl+Shift+左ドラッグで移動し、縁をドラッグしてサイズを変更できます。エクスプローラーのファイルやフォルダーをペインへドロップすると、起動したシェルに合わせた形式でパスを挿入します。
 
 起動シェル、配色、フォント、キーマップは `%USERPROFILE%\.config\laztty\laztty.lua` で設定します。通常起動のウィンドウはファイルを保存すると再読み込みします。[Lua 設定ガイド](guide/docs/config/index.md)
 
@@ -113,7 +113,7 @@ laztty session list
 laztty session attach work
 ```
 
-`session list` は生きている名前を JSON 配列で表示します。別の GUI から同じ名前に attach することもできます。同じペインを開いていても、各 GUI は独立して履歴をスクロールできます。ペインが OSC 52 で送ったテキストは、そのペインを選択してフォーカスしている GUI のクリップボードに届きます。1 MiB を超える書き込みは分割して転送し、全体が揃ってから反映します。OSC 52 の読み取り要求は同じ GUI が `clipboard_read` の設定（既定は確認ダイアログ）に従って答えます。
+`session new` で子プロセスを指定するときは `-- PROGRAM ARG...` を使います。`session list` は生きている名前を JSON 配列で表示します。別の GUI から同じ名前に attach することもできます。同じペインを開いていても、各 GUI は独立して履歴をスクロールできます。ペインが OSC 52 で送ったテキストは、そのペインを選択してフォーカスしている GUI のクリップボードに届きます。1 MiB を超える書き込みは分割して転送し、全体が揃ってから反映します。OSC 52 の読み取り要求は同じ GUI が `clipboard_read` の設定（既定は確認ダイアログ）に従って答えます。
 
 キーマップや GUI の接続なしでも、別のシェルからペインを調べ、分割やタブ作成ができます。
 
@@ -140,9 +140,11 @@ laztty session new work --ssh-share
 手元の Windows PC から、OpenSSH で接続できるホスト名または SSH 設定のエイリアスを指定します。
 
 ```powershell
-laztty session list --ssh desktop-home
-laztty session attach work --ssh desktop-home --take-size
+laztty session list --via-ssh desktop-home
+laztty session attach work --via-ssh desktop-home --take-size
 ```
+
+`attach` と `list` では従来の `--ssh` も `--via-ssh` の別名として使えます。
 
 手元の OpenSSH クライアントには確認済みのホスト鍵と非対話で使える認証を設定してください。接続先では Windows OpenSSH Server のコマンド実行環境から、セッションを作った版と同じ `laztty.exe` を PATH で起動できる必要があります。接続先のデスクトップと SSH では同じ Windows ユーザーと同じ整合性レベルを使います。手元の laztty は同じプロトコル版に対応していれば接続できます。[Windows OpenSSH の設定](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration)
 

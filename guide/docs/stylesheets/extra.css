@@ -1,0 +1,52 @@
+/* 狭い画面幅での横溢れを防ぎ、図と状態ラベルを見やすく保つ最小限の調整 */
+.md-typeset .mermaid {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 1em 0;
+}
+
+.md-typeset .grid.cards > ul > li,
+.md-typeset .grid.cards > ol > li {
+  overflow-wrap: anywhere;
+}
+
+.md-typeset .laztty-badge {
+  display: inline-block;
+  padding: 0.08em 0.48em;
+  border-radius: 999px;
+  font-size: 0.78em;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.md-typeset .laztty-badge--ok {
+  background: rgba(46, 160, 67, 0.14);
+  color: #1f7a34;
+}
+
+.md-typeset .laztty-badge--diff {
+  background: rgba(210, 153, 34, 0.18);
+  color: #8a5a00;
+}
+
+.md-typeset .laztty-badge--no {
+  background: rgba(207, 34, 46, 0.14);
+  color: #b42318;
+}
+
+[data-md-color-scheme="slate"] .md-typeset .laztty-badge--ok {
+  background: rgba(63, 185, 80, 0.2);
+  color: #7ee787;
+}
+
+[data-md-color-scheme="slate"] .md-typeset .laztty-badge--diff {
+  background: rgba(210, 153, 34, 0.24);
+  color: #f2cc60;
+}
+
+[data-md-color-scheme="slate"] .md-typeset .laztty-badge--no {
+  background: rgba(248, 81, 73, 0.22);
+  color: #ffa198;
+}

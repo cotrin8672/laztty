@@ -6,17 +6,19 @@ use super::{
     dnd::DndOutbox,
     input,
     launch::{Geometry, SpawnContext},
-    view::{Location, UpdateWindow, View, fallback_index, tab_order},
+    view::{EncodedPaneCells, Location, UpdateWindow, View, fallback_index, tab_order},
 };
 use crate::session_wire::PaneDnd;
 use crate::{
     config::Direction,
     host::dropped_files::shell_paste_text,
-    session_frame::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, WireFrame},
+    session_frame::{
+        CELL_CACHE_BYTES, EncodedCells, MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, WireFrame,
+    },
     session_wire::{
         ClipboardReadPrompt, ClipboardWrite, Command, Control, ControlReply, Input, Launch,
-        PaneFrame, Reply, ScrollAck, Snapshot, TabSummary, USER_VAR_QUEUE_CAPACITY, UserVarEvent,
-        WheelScroll,
+        PaneEvent, PaneFrame, Reply, SHELL_EVENT_QUEUE_CAPACITY, ScrollAck, ShellEventFilter,
+        Snapshot, TabSummary, WheelScroll,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -24,12 +26,7 @@ use laztty_core::{DndEvent, DndInput, Frame, FrameHistory, KittyDropStatus, Term
 use laztty_session::{
     EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PanePlacement, SshHost, TabId,
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
-    sync::Mutex,
-    time::Instant,
-};
+use std::{collections::BTreeMap, path::PathBuf, sync::Mutex, time::Instant};
 
 pub(super) struct Session {
     key: SessionKey,
@@ -128,7 +125,7 @@ impl Session {
         live.clipboard.detach(id);
         if let Some(view) = live.views.remove(&id) {
             view.input.release(&live.mux, &live.views);
-            if !view.user_var_names.is_empty() {
+            if !view.shell_event_filter.is_empty() {
                 live.update_watches();
             }
             live.mux.for_each(|terminal| {
@@ -183,9 +180,10 @@ impl Session {
         self.dnd.take(id)
     }
 
-    pub fn watch_user_vars(&self, id: u64, names: BTreeSet<String>) -> Result<()> {
+    pub fn watch_shell_events(&self, id: u64, filter: ShellEventFilter) -> Result<()> {
         ensure!(
-            names
+            filter
+                .user_vars
                 .iter()
                 .all(|name| laztty_core::UserVars::valid_name(name)),
             "invalid user variable name"
@@ -193,9 +191,9 @@ impl Session {
         let mut guard = self.live.lock().unwrap();
         let live = guard.as_mut().context("session has ended")?;
         let view = live.views.get_mut(&id).context("attachment has ended")?;
-        view.user_var_events
-            .retain(|event| names.contains(&event.name));
-        view.user_var_names = names;
+        view.shell_events
+            .retain(|event| filter.accepts(&event.event));
+        view.shell_event_filter = filter;
         live.update_watches();
         Ok(())
     }
@@ -219,7 +217,7 @@ impl Session {
         let Some(live) = guard.as_mut() else {
             return true;
         };
-        live.collect_user_vars();
+        live.collect_shell_events();
         live.mux.for_each(TerminalSession::acknowledge_redraw);
         let previous_tabs = tab_order(&live.mux);
         let outcome = live.mux.reap_exited();
@@ -285,27 +283,29 @@ impl Session {
 
 impl Live {
     fn update_watches(&self) {
-        self.launch.watch_user_vars(
-            self.views
-                .values()
-                .flat_map(|view| view.user_var_names.iter().cloned())
-                .collect(),
-        );
+        let mut filter = ShellEventFilter::default();
+        for view in self.views.values() {
+            filter
+                .user_vars
+                .extend(view.shell_event_filter.user_vars.iter().cloned());
+            filter.command_finished |= view.shell_event_filter.command_finished;
+        }
+        self.launch.watch_shell_events(filter);
     }
 
-    fn collect_user_vars(&mut self) {
+    fn collect_shell_events(&mut self) {
         for event in self
             .launch
-            .user_vars
+            .shell_events
             .try_iter()
-            .take(USER_VAR_QUEUE_CAPACITY)
+            .take(SHELL_EVENT_QUEUE_CAPACITY)
         {
             if let Some(id) = self.focused_view(event.pane_id) {
                 let view = self.views.get_mut(&id).unwrap();
-                if view.user_var_names.contains(&event.name)
-                    && view.user_var_events.len() < USER_VAR_QUEUE_CAPACITY
+                if view.shell_event_filter.accepts(&event.event)
+                    && view.shell_events.len() < SHELL_EVENT_QUEUE_CAPACITY
                 {
-                    view.user_var_events.push(event);
+                    view.shell_events.push(event);
                 }
             }
         }
@@ -699,6 +699,7 @@ impl Live {
             .filter_map(|(_, frame, _)| frame.next_image_frame)
             .min();
         Ok(Some(Capture {
+            encoded_cells: view.encoded_cells.clone(),
             revision: view.revision,
             layout_revision: self.layout_revision,
             grid: self.geometry.grid,
@@ -708,7 +709,7 @@ impl Live {
             labels,
             panes,
             scroll_ack: view.scroll_ack,
-            user_var_events: std::mem::take(&mut view.user_var_events),
+            shell_events: std::mem::take(&mut view.shell_events),
         }))
     }
 }
@@ -721,6 +722,7 @@ fn resolve_cwd(directory: PathBuf, requested: Option<&str>) -> PathBuf {
 }
 
 struct Capture {
+    encoded_cells: EncodedPaneCells,
     revision: u64,
     layout_revision: u64,
     grid: (u16, u16),
@@ -730,12 +732,15 @@ struct Capture {
     labels: Vec<TabSummary>,
     panes: Vec<(PanePlacement, Frame, FrameHistory)>,
     scroll_ack: Option<ScrollAck>,
-    user_var_events: Vec<UserVarEvent>,
+    shell_events: Vec<PaneEvent>,
 }
 
 impl Capture {
     fn encode(mut self) -> Result<Snapshot> {
-        let panes = encode_panes(&self.panes).or_else(|error| {
+        // This lock belongs to this attachment's encoding cache. The live
+        // session lock is already released and other attachments can encode.
+        let mut cache = self.encoded_cells.lock().unwrap();
+        let panes = encode_panes(&self.panes, &cache).or_else(|error| {
             // Keep the viewport available when its optional preceding rows
             // take a valid snapshot past the wire limits.
             let mut trimmed = false;
@@ -743,11 +748,25 @@ impl Capture {
                 trimmed |= frame.omit_preceding();
             }
             if trimmed {
-                encode_panes(&self.panes)
+                encode_panes(&self.panes, &cache)
             } else {
                 Err(error)
             }
         })?;
+        let mut previous = std::mem::take(&mut *cache);
+        let mut remaining = CELL_CACHE_BYTES;
+        *cache = panes
+            .iter()
+            .zip(self.panes)
+            .filter_map(|(pane, (_, frame, _))| {
+                let cells = pane.frame.cache_encoded_cells(
+                    frame,
+                    previous.remove(&pane.id),
+                    &mut remaining,
+                )?;
+                Some((pane.id, cells))
+            })
+            .collect();
         Ok(Snapshot {
             revision: self.revision,
             layout_revision: self.layout_revision,
@@ -758,12 +777,15 @@ impl Capture {
             labels: self.labels,
             panes,
             scroll_ack: self.scroll_ack,
-            user_var_events: self.user_var_events,
+            shell_events: self.shell_events,
         })
     }
 }
 
-fn encode_panes(panes: &[(PanePlacement, Frame, FrameHistory)]) -> Result<Vec<PaneFrame>> {
+fn encode_panes(
+    panes: &[(PanePlacement, Frame, FrameHistory)],
+    cache: &BTreeMap<PaneId, EncodedCells>,
+) -> Result<Vec<PaneFrame>> {
     let mut remaining_images = laztty_core::MAX_FRAME_IMAGE_BYTES;
     let panes: Vec<_> = panes
         .iter()
@@ -772,7 +794,7 @@ fn encode_panes(panes: &[(PanePlacement, Frame, FrameHistory)]) -> Result<Vec<Pa
             Ok(PaneFrame {
                 id: pane.id,
                 rect: [rect.x, rect.y, rect.w, rect.h],
-                frame: WireFrame::from_frame(frame, &mut remaining_images)?,
+                frame: WireFrame::encode(frame, &mut remaining_images, cache.get(&pane.id))?,
                 history_rows: history.rows,
                 screen_revision: history.screen_revision,
             })

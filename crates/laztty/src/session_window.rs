@@ -5,12 +5,13 @@ mod pointer;
 mod scene;
 mod wheel;
 
+use crate::host::dropped_files::DropHost;
 use crate::host::{
     motion::{SplitTransition, client_animations_enabled},
     split_motion::SplitFrame,
 };
 use crate::{
-    config::{USER_VAR_CALLBACK_BUDGET, USER_VAR_CALLBACKS_PER_WAKE},
+    config::{SHELL_CALLBACK_BUDGET, SHELL_CALLBACKS_PER_WAKE},
     dnd::DndHub,
     gui::{hwnd, window_dpi as dpi},
     host::{
@@ -22,10 +23,10 @@ use crate::{
     options::Options,
     session_client::{SessionClient, WindowConnection, WindowUpdate},
     session_wire::{
-        ClipboardReadPrompt, Command, Input, SESSION_CHANGED_MESSAGE, USER_VAR_QUEUE_CAPACITY,
-        UserVarEvent,
+        ClipboardReadPrompt, Command, Input, PaneEvent, SESSION_CHANGED_MESSAGE,
+        SHELL_EVENT_QUEUE_CAPACITY,
     },
-    status_line::{StatusLine, WindowTitle},
+    status_line::WindowTitle,
 };
 use anyhow::{Context, Result};
 use laztty_render::{GridPlacement, Renderer};
@@ -65,10 +66,11 @@ pub(crate) struct AttachedWindow {
     file_drag: FileDrag,
     dnd: Arc<DndHub>,
     kitty_dnd_enabled: bool,
-    status: StatusLine,
+    chrome: crate::chrome::WindowChrome,
     title: WindowTitle,
     notice: Option<(String, Instant)>,
-    user_var_events: VecDeque<UserVarEvent>,
+    shell_events: VecDeque<PaneEvent>,
+    cursor_color: Option<laztty_core::Rgb>,
     blink: Blink,
     focused: bool,
     size: (u32, u32, u32),
@@ -103,7 +105,7 @@ impl AttachedWindow {
             let _ = dnd_proxy.send_event(Wake::KittyDnd);
         });
         let kitty_dnd_enabled = client.supports_kitty_dnd();
-        let client = client.start_with_dnd(
+        let client = client.start(
             move || {
                 if !notify_pending.swap(true, Ordering::AcqRel) {
                     let _ = notify_proxy.send_event(Wake::Output);
@@ -117,11 +119,6 @@ impl AttachedWindow {
         }
         let (w, h) = window.inner_size().into();
         let dpi = dpi(&window);
-        let status = StatusLine::new(
-            options.command.first().map_or("", String::as_str),
-            &options.cwd,
-            options.status_line,
-        );
         let mut state = Self {
             animations_enabled: client_animations_enabled(),
             frame_interval: crate::gui::monitor_interval(&window),
@@ -140,10 +137,11 @@ impl AttachedWindow {
             file_drag: FileDrag::default(),
             dnd,
             kitty_dnd_enabled,
-            status,
+            chrome: Default::default(),
             title: WindowTitle::default(),
             notice: None,
-            user_var_events: VecDeque::new(),
+            shell_events: VecDeque::new(),
+            cursor_color: None,
             blink: Blink::default(),
             focused,
             size: (w, h, dpi),
@@ -198,12 +196,20 @@ impl AttachedWindow {
                 let ended = self.update_from_server()?;
                 if !ended {
                     self.decide_clipboard_reads()?;
-                    self.poll_user_vars();
+                    self.poll_shell_events();
                 }
                 ended
             }
             GuiEvent::FilesDropped(point, paths) => {
                 self.legacy_file_drop(point, paths)?;
+                false
+            }
+            GuiEvent::NonClientMove(point) => {
+                self.chrome_pointer(Some(point));
+                false
+            }
+            GuiEvent::NonClientLeave => {
+                self.chrome_pointer(None);
                 false
             }
             GuiEvent::Wake(Wake::KittyDnd) => {
@@ -276,13 +282,13 @@ impl AttachedWindow {
         {
             return Ok(false);
         }
-        let remaining = USER_VAR_QUEUE_CAPACITY - self.user_var_events.len();
-        self.user_var_events.extend(
-            std::mem::take(&mut snapshot.user_var_events)
+        let remaining = SHELL_EVENT_QUEUE_CAPACITY - self.shell_events.len();
+        self.shell_events.extend(
+            std::mem::take(&mut snapshot.shell_events)
                 .into_iter()
                 .take(remaining),
         );
-        let next = Scene::decode(snapshot)?;
+        let next = Scene::decode(snapshot, self.scene.as_mut())?;
         self.wheel_scene_changed(&next);
         self.update_split(&next);
         let former = self.active_pane();
@@ -293,9 +299,6 @@ impl AttachedWindow {
                 }
             }
         }
-        let footer = self.options.show_status_line || next.tabs > 1;
-        let footer_changed = self.renderer.status_cells().is_some() != footer;
-        self.renderer.show_status_line(footer);
         self.scene = Some(next);
         if former != self.active_pane() {
             self.pointer_focus_changed();
@@ -311,41 +314,37 @@ impl AttachedWindow {
                 self.input(Input::Focus(true));
             }
         }
-        if footer_changed {
-            self.displayed_layout = None;
-            self.resize()?;
-        }
         self.window.request_redraw();
         Ok(false)
     }
 
-    fn poll_user_vars(&mut self) {
+    fn poll_shell_events(&mut self) {
         if !self.focused {
-            self.user_var_events.clear();
+            self.shell_events.clear();
             return;
         }
-        let deadline = Instant::now() + USER_VAR_CALLBACK_BUDGET;
-        for _ in 0..USER_VAR_CALLBACKS_PER_WAKE {
-            let Some(event) = self.user_var_events.pop_front() else {
+        let deadline = Instant::now() + SHELL_CALLBACK_BUDGET;
+        for _ in 0..SHELL_CALLBACKS_PER_WAKE {
+            let Some(event) = self.shell_events.pop_front() else {
                 return;
             };
             if self.active_pane() == Some(event.pane_id) {
                 let result = self
                     .options
-                    .user_var_handlers
-                    .dispatch(event.pane_id, &event.name, &event.value)
+                    .shell_handlers
+                    .dispatch(&event)
                     .and_then(|action| {
                         action.map_or(Ok(()), |action| self.perform(action, Some(event.pane_id)))
                     });
                 if let Err(error) = result {
-                    self.show_notice(format!("User variable handler: {error:#}"));
+                    self.show_notice(format!("Shell event handler: {error:#}"));
                 }
             }
             if Instant::now() >= deadline {
                 break;
             }
         }
-        if !self.user_var_events.is_empty() && !self.queued.swap(true, Ordering::AcqRel) {
+        if !self.shell_events.is_empty() && !self.queued.swap(true, Ordering::AcqRel) {
             let _ = self.output_proxy.send_event(Wake::Output);
         }
     }
@@ -397,6 +396,7 @@ impl AttachedWindow {
         let (w, h) = self.window.inner_size().into();
         if w == 0 || h == 0 || self.window.is_minimized() == Some(true) {
             self.cancel_wheel();
+            self.chrome.reset();
             self.split_transition = None;
             self.presented_split = None;
             self.renderer.reset_cursor_animation();
@@ -519,10 +519,15 @@ impl AttachedWindow {
             .as_mut()
             .is_some_and(|motion| crate::input_state::take_due(&mut motion.deadline, now));
         let leader_expired = self.shortcut.expire_leader(now);
-        if self.blink.tick(now) || cursor_due || split_due || leader_expired {
+        let hwnd = hwnd(&self.window).ok();
+        let chrome_due = self
+            .chrome
+            .tick(now, || hwnd.and_then(crate::chrome::cursor_in_client));
+        if self.blink.tick(now) || cursor_due || split_due || leader_expired || chrome_due {
             self.window.request_redraw();
         }
         [
+            self.chrome.deadline(now, self.frame_interval),
             self.blink.next_deadline(),
             self.shortcut.leader_deadline,
             self.renderer.cursor_animation_deadline(),

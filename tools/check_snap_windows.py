@@ -38,12 +38,18 @@ def child(word):
 
 def painted_rows(hwnd, red):
     image = capture(hwnd).convert("RGB")
-    # Sample the body clear of rounded DWM corners and the footer clear of its label.
-    marker = [y for y in range(image.height) if image.getpixel((20, y)) == (red, 75, 123)]
+    # Sample the body clear of rounded DWM corners and any left sidebar.
+    target = (red, 75, 123)
+    marker_x = next(
+        (x for y in range(min(image.height, 80)) for x in range(image.width) if image.getpixel((x, y)) == target),
+        None,
+    )
+    if marker_x is None:
+        return None
+    marker = [y for y in range(image.height) if image.getpixel((marker_x, y)) == target]
     if not marker or marker[-1] - marker[0] < image.height // 2:
         return None
-    status = [y for y in range(image.height) if image.getpixel((1, y)) == (137, 180, 250)]
-    return (min(marker), max(marker), (min(status), max(status)) if status else None)
+    return (min(marker), max(marker))
 
 
 def geometry(hwnd):

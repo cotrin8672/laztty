@@ -1,4 +1,5 @@
 use crate::gui::{create_gui_window, hwnd, window_dpi};
+use crate::session_server::NAMED_PANE_ENV;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::ptr::{from_ref, null, null_mut};
@@ -17,12 +18,12 @@ pub(crate) mod keyboard;
 pub(crate) mod motion;
 mod panes;
 pub(crate) mod pointer;
+mod shell_events;
 mod socket_protocol;
 mod socket_webview;
 pub(crate) mod split_motion;
 mod taskbar;
 mod timers;
-mod user_vars;
 mod webview;
 mod wheel;
 use std::sync::{
@@ -35,19 +36,21 @@ use crate::clipboard::{ClipboardOwner, get as get_clipboard, set as set_clipboar
 use crate::input_state::{Blink, Clicks};
 use crate::options::{Background, Options};
 use crate::palette::CommandPalette;
+use crate::session_wire::PaneEvent;
 use crate::{
     config::{Action, LaunchTarget},
-    watch::ConfigWatcher,
+    watch::PathWatcher,
 };
 use anyhow::{Context, Result, ensure};
+use dropped_files::DropHost;
 use forms::{CliForm, PaneForms};
 use keyboard::ShortcutState;
 use laztty_core::{ClipboardBackend, Modifiers, TerminalEvent, TerminalHooks, TerminalSession};
 use laztty_render::Renderer;
 use laztty_session::{EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PaneProgram, SshHost};
-use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, PIPE_ENV, TOKEN_ENV};
+use laztty_surface::PANE_IPC_ENV;
+use shell_events::ShellNotifications;
 use socket_webview::SocketWebViews;
-use user_vars::{UserVarEvent, UserVarNotifications};
 use webview::{PaneWebView, WebViewTarget};
 use windows_sys::Win32::{
     Foundation::*,
@@ -73,13 +76,6 @@ const DRAG_INTERVAL: Duration = Duration::from_millis(50);
 const SEARCH_DELAY: Duration = Duration::from_millis(100);
 const CONFIRM_CLOSE: u32 = WM_APP + 7;
 const NON_RUDE_WINDOW: *const u16 = windows_sys::w!("NonRudeHWND");
-const PANE_IPC_ENV: [&str; 4] = [PIPE_ENV, TOKEN_ENV, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV];
-const NAMED_PANE_ENV: [&str; 4] = [
-    "LAZTTY_EXE",
-    "LAZTTY_SESSION",
-    "LAZTTY_SESSION_ID",
-    "LAZTTY_PANE_ID",
-];
 
 #[derive(Clone, Copy)]
 pub(crate) enum Wake {
@@ -101,7 +97,7 @@ struct TerminalNotifications {
     clipboard_write: Mutex<Option<String>>,
     clipboard_read: clipboard_read::PendingRead,
     clipboard_owner: Option<Arc<ClipboardOwner>>,
-    user_vars: UserVarNotifications,
+    shell_notifications: ShellNotifications,
     dnd: Arc<crate::dnd::DndHub>,
 }
 
@@ -118,8 +114,8 @@ impl TerminalNotifications {
                 *self.clipboard_write.lock().unwrap() = Some(text)
             }
             TerminalEvent::ClipboardRead(request) => self.clipboard_read.replace(pane_id, request),
-            TerminalEvent::UserVarSet { name, value } => {
-                if !self.user_vars.send(pane_id, name, value) {
+            TerminalEvent::Shell(event) => {
+                if !self.shell_notifications.send(pane_id, event) {
                     return;
                 }
             }
@@ -302,14 +298,34 @@ unsafe extern "system" fn window_proc(
                         }
                     }
                     if match &*model {
-                        Model::Direct(host) => host.status_caption_hit(point, size.into()),
-                        Model::Attached(host) => host.status_caption_hit(point, size.into()),
+                        Model::Direct(host) => host.caption_hit(point),
+                        Model::Attached(host) => host.caption_hit(point),
                     } {
                         return HTCAPTION as isize;
                     }
                 }
                 return hit;
             }
+            WM_NCMOUSEMOVE => {
+                // The top resize edge and the revealed caption report no client
+                // moves. They still hold the title bar open.
+                let mut point = POINT {
+                    x: lp as i16 as i32,
+                    y: (lp >> 16) as i16 as i32,
+                };
+                ScreenToClient(hwnd, &mut point);
+                // Ask for WM_NCMOUSELEAVE so leaving through the caption or a
+                // resize edge dismisses the title bar without polling.
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE | TME_NONCLIENT,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                TrackMouseEvent(&mut track);
+                dispatch.enqueue(WindowEvent::NonClientMove(point));
+            }
+            WM_NCMOUSELEAVE => dispatch.enqueue(WindowEvent::NonClientLeave),
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 dispatch.deliver(id, wp, lp);
                 if id == WM_SYSKEYDOWN && wp as u16 == VK_F4 {
@@ -420,7 +436,7 @@ impl Host {
         let dpi = window_dpi(&window);
         let (w, h) = window.inner_size().into();
         let (cols, rows) = grid_for_client(&renderer, w, h);
-        let (user_vars, user_var_events) = UserVarNotifications::new(&options.user_var_handlers);
+        let (shell_notifications, shell_events) = ShellNotifications::new(&options.shell_handlers);
         let dnd_proxy = proxy.clone();
         let notifications = Arc::new(TerminalNotifications {
             proxy: proxy.clone(),
@@ -428,7 +444,7 @@ impl Host {
             clipboard_write: Mutex::default(),
             clipboard_read: Default::default(),
             clipboard_owner: ClipboardOwner::start().map(Arc::new),
-            user_vars,
+            shell_notifications,
             dnd: crate::dnd::DndHub::new(move || {
                 let _ = dnd_proxy.send_event(Wake::KittyDnd);
             }),
@@ -461,7 +477,7 @@ impl Host {
             .config_path
             .as_deref()
             .map(|path| {
-                ConfigWatcher::new(path, move || {
+                PathWatcher::file(path, move || {
                     let _ = config.send_event(Wake::ConfigChanged);
                 })
             })
@@ -477,17 +493,14 @@ impl Host {
             monitor: None,
             refresh_rate: crate::gui::refresh_rate(window.current_monitor().as_ref()),
             shortcuts: Rc::new(RefCell::new(ShortcutState::new(options.keys.clone()))),
-            status_line: crate::status_line::StatusLine::new(
-                &options.command[0],
-                &options.cwd,
-                options.status_line,
-            ),
+            chrome: Default::default(),
             file_drag: dropped_files::FileDrag::default(),
             hwnd,
             notifications,
-            user_var_events,
-            user_var_error: None,
             clipboard_reads: Default::default(),
+            shell_events,
+            shell_event_error: None,
+            cursor_color: None,
             output_proxy: proxy.clone(),
             session,
             session_end: None,
@@ -572,13 +585,6 @@ pub(crate) fn set_acrylic(hwnd: HWND, enabled: bool) -> Result<()> {
     Ok(())
 }
 
-fn set_cursor(session: &TerminalSession, options: &Options) {
-    let (shape, blink) = options.cursor_style.terminal();
-    session.set_default_cursor(shape, blink);
-    let colors = &options.palette;
-    session.set_cursor_colors(colors.cursor_fg, colors.cursor_bg, colors.cursor_border);
-}
-
 fn inherited_named_pane_env() -> &'static [&'static str] {
     if std::env::var_os("LAZTTY_SESSION_ID").is_some()
         && std::env::var_os("LAZTTY_PANE_ID").is_some()
@@ -632,15 +638,15 @@ fn spawn_terminal(
         },
     )
     .context("launch terminal process")?;
-    session.set_default_colors(options.palette.foreground, options.palette.background);
-    session.set_ansi_palette(options.palette.ansi);
-    set_cursor(&session, options);
+    options.launch_style().apply(&session);
     Ok((session, forms))
 }
 pub(crate) fn grid_for_client(renderer: &Renderer, w: u32, h: u32) -> (u16, u16) {
     let (cw, ch) = renderer.cell_size();
     let margins = renderer.card_inset() * 2;
-    let w = w.saturating_sub(margins);
+    let w = w
+        .saturating_sub(renderer.sidebar_width_for(w))
+        .saturating_sub(margins);
     let h = h
         .saturating_sub(renderer.reserved_height())
         .saturating_sub(margins);
@@ -657,12 +663,13 @@ struct Host {
     monitor: Option<winit::monitor::MonitorHandle>,
     refresh_rate: u32,
     shortcuts: Rc<RefCell<ShortcutState>>,
-    status_line: crate::status_line::StatusLine,
+    chrome: crate::chrome::WindowChrome,
     file_drag: dropped_files::FileDrag,
     notifications: Arc<TerminalNotifications>,
-    user_var_events: Receiver<UserVarEvent>,
-    user_var_error: Option<String>,
+    shell_event_error: Option<String>,
     clipboard_reads: crate::clipboard::ReadGate<(PaneId, laztty_core::ClipboardReadRequest)>,
+    shell_events: Receiver<PaneEvent>,
+    cursor_color: Option<laztty_core::Rgb>,
     output_proxy: EventLoopProxy<Wake>,
     hwnd: HWND,
     session: Multiplexer,
@@ -720,7 +727,7 @@ struct Host {
     options: Options,
     config_error: Option<String>,
     exit: bool,
-    config_watcher: Option<ConfigWatcher>,
+    config_watcher: Option<PathWatcher>,
     // Renderer is declared first so its composition surface drops before the HWND.
     window: Arc<Window>,
 }
@@ -733,6 +740,9 @@ pub(crate) enum WindowEvent {
     TaskbarButtonCreated,
     Message(u32, WPARAM, LPARAM),
     FilesDropped(POINT, Vec<std::path::PathBuf>),
+    /// Pointer over the non-client area, in client coordinates.
+    NonClientMove(POINT),
+    NonClientLeave,
     Winit(WinitEvent),
     Wake(Wake),
 }
@@ -970,15 +980,27 @@ impl WindowDispatch {
 }
 
 impl Host {
-    fn status_caption_hit(&self, point: POINT, client: (u32, u32)) -> bool {
-        // The tab labels need client input. The rest of the footer can drag the window.
-        self.status_line_visible()
-            && self.window.fullscreen().is_none()
+    /// The revealed title bar around its buttons drags the window.
+    fn caption_hit(&self, point: POINT) -> bool {
+        self.window.fullscreen().is_none()
             && !self.dragging
             && self.app_button.is_none()
             && self.split_drag.is_none()
-            && pointer::footer_column(point, client, self.renderer.cell_size())
-                .is_some_and(|col| self.status_line.tab_at(col).is_none())
+            && !self.chrome.pressing()
+            && self.chrome.caption_contains(point)
+    }
+
+    fn title_bar_enabled(&self) -> bool {
+        !self.window.is_decorated() && self.window.fullscreen().is_none()
+    }
+
+    /// Follow the pointer for the title bar unless a terminal gesture owns it.
+    fn chrome_pointer(&mut self, point: Option<POINT>) {
+        let point = point
+            .filter(|_| !self.dragging && self.app_button.is_none() && self.split_drag.is_none());
+        if self.chrome.pointer_moved(point, Instant::now()) {
+            self.invalidate();
+        }
     }
 
     fn event(&mut self, event: WindowEvent) -> Result<()> {
@@ -988,6 +1010,8 @@ impl Host {
         match event {
             WindowEvent::CheckDeadlines | WindowEvent::TaskbarButtonCreated => (),
             WindowEvent::FilesDropped(point, paths) => self.legacy_file_drop(point, paths)?,
+            WindowEvent::NonClientMove(point) => self.chrome_pointer(Some(point)),
+            WindowEvent::NonClientLeave => self.chrome_pointer(None),
             WindowEvent::FlushKeyboard => self.flush_keyboard(true)?,
             WindowEvent::Wake(Wake::PointerCancelled) => {
                 // ReleaseCapture precedes winit's public button-up event. A new
@@ -1004,7 +1028,7 @@ impl Host {
             WindowEvent::Wake(Wake::Output) => {
                 self.notifications.queued.store(false, Ordering::Release);
                 self.poll_clipboard();
-                self.poll_user_vars();
+                self.poll_shell_events();
                 if self.exit {
                     return Ok(());
                 }
@@ -1139,10 +1163,6 @@ impl Host {
         self.window.request_redraw();
     }
 
-    fn dpi(&self) -> u32 {
-        (self.window.scale_factor() * 96.).round() as u32
-    }
-
     fn reload(&mut self, force: bool) {
         if let Some(watcher) = &mut self.config_watcher
             && let Err(error) = watcher.refresh()
@@ -1173,7 +1193,7 @@ impl Host {
     }
 
     fn apply_config(&mut self, force: bool) -> Result<()> {
-        let mut new = Options::parse(std::env::args().skip(1))?.context("missing configuration")?;
+        let mut new = self.options.reload()?;
         if self.options.config_text.is_some() && new.config_text.is_none() {
             anyhow::bail!("configuration file disappeared");
         }
@@ -1181,7 +1201,7 @@ impl Host {
         new.apply_backdrop(previous, |enable| set_acrylic(self.hwnd, enable))?;
         let old_acrylic = previous == Background::Acrylic;
         let acrylic = new.background == Background::Acrylic;
-        let dpi = self.dpi();
+        let dpi = window_dpi(&self.window);
         let (zoom_steps, font_size) =
             scaled_font_size(new.font_size, self.zoom_steps, new.font_zoom_factor);
         if let Err(error) =
@@ -1198,30 +1218,29 @@ impl Host {
         }
         self.renderer.set_pane_cards(acrylic);
         self.renderer
-            .show_status_line(new.show_status_line || self.session.tab_count() > 1);
+            .set_sidebar_columns(new.status_line.tab_max_width.get());
         self.resize(true)?;
         self.renderer
             .set_pane_focus_glow(new.palette.pane_focus_glow());
+        let style = new.launch_style();
         if new.palette.foreground != self.options.palette.foreground
             || new.palette.background != self.options.palette.background
             || new.palette.ansi != self.options.palette.ansi
         {
-            self.session.for_each(|session| {
-                session.set_default_colors(new.palette.foreground, new.palette.background);
-                session.set_ansi_palette(new.palette.ansi);
-            });
+            self.session
+                .for_each(|session| style.apply_palette(session));
         }
-        self.session.for_each(|session| set_cursor(session, &new));
+        self.session.for_each(|session| style.apply_cursor(session));
         self.zoom_steps = zoom_steps;
         self.backdrop_override = None;
         self.renderer.set_synthetic_bold(new.synthetic_bold);
-        self.status_line.set_options(new.status_line);
         let webview_changed = self.options.webview != new.webview;
         self.options = new;
         self.notifications
-            .user_vars
-            .update(&self.options.user_var_handlers);
-        self.user_var_error = None;
+            .shell_notifications
+            .update(&self.options.shell_handlers);
+        self.shell_event_error = None;
+        self.cursor_color = None;
         *self.shortcuts.borrow_mut() = ShortcutState::new(self.options.keys.clone());
         self.refresh_webview_shortcuts();
         if webview_changed {
@@ -1234,10 +1253,11 @@ impl Host {
 
     fn resize(&mut self, refit: bool) -> Result<()> {
         let (w, h) = self.window.inner_size().into();
-        let dpi = self.dpi();
+        let dpi = window_dpi(&self.window);
         self.update_socket_panes();
         if self.window.is_minimized() == Some(true) {
             self.blink.stop();
+            self.chrome.reset();
             self.split_transition = None;
             self.presented_split = None;
             self.renderer.reset_cursor_animation();
@@ -1279,6 +1299,7 @@ impl Host {
 
     fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
+            self.chrome.reset();
             self.split_transition = None;
             self.presented_split = None;
             self.renderer.reset_cursor_animation();
@@ -1334,23 +1355,22 @@ impl Host {
                 CursorIcon::Text
             });
         }
-        if let Some(cells) = self.renderer.status_cells() {
-            let mode = if self.search.is_some() {
-                "SEARCH"
-            } else if self.copy_mode {
-                "COPY"
-            } else if self
-                .command_palette
-                .as_ref()
-                .is_some_and(|p| !p.is_launcher())
-            {
-                "PALETTE"
-            } else {
-                "NORMAL"
-            };
-            self.status_line
-                .update(cells, &self.session, &frame, mode, self.grid_cells.0, &tabs);
-        }
+        // Before composing: WebViews clip against the current title bar overlay.
+        let chrome_frame = crate::chrome::ChromeFrame {
+            tabs: &tabs,
+            options: self.options.status_line,
+            foreground: self.options.palette.foreground.unwrap_or(frame.default_fg),
+            dpi: self.size.2,
+            maximized: self.window.is_maximized(),
+            title_bar: self.title_bar_enabled(),
+            animate: self.animations_enabled,
+        };
+        self.chrome.paint(
+            &mut self.renderer,
+            (self.size.0, self.size.1),
+            chrome_frame,
+            Instant::now(),
+        );
         let program_status = tabs
             .iter()
             .find(|tab| tab.active)
@@ -1377,12 +1397,7 @@ impl Host {
             crate::search::draw(search, &mut frame, fg, bg);
         }
         if let Some(preedit) = &self.keyboard.preedit {
-            let color = self
-                .options
-                .palette
-                .compose_cursor
-                .unwrap_or(frame.cursor_bg);
-            frame.show_preedit_clause(&preedit.text, preedit.caret, preedit.target.clone(), color);
+            preedit.paint(&mut frame, self.options.palette.compose_cursor);
         }
         self.present_panes(frame)
     }
@@ -1408,7 +1423,7 @@ impl Host {
     }
 
     fn zoom_by(&mut self, delta: Option<i32>) -> Result<()> {
-        let dpi = self.dpi();
+        let dpi = window_dpi(&self.window);
         let opacity = self.backdrop().1;
         if crate::gui::zoom_font(
             &mut self.renderer,
@@ -1514,8 +1529,14 @@ impl Host {
     }
 
     fn perform(&mut self, action: Action) -> Result<()> {
-        self.cancel_wheel_animation();
+        if !matches!(action, Action::SetCursorColor { .. }) {
+            self.cancel_wheel_animation();
+        }
         match action {
+            Action::SetCursorColor { color } => {
+                self.cursor_color = color.as_deref().map(crate::config::parse_rgb).transpose()?;
+                self.invalidate();
+            }
             Action::SpawnTab | Action::SpawnCommandInNewTab(_) | Action::SpawnSshInNewTab(_) => {
                 let entry = match &action {
                     Action::SpawnCommandInNewTab(entry) => Some(LaunchTarget::Command(entry)),
@@ -1736,13 +1757,6 @@ fn configured_font_zoom_keeps_the_base_size_and_limits() {
     assert_eq!(scaled_font_size(10., -1, 1.25), (-1, 8.));
     assert_eq!(scaled_font_size(10., i32::MAX, 1.01).1, 256.);
     assert_eq!(scaled_font_size(10., i32::MIN, 1.01).1, 1.);
-}
-
-fn status_line_contains(point: POINT, (width, height): (u32, u32), row_height: u32) -> bool {
-    let (Ok(x), Ok(y)) = (u32::try_from(point.x), u32::try_from(point.y)) else {
-        return false;
-    };
-    x < width && y < height && y >= height.saturating_sub(row_height)
 }
 
 fn is_window_drag_chord(mods: Modifiers, win: bool) -> bool {

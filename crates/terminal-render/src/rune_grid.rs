@@ -1,6 +1,6 @@
 //! Retained Rune cell rows, drawn into the host's existing composition passes.
 use crate::{GridPlacement, PaneFocus, rune_font::RuneFont};
-use laztty_core::{Cell, CommandResultMark, Cursor, ExtraCursor, Rgb, SizedText};
+use laztty_core::{Cell, Cursor, ExtraCursor, Rgb, SizedText};
 use rune::render::{Instance, KIND_GLYPH, Renderer};
 use rune::{Cx, El, Env, Runtime, grid};
 use std::{ops::Range, rc::Rc};
@@ -35,7 +35,6 @@ pub(crate) struct GridCursors<'a> {
     pub inactive: &'a [(Cursor, Rgb)],
     pub caret: Option<(u16, u16)>,
     pub selection: &'a [std::ops::RangeInclusive<usize>],
-    pub command_results: &'a [CommandResultMark],
     pub sized_text: &'a [SizedText],
     pub pane: Option<GridPane<'a>>,
 }
@@ -51,14 +50,22 @@ struct Scene {
     pinned: Vec<Rc<rows::Row>>,
     cols: u16,
     cell: (u32, u32),
+    row_stride: u32,
 }
+
+impl Scene {
+    pub(super) fn row_pitch(&self) -> u32 {
+        self.row_stride.max(self.cell.1)
+    }
+}
+
 fn view(s: &Scene, _: &mut Cx<Scene>) -> El {
-    let (cw, ch) = (s.cell.0 as f32, s.cell.1 as f32);
+    let (cw, pitch) = (s.cell.0 as f32, s.row_pitch() as f32);
     let layer = |rows: &[Rc<rows::Row>]| {
         let grid_rows = rows.iter().map(|row| Rc::clone(&row.grid)).collect();
-        grid(s.cols, cw, ch, grid_rows)
+        grid(s.cols, cw, pitch, grid_rows)
             .absolute(0., 0.)
-            .size(f32::from(s.cols) * cw, rows.len() as f32 * ch)
+            .size(f32::from(s.cols) * cw, rows.len() as f32 * pitch)
     };
     rune::el()
         .w_full()
@@ -138,6 +145,18 @@ impl RuneGrid {
         p: GridPlacement,
         cursors: GridCursors<'_>,
     ) -> Result<()> {
+        self.prepare_with_stride(font, cells, (cols, rows), p, cursors, 0)
+    }
+
+    pub(crate) fn prepare_with_stride(
+        &mut self,
+        font: &mut RuneFont,
+        cells: &[Cell],
+        (cols, rows): (u16, u16),
+        p: GridPlacement,
+        cursors: GridCursors<'_>,
+        row_stride: u32,
+    ) -> Result<()> {
         if cols == 0 || rows == 0 || cells.len() < usize::from(cols) * usize::from(rows) {
             return Err(E_INVALIDARG.into());
         }
@@ -154,15 +173,18 @@ impl RuneGrid {
         });
         self.runtime.state = scene;
         let scene = &mut self.runtime.state;
-        let geometry_change = (scene.cols, scene.cell) != (cols, size);
+        let geometry_change =
+            (scene.cols, scene.cell, scene.row_stride) != (cols, size, row_stride);
         scene.cols = cols;
         scene.cell = size;
+        scene.row_stride = row_stride;
+        let pitch = scene.row_pitch();
         // Lay out the entire pane, including the overscan row. Its on-screen
         // origin changes during scrolling and splitting without changing layout.
         self.runtime.set_viewport(
             (
                 f32::from(cols) * size.0 as f32,
-                f32::from(rows) * size.1 as f32,
+                f32::from(rows) * pitch as f32,
             ),
             1.,
         );

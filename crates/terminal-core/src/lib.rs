@@ -93,6 +93,8 @@ struct Screen {
     multiple_cursors: multiple_cursors::MultipleCursors,
     clipboard_write: Option<String>,
     clipboard_reads: clipboard::LegacyReads,
+    command_running: [bool; 2],
+    shell_events: Vec<ShellEvent>,
     program_status: program_status::ProgramStatuses,
     progress: Option<TerminalProgress>,
 }
@@ -115,6 +117,8 @@ impl Screen {
             multiple_cursors: Default::default(),
             clipboard_write: None,
             clipboard_reads: Default::default(),
+            command_running: [false; 2],
+            shell_events: Vec::new(),
             program_status: Default::default(),
             progress: None,
         })
@@ -150,7 +154,7 @@ impl Screen {
         event: ghostty::NativeEvent,
         directory_report: Option<directory::DirectoryReport>,
     ) {
-        use ghostty::NativeEvent;
+        use ghostty::{NativeEvent, SemanticPrompt};
         match event {
             NativeEvent::Title(title) => {
                 self.directory.title(&title);
@@ -158,7 +162,7 @@ impl Screen {
             }
             NativeEvent::Reset => {
                 self.title.clear();
-                self.ghostty.reset_command_results();
+                self.command_running = [false; 2];
                 self.multiple_cursors.reset();
             }
             NativeEvent::Directory(value) => {
@@ -169,7 +173,23 @@ impl Screen {
             NativeEvent::PtyWrite(bytes) => self.pty_replies.push(bytes),
             NativeEvent::ProgramStatus(report) => self.program_status.report(report),
             NativeEvent::Progress(report) => self.update_progress(report),
-            NativeEvent::SemanticPrompt(prompt) => self.ghostty.semantic_prompt(prompt),
+            NativeEvent::SemanticPrompt(prompt) => {
+                let running =
+                    &mut self.command_running[usize::from(self.ghostty.native().alternate())];
+                match prompt {
+                    SemanticPrompt::PrimaryPrompt => *running = false,
+                    SemanticPrompt::OutputStart => *running = true,
+                    SemanticPrompt::CommandEnd(exit_code) => {
+                        // Nushell can report the previous exit code when it cancels input.
+                        if std::mem::take(running)
+                            && let Some(exit_code) = exit_code
+                        {
+                            self.shell_events
+                                .push(ShellEvent::CommandFinished { exit_code });
+                        }
+                    }
+                }
+            }
             NativeEvent::Bell => {}
         }
     }
@@ -232,16 +252,21 @@ pub enum TerminalEvent {
     /// An OSC 52 query of the standard clipboard. Dropping the request
     /// releases it without a reply; a later query supersedes it.
     ClipboardRead(ClipboardReadRequest),
-    /// An accepted OSC 1337 SetUserVar, including assignments of the same value.
-    UserVarSet {
-        name: String,
-        value: String,
-    },
-    /// OSC 72 drag and drop for the GUI attachment `owner` (0 for a direct window).
+    /// OSC 72 drag and drop for the GUI attachment owner (0 for a direct window).
     KittyDnd {
         owner: u64,
         event: DndEvent,
     },
+    Shell(ShellEvent),
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ShellEvent {
+    /// An accepted OSC 1337 SetUserVar, including assignments of the same value.
+    UserVarSet { name: String, value: String },
+    /// A reported OSC 133 exit code after the shell started command output.
+    CommandFinished { exit_code: i32 },
 }
 
 pub struct TerminalHooks<F> {
@@ -424,7 +449,7 @@ impl TerminalSession {
                         .set_kitty_graphics_options(hooks.kitty_graphics)?;
                 }
                 screen.ghostty.set_cell_size(cell_size.0, cell_size.1);
-                if screen.ghostty.cell_size_changed() {
+                if screen.ghostty.native().cell_size_changed() {
                     screen.ghostty.resize(size)?;
                 }
                 if let Some(clipboard) = clipboard {
@@ -560,7 +585,7 @@ impl TerminalSession {
         });
     }
     pub fn modes(&self) -> Modes {
-        self.worker.query(|screen| screen.ghostty.modes())
+        self.worker.query(|screen| screen.ghostty.native().modes())
     }
 
     /// Modes from the completed display, for pointer feedback while painting.
@@ -616,7 +641,9 @@ impl TerminalSession {
 
     pub fn focus(&self, focused: bool) -> Result<()> {
         // Focus replies leave the user's scrollback position in place.
-        self.screen_input(false, move |screen| screen.ghostty.focus_bytes(focused))
+        self.screen_input(false, move |screen| {
+            screen.ghostty.native().focus_bytes(focused)
+        })
     }
     pub fn key(&self, key: Key, mods: Modifiers) -> Result<()> {
         self.encode_input(move |terminal| terminal.key_bytes(key, mods))
@@ -625,7 +652,7 @@ impl TerminalSession {
     /// Keyboard flags for this pane's currently active screen.
     pub fn kitty_keyboard_flags(&self) -> KittyKeyboardFlags {
         self.worker
-            .query(|screen| screen.ghostty.kitty_keyboard_flags())
+            .query(|screen| screen.ghostty.native().kitty_keyboard_flags())
     }
 
     /// Send a physical event using the negotiated keyboard protocol. Pair a
@@ -685,7 +712,7 @@ impl TerminalSession {
     pub fn commit_characters(&self, text: &str) -> Result<()> {
         let text = text.to_owned();
         self.encode_input(move |terminal| {
-            let flags = terminal.kitty_keyboard_flags();
+            let flags = terminal.native().kitty_keyboard_flags();
             if !flags.report_all_keys() || !flags.report_associated_text() {
                 return Ok(terminal.text_bytes(&text));
             }
@@ -762,9 +789,11 @@ impl TerminalSession {
         let master = self.master.lock().unwrap();
         let has_pty = master.is_some();
         let change = self.worker.query(move |screen| -> Result<_> {
-            let (cols, rows) = screen.ghostty.grid_size();
+            let (cols, rows) = screen.ghostty.native().grid_size();
             let grid_changed = (cols, rows) != (size.cols, size.rows);
-            if grid_changed && !has_pty || !grid_changed && !screen.ghostty.cell_size_changed() {
+            if grid_changed && !has_pty
+                || !grid_changed && !screen.ghostty.native().cell_size_changed()
+            {
                 // An exited ConPTY may still have output to drain at its previous size.
                 return Ok(None);
             }
@@ -1169,14 +1198,34 @@ mod tests {
             g: 30,
             b: 40,
         };
+        let foreground = Rgb {
+            r: 180,
+            g: 190,
+            b: 200,
+        };
         screen.configured_colors.background = Some(background);
+        screen.configured_colors.foreground = Some(foreground);
         screen.configured_colors.ansi[1] = Some(coral);
+        screen.configured_colors.ansi[9] = Some(foreground);
         screen.apply_ghostty_colors();
-        controls.advance(&mut screen, b"\x1b[31mA\x1b[38;2;1;2;3mB");
+        controls.advance(&mut screen, b"\x1b[1;31mA\x1b[38;2;1;2;3mB\x1b[0mC");
         let frame = screen.frame();
+        assert!(frame.cells[0].bold);
         assert_eq!(frame.cells[0].fg, coral);
         assert_eq!(frame.cells[0].bg, background);
         assert_eq!(frame.cells[1].fg, Rgb { r: 1, g: 2, b: 3 });
+        assert_eq!(frame.cells[2].fg, foreground);
+        controls.advance(&mut screen, b"\x1b]10;#a0b0c0\x07");
+        assert_eq!(
+            screen.frame().cells[2].fg,
+            Rgb {
+                r: 0xa0,
+                g: 0xb0,
+                b: 0xc0,
+            }
+        );
+        controls.advance(&mut screen, b"\x1b]110\x07");
+        assert_eq!(screen.frame().cells[2].fg, foreground);
         controls.advance(&mut screen, b"\x1b]4;1;#abcdef\x07");
         assert_eq!(
             screen.frame().cells[0].fg,
@@ -1261,7 +1310,7 @@ mod tests {
         for chunk in b"\x1b[?1004;9001h".chunks(2) {
             controls.advance(&mut mode, chunk);
         }
-        assert!(mode.ghostty.modes().focus_reporting);
+        assert!(mode.ghostty.native().modes().focus_reporting);
         controls.advance(&mut mode, b"\x1b[?9001$p");
         assert_eq!(mode.take_replies(), [b"\x1b[?9001;1$y"]);
         controls.advance(&mut mode, b"\x1b[?9001l\x1b[?9001$p");
