@@ -53,7 +53,9 @@ gh workflow run windows.yml --ref dev -f suite=runtime
 
 [Renovate](../.github/renovate.json) は Cargo と GitHub Actions の更新を週次で調べ、候補があれば `dev` 宛てに PR を作る。取り込みはレビュー後に手動で行う。GitHub App の対象にリポジトリが含まれ、設定が既定ブランチの `main` に入ると更新 PR が有効になる。
 
-Rune を更新するときは、上流のコミットを選び、`rune` 本体と `wgpu-hal`、`naga`、`winit`、`parley_engine` の固定コミットを一つの PR で揃える。互換性に必要な `wgpu`・`winit` のバージョンも同じ PR で調整する。`Cargo.lock` を更新し、Windows 向けの依存解決で4件とも Rune 由来のままか確認してから、`Desktop E2E` を含む Windows `check` を通す。Renovate の Cargo マネージャーは `[patch.crates-io]` を更新対象として抽出しないため、Rune に連動する依存と固定している Orzma は個別にレビューする。
+Rune の更新では、Renovate が `rune` 本体とルート `Cargo.toml` の4件のパッチ（`wgpu-hal`、`naga`、`winit`、`parley_engine`）を5件揃ったときだけ1つの PR にまとめ、Cargo が `Cargo.lock` を更新する。レビューでは5件すべてが同じ `rev` を指し、`Cargo.lock` 上で4件とも Rune 由来で解決されていることを確認し、`Desktop E2E` を含む既存の Windows `check` の通過を必須にする。
+
+Orzma（`orzma_webview_host`）は独立した更新 PR が作成される。レビューではローカルの `orzma_vt` アダプターとの互換性を確認する。
 
 Zig と同梱 ConPTY は、それぞれバージョンと公式配布物の SHA-256 を同じ PR で更新する。
 

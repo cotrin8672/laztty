@@ -9,7 +9,20 @@
   ],
   "enabledManagers": [
     "cargo",
+    "custom.regex",
     "github-actions"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^Cargo\\.toml$/"
+      ],
+      "matchStrings": [
+        "(?:^|\\r?\\n)(?<depName>wgpu-hal|naga|winit|parley_engine)[ \\t]*=[ \\t]*\\{[ \\t]*git[ \\t]*=[ \\t]*\"(?<packageName>https://github\\.com/anomalyco/rune)\"[ \\t]*,[ \\t]*rev[ \\t]*=[ \\t]*\"(?<currentDigest>[0-9a-f]{40})\""
+      ],
+      "datasourceTemplate": "git-refs"
+    }
   ],
   "ignorePaths": [
     "**/vendor/**"
@@ -41,27 +54,27 @@
       "groupName": "github-actions"
     },
     {
-      "description": "Keep Rune and its coupled [patch.crates-io], wgpu, and winit pins on dedicated manual upgrades",
+      "description": "Update Rune and all four workspace patches together",
+      "matchDatasources": [
+        "git-refs"
+      ],
+      "matchPackageNames": [
+        "https://github.com/anomalyco/rune"
+      ],
+      "groupName": "Rune and workspace patches",
+      "minimumGroupSize": 5
+    },
+    {
+      "description": "Disable independent Cargo version updates for Rune-coupled wgpu, winit, and workspace patch crates",
       "matchManagers": [
         "cargo"
       ],
       "matchDepNames": [
-        "rune",
         "wgpu-hal",
         "naga",
         "winit",
         "parley_engine",
         "wgpu"
-      ],
-      "enabled": false
-    },
-    {
-      "description": "Keep the pinned Orzma WebView host outside ordinary updates",
-      "matchManagers": [
-        "cargo"
-      ],
-      "matchDepNames": [
-        "orzma_webview_host"
       ],
       "enabled": false
     }
