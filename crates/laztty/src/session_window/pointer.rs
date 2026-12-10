@@ -2,16 +2,15 @@ use super::{AttachedWindow, scene::Pane};
 use crate::{
     chrome::{ChromeHit, press_window_button},
     gui::hwnd,
-    host::pointer::{
-        WheelMode, client_point, mouse_pixels, shifted_row, terminal_button, wheel_event,
-        wheel_key, wheel_mode, wheel_rows, wheel_ticks,
-    },
+    host::pointer::{client_point, mouse_pixels, shifted_row, terminal_button},
     host::{
         dividers::{self, SplitDrag},
         split_motion::PanePixels,
     },
     session_wire::{Command, Input},
-    wheel_curve::is_notched,
+    wheel_curve::{
+        WheelMode, WheelStep, classify_wheel_step, is_notched, wheel_mode, wheel_rows, wheel_ticks,
+    },
 };
 use anyhow::Result;
 use laztty_core::{KittyDropPosition, Modes, Modifiers, MouseButton, MouseEvent, MousePixels};
@@ -341,24 +340,20 @@ impl AttachedWindow {
             .map_or(0., |(_, _, fraction)| fraction);
         let steps = wheel_ticks(&mut remainder, rows);
         self.pointer.wheel = Some((hit.pane, mode, remainder));
-        if steps == 0 {
-            return Ok(());
-        }
-        match mode {
-            WheelMode::Zoom => self.zoom_by(Some(steps))?,
-            WheelMode::History => self.input_at(hit.pane, Input::Scroll(steps)),
-            WheelMode::Mouse => {
-                let event = wheel_event(steps);
-                for _ in 0..steps.unsigned_abs().min(32) {
+        match classify_wheel_step(mode, steps, Some(32)) {
+            Some(WheelStep::Zoom(steps)) => self.zoom_by(Some(steps))?,
+            Some(WheelStep::HistoryTicks(steps)) => self.input_at(hit.pane, Input::Scroll(steps)),
+            Some(WheelStep::Mouse { event, count }) => {
+                for _ in 0..count {
                     self.report_mouse(hit, event, mods);
                 }
             }
-            WheelMode::Alternate => {
-                let key = wheel_key(steps);
-                for _ in 0..(steps.unsigned_abs().min(32) * 3) {
+            Some(WheelStep::Alternate { key, count }) => {
+                for _ in 0..count {
                     self.input_at(hit.pane, Input::Key(key, Modifiers::default()));
                 }
             }
+            None => (),
         }
         Ok(())
     }
