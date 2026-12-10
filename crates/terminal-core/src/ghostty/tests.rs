@@ -712,3 +712,95 @@ fn synchronized_output_preserves_the_fractional_row_and_its_webview_hit_geometry
         (4, 0)
     );
 }
+
+#[test]
+fn fast_viewport_capture_matches_slow_cell_oracle_across_styles_clusters_and_pages() {
+    let cols = 48;
+    let rows = 28;
+    let mut screen = Screen::new(Size::new(cols, rows).unwrap()).unwrap();
+    // Emit enough styled lines to span multiple Ghostty pages and mix styles per row,
+    // plus erase-with-background (BCE), pure inverse (bg_set=false), dynamic OSC 4
+    // palette overwrite, OSC 8 hyperlink / OSC 133 blank cells, wide CJK, clusters,
+    // Kitty placeholders (U+10EEEE), and distinct palette/RGB colors.
+    let mut seq = String::new();
+    for line in 0..2400 {
+        let color = 16 + (line * 7) % 216;
+        seq.push_str(&format!(
+            "\x1b[1;3;38;5;{color}mK{line:04}\x1b[0m \
+             \x1b[7mIV\x1b[27m \
+             \x1b[2;7;38;2;200;100;50;48;2;10;20;30mFI\x1b[0m \
+             \x1b[4:3;58;2;255;0;128;9mUL\x1b[0m \
+             \x1b[8;4;9;31mHe\u{0301}\x1b[0m \
+             日本 e\u{0301} 👨‍👩‍👧 \u{10EEEE}\u{0305}\x1b[48;5;24m\x1b[K\r\n"
+        ));
+    }
+    // Dynamic OSC 4 palette rewrite, OSC 8 hyperlink & OSC 133 blank cells, wrapped wide char (`SpacerHead`), and >8 StyleIds.
+    seq.push_str("\x1b]4;1;rgb:11/22/33\x07\x1b[41m \x1b[0m");
+    seq.push_str("\x1b]133;A\x07  \x1b]8;;https://example.com\x07  \x1b]8;;\x07");
+    seq.push_str(&"x".repeat(usize::from(cols) - 6));
+    seq.push('日');
+    for idx in 0..14 {
+        seq.push_str(&format!("\x1b[38;5;{}mS{idx:x}\x1b[0m", 30 + idx));
+    }
+    seq.push_str(" \0!\u{10EEEE}\x1b[48;2;12;34;56m \x1b[K");
+    screen.write_output(seq.as_bytes());
+    let screen_row = screen.ghostty.native().history_rows();
+    screen
+        .ghostty
+        .selection_start(1, screen_row, false, crate::SelectionKind::Simple);
+    screen
+        .ghostty
+        .selection_extend(15, screen_row + u32::from(rows) - 1, true);
+
+    let _ = super::render::take_capture_counts();
+    let frame = screen.frame_with_overscan(false);
+    let (fast_rows, slow_rows) = super::render::take_capture_counts();
+    assert_eq!(fast_rows, usize::from(rows));
+    assert_eq!(slow_rows, 0);
+    assert!(!frame.selection.is_empty());
+    let (expected_cells, expected_sel) =
+        super::render::capture_slow_for_test(&screen.ghostty, &screen, false)
+            .expect("slow oracle capture");
+    assert_eq!(*frame.cells, expected_cells);
+    assert_eq!(frame.selection, expected_sel);
+
+    // Step across scrollback history to cross multiple Ghostty pages within the viewport.
+    screen.scroll_fraction = 0.5;
+    for delta in [-2i32, -800, -800] {
+        screen.ghostty.scroll(Scroll::Delta(delta));
+        let _ = super::render::take_capture_counts();
+        let scrolled = screen.frame_with_overscan(true);
+        let (fast_rows, slow_rows) = super::render::take_capture_counts();
+        assert_eq!(fast_rows, usize::from(rows) + 1);
+        assert_eq!(slow_rows, 0);
+        let (expected_scrolled, _) =
+            super::render::capture_slow_for_test(&screen.ghostty, &screen, true)
+                .expect("slow oracle scrolled capture");
+        let preceding = scrolled.preceding.expect("overscan preceding row");
+        assert_eq!(preceding.cells, expected_scrolled[..usize::from(cols)]);
+        assert_eq!(*scrolled.cells, expected_scrolled[usize::from(cols)..]);
+    }
+}
+
+#[test]
+fn frame_clone_shares_cell_storage_until_mutated() {
+    let mut screen = Screen::new(Size::new(16, 4).unwrap()).unwrap();
+    screen.write_output(b"shared buffer\r\nsecond row");
+    let frame = screen.frame_for_display(false);
+    let ptr_before = frame.cells.as_ptr();
+    let mut cloned = frame.clone();
+    assert!(std::sync::Arc::ptr_eq(&frame.cells, &cloned.cells));
+    assert_eq!(cloned.cells[0].text, "s");
+    cloned.cells_mut()[0].text = "X".into();
+    assert!(!std::sync::Arc::ptr_eq(&frame.cells, &cloned.cells));
+    assert_eq!(frame.cells[0].text, "s");
+    assert_eq!(cloned.cells[0].text, "X");
+
+    // Dropping original makes `cloned` unique; `take_cells` must move without re-allocating.
+    drop(frame);
+    let cloned_ptr = cloned.cells.as_ptr();
+    let taken = cloned.take_cells();
+    assert_ne!(ptr_before, cloned_ptr);
+    assert_eq!(taken.as_ptr(), cloned_ptr);
+    assert_eq!(taken[0].text, "X");
+}

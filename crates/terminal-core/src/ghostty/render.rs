@@ -3,9 +3,11 @@
 use super::Terminal;
 use crate::{Cell, Cursor, Frame, PrecedingRow, Screen, SizedText, SizedTextClip, Underline};
 use laztty_ghostty::{
-    CellWidth, GridSpace, Overscan, RenderCell, RenderColors, RenderRow, RenderSnapshot,
+    CellContent, CellWidth, GridSpace, Overscan, PackedCell, RenderCell, RenderColors, RenderRow,
+    RenderSnapshot, Rgb, Style, StyleId,
 };
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 struct Viewport {
     cells: Vec<Cell>,
@@ -14,11 +16,114 @@ struct Viewport {
     sized_rows: Vec<i32>,
 }
 
+#[derive(Clone, Copy)]
+struct CachedStyle {
+    fg: Rgb,
+    style_bg: Option<Rgb>,
+    inverse: bool,
+    visible: bool,
+    bold: bool,
+    italic: bool,
+    underline: Option<Underline>,
+    strikeout: bool,
+}
+
+impl CachedStyle {
+    fn unstyled(default_fg: Rgb) -> Self {
+        Self {
+            fg: default_fg,
+            style_bg: None,
+            inverse: false,
+            visible: true,
+            bold: false,
+            italic: false,
+            underline: None,
+            strikeout: false,
+        }
+    }
+
+    fn resolve(style: &Style, colors: &RenderColors) -> Self {
+        let mut fg = style.foreground_color(colors);
+        if style.faint() {
+            fg = fg * 0.66;
+        }
+        let visible = !style.invisible();
+        Self {
+            fg,
+            style_bg: style.background_color(colors),
+            inverse: style.inverse(),
+            visible,
+            bold: style.bold(),
+            italic: style.italic(),
+            underline: style
+                .underline()
+                .filter(|_| visible)
+                .map(|style_kind| Underline {
+                    style: style_kind,
+                    color: style.underline_color(colors),
+                }),
+            strikeout: visible && style.strikethrough(),
+        }
+    }
+
+    fn into_cell(
+        self,
+        bg_override: Option<Rgb>,
+        width: CellWidth,
+        text: String,
+        default_bg: Rgb,
+    ) -> Cell {
+        let bg = bg_override.or(self.style_bg);
+        let bg_set = bg.is_some();
+        let mut bg = bg.unwrap_or(default_bg);
+        let mut fg = self.fg;
+        if self.inverse {
+            std::mem::swap(&mut fg, &mut bg);
+        }
+        Cell {
+            text,
+            fg,
+            bg,
+            default_background: !self.inverse && !bg_set,
+            bold: self.bold,
+            italic: self.italic,
+            underline: self.underline,
+            strikeout: self.strikeout,
+            wide: width == CellWidth::Wide,
+            wide_spacer: matches!(width, CellWidth::SpacerTail | CellWidth::SpacerHead),
+        }
+    }
+}
+
+const STYLE_CACHE_CAP: usize = 8;
+
+#[derive(Default)]
+struct RowStyleCache {
+    entries: [Option<(StyleId, CachedStyle)>; STYLE_CACHE_CAP],
+    next: usize,
+}
+
+impl RowStyleCache {
+    #[inline]
+    fn get(&self, id: StyleId) -> Option<CachedStyle> {
+        self.entries
+            .iter()
+            .flatten()
+            .find_map(|&(cached_id, style)| (cached_id == id).then_some(style))
+    }
+
+    fn insert(&mut self, id: StyleId, style: CachedStyle) {
+        self.entries[self.next] = Some((id, style));
+        self.next = (self.next + 1) % STYLE_CACHE_CAP;
+    }
+}
+
 fn viewport_cells(
     snapshot: &mut RenderSnapshot<'_>,
     cols: u16,
     rows: u16,
     colors: &RenderColors,
+    plain: Option<PackedCell>,
     preceding: bool,
     text_sizing_used: bool,
 ) -> Option<Viewport> {
@@ -40,9 +145,11 @@ fn viewport_cells(
         }
         append_row(
             &mut row,
+            cols,
             &mut result.cells,
             &mut result.selection,
             colors,
+            plain,
             &mut text_buffer,
         )?;
         Some(result)
@@ -55,9 +162,11 @@ fn viewport_cells(
         }
         append_row(
             &mut row,
+            cols,
             &mut viewport,
             &mut selection,
             colors,
+            plain,
             &mut text_buffer,
         )?;
     }
@@ -69,18 +178,129 @@ fn viewport_cells(
     })
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static FAST_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SLOW_FALLBACK_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_capture_counts() -> (usize, usize) {
+    (
+        FAST_ROWS.with(|c| c.replace(0)),
+        SLOW_FALLBACK_ROWS.with(|c| c.replace(0)),
+    )
+}
+
 fn append_row(
     row: &mut RenderRow<'_>,
+    cols: u16,
     viewport: &mut Vec<Cell>,
     selection: &mut Vec<RangeInclusive<usize>>,
     colors: &RenderColors,
+    plain: Option<PackedCell>,
     text_buffer: &mut String,
 ) -> Option<()> {
     let row_start = viewport.len();
+    if append_row_fast(row, cols, viewport, colors, plain, text_buffer)? {
+        #[cfg(test)]
+        FAST_ROWS.with(|c| c.set(c.get() + 1));
+    } else {
+        #[cfg(test)]
+        SLOW_FALLBACK_ROWS.with(|c| c.set(c.get() + 1));
+        append_row_slow(row, viewport, colors, text_buffer)?;
+    }
+    adjust_row_selection(row, row_start, viewport, selection);
+    Some(())
+}
+
+fn append_row_fast(
+    row: &mut RenderRow<'_>,
+    cols: u16,
+    viewport: &mut Vec<Cell>,
+    colors: &RenderColors,
+    plain: Option<PackedCell>,
+    text_buffer: &mut String,
+) -> Option<bool> {
+    let Some((raw_cells, mut cells)) = row.raw_and_lazy_cells(cols) else {
+        return Some(false);
+    };
+    let default_fg = colors.foreground();
+    let default_bg = colors.background();
+    let unstyled = CachedStyle::unstyled(default_fg);
+    let blank = unstyled.into_cell(None, CellWidth::Narrow, String::new(), default_bg);
+    // Style IDs are local to Ghostty's native page; scope this cache to one row.
+    let mut style_cache = RowStyleCache::default();
+    for (col, raw) in raw_cells.enumerate() {
+        if Some(raw) == plain {
+            viewport.push(blank.clone());
+            continue;
+        }
+        let Some(decoded) = raw.decode(colors) else {
+            viewport.push(display_cell(
+                &cells.select(col as u16)?,
+                colors,
+                text_buffer,
+            ));
+            continue;
+        };
+        let style = match decoded.style_id {
+            Some(id) => match style_cache.get(id) {
+                Some(cached) => cached,
+                None => {
+                    let resolved = match cells.select(col as u16)?.style() {
+                        Some(style) => CachedStyle::resolve(&style, colors),
+                        None => unstyled,
+                    };
+                    style_cache.insert(id, resolved);
+                    resolved
+                }
+            },
+            None => unstyled,
+        };
+        let (bg_override, text) = match decoded.content {
+            CellContent::Background(bg) => (bg, String::new()),
+            CellContent::Codepoint(cp) => (
+                None,
+                if style.visible {
+                    codepoint_text(cp)
+                } else {
+                    String::new()
+                },
+            ),
+            CellContent::Grapheme => (
+                None,
+                if style.visible {
+                    cell_text(&cells.select(col as u16)?, text_buffer)
+                } else {
+                    String::new()
+                },
+            ),
+        };
+        viewport.push(style.into_cell(bg_override, decoded.width, text, default_bg));
+    }
+    Some(true)
+}
+
+fn append_row_slow(
+    row: &mut RenderRow<'_>,
+    viewport: &mut Vec<Cell>,
+    colors: &RenderColors,
+    text_buffer: &mut String,
+) -> Option<()> {
     let mut cells = row.cells()?;
     while let Some(cell) = cells.next_cell() {
         viewport.push(display_cell(&cell, colors, text_buffer));
     }
+    Some(())
+}
+
+fn adjust_row_selection(
+    row: &RenderRow<'_>,
+    row_start: usize,
+    viewport: &mut [Cell],
+    selection: &mut Vec<RangeInclusive<usize>>,
+) {
     if let Some(range) = row.selection() {
         let mut start = row_start + usize::from(*range.start());
         let mut end = row_start + usize::from(*range.end());
@@ -92,7 +312,14 @@ fn append_row(
         }
         selection.push(start..=end);
     }
-    Some(())
+}
+
+fn codepoint_text(cp: u32) -> String {
+    if cp == 0 || cp == b' ' as u32 || cp == 0x10EEEE {
+        String::new()
+    } else {
+        char::from_u32(cp).map(String::from).unwrap_or_default()
+    }
 }
 
 fn display_cell(cell: &RenderCell<'_>, colors: &RenderColors, text_buffer: &mut String) -> Cell {
@@ -142,6 +369,31 @@ fn cell_text(cell: &RenderCell<'_>, text: &mut String) -> String {
     } else {
         text.clone()
     }
+}
+
+#[cfg(test)]
+pub(super) fn capture_slow_for_test(
+    terminal: &Terminal,
+    screen: &Screen,
+    include_preceding: bool,
+) -> Option<(Vec<Cell>, Vec<RangeInclusive<usize>>)> {
+    let request = include_preceding
+        && screen.scroll_fraction > 0.0
+        && terminal.scroll_offset() < terminal.max_scroll_offset();
+    let overscan = request.then_some(Overscan { above: 1, below: 0 });
+    terminal.native.with_render_snapshot(overscan, |snapshot| {
+        let colors = snapshot.colors()?;
+        let mut iterator = snapshot.rows()?;
+        let mut viewport = Vec::new();
+        let mut selection = Vec::new();
+        let mut text_buffer = String::new();
+        while let Some(mut row) = iterator.next_row() {
+            let row_start = viewport.len();
+            append_row_slow(&mut row, &mut viewport, &colors, &mut text_buffer)?;
+            adjust_row_selection(&row, row_start, &mut viewport, &mut selection);
+        }
+        Some((viewport, selection))
+    })
 }
 
 impl Terminal {
@@ -242,6 +494,7 @@ impl Terminal {
                 cols,
                 rows,
                 &colors,
+                self.native.plain_padding_word(),
                 preceding,
                 self.used_text_sizing(),
             )?;
@@ -280,7 +533,7 @@ impl Terminal {
                 cursor_border,
                 cols,
                 rows,
-                cells: viewport.cells,
+                cells: Arc::new(viewport.cells),
                 preceding: viewport.preceding,
                 cursor,
                 extra_cursors,

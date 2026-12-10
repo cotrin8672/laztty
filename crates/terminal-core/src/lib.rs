@@ -1088,8 +1088,8 @@ mod tests {
             session
                 .snapshot()
                 .cells
-                .into_iter()
-                .map(|cell| cell.text)
+                .iter()
+                .map(|cell| cell.text.as_str())
                 .collect::<String>()
         };
         write.send(b"A".to_vec()).unwrap();

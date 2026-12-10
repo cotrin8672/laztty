@@ -1,7 +1,7 @@
 //! Desktop-only readback audit. Each sample has blank cells on all four sides.
 use super::*;
 use crate::{native_text::Font, trial::fixture};
-use std::{collections::BTreeMap, ffi::c_void};
+use std::{collections::BTreeMap, ffi::c_void, sync::Arc};
 use unicode_general_category::{GeneralCategory as G, get_general_category};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use windows::Win32::Graphics::DirectWrite::*;
@@ -335,21 +335,25 @@ fn scan(
     blank.italic = italic;
     frame.cols = STRIDE as u16;
     frame.rows = (TILE_ROWS * TILE_H) as u16;
-    frame.cells = vec![blank.clone(); frame.cols as usize * frame.rows as usize];
+    frame.cells = Arc::new(vec![
+        blank.clone();
+        frame.cols as usize * frame.rows as usize
+    ]);
     let mut report = BTreeMap::<&str, Vec<String>>::new();
-    frame.cells[PAD_Y * STRIDE + PAD_X].text = "x".into();
+    frame.cells_mut()[PAD_Y * STRIDE + PAD_X].text = "x".into();
     renderer.draw_cells(&frame)?;
     let base = read_pixels(renderer)?;
     let mut oracle = reference::Reference::new(renderer);
     for batch in cases.chunks(TILE_ROWS * TILE_COLS) {
-        frame.cells.fill(blank.clone());
+        let cells = frame.cells_mut();
+        cells.fill(blank.clone());
         for (i, c) in batch.iter().enumerate() {
             let col = i % TILE_COLS * TILE_W + PAD_X;
             let row = i / TILE_COLS * TILE_H + PAD_Y;
-            frame.cells[row * STRIDE + col].text.clone_from(&c.text);
-            frame.cells[row * STRIDE + col].wide = c.span == 2;
+            cells[row * STRIDE + col].text.clone_from(&c.text);
+            cells[row * STRIDE + col].wide = c.span == 2;
             if c.span == 2 {
-                frame.cells[row * STRIDE + col + 1].wide_spacer = true;
+                cells[row * STRIDE + col + 1].wide_spacer = true;
             }
         }
         renderer.draw_cells(&frame)?;

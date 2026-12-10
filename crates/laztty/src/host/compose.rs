@@ -379,7 +379,7 @@ impl Host {
             .or(self.shell_event_error.as_ref())
         {
             let start = frame.cells.len().saturating_sub(usize::from(frame.cols));
-            for (cell, c) in frame.cells[start..]
+            for (cell, c) in frame.cells_mut()[start..]
                 .iter_mut()
                 .zip(message.chars().chain(std::iter::repeat(' ')))
             {
@@ -453,7 +453,12 @@ pub(crate) fn color_frame_selection(frame: &mut Frame, palette: &crate::config::
             }
         }
     };
-    color(&mut frame.cells, &frame.selection);
+    if !frame.selection.is_empty() {
+        color(
+            std::sync::Arc::make_mut(&mut frame.cells).as_mut_slice(),
+            &frame.selection,
+        );
+    }
     if let Some(preceding) = &mut frame.preceding {
         color(&mut preceding.cells, &preceding.selection);
     }
@@ -472,7 +477,7 @@ fn scroll_pane(
         return None;
     }
     let mut cells = preceding.cells;
-    let normal_cells = std::mem::take(&mut frame.cells);
+    let normal_cells = frame.take_cells();
     let count = normal_cells.len();
     cells.extend(normal_cells);
     let mut selection = preceding.selection;
@@ -492,7 +497,7 @@ fn scroll_pane(
     }
     let moving = Frame {
         sized_text,
-        cells,
+        cells: std::sync::Arc::new(cells),
         rows,
         selection,
         cursor: frame
@@ -508,7 +513,7 @@ fn scroll_pane(
         ..frame.clone()
     };
     // Keep the pane's stationary default background in the main grid.
-    frame.cells = vec![blank_cell(frame.default_fg, frame.default_bg); count];
+    frame.cells = std::sync::Arc::new(vec![blank_cell(frame.default_fg, frame.default_bg); count]);
     Some(ScrolledPane {
         rect: [pane.rect.x, pane.rect.y, pane.rect.w, pane.rect.h],
         offset,
@@ -596,7 +601,7 @@ fn compose_frames(
     let original_size = (output.cols, output.rows);
     let mut original_cells = std::mem::replace(
         &mut output.cells,
-        vec![blank; usize::from(grid.0) * usize::from(grid.1)],
+        std::sync::Arc::new(vec![blank; usize::from(grid.0) * usize::from(grid.1)]),
     );
     let original_selection = std::mem::take(&mut output.selection);
     place_sized_text(&mut output.sized_text, placement.rect, grid);
@@ -708,8 +713,9 @@ fn compose_frames(
                 _ if grid.1 == 1 => '│',
                 _ => '─',
             };
-            output.cells[index].text.push(glyph);
-            output.cells[index].fg = separator;
+            let cells = output.cells_mut();
+            cells[index].text.push(glyph);
+            cells[index].fg = separator;
         }
     }
     ComposedFrame {
@@ -745,7 +751,7 @@ fn place_cursor(mut cursor: Cursor, rect: PaneRect, grid: (u16, u16)) -> Option<
 fn blit(
     output: &mut Frame,
     occupied: &mut [bool],
-    cells: &mut [Cell],
+    cells: &mut std::sync::Arc<Vec<Cell>>,
     source: (u16, u16),
     selection: &[std::ops::RangeInclusive<usize>],
     rect: PaneRect,
@@ -753,10 +759,13 @@ fn blit(
     if rect.x >= output.cols || rect.y >= output.rows {
         return;
     }
-    let width = rect.w.min(output.cols.saturating_sub(rect.x));
+    let output_cols = output.cols;
+    let width = rect.w.min(output_cols.saturating_sub(rect.x));
     let height = rect.h.min(output.rows.saturating_sub(rect.y));
+    let output_cells = std::sync::Arc::make_mut(&mut output.cells);
+    let output_selection = &mut output.selection;
     for row in 0..height {
-        let target = usize::from(rect.y + row) * usize::from(output.cols) + usize::from(rect.x);
+        let target = usize::from(rect.y + row) * usize::from(output_cols) + usize::from(rect.x);
         occupied[target..target + usize::from(width)].fill(true);
         if row >= source.1 {
             continue;
@@ -766,8 +775,12 @@ fn blit(
         if count == 0 {
             continue;
         }
-        output.cells[target..target + count].swap_with_slice(&mut cells[start..start + count]);
-        let last = &mut output.cells[target + count - 1];
+        if let Some(unique) = std::sync::Arc::get_mut(cells) {
+            output_cells[target..target + count].swap_with_slice(&mut unique[start..start + count]);
+        } else {
+            output_cells[target..target + count].clone_from_slice(&cells[start..start + count]);
+        }
+        let last = &mut output_cells[target + count - 1];
         if last.wide {
             // A snapshot racing a pane resize must not draw across the divider.
             last.text.clear();
@@ -777,9 +790,7 @@ fn blit(
             let from = (*range.start()).max(start);
             let through = (*range.end()).min(start + count - 1);
             if from <= through {
-                output
-                    .selection
-                    .push(target + from - start..=target + through - start);
+                output_selection.push(target + from - start..=target + through - start);
             }
         }
     }

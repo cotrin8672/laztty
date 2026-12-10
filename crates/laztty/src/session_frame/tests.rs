@@ -69,14 +69,14 @@ pub(crate) fn frame() -> Frame {
         cursor_border: Rgb { r: 1, g: 2, b: 3 },
         cols: 3,
         rows: 2,
-        cells: vec![
+        cells: std::sync::Arc::new(vec![
             wide,
             spacer,
             blank.clone(),
             decorated.clone(),
             blank.clone(),
             blank.clone(),
-        ],
+        ]),
         preceding: Some(PrecedingRow {
             cursor: None,
             cells: vec![decorated, blank.clone(), blank.clone()],
@@ -199,7 +199,7 @@ fn blank_grid_uses_a_single_cell_and_run() {
     let mut frame = frame();
     frame.cols = 220;
     frame.rows = 60;
-    frame.cells = vec![frame.cells[2].clone(); 220 * 60];
+    frame.cells = std::sync::Arc::new(vec![frame.cells[2].clone(); 220 * 60]);
     frame.preceding = None;
     frame.images.clear();
     let encoded = serde_json::to_vec(&encode(&frame)).unwrap();
@@ -443,7 +443,14 @@ fn reuses_encoded_cells_without_reusing_presentation_or_budgets() {
     );
     assert!(
         changed
-            .cache_encoded_cells(source, Some(cached), &mut 1)
+            .cache_encoded_cells(source.clone(), Some(cached), &mut 1)
             .is_none()
     );
+    let mut cached_budget = 64 << 20;
+    let fresh_cached = original
+        .cache_encoded_cells(source.clone(), None, &mut cached_budget)
+        .expect("cached entry");
+    let mut mutated = source;
+    mutated.cells_mut()[0].text = "Z".into();
+    assert_ne!(fresh_cached.viewport_for_test(), mutated.cells.as_slice());
 }

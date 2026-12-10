@@ -5,6 +5,7 @@ use crate::{
 };
 use laztty_core::Frame;
 use rune::text::{TextLayout, resolved_family_of};
+use std::sync::Arc;
 use windows::core::{Result, w};
 
 const LINES: [(&str, bool); 4] = [
@@ -20,7 +21,7 @@ fn blank_frame(cols: usize, rows: usize) -> Frame {
     blank.text.clear();
     frame.cols = cols as u16;
     frame.rows = rows as u16;
-    frame.cells = vec![blank; cols * rows];
+    frame.cells = Arc::new(vec![blank; cols * rows]);
     frame
 }
 
@@ -70,7 +71,7 @@ fn command_line_ascii_draws_at_the_fonts_natural_size() -> Result<()> {
     let mut letters = Vec::new();
     for (row, (line, bold)) in LINES.into_iter().enumerate() {
         for (col, letter) in line.char_indices().filter(|(_, c)| !c.is_whitespace()) {
-            let cell = &mut frame.cells[row * cols + col];
+            let cell = &mut frame.cells_mut()[row * cols + col];
             cell.text.push(letter);
             cell.bold = bold;
             letters.push((row, col, letter));
@@ -86,7 +87,7 @@ fn command_line_ascii_draws_at_the_fonts_natural_size() -> Result<()> {
                 i % TILE_COLS * TILE_W + PAD_X,
                 i / TILE_COLS * TILE_H + PAD_Y,
             );
-            grid.cells[y * STRIDE + x] = frame.cells[row * cols + col].clone();
+            grid.cells_mut()[y * STRIDE + x] = frame.cells[row * cols + col].clone();
             (x as u32, y as u32)
         })
         .collect();

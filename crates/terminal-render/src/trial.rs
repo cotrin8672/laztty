@@ -1,5 +1,6 @@
 use super::*;
 use laztty_core::{Cell, CursorShape, Modes, Rgb};
+use std::sync::Arc;
 use std::time::Instant;
 use windows::{
     Win32::UI::WindowsAndMessaging::*,
@@ -64,14 +65,14 @@ fn powerline_diagonals_reach_cell_edges_without_leaking() -> Result<()> {
         let mut blank = frame.cells[0].clone();
         blank.text.clear();
         blank.bg = frame.default_bg;
-        frame.cells = vec![blank; 5];
-        for cell in &mut frame.cells[..3] {
+        frame.cells = Arc::new(vec![blank; 5]);
+        for cell in &mut frame.cells_mut()[..3] {
             cell.text = "\u{e0b9}".into();
         }
-        frame.cells[3].text = "A".into();
+        frame.cells_mut()[3].text = "A".into();
         let mut regular = Vec::new();
         for bold in [false, true] {
-            for cell in &mut frame.cells {
+            for cell in frame.cells_mut() {
                 cell.bold = bold;
             }
             renderer.draw_cells(&frame)?;
@@ -134,12 +135,13 @@ fn focused_and_inactive_cursor_pixels() -> Result<()> {
         let mut frame = fixture();
         frame.cols = 3;
         frame.rows = 1;
-        frame.cells.truncate(3);
-        frame.cells[0].text = "日".into();
-        frame.cells[0].wide = true;
-        frame.cells[1].text.clear();
-        frame.cells[1].wide_spacer = true;
-        frame.cells[2].text.clear();
+        let cells = frame.cells_mut();
+        cells.truncate(3);
+        cells[0].text = "日".into();
+        cells[0].wide = true;
+        cells[1].text.clear();
+        cells[1].wide_spacer = true;
+        cells[2].text.clear();
         frame.cursor = Some(laztty_core::Cursor {
             col: 0,
             row: 0,
@@ -189,10 +191,10 @@ fn split_pane_cursor_pixels() -> Result<()> {
     let mut blank = frame.cells[0].clone();
     blank.text.clear();
     blank.default_background = false;
-    frame.cells = vec![blank; usize::from(cols) * usize::from(rows)];
+    let mut cells = vec![blank; usize::from(cols) * usize::from(rows)];
     for y in 0..rows {
         for x in 0..cols {
-            let cell = &mut frame.cells[usize::from(y * cols + x)];
+            let cell = &mut cells[usize::from(y * cols + x)];
             cell.bg = pane_colors[usize::from(x > 5) + 2 * usize::from(y > 3)];
             if x == 5 || y == 3 {
                 cell.text = match (x == 5, y == 3) {
@@ -207,7 +209,7 @@ fn split_pane_cursor_pixels() -> Result<()> {
         }
     }
     for (x, y, text) in [(1, 0, "L"), (7, 0, "R"), (1, 4, "B"), (7, 4, "C")] {
-        frame.cells[y * usize::from(cols) + x].text = text.into();
+        cells[y * usize::from(cols) + x].text = text.into();
     }
     let cursor = |col, row| Cursor {
         col,
@@ -219,9 +221,10 @@ fn split_pane_cursor_pixels() -> Result<()> {
     frame.cursor_fg = rgb(240, 240, 20);
     frame.cursor_bg = rgb(220, 30, 40);
     frame.cursor_border = rgb(20, 220, 230);
-    frame.cells[usize::from(5 * cols + 1)].text = "日".into();
-    frame.cells[usize::from(5 * cols + 1)].wide = true;
-    frame.cells[usize::from(5 * cols + 2)].wide_spacer = true;
+    cells[usize::from(5 * cols + 1)].text = "日".into();
+    cells[usize::from(5 * cols + 1)].wide = true;
+    cells[usize::from(5 * cols + 2)].wide_spacer = true;
+    frame.cells = Arc::new(cells);
     let inactive = [
         (cursor(8, 1), rgb(160, 100, 240)),
         (cursor(1, 5), rgb(240, 180, 40)),
@@ -342,7 +345,7 @@ pub(super) fn fixture() -> Frame {
     Frame {
         cols: 120,
         rows: 36,
-        cells,
+        cells: Arc::new(cells),
         cursor: None,
         extra_cursors: Vec::new(),
         input_position: None,
@@ -394,19 +397,20 @@ fn rune_body_and_status_pixels() -> Result<()> {
         let mut frame = fixture();
         frame.cols = 24;
         frame.rows = 4;
-        frame.cells.truncate(96);
-        let mut blank = frame.cells[0].clone();
+        let cells = frame.cells_mut();
+        cells.truncate(96);
+        let mut blank = cells[0].clone();
         blank.text.clear();
-        frame.cells.fill(blank.clone());
-        frame.cells[0].text = "".into();
-        frame.cells[0].fg = Rgb {
+        cells.fill(blank.clone());
+        cells[0].text = "".into();
+        cells[0].fg = Rgb {
             r: 137,
             g: 180,
             b: 250,
         };
-        frame.cells[2].text = "日".into();
-        frame.cells[2].wide = true;
-        frame.cells[3].wide_spacer = true;
+        cells[2].text = "日".into();
+        cells[2].wide = true;
+        cells[3].wide_spacer = true;
         blank.bg = Rgb {
             r: 40,
             g: 80,
@@ -427,8 +431,8 @@ fn rune_body_and_status_pixels() -> Result<()> {
                 b: 85,
             },
         ] {
-            frame.cells[25].bg = bg;
-            frame.cells[25].default_background = false;
+            frame.cells_mut()[25].bg = bg;
+            frame.cells_mut()[25].default_background = false;
             renderer.draw_cells(&frame)?;
             let pixels = crate::audit::read_pixels(&renderer)?;
             let at = |x, y| pixels[(width * y + x) as usize];
@@ -501,21 +505,23 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
         frame.cols = 4;
         frame.rows = 1;
         frame.default_bg = gray(80);
-        frame.cells.truncate(4);
-        for cell in &mut frame.cells {
+        let default_bg = frame.default_bg;
+        let cells = frame.cells_mut();
+        cells.truncate(4);
+        for cell in &mut *cells {
             cell.text.clear();
             cell.default_background = true;
-            cell.bg = frame.default_bg;
+            cell.bg = default_bg;
         }
-        frame.cells[1].default_background = false;
-        frame.cells[3].bg = gray(200);
+        cells[1].default_background = false;
+        cells[3].bg = gray(200);
         let divider_color = Rgb {
             r: 31,
             g: 167,
             b: 225,
         };
-        frame.cells[2].text.push('│');
-        frame.cells[2].fg = divider_color;
+        cells[2].text.push('│');
+        cells[2].fg = divider_color;
         let background = renderer.readback_texture();
         let foreground = renderer.readback_texture();
         renderer.render_with_cursors(
@@ -575,7 +581,7 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
             }],
             fading: None,
         };
-        frame.cells[2].text.clear();
+        frame.cells_mut()[2].text.clear();
         let background = renderer.readback_texture();
         let foreground = renderer.readback_texture();
         renderer.render_with_cursors(
@@ -653,10 +659,11 @@ fn render_trial() -> Result<()> {
         );
         // Read real GPU-produced BGRA, including the translucent clear and an explicit
         // background with exactly the same RGB as the transparent default.
-        frame.cells[6].text.clear();
-        frame.cells[7].text.clear();
-        frame.cells[7].default_background = false;
-        frame.cells[8].text = "\u{e0b0}".into();
+        let cells = frame.cells_mut();
+        cells[6].text.clear();
+        cells[7].text.clear();
+        cells[7].default_background = false;
+        cells[8].text = "\u{e0b0}".into();
         renderer.draw_cells(&frame)?;
         let pixels = crate::audit::read_pixels(&renderer)?;
         let alpha = |x: u32, y: u32| pixels[(y * renderer.size.0 + x) as usize][3];

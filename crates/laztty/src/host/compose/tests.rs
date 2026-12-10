@@ -27,7 +27,7 @@ pub(crate) fn frame(cols: u16, rows: u16, text: &str) -> Frame {
         cursor_border: white,
         cols,
         rows,
-        cells: vec![cell; usize::from(cols) * usize::from(rows)],
+        cells: std::sync::Arc::new(vec![cell; usize::from(cols) * usize::from(rows)]),
         cursor: Some(Cursor {
             blinking: true,
             col: 1,
@@ -248,7 +248,7 @@ fn card_split_keeps_the_stationary_sibling_background() {
 #[test]
 fn nested_dividers_join_and_wide_cells_do_not_bleed_between_panes() {
     let mut top = frame(4, 1, "日");
-    top.cells[2].wide = true;
+    top.cells_mut()[2].wide = true;
     let composed = compose_frames(
         (8, 3),
         1,
@@ -292,7 +292,7 @@ fn split_clips_composed_history_layers_and_hides_the_new_caret_until_visible() {
     retained.default_bg = source_bg;
     retained.preceding = Some(PrecedingRow {
         cursor: None,
-        cells: frame(10, 1, "P").cells,
+        cells: frame(10, 1, "P").take_cells(),
         selection: std::iter::once(0..=0).collect(),
     });
     retained.selection.push(1..=1);
@@ -519,6 +519,14 @@ fn closing_viewport_draws_detached_ink_without_placing_its_surfaces() {
     assert_eq!(expanding.frame.rows, 2);
     assert_eq!(expanding.frame.cells[0].text, "previous");
     assert_eq!(composed.frame.cells[5].text, "stationary");
+}
+
+#[test]
+fn color_frame_selection_with_empty_selection_preserves_shared_cells() {
+    let shared = frame(4, 2, "A");
+    let mut cloned = shared.clone();
+    super::color_frame_selection(&mut cloned, &crate::config::Palette::default());
+    assert!(std::sync::Arc::ptr_eq(&shared.cells, &cloned.cells));
 }
 
 #[test]

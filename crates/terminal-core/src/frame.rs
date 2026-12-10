@@ -56,7 +56,7 @@ pub struct Frame {
     pub cursor_border: Rgb,
     pub cols: u16,
     pub rows: u16,
-    pub cells: Vec<Cell>,
+    pub cells: Arc<Vec<Cell>>,
     /// The row just above the visible cells, when requested for pixel scrolling.
     pub preceding: Option<PrecedingRow>,
     pub cursor: Option<Cursor>,
@@ -86,6 +86,23 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// Shared empty cell grid sentinel for zero-allocation swaps.
+    pub fn empty_cells() -> Arc<Vec<Cell>> {
+        static EMPTY: std::sync::OnceLock<Arc<Vec<Cell>>> = std::sync::OnceLock::new();
+        Arc::clone(EMPTY.get_or_init(|| Arc::new(Vec::new())))
+    }
+
+    /// Remove owned ownership of this frame's cell grid without cloning when unique.
+    pub fn take_cells(&mut self) -> Vec<Cell> {
+        Arc::try_unwrap(std::mem::replace(&mut self.cells, Self::empty_cells()))
+            .unwrap_or_else(|shared| (*shared).clone())
+    }
+
+    /// Borrow a mutable copy of the cell grid (copy-on-write when shared).
+    pub fn cells_mut(&mut self) -> &mut Vec<Cell> {
+        Arc::make_mut(&mut self.cells)
+    }
+
     /// Remove the partial history row when there is no room to display it.
     pub fn omit_preceding(&mut self) -> bool {
         let removed = self.preceding.take().is_some();
@@ -251,10 +268,11 @@ impl Frame {
                 units += glyph.encode_utf16().count();
             }
         }
+        let cells = Arc::make_mut(&mut self.cells);
         // Avoid drawing the left half of an underlying wide glyph over the overlay.
-        if start > 0 && self.cells[row + start].wide_spacer {
-            self.cells[row + start - 1].wide = false;
-            self.cells[row + start - 1].text.clear();
+        if start > 0 && cells[row + start].wide_spacer {
+            cells[row + start - 1].wide = false;
+            cells[row + start - 1].text.clear();
         }
         let mut col = start;
         let mut target_col = None;
@@ -271,7 +289,7 @@ impl Frame {
                 target_col.get_or_insert(col);
             }
             for offset in 0..width {
-                let cell = &mut self.cells[row + col + offset];
+                let cell = &mut cells[row + col + offset];
                 cell.text.clear();
                 if offset == 0 {
                     cell.text.push_str(glyph);
@@ -407,7 +425,7 @@ impl Screen {
                     cursor_border: self.cursor_border.unwrap_or(cursor_bg),
                     cols,
                     rows,
-                    cells: vec![blank; usize::from(cols) * usize::from(rows)],
+                    cells: Arc::new(vec![blank; usize::from(cols) * usize::from(rows)]),
                     preceding: None,
                     cursor: None,
                     extra_cursors: Vec::new(),
