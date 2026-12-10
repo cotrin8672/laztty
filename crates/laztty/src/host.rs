@@ -297,10 +297,16 @@ unsafe extern "system" fn window_proc(
                             } as isize;
                         }
                     }
-                    if match &*model {
-                        Model::Direct(host) => host.caption_hit(point),
-                        Model::Attached(host) => host.caption_hit(point),
-                    } {
+                    let (maximize, caption) = match &*model {
+                        Model::Direct(host) => (host.maximize_hit(point), host.caption_hit(point)),
+                        Model::Attached(host) => {
+                            (host.maximize_hit(point), host.caption_hit(point))
+                        }
+                    };
+                    if maximize {
+                        return HTMAXBUTTON as isize;
+                    }
+                    if caption {
                         return HTCAPTION as isize;
                     }
                 }
@@ -326,6 +332,14 @@ unsafe extern "system" fn window_proc(
                 dispatch.enqueue(WindowEvent::NonClientMove(point));
             }
             WM_NCMOUSELEAVE => dispatch.enqueue(WindowEvent::NonClientLeave),
+            // The drawn Maximize button reports HTMAXBUTTON for snap layouts.
+            // Skip the default caption-button tracking, which would paint a
+            // legacy button, and maximize on release like a click.
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wp == HTMAXBUTTON as usize => return 0,
+            WM_NCLBUTTONUP if wp == HTMAXBUTTON as usize => {
+                dispatch.enqueue(WindowEvent::MaximizeButton);
+                return 0;
+            }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 dispatch.deliver(id, wp, lp);
                 if id == WM_SYSKEYDOWN && wp as u16 == VK_F4 {
@@ -746,6 +760,8 @@ pub(crate) enum WindowEvent {
     /// Pointer over the non-client area, in client coordinates.
     NonClientMove(POINT),
     NonClientLeave,
+    /// A click released on the Maximize button reported as `HTMAXBUTTON`.
+    MaximizeButton,
     Winit(WinitEvent),
     Wake(Wake),
 }
@@ -1006,6 +1022,16 @@ impl Host {
             && self.chrome.caption_contains(point)
     }
 
+    /// The revealed Maximize button, reported to Windows for snap layouts.
+    fn maximize_hit(&self, point: POINT) -> bool {
+        self.window.fullscreen().is_none()
+            && !self.dragging
+            && self.app_button.is_none()
+            && self.split_drag.is_none()
+            && !self.chrome.pressing()
+            && self.chrome.maximize_contains(point)
+    }
+
     fn title_bar_enabled(&self) -> bool {
         !self.window.is_decorated() && self.window.fullscreen().is_none()
     }
@@ -1028,6 +1054,11 @@ impl Host {
             WindowEvent::FilesDropped(point, paths) => self.legacy_file_drop(point, paths)?,
             WindowEvent::NonClientMove(point) => self.chrome_pointer(Some(point)),
             WindowEvent::NonClientLeave => self.chrome_pointer(None),
+            WindowEvent::MaximizeButton => crate::chrome::press_window_button(
+                &self.window,
+                self.hwnd,
+                crate::chrome::WindowButton::Maximize,
+            ),
             WindowEvent::FlushKeyboard => self.flush_keyboard(true)?,
             WindowEvent::Wake(Wake::PointerCancelled) => {
                 // ReleaseCapture precedes winit's public button-up event. A new

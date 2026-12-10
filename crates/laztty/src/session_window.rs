@@ -219,6 +219,16 @@ impl AttachedWindow {
                 self.chrome_pointer(None);
                 false
             }
+            GuiEvent::MaximizeButton => {
+                if let Ok(hwnd) = crate::gui::hwnd(&self.window) {
+                    crate::chrome::press_window_button(
+                        &self.window,
+                        hwnd,
+                        crate::chrome::WindowButton::Maximize,
+                    );
+                }
+                false
+            }
             GuiEvent::Wake(Wake::KittyDnd) => {
                 self.handle_dnd_events();
                 false

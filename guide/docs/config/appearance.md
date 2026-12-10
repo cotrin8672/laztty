@@ -81,6 +81,6 @@ config.status_line = {
 }
 ```
 
-- `window_decorations` は `'RESIZE'`（タイトルバーなし・リサイズ枠あり。上端ホバーでタイトルバーとウィンドウボタンを表示）または `'TITLE | RESIZE'`（別名 `'TITLE|RESIZE'`・`'FULL'`）を選べます。
+- `window_decorations` は `'RESIZE'`（タイトルバーなし・リサイズ枠あり。上端ホバーでタイトルバーが開き、Windows 11 標準と同じ見た目のウィンドウボタンを表示。最大化ボタンではスナップレイアウトを選べる）または `'TITLE | RESIZE'`（別名 `'TITLE|RESIZE'`・`'FULL'`）を選べます。
 - タブ一覧は左サイドバーに表示されます。`status_line` でサイドバーと上端ホバーのタイトルバーの配色・幅を調整します（`show_status_line` は互換性のために受理されますが、下部ステータスバー廃止に伴い現在の描画では使用されません）。
 - 起動時のウィンドウ寸法や最大化は `initial_cols`・`initial_rows`・`start_maximized` で指定できます（[設定項目リファレンス](reference.md#launch-terminal)）。
