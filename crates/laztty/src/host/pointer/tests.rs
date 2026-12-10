@@ -1,4 +1,5 @@
 use super::*;
+use crate::wheel_curve::{wheel_rows, wheel_ticks};
 
 #[test]
 fn split_source_is_focusable_but_its_pre_reflow_cells_are_not_live_input() {

@@ -1,9 +1,14 @@
 use super::dividers::{self, SplitDrag};
 use super::split_motion::PanePixels;
 use super::{Host, is_window_drag_chord, open_web_link};
-use crate::{chrome::ChromeHit, wheel_curve::is_notched};
+use crate::{
+    chrome::ChromeHit,
+    wheel_curve::{
+        WheelStep, classify_wheel_step, is_notched, wheel_mode, wheel_rows, wheel_ticks,
+    },
+};
 use anyhow::{Context, Result};
-use laztty_core::{Key, Modes, Modifiers, MouseButton, MouseEvent, MousePixels, SelectionKind};
+use laztty_core::{Modifiers, MouseButton, MouseEvent, MousePixels, SelectionKind};
 use laztty_render::GridPlacement;
 use laztty_session::Direction;
 use laztty_session::{PaneId, PanePlacement, PaneRect};
@@ -399,27 +404,30 @@ impl Host {
         let Some(session) = self.session.session(pane) else {
             return Ok(());
         };
-        match wheel_mode(session.modes(), mods, self.dragging) {
-            WheelMode::Zoom => return self.zoom_by(Some(ticks)),
-            WheelMode::Mouse => {
-                let event = wheel_event(ticks);
-                for _ in 0..ticks.unsigned_abs() {
+        match classify_wheel_step(
+            wheel_mode(session.modes(), mods, self.dragging),
+            ticks,
+            None,
+        ) {
+            Some(WheelStep::Zoom(steps)) => return self.zoom_by(Some(steps)),
+            Some(WheelStep::Mouse { event, count }) => {
+                for _ in 0..count {
                     session.mouse_at(event, col, row, mods, pixels)?;
                 }
             }
-            WheelMode::Alternate => {
-                let key = wheel_key(ticks);
-                for _ in 0..ticks.unsigned_abs() * 3 {
+            Some(WheelStep::Alternate { key, count }) => {
+                for _ in 0..count {
                     session.key(key, Modifiers::default())?;
                 }
             }
-            WheelMode::History => {
-                session.scroll(ticks * 3);
+            Some(WheelStep::HistoryTicks(steps)) => {
+                session.scroll(steps * 3);
                 if self.dragging {
                     self.drag_point = point;
                     self.extend_drag();
                 }
             }
+            None => (),
         }
         if pane != self.session.active_id() {
             self.invalidate();
@@ -835,68 +843,6 @@ pub(super) fn fraction_pixels(fraction: f64, cell_height: u32) -> u32 {
 
 pub(crate) fn shifted_row(y: i64, cell_height: u32, displacement: u32) -> i32 {
     (y - i64::from(displacement)).div_euclid(i64::from(cell_height)) as i32
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WheelMode {
-    Zoom,
-    Mouse,
-    Alternate,
-    History,
-}
-
-pub(crate) fn wheel_mode(modes: Modes, mods: Modifiers, dragging: bool) -> WheelMode {
-    if mods.shift || dragging {
-        WheelMode::History
-    } else if mods.ctrl && !mods.alt {
-        WheelMode::Zoom
-    } else if modes.mouse_reporting {
-        WheelMode::Mouse
-    } else if modes.alternate_screen && modes.alternate_scroll {
-        WheelMode::Alternate
-    } else {
-        WheelMode::History
-    }
-}
-
-pub(crate) fn wheel_event(ticks: i32) -> MouseEvent {
-    if ticks > 0 {
-        MouseEvent::WheelUp
-    } else {
-        MouseEvent::WheelDown
-    }
-}
-
-pub(crate) fn wheel_key(ticks: i32) -> Key {
-    if ticks > 0 { Key::Up } else { Key::Down }
-}
-
-pub(crate) fn wheel_rows(delta: MouseScrollDelta, cell_height: u32, history: bool) -> f64 {
-    match delta {
-        MouseScrollDelta::LineDelta(_, notches) => {
-            f64::from(notches) * if history { 3. } else { 1. }
-        }
-        MouseScrollDelta::PixelDelta(pixels) => pixels.y / f64::from(cell_height.max(1)),
-    }
-}
-
-pub(super) fn history_wheel_allowed(modes: Modes, mods: Modifiers, dragging: bool) -> bool {
-    !modes.alternate_screen && wheel_mode(modes, mods, dragging) == WheelMode::History
-}
-
-pub(crate) fn wheel_ticks(remainder: &mut f64, rows: f64) -> i32 {
-    *remainder += rows;
-    // LineDelta uses f32, and pixel-to-cell division also introduces rounding.
-    // Snap complete lines at that precision while retaining fractional steps.
-    let nearest = remainder.round();
-    if nearest != 0.
-        && (*remainder - nearest).abs() <= f64::from(f32::EPSILON) * remainder.abs().max(1.)
-    {
-        *remainder = nearest;
-    }
-    let ticks = remainder.trunc() as i32;
-    *remainder -= f64::from(ticks);
-    ticks
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
-use super::{Host, pointer::history_wheel_allowed};
-use crate::wheel_curve::WheelCurve;
+use super::Host;
+use crate::wheel_curve::{WheelCurve, history_wheel_allowed, retarget_wheel_curve};
 use laztty_core::{Cursor, Modes};
 use laztty_session::PaneId;
 use std::{sync::mpsc::TryRecvError, time::Instant};
@@ -25,21 +25,16 @@ impl Host {
             .take()
             .filter(|motion| motion.pane == pane);
         let curve = previous.as_ref().map(|motion| &motion.curve);
-        let rows = if copy_edge.is_none()
+        let accumulate = copy_edge.is_none()
             && previous
                 .as_ref()
-                .is_none_or(|motion| motion.copy_edge.is_none())
-        {
-            WheelCurve::requested_distance(rows, curve)
-        } else {
-            rows
-        };
+                .is_none_or(|motion| motion.copy_edge.is_none());
         let Some(session) = self.session.session(pane) else {
             return;
         };
-        let distance = session.clamp_scroll_delta(rows);
-        if distance != 0. {
-            let curve = WheelCurve::new(distance, curve);
+        if let Some(curve) = retarget_wheel_curve(curve, rows, accumulate, |candidate| {
+            session.clamp_scroll_delta(candidate)
+        }) {
             self.wheel_animation = Some(WheelAnimation {
                 pane,
                 curve,
