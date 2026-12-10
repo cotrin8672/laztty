@@ -4,7 +4,7 @@ use laztty_core::{
 };
 use serde_json::{Value, json};
 
-fn frame() -> Frame {
+pub(crate) fn frame() -> Frame {
     let blank = Cell {
         text: String::new(),
         fg: Rgb {
@@ -386,5 +386,64 @@ fn rejects_out_of_range_progress() {
             .unwrap_err()
             .to_string()
             .contains("percentage")
+    );
+}
+
+#[test]
+fn reuses_encoded_cells_without_reusing_presentation_or_budgets() {
+    let mut source = frame();
+    source.next_image_frame = None;
+    let mut budget = CELL_CACHE_BYTES;
+    let original = encode(&source);
+    let cached = original
+        .cache_encoded_cells(source.clone(), None, &mut budget)
+        .unwrap();
+    assert!(budget < CELL_CACHE_BYTES);
+
+    source.title = "new title".into();
+    source.scroll_fraction = 0.75;
+    source.selection.clear();
+    source.cursor = None;
+    let mut image_budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
+    let reused = WireFrame::encode(&source, &mut image_budget, Some(&cached)).unwrap();
+    assert!(reused.cells.shares_runs(&original.cells));
+    assert_eq!(
+        serde_json::to_vec(&reused).unwrap(),
+        serde_json::to_vec(&encode(&source)).unwrap()
+    );
+    assert_eq!(image_budget, laztty_core::MAX_FRAME_IMAGE_BYTES - 8);
+    let mut small_budget = 7;
+    let omitted = WireFrame::encode(&source, &mut small_budget, Some(&cached)).unwrap();
+    assert!(omitted.cells.shares_runs(&original.cells));
+    assert_eq!(omitted.image_byte_count(), 0);
+    assert_eq!(small_budget, 7);
+    assert_eq!(
+        serde_json::to_vec(&omitted).unwrap(),
+        serde_json::to_vec(&WireFrame::encode(&source, &mut 7, None).unwrap()).unwrap()
+    );
+    let mut invalid = source.clone();
+    invalid.images[0].image.height += 1;
+    assert_eq!(
+        WireFrame::encode(&invalid, &mut image_budget, Some(&cached))
+            .err()
+            .unwrap()
+            .to_string(),
+        WireFrame::encode(&invalid, &mut image_budget, None)
+            .err()
+            .unwrap()
+            .to_string()
+    );
+
+    source.preceding.as_mut().unwrap().cells[0].italic = false;
+    let changed = WireFrame::encode(&source, &mut image_budget, Some(&cached)).unwrap();
+    assert!(!changed.cells.shares_runs(&original.cells));
+    assert_eq!(
+        serde_json::to_vec(&changed).unwrap(),
+        serde_json::to_vec(&encode(&source)).unwrap()
+    );
+    assert!(
+        changed
+            .cache_encoded_cells(source, Some(cached), &mut 1)
+            .is_none()
     );
 }

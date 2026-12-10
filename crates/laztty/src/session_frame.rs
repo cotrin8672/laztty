@@ -3,18 +3,21 @@ mod cells;
 mod images;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::frame as test_frame;
 mod text_sizing;
 
 use anyhow::{Context, Result, ensure};
 use bounds::{BoundedText, BoundedVec};
-use cells::CellRuns;
+use cells::CellTable;
 use images::FrameImages;
 use laztty_core::{
-    Cursor, ExtraCursor, Frame, InlineAnchor, MAX_EXTRA_CURSORS, Modes, PrecedingRow, Rgb,
+    Cell, Cursor, ExtraCursor, Frame, InlineAnchor, MAX_EXTRA_CURSORS, Modes, PrecedingRow, Rgb,
     TerminalProgress, WebviewPlacement,
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    mem::size_of,
     ops::RangeInclusive,
     sync::Arc,
     time::{Duration, Instant},
@@ -22,6 +25,8 @@ use std::{
 
 pub(crate) const MAX_FRAME_CELLS: usize = 1_000_000;
 pub(crate) const MAX_FRAME_TEXT_BYTES: usize = 16 << 20;
+/// Extra retained cell buffers for one attachment on each end of the connection.
+pub(crate) const CELL_CACHE_BYTES: usize = 8 << 20;
 const MAX_SELECTION_RANGES: usize = 32_767;
 const MAX_TITLE_BYTES: usize = 1 << 20;
 const MAX_WEBVIEW_PLACEMENTS: usize = 12;
@@ -61,15 +66,47 @@ pub(crate) struct WireFrame {
     modes: Modes,
     inline_anchor: Option<InlineAnchor>,
     webviews: BoundedVec<WebviewPlacement, MAX_WEBVIEW_PLACEMENTS>,
-    cells: CellRuns,
+    cells: CellTable,
     images: FrameImages,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sized_text: Option<text_sizing::SizedTextList>,
     next_image_delay_ns: Option<u64>,
 }
 
+pub(crate) struct EncodedCells {
+    cols: u16,
+    rows: u16,
+    viewport: Vec<Cell>,
+    preceding: Option<Vec<Cell>>,
+    table: CellTable,
+    pub(crate) retained_bytes: usize,
+}
+
+impl EncodedCells {
+    fn matches(&self, frame: &Frame) -> bool {
+        (self.cols, self.rows) == (frame.cols, frame.rows)
+            && self.preceding.as_ref() == frame.preceding.as_ref().map(|row| &row.cells)
+            && self.viewport == frame.cells
+    }
+}
+
+/// A previously validated table for the cells of the scene's matching pane.
+pub(crate) struct DecodedCells {
+    table: CellTable,
+    pub(crate) retained_bytes: usize,
+}
+
 impl WireFrame {
+    #[cfg(test)]
     pub(crate) fn from_frame(frame: &Frame, remaining_images: &mut usize) -> Result<Self> {
+        Self::encode(frame, remaining_images, None)
+    }
+
+    pub(crate) fn encode(
+        frame: &Frame,
+        remaining_images: &mut usize,
+        previous: Option<&EncodedCells>,
+    ) -> Result<Self> {
         let (viewport_count, total_count) =
             grid_lengths(frame.cols, frame.rows, frame.preceding.is_some())?;
         let preceding = frame.preceding.as_ref();
@@ -141,13 +178,16 @@ impl WireFrame {
             modes: frame.modes,
             inline_anchor: frame.inline_anchor,
             webviews: BoundedVec(frame.webviews.clone()),
-            cells: CellRuns::encode(
-                frame
-                    .cells
-                    .iter()
-                    .chain(preceding.into_iter().flat_map(|row| &row.cells)),
-                total_count,
-            )?,
+            cells: match previous.filter(|entry| entry.matches(frame)) {
+                Some(entry) => entry.table.clone(),
+                None => CellTable::encode(
+                    frame
+                        .cells
+                        .iter()
+                        .chain(preceding.into_iter().flat_map(|row| &row.cells)),
+                    total_count,
+                )?,
+            },
             images: FrameImages::encode(&frame.images, remaining_images)?,
             sized_text: text_sizing::encode(
                 &frame.sized_text,
@@ -157,6 +197,38 @@ impl WireFrame {
             )?,
             next_image_delay_ns,
         })
+    }
+
+    pub(crate) fn cache_encoded_cells(
+        &self,
+        frame: Frame,
+        previous: Option<EncodedCells>,
+        remaining: &mut usize,
+    ) -> Option<EncodedCells> {
+        let entry = match previous {
+            Some(entry) if self.cells.shares_runs(&entry.table) => entry,
+            _ => {
+                let preceding = frame.preceding.map(|row| row.cells);
+                let retained_bytes = self.cells.retained_bytes()
+                    + cell_storage(&frame.cells)
+                    + preceding.as_ref().map_or(0, cell_storage);
+                EncodedCells {
+                    cols: frame.cols,
+                    rows: frame.rows,
+                    viewport: frame.cells,
+                    preceding,
+                    table: self.cells.clone(),
+                    retained_bytes,
+                }
+            }
+        };
+        *remaining = remaining.checked_sub(entry.retained_bytes)?;
+        Some(entry)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shares_encoded_cells(&self, other: &Self) -> bool {
+        self.cells.shares_runs(&other.cells)
     }
 
     pub(crate) fn image_byte_count(&self) -> usize {
@@ -181,7 +253,16 @@ impl WireFrame {
             .saturating_add(text_sizing::text_byte_count(self.sized_text.as_ref()))
     }
 
+    #[cfg(test)]
     pub(crate) fn into_frame(self) -> Result<Frame> {
+        self.decode(None, &mut 0).map(|(frame, _, _)| frame)
+    }
+
+    pub(crate) fn decode(
+        self,
+        previous: Option<(&Frame, &DecodedCells)>,
+        remaining: &mut usize,
+    ) -> Result<(Frame, Option<DecodedCells>, bool)> {
         let (viewport_count, total_count) =
             grid_lengths(self.cols, self.rows, self.preceding_selection.is_some())?;
         validate_view(
@@ -222,13 +303,25 @@ impl WireFrame {
             .transpose()?;
         let sized_text = text_sizing::decode(self.sized_text);
         let images = self.images.decode()?;
-        let mut cells = self.cells.decode(total_count)?;
+        let previous = previous.filter(|(frame, cached)| {
+            (self.cols, self.rows) == (frame.cols, frame.rows)
+                && preceding_selection.is_some() == frame.preceding.is_some()
+                && self.cells == cached.table
+        });
+        let mut cells = match previous {
+            Some(_) => Vec::new(),
+            None => self.cells.decode(total_count)?,
+        };
         let preceding = preceding_selection.map(|selection| PrecedingRow {
             cursor: None,
-            cells: cells.split_off(viewport_count),
+            cells: if previous.is_some() {
+                Vec::new()
+            } else {
+                cells.split_off(viewport_count)
+            },
             selection,
         });
-        Ok(Frame {
+        let frame = Frame {
             selection,
             cursor_fg: self.cursor_fg,
             cursor_bg: self.cursor_bg,
@@ -262,8 +355,37 @@ impl WireFrame {
             images,
             sized_text,
             next_image_frame,
-        })
+        };
+        let cached = match previous {
+            Some((_, cached)) => DecodedCells {
+                table: cached.table.clone(),
+                retained_bytes: cached.retained_bytes,
+            },
+            None => DecodedCells {
+                retained_bytes: if *remaining == 0 {
+                    0
+                } else {
+                    self.cells.retained_bytes()
+                },
+                table: self.cells,
+            },
+        };
+        let cache = remaining
+            .checked_sub(cached.retained_bytes)
+            .and_then(|left| {
+                if *remaining == 0 {
+                    return None;
+                }
+                *remaining = left;
+                Some(cached)
+            });
+        Ok((frame, cache, previous.is_some()))
     }
+}
+
+fn cell_storage(cells: &Vec<Cell>) -> usize {
+    cells.capacity() * size_of::<Cell>()
+        + cells.iter().map(|cell| cell.text.capacity()).sum::<usize>()
 }
 
 pub(crate) fn validate_progress(progress: Option<TerminalProgress>) -> Result<()> {

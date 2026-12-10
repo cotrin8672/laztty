@@ -100,6 +100,22 @@ impl SearchCapture {
 }
 
 impl<'a> SearchRow<'a> {
+    pub(crate) fn ascii_text(&self) -> Option<&'a str> {
+        let RowSource::Snapshot(snapshot, row) = &self.0 else {
+            return None;
+        };
+        if row.cell_bytes != 1 || !row.graphemes.is_empty() {
+            return None;
+        }
+        let bytes = &snapshot.bytes[row.cells.clone()];
+        // One-byte snapshot cells are narrow, unstyled codepoints. Zero
+        // cells need the ordinary projection to spaces or trailing padding.
+        if !bytes.is_ascii() || bytes.contains(&0) {
+            return None;
+        }
+        std::str::from_utf8(bytes).ok()
+    }
+
     pub(crate) fn wraps(&self) -> bool {
         match &self.0 {
             RowSource::Snapshot(_, row) => row.wrap,

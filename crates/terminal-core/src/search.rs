@@ -155,10 +155,22 @@ fn find_matches(history: &SearchCapture, pattern: &Regex, hits: &mut Vec<(i64, i
     let mut positions = Vec::new();
     let mut index = 0;
     history.visit_rows(|row| {
-        let mut end = (text.len(), positions.len());
         let first = (index as i64 - i64::from(scrollback)) * i64::from(cols);
         index += 1;
         let continues = index < total && row.wraps();
+        if !continues
+            && text.is_empty()
+            && let Some(ascii) = row.ascii_text()
+        {
+            hits.extend(
+                pattern
+                    .find_iter(ascii)
+                    .filter(|m| !m.is_empty())
+                    .map(|m| (first + m.start() as i64, first + m.end() as i64 - 1)),
+            );
+            return;
+        }
+        let mut end = (text.len(), positions.len());
         row.visit_cells(continues, |col, cell| {
             if cell.spacer() {
                 return;
