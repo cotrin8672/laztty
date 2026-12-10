@@ -13,7 +13,7 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 | スクロール | `cargo test --locked -p laztty-core --lib fractional_scroll::tests` | 1/3 行相当の入力を3回与えると端数ゼロ。履歴端で捨てた移動量が反転時に残らない |
 | 検索キャッシュ | `cargo test --locked -p laztty-core --lib search::regression` | 追記・リサイズ・履歴破棄後の一致本文と強調セルが新規検索と一致する |
 | タブとペインの寿命 | `cargo test --locked -p laztty-session --lib` | 操作列を与えた後の生存 ID、所有タブ、選択と終了がモデルに合う |
-| WebView 配置・クリック | `cargo test --locked -p laztty --bin laztty host::webview::tests` | 各ピクセルがウィンドウ・ペイン・WebView のすべてに入る時だけ hit し、ローカル座標が合う |
+| WebView 配置・クリック | `cargo test --locked -p laztty-geometry --lib surface::tests` と `cargo test --locked -p laztty --bin laztty host::webview::tests` | 各ピクセルがウィンドウ・ペイン・WebView のすべてに入る時だけ hit し、ローカル座標が合う |
 | VT セル・カーソル | `cargo test --locked -p laztty-core --lib common_vt_recordings` | 共通 VT の文字とカーソルが保存した期待値に一致する。fixture を変えたら独立エミュレータでも `uv run tools/check_vt_reference.py` を実行する |
 | 通知の集約・再通知 | `cargo test --locked -p laztty --test output_wake_loom` | 子の終了と drain が競合しても、今回または次回の通知で終了を観測できる |
 | クリップ矩形 | `cargo test --locked --manifest-path fuzz/Cargo.toml --test corpus` | 保存した入力を製品の座標計算へ通し、矩形の内外・変換の性質を検算する |
@@ -42,9 +42,9 @@ gh workflow run windows.yml --ref dev -f suite=runtime
 ```
 
 - [Rust quality](../.github/workflows/quality.yml) は mutation の対象・結果、Rust のカバレッジ、Windows 依存グラフの advisory・ライセンス・取得元、Rust 側コールバックの Miri 検査を扱う。カバレッジで到達していない場所を調べ、到達済みの条件で誤答を見逃す場合は変異と期待値を調べる。
-- すべての PR とマージキュー、`main` への統合で、端数スクロール・APC の入力進捗を Ubuntu 1 台、WebView の配置・ポインター判定を Windows 2 台、グリッドのクリップを Windows 1 台で並列検査する。Windows の各ジョブは同じ無変異のホストテストを実行し、続いて割り当てられた変異をすべて検査する。対象は `scroll_position`、`ApcWrite::checked`、`placement`、`pointer_in_viewport`、`clip_grid`。全ジョブの成功が必要で、ビルド可能な対象変異が生き残るとチェックが失敗する。変異ごとの差分と実行ログは各ジョブの成果物に残る。
+- すべての PR とマージキュー、`main` への統合で、端数スクロール・APC の入力進捗を Ubuntu 1 台、`laztty-geometry` の WebView 配置・ポインター判定・グリッドのクリップを Ubuntu 1 台で並列検査する。各ジョブは無変異の単体テストを実行し、続いて割り当てられた変異をすべて検査する。対象は `scroll_position`、`ApcWrite::checked`、`place_surface`、`pointer_in_viewport`、`clip_grid`。全ジョブの成功が必要で、ビルド可能な対象変異が生き残るとチェックが失敗する。変異ごとの差分と実行ログは各ジョブの成果物に残る。
 - `dev` への push では、マージされた PR の Windows ワークフローが成功し、検査した仮マージと実マージの両親・Git ツリーが一致した場合、PR の Rust quality の結果を再利用する。ベースの変更や前の結果を確認できない場合は通常の検査を実行する。採用した run は Resolve source commit のサマリーに表示する。品質ハーネス変更時の Ubuntu 時間計測は push 固有のため別途実行する。
-- 編集中は `uv run tools/check_quality_mutants.py scroll --mode sample` で代表的な変異を試せる。Windows の描画領域をまとめて調べるには `geometry`、対象を選ぶには `webview` または `grid` を指定する。WebView の CI ジョブを個別に再現するには `webview` に `--shard 0/2` または `--shard 1/2` を追加する。`cargo-mutants 27.1.0` が必要で、`--in-place` は CI の使い捨てチェックアウトで使う。ローカルでも全候補を実行するには `--mode full` を指定する。
+- 編集中は `uv run tools/check_quality_mutants.py scroll --mode sample` で代表的な変異を試せる。描画領域をまとめて調べるには `geometry`、対象を選ぶには `webview` または `grid` を指定する。`cargo-mutants 27.1.0` が必要で、`--in-place` は CI の使い捨てチェックアウトで使う。ローカルでも全候補を実行するには `--mode full` を指定する。
 - [Runtime quality](../.github/workflows/runtime-quality.yml) は Loom、固定 corpus と時間・回数を制限した fuzz 探索、Rust 側を計装した ASan を扱う。ネイティブ版の実呼び出し・描画・ConPTY に関わる変更には Windows 検証も実行する。Miri が通った範囲は、そのテストで実行された Rust コードに限る。
 - 端末コアや Ghostty ラッパーの Rust コード・依存を変更した PR では、Miri が laztty の APC と出力上限を実行し、同じ固定版の libghostty-rs の割り当てとクリップボードなどのコールバックを検査する。Ghostty の ABI に関係する変更では、Windows の `debug` が同じビルド環境で固定版 C ヘッダーとの照合も実行する。各 PR、マージキュー、`main` への統合では、保存済みの描画領域と APC の corpus が両方とも再生できたことを必須 `check` で確認する。
 - GitHub の `schedule` は workflow 定義が既定ブランチの `main` に入った時点で有効になる。調べた対象は実行の SHA と成果物で確認する。
@@ -67,7 +67,7 @@ Zig と同梱 ConPTY は、それぞれバージョンと公式配布物の SHA-
 
 Windows のワークスペース、Windows ホスト、Linux のコア・Ghostty ラッパー・セッションはそれぞれ **80%以上** を目指す。分母は各ターゲットで LLVM が計測した `crates/*/src` 配下の実行可能行、分子はそのうち1回以上実行した行。ワークスペース全体は行数を合算し、ホストは `crates/laztty/src` を個別に集計する。異なる OS の結果は別々に読む。
 
-Linux のコア・セッションは既に 8,575 / 9,888 行（86.72%）に到達しているため、80%を必須にする。Windows ホストは 4,891 / 14,216 行（34.40%）から開始する。目標に達するまで現在の下限を守り、テストで確認できる経路を増やしたら、再計測して下限を引き上げる。優先するのは変更した機能の正常系、失敗後の状態、境界値。HTML で未実行行を探し、テストにはユーザーに影響する誤りを検出できる期待値を置く。[コア・セッションの初期値](https://github.com/cotrin8672/laztty/actions/runs/48018802317) · [ホストの初期値](https://github.com/cotrin8672/laztty/actions/runs/48015729405)
+Linux のコア・セッション・幾何計算（`laztty-core`、`laztty-ghostty`、`laztty-session`、`laztty-geometry`）は既に 80% 以上に到達しているため、80%を必須にする。Windows ホストは 4,891 / 14,216 行（34.40%）から開始する。目標に達するまで現在の下限を守り、テストで確認できる経路を増やしたら、再計測して下限を引き上げる。優先するのは変更した機能の正常系、失敗後の状態、境界値。HTML で未実行行を探し、テストにはユーザーに影響する誤りを検出できる期待値を置く。[コア・セッションの初期値](https://github.com/cotrin8672/laztty/actions/runs/48018802317) · [ホストの初期値](https://github.com/cotrin8672/laztty/actions/runs/48015729405)
 
 Windows ワークスペース全6クレートの初回は 15,464 / 30,426 行（50.82%）だった。下限を50.8%に設定し、ホストは別に34.40%を維持する。80%を目指す際には、コアだけで全体を押し上げず、ホストの未実行経路も HTML で確認する。[ワークスペース全体の初期値](https://github.com/cotrin8672/laztty/actions/runs/48022675293/job/147327493186)
 

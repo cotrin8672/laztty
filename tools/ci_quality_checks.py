@@ -21,7 +21,7 @@ QUALITY_HARNESS = (
     r"^tools/(bench_rust_tests|check_quality_mutants|check_vt_reference|ci_quality_checks|test_ci_quality_checks)\.py$"
 )
 CORE_COVERAGE = (
-    rf"{COVERAGE_INPUTS}|^crates/(ghostty|terminal-core|session)/((src|tests)/|.*\.rs$)|"
+    rf"{COVERAGE_INPUTS}|^crates/(ghostty|terminal-core|session|window-geometry)/((src|tests)/|.*\.rs$)|"
     rf"^tools/check_vt_reference\.py$|{NATIVE_GHOSTTY}"
 )
 WINDOWS_COVERAGE = rf"{COVERAGE_INPUTS}|^crates/[^/]+/((src|tests)/|.*\.rs$)|^vendor/|{WINDOWS_ACTIONS}"
@@ -32,7 +32,7 @@ MIRI_INPUTS = (
 GUIDE_INPUTS = r"^guide/|^\.github/workflows/pages\.yml$|^\.github/actions/build-guide/"
 DESKTOP_INPUTS = (
     rf"{CARGO_INPUTS}|{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}|{WINDOWS_ACTIONS}|"
-    r"^crates/(laztty|session|surface-ipc|terminal-core|terminal-render)/|^vendor/|"
+    r"^crates/(laztty|session|surface-ipc|terminal-core|terminal-render|window-geometry)/|^vendor/|"
     r"^tests/fixtures/distribution-desktop/|^tools/distribution_desktop/|"
     r"^tools/(build_windows|package_windows|check_distribution_desktop|check_session_protocol_windows|ci_quality_checks)\.py$"
 )

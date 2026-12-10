@@ -10,6 +10,7 @@ class QualityPlanTest(unittest.TestCase):
         for path in (
             "crates/laztty/src/host/keyboard.rs", "crates/session/src/mux.rs",
             "crates/terminal-core/src/lib.rs", "crates/terminal-render/src/lib.rs",
+            "crates/window-geometry/src/grid.rs",
             "crates/surface-ipc/src/lib.rs", "vendor/ghostty/build.zig", "Cargo.lock",
             "tools/build_windows.py", "tools/package_windows.py",
             "tools/distribution_desktop/pane_input.py", "tests/fixtures/distribution-desktop/scroll.html",
@@ -46,12 +47,16 @@ class QualityPlanTest(unittest.TestCase):
             required_jobs("all", "pull_request", ["crates/laztty/src/host.rs"]),
             ["mutation", "geometry", "host-coverage"],
         )
-        for path in ("crates/terminal-core/src/lib.rs", "crates/ghostty/src/native.rs"):
+        for path in (
+            "crates/terminal-core/src/lib.rs",
+            "crates/ghostty/src/native.rs",
+            "crates/window-geometry/src/grid.rs",
+        ):
             with self.subTest(path=path):
-                self.assertEqual(
-                    required_jobs("all", "pull_request", [path]),
-                    ["mutation", "geometry", "coverage", "host-coverage", "miri"],
-                )
+                expected = ["mutation", "geometry", "coverage", "host-coverage"]
+                if not path.startswith("crates/window-geometry/"):
+                    expected.append("miri")
+                self.assertEqual(required_jobs("all", "pull_request", [path]), expected)
 
     def test_native_ghostty_build_changes_run_linux_and_windows_coverage(self):
         self.assertEqual(

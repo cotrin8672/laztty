@@ -8,7 +8,6 @@ mod chrome_shapes;
 mod composition_surface;
 mod cursor_animation;
 mod frame_render;
-mod geometry;
 mod gpu_surface;
 mod images;
 #[cfg(test)]
@@ -27,12 +26,12 @@ pub use chrome_shapes::ChromeShape;
 use chrome_shapes::{ShapeBuffer, ShapePipeline};
 pub use cursor_animation::CursorAnimation;
 use cursor_animation::{Motion, Target};
-pub use geometry::GridPlacement;
 pub use gpu_surface::CompositionOverlay;
 use gpu_surface::GpuSurface;
 use images::ImageRenderer;
 pub use images::PaneImage;
 use laztty_core::{Cell, Cursor, Frame, Rgb};
+pub use laztty_geometry::GridPlacement;
 use pane_cards::{CardStyle, PaneCards};
 
 use rune_font::RuneFont;

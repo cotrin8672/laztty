@@ -1742,6 +1742,7 @@ dependencies = [
  "embed-resource",
  "hmac",
  "laztty-core",
+ "laztty-geometry",
  "laztty-render",
  "laztty-session",
  "laztty-surface",
@@ -1792,6 +1793,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "laztty-geometry"
+version = "0.1.0"
+
+[[package]]
 name = "laztty-ghostty"
 version = "0.1.0"
 dependencies = [
@@ -1809,6 +1814,7 @@ dependencies = [
  "bytemuck",
  "image",
  "laztty-core",
+ "laztty-geometry",
  "pollster 0.4.0",
  "qwertty-term-sprite",
  "rune",
