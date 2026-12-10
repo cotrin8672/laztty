@@ -327,7 +327,7 @@ impl Renderer {
         self.status_line.as_mut()
     }
 
-    /// Widest tab sidebar, in cells. It appears with the status line.
+    /// Widest tab sidebar, in cells.
     pub fn set_sidebar_columns(&mut self, cols: u16) {
         self.sidebar_cols = cols;
     }
@@ -335,9 +335,6 @@ impl Renderer {
     /// Sidebar cells for a client width. The sidebar narrows before the
     /// terminal drops below a usable width, then disappears.
     pub fn sidebar_columns_for(&self, client_width: u32) -> u16 {
-        if self.status_line.is_none() {
-            return 0;
-        }
         let cw = self.cell_size().0.max(1);
         let total = client_width.saturating_sub(3 * self.card_inset()) / cw;
         let cols =

@@ -334,17 +334,6 @@ impl AttachedWindow {
                 }
             },
         );
-        // The footer spans the whole window, independent of the sidebar and PTY.
-        let footer_cols = self.renderer.footer_columns();
-        if let Some(status) = self.renderer.status_cells() {
-            self.status.update_snapshot(
-                status,
-                scene.active_frame(),
-                "NORMAL",
-                footer_cols,
-                &scene.labels,
-            );
-        }
         let leader = self.focused
             && self.options.palette.compose_cursor.is_some()
             && self.shortcut.leader_is_active(std::time::Instant::now());

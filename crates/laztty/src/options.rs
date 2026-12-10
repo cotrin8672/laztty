@@ -197,6 +197,7 @@ pub struct Options {
     pub config_path: Option<PathBuf>,
     pub config_text: Option<String>,
     pub start_maximized: bool,
+    #[allow(dead_code)]
     pub show_status_line: bool,
     pub status_line: crate::status_line::StatusLineOptions,
     pub webview: Option<config::GridWebViewConfig>,

@@ -600,13 +600,6 @@ impl Host {
                 self.invalidate();
             }
         }
-        if self.status_line_visible()
-            && i64::from(pt.y) >= pane_end
-            && !self.dragging
-            && self.app_button.is_none()
-        {
-            return Ok(());
-        }
         if self.search.is_some() || self.copy_mode {
             if let PointerInput::Wheel(ticks) = input {
                 self.session.scroll(ticks * 3);

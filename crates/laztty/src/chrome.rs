@@ -211,7 +211,7 @@ struct Layout {
     offset: u32,
     /// Sidebar pills and titles, in client pixels.
     sidebar: Option<SidebarLayout>,
-    /// Where the cards end above the footer; sidebar rows clip here.
+    /// Where the cards end; sidebar rows clip here.
     bottom: u32,
     buttons_x: i32,
 }
@@ -228,10 +228,7 @@ impl Layout {
         let inset = renderer.card_inset();
         let band = dips(REVEAL_DIP, dpi).max(cell.1);
         let top = renderer.grid_placement().origin.1;
-        let footer_top = client
-            .1
-            .saturating_sub(renderer.reserved_height() - renderer.content_top());
-        let bottom = footer_top.saturating_sub(inset);
+        let bottom = client.1.saturating_sub(inset);
         let cols = renderer.sidebar_columns_for(client.0);
         let width = u32::from(cols) * cell.0;
         let pill_height = dips(PILL_HEIGHT_DIP, dpi).max(cell.1 + dips(6, dpi));

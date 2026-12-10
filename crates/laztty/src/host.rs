@@ -298,8 +298,8 @@ unsafe extern "system" fn window_proc(
                         }
                     }
                     if match &*model {
-                        Model::Direct(host) => host.caption_hit(point, size.into()),
-                        Model::Attached(host) => host.caption_hit(point, size.into()),
+                        Model::Direct(host) => host.caption_hit(point),
+                        Model::Attached(host) => host.caption_hit(point),
                     } {
                         return HTCAPTION as isize;
                     }
@@ -493,11 +493,6 @@ impl Host {
             monitor: None,
             refresh_rate: crate::gui::refresh_rate(window.current_monitor().as_ref()),
             shortcuts: Rc::new(RefCell::new(ShortcutState::new(options.keys.clone()))),
-            status_line: crate::status_line::StatusLine::new(
-                &options.command[0],
-                &options.cwd,
-                options.status_line,
-            ),
             chrome: Default::default(),
             file_drag: dropped_files::FileDrag::default(),
             hwnd,
@@ -668,7 +663,6 @@ struct Host {
     monitor: Option<winit::monitor::MonitorHandle>,
     refresh_rate: u32,
     shortcuts: Rc<RefCell<ShortcutState>>,
-    status_line: crate::status_line::StatusLine,
     chrome: crate::chrome::WindowChrome,
     file_drag: dropped_files::FileDrag,
     notifications: Arc<TerminalNotifications>,
@@ -986,16 +980,14 @@ impl WindowDispatch {
 }
 
 impl Host {
-    /// The footer and the revealed title bar around its buttons drag the window.
-    fn caption_hit(&self, point: POINT, client: (u32, u32)) -> bool {
+    /// The revealed title bar around its buttons drags the window.
+    fn caption_hit(&self, point: POINT) -> bool {
         self.window.fullscreen().is_none()
             && !self.dragging
             && self.app_button.is_none()
             && self.split_drag.is_none()
             && !self.chrome.pressing()
-            && ((self.status_line_visible()
-                && status_line_contains(point, client, self.renderer.cell_size().1))
-                || self.chrome.caption_contains(point))
+            && self.chrome.caption_contains(point)
     }
 
     fn title_bar_enabled(&self) -> bool {
@@ -1226,8 +1218,6 @@ impl Host {
         }
         self.renderer.set_pane_cards(acrylic);
         self.renderer
-            .show_status_line(new.show_status_line || self.session.tab_count() > 1);
-        self.renderer
             .set_sidebar_columns(new.status_line.tab_max_width.get());
         self.resize(true)?;
         self.renderer
@@ -1244,7 +1234,6 @@ impl Host {
         self.zoom_steps = zoom_steps;
         self.backdrop_override = None;
         self.renderer.set_synthetic_bold(new.synthetic_bold);
-        self.status_line.set_options(new.status_line);
         let webview_changed = self.options.webview != new.webview;
         self.options = new;
         self.notifications
@@ -1365,25 +1354,6 @@ impl Host {
             } else {
                 CursorIcon::Text
             });
-        }
-        // The footer spans the whole window, independent of the sidebar and PTY.
-        let footer_cols = self.renderer.footer_columns();
-        if let Some(cells) = self.renderer.status_cells() {
-            let mode = if self.search.is_some() {
-                "SEARCH"
-            } else if self.copy_mode {
-                "COPY"
-            } else if self
-                .command_palette
-                .as_ref()
-                .is_some_and(|p| !p.is_launcher())
-            {
-                "PALETTE"
-            } else {
-                "NORMAL"
-            };
-            self.status_line
-                .update(cells, &self.session, &frame, mode, footer_cols, &tabs);
         }
         // Before composing: the title bar offset moves every pane layer together.
         let chrome_frame = crate::chrome::ChromeFrame {
@@ -1787,17 +1757,6 @@ fn configured_font_zoom_keeps_the_base_size_and_limits() {
     assert_eq!(scaled_font_size(10., -1, 1.25), (-1, 8.));
     assert_eq!(scaled_font_size(10., i32::MAX, 1.01).1, 256.);
     assert_eq!(scaled_font_size(10., i32::MIN, 1.01).1, 1.);
-}
-
-pub(crate) fn status_line_contains(
-    point: POINT,
-    (width, height): (u32, u32),
-    row_height: u32,
-) -> bool {
-    let (Ok(x), Ok(y)) = (u32::try_from(point.x), u32::try_from(point.y)) else {
-        return false;
-    };
-    x < width && y < height && y >= height.saturating_sub(row_height)
 }
 
 fn is_window_drag_chord(mods: Modifiers, win: bool) -> bool {

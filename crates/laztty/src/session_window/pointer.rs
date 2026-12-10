@@ -379,14 +379,12 @@ impl AttachedWindow {
         (matches!(hit, ChromeHit::Button(_)) || self.layout_displayed()).then_some(hit)
     }
 
-    /// The footer and the revealed title bar around its buttons drag the window.
-    pub(crate) fn caption_hit(&self, point: POINT, client: (u32, u32)) -> bool {
-        let footer = self.renderer.reserved_height() > self.renderer.content_top()
-            && crate::host::status_line_contains(point, client, self.renderer.cell_size().1);
+    /// The revealed title bar around its buttons drags the window.
+    pub(crate) fn caption_hit(&self, point: POINT) -> bool {
         self.window.fullscreen().is_none()
             && self.pointer.press.is_none()
             && !self.chrome.pressing()
-            && (footer || self.chrome.caption_contains(point))
+            && self.chrome.caption_contains(point)
     }
 }
 

@@ -45,13 +45,9 @@ def backdrop(hwnd):
     return result.value
 
 
-def status_strip(hwnd):
+def sidebar_strip(hwnd):
     frame = capture(hwnd).convert("RGB")
-    y = frame.height
-    while y and frame.getpixel((1, y - 1)) == (137, 180, 250):
-        y -= 1
-    assert y < frame.height, "bottom status line missing"
-    return frame.crop((0, y, frame.width, frame.height))
+    return frame.crop((0, 0, min(frame.width // 4, 320), min(frame.height, 120)))
 
 
 def normal_launch(binary, cwd):
@@ -154,20 +150,16 @@ def interactive(binary, cwd, output):
         command(hwnd, "'ready' | save -f ready.txt")
         wait_file(cwd / "ready.txt", "ready")
 
-        # Check the rendered directory, independent of the native window title.
-        previous = status_strip(hwnd)
+        # Check the rendered directory in the sidebar, independent of the native window title.
+        original = sidebar_strip(hwnd).tobytes()
         directory = cwd / "端末"
         directory.mkdir()
         command(hwnd, "cd 端末")
         command(hwnd, "pwd | save -f here.txt")
         assert Path(wait_file(directory / "here.txt").strip()) == directory
-        def tab_pixels():
-            strip = status_strip(hwnd)
-            return strip.crop((0, 0, strip.width // 2, strip.height)).tobytes()
-        original = previous.crop((0, 0, previous.width // 2, previous.height)).tobytes()
-        wait_until(lambda: tab_pixels() != original, 3, "status line shows the new directory")
+        wait_until(lambda: sidebar_strip(hwnd).tobytes() != original, 3, "sidebar shows the new directory")
         command(hwnd, f"cd '{cwd}'")
-        wait_until(lambda: tab_pixels() == original, 4, "status line restores the initial directory")
+        wait_until(lambda: sidebar_strip(hwnd).tobytes() == original, 4, "sidebar restores the initial directory")
 
         def grid(file):
             command(hwnd, f"term size | to json | save -f {file}")
@@ -215,23 +207,19 @@ def interactive(binary, cwd, output):
         loaded = wait_file(cwd / "nvim-init.txt").splitlines()
         assert int(loaded[0]) > 0 and len(loaded) > 2 and loaded[1] and loaded[2], loaded
         server = loaded[2]
-        def editor_icon():
-            strip = status_strip(hwnd)
-            return any(g > r + 18 and g > b + 30 for _, (r, g, b) in strip.getcolors(strip.width * strip.height))
-        wait_until(editor_icon, 3, "green Neovim process icon")
         command(hwnd, ":set mouse=a")
         command(hwnd, ":nnoremap <buffer> <LeftMouse> <Cmd>call writefile(['hit'], 'status-click.txt', 'a')<CR>")
         def click_at(x, y):
             for msg, state in ((0x201, 1), (0x202, 0)):
                 user.PostMessageW(hwnd, msg, state, (y << 16) | x)
         clicks = cwd / "status-click.txt"
-        click_at(45, 45)
+        width = capture(hwnd).width
+        click_at(width // 2, 65)
         wait_file(clicks, "hit")
-        height = capture(hwnd).height
-        click_at(45, height - status_strip(hwnd).height // 2)
-        click_at(115, 65)
+        click_at(45, 45)
+        click_at(width // 2 + 40, 85)
         wait_until(lambda: len(clicks.read_text().splitlines()) >= 2, 3, "next editor click")
-        assert clicks.read_text().splitlines() == ["hit", "hit"], "status click reached Neovim"
+        assert clicks.read_text().splitlines() == ["hit", "hit"], "sidebar click reached Neovim"
         type_text(hwnd, "Go日本語 /\\  ┌────┐  café ")
         chord(hwnd, 0x11, 0x10, ord("P"))
         capture(hwnd).save(output / "command-palette.png")
@@ -268,8 +256,7 @@ def interactive(binary, cwd, output):
         assert "日本語 /\\  ┌────┐  café ALT_OKCTRL_OK" in saved and "acrylic" not in saved, repr(saved)
         command(hwnd, "'back in nu' | save -f resumed.txt")
         wait_file(cwd / "resumed.txt", "back in nu")
-        wait_until(lambda: not editor_icon(), 3, "shell process icon after editor exit")
-        print("Status line followed Nushell cd and Neovim entry/exit; footer click stayed outside the PTY", flush=True)
+        print("Sidebar followed Nushell cd; sidebar click stayed outside the PTY", flush=True)
         print("Configured Neovim loaded", loaded[0], "scripts; Japanese, Alt+X, Ctrl+Space and save passed", flush=True)
         command(hwnd, "sleep 30sec")
         time.sleep(.5)

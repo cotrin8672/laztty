@@ -26,7 +26,7 @@ use crate::{
         ClipboardReadPrompt, Command, Input, PaneEvent, SESSION_CHANGED_MESSAGE,
         SHELL_EVENT_QUEUE_CAPACITY,
     },
-    status_line::{StatusLine, WindowTitle},
+    status_line::WindowTitle,
 };
 use anyhow::{Context, Result};
 use laztty_render::{GridPlacement, Renderer};
@@ -66,7 +66,6 @@ pub(crate) struct AttachedWindow {
     file_drag: FileDrag,
     dnd: Arc<DndHub>,
     kitty_dnd_enabled: bool,
-    status: StatusLine,
     chrome: crate::chrome::WindowChrome,
     title: WindowTitle,
     notice: Option<(String, Instant)>,
@@ -120,11 +119,6 @@ impl AttachedWindow {
         }
         let (w, h) = window.inner_size().into();
         let dpi = dpi(&window);
-        let status = StatusLine::new(
-            options.command.first().map_or("", String::as_str),
-            &options.cwd,
-            options.status_line,
-        );
         let mut state = Self {
             animations_enabled: client_animations_enabled(),
             frame_interval: crate::gui::monitor_interval(&window),
@@ -143,7 +137,6 @@ impl AttachedWindow {
             file_drag: FileDrag::default(),
             dnd,
             kitty_dnd_enabled,
-            status,
             chrome: Default::default(),
             title: WindowTitle::default(),
             notice: None,
@@ -306,9 +299,6 @@ impl AttachedWindow {
                 }
             }
         }
-        let footer = self.options.show_status_line || next.tabs > 1;
-        let footer_changed = self.renderer.status_cells().is_some() != footer;
-        self.renderer.show_status_line(footer);
         self.scene = Some(next);
         if former != self.active_pane() {
             self.pointer_focus_changed();
@@ -323,10 +313,6 @@ impl AttachedWindow {
                 }
                 self.input(Input::Focus(true));
             }
-        }
-        if footer_changed {
-            self.displayed_layout = None;
-            self.resize()?;
         }
         self.window.request_redraw();
         Ok(false)

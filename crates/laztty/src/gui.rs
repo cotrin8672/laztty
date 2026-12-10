@@ -118,7 +118,6 @@ pub(crate) fn create_gui_window(
     renderer.set_pane_cards(options.background == Background::Acrylic);
     renderer.set_pane_focus_glow(options.palette.pane_focus_glow());
     renderer.set_synthetic_bold(options.synthetic_bold);
-    renderer.show_status_line(options.show_status_line);
     renderer.set_sidebar_columns(options.status_line.tab_max_width.get());
     let (cw, _) = renderer.cell_size();
     let (cols, rows) = options.initial_grid;
