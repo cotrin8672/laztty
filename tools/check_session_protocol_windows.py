@@ -525,9 +525,28 @@ def check_control_cli(binary, working, submit, admin, stack):
         assert result.returncode == 0, (args, result.returncode, result.stdout, result.stderr)
         return json.loads(result.stdout)
 
+    for help_args in ((), ("--help",), ("new", "--help"), ("attach", "--help"), ("list", "--help")):
+        helped = cli(*help_args)
+        assert helped.returncode == 0 and helped.stdout and not helped.stderr, (help_args, helped)
+    attach_help = cli("attach", "--help").stdout
+    assert "--via-ssh" in attach_help and "--ssh-share" in attach_help and "--cwd" not in attach_help, attach_help
+    for invalid_args in (
+        ("unknown",),
+        ("attach", name, "--via-ssh", "desktop", "--ssh-share"),
+        ("attach", name, "--ssh", "desktop", "--ssh-share"),
+        ("attach", name, "--cwd", "."),
+        ("attach", name, "--", "cmd.exe"),
+        ("list", "--via-ssh=-invalid"),
+        ("list", "--via-ssh", "a", "--via-ssh", "b"),
+        ("new", name, "--ssh", "user@host"),
+    ):
+        invalid = cli(*invalid_args)
+        assert invalid.returncode == 2 and not invalid.stdout and invalid.stderr, (invalid_args, invalid)
+
     first = submit({"Create": {"name": name, "launch": launch(working, "CLI")}})
     second = submit({"Attach": {"name": name}})
     a, _ = ready(first, "CLI")
+    assert name in cli_json("list")
     initial, = cli_json("panes", name)
     assert initial["pane_id"] == a and initial["rect"] == [0, 0, *START_GRID], initial
     assert Path(initial["cwd"]).samefile(working), initial
@@ -560,7 +579,7 @@ def check_control_cli(binary, working, submit, admin, stack):
 
     missing = (1 << 64) - 1
     rejected = cli("split", name, "--pane-id", str(missing), "--left")
-    assert rejected.returncode != 0 and not rejected.stdout, rejected
+    assert rejected.returncode == 1 and not rejected.stdout, rejected
     assert f"pane {missing}" in rejected.stderr, rejected
 
     panes = cli_json("panes", name)

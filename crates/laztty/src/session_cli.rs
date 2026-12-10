@@ -1,45 +1,218 @@
 use crate::{
-    attach_cli, gui,
-    options::Options,
-    session_bridge,
+    attach_cli,
+    config::Direction,
+    gui, host,
+    options::{self, ChildArgs, Options, WindowArgs},
+    session_bridge::{self, SshDestination},
     session_client::SessionClient,
     session_pipe::Scope,
     session_wire::{Launch, Reply, Request},
 };
 use anyhow::{Context, Result, bail, ensure};
+use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, error::ErrorKind};
 use laztty_surface::PANE_IPC_ENV;
-use std::iter::Peekable;
-use windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE;
+use std::process::ExitCode;
+use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 
 mod control;
+#[cfg(test)]
+mod tests;
 
-const HELP: &str = "\
-laztty session new NAME [--ssh-share] [GUI options] [-- PROGRAM ARG ...]
-laztty session attach NAME [--take-size] [--ssh HOST | --ssh-share] [GUI options]
-laztty session list [--ssh HOST | --ssh-share]
-laztty session close NAME [--ssh-share]
-laztty session panes NAME
-laztty session split NAME --pane-id ID <--left|--right|--up|--down> [--cwd DIR] [-- PROGRAM ARG ...]
-laztty session new-tab NAME [--cwd DIR] [-- PROGRAM ARG ...]
-laztty session control NAME --stdio [--session-id ID]
+const SESSION_AFTER_HELP: &str =
+    "Closing the window detaches. To terminate the session and its children, use session close.";
 
-Closing the window detaches. To terminate the session and its children, use session close.
-";
+#[derive(Parser)]
+#[command(
+    name = "laztty session",
+    disable_help_subcommand = true,
+    after_help = SESSION_AFTER_HELP
+)]
+struct SessionCli {
+    #[command(subcommand)]
+    command: Option<SessionCommand>,
+}
 
-pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let action = args.next();
-    match action.as_deref() {
-        None | Some("--help" | "-h") => {
-            attach_cli(STD_OUTPUT_HANDLE);
-            print!("{HELP}");
+#[derive(Clone, Debug, Default, Args)]
+struct RemoteTargetArgs {
+    /// Connect to a shared session server on this OpenSSH destination.
+    #[arg(
+        long = "via-ssh",
+        alias = "ssh",
+        value_name = "TARGET",
+        conflicts_with = "ssh_share"
+    )]
+    via_ssh: Option<SshDestination>,
+    /// Connect to the local SSH-shared session server.
+    #[arg(long, conflicts_with = "via_ssh")]
+    ssh_share: bool,
+}
+
+impl RemoteTargetArgs {
+    fn into_target(self) -> Target {
+        if let Some(host) = self.via_ssh {
+            Target::Ssh(host)
+        } else if self.ssh_share {
+            Target::Local(Scope::SshShare)
+        } else {
+            Target::Local(Scope::Logon)
         }
-        Some("list") => {
-            let mut args = args.peekable();
-            let (target, _) = session_flags(&mut args, true, false)?;
-            ensure!(
-                args.next().is_none(),
-                "usage: laztty session list [--ssh HOST | --ssh-share]"
-            );
+    }
+}
+
+#[derive(Subcommand)]
+enum SessionCommand {
+    /// Create a named session and open a window attached to it.
+    New {
+        name: String,
+        /// Start or use the local SSH-shared session server.
+        #[arg(long)]
+        ssh_share: bool,
+        #[command(flatten)]
+        window: WindowArgs,
+        #[command(flatten)]
+        child: ChildArgs,
+        /// Child program followed by its arguments.
+        #[arg(last = true, value_name = "PROGRAM", conflicts_with = "ssh_host")]
+        argv: Vec<String>,
+    },
+    /// Attach a window to an existing named session.
+    Attach {
+        name: String,
+        #[command(flatten)]
+        target: RemoteTargetArgs,
+        /// Resize the session to match this window.
+        #[arg(long)]
+        take_size: bool,
+        #[command(flatten)]
+        window: WindowArgs,
+    },
+    /// List running named sessions as JSON.
+    List {
+        #[command(flatten)]
+        target: RemoteTargetArgs,
+    },
+    /// Terminate a named session and its child processes.
+    Close {
+        name: String,
+        /// Target the local SSH-shared session server.
+        #[arg(long)]
+        ssh_share: bool,
+    },
+    /// List the session's panes as JSON.
+    Panes { name: String },
+    /// Split an existing pane and print the new tab and pane IDs as JSON.
+    #[command(group(ArgGroup::new("direction").required(true).args(["left", "right", "up", "down"])))]
+    Split {
+        name: String,
+        #[arg(long, value_name = "ID")]
+        pane_id: u64,
+        #[arg(long)]
+        left: bool,
+        #[arg(long)]
+        right: bool,
+        #[arg(long)]
+        up: bool,
+        #[arg(long)]
+        down: bool,
+        #[command(flatten)]
+        launch: control::LaunchArgs,
+    },
+    /// Open a tab and print its tab and pane IDs as JSON.
+    NewTab {
+        name: String,
+        #[command(flatten)]
+        launch: control::LaunchArgs,
+    },
+    /// Exchange newline-delimited UTF-8 JSON over stdin and stdout.
+    Control {
+        name: String,
+        #[arg(long, required = true)]
+        stdio: bool,
+        /// Bind the requests to a specific instance of the named session.
+        #[arg(long, value_name = "ID")]
+        session_id: Option<String>,
+    },
+}
+
+enum ParsedSession {
+    Help(String),
+    Command {
+        command: SessionCommand,
+        window_args: Vec<String>,
+    },
+}
+
+fn parse(args: impl Iterator<Item = String>) -> std::result::Result<ParsedSession, clap::Error> {
+    let mut parser = SessionCli::command();
+    let matches = match parser
+        .try_get_matches_from_mut(std::iter::once("laztty session".to_owned()).chain(args))
+    {
+        Ok(matches) => matches,
+        Err(error) if error.kind() == ErrorKind::DisplayHelp => {
+            return Ok(ParsedSession::Help(error.to_string()));
+        }
+        Err(error) => return Err(error),
+    };
+    let cli = SessionCli::from_arg_matches(&matches)?;
+    match cli.command {
+        Some(command) => {
+            let window_args = match &command {
+                SessionCommand::New { .. } | SessionCommand::Attach { .. } => matches
+                    .subcommand()
+                    .map(|(_, sub)| options::extract_window_args(sub))
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            Ok(ParsedSession::Command {
+                command,
+                window_args,
+            })
+        }
+        None => Ok(ParsedSession::Help(
+            SessionCli::command().render_help().to_string(),
+        )),
+    }
+}
+
+pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
+    let (command, window_args) = match parse(args) {
+        Ok(ParsedSession::Help(help)) => {
+            attach_cli(STD_OUTPUT_HANDLE);
+            print!("{help}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(ParsedSession::Command {
+            command,
+            window_args,
+        }) => (command, window_args),
+        Err(error) => {
+            let message = error.to_string();
+            if attach_cli(STD_ERROR_HANDLE) {
+                eprint!("{message}");
+            } else {
+                host::show_error(message.trim_end());
+            }
+            return ExitCode::from(2);
+        }
+    };
+    match execute(command, window_args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let message = format!("laztty session: {error:#}");
+            if attach_cli(STD_ERROR_HANDLE) {
+                eprintln!("{message}");
+            } else {
+                host::show_error(&message);
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
+    match command {
+        SessionCommand::List { target } => {
+            let target = target.into_target();
             let names =
                 match target.with_connection(false, |mut client| client.request(Request::List)) {
                     Ok(Reply::Sessions(names)) => names,
@@ -56,71 +229,106 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 };
             attach_cli(STD_OUTPUT_HANDLE);
             println!("{}", serde_json::to_string(&names)?);
+            Ok(())
         }
-        Some("close") => {
-            let name = args.next().context("usage: laztty session close NAME")?;
-            let mut args = args.peekable();
-            let (target, _) = session_flags(&mut args, false, false)?;
-            ensure!(
-                args.next().is_none(),
-                "usage: laztty session close NAME [--ssh-share]"
-            );
+        SessionCommand::Close { name, ssh_share } => {
+            let target = local_target(ssh_share);
             target.with_connection(false, move |mut client| {
                 client.execute(Request::Close { name })
-            })?;
+            })
         }
-        Some(verb @ ("panes" | "split" | "new-tab" | "control")) => control::run(verb, args)?,
-        Some(verb @ ("new" | "attach")) => {
-            let name = args.next().context("a session name is required")?;
-            let mut args = args.peekable();
-            let new = verb == "new";
-            let (target, take_size) = session_flags(&mut args, !new, !new)?;
-            let Some(options) = Options::parse(args)? else {
-                attach_cli(STD_OUTPUT_HANDLE);
-                print!("{HELP}\n{}", crate::options::help());
-                return Ok(());
+        SessionCommand::New {
+            name,
+            ssh_share,
+            window,
+            child,
+            argv,
+        } => {
+            let options = Options::from_window_and_child(window, child, argv, window_args)?;
+            let request = Request::Create {
+                name,
+                launch: launch(&options)?,
             };
-            ensure!(
-                new || options.ssh_host.is_none(),
-                "put --ssh HOST before GUI options when attaching to a session"
-            );
-            let request = if new {
-                Request::Create {
-                    name,
-                    launch: launch(&options)?,
-                }
+            open_session_window(local_target(ssh_share), request, options, true, false)
+        }
+        SessionCommand::Attach {
+            name,
+            target,
+            take_size,
+            window,
+        } => {
+            let options = Options::from_window(window, window_args)?;
+            let request = Request::Attach { name };
+            open_session_window(target.into_target(), request, options, false, take_size)
+        }
+        SessionCommand::Panes { name } => control::panes(name),
+        SessionCommand::Split {
+            name,
+            pane_id,
+            left,
+            right,
+            up,
+            down: _,
+            launch,
+        } => {
+            let direction = if left {
+                Direction::Left
+            } else if right {
+                Direction::Right
+            } else if up {
+                Direction::Up
             } else {
-                Request::Attach { name }
+                Direction::Down
             };
-            let filter = options.shell_handlers.filter();
-            let ssh = matches!(target, Target::Ssh(_));
-            let client = target.with_connection(new, move |mut client| {
-                client.execute(request)?;
-                if !filter.is_empty() {
-                    client.execute(Request::WatchShellEvents(filter))?;
-                }
-                if take_size {
-                    client.execute(Request::Command {
-                        layout: None,
-                        command: crate::session_wire::Command::TakeSize,
-                    })?;
-                }
-                if ssh {
-                    client.prepare_window()?;
-                }
-                Ok(client)
-            })?;
-            gui::run(options, Some(client))?;
+            control::split(name, pane_id, direction, launch)
         }
-        Some(other) => bail!("unknown session command {other:?}\n{HELP}"),
+        SessionCommand::NewTab { name, launch } => control::new_tab(name, launch),
+        SessionCommand::Control {
+            name, session_id, ..
+        } => control::run_stdio(name, session_id),
     }
-    Ok(())
+}
+
+fn local_target(ssh_share: bool) -> Target {
+    Target::Local(if ssh_share {
+        Scope::SshShare
+    } else {
+        Scope::Logon
+    })
+}
+
+fn open_session_window(
+    target: Target,
+    request: Request,
+    options: Options,
+    start: bool,
+    take_size: bool,
+) -> Result<()> {
+    let filter = options.shell_handlers.filter();
+    let ssh = matches!(target, Target::Ssh(_));
+    let client = target.with_connection(start, move |mut client| {
+        client.execute(request)?;
+        if !filter.is_empty() {
+            client.execute(Request::WatchShellEvents(filter))?;
+        }
+        if take_size {
+            client.execute(Request::Command {
+                layout: None,
+                command: crate::session_wire::Command::TakeSize,
+            })?;
+        }
+        if ssh {
+            client.prepare_window()?;
+        }
+        Ok(client)
+    })?;
+    gui::run(options, Some(client))
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Target {
     Local(Scope),
-    Ssh(String),
+    Ssh(SshDestination),
 }
 
 impl Target {
@@ -135,45 +343,6 @@ impl Target {
                 ensure!(!start, "start shared sessions on the Windows host");
                 session_bridge::with_connection(host, prepare)
             }
-        }
-    }
-}
-
-fn session_flags(
-    args: &mut Peekable<impl Iterator<Item = String>>,
-    allow_ssh: bool,
-    allow_take_size: bool,
-) -> Result<(Target, bool)> {
-    let mut target = Target::Local(Scope::Logon);
-    let mut take_size = false;
-    loop {
-        match args.peek().map(String::as_str) {
-            Some("--ssh-share") => {
-                args.next();
-                ensure!(
-                    target == Target::Local(Scope::Logon),
-                    "choose one session connection target"
-                );
-                target = Target::Local(Scope::SshShare);
-            }
-            Some(arg) if allow_ssh && (arg == "--ssh" || arg.starts_with("--ssh=")) => {
-                let arg = args.next().unwrap();
-                ensure!(
-                    target == Target::Local(Scope::Logon),
-                    "choose one session connection target"
-                );
-                let host = match arg.strip_prefix("--ssh=") {
-                    Some(host) => host.to_owned(),
-                    None => args.next().context("--ssh requires a host")?,
-                };
-                target = Target::Ssh(host);
-            }
-            Some("--take-size") if allow_take_size => {
-                args.next();
-                ensure!(!take_size, "supply --take-size once");
-                take_size = true;
-            }
-            _ => return Ok((target, take_size)),
         }
     }
 }
@@ -212,42 +381,4 @@ fn launch(options: &Options) -> Result<Launch> {
         kitty_graphics: options.kitty_graphics,
         style: Some(options.launch_style()),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn session_target_flags_precede_gui_options_and_child_arguments() {
-        for flags in [
-            ["--ssh", "host", "--take-size"],
-            ["--take-size", "--ssh", "host"],
-        ] {
-            let mut args = flags
-                .into_iter()
-                .chain(["--no-config"])
-                .map(str::to_owned)
-                .peekable();
-            assert_eq!(
-                session_flags(&mut args, true, true).unwrap(),
-                (Target::Ssh("host".into()), true)
-            );
-            assert_eq!(args.next().as_deref(), Some("--no-config"));
-        }
-        let mut args = ["--ssh-share", "--", "--ssh-share"]
-            .map(str::to_owned)
-            .into_iter()
-            .peekable();
-        assert_eq!(
-            session_flags(&mut args, false, false).unwrap(),
-            (Target::Local(Scope::SshShare), false)
-        );
-        assert_eq!(args.collect::<Vec<_>>(), ["--", "--ssh-share"]);
-        let mut args = ["--ssh-share", "--ssh", "host"]
-            .map(str::to_owned)
-            .into_iter()
-            .peekable();
-        assert!(session_flags(&mut args, true, true).is_err());
-    }
 }

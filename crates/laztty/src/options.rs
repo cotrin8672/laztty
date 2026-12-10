@@ -3,7 +3,8 @@ use crate::session_wire::LaunchStyle;
 use anyhow::Context;
 use anyhow::{Result, ensure};
 use clap::{
-    CommandFactory, FromArgMatches, Parser, ValueEnum, error::ErrorKind, parser::ValueSource,
+    ArgMatches, Args, Command, CommandFactory, FromArgMatches, Parser, ValueEnum, error::ErrorKind,
+    parser::ValueSource,
 };
 use laztty_session::SshHost;
 use std::path::PathBuf;
@@ -25,39 +26,102 @@ pub fn help() -> String {
     Cli::command().render_help().to_string()
 }
 
-#[derive(Parser)]
-#[command(name = "laztty", args_override_self = true, after_help = AFTER_HELP)]
-struct Cli {
+#[derive(Clone, Default, Args)]
+pub(crate) struct WindowArgs {
     /// Override the configured background
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, overrides_with = "background")]
     background: Option<Background>,
     /// Default background opacity, 0 through 1
-    #[arg(long, value_parser = parse_opacity, value_name = "NUMBER", allow_negative_numbers = true)]
+    #[arg(
+        long,
+        value_parser = parse_opacity,
+        value_name = "NUMBER",
+        allow_negative_numbers = true,
+        overrides_with = "opacity"
+    )]
     opacity: Option<f32>,
     /// Font family
-    #[arg(long, value_parser = parse_font, value_name = "FAMILY")]
+    #[arg(long, value_parser = parse_font, value_name = "FAMILY", overrides_with = "font")]
     font: Option<String>,
     /// Positive size up to 256 pt
-    #[arg(long, value_parser = parse_font_size, value_name = "POINTS", allow_negative_numbers = true)]
+    #[arg(
+        long,
+        value_parser = parse_font_size,
+        value_name = "POINTS",
+        allow_negative_numbers = true,
+        overrides_with = "font_size"
+    )]
     font_size: Option<f32>,
     /// Window frame (default: resize)
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, overrides_with = "decorations")]
     decorations: Option<Decorations>,
     /// Load an explicit Lua configuration
-    #[arg(long, value_parser = parse_path, value_name = "PATH", overrides_with = "no_config")]
+    #[arg(
+        long,
+        value_parser = parse_path,
+        value_name = "PATH",
+        overrides_with_all = ["config_file", "no_config"]
+    )]
     config_file: Option<PathBuf>,
-    /// Start the child program in this directory
-    #[arg(long, value_parser = parse_cwd, value_name = "DIRECTORY")]
-    cwd: Option<PathBuf>,
     /// Use built-in settings and CLI options
-    #[arg(long, overrides_with = "config_file")]
+    #[arg(long, overrides_with_all = ["no_config", "config_file"])]
     no_config: bool,
+}
+
+#[derive(Clone, Default, Args)]
+pub(crate) struct ChildArgs {
+    /// Start the child program in this directory
+    #[arg(long, value_parser = parse_cwd, value_name = "DIRECTORY", overrides_with = "cwd")]
+    cwd: Option<PathBuf>,
     /// Open an SSH pane using this OpenSSH host alias
-    #[arg(long = "ssh", value_name = "ALIAS", conflicts_with = "command")]
+    #[arg(long = "ssh", value_name = "ALIAS", overrides_with = "ssh_host")]
     ssh_host: Option<SshHost>,
+}
+
+#[derive(Parser)]
+#[command(name = "laztty", after_help = AFTER_HELP)]
+struct Cli {
+    #[command(flatten)]
+    window: WindowArgs,
+    #[command(flatten)]
+    child: ChildArgs,
     /// Child program followed by its arguments
-    #[arg(trailing_var_arg = true, num_args = 0.., value_name = "PROGRAM")]
+    #[arg(
+        trailing_var_arg = true,
+        num_args = 0..,
+        value_name = "PROGRAM",
+        conflicts_with = "ssh_host"
+    )]
     command: Vec<String>,
+}
+
+pub(crate) fn extract_window_args(matches: &ArgMatches) -> Vec<String> {
+    let window_cmd = WindowArgs::augment_args(Command::new("window"));
+    let mut window_args = Vec::new();
+    for arg in window_cmd
+        .get_arguments()
+        .filter(|arg| arg.get_long().is_some())
+    {
+        let id = arg.get_id().as_str();
+        if matches.value_source(id) != Some(ValueSource::CommandLine) {
+            continue;
+        }
+        let long = arg.get_long().unwrap();
+        if !arg.get_action().takes_values() {
+            window_args.push(format!("--{long}"));
+        } else if let Some(raw) = matches.get_raw(id) {
+            window_args.extend(raw.map(|value| format!("--{long}={}", value.to_string_lossy())));
+        }
+    }
+    window_args
+}
+
+#[derive(Clone, Default)]
+struct ParsedArgs {
+    window: WindowArgs,
+    child: ChildArgs,
+    command: Vec<String>,
+    window_args: Vec<String>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -141,6 +205,7 @@ pub struct Options {
     pub blink_rate: u32,
     pub kitty_graphics: laztty_core::KittyGraphicsOptions,
     pub(crate) shell_handlers: config::ShellHandlers,
+    parsed: ParsedArgs,
 }
 
 impl Options {
@@ -148,9 +213,35 @@ impl Options {
     pub fn parse(args: impl Iterator<Item = String>) -> Result<Option<Self>> {
         Self::load_with_default_path(args, config::default_path())
     }
+
+    pub(crate) fn from_window_and_child(
+        window: WindowArgs,
+        child: ChildArgs,
+        command: Vec<String>,
+        window_args: Vec<String>,
+    ) -> Result<Self> {
+        Self::build(
+            ParsedArgs {
+                window,
+                child,
+                command,
+                window_args,
+            },
+            config::default_path(),
+        )
+    }
+
+    pub(crate) fn from_window(window: WindowArgs, window_args: Vec<String>) -> Result<Self> {
+        Self::from_window_and_child(window, ChildArgs::default(), Vec::new(), window_args)
+    }
+
+    pub(crate) fn reload(&self) -> Result<Self> {
+        Self::build(self.parsed.clone(), config::default_path())
+    }
+
     fn load_with_default_path(
         args: impl Iterator<Item = String>,
-        mut config_path: Option<PathBuf>,
+        config_path: Option<PathBuf>,
     ) -> Result<Option<Self>> {
         let mut parser = Cli::command();
         let matches =
@@ -159,40 +250,36 @@ impl Options {
                 Err(error) if error.kind() == ErrorKind::DisplayHelp => return Ok(None),
                 Err(error) => return Err(error.into()),
             };
-        // Inherit the effective explicit options from clap's declarations. CWD
-        // is supplied from the active session when a new window is spawned.
-        let mut window_args = Vec::new();
-        for arg in parser.get_arguments().filter(|arg| {
-            arg.get_long().is_some() && arg.get_id() != "cwd" && arg.get_id() != "ssh_host"
-        }) {
-            if matches.value_source(arg.get_id().as_str()) != Some(ValueSource::CommandLine) {
-                continue;
-            }
-            if arg.get_action().takes_values() {
-                window_args.extend(
-                    matches
-                        .get_raw(arg.get_id().as_str())
-                        .unwrap()
-                        .map(|value| {
-                            format!("--{}={}", arg.get_long().unwrap(), value.to_string_lossy())
-                        }),
-                );
-            } else {
-                window_args.push(format!("--{}", arg.get_long().unwrap()));
-            }
-        }
+        let window_args = extract_window_args(&matches);
         let Cli {
+            window,
+            child,
+            command,
+        } = Cli::from_arg_matches(&matches)?;
+        Ok(Some(Self::build(
+            ParsedArgs {
+                window,
+                child,
+                command,
+                window_args,
+            },
+            config_path,
+        )?))
+    }
+
+    fn build(parsed: ParsedArgs, mut config_path: Option<PathBuf>) -> Result<Self> {
+        let WindowArgs {
             background,
             opacity,
             font,
             font_size,
             decorations,
             config_file,
-            cwd,
             no_config,
-            ssh_host,
-            mut command,
-        } = Cli::from_arg_matches(&matches)?;
+        } = parsed.window.clone();
+        let ChildArgs { cwd, ssh_host } = parsed.child.clone();
+        let mut command = parsed.command.clone();
+        let window_args = parsed.window_args.clone();
         let cwd = cwd.unwrap_or(std::env::current_dir()?);
         let resize_only = decorations.map(|v| matches!(v, Decorations::Resize));
         let explicit = config_file.is_some();
@@ -267,7 +354,7 @@ impl Options {
             )
         };
         cfg.kitty_graphics.validate().with_context(location)?;
-        Ok(Some(Self {
+        Ok(Self {
             background,
             bundled_backdrop,
             opacity,
@@ -308,7 +395,8 @@ impl Options {
             blink_rate: cfg.cursor_blink_rate.unwrap_or(500),
             kitty_graphics: cfg.kitty_graphics,
             shell_handlers: cfg.shell_handlers,
-        }))
+            parsed,
+        })
     }
 
     pub(crate) fn launch_style(&self) -> LaunchStyle {

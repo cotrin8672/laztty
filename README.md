@@ -113,7 +113,7 @@ laztty session list
 laztty session attach work
 ```
 
-`session list` は生きている名前を JSON 配列で表示します。別の GUI から同じ名前に attach することもできます。同じペインを開いていても、各 GUI は独立して履歴をスクロールできます。ペインが OSC 52 で送ったテキストは、そのペインを選択してフォーカスしている GUI のクリップボードに届きます。1 MiB を超える書き込みは分割して転送し、全体が揃ってから反映します。OSC 52 の読み取り要求は同じ GUI が `clipboard_read` の設定（既定は確認ダイアログ）に従って答えます。
+`session new` で子プロセスを指定するときは `-- PROGRAM ARG...` を使います。`session list` は生きている名前を JSON 配列で表示します。別の GUI から同じ名前に attach することもできます。同じペインを開いていても、各 GUI は独立して履歴をスクロールできます。ペインが OSC 52 で送ったテキストは、そのペインを選択してフォーカスしている GUI のクリップボードに届きます。1 MiB を超える書き込みは分割して転送し、全体が揃ってから反映します。OSC 52 の読み取り要求は同じ GUI が `clipboard_read` の設定（既定は確認ダイアログ）に従って答えます。
 
 キーマップや GUI の接続なしでも、別のシェルからペインを調べ、分割やタブ作成ができます。
 
@@ -140,9 +140,11 @@ laztty session new work --ssh-share
 手元の Windows PC から、OpenSSH で接続できるホスト名または SSH 設定のエイリアスを指定します。
 
 ```powershell
-laztty session list --ssh desktop-home
-laztty session attach work --ssh desktop-home --take-size
+laztty session list --via-ssh desktop-home
+laztty session attach work --via-ssh desktop-home --take-size
 ```
+
+`attach` と `list` では従来の `--ssh` も `--via-ssh` の別名として使えます。
 
 手元の OpenSSH クライアントには確認済みのホスト鍵と非対話で使える認証を設定してください。接続先では Windows OpenSSH Server のコマンド実行環境から、セッションを作った版と同じ `laztty.exe` を PATH で起動できる必要があります。接続先のデスクトップと SSH では同じ Windows ユーザーと同じ整合性レベルを使います。手元の laztty は同じプロトコル版に対応していれば接続できます。[Windows OpenSSH の設定](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration)
 

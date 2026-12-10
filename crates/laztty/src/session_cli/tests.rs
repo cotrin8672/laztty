@@ -1,0 +1,306 @@
+use super::*;
+use crate::options::Background;
+use laztty_session::SshHost;
+
+fn parse_args(args: &[&str]) -> std::result::Result<ParsedSession, clap::Error> {
+    parse(args.iter().map(|arg| (*arg).to_owned()))
+}
+
+#[test]
+fn split_requires_one_direction_and_preserves_child_arguments() {
+    let base = ["split", "example", "--pane-id", "4"];
+    for directions in [&[][..], &["--right", "--down"][..]] {
+        assert!(
+            parse_args(
+                &base
+                    .into_iter()
+                    .chain(directions.iter().copied())
+                    .collect::<Vec<_>>()
+            )
+            .is_err()
+        );
+    }
+    let argv = [r"C:\Program Files\child.exe", "--left", "日本語"];
+    let args: Vec<_> = base
+        .into_iter()
+        .chain(["--right", "--"])
+        .chain(argv)
+        .collect();
+    let ParsedSession::Command {
+        command:
+            SessionCommand::Split {
+                pane_id: 4,
+                right: true,
+                launch,
+                ..
+            },
+        window_args,
+    } = parse_args(&args).unwrap()
+    else {
+        panic!("expected split");
+    };
+    assert_eq!(launch.argv, argv);
+    assert!(window_args.is_empty());
+}
+
+#[test]
+fn remote_targets_support_via_ssh_legacy_alias_and_reject_conflicts_or_duplicates() {
+    for args in [
+        &["attach", "work", "--via-ssh", "user@desktop", "--take-size"][..],
+        &["attach", "work", "--take-size", "--ssh", "user@desktop"],
+        &[
+            "attach",
+            "work",
+            "--no-config",
+            "--via-ssh=user@desktop",
+            "--take-size",
+        ],
+    ] {
+        let ParsedSession::Command {
+            command:
+                SessionCommand::Attach {
+                    name,
+                    target,
+                    take_size,
+                    ..
+                },
+            ..
+        } = parse_args(args).unwrap()
+        else {
+            panic!("expected attach for {args:?}");
+        };
+        assert_eq!(name, "work");
+        assert!(take_size);
+        assert_eq!(
+            target.into_target(),
+            Target::Ssh("user@desktop".parse().unwrap())
+        );
+    }
+
+    for args in [
+        &["list", "--via-ssh", "user@desktop"][..],
+        &["list", "--ssh", "user@desktop"],
+    ] {
+        let ParsedSession::Command {
+            command: SessionCommand::List { target },
+            window_args,
+        } = parse_args(args).unwrap()
+        else {
+            panic!("expected list for {args:?}");
+        };
+        assert_eq!(
+            target.into_target(),
+            Target::Ssh("user@desktop".parse().unwrap())
+        );
+        assert!(window_args.is_empty());
+    }
+
+    for args in [
+        &["attach", "work", "--via-ssh", "desktop", "--ssh-share"][..],
+        &["attach", "work", "--ssh", "desktop", "--ssh-share"],
+        &["attach", "work", "--via-ssh", "a", "--via-ssh", "b"],
+        &["attach", "work", "--ssh", "a", "--ssh", "b"],
+        &["attach", "work", "--via-ssh", "a", "--ssh", "b"],
+        &["attach", "work", "--ssh-share", "--ssh-share"],
+        &["attach", "work", "--take-size", "--take-size"],
+        &["list", "--via-ssh", "desktop", "--ssh-share"],
+        &["list", "--ssh", "desktop", "--ssh-share"],
+        &["list", "--via-ssh", "a", "--via-ssh", "b"],
+        &["list", "--ssh-share", "--ssh-share"],
+        &["new", "work", "--ssh-share", "--ssh-share"],
+        &["close", "work", "--ssh-share", "--ssh-share"],
+        &["close", "work", "--via-ssh", "desktop"],
+        &["new", "work", "--via-ssh", "desktop"],
+    ] {
+        assert!(parse_args(args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn ssh_destination_and_ssh_host_validate_separately() {
+    assert!(parse_args(&["attach", "work", "--via-ssh", "user@host"]).is_ok());
+    assert!(parse_args(&["list", "--via-ssh", "user@host"]).is_ok());
+    assert!(parse_args(&["new", "work", "--ssh", "user@host"]).is_err());
+    assert!(parse_args(&["new", "work", "--ssh", "lab-1.example"]).is_ok());
+    for invalid in ["", "-invalid", "host with space", "host\n"] {
+        let flag = format!("--via-ssh={invalid}");
+        assert!(
+            parse_args(&["attach", "work", &flag]).is_err(),
+            "{invalid:?}"
+        );
+        assert!(parse_args(&["list", &flag]).is_err(), "{invalid:?}");
+    }
+}
+
+#[test]
+fn new_preserves_child_argv_after_separator_and_attach_rejects_child_options() {
+    let cwd = std::env::current_dir().unwrap();
+    let cwd_str = cwd.to_str().unwrap();
+    let ParsedSession::Command {
+        command:
+            SessionCommand::New {
+                name,
+                ssh_share,
+                window,
+                child,
+                argv,
+            },
+        window_args,
+    } = parse_args(&[
+        "new",
+        "work",
+        "--ssh-share",
+        "--no-config",
+        "--font-size",
+        "10",
+        "--font-size=14",
+        "--cwd",
+        cwd_str,
+        "--",
+        r"C:\Program Files\child.exe",
+        "--ssh",
+        "--ssh-share",
+        "--help",
+    ])
+    .unwrap()
+    else {
+        panic!("expected new");
+    };
+    assert_eq!(name, "work");
+    assert!(ssh_share);
+    assert_eq!(
+        argv,
+        [
+            r"C:\Program Files\child.exe",
+            "--ssh",
+            "--ssh-share",
+            "--help"
+        ]
+    );
+    let options = Options::from_window_and_child(window, child, argv, window_args).unwrap();
+    assert_eq!(options.font_size, 14.0);
+    assert_eq!(options.cwd, cwd);
+    assert_eq!(
+        options.command,
+        [
+            r"C:\Program Files\child.exe",
+            "--ssh",
+            "--ssh-share",
+            "--help"
+        ]
+    );
+    assert_eq!(options.window_args, ["--font-size=14", "--no-config"]);
+
+    let ParsedSession::Command {
+        command:
+            SessionCommand::New {
+                window,
+                child,
+                argv,
+                ..
+            },
+        window_args,
+    } = parse_args(&["new", "dev", "--no-config", "--ssh", "lab-1.example"]).unwrap()
+    else {
+        panic!("expected new with ssh profile");
+    };
+    let ssh_options = Options::from_window_and_child(window, child, argv, window_args).unwrap();
+    assert_eq!(
+        ssh_options.ssh_host.as_ref().map(SshHost::as_str),
+        Some("lab-1.example")
+    );
+    assert_eq!(ssh_options.command, ["ssh.exe", "lab-1.example"]);
+    assert_eq!(ssh_options.window_args, ["--no-config"]);
+
+    for rejected in [
+        &["new", "work", "pwsh"][..],
+        &["new", "work", "--ssh", "devbox", "--", "pwsh"],
+        &["attach", "work", "--cwd", cwd_str],
+        &["attach", "work", "--", "pwsh"],
+        &["attach", "work", "pwsh"],
+    ] {
+        assert!(parse_args(rejected).is_err(), "{rejected:?}");
+    }
+}
+
+#[test]
+fn attach_window_args_and_config_precedence_exclude_session_flags() {
+    let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+    let path = file.path().to_str().unwrap();
+    std::fs::write(
+        path,
+        "return { font_size = 18, window_background_opacity = 0.7 }",
+    )
+    .unwrap();
+
+    let ParsedSession::Command {
+        command: SessionCommand::Attach { window, .. },
+        window_args,
+    } = parse_args(&[
+        "attach",
+        "work",
+        "--via-ssh",
+        "desktop-home",
+        "--take-size",
+        "--no-config",
+        "--config-file",
+        path,
+        "--font-size",
+        "13",
+        "--background=transparent",
+    ])
+    .unwrap()
+    else {
+        panic!("expected attach");
+    };
+
+    assert_eq!(
+        window_args,
+        [
+            "--background=transparent",
+            "--font-size=13",
+            &format!("--config-file={path}"),
+        ]
+    );
+    let options = Options::from_window(window, window_args).unwrap();
+    assert_eq!(options.font_size, 13.0);
+    assert_eq!(options.background, Background::Transparent);
+    assert_eq!(options.opacity, 0.7);
+    let round_trip = Options::parse(options.window_args.into_iter())
+        .unwrap()
+        .unwrap();
+    assert_eq!(round_trip.font_size, 13.0);
+    assert_eq!(round_trip.background, Background::Transparent);
+    assert_eq!(round_trip.opacity, 0.7);
+}
+
+#[test]
+fn help_succeeds_for_all_levels_and_invalid_input_fails_clap_parsing() {
+    for args in [
+        &[][..],
+        &["-h"],
+        &["--help"],
+        &["new", "--help"],
+        &["attach", "-h"],
+        &["list", "--help"],
+        &["close", "--help"],
+        &["panes", "--help"],
+        &["split", "--help"],
+        &["new-tab", "--help"],
+        &["control", "--help"],
+    ] {
+        let Ok(ParsedSession::Help(text)) = parse_args(args) else {
+            panic!("expected help for {args:?}");
+        };
+        assert!(!text.is_empty(), "{args:?}");
+    }
+    let Ok(ParsedSession::Help(attach_help)) = parse_args(&["attach", "--help"]) else {
+        panic!("expected attach help");
+    };
+    assert!(attach_help.contains("--via-ssh"), "{attach_help}");
+    assert!(attach_help.contains("--ssh-share"), "{attach_help}");
+    assert!(!attach_help.contains("--cwd"), "{attach_help}");
+
+    let error = parse_args(&["unknown"]).err().unwrap();
+    assert_ne!(error.kind(), ErrorKind::DisplayHelp);
+}

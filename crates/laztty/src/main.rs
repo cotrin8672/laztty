@@ -84,18 +84,7 @@ fn main() -> std::process::ExitCode {
         };
     }
     if args.next_if(|arg| arg == "session").is_some() {
-        return match session_cli::run(args) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                let message = format!("laztty session: {error:#}");
-                if attach_cli(STD_ERROR_HANDLE) {
-                    eprintln!("{message}");
-                } else {
-                    host::show_error(&message);
-                }
-                ExitCode::FAILURE
-            }
-        };
+        return session_cli::run(args);
     }
     if args.next_if(|arg| arg == "test").is_some() {
         return test_command::run(args);
