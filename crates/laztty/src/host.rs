@@ -1158,7 +1158,7 @@ impl Host {
     }
 
     fn apply_config(&mut self, force: bool) -> Result<()> {
-        let mut new = Options::parse(std::env::args().skip(1))?.context("missing configuration")?;
+        let mut new = self.options.reload()?;
         if self.options.config_text.is_some() && new.config_text.is_none() {
             anyhow::bail!("configuration file disappeared");
         }

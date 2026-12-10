@@ -6,127 +6,52 @@ use crate::{
     session_wire::{Control, ControlReply, Reply, Request},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use clap::{ArgGroup, Args, Parser, Subcommand, error::ErrorKind};
+use clap::Args;
 use serde::Serialize;
 use std::io::{self, BufRead, Read, Write};
 use windows_sys::Win32::System::Console::{STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
 
-#[derive(Parser)]
-#[command(name = "laztty session", disable_help_subcommand = true)]
-struct Cli {
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Subcommand)]
-enum Command {
-    /// List the session's panes as JSON.
-    Panes { name: String },
-    /// Split an existing pane and print the new tab and pane IDs as JSON.
-    #[command(group(ArgGroup::new("direction").required(true).args(["left", "right", "up", "down"])))]
-    Split {
-        name: String,
-        #[arg(long, value_name = "ID")]
-        pane_id: u64,
-        #[arg(long)]
-        left: bool,
-        #[arg(long)]
-        right: bool,
-        #[arg(long)]
-        up: bool,
-        #[arg(long)]
-        down: bool,
-        #[command(flatten)]
-        launch: LaunchArgs,
-    },
-    /// Open a tab and print its tab and pane IDs as JSON.
-    NewTab {
-        name: String,
-        #[command(flatten)]
-        launch: LaunchArgs,
-    },
-    /// Exchange newline-delimited UTF-8 JSON over stdin and stdout.
-    Control {
-        name: String,
-        #[arg(long, required = true)]
-        stdio: bool,
-        /// Bind the requests to a specific instance of the named session.
-        #[arg(long, value_name = "ID")]
-        session_id: Option<String>,
-    },
-}
-
 #[derive(Args)]
-struct LaunchArgs {
+pub(super) struct LaunchArgs {
     /// Working directory for the new pane.
     #[arg(long, value_name = "DIR")]
-    cwd: Option<String>,
+    pub(super) cwd: Option<String>,
     /// Program and arguments to run in the new pane.
     #[arg(last = true, value_name = "PROGRAM")]
-    argv: Vec<String>,
+    pub(super) argv: Vec<String>,
 }
 
-pub(super) fn run(verb: &str, args: impl Iterator<Item = String>) -> Result<()> {
-    let args = ["laztty session".to_owned(), verb.to_owned()]
-        .into_iter()
-        .chain(args);
-    match Cli::try_parse_from(args) {
-        Ok(cli) => cli.command.run(),
-        Err(error) if error.kind() == ErrorKind::DisplayHelp => {
-            attach_cli(STD_OUTPUT_HANDLE);
-            print!("{error}");
-            Ok(())
-        }
-        Err(error) => Err(error.into()),
-    }
+pub(super) fn panes(name: String) -> Result<()> {
+    run_request(name, Control::Panes {})
 }
 
-impl Command {
-    fn run(self) -> Result<()> {
-        match self {
-            Self::Panes { name } => run_request(name, Control::Panes {}),
-            Self::Split {
-                name,
-                pane_id,
-                left,
-                right,
-                up,
-                down: _,
-                launch,
-            } => {
-                let direction = if left {
-                    Direction::Left
-                } else if right {
-                    Direction::Right
-                } else if up {
-                    Direction::Up
-                } else {
-                    Direction::Down
-                };
-                run_request(
-                    name,
-                    Control::Split {
-                        pane_id,
-                        direction,
-                        cwd: absolute_cwd(launch.cwd)?,
-                        argv: launch.argv,
-                    },
-                )
-            }
-            Self::NewTab { name, launch } => run_request(
-                name,
-                Control::NewTab {
-                    cwd: absolute_cwd(launch.cwd)?,
-                    argv: launch.argv,
-                },
-            ),
-            Self::Control {
-                name, session_id, ..
-            } => run_stdio(name, session_id),
-        }
-    }
+pub(super) fn split(
+    name: String,
+    pane_id: u64,
+    direction: Direction,
+    launch: LaunchArgs,
+) -> Result<()> {
+    run_request(
+        name,
+        Control::Split {
+            pane_id,
+            direction,
+            cwd: absolute_cwd(launch.cwd)?,
+            argv: launch.argv,
+        },
+    )
+}
+
+pub(super) fn new_tab(name: String, launch: LaunchArgs) -> Result<()> {
+    run_request(
+        name,
+        Control::NewTab {
+            cwd: absolute_cwd(launch.cwd)?,
+            argv: launch.argv,
+        },
+    )
 }
 
 fn absolute_cwd(cwd: Option<String>) -> Result<Option<String>> {
@@ -159,7 +84,7 @@ fn run_request(name: String, operation: Control) -> Result<()> {
     }
 }
 
-fn run_stdio(name: String, session_id: Option<String>) -> Result<()> {
+pub(super) fn run_stdio(name: String, session_id: Option<String>) -> Result<()> {
     ensure!(
         attach_cli(STD_INPUT_HANDLE) && attach_cli(STD_OUTPUT_HANDLE),
         "session control --stdio requires standard input and output"
@@ -230,22 +155,6 @@ fn write_json(output: &mut impl Write, reply: &impl Serialize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn split_requires_one_direction_and_preserves_child_arguments() {
-        let base = ["laztty session", "split", "example", "--pane-id", "4"];
-        for directions in [&[][..], &["--right", "--down"][..]] {
-            assert!(
-                Cli::try_parse_from(base.into_iter().chain(directions.iter().copied())).is_err()
-            );
-        }
-        let argv = [r"C:\Program Files\child.exe", "--left", "日本語"];
-        let cli =
-            Cli::try_parse_from(base.into_iter().chain(["--right", "--"]).chain(argv)).unwrap();
-        assert!(
-            matches!(cli.command, Command::Split { pane_id: 4, right: true, launch, .. } if launch.argv == argv)
-        );
-    }
 
     #[test]
     fn stdio_recovers_after_invalid_utf8_oversized_and_rejected_requests() {
