@@ -31,7 +31,7 @@
   "automerge": false,
   "packageRules": [
     {
-      "description": "Group non-major Cargo updates for weekly review",
+      "description": "Group non-breaking minor and patch Cargo updates for weekly review",
       "matchManagers": [
         "cargo"
       ],
@@ -39,7 +39,21 @@
         "minor",
         "patch"
       ],
+      "matchIsBreaking": false,
       "groupName": "cargo dependencies"
+    },
+    {
+      "description": "Group breaking windows and windows-core COM crate updates while waiting for compatible dependencies",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchDepNames": [
+        "windows",
+        "windows-core"
+      ],
+      "matchIsBreaking": true,
+      "groupName": "windows and windows-core",
+      "dependencyDashboardApproval": true
     },
     {
       "description": "Group non-major GitHub Actions updates for weekly review",
