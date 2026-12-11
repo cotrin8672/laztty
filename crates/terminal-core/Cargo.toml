@@ -11,26 +11,26 @@ workspace = true
 apc-fuzzing = []
 
 [dependencies]
-anyhow = "1"
-base64 = "0.23"
-crossbeam-channel = "0.5"
-laztty-ghostty = { path = "../ghostty" }
+anyhow.workspace = true
+base64.workspace = true
+crossbeam-channel.workspace = true
+laztty-ghostty.workspace = true
 linkify = "0.12"
 portable-pty = "0.9"
-percent-encoding = "2.3"
+percent-encoding.workspace = true
 regex = "1"
-serde = { version = "1", features = ["derive"] }
-unicode-segmentation = "1"
-unicode-width = "0.2"
+serde.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
 vte = "0.15"
 
 [dev-dependencies]
-proptest = { version = "1", default-features = false, features = ["std"] }
-serde_json = "1"
-tempfile = "3"
+proptest.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = [
+windows-sys = { workspace = true, features = [
     "Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader", "Win32_System_Threading",
 ] }

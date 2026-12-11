@@ -17,6 +17,33 @@ resolver = "3"
 edition = "2024"
 publish = false
 
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.23"
+cap-std = "4"
+clap = { version = "4.6", features = ["derive"] }
+crossbeam-channel = "0.5"
+data-encoding = "2.11.1"
+laztty-core = { path = "crates/terminal-core" }
+laztty-geometry = { path = "crates/window-geometry" }
+laztty-ghostty = { path = "crates/ghostty" }
+laztty-render = { path = "crates/terminal-render" }
+laztty-session = { path = "crates/session" }
+laztty-surface = { path = "crates/surface-ipc" }
+percent-encoding = "2.3"
+proptest = { version = "1", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = "1"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+url = "2"
+webview2-com = "0.39"
+windows = "0.62"
+windows-core = "0.62"
+windows-sys = "0.101"
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
