@@ -11,7 +11,7 @@
 
 - [現在のホイール補間](../../crates/laztty/src/host/wheel.rs) は Ghostty の viewport を動かしてから画面を読む。GUI に補間時計を残す案では、隣接行と配置をあらかじめキャッシュし、足りない範囲を非同期取得する。同期出力中に保持すべき表示と、入力に使う最新の端末モードを別に扱う。画像アニメーションは表示中の次回期限を通知し、再接続時は現時点のフレームを取り直す。
 
-- [Frame](../../crates/terminal-core/src/frame.rs) には手前の 1 行、選択、カーソル、画像配置のほか、プロセス内の `Instant` と共有画像 `Arc<[u8]>` がある。通信では固定幅の値、相対期限、画像 ID に変換する。Ghostty の [既存 snapshot](../../crates/terminal-core/src/ghostty/native/snapshot.rs) は画像を保持した端末を受け付けないため、再接続には生きている VT から表示状態を取り出す。
+- [Frame](../../crates/terminal-core/src/frame.rs) には手前の 1 行、選択、カーソル、画像配置のほか、プロセス内の `Instant` と共有画像 `Arc<[u8]>` がある。通信では固定幅の値、相対期限、画像 ID に変換する。Ghostty の [既存 snapshot](../../crates/ghostty/src/native/snapshot.rs) は画像を保持した端末を受け付けないため、再接続には生きている VT から表示状態を取り出す。
 - キーの押下・リピート・解放は元のペインに対応付け、Kitty キーボードと従来形式の選択はサーバー側の最新モードで一度だけ行う。IME 確定との二重入力、ペイン切り替え直後のキー解放を検査する。[現在の Kitty 入力](../../crates/laztty/src/host/keyboard/kitty.rs)
 - クリップボードの OS 操作は接続 GUI に委譲する。切断時は読み取りに空またはプロトコル所定の失敗を返し、書き込みを再接続後に再生しない。同期コールバックから Ghostty のロックを保持して GUI 応答を待たないことを、PR 2 で既存バックエンドごとに検証する。
 ## GUI のイベントループ
