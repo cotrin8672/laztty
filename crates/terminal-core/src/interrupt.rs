@@ -35,35 +35,42 @@ pub(crate) struct InterruptWatch {
 }
 impl InterruptWatch {
     pub fn new(root: u32) -> std::io::Result<Self> {
+        // SAFETY: Null security attributes and name create an unnamed manual-reset event.
         let handle = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
         if handle.is_null() {
             return Err(std::io::Error::last_os_error());
         }
         Ok(Self {
             root,
+            // SAFETY: `handle` is non-null and freshly created by `CreateEventW` above.
             stop: unsafe { OwnedHandle::from_raw_handle(handle) },
             family: Mutex::default(),
         })
     }
     pub fn stop(&self) {
+        // SAFETY: `self.stop` is a live owned event handle.
         unsafe {
             SetEvent(self.stop.as_raw_handle());
         }
     }
 
     fn visit_processes(mut visit: impl FnMut(&PROCESSENTRY32W)) -> bool {
+        // SAFETY: `TH32CS_SNAPPROCESS` with pid 0 takes a system-wide process snapshot.
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snapshot == INVALID_HANDLE_VALUE {
             return false;
         }
+        // SAFETY: `snapshot` was verified not to be `INVALID_HANDLE_VALUE`.
         let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
         let mut entry = PROCESSENTRY32W {
             dwSize: mem::size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
+        // SAFETY: `snapshot` is a valid toolhelp snapshot and `entry.dwSize` is initialized.
         let mut ok = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
         while ok != 0 {
             visit(&entry);
+            // SAFETY: `snapshot` is valid and `entry` remains initialized across iterations.
             ok = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
         }
         true
@@ -121,6 +128,7 @@ impl InterruptWatch {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|pid| {
+                    // SAFETY: Opening a process by PID with valid access flags is safe; null return is checked.
                     let h = unsafe {
                         OpenProcess(
                             PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
@@ -129,7 +137,10 @@ impl InterruptWatch {
                         )
                     };
                     Descendant {
-                        process: (!h.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(h) }),
+                        process: (!h.is_null()).then(|| {
+                            // SAFETY: `h` is non-null and uniquely owned from `OpenProcess`.
+                            unsafe { OwnedHandle::from_raw_handle(h) }
+                        }),
                         children: collect(pid, children),
                     }
                 })
@@ -153,14 +164,17 @@ impl InterruptWatch {
     fn wait_branch(&self, child: Descendant) -> bool {
         if let Some(process) = child.process {
             let handle = process.as_raw_handle();
+            // SAFETY: `handle` is borrowed from the live `OwnedHandle` `process`.
             if unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT {
                 let handles = [self.stop.as_raw_handle(), handle];
+                // SAFETY: `handles` holds 2 valid live handles (`self.stop` and `process`).
                 if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) }
                     != WAIT_OBJECT_0 + 1
                 {
                     return false;
                 }
                 let mut code = 0;
+                // SAFETY: `handle` is a valid process handle opened with `PROCESS_QUERY_LIMITED_INFORMATION`.
                 if unsafe { GetExitCodeProcess(handle, &mut code) } == 0
                     || code != STATUS_CONTROL_C_EXIT as u32
                 {

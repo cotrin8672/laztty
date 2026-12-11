@@ -25,6 +25,7 @@ pub(crate) struct Font {
 fn first_installed(collection: &IDWriteFontCollection, families: &[PCWSTR]) -> Option<PCWSTR> {
     families.iter().copied().find(|name| {
         let mut found = BOOL::default();
+        // SAFETY: `collection` is a live `IDWriteFontCollection` and `*name` is a valid null-terminated UTF-16 literal.
         unsafe { collection.FindFamilyName(*name, &mut 0, &mut found).is_ok() && found.as_bool() }
     })
 }
@@ -38,6 +39,7 @@ impl Font {
         synthetic_bold: bool,
     ) -> Result<Self> {
         let em = points * dpi.max(48) as f32 / 72.;
+        // SAFETY: `factory` is a live `IDWriteFactory` and all DirectWrite COM calls use valid strings and out-pointers.
         unsafe {
             let mut collection = None;
             factory.GetSystemFontCollection(&mut collection, false)?;
@@ -140,9 +142,11 @@ impl Font {
                 && !self.primary_is_color
                 && !text.contains(['\u{fe0f}', '\u{200d}'])
                 && text.chars().all(|c| {
+                    // SAFETY: `self.primary` is a live `IDWriteFont`.
                     unsafe { self.primary.HasCharacter(c as u32) }
                         .is_ok_and(|found| found.as_bool())
                 });
+            // SAFETY: `self.factory`, `units`, and the indexed `IDWriteTextFormat` are valid and live.
             let layout = unsafe {
                 self.factory.CreateTextLayout(
                     &units,
@@ -157,6 +161,7 @@ impl Font {
                 self.emoji
             } else if let Some(first) = text.chars().next()
                 && matches!(first as u32, 0xe000..=0xf8ff | 0xf0000..=0xffffd | 0x100000..=0x10fffd)
+                // SAFETY: `self.primary` is a live `IDWriteFont`.
                 && !unsafe { self.primary.HasCharacter(first as u32)? }.as_bool()
             {
                 self.nerd
@@ -168,6 +173,7 @@ impl Font {
                     startPosition: 0,
                     length: units.len() as u32,
                 };
+                // SAFETY: `layout` is live, `family` is a valid UTF-16 literal, and `range` is within `units.len()`.
                 unsafe { layout.SetFontFamilyName(family, range)? };
             }
             // Bound retained COM objects for streams with arbitrarily many unique graphemes.

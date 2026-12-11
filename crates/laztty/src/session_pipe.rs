@@ -100,14 +100,14 @@ impl Endpoint {
             options.access_mode(FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE);
         }
         let file = options.open(&self.name)?;
-        // The handle was opened for overlapped I/O and is transferred once.
+        // SAFETY: `file` was opened for overlapped I/O and its handle ownership is transferred once.
         unsafe { Pipe::from_client(runtime, file.into_raw_handle()) }
     }
 
     fn create(&self, security: &SecurityDescriptor, first: bool) -> io::Result<Pipe> {
         let (runtime, _entered) = io_pipe::enter()?;
         let mut attributes = security.attributes();
-        // The attributes and the descriptor owned by security outlive pipe creation.
+        // SAFETY: `security` and its `SECURITY_ATTRIBUTES` outlive `create_with_security_attributes_raw`.
         let pipe = unsafe {
             ServerOptions::new()
                 .first_pipe_instance(first)
@@ -122,6 +122,7 @@ impl Endpoint {
 
     fn server(&self, pipe: &Pipe) -> Result<()> {
         let mut pid = 0;
+        // SAFETY: `pipe` is a live named pipe handle and `pid` is a valid out-pointer.
         checked(unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) })
             .context("identify the session server")?;
         self.identity.check_peer(pid, self.scope, &self.build)?;
@@ -130,6 +131,7 @@ impl Endpoint {
 
     fn client(&self, pipe: &Pipe) -> Result<(Access, u32)> {
         let mut pid = 0;
+        // SAFETY: `pipe` is a live named pipe handle and `pid` is a valid out-pointer.
         checked(unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) })
             .context("identify the session client")?;
         let access = self.identity.check_peer(pid, self.scope, &self.build)?;
@@ -176,7 +178,7 @@ pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
             }
             thread::sleep(RETRY_DELAY);
         } else if win_error(&error, ERROR_PIPE_BUSY) {
-            // Wait only briefly, then recheck the endpoint in case the server exited.
+            // SAFETY: `endpoint.wide_name` is a valid null-terminated UTF-16 pipe name.
             unsafe { WaitNamedPipeW(endpoint.wide_name.as_ptr(), RETRY_DELAY.as_millis() as u32) };
         } else {
             return Err(error).context("open the local session pipe");

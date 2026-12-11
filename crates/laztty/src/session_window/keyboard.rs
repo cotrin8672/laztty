@@ -114,6 +114,7 @@ impl AttachedWindow {
                     }
                     let handle = hwnd(&self.window)?;
                     ensure!(
+                        // SAFETY: `handle` is the live window handle and `WM_CLOSE` carries no pointers.
                         (unsafe { PostMessageW(handle, WM_CLOSE, 0, 0) }) != 0,
                         "close attached window: {}",
                         std::io::Error::last_os_error()
@@ -450,6 +451,7 @@ impl AttachedWindow {
     fn confirm_close(&self, label: &str) -> Result<bool> {
         let label: Vec<_> = label.encode_utf16().chain(Some(0)).collect();
         let hwnd = hwnd(&self.window)?;
+        // SAFETY: `hwnd` is live and all UTF-16 string pointers live through `MessageBoxW`.
         Ok(unsafe {
             MessageBoxW(
                 hwnd,

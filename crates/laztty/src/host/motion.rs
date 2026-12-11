@@ -9,7 +9,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 pub(crate) fn client_animations_enabled() -> bool {
     let mut enabled = 0i32;
-    // This SPI writes a Win32 BOOL into the caller's buffer.
+    // SAFETY: `SPI_GETCLIENTAREAANIMATION` writes a Win32 `BOOL` into `enabled`.
     unsafe {
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0) != 0
             && enabled != 0

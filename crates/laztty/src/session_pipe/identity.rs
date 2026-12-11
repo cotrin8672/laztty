@@ -38,18 +38,19 @@ pub(super) struct Identity {
 
 impl Identity {
     pub(super) fn current() -> Result<Self> {
+        // SAFETY: `GetCurrentProcess` returns the always-valid current-process pseudo-handle.
         Self::from_process(unsafe { GetCurrentProcess() })
     }
 
     fn from_process(process: HANDLE) -> Result<Self> {
-        // The caller keeps the process handle alive through the token query.
+        // SAFETY: Caller keeps `process` alive through the token query.
         let token = unsafe { process_token(process) }.context("open the Windows process token")?;
         let user = token_information(&token, TokenUser)?;
         let logon = logon_sid(&token)?;
         let integrity = token_information(&token, TokenIntegrityLevel)?;
 
         // GetTokenInformation wrote these structures and their SID storage
-        // into separate aligned allocations, kept alive through sid_string.
+        // SAFETY: `user` and `integrity` are `usize`-aligned buffers populated by `GetTokenInformation` and live through `sid_string`.
         unsafe {
             Ok(Self {
                 user: sid_string((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid)?,
@@ -64,10 +65,12 @@ impl Identity {
     }
 
     pub(super) fn check_peer(&self, pid: u32, scope: Scope, build: &str) -> Result<Access> {
+        // SAFETY: `OpenProcess` takes only value arguments and its null return is checked below.
         let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if process.is_null() {
             return Err(io::Error::last_os_error()).context("open the session pipe peer process");
         }
+        // SAFETY: `process` was verified non-null and is uniquely owned from `OpenProcess`.
         let process = unsafe { OwnedHandle::from_raw_handle(process) };
         let peer = Self::from_process(process.as_raw_handle())?;
         let access = self.access_to(&peer, scope)?;
@@ -149,8 +152,10 @@ fn logon_sid(token: &OwnedHandle) -> Result<Option<String>> {
     // GroupCount is the leading DWORD. Only read the first SID when the
     // kernel reports an entry in the variable-length TOKEN_GROUPS buffer.
     let groups = buffer.as_ptr().cast::<TOKEN_GROUPS>();
+    // SAFETY: `buffer` is aligned for `TOKEN_GROUPS` and populated by `GetTokenInformation(TokenLogonSid)`.
     match unsafe { (&raw const (*groups).GroupCount).read() } {
         0 => Ok(None),
+        // SAFETY: `GroupCount == 1` guarantees `Groups[0].Sid` is initialized and valid for `buffer`'s lifetime.
         1 => unsafe { sid_string((*groups).Groups[0].Sid).map(Some) },
         _ => bail!("the process has multiple Windows logon SIDs"),
     }
@@ -190,6 +195,7 @@ fn file_stamp(file: &File) -> Option<FileStamp> {
     let metadata = file.metadata().ok()?;
     let modified = metadata.modified().ok()?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `file` is an open handle and `info` is a valid out-pointer.
     let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
     if ok == 0 {
         return None;
@@ -213,6 +219,7 @@ fn image_path(process: &OwnedHandle) -> Result<OsString> {
     // Win32 extended-length paths have a maximum of 32,767 UTF-16 code units.
     let mut path = vec![0; 32_768];
     let mut length = path.len() as u32;
+    // SAFETY: `process` is a live handle and `path` has `length` UTF-16 elements of writable space.
     checked(unsafe {
         QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut length)
     })
@@ -233,6 +240,7 @@ fn token_information(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Res
 }
 
 unsafe fn sid_string(sid: PSID) -> Result<String> {
+    // SAFETY: Caller guarantees `sid` is a valid readable `PSID` for this call.
     let text = unsafe { SidString::new(sid) }.context("convert the Windows token SID to text")?;
     Ok(text.to_utf8()?)
 }
@@ -269,7 +277,7 @@ mod tests {
             let (mut control, mut revision) = (0, 0);
             let (mut present, mut defaulted, mut acl, mut ace) = (0, 0, null_mut(), null_mut());
             // Windows owns the descriptor layout and its pointers stay valid
-            // until security is dropped after these reads.
+            // SAFETY: `ptr` is owned by `security` and remains valid until `security` drops after these reads.
             unsafe {
                 checked(GetSecurityDescriptorControl(
                     ptr,

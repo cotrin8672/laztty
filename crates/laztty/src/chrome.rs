@@ -683,6 +683,7 @@ impl WindowChrome {
 /// The pointer in client coordinates, read directly from Windows.
 pub(crate) fn cursor_in_client(hwnd: HWND) -> Option<POINT> {
     let mut point = POINT { x: 0, y: 0 };
+    // SAFETY: `point` is a valid out-pointer and `hwnd` is the live window handle.
     unsafe { GetCursorPos(&mut point) != 0 && ScreenToClient(hwnd, &mut point) != 0 }
         .then_some(point)
 }
@@ -693,9 +694,10 @@ pub(crate) fn press_window_button(window: &Window, hwnd: HWND, button: WindowBut
     match button {
         WindowButton::Minimize => window.set_minimized(true),
         WindowButton::Maximize => window.set_maximized(!window.is_maximized()),
-        WindowButton::Close => unsafe {
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
-        },
+        WindowButton::Close => {
+            // SAFETY: `hwnd` is the live window handle; posting `WM_CLOSE` requires no payload pointers.
+            unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+        }
     }
 }
 

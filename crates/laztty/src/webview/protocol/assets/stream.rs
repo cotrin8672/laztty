@@ -149,6 +149,7 @@ impl ISequentialStream_Impl for AssetStream_Impl {
     fn Read(&self, data: *mut c_void, count: u32, read: *mut u32) -> HRESULT {
         // COM permits a null output count when the caller does not need it.
         if !read.is_null() {
+            // SAFETY: COM caller provides a valid writable `pcbRead` out-pointer when non-null.
             unsafe { read.write(0) };
         }
         if count == 0 {
@@ -161,6 +162,7 @@ impl ISequentialStream_Impl for AssetStream_Impl {
         match unsafe { self.read_into(data.cast::<u8>(), count as usize) } {
             Ok(actual) => {
                 if !read.is_null() {
+                    // SAFETY: COM caller provides a valid writable `pcbRead` out-pointer when non-null.
                     unsafe { read.write(actual as u32) };
                 }
                 if actual == count as usize {
@@ -175,6 +177,7 @@ impl ISequentialStream_Impl for AssetStream_Impl {
 
     fn Write(&self, _data: *const c_void, _count: u32, written: *mut u32) -> HRESULT {
         if !written.is_null() {
+            // SAFETY: COM caller provides a valid writable `pcbWritten` out-pointer when non-null.
             unsafe { written.write(0) };
         }
         STG_E_ACCESSDENIED
@@ -194,6 +197,7 @@ impl IStream_Impl for AssetStream_Impl {
             .checked_add_signed(displacement)
             .ok_or(STG_E_INVALIDFUNCTION)?;
         if !next.is_null() {
+            // SAFETY: COM caller provides a valid writable `plibNewPosition` out-pointer when non-null.
             unsafe { next.write(*position) };
         }
         Ok(())
@@ -211,9 +215,11 @@ impl IStream_Impl for AssetStream_Impl {
         written: *mut u64,
     ) -> Result<()> {
         if !read.is_null() {
+            // SAFETY: COM caller provides a valid writable `pcbRead` out-pointer when non-null.
             unsafe { read.write(0) };
         }
         if !written.is_null() {
+            // SAFETY: COM caller provides a valid writable `pcbWritten` out-pointer when non-null.
             unsafe { written.write(0) };
         }
         let destination = destination.as_ref().ok_or(E_POINTER)?;
@@ -228,14 +234,17 @@ impl IStream_Impl for AssetStream_Impl {
                 break;
             }
             let mut sent = 0;
+            // SAFETY: `destination` is a live COM `IStream` and `buffer` has `actual` readable bytes.
             let result = unsafe {
                 destination.Write(buffer.as_ptr().cast(), actual as u32, Some(&mut sent))
             };
             if !read.is_null() {
+                // SAFETY: COM caller provides a valid writable `pcbRead` out-pointer when non-null.
                 unsafe { read.write(copied + actual as u64) };
             }
             copied += u64::from(sent);
             if !written.is_null() {
+                // SAFETY: COM caller provides a valid writable `pcbWritten` out-pointer when non-null.
                 unsafe { written.write(copied) };
             }
             result.ok()?;
@@ -263,6 +272,7 @@ impl IStream_Impl for AssetStream_Impl {
         if metadata.is_null() {
             return Err(E_POINTER.into());
         }
+        // SAFETY: `metadata` was verified non-null and points to a COM-supplied `STATSTG` out-parameter.
         unsafe {
             metadata.write(STATSTG {
                 r#type: STGTY_STREAM.0 as u32,

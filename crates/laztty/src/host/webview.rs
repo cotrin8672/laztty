@@ -314,6 +314,7 @@ impl Host {
                 }
                 FocusEvent::LostFocus
                     if self.webview_focus.as_ref() == Some(target)
+                        // SAFETY: `GetFocus` takes no parameters and returns the focused HWND or null.
                         && unsafe { GetFocus() } == self.hwnd =>
                 {
                     self.restore_terminal_focus();
@@ -547,6 +548,7 @@ impl Host {
     }
 
     pub(super) fn webview_focused(&self) -> bool {
+        // SAFETY: `self.hwnd` is live; `GetFocus`, `IsChild`, and `GetAncestor` safely accept any HWND.
         unsafe {
             let focus = GetFocus();
             focus != self.hwnd
@@ -603,7 +605,7 @@ impl Host {
         self.set_webview_focus_target(None);
         if had_focus {
             // From this window's browser child to the terminal HWND. Do not
-            // activate a background window if the user switched applications.
+            // SAFETY: `self.hwnd` is the live foreground window handle on the GUI thread.
             unsafe { SetFocus(self.hwnd) };
         }
     }

@@ -412,6 +412,7 @@ fn key_chords(name: &str, mods: &str) -> Result<Vec<Chord>> {
         _ => (),
     }
     if matches!(key.as_str(), "+" | "-" | "=") {
+        // SAFETY: `VkKeyScanW` accepts any UTF-16 code unit with no pointer arguments.
         let actual = unsafe { VkKeyScanW(u16::from(key.as_bytes()[0])) };
         if actual != -1 {
             // VkKeyScan flags are shift/control/alt in bits 8/9/10.
@@ -601,8 +602,10 @@ impl KeyMap {
 
     fn chord_label(vk: u16, mask: u8) -> Option<String> {
         let mut name = [0; 64];
+        // SAFETY: `MapVirtualKeyW` takes only value arguments.
         let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) };
         let extended = i32::from(scan >> 8 == 0xe0) << 24;
+        // SAFETY: `name` is a 64-element UTF-16 buffer matching the length passed to `GetKeyNameTextW`.
         let len = unsafe {
             GetKeyNameTextW(
                 ((scan as i32 & 0xff) << 16) | extended,

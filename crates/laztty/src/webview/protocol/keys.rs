@@ -145,6 +145,7 @@ impl ForwardKeys {
         match kind {
             COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP | COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP => {
                 if self.captured.remove(&identity) {
+                    // SAFETY: `args` is a live COM event-args pointer on this STA.
                     unsafe { args.SetHandled(true)? };
                 }
                 return Ok(None);
@@ -162,6 +163,7 @@ impl ForwardKeys {
         let (logical, alt_gr) = if has_punctuation_chord {
             let unmodified = translated_char(vkey, status.ScanCode, true);
             let actual_alt_gr = modifiers.contains(ModifiersState::CONTROL | ModifiersState::ALT)
+                // SAFETY: `GetKeyState` takes only a virtual-key value.
                 && unsafe {
                     GetKeyState(i32::from(VK_RMENU)) < 0 && GetKeyState(i32::from(VK_LMENU)) >= 0
                 };
@@ -178,6 +180,7 @@ impl ForwardKeys {
             .iter()
             .find(|chord| chord.matches(physical, logical, modifiers, alt_gr));
         if let Some(chord) = chord {
+            // SAFETY: `args` is a live COM event-args pointer on this STA.
             unsafe { args.SetHandled(true)? };
             self.captured.insert(identity);
             return Ok(Some(NativePageEvent::ForwardKey {
@@ -188,6 +191,7 @@ impl ForwardKeys {
             }));
         }
         if self.captured.contains(&identity) {
+            // SAFETY: `args` is a live COM event-args pointer on this STA.
             unsafe { args.SetHandled(true)? };
         }
         Ok(None)
@@ -300,7 +304,10 @@ fn physical_key(key: &str) -> Option<KeyCode> {
 }
 
 pub(super) fn current_modifiers() -> ModifiersState {
-    let pressed = |key| unsafe { GetKeyState(i32::from(key)) < 0 };
+    let pressed = |key| {
+        // SAFETY: `GetKeyState` takes only a virtual-key value.
+        unsafe { GetKeyState(i32::from(key)) < 0 }
+    };
     let mut modifiers = ModifiersState::empty();
     modifiers.set(ModifiersState::CONTROL, pressed(VK_CONTROL));
     modifiers.set(ModifiersState::ALT, pressed(VK_MENU));
@@ -312,6 +319,7 @@ pub(super) fn current_modifiers() -> ModifiersState {
 fn translated_char(vkey: u32, scan: u32, ignore_ctrl_and_alt: bool) -> Option<char> {
     const PRESERVE_DEAD_KEY_STATE: u32 = 4;
     let mut state = [0u8; 256];
+    // SAFETY: `state` is a 256-byte writable buffer as required by `GetKeyboardState`.
     if unsafe { GetKeyboardState(state.as_mut_ptr()) } == 0 {
         return None;
     }
@@ -329,6 +337,7 @@ fn translated_char(vkey: u32, scan: u32, ignore_ctrl_and_alt: bool) -> Option<ch
         }
     }
     let mut text = [0u16; 4];
+    // SAFETY: `state` is a 256-byte keyboard state buffer and `text` has capacity for 4 UTF-16 units.
     let count = unsafe {
         ToUnicodeEx(
             vkey,

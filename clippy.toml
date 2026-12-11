@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "std::boxed::Box::leak", reason = "Avoid permanent heap allocations; manage ownership explicitly." },
+]

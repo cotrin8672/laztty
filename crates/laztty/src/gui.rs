@@ -31,9 +31,11 @@ pub fn run(options: Options, client: Option<SessionClient>) -> Result<()> {
         .with_msg_hook(move |msg| {
             // Skip TranslateMessage while awaiting the key after <leader> so an
             // active IME never captures it as composition text or candidates.
+            // SAFETY: winit passes a valid pointer to the dequeued `MSG` for the hook duration.
             let msg = unsafe { &*(msg as *const MSG) };
             if hook_gate.should_bypass(msg.hwnd, msg.message, Instant::now()) {
                 hook_gate.mark_skipped();
+                // SAFETY: `msg` is a valid Win32 `MSG` pointer being dispatched on the GUI thread.
                 unsafe { DispatchMessageW(msg) };
                 hook_gate.clear_skipped();
                 return true;
@@ -67,7 +69,7 @@ pub(crate) struct ComApartment(PhantomData<Rc<()>>);
 
 impl ComApartment {
     pub(crate) fn new() -> windows::core::Result<Self> {
-        // The GUI event loop owns an STA and pumps its messages on this thread.
+        // SAFETY: Initializes COM STA once on the GUI event-loop thread; paired with `Drop`.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
         Ok(Self(PhantomData))
     }
@@ -75,7 +77,7 @@ impl ComApartment {
 
 impl Drop for ComApartment {
     fn drop(&mut self) {
-        // Each instance owns one successful initialization on the same thread.
+        // SAFETY: Each instance owns one successful `CoInitializeEx` call on this thread.
         unsafe { CoUninitialize() };
     }
 }
@@ -124,7 +126,7 @@ pub(crate) fn create_gui_window(
     window.set_ime_allowed(true);
     options.apply_backdrop(Background::Opaque, |enable| set_acrylic(hwnd, enable))?;
     let dpi = window_dpi(&window);
-    // The owned Window outlives the renderer, including initialization failures.
+    // SAFETY: The owned `Window` (and its `hwnd`) outlives the `Renderer`, including on error.
     let mut renderer = unsafe {
         Renderer::new(
             hwnd as isize,

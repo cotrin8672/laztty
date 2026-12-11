@@ -17,12 +17,13 @@ fn enable_vt_output() -> Result<()> {
     }
     let handle = std::io::stdout().as_raw_handle();
     let mut mode = 0;
-    // stdout belongs to this PTY child. Enable processed VT output on its console.
     ensure!(
+        // SAFETY: `handle` is the live stdout handle and `mode` is a valid out-pointer.
         unsafe { GetConsoleMode(handle, &mut mode) } != 0,
         "stdout requires a console"
     );
     ensure!(
+        // SAFETY: `handle` is the live stdout console handle verified by `GetConsoleMode`.
         unsafe { SetConsoleMode(handle, mode | 0x5) } != 0,
         "SetConsoleMode failed"
     );

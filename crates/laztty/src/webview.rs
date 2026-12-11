@@ -136,6 +136,7 @@ impl Controller {
 
 impl Drop for Controller {
     fn drop(&mut self) {
+        // SAFETY: `self.composition` and `self.base` are live WebView2 COM objects on this STA.
         unsafe {
             let _ = self.composition.SetRootVisualTarget(None);
             let _ = self.base.Close();
@@ -348,6 +349,7 @@ impl WebView {
                 // Virtual host mappings can be shared by WebViews in one browser process.
                 let host = format!(
                     "page-{:032x}.laztty.invalid",
+                    // SAFETY: `CoCreateGuid` has no pointer preconditions.
                     unsafe { CoCreateGuid()? }.to_u128()
                 );
                 ("webview", page.url(&host)?, None)
@@ -373,7 +375,11 @@ impl WebView {
                 form,
                 shortcuts: RefCell::default(),
                 shortcut_actions: RefCell::default(),
-                shortcut_nonce: format!("{:032x}", unsafe { CoCreateGuid()? }.to_u128()),
+                shortcut_nonce: format!(
+                    "{:032x}",
+                    // SAFETY: `CoCreateGuid` has no pointer preconditions.
+                    unsafe { CoCreateGuid()? }.to_u128()
+                ),
                 keyboard_frames: KeyboardFrames::default(),
                 input_focus: Cell::default(),
                 shortcut_leader_until: Cell::default(),
@@ -401,6 +407,7 @@ impl WebView {
                 Ok(())
             },
         ));
+        // SAFETY: `profile`, options, and completion handler are valid on this STA thread.
         unsafe {
             CreateCoreWebView2EnvironmentWithOptions(
                 PCWSTR::null(),
@@ -557,6 +564,7 @@ impl WebView {
             }),
         );
         let environment3: ICoreWebView2Environment3 = environment.cast()?;
+        // SAFETY: `environment3`, `self.hwnd`, and `completion` are live on this STA thread.
         unsafe { environment3.CreateCoreWebView2CompositionController(self.hwnd, &completion) }
             .context("start the WebView2 composition controller")?;
         self._environment = Some(environment);
@@ -564,7 +572,9 @@ impl WebView {
     }
 
     fn attach(&mut self, controller: Controller) -> Result<()> {
+        // SAFETY: `controller.base` is a live WebView2 controller on this STA.
         let view = unsafe { controller.base.CoreWebView2()? };
+        // SAFETY: `controller` and `self.overlay` visual are live COM objects on this STA.
         unsafe {
             controller.base.SetIsVisible(false)?;
             controller
@@ -577,6 +587,7 @@ impl WebView {
                 .context("configure the local WebView2 page")?,
             Source::Protocol(page) => {
                 let controller2: ICoreWebView2Controller2 = controller.base.cast()?;
+                // SAFETY: `controller2` is a live `ICoreWebView2Controller2` on this STA.
                 unsafe {
                     controller2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
                         A: 0,
@@ -626,6 +637,7 @@ impl WebView {
                     Ok(())
                 }),
             );
+            // SAFETY: `live.view` and `completion` are live COM objects on this STA.
             unsafe {
                 live.view
                     .AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &completion)?
@@ -643,19 +655,23 @@ impl WebView {
         let navigation_origin = local_origin.clone();
         let navigation = wv::NavigationStartingEventHandler::create(Box::new(move |_, args| {
             let args = args.ok_or(E_POINTER)?;
+            // SAFETY: `args` is a live COM event-args pointer on this STA.
             let uri = read_string(|value| unsafe { args.Uri(value) })?;
             if !allows_local_page(&uri, &navigation_origin) {
+                // SAFETY: `args` is a live COM event-args pointer on this STA.
                 unsafe { args.SetCancel(true)? };
             }
             Ok(())
         }));
-        let popups = wv::NewWindowRequestedEventHandler::create(Box::new(|_, args| unsafe {
-            args.ok_or(E_POINTER)?.SetHandled(true)
+        let popups = wv::NewWindowRequestedEventHandler::create(Box::new(|_, args| {
+            // SAFETY: `args` is a live COM event-args pointer on this STA.
+            unsafe { args.ok_or(E_POINTER)?.SetHandled(true) }
         }));
         let completion = navigation_completion(Rc::downgrade(&self.inbox));
         let mut token = 0;
         let view3: ICoreWebView2_3 = view.cast()?;
         configure_page_settings(view, true)?;
+        // SAFETY: `view` and all handlers are live COM objects on this STA.
         unsafe {
             view.add_NavigationStarting(&navigation, &mut token)?;
             view.add_FrameNavigationStarting(&navigation, &mut token)?;
@@ -688,6 +704,7 @@ impl WebView {
         );
         let move_focus = wv::MoveFocusRequestedEventHandler::create(Box::new(move |_, args| {
             if let Some(inbox) = inbox.upgrade() {
+                // SAFETY: `args` is a live COM event-args pointer on this STA.
                 unsafe { args.ok_or(E_POINTER)?.SetHandled(true)? };
                 // Return the focus after the COM callback has completed.
                 inbox.post_focus(FocusEvent::MoveFocusRequested);
@@ -696,6 +713,7 @@ impl WebView {
         }));
         // Close releases these handlers with the controller.
         let mut token = 0;
+        // SAFETY: `controller` and focus handlers are live COM objects on this STA.
         unsafe {
             controller.add_GotFocus(&got_focus, &mut token)?;
             controller.add_LostFocus(&lost_focus, &mut token)?;
@@ -714,6 +732,7 @@ impl WebView {
         if let Some(live) = &self.live
             && self.placement().is_some()
         {
+            // SAFETY: `live.controller.base` is a live WebView2 controller on this STA.
             unsafe {
                 live.controller
                     .base
@@ -729,6 +748,7 @@ impl WebView {
         if let Some(live) = &self.live
             && self.placement().is_some()
         {
+            // SAFETY: `live.controller.composition` is a live composition controller on this STA.
             unsafe {
                 live.controller.composition.SendMouseInput(
                     COREWEBVIEW2_MOUSE_EVENT_KIND(kind as i32),
@@ -788,11 +808,13 @@ impl WebView {
             let Placement { bounds, clip } = placement;
             // Clipping a stable viewport during a split only changes its visual.
             if previous_bounds != Some(bounds) {
+                // SAFETY: `live.controller.base` is a live WebView2 controller on this STA.
                 unsafe { live.controller.base.SetBounds(bounds)? };
             }
             visible = placement.has_visible_area();
             if visible {
                 let visual = self.overlay.visual();
+                // SAFETY: `visual` is a live `IDCompositionVisual` owned by `self.overlay`.
                 unsafe {
                     visual.SetOffsetX2(bounds.left as f32)?;
                     visual.SetOffsetY2(bounds.top as f32)?;
@@ -805,12 +827,14 @@ impl WebView {
                 }
             }
         }
+        // SAFETY: `live.controller.base` is a live WebView2 controller on this STA.
         unsafe { live.controller.base.SetIsVisible(ready && visible)? };
         Ok(())
     }
 
     pub(crate) fn parent_moved(&self) -> Result<()> {
         if let Some(live) = &self.live {
+            // SAFETY: `live.controller.base` is a live WebView2 controller on this STA.
             unsafe { live.controller.base.NotifyParentWindowPositionChanged() }
                 .context("update the WebView2 parent position")?;
         }
@@ -825,6 +849,7 @@ impl WebView {
                 }
                 return Ok(());
             }
+            // SAFETY: `live.view` is a live `ICoreWebView2` on this STA.
             unsafe {
                 if self.ready {
                     live.view.Reload()
@@ -842,6 +867,7 @@ fn configure_page_settings(
     view: &ICoreWebView2,
     accepts_messages: bool,
 ) -> windows::core::Result<()> {
+    // SAFETY: `view` is a live `ICoreWebView2` on this STA.
     unsafe {
         let settings = view.Settings()?;
         settings.SetAreDefaultScriptDialogsEnabled(false)?;
@@ -864,6 +890,7 @@ fn form_submission_handler(
             return Ok(());
         };
         let args = args.ok_or(E_POINTER)?;
+        // SAFETY: `args` is a live COM event-args pointer on this STA.
         let source = read_string(|value| unsafe { args.Source(value) })?;
         if allows_local_page(&source, &origin) {
             let submission = read_form_submission(&args);
@@ -925,11 +952,13 @@ fn read_navigation_status(
     args: &ICoreWebView2NavigationCompletedEventArgs,
 ) -> windows::core::Result<Option<COREWEBVIEW2_WEB_ERROR_STATUS>> {
     let mut success = BOOL::default();
+    // SAFETY: `args` is a live COM event-args pointer on this STA.
     unsafe { args.IsSuccess(&mut success)? };
     if success.as_bool() {
         return Ok(None);
     }
     let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+    // SAFETY: `args` is a live COM event-args pointer on this STA.
     unsafe { args.WebErrorStatus(&mut status)? };
     Ok(Some(status))
 }

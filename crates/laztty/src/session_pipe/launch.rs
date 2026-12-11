@@ -52,7 +52,7 @@ pub(super) fn start(scope: Scope) -> Result<OwnedHandle> {
         let mut command = command.clone();
         let mut child = PROCESS_INFORMATION::default();
         // Detachment and no inherited handles keep the new process and its
-        // standard streams separate from the caller.
+        // SAFETY: UTF-16 buffers, `STARTUPINFOW`, and `PROCESS_INFORMATION` out-pointer remain valid through `CreateProcessW`.
         checked(unsafe {
             CreateProcessW(
                 application.as_ptr(),
@@ -74,11 +74,13 @@ pub(super) fn start(scope: Scope) -> Result<OwnedHandle> {
         result => result,
     }
     .context("start the independent local session server")?;
+    // SAFETY: `CreateProcessW` succeeded and initialized `child.hProcess` as an owned handle.
     let process = unsafe { OwnedHandle::from_raw_handle(child.hProcess) };
+    // SAFETY: `CreateProcessW` succeeded and initialized `child.hThread` as an owned handle.
     let thread = unsafe { OwnedHandle::from_raw_handle(child.hThread) };
     if let Err(error) = resume_independent(&process, &thread) {
         // This is our still-suspended process. It must not survive a failed
-        // independence check or failed resume.
+        // SAFETY: `process` is a live owned handle to our still-suspended child process.
         unsafe { TerminateProcess(process.as_raw_handle(), 1) };
         return Err(error);
     }
@@ -90,6 +92,7 @@ fn resume_independent(process: &OwnedHandle, thread: &OwnedHandle) -> Result<()>
         !in_job(process.as_raw_handle())?,
         "this Windows job hierarchy did not allow an independent session server"
     );
+    // SAFETY: `thread` is the live primary thread handle returned by `CreateProcessW`.
     if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
         return Err(io::Error::last_os_error())
             .context("resume the independent local session server");
@@ -99,16 +102,19 @@ fn resume_independent(process: &OwnedHandle, thread: &OwnedHandle) -> Result<()>
 
 fn in_job(process: HANDLE) -> Result<bool> {
     let mut result = 0;
+    // SAFETY: `process` is a valid process handle and `result` is a valid out-pointer.
     checked(unsafe { IsProcessInJob(process, ptr::null_mut(), &mut result) })
         .context("check the session server's Windows job membership")?;
     Ok(result != 0)
 }
 
 fn job_launch_options() -> Result<(u32, bool)> {
+    // SAFETY: `GetCurrentProcess` returns the always-valid current-process pseudo-handle.
     if !in_job(unsafe { GetCurrentProcess() })? {
         return Ok((0, false));
     }
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    // SAFETY: `limits` is sized to `size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()` for the current job query.
     checked(unsafe {
         QueryInformationJobObject(
             ptr::null_mut(),
@@ -132,6 +138,7 @@ fn job_launch_options() -> Result<(u32, bool)> {
 
 pub(super) fn exit_code(process: &OwnedHandle) -> Option<u32> {
     let mut code = 0;
+    // SAFETY: `process` is a live owned process handle and `code` is a valid out-pointer.
     let success = unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) };
     (success != 0 && code != STILL_ACTIVE as u32).then_some(code)
 }
