@@ -17,7 +17,7 @@ on:
         description: Check to select when suite is quality
         type: choice
         default: all
-        options: [all, mutation, geometry, coverage, host-coverage, dependencies, miri, actions, timings]
+        options: [all, mutation, geometry, coverage, host-coverage, dependencies, shear, miri, actions, timings]
 
 permissions:
   contents: read

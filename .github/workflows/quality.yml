@@ -10,7 +10,7 @@ on:
         description: Check to run
         type: choice
         default: all
-        options: [all, mutation, geometry, coverage, host-coverage, dependencies, miri, actions, timings]
+        options: [all, mutation, geometry, coverage, host-coverage, dependencies, shear, miri, actions, timings]
       reuse_verified_merge:
         description: Reuse verified PR quality checks for a dev merge commit
         type: boolean
@@ -333,6 +333,29 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  shear:
+    name: Unused Cargo dependencies
+    if: contains(fromJSON(needs.source.outputs.required || '[]'), 'shear')
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+        with:
+          tool: cargo-shear@1.14.1
+          fallback: none
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-cargo-deny-sources
+          cache-bin: 'false'
+          cache-targets: 'false'
+      - name: Check unused Cargo dependencies
+        run: cargo-shear --locked --deny-warnings
+
   miri:
     name: Miri Ghostty callbacks
     if: contains(fromJSON(needs.source.outputs.required || '[]'), 'miri')
@@ -451,7 +474,7 @@ jobs:
   require-checks:
     name: Require selected quality and documentation checks
     if: always()
-    needs: [source, mutation, geometry, coverage, host-coverage, documentation, dependencies, miri, actions, timings]
+    needs: [source, mutation, geometry, coverage, host-coverage, documentation, dependencies, shear, miri, actions, timings]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
