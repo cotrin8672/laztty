@@ -36,10 +36,13 @@ class QualityPlanTest(unittest.TestCase):
     def test_guide_and_guide_build_changes_require_documentation_on_pull_requests(self):
         for path in ("guide/zensical.toml", ".github/actions/build-guide/action.yml", ".github/workflows/pages.yml"):
             for event in ("pull_request", "merge_group"):
+                expected = ["mutation", "geometry", "documentation"]
+                if path.startswith(".github/"):
+                    expected = ["mutation", "geometry", "actions", "documentation"]
                 with self.subTest(path=path, event=event):
                     self.assertEqual(
                         required_jobs("all", event, [path]),
-                        ["mutation", "geometry", "documentation"],
+                        expected,
                     )
 
     def test_host_changes_run_windows_coverage_and_core_changes_run_both(self):
@@ -61,7 +64,7 @@ class QualityPlanTest(unittest.TestCase):
     def test_native_ghostty_build_changes_run_linux_and_windows_coverage(self):
         self.assertEqual(
             required_jobs("all", "pull_request", [".github/actions/ghostty-vt/action.yml"]),
-            ["mutation", "geometry", "coverage", "host-coverage"],
+            ["mutation", "geometry", "coverage", "host-coverage", "actions"],
         )
         self.assertEqual(
             required_jobs("reused", "push", [".github/actions/ghostty-vt/action.yml"]),
@@ -71,8 +74,21 @@ class QualityPlanTest(unittest.TestCase):
     def test_unknown_diff_runs_all_applicable_checks(self):
         self.assertEqual(
             required_jobs("all", "pull_request", None),
-            ["mutation", "geometry", "coverage", "host-coverage", "dependencies", "miri", "documentation"],
+            ["mutation", "geometry", "coverage", "host-coverage", "dependencies", "miri", "actions", "documentation"],
         )
+
+    def test_workflow_and_action_changes_run_actions_lint(self):
+        for path in (
+            ".github/workflows/auto-merge-dev.yml",
+            ".github/workflows/scoop-autoupdate.yml",
+            ".github/zizmor.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    required_jobs("all", "pull_request", [path]),
+                    ["mutation", "geometry", "actions"],
+                )
+        self.assertEqual(required_jobs("actions", "workflow_dispatch", None), ["actions"])
 
     def test_documentation_only_prose_and_pages_publication_use_their_existing_paths(self):
         self.assertEqual(required_jobs("all", "pull_request", ["README.md"]), ["mutation", "geometry"])

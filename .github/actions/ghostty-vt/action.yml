@@ -27,7 +27,7 @@ runs:
       shell: pwsh
       env:
         RECIPE: ${{ hashFiles('.github/actions/ghostty-vt/**') }}
-      run: |
+      run: | # zizmor: ignore[github-env]
         $source = & (Join-Path $env:GITHUB_ACTION_PATH 'prepare-source.ps1') -Root $env:RUNNER_TEMP -Describe
         $ghosttyVersion = $source.version
         $sourceSha = $source.sourceSha
@@ -138,7 +138,7 @@ runs:
       shell: pwsh
       env:
         PREFIX: ${{ steps.pins.outputs.prefix }}
-      run: |
+      run: | # zizmor: ignore[github-env]
         $archive = Join-Path $env:PREFIX ($IsWindows ? 'lib/ghostty-vt-static.lib' : 'lib/libghostty-vt.a')
         $include = Join-Path $env:PREFIX 'include'
         $pcDir = Join-Path $env:PREFIX 'lib/pkgconfig'
