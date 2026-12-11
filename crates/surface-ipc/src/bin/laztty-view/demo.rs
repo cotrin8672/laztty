@@ -1,7 +1,7 @@
 use super::cli::{open_console, write_console_vt};
 use anyhow::{Context, Result, ensure};
-use clap::Parser;
-use laztty_surface::{DemoMode, MAX_EVENT, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV};
+use clap::{Parser, ValueEnum};
+use laztty_surface::{MAX_EVENT, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -16,6 +16,14 @@ use uds_windows::UnixStream;
 const HTML: &str = include_str!("demo.html");
 // Six RGB pixels arranged as equal red, green, and blue bands.
 const STRIPES: &str = "\x1b_Ga=T,f=24,s=6,v=1,c=18,r=3,C=1,q=2;2kJW2kJWJ7VzJ7VzRXzkRXzk\x1b\\";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+enum DemoMode {
+    #[default]
+    All,
+    Webview,
+    Kgp,
+}
 
 #[derive(Parser)]
 struct Args {

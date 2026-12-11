@@ -1,4 +1,4 @@
-#[cfg(windows)]
+#[cfg(all(windows, feature = "demo"))]
 mod demo;
 
 #[cfg(windows)]
@@ -7,26 +7,22 @@ mod cli {
     use clap::{Parser, value_parser};
     use laztty_surface::{
         CellSize, Hello, MAX_EVENT, MAX_OPEN_LINE, Open, PIPE_ENV, PIPE_PREFIX, PROTOCOL_VERSION,
-        TOKEN_ENV,
+        PipeReply, TOKEN_ENV,
     };
+    use laztty_win_ipc::pipe::connect_blocking;
     use serde::Serialize;
-    use serde_json::Value;
     use std::{
         env,
         fs::{File, OpenOptions},
         io::{self, BufRead, BufReader, Read, Write},
-        os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+        os::windows::io::AsRawHandle,
         path::{PathBuf, absolute},
-        ptr, thread,
-        time::{Duration, Instant},
+        ptr,
+        time::Duration,
     };
-    use windows_sys::Win32::{
-        Foundation::ERROR_PIPE_BUSY,
-        Storage::FileSystem::SECURITY_IDENTIFICATION,
-        System::Console::{
-            ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
-            SetConsoleCtrlHandler, SetConsoleMode, WriteConsoleW,
-        },
+    use windows_sys::Win32::System::Console::{
+        ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
+        SetConsoleCtrlHandler, SetConsoleMode, WriteConsoleW,
     };
 
     #[derive(Parser)]
@@ -68,7 +64,7 @@ mod cli {
         Ok(())
     }
 
-    fn receive(pipe: &mut BufReader<File>) -> Result<Value> {
+    fn receive(pipe: &mut BufReader<File>) -> Result<PipeReply> {
         let mut bytes = Vec::new();
         let limit = MAX_EVENT + 128;
         pipe.take((limit + 1) as u64)
@@ -78,16 +74,7 @@ mod cli {
             bytes.len() <= limit && bytes.last() == Some(&b'\n'),
             "truncated or oversized surface reply"
         );
-        let reply: Value = serde_json::from_slice(&bytes).context("invalid surface reply")?;
-        ensure!(
-            reply.get("ok") == Some(&Value::Bool(true)),
-            "{}",
-            reply
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("invalid surface reply")
-        );
-        Ok(reply)
+        serde_json::from_slice(&bytes).context("invalid surface reply")
     }
 
     fn connect(path: &str) -> Result<File> {
@@ -96,24 +83,8 @@ mod cli {
                 .is_some_and(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit())),
             "invalid local surface pipe"
         );
-        let until = Instant::now() + Duration::from_secs(3);
-        loop {
-            match OpenOptions::new()
-                .read(true)
-                .write(true)
-                .security_qos_flags(SECURITY_IDENTIFICATION)
-                .open(path)
-            {
-                Ok(pipe) => return Ok(pipe),
-                Err(error)
-                    if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
-                        && Instant::now() < until =>
-                {
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(error) => return Err(error).context("connect to laztty surface pipe"),
-            }
-        }
+        connect_blocking(path, Duration::from_secs(3), Duration::from_millis(20))
+            .context("connect to laztty surface pipe")
     }
 
     fn console_mode(console: &File) -> io::Result<u32> {
@@ -202,7 +173,10 @@ mod cli {
         let name = args.next().unwrap_or_else(|| "laztty-view".into());
         let mut args = args.peekable();
         if args.next_if(|arg| arg == "--test-demo").is_some() {
+            #[cfg(feature = "demo")]
             return super::demo::run_args(std::iter::once(name).chain(args));
+            #[cfg(not(feature = "demo"))]
+            anyhow::bail!("laztty-view was built without the demo feature");
         }
         let request = Args::parse_from(std::iter::once(name).chain(args)).request()?;
         let path = env::var(PIPE_ENV)
@@ -225,19 +199,13 @@ mod cli {
                 token,
             },
         )?;
-        receive(&mut pipe)?;
+        receive(&mut pipe)?.into_ack()?;
         send(pipe.get_mut(), &request)?;
-        let ready = receive(&mut pipe)?;
-        let ticket = ready["ticket"]
-            .as_str()
-            .context("missing inline surface ticket")?;
-        reserve_rows(&console, ticket, request.size.rows)?;
-        let reply = receive(&mut pipe)?;
-        let event = reply
-            .get("event")
-            .context("surface closed without a page event")?;
+        let ticket = receive(&mut pipe)?.into_ticket()?;
+        reserve_rows(&console, &ticket, request.size.rows)?;
+        let event = receive(&mut pipe)?.into_event()?;
         let mut output = std::io::stdout().lock();
-        serde_json::to_writer(&mut output, event)?;
+        serde_json::to_writer(&mut output, &event)?;
         writeln!(output)?;
         Ok(())
     }

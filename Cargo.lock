@@ -1780,6 +1780,7 @@ dependencies = [
  "laztty-render",
  "laztty-session",
  "laztty-surface",
+ "laztty-win-ipc",
  "loom",
  "mime_guess",
  "mlua",
@@ -1881,6 +1882,7 @@ dependencies = [
  "crossbeam-channel",
  "data-encoding",
  "getrandom 0.4.4",
+ "laztty-win-ipc",
  "orzma_vt",
  "orzma_webview_host",
  "serde",
@@ -1891,6 +1893,15 @@ dependencies = [
  "uds-compat",
  "uds_windows",
  "url",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "laztty-win-ipc"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "tokio",
  "windows-sys 0.101.0",
 ]
 

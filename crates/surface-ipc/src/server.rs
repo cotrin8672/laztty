@@ -1,9 +1,10 @@
 use super::{
     CellRect, CellSize, Hello, MAX_EVENT, MAX_OPEN_LINE, Open, PIPE_ENV, PROTOCOL_VERSION,
-    SocketHost, TOKEN_ENV, WebviewEvent, security, socket,
+    PipeReply, SocketHost, TOKEN_ENV, WebviewEvent, security, socket,
 };
 use anyhow::{Context, Result, anyhow, ensure};
-use serde_json::{Value, json};
+use laztty_win_ipc::framing::{constant_time_eq, read_line_bounded, write_line as ipc_write_line};
+use serde_json::Value;
 use std::{
     path::PathBuf,
     sync::{
@@ -15,7 +16,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, BufReader},
     net::windows::named_pipe::NamedPipeServer,
     runtime::Builder,
     sync::oneshot,
@@ -245,29 +246,18 @@ pub(super) async fn line(
     reader: &mut (impl AsyncBufRead + Unpin),
     limit: usize,
 ) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    // The byte beyond the payload limit must be its newline.
-    let read = reader
-        .take(limit.saturating_add(1) as u64)
-        .read_until(b'\n', &mut bytes)
-        .await?;
-    let complete = bytes.pop() == Some(b'\n');
-    ensure!(complete || read <= limit, "message exceeds byte limit");
-    ensure!(complete, "connection closed before newline");
-    Ok(bytes)
+    Ok(read_line_bounded(reader, limit).await?)
 }
 
-pub(super) async fn send(writer: &mut (impl AsyncWrite + Unpin), value: Value) -> Result<()> {
-    write_line(writer, serde_json::to_vec(&value)?).await
+async fn send(writer: &mut (impl AsyncWrite + Unpin), reply: &PipeReply) -> Result<()> {
+    write_line(writer, serde_json::to_vec(reply)?).await
 }
 
 pub(super) async fn write_line(
     writer: &mut (impl AsyncWrite + Unpin),
-    mut bytes: Vec<u8>,
+    bytes: Vec<u8>,
 ) -> Result<()> {
-    bytes.push(b'\n');
-    timeout(HANDSHAKE, writer.write_all(&bytes)).await??;
-    Ok(())
+    Ok(ipc_write_line(writer, bytes, HANDSHAKE).await?)
 }
 
 async fn wait_for_disconnect(reader: &mut BufReader<NamedPipeServer>) -> Result<()> {
@@ -289,12 +279,7 @@ impl Drop for Owner {
 }
 
 pub(super) fn authenticated(supplied: &str, expected: &str) -> bool {
-    supplied.len() == expected.len()
-        && supplied
-            .bytes()
-            .zip(expected.bytes())
-            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
-            == 0
+    constant_time_eq(supplied, expected)
 }
 
 async fn client(connection: NamedPipeServer, owner: u64, token: Arc<str>, emit: Emit) {
@@ -303,7 +288,7 @@ async fn client(connection: NamedPipeServer, owner: u64, token: Arc<str>, emit: 
     if let Err(error) = result {
         // Bound application-provided error text as well as open/page messages.
         let message: String = error.to_string().chars().take(1024).collect();
-        let _ = send(&mut io, json!({"ok":false,"error":message})).await;
+        let _ = send(&mut io, &PipeReply::error(message)).await;
     }
 }
 
@@ -319,7 +304,7 @@ async fn request(
         hello.v == PROTOCOL_VERSION && hello.op == "hello" && authenticated(&hello.token, token),
         "authentication or version mismatch"
     );
-    send(io, json!({"ok":true})).await?;
+    send(io, &PipeReply::Ack).await?;
     let open: Open = serde_json::from_slice(&timeout(HANDSHAKE, line(io, MAX_OPEN_LINE)).await??)
         .map_err(|_| anyhow!("invalid open request"))?;
     open.validate()?;
@@ -344,7 +329,7 @@ async fn request(
         .context("timed out preparing the inline surface")?
         .context("surface was closed before placement")?
         .map_err(anyhow::Error::msg)?;
-    send(io, json!({"ok":true,"ticket":ticket})).await?;
+    send(io, &PipeReply::Ready { ticket }).await?;
 
     tokio::select! {
         biased;
@@ -352,28 +337,7 @@ async fn request(
         result = response => {
             let event = result.context("surface was closed")?.map_err(anyhow::Error::msg)?;
             ensure!(serde_json::to_vec(&event)?.len() <= MAX_EVENT, "page event exceeds 64 KiB");
-            send(io, json!({"ok":true,"event":event})).await
+            send(io, &PipeReply::Event { event }).await
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{BufReader, line};
-
-    #[tokio::test]
-    async fn bounded_line_excludes_newline_and_preserves_pipelined_input() {
-        let mut reader = BufReader::with_capacity(2, &b"abc\n\nx\n"[..]);
-        assert_eq!(line(&mut reader, 3).await.unwrap(), b"abc");
-        assert!(line(&mut reader, 0).await.unwrap().is_empty());
-        assert_eq!(line(&mut reader, 1).await.unwrap(), b"x");
-        assert_eq!(
-            line(&mut &b"abcd\n"[..], 3).await.unwrap_err().to_string(),
-            "message exceeds byte limit"
-        );
-        assert_eq!(
-            line(&mut &b"abc"[..], 3).await.unwrap_err().to_string(),
-            "connection closed before newline"
-        );
     }
 }

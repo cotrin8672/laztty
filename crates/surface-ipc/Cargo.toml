@@ -7,9 +7,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["demo"]
+demo = []
+
 [[bin]]
 name = "laztty-view"
-path = "src/main.rs"
+path = "src/bin/laztty-view/main.rs"
 
 [dependencies]
 anyhow.workspace = true
@@ -22,6 +26,7 @@ clap.workspace = true
 crossbeam-channel.workspace = true
 data-encoding.workspace = true
 getrandom = "0.4"
+laztty-win-ipc.workspace = true
 orzma_vt = { path = "../../vendor/orzma-vt-host-0.6.1" }
 orzma_webview_host = { git = "https://github.com/not-elm/orzma", rev = "32c3f49e00e9c4cf96bfa41ba1f74a882b3c3a65", features = ["test-support"] }
 tokio = { workspace = true, features = ["rt", "net", "io-util", "macros", "sync", "time"] }
