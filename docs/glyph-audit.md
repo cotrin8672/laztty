@@ -44,8 +44,8 @@ DirectWrite が選んだ実フォントの Unicode 範囲を列挙し、文字�
 2 書体をインストールした Windows のデスクトップセッションで実行する。ウィンドウは非表示。実際のアダプター、文字数、欠落・クリップの有無、代表例の使用フォントとカラーピクセル数が表示される。
 
 ```powershell
-cargo test --release -p laztty-render glyph_audit -- --ignored --nocapture
-cargo test --release -p laztty-render render_trial -- --ignored --nocapture
+cargo test --release -p laztty-render --features gpu-audit glyph_audit -- --ignored --nocapture
+cargo test --release -p laztty-render --features gpu-audit render_trial -- --ignored --nocapture
 ```
 
 この PC の通常書体ファイルの SHA-256 は CascadiaMono.ttf が `0E141CB99609F6F10AD05313FD1807D5CC9E28658DCBB35AB162E52FF67DC718`、UDEVGothic35NFLG-Regular.ttf が `A8DCA885E5E8F1EDB2BA6DD2E963E2DD925F4BE0DA12704F596451DA255DD92E`。表示内容をウィンドウでも確認する手順は描画方式の資料にある。[ウィンドウでの確認](rendering.md)
