@@ -51,6 +51,16 @@ class QualityPlanTest(unittest.TestCase):
             ["mutation", "geometry", "host-coverage", "shear"],
         )
         for path in (
+            "tools/build_windows.py",
+            "tools/check_session_protocol_windows.py",
+            "tools/webview_test_artifacts.py",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    required_jobs("all", "pull_request", [path]),
+                    ["mutation", "geometry", "host-coverage"],
+                )
+        for path in (
             "crates/terminal-core/src/lib.rs",
             "crates/ghostty/src/native.rs",
             "crates/window-geometry/src/grid.rs",
