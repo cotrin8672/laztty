@@ -149,7 +149,7 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 pub fn show_error(text: &str) {
-    eprintln!("laztty: {text}");
+    tracing::error!("{text}");
     // SAFETY: Wide string buffers live for the duration of `MessageBoxW`.
     unsafe {
         MessageBoxW(
@@ -631,7 +631,7 @@ fn spawn_terminal(
 ) -> Result<(TerminalSession, Option<PaneForms>)> {
     let (command, kitty_graphics) = launch;
     let forms = PaneForms::start(notifications.proxy.clone())
-        .map_err(|error| eprintln!("laztty: form IPC unavailable: {error:#}"))
+        .map_err(|error| tracing::warn!("form IPC unavailable: {error:#}"))
         .ok();
     let child_env = forms.as_ref().map(PaneForms::child_env).unwrap_or_default();
     let env = PANE_IPC_ENV.map(|key| {
@@ -879,7 +879,7 @@ impl WindowDispatch {
         match dropped_files::Registration::register(hwnd, &dispatch) {
             Ok(registration) => *dispatch.file_drop_target.borrow_mut() = Some(registration),
             Err(error) => {
-                eprintln!("laztty: register OLE file drops: {error}");
+                tracing::warn!("register OLE file drops: {error}");
                 // SAFETY: `hwnd` is a live window handle owned by this host.
                 unsafe { DragAcceptFiles(hwnd, 1) };
             }
@@ -1227,7 +1227,7 @@ impl Host {
         if let Some(watcher) = &mut self.config_watcher
             && let Err(error) = watcher.refresh()
         {
-            eprintln!("laztty: {error:#}");
+            tracing::warn!("{error:#}");
         }
         if self.options.config_path.is_none() {
             return;
@@ -1236,7 +1236,7 @@ impl Host {
             Ok(source) => Some(source),
             Err(error) => {
                 if !force {
-                    eprintln!("laztty: {error:#}");
+                    tracing::warn!("{error:#}");
                     self.config_error = Some(
                         format!("Config error: {}", error.root_cause()).replace(['\r', '\n'], " "),
                     );
@@ -1258,13 +1258,13 @@ impl Host {
             && let Some(watcher) = &mut self.config_watcher
         {
             if let Err(error) = watcher.refresh() {
-                eprintln!("laztty: {error:#}");
+                tracing::warn!("{error:#}");
             } else if !self.options.config_is_unchanged() {
                 self.config_deadline = Some(Instant::now() + CONFIG_DELAY);
             }
         }
         self.config_error = result.err().map(|error| {
-            eprintln!("laztty: {error:#}");
+            tracing::warn!("{error:#}");
             format!("Config error: {}", error.root_cause()).replace(['\r', '\n'], " ")
         });
         self.invalidate();

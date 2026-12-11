@@ -170,7 +170,7 @@ impl Session {
             if let Some(owner) = live.size_owner {
                 let preferred = live.views[&owner].preferred;
                 if let Err(error) = live.apply_geometry(preferred) {
-                    eprintln!("laztty: transfer session dimensions: {error:#}");
+                    tracing::warn!("transfer session dimensions: {error:#}");
                 }
             }
         }
@@ -749,7 +749,7 @@ impl Live {
                 .mux
                 .resize_all(self.geometry.grid, self.geometry.cell_px)
             {
-                eprintln!("laztty: resize surviving session panes: {error:#}");
+                tracing::warn!("resize surviving session panes: {error:#}");
             }
             self.layout_changed();
         }

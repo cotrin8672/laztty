@@ -76,7 +76,7 @@ impl PageAction {
             Self::Navigate(navigation) => view.navigate(&navigation),
         };
         if let Err(error) = result {
-            eprintln!("laztty: apply WebView2 page command: {error:#}");
+            tracing::warn!("apply WebView2 page command: {error:#}");
         }
     }
 }
@@ -90,7 +90,7 @@ impl Host {
         if let Some(socket) = self.socket_host(pane)
             && let Err(error) = socket.command(command)
         {
-            eprintln!("laztty: send WebView2 event: {error:#}");
+            tracing::warn!("send WebView2 event: {error:#}");
         }
     }
 
@@ -113,7 +113,7 @@ impl Host {
                     WebviewChange::Evicted { instances } => socket.placements_evicted(&instances),
                 };
                 if let Err(error) = result {
-                    eprintln!("laztty: synchronize WebView2 placement: {error:#}");
+                    tracing::warn!("synchronize WebView2 placement: {error:#}");
                 }
             }
         }
@@ -336,7 +336,7 @@ impl Host {
         // Preserve that request while the pane switch releases old focus.
         self.socket_webviews.requested_focus = None;
         if let Err(error) = self.activate_pane(pane) {
-            eprintln!("laztty: select the WebView2 pane: {error:#}");
+            tracing::warn!("select the WebView2 pane: {error:#}");
         } else {
             self.socket_webviews.requested_focus = Some(focus);
             self.apply_socket_focus();
@@ -463,7 +463,7 @@ impl Host {
                 current.pending.push_back((bytes, action));
                 current.pending_bytes += bytes;
             } else {
-                eprintln!("laztty: pending WebView2 page commands exceeded the queue limit");
+                tracing::warn!("pending WebView2 page commands exceeded the queue limit");
             }
         }
     }
@@ -516,7 +516,7 @@ impl Host {
                     if let Err(error) =
                         self.forward_socket_key(pane, id, &chord, scan, repeats, text)
                     {
-                        eprintln!("laztty: forward WebView2 key to terminal: {error:#}");
+                        tracing::warn!("forward WebView2 key to terminal: {error:#}");
                     }
                     continue;
                 }

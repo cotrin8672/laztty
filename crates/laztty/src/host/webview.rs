@@ -157,7 +157,7 @@ impl Host {
         let assets = PathWatcher::web_assets(&config.html, move || {
             let _ = proxy.send_event(Wake::WebAssetsChanged);
         })
-        .map_err(|error| eprintln!("laztty: watch WebView2 assets: {error:#}"))
+        .map_err(|error| tracing::warn!("watch WebView2 assets: {error:#}"))
         .ok();
         self.webview = Some(PaneWebView {
             assets,
@@ -170,7 +170,7 @@ impl Host {
         if let Some(watcher) = self.webview.as_mut().and_then(|web| web.assets.as_mut())
             && let Err(error) = watcher.refresh()
         {
-            eprintln!("laztty: watch WebView2 assets: {error:#}");
+            tracing::warn!("watch WebView2 assets: {error:#}");
         }
         self.load_webview();
     }
@@ -509,7 +509,7 @@ impl Host {
         if self.window.is_minimized() == Some(true) {
             match self.renderer.commit_composition() {
                 Ok(()) => self.publish_webview_hits(),
-                Err(error) => eprintln!("laztty: hide WebView2 visuals: {error}"),
+                Err(error) => tracing::warn!("hide WebView2 visuals: {error}"),
             }
         }
     }
@@ -884,7 +884,7 @@ impl Host {
             if let Some(web) = self.pane_webview_mut(target)
                 && let Err(error) = web.cancel_buttons()
             {
-                eprintln!("laztty: cancel WebView2 mouse input: {error:#}");
+                tracing::warn!("cancel WebView2 mouse input: {error:#}");
             }
         }
         if self.webview_hover.as_ref() == Some(target) {
@@ -892,7 +892,7 @@ impl Host {
             if let Some(view) = self.webview_for(target)
                 && let Err(error) = view.mouse(WM_MOUSELEAVE, 0, 0, 0, 0)
             {
-                eprintln!("laztty: leave WebView2: {error:#}");
+                tracing::warn!("leave WebView2: {error:#}");
             }
         }
     }
@@ -913,7 +913,7 @@ impl Host {
                     web.buttons = 0;
                 }
                 let message = format!("WebView2: {error:#}").replace(['\r', '\n'], " ");
-                eprintln!("laztty: {message}");
+                tracing::error!("{message}");
                 self.webview_error = Some(message);
                 self.invalidate();
             }

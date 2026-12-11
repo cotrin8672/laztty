@@ -140,7 +140,7 @@ impl ResourceResponses {
         let pool = POOL
             .get_or_init(|| {
                 AssetPool::new(ASSET_WORKERS)
-                    .map_err(|error| eprintln!("laztty: start WebView asset workers: {error}"))
+                    .map_err(|error| tracing::warn!("start WebView asset workers: {error}"))
                     .ok()
             })
             .as_ref()?;
@@ -161,7 +161,7 @@ impl ResourceResponses {
                 ),
             };
             if let Err(error) = result {
-                eprintln!("laztty: respond to WebView2 asset request: {error}");
+                tracing::warn!("respond to WebView2 asset request: {error}");
             }
             false
         });

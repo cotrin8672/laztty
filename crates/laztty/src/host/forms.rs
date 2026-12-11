@@ -53,12 +53,12 @@ impl PaneForms {
             if previous.map(|(_, visible)| visible) != Some(visible)
                 && let Err(error) = socket.set_visible(visible)
             {
-                eprintln!("laztty: update socket pane visibility: {error:#}");
+                tracing::warn!("update socket pane visibility: {error:#}");
             }
             if previous.map(|(active, _)| active) != Some(active)
                 && let Err(error) = socket.set_active(active)
             {
-                eprintln!("laztty: update socket pane focus: {error:#}");
+                tracing::warn!("update socket pane focus: {error:#}");
             }
         }
     }
@@ -178,7 +178,7 @@ impl Host {
             return Err("A WebView2 form is already open in this window".into());
         }
         let page = Page::new(&html).map_err(|error| {
-            eprintln!("laztty: open WebView2 form: {error:#}");
+            tracing::error!("open WebView2 form: {error:#}");
             "Could not open the WebView2 form".to_owned()
         })?;
         if !session.register_inline_anchor(&ticket) {
@@ -263,13 +263,13 @@ impl Host {
 
     pub(super) fn submit_cli_form(&mut self, result: Result<Value>) {
         self.finish_form(result.map_err(|error| {
-            eprintln!("laztty: WebView2 form submission: {error:#}");
+            tracing::warn!("WebView2 form submission: {error:#}");
             "The WebView2 form response was invalid or too large".to_owned()
         }));
     }
 
     pub(super) fn form_failed(&mut self, error: anyhow::Error) {
-        eprintln!("laztty: WebView2 form: {error:#}");
+        tracing::error!("WebView2 form: {error:#}");
         self.finish_form(Err("The WebView2 form failed".into()));
     }
 

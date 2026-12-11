@@ -339,7 +339,7 @@ impl ProtocolPage {
         {
             update_shortcut_capture(view, inbox);
             if let Err(error) = self.send_printable_keys(view, inbox) {
-                eprintln!("update WebView2 printable keys: {error}");
+                tracing::warn!("update WebView2 printable keys: {error}");
             }
         }
     }
@@ -524,7 +524,7 @@ impl ProtocolPage {
         if let Some(view) = view
             && let Err(error) = self.send_printable_keys(view, inbox)
         {
-            eprintln!("update WebView2 printable keys: {error}");
+            tracing::warn!("update WebView2 printable keys: {error}");
         }
     }
 
@@ -717,7 +717,7 @@ pub(super) fn update_shortcut_capture(view: &ICoreWebView2, inbox: &Inbox) {
         .keyboard_frames
         .update(SHORTCUT_CAPTURE_CHANNEL, &capture);
     if let Err(error) = post_message(view, SHORTCUT_CAPTURE_CHANNEL, capture) {
-        eprintln!("update WebView2 shortcut capture: {error}");
+        tracing::warn!("update WebView2 shortcut capture: {error}");
     }
 }
 

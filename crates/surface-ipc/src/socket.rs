@@ -153,7 +153,7 @@ pub(super) async fn serve(
     if let Some(socket) = socket
         && let Err(error) = socket.accept(emit, owners, stopped).await
     {
-        eprintln!("laztty: Orzma socket stopped: {error:#}");
+        tracing::warn!("Orzma socket stopped: {error:#}");
     }
 }
 
