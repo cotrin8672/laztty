@@ -274,13 +274,16 @@ pub(crate) fn compose_viewport(
         split,
         viewport.cards,
     );
-    if let Some(split) = split.filter(|_| !viewport.cards) {
+    if let Some(split) = split {
+        let default_divider = if viewport.cards {
+            composed.frame.default_fg * 0.28
+        } else {
+            composed.frame.default_fg * 0.66
+        };
         split_paint.push_dividers(
             split,
             composed.frame.default_bg,
-            viewport
-                .split_color
-                .unwrap_or(composed.frame.default_fg * 0.66),
+            viewport.split_color.unwrap_or(default_divider),
         );
     }
     composed.scrolled = scrolled;
@@ -679,7 +682,11 @@ fn compose_frames(
             }
         }
     }
-    let separator = split_color.unwrap_or(output.default_fg * 0.66);
+    let separator = split_color.unwrap_or(if cards {
+        output.default_fg * 0.28
+    } else {
+        output.default_fg * 0.66
+    });
     let mut dividers = Vec::new();
     for row in 0..grid.1 {
         for col in 0..grid.0 {
@@ -691,9 +698,6 @@ fn compose_frames(
                 continue;
             }
             dividers.push(index);
-            if cards {
-                continue;
-            }
             let line = |x: u16, y: u16| {
                 !occupied[usize::from(y) * usize::from(grid.0) + usize::from(x)]
                     && !split.is_some_and(|split| split.divider_cell(x, y))

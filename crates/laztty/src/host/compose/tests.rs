@@ -160,14 +160,14 @@ fn panes_share_one_grid_with_local_cursor_and_selection_offsets() {
 }
 
 #[test]
-fn card_gutter_keeps_divider_hit_cells_without_drawing_box_characters() {
+fn unified_card_draws_hairline_dividers_and_keeps_hit_cells() {
     let panes = vec![
         (pane(1, 0, 0, 2, 1), frame(2, 1, "A")),
         (pane(2, 3, 0, 2, 1), frame(2, 1, "B")),
     ];
     let composed = compose_frames((5, 1), 1, panes, None, None, true);
     assert_eq!(composed.focus.unwrap().dividers, [2]);
-    assert!(composed.frame.cells[2].text.is_empty());
+    assert_eq!(composed.frame.cells[2].text, "│");
     assert_eq!(composed.frame.cells[3].text, "B");
 }
 
@@ -504,7 +504,7 @@ fn closing_viewport_draws_detached_ink_without_placing_its_surfaces() {
     let fade = composed.split.layers().fading.unwrap();
     assert_eq!(
         (fade.pane, fade.clip, fade.opacity),
-        (bottom.id, [20, 54, 12, 10], 0.5)
+        (bottom.id, [14, 54, 24, 10], 0.5)
     );
     let retiring = composed
         .split

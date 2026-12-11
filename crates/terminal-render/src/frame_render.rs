@@ -418,6 +418,10 @@ impl Renderer {
             for (grid, clip) in self.scrolled.iter_mut().zip(clips) {
                 grid.draw_text(&mut pass, Some(clip));
             }
+            if cards.is_some() && !split.dividers.is_empty() {
+                self.background
+                    .draw_dividers(&mut pass, &self.surface, style, split);
+            }
             if let Some(images) = images {
                 images.draw(&mut pass, self.size, ImageLayer::AboveText);
             }

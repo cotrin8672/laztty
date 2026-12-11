@@ -459,11 +459,12 @@ fn sidebar_keeps_the_active_tab_in_view_and_shortens_long_titles() {
 
 #[test]
 fn sidebar_shapes_draw_selected_and_hover_pills_with_outline_icons() {
-    let tabs = [
+    let mut tabs = [
         tab(0, true, "C:/work/a"),
         tab(1, false, "C:/work/b"),
         tab(2, false, "C:/work/c"),
     ];
+    tabs[0].program_status = Some("Done".into());
     let sidebar = sidebar_layout();
     let shapes = sidebar_shapes(&tabs, sidebar, FOREGROUND, Some(1));
     let pills: Vec<_> = shapes
@@ -475,21 +476,39 @@ fn sidebar_shapes_draw_selected_and_hover_pills_with_outline_icons() {
                 stroke: 0.,
                 color,
                 alpha,
-            } => Some((rect, radius, color, alpha)),
+            } if color == FOREGROUND => Some((rect, radius, color, alpha)),
             _ => None,
         })
         .collect();
     assert_eq!(pills.len(), 2, "only selected and hovered rows get pills");
     assert_eq!(
         pills[0],
-        ([0., 0., 180., 28.], 14., FOREGROUND, SELECTED_PILL_ALPHA)
+        (
+            [0., 0., 180., 28.],
+            PILL_RADIUS_DIP,
+            FOREGROUND,
+            SELECTED_PILL_ALPHA
+        )
     );
     assert_eq!(
         pills[1],
-        ([0., 32., 180., 28.], 14., FOREGROUND, HOVER_PILL_ALPHA)
+        (
+            [0., 32., 180., 28.],
+            PILL_RADIUS_DIP,
+            FOREGROUND,
+            HOVER_PILL_ALPHA
+        )
     );
     assert!(pills[1].3 < pills[0].3);
-    let icon_boxes = shapes
+    let dots = shapes
+        .iter()
+        .filter(|shape| matches!(shape, ChromeShape::Box { color, stroke: 0., .. } if *color == STATUS_OK))
+        .count();
+    assert_eq!(
+        dots, 1,
+        "tab with program_status gets a right-aligned status dot"
+    );
+    let stroked_boxes = shapes
         .iter()
         .filter(|shape| matches!(shape, ChromeShape::Box { stroke, .. } if *stroke > 0.))
         .count();
@@ -497,7 +516,10 @@ fn sidebar_shapes_draw_selected_and_hover_pills_with_outline_icons() {
         .iter()
         .filter(|shape| matches!(shape, ChromeShape::Line { .. }))
         .count();
-    assert_eq!(icon_boxes, 3, "one outline terminal frame per visible row");
+    assert_eq!(
+        stroked_boxes, 5,
+        "two pill borders plus three outline terminal frames"
+    );
     assert_eq!(icon_lines, 9, "three prompt strokes per icon");
 }
 
