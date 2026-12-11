@@ -69,5 +69,5 @@
   ],
   "non_operator_pixels_unchanged": true,
   "comparison_image": "../images/contextual-ligatures.png",
-  "regenerate": "rtk cargo test --locked --release -p laztty-render contextual_operators_gpu_pixels_and_boundaries -- --ignored --nocapture --test-threads=1"
+  "regenerate": "rtk cargo test --locked --release -p laztty-render --features gpu-audit contextual_operators_gpu_pixels_and_boundaries -- --ignored --nocapture --test-threads=1"
 }
