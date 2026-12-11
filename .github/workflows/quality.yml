@@ -251,7 +251,7 @@ jobs:
       - uses: ./.github/actions/windows-build
         id: build
         with:
-          build-cache-scope: windows-workspace-llvm-cov-0.9.4-v1
+          build-cache-scope: windows-workspace-llvm-cov-0.9.4-continuous-v1
       - run: rustup component add --toolchain stable llvm-tools-preview
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
@@ -261,10 +261,79 @@ jobs:
         id: report
         shell: pwsh
         run: |
-          cargo +stable llvm-cov --locked --workspace --html --output-dir target/quality/host-coverage
+          Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode | Out-String)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable llvm-cov clean --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable test --locked --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path target/quality/host-coverage | Out-Null
           cargo +stable llvm-cov report --locked --json --summary-only `
+            --output-path target/quality/host-coverage/unit-only-summary.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --locked -p laztty --bin laztty
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $stage = Join-Path $env:RUNNER_TEMP 'host-coverage-e2e'
+          $e2eOut = Join-Path $env:RUNNER_TEMP 'host-coverage-e2e-out'
+          $instrumentedExe = Join-Path $env:CARGO_TARGET_DIR 'debug/laztty.exe'
+          python tools/build_windows.py --conpty-only --binary $instrumentedExe --output-dir $stage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install psutil==7.2.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/check_session_protocol_windows.py --binary (Join-Path $stage 'laztty.exe') --out $e2eOut
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable llvm-cov report --locked --object $instrumentedExe --html --output-dir target/quality/host-coverage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable llvm-cov report --locked --object $instrumentedExe --json --summary-only `
             --output-path target/quality/host-coverage/summary.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          import json, os
+          from pathlib import Path
+
+          before = json.loads(Path("target/quality/host-coverage/unit-only-summary.json").read_text(encoding="utf-8"))
+          after = json.loads(Path("target/quality/host-coverage/summary.json").read_text(encoding="utf-8"))
+
+          def index(doc):
+              out = {}
+              for f in doc["data"][0]["files"]:
+                  name = f["filename"].replace("\\", "/")
+                  if "/crates/" in name:
+                      name = "crates/" + name.split("/crates/", 1)[1]
+                  lines = f["summary"]["lines"]
+                  out[name] = (lines["covered"], lines["count"])
+              return out
+
+          b_map, a_map = index(before), index(after)
+          buckets = [
+              ("workspace (all)", lambda n: True),
+              ("host (crates/laztty/src/)", lambda n: n.startswith("crates/laztty/src/")),
+              ("session_cli", lambda n: n.startswith("crates/laztty/src/session_cli")),
+              ("session_server", lambda n: n.startswith("crates/laztty/src/session_server")),
+              ("session_pipe/wire/frame/bridge", lambda n: any(n.startswith(p) for p in (
+                  "crates/laztty/src/session_pipe",
+                  "crates/laztty/src/session_wire",
+                  "crates/laztty/src/session_frame",
+                  "crates/laztty/src/session_bridge",
+              ))),
+              ("crates/session/src/", lambda n: n.startswith("crates/session/src/")),
+          ]
+          lines_out = ["### Windows coverage delta (unit-only vs unit + session E2E)", "", "| Scope | Unit-only | Unit + E2E | Delta |", "| --- | --- | --- | --- |"]
+          for label, pred in buckets:
+              bc = sum(v[0] for k, v in b_map.items() if pred(k))
+              bt = sum(v[1] for k, v in b_map.items() if pred(k))
+              ac = sum(v[0] for k, v in a_map.items() if pred(k))
+              at = sum(v[1] for k, v in a_map.items() if pred(k))
+              bp = (100.0 * bc / bt) if bt else 0.0
+              ap = (100.0 * ac / at) if at else 0.0
+              lines_out.append(f"| {label} | {bc}/{bt} ({bp:.2f}%) | {ac}/{at} ({ap:.2f}%) | {ac - bc:+d} lines ({ap - bp:+.2f}pp) |")
+          report = "\n".join(lines_out) + "\n"
+          print(report)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write(report)
+          '@ | python -
       - name: Check Windows host line coverage
         if: ${{ !cancelled() && steps.report.outcome == 'success' }}
         shell: pwsh
