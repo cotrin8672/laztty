@@ -24,6 +24,7 @@ fn backplates(x: u32, y: u32) -> [[u8; 4]; 2] {
 #[ignore = "requires a Windows composition device and DX12 readback"]
 fn acrylic_layers_transmit_patterned_backplates_up_to_the_footer() -> Result<()> {
     let window = HiddenWindow::new(w!("Acrylic material readback"))?;
+    // SAFETY: `window` is a live `HiddenWindow` that outlives `renderer`.
     let mut renderer = unsafe { Renderer::new(window.0.0 as isize, 96, 0.0, None, 12.0)? };
     renderer.set_pane_cards(true);
     renderer.show_status_line(true);

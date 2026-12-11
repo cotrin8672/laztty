@@ -134,6 +134,7 @@ pub(crate) fn cancel_ime_composition(hwnd: HWND) {
     if hwnd.is_null() {
         return;
     }
+    // SAFETY: `hwnd` is live; any non-null `HIMC` is released with `ImmReleaseContext`.
     unsafe {
         let imc = ImmGetContext(hwnd);
         if !imc.is_null() {
@@ -228,6 +229,7 @@ impl Keyboard {
                 }
                 let raw_scan = (lp >> 16) as u8;
                 let scan = if raw_scan == 0 {
+                    // SAFETY: `MapVirtualKeyW` takes only value arguments.
                     (unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) }) as u8
                 } else {
                     raw_scan
@@ -381,6 +383,7 @@ impl Keyboard {
             key.wait_text = !skip_late_text && (late || key.foreign_text);
             key.event = Some(event);
         } else {
+            // SAFETY: `MapVirtualKeyW` takes only value arguments.
             let vk = unsafe { MapVirtualKeyW(u32::from(scan), MAPVK_VSC_TO_VK_EX) } as u16;
             self.pending.push_back(Pending::Key(PendingKey {
                 event: Some(event),
@@ -567,6 +570,7 @@ impl KeyPress {
                 .collect()
         });
         let scan = event.physical_key.to_scancode().unwrap_or(0);
+        // SAFETY: `MapVirtualKeyW` takes only value arguments.
         let vk = unsafe { MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX) } as u16;
         let vk = match vk {
             VK_LCONTROL | VK_RCONTROL => VK_CONTROL,
@@ -760,6 +764,7 @@ fn preedit(text: String, cursor: Option<(usize, usize)>, hwnd: HWND) -> Option<P
     // With a selected clause, winit's range doesn't include the separate
     // insertion caret. IMM reports it in UTF-16 units.
     let mut caret = range.map_or(units, |r| r.start);
+    // SAFETY: `hwnd` is live; any non-null `HIMC` is released with `ImmReleaseContext`.
     unsafe {
         let imc = ImmGetContext(hwnd);
         if !imc.is_null() {

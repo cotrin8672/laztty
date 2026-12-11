@@ -110,6 +110,7 @@ impl ResourceResponses {
         let Some((pool, permit)) = self.reserve_work() else {
             return respond(&args, environment, (503, "Service Unavailable"), None);
         };
+        // SAFETY: `args` is a live COM event-args pointer on this STA.
         let deferral = Deferral(unsafe { args.GetDeferral()? });
         let (send, receive) = mpsc::channel();
         let pending = Arc::new(());
@@ -187,7 +188,7 @@ struct Deferral(ICoreWebView2Deferral);
 
 impl Drop for Deferral {
     fn drop(&mut self) {
-        // The deferral and response COM objects remain on the WebView2 STA.
+        // SAFETY: `self.0` is a live `ICoreWebView2Deferral` completed once on the WebView2 STA.
         let _ = unsafe { self.0.Complete() };
     }
 }
@@ -346,6 +347,7 @@ fn respond(
     let headers = HSTRING::from(format!(
         "Content-Type: {content_type}\r\nContent-Length: {length}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store"
     ));
+    // SAFETY: `environment`, `args`, and `stream` are live COM objects on the WebView2 STA.
     unsafe {
         let response = environment.CreateWebResourceResponse(
             stream.as_ref(),
@@ -495,26 +497,32 @@ mod tests {
             .open(&path)?
             .write_all(b"more")?;
         let mut stat = STATSTG::default();
+        // SAFETY: `stream` is a live COM `IStream` and `stat` is a valid out-pointer.
         unsafe { stream.Stat(&mut stat, STATFLAG_NONAME)? };
         assert_eq!(stat.cbSize, 4);
         let mut bytes = [0u8; 8];
         let mut count = 0;
         assert_eq!(
+            // SAFETY: `bytes` has 8 writable bytes and `count` is a valid out-pointer.
             unsafe { stream.Read(bytes.as_mut_ptr().cast(), 8, Some(&mut count)) },
             S_FALSE
         );
         assert_eq!(count, 4);
         assert_eq!(&bytes[..4], b"data");
 
+        // SAFETY: `stream` is a live COM `IStream`.
         let copy = unsafe { stream.Clone()? };
+        // SAFETY: `copy` is a live COM `IStream`.
         unsafe { copy.Seek(1, STREAM_SEEK_SET, None)? };
         assert_eq!(
+            // SAFETY: `bytes` has at least 3 writable bytes and `count` is a valid out-pointer.
             unsafe { copy.Read(bytes.as_mut_ptr().cast(), 3, Some(&mut count)) },
             S_OK
         );
         assert_eq!(count, 3);
         assert_eq!(&bytes[..3], b"ata");
         assert_eq!(
+            // SAFETY: `bytes` has at least 1 writable byte and `count` is a valid out-pointer.
             unsafe { stream.Read(bytes.as_mut_ptr().cast(), 1, Some(&mut count)) },
             S_FALSE
         );
@@ -541,6 +549,7 @@ mod tests {
         let mut out = vec![0xAAu8; payload.len() + 16];
         let mut count = 0;
         assert_eq!(
+            // SAFETY: `out` has `out.len()` writable bytes and `count` is a valid out-pointer.
             unsafe {
                 file_stream.Read(out.as_mut_ptr().cast(), out.len() as u32, Some(&mut count))
             },
@@ -553,14 +562,17 @@ mod tests {
             Body::Inline(Arc::new(payload.clone())).into_stream(payload.len() as u64 + 100);
         let mut part = vec![0u8; 20_000];
         assert_eq!(
+            // SAFETY: `part` has at least 20_000 writable bytes and `count` is a valid out-pointer.
             unsafe { inline_stream.Read(part.as_mut_ptr().cast(), 20_000, Some(&mut count)) },
             S_OK
         );
         assert_eq!(count, 20_000);
         assert_eq!(part.as_slice(), &payload[..20_000]);
 
+        // SAFETY: `inline_stream` is a live COM `IStream`.
         unsafe { inline_stream.Seek(payload.len() as i64 + 10, STREAM_SEEK_SET, None)? };
         assert_eq!(
+            // SAFETY: `part` has at least 16 writable bytes and `count` is a valid out-pointer.
             unsafe { inline_stream.Read(part.as_mut_ptr().cast(), 16, Some(&mut count)) },
             S_FALSE
         );
@@ -584,9 +596,11 @@ mod tests {
         ] {
             for (disp, origin, want) in ops {
                 let mut pos = 0u64;
+                // SAFETY: `stream` is a live COM `IStream` and `pos` is a valid out-pointer.
                 unsafe { stream.Seek(disp, origin, Some(&mut pos))? };
                 let mut buf = vec![0u8; want as usize];
                 let mut got = 0u32;
+                // SAFETY: `buf` has `want` writable bytes and `got` is a valid out-pointer.
                 let hr = unsafe { stream.Read(buf.as_mut_ptr().cast(), want, Some(&mut got)) };
                 let expected_end = (pos as usize + want as usize).min(payload.len());
                 let expected = &payload[pos as usize..expected_end];
@@ -601,12 +615,14 @@ mod tests {
         let truncated = Body::File(Arc::new(std::fs::File::open(&path)?)).into_stream(128);
         let mut short_buf = vec![0x55u8; 32];
         assert_eq!(
+            // SAFETY: `short_buf` has 32 writable bytes and `count` is a valid out-pointer.
             unsafe { truncated.Read(short_buf.as_mut_ptr().cast(), 32, Some(&mut count)) },
             S_FALSE
         );
         assert_eq!(count, 5);
         assert_eq!(&short_buf[..5], b"short");
         assert_eq!(
+            // SAFETY: `short_buf` has 32 writable bytes and `count` is a valid out-pointer.
             unsafe { truncated.Read(short_buf.as_mut_ptr().cast(), 32, Some(&mut count)) },
             S_FALSE
         );

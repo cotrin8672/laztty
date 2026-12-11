@@ -248,6 +248,7 @@ impl Renderer {
     ) -> Result<Self> {
         let hwnd = HWND(hwnd as _);
         let mut client = RECT::default();
+        // SAFETY: Caller guarantees `hwnd` is a valid live window handle; `client` is a valid out-pointer.
         unsafe { GetClientRect(hwnd, &mut client)? };
         let size = (client.right.max(1) as u32, client.bottom.max(1) as u32);
         let surface = GpuSurface::new(hwnd, size.0, size.1)?;

@@ -92,6 +92,7 @@ fn inactive_pane_hsb_focus_and_alpha_gpu() -> TestResult {
     });
     let window = HiddenWindow::new(w!("laztty pane focus readback"))?;
     let family = Some("UDEV Gothic 35NFLG");
+    // SAFETY: `window` is a live `HiddenWindow` that outlives `renderer`.
     let mut renderer = unsafe { Renderer::new(window.0.0 as isize, 96, 1., family, 11.)? };
     renderer.set_synthetic_bold(true);
     let (cw, ch) = renderer.cell_size();
@@ -227,6 +228,9 @@ fn inactive_pane_hsb_focus_and_alpha_gpu() -> TestResult {
         directory.join("result.json"),
         "{\"passed\":true,\"opacity_cases\":[0,0.7,1],\"focus_swaps\":3,\"alpha_preserved\":true,\"glyph_cache_reused\":true,\"color_atlas_checked\":true,\"footer_unchanged\":true,\"hidden_hwnd\":true}",
     )?;
-    assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
+    assert!(
+        // SAFETY: `window.0` is a live HWND owned by `HiddenWindow`.
+        !unsafe { IsWindowVisible(window.0) }.as_bool()
+    );
     Ok(())
 }

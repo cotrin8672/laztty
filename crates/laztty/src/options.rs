@@ -489,6 +489,7 @@ fn read_config_file(path: &Path, explicit: bool) -> Result<Option<String>> {
 fn nu_available() -> bool {
     use windows_sys::Win32::Storage::FileSystem::SearchPathW;
     let name: Vec<_> = "nu.exe\0".encode_utf16().collect();
+    // SAFETY: `name` is null-terminated UTF-16 and null output buffer queries existence/length.
     unsafe {
         SearchPathW(
             std::ptr::null(),

@@ -158,12 +158,14 @@ impl UpdateWindow {
 
     fn belongs_to_peer(&self) -> bool {
         let mut pid = 0;
+        // SAFETY: `GetWindowThreadProcessId` safely validates the HWND and writes the owner PID into `pid`.
         let thread = unsafe { GetWindowThreadProcessId(self.hwnd as _, &mut pid) };
         thread != 0 && pid == self.owner
     }
 
     pub fn notify(&mut self) {
         if !self.pending && self.belongs_to_peer() {
+            // SAFETY: `self.hwnd` was verified to belong to `self.owner` and the message carries no pointers.
             self.pending =
                 unsafe { PostMessageW(self.hwnd as _, SESSION_CHANGED_MESSAGE, 0, 0) } != 0;
         }

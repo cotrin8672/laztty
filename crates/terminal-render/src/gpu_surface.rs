@@ -34,6 +34,7 @@ struct Composition {
 
 impl Composition {
     fn new(hwnd: HWND) -> Result<Self> {
+        // SAFETY: `hwnd` is a valid live window handle and all DirectComposition visuals belong to `device`.
         unsafe {
             let device: IDCompositionDevice = DCompositionCreateDevice2(None)?;
             let target = device.CreateTargetForHwnd(hwnd, true)?;
@@ -62,6 +63,7 @@ impl Composition {
 
     fn commit(&self) -> Result<()> {
         if self.dirty.get() {
+            // SAFETY: `self.device` is a live `IDCompositionDevice`.
             unsafe { self.device.Commit()? };
             self.dirty.set(false);
         }
@@ -69,7 +71,9 @@ impl Composition {
     }
 
     fn add_overlay(&self, parent: &IDCompositionVisual) -> Result<CompositionOverlay> {
+        // SAFETY: `self.device` is a live `IDCompositionDevice`.
         let visual = unsafe { self.device.CreateVisual()? };
+        // SAFETY: `parent` and `visual` belong to `self.device`.
         unsafe { parent.AddVisual(&visual, true, None)? };
         self.dirty.set(true);
         self.transactional.set(true);
@@ -96,6 +100,7 @@ impl CompositionOverlay {
     pub fn place_above(&self, sibling: &Self) -> Result<()> {
         if self.parent == sibling.parent {
             self.mark_changed();
+            // SAFETY: `self.visual` and `sibling.visual` are live children of `self.parent`.
             unsafe {
                 self.parent.RemoveVisual(&self.visual)?;
                 self.parent.AddVisual(&self.visual, true, &sibling.visual)?;
@@ -113,6 +118,7 @@ impl CompositionOverlay {
 impl Drop for CompositionOverlay {
     fn drop(&mut self) {
         self.mark_changed();
+        // SAFETY: `self.parent` and `self.visual` are live COM objects; removing once on drop is valid.
         unsafe {
             let _ = self.parent.RemoveVisual(&self.visual);
         }
@@ -569,7 +575,7 @@ fn create_surface(
     instance: &wgpu::Instance,
     visual: &IDCompositionVisual,
 ) -> Result<wgpu::Surface<'static>> {
-    // wgpu retains its own COM reference. Our target and root visual outlive this surface.
+    // SAFETY: `visual` is a live `IDCompositionVisual`; wgpu retains a COM reference and our target/root outlive the surface.
     unsafe {
         instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CompositionVisual(
             visual.as_raw(),

@@ -154,7 +154,11 @@ impl ProtocolPage {
             bridged: spec.bridged(),
             preload: spec.preload().to_vec(),
             resources: ResourceResponses::default(),
-            printable_nonce: format!("{:032x}", unsafe { CoCreateGuid()? }.to_u128()),
+            printable_nonce: format!(
+                "{:032x}",
+                // SAFETY: `CoCreateGuid` has no pointer preconditions.
+                unsafe { CoCreateGuid()? }.to_u128()
+            ),
             forward_keys: RefCell::new(keys),
             events: RefCell::default(),
             queued_message_bytes: Cell::default(),
@@ -184,12 +188,14 @@ impl ProtocolPage {
 
     pub(super) fn start_navigation(&self, view: &ICoreWebView2) -> windows::core::Result<()> {
         self.scripts_ready.set(true);
+        // SAFETY: `view` is a live `ICoreWebView2` on this STA.
         unsafe { view.Navigate(&HSTRING::from(self.url.as_str())) }
     }
 
     pub(super) fn environment_options() -> ICoreWebView2EnvironmentOptions {
         let scheme = wv::CoreWebView2CustomSchemeRegistration::new("orzma".into());
         let options = wv::CoreWebView2EnvironmentOptions::default();
+        // SAFETY: `scheme` and `options` are uniquely owned COM objects configured before handing to WebView2.
         unsafe {
             // These options are private until they are passed to WebView2.
             scheme.set_treat_as_secure(true);
@@ -217,12 +223,16 @@ impl ProtocolPage {
     ) -> windows::core::Result<()> {
         let navigation = self.navigation_handler(true);
         let frame_navigation = self.navigation_handler(false);
-        let popups = wv::NewWindowRequestedEventHandler::create(Box::new(|_, args| unsafe {
-            args.ok_or(E_POINTER)?.SetHandled(true)
+        let popups = wv::NewWindowRequestedEventHandler::create(Box::new(|_, args| {
+            // SAFETY: `args` is a live COM event-args pointer on this STA.
+            unsafe { args.ok_or(E_POINTER)?.SetHandled(true) }
         }));
-        let permission = wv::PermissionRequestedEventHandler::create(Box::new(|_, args| unsafe {
-            args.ok_or(E_POINTER)?
-                .SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)
+        let permission = wv::PermissionRequestedEventHandler::create(Box::new(|_, args| {
+            // SAFETY: `args` is a live COM event-args pointer on this STA.
+            unsafe {
+                args.ok_or(E_POINTER)?
+                    .SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)
+            }
         }));
         let content_loading = self.content_loading();
         let completion = self.navigation_completion(Rc::downgrade(inbox));
@@ -230,6 +240,7 @@ impl ProtocolPage {
         let mut token = 0;
         // The protected keyboard callback also runs on pages without the Orzma bridge.
         configure_page_settings(view, true)?;
+        // SAFETY: `view` and all event handlers are live COM objects on this STA.
         unsafe {
             view.add_NavigationStarting(&navigation, &mut token)?;
             view.add_FrameNavigationStarting(&frame_navigation, &mut token)?;
@@ -267,11 +278,14 @@ impl ProtocolPage {
         let page = Rc::clone(self);
         wv::NavigationStartingEventHandler::create(Box::new(move |_, args| {
             let args = args.ok_or(E_POINTER)?;
+            // SAFETY: `args` is a live COM event-args pointer on this STA.
             let uri = read_string(|value| unsafe { args.Uri(value) })?;
             if !Url::parse(&uri).is_ok_and(|url| page.site.allows(&url)) {
+                // SAFETY: `args` is a live COM event-args pointer on this STA.
                 unsafe { args.SetCancel(true)? };
             } else if top_document {
                 let mut id = 0;
+                // SAFETY: `args` is a live COM event-args pointer on this STA.
                 unsafe { args.NavigationId(&mut id)? };
                 page.navigation_id.set(Some(id));
                 page.error_page.set(false);
@@ -286,9 +300,11 @@ impl ProtocolPage {
         wv::ContentLoadingEventHandler::create(Box::new(move |_, args| {
             let args = args.ok_or(E_POINTER)?;
             let mut id = 0;
+            // SAFETY: `args` is a live COM event-args pointer on this STA.
             unsafe { args.NavigationId(&mut id)? };
             if page.navigation_id.get() == Some(id) {
                 let mut error = BOOL::default();
+                // SAFETY: `args` is a live COM event-args pointer on this STA.
                 unsafe { args.IsErrorPage(&mut error)? };
                 page.document_available.set(false);
                 page.error_page.set(error.as_bool());
@@ -305,6 +321,7 @@ impl ProtocolPage {
         wv::DOMContentLoadedEventHandler::create(Box::new(move |sender, args| {
             if let (Some(inbox), Some(args)) = (inbox.upgrade(), args) {
                 let mut id = 0;
+                // SAFETY: `args` is a live COM event-args pointer on this STA.
                 unsafe { args.NavigationId(&mut id)? };
                 if page.navigation_id.get() == Some(id) && !page.error_page.get() {
                     page.document_loaded(sender.as_ref(), &inbox);
@@ -335,6 +352,7 @@ impl ProtocolPage {
         wv::NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
             if let (Some(inbox), Some(args)) = (inbox.upgrade(), args) {
                 let mut id = 0;
+                // SAFETY: `args` is a live COM event-args pointer on this STA.
                 unsafe { args.NavigationId(&mut id)? };
                 if page.navigation_id.get() == Some(id) {
                     page.navigation_id.set(None);
@@ -360,8 +378,11 @@ impl ProtocolPage {
             let (Some(args), Some(inbox)) = (args, inbox.upgrade()) else {
                 return Ok(());
             };
+            // SAFETY: `args` is a live COM event-args pointer on this STA.
             let request = unsafe { args.Request()? };
+            // SAFETY: `request` is a live `ICoreWebView2WebResourceRequest` on this STA.
             let method = read_string(|value| unsafe { request.Method(value) })?;
+            // SAFETY: `request` is a live `ICoreWebView2WebResourceRequest` on this STA.
             let uri = read_string(|value| unsafe { request.Uri(value) })?;
             let asset = Url::parse(&uri).ok().and_then(|url| {
                 page.site
@@ -390,7 +411,9 @@ impl ProtocolPage {
             let (Some(inbox), Some(sender), Some(args)) = (inbox.upgrade(), sender, args) else {
                 return Ok(());
             };
+            // SAFETY: `args` is a live COM event-args pointer on this STA.
             let source = read_string(|value| unsafe { args.Source(value) })?;
+            // SAFETY: `sender` is a live `ICoreWebView2` on this STA.
             let current = read_string(|value| unsafe { sender.Source(value) })?;
             if source != current || !Url::parse(&source).is_ok_and(|url| page.site.allows(&url)) {
                 return Ok(());
@@ -461,6 +484,7 @@ impl ProtocolPage {
         let page = Rc::clone(self);
         wv::SourceChangedEventHandler::create(Box::new(move |sender, _| {
             if let (Some(inbox), Some(sender)) = (inbox.upgrade(), sender) {
+                // SAFETY: `sender` is a live `ICoreWebView2` on this STA.
                 let url = read_string(|value| unsafe { sender.Source(value) })?;
                 if Url::parse(&url).is_ok_and(|url| page.site.allows(&url))
                     && page.has_room(url.len())
@@ -554,11 +578,16 @@ impl ProtocolPage {
                     matches!(self.site, Site::Remote) && self.site.allows(&url),
                     "unapproved Orzma navigation"
                 );
+                // SAFETY: `view` is a live `ICoreWebView2` on this STA.
                 unsafe { view.Navigate(&HSTRING::from(url.as_str()))? };
             }
-            Navigation::Reload => unsafe { view.Reload()? },
+            Navigation::Reload => {
+                // SAFETY: `view` is a live `ICoreWebView2` on this STA.
+                unsafe { view.Reload()? }
+            }
             Navigation::Back | Navigation::Forward => {
                 let mut available = BOOL::default();
+                // SAFETY: `view` is a live `ICoreWebView2` on this STA.
                 unsafe {
                     if *navigation == Navigation::Back {
                         view.CanGoBack(&mut available)?;
@@ -729,6 +758,7 @@ pub(super) fn accelerator_handler(
         let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
         let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
         let mut vkey = 0;
+        // SAFETY: `args` is a live COM event-args pointer on this STA.
         unsafe {
             args.KeyEventKind(&mut kind)?;
             args.PhysicalKeyStatus(&mut status)?;
@@ -738,6 +768,7 @@ pub(super) fn accelerator_handler(
         match kind {
             COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP | COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP => {
                 if captured.remove(&identity) {
+                    // SAFETY: `args` is a live COM event-args pointer on this STA.
                     unsafe { args.SetHandled(true)? };
                     return Ok(());
                 }
@@ -759,10 +790,12 @@ pub(super) fn accelerator_handler(
                 let close = matches!(shortcut, Shortcut::Pass)
                     && is_window_close_chord(vkey as u16, modifiers);
                 if close || !matches!(shortcut, Shortcut::Pass) || captured.contains(&identity) {
+                    // SAFETY: `args` is a live COM event-args pointer on this STA.
                     unsafe { args.SetHandled(true)? };
                     captured.insert(identity);
                     if let Shortcut::Leader(timeout) = shortcut {
                         if let Some(controller) = controller {
+                            // SAFETY: `controller` is a live WebView2 controller on this STA.
                             let view = unsafe { controller.CoreWebView2()? };
                             arm_leader(&view, &inbox, timeout);
                         }
@@ -774,6 +807,7 @@ pub(super) fn accelerator_handler(
                         && inbox.shortcut_leader_until.replace(0) != 0
                         && let Some(controller) = controller
                     {
+                        // SAFETY: `controller` is a live WebView2 controller on this STA.
                         let view = unsafe { controller.CoreWebView2()? };
                         update_shortcut_capture(&view, &inbox);
                     }
@@ -782,6 +816,7 @@ pub(super) fn accelerator_handler(
                         inbox.post_shortcut(action, repeats, repeated);
                     } else if close
                         && !repeated
+                        // SAFETY: `hwnd.0` is the live window handle and `WM_CLOSE` carries no pointers.
                         && unsafe { PostMessageW(hwnd.0, WM_CLOSE, 0, 0) } == 0
                     {
                         return Err(windows::core::Error::from_thread());
@@ -806,6 +841,7 @@ pub(super) fn accelerator_handler(
 
 fn post_message(view: &ICoreWebView2, channel: &str, frame: Value) -> windows::core::Result<()> {
     let message = json!({ "channel": channel, "frame": frame }).to_string();
+    // SAFETY: `view` is a live `ICoreWebView2` on this STA.
     unsafe { view.PostWebMessageAsJson(&HSTRING::from(message)) }
 }
 

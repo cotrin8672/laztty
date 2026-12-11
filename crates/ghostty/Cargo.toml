@@ -4,6 +4,9 @@ version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 anyhow = "1"
 libghostty-vt = { path = "../../vendor/libghostty-vt-0.2.1", features = ["png", "pkg-config"] }

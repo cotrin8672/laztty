@@ -23,6 +23,7 @@ use windows::{
 struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {
+        // SAFETY: `Apartment` is only created after `CoInitializeEx` succeeded on this thread.
         unsafe { CoUninitialize() }
     }
 }
@@ -30,6 +31,7 @@ impl Drop for Apartment {
 struct Window(HWND);
 impl Drop for Window {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is an owned HWND created on this thread and destroyed once on drop.
         let _ = unsafe { DestroyWindow(self.0) };
     }
 }
@@ -46,6 +48,7 @@ fn wait_for<T>(rx: Receiver<T>, stage: &str) -> Result<T> {
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         ensure!(!remaining.is_zero(), "{stage}: timed out after 30 seconds");
+        // SAFETY: Standard Win32 STA message pump on the thread owning the probe window.
         unsafe {
             let mut msg = MSG::default();
             if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -71,9 +74,10 @@ pub fn run() -> Result<()> {
             .join("laztty")
             .join("composition-probe");
     std::fs::create_dir_all(&profile).context("creating WebView2 user data folder")?;
-    // Every COM object below is created, used and dropped on this thread.
+    // SAFETY: Initializes COM STA once for this thread; paired with `Apartment` drop.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let _apartment = Apartment;
+    // SAFETY: All window class/title strings are valid UTF-16 literals and parameters are valid.
     let window = Window(unsafe {
         CreateWindowExW(
             Default::default(),
@@ -90,10 +94,14 @@ pub fn run() -> Result<()> {
             None,
         )?
     });
+    // SAFETY: Creating a DirectComposition device with no DXGI device is valid on an initialized STA.
     let device: IDCompositionDevice =
         unsafe { DCompositionCreateDevice(None) }.context("creating DirectComposition device")?;
+    // SAFETY: `device` and `window.0` are valid on this STA thread.
     let target = unsafe { device.CreateTargetForHwnd(window.0, true)? };
+    // SAFETY: `device` is a live `IDCompositionDevice`.
     let root = unsafe { device.CreateVisual()? };
+    // SAFETY: `target` and `root` belong to the same live `IDCompositionDevice`.
     unsafe { target.SetRoot(&root)? };
 
     let (tx, rx) = mpsc::channel();
@@ -102,6 +110,7 @@ pub fn run() -> Result<()> {
             let _ = tx.send(hr.and_then(|_| env.ok_or_else(|| E_POINTER.into())));
             Ok(())
         }));
+    // SAFETY: `profile` is a valid `HSTRING` and `handler` is a valid COM callback on this STA.
     unsafe {
         CreateCoreWebView2EnvironmentWithOptions(
             PCWSTR::null(),
@@ -120,9 +129,11 @@ pub fn run() -> Result<()> {
             Ok(())
         },
     ));
+    // SAFETY: `window.0` and `handler` are valid on this STA thread.
     unsafe { env3.CreateCoreWebView2CompositionController(window.0, &handler)? };
     let composition = wait_for(rx, "composition controller")??;
     let controller: ICoreWebView2Controller = composition.cast()?;
+    // SAFETY: `composition`, `controller`, `root`, and `device` are live COM objects on this STA.
     unsafe {
         composition.SetRootVisualTarget(&root)?;
         controller.SetBounds(RECT {
@@ -135,6 +146,7 @@ pub fn run() -> Result<()> {
         device.Commit()?;
     }
 
+    // SAFETY: `controller` is a live `ICoreWebView2Controller` on this STA.
     let webview = unsafe { controller.CoreWebView2()? };
     let (tx, rx) = mpsc::channel();
     let mut token = 0;
@@ -143,17 +155,20 @@ pub fn run() -> Result<()> {
             .ok_or_else(|| windows::core::Error::from(E_POINTER))
             .and_then(|args| {
                 let mut text = PWSTR::null();
+                // SAFETY: `args` is a valid COM interface pointer and `text` receives a CoTaskMem string.
                 unsafe { args.TryGetWebMessageAsString(&mut text)? };
                 Ok(CoTaskMemPWSTR::from(text).to_string())
             });
         let _ = tx.send(message);
         Ok(())
     }));
+    // SAFETY: `webview` and `listener` are live COM objects on this STA; `token` is a valid out-pointer.
     unsafe {
         webview.add_WebMessageReceived(&listener, &mut token)?;
         webview.NavigateToString(w!("<!doctype html><title>laztty</title><script>chrome.webview.postMessage(document.title)</script>"))?;
     }
     let reply = wait_for(rx, "HTML to host message");
+    // SAFETY: `token` was registered on `webview` above and both COM objects are live on this STA.
     unsafe {
         webview.remove_WebMessageReceived(token)?;
         controller.Close()?;

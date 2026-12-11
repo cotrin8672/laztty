@@ -33,7 +33,10 @@ fn private_station_unicode_copy_and_repeated_paste() {
         );
         return;
     }
-    verify_pastes(|session| unsafe { private_clipboard(session) });
+    verify_pastes(|session| {
+        // SAFETY: `private_clipboard` runs on an isolated test thread with its own window station/desktop.
+        unsafe { private_clipboard(session) }
+    });
 }
 
 const SAMPLE: &str = "日本語\r\n二行目\r\n";
@@ -134,7 +137,7 @@ fn verify_pastes(paste: impl FnOnce(&TerminalSession)) {
 
 unsafe fn private_clipboard(session: &TerminalSession) {
     // The station name is unique to this child process. Verify its identity
-    // before any clipboard API is called. No interactive desktop is selected.
+    // SAFETY: Creates and assigns an isolated test window station/desktop before clipboard APIs run, restoring and closing handles before exit.
     unsafe {
         let name = format!(
             "LazttyClipboardTest-{}-{}",

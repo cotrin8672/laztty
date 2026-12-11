@@ -11,6 +11,7 @@ pub(super) struct HiddenWindow(pub(super) HWND);
 
 impl HiddenWindow {
     pub(super) fn new(title: PCWSTR) -> Result<Self> {
+        // SAFETY: `title` is a valid null-terminated UTF-16 string and creates a hidden test window.
         Ok(Self(unsafe {
             CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP,
@@ -32,6 +33,7 @@ impl HiddenWindow {
 
 impl Drop for HiddenWindow {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is an owned HWND created in `HiddenWindow::new` and destroyed once on drop.
         unsafe {
             let _ = DestroyWindow(self.0);
         }
@@ -42,9 +44,13 @@ impl Drop for HiddenWindow {
 #[ignore = "offscreen GPU readback; requires the installed UDEV audit font"]
 fn powerline_diagonals_reach_cell_edges_without_leaking() -> Result<()> {
     let window = HiddenWindow::new(w!("Powerline diagonal regression"))?;
-    assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
+    assert!(
+        // SAFETY: `window.0` is a live HWND owned by `HiddenWindow`.
+        !unsafe { IsWindowVisible(window.0) }.as_bool()
+    );
     let background = [0, 0, 0, 255];
     for dpi in [96, 144] {
+        // SAFETY: `window` is a live `HiddenWindow` that outlives `renderer`.
         let mut renderer = unsafe {
             Renderer::new(
                 window.0.0 as isize,
@@ -106,7 +112,10 @@ fn powerline_diagonals_reach_cell_edges_without_leaking() -> Result<()> {
                 }
             }
         }
-        assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
+        assert!(
+            // SAFETY: `window.0` is a live HWND owned by `HiddenWindow`.
+            !unsafe { IsWindowVisible(window.0) }.as_bool()
+        );
     }
     Ok(())
 }
@@ -114,6 +123,7 @@ fn powerline_diagonals_reach_cell_edges_without_leaking() -> Result<()> {
 #[test]
 #[ignore = "requires a Windows composition device"]
 fn focused_and_inactive_cursor_pixels() -> Result<()> {
+    // SAFETY: Creates a hidden test window with valid UTF-16 literals and destroys it before returning.
     unsafe {
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,
@@ -171,7 +181,11 @@ fn focused_and_inactive_cursor_pixels() -> Result<()> {
 #[ignore = "offscreen GPU readback; requires the installed UDEV audit font"]
 fn split_pane_cursor_pixels() -> Result<()> {
     let window = HiddenWindow::new(w!("laztty pane GPU fixture"))?;
-    assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
+    assert!(
+        // SAFETY: `window.0` is a live HWND owned by `HiddenWindow`.
+        !unsafe { IsWindowVisible(window.0) }.as_bool()
+    );
+    // SAFETY: `window` is a live `HiddenWindow` that outlives `renderer`.
     let mut renderer =
         unsafe { Renderer::new(window.0.0 as isize, 96, 1., Some("UDEV Gothic 35NFLG"), 11.)? };
     let (cw, ch) = renderer.cell_size();
@@ -312,7 +326,10 @@ fn split_pane_cursor_pixels() -> Result<()> {
             .unwrap()
             .save(directory.join(format!("gpu-panes-focused-{focused}.png")))
             .unwrap();
-        assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
+        assert!(
+            // SAFETY: `window.0` is a live HWND owned by `HiddenWindow`.
+            !unsafe { IsWindowVisible(window.0) }.as_bool()
+        );
     }
     Ok(())
 }
@@ -374,6 +391,7 @@ pub(super) fn fixture() -> Frame {
 #[test]
 #[ignore = "requires a Windows composition device"]
 fn rune_body_and_status_pixels() -> Result<()> {
+    // SAFETY: Creates a hidden test window with valid UTF-16 literals and destroys it before returning.
     unsafe {
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,
@@ -463,6 +481,7 @@ fn rune_body_and_status_pixels() -> Result<()> {
 #[test]
 #[ignore = "requires a Windows composition device and DX12 readback"]
 fn layered_default_and_explicit_background_pixels() -> Result<()> {
+    // SAFETY: Creates a hidden test window with valid UTF-16 literals and destroys it before returning.
     unsafe {
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,
@@ -624,6 +643,7 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
 #[test]
 #[ignore = "requires a Windows desktop and a composition device"]
 fn render_trial() -> Result<()> {
+    // SAFETY: Creates a test window with valid UTF-16 literals and destroys it before returning.
     unsafe {
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,

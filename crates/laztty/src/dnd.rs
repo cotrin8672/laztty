@@ -106,6 +106,7 @@ impl DragRoute {
             return Err(std::io::Error::last_os_error());
         }
         let wait = Arc::new(DragWait {
+            // SAFETY: `handle` is non-null and freshly created by `CreateEventW` above.
             ready: unsafe { OwnedHandle::from_raw_handle(handle) },
             cancelled: AtomicBool::new(false),
         });

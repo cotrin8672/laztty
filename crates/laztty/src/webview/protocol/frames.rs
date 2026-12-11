@@ -78,11 +78,13 @@ impl KeyboardFrames {
         let inbox = Rc::downgrade(inbox);
         let handler = wv::FrameCreatedEventHandler::create(Box::new(move |_, args| {
             if let (Some(inbox), Some(args)) = (inbox.upgrade(), args) {
+                // SAFETY: `args` is a live COM event-args pointer on this STA.
                 Self::track_frame(&inbox, unsafe { args.Frame()? }, scope.clone())?;
             }
             Ok(())
         }));
         let mut token = 0;
+        // SAFETY: `view4` and `handler` are live COM objects on this STA.
         unsafe { view4.add_FrameCreated(&handler, &mut token) }
     }
 
@@ -130,6 +132,7 @@ impl KeyboardFrames {
             }))
         };
         let mut token = 0;
+        // SAFETY: `frame`, `frame2`, and handlers are live COM objects on this STA.
         unsafe {
             frame2.add_WebMessageReceived(&messages, &mut token)?;
             frame2.add_ContentLoading(&replacement, &mut token)?;
@@ -140,10 +143,12 @@ impl KeyboardFrames {
             let children =
                 wv::FrameChildFrameCreatedEventHandler::create(Box::new(move |_, args| {
                     if let (Some(inbox), Some(args)) = (inbox.upgrade(), args) {
+                        // SAFETY: `args` is a live COM event-args pointer on this STA.
                         Self::track_frame(&inbox, unsafe { args.Frame()? }, scope.clone())?;
                     }
                     Ok(())
                 }));
+            // SAFETY: `frame7` and `children` are live COM objects on this STA.
             unsafe { frame7.add_FrameCreated(&children, &mut token)? };
         }
         inbox.keyboard_frames.frames.borrow_mut().insert(
@@ -163,7 +168,7 @@ impl KeyboardFrames {
         args: &ICoreWebView2WebMessageReceivedEventArgs,
     ) -> windows::core::Result<()> {
         // The event is tied to this frame by WebView2. Program back-channel and
-        // legacy form messages always use the top document's separate callback.
+        // SAFETY: `args` is a live COM event-args pointer on this STA.
         let source = read_string(|value| unsafe { args.Source(value) })?;
         if !scope.allows(&source) {
             return Ok(());
@@ -249,6 +254,7 @@ fn post_to_frame(
     payload: &Value,
 ) -> windows::core::Result<()> {
     let message = json!({ "document": document, "channel": channel, "frame": payload }).to_string();
+    // SAFETY: `frame` is a live `ICoreWebView2Frame2` on this STA.
     unsafe { frame.PostWebMessageAsJson(&HSTRING::from(message)) }
 }
 

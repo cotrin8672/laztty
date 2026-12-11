@@ -55,6 +55,7 @@ fn with_renderer(test: impl FnOnce(&mut Renderer) -> Result<()>) -> Result<()> {
             let _ = unsafe { DestroyWindow(self.0) };
         }
     }
+    // SAFETY: Valid UTF-16 literals create a hidden test window owned by `Window`.
     let window = Window(unsafe {
         CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,
