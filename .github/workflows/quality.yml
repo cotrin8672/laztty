@@ -64,7 +64,7 @@ jobs:
           fi
           [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
           printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
-          printf 'Source commit `%s`\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
+          printf "Source commit \`%s\`\n" "$sha" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ steps.commit.outputs.sha }}
@@ -407,7 +407,7 @@ jobs:
           tool: zizmor@1.33.1
           fallback: none
       - name: Run actionlint
-        run: "$RUNNER_TEMP/actionlint"
+        run: '"$RUNNER_TEMP/actionlint"'
       - name: Run zizmor
         run: zizmor --offline .
 
