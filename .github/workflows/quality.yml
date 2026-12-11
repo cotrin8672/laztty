@@ -10,7 +10,7 @@ on:
         description: Check to run
         type: choice
         default: all
-        options: [all, mutation, geometry, coverage, host-coverage, dependencies, miri, timings]
+        options: [all, mutation, geometry, coverage, host-coverage, dependencies, miri, actions, timings]
       reuse_verified_merge:
         description: Reuse verified PR quality checks for a dev merge commit
         type: boolean
@@ -64,7 +64,7 @@ jobs:
           fi
           [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
           printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
-          printf 'Source commit `%s`\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
+          printf "Source commit \`%s\`\n" "$sha" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ steps.commit.outputs.sha }}
@@ -384,6 +384,33 @@ jobs:
           cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p libghostty-vt --lib alloc::tests::
           cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p libghostty-vt --lib miri_soundness
 
+  actions:
+    name: GitHub Actions lint
+    if: contains(fromJSON(needs.source.outputs.required || '[]'), 'actions')
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - name: Install actionlint
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" -o "$archive"
+          printf '%s  %s\n' '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' "$archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          chmod +x "$RUNNER_TEMP/actionlint"
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+        with:
+          tool: zizmor@1.33.1
+          fallback: none
+      - name: Run actionlint
+        run: '"$RUNNER_TEMP/actionlint"'
+      - name: Run zizmor
+        run: zizmor --offline .
+
   timings:
     name: Ubuntu history regression timings
     if: contains(fromJSON(needs.source.outputs.required || '[]'), 'timings')
@@ -424,7 +451,7 @@ jobs:
   require-checks:
     name: Require selected quality and documentation checks
     if: always()
-    needs: [source, mutation, geometry, coverage, host-coverage, documentation, dependencies, miri, timings]
+    needs: [source, mutation, geometry, coverage, host-coverage, documentation, dependencies, miri, actions, timings]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
