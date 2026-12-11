@@ -365,7 +365,7 @@ impl ControlStrings {
         // Keep native callbacks and replies ordered ahead of this OSC's effects.
         screen.collect_native_events();
         if let OscEffect::Clipboard(command) = effect {
-            if let Some(text) = screen
+            if let Ok(Some(text)) = screen
                 .ghostty
                 .write_clipboard_terminator(command, terminator)
             {
@@ -377,11 +377,14 @@ impl ControlStrings {
         if let OscEffect::ClipboardRead = effect {
             // Ghostty completes the OSC without a read handler. The pane keeps
             // an owned query instead of replying inside the borrowed callback.
-            screen
+            let disabled = screen
                 .ghostty
-                .write_clipboard_terminator(ClipboardCommand::LegacyRead, terminator);
+                .write_clipboard_terminator(ClipboardCommand::LegacyRead, terminator)
+                .is_ok();
             screen.collect_native_events();
-            screen.clipboard_reads.query(terminator);
+            if disabled {
+                screen.clipboard_reads.query(terminator);
+            }
             return;
         }
         screen.ghostty.write(&[terminator]);

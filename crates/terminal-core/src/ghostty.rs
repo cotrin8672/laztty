@@ -230,8 +230,11 @@ impl Terminal {
         &mut self,
         command: crate::clipboard::ClipboardCommand,
         byte: u8,
-    ) -> Option<String> {
-        self.native.begin_clipboard(command);
+    ) -> Result<Option<String>> {
+        if let Err(error) = self.native.begin_clipboard(command) {
+            self.write(&[byte]);
+            return Err(error);
+        }
         self.write(&[byte]);
         self.native.end_clipboard()
     }

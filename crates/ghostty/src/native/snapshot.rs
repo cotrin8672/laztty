@@ -463,18 +463,254 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_parser_rejects_invalid_headers_and_truncated_records() {
-        assert!(primary_pages(b"").is_none());
-        assert!(primary_pages(b"GHOSTSNP\x02\x00").is_none());
-        assert!(primary_pages(b"NOTAMAGIC!").is_none());
-        assert!(primary_pages(SNAPSHOT_MAGIC_V1).is_none());
-        assert!(TextSnapshot::parse(SNAPSHOT_MAGIC_V1.to_vec(), 10, 2, 0).is_none());
-
+    fn native_snapshot_rejects_dimension_mismatch_and_truncation() {
         let mut terminal = NativeTerminal::new(10, 3).unwrap();
         terminal.write(b"hello\r\nworld");
         let raw = terminal.capture_snapshot_bytes(1024).unwrap();
         assert!(TextSnapshot::parse(raw.clone(), 12, 3, 0).is_none());
         assert!(TextSnapshot::parse(raw[..raw.len() - 1].to_vec(), 10, 3, 0).is_none());
+    }
+
+    mod snapshot_parser {
+        use super::*;
+
+        fn push_record(out: &mut Vec<u8>, tag: u16, payload: &[u8]) {
+            out.extend_from_slice(&tag.to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes()); // CRC32C placeholder
+            out.extend_from_slice(payload);
+        }
+
+        fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(bytes);
+        }
+
+        fn encode_v1_cell_u64(codepoint: u32, style: u16, width: CellWidth) -> u64 {
+            let width_bits: u64 = match width {
+                CellWidth::Narrow => 0,
+                CellWidth::Wide => 1,
+                CellWidth::SpacerTail => 2,
+                CellWidth::SpacerHead => 3,
+            };
+            (u64::from(codepoint & 0x00ff_ffff) << 2)
+                | (u64::from(style) << 26)
+                | (width_bits << 42)
+        }
+
+        fn encode_ascii_page(cols: u16, lines: &[(&[u8], bool)]) -> Vec<u8> {
+            let mut page = Vec::new();
+            page.extend_from_slice(&cols.to_le_bytes());
+            page.extend_from_slice(&(lines.len() as u16).to_le_bytes());
+            page.extend_from_slice(&0u16.to_le_bytes()); // styles
+            page.extend_from_slice(&0u16.to_le_bytes()); // hyperlinks
+            page.extend_from_slice(&[0u8; 12]); // capacities
+            for &(text, wrap) in lines {
+                let flags = u8::from(wrap); // cell_bytes = 1 << 0 = 1
+                page.push(flags);
+                page.extend_from_slice(&(text.len() as u16).to_le_bytes());
+                page.extend_from_slice(text);
+            }
+            page.extend_from_slice(&0u32.to_le_bytes()); // clusters
+            page
+        }
+
+        #[test]
+        fn rejects_invalid_headers_tags_and_truncated_records() {
+            assert!(primary_pages(b"").is_none());
+            assert!(primary_pages(b"GHOSTSNP\x02\x00").is_none());
+            assert!(primary_pages(b"NOTAMAGIC!").is_none());
+            assert!(primary_pages(SNAPSHOT_MAGIC_V1).is_none());
+            assert!(TextSnapshot::parse(SNAPSHOT_MAGIC_V1.to_vec(), 10, 2, 0).is_none());
+
+            // Unknown record tag
+            let mut bad_tag = SNAPSHOT_MAGIC_V1.to_vec();
+            push_record(&mut bad_tag, 99, &[]);
+            assert!(primary_pages(&bad_tag).is_none());
+
+            // Out-of-range screen key (> 1)
+            let mut bad_screen = SNAPSHOT_MAGIC_V1.to_vec();
+            push_record(&mut bad_screen, 2, &2u16.to_le_bytes());
+            assert!(primary_pages(&bad_screen).is_none());
+
+            // Truncated payload
+            let mut truncated = SNAPSHOT_MAGIC_V1.to_vec();
+            truncated.extend_from_slice(&3u16.to_le_bytes());
+            truncated.extend_from_slice(&16u32.to_le_bytes());
+            truncated.extend_from_slice(&0u32.to_le_bytes());
+            truncated.extend_from_slice(&[0u8; 4]);
+            assert!(primary_pages(&truncated).is_none());
+        }
+
+        #[test]
+        fn parses_synthetic_v1_pages_in_history_then_visible_order() {
+            let visible = encode_ascii_page(8, &[(b"vis0", false), (b"vis1", true)]);
+            let alternate = encode_ascii_page(8, &[(b"alt!", false)]);
+            let hist_newest = encode_ascii_page(8, &[(b"new0", false)]);
+            let hist_older = encode_ascii_page(8, &[(b"old0", true)]);
+
+            let mut raw = SNAPSHOT_MAGIC_V1.to_vec();
+            push_record(&mut raw, 1, &[0u8; 4]); // terminal settings
+            push_record(&mut raw, 7, &[]); // optional empty marker before ready
+            push_record(&mut raw, 2, &0u16.to_le_bytes()); // primary visible
+            push_record(&mut raw, 3, &visible);
+            push_record(&mut raw, 2, &1u16.to_le_bytes()); // alternate visible (ignored)
+            push_record(&mut raw, 3, &alternate);
+            push_record(&mut raw, 5, &[]); // transition to history
+            push_record(&mut raw, 4, &0u16.to_le_bytes()); // primary history
+            push_record(&mut raw, 3, &hist_newest);
+            push_record(&mut raw, 3, &hist_older);
+            push_record(&mut raw, 6, &[]); // EOF
+
+            let snapshot = TextSnapshot::parse(raw.clone(), 8, 2, 2).unwrap();
+            assert_eq!(snapshot.geometry(), (8, 2, 2));
+            assert_eq!(snapshot.cols(), 8);
+            assert_eq!(snapshot.rows(), 2);
+            assert_eq!(snapshot.scrollback(), 2);
+            assert_eq!(snapshot.page_count(), 3);
+
+            let texts: Vec<_> = snapshot
+                .lines()
+                .map(|row| (row.ascii_text(), row.wraps()))
+                .collect();
+            assert_eq!(
+                texts,
+                [
+                    (Some("old0"), true),
+                    (Some("new0"), false),
+                    (Some("vis0"), false),
+                    (Some("vis1"), true),
+                ]
+            );
+            assert!(snapshot.row(4).is_none());
+
+            // Wrong cols or row count is rejected.
+            assert!(TextSnapshot::parse(raw.clone(), 9, 2, 2).is_none());
+            assert!(TextSnapshot::parse(raw, 8, 3, 2).is_none());
+        }
+
+        #[test]
+        fn decodes_v1_cells_styles_hyperlinks_and_grapheme_clusters() {
+            let cols = 6u16;
+            let mut page = Vec::new();
+            page.extend_from_slice(&cols.to_le_bytes());
+            page.extend_from_slice(&3u16.to_le_bytes()); // 3 rows
+            page.extend_from_slice(&2u16.to_le_bytes()); // 2 styles
+            page.extend_from_slice(&2u16.to_le_bytes()); // 2 hyperlinks
+            page.extend_from_slice(&[0u8; 12]); // capacities
+
+            // Style 1: visible, Style 2: invisible (bit 5)
+            for (id, flags) in [(1u16, 0u16), (2u16, 1u16 << 5)] {
+                page.extend_from_slice(&id.to_le_bytes());
+                page.extend_from_slice(&[0u8; 12]); // colors
+                page.extend_from_slice(&flags.to_le_bytes());
+                page.extend_from_slice(&0u16.to_le_bytes()); // reserved
+            }
+
+            // Hyperlink 1 (implicit u32) and Hyperlink 2 (explicit bytes)
+            page.extend_from_slice(&1u16.to_le_bytes());
+            page.push(1);
+            page.extend_from_slice(&7u32.to_le_bytes());
+            push_bytes(&mut page, b"https://example.test/1");
+
+            page.extend_from_slice(&2u16.to_le_bytes());
+            page.push(2);
+            push_bytes(&mut page, b"label");
+            push_bytes(&mut page, b"https://example.test/2");
+
+            // Row 0: 1-byte cells with embedded NUL -> ascii_text() is None
+            page.push(0); // cell_bytes = 1, wrap = false
+            page.extend_from_slice(&3u16.to_le_bytes());
+            page.extend_from_slice(b"a\0b");
+
+            // Row 1: 2-byte cells (BMP codepoints)
+            page.push(1 << 4); // cell_bytes = 2
+            page.extend_from_slice(&2u16.to_le_bytes());
+            page.extend_from_slice(&('é' as u16).to_le_bytes());
+            page.extend_from_slice(&('Ω' as u16).to_le_bytes());
+
+            // Row 2: 8-byte cells with wide, spacer tail, cluster, hidden cluster, spacer head
+            page.push((3 << 4) | 1); // cell_bytes = 8, wrap = true
+            page.extend_from_slice(&5u16.to_le_bytes());
+            for raw_cell in [
+                encode_v1_cell_u64('界' as u32, 1, CellWidth::Wide),
+                encode_v1_cell_u64(0, 1, CellWidth::SpacerTail),
+                encode_v1_cell_u64('e' as u32, 1, CellWidth::Narrow),
+                encode_v1_cell_u64('A' as u32, 2, CellWidth::Narrow),
+                encode_v1_cell_u64(0, 0, CellWidth::SpacerHead),
+            ] {
+                page.extend_from_slice(&raw_cell.to_le_bytes());
+            }
+
+            // Clusters in reverse column order to exercise sorting, plus a hidden cluster.
+            page.extend_from_slice(&2u32.to_le_bytes());
+            // Hidden cluster at (row=2, col=3) should be skipped
+            page.extend_from_slice(&2u16.to_le_bytes());
+            page.extend_from_slice(&3u16.to_le_bytes());
+            page.extend_from_slice(&1u16.to_le_bytes());
+            page.extend_from_slice(&0x0301u32.to_le_bytes());
+            // Visible cluster at (row=2, col=2)
+            page.extend_from_slice(&2u16.to_le_bytes());
+            page.extend_from_slice(&2u16.to_le_bytes());
+            page.extend_from_slice(&1u16.to_le_bytes());
+            page.extend_from_slice(&0x0301u32.to_le_bytes());
+
+            let mut raw = SNAPSHOT_MAGIC_V1.to_vec();
+            push_record(&mut raw, 2, &0u16.to_le_bytes());
+            push_record(&mut raw, 3, &page);
+            push_record(&mut raw, 5, &[]);
+            push_record(&mut raw, 6, &[]);
+
+            let snapshot = TextSnapshot::parse(raw, cols, 3, 0).unwrap();
+
+            assert!(snapshot.row(0).unwrap().ascii_text().is_none());
+
+            let mut row1 = Vec::new();
+            snapshot.row(1).unwrap().visit_cells(false, |col, cell| {
+                row1.push((col, cell.codepoint, cell.width, cell.hidden, cell.cluster));
+            });
+            assert_eq!(
+                row1,
+                [
+                    (0, 'é' as u32, CellWidth::Narrow, false, None),
+                    (1, 'Ω' as u32, CellWidth::Narrow, false, None),
+                ]
+            );
+
+            let row2 = snapshot.row(2).unwrap();
+            assert!(row2.wraps());
+            let mut decoded = Vec::new();
+            row2.visit_cells(true, |col, cell| {
+                decoded.push((
+                    col,
+                    cell.codepoint,
+                    cell.width,
+                    cell.hidden,
+                    cell.cluster.map(str::to_owned),
+                ));
+            });
+            assert_eq!(
+                decoded,
+                [
+                    (0, '界' as u32, CellWidth::Wide, false, None),
+                    (1, 0, CellWidth::SpacerTail, false, None),
+                    (
+                        2,
+                        'e' as u32,
+                        CellWidth::Narrow,
+                        false,
+                        Some("e\u{301}".to_owned()),
+                    ),
+                    (3, 'A' as u32, CellWidth::Narrow, true, None),
+                    (4, 0, CellWidth::SpacerHead, false, None),
+                    (5, 0, CellWidth::Narrow, false, None),
+                ]
+            );
+
+            // Trailing garbage byte inside a page must fail parsing.
+            page.push(0);
+            assert!(snapshot_page(&page, 0..page.len(), cols, 0).is_none());
+        }
     }
 
     #[test]

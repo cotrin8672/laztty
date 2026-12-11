@@ -23,7 +23,7 @@ impl NativeTerminal {
         self.install_callbacks(effects, true, false)
     }
 
-    pub fn begin_clipboard(&mut self, command: ClipboardCommand) {
+    pub fn begin_clipboard(&mut self, command: ClipboardCommand) -> Result<()> {
         let backend = self.effects().clipboard_backend.is_some();
         let read = backend && !matches!(command, ClipboardCommand::LegacyRead);
         let write = matches!(command, ClipboardCommand::LegacyWrite)
@@ -32,16 +32,16 @@ impl NativeTerminal {
         effects.clipboard_command = Some(command);
         // libghostty-rs registers each effect with its handler. Toggle the
         // clipboard effects at the OSC boundary where host policy applies.
-        let _ = self.install_callbacks(effects, read, write);
+        self.install_callbacks(effects, read, write)
     }
 
-    pub fn end_clipboard(&mut self) -> Option<String> {
+    pub fn end_clipboard(&mut self) -> Result<Option<String>> {
         let mut effects = std::mem::take(self.effects_mut());
         let text = effects.clipboard_write.take();
         effects.clipboard_command = None;
         let read = effects.clipboard_backend.is_some();
-        let _ = self.install_callbacks(effects, read, false);
-        text
+        self.install_callbacks(effects, read, false)?;
+        Ok(text)
     }
 
     pub fn clipboard_paste_events(&self) -> bool {
