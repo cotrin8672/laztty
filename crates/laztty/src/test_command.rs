@@ -44,6 +44,7 @@ pub(super) fn run(args: impl Iterator<Item = String>) -> ExitCode {
         Ok(None) => ExitCode::SUCCESS,
         Err(error) => {
             attach_cli(STD_ERROR_HANDLE);
+            // Direct user-facing CLI subcommand exit error.
             eprintln!("laztty test: {error:#}");
             ExitCode::FAILURE
         }
