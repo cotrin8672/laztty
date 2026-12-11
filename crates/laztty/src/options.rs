@@ -197,8 +197,6 @@ pub struct Options {
     pub config_path: Option<PathBuf>,
     pub config_text: Option<String>,
     pub start_maximized: bool,
-    #[allow(dead_code)]
-    pub show_status_line: bool,
     pub status_line: crate::status_line::StatusLineOptions,
     pub webview: Option<config::GridWebViewConfig>,
     pub initial_grid: (u16, u16),
@@ -410,7 +408,6 @@ impl Options {
             config_path,
             config_text,
             start_maximized: cfg.start_maximized,
-            show_status_line: cfg.show_status_line,
             status_line: cfg.status_line,
             webview: cfg.webview,
             initial_grid: (
