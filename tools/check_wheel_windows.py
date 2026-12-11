@@ -11,7 +11,14 @@ import subprocess
 import tempfile
 import time
 
-from bench_windows import ROOT, activate, executable, find_window, wait_until, wezterm_start
+from win32_harness import (
+    ROOT,
+    activate,
+    executable,
+    find_window,
+    wait_until,
+    wezterm_start,
+)
 
 
 def measure(host, command, window_class, directory):

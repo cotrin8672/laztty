@@ -18,7 +18,7 @@ import time
 import traceback
 from uuid import uuid4
 
-from bench_windows import wait_until
+from win32_harness import wait_until
 
 CSI = "\x1b["
 WM_SETFOCUS, WM_KILLFOCUS, WM_NCACTIVATE = 0x07, 0x08, 0x86

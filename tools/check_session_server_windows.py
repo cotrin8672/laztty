@@ -20,12 +20,21 @@ from typing import NamedTuple
 
 import psutil
 
-from bench_windows import ROOT, activate, capture, executable, find_window, wait_until, nushell_executable
-from check_config_windows import close
-from check_daily_windows import chord
-from check_launcher_windows import type_keys
 from check_resize_windows import frame_geometry
-from check_windows import command, wait_file
+from win32_harness import (
+    ROOT,
+    activate,
+    capture,
+    chord,
+    close,
+    command,
+    executable,
+    find_window,
+    nushell_executable,
+    type_keys,
+    wait_file,
+    wait_until,
+)
 
 
 READY = {"B": (39, 127, 194), "C": (176, 67, 119), "D": (34, 149, 88), "E": (174, 108, 40)}
