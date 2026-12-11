@@ -19,7 +19,7 @@ runs:
   steps:
     - name: Configure build paths
       shell: pwsh
-      run: |
+      run: | # zizmor: ignore[github-env]
         'RUSTUP_TOOLCHAIN=stable' >> $env:GITHUB_ENV
         "CARGO_TARGET_DIR=$(Join-Path $env:GITHUB_WORKSPACE 'target/cargo-ci')" >> $env:GITHUB_ENV
     - name: Prepare Rust

@@ -1,0 +1,13 @@
+rules:
+  # Local composite actions and reusable workflows use the repository's existing `./.github/...` syntax.
+  self-repository:
+    disable: true
+  # These workflows intentionally use `workflow_run` with repository/tag guards and only check out trusted refs.
+  dangerous-triggers:
+    ignore:
+      - auto-merge-dev.yml
+      - scoop-autoupdate.yml
+  # `scoop-autoupdate.yml` pushes a branch to origin and does not upload workflow artifacts.
+  artipacked:
+    ignore:
+      - scoop-autoupdate.yml

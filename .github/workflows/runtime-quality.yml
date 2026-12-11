@@ -52,7 +52,7 @@ jobs:
           fi
           [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
           printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
-          printf 'Source commit `%s`\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
+          printf "Source commit \`%s\`\n" "$sha" >> "$GITHUB_STEP_SUMMARY"
 
   loom-and-fuzz:
     needs: source
