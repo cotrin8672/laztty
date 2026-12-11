@@ -4,7 +4,7 @@ use crate::{
     cursor_animation::{Motion, Target},
     rune_font::RuneFont,
     rune_grid::{GridCursor, GridCursors, GridPane},
-    trial::fixture,
+    test_support::fixture_frame,
 };
 use laztty_core::{Cursor, CursorShape, Rgb, Underline, UnderlineStyle};
 use std::time::{Duration, Instant};
@@ -27,7 +27,7 @@ fn animated_cursor_pixels() -> TestResult {
             ..Default::default()
         },
     )?;
-    let mut terminal = fixture();
+    let mut terminal = fixture_frame();
     terminal.cols = cols;
     terminal.rows = 2;
     let placement = GridPlacement {

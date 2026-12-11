@@ -1,12 +1,14 @@
 use super::*;
-use crate::{FrameOverlays, PaneBackground, PaneFocus, Renderer, ScrolledPane, audit::read_pixels};
+#[cfg(feature = "gpu-audit")]
+use crate::{
+    FrameOverlays, PaneBackground, PaneFocus, Renderer, ScrolledPane,
+    test_support::{HiddenWindow, bgra, blank_frame, pixel},
+};
+#[cfg(feature = "gpu-audit")]
 use laztty_core::{Frame, Rgb};
 use std::sync::Arc;
-use windows::{
-    Win32::Foundation::HWND,
-    Win32::UI::WindowsAndMessaging::*,
-    core::{Result, w},
-};
+#[cfg(feature = "gpu-audit")]
+use windows::core::{Result, w};
 
 fn picture(generation: u64, rgba: [u8; 4]) -> PaneImage {
     PaneImage {
@@ -32,67 +34,22 @@ fn picture(generation: u64, rgba: [u8; 4]) -> PaneImage {
     }
 }
 
-fn blank_frame(cols: u16, rows: u16) -> Frame {
-    let mut frame = crate::trial::fixture();
-    frame.cols = cols;
-    frame.rows = rows;
-    frame
-        .cells_mut()
-        .truncate(usize::from(cols) * usize::from(rows));
-    for cell in frame.cells_mut() {
-        cell.text.clear();
-        cell.wide = false;
-        cell.wide_spacer = false;
-    }
-    frame
-}
-
+#[cfg(feature = "gpu-audit")]
 fn with_renderer(test: impl FnOnce(&mut Renderer) -> Result<()>) -> Result<()> {
-    struct Window(HWND);
-    impl Drop for Window {
-        fn drop(&mut self) {
-            // SAFETY: The owning test creates and drops this HWND on one thread.
-            let _ = unsafe { DestroyWindow(self.0) };
-        }
-    }
-    // SAFETY: Valid UTF-16 literals create a hidden test window owned by `Window`.
-    let window = Window(unsafe {
-        CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP,
-            w!("STATIC"),
-            w!("Kitty GPU readback"),
-            WS_POPUP,
-            0,
-            0,
-            256,
-            128,
-            None,
-            None,
-            None,
-            None,
-        )?
-    });
+    let window = HiddenWindow::with_size(w!("Kitty GPU readback"), 256, 128)?;
     // SAFETY: The renderer drops before its window on the same thread.
     let mut renderer = unsafe { Renderer::new(window.0.0 as isize, 96, 0.5, None, 12.)? };
     test(&mut renderer)
 }
 
+#[cfg(feature = "gpu-audit")]
 fn capture(
     renderer: &mut Renderer,
     frame: &Frame,
     overlays: FrameOverlays<'_>,
     background: Option<&wgpu::TextureView>,
 ) -> Result<Vec<[u8; 4]>> {
-    let texture = renderer.readback_texture();
-    renderer.render_with_cursors(
-        frame,
-        true,
-        &texture.create_view(&Default::default()),
-        background,
-        overlays,
-    )?;
-    renderer.last_texture = Some(texture);
-    read_pixels(renderer)
+    renderer.capture_readback(frame, true, overlays, background)
 }
 
 #[test]
@@ -138,6 +95,7 @@ fn cropped_image_tiles_share_a_fractional_destination_edge() {
     );
 }
 
+#[cfg(feature = "gpu-audit")]
 #[test]
 #[ignore = "requires Windows DirectComposition and DX12 texture readback"]
 fn kitty_layers_and_clipped_source_pixels() -> Result<()> {
@@ -239,9 +197,9 @@ fn kitty_layers_and_clipped_source_pixels() -> Result<()> {
         );
         drop(overlay);
 
-        let bg = [default.b, default.g, default.r, 255];
+        let bg = bgra(default);
         for pixels in [&plain, &layered] {
-            let at = |x, y| pixels[(y * width + x) as usize];
+            let at = |x, y| pixel(pixels, width, x, y);
             assert_eq!(at(0, 0), [0, 0, 255, 255], "low-z image over pane default");
             assert_eq!(
                 at(cw, 0),
@@ -304,6 +262,7 @@ fn kitty_layers_and_clipped_source_pixels() -> Result<()> {
     })
 }
 
+#[cfg(feature = "gpu-audit")]
 #[test]
 #[ignore = "requires Windows DirectComposition and DX12 texture readback"]
 fn kitty_texture_cache_reuses_generations_within_limits() -> Result<()> {
