@@ -9,7 +9,7 @@
 - 公開リリースを依頼されたときは、配布対象の `main` コミットに `vX.Y.Z` タグを付ける。タグの CI が検証した ZIP と Scoop マニフェストを公開し、[Scoop autoupdate ワークフロー](.github/workflows/scoop-autoupdate.yml) が `bucket/laztty.json` の公式 `checkver` / `autoupdate` で `main` 宛ての配布 PR を作成する。[ビルド手順](docs/build.md)
 - リリース・緊急修正・Scoop 更新で `main` が進んだら、最新の `origin/dev` から同期用ブランチを切って `origin/main` をマージする。`dev` 宛て PR で `check` を通し、履歴を保って取り込む。
 - Windows CI は PR、マージキュー、`main` への push、`v*` タグ、手動実行で起動する。通常ビルドの ZIP は Actions の `windows-x64` 成果物から取得する。[Windows CI](.github/workflows/windows.yml)
-- PR・マージキュー・`main` への統合では `check` が `debug`（fmt・Clippy・テスト・履歴検索）、`distribution`（配布 ZIP・Scoop）、Rust の品質検査、保存済み corpus の再生、対象変更時のガイドビルドを集約する。CI 定義・カバレッジ下限・検査の期待値を変更する PR は、人が判定内容の差分を確認してマージする。すべての PR と `main` への push で端数スクロール・APC の入力進捗・描画領域の全対象変異を独立したランナーで検査する。`dev` への push は検査済み PR と同じ両親・ツリーのマージなら成功結果を再利用し、それ以外は通常どおり検査する。依存ビルドは検査ごとにキャッシュし、PR でもその ref 用に不足分を保存する。テストは毎回対象 SHA で実行する。失敗時は最初に失敗したステップと変異の差分を調べる。[実行手順](docs/quality.md)
+- PR・マージキュー・`main` への統合では `check` が `debug`（fmt・Clippy・テスト・履歴検索）、`distribution`（配布 ZIP・Scoop）、Rust の品質検査、保存済み corpus の再生、対象変更時のガイドビルドを集約する。CI 定義・カバレッジ下限・検査の期待値を変更する PR は、人が判定内容の差分を確認してマージする。すべての PR と `main` への push で端数スクロール・APC の入力進捗・描画領域の全対象変異を独立したランナーで検査する。`dev` への push は検査済み PR と同じ両親・ツリーのマージなら成功結果を再利用し、それ以外は通常どおり検査する。依存ビルドは検査ごとにキャッシュする。PR のキャッシュは他の PR から使えないため、保存は `dev` と `main` で行い、PR は復元だけ行う。テストは毎回対象 SHA で実行する。失敗時は最初に失敗したステップと変異の差分を調べる。[実行手順](docs/quality.md)
 
 ## 依頼に応じた開発手順
 
