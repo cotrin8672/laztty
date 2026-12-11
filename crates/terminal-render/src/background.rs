@@ -32,27 +32,21 @@ impl BackgroundStyle {
 }
 
 /// The inactive-pane effect reduces saturation and value in linear RGB.
-pub(crate) fn pane_rgb(color: Rgb, active: bool) -> [f32; 3] {
-    let rgb = [color.r, color.g, color.b].map(|v| f32::from(v) / 255.);
+pub(crate) fn pane_linear_rgb(color: Rgb, active: bool) -> [f32; 3] {
+    let linear = [color.r, color.g, color.b].map(|v| rune::color::srgb_decode(f32::from(v) / 255.));
     if active {
-        return rgb;
+        return linear;
     }
-    let linear = rgb.map(|v| {
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    });
     let value = linear[0].max(linear[1]).max(linear[2]);
-    linear.map(|v| {
-        let dimmed = 0.8 * (0.1 * value + 0.9 * v);
-        if dimmed <= 0.0031308 {
-            12.92 * dimmed
-        } else {
-            1.055 * dimmed.powf(1. / 2.4) - 0.055
-        }
-    })
+    linear.map(|v| 0.8 * (0.1 * value + 0.9 * v))
+}
+
+/// The inactive-pane effect as sRGB channels in `0.0..=1.0`.
+pub(crate) fn pane_rgb(color: Rgb, active: bool) -> [f32; 3] {
+    if active {
+        return [color.r, color.g, color.b].map(|v| f32::from(v) / 255.);
+    }
+    pane_linear_rgb(color, false).map(rune::color::srgb_encode)
 }
 
 #[derive(Default)]
@@ -130,5 +124,51 @@ impl WindowBackground {
     pub fn remember(&mut self, style: BackgroundStyle, focus: Option<&PaneFocus>, split: bool) {
         self.last = Some((style, focus.cloned()));
         self.was_split = split;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pane_color_helpers_dim_in_linear_srgb_and_roundtrip() {
+        let samples = [
+            Rgb { r: 0, g: 0, b: 0 },
+            Rgb { r: 5, g: 10, b: 15 },
+            Rgb {
+                r: 180,
+                g: 60,
+                b: 30,
+            },
+            Rgb {
+                r: 255,
+                g: 255,
+                b: 255,
+            },
+        ];
+        for rgb in samples {
+            let active_srgb = pane_rgb(rgb, true);
+            assert_eq!(
+                active_srgb,
+                [rgb.r, rgb.g, rgb.b].map(|v| f32::from(v) / 255.)
+            );
+            let active_linear = pane_linear_rgb(rgb, true);
+            for (a, b) in active_linear
+                .into_iter()
+                .zip(active_srgb.map(rune::color::srgb_decode))
+            {
+                assert!((a - b).abs() < 1e-6);
+            }
+
+            let inactive_linear = pane_linear_rgb(rgb, false);
+            let inactive_srgb = pane_rgb(rgb, false);
+            for (a, b) in inactive_srgb
+                .into_iter()
+                .zip(inactive_linear.map(rune::color::srgb_encode))
+            {
+                assert!((a - b).abs() < 1e-6);
+            }
+        }
     }
 }

@@ -70,18 +70,23 @@ impl Directory {
     pub(crate) fn report(&mut self, report: DirectoryReport, value: &str) {
         let mut source = Source::Local;
         let result = if matches!(report, DirectoryReport::FileUri) {
-            let Some((host, path)) = value
-                .strip_prefix("file://")
-                .and_then(|s| s.split_once('/'))
-            else {
+            if value.chars().any(char::is_control) {
+                return;
+            }
+            let Ok(url) = url::Url::parse(value) else {
                 return;
             };
-            if !host.is_empty()
+            if url.scheme() != "file" || url.query().is_some() || url.fragment().is_some() {
+                return;
+            }
+            if let Some(host) = url.host_str()
+                && !host.is_empty()
                 && !host.eq_ignore_ascii_case("localhost")
                 && !std::env::var("COMPUTERNAME").is_ok_and(|name| name.eq_ignore_ascii_case(host))
             {
                 source = Source::Remote;
             }
+            let path = url.path();
             // The decoder preserves malformed escapes. OSC 7 rejects them.
             if path.bytes().enumerate().any(|(i, byte)| {
                 byte == b'%'
@@ -95,7 +100,7 @@ impl Directory {
             let Ok(path) = percent_encoding::percent_decode_str(path).decode_utf8() else {
                 return;
             };
-            format!("/{path}")
+            path.into_owned()
         } else {
             value.trim_matches('"').to_string()
         };
@@ -147,6 +152,25 @@ mod tests {
         assert!(dir.source == Source::Remote);
         dir.title("C:\\local");
         assert_eq!(dir.display.as_deref(), Some("/home/user"));
+
+        // Windows drive URIs without a leading third slash stay local, while
+        // queries, fragments, and raw control characters are rejected.
+        dir.report(DirectoryReport::FileUri, "file://C:/Users/local");
+        assert_eq!(dir.display.as_deref(), Some("/C:/Users/local"));
+        assert!(dir.source == Source::Local);
+        for rejected in [
+            "file:///C:/Users/local?query=1",
+            "file:///C:/Users/local#frag",
+            "file:///C:/Users/\tlocal",
+            "https://example.org/path",
+        ] {
+            dir.report(DirectoryReport::FileUri, rejected);
+            assert_eq!(
+                dir.display.as_deref(),
+                Some("/C:/Users/local"),
+                "{rejected}"
+            );
+        }
     }
 
     #[test]

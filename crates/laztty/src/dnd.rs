@@ -444,29 +444,15 @@ pub(crate) fn machine_id() -> &'static str {
 }
 
 fn machine_guid() -> Option<String> {
-    use windows_sys::Win32::System::Registry::{
-        HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
-    };
-    let mut buffer = [0u16; 128];
-    let mut size = std::mem::size_of_val(&buffer) as u32;
-    // SAFETY: The value is written into this buffer, whose byte size is passed.
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            windows_sys::w!("SOFTWARE\\Microsoft\\Cryptography"),
-            windows_sys::w!("MachineGuid"),
-            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
-            std::ptr::null_mut(),
-            buffer.as_mut_ptr().cast(),
-            &mut size,
-        )
-    };
-    if status != 0 {
-        return None;
-    }
-    let len = (size as usize / 2).min(buffer.len());
-    let text = String::from_utf16(&buffer[..len]).ok()?;
-    Some(text.trim_end_matches('\0').trim_end().to_owned())
+    const KEY_WOW64_64KEY: u32 = 0x0100;
+    let key = windows_registry::LOCAL_MACHINE
+        .options()
+        .read()
+        .access(KEY_WOW64_64KEY)
+        .open(r"SOFTWARE\Microsoft\Cryptography")
+        .ok()?;
+    let text = key.get_string("MachineGuid").ok()?;
+    Some(text.trim_end().to_owned())
 }
 
 /// RFC 2104 HMAC with SHA-256, hex encoded.

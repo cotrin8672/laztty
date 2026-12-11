@@ -170,3 +170,29 @@ fn yazi_and_standard_windows_file_uris_use_the_same_native_path() {
     );
     assert_eq!(windows_file_path("file://%5C%5C.%5CCON"), None);
 }
+
+#[test]
+fn uri_name_parses_standard_and_yazi_file_uris() {
+    use super::outgoing::uri_name;
+    assert_eq!(
+        uri_name("file://remote/home/user/drag%20me.txt").as_deref(),
+        Some("drag me.txt")
+    );
+    assert_eq!(
+        uri_name("file://remote/home/user/dir/?ignored=1").as_deref(),
+        Some("dir")
+    );
+    assert_eq!(uri_name("file://remote/"), None);
+    assert_eq!(
+        uri_name("file://C%3A%5CUsers%5CTest%5Cdrag%20me.txt").as_deref(),
+        Some("drag me.txt")
+    );
+}
+
+#[test]
+fn machine_id_reads_windows_machine_guid() {
+    let id = machine_id();
+    let digest = id.strip_prefix("1:").expect("machine id prefix");
+    assert_eq!(digest.len(), 64);
+    assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+}

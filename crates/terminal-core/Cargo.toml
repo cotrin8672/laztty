@@ -22,6 +22,7 @@ regex = "1"
 serde.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
+url.workspace = true
 vte = "0.15"
 
 [dev-dependencies]

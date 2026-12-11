@@ -224,3 +224,27 @@ fn find_link_caches_soft_wrapped_urls_and_out_of_bounds_none_cells() {
     assert_eq!(link.cells, 0..=cells.len() - 1);
     assert!(counts.borrow().values().all(|&count| count == 1));
 }
+
+#[test]
+fn web_address_accepts_only_clean_http_and_https_urls() {
+    for valid in [
+        "https://example.org",
+        "http://example.org/path?a=1#frag",
+        "HTTPS://EXAMPLE.ORG:8443/別",
+    ] {
+        assert!(web_address(valid), "{valid}");
+    }
+    for invalid in [
+        "file:///C:/app.exe",
+        "javascript:alert(1)",
+        "https://",
+        "http:///no-host",
+        "https://example.org/a b",
+        "https://example.org/a\\b",
+        "https://example.org/a\nb",
+        "https://example.org/<tag>",
+        "https://example.org/\"quoted\"",
+    ] {
+        assert!(!web_address(invalid), "{invalid}");
+    }
+}

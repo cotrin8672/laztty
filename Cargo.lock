@@ -1801,6 +1801,7 @@ dependencies = [
  "webview2-com",
  "windows",
  "windows-core 0.62.2",
+ "windows-registry",
  "windows-sys 0.101.0",
  "winit",
 ]
@@ -1823,6 +1824,7 @@ dependencies = [
  "tempfile",
  "unicode-segmentation",
  "unicode-width",
+ "url",
  "vte",
  "windows-sys 0.101.0",
 ]
