@@ -196,7 +196,7 @@ impl Host {
     }
 
     pub(super) fn socket_webview_failed(&mut self, id: &Rc<str>, error: anyhow::Error) {
-        eprintln!("laztty: registered WebView2: {error:#}");
+        tracing::error!("registered WebView2: {error:#}");
         if let Some(web) = self.socket_webviews.instances.get(id) {
             let pane = web.pane.owner;
             if let Some(mount) = &web.mount {

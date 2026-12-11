@@ -74,7 +74,7 @@ impl Host {
             .take(320)
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect::<String>();
-        eprintln!("laztty: {message}");
+        tracing::warn!("{message}");
         self.shell_event_error = Some(message);
         self.invalidate();
     }

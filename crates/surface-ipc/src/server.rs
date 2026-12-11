@@ -110,7 +110,7 @@ impl SurfaceServer {
         let credential: Arc<str> = Arc::from(token.as_str());
         let emit: Emit = Arc::new(emit);
         let socket = socket::Endpoint::bind(emit.clone())
-            .map_err(|error| eprintln!("laztty: Orzma socket unavailable: {error:#}"))
+            .map_err(|error| tracing::warn!("Orzma socket unavailable: {error:#}"))
             .ok();
         let mut child_env = vec![(PIPE_ENV.into(), path.clone()), (TOKEN_ENV.into(), token)];
         let socket_host = socket.as_ref().map(|socket| {
@@ -149,7 +149,7 @@ impl SurfaceServer {
                     if let Some(started) = started {
                         let _ = started.send(Err(error));
                     } else {
-                        eprintln!("laztty: surface IPC stopped: {error:#}");
+                        tracing::warn!("surface IPC stopped: {error:#}");
                     }
                 }
             })?;
@@ -180,7 +180,7 @@ impl SurfaceServer {
             return;
         };
         if let Err(error) = host.pane_closed() {
-            eprintln!("laztty: close Orzma pane: {error:#}");
+            tracing::warn!("close Orzma pane: {error:#}");
         }
         self.stop(socket::Shutdown::FinishClients);
         // The runtime exits when the last retired connection closes.
