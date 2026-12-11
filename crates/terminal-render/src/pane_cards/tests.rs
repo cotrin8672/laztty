@@ -103,7 +103,7 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
     let (x, y) = (inset, inset + renderer.content_top());
     let x_mid = x + 2 * cw;
     for (opacity, base_alpha, card_alpha) in
-        [(0., 0, 41), (0.5, 128, 148), (1., 255, 255), (0., 0, 41)]
+        [(0., 0, 10), (0.5, 128, 133), (1., 255, 255), (0., 0, 10)]
     {
         renderer.set_background_opacity(opacity);
         assert_eq!(renderer.grid_placement().origin, (x as i32, y as i32));
@@ -123,7 +123,7 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
             );
         } else {
             assert_eq!(base, bgra(frame.default_bg));
-            assert!(center[0] < base[0] && center[1] < base[1] && center[2] < base[2]);
+            assert!(center[0] <= base[0] && center[1] <= base[1] && center[2] <= base[2]);
         }
         for (outside_x, outside_y) in [
             (x_mid, y - 7),
@@ -139,8 +139,8 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
         let side = at(x - 6, y + ch);
         let bottom = at(x_mid, y + 3 * ch + 5);
         assert!(
-            edge[1] > inner[1] && inner[1] > center[1],
-            "narrow focus contour with a soft inner edge"
+            edge[1] > center[1] && edge[1] > inner[1],
+            "crisp 1px specular contour"
         );
         assert!(
             edge[1] > side[1] && edge[1] > bottom[1] && bottom[1] > center[1],
@@ -168,7 +168,7 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
     renderer.reconfigure(96, 0., None, 12.)?;
     let pixels = single_pixels(&mut renderer, &frame)?;
     assert_eq!(pixel(&pixels, width, 0, 0), [0; 4]);
-    assert_eq!(pixel(&pixels, width, x_mid, y + ch), [0, 0, 0, 41]);
+    assert_eq!(pixel(&pixels, width, x_mid, y + ch), [0, 0, 0, 10]);
 
     // A clamped grid can have cells larger than the drawable viewport.
     let visible = (cw / 2, ch / 2);
@@ -211,7 +211,7 @@ fn layered_pixels(
 
 #[test]
 #[ignore = "requires a Windows composition device and DX12 readback"]
-fn layered_cards_keep_gutters_clear_at_rest_and_during_split() -> Result<()> {
+fn layered_unified_card_covers_split_panes_at_rest_and_during_split() -> Result<()> {
     let window = HiddenWindow::new(w!("split pane card readback"))?;
     let dpi = 144;
     // SAFETY: `window` is a live `HiddenWindow` that outlives `renderer`.
@@ -247,35 +247,18 @@ fn layered_cards_keep_gutters_clear_at_rest_and_during_split() -> Result<()> {
     let middle = y + ch;
     let padding = super::CardStyle::pixels(6, dpi);
     let top = y - padding;
-    let active_at = |row| pixel(&background, width, x + cw, row);
-    let inactive_at = |row| pixel(&background, width, x + 4 * cw, row);
+    let left_top = pixel(&background, width, x + cw, top);
+    let left_mid = pixel(&background, width, x + cw, middle);
+    let right_top = pixel(&background, width, x + 4 * cw, top);
+    let right_mid = pixel(&background, width, x + 4 * cw, middle);
+    assert!(left_top[1] > left_mid[1], "scaled unified top contour");
     assert!(
-        active_at(top)[1] > active_at(middle)[1],
-        "scaled focus contour"
+        right_top[1] > right_mid[1],
+        "unified contour spans across split panes"
     );
-    assert_eq!(
-        inactive_at(top),
-        inactive_at(middle),
-        "only the active pane is outlined"
-    );
-    let gap = 9; // 6 DIP at 150%.
-    let vertical_gutter = (x + 2 * cw..x + 3 * cw)
-        .filter(|&col| pixel(&background, width, col, middle) == base)
-        .count();
-    let horizontal_gutter = (y + 2 * ch..y + 3 * ch)
-        .filter(|&row| pixel(&background, width, x + cw, row) == base)
-        .count();
-    assert_eq!(vertical_gutter, gap.min(cw as usize));
-    assert_eq!(horizontal_gutter, gap.min(ch as usize));
-    darker_translucent_card(base, pixel(&background, width, x + cw, middle));
-    darker_translucent_card(base, pixel(&background, width, x + 4 * cw, middle));
-    assert_eq!(pixel(&background, width, gutter, middle), base);
-    assert_eq!(pixel(&ink, width, gutter, y), [0; 4]);
-    assert_eq!(
-        pixel(&ink, width, x + 2 * cw, y),
-        [0; 4],
-        "clear card padding"
-    );
+    darker_translucent_card(base, left_mid);
+    darker_translucent_card(base, right_mid);
+    darker_translucent_card(base, pixel(&background, width, gutter, middle));
     assert_eq!(pixel(&ink, width, x, y), bgra(EXPLICIT));
     assert_eq!(
         pixel(&ink, width, x + cw, middle),
@@ -286,7 +269,7 @@ fn layered_cards_keep_gutters_clear_at_rest_and_during_split() -> Result<()> {
     let left_height = 2 * ch + ch / 3;
     let opening_top = y + left_height + 2;
     let left_clip = [x, y, 2 * cw, left_height];
-    let opening_clip = [x + 6, opening_top, 2 * cw - 12, y + 5 * ch - opening_top];
+    let opening_clip = [x, opening_top, 2 * cw, y + 5 * ch - opening_top];
     let right_clip = [x + 3 * cw, y, 2 * cw, 5 * ch];
     let mut snapshot = empty(2, 3);
     fill(&mut snapshot, 0, EXPLICIT);
@@ -325,24 +308,10 @@ fn layered_cards_keep_gutters_clear_at_rest_and_during_split() -> Result<()> {
         "snapshot first cell"
     );
     assert_eq!(pixel(&ink, width, x + cw, opening_top - 1), [0; 4]);
-    assert_eq!(pixel(&moving, width, x + cw, opening_top - 1), base);
     darker_translucent_card(base, pixel(&moving, width, x + cw, opening_top + 1));
-    let opening_left = opening_clip[0] - padding;
-    let opening_middle = opening_top + ch / 2;
     assert_eq!(
-        pixel(&moving, width, opening_left - 1, opening_middle),
-        base,
-        "outside the opening card"
+        moving, background,
+        "unified card backdrop stays stable during split"
     );
-    darker_translucent_card(base, pixel(&moving, width, opening_left, opening_middle));
-    for row in 0..height {
-        let start = (row * width + gutter) as usize;
-        let end = ((row + 1) * width) as usize;
-        assert_eq!(
-            &moving[start..end],
-            &background[start..end],
-            "stationary sibling"
-        );
-    }
     Ok(())
 }

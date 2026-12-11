@@ -122,6 +122,45 @@ impl BackgroundRects {
         );
     }
 
+    pub(super) fn prepare_dividers(
+        &mut self,
+        surface: &GpuSurface,
+        style: BackgroundStyle,
+        dividers: &[PositionedDivider],
+    ) {
+        self.vertices.clear();
+        let (width, height) = style.placement.viewport;
+        let x_pos = |x: u32| 2. * x as f32 / width as f32 - 1.;
+        let y_pos = |y: u32| 1. - 2. * y as f32 / height as f32;
+        for divider in dividers {
+            let Some([left, top, w, h]) = divider_stroke(divider, style.cell_size) else {
+                continue;
+            };
+            let (left, right) = (x_pos(left), x_pos(left + w));
+            let (top, bottom) = (y_pos(top), y_pos(top + h));
+            let [r, g, b] = pane_rgb(divider.color, true);
+            let color = [r, g, b, 1.];
+            self.vertices.extend(
+                [
+                    [left, top],
+                    [right, top],
+                    [left, bottom],
+                    [left, bottom],
+                    [right, top],
+                    [right, bottom],
+                ]
+                .map(|position| Vertex { position, color }),
+            );
+        }
+        let data = bytemuck::cast_slice(&self.vertices);
+        self.buffer.upload(
+            &surface.device,
+            &surface.queue,
+            "pane divider vertices",
+            data,
+        );
+    }
+
     pub(super) fn draw(
         &self,
         pass: &mut wgpu::RenderPass<'_>,

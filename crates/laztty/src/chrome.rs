@@ -11,7 +11,7 @@ use crate::{
     cell_row::{Row, blank},
     status_line::{StatusLineOptions, TabLabel, shorten, tab_title},
 };
-use laztty_core::{Cell, Rgb};
+use laztty_core::{Cell, ProgressState, Rgb};
 use laztty_render::{ChromeCells, ChromeLayer, ChromePlacement, ChromeShape, Renderer};
 use std::{
     collections::HashMap,
@@ -45,14 +45,35 @@ const BUTTONS: [WindowButton; 3] = [
     WindowButton::Maximize,
     WindowButton::Close,
 ];
-const PILL_HEIGHT_DIP: u32 = 28;
+const PILL_HEIGHT_DIP: u32 = 32;
 const PILL_GAP_DIP: u32 = 4;
-const PILL_PAD_X_DIP: u32 = 12;
+const PILL_PAD_X_DIP: u32 = 10;
+const PILL_RADIUS_DIP: f32 = 8.;
+const CARD_MARGIN_DIP: u32 = 6;
 const ICON_WIDTH_DIP: u32 = 14;
 const ICON_HEIGHT_DIP: u32 = 11;
 const ICON_GAP_DIP: u32 = 8;
-const SELECTED_PILL_ALPHA: f32 = 0.14;
-const HOVER_PILL_ALPHA: f32 = 0.06;
+const STATUS_DOT_DIP: u32 = 6;
+const STATUS_DOT_GAP_DIP: u32 = 8;
+const SELECTED_PILL_ALPHA: f32 = 0.10;
+const SELECTED_BORDER_ALPHA: f32 = 0.14;
+const HOVER_PILL_ALPHA: f32 = 0.05;
+const HOVER_BORDER_ALPHA: f32 = 0.06;
+const STATUS_OK: Rgb = Rgb {
+    r: 142,
+    g: 219,
+    b: 180,
+};
+const STATUS_PAUSED: Rgb = Rgb {
+    r: 249,
+    g: 226,
+    b: 175,
+};
+const STATUS_ERROR: Rgb = Rgb {
+    r: 243,
+    g: 139,
+    b: 168,
+};
 const CLOSE_HOVER: Rgb = Rgb {
     r: 196,
     g: 43,
@@ -246,21 +267,29 @@ impl Layout {
         let bottom = client.1.saturating_sub(inset);
         let cols = renderer.sidebar_columns_for(client.0);
         let bar_x = renderer.sidebar_width_for(client.0).min(client.0);
-        let width = u32::from(cols) * cell.0;
-        let pill_height = dips(PILL_HEIGHT_DIP, dpi).max(cell.1 + dips(6, dpi));
+        let card_margin = if inset > 0 {
+            dips(CARD_MARGIN_DIP, dpi).min(inset)
+        } else {
+            0
+        };
+        let sidebar_x = inset.saturating_sub(card_margin);
+        let sidebar_top = top - card_margin as i32;
+        let width = u32::from(cols) * cell.0 + card_margin;
+        let pill_height = dips(PILL_HEIGHT_DIP, dpi).max(cell.1 + dips(8, dpi));
         let gap = dips(PILL_GAP_DIP, dpi);
         let pad_x = dips(PILL_PAD_X_DIP, dpi);
         let icon_width = dips(ICON_WIDTH_DIP, dpi);
         let icon_height = dips(ICON_HEIGHT_DIP, dpi);
         let icon_gap = dips(ICON_GAP_DIP, dpi);
+        let dot_reserve = dips(STATUS_DOT_DIP + STATUS_DOT_GAP_DIP, dpi);
         let stride = pill_height + gap;
-        let available = (bottom as i32 - top).max(0) as u32;
+        let available = (bottom as i32 - sidebar_top).max(0) as u32;
         let rows = (available + gap) / stride.max(1);
         let text_x = pad_x + icon_width + icon_gap;
-        let title_cols = width.saturating_sub(text_x + pad_x) / cell.0.max(1);
+        let title_cols = width.saturating_sub(text_x + pad_x + dot_reserve) / cell.0.max(1);
         let sidebar = (cols > 0 && rows > 0 && title_cols > 0).then_some(SidebarLayout {
-            x: inset as i32,
-            y: top,
+            x: sidebar_x as i32,
+            y: sidebar_top,
             width,
             pill_height,
             gap,
@@ -809,8 +838,29 @@ fn sidebar_cells(
     (cells, visible_rows)
 }
 
-/// Antialiased pill highlights (selected and subtler hover) and a small
-/// neutral outline terminal icon per visible row.
+fn tab_status_color(tab: &TabLabel) -> Option<Rgb> {
+    if let Some(progress) = tab.progress {
+        return match progress.state {
+            ProgressState::Error => Some(STATUS_ERROR),
+            ProgressState::Paused => Some(STATUS_PAUSED),
+            ProgressState::Normal | ProgressState::Indeterminate => Some(STATUS_OK),
+        };
+    }
+    tab.program_status.as_deref().map(|status| {
+        let lower = status.to_ascii_lowercase();
+        if lower.contains("error") || lower.contains("fail") {
+            STATUS_ERROR
+        } else if lower.contains("block") || lower.contains("pause") || lower.contains("wait") {
+            STATUS_PAUSED
+        } else {
+            STATUS_OK
+        }
+    })
+}
+
+/// Antialiased rounded-rect glass tab chips (selected and subtler hover with
+/// 1px specular borders), a small neutral outline terminal icon, and an
+/// optional right-aligned status dot per visible row.
 fn sidebar_shapes(
     tabs: &[TabLabel],
     sidebar: SidebarLayout,
@@ -829,21 +879,35 @@ fn sidebar_shapes(
     let ih = sidebar.icon_height as f32;
     let scale = sidebar.dpi as f32 / 96.0;
     let stroke = (1.25 * scale).max(1.0);
+    let border_stroke = scale.max(1.0);
+    let pill_radius = (PILL_RADIUS_DIP * scale).min(pill_h * 0.5);
     let icon_radius = 2.0 * scale;
-    let mut shapes = Vec::with_capacity(range.len() * 5);
+    let dot_size = dips(STATUS_DOT_DIP, sidebar.dpi) as f32;
+    let mut shapes = Vec::with_capacity(range.len() * 7);
     for (row, tab) in tabs[range].iter().enumerate() {
         let row_y = row as f32 * stride;
         let hovered = !tab.active && hovered_tab == Some(tab.index);
         if tab.active || hovered {
             shapes.push(ChromeShape::Box {
                 rect: [0., row_y, width, pill_h],
-                radius: pill_h * 0.5,
+                radius: pill_radius,
                 stroke: 0.,
                 color: foreground,
                 alpha: if tab.active {
                     SELECTED_PILL_ALPHA
                 } else {
                     HOVER_PILL_ALPHA
+                },
+            });
+            shapes.push(ChromeShape::Box {
+                rect: [0., row_y, width, pill_h],
+                radius: pill_radius,
+                stroke: border_stroke,
+                color: foreground,
+                alpha: if tab.active {
+                    SELECTED_BORDER_ALPHA
+                } else {
+                    HOVER_BORDER_ALPHA
                 },
             });
         }
@@ -883,6 +947,17 @@ fn sidebar_shapes(
             color: foreground,
             alpha: icon_alpha,
         });
+        if let Some(status_color) = tab_status_color(tab) {
+            let dx = width - ix - dot_size;
+            let dy = row_y + (pill_h - dot_size) * 0.5;
+            shapes.push(ChromeShape::Box {
+                rect: [dx, dy, dot_size, dot_size],
+                radius: dot_size * 0.5,
+                stroke: 0.,
+                color: status_color,
+                alpha: if tab.active { 0.95 } else { 0.75 },
+            });
+        }
     }
     shapes
 }

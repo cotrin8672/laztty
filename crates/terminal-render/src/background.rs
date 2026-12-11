@@ -109,6 +109,24 @@ impl WindowBackground {
         rects.draw(pass, style.placement.viewport, style.chrome_overlay);
     }
 
+    pub fn draw_dividers(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'_>,
+        surface: &GpuSurface,
+        style: BackgroundStyle,
+        split: SplitLayers<'_>,
+    ) {
+        if split.dividers.is_empty() {
+            return;
+        }
+        let rects = self
+            .rects
+            .get_or_insert_with(|| BackgroundRects::new(surface));
+        rects.prepare_dividers(surface, style, split.dividers);
+        self.prepared = None;
+        rects.draw(pass, style.placement.viewport, style.chrome_overlay);
+    }
+
     pub fn remember(&mut self, style: BackgroundStyle, focus: Option<&PaneFocus>, split: bool) {
         self.last = Some((style, focus.cloned()));
         self.was_split = split;

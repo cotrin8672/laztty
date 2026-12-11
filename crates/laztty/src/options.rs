@@ -14,7 +14,7 @@ Run laztty test [all|webview|kgp] to try the graphics features.
 Use laztty session --help to create or reconnect to a server-owned terminal.
 Use laztty test --help for more options.
 
-Without a configured opacity, opaque uses 1, transparent 0.85 and acrylic 0.55.
+Without a configured opacity, opaque uses 1, transparent 0.85 and acrylic 0.2.
 Keyboard shortcuts are unbound until assigned in laztty.lua.
 Use Ctrl+Shift+left drag to move the window and Alt+left drag for block selection.
 Without a user file, the bundled profile opens Nu maximized with Acrylic and
@@ -349,7 +349,7 @@ impl Options {
         let opacity = opacity.unwrap_or(match background {
             Background::Opaque => 1.0,
             Background::Transparent => 0.85,
-            Background::Acrylic => 0.55,
+            Background::Acrylic => 0.20,
         });
         ensure!(
             background != Background::Opaque || opacity == 1.0,
@@ -665,7 +665,7 @@ mod tests {
         assert!(parse(&["--background"]).is_err());
         assert_eq!(
             parse(&["--background", "acrylic"]).unwrap().opacity,
-            0.55_f32
+            0.20_f32
         );
     }
 

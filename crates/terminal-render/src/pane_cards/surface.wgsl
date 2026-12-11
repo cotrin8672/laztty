@@ -52,14 +52,14 @@ fn card_fill(card: Card, distance: f32) -> vec4<f32> {
         return card.fill;
     }
     let depth_dip = -distance / card.glow.w;
-    if depth_dip >= 1.65 {
+    if depth_dip >= 1.4 {
         return card.fill;
     }
     let height = card.bounds.w - card.bounds.y;
     let down = (card.position.y - card.bounds.y) / height;
-    let upper = 1.0 - smoothstep(0.0, 0.2, down);
-    let contour = 1.0 - smoothstep(0.75, 1.65, depth_dip);
-    let strength = mix(0.17, 0.29, upper) * contour;
+    let upper = 1.0 - smoothstep(0.0, 0.25, down);
+    let contour = 1.0 - smoothstep(0.6, 1.4, depth_dip);
+    let strength = mix(0.28, 0.45, upper) * contour;
     return vec4(mix(card.fill.rgb, card.glow.rgb * card.fill.a, strength), card.fill.a);
 }
 
