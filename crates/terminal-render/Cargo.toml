@@ -8,7 +8,7 @@ publish.workspace = true
 laztty-core = { path = "../terminal-core" }
 laztty-geometry = { path = "../window-geometry" }
 bytemuck = { version = "1", features = ["derive"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b", default-features = false, features = ["embedded-fonts", "png"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff", default-features = false, features = ["embedded-fonts", "png"] }
 wgpu = "=30.0.1"
 pollster = "1"
 qwertty-term-sprite = "=0.4.0"
