@@ -809,8 +809,6 @@ impl Live {
             .mux
             .tab_index_of(view.location.tab)
             .context("attachment tab has ended")?;
-        let labels = tab_summaries(&self.mux, tab, view);
-        view.tab_summary_digest = hash_tab_labels(&labels);
         // Keep the established wire cell limit even for very large grids.
         let mut overscan_budget =
             MAX_FRAME_CELLS - usize::from(self.geometry.grid.0) * usize::from(self.geometry.grid.1);
@@ -833,6 +831,14 @@ impl Live {
             cells <= MAX_FRAME_CELLS,
             "session snapshot exceeds the cell limit"
         );
+        let mut labels = tab_summaries(&self.mux, tab, view);
+        sync_active_tab_label(
+            &mut labels,
+            tab,
+            view.pane_for(&self.mux, tab, view.location.tab),
+            &panes,
+        );
+        view.tab_summary_digest = hash_tab_labels(&labels);
         view.image_deadline = panes
             .iter()
             .filter_map(|(_, frame, _)| frame.next_image_frame)
@@ -866,6 +872,30 @@ fn tab_summaries(mux: &Multiplexer, active_tab: usize, view: &View) -> Vec<TabSu
             ssh_host: tab.ssh_host,
         })
         .collect()
+}
+
+/// Keep the active tab's summary consistent with the frame already captured for
+/// its active pane so concurrent PTY updates cannot produce a torn snapshot
+/// where `frame.progress` and `labels[tab].progress` disagree.
+fn sync_active_tab_label(
+    labels: &mut [TabSummary],
+    tab: usize,
+    label_pane: PaneId,
+    panes: &[(PanePlacement, Frame, FrameHistory)],
+) {
+    let Some(label) = labels.get_mut(tab) else {
+        return;
+    };
+    let Some((_, frame, _)) = panes
+        .iter()
+        .find(|(placement, _, _)| placement.id == label_pane)
+    else {
+        return;
+    };
+    label.progress = frame.progress;
+    if let Some(directory) = &frame.directory {
+        label.directory = directory.to_string();
+    }
 }
 
 fn tab_labels_digest(mux: &Multiplexer, view: &View) -> u64 {
@@ -998,4 +1028,66 @@ fn encode_panes(
         "session snapshot exceeds the text limit"
     );
     Ok((panes, sent_assets))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use laztty_core::{ProgressState, TerminalProgress};
+    use laztty_session::PaneRect;
+    use std::sync::Arc;
+
+    fn tab_summary(directory: &str, progress: Option<TerminalProgress>) -> TabSummary {
+        TabSummary {
+            directory: directory.into(),
+            program: "pwsh".into(),
+            program_status: None,
+            progress,
+            ssh_host: None,
+        }
+    }
+
+    fn pane_entry(id: PaneId, frame: Frame) -> (PanePlacement, Frame, FrameHistory) {
+        (
+            PanePlacement {
+                id,
+                rect: PaneRect {
+                    x: 0,
+                    y: 0,
+                    w: frame.cols,
+                    h: frame.rows,
+                },
+            },
+            frame,
+            FrameHistory {
+                rows: 0,
+                screen_revision: Some(1),
+            },
+        )
+    }
+
+    #[test]
+    fn sync_active_tab_label_matches_captured_pane_frame() {
+        let stale = Some(TerminalProgress {
+            state: ProgressState::Normal,
+            percent: Some(42),
+        });
+        let other = Some(TerminalProgress {
+            state: ProgressState::Paused,
+            percent: Some(75),
+        });
+        let mut labels = vec![tab_summary("/other", other), tab_summary("/stale", stale)];
+
+        let mut cleared_frame = crate::session_frame::tests::frame();
+        cleared_frame.progress = None;
+        cleared_frame.directory = Some(Arc::from("/updated"));
+
+        let panes = vec![pane_entry(7, cleared_frame)];
+        sync_active_tab_label(&mut labels, 1, 7, &panes);
+
+        assert_eq!(labels[0].progress, other);
+        assert_eq!(labels[0].directory, "/other");
+        assert_eq!(labels[1].progress, None);
+        assert_eq!(labels[1].directory, "/updated");
+    }
 }
