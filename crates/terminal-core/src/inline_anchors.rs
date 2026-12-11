@@ -49,7 +49,8 @@ impl TerminalSession {
             return InlineAnchor::Retired;
         };
         self.worker
-            .query(move |screen| screen.ghostty.inline_anchor(ticket))
+            .try_query(move |screen| screen.ghostty.inline_anchor(ticket))
+            .unwrap_or(InlineAnchor::Retired)
     }
 
     /// Invalidate a pending marker or remove a placement.

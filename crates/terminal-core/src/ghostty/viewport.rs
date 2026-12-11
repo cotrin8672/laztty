@@ -24,10 +24,19 @@ impl TerminalSession {
         include_preceding: bool,
     ) -> (Frame, FrameHistory) {
         self.acknowledge_redraw();
-        self.worker.query(move |screen| {
-            let frame = screen.attachment_frame(attachment, include_preceding);
-            (frame, screen.frame_history())
-        })
+        self.worker
+            .try_query(move |screen| {
+                let frame = screen.attachment_frame(attachment, include_preceding);
+                (frame, screen.frame_history())
+            })
+            .unwrap_or_else(|_| {
+                let display = self.latest_display();
+                let mut frame = display.frame.clone();
+                if !include_preceding {
+                    frame.omit_preceding();
+                }
+                (frame, display.history)
+            })
     }
 
     pub fn scroll_attachment_for_frame(&self, attachment: u64, rows: f64, shift: bool) -> bool {
@@ -74,26 +83,26 @@ impl TerminalSession {
         attachment: u64,
         input: impl FnOnce() -> Result<T>,
     ) -> Result<(T, bool)> {
-        let browsing_primary = self.worker.query(move |screen| {
+        let browsing_primary = self.worker.try_query(move |screen| {
             !screen.ghostty.native.alternate()
                 && screen
                     .ghostty
                     .attached_viewports
                     .history
                     .contains_key(&attachment)
-        });
+        })?;
         let before = self.shared.input_revision.load(Ordering::Acquire);
         let result = input()?;
         let changed = browsing_primary
             && self.shared.input_revision.load(Ordering::Acquire) != before
-            && self.worker.query(move |screen| {
+            && self.worker.try_query(move |screen| {
                 screen
                     .ghostty
                     .attached_viewports
                     .history
                     .remove(&attachment)
                     .is_some()
-            });
+            })?;
         Ok((result, changed))
     }
 }

@@ -519,7 +519,7 @@ impl TerminalSession {
                 watch.wait_after_exit(status.exit_code());
             }
             // Closing ConPTY flushes its final output and unblocks the reader.
-            let finished = child_master.lock().unwrap().take();
+            let finished = worker::lock_or_recover(&child_master).take();
             drop(finished);
         });
         Ok(Self {
@@ -595,7 +595,9 @@ impl TerminalSession {
         });
     }
     pub fn modes(&self) -> Modes {
-        self.worker.query(|screen| screen.ghostty.native().modes())
+        self.worker
+            .try_query(|screen| screen.ghostty.native().modes())
+            .unwrap_or_else(|_| self.latest_display().modes)
     }
 
     /// Modes from the completed display, for pointer feedback while painting.
@@ -616,10 +618,10 @@ impl TerminalSession {
         let writer = self.writer.clone();
         let shared = self.shared.clone();
         self.worker
-            .update(true, move |screen| match encode(screen) {
+            .try_update(true, move |screen| match encode(screen) {
                 Ok(bytes) => Self::dispatch_input(screen, &shared, &writer, bytes, follow),
                 Err(error) => (Err(error), false),
-            })
+            })?
     }
 
     fn dispatch_input(
@@ -680,7 +682,7 @@ impl TerminalSession {
         let text = text.map(str::to_owned);
         let writer = self.writer.clone();
         let shared = self.shared.clone();
-        self.worker.update(true, move |screen| {
+        self.worker.try_update(true, move |screen| {
             let event = PhysicalKeyEvent {
                 key,
                 action,
@@ -708,7 +710,7 @@ impl TerminalSession {
                 Ok(None) => (Ok(KeyDispatch::Legacy), false),
                 Err(error) => (Err(error), false),
             }
-        })
+        })?
     }
 
     /// Send committed IME text, which has no physical key identity.
@@ -796,9 +798,9 @@ impl TerminalSession {
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
         let size = Size::new(cols, rows)?;
-        let master = self.master.lock().unwrap();
+        let master = worker::lock_or_recover(&self.master);
         let has_pty = master.is_some();
-        let change = self.worker.query(move |screen| -> Result<_> {
+        let change = self.worker.try_query(move |screen| -> Result<_> {
             let (cols, rows) = screen.ghostty.native().grid_size();
             let grid_changed = (cols, rows) != (size.cols, size.rows);
             if grid_changed && !has_pty
@@ -816,7 +818,7 @@ impl TerminalSession {
             let mut replies = screen.take_replies();
             let resize_replies = replies.split_off(pending);
             Ok(Some((previous, grid_changed, replies, resize_replies)))
-        })?;
+        })??;
         let Some((previous, grid_changed, mut replies, resize_replies)) = change else {
             return Ok(());
         };
@@ -829,7 +831,7 @@ impl TerminalSession {
         if resized.is_ok() {
             replies.extend(resize_replies);
         } else {
-            self.worker.update(false, move |screen| {
+            let _ = self.worker.try_update(false, move |screen| {
                 screen.collect_native_events();
                 let pending = screen.pty_replies.len();
                 let _ = screen.ghostty.resize(previous);
@@ -846,12 +848,12 @@ impl TerminalSession {
             let _ = self.writer.send(reply);
         }
         resized?;
-        self.worker.update(true, move |screen| {
+        self.worker.try_update(true, move |screen| {
             if grid_changed {
                 screen.multiple_cursors.clip_to(size.cols, size.rows);
             }
             ((), true)
-        });
+        })?;
         Ok(())
     }
     pub fn scroll(&self, lines: i32) {
@@ -885,7 +887,7 @@ impl TerminalSession {
         if let Some(watch) = &self.interrupt {
             watch.stop();
         }
-        if let Some(mut killer) = self.killer.lock().unwrap().take()
+        if let Some(mut killer) = worker::lock_or_recover(&self.killer).take()
             && !self.exited()
         {
             let _ = killer.kill();

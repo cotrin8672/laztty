@@ -21,6 +21,7 @@ use std::sync::{Arc, OnceLock};
 
 pub use events::{NativeEvent, SemanticPrompt};
 pub use graphics::KittyGraphicsOptions;
+pub use snapshot::{SnapshotCell, TextSnapshot, TextSnapshotRow};
 
 pub const HISTORY_LINES: usize = 10_000;
 
