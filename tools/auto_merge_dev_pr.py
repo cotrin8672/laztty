@@ -25,6 +25,7 @@ MANUAL_REVIEW_FILES = {
 }
 POST_MERGE_DISPATCHES = (
     ("windows-cargo-sources.yml", {"ref": TARGET_BASE}),
+    ("windows-build-cache.yml", {"ref": TARGET_BASE}),
     ("quality.yml", {"ref": TARGET_BASE, "inputs": {"reuse_verified_merge": True}}),
 )
 

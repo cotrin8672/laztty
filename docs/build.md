@@ -14,7 +14,7 @@ Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++
 
 開発時の検査と配布 ZIP の Scoop インストール試験は並行で実行する。リリースタグでは `check` の成功後に `release` が実行され、そのタグの CI が検証した ZIP とマニフェストを GitHub Release に公開する。配布用 bucket の更新に進む前に、公開ジョブと両方の添付ファイルを確認する。[Windows ワークフロー](../.github/workflows/windows.yml)
 
-Windows の Cargo 取得物は `Cargo.lock` 単位で共有する。`dev` と `main` への push でキャッシュを用意し、開発・配布・Windows カバレッジなどのジョブが復元する。ビルド成果物はジョブの設定、Rust の版、固定したネイティブ依存ごとにキャッシュし、ワークスペースの成果物を除いて保存する。固定版の Zig ZIP と Ghostty パッケージのアーカイブは展開前に毎回 SHA-256 を照合する。[共有キャッシュの準備](../.github/workflows/windows-cargo-sources.yml) · [共通のビルド準備](../.github/actions/windows-build/action.yml)
+Windows の Cargo 取得物は `Cargo.lock` 単位で共有する。`dev` と `main` への push でキャッシュを用意し、開発・配布・Windows カバレッジなどのジョブが復元する。ビルド成果物はジョブの設定、Rust の版、固定したネイティブ依存ごとにキャッシュし、ワークスペースの成果物を除いて保存する。ビルド成果物は `dev` への push と自動マージの後に [Windows ビルドキャッシュ](../.github/workflows/windows-build-cache.yml) が、`main` への push では Windows CI が保存し、PR は保存せずに復元だけ行う。ネイティブ依存の指紋は固定版のソース、パッチ、Zig のビルドオプションから作るため、アクション定義のコメントやピンの更新ではキャッシュが無効にならない。固定版の Zig ZIP と Ghostty パッケージのアーカイブは展開前に毎回 SHA-256 を照合する。[共有キャッシュの準備](../.github/workflows/windows-cargo-sources.yml) · [共通のビルド準備](../.github/actions/windows-build/action.yml)
 
 ### Scoop bucket の更新
 

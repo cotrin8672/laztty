@@ -92,6 +92,7 @@ class AutoMergeDevPrTests(unittest.TestCase):
             [(c[1].split("/")[-2], c[2]) for c in calls if c[0] == "POST"],
             [
                 ("windows-cargo-sources.yml", {"ref": "dev"}),
+                ("windows-build-cache.yml", {"ref": "dev"}),
                 ("quality.yml", {"ref": "dev", "inputs": {"reuse_verified_merge": True}}),
             ],
         )
@@ -160,7 +161,7 @@ class AutoMergeDevPrTests(unittest.TestCase):
             am.auto_merge_dev_pr(make_event(), gh=gh)
         self.assertIn("windows-cargo-sources.yml", str(ctx.exception))
         self.assertIn("quality.yml", str(ctx.exception))
-        self.assertEqual(sum(1 for c in calls if c[0] == "POST"), 2)
+        self.assertEqual(sum(1 for c in calls if c[0] == "POST"), 3)
 
 
 if __name__ == "__main__":

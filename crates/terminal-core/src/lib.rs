@@ -1,4 +1,5 @@
 //! A shell attached to a native pseudoterminal and a Ghostty VT grid.
+#![deny(unsafe_code)]
 mod clipboard;
 mod control_strings;
 mod copy_mode;
@@ -936,6 +937,7 @@ impl TerminalSession {
 /// Call after opening the PTY.
 #[cfg(windows)]
 #[doc(hidden)]
+#[allow(unsafe_code)]
 pub fn bundled_conpty_loaded() -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
