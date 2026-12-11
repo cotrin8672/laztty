@@ -14,27 +14,28 @@ import time
 
 import psutil
 
-from bench_windows import ROOT, activate, capture, executable, find_window, wait_until
-from check_config_windows import close, style, WS_CAPTION, WS_THICKFRAME
-from check_ime import Input, Keyboard, Payload
-from check_windows import child_named, command, key, type_text, wait_file
-
-user = ctypes.windll.user32
-
-
-def chord(hwnd, *keys, settle=.12):
-    if user.GetForegroundWindow() != hwnd:
-        raise RuntimeError("Test window lost foreground")
-    transitions = [(vk, 0) for vk in keys] + [(vk, 2) for vk in reversed(keys)]
-    events = (Input * len(transitions))()
-    for idx, (vk, flags) in enumerate(transitions):
-        scan = user.MapVirtualKeyW(vk, 4)  # MAPVK_VK_TO_VSC_EX
-        if scan >> 8 == 0xE0:
-            flags |= 1  # KEYEVENTF_EXTENDEDKEY, e.g. the dedicated arrows
-        events[idx] = Input(1, Payload(key=Keyboard(vk, scan & 255, flags, 0, 0)))
-    if user.SendInput(len(events), events, ctypes.sizeof(Input)) != len(events):
-        raise ctypes.WinError()
-    time.sleep(settle)
+from win32_harness import (
+    ROOT,
+    WS_CAPTION,
+    WS_THICKFRAME,
+    Input,
+    Keyboard,
+    Payload,
+    activate,
+    capture,
+    child_named,
+    chord,
+    close,
+    command,
+    executable,
+    find_window,
+    key,
+    style,
+    type_text,
+    user,
+    wait_file,
+    wait_until,
+)
 
 
 def backdrop(hwnd):

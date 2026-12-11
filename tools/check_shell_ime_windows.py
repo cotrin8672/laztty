@@ -11,12 +11,22 @@ import tempfile
 import time
 
 from PIL import ImageFilter, ImageGrab
-from bench_windows import ROOT, executable, wait_until
-from check_daily_windows import chord
-from check_edit_keys_windows import type_words, window
-from check_ime import color_bounds, imm, monitor_pair, move_to, physical_key, user
-from check_windows import wait_file
-from compare_windows import window_rect
+from win32_harness import (
+    ROOT,
+    chord,
+    color_bounds,
+    executable,
+    imm,
+    monitor_pair,
+    move_to,
+    physical_key,
+    type_words,
+    user,
+    wait_file,
+    wait_until,
+    window,
+    window_rect,
+)
 
 
 def lower_corner(hwnd, display):

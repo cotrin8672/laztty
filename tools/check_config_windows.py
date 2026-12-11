@@ -11,16 +11,23 @@ import sys
 import tempfile
 import time
 
-from bench_windows import ROOT, find_window, place_on_screen, wait_until
-from check_windows import command, key, wait_file
-
-user = ctypes.windll.user32
-WS_CAPTION = 0x00C00000
-WS_THICKFRAME = 0x00040000
-
-
-def style(hwnd):
-    return user.GetWindowLongW(hwnd, -16)
+from win32_harness import (
+    ROOT,
+    WS_CAPTION,
+    WS_THICKFRAME,
+    activate,
+    child_named,
+    chord,
+    close,
+    command,
+    find_window,
+    key,
+    place_on_screen,
+    style,
+    user,
+    wait_file,
+    wait_until,
+)
 
 
 def smoke_window(binary, directory):
@@ -62,20 +69,8 @@ def smoke_window(binary, directory):
         close(proc, hwnd)
 
 
-def close(proc, hwnd):
-    if proc.poll() is None and hwnd:
-        user.PostMessageW(hwnd, 0x10, 0, 0)
-    try:
-        proc.wait(4)
-    except subprocess.TimeoutExpired:
-        proc.terminate()
-        proc.wait(5)
-
-
 def configured_window(binary, directory):
     import os
-    from check_daily_windows import chord
-    from bench_windows import activate
 
     config = directory / "laztty/laztty.lua"
     config.parent.mkdir(exist_ok=True)
@@ -98,7 +93,6 @@ def configured_window(binary, directory):
             import json
             return json.loads(wait_file(directory / name))
         import psutil
-        from check_windows import child_named
         wait_until(lambda: child_named(psutil.Process(proc.pid), "nu.exe"), 10, "configured shell")
         time.sleep(.6)
         original = state("initial.json")
