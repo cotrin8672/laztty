@@ -7,7 +7,7 @@ import re
 import sys
 
 
-CHECKS = {"mutation", "geometry", "coverage", "host-coverage", "dependencies", "miri", "actions", "timings"}
+CHECKS = {"mutation", "geometry", "coverage", "host-coverage", "dependencies", "shear", "miri", "actions", "timings"}
 
 # Builds the libghostty-vt archive that Linux and Windows jobs link.
 NATIVE_GHOSTTY = r"^\.github/actions/ghostty-vt/"
@@ -32,6 +32,7 @@ MIRI_INPUTS = (
 )
 GUIDE_INPUTS = r"^guide/|^\.github/workflows/pages\.yml$|^\.github/actions/build-guide/"
 ACTIONS_INPUTS = r"^\.github/(workflows/|actions/|zizmor\.yml$)"
+SHEAR_INPUTS = rf"{CARGO_INPUTS}|^crates/[^/]+/.*\.rs$|^\.github/workflows/quality\.yml$"
 DESKTOP_INPUTS = (
     rf"{CARGO_INPUTS}|{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}|{WINDOWS_ACTIONS}|"
     r"^crates/(laztty|session|surface-ipc|terminal-core|terminal-render|window-geometry)/|^vendor/|"
@@ -78,6 +79,8 @@ def required_jobs(check, event, paths):
         jobs.append("host-coverage")
     if matches(rf"{CARGO_INPUTS}|^(\.github/workflows/quality\.yml|deny\.toml)$", paths):
         jobs.append("dependencies")
+    if matches(SHEAR_INPUTS, paths):
+        jobs.append("shear")
     if matches(MIRI_INPUTS, paths):
         jobs.append("miri")
     if matches(ACTIONS_INPUTS, paths):
