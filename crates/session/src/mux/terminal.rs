@@ -81,6 +81,12 @@ impl Multiplexer {
         }
     }
 
+    pub fn for_each_pane(&self, mut visit: impl FnMut(PaneId, &TerminalSession)) {
+        for (&id, pane) in &self.panes {
+            visit(id, &pane.session);
+        }
+    }
+
     pub fn tab_info(&self) -> impl Iterator<Item = TabInfo> + '_ {
         self.tab_info_for(self.active_tab, |index, _| self.tabs[index].active)
     }

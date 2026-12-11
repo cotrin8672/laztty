@@ -143,7 +143,10 @@ impl SpawnContext {
             TerminalHooks {
                 notify: move |event| match event {
                     TerminalEvent::Output => wake.ready(),
-                    TerminalEvent::ClipboardWrite(text) => clipboard.write(text),
+                    TerminalEvent::ClipboardWrite(text) => {
+                        clipboard.write(text);
+                        wake.ready();
+                    }
                     TerminalEvent::ClipboardRead(request) => {
                         clipboard.read(request);
                         wake.ready();
@@ -161,7 +164,10 @@ impl SpawnContext {
                         }
                     }
                     // The owning window collects these with its next poll.
-                    TerminalEvent::KittyDnd { owner, event } => dnd.push(owner, pane, event),
+                    TerminalEvent::KittyDnd { owner, event } => {
+                        dnd.push(owner, pane, event);
+                        wake.ready();
+                    }
                 },
                 clipboard: None,
                 kitty_graphics: self.kitty_graphics.for_local_pty(ssh_host.is_none()),

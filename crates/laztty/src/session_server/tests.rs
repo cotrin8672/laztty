@@ -390,6 +390,9 @@ fn pty_probe_child() {
             if line == b"STYLE" {
                 write!(output, "\x1b[31m§\x1b[0m\r\n").unwrap();
             }
+            if line == b"PROGRESS" {
+                write!(output, "\x1b]9;4;1;75\x07").unwrap();
+            }
             let text = std::str::from_utf8(&line).unwrap();
             write!(output, "ACK[{text}]\r\n").unwrap();
             output.flush().unwrap();
@@ -576,6 +579,172 @@ fn followed_input_reaches_the_tab_selected_just_before_it() {
     harness.ok(&mut view, Request::Close { name: NAME.into() });
 }
 
+#[test]
+fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
+    let harness = Harness::new();
+    let mut view = None;
+    harness.ok(
+        &mut view,
+        Request::Create {
+            name: NAME.into(),
+            launch: fixture(),
+        },
+    );
+    harness.wait(&mut view, ready_pid);
+    let initial = harness.snapshot(&mut view);
+    let bg_pane = initial.active;
+
+    harness.command(&mut view, Some(initial.layout_revision), Command::NewTab);
+    harness.wait(&mut view, ready_pid);
+    let fg_snap = harness.snapshot(&mut view);
+    assert_ne!(fg_snap.active, bg_pane);
+    let fg_rev = fg_snap.revision;
+    let attachment = view.as_ref().unwrap();
+    let wake = attachment.session.view_wake(attachment.id).unwrap();
+    let wake_seq = wake.seq();
+
+    // Write only to the background tab; output wakes server but foreground tab is unaffected.
+    harness.enter_line(&mut view, bg_pane, "BG_ONLY");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert!(harness.receive(deadline), "expected background PTY wake");
+    // Drain any split write/echo coalescing wakes without changing foreground state.
+    while harness.receive(Instant::now() + Duration::from_millis(50)) {}
+
+    assert_eq!(wake.seq(), wake_seq);
+    assert!(matches!(
+        harness
+            .server
+            .request(
+                &mut view,
+                Request::Poll {
+                    after: Some(fg_rev)
+                },
+                std::process::id(),
+            )
+            .unwrap(),
+        Reply::Unchanged
+    ));
+
+    // Switching to Tab 0 shows that the background pane processed its PTY output.
+    harness.command(
+        &mut view,
+        Some(fg_snap.layout_revision),
+        Command::FocusTab(0),
+    );
+    assert!(wake.seq() > wake_seq);
+    harness.wait(&mut view, |snapshot| {
+        screen(snapshot)
+            .iter()
+            .any(|line| line == "ACK[BG_ONLY]")
+            .then_some(())
+    });
+
+    // Edge FocusDirection (1 pane in Tab 0) must still wake long-poll to clear selection_pending.
+    let seq_before_edge = wake.seq();
+    harness.command(
+        &mut view,
+        Some(fg_snap.layout_revision),
+        Command::FocusDirection(crate::config::Direction::Left),
+    );
+    assert!(wake.seq() > seq_before_edge);
+
+    // Switch back to Tab 1 and trigger OSC 9;4 progress in background Tab 0: labels must update & wake.
+    let tab0_snap = harness.snapshot(&mut view);
+    harness.command(
+        &mut view,
+        Some(tab0_snap.layout_revision),
+        Command::FocusTab(1),
+    );
+    let fg_after_switch = harness.snapshot(&mut view);
+    let seq_before_progress = wake.seq();
+    harness.enter_line(&mut view, bg_pane, "PROGRESS");
+    let fg_updated = harness.wait(&mut view, |snapshot| {
+        snapshot
+            .labels
+            .first()
+            .and_then(|label| label.progress)
+            .filter(|p| p.percent == Some(75))
+            .map(|_| snapshot)
+    });
+    assert!(fg_updated.revision > fg_after_switch.revision);
+    assert!(wake.seq() > seq_before_progress);
+
+    harness.ok(&mut view, Request::Close { name: NAME.into() });
+}
+
+#[test]
+fn view_wake_long_poll_wakes_on_notify_close_and_sideband() {
+    use super::view::ViewWake;
+    use std::sync::Arc;
+
+    // 1. ViewWake notifies immediately across threads and times out cleanly when idle.
+    let wake = Arc::new(ViewWake::default());
+    let seen = wake.seq();
+    let idle_start = Instant::now();
+    wake.wait_timeout(seen, Duration::from_millis(25));
+    assert!(idle_start.elapsed() >= Duration::from_millis(15));
+
+    let waker = Arc::clone(&wake);
+    let seen2 = wake.seq();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(10));
+        waker.notify();
+    });
+    let wake_start = Instant::now();
+    wake.wait_timeout(seen2, Duration::from_secs(2));
+    assert!(wake_start.elapsed() < Duration::from_millis(500));
+    assert!(wake.seq() > seen2);
+    t.join().unwrap();
+
+    wake.close();
+    assert!(wake.is_closed());
+
+    // 2. Session sideband (focus_window / dnd / close) wakes an attached view cleanly.
+    let harness = Harness::new();
+    let mut view = None;
+    harness.ok(
+        &mut view,
+        Request::Create {
+            name: NAME.into(),
+            launch: fixture(),
+        },
+    );
+    harness.wait(&mut view, ready_pid);
+    let (session, attach_id) = {
+        let attachment = view.as_ref().unwrap();
+        (Arc::clone(&attachment.session), attachment.id)
+    };
+    let session_wake = session.view_wake(attach_id).unwrap();
+    let seq0 = session_wake.seq();
+    session.focus_window(attach_id, true, 1, true).unwrap();
+    assert!(session_wake.seq() > seq0);
+
+    // Simulated output_ready wakes for pending DnD without bumping view revision.
+    let rev_before = harness.snapshot(&mut view).revision;
+    let seq1 = session_wake.seq();
+    session.push_dnd_for_test(attach_id, 999, laztty_core::DndEvent::PaneEnded);
+    session.output_ready();
+    assert!(session_wake.seq() > seq1);
+    assert!(matches!(
+        harness
+            .server
+            .request(
+                &mut view,
+                Request::Poll {
+                    after: Some(rev_before),
+                },
+                std::process::id(),
+            )
+            .unwrap(),
+        Reply::Unchanged
+    ));
+    assert!(!session.take_dnd(attach_id).is_empty());
+
+    // Session::close wakes waiters immediately with closed=true.
+    session.close();
+    assert!(session_wake.is_closed());
+}
+
 fn fixture() -> Launch {
     let executable = std::env::current_exe().unwrap().into_os_string();
     let mut launch = launch_fixture(vec![
@@ -714,9 +883,8 @@ fn screen(snapshot: Snapshot) -> Vec<String> {
     frame
         .cells
         .chunks(usize::from(frame.cols))
-        .map(|line| {
-            let line: String = line
-                .iter()
+        .map(|row| {
+            row.iter()
                 .filter(|cell| !cell.wide_spacer)
                 .map(|cell| {
                     if cell.text.is_empty() {
@@ -725,8 +893,9 @@ fn screen(snapshot: Snapshot) -> Vec<String> {
                         cell.text.as_str()
                     }
                 })
-                .collect();
-            line.trim_end().to_string()
+                .collect::<String>()
+                .trim_end()
+                .to_string()
         })
         .collect()
 }

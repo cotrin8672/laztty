@@ -1,9 +1,10 @@
 use crate::{
     dnd::DndHub,
+    session_frame::WireImagePixelCache,
     session_pipe::{self, Scope},
     session_wire::{
         self as wire, ClipboardParts, ClipboardReadPrompt, ClipboardWrite, Command, Reply, Request,
-        SHELL_EVENT_QUEUE_CAPACITY, Snapshot, WheelScroll, WindowReply, clipboard_part,
+        SHELL_EVENT_QUEUE_CAPACITY, Snapshot, WheelScroll, WindowReply, WireCodec, clipboard_part,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -34,6 +35,7 @@ pub struct SessionClient {
     window_started: bool,
     local_pipe: bool,
     features: Vec<String>,
+    codec: WireCodec,
 }
 
 struct ConnectionLifetime(Arc<Disconnect>);
@@ -94,11 +96,13 @@ impl SessionClient {
             window_started: false,
             local_pipe: false,
             features: Vec::new(),
+            codec: WireCodec::Json,
         };
         match client.request(Request::Hello {
             version: wire::VERSION,
             build: expected_build.unwrap_or_default().into(),
             large_views: true,
+            binary_wire: true,
         })? {
             Reply::Hello {
                 version,
@@ -112,6 +116,12 @@ impl SessionClient {
                 && !instance.is_empty()
                 && server_pid != 0 =>
             {
+                if features
+                    .iter()
+                    .any(|feature| feature == wire::FEATURE_BINARY_WIRE)
+                {
+                    client.codec = WireCodec::Binary;
+                }
                 client.features = features;
                 Ok(client)
             }
@@ -127,10 +137,12 @@ impl SessionClient {
     }
 
     pub(crate) fn exchange(&mut self, request: Request) -> Result<Reply> {
-        wire::write(&mut self.writer, &request)?;
+        wire::write_with(&mut self.writer, &request, self.codec)?;
         match request {
-            Request::Poll { .. } | Request::Scroll { .. } => wire::read_view(&mut self.reader),
-            _ => wire::read(&mut self.reader),
+            Request::Poll { .. } | Request::Scroll { .. } => {
+                wire::read_view_with(&mut self.reader, self.codec)
+            }
+            _ => wire::read_with(&mut self.reader, self.codec),
         }
     }
 
@@ -190,6 +202,7 @@ impl SessionClient {
             writer,
             lifetime,
             window_started,
+            codec,
             ..
         } = self;
         let (commands, pending) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
@@ -204,12 +217,14 @@ impl SessionClient {
         let refresh = commands.clone();
         thread::Builder::new()
             .name("session window receive".into())
-            .spawn(move || receiving.finish(receiving.read(reader, window_started, refresh)))?;
+            .spawn(move || {
+                receiving.finish(receiving.read(reader, codec, window_started, refresh))
+            })?;
         let sending = window.clone();
         thread::Builder::new()
             .name("session window send".into())
             .spawn(move || {
-                sending.finish(sending.write(writer, pending, pending_dnd, window_started))
+                sending.finish(sending.write(writer, codec, pending, pending_dnd, window_started))
             })?;
         Ok(WindowConnection {
             commands,
@@ -262,16 +277,18 @@ impl WindowWorker {
     fn read(
         &self,
         mut reader: impl Read,
+        codec: WireCodec,
         window_started: bool,
         commands: mpsc::SyncSender<Request>,
     ) -> Result<()> {
         if !window_started {
-            match wire::read(&mut reader)? {
+            match wire::read_with(&mut reader, codec)? {
                 Reply::Ok => (),
                 Reply::Error(message) => bail!("{message}"),
                 _ => bail!("unexpected session window handshake response"),
             }
         }
+        let mut image_cache = (codec == WireCodec::Binary).then(WireImagePixelCache::default);
         loop {
             let WindowReply {
                 dnd,
@@ -280,9 +297,19 @@ impl WindowWorker {
                 clipboard_read,
                 copied,
                 notice,
-            } = wire::read_view(&mut reader)?;
+            } = wire::read_view_with(&mut reader, codec)?;
             let update = match view {
-                Reply::Snapshot(snapshot) => Some(WindowUpdate::Snapshot(snapshot)),
+                Reply::Snapshot(mut snapshot) => {
+                    if let Some(cache) = &mut image_cache {
+                        for pane in &mut snapshot.panes {
+                            pane.frame.touch_cached_images(cache)?;
+                        }
+                        for pane in &mut snapshot.panes {
+                            pane.frame.commit_uncached_images(cache)?;
+                        }
+                    }
+                    Some(WindowUpdate::Snapshot(snapshot))
+                }
                 Reply::Unchanged => None,
                 Reply::Ended => Some(WindowUpdate::Ended),
                 Reply::Error(message) => bail!("{message}"),
@@ -367,21 +394,22 @@ impl WindowWorker {
     fn write(
         &self,
         mut writer: impl Write,
+        codec: WireCodec,
         commands: mpsc::Receiver<Request>,
         dnd_data: mpsc::Receiver<Request>,
         window_started: bool,
     ) -> Result<()> {
         if !window_started {
-            wire::write(&mut writer, &Request::StartWindow)?;
+            wire::write_with(&mut writer, &Request::StartWindow, codec)?;
         }
         let mut deadline = Instant::now();
         let mut sent_focus_epoch = 0;
         let mut written_selections = 0u64;
         while !self.disconnect.closed() {
-            self.write_clipboard_reply(&mut writer)?;
+            self.write_clipboard_reply(&mut writer, codec)?;
             let now = Instant::now();
             if now >= deadline {
-                self.write_focus(&mut writer, &mut sent_focus_epoch)?;
+                self.write_focus(&mut writer, codec, &mut sent_focus_epoch)?;
                 let poll = {
                     let mut state = self.state.lock().unwrap();
                     if state.polling {
@@ -393,7 +421,7 @@ impl WindowWorker {
                     }
                 };
                 if let Some(poll) = poll {
-                    wire::write(&mut writer, &poll)?;
+                    wire::write_with(&mut writer, &poll, codec)?;
                 }
                 deadline = now + POLL_INTERVAL;
             }
@@ -416,7 +444,7 @@ impl WindowWorker {
                     }
                 }
                 Ok(request) => {
-                    self.write_focus(&mut writer, &mut sent_focus_epoch)?;
+                    self.write_focus(&mut writer, codec, &mut sent_focus_epoch)?;
                     if matches!(
                         request,
                         Request::Scroll { .. } | Request::PaneCommand { .. }
@@ -426,7 +454,7 @@ impl WindowWorker {
                     if changes_selection(&request) {
                         written_selections = written_selections.wrapping_add(1);
                     }
-                    wire::write(&mut writer, &request)?;
+                    wire::write_with(&mut writer, &request, codec)?;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
@@ -435,16 +463,22 @@ impl WindowWorker {
         Ok(())
     }
 
-    fn write_focus(&self, writer: &mut impl Write, sent_epoch: &mut u64) -> Result<()> {
+    fn write_focus(
+        &self,
+        writer: &mut impl Write,
+        codec: WireCodec,
+        sent_epoch: &mut u64,
+    ) -> Result<()> {
         let (focused, epoch) = self.state.lock().unwrap().focus;
         if epoch != *sent_epoch {
-            wire::write(
+            wire::write_with(
                 writer,
                 &Request::WindowFocus {
                     focused,
                     epoch,
                     clipboard_transfer: true,
                 },
+                codec,
             )?;
             *sent_epoch = epoch;
         }
@@ -453,30 +487,32 @@ impl WindowWorker {
 
     /// Send the decision about an offered read. Text larger than one message
     /// goes in consecutive parts on this writer, ahead of later requests.
-    fn write_clipboard_reply(&self, writer: &mut impl Write) -> Result<()> {
+    fn write_clipboard_reply(&self, writer: &mut impl Write, codec: WireCodec) -> Result<()> {
         let Some((id, text)) = self.state.lock().unwrap().clipboard_reply.take() else {
             return Ok(());
         };
         let Some(text) = text else {
-            return wire::write(
+            return wire::write_with(
                 writer,
                 &Request::ClipboardReply {
                     id,
                     text: None,
                     part: None,
                 },
+                codec,
             );
         };
         let mut offset = 0;
         loop {
             let (part, slice) = clipboard_part(id, &text, offset);
-            wire::write(
+            wire::write_with(
                 writer,
                 &Request::ClipboardReply {
                     id,
                     text: Some(slice.to_owned()),
                     part,
                 },
+                codec,
             )?;
             offset += slice.len();
             if offset >= text.len() {

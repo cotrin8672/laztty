@@ -191,6 +191,7 @@ pub(crate) fn run() -> Result<()> {
     let Request::Hello {
         version,
         large_views,
+        binary_wire,
         ..
     } = request
     else {
@@ -219,6 +220,7 @@ pub(crate) fn run() -> Result<()> {
             version,
             build: build.clone(),
             large_views,
+            binary_wire,
         },
     )?;
     let reply = wire::read::<Reply>(&mut pipe)?;

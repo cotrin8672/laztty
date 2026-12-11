@@ -1,10 +1,14 @@
 use super::bounds::{BoundedText, BoundedVec};
 use super::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES};
 use anyhow::{Context, Result, ensure};
-use laztty_core::{Cell, Rgb, Underline};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use laztty_core::{Cell, Rgb, Underline, UnderlineStyle};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{Error as DeError, Visitor},
+};
 use std::{
     collections::HashMap,
+    fmt,
     hash::{Hash, Hasher},
     mem::size_of,
     sync::Arc,
@@ -29,13 +33,38 @@ pub(crate) struct CellTable(Arc<CellRuns>);
 
 impl Serialize for CellTable {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
+        if serializer.is_human_readable() {
+            return self.0.serialize(serializer);
+        }
+        let packed = self.0.pack_binary();
+        serializer.serialize_bytes(&packed)
     }
 }
 
 impl<'de> Deserialize<'de> for CellTable {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        CellRuns::deserialize(deserializer).map(|runs| Self(Arc::new(runs)))
+        if deserializer.is_human_readable() {
+            return CellRuns::deserialize(deserializer).map(|runs| Self(Arc::new(runs)));
+        }
+        struct PackedVisitor;
+        impl<'de> Visitor<'de> for PackedVisitor {
+            type Value = CellTable;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("packed binary terminal cell table")
+            }
+
+            fn visit_bytes<E: DeError>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                CellRuns::unpack_binary(bytes)
+                    .map(|runs| CellTable(Arc::new(runs)))
+                    .map_err(DeError::custom)
+            }
+
+            fn visit_byte_buf<E: DeError>(self, bytes: Vec<u8>) -> Result<Self::Value, E> {
+                self.visit_bytes(&bytes)
+            }
+        }
+        deserializer.deserialize_byte_buf(PackedVisitor)
     }
 }
 
@@ -269,4 +298,165 @@ fn encode_flags(cell: &Cell) -> u8 {
         | (u8::from(cell.strikeout) * STRIKEOUT)
         | (u8::from(cell.wide) * WIDE)
         | (u8::from(cell.wide_spacer) * WIDE_SPACER)
+}
+
+impl CellRuns {
+    fn pack_binary(&self) -> Vec<u8> {
+        // Reserve typical compact size: dict entries ~16B + ~2B per run.
+        let mut out = Vec::with_capacity(16 + self.dictionary.0.len() * 16 + self.runs.0.len() * 2);
+        push_varint(&mut out, u64::from(self.text_bytes));
+        push_varint(&mut out, self.dictionary.0.len() as u64);
+        for CellValue(BoundedText(text), fg, bg, flags, underline) in &self.dictionary.0 {
+            push_varint(&mut out, text.len() as u64);
+            out.extend_from_slice(text.as_bytes());
+            out.extend_from_slice(fg);
+            out.extend_from_slice(bg);
+            out.push(*flags);
+            match underline {
+                None => out.push(0),
+                Some(u) => {
+                    let style_code = match u.style {
+                        UnderlineStyle::Single => 1u8,
+                        UnderlineStyle::Double => 2,
+                        UnderlineStyle::Curly => 3,
+                        UnderlineStyle::Dotted => 4,
+                        UnderlineStyle::Dashed => 5,
+                    };
+                    match u.color {
+                        None => out.push(style_code),
+                        Some(Rgb { r, g, b }) => {
+                            out.push(style_code + 5);
+                            out.extend_from_slice(&[r, g, b]);
+                        }
+                    }
+                }
+            }
+        }
+        push_varint(&mut out, self.runs.0.len() as u64);
+        for &run in &self.runs.0 {
+            push_varint(&mut out, run);
+        }
+        out
+    }
+
+    fn unpack_binary(mut bytes: &[u8]) -> Result<Self> {
+        let text_bytes: u32 = take_varint(&mut bytes)?
+            .try_into()
+            .context("invalid terminal text byte count")?;
+        ensure!(
+            text_bytes as usize <= MAX_FRAME_TEXT_BYTES,
+            "terminal grid text exceeds wire limit"
+        );
+        let dict_len: usize = take_varint(&mut bytes)?
+            .try_into()
+            .context("invalid terminal cell dictionary length")?;
+        // Each entry takes >= 9 bytes (varint len + 3 fg + 3 bg + flags + underline tag).
+        ensure!(
+            dict_len <= MAX_FRAME_CELLS && dict_len.saturating_mul(9) <= bytes.len(),
+            "terminal cell table exceeds wire limit"
+        );
+        let mut dictionary = Vec::with_capacity(dict_len);
+        for _ in 0..dict_len {
+            let text_len: usize = take_varint(&mut bytes)?
+                .try_into()
+                .context("invalid terminal glyph length")?;
+            ensure!(
+                text_len <= MAX_GLYPH_BYTES && text_len <= bytes.len(),
+                "terminal glyph exceeds wire limit"
+            );
+            let (raw_text, rest) = bytes.split_at(text_len);
+            bytes = rest;
+            let text = std::str::from_utf8(raw_text)
+                .context("terminal glyph is not valid UTF-8")?
+                .to_owned();
+            ensure!(bytes.len() >= 8, "truncated terminal cell dictionary entry");
+            let fg = [bytes[0], bytes[1], bytes[2]];
+            let bg = [bytes[3], bytes[4], bytes[5]];
+            let flags = bytes[6];
+            let underline_tag = bytes[7];
+            bytes = &bytes[8..];
+            ensure!(flags & !CELL_FLAGS == 0, "invalid terminal cell flags");
+            let underline = match underline_tag {
+                0 => None,
+                1..=5 => Some(Underline {
+                    style: decode_underline_style(underline_tag)?,
+                    color: None,
+                }),
+                6..=10 => {
+                    ensure!(bytes.len() >= 3, "truncated terminal underline color");
+                    let color = Rgb {
+                        r: bytes[0],
+                        g: bytes[1],
+                        b: bytes[2],
+                    };
+                    bytes = &bytes[3..];
+                    Some(Underline {
+                        style: decode_underline_style(underline_tag - 5)?,
+                        color: Some(color),
+                    })
+                }
+                _ => anyhow::bail!("invalid terminal underline tag"),
+            };
+            dictionary.push(CellValue(BoundedText(text), fg, bg, flags, underline));
+        }
+        let runs_len: usize = take_varint(&mut bytes)?
+            .try_into()
+            .context("invalid terminal cell run count")?;
+        ensure!(
+            runs_len <= MAX_FRAME_CELLS && runs_len <= bytes.len(),
+            "terminal cell runs exceed wire limit"
+        );
+        let mut runs = Vec::with_capacity(runs_len);
+        for _ in 0..runs_len {
+            runs.push(take_varint(&mut bytes)?);
+        }
+        ensure!(
+            bytes.is_empty(),
+            "trailing bytes in binary terminal cell table"
+        );
+        Ok(Self {
+            text_bytes,
+            dictionary: BoundedVec(dictionary),
+            runs: BoundedVec(runs),
+        })
+    }
+}
+
+fn decode_underline_style(tag: u8) -> Result<UnderlineStyle> {
+    match tag {
+        1 => Ok(UnderlineStyle::Single),
+        2 => Ok(UnderlineStyle::Double),
+        3 => Ok(UnderlineStyle::Curly),
+        4 => Ok(UnderlineStyle::Dotted),
+        5 => Ok(UnderlineStyle::Dashed),
+        _ => anyhow::bail!("invalid terminal underline style"),
+    }
+}
+
+#[inline]
+fn push_varint(out: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        out.push((value as u8) | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+#[inline]
+fn take_varint(bytes: &mut &[u8]) -> Result<u64> {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    for (index, &byte) in bytes.iter().enumerate() {
+        let low = u64::from(byte & 0x7F);
+        if shift >= 64 || (shift == 63 && low > 1) {
+            anyhow::bail!("varint overflow in binary terminal cell table");
+        }
+        value |= low << shift;
+        if byte & 0x80 == 0 {
+            *bytes = &bytes[index + 1..];
+            return Ok(value);
+        }
+        shift += 7;
+    }
+    anyhow::bail!("truncated varint in binary terminal cell table")
 }

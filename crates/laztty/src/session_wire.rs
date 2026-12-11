@@ -16,16 +16,27 @@ use std::{
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
 mod view;
-pub use view::{read_view, write_legacy_view, write_view};
+#[cfg(test)]
+pub use view::{read_view, write_view};
+pub use view::{read_view_with, write_legacy_view, write_view_with};
 
 pub const VERSION: u32 = 1;
 /// The server accepts `Command::KittyDnd` and sends `WindowReply::dnd`.
 pub const FEATURE_KITTY_DND: &str = "kitty-dnd";
 /// The server accepts `Command::AdjustPane`.
 pub const FEATURE_ADJUST_PANE: &str = "adjust-pane";
+/// The peer negotiates binary CBOR framing after the JSON hello handshake.
+pub const FEATURE_BINARY_WIRE: &str = "binary-wire";
 pub const SHELL_EVENT_QUEUE_CAPACITY: usize = 256;
 pub const SESSION_CHANGED_MESSAGE: u32 = WM_APP + 8;
 const LIMIT: usize = 64 << 20;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WireCodec {
+    #[default]
+    Json,
+    Binary,
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct Launch {
@@ -84,6 +95,8 @@ pub enum Request {
         build: String,
         #[serde(default)]
         large_views: bool,
+        #[serde(default)]
+        binary_wire: bool,
     },
     // Force attach-only access for a stdio bridge running in the owner's logon.
     BridgeHello {
@@ -91,6 +104,8 @@ pub enum Request {
         build: String,
         #[serde(default)]
         large_views: bool,
+        #[serde(default)]
+        binary_wire: bool,
     },
     List,
     Create {
@@ -570,8 +585,12 @@ impl From<PhysicalKeyEvent<'_>> for Physical {
 }
 
 pub fn read<T: DeserializeOwned>(reader: &mut impl Read) -> Result<T> {
+    read_with(reader, WireCodec::Json)
+}
+
+pub fn read_with<T: DeserializeOwned>(reader: &mut impl Read, codec: WireCodec) -> Result<T> {
     let size = read_length(reader)?;
-    read_body(reader, size)
+    read_body_with(reader, size, codec)
 }
 
 fn read_length(reader: &mut impl Read) -> io::Result<usize> {
@@ -580,19 +599,49 @@ fn read_length(reader: &mut impl Read) -> io::Result<usize> {
     Ok(u32::from_le_bytes(header) as usize)
 }
 
-fn read_body<T: DeserializeOwned>(reader: &mut impl Read, size: usize) -> Result<T> {
+fn read_body_with<T: DeserializeOwned>(
+    reader: &mut impl Read,
+    size: usize,
+    codec: WireCodec,
+) -> Result<T> {
     ensure!(
         (1..=LIMIT).contains(&size),
         "invalid session message length"
     );
     let mut body = vec![0; size];
     reader.read_exact(&mut body)?;
-    Ok(serde_json::from_slice(&body)?)
+    decode_slice(&body, codec)
+}
+
+fn decode_slice<T: DeserializeOwned>(body: &[u8], codec: WireCodec) -> Result<T> {
+    match codec {
+        WireCodec::Json => Ok(serde_json::from_slice(body)?),
+        WireCodec::Binary => {
+            let mut cursor = body;
+            let value = ciborium::from_reader(&mut cursor)?;
+            ensure!(
+                cursor.is_empty(),
+                "trailing bytes in binary session message"
+            );
+            Ok(value)
+        }
+    }
 }
 
 pub fn write<T: Serialize>(writer: &mut impl Write, message: &T) -> Result<()> {
+    write_with(writer, message, WireCodec::Json)
+}
+
+pub fn write_with<T: Serialize>(
+    writer: &mut impl Write,
+    message: &T,
+    codec: WireCodec,
+) -> Result<()> {
     let mut body = LimitedBody::default();
-    serde_json::to_writer(&mut body, message)?;
+    match codec {
+        WireCodec::Json => serde_json::to_writer(&mut body, message)?,
+        WireCodec::Binary => ciborium::into_writer(message, &mut body)?,
+    }
     write_body(writer, &body.bytes)
 }
 
@@ -641,6 +690,7 @@ mod tests {
             local,
             Request::Hello {
                 large_views: false,
+                binary_wire: false,
                 ..
             }
         ));
@@ -648,6 +698,7 @@ mod tests {
             bridge,
             Request::BridgeHello {
                 large_views: false,
+                binary_wire: false,
                 ..
             }
         ));
@@ -804,15 +855,14 @@ mod tests {
         };
         let explicit = serde_json::to_string(&input(false)).unwrap();
         assert!(!explicit.contains("follow_selection"));
-        let Command::Input {
-            follow_selection, ..
-        } = serde_json::from_str::<Command>(r#"{"Input":{"pane":7,"input":{"Text":"q"}}}"#)
-            .unwrap()
-        else {
-            panic!("expected input");
-        };
-        assert!(!follow_selection);
-
+        assert!(matches!(
+            serde_json::from_str::<Command>(r#"{"Input":{"pane":7,"input":{"Text":"q"}}}"#)
+                .unwrap(),
+            Command::Input {
+                follow_selection: false,
+                ..
+            }
+        ));
         // A peer without the field keeps the explicit pane.
         #[derive(Deserialize)]
         enum Previous {
@@ -821,5 +871,108 @@ mod tests {
         let followed = serde_json::to_string(&input(true)).unwrap();
         let Previous::Input { pane } = serde_json::from_str::<Previous>(&followed).unwrap();
         assert_eq!(pane, 7);
+    }
+
+    #[test]
+    fn binary_wire_roundtrip_avoids_base64_and_rejects_corrupt_cbor() {
+        use laztty_core::{DndBytes, DndKey, ShellEvent};
+
+        let raw_payload = vec![0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0xFF, 0x42, 0x13];
+        let request = Request::Command {
+            layout: Some(9),
+            command: Command::KittyDnd {
+                pane: 3,
+                input: DndInput::ReadData {
+                    generation: 11,
+                    key: DndKey {
+                        x: 1,
+                        y: 2,
+                        handle: 3,
+                    },
+                    kind: 0,
+                    link: None,
+                    data: DndBytes(raw_payload.clone()),
+                    end: true,
+                },
+                fallback_paths: vec![PathBuf::from("file.txt")],
+            },
+        };
+        let mut json_wire = Vec::new();
+        write_with(&mut json_wire, &request, WireCodec::Json).unwrap();
+        let mut bin_wire = Vec::new();
+        write_with(&mut bin_wire, &request, WireCodec::Binary).unwrap();
+        assert!(bin_wire.len() < json_wire.len());
+
+        let decoded: Request = read_with(&mut bin_wire.as_slice(), WireCodec::Binary).unwrap();
+        match decoded {
+            Request::Command {
+                layout: Some(9),
+                command:
+                    Command::KittyDnd {
+                        pane: 3,
+                        input:
+                            DndInput::ReadData {
+                                generation: 11,
+                                data,
+                                end: true,
+                                ..
+                            },
+                        ..
+                    },
+            } => assert_eq!(data.0, raw_payload),
+            _ => panic!("unexpected decoded binary request"),
+        }
+
+        // Flattened ShellEvent inside PaneEvent roundtrips cleanly over CBOR.
+        let reply = Reply::Snapshot(Snapshot {
+            revision: 4,
+            layout_revision: 2,
+            grid: (80, 24),
+            active: 1,
+            tab: 0,
+            tabs: 1,
+            labels: vec![TabSummary {
+                directory: "C:\\work".into(),
+                program: "pwsh".into(),
+                program_status: Some("ok".into()),
+                progress: Some(TerminalProgress {
+                    state: laztty_core::ProgressState::Normal,
+                    percent: Some(50),
+                }),
+                ssh_host: Some("dev".into()),
+            }],
+            panes: Vec::new(),
+            scroll_ack: Some(ScrollAck {
+                serial: 7,
+                moved: true,
+            }),
+            shell_events: vec![PaneEvent {
+                pane_id: 1,
+                event: ShellEvent::CommandFinished { exit_code: 0 },
+            }],
+        });
+        let mut reply_bin = Vec::new();
+        write_with(&mut reply_bin, &reply, WireCodec::Binary).unwrap();
+        let Reply::Snapshot(decoded_snapshot) =
+            read_with(&mut reply_bin.as_slice(), WireCodec::Binary).unwrap()
+        else {
+            panic!("expected decoded snapshot");
+        };
+        assert_eq!(decoded_snapshot.revision, 4);
+        assert_eq!(decoded_snapshot.shell_events.len(), 1);
+        assert!(matches!(
+            decoded_snapshot.shell_events[0].event,
+            ShellEvent::CommandFinished { exit_code: 0 }
+        ));
+
+        // Truncated CBOR or trailing garbage within the length frame must fail cleanly.
+        assert!(
+            read_with::<Request>(&mut &bin_wire[..bin_wire.len() - 1], WireCodec::Binary).is_err()
+        );
+        let body_len = u32::from_le_bytes(bin_wire[..4].try_into().unwrap()) + 1;
+        let mut trailing = body_len.to_le_bytes().to_vec();
+        trailing.extend_from_slice(&bin_wire[4..]);
+        trailing.push(0x00);
+        assert!(read_with::<Request>(&mut trailing.as_slice(), WireCodec::Binary).is_err());
     }
 }
