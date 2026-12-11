@@ -548,7 +548,7 @@ mod tests {
             (options.opacity, options.backdrop_toggle_opacity),
             (0.625, 0.75)
         );
-        assert!(options.synthetic_bold && options.start_maximized && options.show_status_line);
+        assert!(options.synthetic_bold && options.start_maximized);
         assert!(!options.resize_only && !options.report_unmodified_auxiliary_buttons);
         assert_eq!(options.initial_grid, (92, 34));
         assert_eq!(options.blink_rate, 420);

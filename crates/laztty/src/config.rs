@@ -38,6 +38,9 @@ pub struct Config {
     pub leader: Option<Leader>,
     pub report_unmodified_auxiliary_buttons: Option<bool>,
     pub start_maximized: bool,
+    /// Retained for Lua configuration compatibility under `deny_unknown_fields`;
+    /// ignored by the renderer after the bottom status bar was removed.
+    #[allow(dead_code)]
     pub show_status_line: bool,
     pub status_line: crate::status_line::StatusLineOptions,
     pub webview: Option<GridWebViewConfig>,
@@ -952,6 +955,22 @@ mod tests {
             policy("return {clipboard_read='deny'}"),
             ClipboardReadPolicy::Deny
         );
+    }
+
+    #[test]
+    fn show_status_line_remains_accepted_for_lua_compatibility() {
+        let path = Path::new("compat.lua");
+        assert!(
+            evaluate(path, "return { show_status_line = true }")
+                .unwrap()
+                .show_status_line
+        );
+        assert!(
+            !evaluate(path, "return { show_status_line = false }")
+                .unwrap()
+                .show_status_line
+        );
+        assert!(evaluate(path, "return { show_status_line = 'yes' }").is_err());
     }
 
     #[test]

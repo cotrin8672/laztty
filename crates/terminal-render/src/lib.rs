@@ -319,6 +319,7 @@ impl Renderer {
         self.pane_focus = focus;
     }
 
+    #[cfg(test)]
     pub fn show_status_line(&mut self, visible: bool) {
         if visible {
             self.status_line.get_or_insert_with(Vec::new);
@@ -327,6 +328,7 @@ impl Renderer {
         }
     }
 
+    #[cfg(test)]
     pub fn status_cells(&mut self) -> Option<&mut Vec<Cell>> {
         self.status_line.as_mut()
     }
