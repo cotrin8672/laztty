@@ -7,8 +7,9 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::{
     Win32::UI::WindowsAndMessaging::*,
-    core::{BOOL, IUnknown, Interface, Ref, implement, w},
+    core::{BOOL, IUnknown, Interface, Ref, w},
 };
+use windows_core::implement;
 
 // Observe the exact glyph IDs used by the cell's DirectWrite layout after
 // shaping and fallback. A cmap lookup alone cannot detect fallback .notdef.
