@@ -12,10 +12,16 @@ import time
 from itertools import groupby
 from pathlib import Path
 
-from bench_windows import ROOT, capture, executable, wait_until
-from check_daily_windows import chord
-from check_edit_keys_windows import type_words, window
-from check_windows import wait_file
+from win32_harness import (
+    ROOT,
+    capture,
+    chord,
+    executable,
+    type_words,
+    wait_file,
+    wait_until,
+    window,
+)
 
 
 def output(first, last):

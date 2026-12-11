@@ -5,17 +5,20 @@
 """Compare command-line edits and the keys Neovim receives from each Windows terminal."""
 
 import argparse
-import ctypes
 import json
-import subprocess
 import tempfile
 import time
-from contextlib import contextmanager
 from pathlib import Path
 
-from bench_windows import ROOT, activate, executable, find_window, wait_until, nushell_executable, wezterm_start
-from check_daily_windows import chord
-from check_windows import wait_file
+from win32_harness import (
+    ROOT,
+    chord,
+    executable,
+    nushell_executable,
+    type_words,
+    wait_file,
+    window,
+)
 
 CTRL, ALT = 0x11, 0x12
 LEFT, RIGHT, BACK, DELETE = 0x25, 0x27, 8, 0x2E
@@ -45,35 +48,6 @@ CONSOLE_CHORDS = {
     "Ctrl+J": (CTRL, ord("J")),
     "Ctrl+Shift+H": (CTRL, 0x10, ord("H")),
 }
-
-
-def type_words(hwnd, text):
-    for char in text:
-        chord(hwnd, ord(char.upper()), settle=0.015)
-
-
-@contextmanager
-def window(host, binary, directory, child):
-    cls = "LazttyEditKeys" if host == "wezterm" else "LazttyWindow"
-    args = (
-        wezterm_start(cls, directory)
-        if host == "wezterm"
-        else [binary]
-    )
-    user = ctypes.windll.user32
-    previous = user.GetForegroundWindow()
-    proc = subprocess.Popen([*args, "--", *child], cwd=directory)
-    try:
-        hwnd, _ = wait_until(lambda: find_window(proc.pid, cls), 12, cls)
-        activate(hwnd)
-        yield hwnd
-        proc.wait(8)
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-            proc.wait(5)
-        if previous and user.IsWindow(previous):
-            user.SetForegroundWindow(previous)
 
 
 def shell_edits(host, binary, directory):

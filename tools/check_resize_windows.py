@@ -13,10 +13,18 @@ import sys
 import tempfile
 import time
 
-from bench_windows import ROOT, activate, capture, find_window, wait_until, wezterm_start
-from compare_windows import window_rect
+from win32_harness import (
+    ROOT,
+    activate,
+    capture,
+    find_window,
+    user,
+    visible_client,
+    wait_until,
+    wezterm_start,
+    window_rect,
+)
 
-user = ctypes.windll.user32
 COLORS = [(56, 114, 178), (192, 91, 43), (28, 167, 103), (156, 83, 197), (46, 173, 177), (165, 117, 55)]
 
 
@@ -77,7 +85,6 @@ def frame_geometry(hwnd):
 
 
 def check_gestures(hwnd, kind, grid):
-    from bench_windows import visible_client
     left, top, right, _ = visible_client(hwnd)
     frame = capture(hwnd)
     cw = (right - left) // grid[0]

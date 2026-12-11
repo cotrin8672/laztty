@@ -12,11 +12,19 @@ import tempfile
 import time
 from pathlib import Path
 
-from bench_windows import ROOT, activate, capture, executable, find_window, wait_until, wezterm_start
-from check_daily_windows import chord
-from check_ime import geometry, ruler
-
-user = ctypes.windll.user32
+from check_ime import geometry
+from win32_harness import (
+    ROOT,
+    activate,
+    capture,
+    chord,
+    executable,
+    find_window,
+    ruler,
+    user,
+    wait_until,
+    wezterm_start,
+)
 OPERATIONS = (
     ["start"]
     + ["increase"] * 8

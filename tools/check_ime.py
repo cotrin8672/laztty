@@ -13,37 +13,26 @@ import sys
 import tempfile
 import time
 
-from PIL import Image, ImageChops, ImageGrab
-from bench_windows import ROOT, activate, executable, find_window, wait_until, wezterm_start
-
-
-user = ctypes.windll.user32
-imm = ctypes.windll.imm32
-imm.ImmGetDefaultIMEWnd.restype = wintypes.HWND
-user.GetForegroundWindow.restype = wintypes.HWND
-
-
-class Keyboard(ctypes.Structure):
-    _fields_ = [("vk", wintypes.WORD), ("scan", wintypes.WORD), ("flags", wintypes.DWORD),
-                ("time", wintypes.DWORD), ("extra", ctypes.c_size_t)]
-
-
-class Payload(ctypes.Union):
-    _fields_ = [("key", Keyboard), ("mouse_size", ctypes.c_ubyte * (32 if ctypes.sizeof(ctypes.c_void_p) == 8 else 24))]
-
-
-class Input(ctypes.Structure):
-    _fields_ = [("kind", wintypes.DWORD), ("payload", Payload)]
-
-
-def physical_key(hwnd, vk):
-    if user.GetForegroundWindow() != hwnd:
-        raise RuntimeError("Test HWND lost foreground; stopping input")
-    scan = user.MapVirtualKeyW(vk, 0)
-    events = (Input * 2)(*[Input(1, Payload(key=Keyboard(vk, scan, flags, 0, 0))) for flags in (0, 2)])
-    if user.SendInput(2, events, ctypes.sizeof(Input)) != 2:
-        raise ctypes.WinError()
-    time.sleep(.08)
+from PIL import Image, ImageGrab
+from win32_harness import (
+    ROOT,
+    Input,
+    Keyboard,
+    Payload,
+    activate,
+    chord,
+    color_bounds,
+    executable,
+    find_window,
+    imm,
+    monitor_pair,
+    move_to,
+    physical_key,
+    ruler,
+    user,
+    wait_until,
+    wezterm_start,
+)
 
 
 def image(hwnd, path):
@@ -56,56 +45,6 @@ def image(hwnd, path):
     # Candidate and composition surfaces are separate native windows within this crop.
     ImageGrab.grab(bbox=(origin.x, origin.y, origin.x + min(rect.right, 600),
                          origin.y + min(rect.bottom, 290)), all_screens=True).save(path)
-
-
-def monitor_pair(require_mixed=False):
-    monitors = []
-    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE, wintypes.HDC,
-                                  ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
-
-    @callback
-    def record(monitor, dc, rect, data):
-        r = rect.contents
-        x, y = wintypes.UINT(), wintypes.UINT()
-        hr = ctypes.windll.shcore.GetDpiForMonitor(wintypes.HANDLE(monitor), 0, ctypes.byref(x), ctypes.byref(y))
-        monitors.append(((r.left, r.top, r.right, r.bottom), x.value if hr == 0 else 0))
-        return True
-
-    if not user.EnumDisplayMonitors(None, None, record, 0):
-        raise ctypes.WinError()
-    if len(monitors) < 2 or any(not dpi for _, dpi in monitors):
-        raise RuntimeError(f"Two displays with readable effective DPI required: {monitors}")
-    first = next(m for m in monitors if m[0][:2] == (0, 0))
-    second = max((m for m in monitors if m != first), key=lambda m: abs(m[1] - first[1]))
-    if require_mixed and first[1] == second[1]:
-        raise RuntimeError(f"Different monitor scaling required; attached effective DPI: {[dpi for _, dpi in monitors]}")
-    return first, second
-
-
-def move_to(hwnd, monitor):
-    left, top, right, bottom = monitor
-    if not user.SetWindowPos(hwnd, None, left + (right-left)//8, top + (bottom-top)//8,
-                             0, 0, 0x15):  # NOSIZE | NOZORDER | NOACTIVATE
-        raise ctypes.WinError()
-    def arrived():
-        r = wintypes.RECT()
-        user.GetWindowRect(hwnd, ctypes.byref(r))
-        return left <= (r.left + r.right)//2 < right and top <= (r.top + r.bottom)//2 < bottom
-    wait_until(arrived, 3, "IME test window on destination monitor")
-    time.sleep(.35)
-
-
-def color_bounds(rgb, color, tolerance=0):
-    delta = ImageChops.difference(rgb, Image.new("RGB", rgb.size, color))
-    r, g, b = delta.split()
-    return ImageChops.lighter(ImageChops.lighter(r, g), b).point(
-        lambda v: 255 if v <= tolerance else 0).getbbox()
-
-
-def ruler(rgb):
-    marker = color_bounds(rgb, (34, 118, 178))
-    assert marker and (marker[2]-marker[0]) % 4 == 0, ("missing four-cell ruler", marker)
-    return (marker[2]-marker[0])//4, marker[3]-marker[1], marker[0], marker[1]
 
 
 def editor_value(server_file, expression):
@@ -234,7 +173,6 @@ def run(binary, evidence, personal=False, wezterm=False, displays=None, resize=F
                 assert user.SetWindowPos(hwnd, -1, 50, 70, 740, 420, 0x0010)
                 time.sleep(.4)
             if displays:
-                from check_daily_windows import chord
                 (first, first_dpi), (second, second_dpi) = displays
                 user.ShowWindow(hwnd, 9)  # SW_RESTORE
                 move_to(hwnd, first)
