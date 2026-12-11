@@ -130,8 +130,11 @@ jobs:
             & $probe $mode
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      # A PR's cache is visible only to that PR. dev and main caches come from windows-build-cache.yml and main pushes.
       - uses: ./.github/actions/windows-cargo-build-cache
-        if: steps.build.outputs.build-cache-hit != 'true'
+        if: |
+          steps.build.outputs.build-cache-hit != 'true' &&
+          github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           key: ${{ steps.build.outputs.build-cache-key }}
           save: 'true'
@@ -180,8 +183,11 @@ jobs:
           name: windows-x64
           path: target/package/
           if-no-files-found: error
+      # A PR's cache is visible only to that PR. dev and main caches come from windows-build-cache.yml and main pushes.
       - uses: ./.github/actions/windows-cargo-build-cache
-        if: steps.build.outputs.build-cache-hit != 'true'
+        if: |
+          steps.build.outputs.build-cache-hit != 'true' &&
+          github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           key: ${{ steps.build.outputs.build-cache-key }}
           save: 'true'
