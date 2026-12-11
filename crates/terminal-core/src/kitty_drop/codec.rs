@@ -146,23 +146,58 @@ impl Base64Stream {
     }
 }
 
-/// Bytes carried as base64 text on the session wire.
+/// Bytes carried as raw bytes on binary codecs and base64 text on JSON.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DndBytes(pub Vec<u8>);
 
+const MAX_DND_WIRE_BYTES: usize = 64 << 20;
+
 impl Serialize for DndBytes {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&STANDARD.encode(&self.0))
+        if serializer.is_human_readable() {
+            serializer.serialize_str(&STANDARD.encode(&self.0))
+        } else {
+            serializer.serialize_bytes(&self.0)
+        }
     }
 }
 
 impl<'de> Deserialize<'de> for DndBytes {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        DECODE
-            .decode(text)
-            .map(Self)
-            .map_err(serde::de::Error::custom)
+        struct DndVisitor;
+        impl serde::de::Visitor<'_> for DndVisitor {
+            type Value = DndBytes;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("bounded DnD payload bytes or base64 text")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> {
+                DECODE
+                    .decode(text)
+                    .map(DndBytes)
+                    .map_err(serde::de::Error::custom)
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                if bytes.len() > MAX_DND_WIRE_BYTES {
+                    return Err(serde::de::Error::invalid_length(bytes.len(), &self));
+                }
+                Ok(DndBytes(bytes.to_vec()))
+            }
+
+            fn visit_byte_buf<E: serde::de::Error>(self, bytes: Vec<u8>) -> Result<Self::Value, E> {
+                if bytes.len() > MAX_DND_WIRE_BYTES {
+                    return Err(serde::de::Error::invalid_length(bytes.len(), &self));
+                }
+                Ok(DndBytes(bytes))
+            }
+        }
+        if deserializer.is_human_readable() {
+            deserializer.deserialize_str(DndVisitor)
+        } else {
+            deserializer.deserialize_byte_buf(DndVisitor)
+        }
     }
 }
 

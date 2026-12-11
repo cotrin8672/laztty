@@ -113,6 +113,21 @@ impl Clipboard {
         Some(write)
     }
 
+    pub fn has_pending(&self, id: u64) -> bool {
+        let state = self.0.lock().unwrap();
+        let has_write = state.focused.iter().any(|view| {
+            view.id == id
+                && view.pending.as_ref().is_some_and(|pending| {
+                    view.transfer || pending.text.len() <= LEGACY_CLIPBOARD_BYTES
+                })
+        });
+        let has_read = state
+            .reads
+            .iter()
+            .any(|read| read.view == id && !read.offered);
+        has_write || has_read
+    }
+
     /// A query not yet offered to this view.
     pub fn offer_read(&self, id: u64) -> Option<ClipboardReadPrompt> {
         let mut state = self.0.lock().unwrap();

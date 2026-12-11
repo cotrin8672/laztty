@@ -545,6 +545,11 @@ impl TerminalSession {
         self.shared.pending.store(false, Ordering::Release);
     }
 
+    /// Consume and return whether this session queued a redraw since the last check.
+    pub fn take_redraw(&self) -> bool {
+        self.shared.pending.swap(false, Ordering::AcqRel)
+    }
+
     /// Limit notifications during continuous PTY output to the host display's refresh rate.
     /// Consumers without a display continue receiving changes immediately.
     pub fn set_output_refresh_rate(&self, hz: u32) {

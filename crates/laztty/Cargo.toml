@@ -14,6 +14,7 @@ loom = "0.7.2"
 [target.'cfg(windows)'.dev-dependencies]
 # Runs the JavaScript shipped to WebView2 in protocol tests.
 rquickjs = "0.15"
+proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile = "3"
 windows-sys = { version = "0.101", features = ["Win32_UI_Shell_Common"] }
 
@@ -21,6 +22,7 @@ windows-sys = { version = "0.101", features = ["Win32_UI_Shell_Common"] }
 anyhow = "1"
 base64 = "0.23"
 cap-std = "4"
+ciborium = "0.2"
 clap = { version = "4.6", features = ["derive"] }
 clipboard-win = "5.4.3"
 data-encoding = "2.11.1"

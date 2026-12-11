@@ -5,10 +5,49 @@ use anyhow::{Result, ensure};
 use laztty_session::{Multiplexer, PaneId, TabId};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
-    time::Instant,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW};
+
+#[derive(Default)]
+pub(super) struct ViewWake {
+    seq: Mutex<u64>,
+    changed: Condvar,
+    closed: AtomicBool,
+}
+
+impl ViewWake {
+    pub fn seq(&self) -> u64 {
+        *self.seq.lock().unwrap()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    pub fn notify(&self) {
+        let mut seq = self.seq.lock().unwrap();
+        *seq = seq.wrapping_add(1);
+        self.changed.notify_all();
+    }
+
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.notify();
+    }
+
+    pub fn wait_timeout(&self, seen: u64, timeout: Duration) {
+        let guard = self.seq.lock().unwrap();
+        if *guard != seen || self.is_closed() {
+            return;
+        }
+        let _ = self.changed.wait_timeout(guard, timeout);
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Location {
@@ -37,7 +76,9 @@ pub(super) struct View {
     pub shell_event_filter: ShellEventFilter,
     pub shell_events: Vec<PaneEvent>,
     pub window: Option<UpdateWindow>,
+    pub wake: Arc<ViewWake>,
     pub revision: u64,
+    pub tab_summary_digest: u64,
     chosen: BTreeMap<TabId, PaneId>,
 }
 
@@ -53,13 +94,16 @@ impl View {
             shell_event_filter: ShellEventFilter::default(),
             shell_events: Vec::new(),
             window: None,
+            wake: Arc::new(ViewWake::default()),
             revision: 1,
+            tab_summary_digest: 0,
             chosen: BTreeMap::from([(location.tab, location.pane)]),
         }
     }
 
     pub fn changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        self.wake.notify();
     }
 
     pub fn select(&mut self, mux: &Multiplexer) {

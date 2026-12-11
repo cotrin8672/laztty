@@ -99,17 +99,21 @@ impl Server {
     }
 
     fn serve(&self, pipe: &mut Pipe, scope: Scope, access: Access, peer_pid: u32) -> Result<()> {
-        let (version, build, access, large_views) = match wire::read(pipe)? {
+        let (version, build, access, large_views, binary_wire) = match wire::read(pipe)? {
             Request::Hello {
                 version,
                 build,
                 large_views,
-            } => (version, build, access, large_views),
+                binary_wire,
+            } => (version, build, access, large_views, binary_wire),
             Request::BridgeHello {
                 version,
                 build,
                 large_views,
-            } if scope == Scope::SshShare => (version, build, Access::Guest, large_views),
+                binary_wire,
+            } if scope == Scope::SshShare => {
+                (version, build, Access::Guest, large_views, binary_wire)
+            }
             _ => {
                 wire::write(pipe, &Reply::Error("session handshake required".into()))?;
                 return Ok(());
@@ -119,6 +123,18 @@ impl Server {
             wire::write(pipe, &Reply::Error("incompatible session server".into()))?;
             return Ok(());
         }
+        let binary_wire = binary_wire && large_views;
+        let mut features = if access == Access::Guest {
+            Vec::new()
+        } else {
+            vec![
+                wire::FEATURE_KITTY_DND.into(),
+                wire::FEATURE_ADJUST_PANE.into(),
+            ]
+        };
+        if binary_wire {
+            features.push(wire::FEATURE_BINARY_WIRE.into());
+        }
         wire::write(
             pipe,
             &Reply::Hello {
@@ -127,24 +143,22 @@ impl Server {
                 instance: self.instance.clone(),
                 server_pid: std::process::id(),
                 // Guests cannot exchange files with the owner's desktop.
-                features: if access == Access::Guest {
-                    Vec::new()
-                } else {
-                    vec![
-                        wire::FEATURE_KITTY_DND.into(),
-                        wire::FEATURE_ADJUST_PANE.into(),
-                    ]
-                },
+                features,
             },
         )?;
+        let codec = if binary_wire {
+            wire::WireCodec::Binary
+        } else {
+            wire::WireCodec::Json
+        };
         let mut attachment = None;
         loop {
-            let request = wire::read(pipe)?;
+            let request = wire::read_with(pipe, codec)?;
             if matches!(request, Request::StartWindow)
                 && let Some(attachment) = &attachment
             {
-                wire::write(pipe, &Reply::Ok)?;
-                return self.serve_window(pipe, attachment, access, large_views);
+                wire::write_with(pipe, &Reply::Ok, codec)?;
+                return self.serve_window(pipe, attachment, access, large_views, codec);
             }
             let reply = if access == Access::Guest && !guest_can_request(&request) {
                 Reply::Error(GUEST_REQUEST_DENIED.into())
@@ -154,12 +168,12 @@ impl Server {
             };
             if matches!(reply, Reply::Snapshot(_)) {
                 if large_views {
-                    wire::write_view(pipe, &reply)?;
+                    wire::write_view_with(pipe, &reply, codec)?;
                 } else {
                     wire::write_legacy_view(pipe, reply, |reply| reply)?;
                 }
             } else {
-                wire::write(pipe, &reply)?;
+                wire::write_with(pipe, &reply, codec)?;
             }
         }
     }

@@ -114,6 +114,14 @@ impl DndOutbox {
         }
         taken
     }
+
+    pub fn has_pending(&self, owner: u64) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .get(&owner)
+            .is_some_and(|queue| !queue.events.is_empty())
+    }
 }
 
 impl Queue {
