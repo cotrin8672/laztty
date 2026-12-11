@@ -8,9 +8,9 @@ publish.workspace = true
 workspace = true
 
 [target.'cfg(windows)'.dependencies]
-anyhow = "1"
-webview2-com = "0.39"
-windows = { version = "0.62", features = [
+anyhow.workspace = true
+webview2-com.workspace = true
+windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Dxgi",

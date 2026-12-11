@@ -17,38 +17,38 @@ loom = "0.7.2"
 [target.'cfg(windows)'.dev-dependencies]
 # Runs the JavaScript shipped to WebView2 in protocol tests.
 rquickjs = "0.15"
-proptest = { version = "1", default-features = false, features = ["std"] }
-tempfile = "3"
-windows-sys = { version = "0.101", features = ["Win32_UI_Shell_Common"] }
+proptest.workspace = true
+tempfile.workspace = true
+windows-sys = { workspace = true, features = ["Win32_UI_Shell_Common"] }
 
 [target.'cfg(windows)'.dependencies]
-anyhow = "1"
-base64 = "0.23"
-cap-std = "4"
+anyhow.workspace = true
+base64.workspace = true
+cap-std.workspace = true
 ciborium = "0.2"
-clap = { version = "4.6", features = ["derive"] }
+clap.workspace = true
 clipboard-win = "5.4.3"
-data-encoding = "2.11.1"
+data-encoding.workspace = true
 mime_guess = { version = "2.0", default-features = false }
 mlua = { version = "0.12", features = ["lua54", "vendored", "serde", "error-send"] }
-percent-encoding = "2.3"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+percent-encoding.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 hmac = "0.13"
 sha2 = "0.11"
 notify = { version = "9.0.0", default-features = false }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync"] }
-unicode-segmentation = "1"
-unicode-width = "0.2"
-url = "2"
-laztty-core = { path = "../terminal-core" }
-laztty-geometry = { path = "../window-geometry" }
-laztty-render = { path = "../terminal-render" }
-laztty-session = { path = "../session" }
-laztty-surface = { path = "../surface-ipc" }
-webview2-com = "0.39"
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "macros", "sync"] }
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+url.workspace = true
+laztty-core.workspace = true
+laztty-geometry.workspace = true
+laztty-render.workspace = true
+laztty-session.workspace = true
+laztty-surface.workspace = true
+webview2-com.workspace = true
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
-windows = { version = "0.62", features = [
+windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_DirectComposition",
@@ -60,8 +60,8 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemServices",
     "Win32_UI_Shell",
 ] }
-windows-core = "0.62"
-windows-sys = { version = "0.101", features = [
+windows-core.workspace = true
+windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
