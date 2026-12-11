@@ -8,14 +8,14 @@ publish.workspace = true
 workspace = true
 
 [target.'cfg(windows)'.dependencies]
-laztty-core = { path = "../terminal-core" }
-laztty-geometry = { path = "../window-geometry" }
+laztty-core.workspace = true
+laztty-geometry.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff", default-features = false, features = ["embedded-fonts", "png"] }
 wgpu = "=30.0.1"
 pollster = "1"
 qwertty-term-sprite = "=0.4.0"
-windows = { version = "0.62", features = [
+windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Direct3D",
@@ -28,7 +28,7 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(windows)'.dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
-windows = { version = "0.62", features = ["Win32_Graphics_DirectWrite"] }
-unicode-width = "0.2"
+windows = { workspace = true, features = ["Win32_Graphics_DirectWrite"] }
+unicode-width.workspace = true
 unicode-general-category = "1"
-windows-core = "0.62"
+windows-core.workspace = true

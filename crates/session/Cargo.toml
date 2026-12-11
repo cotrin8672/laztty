@@ -8,10 +8,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-anyhow = "1"
+anyhow.workspace = true
 kukaku = "=0.1.55"
-laztty-core = { path = "../terminal-core" }
-serde = { version = "1", features = ["derive"] }
+laztty-core.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
-proptest = { version = "1", default-features = false, features = ["std"] }
+proptest.workspace = true
