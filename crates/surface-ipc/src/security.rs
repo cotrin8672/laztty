@@ -38,6 +38,7 @@ impl UserOnly {
     fn with_access(flags: &str, access: &str) -> Result<Self> {
         // A protected DACL granting access to the actual token user works for
         // elevated terminals too, where the default object owner may be a group.
+        // SAFETY: `GetCurrentProcess()` returns a valid pseudo-handle and `user` is aligned for `TOKEN_USER`.
         unsafe {
             let token = process_token(GetCurrentProcess())?;
             let user = match token_information(&token, TokenUser) {
@@ -59,14 +60,14 @@ impl UserOnly {
         // The socket file inherits the user-only ACE when Winsock binds it.
         let acl = Self::with_access("OICI", "FA")?;
         let path: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        // The path and descriptor remain alive through CreateDirectoryW.
+        // SAFETY: `path` is null-terminated UTF-16 and `acl`'s security descriptor remains alive through the call.
         checked(unsafe { CreateDirectoryW(path.as_ptr(), &acl.0.attributes()) })?;
         Ok(())
     }
 
     pub fn listen(&self, path: &str, first: bool) -> Result<NamedPipeServer> {
         let mut security = self.0.attributes();
-        // Both structures remain alive through CreateNamedPipeW.
+        // SAFETY: `security` and `self.0` remain alive through `CreateNamedPipeW`.
         unsafe {
             ServerOptions::new()
                 .first_pipe_instance(first)
@@ -95,6 +96,7 @@ mod tests {
 
     unsafe fn descriptor_dacl(descriptor: *mut c_void) -> *mut ACL {
         let (mut present, mut defaulted, mut dacl) = (0, 0, ptr::null_mut());
+        // SAFETY: Caller guarantees `descriptor` is a valid security descriptor pointer.
         checked(unsafe {
             GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted)
         })
@@ -105,6 +107,7 @@ mod tests {
     }
 
     unsafe fn assert_single_user_ace(actual: *mut ACL, intended: *mut ACL) {
+        // SAFETY: Caller guarantees `actual` and `intended` are valid DACL pointers.
         unsafe {
             assert!(!actual.is_null());
             assert_eq!((*actual).AceCount, 1);
@@ -128,6 +131,7 @@ mod tests {
         let _entered = runtime.enter();
         let acl = UserOnly::new().unwrap();
         let pipe = acl.listen(&credentials().unwrap().0, true).unwrap();
+        // SAFETY: `pipe` is a valid kernel handle; `descriptor` is freed with `LocalFree` after inspection.
         unsafe {
             let (mut actual, mut descriptor) = (ptr::null_mut(), ptr::null_mut());
             assert_eq!(
@@ -169,6 +173,7 @@ mod tests {
         for path in [path, path.parent().unwrap()] {
             let path: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
             let mut size = 0;
+            // SAFETY: `path` is null-terminated UTF-16; first call queries required buffer size.
             unsafe {
                 GetFileSecurityW(
                     path.as_ptr(),

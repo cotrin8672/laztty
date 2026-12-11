@@ -150,6 +150,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 pub fn show_error(text: &str) {
     eprintln!("laztty: {text}");
+    // SAFETY: Wide string buffers live for the duration of `MessageBoxW`.
     unsafe {
         MessageBoxW(
             null_mut(),
@@ -164,6 +165,7 @@ fn mark_windowed(hwnd: HWND) -> Result<()> {
     // Explorer would otherwise infer fullscreen from a screen-sized client
     // area. Set this before showing or resizing the window.
     ensure!(
+        // SAFETY: `hwnd` is a live window handle and `NON_RUDE_WINDOW` is a static UTF-16 string.
         unsafe { SetPropW(hwnd, NON_RUDE_WINDOW, std::ptr::without_provenance_mut(1)) } != 0,
         "mark window for normal taskbar behavior: {}",
         std::io::Error::last_os_error()
@@ -176,6 +178,7 @@ fn auto_hide_taskbar(monitor: HMONITOR) -> Option<HWND> {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
+    // SAFETY: `monitor` is a valid HMONITOR and `info.cbSize` is initialized.
     if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
         return None;
     }
@@ -195,6 +198,7 @@ fn auto_hide_taskbar(monitor: HMONITOR) -> Option<HWND> {
             rc: info.rcMonitor,
             ..Default::default()
         };
+        // SAFETY: `bar.cbSize` and `bar.rc` are initialized for `ABM_GETAUTOHIDEBAREX`.
         let hwnd = unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut bar) } as HWND;
         if !hwnd.is_null() {
             return Some(hwnd);
@@ -215,6 +219,7 @@ unsafe extern "system" fn window_proc(
     _: usize,
     reference: usize,
 ) -> LRESULT {
+    // SAFETY: `reference` is the pinned `Box<WindowDispatch>` pointer registered with `SetWindowSubclass` and removed on drop.
     unsafe {
         let dispatch = &*(reference as *const WindowDispatch);
         match id {
@@ -387,7 +392,7 @@ unsafe extern "system" fn window_proc(
 impl Host {
     fn set_fullscreen(&self, fullscreen: Option<Fullscreen>) -> Result<()> {
         if fullscreen.is_some() {
-            // winit explicitly marks the window fullscreen during the transition.
+            // SAFETY: `self.hwnd` is live and `NON_RUDE_WINDOW` is a static UTF-16 string.
             unsafe { RemovePropW(self.hwnd, NON_RUDE_WINDOW) };
         } else {
             mark_windowed(self.hwnd)?;
@@ -398,6 +403,7 @@ impl Host {
 
     fn sync_taskbar_order(&mut self) {
         const STACK_ONLY: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        // SAFETY: `self.hwnd` is live and any returned taskbar HWND is passed only to `SetWindowPos`.
         unsafe {
             let foreground = GetForegroundWindow();
             let taskbar = if self.focused
@@ -588,6 +594,7 @@ pub(crate) fn set_acrylic(hwnd: HWND, enabled: bool) -> Result<()> {
     } else {
         DWMSBT_NONE
     };
+    // SAFETY: `hwnd` is live and the attribute pointer/size match `DWMWA_SYSTEMBACKDROP_TYPE`.
     unsafe {
         let hr = DwmSetWindowAttribute(
             hwnd,
@@ -801,6 +808,7 @@ impl Drop for WindowDispatch {
     fn drop(&mut self) {
         drop(self.file_drop_target.get_mut().take());
         if let Ok(hwnd) = hwnd(&self.window) {
+            // SAFETY: `hwnd` is live; removing our property and subclass before `self` drops prevents dangling `reference`.
             unsafe {
                 RemovePropW(hwnd, NON_RUDE_WINDOW);
                 RemoveWindowSubclass(hwnd, Some(window_proc), 0);
@@ -860,6 +868,7 @@ impl WindowDispatch {
             taskbar: taskbar::TaskbarProgress::new(hwnd),
             window,
         });
+        // SAFETY: `dispatch` is heap-allocated and kept alive until `RemoveWindowSubclass` runs on drop.
         unsafe {
             ensure!(
                 SetWindowSubclass(hwnd, Some(window_proc), 0, from_ref(&*dispatch) as usize) != 0,
@@ -871,6 +880,7 @@ impl WindowDispatch {
             Ok(registration) => *dispatch.file_drop_target.borrow_mut() = Some(registration),
             Err(error) => {
                 eprintln!("laztty: register OLE file drops: {error}");
+                // SAFETY: `hwnd` is a live window handle owned by this host.
                 unsafe { DragAcceptFiles(hwnd, 1) };
             }
         }
@@ -885,6 +895,7 @@ impl WindowDispatch {
 
     fn show(&self, start_maximized: bool, w: u32, h: u32) -> Result<()> {
         let hwnd = hwnd(&self.window)?;
+        // SAFETY: `hwnd` is a live window handle owned by `self.window`.
         unsafe {
             if !self.window.is_decorated() {
                 ensure!(
@@ -1062,6 +1073,7 @@ impl Host {
             WindowEvent::Wake(Wake::PointerCancelled) => {
                 // ReleaseCapture precedes winit's public button-up event. A new
                 // gesture may already have captured again before this wake.
+                // SAFETY: `GetCapture` takes no parameters and returns the current capture HWND or null.
                 if unsafe { GetCapture() } != self.hwnd {
                     self.webview_capture_lost();
                     self.cancel_pointer();
@@ -1663,6 +1675,7 @@ impl Host {
             Action::ReleaseWebViewFocus => self.restore_terminal_focus(),
             Action::CloseCurrentTab(confirm) => {
                 if confirm {
+                    // SAFETY: `self.hwnd` is live and `CONFIRM_CLOSE` carries only integer parameters.
                     unsafe {
                         PostMessageW(self.hwnd, CONFIRM_CLOSE, 1, 0);
                     }
@@ -1753,6 +1766,7 @@ impl Host {
             Action::ReloadConfiguration => self.reload(true),
             Action::CloseCurrentPane(confirm) => {
                 if confirm {
+                    // SAFETY: `self.hwnd` is live and `CONFIRM_CLOSE` carries only integer parameters.
                     unsafe {
                         PostMessageW(self.hwnd, CONFIRM_CLOSE, 0, 0);
                     }
@@ -1796,6 +1810,7 @@ impl Host {
 
 fn open_web_link(hwnd: HWND, url: &str) {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    // SAFETY: `hwnd` is live and all UTF-16 string pointers remain valid through `ShellExecuteW`.
     unsafe {
         let result = ShellExecuteW(
             hwnd,

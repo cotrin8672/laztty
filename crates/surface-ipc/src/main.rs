@@ -118,6 +118,7 @@ mod cli {
 
     fn console_mode(console: &File) -> io::Result<u32> {
         let mut mode = 0;
+        // SAFETY: `console` is an open file handle and `mode` is a valid out-pointer.
         if unsafe { GetConsoleMode(console.as_raw_handle(), &mut mode) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -125,6 +126,7 @@ mod cli {
     }
 
     fn set_console_mode(console: &File, mode: u32) -> io::Result<()> {
+        // SAFETY: `console` is an open console handle.
         if unsafe { SetConsoleMode(console.as_raw_handle(), mode) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -166,6 +168,7 @@ mod cli {
             set_console_mode(console, mode).context("enable virtual terminal output")?;
         }
         let mut written = 0;
+        // SAFETY: `console` is a valid console handle and `encoded` has `count` UTF-16 code units.
         let ok = unsafe {
             WriteConsoleW(
                 console.as_raw_handle(),
@@ -209,7 +212,7 @@ mod cli {
         // Open the console explicitly so placement also works when stdout is redirected.
         let console = open_console()?;
         console_mode(&console).context("read the pane's console output mode")?;
-        // Clear an inherited ignore setting so Ctrl+C exits and closes the pipe.
+        // SAFETY: Passing `None` with `FALSE` clears an inherited Ctrl+C ignore flag for this process.
         unsafe {
             SetConsoleCtrlHandler(None, 0);
         }

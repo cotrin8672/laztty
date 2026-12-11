@@ -130,6 +130,7 @@ fn attach_cli(stream: u32) -> bool {
         Foundation::INVALID_HANDLE_VALUE,
         System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle},
     };
+    // SAFETY: Standard Win32 console attachment/handle queries with no pointer arguments.
     unsafe {
         let has_stream = || {
             let handle = GetStdHandle(stream);

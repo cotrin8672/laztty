@@ -76,7 +76,9 @@ mod windows {
     impl ConsoleMode {
         fn change(handle: RawHandle, update: impl FnOnce(u32) -> u32) -> io::Result<Self> {
             let mut original = 0;
+            // SAFETY: `handle` is an open console handle and `original` is a valid out-pointer.
             if unsafe { GetConsoleMode(handle, &mut original) } == 0
+                // SAFETY: `handle` was validated by `GetConsoleMode` above.
                 || unsafe { SetConsoleMode(handle, update(original)) } == 0
             {
                 return Err(io::Error::last_os_error());
@@ -87,6 +89,7 @@ mod windows {
 
     impl Drop for ConsoleMode {
         fn drop(&mut self) {
+            // SAFETY: `self.handle` is the console handle whose original mode was saved on creation.
             unsafe { SetConsoleMode(self.handle, self.original) };
         }
     }
@@ -119,6 +122,7 @@ mod windows {
             loop {
                 let mut key = 0_u16;
                 let mut read = 0;
+                // SAFETY: `self.input.handle` is a valid console input handle and `key` has capacity for 1 UTF-16 unit.
                 let ok = unsafe {
                     ReadConsoleW(
                         self.input.handle,

@@ -27,6 +27,7 @@ impl IDWritePixelSnapping_Impl for Trace_Impl {
         Ok(true.into())
     }
     fn GetCurrentTransform(&self, _: *const c_void, m: *mut DWRITE_MATRIX) -> Result<()> {
+        // SAFETY: DirectWrite passes a valid writable `DWRITE_MATRIX` out-pointer.
         unsafe {
             *m = DWRITE_MATRIX {
                 m11: 1.,
@@ -52,6 +53,7 @@ impl IDWriteTextRenderer_Impl for Trace_Impl {
         _: *const DWRITE_GLYPH_RUN_DESCRIPTION,
         _: Ref<IUnknown>,
     ) -> Result<()> {
+        // SAFETY: `ctx` points to our live `Runs` struct passed to `IDWriteTextLayout::Draw`, and `run` is valid for `glyphCount` glyphs.
         unsafe {
             let result = &mut *ctx.cast_mut().cast::<Runs>();
             let run = &*run;
@@ -130,6 +132,7 @@ impl Case {
 }
 
 fn inventory(font: &Font) -> Result<Vec<Case>> {
+    // SAFETY: `font.primary` is a live `IDWriteFont`; `ranges` is sized from the first `GetUnicodeRanges` query.
     unsafe {
         let face: IDWriteFontFace1 = font.primary.CreateFontFace()?.cast()?;
         let mut count = 0;
@@ -405,6 +408,7 @@ fn scan(
                 ..Default::default()
             };
             let layout = native.layout(&c.text, bold, italic, c.span)?;
+            // SAFETY: `runs` remains alive on the stack for the duration of `IDWriteTextLayout::Draw`.
             unsafe {
                 layout
                     .layout
@@ -515,6 +519,7 @@ fn scan(
 #[test]
 #[ignore = "exhaustive hardware readback; requires both installed audit fonts"]
 fn glyph_audit() -> Result<()> {
+    // SAFETY: Creates a hidden test window with valid UTF-16 literals and cleans it up before returning.
     unsafe {
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,

@@ -95,6 +95,7 @@ fn command_line_ascii_draws_at_the_fonts_natural_size() -> Result<()> {
     for (family, points) in [("Cascadia Mono", 12.), ("UDEV Gothic 35NFLG", 11.)] {
         let window = HiddenWindow::new(w!("terminal typography readback"))?;
         let dpi = 96;
+        // SAFETY: `window` is a live `HiddenWindow` that outlives `renderer`.
         let mut renderer =
             unsafe { Renderer::new(window.0.0 as isize, dpi, 0., Some(family), points)? };
         renderer.set_synthetic_bold(true);

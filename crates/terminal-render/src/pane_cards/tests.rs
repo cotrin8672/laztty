@@ -68,6 +68,7 @@ fn single_pixels(renderer: &mut Renderer, frame: &Frame) -> Result<Pixels> {
 #[ignore = "requires a Windows composition device and DX12 readback"]
 fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
     let window = HiddenWindow::new(w!("single pane card readback"))?;
+    // SAFETY: `window` is a live `HiddenWindow` that outlives `renderer`.
     let mut renderer = unsafe { Renderer::new(window.0.0 as isize, 96, 0., None, 12.)? };
     let classic = empty(1, 1);
     for (opacity, expected) in [
@@ -213,6 +214,7 @@ fn layered_pixels(
 fn layered_cards_keep_gutters_clear_at_rest_and_during_split() -> Result<()> {
     let window = HiddenWindow::new(w!("split pane card readback"))?;
     let dpi = 144;
+    // SAFETY: `window` is a live `HiddenWindow` that outlives `renderer`.
     let mut renderer = unsafe { Renderer::new(window.0.0 as isize, dpi, 0.5, None, 12.)? };
     renderer.set_pane_cards(true);
     let x = renderer.card_inset();

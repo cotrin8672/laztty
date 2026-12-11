@@ -259,13 +259,14 @@ fn relay(mut input: File, mut output: File, pipe: Pipe) -> Result<()> {
 }
 
 fn standard_file(stream: u32) -> Result<File> {
+    // SAFETY: `GetStdHandle` takes a standard stream constant and returns a handle or sentinel checked below.
     let handle = unsafe { GetStdHandle(stream) };
     ensure!(
         !handle.is_null() && handle != INVALID_HANDLE_VALUE,
         "the SSH bridge requires redirected standard input and output"
     );
     // The inherited handles remain owned by the process. Copy the handle for
-    // raw byte I/O independent of the Rust console and output buffering.
+    // SAFETY: `handle` was verified non-null and not `INVALID_HANDLE_VALUE`, and stays valid for this function.
     let handle = unsafe { BorrowedHandle::borrow_raw(handle) };
     Ok(File::from(handle.try_clone_to_owned()?))
 }

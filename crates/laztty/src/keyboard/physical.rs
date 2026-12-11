@@ -8,6 +8,7 @@ use winit::{
 pub(crate) fn key_modifiers() -> KeyModifiers {
     // Winit's Windows modifier event omits lock states and modifier sides.
     let mut state = [0; 256];
+    // SAFETY: `state` is a 256-byte writable buffer as required by `GetKeyboardState`.
     unsafe { GetKeyboardState(state.as_mut_ptr()) };
     let pressed = |key| state[usize::from(key)] & 0x80 != 0;
     let locked = |key| state[usize::from(key)] & 1 != 0;

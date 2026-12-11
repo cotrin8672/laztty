@@ -249,6 +249,7 @@ fn update_effect(effect: *mut DROPEFFECT, update: impl FnOnce(u8) -> u8) -> Resu
 fn offered(data: &IDataObject) -> DropOffer {
     // SAFETY: Query only the supported formats while the data object is borrowed.
     let has = |cf: u16| {
+        // SAFETY: `data` is a live `IDataObject` COM pointer and `FORMATETC` is initialized by value.
         cf != 0 && (unsafe { data.QueryGetData(&format_etc(cf, TYMED_HGLOBAL.0)) }) == S_OK
     };
     DropOffer {

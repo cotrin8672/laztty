@@ -28,12 +28,17 @@ fn read_web_message<T>(
     decode: impl FnOnce(Option<&[u16]>) -> T,
 ) -> windows::core::Result<T> {
     read_com_text(
-        |raw| unsafe { args.WebMessageAsJson(raw) },
+        |raw| {
+            // SAFETY: `args` is a live COM event-args pointer and `raw` is a valid out-pointer.
+            unsafe { args.WebMessageAsJson(raw) }
+        },
         |text| {
             let text = text.as_ref();
             let text = text.as_pcwstr();
-            // The COM string remains owned by read_com_text during decoding.
-            decode((!text.is_null()).then(|| unsafe { text.as_wide() }))
+            decode((!text.is_null()).then(|| {
+                // SAFETY: `text` is a valid null-terminated COM string owned by `read_com_text` during decoding.
+                unsafe { text.as_wide() }
+            }))
         },
     )
 }

@@ -238,6 +238,7 @@ fn negotiate(target: &IDropTarget, data: &IDataObject, point: POINTL) -> Result<
     );
     until(|| {
         effect = DROPEFFECT_COPY;
+        // SAFETY: `target` is a live `IDropTarget` COM object on this test STA.
         unsafe { target.DragOver(KEYS, point, &mut effect) }.unwrap();
         effect == DROPEFFECT_COPY
     })
@@ -367,14 +368,17 @@ impl NativeDropTest {
 
         negotiate(&target, &data, left_point)?;
         let mut effect = DROPEFFECT_COPY;
+        // SAFETY: `target` is a live `IDropTarget` COM object on this test STA.
         unsafe { target.DragOver(KEYS, right_point, &mut effect)? };
         until(|| left_log().contains("t=m:x=-1:y=-1"))?;
         ensure!(!left_log().contains("t=M:") && !right_log().contains("file.txt"));
+        // SAFETY: `target` is a live `IDropTarget` COM object on this test STA.
         unsafe { target.DragLeave()? };
 
         // Release into the inactive pane. Wait for its program to request the URI.
         negotiate(&target, &data, left_point)?;
         effect = DROPEFFECT_COPY;
+        // SAFETY: `target` and `data` are live COM objects on this test STA.
         unsafe { target.Drop(&data, KEYS, left_point, &mut effect)? };
         ensure!(effect == DROPEFFECT_COPY);
         let uri = format!(
@@ -399,14 +403,17 @@ impl NativeDropTest {
         }
         until(|| on_screen(left_id, "DND-CANCELLED"))?;
         effect = DROPEFFECT_COPY;
+        // SAFETY: `target` and `data` are live COM objects on this test STA.
         unsafe { target.Drop(&data, KEYS, left_point, &mut effect)? };
         ensure!(effect == DROPEFFECT_NONE);
         ensure!(!left_log().contains("file.txt") && left_log().matches("t=M:").count() == 1);
 
         // A deliberate release on the plain pane retains the existing paste path.
         effect = DROPEFFECT_COPY;
+        // SAFETY: `target` and `data` are live COM objects on this test STA.
         unsafe { target.DragEnter(&data, KEYS, right_point, &mut effect)? };
         ensure!(effect == DROPEFFECT_COPY);
+        // SAFETY: `target` and `data` are live COM objects on this test STA.
         unsafe { target.Drop(&data, KEYS, right_point, &mut effect)? };
         ensure!(effect == DROPEFFECT_COPY);
         until(|| right_log().contains("日本語 file.txt"))?;
@@ -436,6 +443,7 @@ fn console_write(output: HANDLE, text: &str) {
     let mut written = 0;
     // SAFETY: Pass the live Console handle and temporary UTF-16 buffer.
     assert_ne!(
+        // SAFETY: `output` is a valid console handle and `text` holds the specified UTF-16 slice.
         unsafe {
             WriteConsoleW(
                 output,

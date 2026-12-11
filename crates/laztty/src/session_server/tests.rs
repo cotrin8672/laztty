@@ -358,6 +358,7 @@ fn pty_probe_child() {
     }
     // SAFETY: The probe changes the input mode of its own child console.
     assert_ne!(
+        // SAFETY: Enables virtual terminal input on this test child's standard input handle.
         unsafe {
             SetConsoleMode(
                 GetStdHandle(STD_INPUT_HANDLE),
