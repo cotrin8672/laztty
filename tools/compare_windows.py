@@ -19,9 +19,17 @@ import tempfile
 import time
 import unicodedata
 
-from bench_windows import ROOT, activate, find_window, visible_client, wait_until, wezterm_start
+from win32_harness import (
+    ROOT,
+    activate,
+    find_window,
+    user,
+    visible_client,
+    wait_until,
+    wezterm_start,
+    window_rect,
+)
 
-user = ctypes.windll.user32
 MARK = (187, 45, 113)
 PROMPT_ICONS = {"windows": "󰖳", "folder": "󰉋", "github": "", "branch": ""}
 GLYPH_SAMPLES = {
@@ -131,17 +139,6 @@ def child(directory):
             sys.stdout.buffer.flush()
             (directory / "size").write_text(json.dumps(size))
         time.sleep(.05)
-
-
-def window_rect(hwnd, client=False):
-    rect = wintypes.RECT()
-    if client:
-        user.GetClientRect(hwnd, ctypes.byref(rect))
-        pt = wintypes.POINT()
-        user.ClientToScreen(hwnd, ctypes.byref(pt))
-        return pt.x, pt.y, pt.x + rect.right, pt.y + rect.bottom
-    user.GetWindowRect(hwnd, ctypes.byref(rect))
-    return rect.left, rect.top, rect.right, rect.bottom
 
 
 def unobscured_client(hwnd):

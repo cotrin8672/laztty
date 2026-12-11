@@ -232,7 +232,7 @@ pub(crate) fn listen(
                 .name("laztty-session-client".to_owned())
                 .spawn(move || accept(pending, access, peer_pid))
             {
-                eprintln!("laztty: start a session connection: {error}");
+                tracing::error!("start a session connection: {error}");
             }
         }
         pending = next;

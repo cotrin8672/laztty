@@ -9,30 +9,28 @@ from ctypes import wintypes
 import json
 import os
 from pathlib import Path
-import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
 
-ROOT = Path(__file__).resolve().parents[1]
-# HWND_TOPMOST is a signed pointer-sized pseudo-handle on 64-bit Windows.
-ctypes.windll.user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-                                             ctypes.c_int, ctypes.c_int, wintypes.UINT]
+from win32_harness import (
+    ROOT,
+    activate,
+    capture,
+    executable,
+    find_window,
+    nushell_executable,
+    place_on_screen,
+    visible_client,
+    wait_until,
+    wezterm_start,
+)
+
 READY = (41, 125, 197)
 DONE = (191, 63, 121)
 KEY_SAMPLES = 8
-
-
-def wait_until(fn, seconds, description):
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        value = fn()
-        if value:
-            return value
-        time.sleep(0.004)
-    raise RuntimeError(f"Timed out waiting for {description}")
 
 
 def painted_marker(color, cols, rows):
@@ -85,102 +83,6 @@ def workload(directory, lines):
         output.write(ready if i % 2 == 0 else done)
         output.flush()
     wait_until((directory / "finish").exists, 45, "finish")
-
-
-def executable(name):
-    path = Path(shutil.which(name) or name).resolve()
-    shim = path.with_suffix(".shim")
-    if shim.is_file():
-        for line in shim.read_text(encoding="utf-8-sig").splitlines():
-            if line.startswith("path = "):
-                return line.partition("=")[2].strip().strip('"')
-    return str(path)
-
-
-def nushell_executable():
-    return subprocess.check_output(
-        [executable("nu"), "-n", "-c", "$nu.current-exe"], encoding="utf-8"
-    ).strip()
-
-
-def wezterm_start(window_class, cwd=None, options=(), binary=None):
-    command = [binary or executable("wezterm-gui"), *options, "start", "--always-new-process", "--class", window_class]
-    if cwd is not None:
-        command.extend(["--cwd", str(cwd)])
-    return command
-
-
-def find_window(pid, window_class=None):
-    import psutil
-    try:
-        processes = {pid, *(p.pid for p in psutil.Process(pid).children(recursive=True))}
-    except psutil.NoSuchProcess:
-        return None
-    found = []
-    user = ctypes.windll.user32
-
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def enum(hwnd, _):
-        owner = wintypes.DWORD()
-        user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-        if owner.value in processes and user.IsWindowVisible(hwnd):
-            name = ctypes.create_unicode_buffer(256)
-            user.GetClassNameW(hwnd, name, len(name))
-            if window_class and name.value != window_class:
-                return True
-            if name.value not in ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS") and user.GetWindowTextLengthW(hwnd):
-                found.append((hwnd, owner.value))
-        return True
-
-    user.EnumWindows(enum, 0)
-    return found[0] if found else None
-
-
-def place_on_screen(hwnd):
-    user = ctypes.windll.user32
-    if not user.SetWindowPos(hwnd, -1, 40, 45, 0, 0, 0x0001 | 0x0010):
-        raise ctypes.WinError()
-
-
-def activate(hwnd):
-    user = ctypes.windll.user32
-    if user.GetForegroundWindow() != hwnd:
-        user.SetForegroundWindow(hwnd)
-    if user.GetForegroundWindow() != hwnd:
-        user.SwitchToThisWindow(hwnd, True)
-    if user.GetForegroundWindow() != hwnd:
-        # When another terminal already owns foreground, Windows may ignore
-        # activation from the test process's separate input queue.
-        foreground = user.GetWindowThreadProcessId(user.GetForegroundWindow(), None)
-        current = ctypes.windll.kernel32.GetCurrentThreadId()
-        if foreground and user.AttachThreadInput(current, foreground, True):
-            try:
-                user.BringWindowToTop(hwnd)
-                user.SetForegroundWindow(hwnd)
-            finally:
-                user.AttachThreadInput(current, foreground, False)
-    wait_until(lambda: user.GetForegroundWindow() == hwnd, 3, "active test window")
-
-def visible_client(hwnd):
-    user = ctypes.windll.user32
-    rect = wintypes.RECT()
-    user.GetClientRect(hwnd, ctypes.byref(rect))
-    origin = wintypes.POINT()
-    user.ClientToScreen(hwnd, ctypes.byref(origin))
-    for x, y in [(5,5),(rect.right-6,5),(5,rect.bottom-6),(rect.right//2,rect.bottom//2),
-                 (rect.right-6,rect.bottom-6)]:
-        point = wintypes.POINT(origin.x+x, origin.y+y)
-        covering = user.GetAncestor(user.WindowFromPoint(point), 2)
-        if covering != hwnd:
-            name = ctypes.create_unicode_buffer(128)
-            user.GetClassNameW(covering, name, len(name))
-            raise RuntimeError(f"Test window occluded at ({point.x}, {point.y}) by {name.value!r}")
-    return (origin.x, origin.y, origin.x+rect.right, origin.y+rect.bottom)
-
-
-def capture(hwnd):
-    from PIL import ImageGrab
-    return ImageGrab.grab(bbox=visible_client(hwnd), all_screens=True)
 
 
 def run_host(kind, binary, lines, directory, personal=False):

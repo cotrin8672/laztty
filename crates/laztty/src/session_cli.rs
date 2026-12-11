@@ -188,6 +188,7 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
         Err(error) => {
             let message = error.to_string();
             if attach_cli(STD_ERROR_HANDLE) {
+                // Direct CLI stderr output expected by users and session E2E tests.
                 eprint!("{message}");
             } else {
                 host::show_error(message.trim_end());
@@ -200,6 +201,7 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
         Err(error) => {
             let message = format!("laztty session: {error:#}");
             if attach_cli(STD_ERROR_HANDLE) {
+                // Direct CLI stderr output expected by users and session E2E tests.
                 eprintln!("{message}");
             } else {
                 host::show_error(&message);

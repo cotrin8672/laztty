@@ -139,7 +139,7 @@ pub(crate) fn serve(
         });
     if let Err(error) = spawned {
         hub.stop_reader(pane, transfer);
-        eprintln!("laztty: start drop transfer: {error}");
+        tracing::warn!("start drop transfer: {error}");
     }
 }
 

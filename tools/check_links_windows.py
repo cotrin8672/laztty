@@ -17,19 +17,18 @@ from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from bench_windows import (
-    wezterm_start,
+from win32_harness import (
     ROOT,
     activate,
     capture,
+    close,
     executable,
     find_window,
+    user,
     visible_client,
     wait_until,
+    wezterm_start,
 )
-from check_config_windows import close
-
-user = ctypes.windll.user32
 
 
 def child(directory, base):

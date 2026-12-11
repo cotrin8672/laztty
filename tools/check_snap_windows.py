@@ -14,13 +14,19 @@ import sys
 import tempfile
 import time
 
-from bench_windows import ROOT, activate, capture, executable, wait_until
-from check_daily_windows import chord
-from check_edit_keys_windows import type_words, window
-from check_windows import wait_file
-from compare_windows import window_rect
-
-user = ctypes.windll.user32
+from win32_harness import (
+    ROOT,
+    activate,
+    capture,
+    chord,
+    executable,
+    type_words,
+    user,
+    wait_file,
+    wait_until,
+    window,
+    window_rect,
+)
 WIN, LEFT, RIGHT = 0x5B, 0x25, 0x27
 
 

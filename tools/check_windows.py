@@ -14,42 +14,21 @@ import time
 
 import psutil
 
-from bench_windows import ROOT, capture, executable, find_window, place_on_screen, wait_until
-
-user = ctypes.windll.user32
-
-
-def key(hwnd, vk):
-    scan = user.MapVirtualKeyW(vk, 0)
-    for msg, flags in ((0x100, 0), (0x101, 3 << 30)):
-        if not user.PostMessageW(hwnd, msg, vk, 1 | scan << 16 | flags):
-            raise ctypes.WinError()
-
-
-def type_text(hwnd, text):
-    encoded = text.encode("utf-16-le")
-    for pos in range(0, len(encoded), 2):
-        if not user.PostMessageW(hwnd, 0x102, int.from_bytes(encoded[pos:pos + 2], "little"), 1):
-            raise ctypes.WinError()
-
-
-def command(hwnd, text):
-    type_text(hwnd, text)
-    key(hwnd, 13)
-
-
-def wait_file(path, expected=None):
-    def read():
-        if path.exists():
-            text = path.read_text(encoding="utf-8-sig", errors="replace").strip()
-            if text and (expected is None or expected in text):
-                return text
-        return None
-    return wait_until(read, 10, f"{path.name} containing {expected!r}")
-
-
-def child_named(root, name):
-    return any(p.name().lower() == name for p in root.children(recursive=True) if p.is_running())
+from win32_harness import (
+    ROOT,
+    capture,
+    child_named,
+    close,
+    command,
+    executable,
+    find_window,
+    key,
+    place_on_screen,
+    type_text,
+    user,
+    wait_file,
+    wait_until,
+)
 
 
 def run(binary, evidence):
@@ -126,12 +105,7 @@ def run(binary, evidence):
                     pass
             raise
         finally:
-            if proc.poll() is None and hwnd:
-                user.PostMessageW(hwnd, 0x10, 0, 0)
-            try:
-                proc.wait(4)
-            except subprocess.TimeoutExpired:
-                proc.terminate()
+            close(proc, hwnd)
 
 
 if __name__ == "__main__":
