@@ -49,6 +49,7 @@ laztty-geometry.workspace = true
 laztty-render.workspace = true
 laztty-session.workspace = true
 laztty-surface.workspace = true
+laztty-win-ipc.workspace = true
 webview2-com.workspace = true
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 windows = { workspace = true, features = [

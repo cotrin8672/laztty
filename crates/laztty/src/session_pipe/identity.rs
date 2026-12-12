@@ -1,6 +1,7 @@
 use super::{Access, Scope, build::sha256, checked};
 use anyhow::{Context, Result, bail, ensure};
-use laztty_surface::windows_security::{
+use laztty_core::lock_or_recover;
+use laztty_win_ipc::security::{
     SecurityDescriptor, SidString, TokenInformationError, process_token,
 };
 use std::{
@@ -166,14 +167,14 @@ fn logon_sid(token: &OwnedHandle) -> Result<Option<String>> {
 pub(super) fn cached_sha256(path: &Path, file: File) -> Result<String> {
     let stamp = file_stamp(&file);
     if let Some(stamp) = stamp
-        && let Some((cached_stamp, hash)) = sha256_cache().lock().unwrap().get(path)
+        && let Some((cached_stamp, hash)) = lock_or_recover(sha256_cache()).get(path)
         && *cached_stamp == stamp
     {
         return Ok(hash.clone());
     }
     let hash = sha256(file)?;
     if let Some(stamp) = stamp {
-        let mut cache = sha256_cache().lock().unwrap();
+        let mut cache = lock_or_recover(sha256_cache());
         // Executables are a small fixed set; the cap only bounds stranger paths.
         if cache.len() >= 16 && !cache.contains_key(path) {
             cache.clear();
@@ -228,7 +229,7 @@ fn image_path(process: &OwnedHandle) -> Result<OsString> {
 }
 
 fn token_information(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<usize>> {
-    match laztty_surface::windows_security::token_information(token, class) {
+    match laztty_win_ipc::security::token_information(token, class) {
         Ok(buffer) => Ok(buffer),
         Err(TokenInformationError::Size(error)) => {
             Err(error).with_context(|| format!("query Windows token information class {class}"))

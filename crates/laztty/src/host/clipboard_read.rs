@@ -1,5 +1,6 @@
 use super::{Host, PaneId};
 use laztty_core::ClipboardReadRequest;
+use laztty_core::lock_or_recover;
 use std::sync::Mutex;
 
 /// The latest OSC 52 query from any pane. A newer query replaces and so
@@ -9,12 +10,12 @@ pub(super) struct PendingRead(Mutex<Option<(PaneId, ClipboardReadRequest)>>);
 
 impl PendingRead {
     pub(super) fn replace(&self, pane: PaneId, request: ClipboardReadRequest) {
-        let previous = self.0.lock().unwrap().replace((pane, request));
+        let previous = lock_or_recover(&self.0).replace((pane, request));
         drop(previous);
     }
 
     fn take(&self) -> Option<(PaneId, ClipboardReadRequest)> {
-        self.0.lock().unwrap().take()
+        lock_or_recover(&self.0).take()
     }
 }
 
