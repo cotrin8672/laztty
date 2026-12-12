@@ -23,6 +23,7 @@ serde.workspace = true
 tracing.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
+url.workspace = true
 vte = "0.15"
 
 [dev-dependencies]
