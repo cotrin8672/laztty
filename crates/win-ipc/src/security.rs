@@ -2,7 +2,7 @@
 
 use std::{
     ffi::c_void,
-    fmt, io,
+    io,
     mem::size_of,
     os::windows::{
         ffi::OsStrExt,
@@ -49,27 +49,12 @@ pub unsafe fn process_token(process: HANDLE) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(token) })
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum TokenInformationError {
-    Size(io::Error),
-    Read(io::Error),
-}
-
-impl fmt::Display for TokenInformationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Size(error) => write!(f, "query token information size: {error}"),
-            Self::Read(error) => write!(f, "read token information: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for TokenInformationError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Size(error) | Self::Read(error) => Some(error),
-        }
-    }
+    #[error("query token information size: {0}")]
+    Size(#[source] io::Error),
+    #[error("read token information: {0}")]
+    Read(#[source] io::Error),
 }
 
 pub fn token_information(
@@ -334,5 +319,35 @@ mod tests {
                 descriptor_dacl(acl.attributes().lpSecurityDescriptor),
             );
         }
+    }
+
+    #[test]
+    fn token_information_error_display_and_source() {
+        use std::error::Error;
+
+        let size = TokenInformationError::Size(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "access denied",
+        ));
+        assert_eq!(
+            size.to_string(),
+            "query token information size: access denied"
+        );
+        assert_eq!(
+            size.source()
+                .and_then(|err| err.downcast_ref::<io::Error>())
+                .map(io::Error::kind),
+            Some(io::ErrorKind::PermissionDenied)
+        );
+
+        let read =
+            TokenInformationError::Read(io::Error::new(io::ErrorKind::InvalidData, "short buffer"));
+        assert_eq!(read.to_string(), "read token information: short buffer");
+        assert_eq!(
+            read.source()
+                .and_then(|err| err.downcast_ref::<io::Error>())
+                .map(io::Error::kind),
+            Some(io::ErrorKind::InvalidData)
+        );
     }
 }
