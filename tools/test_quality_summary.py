@@ -156,23 +156,26 @@ class ExistingResultsTest(Fixture):
         self.assertEqual(metrics["timings"]["trials"], {"cargo test": 3})
         self.assertEqual(metrics["coverage.workspace"]["unit_only"]["crates"], {"laztty": [5, 10]})
         self.assertEqual(summary["checks"], {"miri": "success", "shear": "skipped"})
-        self.assertIn("セッションの E2E テストが 3 行を足しています。", " ".join(quality_page.assessment(summary)))
 
 
 class PageTest(Fixture):
-    def test_assessment_names_the_weak_spots(self):
+    def test_page_embeds_the_figures_it_draws(self):
         windows = self.write("win.json", llvm_report([
             ("C:/w/crates/laztty/src/big.rs", 0, 300, 0, 9),
-            ("C:/w/crates/laztty/src/ok.rs", 90, 100, 1, 1),
             ("C:/w/crates/session/src/a.rs", 95, 100, 1, 1),
         ]))
         head = self.build("b" * 40, {"crates/laztty/src/big.rs::Big::run": {"cognitive": 40, "cyclomatic": 9, "line": 7}},
                           windows=windows)
-        notes = quality_page.assessment(head)
-        self.assertIn("ワークスペース全体の行カバレッジは 37.0% で、目標の 80% に届いていません。", notes)
-        self.assertIn("行カバレッジが 50% 未満のクレートは laztty (22.5%) です。", notes)
-        self.assertTrue(any("1 個あります (多い順に laztty/src/big.rs など)" in note for note in notes))
-        self.assertIn("いちばん複雑なのは laztty/src/big.rs の Big::run で、認知的複雑度は 40 です。", notes)
+        html = quality_page.render(head, "o/r", True)
+        data = json.loads(html.split("const DATA = ", 1)[1].split(";\n", 1)[0])
+        self.assertEqual(data["goal"], 80.0)
+        self.assertTrue(data["preview"])
+        self.assertEqual(set(data["floors"]), {"core", "host", "workspace"})
+        workspace = data["summary"]["metrics"]["coverage.workspace"]
+        self.assertEqual(workspace["crates"]["laztty"]["lines_total"], 300)
+        self.assertEqual(workspace["files"]["crates/laztty/src/big.rs"], [0, 300])
+        self.assertEqual(data["summary"]["metrics"]["complexity"]["crates"]["laztty"]["bands"], [0, 0, 0, 0, 1])
+        self.assertNotIn("complexity_functions", data["summary"])
 
     def test_inline_data_cannot_close_the_script(self):
         head = self.build("b" * 40, {"f.rs::</script><b>": {"cognitive": 99, "cyclomatic": 1, "line": 1}})
