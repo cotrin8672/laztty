@@ -23,18 +23,16 @@ struct LinkCell {
 // Terminal output may contain arbitrary OSC 8 targets. Only web addresses
 // are handed to the desktop URL handler.
 fn web_address(s: &str) -> bool {
-    let Some((scheme, rest)) = s.split_once("://") else {
+    let Some((_, rest)) = s.split_once("://") else {
         return false;
     };
-    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        && !rest
-            .split(['/', '?', '#'])
-            .next()
-            .unwrap_or_default()
-            .is_empty()
-        && !s
-            .chars()
+    if rest.starts_with('/')
+        || s.chars()
             .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\' | '<' | '>'))
+    {
+        return false;
+    }
+    url::Url::parse(s).is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
 }
 
 impl Screen {

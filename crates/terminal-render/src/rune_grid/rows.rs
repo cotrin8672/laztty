@@ -25,7 +25,7 @@ pub(super) fn active(cursors: GridCursors<'_>, col: u16, row: u16, index: usize)
     })
 }
 pub(super) fn color(rgb: Rgb, active: bool) -> Color {
-    let [r, g, b] = crate::background::pane_rgb(rgb, active).map(rune::color::srgb_decode);
+    let [r, g, b] = crate::background::pane_linear_rgb(rgb, active);
     Color { r, g, b, a: 1. }
 }
 
