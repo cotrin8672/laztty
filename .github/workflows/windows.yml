@@ -78,10 +78,38 @@ jobs:
     if: |
       github.event_name == 'pull_request' || github.event_name == 'merge_group' ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_dispatch' && inputs.suite == 'runtime')
+      false
     uses: ./.github/workflows/runtime-quality.yml
     with:
       corpus_only: ${{ github.event_name != 'workflow_dispatch' }}
+
+  dnd-diag:
+    # Temporary: drag-and-drop test stall diagnostics under coverage. Not for merge.
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'runtime'
+    runs-on: windows-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build
+        with:
+          build-cache-scope: windows-workspace-llvm-cov-0.9.4-continuous-v1
+      - run: rustup component add --toolchain stable llvm-tools-preview
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+        with:
+          tool: cargo-llvm-cov@0.9.4
+          fallback: none
+      - name: Run the instrumented laztty tests until one stalls
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode | Out-String)
+          $json = cargo +stable test --locked -p laztty --bin laztty --no-run --message-format=json | ConvertFrom-Json
+          $exe = ($json | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.target.name -eq 'laztty' } | Select-Object -Last 1).executable
+          Write-Output "test binary: $exe"
+          Write-Output "LLVM_PROFILE_FILE=$env:LLVM_PROFILE_FILE"
+          ./tools/diag/dnd_hang.ps1 -Exe $exe
 
   debug:
     if: github.event_name != 'workflow_dispatch' || inputs.suite == 'windows'
