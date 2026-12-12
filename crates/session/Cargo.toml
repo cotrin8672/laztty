@@ -12,6 +12,7 @@ anyhow.workspace = true
 kukaku = "=0.1.55"
 laztty-core.workspace = true
 serde.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

@@ -39,11 +39,24 @@ struct Asset {
     body: Option<Body>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 enum AssetError {
+    #[error("Forbidden")]
     Forbidden,
+    #[error("Not Found")]
     Missing,
+    #[error("Content Too Large")]
     TooLarge,
+}
+
+impl AssetError {
+    fn status_code(&self) -> i32 {
+        match self {
+            Self::Forbidden => 403,
+            Self::Missing => 404,
+            Self::TooLarge => 413,
+        }
+    }
 }
 
 impl AssetSource {
@@ -317,13 +330,13 @@ fn respond_with_asset(
     environment: &ICoreWebView2Environment,
     asset: std::result::Result<Asset, AssetError>,
 ) -> Result<()> {
-    let status = match asset {
-        Ok(asset) => return respond(args, environment, (200, "OK"), Some(asset)),
-        Err(AssetError::Forbidden) => (403, "Forbidden"),
-        Err(AssetError::Missing) => (404, "Not Found"),
-        Err(AssetError::TooLarge) => (413, "Content Too Large"),
-    };
-    respond(args, environment, status, None)
+    match asset {
+        Ok(asset) => respond(args, environment, (200, "OK"), Some(asset)),
+        Err(error) => {
+            let reason = error.to_string();
+            respond(args, environment, (error.status_code(), &reason), None)
+        }
+    }
 }
 
 fn respond(
