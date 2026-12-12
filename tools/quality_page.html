@@ -55,7 +55,7 @@ header h1 { margin: 0 0 4px; font-size: 26px; }
 .tile .delta.good { color: var(--good); }
 .tile .delta.bad { color: var(--bad); }
 .tile .sub { font-size: 11px; color: var(--text-secondary); }
-.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 16px; }
 .card { padding: 16px 18px; margin-bottom: 16px; }
 .card h2 { font-size: 16px; margin: 0 0 4px; }
 .card p.note { margin: 0 0 8px; color: var(--text-secondary); font-size: 12px; }
@@ -76,6 +76,7 @@ th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--bord
 th { color: var(--text-secondary); font-weight: 500; }
 td.num, th.num { text-align: right; }
 td code { font-size: 12px; word-break: break-all; }
+.scroll { overflow-x: auto; }
 .bar { height: 8px; border-radius: 4px; background: var(--grid); overflow: hidden; display: flex; gap: 2px; min-width: 120px; }
 .bar i { display: block; height: 100%; }
 details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; }
@@ -107,18 +108,18 @@ details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px
   <section class="card">
     <h2>変異テスト</h2>
     <p class="note">cargo-mutants が入れた変更のうち、テストが捕まえた数と生き残った数です。</p>
-    <table id="mutation-table"></table>
+    <div class="scroll"><table id="mutation-table"></table></div>
   </section>
   <section class="card">
     <h2>認知的複雑度が高い関数</h2>
     <p class="note">分割やテストを考える候補です。</p>
-    <table id="worst-table"></table>
+    <div class="scroll"><table id="worst-table"></table></div>
   </section>
   <section class="card">
     <h2>計測の出どころ</h2>
     <p class="note">CI は変更に関係する検査だけを走らせます。走らなかった指標は、計測したコミットの値を引き継いでいます。</p>
-    <table id="source-table"></table>
-    <details style="margin-top:12px"><summary>推移を表で見る</summary><table id="history-table"></table></details>
+    <div class="scroll"><table id="source-table"></table></div>
+    <details style="margin-top:12px"><summary>推移を表で見る</summary><div class="scroll"><table id="history-table"></table></div></details>
   </section>
 </main>
 </div>
@@ -190,8 +191,9 @@ function tiles() {
       cls = d > 0.005 ? "good" : d < -0.005 ? "bad" : "";
     }
     const fn = pct(v.functions_covered, v.functions_total);
+    const where = v.measured ? "この実行で計測" : `${short(v.sha)} で計測`;
     box.append(tile(`行カバレッジ ${label}`, `${now.toFixed(1)}%`, delta, cls,
-      `関数 ${fn.toFixed(1)}% ・ ${v.measured ? "この実行で計測" : short(v.sha) + " で計測"}`));
+      fn == null ? where : `関数 ${fn.toFixed(1)}% ・ ${where}`));
   }
   const c = m.complexity;
   if (c) {
@@ -234,7 +236,21 @@ function niceTicks(lo, hi, count) {
 }
 
 function lineChart(container, points, series, valueOf, fmt, opts = {}) {
-  const W = 520, H = 240, L = 44, R = 16, T = 12, B = 28;
+  // Drawn at the container's own width, so the labels keep their size on a phone.
+  let drawn = 0;
+  const draw = () => {
+    const width = Math.round(container.clientWidth || 520);
+    if (width === drawn) return;
+    drawn = width;
+    container.replaceChildren();
+    drawLineChart(container, Math.max(280, width), points, series, valueOf, fmt, opts);
+  };
+  draw();
+  if (typeof ResizeObserver === "function") new ResizeObserver(draw).observe(container);
+}
+
+function drawLineChart(container, W, points, series, valueOf, fmt, opts) {
+  const H = 240, L = 44, R = 16, T = 12, B = 28;
   const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": opts.label || "" });
   const values = [];
   for (const p of points) for (const [key] of series) { const v = valueOf(p, key); if (v != null) values.push(v); }
