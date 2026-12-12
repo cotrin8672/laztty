@@ -1,0 +1,146 @@
+mod input;
+mod spawn;
+mod viewport;
+
+use crate::{CursorShape, Modes, Rgb, TerminalSession, UserVars, worker};
+#[cfg(test)]
+use crate::{Screen, TerminalEvent};
+use std::sync::atomic::Ordering;
+#[cfg(test)]
+use std::sync::{Arc, mpsc};
+
+impl TerminalSession {
+    pub fn program_status_summary(&self) -> Option<String> {
+        self.latest_display().program_status.clone()
+    }
+
+    pub fn user_vars(&self) -> std::sync::Arc<UserVars> {
+        self.latest_display().frame.user_vars.clone()
+    }
+
+    /// Allow the next notification even when a hidden pane wasn't drawn.
+    pub fn acknowledge_redraw(&self) {
+        self.shared.pending.store(false, Ordering::Release);
+    }
+
+    /// Consume and return whether this session queued a redraw since the last check.
+    pub fn take_redraw(&self) -> bool {
+        self.shared.pending.swap(false, Ordering::AcqRel)
+    }
+
+    /// Limit notifications during continuous PTY output to the host display's refresh rate.
+    /// Consumers without a display continue receiving changes immediately.
+    pub fn set_output_refresh_rate(&self, hz: u32) {
+        self.shared.output_interval_ns.store(
+            1_000_000_000u32.checked_div(hz).unwrap_or(0),
+            Ordering::Relaxed,
+        );
+    }
+
+    #[cfg(windows)]
+    pub fn running_program(&self, candidates: &[&str]) -> Option<String> {
+        self.interrupt.as_ref()?.running_program(candidates)
+    }
+
+    pub fn set_default_colors(&self, foreground: Option<Rgb>, background: Option<Rgb>) {
+        self.worker.update(true, move |screen| {
+            screen.configured_colors.foreground = foreground;
+            screen.configured_colors.background = background;
+            screen.apply_ghostty_colors();
+            ((), true)
+        });
+    }
+
+    pub fn set_default_cursor(&self, shape: CursorShape, blinking: bool) {
+        self.worker.update(true, move |screen| {
+            screen.ghostty.set_default_cursor(shape, blinking);
+            ((), true)
+        });
+    }
+
+    pub fn set_cursor_colors(&self, fg: Option<Rgb>, bg: Option<Rgb>, border: Option<Rgb>) {
+        self.worker.update(true, move |screen| {
+            screen.cursor_foreground = fg;
+            screen.configured_colors.cursor = bg;
+            screen.cursor_border = border;
+            screen.apply_ghostty_colors();
+            ((), true)
+        });
+    }
+
+    pub fn set_ansi_palette(&self, palette: [Option<Rgb>; 16]) {
+        self.worker.update(true, move |screen| {
+            screen.configured_colors.ansi = palette;
+            screen.apply_ghostty_colors();
+            ((), true)
+        });
+    }
+
+    pub fn modes(&self) -> Modes {
+        self.worker
+            .try_query(|screen| screen.ghostty.native().modes())
+            .unwrap_or_else(|_| self.latest_display().modes)
+    }
+
+    /// Modes from the completed display, for pointer feedback while painting.
+    pub fn display_modes(&self) -> Modes {
+        self.latest_display().modes
+    }
+
+    pub fn exited(&self) -> bool {
+        self.shared.ended.load(Ordering::Acquire)
+    }
+
+    pub fn shutdown(&self) {
+        #[cfg(windows)]
+        if let Some(watch) = &self.interrupt {
+            watch.stop();
+        }
+        if let Some(mut killer) = worker::lock_or_recover(&self.killer).take()
+            && !self.exited()
+        {
+            let _ = killer.kill();
+        }
+    }
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(test)]
+impl TerminalSession {
+    pub(crate) fn test_write(&self, bytes: &[u8]) {
+        let bytes = bytes.to_vec();
+        self.worker.update(false, move |screen| {
+            screen.write_output(&bytes);
+            ((), true)
+        });
+    }
+
+    pub(crate) fn test_session(
+        create: impl FnOnce() -> Screen + Send + 'static,
+        notify: impl Fn(TerminalEvent) + Send + Sync + 'static,
+        input: crossbeam_channel::Receiver<Vec<u8>>,
+        writer: mpsc::Sender<Vec<u8>>,
+    ) -> Self {
+        let (worker, shared) = worker::start(
+            move || Ok(create()),
+            Box::new(notify),
+            input,
+            writer.clone(),
+        )
+        .unwrap();
+        Self {
+            #[cfg(windows)]
+            interrupt: None,
+            shared,
+            worker: Arc::new(worker),
+            master: Default::default(),
+            writer,
+            killer: Default::default(),
+        }
+    }
+}

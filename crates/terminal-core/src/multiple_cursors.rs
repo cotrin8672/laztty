@@ -1,7 +1,13 @@
 #![forbid(unsafe_code)]
 
+mod capture;
+mod parse;
+
+pub(crate) use capture::CsiCapture;
+
 use crate::{Cell, CursorShape, Rgb};
 use laztty_ghostty::RenderColors;
+use parse::{CoordTarget, parse_color_spec, parse_coord_group, parse_single_u32};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -16,9 +22,6 @@ pub const MAX_EXTRA_CURSORS: usize = 16_384;
 /// Neovim's clear + fresh-set redraw does not flash an intermediate empty frame
 /// across PTY read splits, while preserving intentional clears.
 const CLEAR_BATCH_DELAY: Duration = Duration::from_millis(20);
-
-/// Maximum raw parameter bytes captured for a single `CSI > ... SP q` sequence.
-const MAX_CSI_BYTES: usize = 64 * 1024;
 
 /// Supported first-parameter operations advertised in response to `CSI > SP q`.
 const SUPPORTED_OPERATIONS: &[u8] = b"\x1b[>0;1;2;3;29;30;40;100;101 q";
@@ -64,7 +67,7 @@ impl StoredShape {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum ColorSpec {
+pub(super) enum ColorSpec {
     #[default]
     Default,
     ReverseVideo,
@@ -90,132 +93,6 @@ impl ColorSpec {
 struct PendingClear {
     held: BTreeMap<(u16, u16), StoredShape>,
     deadline: Instant,
-}
-
-/// Narrow streaming capture of `CSI > <params> SP q` parameter bytes.
-/// Runs alongside `vte::Parser` so sequences with >32 parameters (Neovim emits
-/// up to 256 parameters per command) are preserved losslessly across arbitrary
-/// PTY chunk boundaries.
-#[derive(Default)]
-pub(crate) struct CsiCapture {
-    state: CaptureState,
-    params: Vec<u8>,
-}
-
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum CaptureState {
-    #[default]
-    Idle,
-    Esc,
-    CsiStart,
-    CsiParams,
-    CsiSpace,
-    Ready,
-    Overflow,
-}
-
-impl CsiCapture {
-    pub(crate) fn is_idle(&self) -> bool {
-        self.state == CaptureState::Idle
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.state = CaptureState::Idle;
-        self.params.clear();
-    }
-
-    pub(crate) fn take_ready(&mut self) -> Option<Vec<u8>> {
-        if self.state == CaptureState::Ready {
-            self.state = CaptureState::Idle;
-            Some(std::mem::take(&mut self.params))
-        } else {
-            self.reset();
-            None
-        }
-    }
-
-    pub(crate) fn advance(&mut self, mut bytes: &[u8]) {
-        while !bytes.is_empty() {
-            if self.is_idle() {
-                // Only ESC can start this capture. Most CSI sequences can
-                // return to idle immediately when their first byte is known.
-                let Some(escape) = bytes.iter().position(|&byte| byte == 0x1b) else {
-                    return;
-                };
-                bytes = &bytes[escape..];
-                if let [0x1b, b'[', first, rest @ ..] = bytes
-                    && *first != b'>'
-                    && *first != 0x1b
-                    && !is_ignored_in_csi(*first)
-                {
-                    bytes = rest;
-                    continue;
-                }
-            }
-            let (&byte, rest) = bytes.split_first().unwrap();
-            bytes = rest;
-            if byte == 0x1b {
-                self.state = CaptureState::Esc;
-                self.params.clear();
-                continue;
-            }
-            if is_ignored_in_csi(byte) && self.state != CaptureState::Idle {
-                continue;
-            }
-            match self.state {
-                CaptureState::Idle | CaptureState::Ready => {
-                    self.state = CaptureState::Idle;
-                    self.params.clear();
-                }
-                CaptureState::Esc => {
-                    self.state = if byte == b'[' {
-                        CaptureState::CsiStart
-                    } else {
-                        CaptureState::Idle
-                    };
-                }
-                CaptureState::CsiStart => {
-                    if byte == b'>' {
-                        self.state = CaptureState::CsiParams;
-                        self.params.clear();
-                    } else {
-                        self.state = CaptureState::Idle;
-                    }
-                }
-                CaptureState::CsiParams => match byte {
-                    b'0'..=b'9' | b':' | b';' => {
-                        if self.params.len() < MAX_CSI_BYTES {
-                            self.params.push(byte);
-                        } else {
-                            self.state = CaptureState::Overflow;
-                            self.params.clear();
-                        }
-                    }
-                    b' ' => self.state = CaptureState::CsiSpace,
-                    _ => {
-                        self.state = CaptureState::Idle;
-                        self.params.clear();
-                    }
-                },
-                CaptureState::CsiSpace => {
-                    if byte == b'q' {
-                        self.state = CaptureState::Ready;
-                    } else {
-                        self.state = CaptureState::Idle;
-                        self.params.clear();
-                    }
-                }
-                CaptureState::Overflow => match byte {
-                    b'0'..=b'9' | b':' | b';' | b' ' => {}
-                    _ => self.state = CaptureState::Idle,
-                },
-            }
-        }
-    }
-}
-
-fn is_ignored_in_csi(byte: u8) -> bool {
-    matches!(byte, 0x00..=0x17 | 0x19 | 0x1c..=0x1f | 0x7f)
 }
 
 #[derive(Default)]
@@ -505,189 +382,5 @@ impl MultipleCursors {
         self.cursor_color.write_reply(&mut reply);
         reply.push_str(" q");
         reply.into_bytes()
-    }
-}
-
-fn parse_u32(bytes: &[u8]) -> Option<u32> {
-    if bytes.is_empty() {
-        return Some(0);
-    }
-    let mut value = 0u32;
-    for &byte in bytes {
-        if !byte.is_ascii_digit() {
-            return None;
-        }
-        value = value.checked_mul(10)?.checked_add(u32::from(byte - b'0'))?;
-    }
-    Some(value)
-}
-
-fn parse_single_u32(group: &[u8]) -> Option<u32> {
-    if group.is_empty() || group.contains(&b':') {
-        return None;
-    }
-    parse_u32(group)
-}
-
-fn parse_u8(bytes: &[u8]) -> Option<u8> {
-    if bytes.is_empty() {
-        return None;
-    }
-    u8::try_from(parse_u32(bytes)?).ok()
-}
-
-fn parse_color_spec<'a>(mut groups: impl Iterator<Item = &'a [u8]>) -> Option<ColorSpec> {
-    let Some(first) = groups.next() else {
-        return Some(ColorSpec::Default);
-    };
-    if first.contains(&b':') {
-        if groups.next().is_some() {
-            return None;
-        }
-        let parts: Vec<&[u8]> = first.split(|&b| b == b':').collect();
-        let space = parse_u32(parts.first().copied()?)?;
-        match space {
-            0 if parts.len() <= 2 && parts.get(1).is_none_or(|p| parse_u32(p) == Some(0)) => {
-                Some(ColorSpec::Default)
-            }
-            1 if parts.len() == 2 && parse_u32(parts[1]) == Some(0) => {
-                Some(ColorSpec::ReverseVideo)
-            }
-            5 if parts.len() == 2 => Some(ColorSpec::Palette(parse_u8(parts[1])?)),
-            2 if parts.len() == 4 => Some(ColorSpec::Rgb(Rgb {
-                r: parse_u8(parts[1])?,
-                g: parse_u8(parts[2])?,
-                b: parse_u8(parts[3])?,
-            })),
-            2 if parts.len() == 5 => Some(ColorSpec::Rgb(Rgb {
-                r: parse_u8(parts[2])?,
-                g: parse_u8(parts[3])?,
-                b: parse_u8(parts[4])?,
-            })),
-            _ => None,
-        }
-    } else {
-        let space = parse_u32(first)?;
-        match space {
-            0 => groups.next().is_none().then_some(ColorSpec::Default),
-            1 => groups.next().is_none().then_some(ColorSpec::ReverseVideo),
-            5 => {
-                let index = parse_u8(groups.next()?)?;
-                groups.next().is_none().then_some(ColorSpec::Palette(index))
-            }
-            2 => {
-                let rest: Vec<&[u8]> = groups.collect();
-                match rest.as_slice() {
-                    [r, g, b] => Some(ColorSpec::Rgb(Rgb {
-                        r: parse_u8(r)?,
-                        g: parse_u8(g)?,
-                        b: parse_u8(b)?,
-                    })),
-                    [_, r, g, b] => Some(ColorSpec::Rgb(Rgb {
-                        r: parse_u8(r)?,
-                        g: parse_u8(g)?,
-                        b: parse_u8(b)?,
-                    })),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-}
-
-enum CoordTarget {
-    Cell(u16, u16),
-    Rect {
-        rows: std::ops::RangeInclusive<u16>,
-        cols: std::ops::RangeInclusive<u16>,
-    },
-}
-
-fn parse_coord_group(
-    group: &[u8],
-    (cols, rows): (u16, u16),
-    primary_cursor: (u16, u16),
-) -> Option<CoordTarget> {
-    if group.is_empty() || cols == 0 || rows == 0 {
-        return None;
-    }
-    let parts: Vec<&[u8]> = group.split(|&b| b == b':').collect();
-    let coord_type = parse_u32(parts[0])?;
-    match coord_type {
-        0 if parts.len() == 1 => {
-            let (col, row) = primary_cursor;
-            (col < cols && row < rows).then_some(CoordTarget::Cell(row, col))
-        }
-        2 if parts.len() == 3 => {
-            let y = parse_u32(parts[1])?;
-            let x = parse_u32(parts[2])?;
-            if y == 0 || x == 0 || y > u32::from(rows) || x > u32::from(cols) {
-                return None;
-            }
-            Some(CoordTarget::Cell((y - 1) as u16, (x - 1) as u16))
-        }
-        4 if (1..=5).contains(&parts.len()) => {
-            let field = |idx: usize| -> Option<u32> {
-                match parts.get(idx) {
-                    Some(slice) => parse_u32(slice),
-                    None => Some(0),
-                }
-            };
-            let top = field(1)?.max(1);
-            let left = field(2)?.max(1);
-            let bottom = field(3)?;
-            let right = field(4)?;
-            let bottom = if bottom == 0 {
-                u32::from(rows)
-            } else {
-                bottom.min(u32::from(rows))
-            };
-            let right = if right == 0 {
-                u32::from(cols)
-            } else {
-                right.min(u32::from(cols))
-            };
-            if top > bottom || left > right || top > u32::from(rows) || left > u32::from(cols) {
-                return None;
-            }
-            Some(CoordTarget::Rect {
-                rows: (top - 1) as u16..=(bottom - 1) as u16,
-                cols: (left - 1) as u16..=(right - 1) as u16,
-            })
-        }
-        _ => None,
-    }
-}
-
-#[cfg(test)]
-mod capture_tests {
-    use super::*;
-
-    #[test]
-    fn captures_the_same_csi_across_byte_boundaries() {
-        type CaptureCase = (&'static [u8], bool, Option<&'static [u8]>);
-        let cases: &[CaptureCase] = &[
-            (b"plain\x1b[31mcolored\x1b[0m", true, None),
-            (b"\x1b[31mcolored\x1b[>6;2:3 q", false, Some(b"6;2:3")),
-            (b"\x1b[\x00>\x7f6;\x072:3 q", false, Some(b"6;2:3")),
-            (b"\x1b[\x1b[>6;2:3 q", false, Some(b"6;2:3")),
-            (b"\x1b[>\x1a6 q", true, None),
-            (b"\x1b[0mplain\x1b[", false, None),
-            (b"\x1b[>6;2:3 qplain", true, None),
-        ];
-        for &(bytes, idle, params) in cases {
-            for split in 0..=bytes.len() {
-                let mut capture = CsiCapture::default();
-                capture.advance(&bytes[..split]);
-                capture.advance(&bytes[split..]);
-                assert_eq!(capture.is_idle(), idle, "{bytes:?} at {split}");
-                assert_eq!(
-                    capture.take_ready().as_deref(),
-                    params,
-                    "{bytes:?} at {split}"
-                );
-            }
-        }
     }
 }
