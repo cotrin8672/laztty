@@ -36,10 +36,11 @@ use winit::{
 };
 
 use crate::{
-    config::{Direction, LaunchCommand, LaunchTarget},
+    config::{LaunchCommand, LaunchTarget},
     host::Wake,
     options::Options,
 };
+use laztty_session::Direction;
 
 const CHILD: &str = "host::dropped_files::tests::console_fixture";
 const KEYS: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(0);

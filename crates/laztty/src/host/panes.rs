@@ -95,9 +95,8 @@ impl Host {
     pub(super) fn open_session(
         &mut self,
         entry: Option<LaunchTarget<'_>>,
-        direction: Option<crate::config::Direction>,
+        direction: Option<laztty_session::Direction>,
     ) -> Result<()> {
-        let direction = direction.map(laztty_session::Direction::from);
         let cells = if let Some(direction) = direction {
             let Some(size) = self.session.split_size(direction) else {
                 return Ok(());

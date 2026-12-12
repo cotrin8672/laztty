@@ -100,14 +100,14 @@ impl Host {
                 }
             }
             Action::ActivatePaneDirection(direction) => {
-                if let Some(id) = self.session.neighbor(direction.into()) {
+                if let Some(id) = self.session.neighbor(direction) {
                     self.activate_pane(id)?;
                 }
             }
             Action::AdjustPaneSize(direction, amount) => {
                 if self
                     .session
-                    .adjust_active_split(direction.into(), i32::from(amount))
+                    .adjust_active_split(direction, i32::from(amount))
                 {
                     self.relayout_sessions()?;
                     self.invalidate();
