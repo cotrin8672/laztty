@@ -369,7 +369,7 @@ impl ControlStrings {
                 .ghostty
                 .write_clipboard_terminator(command, terminator);
             if let Some(error) = outcome.error {
-                eprintln!("laztty-core: clipboard callback toggle failed: {error:#}");
+                tracing::warn!("laztty-core: clipboard callback toggle failed: {error:#}");
             }
             if let Some(text) = outcome.write {
                 screen.clipboard_write = Some(text);
@@ -386,7 +386,7 @@ impl ControlStrings {
                 .write_clipboard_terminator(ClipboardCommand::LegacyRead, terminator);
             screen.collect_native_events();
             if let Some(error) = outcome.error {
-                eprintln!("laztty-core: clipboard read callback toggle failed: {error:#}");
+                tracing::warn!("laztty-core: clipboard read callback toggle failed: {error:#}");
                 // If disabling Ghostty's read callback failed while a backend
                 // was installed, discard any synchronous denial reply emitted
                 // during terminator processing before queueing the legacy query.
