@@ -149,7 +149,8 @@ pub(super) fn handle(
                 ensure!(views[&id].location.pane == pane, "pane is not selected");
                 set_focus(mux, views, id, pane)?;
             } else if views[&id].input.focused == Some(pane) || views[&id].location.pane == pane {
-                let input = std::mem::take(&mut views.get_mut(&id).unwrap().input);
+                let input =
+                    std::mem::take(&mut views.get_mut(&id).context("attachment has ended")?.input);
                 input.release(mux, views);
             }
             Ok(true)
@@ -164,7 +165,9 @@ pub(super) fn handle(
             if !views[&id].input.delivers(pane, event) {
                 return Ok(false);
             }
-            let rect = mux.visible_rect(pane).context("pane is not visible")?;
+            let rect = mux
+                .visible_rect_in(views[&id].location.tab, pane)
+                .context("pane is not visible")?;
             ensure!(
                 col < rect.w && row < rect.h,
                 "pointer lies outside the pane"
@@ -174,7 +177,7 @@ pub(super) fn handle(
             let ((), followed) = terminal.follow_attachment_after_input(id, || {
                 terminal.mouse_at(event, col, row, mods, pixels)
             })?;
-            let state = &mut views.get_mut(&id).unwrap().input;
+            let state = &mut views.get_mut(&id).context("attachment has ended")?.input;
             match event {
                 MouseEvent::Press(button) => {
                     state.buttons.retain(|held| held.button != button);
@@ -272,7 +275,12 @@ fn physical(
     let index = views[&id].input.key_index(event.key);
     if event.action == KeyAction::Release {
         if let Some(index) = index {
-            let held = views.get_mut(&id).unwrap().input.keys.swap_remove(index);
+            let held = views
+                .get_mut(&id)
+                .context("attachment has ended")?
+                .input
+                .keys
+                .swap_remove(index);
             if !views.values().any(|view| view.input.holds(&held)) {
                 held.release(mux, event.modifiers)?;
             }
@@ -312,7 +320,7 @@ fn physical(
         // Remember legacy presses too. A press may follow the view's selection
         // to a pane the window has not presented yet, and its repeats must
         // reach the same pane.
-        let state = &mut views.get_mut(&id).unwrap().input;
+        let state = &mut views.get_mut(&id).context("attachment has ended")?.input;
         if let Some(index) = index {
             state.keys.swap_remove(index);
         }
@@ -371,7 +379,11 @@ fn set_focus(
     if !another_focused(next) {
         mux.session(next).context("pane has ended")?.focus(true)?;
     }
-    views.get_mut(&id).unwrap().input.focused = Some(next);
+    views
+        .get_mut(&id)
+        .context("attachment has ended")?
+        .input
+        .focused = Some(next);
     Ok(())
 }
 

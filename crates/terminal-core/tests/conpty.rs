@@ -26,6 +26,43 @@ fn wait(
     }
 }
 
+/// Wait for a long output stream. Fail only when it stops advancing.
+///
+/// A saturated runner can slow the console host's output by two orders of
+/// magnitude, so a fixed deadline for the whole stream fails while the shell is
+/// still responsive. A stream that stops advancing for 12 s is a real stall.
+/// Even a stream that keeps advancing fails after 120 s, so the job cannot hang.
+fn wait_while_advancing(
+    session: &TerminalSession,
+    wake: &mpsc::Receiver<()>,
+    progress: impl Fn(&Frame) -> usize,
+    predicate: impl Fn(&Frame) -> bool,
+) -> Frame {
+    let mut last = 0;
+    let limit = Instant::now() + Duration::from_secs(120);
+    let mut deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let frame = session.snapshot();
+        if predicate(&frame) {
+            return frame;
+        }
+        let now = Instant::now();
+        let reached = progress(&frame);
+        if reached > last {
+            last = reached;
+            deadline = now + Duration::from_secs(12);
+        }
+        if now >= deadline || now >= limit {
+            panic!(
+                "terminal output stopped advancing for 12 s or ran past 120 s (exited={}): {:?}",
+                session.exited(),
+                rows(&frame)
+            );
+        }
+        let _ = wake.recv_timeout(Duration::from_millis(250));
+    }
+}
+
 fn rows(frame: &Frame) -> Vec<String> {
     frame
         .cells
@@ -152,16 +189,32 @@ fn piped_output_resize_and_scrollback_keep_the_shell_responsive() {
         },
     )
     .unwrap();
+    // `type` writes the file in large blocks. Echoing each line from a loop made
+    // cmd and the console host hand off 12000 small writes, which crawl when
+    // other tests keep every core busy.
+    let dir = tempfile::tempdir().unwrap();
+    let lines = dir.path().join("lines.txt");
+    let text: String = (1..=12000).map(|i| format!("line-{i}\r\n")).collect();
+    std::fs::write(&lines, text).unwrap();
     session
-        .text("(for /L %i in (1,1,12000) do @echo line-%i) | findstr line- & prompt PIPE-READY$G\r")
+        .text(&format!(
+            "type \"{}\" | findstr line- & prompt PIPE-READY$G\r",
+            lines.display()
+        ))
         .unwrap();
-    wait(&session, &rx, |f| {
-        rows(f).iter().any(|s| s.trim().starts_with("line-"))
-    });
+    let numbered_line = |line: &str| line.trim().strip_prefix("line-")?.parse::<usize>().ok();
+    let last_line = |f: &Frame| {
+        rows(f)
+            .iter()
+            .filter_map(|line| numbered_line(line))
+            .max()
+            .unwrap_or(0)
+    };
+    wait(&session, &rx, |f| last_line(f) > 0);
     session.resize(72, 22).unwrap();
     // The final numbered row can appear before its newline. Wait for cmd's
     // next prompt so the pipe cannot add history between the two snapshots.
-    wait(&session, &rx, |f| {
+    wait_while_advancing(&session, &rx, last_line, |f| {
         rows(f)
             .iter()
             .skip_while(|s| s.trim() != "line-12000")
@@ -173,7 +226,6 @@ fn piped_output_resize_and_scrollback_keep_the_shell_responsive() {
     // Ghostty evicts a page at a time. Its reported history depth, rather
     // than the requested retention limit, determines the oldest visible row.
     assert!((9000..=10000).contains(&old.scroll_offset));
-    let numbered_line = |line: &str| line.trim().strip_prefix("line-")?.parse::<usize>().ok();
     let oldest = rows(&old)
         .first()
         .and_then(|line| numbered_line(line))

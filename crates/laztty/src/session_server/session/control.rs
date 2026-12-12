@@ -34,8 +34,7 @@ impl Live {
             Control::Focus { pane_id, direction } => {
                 self.require_pane(pane_id)?;
                 let moved = if let Some(id) = self.focused_view(pane_id) {
-                    self.mux.activate(pane_id);
-                    self.focus_neighbor(id, direction)
+                    self.focus_neighbor(id, pane_id, direction)?
                 } else {
                     false
                 };
@@ -104,20 +103,16 @@ impl Live {
         argv: Vec<String>,
         cwd: PathBuf,
     ) -> Result<ControlReply> {
-        let previous = self.mux.active_id();
-        let direction = split.map(|(pane, direction)| {
-            self.mux.activate(pane);
-            direction
-        });
         let (argv, ssh_host) = if argv.is_empty() {
-            let ssh_host = direction.and_then(|_| self.mux.active_ssh_host().cloned());
+            let ssh_host = split.and_then(|(pane, _)| self.mux.ssh_host(pane).cloned());
             (self.launch.default_command.clone(), ssh_host)
         } else {
             (argv, None)
         };
-        let result = self.open_pane(argv, ssh_host, cwd, direction);
-        self.mux.activate(previous);
-        let pane_id = result?.context("insufficient space to split pane")?;
+        let pane_id = self
+            .open_pane(argv, ssh_host, cwd, split)?
+            .context("insufficient space to split pane")?;
+        self.mux.record_focus(pane_id);
         let tab_id = self
             .mux
             .tab_for_pane(pane_id)
