@@ -1,5 +1,6 @@
 use crate::gui::{create_gui_window, hwnd, window_dpi};
 use crate::session_server::NAMED_PANE_ENV;
+use laztty_core::lock_or_recover;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::ptr::{from_ref, null, null_mut};
@@ -112,7 +113,7 @@ impl TerminalNotifications {
                 return;
             }
             TerminalEvent::ClipboardWrite(text) => {
-                *self.clipboard_write.lock().unwrap() = Some(text)
+                *lock_or_recover(&self.clipboard_write) = Some(text)
             }
             TerminalEvent::ClipboardRead(request) => self.clipboard_read.replace(pane_id, request),
             TerminalEvent::Shell(event) => {
@@ -131,7 +132,7 @@ impl TerminalNotifications {
     }
 
     fn apply_clipboard(&self, hwnd: HWND) {
-        let text = self.clipboard_write.lock().unwrap().take();
+        let text = lock_or_recover(&self.clipboard_write).take();
         if let Some(text) = text {
             crate::clipboard::write_from_terminal(self.clipboard_hwnd(hwnd), &text);
         }
