@@ -36,6 +36,7 @@ pub use layers::{
     PaneFocus, PositionedBackground, PositionedDivider, PositionedPane, ScrolledPane, SplitLayers,
 };
 pub use laztty_geometry::GridPlacement;
+pub use paint::PaintRequest;
 
 use background::WindowBackground;
 use chrome_shapes::ShapePipeline;

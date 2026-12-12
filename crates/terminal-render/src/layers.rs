@@ -86,6 +86,15 @@ pub struct SplitLayers<'a> {
     pub fading: Option<PaneFade>,
 }
 
+impl SplitLayers<'_> {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.panes.is_empty()
+            && self.backgrounds.is_empty()
+            && self.dividers.is_empty()
+            && self.fading.is_none()
+    }
+}
+
 /// Row-major cells drawn over the window backdrop, outside the pane cards.
 #[derive(Clone, PartialEq)]
 pub struct ChromeCells {
