@@ -44,12 +44,17 @@ DESKTOP_INPUTS = (
 )
 
 
+# Events that gate a pull request. Windows workspace coverage runs after merge instead (pushes to
+# dev and main, the weekly schedule and manual runs), so it never holds up a pull request.
+PR_EVENTS = {"pull_request", "merge_group"}
+
+
 def matches(pattern, paths):
     return paths is None or any(re.search(pattern, path) for path in paths)
 
 
 def desktop_required(event, paths):
-    if event not in {"pull_request", "merge_group"}:
+    if event not in PR_EVENTS:
         return False
     return paths is None or any(
         not path.endswith((".md", ".rst", ".adoc")) and re.search(DESKTOP_INPUTS, path)
@@ -62,10 +67,16 @@ def required_jobs(check, event, paths):
         return [check]
 
     timing = event == "workflow_dispatch" or (event == "push" and matches(QUALITY_HARNESS, paths))
+    coverage_paths = None if paths is None else [
+        path for path in paths if not path.endswith((".md", ".rst", ".adoc"))
+    ]
     if check == "reused":
         jobs = []
         if matches(CACHE_WARM_INPUTS, paths):
-            jobs.extend(["coverage", "host-coverage"])
+            jobs.append("coverage")
+        # The pull request skipped it, so the merge runs it.
+        if matches(WINDOWS_COVERAGE, coverage_paths):
+            jobs.append("host-coverage")
         if timing:
             jobs.append("timings")
         return jobs
@@ -73,12 +84,9 @@ def required_jobs(check, event, paths):
         raise ValueError(f"unknown quality check {check!r}")
 
     jobs = ["mutation", "geometry"]
-    coverage_paths = None if paths is None else [
-        path for path in paths if not path.endswith((".md", ".rst", ".adoc"))
-    ]
     if matches(CORE_COVERAGE, coverage_paths):
         jobs.append("coverage")
-    if matches(WINDOWS_COVERAGE, coverage_paths):
+    if event not in PR_EVENTS and matches(WINDOWS_COVERAGE, coverage_paths):
         jobs.append("host-coverage")
     if matches(rf"{CARGO_INPUTS}|^(\.github/workflows/quality\.yml|deny\.toml)$", paths):
         jobs.append("dependencies")

@@ -43,7 +43,7 @@ gh workflow run windows.yml --ref dev -f suite=runtime
 
 - [Rust quality](../.github/workflows/quality.yml) は mutation の対象・結果、Rust のカバレッジ、Windows 依存グラフの advisory・ライセンス・取得元、Rust 側コールバックの Miri 検査を扱う。カバレッジで到達していない場所を調べ、到達済みの条件で誤答を見逃す場合は変異と期待値を調べる。
 - すべての PR とマージキュー、`main` への統合で、端数スクロール・APC の入力進捗を Ubuntu 1 台、`laztty-geometry` の WebView 配置・ポインター判定・グリッドのクリップを Ubuntu 1 台で並列検査する。各ジョブは無変異の単体テストを実行し、続いて割り当てられた変異をすべて検査する。対象は `scroll_position`、`ApcWrite::checked`、`place_surface`、`pointer_in_viewport`、`clip_grid`。全ジョブの成功が必要で、ビルド可能な対象変異が生き残るとチェックが失敗する。変異ごとの差分と実行ログは各ジョブの成果物に残る。
-- `dev` への push では、マージされた PR の Windows ワークフローが成功し、検査した仮マージと実マージの両親・Git ツリーが一致した場合、PR の Rust quality の結果を再利用する（`Cargo.toml`・`Cargo.lock`・`.cargo/config(.toml)`・ツールチェーン・`.github/actions/ghostty-vt/` を変更した場合のみ、`dev` キャッシュ更新のため `coverage` と `host-coverage` を実行する）。ベースの変更や前の結果を確認できない場合は通常の検査を実行する。採用した run は Resolve source commit のサマリーに表示する。品質ハーネス変更時の Ubuntu 時間計測は push 固有のため別途実行する。
+- `dev` への push では、マージされた PR の Windows ワークフローが成功し、検査した仮マージと実マージの両親・Git ツリーが一致した場合、PR の Rust quality の結果を再利用する（`Cargo.toml`・`Cargo.lock`・`.cargo/config(.toml)`・ツールチェーン・`.github/actions/ghostty-vt/` を変更した場合のみ、`dev` キャッシュ更新のため `coverage` を実行する）。PR では実行しない `host-coverage` は、Windows のカバレッジ対象を変更したマージで実行する。ベースの変更や前の結果を確認できない場合は通常の検査を実行する。採用した run は Resolve source commit のサマリーに表示する。品質ハーネス変更時の Ubuntu 時間計測は push 固有のため別途実行する。
 - 編集中は `uv run tools/check_quality_mutants.py scroll --mode sample` で代表的な変異を試せる。描画領域をまとめて調べるには `geometry`、対象を選ぶには `webview` または `grid` を指定する。`cargo-mutants 27.1.0` が必要で、`--in-place` は CI の使い捨てチェックアウトで使う。ローカルでも全候補を実行するには `--mode full` を指定する。
 - [Runtime quality](../.github/workflows/runtime-quality.yml) は Loom、固定 corpus と時間・回数を制限した fuzz 探索、Rust 側を計装した ASan を扱う。ネイティブ版の実呼び出し・描画・ConPTY に関わる変更には Windows 検証も実行する。Miri が通った範囲は、そのテストで実行された Rust コードに限る。
 - 端末コアや Ghostty ラッパーの Rust コード・依存を変更した PR では、Miri が laztty の APC と出力上限を実行し、同じ固定版の libghostty-rs の割り当てとクリップボードなどのコールバックを検査する。Ghostty の ABI に関係する変更では、Windows の `debug` が同じビルド環境で固定版 C ヘッダーとの照合も実行する。各 PR、マージキュー、`main` への統合では、保存済みの描画領域と APC の corpus が両方とも再生できたことを必須 `check` で確認する。
@@ -71,7 +71,7 @@ Linux のコア・セッション・幾何計算（`laztty-core`、`laztty-ghost
 
 Windows ワークスペース全体の初回（当時6クレート構成）は 15,464 / 30,426 行（50.82%）だった（現行ワークスペースは `composition-probe` や `surface-ipc` を含む8クレート構成）。下限を50.8%に設定し、ホストは別に34.40%を維持する。80%を目指す際には、コアだけで全体を押し上げず、ホストの未実行経路も HTML で確認する。[ワークスペース全体の初期値](https://github.com/cotrin8672/laztty/actions/runs/48022675293/job/147327493186)
 
-Rust の関連ファイルを変更した PR・統合および週次・手動の CI は、対象別のカバレッジをジョブの要約に表示し、HTML と JSON を成果物として保存する。ローカルでも `uv run tools/check_line_coverage.py host path/to/summary.json` の `host` を `core`、`workspace` に切り替えて同じ計測範囲と基準を適用できる。
+Windows ワークスペースのカバレッジ（`host-coverage`）は PR とマージキューでは実行せず、`dev`・`main` への push、週次、手動の CI で実行する。このため Windows のホスト・ワークスペースの下限割れはマージ後の `dev` で検出され、PR の `check` では止まらない。Linux のコア・セッションのカバレッジは従来どおり PR でも実行する。Rust の関連ファイルを変更した CI は、対象別のカバレッジをジョブの要約に表示し、HTML と JSON を成果物として保存する。ローカルでも `uv run tools/check_line_coverage.py host path/to/summary.json` の `host` を `core`、`workspace` に切り替えて同じ計測範囲と基準を適用できる。
 
 ## 配布候補
 
