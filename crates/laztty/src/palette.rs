@@ -1,6 +1,7 @@
 use crate::cell_row::{blank, write_text};
-use crate::config::{Action, Direction, KeyMap, LaunchCommand};
+use crate::config::{Action, KeyMap, LaunchCommand};
 use laztty_core::{Cell, Cursor, CursorShape, Frame, Rgb};
+use laztty_session::Direction;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -11,8 +12,8 @@ const COMMANDS: &[(&str, Action)] = &[
     ("Previous tab", Action::ActivateTabRelative(-1)),
     ("Split pane left", Action::SplitPane(Direction::Left)),
     ("Split pane right", Action::SplitPane(Direction::Right)),
-    ("Split pane up", Action::SplitPane(Direction::Up)),
-    ("Split pane down", Action::SplitPane(Direction::Down)),
+    ("Split pane up", Action::SplitPane(Direction::Above)),
+    ("Split pane down", Action::SplitPane(Direction::Below)),
     (
         "Activate pane left",
         Action::ActivatePaneDirection(Direction::Left),
@@ -23,11 +24,11 @@ const COMMANDS: &[(&str, Action)] = &[
     ),
     (
         "Activate pane up",
-        Action::ActivatePaneDirection(Direction::Up),
+        Action::ActivatePaneDirection(Direction::Above),
     ),
     (
         "Activate pane down",
-        Action::ActivatePaneDirection(Direction::Down),
+        Action::ActivatePaneDirection(Direction::Below),
     ),
     ("Copy selection to clipboard", Action::CopyTo),
     ("Paste from clipboard", Action::PasteFrom),

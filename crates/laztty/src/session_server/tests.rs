@@ -311,7 +311,7 @@ fn ssh_profile_remains_on_split_and_local_tabs_keep_the_default_shell() {
     harness.command(
         &mut view,
         Some(initial.layout_revision),
-        Command::Split(crate::config::Direction::Down),
+        Command::Split(laztty_session::Direction::Below),
     );
     let second_ssh = harness.wait(&mut view, ssh_ready);
     assert_ne!(first_ssh, second_ssh);
@@ -327,7 +327,7 @@ fn ssh_profile_remains_on_split_and_local_tabs_keep_the_default_shell() {
     harness.command(
         &mut view,
         Some(local_tab.layout_revision),
-        Command::Split(crate::config::Direction::Down),
+        Command::Split(laztty_session::Direction::Below),
     );
     let second_local = harness.wait(&mut view, ready_pid);
     assert_ne!(first_local, second_local);
@@ -645,7 +645,7 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
     harness.command(
         &mut view,
         Some(fg_snap.layout_revision),
-        Command::FocusDirection(crate::config::Direction::Left),
+        Command::FocusDirection(laztty_session::Direction::Left),
     );
     assert!(wake.seq() > seq_before_edge);
 

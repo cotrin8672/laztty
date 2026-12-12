@@ -4,7 +4,7 @@ mod wheel;
 
 use super::pointer_capture::DragScrollTransition;
 use super::{Host, is_window_drag_chord};
-use crate::wheel_curve::{is_notched, wheel_rows, wheel_ticks};
+use crate::wheel_curve::{is_notched, wheel_rows};
 use anyhow::{Context, Result};
 use laztty_core::{Modifiers, MouseButton, MouseEvent, MousePixels};
 use windows_sys::Win32::Foundation::POINT;
@@ -127,7 +127,7 @@ impl Host {
                 }
                 self.clear_wheel_animation();
                 let rows = wheel_rows(delta, self.renderer.cell_size().1, false);
-                let ticks = wheel_ticks(&mut self.wheel_remainder, rows);
+                let ticks = self.wheel.accumulate_ticks(rows);
                 if ticks == 0 {
                     return Ok(());
                 }

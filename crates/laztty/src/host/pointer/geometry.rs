@@ -105,7 +105,7 @@ impl Host {
 
     pub(in crate::host) fn scroll_phase_enabled(&self, pane: PaneId) -> bool {
         self.config_error.is_none()
-            && self.webview_error.is_none()
+            && self.webviews.error().is_none()
             && (pane != self.session.active_id()
                 || (!self.overlay.blocks_scroll_phase() && !self.keyboard.composing))
     }

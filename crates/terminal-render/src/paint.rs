@@ -18,6 +18,70 @@ use windows::{
     core::Result,
 };
 
+/// Per-frame inputs for [`Renderer::paint`].
+pub struct PaintRequest<'a> {
+    pub frame: &'a Frame,
+    pub focused: bool,
+    /// Inactive pane cursors drawn as steady outlines in the same cell grid and GPU batch.
+    pub inactive: &'a [(Cursor, Rgb)],
+    pub scrolled: &'a [ScrolledPane],
+    /// Graphics rendered in each pane's native back-to-front order within each layer.
+    pub images: &'a [PaneImage],
+    pub cursor_animation: Option<CursorAnimation>,
+    pub split: SplitLayers<'a>,
+}
+
+impl<'a> PaintRequest<'a> {
+    #[must_use]
+    pub fn new(frame: &'a Frame) -> Self {
+        Self {
+            frame,
+            focused: true,
+            inactive: &[],
+            scrolled: &[],
+            images: &[],
+            cursor_animation: None,
+            split: SplitLayers::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+
+    #[must_use]
+    pub fn with_inactive(mut self, inactive: &'a [(Cursor, Rgb)]) -> Self {
+        self.inactive = inactive;
+        self
+    }
+
+    #[must_use]
+    pub fn with_scrolled(mut self, scrolled: &'a [ScrolledPane]) -> Self {
+        self.scrolled = scrolled;
+        self
+    }
+
+    #[must_use]
+    pub fn with_images(mut self, images: &'a [PaneImage]) -> Self {
+        self.images = images;
+        self
+    }
+
+    #[must_use]
+    pub fn with_cursor_animation(mut self, animation: Option<CursorAnimation>) -> Self {
+        self.cursor_animation = animation;
+        self
+    }
+
+    #[must_use]
+    pub fn with_split(mut self, split: SplitLayers<'a>) -> Self {
+        self.split = split;
+        self
+    }
+}
+
 impl Renderer {
     fn clear_glyph_caches(&mut self) {
         self.body.clear_cache();
@@ -83,74 +147,6 @@ impl Renderer {
         Ok(())
     }
 
-    pub fn paint(&mut self, frame: &Frame) -> Result<()> {
-        self.paint_with_cursor_focus(frame, true)
-    }
-
-    pub fn paint_with_cursor_focus(&mut self, frame: &Frame, focused: bool) -> Result<()> {
-        self.paint_with_inactive_cursors(frame, focused, &[])
-    }
-
-    /// Inactive pane cursors are steady outlines in the same cell grid and GPU batch.
-    pub fn paint_with_inactive_cursors(
-        &mut self,
-        frame: &Frame,
-        focused: bool,
-        inactive: &[(Cursor, Rgb)],
-    ) -> Result<()> {
-        self.paint_with_scroll(frame, focused, inactive, &[])
-            .map(|_| ())
-    }
-
-    pub fn paint_with_scroll(
-        &mut self,
-        frame: &Frame,
-        focused: bool,
-        inactive: &[(Cursor, Rgb)],
-        scrolled: &[ScrolledPane],
-    ) -> Result<bool> {
-        self.paint_with_scroll_and_images(frame, focused, inactive, scrolled, &[])
-    }
-
-    /// Render graphics in each pane's native back-to-front order within each layer.
-    /// The pane clips are disjoint.
-    pub fn paint_with_scroll_and_images(
-        &mut self,
-        frame: &Frame,
-        focused: bool,
-        inactive: &[(Cursor, Rgb)],
-        scrolled: &[ScrolledPane],
-        images: &[PaneImage],
-    ) -> Result<bool> {
-        self.paint_with_animated_cursor(frame, focused, inactive, scrolled, images, None)
-    }
-
-    pub fn paint_with_split(
-        &mut self,
-        frame: &Frame,
-        focused: bool,
-        inactive: &[(Cursor, Rgb)],
-        scrolled: &[ScrolledPane],
-        images: &[PaneImage],
-        split: SplitLayers<'_>,
-    ) -> Result<bool> {
-        self.reset_cursor_animation();
-        self.with_device_recovery(|renderer| {
-            renderer.present_frame(
-                frame,
-                focused,
-                FrameOverlays {
-                    inactive,
-                    scrolled,
-                    images,
-                    cursor_position: None,
-                    extra_positions: &[],
-                    split,
-                },
-            )
-        })
-    }
-
     pub fn cursor_animation_deadline(&self) -> Option<Instant> {
         self.cursor_motion.deadline
     }
@@ -169,36 +165,33 @@ impl Renderer {
         self.cursor_motion = Motion::default();
     }
 
-    /// Paint the active cursor at a pixel position while the logical caret advances immediately.
-    pub fn paint_with_animated_cursor(
-        &mut self,
-        frame: &Frame,
-        focused: bool,
-        inactive: &[(Cursor, Rgb)],
-        scrolled: &[ScrolledPane],
-        images: &[PaneImage],
-        animation: Option<CursorAnimation>,
-    ) -> Result<bool> {
+    /// Paint a terminal frame with optional cursor animation, scroll/image overlays, and split layers.
+    ///
+    /// Returns `Ok(true)` when a frame was presented, or `Ok(false)` when no swapchain texture was
+    /// acquired for this frame.
+    pub fn paint(&mut self, request: PaintRequest<'_>) -> Result<bool> {
+        if !request.split.is_empty() {
+            self.reset_cursor_animation();
+            return self.with_device_recovery(|renderer| {
+                renderer.present_frame(
+                    request.frame,
+                    request.focused,
+                    FrameOverlays {
+                        inactive: request.inactive,
+                        scrolled: request.scrolled,
+                        images: request.images,
+                        cursor_position: None,
+                        extra_positions: &[],
+                        split: request.split,
+                    },
+                )
+            });
+        }
+
         let now = Instant::now();
-        let animation = animation.filter(|_| focused);
+        let animation = request.cursor_animation.filter(|_| request.focused);
         let motion = animation.as_ref().and_then(|animation| {
-            let pane = self
-                .pane_focus
-                .as_ref()
-                .map_or([0, 0, frame.cols, frame.rows], |focus| focus.active);
-            let placement = self.grid_placement();
-            let cells = self.cell_size();
-            let (frame, placement) = scrolled
-                .iter()
-                .find(|scrolled| scrolled.active)
-                .map_or((frame, placement), |scrolled| {
-                    (&scrolled.frame, scrolled.placement(placement, cells))
-                });
-            let target = Target::new(animation, frame, pane, placement, cells)?;
-            Some(
-                self.cursor_motion
-                    .sample(target, now, animation.frame_interval),
-            )
+            self.sample_cursor_motion(request.frame, request.scrolled, animation, now)
         });
         let cursor_position = motion.as_ref().and_then(Motion::position);
         let extra_positions = motion
@@ -207,12 +200,12 @@ impl Renderer {
             .unwrap_or(&[]);
         let presented = self.with_device_recovery(|renderer| {
             renderer.present_frame(
-                frame,
-                focused,
+                request.frame,
+                request.focused,
                 FrameOverlays {
-                    inactive,
-                    scrolled,
-                    images,
+                    inactive: request.inactive,
+                    scrolled: request.scrolled,
+                    images: request.images,
                     cursor_position,
                     extra_positions,
                     split: SplitLayers::default(),
@@ -228,6 +221,32 @@ impl Renderer {
             self.reset_cursor_animation();
         }
         Ok(presented)
+    }
+
+    fn sample_cursor_motion(
+        &self,
+        frame: &Frame,
+        scrolled: &[ScrolledPane],
+        animation: &CursorAnimation,
+        now: Instant,
+    ) -> Option<Motion> {
+        let pane = self
+            .pane_focus
+            .as_ref()
+            .map_or([0, 0, frame.cols, frame.rows], |focus| focus.active);
+        let placement = self.grid_placement();
+        let cells = self.cell_size();
+        let (frame, placement) = scrolled
+            .iter()
+            .find(|scrolled| scrolled.active)
+            .map_or((frame, placement), |scrolled| {
+                (&scrolled.frame, scrolled.placement(placement, cells))
+            });
+        let target = Target::new(animation, frame, pane, placement, cells)?;
+        Some(
+            self.cursor_motion
+                .sample(target, now, animation.frame_interval),
+        )
     }
 
     /// Release cached image textures when a pane is removed.

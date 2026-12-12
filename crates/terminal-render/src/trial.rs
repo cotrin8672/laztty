@@ -472,14 +472,14 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
     }
     assert_eq!(moving[(4 * cw * ch + right) as usize], active);
 
-    assert!(renderer.paint_with_scroll(&frame, true, &[], &[])?);
+    assert!(renderer.paint(PaintRequest::new(&frame))?);
     // SAFETY: `overlay.visual()` returns a valid DirectComposition visual owned by `overlay`.
     unsafe { overlay.visual().SetOffsetY2(3.)? };
     overlay.mark_changed();
-    assert!(renderer.paint_with_scroll(&frame, true, &[], &[])?);
+    assert!(renderer.paint(PaintRequest::new(&frame))?);
     assert!(!renderer.composition_pending());
     renderer.resize(5 * cw, ch, 96)?;
-    assert!(renderer.paint_with_scroll(&frame, true, &[], &[])?);
+    assert!(renderer.paint(PaintRequest::new(&frame))?);
 
     drop(overlay);
     Ok(())
@@ -498,7 +498,7 @@ fn render_trial() -> Result<()> {
     let mut samples = Vec::new();
     for i in 0..110 {
         let start = Instant::now();
-        renderer.paint(&frame)?;
+        renderer.paint(PaintRequest::new(&frame))?;
         if i >= 10 {
             samples.push(start.elapsed().as_micros());
         }

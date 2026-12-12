@@ -1,9 +1,8 @@
-use crate::config::Direction;
 use laztty_core::{
     DndInput, Key, KeyAction, KeyModifiers, Modifiers, MouseEvent, MousePixels, PhysicalKey,
     PhysicalKeyEvent,
 };
-use laztty_session::SshHost;
+use laztty_session::{Direction, SshHost};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 

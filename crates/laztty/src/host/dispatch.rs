@@ -1,9 +1,9 @@
 use super::{
-    Host, Wake, dropped_files, taskbar,
+    Host, dropped_files, taskbar,
     win32::{NON_RUDE_WINDOW, mark_windowed, window_proc},
 };
 use crate::{
-    gui::{create_gui_window, hwnd},
+    gui::{EventDispatcher, Wake, WindowEvent, create_gui_window, hwnd, run_event_loop},
     options::Options,
 };
 use anyhow::{Result, ensure};
@@ -17,7 +17,7 @@ use std::{
     time::Instant,
 };
 use windows_sys::Win32::{
-    Foundation::{LPARAM, POINT, WPARAM},
+    Foundation::{LPARAM, WPARAM},
     UI::{
         Shell::{DragAcceptFiles, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
@@ -33,21 +33,10 @@ use winit::{
     window::Window,
 };
 
-/// Windows may deliver another event synchronously inside a clipboard, IME
-/// or sizing call. Queue owned scalar events while the host is borrowed.
-pub(crate) enum WindowEvent {
-    FlushKeyboard,
-    CheckDeadlines,
-    TaskbarButtonCreated,
-    Message(u32, WPARAM, LPARAM),
-    FilesDropped(POINT, Vec<std::path::PathBuf>),
-    /// Pointer over the non-client area, in client coordinates.
-    NonClientMove(POINT),
-    NonClientLeave,
-    /// A click released on the Maximize button reported as `HTMAXBUTTON`.
-    MaximizeButton,
-    Winit(WinitEvent),
-    Wake(Wake),
+pub fn run(options: Options, client: Option<crate::session_client::SessionClient>) -> Result<()> {
+    run_event_loop(|event_loop, proxy, ime_gate| {
+        WindowDispatch::create(event_loop, options, client, proxy, ime_gate)
+    })
 }
 
 pub(super) enum Model {
@@ -94,6 +83,12 @@ impl Drop for WindowDispatch {
             drop(host.session_end.take());
             host.session.for_each(TerminalSession::shutdown);
         }
+    }
+}
+
+impl EventDispatcher for WindowDispatch {
+    fn dispatch(&self, event: WindowEvent) -> Result<(bool, Option<Instant>)> {
+        WindowDispatch::dispatch(self, event)
     }
 }
 

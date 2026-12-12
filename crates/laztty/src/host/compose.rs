@@ -15,7 +15,8 @@ use grid::{compose_frames, scroll_pane, viewport_cursor_position};
 use images::ComposedImages;
 use laztty_core::{Cursor, Frame, Rgb};
 use laztty_render::{
-    CursorAnimation, GridPlacement, PaneFocus, PositionedBackground, Renderer, ScrolledPane,
+    CursorAnimation, GridPlacement, PaintRequest, PaneFocus, PositionedBackground, Renderer,
+    ScrolledPane,
 };
 use laztty_session::{PaneId, PanePlacement};
 use split::SplitPaint;
@@ -159,24 +160,16 @@ impl ComposedFrame {
             frame.cursor_bg = color;
             frame.cursor_border = color;
         }
+        let mut request = PaintRequest::new(&self.frame)
+            .with_focused(cursor.focused)
+            .with_inactive(&self.inactive_cursors)
+            .with_scrolled(&self.scrolled)
+            .with_images(&self.images.placements)
+            .with_cursor_animation(animation);
         if splitting {
-            return Ok(renderer.paint_with_split(
-                &self.frame,
-                cursor.focused,
-                &self.inactive_cursors,
-                &self.scrolled,
-                &self.images.placements,
-                self.split.layers(),
-            )?);
+            request = request.with_split(self.split.layers());
         }
-        Ok(renderer.paint_with_animated_cursor(
-            &self.frame,
-            cursor.focused,
-            &self.inactive_cursors,
-            &self.scrolled,
-            &self.images.placements,
-            animation,
-        )?)
+        Ok(renderer.paint(request)?)
     }
 }
 
@@ -384,7 +377,7 @@ impl Host {
         if let Some(message) = self
             .config_error
             .as_ref()
-            .or(self.webview_error.as_ref())
+            .or(self.webviews.error())
             .or(self.shell_event_error.as_ref())
         {
             let start = frame.cells.len().saturating_sub(usize::from(frame.cols));
@@ -436,7 +429,7 @@ impl Host {
         )?;
         if presented {
             self.publish_webview_hits();
-            self.scroll_pending = self.wheel_step.is_some();
+            self.wheel.on_presented();
         }
         let now = Instant::now();
         let interval = self.frame_interval();

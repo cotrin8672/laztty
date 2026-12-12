@@ -1,9 +1,7 @@
 use super::{Live, resolve_cwd};
-use crate::{
-    config::Direction,
-    session_wire::{Control, ControlReply, PaneInfo},
-};
+use crate::session_wire::{Control, ControlReply, PaneInfo};
 use anyhow::{Context, Result, ensure};
+use laztty_session::Direction;
 use laztty_session::{PaneId, PanePlacement};
 use std::path::PathBuf;
 
