@@ -9,11 +9,15 @@ pub struct ClipboardFormat<'a> {
     pub bytes: &'a [u8],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ClipboardError {
+    #[error("clipboard operation is not supported")]
     Unsupported,
+    #[error("clipboard is busy")]
     Busy,
+    #[error("invalid clipboard data")]
     InvalidData,
+    #[error("clipboard I/O error")]
     Io,
 }
 

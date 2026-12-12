@@ -11,6 +11,7 @@ workspace = true
 anyhow.workspace = true
 libghostty-vt = { path = "../../vendor/libghostty-vt-0.2.1", features = ["png", "pkg-config"] }
 serde.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 base64.workspace = true

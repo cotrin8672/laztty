@@ -232,9 +232,11 @@ fn check_dimensions(cols: u16, rows: u16) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ApcWriteError {
+    #[error("APC write was rejected")]
     Rejected,
+    #[error("APC write made invalid progress")]
     InvalidProgress,
 }
 

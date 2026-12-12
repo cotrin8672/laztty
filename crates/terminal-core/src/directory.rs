@@ -100,14 +100,16 @@ impl Directory {
             let Ok(decoded) = percent_encoding::percent_decode_str(path).decode_utf8() else {
                 return;
             };
-            // `url::Url::parse` collapses `file:////server/share` (empty host +
-            // UNC path) into a single leading slash (`/server/share`). Restore
-            // the UNC `//` prefix so `working_directory` keeps an absolute path.
-            let unc_empty_host = value
-                .get(..9)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:////"))
-                && url.host_str().is_none();
-            if unc_empty_host && !decoded.starts_with("//") {
+            // `url::Url::parse` collapses local UNC file URIs (e.g.
+            // `file:////server/share`, `file://localhost//server/share`, and
+            // backslash variants like `file://\\server\share`) into a single
+            // leading slash (`/server/share`). Restore the UNC `//` prefix so
+            // `working_directory` keeps an absolute path.
+            if source == Source::Local
+                && has_unc_file_uri_prefix(value)
+                && decoded.starts_with('/')
+                && !decoded.starts_with("//")
+            {
                 format!("/{decoded}")
             } else {
                 decoded.into_owned()
@@ -120,6 +122,21 @@ impl Directory {
             self.source = source;
         }
     }
+}
+
+fn has_unc_file_uri_prefix(value: &str) -> bool {
+    let Some(prefix) = value.get(..7) else {
+        return false;
+    };
+    if !prefix.eq_ignore_ascii_case("file://") {
+        return false;
+    }
+    let rest = &value[7..];
+    let Some(path_start) = rest.find(['/', '\\']) else {
+        return false;
+    };
+    let bytes = &rest.as_bytes()[path_start..];
+    bytes.len() >= 2 && matches!(bytes[0], b'/' | b'\\') && matches!(bytes[1], b'/' | b'\\')
 }
 
 #[cfg(test)]
@@ -282,6 +299,25 @@ mod tests {
         dir.report(DirectoryReport::FileUri, "file://///server/share/dir");
         assert_eq!(dir.display.as_deref(), Some("//server/share/dir"));
         assert!(dir.source == Source::Local);
+
+        // `localhost` and backslash UNC forms must also preserve the leading `//`.
+        for uri in [
+            "file://localhost//server/share",
+            "file://localhost//server/share/",
+            r"file://\\server\share",
+            r"file:///\\server\share",
+            r"file://localhost\\server\share",
+            r"file://localhost/\\server\share",
+        ] {
+            dir.report(DirectoryReport::FileUri, uri);
+            let expected = if uri.ends_with('/') {
+                "//server/share/"
+            } else {
+                "//server/share"
+            };
+            assert_eq!(dir.display.as_deref(), Some(expected), "{uri}");
+            assert!(dir.source == Source::Local, "{uri}");
+        }
 
         // `file://server/share` names a non-local host in OSC 7, so it stays
         // remote rather than being treated as a local path.
