@@ -13,7 +13,7 @@ impl Host {
         for event in events {
             match event {
                 FocusEvent::GotFocus
-                    if self.webview_focus.is_none()
+                    if !self.webviews.has_focus()
                         && self.webview_focused()
                         && self
                             .webview_for(target)
@@ -32,13 +32,13 @@ impl Host {
                     }
                 }
                 FocusEvent::LostFocus
-                    if self.webview_focus.as_ref() == Some(target)
+                    if self.webviews.is_focused(target)
                         // SAFETY: `GetFocus` takes no parameters and returns the focused HWND or null.
                         && unsafe { GetFocus() } == self.hwnd =>
                 {
                     self.restore_terminal_focus();
                 }
-                FocusEvent::MoveFocusRequested if self.webview_focus.as_ref() == Some(target) => {
+                FocusEvent::MoveFocusRequested if self.webviews.is_focused(target) => {
                     self.restore_terminal_focus();
                 }
                 _ => (),
@@ -52,12 +52,12 @@ impl Host {
             let focus = GetFocus();
             focus != self.hwnd
                 && (IsChild(self.hwnd, focus) != 0
-                    || (self.webview_focus.is_some() && GetActiveWindow() == self.hwnd))
+                    || (self.webviews.has_focus() && GetActiveWindow() == self.hwnd))
         }
     }
 
     pub(in crate::host) fn webview_accepts_keyboard(&self, target: &WebViewTarget) -> bool {
-        self.webview_focus.as_ref() == Some(target)
+        self.webviews.is_focused(target)
             && self.webview_focused()
             && self
                 .webview_for(target)
@@ -65,29 +65,30 @@ impl Host {
     }
 
     fn set_webview_focus_target(&mut self, target: Option<&WebViewTarget>) {
-        if self.webview_focus.as_ref() == target {
+        let Some(previous) = self.webviews.replace_focus(target) else {
             return;
-        }
-        if let Some(previous) = self.webview_focus.take()
+        };
+        if let Some(previous) = previous
             && let Some(view) = self.webview_for(&previous)
         {
             self.shortcuts.borrow_mut().leader_deadline = None;
             view.set_input_focus(false);
         }
-        self.webview_focus = target.cloned();
         if let Some(view) = target.and_then(|target| self.webview_for(target)) {
             view.set_input_focus(true);
         }
     }
 
     pub(in crate::host) fn restore_terminal_focus(&mut self) {
-        let previous = self.webview_focus.clone();
+        let previous = self.webviews.focus().cloned();
         let pending = self
-            .socket_webviews
+            .webviews
+            .socket
             .requested_focus
             .take()
             .and_then(|mount| {
-                self.socket_webviews
+                self.webviews
+                    .socket
                     .mounts
                     .get(&mount)
                     .cloned()
@@ -110,15 +111,15 @@ impl Host {
     }
 
     pub(super) fn clear_webview_focus(&mut self, target: &WebViewTarget) {
-        if self.webview_focus.as_ref() == Some(target) {
+        if self.webviews.is_focused(target) {
             self.restore_terminal_focus();
         }
     }
 
     pub(super) fn focus_webview(&mut self, target: &WebViewTarget) -> Result<()> {
-        let previous = self.webview_focus.clone();
+        let previous = self.webviews.focus().cloned();
         self.focus_webview_native(target)?;
-        if self.webview_focus != previous {
+        if self.webviews.focus() != previous.as_ref() {
             if let Some(previous) = previous
                 && self.socket_focus_pane(&previous) != self.socket_focus_pane(target)
             {
@@ -131,7 +132,8 @@ impl Host {
 
     fn socket_focus_pane(&self, target: &WebViewTarget) -> Option<PaneId> {
         if let WebViewTarget::Socket(id) = target {
-            self.socket_webviews
+            self.webviews
+                .socket
                 .instances
                 .get(id)
                 .map(|web| web.pane.owner)
@@ -141,7 +143,7 @@ impl Host {
     }
 
     pub(in crate::host) fn focus_webview_native(&mut self, target: &WebViewTarget) -> Result<()> {
-        if (self.webview_focus.as_ref() != Some(target) || !self.webview_focused())
+        if (!self.webviews.is_focused(target) || !self.webview_focused())
             && let Some(view) = self
                 .webview_for(target)
                 .filter(|view| view.placement().is_some())

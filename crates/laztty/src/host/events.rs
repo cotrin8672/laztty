@@ -1,5 +1,5 @@
-use super::{Host, Wake, dispatch::WindowEvent, dropped_files::DropHost, grid_for_client};
-use crate::gui::window_dpi;
+use super::{Host, Wake, dropped_files::DropHost, grid_for_client};
+use crate::gui::{WindowEvent, window_dpi};
 use anyhow::Result;
 use laztty_core::Modifiers;
 use laztty_session::SshHost;

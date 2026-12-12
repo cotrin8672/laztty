@@ -57,7 +57,7 @@ impl Host {
         self.clipboard_reads.cancel();
         self.keyboard.cancel_composition(self.hwnd);
         self.pointer.reset_for_pane_switch();
-        self.wheel_remainder = 0.;
+        self.wheel.reset_remainder();
         self.shortcuts.borrow_mut().leader_deadline = None;
         let rect = self.session.active_rect();
         self.cells = (rect.w.max(2), rect.h.max(1));

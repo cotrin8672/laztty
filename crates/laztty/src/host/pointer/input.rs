@@ -17,12 +17,12 @@ impl Host {
         let Some(pt) = self.pointer.position() else {
             return Ok(());
         };
-        if self.scroll_pending
+        if self.wheel.is_scroll_pending()
             && self.split_transition.is_none()
             && matches!(input, PointerInput::Button(..))
         {
             self.paint()?;
-            if self.scroll_pending {
+            if self.wheel.is_scroll_pending() {
                 return Ok(());
             }
         }
@@ -113,7 +113,7 @@ impl Host {
         let chrome = self.chrome.hit(pt);
         let covered = self.chrome.covers(pt);
         if chrome.is_none()
-            && (!covered || self.webview_capture.is_some())
+            && (!covered || self.webviews.has_capture())
             && !matches!(input, PointerInput::Wheel(_))
             && self.webview_pointer(input, pt)?
         {

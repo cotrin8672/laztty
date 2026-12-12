@@ -1,6 +1,9 @@
 mod focus;
 mod input;
 mod placement;
+mod state;
+
+pub(super) use state::WebViewState;
 
 use super::{Host, ShortcutState, Wake};
 use crate::{
@@ -83,25 +86,13 @@ pub(super) struct WebViewCells {
 
 impl Host {
     pub(self) fn pane_webview(&self, target: &WebViewTarget) -> Option<&PaneWebView> {
-        match target {
-            WebViewTarget::Configured => self.webview.as_ref(),
-            WebViewTarget::Form => self.cli_form.as_ref().map(|form| &form.pane),
-            WebViewTarget::Socket(id) => {
-                self.socket_webviews.instances.get(id).map(|web| &web.pane)
-            }
-        }
+        self.webviews
+            .pane_webview(target, self.cli_form.as_ref().map(|form| &form.pane))
     }
 
     pub(self) fn pane_webview_mut(&mut self, target: &WebViewTarget) -> Option<&mut PaneWebView> {
-        match target {
-            WebViewTarget::Configured => self.webview.as_mut(),
-            WebViewTarget::Form => self.cli_form.as_mut().map(|form| &mut form.pane),
-            WebViewTarget::Socket(id) => self
-                .socket_webviews
-                .instances
-                .get_mut(id)
-                .map(|web| &mut web.pane),
-        }
+        self.webviews
+            .pane_webview_mut(target, self.cli_form.as_mut().map(|form| &mut form.pane))
     }
 
     pub(super) fn webview_for(&self, target: &WebViewTarget) -> Option<&WebView> {
@@ -110,8 +101,7 @@ impl Host {
 
     pub(super) fn configure_webview(&mut self) {
         self.forget_webview(&WebViewTarget::Configured);
-        self.webview = None;
-        self.webview_error = None;
+        self.webviews.clear_configured();
         self.timers.clear_web_assets();
         let Some(config) = &self.options.webview else {
             return;
@@ -122,7 +112,7 @@ impl Host {
         })
         .map_err(|error| tracing::warn!("watch WebView2 assets: {error:#}"))
         .ok();
-        self.webview = Some(PaneWebView {
+        self.webviews.configured = Some(PaneWebView {
             assets,
             ..PaneWebView::new(self.session.active_id())
         });
@@ -130,7 +120,11 @@ impl Host {
     }
 
     pub(super) fn reload_webview(&mut self) {
-        if let Some(watcher) = self.webview.as_mut().and_then(|web| web.assets.as_mut())
+        if let Some(watcher) = self
+            .webviews
+            .configured
+            .as_mut()
+            .and_then(|web| web.assets.as_mut())
             && let Err(error) = watcher.refresh()
         {
             tracing::warn!("watch WebView2 assets: {error:#}");
@@ -139,7 +133,8 @@ impl Host {
     }
 
     fn load_webview(&mut self) {
-        let (Some(web), Some(config)) = (&mut self.webview, &self.options.webview) else {
+        let (Some(web), Some(config)) = (&mut self.webviews.configured, &self.options.webview)
+        else {
             return;
         };
         let result = (|| -> Result<()> {
@@ -160,18 +155,14 @@ impl Host {
             self.webview_failed(&WebViewTarget::Configured, error);
             return;
         }
-        if self.webview_error.take().is_some() {
+        if self.webviews.clear_error() {
             self.invalidate();
         }
         self.place_webview((self.size.0, self.size.1));
     }
 
     fn socket_controllers(&self) -> impl Iterator<Item = WebViewTarget> + '_ {
-        self.socket_webviews
-            .instances
-            .iter()
-            .filter(|(_, web)| web.pane.view.is_some())
-            .map(|(id, _)| WebViewTarget::Socket(id.clone()))
+        self.webviews.socket_controllers()
     }
 
     pub(super) fn poll_webview(&mut self) -> Result<()> {
@@ -246,7 +237,7 @@ impl Host {
 
     pub(super) fn refresh_webview_shortcuts(&self) {
         let keys = self.shortcuts.borrow().printable_shortcuts();
-        for target in &self.webview_order {
+        for target in self.webviews.order() {
             if let Some(view) = self.webview_for(target) {
                 view.set_modal_shortcuts(&keys);
             }
@@ -268,23 +259,23 @@ impl Host {
     }
 
     pub(super) fn forget_webview(&mut self, target: &WebViewTarget) {
-        self.presented_webviews.retain(|(id, _)| id != target);
+        self.webviews.remove_from_presented(target);
         self.clear_webview_focus(target);
         self.clear_webview_pointer(target);
-        self.webview_order.retain(|current| current != target);
+        self.webviews.remove_from_order(target);
     }
 
     pub(self) fn webview_failed(&mut self, target: &WebViewTarget, error: anyhow::Error) {
         match target {
             WebViewTarget::Configured => {
                 self.forget_webview(target);
-                if let Some(web) = &mut self.webview {
+                if let Some(web) = &mut self.webviews.configured {
                     web.view = None;
                     web.buttons = 0;
                 }
                 let message = format!("WebView2: {error:#}").replace(['\r', '\n'], " ");
                 tracing::error!("{message}");
-                self.webview_error = Some(message);
+                self.webviews.set_error(message);
                 self.invalidate();
             }
             WebViewTarget::Form => self.form_failed(error),
