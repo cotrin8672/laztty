@@ -35,7 +35,7 @@ UDEV Gothic 35NFLG 11 pt・96 DPI、9×18 px、合成太字で、通常描画と
 ![上から =>、!=、->、===。左は Sugarloaf 版の合字、右はキャレット・部分選択時の単独文字。各組は原寸と4倍の最近傍拡大で、実 GPU の RGB 値を保持](images/contextual-ligatures.png)
 
 ```powershell
-rtk cargo test --locked --release -p laztty-render contextual_operators_gpu_pixels_and_boundaries -- --ignored --nocapture --test-threads=1
+rtk cargo test --locked --release -p laztty-render --features gpu-audit contextual_operators_gpu_pixels_and_boundaries -- --ignored --nocapture --test-threads=1
 ```
 
 `rio-grid` 0.5.32 の公開行描画 API でも UDEV の合字を生成できることは先行試験で確認した。ただし同 API はサイズを 15 px に丸め、現在の 14.6667 px の描画や部分色の扱いが変わるため、今回は既存の Swash と字形生成層をそのまま使った。通常文字、全角、E0B9、絵文字の経路は引き続き個別に処理する。
@@ -49,7 +49,7 @@ Windows の Release ビルドで wgpu が選んだアダプターは NVIDIA GeFo
 メイン画面にテストウィンドウを表示せずに確認できる。次のテストでは非表示 HWND の DirectComposition Visual への提示と、テクスチャからのピクセル読み戻しを行う。
 
 ```powershell
-cargo test --locked --release -p laztty-render --lib -- --ignored --test-threads=1
+cargo test --locked --release -p laztty-render --lib --features gpu-audit -- --ignored --test-threads=1
 ```
 
 当時はセルの幅・高さを DPI ごとに物理ピクセルに丸め、全角文字に隣り合う 2 セルを割り当てていた。半角のスラッシュとバックスラッシュは指定フォントの字形、主要な罫線と Powerline の三角形はセルの辺まで届く図形で描いていた。結合文字は基底文字と同じ DirectWrite レイアウトに入れていた。

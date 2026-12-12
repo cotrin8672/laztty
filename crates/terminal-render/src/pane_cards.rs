@@ -5,7 +5,7 @@ mod geometry;
 
 use geometry::append_cards;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-audit"))]
 mod tests;
 
 #[derive(Clone, Copy, PartialEq)]

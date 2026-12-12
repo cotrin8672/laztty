@@ -1,8 +1,9 @@
 //! Native Rune glyphs drawn without the terminal adapter's cell bounds.
-use super::{PAD_X, PAD_Y, Renderer, STRIDE, TILE_COLS, TILE_H, TILE_W, read_texture};
+use super::{PAD_X, PAD_Y, Renderer, STRIDE, TILE_COLS, TILE_H, TILE_W};
 use crate::{
     rune_font::{night_blue_spans_next, private_icon},
     rune_grid::{ProbeGlyph, symbols},
+    test_support::read_texture,
 };
 use bytemuck::Zeroable;
 use laztty_core::Frame;
