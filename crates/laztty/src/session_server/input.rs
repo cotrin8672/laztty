@@ -164,7 +164,9 @@ pub(super) fn handle(
             if !views[&id].input.delivers(pane, event) {
                 return Ok(false);
             }
-            let rect = mux.visible_rect(pane).context("pane is not visible")?;
+            let rect = mux
+                .visible_rect_in(views[&id].location.tab, pane)
+                .context("pane is not visible")?;
             ensure!(
                 col < rect.w && row < rect.h,
                 "pointer lies outside the pane"

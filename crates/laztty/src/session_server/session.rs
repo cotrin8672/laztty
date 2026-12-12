@@ -418,12 +418,11 @@ impl Live {
 
     fn notify_dirty_views(&mut self, dirty_panes: &[PaneId], dirty_shell_views: &[u64]) {
         for (&id, view) in &mut self.views {
-            let visible_dirty = self.mux.tab_index_of(view.location.tab).is_some_and(|tab| {
-                self.mux
-                    .visible_in(tab)
-                    .iter()
-                    .any(|placement| dirty_panes.contains(&placement.id))
-            });
+            let visible_dirty = self
+                .mux
+                .visible_in_tab(view.location.tab)
+                .iter()
+                .any(|placement| dirty_panes.contains(&placement.id));
             let label_changed =
                 !visible_dirty && !dirty_shell_views.contains(&id) && !dirty_panes.is_empty() && {
                     let digest = tab_labels_digest(&self.mux, view);
@@ -467,9 +466,6 @@ impl Live {
             .get(&id)
             .context("attachment has ended")?
             .location;
-        // The mux provides geometry operations about one active pane. Restore
-        // the requesting view's selection before using those operations.
-        self.mux.activate(location.pane);
         match command {
             Command::Resize { grid, cell_px } => {
                 let requested = Geometry::new(grid, cell_px)?;
@@ -485,7 +481,10 @@ impl Live {
                 scroll_offset,
                 screen_revision,
             } => {
-                ensure!(self.mux.visible_rect(pane).is_some(), "pane is not visible");
+                ensure!(
+                    self.mux.visible_rect_in(location.tab, pane).is_some(),
+                    "pane is not visible"
+                );
                 let output = self
                     .mux
                     .session(pane)
@@ -508,7 +507,7 @@ impl Live {
                 let terminal = self
                     .mux
                     .session(pane)
-                    .filter(|_| !pointer || self.mux.visible_rect(pane).is_some());
+                    .filter(|_| !pointer || self.mux.visible_rect_in(location.tab, pane).is_some());
                 let failure = match input {
                     DndInput::Hover { hover, .. } => Some(DndEvent::DropStatus {
                         hover,
@@ -573,27 +572,42 @@ impl Live {
                 }
             }
             Command::FocusPane(pane) => {
-                ensure!(self.mux.session(pane).is_some(), "pane has ended");
-                self.mux.activate(pane);
-                self.remember(id);
+                let tab = self.mux.tab_for_pane(pane).context("pane has ended")?;
+                self.remember(id, Location { tab, pane });
             }
             Command::FocusDirection(direction) => {
-                if !self.focus_neighbor(id, direction)
+                if !self.focus_neighbor(id, location.pane, direction)
                     && let Some(view) = self.views.get(&id)
                 {
                     view.wake.notify();
                 }
             }
             Command::FocusTab(index) => self.focus_tab(id, index)?,
-            Command::RelativeTab(delta) => self.focus_tab(id, self.mux.relative_tab(delta))?,
-            Command::NewTab => {
-                self.open(id, self.launch.default_command.clone(), None, None, None)?;
+            Command::RelativeTab(delta) => {
+                let index = self
+                    .mux
+                    .relative_tab_of(location.tab, delta)
+                    .context("tab has ended")?;
+                self.focus_tab(id, index)?;
             }
-            Command::OpenSsh(host) => self.open(id, Vec::new(), Some(host), None, None)?,
-            Command::Split(direction) => {
-                let ssh_host = self.mux.active_ssh_host().cloned();
+            Command::NewTab => {
                 self.open(
                     id,
+                    location.pane,
+                    self.launch.default_command.clone(),
+                    None,
+                    None,
+                    None,
+                )?;
+            }
+            Command::OpenSsh(host) => {
+                self.open(id, location.pane, Vec::new(), Some(host), None, None)?
+            }
+            Command::Split(direction) => {
+                let ssh_host = self.mux.ssh_host(location.pane).cloned();
+                self.open(
+                    id,
+                    location.pane,
                     self.launch.default_command.clone(),
                     ssh_host,
                     None,
@@ -601,10 +615,10 @@ impl Live {
                 )?;
             }
             Command::Open { split, argv, cwd } => {
-                self.open(id, argv, None, cwd.as_deref(), split)?
+                self.open(id, location.pane, argv, None, cwd.as_deref(), split)?
             }
             Command::Adjust { direction, cells } => {
-                self.adjust(direction, cells)?;
+                self.adjust_pane(location.pane, direction, cells)?;
             }
             Command::AdjustPane {
                 pane,
@@ -651,14 +665,18 @@ impl Live {
     fn open(
         &mut self,
         id: u64,
+        source_pane: PaneId,
         argv: Vec<String>,
         ssh_host: Option<SshHost>,
         requested: Option<&str>,
         split: Option<Direction>,
     ) -> Result<()> {
-        let cwd = resolve_cwd(self.mux.active_directory(), requested);
-        if self.open_pane(argv, ssh_host, cwd, split)?.is_some() {
-            self.remember(id);
+        let directory = self.mux.directory(source_pane).context("pane has ended")?;
+        let cwd = resolve_cwd(directory, requested);
+        let split = split.map(|direction| (source_pane, direction));
+        if let Some(pane) = self.open_pane(argv, ssh_host, cwd, split)? {
+            let tab = self.mux.tab_for_pane(pane).expect("created pane has a tab");
+            self.remember(id, Location { tab, pane });
             self.layout_changed();
         }
         Ok(())
@@ -669,11 +687,11 @@ impl Live {
         argv: Vec<String>,
         ssh_host: Option<SshHost>,
         cwd: PathBuf,
-        split: Option<Direction>,
+        split: Option<(PaneId, Direction)>,
     ) -> Result<Option<PaneId>> {
-        let split = split.map(Into::into);
-        let grid = if let Some(direction) = split {
-            let Some(grid) = self.mux.split_size(direction) else {
+        let split = split.map(|(pane, direction)| (pane, direction.into()));
+        let grid = if let Some((target, direction)) = split {
+            let Some(grid) = self.mux.split_size_for(target, direction) else {
                 return Ok(None);
             };
             grid
@@ -685,18 +703,24 @@ impl Live {
         let (terminal, program, source) =
             self.launch
                 .start(pane_id, argv, ssh_host, &cwd, self.geometry.pane(grid))?;
-        let previous = self.mux.active_id();
-        if split.is_some() {
-            ensure!(!self.mux.exited(), "split parent has exited");
+        if let Some((target, _)) = split {
+            ensure!(
+                self.mux
+                    .session(target)
+                    .is_some_and(|terminal| !terminal.exited()),
+                "split parent has exited"
+            );
         }
-        self.mux
-            .place_pane(reservation, terminal, cwd, program, split);
+        let placed = self
+            .mux
+            .place_pane_at(reservation, terminal, cwd, program, split)
+            .context("split parent has ended")?;
+        debug_assert_eq!(placed, pane_id);
         if let Err(error) = self
             .mux
             .resize_all(self.geometry.grid, self.geometry.cell_px)
         {
-            drop(self.mux.close_pane(self.mux.active_id()));
-            self.mux.activate(previous);
+            drop(self.mux.close_pane(pane_id));
             let _ = self
                 .mux
                 .resize_all(self.geometry.grid, self.geometry.cell_px);
@@ -706,21 +730,23 @@ impl Live {
         Ok(Some(pane_id))
     }
 
-    fn focus_neighbor(&mut self, id: u64, direction: Direction) -> bool {
-        let Some(pane) = self.mux.neighbor(direction.into()).filter(|&pane| {
-            self.mux
-                .session(pane)
-                .is_some_and(|terminal| !terminal.exited())
-        }) else {
+    fn focus_neighbor(&mut self, id: u64, source: PaneId, direction: Direction) -> bool {
+        let Some(pane) = self
+            .mux
+            .neighbor_of(source, direction.into())
+            .filter(|&pane| {
+                self.mux
+                    .session(pane)
+                    .is_some_and(|terminal| !terminal.exited())
+            })
+        else {
             return false;
         };
-        self.mux.activate(pane);
-        self.remember(id);
+        let Some(tab) = self.mux.tab_for_pane(pane) else {
+            return false;
+        };
+        self.remember(id, Location { tab, pane });
         true
-    }
-
-    fn adjust(&mut self, direction: Direction, cells: i32) -> Result<bool> {
-        self.adjust_pane(self.mux.active_id(), direction, cells)
     }
 
     fn adjust_pane(&mut self, pane_id: PaneId, direction: Direction, cells: i32) -> Result<bool> {
@@ -742,7 +768,7 @@ impl Live {
         }
         if !outcome.panes().is_empty() {
             for (&id, view) in &mut self.views {
-                view.repair(&mut self.mux, previous_tabs);
+                view.repair(&self.mux, previous_tabs);
                 self.clipboard.select(id, view.location.pane);
             }
             let ids: Vec<_> = self.views.keys().copied().collect();
@@ -751,8 +777,15 @@ impl Live {
             }
             if self.mux.session(self.last.pane).is_none() {
                 let index = fallback_index(&self.mux, self.last, previous_tabs);
-                self.mux.activate_tab(index);
-                self.last = Location::current(&self.mux);
+                let tab = self
+                    .mux
+                    .tab_at(index)
+                    .expect("live mux has a surviving tab");
+                let pane = self
+                    .mux
+                    .tab_active_pane(tab)
+                    .expect("surviving tab has a pane");
+                self.last = Location { tab, pane };
             }
             if let Err(error) = self
                 .mux
@@ -766,16 +799,17 @@ impl Live {
     }
 
     fn focus_tab(&mut self, id: u64, index: usize) -> Result<()> {
-        ensure!(index < self.mux.tab_count(), "tab has ended");
-        self.views[&id].choose_tab(&mut self.mux, index);
-        self.remember(id);
+        let tab = self.mux.tab_at(index).context("tab has ended")?;
+        let pane = self.views[&id].pane_for(&self.mux, index, tab);
+        self.remember(id, Location { tab, pane });
         Ok(())
     }
 
-    fn remember(&mut self, id: u64) {
+    fn remember(&mut self, id: u64, location: Location) {
+        self.mux.record_focus(location.pane);
         let view = self.views.get_mut(&id).unwrap();
         let previous = view.location.pane;
-        view.select(&self.mux);
+        view.select(location);
         if previous != view.location.pane {
             view.input.release_buttons(&self.mux);
         }

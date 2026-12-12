@@ -107,16 +107,9 @@ impl View {
         self.wake.notify();
     }
 
-    pub fn select(&mut self, mux: &Multiplexer) {
-        self.location = Location::current(mux);
-        self.chosen.insert(self.location.tab, self.location.pane);
-    }
-
-    pub fn choose_tab(&self, mux: &mut Multiplexer, index: usize) {
-        mux.activate_tab(index);
-        let tab = mux.active_tab_id().expect("live mux has an active tab");
-        let pane = self.pane_for(mux, mux.active_tab(), tab);
-        mux.activate(pane);
+    pub fn select(&mut self, location: Location) {
+        self.location = location;
+        self.chosen.insert(location.tab, location.pane);
     }
 
     pub fn pane_for(&self, mux: &Multiplexer, index: usize, tab: TabId) -> PaneId {
@@ -126,13 +119,14 @@ impl View {
             .unwrap_or_else(|| mux.visible_in(index)[0].id)
     }
 
-    pub fn repair(&mut self, mux: &mut Multiplexer, previous_tabs: &[TabId]) {
+    pub fn repair(&mut self, mux: &Multiplexer, previous_tabs: &[TabId]) {
         self.chosen.retain(|_, pane| mux.session(*pane).is_some());
         self.input.prune(mux);
         if mux.session(self.location.pane).is_none() {
             let index = fallback_index(mux, self.location, previous_tabs);
-            self.choose_tab(mux, index);
-            self.select(mux);
+            let tab = mux.tab_at(index).expect("live mux has a surviving tab");
+            let pane = self.pane_for(mux, index, tab);
+            self.select(Location { tab, pane });
         }
     }
 }

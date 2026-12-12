@@ -8,7 +8,9 @@ use std::{
 #[derive(Clone, Debug)]
 enum Operation {
     AddTab,
+    AddBackgroundTab,
     Split(Direction),
+    SplitPane(usize, Direction),
     ActivatePane(usize),
     ActivateTab(usize),
     ClosePane(usize),
@@ -30,7 +32,9 @@ fn direction() -> impl Strategy<Value = Direction> {
 fn operation() -> impl Strategy<Value = Operation> {
     prop_oneof![
         2 => Just(Operation::AddTab),
-        3 => direction().prop_map(Operation::Split),
+        2 => Just(Operation::AddBackgroundTab),
+        2 => direction().prop_map(Operation::Split),
+        2 => (0..64usize, direction()).prop_map(|(selector, dir)| Operation::SplitPane(selector, dir)),
         1 => (0..64usize).prop_map(Operation::ActivatePane),
         1 => (0..64usize).prop_map(Operation::ActivateTab),
         1 => (0..64usize).prop_map(Operation::ClosePane),
@@ -129,6 +133,27 @@ impl Model {
                 let pane = mux.add_tab(token, PathBuf::new(), "shell".into());
                 self.add_tab(mux.active_tab_id().unwrap(), pane, token)?;
             }
+            Operation::AddBackgroundTab => {
+                let res = mux.reserve_pane();
+                let pane = mux
+                    .place_pane_at(res, token, PathBuf::new(), "shell".into(), None)
+                    .unwrap();
+                let tab_id = mux.tab_for_pane(pane).unwrap();
+                prop_assert!(self.issued_tabs.insert(tab_id), "reused tab {:?}", tab_id);
+                prop_assert!(
+                    self.issued_panes.insert(pane, token).is_none(),
+                    "reused pane {}",
+                    pane
+                );
+                self.tabs.push(ModelTab {
+                    id: tab_id,
+                    panes: vec![pane],
+                    focused: pane,
+                });
+                if self.focused.is_none() {
+                    self.focused = Some(tab_id);
+                }
+            }
             Operation::Split(direction) => {
                 let Some(tab) = self
                     .tabs
@@ -153,6 +178,36 @@ impl Model {
                     tab.panes.insert(index + usize::from(after), pane);
                     tab.focused = pane;
                     let actual = mux.active_rect();
+                    prop_assert_eq!(predicted, (actual.w.max(2), actual.h.max(1)));
+                }
+            }
+            Operation::SplitPane(selector, direction) => {
+                let target = self.pane_for_selector(selector);
+                let Some(tab_index) = self.owner_index(target) else {
+                    prop_assert_eq!(mux.split_size_for(target, direction), None);
+                    prop_assert_eq!(
+                        mux.split_pane(target, token, PathBuf::new(), "shell".into(), direction),
+                        None
+                    );
+                    return Ok(());
+                };
+                let rect = mux.pane_rect(target).unwrap();
+                let room = match direction {
+                    Direction::Left | Direction::Right => rect.w >= 5,
+                    Direction::Above | Direction::Below => rect.h >= 3,
+                };
+                let predicted = mux.split_size_for(target, direction);
+                prop_assert_eq!(predicted.is_some(), room);
+                if let Some(predicted) = predicted {
+                    let tab = &mut self.tabs[tab_index];
+                    let index = tab.panes.iter().position(|&id| id == target).unwrap();
+                    let pane = mux
+                        .split_pane(target, token, PathBuf::new(), "shell".into(), direction)
+                        .unwrap();
+                    prop_assert!(self.issued_panes.insert(pane, token).is_none());
+                    let after = matches!(direction, Direction::Right | Direction::Below);
+                    tab.panes.insert(index + usize::from(after), pane);
+                    let actual = mux.pane_rect(pane).unwrap();
                     prop_assert_eq!(predicted, (actual.w.max(2), actual.h.max(1)));
                 }
             }
@@ -234,11 +289,15 @@ impl Model {
         }
         for (index, tab) in self.tabs.iter().enumerate() {
             prop_assert_eq!(mux.tab_at(index), Some(tab.id));
+            prop_assert_eq!(mux.tab_active_pane(tab.id), Some(tab.focused));
         }
         for (&id, token) in &self.issued_panes {
             let owner = self.owner_index(id).map(|index| self.tabs[index].id);
             prop_assert_eq!(mux.tab_for_pane(id), owner);
             prop_assert_eq!(mux.session(id), owner.map(|_| token));
+            if let Some(tab) = owner {
+                prop_assert_eq!(mux.visible_rect_in(tab, id), mux.pane_rect(id));
+            }
             if owner.is_none() || owner != self.focused {
                 prop_assert_eq!(mux.visible_rect(id), None);
             }
