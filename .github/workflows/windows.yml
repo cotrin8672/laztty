@@ -91,7 +91,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -104,14 +104,22 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.9.4
           fallback: none
-      - name: Run the instrumented workspace tests until the drag-and-drop test stalls
+      - name: Exercise the test watchdog with a short limit
         continue-on-error: true
         shell: pwsh
         run: |
           Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode | Out-String)
-          cargo +stable llvm-cov clean --workspace
-          cargo +stable test --locked --workspace --no-run
-          ./tools/diag/dnd_hang.ps1
+          cargo +stable test --locked -p laztty --bin laztty --no-run
+          $watchdogLog = Join-Path $env:RUNNER_TEMP 'test-watchdog.log'
+          $watchdogStop = Join-Path $env:RUNNER_TEMP 'test-watchdog.stop'
+          $watchdog = Start-Process pwsh -PassThru -NoNewWindow -ArgumentList '-NoProfile', '-File',
+            'tools/test_watchdog.ps1', '-Log', $watchdogLog, '-Stop', $watchdogStop, '-LimitSeconds', '8'
+          cargo +stable test --locked -p laztty --bin laztty
+          $testExit = $LASTEXITCODE
+          New-Item -ItemType File -Force -Path $watchdogStop | Out-Null
+          $watchdog.WaitForExit(60000) | Out-Null
+          if (Test-Path -LiteralPath $watchdogLog) { Get-Content -LiteralPath $watchdogLog }
+          Write-Output "cargo test exit: $testExit"
 
   debug:
     if: github.event_name != 'workflow_dispatch' || inputs.suite == 'windows'
