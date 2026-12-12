@@ -265,8 +265,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable llvm-cov clean --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # A test binary that stalls is stopped after five minutes, with its thread stacks logged.
+          $watchdogLog = Join-Path $env:RUNNER_TEMP 'test-watchdog.log'
+          $watchdogStop = Join-Path $env:RUNNER_TEMP 'test-watchdog.stop'
+          $watchdog = Start-Process pwsh -PassThru -NoNewWindow -ArgumentList '-NoProfile', '-File',
+            'tools/test_watchdog.ps1', '-Log', $watchdogLog, '-Stop', $watchdogStop
           cargo +stable test --locked --workspace
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $testExit = $LASTEXITCODE
+          New-Item -ItemType File -Force -Path $watchdogStop | Out-Null
+          $watchdog.WaitForExit(60000) | Out-Null
+          if (Test-Path -LiteralPath $watchdogLog) { Get-Content -LiteralPath $watchdogLog }
+          if ($testExit -ne 0) { exit $testExit }
           New-Item -ItemType Directory -Force -Path target/quality/host-coverage | Out-Null
           cargo +stable llvm-cov report --locked --json --summary-only `
             --output-path target/quality/host-coverage/unit-only-summary.json
