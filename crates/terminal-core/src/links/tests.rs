@@ -231,6 +231,9 @@ fn web_address_accepts_only_clean_http_and_https_urls() {
         "https://example.org",
         "http://example.org/path?a=1#frag",
         "HTTPS://EXAMPLE.ORG:8443/別",
+        "http://[::1]:8080/path",
+        "https://[2001:db8::1]/test",
+        "https://[2001:db8::1]:65535/",
     ] {
         assert!(web_address(valid), "{valid}");
     }
@@ -244,6 +247,9 @@ fn web_address_accepts_only_clean_http_and_https_urls() {
         "https://example.org/a\nb",
         "https://example.org/<tag>",
         "https://example.org/\"quoted\"",
+        "http://example.org:65536/path",
+        "https://example.org:99999/path",
+        "http://[::1]:70000/path",
     ] {
         assert!(!web_address(invalid), "{invalid}");
     }

@@ -131,44 +131,122 @@ impl WindowBackground {
 mod tests {
     use super::*;
 
+    fn legacy_srgb_to_linear(v: f32) -> f32 {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn legacy_linear_to_srgb(v: f32) -> f32 {
+        if v <= 0.0031308 {
+            12.92 * v
+        } else {
+            1.055 * v.powf(1. / 2.4) - 0.055
+        }
+    }
+
     #[test]
-    fn pane_color_helpers_dim_in_linear_srgb_and_roundtrip() {
-        let samples = [
-            Rgb { r: 0, g: 0, b: 0 },
-            Rgb { r: 5, g: 10, b: 15 },
-            Rgb {
-                r: 180,
-                g: 60,
-                b: 30,
-            },
-            Rgb {
-                r: 255,
-                g: 255,
-                b: 255,
-            },
+    fn pane_color_helpers_match_legacy_srgb_snapshot_and_all_8bit_channels() {
+        let snapshots: &[(Rgb, [f32; 3], [f32; 3])] = &[
+            (Rgb { r: 0, g: 0, b: 0 }, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+            (
+                Rgb { r: 5, g: 10, b: 15 },
+                [0.0014749, 0.0025676, 0.0038216],
+                [0.0190551, 0.0331728, 0.0487177],
+            ),
+            (
+                Rgb {
+                    r: 180,
+                    g: 60,
+                    b: 30,
+                },
+                [0.3651288, 0.0690469, 0.0458607],
+                [0.6383274, 0.2913879, 0.2370917],
+            ),
+            (
+                Rgb {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                },
+                [0.8, 0.8, 0.8],
+                [0.9063318, 0.9063318, 0.9063318],
+            ),
         ];
-        for rgb in samples {
+
+        for &(rgb, expected_inactive_linear, expected_inactive_srgb) in snapshots {
             let active_srgb = pane_rgb(rgb, true);
             assert_eq!(
                 active_srgb,
                 [rgb.r, rgb.g, rgb.b].map(|v| f32::from(v) / 255.)
             );
-            let active_linear = pane_linear_rgb(rgb, true);
-            for (a, b) in active_linear
-                .into_iter()
-                .zip(active_srgb.map(rune::color::srgb_decode))
-            {
-                assert!((a - b).abs() < 1e-6);
-            }
 
-            let inactive_linear = pane_linear_rgb(rgb, false);
-            let inactive_srgb = pane_rgb(rgb, false);
-            for (a, b) in inactive_srgb
-                .into_iter()
-                .zip(inactive_linear.map(rune::color::srgb_encode))
-            {
-                assert!((a - b).abs() < 1e-6);
+            let legacy_linear = active_srgb.map(legacy_srgb_to_linear);
+            let value = legacy_linear[0].max(legacy_linear[1]).max(legacy_linear[2]);
+            let legacy_inactive_linear = legacy_linear.map(|v| 0.8 * (0.1 * value + 0.9 * v));
+            let legacy_inactive_srgb = legacy_inactive_linear.map(legacy_linear_to_srgb);
+
+            let actual_inactive_linear = pane_linear_rgb(rgb, false);
+            let actual_inactive_srgb = pane_rgb(rgb, false);
+            for i in 0..3 {
+                assert!(
+                    (actual_inactive_linear[i] - legacy_inactive_linear[i]).abs() < 1e-6,
+                    "linear mismatch for {rgb:?}[{i}]: actual={} legacy={}",
+                    actual_inactive_linear[i],
+                    legacy_inactive_linear[i]
+                );
+                assert!(
+                    (actual_inactive_linear[i] - expected_inactive_linear[i]).abs() < 1e-6,
+                    "linear snapshot mismatch for {rgb:?}[{i}]: actual={} expected={}",
+                    actual_inactive_linear[i],
+                    expected_inactive_linear[i]
+                );
+                assert!(
+                    (actual_inactive_srgb[i] - legacy_inactive_srgb[i]).abs() < 1e-6,
+                    "srgb mismatch for {rgb:?}[{i}]: actual={} legacy={}",
+                    actual_inactive_srgb[i],
+                    legacy_inactive_srgb[i]
+                );
+                assert!(
+                    (actual_inactive_srgb[i] - expected_inactive_srgb[i]).abs() < 1e-6,
+                    "srgb snapshot mismatch for {rgb:?}[{i}]: actual={} expected={}",
+                    actual_inactive_srgb[i],
+                    expected_inactive_srgb[i]
+                );
             }
+        }
+
+        // Verify exact equivalence against the legacy transfer curve for all 256 8-bit levels.
+        for channel in 0..=255u8 {
+            let srgb = f32::from(channel) / 255.;
+            let legacy_lin = legacy_srgb_to_linear(srgb);
+            let actual_lin = pane_linear_rgb(
+                Rgb {
+                    r: channel,
+                    g: channel,
+                    b: channel,
+                },
+                true,
+            )[0];
+            assert!(
+                (actual_lin - legacy_lin).abs() < 1e-6,
+                "decode mismatch at {channel}: actual={actual_lin} legacy={legacy_lin}"
+            );
+            let legacy_enc = legacy_linear_to_srgb(0.8 * legacy_lin);
+            let actual_enc = pane_rgb(
+                Rgb {
+                    r: channel,
+                    g: channel,
+                    b: channel,
+                },
+                false,
+            )[0];
+            assert!(
+                (actual_enc - legacy_enc).abs() < 1e-6,
+                "encode mismatch at {channel}: actual={actual_enc} legacy={legacy_enc}"
+            );
         }
     }
 }
