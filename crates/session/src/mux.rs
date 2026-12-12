@@ -313,6 +313,22 @@ impl<S> Multiplexer<S> {
         changed
     }
 
+    /// Updates the active pane for the tab containing `id` and records MRU
+    /// focus without changing the multiplexer's global `active_tab`.
+    pub fn set_tab_active(&mut self, id: PaneId) -> bool {
+        let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.layout.contains_pane(id))
+        else {
+            return false;
+        };
+        let changed = self.tabs[index].active != id;
+        self.tabs[index].active = id;
+        self.record_focus(id);
+        changed
+    }
+
     pub fn activate_tab(&mut self, index: usize) -> bool {
         if index >= self.tabs.len() || index == self.active_tab {
             return false;
@@ -558,14 +574,28 @@ impl<S> Multiplexer<S> {
         outcome
     }
 
+    fn fallback_pane(&self, layout: &LayoutNode<PaneId>) -> PaneId {
+        let panes = layout.panes();
+        let mut best = panes[0];
+        let mut best_focus = self.panes.get(&best).map_or(0, |pane| pane.focused_at);
+        for pane in panes.into_iter().skip(1) {
+            let focus = self.panes.get(&pane).map_or(0, |pane| pane.focused_at);
+            if focus > best_focus {
+                best = pane;
+                best_focus = focus;
+            }
+        }
+        best
+    }
+
     fn remove(&mut self, id: PaneId) -> Option<S> {
         let index = self
             .tabs
             .iter()
             .position(|tab| tab.layout.contains_pane(id))?;
         let mut new_active = None;
-        let tab = &mut self.tabs[index];
-        match tab.layout.remove_leaf(id) {
+        let removal = self.tabs[index].layout.remove_leaf(id);
+        match removal {
             LeafRemoval::WasRoot => {
                 self.tabs.remove(index);
                 if index < self.active_tab {
@@ -575,9 +605,9 @@ impl<S> Multiplexer<S> {
                 }
             }
             LeafRemoval::Removed => {
-                if tab.active == id {
-                    let next = tab.layout.panes()[0];
-                    tab.active = next;
+                if self.tabs[index].active == id {
+                    let next = self.fallback_pane(&self.tabs[index].layout);
+                    self.tabs[index].active = next;
                     new_active = Some(next);
                 }
             }

@@ -116,6 +116,7 @@ impl View {
         self.chosen
             .get(&tab)
             .copied()
+            .or_else(|| mux.tab_active_pane(tab))
             .unwrap_or_else(|| mux.visible_in(index)[0].id)
     }
 

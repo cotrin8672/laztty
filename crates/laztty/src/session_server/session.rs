@@ -395,15 +395,14 @@ impl Live {
             .try_iter()
             .take(SHELL_EVENT_QUEUE_CAPACITY)
         {
-            if let Some(id) = self.focused_view(event.pane_id) {
-                let view = self.views.get_mut(&id).unwrap();
-                if view.shell_event_filter.accepts(&event.event)
-                    && view.shell_events.len() < SHELL_EVENT_QUEUE_CAPACITY
-                {
-                    view.shell_events.push(event);
-                    if !dirty.contains(&id) {
-                        dirty.push(id);
-                    }
+            if let Some(id) = self.focused_view(event.pane_id)
+                && let Some(view) = self.views.get_mut(&id)
+                && view.shell_event_filter.accepts(&event.event)
+                && view.shell_events.len() < SHELL_EVENT_QUEUE_CAPACITY
+            {
+                view.shell_events.push(event);
+                if !dirty.contains(&id) {
+                    dirty.push(id);
                 }
             }
         }
@@ -469,7 +468,10 @@ impl Live {
         match command {
             Command::Resize { grid, cell_px } => {
                 let requested = Geometry::new(grid, cell_px)?;
-                self.views.get_mut(&id).unwrap().preferred = requested;
+                self.views
+                    .get_mut(&id)
+                    .context("attachment has ended")?
+                    .preferred = requested;
                 if self.size_owner == Some(id) {
                     self.apply_geometry(requested)?;
                 }
@@ -518,11 +520,12 @@ impl Live {
                 };
                 let is_file_drop =
                     matches!(input, DndInput::Drop { operations, .. } if operations & 1 != 0);
-                match terminal.and_then(|terminal| terminal.kitty_dnd(id, input).ok()) {
-                    Some(KittyDropStatus::Disabled)
+                match terminal
+                    .and_then(|terminal| Some((terminal, terminal.kitty_dnd(id, input).ok()?)))
+                {
+                    Some((terminal, KittyDropStatus::Disabled))
                         if is_file_drop && !fallback_paths.is_empty() =>
                     {
-                        let terminal = terminal.unwrap();
                         let program = if terminal.modes().alternate_screen {
                             None
                         } else {
@@ -568,15 +571,18 @@ impl Live {
                     input,
                     self.geometry.cell_px,
                 )? {
-                    self.views.get_mut(&id).unwrap().changed();
+                    self.views
+                        .get_mut(&id)
+                        .context("attachment has ended")?
+                        .changed();
                 }
             }
             Command::FocusPane(pane) => {
                 let tab = self.mux.tab_for_pane(pane).context("pane has ended")?;
-                self.remember(id, Location { tab, pane });
+                self.remember(id, Location { tab, pane })?;
             }
             Command::FocusDirection(direction) => {
-                if !self.focus_neighbor(id, location.pane, direction)
+                if !self.focus_neighbor(id, location.pane, direction)?
                     && let Some(view) = self.views.get(&id)
                 {
                     view.wake.notify();
@@ -676,7 +682,7 @@ impl Live {
         let split = split.map(|direction| (source_pane, direction));
         if let Some(pane) = self.open_pane(argv, ssh_host, cwd, split)? {
             let tab = self.mux.tab_for_pane(pane).expect("created pane has a tab");
-            self.remember(id, Location { tab, pane });
+            self.remember(id, Location { tab, pane })?;
             self.layout_changed();
         }
         Ok(())
@@ -730,7 +736,7 @@ impl Live {
         Ok(Some(pane_id))
     }
 
-    fn focus_neighbor(&mut self, id: u64, source: PaneId, direction: Direction) -> bool {
+    fn focus_neighbor(&mut self, id: u64, source: PaneId, direction: Direction) -> Result<bool> {
         let Some(pane) = self
             .mux
             .neighbor_of(source, direction.into())
@@ -740,13 +746,13 @@ impl Live {
                     .is_some_and(|terminal| !terminal.exited())
             })
         else {
-            return false;
+            return Ok(false);
         };
         let Some(tab) = self.mux.tab_for_pane(pane) else {
-            return false;
+            return Ok(false);
         };
-        self.remember(id, Location { tab, pane });
-        true
+        self.remember(id, Location { tab, pane })?;
+        Ok(true)
     }
 
     fn adjust_pane(&mut self, pane_id: PaneId, direction: Direction, cells: i32) -> Result<bool> {
@@ -801,13 +807,12 @@ impl Live {
     fn focus_tab(&mut self, id: u64, index: usize) -> Result<()> {
         let tab = self.mux.tab_at(index).context("tab has ended")?;
         let pane = self.views[&id].pane_for(&self.mux, index, tab);
-        self.remember(id, Location { tab, pane });
-        Ok(())
+        self.remember(id, Location { tab, pane })
     }
 
-    fn remember(&mut self, id: u64, location: Location) {
-        self.mux.record_focus(location.pane);
-        let view = self.views.get_mut(&id).unwrap();
+    fn remember(&mut self, id: u64, location: Location) -> Result<()> {
+        self.mux.set_tab_active(location.pane);
+        let view = self.views.get_mut(&id).context("attachment has ended")?;
         let previous = view.location.pane;
         view.select(location);
         if previous != view.location.pane {
@@ -817,6 +822,7 @@ impl Live {
         self.clipboard.select(id, view.location.pane);
         view.changed();
         input::align_focus(&self.mux, &mut self.views, id);
+        Ok(())
     }
 
     fn changed(&mut self) {
@@ -860,15 +866,15 @@ impl Live {
             .visible_in(tab)
             .into_iter()
             .map(|placement| {
-                let terminal = self.mux.session(placement.id).unwrap();
+                let terminal = self.mux.session(placement.id).context("pane has ended")?;
                 let (frame, history) = terminal
                     .frame_for_attachment(id, usize::from(placement.rect.w) <= overscan_budget);
                 if let Some(preceding) = &frame.preceding {
                     overscan_budget = overscan_budget.saturating_sub(preceding.cells.len());
                 }
-                (placement, frame, history)
+                Ok((placement, frame, history))
             })
-            .collect();
+            .collect::<Result<_>>()?;
         let cells: usize = panes.iter().map(|(_, frame, _)| frame.cells.len()).sum();
         ensure!(
             cells <= MAX_FRAME_CELLS,

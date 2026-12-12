@@ -34,7 +34,7 @@ impl Live {
             Control::Focus { pane_id, direction } => {
                 self.require_pane(pane_id)?;
                 let moved = if let Some(id) = self.focused_view(pane_id) {
-                    self.focus_neighbor(id, pane_id, direction)
+                    self.focus_neighbor(id, pane_id, direction)?
                 } else {
                     false
                 };
@@ -112,6 +112,7 @@ impl Live {
         let pane_id = self
             .open_pane(argv, ssh_host, cwd, split)?
             .context("insufficient space to split pane")?;
+        self.mux.record_focus(pane_id);
         let tab_id = self
             .mux
             .tab_for_pane(pane_id)
