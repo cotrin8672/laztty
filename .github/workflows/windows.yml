@@ -40,6 +40,40 @@ jobs:
     with:
       check: ${{ inputs.quality_check || 'all' }}
 
+  desktop-plan:
+    # Decides Desktop E2E apart from the quality workflow, so the E2E can start as soon as the
+    # distribution ZIP is ready instead of waiting for every quality job to finish.
+    name: Plan desktop E2E
+    if: |
+      github.event_name == 'pull_request' || github.event_name == 'merge_group' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      desktop-required: ${{ steps.plan.outputs.desktop_required }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: plan
+        shell: bash
+        env:
+          MERGE_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          before=''
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) before=$(git rev-parse --verify "$GITHUB_SHA^1" 2>/dev/null || true) ;;
+            merge_group) before="$MERGE_BASE" ;;
+          esac
+          plan=(python tools/ci_quality_checks.py plan all "$GITHUB_EVENT_NAME")
+          if [[ "$before" =~ ^[a-f0-9]{40}$ ]] &&
+             { git cat-file -e "$before^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$before"; }; then
+            git diff --no-renames --name-only -z "$before" "$GITHUB_SHA" | "${plan[@]}" | grep '^desktop_required=' >> "$GITHUB_OUTPUT"
+          else
+            "${plan[@]}" --all-paths | grep '^desktop_required=' >> "$GITHUB_OUTPUT"
+          fi
+
   runtime:
     if: |
       github.event_name == 'pull_request' || github.event_name == 'merge_group' ||
@@ -195,8 +229,8 @@ jobs:
 
   desktop:
     name: Desktop E2E
-    needs: [distribution, quality]
-    if: needs.quality.outputs.desktop-required == 'true'
+    needs: [distribution, desktop-plan]
+    if: needs.desktop-plan.outputs.desktop-required == 'true'
     runs-on: windows-latest
     timeout-minutes: 10
     outputs:
@@ -228,7 +262,7 @@ jobs:
 
   check:
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows') }}
-    needs: [debug, distribution, quality, runtime, desktop]
+    needs: [debug, distribution, quality, runtime, desktop-plan, desktop]
     runs-on: ubuntu-latest
     steps:
       - name: Require Windows tests, distribution, and applicable quality checks
@@ -242,7 +276,7 @@ jobs:
           CORPUS_PASSED: ${{ needs.runtime.outputs.corpus-passed }}
           ABI_REQUIRED: ${{ needs.debug.outputs.abi-required }}
           ABI_RESULT: ${{ needs.debug.outputs.abi-result }}
-          DESKTOP_REQUIRED: ${{ needs.quality.outputs.desktop-required }}
+          DESKTOP_REQUIRED: ${{ needs.desktop-plan.outputs.desktop-required }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}
           DESKTOP_PASSED: ${{ needs.desktop.outputs.passed }}
           REQUIRE_INTEGRATION_CHECKS: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
