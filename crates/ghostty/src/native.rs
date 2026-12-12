@@ -21,6 +21,7 @@ use std::sync::{Arc, OnceLock};
 
 pub use events::{NativeEvent, SemanticPrompt};
 pub use graphics::KittyGraphicsOptions;
+pub use snapshot::{SnapshotCell, TextSnapshot, TextSnapshotRow};
 
 pub const HISTORY_LINES: usize = 10_000;
 
@@ -40,6 +41,13 @@ struct Effects {
     cell_size: (u32, u32),
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy)]
+enum FailInstallCallbacks {
+    BeforeRegister,
+    AfterRegister,
+}
+
 /// A thread-affine terminal and the resources used to render and encode input.
 pub struct NativeTerminal {
     pub(crate) render: RenderState,
@@ -47,6 +55,8 @@ pub struct NativeTerminal {
     applied_cell_size: (u32, u32),
     pub(crate) plain_cell: Option<crate::PackedCell>,
     pub(crate) inner: Terminal<'static>,
+    #[cfg(test)]
+    fail_next_install_callbacks: Option<FailInstallCallbacks>,
 }
 
 impl NativeTerminal {
@@ -61,6 +71,8 @@ impl NativeTerminal {
             encoders: input::Encoders::default(),
             applied_cell_size: (0, 0),
             inner: Terminal::new(cols, rows)?,
+            #[cfg(test)]
+            fail_next_install_callbacks: None,
         };
         terminal.plain_cell = terminal
             .grid_ref(crate::GridSpace::Active, 0, 0)
@@ -95,6 +107,12 @@ impl NativeTerminal {
     }
 
     fn install_callbacks(&mut self, state: Effects, read: bool, write: bool) -> Result<()> {
+        #[cfg(test)]
+        let fail = self.fail_next_install_callbacks.take();
+        #[cfg(test)]
+        if matches!(fail, Some(FailInstallCallbacks::BeforeRegister)) {
+            anyhow::bail!("injected install_callbacks failure before register");
+        }
         let mut effects = self
             .inner
             .register_effects(state)?
@@ -109,6 +127,10 @@ impl NativeTerminal {
             .with_on_reset()?
             .with_on_bell()?
             .with_on_size()?;
+        #[cfg(test)]
+        if matches!(fail, Some(FailInstallCallbacks::AfterRegister)) {
+            anyhow::bail!("injected install_callbacks failure after register");
+        }
         if read {
             effects = effects.with_on_clipboard_read()?;
         }

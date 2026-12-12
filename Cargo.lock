@@ -1823,6 +1823,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tracing",
  "unicode-segmentation",
  "unicode-width",
  "url",

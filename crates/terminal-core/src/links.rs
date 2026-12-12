@@ -278,11 +278,19 @@ impl TerminalSession {
         include_preceding: bool,
     ) -> (Frame, bool) {
         self.acknowledge_redraw();
-        self.worker.query(move |screen| {
-            let mut frame = screen.frame_for_display(include_preceding);
-            let is_link = screen.decorate_link(&mut frame, col, row);
-            (frame, is_link)
-        })
+        self.worker
+            .try_query(move |screen| {
+                let mut frame = screen.frame_for_display(include_preceding);
+                let is_link = screen.decorate_link(&mut frame, col, row);
+                (frame, is_link)
+            })
+            .unwrap_or_else(|_| {
+                let mut frame = self.latest_display().frame.clone();
+                if !include_preceding {
+                    frame.omit_preceding();
+                }
+                (frame, false)
+            })
     }
 
     /// Decorate the most recent completed frame. A changed pointer is resolved

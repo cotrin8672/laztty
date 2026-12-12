@@ -155,4 +155,29 @@ mod tests {
         controls.advance(&mut screen, b"\\");
         assert!(output(&mut screen).is_empty());
     }
+
+    #[test]
+    fn osc52_read_still_queues_legacy_query_and_recovers_after_callback_failure() {
+        let (mut screen, mut controls, backend) = setup();
+        screen.ghostty.fail_next_clipboard_begin = true;
+        controls.advance(&mut screen, b"\x1b]52;c;?\x07");
+
+        // No synchronous PTY reply from Ghostty; the legacy async query is queued.
+        assert!(output(&mut screen).is_empty());
+        let id = screen
+            .clipboard_reads
+            .take_new()
+            .expect("legacy OSC 52 query must still be queued on callback failure");
+        assert_eq!(
+            screen.clipboard_reads.answer(id, Some("ok")),
+            Some(b"\x1b]52;c;b2s=\x07".to_vec())
+        );
+
+        // Subsequent OSC 52 writes still succeed with clean clipboard state.
+        controls.advance(&mut screen, b"\x1b]52;c;aGk=\x07");
+        assert_eq!(
+            backend.0.lock().unwrap().as_slice(),
+            &[("text/plain".into(), b"hi".to_vec())]
+        );
+    }
 }

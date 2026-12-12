@@ -448,10 +448,11 @@ jobs:
           cache-bin: 'false'
           workspaces: . -> target/miri
           cache-directories: ~/.cache/miri
-      - name: Interpret laztty's APC boundary and snapshot writer tests
+      - name: Interpret laztty's APC boundary and snapshot tests
         run: |
           cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p laztty-ghostty --lib checked_apc
           cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p laztty-ghostty --lib bounded_writer
+          cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p laztty-ghostty --lib snapshot_parser
       - name: Resolve the libghostty-rs revision
         id: upstream
         run: |
