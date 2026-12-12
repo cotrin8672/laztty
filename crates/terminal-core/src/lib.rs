@@ -29,7 +29,7 @@ mod worker;
 pub use clipboard::{ClipboardBackend, ClipboardData, ClipboardError, ClipboardFormat};
 pub use copy_mode::{CopyCommand, CopyMotion};
 pub use search::{HistorySearch, MatchType};
-pub use worker::ClipboardReadRequest;
+pub use worker::{ClipboardReadRequest, lock_or_recover, read_or_recover, write_or_recover};
 
 pub use frame::*;
 pub use inline_anchors::InlineAnchor;

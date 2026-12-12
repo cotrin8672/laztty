@@ -9,6 +9,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use laztty_core::DndInput;
+use laztty_core::lock_or_recover;
 use std::{
     cell::Cell,
     io::{Read, Write},
@@ -328,7 +329,7 @@ impl WindowWorker {
                 || notice.is_some()
                 || clipboard_read.is_some();
             let refresh = {
-                let mut state = self.state.lock().unwrap();
+                let mut state = lock_or_recover(&self.state);
                 ensure!(state.polling, "unexpected session window poll response");
                 state.polling = false;
                 // The server captures a view after applying every request
@@ -411,7 +412,7 @@ impl WindowWorker {
             if now >= deadline {
                 self.write_focus(&mut writer, codec, &mut sent_focus_epoch)?;
                 let poll = {
-                    let mut state = self.state.lock().unwrap();
+                    let mut state = lock_or_recover(&self.state);
                     if state.polling {
                         None
                     } else {
@@ -436,7 +437,7 @@ impl WindowWorker {
             match next {
                 Ok(Request::Poll { .. }) => {
                     // A queued refresh takes the latest revision when it is sent.
-                    let mut state = self.state.lock().unwrap();
+                    let mut state = lock_or_recover(&self.state);
                     if state.polling {
                         state.refresh_after_poll = true;
                     } else {
@@ -469,7 +470,7 @@ impl WindowWorker {
         codec: WireCodec,
         sent_epoch: &mut u64,
     ) -> Result<()> {
-        let (focused, epoch) = self.state.lock().unwrap().focus;
+        let (focused, epoch) = lock_or_recover(&self.state).focus;
         if epoch != *sent_epoch {
             wire::write_with(
                 writer,
@@ -488,7 +489,7 @@ impl WindowWorker {
     /// Send the decision about an offered read. Text larger than one message
     /// goes in consecutive parts on this writer, ahead of later requests.
     fn write_clipboard_reply(&self, writer: &mut impl Write, codec: WireCodec) -> Result<()> {
-        let Some((id, text)) = self.state.lock().unwrap().clipboard_reply.take() else {
+        let Some((id, text)) = lock_or_recover(&self.state).clipboard_reply.take() else {
             return Ok(());
         };
         let Some(text) = text else {
@@ -527,7 +528,7 @@ impl WindowWorker {
                 hub.close();
             }
             if let Err(error) = result {
-                self.state.lock().unwrap().latest = Some(Err(error));
+                lock_or_recover(&self.state).latest = Some(Err(error));
                 (self.wake)();
             }
         }
@@ -637,11 +638,11 @@ impl WindowConnection {
     }
 
     pub fn take_copied_output(&self) -> Option<String> {
-        self.window.state.lock().unwrap().copied.take()
+        lock_or_recover(&self.window.state).copied.take()
     }
 
     pub fn take_clipboard(&self) -> Option<String> {
-        let mut state = self.window.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.window.state);
         let clipboard = state.clipboard.take()?;
         let (focused, epoch) = state.focus;
         (focused && epoch == clipboard.epoch).then_some(clipboard.text)
@@ -650,21 +651,21 @@ impl WindowConnection {
     /// The latest OSC 52 query offered to this window. A newer offer replaces
     /// an undecided one; the server has already released the older query.
     pub fn take_clipboard_read(&self) -> Option<ClipboardReadPrompt> {
-        self.window.state.lock().unwrap().clipboard_read.take()
+        lock_or_recover(&self.window.state).clipboard_read.take()
     }
 
     /// Answer an offered query with clipboard text, or deny it with `None`.
     pub fn answer_clipboard_read(&self, id: u64, text: Option<String>) {
         // The writer sends this within one poll interval.
-        self.window.state.lock().unwrap().clipboard_reply = Some((id, text));
+        lock_or_recover(&self.window.state).clipboard_reply = Some((id, text));
     }
 
     pub fn take_notice(&self) -> Option<String> {
-        self.window.state.lock().unwrap().notice.take()
+        lock_or_recover(&self.window.state).notice.take()
     }
 
     pub fn take_update(&self) -> Option<Result<WindowUpdate>> {
-        let mut state = self.window.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.window.state);
         let update = state.latest.take();
         if let Some(Ok(WindowUpdate::Snapshot(snapshot))) = &update {
             self.displayed_layout.set(Some(snapshot.layout_revision));
@@ -677,13 +678,13 @@ impl WindowConnection {
     /// the last snapshot it took. Unaddressed input should then follow the
     /// server's selection for this view, which applies requests in order.
     pub fn selection_pending(&self) -> bool {
-        self.window.state.lock().unwrap().taken_selections != self.selections.get()
+        lock_or_recover(&self.window.state).taken_selections != self.selections.get()
     }
 
     pub fn focus(&self, focused: bool) -> Result<()> {
         // The current focus guards received clipboard writes immediately. The
         // writer sends this same state when it reaches the next poll or input.
-        let mut state = self.window.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.window.state);
         let (was_focused, epoch) = state.focus;
         if was_focused != focused {
             state.focus = (focused, epoch.wrapping_add(1));

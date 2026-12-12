@@ -1,23 +1,23 @@
 use super::{
-    CellRect, CellSize, Hello, MAX_EVENT, MAX_OPEN_LINE, Open, PIPE_ENV, PROTOCOL_VERSION,
-    SocketHost, TOKEN_ENV, WebviewEvent, security, socket,
+    CellRect, CellSize, MAX_EVENT, MAX_OPEN_LINE, PIPE_ENV, PROTOCOL_VERSION, PipeReply,
+    PipeRequest, SocketHost, TOKEN_ENV, WebviewEvent, security, socket,
 };
 use anyhow::{Context, Result, anyhow, ensure};
-use serde_json::{Value, json};
+use laztty_win_ipc::framing::{constant_time_eq, read_line_bounded, write_line as ipc_write_line};
+use serde_json::Value;
 use std::{
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
-    thread,
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, BufReader},
     net::windows::named_pipe::NamedPipeServer,
-    runtime::Builder,
+    runtime::{Builder, Handle, Runtime},
     sync::oneshot,
     task::JoinSet,
     time::timeout,
@@ -27,6 +27,21 @@ pub(super) const MAX_CLIENTS: usize = 16;
 pub(super) const HANDSHAKE: Duration = Duration::from_secs(10);
 type Response = std::result::Result<Value, String>;
 pub(super) type Emit = Arc<dyn Fn(ServerEvent) + Send + Sync>;
+
+fn shared_runtime() -> Result<&'static Runtime> {
+    static RUNTIME: OnceLock<std::result::Result<Runtime, String>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("surface-ipc")
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())
+        })
+        .as_ref()
+        .map_err(|error| anyhow!("start shared surface IPC runtime: {error}"))
+}
 
 pub struct Responder(oneshot::Sender<Response>);
 impl Responder {
@@ -98,15 +113,17 @@ pub struct SurfaceServer {
     socket_host: Option<SocketHost>,
     stop: Option<oneshot::Sender<()>>,
     stop_socket: Option<oneshot::Sender<socket::Shutdown>>,
-    thread: Option<thread::JoinHandle<()>>,
+    done: Option<mpsc::Receiver<()>>,
 }
 
 impl SurfaceServer {
     pub fn start(emit: impl Fn(ServerEvent) + Send + Sync + 'static) -> Result<Self> {
+        let runtime = shared_runtime()?;
+        let _entered = runtime.enter();
         let (path, token) = security::credentials()?;
         let (stop, stopped) = oneshot::channel();
         let (stop_socket, socket_stopped) = oneshot::channel();
-        let (started, ready) = mpsc::channel::<Result<()>>();
+        let (done_tx, done_rx) = mpsc::channel();
         let credential: Arc<str> = Arc::from(token.as_str());
         let emit: Emit = Arc::new(emit);
         let socket = socket::Endpoint::bind(emit.clone())
@@ -117,51 +134,33 @@ impl SurfaceServer {
             child_env.extend(socket.child_env());
             socket.host().clone()
         });
-        let thread = thread::Builder::new()
-            .name("surface-ipc".into())
-            .spawn(move || {
-                let mut started = Some(started);
-                let result: Result<()> = (|| {
-                    let runtime = Builder::new_current_thread().enable_all().build()?;
-                    runtime.block_on(async {
-                        let acl = security::UserOnly::new()?;
-                        let first = acl.listen(&path, true)?;
-                        if started.take().unwrap().send(Ok(())).is_err() {
-                            return Ok(());
-                        }
-                        let owners = AtomicU64::new(0);
-                        let (result, ()) = tokio::join!(
-                            serve(
-                                &path,
-                                &acl,
-                                first,
-                                credential,
-                                emit.clone(),
-                                &owners,
-                                stopped
-                            ),
-                            socket::serve(socket, emit, &owners, socket_stopped),
-                        );
-                        result
-                    })
-                })();
-                if let Err(error) = result {
-                    if let Some(started) = started {
-                        let _ = started.send(Err(error));
-                    } else {
-                        tracing::warn!("surface IPC stopped: {error:#}");
-                    }
-                }
-            })?;
-        ready
-            .recv()
-            .context("surface IPC thread stopped during startup")??;
+        let acl = security::UserOnly::new()?;
+        let first = acl.listen(&path, true)?;
+        runtime.spawn(async move {
+            let owners = AtomicU64::new(0);
+            let (result, ()) = tokio::join!(
+                serve(
+                    &path,
+                    &acl,
+                    first,
+                    credential,
+                    emit.clone(),
+                    &owners,
+                    stopped,
+                ),
+                socket::serve(socket, emit, &owners, socket_stopped),
+            );
+            if let Err(error) = result {
+                tracing::warn!("surface IPC stopped: {error:#}");
+            }
+            let _ = done_tx.send(());
+        });
         Ok(Self {
             child_env,
             socket_host,
             stop: Some(stop),
             stop_socket: Some(stop_socket),
-            thread: Some(thread),
+            done: Some(done_rx),
         })
     }
 
@@ -183,8 +182,8 @@ impl SurfaceServer {
             tracing::warn!("close Orzma pane: {error:#}");
         }
         self.stop(socket::Shutdown::FinishClients);
-        // The runtime exits when the last retired connection closes.
-        let _ = self.thread.take();
+        // The spawned task exits when the last retired connection closes.
+        let _ = self.done.take();
     }
 
     fn stop(&mut self, shutdown: socket::Shutdown) {
@@ -196,11 +195,14 @@ impl SurfaceServer {
         }
     }
 }
+
 impl Drop for SurfaceServer {
     fn drop(&mut self) {
         self.stop(socket::Shutdown::Stop);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if let Some(done) = self.done.take()
+            && Handle::try_current().is_err()
+        {
+            let _ = done.recv();
         }
     }
 }
@@ -245,29 +247,18 @@ pub(super) async fn line(
     reader: &mut (impl AsyncBufRead + Unpin),
     limit: usize,
 ) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    // The byte beyond the payload limit must be its newline.
-    let read = reader
-        .take(limit.saturating_add(1) as u64)
-        .read_until(b'\n', &mut bytes)
-        .await?;
-    let complete = bytes.pop() == Some(b'\n');
-    ensure!(complete || read <= limit, "message exceeds byte limit");
-    ensure!(complete, "connection closed before newline");
-    Ok(bytes)
+    Ok(read_line_bounded(reader, limit).await?)
 }
 
-pub(super) async fn send(writer: &mut (impl AsyncWrite + Unpin), value: Value) -> Result<()> {
-    write_line(writer, serde_json::to_vec(&value)?).await
+async fn send(writer: &mut (impl AsyncWrite + Unpin), reply: &PipeReply) -> Result<()> {
+    write_line(writer, serde_json::to_vec(reply)?).await
 }
 
 pub(super) async fn write_line(
     writer: &mut (impl AsyncWrite + Unpin),
-    mut bytes: Vec<u8>,
+    bytes: Vec<u8>,
 ) -> Result<()> {
-    bytes.push(b'\n');
-    timeout(HANDSHAKE, writer.write_all(&bytes)).await??;
-    Ok(())
+    Ok(ipc_write_line(writer, bytes, HANDSHAKE).await?)
 }
 
 async fn wait_for_disconnect(reader: &mut BufReader<NamedPipeServer>) -> Result<()> {
@@ -289,12 +280,7 @@ impl Drop for Owner {
 }
 
 pub(super) fn authenticated(supplied: &str, expected: &str) -> bool {
-    supplied.len() == expected.len()
-        && supplied
-            .bytes()
-            .zip(expected.bytes())
-            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
-            == 0
+    constant_time_eq(supplied, expected)
 }
 
 async fn client(connection: NamedPipeServer, owner: u64, token: Arc<str>, emit: Emit) {
@@ -303,7 +289,7 @@ async fn client(connection: NamedPipeServer, owner: u64, token: Arc<str>, emit: 
     if let Err(error) = result {
         // Bound application-provided error text as well as open/page messages.
         let message: String = error.to_string().chars().take(1024).collect();
-        let _ = send(&mut io, json!({"ok":false,"error":message})).await;
+        let _ = send(&mut io, &PipeReply::error(message)).await;
     }
 }
 
@@ -313,24 +299,33 @@ async fn request(
     token: &str,
     emit: Emit,
 ) -> Result<()> {
-    let hello: Hello = serde_json::from_slice(&timeout(HANDSHAKE, line(io, 1024)).await??)
+    let hello: PipeRequest = serde_json::from_slice(&timeout(HANDSHAKE, line(io, 1024)).await??)
         .map_err(|_| anyhow!("invalid hello"))?;
+    let PipeRequest::Hello {
+        v,
+        token: supplied_token,
+    } = hello
+    else {
+        anyhow::bail!("authentication or version mismatch");
+    };
     ensure!(
-        hello.v == PROTOCOL_VERSION && hello.op == "hello" && authenticated(&hello.token, token),
+        v == PROTOCOL_VERSION && authenticated(&supplied_token, token),
         "authentication or version mismatch"
     );
-    send(io, json!({"ok":true})).await?;
-    let open: Open = serde_json::from_slice(&timeout(HANDSHAKE, line(io, MAX_OPEN_LINE)).await??)
-        .map_err(|_| anyhow!("invalid open request"))?;
-    open.validate()?;
+    send(io, &PipeReply::Ack).await?;
+    let open: PipeRequest =
+        serde_json::from_slice(&timeout(HANDSHAKE, line(io, MAX_OPEN_LINE)).await??)
+            .map_err(|_| anyhow!("invalid open request"))?;
+    let (html, size) = open.validate_open()?;
+    let html = html.to_path_buf();
     let ticket = security::anchor_ticket()?;
     let (ready, registered) = oneshot::channel();
     let (reply, response) = oneshot::channel();
     let owner = Owner { id, emit };
     (owner.emit)(ServerEvent::Open {
         owner: id,
-        html: open.html,
-        size: open.size,
+        html,
+        size,
         ticket: ticket.clone(),
         ready: AnchorReady(ready),
         reply: Responder(reply),
@@ -344,7 +339,7 @@ async fn request(
         .context("timed out preparing the inline surface")?
         .context("surface was closed before placement")?
         .map_err(anyhow::Error::msg)?;
-    send(io, json!({"ok":true,"ticket":ticket})).await?;
+    send(io, &PipeReply::Ready { ticket }).await?;
 
     tokio::select! {
         biased;
@@ -352,28 +347,65 @@ async fn request(
         result = response => {
             let event = result.context("surface was closed")?.map_err(anyhow::Error::msg)?;
             ensure!(serde_json::to_vec(&event)?.len() <= MAX_EVENT, "page event exceeds 64 KiB");
-            send(io, json!({"ok":true,"event":event})).await
+            send(io, &PipeReply::Event { event }).await
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BufReader, line};
+    use super::*;
+    use crate::ORZMA_SOCK_ENV;
+    use std::{
+        fs::OpenOptions,
+        io::{BufRead, BufReader as StdBufReader, Write},
+        path::Path,
+    };
 
-    #[tokio::test]
-    async fn bounded_line_excludes_newline_and_preserves_pipelined_input() {
-        let mut reader = BufReader::with_capacity(2, &b"abc\n\nx\n"[..]);
-        assert_eq!(line(&mut reader, 3).await.unwrap(), b"abc");
-        assert!(line(&mut reader, 0).await.unwrap().is_empty());
-        assert_eq!(line(&mut reader, 1).await.unwrap(), b"x");
-        assert_eq!(
-            line(&mut &b"abcd\n"[..], 3).await.unwrap_err().to_string(),
-            "message exceeds byte limit"
-        );
-        assert_eq!(
-            line(&mut &b"abc"[..], 3).await.unwrap_err().to_string(),
-            "connection closed before newline"
-        );
+    fn env_value(server: &SurfaceServer, name: &str) -> String {
+        server
+            .child_env()
+            .into_iter()
+            .find(|(key, _)| key == name)
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn multiple_servers_share_runtime_and_clean_up_independently_on_drop() {
+        let first = SurfaceServer::start(|_| {}).unwrap();
+        let second = SurfaceServer::start(|_| {}).unwrap();
+
+        let first_sock = PathBuf::from(env_value(&first, ORZMA_SOCK_ENV));
+        let second_sock = PathBuf::from(env_value(&second, ORZMA_SOCK_ENV));
+        assert!(first_sock.exists());
+        assert!(second_sock.exists());
+
+        // Handshake with both servers concurrently on the shared runtime.
+        for server in [&first, &second] {
+            let mut pipe = StdBufReader::new(
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(env_value(server, PIPE_ENV))
+                    .unwrap(),
+            );
+            let hello = PipeRequest::hello(env_value(server, TOKEN_ENV));
+            writeln!(pipe.get_mut(), "{}", serde_json::to_string(&hello).unwrap()).unwrap();
+            let mut reply_line = String::new();
+            pipe.read_line(&mut reply_line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<PipeReply>(&reply_line).unwrap(),
+                PipeReply::Ack
+            );
+        }
+
+        // Dropping the first server removes its socket while keeping the second alive.
+        drop(first);
+        assert!(!Path::new(&first_sock).exists());
+        assert!(Path::new(&second_sock).exists());
+
+        drop(second);
+        assert!(!Path::new(&second_sock).exists());
     }
 }

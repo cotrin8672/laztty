@@ -3,16 +3,29 @@ use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender, after, never, select_biased, unbounded};
 use std::{
     ops::RangeInclusive,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, atomic::Ordering, mpsc},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
+        atomic::Ordering, mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
 
 /// Acquire a mutex even if another thread panicked while holding it.
-/// The mutexes in `terminal-core` protect single-value swaps or simple
+/// Used for mutexes protecting single-value swaps, caches, or simple
 /// state containers whose inner values remain structurally valid.
-pub(crate) fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Acquire a shared read lock even if another thread panicked while holding it.
+pub fn read_or_recover<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Acquire an exclusive write lock even if another thread panicked while holding it.
+pub fn write_or_recover<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 type Command = Box<dyn FnOnce(&mut Owner) + Send>;
@@ -396,6 +409,22 @@ mod tests {
         poison_mutex(mutex.clone(), |value| *value = 42);
         assert!(mutex.is_poisoned());
         assert_eq!(*lock_or_recover(&mutex), 42);
+    }
+
+    #[test]
+    fn rwlock_recover_returns_inner_value_from_poisoned_rwlock() {
+        let lock = Arc::new(RwLock::new(10u32));
+        let writer = lock.clone();
+        let handle = thread::spawn(move || {
+            let mut guard = writer.write().unwrap();
+            *guard = 42;
+            panic!("intentional rwlock poison for test");
+        });
+        assert!(handle.join().is_err());
+        assert!(lock.is_poisoned());
+        assert_eq!(*read_or_recover(&lock), 42);
+        *write_or_recover(&lock) = 99;
+        assert_eq!(*read_or_recover(&lock), 99);
     }
 
     #[test]

@@ -38,7 +38,7 @@ ACTIONS_INPUTS = r"^\.github/(workflows/|actions/|zizmor\.yml$)"
 SHEAR_INPUTS = rf"{CARGO_INPUTS}|^crates/[^/]+/.*\.rs$|^\.github/workflows/quality\.yml$"
 DESKTOP_INPUTS = (
     rf"{CARGO_INPUTS}|{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}|{WINDOWS_ACTIONS}|"
-    r"^crates/(laztty|session|surface-ipc|terminal-core|terminal-render|window-geometry)/|^vendor/|"
+    r"^crates/(laztty|session|surface-ipc|terminal-core|terminal-render|win-ipc|window-geometry)/|^vendor/|"
     r"^tests/fixtures/distribution-desktop/|^tools/distribution_desktop/|"
     r"^tools/(build_windows|package_windows|check_distribution_desktop|check_session_protocol_windows|ci_quality_checks)\.py$"
 )

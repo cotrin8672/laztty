@@ -12,27 +12,23 @@ pub(crate) use io_pipe::Pipe;
 
 use anyhow::{Context, Result};
 use identity::Identity;
-use laztty_surface::windows_security::{SecurityDescriptor, checked};
+use laztty_win_ipc::{
+    pipe::{create_server, open_client_overlapped},
+    security::{SecurityDescriptor, checked, win_error},
+};
 use std::{
-    fs::OpenOptions,
     io,
-    os::windows::{
-        fs::OpenOptionsExt,
-        io::{AsRawHandle, IntoRawHandle},
-    },
+    os::windows::io::{AsRawHandle, IntoRawHandle},
     sync::Arc,
     thread,
     time::{Duration, Instant},
 };
-use tokio::net::windows::named_pipe::ServerOptions;
 use windows_sys::Win32::{
     Foundation::{
         ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
         ERROR_PIPE_CONNECTED,
     },
-    Storage::FileSystem::{
-        FILE_FLAG_OVERLAPPED, FILE_READ_DATA, FILE_WRITE_DATA, SECURITY_IDENTIFICATION, SYNCHRONIZE,
-    },
+    Storage::FileSystem::{FILE_READ_DATA, FILE_WRITE_DATA, SYNCHRONIZE},
     System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, WaitNamedPipeW},
 };
 
@@ -87,36 +83,17 @@ impl Endpoint {
 
     fn open(&self) -> io::Result<Pipe> {
         let (runtime, _entered) = io_pipe::enter()?;
-        let mut options = OpenOptions::new();
-        options
-            .read(true)
-            .write(true)
-            .share_mode(0)
-            .custom_flags(FILE_FLAG_OVERLAPPED)
-            // The server may identify this client, but must not impersonate it.
-            .security_qos_flags(SECURITY_IDENTIFICATION);
-        if self.scope == Scope::SshShare {
-            // GENERIC_WRITE would grant FILE_CREATE_PIPE_INSTANCE as well.
-            options.access_mode(FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE);
-        }
-        let file = options.open(&self.name)?;
+        // GENERIC_WRITE would grant FILE_CREATE_PIPE_INSTANCE as well.
+        let access_mode = (self.scope == Scope::SshShare)
+            .then_some(FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE);
+        let file = open_client_overlapped(&self.name, access_mode)?;
         // SAFETY: `file` was opened for overlapped I/O and its handle ownership is transferred once.
         unsafe { Pipe::from_client(runtime, file.into_raw_handle()) }
     }
 
     fn create(&self, security: &SecurityDescriptor, first: bool) -> io::Result<Pipe> {
         let (runtime, _entered) = io_pipe::enter()?;
-        let mut attributes = security.attributes();
-        // SAFETY: `security` and its `SECURITY_ATTRIBUTES` outlive `create_with_security_attributes_raw`.
-        let pipe = unsafe {
-            ServerOptions::new()
-                .first_pipe_instance(first)
-                .reject_remote_clients(true)
-                .create_with_security_attributes_raw(
-                    &self.name,
-                    std::ptr::from_mut(&mut attributes).cast(),
-                )?
-        };
+        let pipe = create_server(&self.name, security, first, None)?;
         Ok(Pipe::from_server(runtime, pipe))
     }
 
@@ -246,8 +223,4 @@ fn connected(pipe: &Pipe) -> io::Result<bool> {
         Err(error) if win_error(&error, ERROR_NO_DATA) => Ok(false),
         Err(error) => Err(error),
     }
-}
-
-fn win_error(error: &io::Error, code: u32) -> bool {
-    error.raw_os_error() == Some(code as i32)
 }

@@ -1,8 +1,9 @@
 use super::cli::{open_console, write_console_vt};
 use anyhow::{Context, Result, ensure};
-use clap::Parser;
-use laztty_surface::{DemoMode, MAX_EVENT, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV};
-use serde_json::{Value, json};
+use clap::{Parser, ValueEnum};
+use laztty_surface::{MAX_EVENT, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     env,
     ffi::OsString,
@@ -17,12 +18,64 @@ const HTML: &str = include_str!("demo.html");
 // Six RGB pixels arranged as equal red, green, and blue bands.
 const STRIPES: &str = "\x1b_Ga=T,f=24,s=6,v=1,c=18,r=3,C=1,q=2;2kJW2kJWJ7VzJ7VzRXzkRXzk\x1b\\";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+enum DemoMode {
+    #[default]
+    All,
+    Webview,
+    Kgp,
+}
+
 #[derive(Parser)]
 struct Args {
     #[arg(value_enum)]
     mode: DemoMode,
     #[arg(long)]
     here: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum DemoRequest<'a> {
+    Hello {
+        token: &'a str,
+    },
+    Register {
+        kind: &'static str,
+        html: &'static str,
+    },
+    Emit {
+        handle: &'a str,
+        event: &'static str,
+        payload: &'a str,
+    },
+}
+
+#[derive(Deserialize)]
+struct RegisterReply {
+    ok: bool,
+    #[serde(default)]
+    handle: Option<String>,
+    #[serde(default)]
+    instance: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum DemoSocketEvent {
+    Compositing {
+        instance: String,
+        active: bool,
+    },
+    Event {
+        handle: String,
+        event: String,
+        payload: Value,
+    },
+    #[serde(other)]
+    Other,
 }
 
 pub(super) fn run_args(args: impl Iterator<Item = OsString>) -> Result<()> {
@@ -103,23 +156,23 @@ impl WebView {
         stream.set_read_timeout(Some(Duration::from_secs(8)))?;
         stream.set_write_timeout(Some(Duration::from_secs(3)))?;
         let mut socket = BufReader::new(stream);
-        send(socket.get_mut(), json!({ "op": "hello", "token": token }))?;
+        send(socket.get_mut(), &DemoRequest::Hello { token: &token })?;
         send(
             socket.get_mut(),
-            json!({ "op": "register", "kind": "inline", "html": HTML }),
+            &DemoRequest::Register {
+                kind: "inline",
+                html: HTML,
+            },
         )?;
-        let reply = receive(&mut socket).context("register the WebView2 test page")?;
+        let reply: RegisterReply =
+            receive(&mut socket).context("register the WebView2 test page")?;
         ensure!(
-            reply["ok"] == true,
+            reply.ok,
             "register the test page: {}",
-            reply["error"].as_str().unwrap_or("invalid reply"),
+            reply.error.as_deref().unwrap_or("invalid reply"),
         );
-        let handle = reply["handle"]
-            .as_str()
-            .context("missing test page handle")?;
-        let instance = reply["instance"]
-            .as_str()
-            .context("missing test page instance")?;
+        let handle = reply.handle.context("missing test page handle")?;
+        let instance = reply.instance.context("missing test page instance")?;
         ensure!(
             instance.len() == 32
                 && instance
@@ -129,55 +182,68 @@ impl WebView {
         );
         Ok(Self {
             socket,
-            handle: handle.to_owned(),
-            instance: instance.to_owned(),
+            handle,
+            instance,
         })
     }
 
     fn run(mut self) -> Result<()> {
         loop {
-            let reply =
+            let reply: DemoSocketEvent =
                 receive(&mut self.socket).context("wait for the WebView2 test page to appear")?;
-            if reply["op"] == "compositing"
-                && reply["instance"] == self.instance
-                && reply["active"] == true
-            {
+            if matches!(
+                reply,
+                DemoSocketEvent::Compositing {
+                    ref instance,
+                    active: true,
+                } if instance == &self.instance
+            ) {
                 break;
             }
         }
         self.socket.get_ref().set_read_timeout(None)?;
         loop {
-            let message = receive(&mut self.socket)?;
-            if message["op"] != "event" || message["handle"] != self.handle {
+            let message: DemoSocketEvent = receive(&mut self.socket)?;
+            let DemoSocketEvent::Event {
+                handle,
+                event,
+                payload,
+            } = message
+            else {
+                continue;
+            };
+            if handle != self.handle {
                 continue;
             }
-            match message["event"].as_str() {
-                Some("verify") => {
-                    if let Some(text) = message["payload"].as_str() {
+            match event.as_str() {
+                "verify" => {
+                    if let Some(text) = payload.as_str() {
                         send(
                             self.socket.get_mut(),
-                            json!({
-                                "op": "emit", "handle": self.handle, "event": "verified", "payload": text,
-                            }),
+                            &DemoRequest::Emit {
+                                handle: &self.handle,
+                                event: "verified",
+                                payload: text,
+                            },
                         )?;
                     }
                 }
-                Some("close") => return Ok(()),
+                "close" => return Ok(()),
                 _ => {}
             }
         }
     }
 }
 
-fn send(socket: &mut UnixStream, message: Value) -> Result<()> {
-    let mut bytes = serde_json::to_vec(&message)?;
+fn send(socket: &mut UnixStream, message: &impl Serialize) -> Result<()> {
+    let mut bytes = serde_json::to_vec(message)?;
     bytes.push(b'\n');
     socket
         .write_all(&bytes)
         .context("send a WebView2 test message")
 }
 
-fn receive(socket: &mut BufReader<UnixStream>) -> Result<Value> {
+fn receive<T: for<'de> Deserialize<'de>>(socket: &mut BufReader<UnixStream>) -> Result<T> {
     let mut bytes = Vec::new();
     socket
         .take((MAX_EVENT + 128) as u64)
