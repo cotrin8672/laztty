@@ -47,8 +47,8 @@ impl Host {
     }
 
     pub(super) fn history_scroll_allowed(&self, pane: PaneId, modes: Modes) -> bool {
-        (self.copy_mode && pane == self.session.active_id())
-            || history_wheel_allowed(modes, self.modifiers, self.dragging)
+        (self.overlay.is_copy_mode() && pane == self.session.active_id())
+            || history_wheel_allowed(modes, self.modifiers, self.pointer.is_dragging())
     }
 
     pub(super) fn wheel_moves_pane(&self, pane: PaneId) -> bool {
@@ -120,9 +120,7 @@ impl Host {
         let session = self.session.session(pane).filter(|session| {
             self.session.visible_rect(pane).is_some()
                 && self.scroll_phase_enabled(pane)
-                && !self.dragging
-                && self.app_button.is_none()
-                && self.split_drag.is_none()
+                && !self.pointer.blocks_chrome()
                 && self.history_scroll_allowed(pane, session.display_modes())
         });
         let Some(session) = session else {
@@ -134,10 +132,10 @@ impl Host {
             self.wheel_step = Some(session.schedule_history_scroll(
                 bounded,
                 self.modifiers.shift,
-                self.copy_mode && pane == self.session.active_id(),
+                self.overlay.is_copy_mode() && pane == self.session.active_id(),
             ));
             self.scroll_pending = true;
-            self.pressed_link = None;
+            self.pointer.clear_pressed_link();
         }
         bounded == rows
     }

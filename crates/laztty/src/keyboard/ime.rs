@@ -1,0 +1,109 @@
+use laztty_core::{Frame, Rgb};
+use std::{cell::Cell, ops::Range, ptr::null_mut, time::Instant};
+use windows_sys::Win32::{
+    Foundation::HWND,
+    UI::{
+        Input::Ime::{
+            CPS_CANCEL, GCS_CURSORPOS, ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME,
+            ImmReleaseContext, NI_COMPOSITIONSTR,
+        },
+        WindowsAndMessaging::{WM_KEYDOWN, WM_SYSKEYDOWN},
+    },
+};
+
+pub(crate) struct Preedit {
+    text: String,
+    caret: usize,
+    target: Option<Range<usize>>,
+}
+
+impl Preedit {
+    pub(crate) fn paint(&self, frame: &mut Frame, color: Option<Rgb>) {
+        let color = color.unwrap_or(frame.cursor_bg);
+        frame.show_preedit_clause(&self.text, self.caret, self.target.clone(), color);
+    }
+}
+
+/// Shared leader state read by the Windows message pump hook to skip
+/// `TranslateMessage` while awaiting the next key after `<leader>`.
+#[derive(Default)]
+pub(crate) struct LeaderImeGate {
+    hwnd: Cell<usize>,
+    leader_deadline: Cell<Option<Instant>>,
+    webview_focused: Cell<bool>,
+    skipped_translation: Cell<bool>,
+}
+
+impl LeaderImeGate {
+    pub(crate) fn bind(&self, hwnd: HWND) {
+        self.hwnd.set(hwnd as usize);
+    }
+
+    pub(crate) fn sync(&self, leader_deadline: Option<Instant>, webview_focused: bool) {
+        self.leader_deadline.set(leader_deadline);
+        self.webview_focused.set(webview_focused);
+    }
+
+    pub(crate) fn should_bypass(&self, hwnd: HWND, message: u32, now: Instant) -> bool {
+        self.hwnd.get() == hwnd as usize
+            && matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN)
+            && !self.webview_focused.get()
+            && self.leader_deadline.get().is_some_and(|end| now < end)
+    }
+
+    pub(crate) fn mark_skipped(&self) {
+        self.skipped_translation.set(true);
+    }
+
+    pub(crate) fn take_skipped(&self) -> bool {
+        self.skipped_translation.replace(false)
+    }
+
+    pub(crate) fn clear_skipped(&self) {
+        self.skipped_translation.set(false);
+    }
+}
+
+pub(crate) fn cancel_ime_composition(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    // SAFETY: `hwnd` is live; any non-null `HIMC` is released with `ImmReleaseContext`.
+    unsafe {
+        let imc = ImmGetContext(hwnd);
+        if !imc.is_null() {
+            ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+            ImmReleaseContext(hwnd, imc);
+        }
+    }
+}
+
+pub(super) fn preedit(text: String, cursor: Option<(usize, usize)>, hwnd: HWND) -> Option<Preedit> {
+    if text.is_empty() {
+        return None;
+    }
+    let units = text.encode_utf16().count();
+    let range = cursor.and_then(|(start, end)| {
+        Some(text.get(..start)?.encode_utf16().count()..text.get(..end)?.encode_utf16().count())
+    });
+    let target = range.clone().filter(|r| !r.is_empty() && r.len() != units);
+    // With a selected clause, winit's range doesn't include the separate
+    // insertion caret. IMM reports it in UTF-16 units.
+    let mut caret = range.map_or(units, |r| r.start);
+    // SAFETY: `hwnd` is live; any non-null `HIMC` is released with `ImmReleaseContext`.
+    unsafe {
+        let imc = ImmGetContext(hwnd);
+        if !imc.is_null() {
+            let native = ImmGetCompositionStringW(imc, GCS_CURSORPOS, null_mut(), 0);
+            if native >= 0 {
+                caret = native as usize;
+            }
+            ImmReleaseContext(hwnd, imc);
+        }
+    }
+    Some(Preedit {
+        text,
+        caret,
+        target,
+    })
+}

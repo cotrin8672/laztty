@@ -108,7 +108,7 @@ impl Host {
     }
 
     fn local_keyboard_input(&self) -> bool {
-        self.copy_mode || self.search.is_some() || self.command_palette.is_some()
+        self.overlay.is_active()
     }
 
     pub(super) fn interrupt(&mut self) -> Result<()> {
@@ -133,11 +133,11 @@ impl Host {
         if text.is_empty() {
             return Ok(());
         }
-        if self.copy_mode {
+        if self.overlay.is_copy_mode() {
             for c in text.chars() {
                 self.copy_character(c, repeats);
             }
-        } else if let Some(search) = &mut self.search {
+        } else if let Some(search) = self.overlay.search_mut() {
             let text: String = text
                 .chars()
                 .filter(|c| !c.is_control())
@@ -145,7 +145,7 @@ impl Host {
                 .collect();
             crate::search::append(search, &text);
             self.invalidate();
-        } else if let Some(palette) = &mut self.command_palette {
+        } else if let Some(palette) = self.overlay.palette_mut() {
             let mut action = None;
             'characters: for c in text.chars().filter(|c| !c.is_control()) {
                 for _ in 0..repeats {
@@ -156,7 +156,7 @@ impl Host {
                 }
             }
             if let Some(action) = action {
-                self.command_palette = None;
+                self.overlay.close_palette();
                 self.perform(action)?;
             }
             self.invalidate();
@@ -196,65 +196,73 @@ impl Host {
             // A native window shortcut also applies over terminal modal UI.
             return self.configured_key(vk, mods, repeat);
         }
-        if !repeat {
-            self.copy_exit_key = None;
-        } else if self.copy_exit_key == Some(vk) {
+        if self.overlay.consume_copy_exit_repeat(vk, repeat) {
             return Ok(KeyRoute::Consumed);
         }
-        if self.copy_mode && !(vk == VK_F4 && mods.alt) {
+        if self.overlay.is_copy_mode() && !(vk == VK_F4 && mods.alt) {
             return Ok(if self.copy_key(vk, key.mods, repeats) {
                 KeyRoute::Consumed
             } else {
                 KeyRoute::Forward
             });
         }
-        if let Some(search) = &mut self.search {
+        if self.overlay.search().is_some() {
             if self.keyboard.composing {
                 return Ok(KeyRoute::Forward);
             }
             let ctrl = mods.ctrl && !mods.alt && !mods.super_key;
-            match vk {
-                VK_ESCAPE => self.session.end_search(self.search.take().unwrap()),
-                VK_BACK => crate::search::backspace(search, repeats),
-                VK_UP | VK_RETURN => self.session.search_step(search, false, false),
-                VK_DOWN => self.session.search_step(search, true, false),
-                VK_PRIOR | VK_NEXT => self.session.search_step(search, vk == VK_NEXT, true),
-                k if ctrl && (k == u16::from(b'N') || k == u16::from(b'P')) => self
-                    .session
-                    .search_step(search, k == u16::from(b'N'), false),
-                k if ctrl && k == u16::from(b'R') => {
-                    search.set_query(search.query().to_owned(), search.kind().next())
+            if vk == VK_ESCAPE {
+                if let Some(search) = self.overlay.take_search() {
+                    self.session.end_search(search);
                 }
-                k if ctrl && k == u16::from(b'U') => search.set_query(String::new(), search.kind()),
-                _ if matches!(
-                    self.options.keys.lookup(vk, mods),
-                    Some(Action::CopyTo | Action::CopyOrInterrupt)
-                ) =>
-                {
-                    if let Some(text) = self.session.search_match_text(search) {
-                        set_clipboard(self.notifications.clipboard_hwnd(self.hwnd), &text);
+                self.invalidate();
+                return Ok(KeyRoute::Consumed);
+            }
+            if let Some(search) = self.overlay.search_mut() {
+                match vk {
+                    VK_BACK => crate::search::backspace(search, repeats),
+                    VK_UP | VK_RETURN => self.session.search_step(search, false, false),
+                    VK_DOWN => self.session.search_step(search, true, false),
+                    VK_PRIOR | VK_NEXT => self.session.search_step(search, vk == VK_NEXT, true),
+                    k if ctrl && (k == u16::from(b'N') || k == u16::from(b'P')) => self
+                        .session
+                        .search_step(search, k == u16::from(b'N'), false),
+                    k if ctrl && k == u16::from(b'R') => {
+                        search.set_query(search.query().to_owned(), search.kind().next())
                     }
-                }
-                _ if matches!(self.options.keys.lookup(vk, mods), Some(Action::PasteFrom)) => {
-                    if let Some(text) = get_clipboard(self.hwnd) {
-                        crate::search::append(search, &text);
+                    k if ctrl && k == u16::from(b'U') => {
+                        search.set_query(String::new(), search.kind())
                     }
+                    _ if matches!(
+                        self.options.keys.lookup(vk, mods),
+                        Some(Action::CopyTo | Action::CopyOrInterrupt)
+                    ) =>
+                    {
+                        if let Some(text) = self.session.search_match_text(search) {
+                            set_clipboard(self.notifications.clipboard_hwnd(self.hwnd), &text);
+                        }
+                    }
+                    _ if matches!(self.options.keys.lookup(vk, mods), Some(Action::PasteFrom)) => {
+                        if let Some(text) = get_clipboard(self.hwnd) {
+                            crate::search::append(search, &text);
+                        }
+                    }
+                    _ => return Ok(KeyRoute::Forward),
                 }
-                _ => return Ok(KeyRoute::Forward),
             }
             self.invalidate();
             return Ok(KeyRoute::Consumed);
         }
-        if let Some(palette) = &mut self.command_palette {
+        if let Some(palette) = self.overlay.palette_mut() {
             if self.keyboard.composing {
                 return Ok(KeyRoute::Forward);
             }
             let binding = self.options.keys.lookup(vk, mods);
             match vk {
-                VK_ESCAPE => self.command_palette = None,
+                VK_ESCAPE => self.overlay.close_palette(),
                 VK_RETURN => {
                     if let Some(action) = palette.action() {
-                        self.command_palette = None;
+                        self.overlay.close_palette();
                         self.perform(action)?;
                     }
                 }
@@ -290,7 +298,7 @@ impl Host {
                     Some(Action::ActivateCommandPalette | Action::ShowLauncher)
                 ) =>
                 {
-                    self.command_palette = None
+                    self.overlay.close_palette()
                 }
                 _ if matches!(binding, Some(Action::PasteFrom)) => {
                     if let Some(s) = get_clipboard(self.hwnd) {

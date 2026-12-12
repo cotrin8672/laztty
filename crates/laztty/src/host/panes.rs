@@ -46,29 +46,23 @@ impl Host {
         self.restore_terminal_focus();
         self.release_app_button();
         self.cancel_pointer();
-        if let Some(search) = self.search.take() {
+        let (search, copy_mode) = self.overlay.prepare_pane_switch();
+        if let Some(search) = search {
             self.session.end_search(search);
         }
-        if self.copy_mode {
+        if copy_mode {
             self.session.copy_command(laztty_core::CopyCommand::Close);
         }
         self.session.focus(false)
     }
 
     fn finish_pane_switch(&mut self) -> Result<()> {
-        self.search = None;
-        self.search_deadline = None;
-        self.image_deadline = None;
-        self.copy_mode = false;
-        self.copy_exit_key = None;
+        self.overlay.finish_pane_switch();
+        self.timers.reset_for_pane_switch();
         self.clipboard_reads.cancel();
         self.keyboard.cancel_composition(self.hwnd);
-        self.hover_cell = None;
-        self.hover_pane = None;
-        self.pressed_link = None;
-        self.link_cursor = false;
+        self.pointer.reset_for_pane_switch();
         self.wheel_remainder = 0.;
-        self.blink.stop();
         self.shortcuts.borrow_mut().leader_deadline = None;
         let rect = self.session.active_rect();
         self.cells = (rect.w.max(2), rect.h.max(1));

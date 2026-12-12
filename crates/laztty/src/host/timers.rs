@@ -1,9 +1,102 @@
-use super::{DRAG_INTERVAL, Host};
+use super::Host;
 use crate::{
-    input_state::take_due,
+    input_state::{Blink, take_due},
     window_state::{min_common_deadline, tick_common_timers},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const CONFIG_DELAY: Duration = Duration::from_millis(150);
+const WEB_ASSETS_DELAY: Duration = Duration::from_millis(150);
+const DRAG_INTERVAL: Duration = Duration::from_millis(50);
+const SEARCH_DELAY: Duration = Duration::from_millis(100);
+
+/// Scheduled host deadlines and cursor blink timing.
+#[derive(Default)]
+pub(super) struct Timers {
+    config: Option<Instant>,
+    web_assets: Option<Instant>,
+    search: Option<Instant>,
+    image: Option<Instant>,
+    drag: Option<Instant>,
+    pub(super) blink: Blink,
+}
+
+impl Timers {
+    pub(super) fn arm_config(&mut self, now: Instant) {
+        self.config = Some(now + CONFIG_DELAY);
+    }
+
+    pub(super) fn arm_web_assets(&mut self, now: Instant) {
+        self.web_assets = Some(now + WEB_ASSETS_DELAY);
+    }
+
+    pub(super) fn clear_web_assets(&mut self) {
+        self.web_assets = None;
+    }
+
+    pub(super) fn arm_search(&mut self, now: Instant) {
+        self.search = Some(now + SEARCH_DELAY);
+    }
+
+    pub(super) fn set_image(&mut self, deadline: Option<Instant>) {
+        self.image = deadline;
+    }
+
+    pub(super) fn clear_image(&mut self) {
+        self.image = None;
+    }
+
+    pub(super) fn arm_drag(&mut self, now: Instant) {
+        self.drag = Some(now + DRAG_INTERVAL);
+    }
+
+    pub(super) fn clear_drag(&mut self) {
+        self.drag = None;
+    }
+
+    pub(super) fn reset_for_pane_switch(&mut self) {
+        self.search = None;
+        self.image = None;
+        self.blink.stop();
+    }
+
+    pub(super) fn next_deadline(
+        &self,
+        extra: impl IntoIterator<Item = Option<Instant>>,
+    ) -> Option<Instant> {
+        [
+            self.config,
+            self.web_assets,
+            self.search,
+            self.image,
+            self.drag,
+        ]
+        .into_iter()
+        .chain(extra)
+        .flatten()
+        .min()
+    }
+
+    pub(super) fn take_config_due(&mut self, now: Instant) -> bool {
+        take_due(&mut self.config, now)
+    }
+
+    pub(super) fn take_web_assets_due(&mut self, now: Instant) -> bool {
+        take_due(&mut self.web_assets, now)
+    }
+
+    pub(super) fn take_search_due(&mut self, now: Instant) -> bool {
+        take_due(&mut self.search, now)
+    }
+
+    pub(super) fn take_image_due(&mut self, now: Instant) -> bool {
+        take_due(&mut self.image, now)
+    }
+
+    pub(super) fn take_drag_due(&mut self, now: Instant) -> bool {
+        take_due(&mut self.drag, now)
+    }
+}
 
 impl Host {
     pub(super) fn next_deadline(&self) -> Option<Instant> {
@@ -12,31 +105,20 @@ impl Host {
             now,
             self.frame_interval(),
             &self.chrome,
-            &self.blink,
+            &self.timers.blink,
             self.shortcuts.borrow().leader_deadline,
             self.split_transition.as_ref(),
             &self.renderer,
         );
-        [
-            self.config_deadline,
-            self.web_assets_deadline,
-            self.form_anchor_deadline(),
-            self.search_deadline,
-            self.image_deadline,
-            self.drag_deadline,
-            self.wheel_deadline(),
-            common,
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+        self.timers
+            .next_deadline([self.form_anchor_deadline(), self.wheel_deadline(), common])
     }
 
     pub(super) fn run_due_timers(&mut self, now: Instant) {
-        if take_due(&mut self.config_deadline, now) {
+        if self.timers.take_config_due(now) {
             self.reload(false);
         }
-        if take_due(&mut self.web_assets_deadline, now) {
+        if self.timers.take_web_assets_due(now) {
             self.reload_webview();
         }
         if self
@@ -45,14 +127,14 @@ impl Host {
         {
             self.advance_form_anchor(now);
         }
-        let search_due = take_due(&mut self.search_deadline, now);
-        let image_due = take_due(&mut self.image_deadline, now);
+        let search_due = self.timers.take_search_due(now);
+        let image_due = self.timers.take_image_due(now);
         let wheel_due = self.wheel_due(now);
         let hwnd = self.hwnd;
         let common_due = tick_common_timers(
             now,
             &mut self.chrome,
-            &mut self.blink,
+            &mut self.timers.blink,
             &mut self.shortcuts.borrow_mut().leader_deadline,
             &mut self.split_transition,
             &mut self.renderer,
@@ -61,10 +143,75 @@ impl Host {
         if common_due || search_due || image_due || wheel_due {
             self.invalidate();
         }
-        if take_due(&mut self.drag_deadline, now) && self.dragging && self.drag_scroll != 0 {
-            self.session.scroll(self.drag_scroll);
+        if self.timers.take_drag_due(now)
+            && self.pointer.is_dragging()
+            && self.pointer.drag_scroll() != 0
+        {
+            self.session.scroll(self.pointer.drag_scroll());
             self.extend_drag();
-            self.drag_deadline = Some(now + DRAG_INTERVAL);
+            self.timers.arm_drag(now);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_deadline_picks_earliest_active_timer_and_external_deadline() {
+        let now = Instant::now();
+        let mut timers = Timers::default();
+        assert_eq!(timers.next_deadline([]), None);
+
+        timers.arm_config(now);
+        timers.arm_search(now);
+        assert_eq!(timers.next_deadline([]), Some(now + SEARCH_DELAY));
+
+        timers.arm_drag(now);
+        assert_eq!(timers.next_deadline([]), Some(now + DRAG_INTERVAL));
+
+        let external = now + Duration::from_millis(10);
+        assert_eq!(timers.next_deadline([Some(external)]), Some(external));
+    }
+
+    #[test]
+    fn take_due_fires_once_at_or_after_deadline() {
+        let now = Instant::now();
+        let mut timers = Timers::default();
+        timers.arm_config(now);
+        timers.arm_web_assets(now);
+        timers.arm_search(now);
+        timers.set_image(Some(now + Duration::from_millis(75)));
+        timers.arm_drag(now);
+
+        assert!(!timers.take_drag_due(now + Duration::from_millis(49)));
+        assert!(timers.take_drag_due(now + DRAG_INTERVAL));
+        assert!(!timers.take_drag_due(now + DRAG_INTERVAL));
+
+        assert!(timers.take_image_due(now + Duration::from_millis(75)));
+        assert!(!timers.take_image_due(now + Duration::from_millis(75)));
+
+        assert!(timers.take_search_due(now + SEARCH_DELAY));
+        assert!(timers.take_config_due(now + CONFIG_DELAY));
+        assert!(timers.take_web_assets_due(now + WEB_ASSETS_DELAY));
+        assert_eq!(timers.next_deadline([]), None);
+    }
+
+    #[test]
+    fn clear_and_pane_switch_reset_expected_deadlines() {
+        let now = Instant::now();
+        let mut timers = Timers::default();
+        timers.arm_config(now);
+        timers.arm_web_assets(now);
+        timers.arm_search(now);
+        timers.set_image(Some(now + Duration::from_millis(20)));
+        timers.arm_drag(now);
+
+        timers.clear_web_assets();
+        timers.clear_drag();
+        timers.reset_for_pane_switch();
+
+        assert_eq!(timers.next_deadline([]), Some(now + CONFIG_DELAY));
     }
 }

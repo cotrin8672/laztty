@@ -93,8 +93,7 @@ impl Host {
             if yank {
                 self.copy();
             }
-            self.copy_mode = false;
-            self.copy_exit_key = Some(vk);
+            self.overlay.exit_copy_mode(vk);
             self.wheel_animation = None;
             self.renderer.reset_cursor_animation();
             self.session.copy_command(Close);
