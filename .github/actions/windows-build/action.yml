@@ -17,33 +17,6 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Put the Cargo target directory on a Dev Drive
-      shell: pwsh
-      run: |
-        # A Dev Drive is a ReFS volume tuned for build output. Mounting it at the workspace's
-        # target folder keeps every path, and so every cache path, the same as before.
-        $target = Join-Path $env:GITHUB_WORKSPACE 'target'
-        if (Test-Path -LiteralPath $target) {
-          Write-Output "::warning::$target already exists, so the build stays on the runner's disk."
-          exit 0
-        }
-        $vhd = Join-Path (Split-Path -Qualifier $env:GITHUB_WORKSPACE) 'laztty-dev-drive.vhdx'
-        @(
-          "create vdisk file=`"$vhd`" maximum=61440 type=expandable",
-          "select vdisk file=`"$vhd`"",
-          'attach vdisk'
-        ) | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'dev-drive.txt')
-        diskpart /s (Join-Path $env:RUNNER_TEMP 'dev-drive.txt') | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "diskpart failed with exit code $LASTEXITCODE" }
-        $disk = Get-DiskImage -ImagePath $vhd | Get-Disk
-        Initialize-Disk -Number $disk.Number -PartitionStyle GPT
-        $partition = New-Partition -DiskNumber $disk.Number -UseMaximumSize
-        $volume = Format-Volume -Partition $partition -DevDrive -FileSystem ReFS -NewFileSystemLabel 'cargo-ci' -Confirm:$false -Force
-        New-Item -ItemType Directory -Path $target | Out-Null
-        Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $partition.PartitionNumber -AccessPath "$target\"
-        Write-Output "Mounted a $($volume.FileSystem) Dev Drive at $target"
-        fsutil devdrv query "$target\"
-        exit 0
     - name: Configure build paths
       shell: pwsh
       run: | # zizmor: ignore[github-env]
@@ -80,6 +53,34 @@ runs:
         # while branch pushes keep exact lockfile matching so default-branch caches never accumulate stale deps.
         $restore = if ($env:PARTIAL_LOCK -eq 'true') { "$buildPrefix`n$toolPrefix" } else { $buildPrefix }
         "prefix<<PREFIXES`n$restore`nPREFIXES" >> $env:GITHUB_OUTPUT
+    - name: Put the Cargo target directory on a Dev Drive
+      shell: pwsh
+      run: |
+        # A Dev Drive is a ReFS volume tuned for build output. Mounting it at the workspace's
+        # target folder keeps every path, and so every cache path, the same as before.
+        # This runs after the cache key: hashFiles('**/...') cannot walk into a mounted volume.
+        $target = Join-Path $env:GITHUB_WORKSPACE 'target'
+        if (Test-Path -LiteralPath $target) {
+          Write-Output "::warning::$target already exists, so the build stays on the runner's disk."
+          exit 0
+        }
+        $vhd = Join-Path (Split-Path -Qualifier $env:GITHUB_WORKSPACE) 'laztty-dev-drive.vhdx'
+        @(
+          "create vdisk file=`"$vhd`" maximum=61440 type=expandable",
+          "select vdisk file=`"$vhd`"",
+          'attach vdisk'
+        ) | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'dev-drive.txt')
+        diskpart /s (Join-Path $env:RUNNER_TEMP 'dev-drive.txt') | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "diskpart failed with exit code $LASTEXITCODE" }
+        $disk = Get-DiskImage -ImagePath $vhd | Get-Disk
+        Initialize-Disk -Number $disk.Number -PartitionStyle GPT
+        $partition = New-Partition -DiskNumber $disk.Number -UseMaximumSize
+        $volume = Format-Volume -Partition $partition -DevDrive -FileSystem ReFS -NewFileSystemLabel 'cargo-ci' -Confirm:$false -Force
+        New-Item -ItemType Directory -Path $target | Out-Null
+        Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $partition.PartitionNumber -AccessPath "$target\"
+        Write-Output "Mounted a $($volume.FileSystem) Dev Drive at $target"
+        fsutil devdrv query "$target\"
+        exit 0
     - uses: ./.github/actions/windows-cargo-build-cache
       id: build-cache
       with:
