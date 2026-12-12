@@ -87,7 +87,11 @@ jobs:
     # Temporary: drag-and-drop test stall diagnostics under coverage. Not for merge.
     if: github.event_name == 'workflow_dispatch' && inputs.suite == 'runtime'
     runs-on: windows-latest
-    timeout-minutes: 55
+    timeout-minutes: 58
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -100,16 +104,14 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.9.4
           fallback: none
-      - name: Run the instrumented laztty tests until one stalls
+      - name: Run the instrumented workspace tests until the drag-and-drop test stalls
         continue-on-error: true
         shell: pwsh
         run: |
           Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode | Out-String)
-          $json = cargo +stable test --locked -p laztty --bin laztty --no-run --message-format=json | ConvertFrom-Json
-          $exe = ($json | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.target.name -eq 'laztty' } | Select-Object -Last 1).executable
-          Write-Output "test binary: $exe"
-          Write-Output "LLVM_PROFILE_FILE=$env:LLVM_PROFILE_FILE"
-          ./tools/diag/dnd_hang.ps1 -Exe $exe
+          cargo +stable llvm-cov clean --workspace
+          cargo +stable test --locked --workspace --no-run
+          ./tools/diag/dnd_hang.ps1
 
   debug:
     if: github.event_name != 'workflow_dispatch' || inputs.suite == 'windows'
