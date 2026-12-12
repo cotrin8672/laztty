@@ -4,7 +4,7 @@
 param(
   [Parameter(Mandatory)] [string]$Log,
   [Parameter(Mandatory)] [string]$Stop,
-  [int]$LimitSeconds = 300
+  [int]$LimitSeconds = 600
 )
 $ErrorActionPreference = 'Continue'
 $target = [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR)

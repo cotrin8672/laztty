@@ -265,7 +265,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable llvm-cov clean --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # A test binary that stalls is stopped after five minutes, with its thread stacks logged.
+          # A test binary that stalls is stopped after ten minutes (laztty-core, the slowest,
+          # takes up to about six), with its thread stacks logged.
           $watchdogLog = Join-Path $env:RUNNER_TEMP 'test-watchdog.log'
           $watchdogStop = Join-Path $env:RUNNER_TEMP 'test-watchdog.stop'
           $watchdog = Start-Process pwsh -PassThru -NoNewWindow -ArgumentList '-NoProfile', '-File',
