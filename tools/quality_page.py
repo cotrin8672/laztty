@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_line_coverage import FLOORS  # noqa: E402
 from quality_summary import COMPLEXITY_LIMITS, mutation_totals, percent  # noqa: E402
 
 
@@ -70,6 +71,11 @@ def assessment(summary):
             name, pct, lines = weak[0]
             notes.append(f"テストを通らない行の {100 * lines / missing:.0f}% ({lines} 行) が {name} にあり、"
                          "ここを増やすのが全体を上げる近道です。")
+        unit = workspace.get("unit_only")
+        if unit and unit["lines_total"]:
+            gained = workspace["lines_covered"] - unit["lines_covered"]
+            notes.append(f"Windows の単体テストだけだと {percent(unit['lines_covered'], unit['lines_total']):.1f}% で、"
+                         f"セッションの E2E テストが {gained} 行を足しています。")
         files = sorted(((path, total - covered) for path, (covered, total) in workspace.get("files", {}).items()
                         if total >= WEAK_FILE_MIN_LINES and covered == 0), key=lambda item: -item[1])
         if files:
@@ -103,6 +109,20 @@ def assessment(summary):
             notes.append(f"変異テストでは {tested} 個の変更をすべてテストが捕まえました。"
                          f"ただし対象は CI で選んだ {areas} 範囲だけで、コード全体ではありません。")
 
+    dependencies = metrics.get("dependencies")
+    if dependencies:
+        failed = [name for name, verdict in dependencies["checks"].items() if verdict != "ok"]
+        warnings = sum(dependencies.get("diagnostics", {}).get("warning", {}).values())
+        if failed:
+            notes.append(f"cargo-deny の {'、'.join(failed)} が失敗しています。")
+        else:
+            extra = f" (警告 {warnings} 件)" if warnings else ""
+            notes.append(f"cargo-deny の脆弱性・ライセンス・取得元の検査は通っています{extra}。")
+
+    failed_jobs = [name for name, result in summary.get("checks", {}).items() if result == "failure"]
+    if failed_jobs:
+        notes.append(f"この実行で失敗した品質ジョブがあります: {'、'.join(failed_jobs)}。")
+
     carried = sorted({value.get("sha") for value in metrics.values()
                       if not value.get("measured") and value.get("sha")})
     if carried:
@@ -121,7 +141,8 @@ def page_summary(summary):
 
 def render(summary, repo, preview):
     template = (Path(__file__).resolve().parent / "quality_page.html").read_text(encoding="utf-8")
-    data = {"summary": page_summary(summary), "assessment": assessment(summary), "repo": repo, "preview": preview}
+    data = {"summary": page_summary(summary), "assessment": assessment(summary), "repo": repo, "preview": preview,
+            "floors": {scope: floor / 100 for scope, floor in FLOORS.items()}}
     return template.replace("/*QUALITY_DATA*/null", embed(data))
 
 

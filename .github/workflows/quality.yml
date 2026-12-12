@@ -549,7 +549,8 @@ jobs:
   summary:
     name: Quality summary
     if: ${{ !cancelled() && needs.source.result == 'success' }}
-    needs: [source, mutation, geometry, coverage, host-coverage]
+    # Every other quality job is listed so the page can show their results.
+    needs: [source, mutation, geometry, coverage, host-coverage, documentation, dependencies, shear, miri, actions, timings]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -584,12 +585,12 @@ jobs:
         with:
           path: ${{ env.RCA_ROOT }}
           key: ${{ steps.rca.outputs.cache-primary-key }}
-      - name: Download this run's coverage and mutation results
+      - name: Download this run's quality results
         id: results
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: '{rust-coverage,windows-workspace-coverage,core-mutations,geometry-mutations}-${{ needs.source.outputs.sha }}'
+          pattern: '{rust-coverage,windows-workspace-coverage,core-mutations,geometry-mutations,dependency-policy,ubuntu-core-test-timings}-${{ needs.source.outputs.sha }}'
           path: target/quality/inputs
       - name: Find the summary to compare with
         id: stream
@@ -637,6 +638,7 @@ jobs:
           STREAM_REF: ${{ steps.stream.outputs.ref }}
           BASE_LABEL: ${{ steps.stream.outputs.label }}
           BASE_SHA: ${{ steps.stream.outputs.base }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
           inputs=target/quality/inputs
           out=target/quality/summary
@@ -645,6 +647,9 @@ jobs:
             --complexity "$out/complexity.json" \
             --core-coverage "$inputs/rust-coverage-$SOURCE_SHA/summary.json" \
             --windows-coverage "$inputs/windows-workspace-coverage-$SOURCE_SHA/summary.json" \
+            --windows-unit-coverage "$inputs/windows-workspace-coverage-$SOURCE_SHA/unit-only-summary.json" \
+            --dependency-log "$inputs/dependency-policy-$SOURCE_SHA" \
+            --timings-log "$inputs/ubuntu-core-test-timings-$SOURCE_SHA" --checks "$NEEDS" \
             --mutations "$inputs" --previous target/quality/previous/summary.json --output "$out/summary.json"
           rm "$out/complexity.json"
           python3 tools/quality_summary.py report "$out/summary.json" --base target/quality/previous/summary.json \

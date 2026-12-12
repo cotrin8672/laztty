@@ -130,6 +130,16 @@ details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px
     <div id="survivors"></div>
   </section>
   <section class="card">
+    <h2>そのほかの検査</h2>
+    <p class="note">同じ CI がすでに走らせている検査の結果です。</p>
+    <h3>品質ジョブの結果</h3>
+    <div class="scroll"><table id="check-table"></table></div>
+    <h3>依存クレートの検査 (cargo-deny)</h3>
+    <div class="scroll"><table id="deny-table"></table></div>
+    <h3>履歴検索のテストにかかる時間</h3>
+    <div class="scroll"><table id="timing-table"></table></div>
+  </section>
+  <section class="card">
     <h2>計測の出どころ</h2>
     <p class="note">CI は変更に関係する検査だけを走らせます。走らなかった指標は、計測したコミットの値を引き継いでいます。</p>
     <div class="scroll"><table id="source-table"></table></div>
@@ -221,8 +231,10 @@ function tiles() {
     if (!v) continue;
     const now = pct(v.lines_covered, v.lines_total);
     const fn = pct(v.functions_covered, v.functions_total);
+    const floor = DATA.floors?.[scope];
     box.append(tile(`行カバレッジ ${label}`, fmtPct(now),
-      `${v.lines_covered} / ${v.lines_total} 行${fn == null ? "" : ` ・ 関数 ${fmtPct(fn)}`}`, now < GOAL ? "low" : ""));
+      `${v.lines_covered} / ${v.lines_total} 行${fn == null ? "" : ` ・ 関数 ${fmtPct(fn)}`}` +
+      (floor == null ? "" : ` ・ CI の下限 ${floor.toFixed(2)}%`), now < GOAL ? "low" : ""));
   }
   const c = metrics.complexity;
   if (c) {
@@ -244,13 +256,16 @@ function crateCoverage() {
   const names = new Set([...Object.keys(windows?.crates || {}), ...Object.keys(linux?.crates || {})]);
   if (!names.size) { table.append(row(["まだ記録がありません。"])); return; }
   const missing = (name) => { const c = (windows || linux).crates?.[name]; return c ? c.lines_total - c.lines_covered : 0; };
-  table.append(row(["クレート", "行 (Windows)", ["通らない行", "num"], ["関数 (Windows)", "num"], "行 (Linux)"], true));
+  const unit = windows?.unit_only?.crates;
+  table.append(row(["クレート", "行 (Windows)", ["通らない行", "num"], ["関数 (Windows)", "num"],
+    ...(unit ? [["単体テストだけ", "num"]] : []), "行 (Linux)"], true));
   for (const name of [...names].sort((a, b) => missing(b) - missing(a) || a.localeCompare(b))) {
-    const w = windows?.crates?.[name], l = linux?.crates?.[name];
+    const w = windows?.crates?.[name], l = linux?.crates?.[name], u = unit?.[name];
     table.append(row([el("code", {}, name),
       w ? pctCell(w.lines_covered, w.lines_total) : "—",
       [w ? String(w.lines_total - w.lines_covered) : "—", "num"],
       [w ? fmtPct(pct(w.functions_covered, w.functions_total)) : "—", "num"],
+      ...(unit ? [[u ? fmtPct(pct(u[0], u[1])) : "—", "num"]] : []),
       l ? pctCell(l.lines_covered, l.lines_total) : "—"]));
   }
 }
@@ -338,10 +353,57 @@ function mutations() {
   box.append(wrap);
 }
 
+const JOBS = {
+  coverage: "Linux のカバレッジ", "host-coverage": "Windows のカバレッジ", mutation: "スクロールと APC の変異テスト",
+  geometry: "ジオメトリの変異テスト", documentation: "ガイドのビルド", dependencies: "依存クレートの方針 (cargo-deny)",
+  shear: "使われていない依存 (cargo-shear)", miri: "Miri による Ghostty コールバックの検査",
+  actions: "GitHub Actions の lint", timings: "履歴検索のテスト時間", source: "検査の計画",
+};
+const RESULTS = { success: "成功", failure: "失敗", skipped: "この変更では不要", cancelled: "取り消し" };
+
+function otherChecks() {
+  const checks = $("check-table");
+  const jobs = Object.entries(DATA.summary.checks || {}).filter(([name]) => name !== "source");
+  if (!jobs.length) checks.append(row(["この実行の記録がありません。"]));
+  else {
+    checks.append(row(["ジョブ", "結果"], true));
+    for (const [name, result] of jobs) {
+      const cell = el("span", result === "failure" ? { class: "low" } : {}, RESULTS[result] || result);
+      checks.append(row([JOBS[name] || name, cell]));
+    }
+  }
+  const deny = $("deny-table"), d = metrics.dependencies;
+  if (!d) deny.append(row(["まだ記録がありません。"]));
+  else {
+    deny.append(row(["検査", "結果"], true));
+    const names = { advisories: "脆弱性の勧告", bans: "禁止と重複", licenses: "ライセンス", sources: "取得元" };
+    for (const [name, verdict] of Object.entries(d.checks)) {
+      deny.append(row([names[name] || name, el("span", verdict === "ok" ? {} : { class: "low" }, verdict === "ok" ? "通過" : "失敗")]));
+    }
+    for (const [level, codes] of Object.entries(d.diagnostics || {})) {
+      for (const [code, count] of Object.entries(codes)) {
+        deny.append(row([`${level === "error" ? "エラー" : "警告"}: ${code}`, `${count} 件`]));
+      }
+    }
+    deny.append(row(["計測", d.measured ? "この実行" : commitLink(d.sha)]));
+  }
+  const timing = $("timing-table"), t = metrics.timings;
+  if (!t) timing.append(row(["まだ記録がありません。履歴検索のコードが変わったときだけ計測します。"]));
+  else {
+    const names = { "Initial build": "最初のビルド", "Warm build check": "2回目のビルド", "cargo test": "テストの実行 (中央値)" };
+    timing.append(row(["段階", ["秒", "num"]], true));
+    for (const [step, seconds] of Object.entries(t.steps)) {
+      const runs = t.trials?.[step];
+      timing.append(row([`${names[step] || step}${runs ? ` (${runs} 回)` : ""}`, [seconds.toFixed(1), "num"]]));
+    }
+    timing.append(row(["計測", t.measured ? "この実行" : commitLink(t.sha)]));
+  }
+}
+
 function sourceTable() {
   const table = $("source-table");
   table.append(row(["指標", "計測したコミット", "この実行で計測"], true));
-  const names = { complexity: "認知的複雑度" };
+  const names = { complexity: "認知的複雑度", dependencies: "cargo-deny", timings: "履歴検索のテスト時間" };
   for (const [scope, label] of COVERAGE) names[`coverage.${scope}`] = `行カバレッジ ${label}`;
   for (const [key, v] of Object.entries(metrics)) {
     const name = names[key] || `変異テスト ${key.replace(/^mutation\./, "")}`;
@@ -357,6 +419,7 @@ fileCoverage();
 crateComplexity();
 worstTable();
 mutations();
+otherChecks();
 sourceTable();
 }
 </script>

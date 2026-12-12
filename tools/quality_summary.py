@@ -84,7 +84,7 @@ def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def coverage_metrics(core_report, windows_report):
+def coverage_metrics(core_report, windows_report, windows_unit_report=None):
     metrics = {}
     for scope, path in (("core", core_report), ("host", windows_report), ("workspace", windows_report)):
         if path and Path(path).is_file():
@@ -92,7 +92,74 @@ def coverage_metrics(core_report, windows_report):
                 metrics[f"coverage.{scope}"] = coverage_counts(read_json(path), scope)
             except (ValueError, KeyError) as error:
                 print(f"::warning::Skipping {scope} coverage from {path}: {error}")
+    workspace = metrics.get("coverage.workspace")
+    if workspace and windows_unit_report and Path(windows_unit_report).is_file():
+        # The Windows coverage job also exports the unit tests alone, before the session E2E tests run.
+        try:
+            unit = coverage_counts(read_json(windows_unit_report), "workspace")
+            workspace["unit_only"] = {
+                "lines_covered": unit["lines_covered"], "lines_total": unit["lines_total"],
+                "crates": {name: [c["lines_covered"], c["lines_total"]] for name, c in unit["crates"].items()},
+            }
+        except (ValueError, KeyError) as error:
+            print(f"::warning::Skipping unit-only coverage from {windows_unit_report}: {error}")
     return metrics
+
+
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def find_file(location, name):
+    """The file itself, or the first file called name under a directory (artifacts keep their own layout)."""
+    if not location:
+        return None
+    location = Path(location)
+    if location.is_file():
+        return location
+    return next(iter(sorted(location.rglob(name))), None) if location.is_dir() else None
+
+
+def dependency_metric(log):
+    """Verdicts and diagnostic counts from the `cargo deny check` log of the dependency policy job."""
+    path = find_file(log, "dependencies.log")
+    if not path:
+        return {}
+    text = ANSI.sub("", path.read_text(encoding="utf-8", errors="replace"))
+    verdicts = dict(re.findall(r"\b(advisories|bans|licenses|sources) (ok|FAILED)\b", text))
+    if not verdicts:
+        print(f"::warning::No cargo-deny verdict in {path}")
+        return {}
+    diagnostics = {}
+    for level, code in re.findall(r"^(warning|error)\[([\w-]+)\]", text, re.MULTILINE):
+        diagnostics.setdefault(level, {}).setdefault(code, 0)
+        diagnostics[level][code] += 1
+    return {"dependencies": {"checks": verdicts, "diagnostics": diagnostics}}
+
+
+def timings_metric(log):
+    """Build and test wall times printed by tools/bench_rust_tests.py in the timings job."""
+    path = find_file(log, "core-test-timings.log")
+    if not path:
+        return {}
+    text = ANSI.sub("", path.read_text(encoding="utf-8", errors="replace"))
+    steps, trials = {}, {}
+    for label, seconds in re.findall(r"^(Initial build|Warm build check) wall ([0-9.]+)s", text, re.MULTILINE):
+        steps[label] = float(seconds)
+    for label, seconds, runs in re.findall(r"^(.+?) wall median ([0-9.]+)s \(trials ([^)]*)\)", text, re.MULTILINE):
+        steps[label] = float(seconds)
+        trials[label] = len(runs.split(","))
+    return {"timings": {"steps": steps, "trials": trials}} if steps else {}
+
+
+def check_results(needs_json):
+    """The result of each quality job in this run, from the summary job's `needs` context."""
+    if not needs_json:
+        return {}
+    try:
+        needs = json.loads(needs_json)
+    except ValueError:
+        return {}
+    return {name: value.get("result", "") for name, value in sorted(needs.items()) if isinstance(value, dict)}
 
 
 def surviving_mutants(data):
@@ -167,8 +234,11 @@ def complexity_metric(functions):
 def build(args):
     previous = read_json(args.previous) if args.previous and Path(args.previous).is_file() else None
     measured = {}
-    measured.update(coverage_metrics(args.core_coverage, args.windows_coverage))
+    measured.update(coverage_metrics(args.core_coverage, args.windows_coverage,
+                                     getattr(args, "windows_unit_coverage", None)))
     measured.update(mutation_metrics(args.mutations))
+    measured.update(dependency_metric(getattr(args, "dependency_log", None)))
+    measured.update(timings_metric(getattr(args, "timings_log", None)))
     functions = read_json(args.complexity)
     measured["complexity"] = complexity_metric(functions)
 
@@ -190,6 +260,8 @@ def build(args):
         "previous_sha": previous.get("sha") if previous else None,
         "metrics": dict(sorted(metrics.items())),
         "complexity_functions": {key: entry["cognitive"] for key, entry in sorted(functions.items())},
+        # Job results belong to this run only, so they are never carried over.
+        "checks": check_results(getattr(args, "checks", None)),
     }
 
 
@@ -416,6 +488,11 @@ def main():
     build_parser.add_argument("--core-coverage", type=Path)
     build_parser.add_argument("--windows-coverage", type=Path)
     build_parser.add_argument("--mutations", type=Path)
+    build_parser.add_argument("--windows-unit-coverage", type=Path,
+                              help="llvm-cov summary of the Windows unit tests alone")
+    build_parser.add_argument("--dependency-log", type=Path, help="cargo-deny log, or the artifact directory")
+    build_parser.add_argument("--timings-log", type=Path, help="Timings log, or the artifact directory")
+    build_parser.add_argument("--checks", help="JSON of the summary job's needs context")
     build_parser.add_argument("--previous", type=Path)
     build_parser.add_argument("--output", type=Path, required=True)
 

@@ -131,6 +131,34 @@ class ReportTest(Fixture):
         self.assertNotIn("### 複雑度の変化", text)
 
 
+class ExistingResultsTest(Fixture):
+    def test_deny_timings_unit_coverage_and_job_results(self):
+        (self.dir / "deny").mkdir()
+        (self.dir / "deny/dependencies.log").write_text(
+            "warning[duplicate]: crate x\nwarning[duplicate]: crate y\n\x1b[32madvisories ok, licenses ok, sources ok\x1b[0m\n",
+            encoding="utf-8")
+        (self.dir / "t/quality").mkdir(parents=True)
+        (self.dir / "t/quality/core-test-timings.log").write_text(
+            "Initial build wall 41.250s (exit 0)\nWarm build check wall 1.500s (exit 0)\n"
+            "cargo test wall median 3.100s (trials 3.000, 3.100, 3.400)\n", encoding="utf-8")
+        windows = self.write("win.json", llvm_report([("C:/w/crates/laztty/src/a.rs", 8, 10, 1, 1)]))
+        unit = self.write("unit.json", llvm_report([("C:/w/crates/laztty/src/a.rs", 5, 10, 1, 1)]))
+        args = argparse.Namespace(
+            sha="a" * 40, ref="dev", event="push", run_url="", complexity=self.write("cx.json", {}),
+            core_coverage=None, windows_coverage=windows, windows_unit_coverage=unit, mutations=None, previous=None,
+            dependency_log=self.dir / "deny", timings_log=self.dir / "t",
+            checks=json.dumps({"miri": {"result": "success"}, "shear": {"result": "skipped", "outputs": {}}}))
+        summary = quality_summary.build(args)
+        metrics = summary["metrics"]
+        self.assertEqual(metrics["dependencies"]["checks"], {"advisories": "ok", "licenses": "ok", "sources": "ok"})
+        self.assertEqual(metrics["dependencies"]["diagnostics"], {"warning": {"duplicate": 2}})
+        self.assertEqual(metrics["timings"]["steps"], {"Initial build": 41.25, "Warm build check": 1.5, "cargo test": 3.1})
+        self.assertEqual(metrics["timings"]["trials"], {"cargo test": 3})
+        self.assertEqual(metrics["coverage.workspace"]["unit_only"]["crates"], {"laztty": [5, 10]})
+        self.assertEqual(summary["checks"], {"miri": "success", "shear": "skipped"})
+        self.assertIn("セッションの E2E テストが 3 行を足しています。", " ".join(quality_page.assessment(summary)))
+
+
 class PageTest(Fixture):
     def test_assessment_names_the_weak_spots(self):
         windows = self.write("win.json", llvm_report([
