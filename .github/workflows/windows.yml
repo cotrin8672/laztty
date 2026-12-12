@@ -40,6 +40,59 @@ jobs:
     with:
       check: ${{ inputs.quality_check || 'all' }}
 
+  quality-comment:
+    # The only job with write access to the PR. It runs no repository code: it posts the
+    # report that the quality summary job wrote. Fork PRs get a read-only token, so they skip
+    # it and keep the report in the job summary.
+    name: Post the quality summary
+    needs: quality
+    if: |
+      !cancelled() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Download the quality summary
+        id: summary
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: quality-summary
+          path: summary
+      - name: Create or update the PR comment
+        if: steps.summary.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          marker='<!-- laztty-quality-summary -->'
+          body=summary/report.md
+          if [[ "$(head -n 1 "$body")" != "$marker" ]]; then
+            echo "::error::$body does not start with the comment marker."
+            exit 1
+          fi
+          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" |
+            head -n 1)
+          if [[ -n "$id" ]]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$body" --jq .html_url
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" -F "body=@$body" --jq .html_url
+          fi
+
+  pages:
+    name: Publish the guide and quality summary
+    needs: quality
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml
+
   desktop-plan:
     # Decides Desktop E2E apart from the quality workflow, so the E2E can start as soon as the
     # distribution ZIP is ready instead of waiting for every quality job to finish.

@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>laztty 品質サマリー</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f6f6f4;
+  --surface-1: #ffffff;
+  --border: #e3e3e0;
+  --grid: #ececea;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --good: #1f7a33;
+  --bad: #c2410c;
+}
+@media (prefers-color-scheme: dark) {
+  .viz-root {
+    color-scheme: dark;
+    --page: #111111;
+    --surface-1: #191919;
+    --border: #2f2f2f;
+    --grid: #262626;
+    --text-primary: #efefef;
+    --text-secondary: #9c9c9c;
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --series-3: #00a888;
+    --good: #5cc46f;
+    --bad: #f08a4b;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root {
+  min-height: 100vh; background: var(--page); color: var(--text-primary);
+  font: 15px/1.6 system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+}
+main { max-width: 1080px; margin: 0 auto; padding: 32px 20px 64px; }
+header h1 { margin: 0 0 4px; font-size: 26px; }
+.meta { color: var(--text-secondary); font-size: 13px; }
+.meta a, a { color: var(--series-1); }
+.banner { margin: 16px 0 0; padding: 10px 14px; border: 1px solid var(--series-2); border-radius: 8px; font-size: 13px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin: 24px 0; }
+.tile, .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; }
+.tile { padding: 14px 16px; }
+.tile .label { color: var(--text-secondary); font-size: 12px; }
+.tile .value { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .delta { font-size: 12px; color: var(--text-secondary); }
+.tile .delta.good { color: var(--good); }
+.tile .delta.bad { color: var(--bad); }
+.tile .sub { font-size: 11px; color: var(--text-secondary); }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
+.card { padding: 16px 18px; margin-bottom: 16px; }
+.card h2 { font-size: 16px; margin: 0 0 4px; }
+.card p.note { margin: 0 0 8px; color: var(--text-secondary); font-size: 12px; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--text-secondary); margin-bottom: 4px; }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; background: var(--c); vertical-align: -1px; }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart .axis text { fill: var(--text-secondary); font-size: 11px; }
+.chart .gridline { stroke: var(--grid); }
+.tooltip {
+  position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12);
+  white-space: nowrap; display: none; z-index: 2;
+}
+.tooltip .row::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; background: var(--c); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { color: var(--text-secondary); font-weight: 500; }
+td.num, th.num { text-align: right; }
+td code { font-size: 12px; word-break: break-all; }
+.bar { height: 8px; border-radius: 4px; background: var(--grid); overflow: hidden; display: flex; gap: 2px; min-width: 120px; }
+.bar i { display: block; height: 100%; }
+details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<main>
+  <header>
+    <h1>laztty 品質サマリー</h1>
+    <div class="meta" id="meta"></div>
+    <div class="banner" id="banner" hidden></div>
+  </header>
+  <section class="tiles" id="tiles"></section>
+  <section class="grid2">
+    <div class="card">
+      <h2>行カバレッジの推移</h2>
+      <p class="note">cargo-llvm-cov の行カバレッジです。目標は 80% です。</p>
+      <div class="legend" id="coverage-legend"></div>
+      <div class="chart" id="coverage-chart"></div>
+    </div>
+    <div class="card">
+      <h2>複雑な関数の数の推移</h2>
+      <p class="note">rust-code-analysis の認知的複雑度で数えた、テストを除く関数です。少ないほど良い指標です。</p>
+      <div class="legend" id="complexity-legend"></div>
+      <div class="chart" id="complexity-chart"></div>
+    </div>
+  </section>
+  <section class="card">
+    <h2>変異テスト</h2>
+    <p class="note">cargo-mutants が入れた変更のうち、テストが捕まえた数と生き残った数です。</p>
+    <table id="mutation-table"></table>
+  </section>
+  <section class="card">
+    <h2>認知的複雑度が高い関数</h2>
+    <p class="note">分割やテストを考える候補です。</p>
+    <table id="worst-table"></table>
+  </section>
+  <section class="card">
+    <h2>計測の出どころ</h2>
+    <p class="note">CI は変更に関係する検査だけを走らせます。走らなかった指標は、計測したコミットの値を引き継いでいます。</p>
+    <table id="source-table"></table>
+    <details style="margin-top:12px"><summary>推移を表で見る</summary><table id="history-table"></table></details>
+  </section>
+</main>
+</div>
+<script>
+const DATA = /*QUALITY_DATA*/null;
+const COVERAGE = [
+  ["core", "コア (Linux)", "--series-1"],
+  ["host", "ホスト (Windows)", "--series-2"],
+  ["workspace", "ワークスペース (Windows)", "--series-3"],
+];
+const COMPLEXITY = [["over_15", "15 超", "--series-1"], ["over_25", "25 超", "--series-2"]];
+const $ = (id) => document.getElementById(id);
+const el = (tag, attrs = {}, text) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const svgEl = (tag, attrs = {}) => {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  return node;
+};
+const short = (sha) => (sha || "").slice(0, 7);
+const pct = (c, t) => (t ? (100 * c) / t : null);
+const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" }) : "");
+const fmtDateTime = (iso) => (iso ? new Date(iso).toLocaleString("ja-JP", { dateStyle: "medium", timeStyle: "short" }) : "");
+const commitUrl = (sha) => `https://github.com/${DATA.repo}/commit/${sha}`;
+
+function commitLink(sha) {
+  const a = el("a", { href: commitUrl(sha) }, short(sha));
+  return a;
+}
+
+function header() {
+  const s = DATA.summary;
+  const meta = $("meta");
+  meta.append(`${DATA.preview ? "プレビュー" : "main"} `, commitLink(s.sha), ` ・ ${fmtDateTime(s.created_at)} 更新`);
+  if (s.run_url) meta.append(" ・ ", el("a", { href: s.run_url }, "計測した実行"));
+  if (DATA.preview) {
+    const banner = $("banner");
+    banner.hidden = false;
+    banner.textContent = "これはプルリクエストのプレビューです。公開ページは main への反映後に更新されます。";
+  }
+}
+
+function tile(label, value, deltaText, deltaClass, sub) {
+  const node = el("div", { class: "tile" });
+  node.append(el("div", { class: "label" }, label), el("div", { class: "value" }, value));
+  if (deltaText) node.append(el("div", { class: `delta ${deltaClass || ""}` }, deltaText));
+  if (sub) node.append(el("div", { class: "sub" }, sub));
+  return node;
+}
+
+function tiles() {
+  const m = DATA.summary.metrics;
+  const hist = DATA.history;
+  const prev = hist.length > 1 ? hist[hist.length - 2] : null;
+  const box = $("tiles");
+  for (const [scope, label] of COVERAGE) {
+    const v = m[`coverage.${scope}`];
+    if (!v) continue;
+    const now = pct(v.lines_covered, v.lines_total);
+    const before = prev && prev.coverage ? prev.coverage[scope] : undefined;
+    let delta = "", cls = "";
+    if (before !== undefined) {
+      const d = now - before;
+      delta = `前回から ${d >= 0 ? "+" : ""}${d.toFixed(2)}pt`;
+      cls = d > 0.005 ? "good" : d < -0.005 ? "bad" : "";
+    }
+    const fn = pct(v.functions_covered, v.functions_total);
+    box.append(tile(`行カバレッジ ${label}`, `${now.toFixed(1)}%`, delta, cls,
+      `関数 ${fn.toFixed(1)}% ・ ${v.measured ? "この実行で計測" : short(v.sha) + " で計測"}`));
+  }
+  const c = m.complexity;
+  if (c) {
+    const before = prev && prev.complexity ? prev.complexity.over_15 : undefined;
+    let delta = "", cls = "";
+    if (before !== undefined) {
+      const d = c.over_15 - before;
+      delta = `前回から ${d >= 0 ? "+" : ""}${d}`;
+      cls = d < 0 ? "good" : d > 0 ? "bad" : "";
+    }
+    box.append(tile("認知的複雑度 15 超の関数", String(c.over_15), delta, cls,
+      `全 ${c.functions} 関数 ・ 最大 ${c.max}`));
+  }
+  const muts = Object.entries(m).filter(([k]) => k.startsWith("mutation."));
+  if (muts.length) {
+    const caught = muts.reduce((a, [, v]) => a + v.caught, 0);
+    const missed = muts.reduce((a, [, v]) => a + v.missed, 0);
+    box.append(tile("変異テストの捕捉率", `${(pct(caught, caught + missed) || 0).toFixed(0)}%`,
+      `${caught} 捕捉 / ${missed} 生存`, missed ? "bad" : "good"));
+  }
+}
+
+function legend(container, series) {
+  for (const [, label, color] of series) {
+    const item = el("span", { style: `--c: var(${color})` }, label);
+    container.append(item);
+  }
+}
+
+function niceTicks(lo, hi, count) {
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const step0 = (hi - lo) / count;
+  const mag = Math.pow(10, Math.floor(Math.log10(step0)));
+  const step = [1, 2, 2.5, 5, 10].map((f) => f * mag).find((s) => s >= step0);
+  const start = Math.floor(lo / step) * step;
+  const end = Math.ceil(hi / step) * step;
+  const ticks = [];
+  for (let v = start; v <= end + step / 2; v += step) ticks.push(+v.toFixed(6));
+  return ticks;
+}
+
+function lineChart(container, points, series, valueOf, fmt, opts = {}) {
+  const W = 520, H = 240, L = 44, R = 16, T = 12, B = 28;
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": opts.label || "" });
+  const values = [];
+  for (const p of points) for (const [key] of series) { const v = valueOf(p, key); if (v != null) values.push(v); }
+  if (!values.length) { container.append(el("p", { class: "note" }, "まだ記録がありません。")); return; }
+  let lo = Math.min(...values), hi = Math.max(...values);
+  if (opts.min !== undefined) lo = Math.min(lo, opts.min);
+  if (opts.max !== undefined) hi = Math.max(hi, opts.max);
+  const pad = (hi - lo) * 0.1 || 1;
+  const ticks = niceTicks(opts.zero ? 0 : lo - pad, hi + pad, 4);
+  const y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  const n = points.length;
+  const x = (i) => (n === 1 ? L + (W - L - R) / 2 : L + ((W - L - R) * i) / (n - 1));
+  const y = (v) => T + (H - T - B) * (1 - (v - y0) / (y1 - y0));
+  const axis = svgEl("g", { class: "axis" });
+  for (const t of ticks) {
+    axis.append(svgEl("line", { class: "gridline", x1: L, x2: W - R, y1: y(t), y2: y(t) }));
+    const label = svgEl("text", { x: L - 6, y: y(t) + 4, "text-anchor": "end" });
+    label.textContent = fmt(t, true);
+    axis.append(label);
+  }
+  const labelEvery = Math.max(1, Math.ceil(n / 6));
+  points.forEach((p, i) => {
+    if (i % labelEvery !== 0 && i !== n - 1) return;
+    const label = svgEl("text", { x: x(i), y: H - 8, "text-anchor": "middle" });
+    label.textContent = fmtDate(p.date);
+    axis.append(label);
+  });
+  svg.append(axis);
+  if (opts.goal !== undefined && opts.goal >= y0 && opts.goal <= y1) {
+    svg.append(svgEl("line", { x1: L, x2: W - R, y1: y(opts.goal), y2: y(opts.goal),
+      stroke: "var(--text-secondary)", "stroke-dasharray": "4 4", "stroke-width": 1 }));
+    const g = svgEl("text", { x: W - R, y: y(opts.goal) - 4, "text-anchor": "end", fill: "var(--text-secondary)", "font-size": 11 });
+    g.textContent = `目標 ${fmt(opts.goal)}`;
+    svg.append(g);
+  }
+  for (const [key, , color] of series) {
+    let d = "";
+    let pen = false;
+    points.forEach((p, i) => {
+      const v = valueOf(p, key);
+      if (v == null) { pen = false; return; }
+      d += `${pen ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`;
+      pen = true;
+    });
+    if (d) svg.append(svgEl("path", { d, fill: "none", stroke: `var(${color})`, "stroke-width": 2,
+      "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    const last = [...points.keys()].reverse().find((i) => valueOf(points[i], key) != null);
+    if (last !== undefined) {
+      svg.append(svgEl("circle", { cx: x(last), cy: y(valueOf(points[last], key)), r: 4,
+        fill: `var(${color})`, stroke: "var(--surface-1)", "stroke-width": 2 }));
+    }
+  }
+  const cross = svgEl("line", { y1: T, y2: H - B, stroke: "var(--text-secondary)", "stroke-width": 1, visibility: "hidden" });
+  svg.append(cross);
+  const tooltip = el("div", { class: "tooltip" });
+  const hit = svgEl("rect", { x: L, y: T, width: W - L - R, height: H - T - B, fill: "transparent" });
+  const move = (event) => {
+    const box = svg.getBoundingClientRect();
+    const sx = ((event.clientX - box.left) / box.width) * W;
+    const i = n === 1 ? 0 : Math.max(0, Math.min(n - 1, Math.round(((sx - L) / (W - L - R)) * (n - 1))));
+    const p = points[i];
+    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
+    tooltip.replaceChildren(el("div", {}, `${fmtDateTime(p.date)} ・ ${short(p.sha)}`));
+    for (const [key, label, color] of series) {
+      const v = valueOf(p, key);
+      tooltip.append(el("div", { class: "row", style: `--c: var(${color})` }, `${label}: ${v == null ? "—" : fmt(v)}`));
+    }
+    tooltip.style.display = "block";
+    const px = (x(i) / W) * box.width;
+    tooltip.style.left = `${Math.min(px + 12, box.width - tooltip.offsetWidth)}px`;
+    tooltip.style.top = `8px`;
+  };
+  hit.addEventListener("pointermove", move);
+  hit.addEventListener("pointerleave", () => { tooltip.style.display = "none"; cross.setAttribute("visibility", "hidden"); });
+  svg.append(hit);
+  container.append(svg, tooltip);
+}
+
+function charts() {
+  const hist = DATA.history;
+  legend($("coverage-legend"), COVERAGE);
+  lineChart($("coverage-chart"), hist, COVERAGE, (p, k) => (p.coverage ? p.coverage[k] : null),
+    (v, tick) => (tick ? `${v}%` : `${v.toFixed(2)}%`), { goal: 80, max: 80, label: "行カバレッジの推移" });
+  legend($("complexity-legend"), COMPLEXITY);
+  lineChart($("complexity-chart"), hist, COMPLEXITY, (p, k) => (p.complexity ? p.complexity[k] : null),
+    (v) => String(Math.round(v)), { zero: true, label: "複雑な関数の数の推移" });
+}
+
+function row(cells, header = false) {
+  const tr = el("tr");
+  for (const cell of cells) {
+    const [content, cls] = Array.isArray(cell) ? cell : [cell, ""];
+    const td = el(header ? "th" : "td", cls ? { class: cls } : {});
+    if (content instanceof Node) td.append(content); else td.textContent = content;
+    tr.append(td);
+  }
+  return tr;
+}
+
+function mutationTable() {
+  const table = $("mutation-table");
+  const muts = Object.entries(DATA.summary.metrics).filter(([k]) => k.startsWith("mutation."));
+  if (!muts.length) { table.append(row(["まだ記録がありません。"])); return; }
+  table.append(row(["対象", ["捕捉", "num"], ["生存", "num"], ["コンパイル不可", "num"], "内訳", "計測"], true));
+  for (const [key, v] of muts) {
+    const bar = el("div", { class: "bar", role: "img", "aria-label": `${v.caught} 捕捉、${v.missed} 生存` });
+    const total = v.caught + v.missed || 1;
+    bar.append(el("i", { style: `width:${(100 * v.caught) / total}%;background:var(--series-1)` }));
+    if (v.missed) bar.append(el("i", { style: `width:${(100 * v.missed) / total}%;background:var(--series-2)` }));
+    table.append(row([el("code", {}, key.slice("mutation.".length)), [String(v.caught), "num"], [String(v.missed), "num"],
+      [String(v.unviable), "num"], bar, v.measured ? "この実行" : commitLink(v.sha)]));
+  }
+}
+
+function worstTable() {
+  const table = $("worst-table");
+  const c = DATA.summary.metrics.complexity;
+  if (!c) return;
+  table.append(row(["関数", "ファイル", ["認知的", "num"], ["循環的", "num"]], true));
+  for (const f of c.worst) {
+    const [file, name] = f.name.split(".rs::");
+    const link = el("a", { href: `https://github.com/${DATA.repo}/blob/${c.sha}/${file}.rs#L${f.line}` }, `${file}.rs`);
+    table.append(row([el("code", {}, name), link, [String(f.cognitive), "num"], [String(f.cyclomatic), "num"]]));
+  }
+}
+
+function sourceTable() {
+  const table = $("source-table");
+  table.append(row(["指標", "計測したコミット", "この実行で計測"], true));
+  const names = { complexity: "認知的複雑度" };
+  for (const [scope, label] of COVERAGE) names[`coverage.${scope}`] = `行カバレッジ ${label}`;
+  for (const [key, v] of Object.entries(DATA.summary.metrics)) {
+    table.append(row([names[key] || key, commitLink(v.sha), v.measured ? "はい" : "いいえ（引き継ぎ）"]));
+  }
+  const hist = $("history-table");
+  hist.append(row(["日付", "コミット", ...COVERAGE.map(([, l]) => [l, "num"]), ["15 超", "num"], ["25 超", "num"], ["生存した変異", "num"]], true));
+  for (const p of [...DATA.history].reverse()) {
+    const cov = COVERAGE.map(([k]) => [p.coverage && p.coverage[k] != null ? `${p.coverage[k].toFixed(2)}%` : "—", "num"]);
+    const cx = p.complexity || {};
+    hist.append(row([fmtDateTime(p.date), commitLink(p.sha), ...cov, [String(cx.over_15 ?? "—"), "num"],
+      [String(cx.over_25 ?? "—"), "num"], [String(p.mutation ? p.mutation.missed : "—"), "num"]]));
+  }
+}
+
+header();
+tiles();
+charts();
+mutationTable();
+worstTable();
+sourceTable();
+</script>
+</body>
+</html>
