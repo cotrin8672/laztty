@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_support::{HiddenWindow, bgra, fixture_frame, pixel, read_pixels};
-use laztty_core::{CursorShape, Rgb};
+use laztty_core::{Cursor, CursorShape, Rgb};
 use std::sync::Arc;
 use std::time::Instant;
 use windows::core::w;
