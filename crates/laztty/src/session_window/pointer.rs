@@ -501,10 +501,7 @@ impl AttachedWindow {
                 if cells == 0 || waiting || !self.layout_displayed() {
                     return;
                 }
-                let direction = match split.direction {
-                    laztty_session::Direction::Below => crate::config::Direction::Down,
-                    _ => crate::config::Direction::Right,
-                };
+                let direction = split.direction;
                 if self.send(Command::AdjustPane {
                     pane: split.pane,
                     direction,

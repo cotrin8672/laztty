@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
-use laztty_session::SshHost;
-use serde::{Deserialize, Serialize};
+use laztty_session::{Direction, SshHost};
+use serde::Deserialize;
 use std::{
     collections::HashMap,
     num::NonZeroU16,
@@ -220,25 +220,6 @@ fn deserialize_tab_index<'de, D: serde::Deserializer<'de>>(
     match TabIndex::deserialize(deserializer)? {
         TabIndex::Number(value) => Ok(value),
         TabIndex::BigInt(value) => value.parse().map_err(serde::de::Error::custom),
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub enum Direction {
-    Left,
-    Right,
-    Up,
-    Down,
-}
-
-impl From<Direction> for laztty_session::Direction {
-    fn from(direction: Direction) -> Self {
-        match direction {
-            Direction::Left => Self::Left,
-            Direction::Right => Self::Right,
-            Direction::Up => Self::Above,
-            Direction::Down => Self::Below,
-        }
     }
 }
 

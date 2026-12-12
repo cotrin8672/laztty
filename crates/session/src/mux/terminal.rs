@@ -2,16 +2,30 @@ use super::{Direction, EndOutcome, Multiplexer, PaneId, TabId};
 use crate::SshHost;
 use anyhow::Result;
 use laztty_core::{TerminalProgress, TerminalSession};
+use serde::{Deserialize, Serialize};
 use std::{ops::Deref, path::PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabSummary {
+    pub directory: String,
+    pub program: String,
+    pub program_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<TerminalProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_host: Option<String>,
+}
 
 pub struct TabInfo {
     pub id: TabId,
     pub active: bool,
-    pub directory: String,
-    pub program: String,
-    pub program_status: Option<String>,
-    pub progress: Option<TerminalProgress>,
-    pub ssh_host: Option<String>,
+    pub summary: TabSummary,
+}
+
+impl From<TabInfo> for TabSummary {
+    fn from(info: TabInfo) -> Self {
+        info.summary
+    }
 }
 
 impl Multiplexer {
@@ -101,18 +115,20 @@ impl Multiplexer {
             TabInfo {
                 id: tab.id,
                 active: index == active_tab,
-                directory: pane.session.display_directory().map_or_else(
-                    || pane.directory.to_string_lossy().into_owned(),
-                    |s| s.to_string(),
-                ),
-                program: pane.program.as_str().into(),
-                program_status: pane.session.program_status_summary(),
-                progress: pane.session.progress(),
-                ssh_host: pane
-                    .program
-                    .ssh_host()
-                    .map(SshHost::as_str)
-                    .map(str::to_owned),
+                summary: TabSummary {
+                    directory: pane.session.display_directory().map_or_else(
+                        || pane.directory.to_string_lossy().into_owned(),
+                        |s| s.to_string(),
+                    ),
+                    program: pane.program.as_str().into(),
+                    program_status: pane.session.program_status_summary(),
+                    progress: pane.session.progress(),
+                    ssh_host: pane
+                        .program
+                        .ssh_host()
+                        .map(SshHost::as_str)
+                        .map(str::to_owned),
+                },
             }
         })
     }

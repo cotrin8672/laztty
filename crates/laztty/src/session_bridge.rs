@@ -1,5 +1,6 @@
 //! A framed session connection carried by OpenSSH standard I/O.
 use laztty_core::lock_or_recover;
+use laztty_session::{SSH_EXECUTABLE, SshDestination};
 
 use crate::{
     session_client::SessionClient,
@@ -67,32 +68,8 @@ impl Drop for Process {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SshDestination(String);
-
-impl SshDestination {
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::str::FromStr for SshDestination {
-    type Err = String;
-
-    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
-        if !value.is_empty()
-            && !value.starts_with('-')
-            && !value.contains(|c: char| c.is_whitespace() || c.is_control())
-        {
-            Ok(Self(value.to_owned()))
-        } else {
-            Err("expected an OpenSSH destination or host alias".into())
-        }
-    }
-}
-
 fn ssh_command(host: &SshDestination) -> Command {
-    let mut command = Command::new("ssh.exe");
+    let mut command = Command::new(SSH_EXECUTABLE);
     command
         .args([
             "-T",

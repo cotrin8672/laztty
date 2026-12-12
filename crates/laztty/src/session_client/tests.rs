@@ -436,7 +436,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
         Request::Poll { after: Some(2) }
     ));
     window
-        .send(Command::FocusDirection(crate::config::Direction::Left))
+        .send(Command::FocusDirection(laztty_session::Direction::Left))
         .unwrap();
     assert!(window.selection_pending());
     assert!(matches!(

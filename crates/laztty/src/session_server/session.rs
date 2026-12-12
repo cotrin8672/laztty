@@ -11,7 +11,6 @@ use super::{
 };
 use crate::session_wire::PaneDnd;
 use crate::{
-    config::Direction,
     host::dropped_files::shell_paste_text,
     session_frame::{
         CELL_CACHE_BYTES, EncodedCells, MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, WireFrame,
@@ -26,7 +25,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use laztty_core::{DndEvent, DndInput, Frame, FrameHistory, KittyDropStatus};
 use laztty_session::{
-    EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PanePlacement, SshHost, TabId,
+    Direction, EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PanePlacement, SshHost, TabId,
 };
 use std::{
     collections::{BTreeMap, hash_map::DefaultHasher},
@@ -631,10 +630,7 @@ impl Live {
                 direction,
                 cells,
             } => {
-                if self
-                    .mux
-                    .drag_divider_and_resize(pane, direction.into(), cells)?
-                {
+                if self.mux.drag_divider_and_resize(pane, direction, cells)? {
                     self.layout_changed();
                 }
             }
@@ -695,7 +691,6 @@ impl Live {
         cwd: PathBuf,
         split: Option<(PaneId, Direction)>,
     ) -> Result<Option<PaneId>> {
-        let split = split.map(|(pane, direction)| (pane, direction.into()));
         let grid = if let Some((target, direction)) = split {
             let Some(grid) = self.mux.split_size_for(target, direction) else {
                 return Ok(None);
@@ -737,15 +732,11 @@ impl Live {
     }
 
     fn focus_neighbor(&mut self, id: u64, source: PaneId, direction: Direction) -> Result<bool> {
-        let Some(pane) = self
-            .mux
-            .neighbor_of(source, direction.into())
-            .filter(|&pane| {
-                self.mux
-                    .session(pane)
-                    .is_some_and(|terminal| !terminal.exited())
-            })
-        else {
+        let Some(pane) = self.mux.neighbor_of(source, direction).filter(|&pane| {
+            self.mux
+                .session(pane)
+                .is_some_and(|terminal| !terminal.exited())
+        }) else {
             return Ok(false);
         };
         let Some(tab) = self.mux.tab_for_pane(pane) else {
@@ -756,9 +747,7 @@ impl Live {
     }
 
     fn adjust_pane(&mut self, pane_id: PaneId, direction: Direction, cells: i32) -> Result<bool> {
-        let resized = self
-            .mux
-            .adjust_pane_and_resize(pane_id, direction.into(), cells)?;
+        let resized = self.mux.adjust_pane_and_resize(pane_id, direction, cells)?;
         if resized {
             self.layout_changed();
         }
@@ -913,13 +902,7 @@ impl Live {
 
 fn tab_summaries(mux: &Multiplexer, active_tab: usize, view: &View) -> Vec<TabSummary> {
     mux.tab_info_for(active_tab, |index, id| view.pane_for(mux, index, id))
-        .map(|tab| TabSummary {
-            directory: tab.directory,
-            program: tab.program,
-            program_status: tab.program_status,
-            progress: tab.progress,
-            ssh_host: tab.ssh_host,
-        })
+        .map(TabSummary::from)
         .collect()
 }
 
