@@ -8,7 +8,6 @@ param(
 )
 $ErrorActionPreference = 'Continue'
 $target = [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR)
-$deps = Join-Path $target 'debug\deps'
 $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
 $handled = @{}
 while (-not (Test-Path -LiteralPath $Stop)) {
@@ -26,8 +25,9 @@ while (-not (Test-Path -LiteralPath $Stop)) {
       # Two samples show whether a thread is blocked or still running.
       foreach ($sample in 1, 2) {
         Add-Content -LiteralPath $Log "---- sample $sample"
-        & $cdb -pv -p $_.Id -c ".sympath srv*;$deps; .reload; !runaway 7; ~*kn 40; q" 2>&1 |
-          Select-String -NotMatch -Pattern '^\s*$|NatVis|Debugger Extensions|Repository|checksum' |
+        # The symbol path goes in -y: after .sympath, cdb takes the rest of -c as the path.
+        & $cdb -pv -p $_.Id -y "srv*;$(Split-Path -Parent $_.Path)" -c '.reload; !runaway 7; ~*kn 40; q' 2>&1 |
+          Select-String -NotMatch -Pattern '^\s*$|NatVis|Debugger Extensions|Repository|checksum|NuGet|Nuget|^\s+\w+ : (true|false)$|-- Configuring' |
           Select-Object -First 1500 | ForEach-Object { Add-Content -LiteralPath $Log $_.Line }
         if ($sample -eq 1) { Start-Sleep -Seconds 15 }
       }
