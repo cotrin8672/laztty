@@ -2,19 +2,20 @@ mod stream;
 
 use std::{
     cell::RefCell,
+    collections::VecDeque,
     io,
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
+    thread,
 };
 
 use cap_std::fs::Dir;
 use laztty_surface::WebviewAsset;
 use percent_encoding::percent_decode_str;
-use rayon::{ThreadPool, ThreadPoolBuilder};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Deferral, ICoreWebView2Environment, ICoreWebView2WebResourceRequestedEventArgs,
 };
@@ -38,11 +39,24 @@ struct Asset {
     body: Option<Body>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 enum AssetError {
+    #[error("Forbidden")]
     Forbidden,
+    #[error("Not Found")]
     Missing,
+    #[error("Content Too Large")]
     TooLarge,
+}
+
+impl AssetError {
+    fn status_code(&self) -> i32 {
+        match self {
+            Self::Forbidden => 403,
+            Self::Missing => 404,
+            Self::TooLarge => 413,
+        }
+    }
 }
 
 impl AssetSource {
@@ -109,6 +123,7 @@ impl ResourceResponses {
         let Some((pool, permit)) = self.reserve_work() else {
             return respond(&args, environment, (503, "Service Unavailable"), None);
         };
+        // SAFETY: `args` is a live COM event-args pointer on this STA.
         let deferral = Deferral(unsafe { args.GetDeferral()? });
         let (send, receive) = mpsc::channel();
         let pending = Arc::new(());
@@ -130,18 +145,15 @@ impl ResourceResponses {
         Ok(())
     }
 
-    fn reserve_work(&self) -> Option<(&'static ThreadPool, WorkPermit)> {
-        static POOL: OnceLock<Option<ThreadPool>> = OnceLock::new();
+    fn reserve_work(&self) -> Option<(&'static AssetPool, WorkPermit)> {
+        static POOL: OnceLock<Option<AssetPool>> = OnceLock::new();
         if self.pending.borrow().len() >= MAX_PAGE_REQUESTS {
             return None;
         }
         let pool = POOL
             .get_or_init(|| {
-                ThreadPoolBuilder::new()
-                    .num_threads(ASSET_WORKERS)
-                    .thread_name(|index| format!("webview-assets-{index}"))
-                    .build()
-                    .map_err(|error| eprintln!("laztty: start WebView asset workers: {error}"))
+                AssetPool::new(ASSET_WORKERS)
+                    .map_err(|error| tracing::warn!("start WebView asset workers: {error}"))
                     .ok()
             })
             .as_ref()?;
@@ -162,7 +174,7 @@ impl ResourceResponses {
                 ),
             };
             if let Err(error) = result {
-                eprintln!("laztty: respond to WebView2 asset request: {error}");
+                tracing::warn!("respond to WebView2 asset request: {error}");
             }
             false
         });
@@ -189,29 +201,127 @@ struct Deferral(ICoreWebView2Deferral);
 
 impl Drop for Deferral {
     fn drop(&mut self) {
-        // The deferral and response COM objects remain on the WebView2 STA.
+        // SAFETY: `self.0` is a live `ICoreWebView2Deferral` completed once on the WebView2 STA.
         let _ = unsafe { self.0.Complete() };
+    }
+}
+
+struct AssetPool {
+    shared: Arc<AssetPoolQueue>,
+    workers: Vec<thread::JoinHandle<()>>,
+}
+
+struct AssetPoolState {
+    jobs: VecDeque<Box<dyn FnOnce() + Send>>,
+    closed: bool,
+}
+
+struct AssetPoolQueue {
+    state: Mutex<AssetPoolState>,
+    available: Condvar,
+}
+
+impl AssetPool {
+    fn new(num_threads: usize) -> io::Result<Self> {
+        let shared = Arc::new(AssetPoolQueue {
+            state: Mutex::new(AssetPoolState {
+                jobs: VecDeque::new(),
+                closed: false,
+            }),
+            available: Condvar::new(),
+        });
+        let mut workers = Vec::with_capacity(num_threads);
+        for index in 0..num_threads {
+            let queue = shared.clone();
+            let handle = thread::Builder::new()
+                .name(format!("webview-assets-{index}"))
+                .spawn(move || worker_loop(&queue));
+            match handle {
+                Ok(handle) => workers.push(handle),
+                Err(error) => {
+                    shared.close();
+                    for worker in workers {
+                        let _ = worker.join();
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(Self { shared, workers })
+    }
+
+    fn spawn(&self, job: impl FnOnce() + Send + 'static) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.jobs.push_back(Box::new(job));
+        self.shared.available.notify_one();
+    }
+}
+
+impl AssetPoolQueue {
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        self.available.notify_all();
+    }
+}
+
+impl Drop for AssetPool {
+    fn drop(&mut self) {
+        self.shared.close();
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn worker_loop(queue: &AssetPoolQueue) {
+    loop {
+        let job = {
+            let mut state = queue.state.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(job) = state.jobs.pop_front() {
+                    break Some(job);
+                }
+                if state.closed {
+                    break None;
+                }
+                state = queue
+                    .available
+                    .wait(state)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let Some(job) = job else {
+            return;
+        };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
     }
 }
 
 static ASSET_WORK: AtomicUsize = AtomicUsize::new(0);
 
-struct WorkPermit;
+struct WorkPermit {
+    counter: &'static AtomicUsize,
+}
 
 impl WorkPermit {
     fn acquire() -> Option<Self> {
-        ASSET_WORK
+        Self::acquire_from(&ASSET_WORK, MAX_ASSET_WORK)
+    }
+
+    fn acquire_from(counter: &'static AtomicUsize, limit: usize) -> Option<Self> {
+        counter
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-                (count < MAX_ASSET_WORK).then_some(count + 1)
+                (count < limit).then_some(count + 1)
             })
             .ok()?;
-        Some(Self)
+        Some(Self { counter })
     }
 }
 
 impl Drop for WorkPermit {
     fn drop(&mut self) {
-        ASSET_WORK.fetch_sub(1, Ordering::Relaxed);
+        self.counter.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -220,13 +330,13 @@ fn respond_with_asset(
     environment: &ICoreWebView2Environment,
     asset: std::result::Result<Asset, AssetError>,
 ) -> Result<()> {
-    let status = match asset {
-        Ok(asset) => return respond(args, environment, (200, "OK"), Some(asset)),
-        Err(AssetError::Forbidden) => (403, "Forbidden"),
-        Err(AssetError::Missing) => (404, "Not Found"),
-        Err(AssetError::TooLarge) => (413, "Content Too Large"),
-    };
-    respond(args, environment, status, None)
+    match asset {
+        Ok(asset) => respond(args, environment, (200, "OK"), Some(asset)),
+        Err(error) => {
+            let reason = error.to_string();
+            respond(args, environment, (error.status_code(), &reason), None)
+        }
+    }
 }
 
 fn respond(
@@ -250,6 +360,7 @@ fn respond(
     let headers = HSTRING::from(format!(
         "Content-Type: {content_type}\r\nContent-Length: {length}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store"
     ));
+    // SAFETY: `environment`, `args`, and `stream` are live COM objects on the WebView2 STA.
     unsafe {
         let response = environment.CreateWebResourceResponse(
             stream.as_ref(),
@@ -299,7 +410,10 @@ mod tests {
     use windows::{
         Win32::{
             Foundation::{S_FALSE, S_OK},
-            System::Com::{IAgileObject, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET},
+            System::Com::{
+                IAgileObject, STATFLAG_NONAME, STATSTG, STREAM_SEEK_CUR, STREAM_SEEK_END,
+                STREAM_SEEK_SET,
+            },
         },
         core::Interface,
     };
@@ -396,30 +510,167 @@ mod tests {
             .open(&path)?
             .write_all(b"more")?;
         let mut stat = STATSTG::default();
+        // SAFETY: `stream` is a live COM `IStream` and `stat` is a valid out-pointer.
         unsafe { stream.Stat(&mut stat, STATFLAG_NONAME)? };
         assert_eq!(stat.cbSize, 4);
         let mut bytes = [0u8; 8];
         let mut count = 0;
         assert_eq!(
+            // SAFETY: `bytes` has 8 writable bytes and `count` is a valid out-pointer.
             unsafe { stream.Read(bytes.as_mut_ptr().cast(), 8, Some(&mut count)) },
             S_FALSE
         );
         assert_eq!(count, 4);
         assert_eq!(&bytes[..4], b"data");
 
+        // SAFETY: `stream` is a live COM `IStream`.
         let copy = unsafe { stream.Clone()? };
+        // SAFETY: `copy` is a live COM `IStream`.
         unsafe { copy.Seek(1, STREAM_SEEK_SET, None)? };
         assert_eq!(
+            // SAFETY: `bytes` has at least 3 writable bytes and `count` is a valid out-pointer.
             unsafe { copy.Read(bytes.as_mut_ptr().cast(), 3, Some(&mut count)) },
             S_OK
         );
         assert_eq!(count, 3);
         assert_eq!(&bytes[..3], b"ata");
         assert_eq!(
+            // SAFETY: `bytes` has at least 1 writable byte and `count` is a valid out-pointer.
             unsafe { stream.Read(bytes.as_mut_ptr().cast(), 1, Some(&mut count)) },
             S_FALSE
         );
         assert_eq!(count, 0);
         Ok(())
+    }
+
+    #[test]
+    fn asset_stream_reads_large_files_and_inline_chunks_across_scratch_boundaries()
+    -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("big.bin");
+        let payload: Vec<u8> = (0..40_000).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &payload)?;
+
+        let assets =
+            AssetSource::Directory(Dir::open_ambient_dir(root.path(), ambient_authority())?);
+        let file_stream = assets
+            .open("/big.bin", false)
+            .unwrap()
+            .body
+            .unwrap()
+            .into_stream(payload.len() as u64);
+        let mut out = vec![0xAAu8; payload.len() + 16];
+        let mut count = 0;
+        assert_eq!(
+            // SAFETY: `out` has `out.len()` writable bytes and `count` is a valid out-pointer.
+            unsafe {
+                file_stream.Read(out.as_mut_ptr().cast(), out.len() as u32, Some(&mut count))
+            },
+            S_FALSE
+        );
+        assert_eq!(count as usize, payload.len());
+        assert_eq!(&out[..payload.len()], payload.as_slice());
+
+        let inline_stream =
+            Body::Inline(Arc::new(payload.clone())).into_stream(payload.len() as u64 + 100);
+        let mut part = vec![0u8; 20_000];
+        assert_eq!(
+            // SAFETY: `part` has at least 20_000 writable bytes and `count` is a valid out-pointer.
+            unsafe { inline_stream.Read(part.as_mut_ptr().cast(), 20_000, Some(&mut count)) },
+            S_OK
+        );
+        assert_eq!(count, 20_000);
+        assert_eq!(part.as_slice(), &payload[..20_000]);
+
+        // SAFETY: `inline_stream` is a live COM `IStream`.
+        unsafe { inline_stream.Seek(payload.len() as i64 + 10, STREAM_SEEK_SET, None)? };
+        assert_eq!(
+            // SAFETY: `part` has at least 16 writable bytes and `count` is a valid out-pointer.
+            unsafe { inline_stream.Read(part.as_mut_ptr().cast(), 16, Some(&mut count)) },
+            S_FALSE
+        );
+        assert_eq!(count, 0);
+
+        // Differential seek+read sequence check against a reference slice.
+        let ops = [
+            (0i64, STREAM_SEEK_SET, 123u32),
+            (16_380, STREAM_SEEK_SET, 17_000),
+            (-500, STREAM_SEEK_CUR, 1024),
+            (-100, STREAM_SEEK_END, 256),
+        ];
+        for stream in [
+            assets
+                .open("/big.bin", false)
+                .unwrap()
+                .body
+                .unwrap()
+                .into_stream(payload.len() as u64),
+            Body::Inline(Arc::new(payload.clone())).into_stream(payload.len() as u64),
+        ] {
+            for (disp, origin, want) in ops {
+                let mut pos = 0u64;
+                // SAFETY: `stream` is a live COM `IStream` and `pos` is a valid out-pointer.
+                unsafe { stream.Seek(disp, origin, Some(&mut pos))? };
+                let mut buf = vec![0u8; want as usize];
+                let mut got = 0u32;
+                // SAFETY: `buf` has `want` writable bytes and `got` is a valid out-pointer.
+                let hr = unsafe { stream.Read(buf.as_mut_ptr().cast(), want, Some(&mut got)) };
+                let expected_end = (pos as usize + want as usize).min(payload.len());
+                let expected = &payload[pos as usize..expected_end];
+                assert_eq!(got as usize, expected.len());
+                assert_eq!(&buf[..got as usize], expected);
+                assert_eq!(hr, if got == want { S_OK } else { S_FALSE });
+            }
+        }
+
+        // Truncated file shorter than its opened length yields a clean short read.
+        std::fs::write(&path, b"short")?;
+        let truncated = Body::File(Arc::new(std::fs::File::open(&path)?)).into_stream(128);
+        let mut short_buf = vec![0x55u8; 32];
+        assert_eq!(
+            // SAFETY: `short_buf` has 32 writable bytes and `count` is a valid out-pointer.
+            unsafe { truncated.Read(short_buf.as_mut_ptr().cast(), 32, Some(&mut count)) },
+            S_FALSE
+        );
+        assert_eq!(count, 5);
+        assert_eq!(&short_buf[..5], b"short");
+        assert_eq!(
+            // SAFETY: `short_buf` has 32 writable bytes and `count` is a valid out-pointer.
+            unsafe { truncated.Read(short_buf.as_mut_ptr().cast(), 32, Some(&mut count)) },
+            S_FALSE
+        );
+        assert_eq!(count, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn asset_pool_runs_jobs_survives_panics_and_drains_on_drop() {
+        let pool = AssetPool::new(1).unwrap();
+        pool.spawn(|| panic!("boom"));
+        let (tx, rx) = mpsc::channel();
+        for i in 0..4 {
+            let tx = tx.clone();
+            pool.spawn(move || {
+                let _ = tx.send(i);
+            });
+        }
+        drop(tx);
+        drop(pool);
+        let results: Vec<_> = rx.iter().collect();
+        assert_eq!(results, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn work_permit_enforces_limit_and_releases_on_drop() {
+        static TEST_WORK: AtomicUsize = AtomicUsize::new(0);
+        let mut permits = Vec::new();
+        while let Some(permit) = WorkPermit::acquire_from(&TEST_WORK, MAX_ASSET_WORK) {
+            permits.push(permit);
+            assert!(permits.len() <= MAX_ASSET_WORK);
+        }
+        assert_eq!(permits.len(), MAX_ASSET_WORK);
+        assert!(WorkPermit::acquire_from(&TEST_WORK, MAX_ASSET_WORK).is_none());
+        permits.pop();
+        assert!(WorkPermit::acquire_from(&TEST_WORK, MAX_ASSET_WORK).is_some());
     }
 }

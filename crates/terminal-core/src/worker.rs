@@ -3,10 +3,30 @@ use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender, after, never, select_biased, unbounded};
 use std::{
     ops::RangeInclusive,
-    sync::{Arc, Mutex, Weak, atomic::Ordering, mpsc},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
+        atomic::Ordering, mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
+
+/// Acquire a mutex even if another thread panicked while holding it.
+/// Used for mutexes protecting single-value swaps, caches, or simple
+/// state containers whose inner values remain structurally valid.
+pub fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Acquire a shared read lock even if another thread panicked while holding it.
+pub fn read_or_recover<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Acquire an exclusive write lock even if another thread panicked while holding it.
+pub fn write_or_recover<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(PoisonError::into_inner)
+}
 
 type Command = Box<dyn FnOnce(&mut Owner) + Send>;
 
@@ -93,17 +113,28 @@ impl Display {
 pub(super) struct Worker(Arc<Sender<Command>>);
 
 impl Worker {
-    pub fn query<T: Send + 'static>(&self, f: impl FnOnce(&mut Screen) -> T + Send + 'static) -> T {
-        self.call(move |owner| f(&mut owner.screen))
+    pub fn query<T: Default + Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Screen) -> T + Send + 'static,
+    ) -> T {
+        self.try_query(f).unwrap_or_default()
     }
 
     /// Publish changes before the caller acts on the reply.
-    pub fn update<T: Send + 'static>(
+    pub fn update<T: Default + Send + 'static>(
         &self,
         notify: bool,
         f: impl FnOnce(&mut Screen) -> (T, bool) + Send + 'static,
     ) -> T {
-        self.call(move |owner| {
+        self.try_update(notify, f).unwrap_or_default()
+    }
+
+    pub fn try_update<T: Send + 'static>(
+        &self,
+        notify: bool,
+        f: impl FnOnce(&mut Screen) -> (T, bool) + Send + 'static,
+    ) -> Result<T> {
+        self.try_call(move |owner| {
             let (result, changed) = f(&mut owner.screen);
             if changed {
                 owner.publish(notify);
@@ -136,7 +167,7 @@ impl Worker {
     }
 
     pub fn update_hover(&self, shared: &Shared, position: Option<(u16, i32)>) {
-        let mut pointer = shared.pointer.lock().unwrap();
+        let mut pointer = lock_or_recover(&shared.pointer);
         if *pointer != position {
             *pointer = position;
             drop(pointer);
@@ -149,25 +180,20 @@ impl Worker {
         &self,
         f: impl FnOnce(&mut Screen) -> T + Send + 'static,
     ) -> Result<T> {
-        let (send, reply) = mpsc::sync_channel(1);
-        self.0
-            .send(Box::new(move |owner| {
-                let _ = send.send(f(&mut owner.screen));
-            }))
-            .map_err(|_| anyhow::anyhow!("terminal worker stopped"))?;
-        reply
-            .recv()
-            .context("terminal worker dropped drag and drop reply")
+        self.try_call(move |owner| f(&mut owner.screen))
     }
 
-    fn call<T: Send + 'static>(&self, f: impl FnOnce(&mut Owner) -> T + Send + 'static) -> T {
+    fn try_call<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Owner) -> T + Send + 'static,
+    ) -> Result<T> {
         let (send, reply) = mpsc::sync_channel(1);
         self.0
             .send(Box::new(move |owner| {
                 let _ = send.send(f(owner));
             }))
-            .expect("terminal worker stopped");
-        reply.recv().expect("terminal worker dropped reply")
+            .map_err(|_| anyhow::anyhow!("terminal worker stopped"))?;
+        reply.recv().context("terminal worker dropped reply")
     }
 }
 
@@ -232,12 +258,12 @@ struct Owner {
 impl Owner {
     fn publish(&mut self, notify: bool) {
         self.next_repaint = Instant::now() + self.interval();
-        let pointer = *self.shared.pointer.lock().unwrap();
+        let pointer = *lock_or_recover(&self.shared.pointer);
         let display = Display::capture(&mut self.screen, pointer);
         self.next_image = display.frame.next_image_frame;
         // The consumer takes an Arc and releases this lock before copying or drawing.
         let previous = {
-            let mut latest = self.shared.display.lock().unwrap();
+            let mut latest = lock_or_recover(&self.shared.display);
             std::mem::replace(&mut *latest, Arc::new(display))
         };
         drop(previous);
@@ -357,5 +383,129 @@ impl Owner {
                 self.publish(true);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Size;
+
+    fn poison_mutex<T: Send + 'static>(
+        mutex: Arc<Mutex<T>>,
+        modify: impl FnOnce(&mut T) + Send + 'static,
+    ) {
+        let handle = thread::spawn(move || {
+            let mut guard = mutex.lock().unwrap();
+            modify(&mut guard);
+            panic!("intentional poison for test");
+        });
+        assert!(handle.join().is_err());
+    }
+
+    #[test]
+    fn lock_or_recover_returns_inner_value_from_poisoned_mutex() {
+        let mutex = Arc::new(Mutex::new(10u32));
+        poison_mutex(mutex.clone(), |value| *value = 42);
+        assert!(mutex.is_poisoned());
+        assert_eq!(*lock_or_recover(&mutex), 42);
+    }
+
+    #[test]
+    fn rwlock_recover_returns_inner_value_from_poisoned_rwlock() {
+        let lock = Arc::new(RwLock::new(10u32));
+        let writer = lock.clone();
+        let handle = thread::spawn(move || {
+            let mut guard = writer.write().unwrap();
+            *guard = 42;
+            panic!("intentional rwlock poison for test");
+        });
+        assert!(handle.join().is_err());
+        assert!(lock.is_poisoned());
+        assert_eq!(*read_or_recover(&lock), 42);
+        *write_or_recover(&lock) = 99;
+        assert_eq!(*read_or_recover(&lock), 99);
+    }
+
+    #[test]
+    fn stopped_worker_returns_errors_and_defaults_without_panicking() {
+        let (send, recv) = unbounded::<Command>();
+        drop(recv);
+        let worker = Worker(Arc::new(send));
+
+        let query_err = worker.try_query(|screen| screen.revision).unwrap_err();
+        assert!(query_err.to_string().contains("terminal worker stopped"));
+
+        let update_err = worker
+            .try_update(false, |screen| (screen.revision, false))
+            .unwrap_err();
+        assert!(update_err.to_string().contains("terminal worker stopped"));
+
+        assert_eq!(worker.query(|_| 7u32), 0);
+        assert!(!worker.update(false, |_| (true, true)));
+    }
+
+    #[test]
+    fn dropped_reply_returns_error_and_default_without_panicking() {
+        let (send, recv) = unbounded::<Command>();
+        let worker = Worker(Arc::new(send));
+
+        let dropper = thread::spawn(move || {
+            for command in recv {
+                drop(command);
+            }
+        });
+
+        let query_err = worker.try_query(|screen| screen.revision).unwrap_err();
+        assert!(
+            query_err
+                .to_string()
+                .contains("terminal worker dropped reply")
+        );
+        assert_eq!(worker.query(|_| 9u32), 0);
+        assert!(!worker.update(false, |_| (true, true)));
+
+        drop(worker);
+        dropper.join().unwrap();
+    }
+
+    #[test]
+    fn hover_and_publish_recover_from_poisoned_shared_mutexes() {
+        let (_out_tx, out_rx) = unbounded::<Vec<u8>>();
+        let (reply_tx, _reply_rx) = mpsc::channel::<Vec<u8>>();
+        let (worker, shared) = start(
+            || Screen::new(Size::new(20, 4)?),
+            Box::new(|_| {}),
+            out_rx,
+            reply_tx,
+        )
+        .unwrap();
+
+        let shared_for_pointer = shared.clone();
+        let _ = thread::spawn(move || {
+            let mut guard = shared_for_pointer.pointer.lock().unwrap();
+            *guard = Some((1, 2));
+            panic!("poison pointer");
+        })
+        .join();
+        assert!(shared.pointer.is_poisoned());
+
+        let shared_for_display = shared.clone();
+        let _ = thread::spawn(move || {
+            let _guard = shared_for_display.display.lock().unwrap();
+            panic!("poison display");
+        })
+        .join();
+        assert!(shared.display.is_poisoned());
+
+        worker.update_hover(&shared, Some((3, 1)));
+        let revision = worker
+            .try_update(false, |screen| {
+                screen.revision = screen.revision.wrapping_add(1);
+                (screen.revision, true)
+            })
+            .unwrap();
+        assert_eq!(lock_or_recover(&shared.display).revision, revision);
+        assert_eq!(*lock_or_recover(&shared.pointer), Some((3, 1)));
     }
 }

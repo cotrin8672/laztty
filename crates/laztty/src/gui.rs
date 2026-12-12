@@ -1,33 +1,94 @@
 use crate::{
-    host::{Wake, WindowDispatch, WindowEvent, set_acrylic},
+    keyboard::LeaderImeGate,
     options::{Background, Options},
-    session_client::SessionClient,
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use laztty_render::Renderer;
-use std::{marker::PhantomData, rc::Rc};
+use std::{marker::PhantomData, path::PathBuf, rc::Rc, time::Instant};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, POINT, WPARAM},
+    Graphics::Dwm::{
+        DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DwmSetWindowAttribute,
+    },
+    UI::WindowsAndMessaging::{DispatchMessageW, MSG},
+};
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
     event::{StartCause, WindowEvent as WinitEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    platform::windows::{IconExtWindows, WindowAttributesExtWindows},
+    platform::windows::{EventLoopBuilderExtWindows, IconExtWindows, WindowAttributesExtWindows},
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
     window::{CursorIcon, Icon, Theme, Window, WindowId},
 };
 
 const APP_ICON_RESOURCE: u16 = 1;
 
-pub fn run(options: Options, client: Option<SessionClient>) -> Result<()> {
+#[derive(Clone, Copy)]
+pub(crate) enum Wake {
+    Output,
+    ConfigChanged,
+    WebAssetsChanged,
+    WebView,
+    FormRequest,
+    Exit,
+    PointerCancelled,
+    ClosePane,
+    CloseTab,
+    KittyDnd,
+}
+
+/// Windows may deliver another event synchronously inside a clipboard, IME
+/// or sizing call. Queue owned scalar events while the host is borrowed.
+pub(crate) enum WindowEvent {
+    FlushKeyboard,
+    CheckDeadlines,
+    TaskbarButtonCreated,
+    Message(u32, WPARAM, LPARAM),
+    FilesDropped(POINT, Vec<PathBuf>),
+    /// Pointer over the non-client area, in client coordinates.
+    NonClientMove(POINT),
+    NonClientLeave,
+    /// A click released on the Maximize button reported as `HTMAXBUTTON`.
+    MaximizeButton,
+    Winit(WinitEvent),
+    Wake(Wake),
+}
+
+pub(crate) trait EventDispatcher {
+    fn dispatch(&self, event: WindowEvent) -> Result<(bool, Option<Instant>)>;
+}
+
+pub(crate) fn run_event_loop<D, F>(create: F) -> Result<()>
+where
+    D: EventDispatcher,
+    F: FnOnce(&ActiveEventLoop, EventLoopProxy<Wake>, Rc<LeaderImeGate>) -> Result<Rc<D>>,
+{
+    let ime_gate = Rc::new(LeaderImeGate::default());
+    let hook_gate = Rc::clone(&ime_gate);
     let event_loop = EventLoop::<Wake>::with_user_event()
+        .with_msg_hook(move |msg| {
+            // Skip TranslateMessage while awaiting the key after <leader> so an
+            // active IME never captures it as composition text or candidates.
+            // SAFETY: winit passes a valid pointer to the dequeued `MSG` for the hook duration.
+            let msg = unsafe { &*(msg as *const MSG) };
+            if hook_gate.should_bypass(msg.hwnd, msg.message, Instant::now()) {
+                hook_gate.mark_skipped();
+                // SAFETY: `msg` is a valid Win32 `MSG` pointer being dispatched on the GUI thread.
+                unsafe { DispatchMessageW(msg) };
+                hook_gate.clear_skipped();
+                return true;
+            }
+            false
+        })
         .build()
         .context("create winit event loop")?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = Application {
-        launch: Some((options, client)),
+        create: Some(create),
         state: None,
+        ime_gate,
         proxy: event_loop.create_proxy(),
         error: None,
     };
@@ -48,7 +109,7 @@ pub(crate) struct ComApartment(PhantomData<Rc<()>>);
 
 impl ComApartment {
     pub(crate) fn new() -> windows::core::Result<Self> {
-        // The GUI event loop owns an STA and pumps its messages on this thread.
+        // SAFETY: Initializes COM STA once on the GUI event-loop thread; paired with `Drop`.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
         Ok(Self(PhantomData))
     }
@@ -56,7 +117,7 @@ impl ComApartment {
 
 impl Drop for ComApartment {
     fn drop(&mut self) {
-        // Each instance owns one successful initialization on the same thread.
+        // SAFETY: Each instance owns one successful `CoInitializeEx` call on this thread.
         unsafe { CoUninitialize() };
     }
 }
@@ -77,6 +138,39 @@ pub(crate) fn monitor_interval(window: &Window) -> std::time::Duration {
     std::time::Duration::from_secs_f64(
         1. / f64::from(refresh_rate(window.current_monitor().as_ref())),
     )
+}
+
+pub(crate) fn set_acrylic(hwnd: HWND, enabled: bool) -> Result<()> {
+    let backdrop = if enabled {
+        DWMSBT_TRANSIENTWINDOW
+    } else {
+        DWMSBT_NONE
+    };
+    // SAFETY: `hwnd` is live and the attribute pointer/size match `DWMWA_SYSTEMBACKDROP_TYPE`.
+    unsafe {
+        let hr = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE as u32,
+            (&backdrop as *const i32).cast(),
+            4,
+        );
+        ensure!(
+            hr >= 0,
+            "Desktop Acrylic requires Windows 11 build 22621 or later (DWM {hr:#x})"
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn scaled_font_size(base: f32, step: i32, factor: f64) -> (i32, f32) {
+    let base = f64::from(base);
+    let min = base.min(1.);
+    let max = 256.;
+    let step = step.clamp(
+        (min / base).log(factor).floor() as i32,
+        (max / base).log(factor).ceil() as i32,
+    );
+    (step, (base * factor.powi(step)).clamp(min, max) as f32)
 }
 
 pub(crate) fn create_gui_window(
@@ -105,7 +199,7 @@ pub(crate) fn create_gui_window(
     window.set_ime_allowed(true);
     options.apply_backdrop(Background::Opaque, |enable| set_acrylic(hwnd, enable))?;
     let dpi = window_dpi(&window);
-    // The owned Window outlives the renderer, including initialization failures.
+    // SAFETY: The owned `Window` (and its `hwnd`) outlives the `Renderer`, including on error.
     let mut renderer = unsafe {
         Renderer::new(
             hwnd as isize,
@@ -140,8 +234,7 @@ pub(crate) fn zoom_font(
     opacity: f32,
 ) -> Result<bool> {
     let step = delta.map_or(0, |delta| zoom.saturating_add(delta));
-    let (step, points) =
-        crate::host::scaled_font_size(options.font_size, step, options.font_zoom_factor);
+    let (step, points) = scaled_font_size(options.font_size, step, options.font_zoom_factor);
     if step == *zoom {
         return Ok(false);
     }
@@ -167,14 +260,15 @@ pub(crate) fn toggle_backdrop(
     Ok(next)
 }
 
-struct Application {
-    launch: Option<(Options, Option<SessionClient>)>,
-    state: Option<Rc<WindowDispatch>>,
+struct Application<D, F> {
+    create: Option<F>,
+    state: Option<Rc<D>>,
+    ime_gate: Rc<LeaderImeGate>,
     proxy: EventLoopProxy<Wake>,
     error: Option<anyhow::Error>,
 }
 
-impl Application {
+impl<D: EventDispatcher, F> Application<D, F> {
     fn dispatch(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
         let Some(gui) = &mut self.state else { return };
         match gui.dispatch(event) {
@@ -189,16 +283,20 @@ impl Application {
     }
 }
 
-impl ApplicationHandler<Wake> for Application {
+impl<D, F> ApplicationHandler<Wake> for Application<D, F>
+where
+    D: EventDispatcher,
+    F: FnOnce(&ActiveEventLoop, EventLoopProxy<Wake>, Rc<LeaderImeGate>) -> Result<Rc<D>>,
+{
     fn new_events(&mut self, event_loop: &ActiveEventLoop, _: StartCause) {
         self.dispatch(event_loop, WindowEvent::CheckDeadlines);
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let Some((options, client)) = self.launch.take() else {
+        let Some(create) = self.create.take() else {
             return;
         };
-        match WindowDispatch::create(event_loop, options, client, self.proxy.clone()) {
+        match create(event_loop, self.proxy.clone(), Rc::clone(&self.ime_gate)) {
             Ok(state) => self.state = Some(state),
             Err(error) => {
                 self.error = Some(error);
@@ -223,4 +321,14 @@ impl ApplicationHandler<Wake> for Application {
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.state = None;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn configured_font_zoom_keeps_the_base_size_and_limits() {
+    assert_eq!(scaled_font_size(10., 0, 1.25), (0, 10.));
+    assert_eq!(scaled_font_size(10., 1, 1.25), (1, 12.5));
+    assert_eq!(scaled_font_size(10., -1, 1.25), (-1, 8.));
+    assert_eq!(scaled_font_size(10., i32::MAX, 1.01).1, 256.);
+    assert_eq!(scaled_font_size(10., i32::MIN, 1.01).1, 1.);
 }

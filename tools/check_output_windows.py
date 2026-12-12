@@ -51,10 +51,17 @@ def child(directory):
 
 def check(kind, binary, directory):
     import mss
-    from bench_windows import activate, find_window, visible_client, wait_until, nushell_executable, wezterm_start
-    from check_config_windows import close
-    from check_daily_windows import chord
-    from check_windows import wait_file
+    from win32_harness import (
+        activate,
+        chord,
+        close,
+        find_window,
+        nushell_executable,
+        visible_client,
+        wait_file,
+        wait_until,
+        wezterm_start,
+    )
 
     cls = "LazttyWindow" if kind == "laztty" else "LazttyOutputCompare"
     host = ([binary] if kind == "laztty" else

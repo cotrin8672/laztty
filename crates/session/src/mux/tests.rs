@@ -254,3 +254,276 @@ fn simultaneous_final_exits_empty_the_mux_once() {
     assert_eq!(mux.active_tab_id(), None);
     assert!(mux.reap_where(|exited| *exited).panes().is_empty());
 }
+
+#[test]
+fn dragging_a_divider_lands_it_on_the_target_cell_even_from_another_tab() {
+    let mut mux = mux();
+    let left = mux.active_id();
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
+    let right = mux.active_id();
+    mux.add_tab((), PathBuf::from("C:/second"), "cmd".into());
+    let rect = |mux: &Multiplexer<()>, id| {
+        mux.visible_in(0)
+            .into_iter()
+            .find(|pane| pane.id == id)
+            .unwrap()
+            .rect
+    };
+    let edge = rect(&mux, left).right();
+    assert!(mux.adjust(left, Direction::Right, 7));
+    assert_eq!(rect(&mux, left).right(), edge + 7);
+    assert!(mux.adjust(left, Direction::Right, -20));
+    assert_eq!(rect(&mux, left).right(), edge - 13);
+    assert_eq!(u32::from(rect(&mux, right).x), rect(&mux, left).right() + 1);
+}
+
+#[test]
+fn neighbor_prefers_most_recently_focused_pane_among_nearest_candidates() {
+    let mut mux = mux();
+    let top_left = mux.active_id();
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
+    let right = mux.active_id();
+    mux.activate(top_left);
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Below);
+    let bottom_left = mux.active_id();
+
+    // Give top_left a larger shared edge with right (14 vs 10 cells) so edge
+    // overlap alone would always pick top_left over bottom_left.
+    assert!(mux.adjust(top_left, Direction::Below, 2));
+    assert!(
+        mux.visible()
+            .iter()
+            .find(|p| p.id == top_left)
+            .unwrap()
+            .rect
+            .h
+            > mux
+                .visible()
+                .iter()
+                .find(|p| p.id == bottom_left)
+                .unwrap()
+                .rect
+                .h
+    );
+    assert_eq!(mux.neighbor(Direction::Right), Some(right));
+    mux.activate(right);
+    assert_eq!(mux.neighbor(Direction::Left), Some(bottom_left));
+
+    // Visiting top_left then returning right switches the remembered left pane.
+    mux.activate(top_left);
+    assert_eq!(mux.neighbor(Direction::Right), Some(right));
+    mux.activate(right);
+    assert_eq!(mux.neighbor(Direction::Left), Some(top_left));
+}
+
+#[test]
+fn neighbor_prefers_nearest_pane_even_when_a_farther_pane_was_focused_more_recently() {
+    let mut mux = mux();
+    let left = mux.active_id();
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
+    let middle = mux.active_id();
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
+    let right = mux.active_id();
+
+    mux.activate(left);
+    mux.activate(right);
+    assert_eq!(mux.neighbor(Direction::Left), Some(middle));
+}
+
+#[test]
+fn place_pane_at_and_split_pane_do_not_clobber_active_selection() {
+    let mut mux = mux();
+    let pane0 = mux.active_id();
+    let tab0 = mux.active_tab_id().unwrap();
+
+    // Add a second tab in the background via place_pane_at.
+    let res = mux.reserve_pane();
+    let pane1 = mux
+        .place_pane_at(res, (), PathBuf::from("C:/second"), "cmd".into(), None)
+        .unwrap();
+    let tab1 = mux.tab_for_pane(pane1).unwrap();
+    assert_ne!(tab0, tab1);
+    assert_eq!(mux.active_tab(), 0);
+    assert_eq!(mux.active_tab_id(), Some(tab0));
+    assert_eq!(mux.active_id(), pane0);
+    assert_eq!(mux.tab_active_pane(tab1), Some(pane1));
+    assert_eq!(mux.pane_rect(pane1), Some(PaneRect::sized(81, 25)));
+
+    // Split a pane in the non-active tab without switching active_tab or tab1.active.
+    let expected_size = mux.split_size_for(pane1, Direction::Right).unwrap();
+    let pane2 = mux
+        .split_pane(
+            pane1,
+            (),
+            PathBuf::from("C:/third"),
+            "pwsh".into(),
+            Direction::Right,
+        )
+        .unwrap();
+    assert_eq!(mux.active_tab(), 0);
+    assert_eq!(mux.active_tab_id(), Some(tab0));
+    assert_eq!(mux.active_id(), pane0);
+    assert_eq!(mux.tab_active_pane(tab1), Some(pane1));
+    assert_eq!(mux.tab_for_pane(pane2), Some(tab1));
+    let pane2_rect = mux.pane_rect(pane2).unwrap();
+    assert_eq!(expected_size, (pane2_rect.w.max(2), pane2_rect.h.max(1)));
+    assert_eq!(mux.visible_rect(pane2), None);
+    assert_eq!(mux.visible_rect_in(tab0, pane2), None);
+    assert_eq!(mux.visible_rect_in(tab1, pane2), Some(pane2_rect));
+    assert_eq!(mux.visible_in_tab(tab1).len(), 2);
+
+    // Splitting a nonexistent pane returns None and leaves mux untouched.
+    let missing = 999;
+    assert_eq!(mux.split_size_for(missing, Direction::Right), None);
+    assert_eq!(
+        mux.split_pane(missing, (), PathBuf::new(), "nu".into(), Direction::Right),
+        None
+    );
+    let res = mux.reserve_pane();
+    assert_eq!(
+        mux.place_pane_at(
+            res,
+            (),
+            PathBuf::new(),
+            "nu".into(),
+            Some((missing, Direction::Right)),
+        ),
+        None
+    );
+    assert_eq!(mux.pane_count(), 3);
+    assert_eq!(mux.tab_count(), 2);
+    assert_eq!(mux.active_id(), pane0);
+}
+
+#[test]
+fn explicit_target_queries_and_resizes_work_on_non_active_tabs() {
+    let mut mux = mux();
+    let top_left = mux.active_id();
+    let tab0 = mux.active_tab_id().unwrap();
+    let ssh: SshHost = "example.com".parse().unwrap();
+    let right = mux
+        .split_pane(
+            top_left,
+            (),
+            PathBuf::new(),
+            PaneProgram::Ssh(ssh.clone()),
+            Direction::Right,
+        )
+        .unwrap();
+    let bottom_left = mux
+        .split_pane(top_left, (), PathBuf::new(), "nu".into(), Direction::Below)
+        .unwrap();
+
+    // Create two more tabs and make tab2 active so tab0 is in the background.
+    let tab1_pane = mux.add_tab((), PathBuf::new(), "cmd".into());
+    let tab1 = mux.tab_for_pane(tab1_pane).unwrap();
+    let tab2_pane = mux.add_tab((), PathBuf::new(), "pwsh".into());
+    let tab2 = mux.tab_for_pane(tab2_pane).unwrap();
+    assert_eq!(mux.active_tab(), 2);
+    assert_eq!(mux.active_id(), tab2_pane);
+
+    // SSH host lookup by explicit PaneId works regardless of active tab.
+    assert_eq!(mux.ssh_host(right), Some(&ssh));
+    assert_eq!(mux.ssh_host(top_left), None);
+    assert_eq!(mux.active_ssh_host(), None);
+
+    // Relative tab lookup by explicit TabId or index does not depend on active_tab.
+    assert_eq!(mux.relative_tab_of(tab0, -1), Some(2));
+    assert_eq!(mux.relative_tab_of(tab0, 1), Some(1));
+    assert_eq!(mux.relative_tab_of(tab1, 1), Some(2));
+    assert_eq!(mux.relative_tab_of(tab2, 1), Some(0));
+    assert_eq!(mux.relative_tab_from(3, 1), None);
+
+    // Explicit neighbor_of and record_focus work on background tab0 without
+    // changing active_tab, active_id, or tab0's active pane.
+    assert_eq!(mux.neighbor_of(top_left, Direction::Right), Some(right));
+    assert_eq!(mux.neighbor_of(bottom_left, Direction::Right), Some(right));
+    mux.record_focus(bottom_left);
+    assert_eq!(mux.active_tab(), 2);
+    assert_eq!(mux.active_id(), tab2_pane);
+    assert_eq!(mux.tab_active_pane(tab0), Some(top_left));
+    assert_eq!(mux.neighbor_of(right, Direction::Left), Some(bottom_left));
+
+    mux.record_focus(top_left);
+    assert_eq!(mux.neighbor_of(right, Direction::Left), Some(top_left));
+    assert_eq!(mux.active_tab(), 2);
+    assert_eq!(mux.active_id(), tab2_pane);
+
+    // Nearest-axis divider adjustment works on a background tab without mutating active state.
+    let before = mux.pane_rect(right).unwrap();
+    assert!(mux.adjust_split(right, Direction::Left, 3));
+    let after = mux.pane_rect(right).unwrap();
+    assert_eq!(after.w, before.w + 3);
+    assert_eq!(after.x, before.x - 3);
+    assert_eq!(mux.active_tab(), 2);
+    assert_eq!(mux.active_id(), tab2_pane);
+
+    // Closing a background tab does not disturb active_tab_id or active_id.
+    let closed = mux.close_tab(tab1);
+    assert_eq!(closed.panes(), &[tab1_pane]);
+    assert_eq!(mux.relative_tab_of(tab1, 1), None);
+    assert_eq!(mux.active_tab_id(), Some(tab2));
+    assert_eq!(mux.active_id(), tab2_pane);
+}
+
+#[test]
+fn closing_active_pane_falls_back_to_most_recently_focused_pane_in_tab() {
+    let mut mux = mux();
+    let p0 = mux.active_id();
+    let tab0 = mux.active_tab_id().unwrap();
+    let p1 = mux
+        .split_pane(p0, (), PathBuf::new(), "nu".into(), Direction::Right)
+        .unwrap();
+    let p2 = mux
+        .split_pane(p1, (), PathBuf::new(), "nu".into(), Direction::Right)
+        .unwrap();
+
+    // Switch global active_tab to a second tab so tab0 is in the background.
+    let other_pane = mux.add_tab((), PathBuf::new(), "cmd".into());
+    let tab1 = mux.tab_for_pane(other_pane).unwrap();
+    assert_eq!(mux.active_tab_id(), Some(tab1));
+
+    // A view on tab0 visits p1 then p2 via set_tab_active without mutating active_tab.
+    assert!(mux.set_tab_active(p1));
+    assert!(mux.set_tab_active(p2));
+    assert_eq!(mux.active_tab_id(), Some(tab1));
+    assert_eq!(mux.active_id(), other_pane);
+    assert_eq!(mux.tab_active_pane(tab0), Some(p2));
+
+    // Closing p2 updates tab0's active pane to p1 (most recently focused), not p0.
+    let outcome = mux.close_pane(p2);
+    assert_eq!(outcome.panes(), &[p2]);
+    assert_eq!(mux.tab_active_pane(tab0), Some(p1));
+    assert_eq!(mux.active_tab_id(), Some(tab1));
+    assert_eq!(mux.active_id(), other_pane);
+
+    // Closing tab1 falls back to tab0 with its last-used pane p1 active.
+    let _ = mux.close_tab(tab1);
+    assert_eq!(mux.active_tab_id(), Some(tab0));
+    assert_eq!(mux.active_id(), p1);
+    assert_eq!(mux.tab_active_pane(tab0), Some(p1));
+}
+
+#[test]
+fn record_focus_on_background_split_breaks_neighbor_ties_without_clobbering_active_state() {
+    let mut mux = mux();
+    let top_left = mux.active_id();
+    let tab0 = mux.active_tab_id().unwrap();
+    let right = mux
+        .split_pane(top_left, (), PathBuf::new(), "nu".into(), Direction::Right)
+        .unwrap();
+    // Give top_left a larger shared edge with right so edge overlap alone would
+    // favor top_left unless MRU focus is recorded on the newly split pane.
+    let bottom_left = mux
+        .split_pane(top_left, (), PathBuf::new(), "nu".into(), Direction::Below)
+        .unwrap();
+    assert!(mux.adjust(top_left, Direction::Below, 2));
+
+    // Simulate Control::Split: record MRU focus on bottom_left without changing
+    // active_tab, active_id, or tab0.active.
+    mux.record_focus(bottom_left);
+    assert_eq!(mux.active_tab_id(), Some(tab0));
+    assert_eq!(mux.active_id(), top_left);
+    assert_eq!(mux.tab_active_pane(tab0), Some(top_left));
+    assert_eq!(mux.neighbor_of(right, Direction::Left), Some(bottom_left));
+}

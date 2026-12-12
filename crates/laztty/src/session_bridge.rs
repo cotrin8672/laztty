@@ -1,4 +1,6 @@
 //! A framed session connection carried by OpenSSH standard I/O.
+use laztty_core::lock_or_recover;
+use laztty_session::{SSH_EXECUTABLE, SshDestination};
 
 use crate::{
     session_client::SessionClient,
@@ -33,16 +35,12 @@ struct Process {
 
 impl Process {
     fn diagnose(&self, error: anyhow::Error) -> anyhow::Error {
-        if self.stderr.lock().unwrap().is_empty() {
+        if lock_or_recover(&self.stderr).is_empty() {
             // SSH can close stdout immediately after printing a diagnostic.
             // Give its stderr reader time to publish that message.
-            let _ = self
-                .stderr_done
-                .lock()
-                .unwrap()
-                .recv_timeout(Duration::from_millis(100));
+            let _ = lock_or_recover(&self.stderr_done).recv_timeout(Duration::from_millis(100));
         }
-        let stderr = self.stderr.lock().unwrap();
+        let stderr = lock_or_recover(&self.stderr);
         let text: String = String::from_utf8_lossy(&stderr)
             .chars()
             .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\r' | '\t'))
@@ -56,7 +54,7 @@ impl Process {
     }
 
     fn cancel(&self) {
-        let child = self.child.lock().unwrap().take();
+        let child = lock_or_recover(&self.child).take();
         if let Some(mut child) = child {
             let _ = child.kill();
             let _ = child.wait();
@@ -70,32 +68,8 @@ impl Drop for Process {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SshDestination(String);
-
-impl SshDestination {
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::str::FromStr for SshDestination {
-    type Err = String;
-
-    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
-        if !value.is_empty()
-            && !value.starts_with('-')
-            && !value.contains(|c: char| c.is_whitespace() || c.is_control())
-        {
-            Ok(Self(value.to_owned()))
-        } else {
-            Err("expected an OpenSSH destination or host alias".into())
-        }
-    }
-}
-
 fn ssh_command(host: &SshDestination) -> Command {
-    let mut command = Command::new("ssh.exe");
+    let mut command = Command::new(SSH_EXECUTABLE);
     command
         .args([
             "-T",
@@ -154,7 +128,7 @@ pub(crate) fn with_connection<T: Send + 'static>(
         .spawn(move || {
             let mut buffer = [0; 4096];
             while let Ok(size @ 1..) = input.read(&mut buffer) {
-                let mut stderr = slot.lock().unwrap();
+                let mut stderr = lock_or_recover(&slot);
                 // Drain the channel continuously while remembering the last 8 KiB.
                 let discard = (stderr.len() + size).saturating_sub(8192);
                 stderr.drain(..discard);
@@ -191,6 +165,7 @@ pub(crate) fn run() -> Result<()> {
     let Request::Hello {
         version,
         large_views,
+        binary_wire,
         ..
     } = request
     else {
@@ -219,6 +194,7 @@ pub(crate) fn run() -> Result<()> {
             version,
             build: build.clone(),
             large_views,
+            binary_wire,
         },
     )?;
     let reply = wire::read::<Reply>(&mut pipe)?;
@@ -257,13 +233,14 @@ fn relay(mut input: File, mut output: File, pipe: Pipe) -> Result<()> {
 }
 
 fn standard_file(stream: u32) -> Result<File> {
+    // SAFETY: `GetStdHandle` takes a standard stream constant and returns a handle or sentinel checked below.
     let handle = unsafe { GetStdHandle(stream) };
     ensure!(
         !handle.is_null() && handle != INVALID_HANDLE_VALUE,
         "the SSH bridge requires redirected standard input and output"
     );
     // The inherited handles remain owned by the process. Copy the handle for
-    // raw byte I/O independent of the Rust console and output buffering.
+    // SAFETY: `handle` was verified non-null and not `INVALID_HANDLE_VALUE`, and stays valid for this function.
     let handle = unsafe { BorrowedHandle::borrow_raw(handle) };
     Ok(File::from(handle.try_clone_to_owned()?))
 }

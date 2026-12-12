@@ -4,6 +4,7 @@ use crate::{
     session_wire::{PaneEvent, SHELL_EVENT_QUEUE_CAPACITY, ShellEventFilter},
 };
 use laztty_core::ShellEvent;
+use laztty_core::{read_or_recover, write_or_recover};
 use std::{
     sync::{
         RwLock,
@@ -25,11 +26,11 @@ impl ShellNotifications {
     }
 
     pub(super) fn update(&self, handlers: &ShellHandlers) {
-        *self.filter.write().unwrap() = handlers.filter();
+        *write_or_recover(&self.filter) = handlers.filter();
     }
 
     pub(super) fn send(&self, pane_id: PaneId, event: ShellEvent) -> bool {
-        if !self.filter.read().unwrap().accepts(&event) {
+        if !read_or_recover(&self.filter).accepts(&event) {
             return false;
         }
         // The terminal worker also answers requests from the GUI thread.
@@ -50,17 +51,8 @@ impl Host {
                     .shell_handlers
                     .dispatch(&event)
                     .and_then(|action| action.map_or(Ok(()), |action| self.perform(action)));
-                if let Err(error) = result
-                    && self.shell_event_error.is_none()
-                {
-                    let message = format!("Shell event error: {error:#}")
-                        .chars()
-                        .take(320)
-                        .map(|c| if c.is_control() { ' ' } else { c })
-                        .collect::<String>();
-                    eprintln!("laztty: {message}");
-                    self.shell_event_error = Some(message);
-                    self.invalidate();
+                if let Err(error) = result {
+                    self.report_lua_error("Shell event error", error);
                 }
                 if self.exit {
                     return;
@@ -71,5 +63,20 @@ impl Host {
             }
         }
         self.notifications.wake();
+    }
+
+    /// Shows the first Lua error until the configuration reloads.
+    pub(super) fn report_lua_error(&mut self, heading: &str, error: anyhow::Error) {
+        if self.shell_event_error.is_some() {
+            return;
+        }
+        let message = format!("{heading}: {error:#}")
+            .chars()
+            .take(320)
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>();
+        tracing::warn!("{message}");
+        self.shell_event_error = Some(message);
+        self.invalidate();
     }
 }

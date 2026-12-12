@@ -17,7 +17,7 @@ on:
         description: Check to select when suite is quality
         type: choice
         default: all
-        options: [all, mutation, geometry, coverage, host-coverage, dependencies, miri, timings]
+        options: [all, mutation, geometry, coverage, host-coverage, dependencies, shear, miri, actions, timings]
 
 permissions:
   contents: read
@@ -40,6 +40,93 @@ jobs:
     with:
       check: ${{ inputs.quality_check || 'all' }}
 
+  quality-comment:
+    # The only job with write access to the PR. It runs no repository code: it posts the
+    # report that the quality summary job wrote. Fork PRs get a read-only token, so they skip
+    # it and keep the report in the job summary.
+    name: Post the quality summary
+    needs: quality
+    if: |
+      !cancelled() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Download the quality summary
+        id: summary
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: quality-summary
+          path: summary
+      - name: Create or update the PR comment
+        if: steps.summary.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          marker='<!-- laztty-quality-summary -->'
+          body=summary/report.md
+          if [[ "$(head -n 1 "$body")" != "$marker" ]]; then
+            echo "::error::$body does not start with the comment marker."
+            exit 1
+          fi
+          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" |
+            head -n 1)
+          if [[ -n "$id" ]]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$body" --jq .html_url
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" -F "body=@$body" --jq .html_url
+          fi
+
+  pages:
+    name: Publish the guide and quality summary
+    needs: quality
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml
+
+  desktop-plan:
+    # Decides Desktop E2E apart from the quality workflow, so the E2E can start as soon as the
+    # distribution ZIP is ready instead of waiting for every quality job to finish.
+    name: Plan desktop E2E
+    if: |
+      github.event_name == 'pull_request' || github.event_name == 'merge_group' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      desktop-required: ${{ steps.plan.outputs.desktop_required }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: plan
+        shell: bash
+        env:
+          MERGE_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          before=''
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) before=$(git rev-parse --verify "$GITHUB_SHA^1" 2>/dev/null || true) ;;
+            merge_group) before="$MERGE_BASE" ;;
+          esac
+          plan=(python tools/ci_quality_checks.py plan all "$GITHUB_EVENT_NAME")
+          if [[ "$before" =~ ^[a-f0-9]{40}$ ]] &&
+             { git cat-file -e "$before^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$before"; }; then
+            git diff --no-renames --name-only -z "$before" "$GITHUB_SHA" | "${plan[@]}" | grep '^desktop_required=' >> "$GITHUB_OUTPUT"
+          else
+            "${plan[@]}" --all-paths | grep '^desktop_required=' >> "$GITHUB_OUTPUT"
+          fi
+
   runtime:
     if: |
       github.event_name == 'pull_request' || github.event_name == 'merge_group' ||
@@ -56,7 +143,7 @@ jobs:
       abi-required: ${{ steps.ghostty_abi.outputs.changed }}
       abi-result: ${{ steps.abi.outcome }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -101,6 +188,7 @@ jobs:
           }
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
+      - run: cargo +stable test --locked -p laztty-render -p laztty --lib --features laztty-render/gpu-audit --no-run
       - name: Compile the ABI assertions with the linked Ghostty build's C headers
         id: abi
         if: steps.ghostty_abi.outputs.changed == 'true'
@@ -130,8 +218,11 @@ jobs:
             & $probe $mode
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      # A PR's cache is visible only to that PR. dev and main caches come from windows-build-cache.yml and main pushes.
       - uses: ./.github/actions/windows-cargo-build-cache
-        if: steps.build.outputs.build-cache-hit != 'true'
+        if: |
+          steps.build.outputs.build-cache-hit != 'true' &&
+          github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           key: ${{ steps.build.outputs.build-cache-key }}
           save: 'true'
@@ -140,7 +231,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.suite == 'windows'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/windows-build
@@ -155,6 +246,8 @@ jobs:
       - name: Package release and Scoop manifest
         shell: pwsh
         run: |
+          python -m unittest discover -s tools -p test_package_windows.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $version = "0.0.0-ci.$env:GITHUB_RUN_ID"
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             if ($env:GITHUB_REF_NAME -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
@@ -165,7 +258,7 @@ jobs:
           $base = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/v$version"
           python tools/package_windows.py target/distribution target/package --version $version --download-base $base
       - name: Prepare isolated Scoop installation
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ScoopInstaller/Scoop
           ref: e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f
@@ -178,31 +271,34 @@ jobs:
           name: windows-x64
           path: target/package/
           if-no-files-found: error
+      # A PR's cache is visible only to that PR. dev and main caches come from windows-build-cache.yml and main pushes.
       - uses: ./.github/actions/windows-cargo-build-cache
-        if: steps.build.outputs.build-cache-hit != 'true'
+        if: |
+          steps.build.outputs.build-cache-hit != 'true' &&
+          github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           key: ${{ steps.build.outputs.build-cache-key }}
           save: 'true'
 
   desktop:
     name: Desktop E2E
-    needs: [distribution, quality]
-    if: needs.quality.outputs.desktop-required == 'true'
+    needs: [distribution, desktop-plan]
+    if: needs.desktop-plan.outputs.desktop-required == 'true'
     runs-on: windows-latest
     timeout-minutes: 10
     outputs:
       passed: ${{ steps.verify.outputs.passed }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-x64
           path: target/package
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: '3.13'
+          python-version: '3.15'
       - name: Install the Python script runner
         run: python -m pip install uv==0.12.19
       - name: Verify scroll, WebView clicks and pane input using the packaged ZIP
@@ -219,7 +315,7 @@ jobs:
 
   check:
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows') }}
-    needs: [debug, distribution, quality, runtime, desktop]
+    needs: [debug, distribution, quality, runtime, desktop-plan, desktop]
     runs-on: ubuntu-latest
     steps:
       - name: Require Windows tests, distribution, and applicable quality checks
@@ -233,7 +329,7 @@ jobs:
           CORPUS_PASSED: ${{ needs.runtime.outputs.corpus-passed }}
           ABI_REQUIRED: ${{ needs.debug.outputs.abi-required }}
           ABI_RESULT: ${{ needs.debug.outputs.abi-result }}
-          DESKTOP_REQUIRED: ${{ needs.quality.outputs.desktop-required }}
+          DESKTOP_REQUIRED: ${{ needs.desktop-plan.outputs.desktop-required }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}
           DESKTOP_PASSED: ${{ needs.desktop.outputs.passed }}
           REQUIRE_INTEGRATION_CHECKS: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}

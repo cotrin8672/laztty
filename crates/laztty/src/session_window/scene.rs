@@ -144,7 +144,8 @@ impl Scene {
             for index in reused {
                 let prior = &mut previous.panes[index].frame;
                 let frame = &mut panes[index].frame;
-                frame.cells = std::mem::take(&mut prior.cells);
+                frame.cells =
+                    std::mem::replace(&mut prior.cells, laztty_core::Frame::empty_cells());
                 if let Some((row, old_row)) = frame.preceding.as_mut().zip(prior.preceding.as_mut())
                 {
                     row.cells = std::mem::take(&mut old_row.cells);
@@ -240,11 +241,13 @@ impl AttachedWindow {
     pub(super) fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
             self.cancel_wheel();
-            self.chrome.reset();
-            self.blink.stop();
-            self.renderer.reset_cursor_animation();
-            self.split_transition = None;
-            self.presented_split = None;
+            crate::window_state::reset_minimized_motion(
+                &mut self.chrome,
+                &mut self.blink,
+                &mut self.split_transition,
+                &mut self.presented_split,
+                &mut self.renderer,
+            );
             return Ok(());
         }
         self.refresh_title();
@@ -306,7 +309,7 @@ impl AttachedWindow {
             foreground,
             dpi: self.size.2,
             maximized: self.window.is_maximized(),
-            title_bar: !self.window.is_decorated() && self.window.fullscreen().is_none(),
+            title_bar: crate::window_state::title_bar_enabled(&self.window),
             animate: self.animations_enabled,
         };
         self.chrome.paint(

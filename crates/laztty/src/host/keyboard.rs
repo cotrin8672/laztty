@@ -1,141 +1,16 @@
 use super::*;
 use crate::{
-    config::{KeyMap, KeyTableActivation, PrintableShortcut, Shortcut},
+    config::Shortcut,
     keyboard::{
-        KeyPress, KeyboardEvent, NativeInput, append_text, is_window_close_chord, uses_ime_commit,
+        KeyPress, KeyRoute, KeyboardEvent, NativeInput, ShortcutDecision, append_text,
+        finish_shortcut_step, is_window_close_chord, uses_ime_commit,
     },
-    webview::WebView,
 };
 use laztty_core::KeyModifiers;
+use std::time::Instant;
 use winit::event::{Ime, KeyEvent};
 
 mod kitty;
-
-#[derive(Clone, Copy)]
-enum KeyRoute {
-    Forward,
-    Consumed,
-    Interrupt,
-}
-
-pub(crate) struct ShortcutState {
-    keys: KeyMap,
-    pub(crate) leader_deadline: Option<Instant>,
-    pub(crate) key_tables: Vec<KeyTableActivation>,
-}
-
-impl ShortcutState {
-    pub(crate) fn new(keys: KeyMap) -> Self {
-        Self {
-            keys,
-            leader_deadline: None,
-            key_tables: Vec::new(),
-        }
-    }
-
-    pub(super) fn bind_webview(state: &Rc<RefCell<Self>>, view: &WebView) {
-        let keys = state.borrow().printable_shortcuts();
-        view.set_modal_shortcuts(&keys);
-        let state = Rc::clone(state);
-        view.set_shortcuts(Rc::new(move |vk, mods, repeat| {
-            state.borrow_mut().resolve_webview(vk, mods, repeat)
-        }));
-    }
-
-    fn resolve_webview(
-        &mut self,
-        vk: u16,
-        mods: KeyModifiers,
-        repeat: bool,
-    ) -> (Shortcut, Option<Vec<PrintableShortcut>>) {
-        let table_count = self.key_tables.len();
-        let (shortcut, _) = self.resolve(vk, mods, repeat, true, Instant::now());
-        let capture = (self.key_tables.len() != table_count).then(|| self.printable_shortcuts());
-        (shortcut, capture)
-    }
-
-    pub(super) fn printable_shortcuts(&self) -> Vec<PrintableShortcut> {
-        self.keys.printable_shortcuts(&self.key_tables)
-    }
-
-    pub(crate) fn leader_is_active(&self, now: Instant) -> bool {
-        self.leader_deadline.is_some_and(|end| now < end)
-    }
-
-    pub(crate) fn expire_leader(&mut self, now: Instant) -> bool {
-        crate::input_state::take_due(&mut self.leader_deadline, now)
-    }
-
-    pub(crate) fn resolve(
-        &mut self,
-        vk: u16,
-        mods: KeyModifiers,
-        repeat: bool,
-        webview: bool,
-        now: Instant,
-    ) -> (Shortcut, bool) {
-        let before = self.leader_deadline;
-        self.expire_leader(now);
-        let shortcut = self.route(vk, mods, repeat, webview, now);
-        (shortcut, self.leader_deadline != before)
-    }
-
-    fn route(
-        &mut self,
-        vk: u16,
-        mods: KeyModifiers,
-        repeat: bool,
-        webview: bool,
-        now: Instant,
-    ) -> Shortcut {
-        let vk = match vk {
-            VK_LCONTROL | VK_RCONTROL => VK_CONTROL,
-            VK_LSHIFT | VK_RSHIFT => VK_SHIFT,
-            VK_LMENU | VK_RMENU => VK_MENU,
-            vk => vk,
-        };
-        let modifier = matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN);
-        if !self.key_tables.is_empty() && modifier {
-            return Shortcut::Consumed;
-        }
-        for index in (0..self.key_tables.len()).rev() {
-            let table = &self.key_tables[index];
-            let action = self.keys.table_lookup(&table.name, vk, mods).cloned();
-            if table.one_shot {
-                self.key_tables.remove(index);
-            }
-            if let Some(action) = action {
-                return Shortcut::Action(action);
-            }
-        }
-        let prefix = self.keys.leader_timeout(vk, mods);
-        if prefix.is_some() && repeat {
-            return Shortcut::Consumed;
-        }
-        if self.leader_is_active(now) {
-            // A modifier may be pressed between the prefix and the bound key.
-            if modifier {
-                return Shortcut::Consumed;
-            }
-            self.leader_deadline = None;
-            return self
-                .keys
-                .with_leader(vk, mods)
-                .cloned()
-                .map_or(Shortcut::Consumed, Shortcut::Action);
-        }
-        if let Some(timeout) = prefix {
-            self.leader_deadline = Some(now + timeout);
-            return Shortcut::Leader(timeout);
-        }
-        let action = if webview {
-            self.keys.webview_lookup(vk, mods)
-        } else {
-            self.keys.lookup(vk, mods)
-        };
-        action.cloned().map_or(Shortcut::Pass, Shortcut::Action)
-    }
-}
 
 impl Host {
     pub(super) fn native_keyboard(&mut self, id: u32, wp: WPARAM, lp: LPARAM) -> Result<()> {
@@ -150,7 +25,9 @@ impl Host {
 
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
         if !synthetic && !self.webview_focused() {
-            self.keyboard.push_key(event, self.modifiers);
+            let skip_late_text = self.ime_gate.take_skipped();
+            self.keyboard
+                .push_key(event, self.modifiers, skip_late_text);
             self.flush_keyboard(false)?;
         }
         Ok(())
@@ -232,7 +109,7 @@ impl Host {
     }
 
     fn local_keyboard_input(&self) -> bool {
-        self.copy_mode || self.search.is_some() || self.command_palette.is_some()
+        self.overlay.is_active()
     }
 
     pub(super) fn interrupt(&mut self) -> Result<()> {
@@ -257,19 +134,13 @@ impl Host {
         if text.is_empty() {
             return Ok(());
         }
-        if self.copy_mode {
+        if self.overlay.is_copy_mode() {
             for c in text.chars() {
                 self.copy_character(c, repeats);
             }
-        } else if let Some(search) = &mut self.search {
-            let text: String = text
-                .chars()
-                .filter(|c| !c.is_control())
-                .flat_map(|c| std::iter::repeat_n(c, repeats))
-                .collect();
-            crate::search::append(search, &text);
-            self.invalidate();
-        } else if let Some(palette) = &mut self.command_palette {
+        } else if self.search_text(text, repeats) {
+            return Ok(());
+        } else if let Some(palette) = self.overlay.palette_mut() {
             let mut action = None;
             'characters: for c in text.chars().filter(|c| !c.is_control()) {
                 for _ in 0..repeats {
@@ -280,7 +151,7 @@ impl Host {
                 }
             }
             if let Some(action) = action {
-                self.command_palette = None;
+                self.overlay.close_palette();
                 self.perform(action)?;
             }
             self.invalidate();
@@ -295,6 +166,12 @@ impl Host {
 
     pub(super) fn ime(&mut self, event: Ime) -> Result<()> {
         if !self.webview_focused() {
+            if self.shortcuts.borrow().leader_is_active(Instant::now()) {
+                if !matches!(event, Ime::Disabled) {
+                    self.keyboard.cancel_composition(self.hwnd);
+                }
+                return Ok(());
+            }
             let commits = matches!(&event, Ime::Commit(_));
             self.keyboard.push_ime(event, self.hwnd, None);
             if commits {
@@ -314,65 +191,29 @@ impl Host {
             // A native window shortcut also applies over terminal modal UI.
             return self.configured_key(vk, mods, repeat);
         }
-        if !repeat {
-            self.copy_exit_key = None;
-        } else if self.copy_exit_key == Some(vk) {
+        if self.overlay.consume_copy_exit_repeat(vk, repeat) {
             return Ok(KeyRoute::Consumed);
         }
-        if self.copy_mode && !(vk == VK_F4 && mods.alt) {
+        if self.overlay.is_copy_mode() && !(vk == VK_F4 && mods.alt) {
             return Ok(if self.copy_key(vk, key.mods, repeats) {
                 KeyRoute::Consumed
             } else {
                 KeyRoute::Forward
             });
         }
-        if let Some(search) = &mut self.search {
-            if self.keyboard.composing {
-                return Ok(KeyRoute::Forward);
-            }
-            let ctrl = mods.ctrl && !mods.alt && !mods.super_key;
-            match vk {
-                VK_ESCAPE => self.session.end_search(self.search.take().unwrap()),
-                VK_BACK => crate::search::backspace(search, repeats),
-                VK_UP | VK_RETURN => self.session.search_step(search, false, false),
-                VK_DOWN => self.session.search_step(search, true, false),
-                VK_PRIOR | VK_NEXT => self.session.search_step(search, vk == VK_NEXT, true),
-                k if ctrl && (k == u16::from(b'N') || k == u16::from(b'P')) => self
-                    .session
-                    .search_step(search, k == u16::from(b'N'), false),
-                k if ctrl && k == u16::from(b'R') => {
-                    search.set_query(search.query().to_owned(), search.kind().next())
-                }
-                k if ctrl && k == u16::from(b'U') => search.set_query(String::new(), search.kind()),
-                _ if matches!(
-                    self.options.keys.lookup(vk, mods),
-                    Some(Action::CopyTo | Action::CopyOrInterrupt)
-                ) =>
-                {
-                    if let Some(text) = self.session.search_match_text(search) {
-                        set_clipboard(self.notifications.clipboard_hwnd(self.hwnd), &text);
-                    }
-                }
-                _ if matches!(self.options.keys.lookup(vk, mods), Some(Action::PasteFrom)) => {
-                    if let Some(text) = get_clipboard(self.hwnd) {
-                        crate::search::append(search, &text);
-                    }
-                }
-                _ => return Ok(KeyRoute::Forward),
-            }
-            self.invalidate();
-            return Ok(KeyRoute::Consumed);
+        if self.overlay.search().is_some() {
+            return Ok(self.search_key(vk, mods, repeats));
         }
-        if let Some(palette) = &mut self.command_palette {
+        if let Some(palette) = self.overlay.palette_mut() {
             if self.keyboard.composing {
                 return Ok(KeyRoute::Forward);
             }
             let binding = self.options.keys.lookup(vk, mods);
             match vk {
-                VK_ESCAPE => self.command_palette = None,
+                VK_ESCAPE => self.overlay.close_palette(),
                 VK_RETURN => {
                     if let Some(action) = palette.action() {
-                        self.command_palette = None;
+                        self.overlay.close_palette();
                         self.perform(action)?;
                     }
                 }
@@ -408,7 +249,7 @@ impl Host {
                     Some(Action::ActivateCommandPalette | Action::ShowLauncher)
                 ) =>
                 {
-                    self.command_palette = None
+                    self.overlay.close_palette()
                 }
                 _ if matches!(binding, Some(Action::PasteFrom)) => {
                     if let Some(s) = get_clipboard(self.hwnd) {
@@ -425,125 +266,60 @@ impl Host {
 
     fn configured_key(&mut self, vk: u16, mods: KeyModifiers, repeat: bool) -> Result<KeyRoute> {
         let webview = self.webview_focused();
-        let (shortcut, leader_changed) =
+        // Release the RefCell borrow before invoking any Lua key callback.
+        let resolved =
             self.shortcuts
                 .borrow_mut()
-                .resolve(vk, mods, repeat, webview, Instant::now());
-        if leader_changed {
+                .resolve_step(vk, mods, repeat, webview, Instant::now());
+        let mut lua_error = None;
+        let step = finish_shortcut_step(resolved, |index| {
+            let pane = self.session.active_id();
+            let vars = self
+                .session
+                .session(pane)
+                .map(|session| session.user_vars())
+                .unwrap_or_default();
+            match self.options.shell_handlers.key(index, pane, &vars) {
+                Ok(action) => action.map_or(Shortcut::Pass, Shortcut::Action),
+                Err(error) => {
+                    lua_error = Some(error);
+                    Shortcut::Pass
+                }
+            }
+        });
+        if let Some(error) = lua_error {
+            self.report_lua_error("Lua error", error);
+        }
+        if step.leader_changed {
+            if step.cancel_composition {
+                self.keyboard.cancel_composition(self.hwnd);
+            }
             self.invalidate();
         }
-        match shortcut {
-            Shortcut::Action(Action::CopyOrInterrupt) => {
+        match step.decision {
+            ShortcutDecision::CopyOrInterrupt => {
                 return Ok(if self.copy() {
                     KeyRoute::Consumed
                 } else {
                     KeyRoute::Interrupt
                 });
             }
-            Shortcut::Action(action) => {
-                self.perform(action)?;
+            ShortcutDecision::Action { action, from_lua } => {
+                match self.perform(action) {
+                    Err(error) if from_lua => self.report_lua_error("Lua key function", error),
+                    result => result?,
+                }
                 return Ok(KeyRoute::Consumed);
             }
-            Shortcut::Consumed | Shortcut::Leader(_) => return Ok(KeyRoute::Consumed),
-            Shortcut::Pass => (),
+            ShortcutDecision::Route(KeyRoute::Consumed | KeyRoute::Interrupt) => {
+                return Ok(KeyRoute::Consumed);
+            }
+            ShortcutDecision::Route(KeyRoute::Forward) => (),
         }
         if is_window_close_chord(vk, mods) {
             self.exit = true;
             return Ok(KeyRoute::Consumed);
         }
         Ok(KeyRoute::Forward)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn leader_reports_repaint_transitions_and_expires_at_its_deadline() {
-        let config = crate::config::evaluate(
-            std::path::Path::new("leader.lua"),
-            r#"local laztty = require 'laztty'
-            laztty.keymap.set('<leader>x', laztty.action.send_string('used'))
-            return {leader = {key = 'q', mods = 'CTRL', timeout_milliseconds = 1000}}"#,
-        )
-        .unwrap();
-        let keys = KeyMap::new(config.keys, config.leader).unwrap();
-        let mut state = ShortcutState::new(keys);
-        let start = Instant::now();
-        let timeout = Duration::from_millis(1000);
-        let ctrl = KeyModifiers {
-            ctrl: true,
-            ..KeyModifiers::default()
-        };
-        let plain = KeyModifiers::default();
-        let prefix = u16::from(b'Q');
-        let just_before = start + timeout - Duration::from_millis(1);
-        let end = start + timeout;
-
-        let (shortcut, repaint) = state.resolve(prefix, ctrl, false, false, start);
-        assert!(matches!(shortcut, Shortcut::Leader(delay) if delay == timeout));
-        assert!(repaint);
-        assert_eq!(state.leader_deadline, Some(end));
-        assert!(matches!(
-            state.resolve(VK_SHIFT, plain, false, false, just_before),
-            (Shortcut::Consumed, false)
-        ));
-        assert!(matches!(
-            state.resolve(prefix, ctrl, true, false, just_before),
-            (Shortcut::Consumed, false)
-        ));
-        assert!(state.leader_is_active(just_before));
-        assert!(!state.expire_leader(just_before));
-        assert!(state.expire_leader(end));
-        assert!(!state.expire_leader(end));
-        assert_eq!(state.leader_deadline, None);
-
-        for (key, bound) in [(b'X', true), (b'Z', false)] {
-            assert!(matches!(
-                state.resolve(prefix, ctrl, false, false, end),
-                (Shortcut::Leader(_), true)
-            ));
-            let (shortcut, repaint) = state.resolve(u16::from(key), plain, false, false, end);
-            assert!(matches!(
-                (shortcut, bound),
-                (Shortcut::Action(Action::SendString(_)), true) | (Shortcut::Consumed, false)
-            ));
-            assert!(repaint);
-            assert!(!state.leader_is_active(end));
-            assert_eq!(state.leader_deadline, None);
-        }
-    }
-
-    #[test]
-    fn one_shot_webview_capture_expires_without_a_queued_action() {
-        let config = crate::config::evaluate(
-            std::path::Path::new("one-shot.lua"),
-            r#"local laztty = require 'laztty'
-            laztty.keymap.set('z', laztty.action.send_string('z'), { table = 'once' })
-            return {leader = {key = 'F8'}}"#,
-        )
-        .unwrap();
-        let keys = KeyMap::new_with_tables(config.keys, config.leader, config.key_tables).unwrap();
-        let chord = PrintableShortcut {
-            vk: u16::from(b'Z'),
-            shift: false,
-            super_key: false,
-        };
-        for (vk, repeated) in [(VK_F9, false), (VK_F8, true)] {
-            let mut state = ShortcutState::new(keys.clone());
-            state.key_tables.push(KeyTableActivation {
-                name: "once".into(),
-                one_shot: true,
-            });
-            assert!(state.printable_shortcuts().contains(&chord));
-            let (outcome, capture) = state.resolve_webview(vk, KeyModifiers::default(), repeated);
-            assert!(matches!(
-                (outcome, repeated),
-                (Shortcut::Pass, false) | (Shortcut::Consumed, true)
-            ));
-            assert!(!capture.expect("changed capture").contains(&chord));
-            assert!(state.key_tables.is_empty());
-        }
     }
 }

@@ -1,4 +1,9 @@
+use super::super::split_motion::PanePixels;
 use super::*;
+use crate::wheel_curve::{wheel_rows, wheel_ticks};
+use laztty_render::GridPlacement;
+use laztty_session::{PanePlacement, PaneRect};
+use winit::event::MouseScrollDelta;
 
 #[test]
 fn split_source_is_focusable_but_its_pre_reflow_cells_are_not_live_input() {

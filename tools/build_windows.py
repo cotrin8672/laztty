@@ -53,12 +53,50 @@ def install(path, data):
         tmp.unlink(missing_ok=True)
 
 
+def binary_arch(binary):
+    pe_offset, = struct.unpack_from("<I", binary, 0x3c)
+    machine, = struct.unpack_from("<H", binary, pe_offset + 4)
+    return {0x8664: "x64", 0x14c: "x86", 0xaa64: "arm64"}[machine]
+
+
+def stage_conpty(dest, arch):
+    cache = ROOT / "target" / "nuget" / f"{PACKAGE}.{VERSION}.nupkg"
+    package = cache.read_bytes() if cache.is_file() else b""
+    if sha256(package).hexdigest() != DIGEST:
+        with urlopen(URL, timeout=60) as response:
+            package = response.read()
+        if sha256(package).hexdigest() != DIGEST:
+            raise RuntimeError("ConPTY package did not match the pinned SHA-256")
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        install(cache, package)
+    dest.mkdir(parents=True, exist_ok=True)
+    with ZipFile(BytesIO(package)) as archive:
+        install(dest / "conpty.dll", archive.read(f"runtimes/win-{arch}/native/conpty.dll"))
+        install(dest / "OpenConsole.exe", archive.read(f"build/native/runtimes/{arch}/OpenConsole.exe"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, help="build alongside another running copy")
+    parser.add_argument(
+        "--conpty-only",
+        action="store_true",
+        help="stage only the pinned ConPTY runtime alongside --binary in --output-dir",
+    )
+    parser.add_argument("--binary", type=Path, help="existing laztty.exe to pair with --conpty-only")
     args = parser.parse_args()
     if os.name != "nt":
         raise SystemExit("Run on Windows with the Rust MSVC toolchain.")
+    if args.conpty_only:
+        if not args.output_dir or not args.binary:
+            parser.error("--conpty-only requires both --binary and --output-dir")
+        binary = args.binary.read_bytes()
+        arch = binary_arch(binary)
+        dest = args.output_dir.resolve()
+        stage_conpty(dest, arch)
+        install(dest / "laztty.exe", binary)
+        print(dest / "laztty.exe")
+        return
     build_env = os.environ.copy()
     # CI already built and verified the patched prefix. GHOSTTY_SOURCE_DIR
     # would force libghostty-vt-sys to bypass pkg-config and build it again.
@@ -80,24 +118,9 @@ def main():
     if missing:
         raise RuntimeError(f"Cargo build did not produce {missing}")
     binaries = {name: executable_paths[name].read_bytes() for name in EXECUTABLES}
-    binary = binaries["laztty.exe"]
-    pe_offset, = struct.unpack_from("<I", binary, 0x3c)
-    machine, = struct.unpack_from("<H", binary, pe_offset + 4)
-    arch = {0x8664: "x64", 0x14c: "x86", 0xaa64: "arm64"}[machine]
-    cache = ROOT / "target" / "nuget" / f"{PACKAGE}.{VERSION}.nupkg"
-    package = cache.read_bytes() if cache.is_file() else b""
-    if sha256(package).hexdigest() != DIGEST:
-        with urlopen(URL, timeout=60) as response:
-            package = response.read()
-        if sha256(package).hexdigest() != DIGEST:
-            raise RuntimeError("ConPTY package did not match the pinned SHA-256")
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        install(cache, package)
+    arch = binary_arch(binaries["laztty.exe"])
     dest = args.output_dir.resolve() if args.output_dir else ROOT / "target" / f"windows-{arch}" / "daily"
-    dest.mkdir(parents=True, exist_ok=True)
-    with ZipFile(BytesIO(package)) as archive:
-        install(dest / "conpty.dll", archive.read(f"runtimes/win-{arch}/native/conpty.dll"))
-        install(dest / "OpenConsole.exe", archive.read(f"build/native/runtimes/{arch}/OpenConsole.exe"))
+    stage_conpty(dest, arch)
     install(dest / "ConPTY-LICENSE.txt", (ROOT / "tools" / "ConPTY-LICENSE.txt").read_bytes())
     install(dest / "Ghostty-VT-LICENSE.txt", (ROOT / "tools" / "Ghostty-VT-LICENSE.txt").read_bytes())
     install(dest / "Orzma-LICENSE.txt", (ROOT / "tools" / "Orzma-LICENSE.txt").read_bytes())

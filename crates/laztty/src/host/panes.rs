@@ -46,29 +46,18 @@ impl Host {
         self.restore_terminal_focus();
         self.release_app_button();
         self.cancel_pointer();
-        if let Some(search) = self.search.take() {
-            self.session.end_search(search);
-        }
-        if self.copy_mode {
-            self.session.copy_command(laztty_core::CopyCommand::Close);
-        }
+        let displaced = self.overlay.prepare_pane_switch();
+        self.cleanup_displaced_modal(displaced);
         self.session.focus(false)
     }
 
     fn finish_pane_switch(&mut self) -> Result<()> {
-        self.search = None;
-        self.search_deadline = None;
-        self.image_deadline = None;
-        self.copy_mode = false;
-        self.copy_exit_key = None;
+        self.overlay.finish_pane_switch();
+        self.timers.reset_for_pane_switch();
         self.clipboard_reads.cancel();
-        self.keyboard.reset_composition();
-        self.hover_cell = None;
-        self.hover_pane = None;
-        self.pressed_link = None;
-        self.link_cursor = false;
-        self.wheel_remainder = 0.;
-        self.blink.stop();
+        self.keyboard.cancel_composition(self.hwnd);
+        self.pointer.reset_for_pane_switch();
+        self.wheel.reset_remainder();
         self.shortcuts.borrow_mut().leader_deadline = None;
         let rect = self.session.active_rect();
         self.cells = (rect.w.max(2), rect.h.max(1));
@@ -106,9 +95,8 @@ impl Host {
     pub(super) fn open_session(
         &mut self,
         entry: Option<LaunchTarget<'_>>,
-        direction: Option<crate::config::Direction>,
+        direction: Option<laztty_session::Direction>,
     ) -> Result<()> {
-        let direction = direction.map(laztty_session::Direction::from);
         let cells = if let Some(direction) = direction {
             let Some(size) = self.session.split_size(direction) else {
                 return Ok(());

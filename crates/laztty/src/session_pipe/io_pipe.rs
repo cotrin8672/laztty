@@ -79,7 +79,7 @@ impl Pipe {
         runtime: &'static Runtime,
         handle: RawHandle,
     ) -> io::Result<Self> {
-        // The caller transfers an owned overlapped handle inside the runtime.
+        // SAFETY: Caller transfers an owned overlapped named-pipe handle while inside the Tokio runtime.
         let pipe = unsafe { NamedPipeClient::from_raw_handle(handle)? };
         Ok(Self::new(runtime, End::Client(pipe)))
     }
@@ -100,7 +100,7 @@ impl Pipe {
     pub(crate) fn cancel(&self) {
         self.0.canceled.send_replace(true);
         // Mio normally lets a submitted write drain after its pipe is dropped.
-        // Cancel that kernel operation when the peer has stopped reading.
+        // SAFETY: `self` holds a live pipe handle; passing null cancels all pending I/O on it.
         unsafe { CancelIoEx(self.as_raw_handle(), ptr::null()) };
     }
 

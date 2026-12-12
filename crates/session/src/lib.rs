@@ -5,9 +5,9 @@ mod ssh;
 
 pub use mux::{
     Direction, EndOutcome, EndReason, FIRST_PANE_ID, Multiplexer, PaneId, PanePlacement,
-    PaneProgram, PaneRect, PaneReservation, TabId, TabInfo,
+    PaneProgram, PaneRect, PaneReservation, TabId, TabInfo, TabSummary,
 };
-pub use ssh::SshHost;
+pub use ssh::{InvalidSshDestination, InvalidSshHost, SSH_EXECUTABLE, SshDestination, SshHost};
 
 /// Negative indices count from the end, saturating at the first tab.
 pub fn resolve_tab_index(index: isize, tab_count: usize) -> Option<usize> {

@@ -21,6 +21,20 @@ fn hmac_preserves_kitty_dnd_machine_identifier_digests() {
 }
 
 #[test]
+fn registered_formats_keep_stable_nonzero_ids() {
+    for name in [
+        "FileGroupDescriptorW",
+        "FileContents",
+        "PNG",
+        "UniformResourceLocatorW",
+    ] {
+        let id = registered_format(name);
+        assert_ne!(id, 0, "{name}");
+        assert_eq!(registered_format(name), id, "{name}");
+    }
+}
+
+#[test]
 fn replaced_drop_never_reads_the_new_native_payload_for_an_old_generation() {
     let hub = DndHub::new(|| {});
     let (jobs, original) = mpsc::channel();
@@ -155,4 +169,30 @@ fn yazi_and_standard_windows_file_uris_use_the_same_native_path() {
         Some(path)
     );
     assert_eq!(windows_file_path("file://%5C%5C.%5CCON"), None);
+}
+
+#[test]
+fn uri_name_parses_standard_and_yazi_file_uris() {
+    use super::outgoing::uri_name;
+    assert_eq!(
+        uri_name("file://remote/home/user/drag%20me.txt").as_deref(),
+        Some("drag me.txt")
+    );
+    assert_eq!(
+        uri_name("file://remote/home/user/dir/?ignored=1").as_deref(),
+        Some("dir")
+    );
+    assert_eq!(uri_name("file://remote/"), None);
+    assert_eq!(
+        uri_name("file://C%3A%5CUsers%5CTest%5Cdrag%20me.txt").as_deref(),
+        Some("drag me.txt")
+    );
+}
+
+#[test]
+fn machine_id_reads_windows_machine_guid() {
+    let id = machine_id();
+    let digest = id.strip_prefix("1:").expect("machine id prefix");
+    assert_eq!(digest.len(), 64);
+    assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
 }

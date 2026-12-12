@@ -1,15 +1,11 @@
-use crate::windows_security::{
-    SecurityDescriptor, SidString, TokenInformationError, checked, process_token, token_information,
-};
 use anyhow::{Context, Result};
 use data_encoding::HEXLOWER;
-use std::{os::windows::ffi::OsStrExt, path::Path};
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-use windows_sys::Win32::{
-    Security::{SECURITY_ATTRIBUTES, TOKEN_USER, TokenUser},
-    Storage::FileSystem::CreateDirectoryW,
-    System::Threading::GetCurrentProcess,
+use laztty_win_ipc::{
+    pipe::create_server,
+    security::{SecurityDescriptor, create_private_directory},
 };
+use std::path::Path;
+use tokio::net::windows::named_pipe::NamedPipeServer;
 
 pub(super) fn credentials() -> Result<(String, String)> {
     let random = random_bytes::<48>()?;
@@ -30,71 +26,36 @@ pub(super) fn random_bytes<const N: usize>() -> Result<[u8; N]> {
 }
 
 pub(super) struct UserOnly(SecurityDescriptor);
+
 impl UserOnly {
     pub fn new() -> Result<Self> {
-        Self::with_access("", "GA")
-    }
-
-    fn with_access(flags: &str, access: &str) -> Result<Self> {
-        // A protected DACL granting access to the actual token user works for
-        // elevated terminals too, where the default object owner may be a group.
-        unsafe {
-            let token = process_token(GetCurrentProcess())?;
-            let user = match token_information(&token, TokenUser) {
-                Ok(user) => user,
-                Err(TokenInformationError::Size(_)) => {
-                    anyhow::bail!("cannot get token user length")
-                }
-                Err(TokenInformationError::Read(error)) => return Err(error.into()),
-            };
-            let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
-            let sid_text = SidString::new(sid)?;
-            let sid = sid_text.to_utf8()?;
-            let sddl = format!("D:P(A;{flags};{access};;;{sid})");
-            Ok(Self(SecurityDescriptor::from_sddl(&sddl)?))
-        }
+        Ok(Self(SecurityDescriptor::for_current_user("", "GA")?))
     }
 
     pub fn create_socket_directory(path: &Path) -> Result<()> {
-        // The socket file inherits the user-only ACE when Winsock binds it.
-        let acl = Self::with_access("OICI", "FA")?;
-        let path: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        // The path and descriptor remain alive through CreateDirectoryW.
-        checked(unsafe { CreateDirectoryW(path.as_ptr(), &acl.0.attributes()) })?;
+        create_private_directory(path)?;
         Ok(())
     }
 
     pub fn listen(&self, path: &str, first: bool) -> Result<NamedPipeServer> {
-        let mut security = self.0.attributes();
-        // Both structures remain alive through CreateNamedPipeW.
-        unsafe {
-            ServerOptions::new()
-                .first_pipe_instance(first)
-                .reject_remote_clients(true)
-                .max_instances(super::server::MAX_CLIENTS + 1)
-                .create_with_security_attributes_raw(
-                    path,
-                    (&mut security as *mut SECURITY_ATTRIBUTES).cast(),
-                )
-        }
-        .context("create local surface pipe")
+        create_server(path, &self.0, first, Some(super::server::MAX_CLIENTS + 1))
+            .context("create local surface pipe")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::windows_security::LocalAllocation;
-    use std::{ffi::c_void, mem, os::windows::io::AsRawHandle, ptr};
+    use laztty_win_ipc::security::checked;
+    use std::{ffi::c_void, mem, os::windows::ffi::OsStrExt, ptr};
     use windows_sys::Win32::Security::{
-        ACCESS_ALLOWED_ACE, ACL,
-        Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT},
-        DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetFileSecurityW,
-        GetSecurityDescriptorControl, GetSecurityDescriptorDacl, SE_DACL_PROTECTED,
+        ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetFileSecurityW,
+        GetSecurityDescriptorDacl,
     };
 
     unsafe fn descriptor_dacl(descriptor: *mut c_void) -> *mut ACL {
         let (mut present, mut defaulted, mut dacl) = (0, 0, ptr::null_mut());
+        // SAFETY: Caller guarantees `descriptor` is a valid security descriptor pointer.
         checked(unsafe {
             GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted)
         })
@@ -105,6 +66,7 @@ mod tests {
     }
 
     unsafe fn assert_single_user_ace(actual: *mut ACL, intended: *mut ACL) {
+        // SAFETY: Caller guarantees `actual` and `intended` are valid DACL pointers.
         unsafe {
             assert!(!actual.is_null());
             assert_eq!((*actual).AceCount, 1);
@@ -120,46 +82,6 @@ mod tests {
     }
 
     #[test]
-    fn kernel_pipe_has_the_protected_single_user_dacl() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _entered = runtime.enter();
-        let acl = UserOnly::new().unwrap();
-        let pipe = acl.listen(&credentials().unwrap().0, true).unwrap();
-        unsafe {
-            let (mut actual, mut descriptor) = (ptr::null_mut(), ptr::null_mut());
-            assert_eq!(
-                GetSecurityInfo(
-                    pipe.as_raw_handle(),
-                    SE_KERNEL_OBJECT,
-                    DACL_SECURITY_INFORMATION,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    &mut actual,
-                    ptr::null_mut(),
-                    &mut descriptor
-                ),
-                0
-            );
-            let _descriptor = LocalAllocation::from_raw(descriptor);
-            let (mut control, mut revision) = (0, 0);
-            checked(GetSecurityDescriptorControl(
-                descriptor,
-                &mut control,
-                &mut revision,
-            ))
-            .unwrap();
-            assert_ne!(control & SE_DACL_PROTECTED, 0);
-            assert_single_user_ace(
-                actual,
-                descriptor_dacl(acl.0.attributes().lpSecurityDescriptor),
-            );
-        }
-    }
-
-    #[test]
     fn kernel_socket_file_and_directory_have_a_single_user_ace() {
         let socket = super::super::socket::Endpoint::bind(std::sync::Arc::new(|_| {})).unwrap();
         let env = socket.child_env();
@@ -169,6 +91,7 @@ mod tests {
         for path in [path, path.parent().unwrap()] {
             let path: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
             let mut size = 0;
+            // SAFETY: `path` is null-terminated UTF-16; first call queries required buffer size.
             unsafe {
                 GetFileSecurityW(
                     path.as_ptr(),

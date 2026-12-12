@@ -16,7 +16,7 @@ def line_counts(report, scope):
     entries = report["data"]
     if len(entries) != 1:
         raise ValueError("expected one merged llvm-cov report")
-    packages = {"core": {"ghostty", "session", "terminal-core"}, "host": {"laztty"}}
+    packages = {"core": {"ghostty", "session", "terminal-core", "window-geometry"}, "host": {"laztty"}}
     covered = total = 0
     for entry in entries[0]["files"]:
         source = re.search(r"(?:^|/)crates/([^/]+)/src/", entry["filename"].replace("\\", "/"))

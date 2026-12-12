@@ -1,3 +1,4 @@
+use laztty_core::lock_or_recover;
 mod clipboard;
 mod dnd;
 mod input;
@@ -99,17 +100,21 @@ impl Server {
     }
 
     fn serve(&self, pipe: &mut Pipe, scope: Scope, access: Access, peer_pid: u32) -> Result<()> {
-        let (version, build, access, large_views) = match wire::read(pipe)? {
+        let (version, build, access, large_views, binary_wire) = match wire::read(pipe)? {
             Request::Hello {
                 version,
                 build,
                 large_views,
-            } => (version, build, access, large_views),
+                binary_wire,
+            } => (version, build, access, large_views, binary_wire),
             Request::BridgeHello {
                 version,
                 build,
                 large_views,
-            } if scope == Scope::SshShare => (version, build, Access::Guest, large_views),
+                binary_wire,
+            } if scope == Scope::SshShare => {
+                (version, build, Access::Guest, large_views, binary_wire)
+            }
             _ => {
                 wire::write(pipe, &Reply::Error("session handshake required".into()))?;
                 return Ok(());
@@ -119,6 +124,18 @@ impl Server {
             wire::write(pipe, &Reply::Error("incompatible session server".into()))?;
             return Ok(());
         }
+        let binary_wire = binary_wire && large_views;
+        let mut features = if access == Access::Guest {
+            Vec::new()
+        } else {
+            vec![
+                wire::FEATURE_KITTY_DND.into(),
+                wire::FEATURE_ADJUST_PANE.into(),
+            ]
+        };
+        if binary_wire {
+            features.push(wire::FEATURE_BINARY_WIRE.into());
+        }
         wire::write(
             pipe,
             &Reply::Hello {
@@ -127,21 +144,22 @@ impl Server {
                 instance: self.instance.clone(),
                 server_pid: std::process::id(),
                 // Guests cannot exchange files with the owner's desktop.
-                features: if access == Access::Guest {
-                    Vec::new()
-                } else {
-                    vec![wire::FEATURE_KITTY_DND.into()]
-                },
+                features,
             },
         )?;
+        let codec = if binary_wire {
+            wire::WireCodec::Binary
+        } else {
+            wire::WireCodec::Json
+        };
         let mut attachment = None;
         loop {
-            let request = wire::read(pipe)?;
+            let request = wire::read_with(pipe, codec)?;
             if matches!(request, Request::StartWindow)
                 && let Some(attachment) = &attachment
             {
-                wire::write(pipe, &Reply::Ok)?;
-                return self.serve_window(pipe, attachment, access, large_views);
+                wire::write_with(pipe, &Reply::Ok, codec)?;
+                return self.serve_window(pipe, attachment, access, large_views, codec);
             }
             let reply = if access == Access::Guest && !guest_can_request(&request) {
                 Reply::Error(GUEST_REQUEST_DENIED.into())
@@ -151,12 +169,12 @@ impl Server {
             };
             if matches!(reply, Reply::Snapshot(_)) {
                 if large_views {
-                    wire::write_view(pipe, &reply)?;
+                    wire::write_view_with(pipe, &reply, codec)?;
                 } else {
                     wire::write_legacy_view(pipe, reply, |reply| reply)?;
                 }
             } else {
-                wire::write(pipe, &reply)?;
+                wire::write_with(pipe, &reply, codec)?;
             }
         }
     }
@@ -176,10 +194,7 @@ impl Server {
                 bail!("start a session window before sending focus or clipboard replies")
             }
             Request::List => {
-                let names = self
-                    .sessions
-                    .lock()
-                    .unwrap()
+                let names = lock_or_recover(&self.sessions)
                     .iter()
                     .filter(|(_, slot)| matches!(slot, Slot::Running(_)))
                     .map(|(name, _)| name.to_string())
@@ -278,7 +293,7 @@ impl Server {
     }
 
     fn get(&self, name: &str) -> Result<Arc<Session>> {
-        match self.sessions.lock().unwrap().get(name) {
+        match lock_or_recover(&self.sessions).get(name) {
             Some(Slot::Running(session)) => Ok(session.clone()),
             Some(Slot::Starting(_)) => bail!("session {name:?} is still starting"),
             None => bail!("session {name:?} is unavailable"),
@@ -291,7 +306,7 @@ impl Server {
             "invalid session name"
         );
         let name: Arc<str> = name.into();
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = lock_or_recover(&self.sessions);
         match sessions.entry(name.clone()) {
             Entry::Vacant(entry) => {
                 let id = next_id(&self.next_session)?;
@@ -309,10 +324,7 @@ impl Server {
             let id = format!("{}-{}", self.instance, key.id);
             let session = Arc::new(Session::open(wake.clone(), id, launch)?);
             let attachment = self.attach(session.clone())?;
-            self.sessions
-                .lock()
-                .unwrap()
-                .insert(key.name.clone(), Slot::Running(session));
+            lock_or_recover(&self.sessions).insert(key.name.clone(), Slot::Running(session));
             // A fast child can notify before its mux has been registered.
             wake.ready();
             Ok(attachment)
@@ -330,7 +342,7 @@ impl Server {
     }
 
     fn remove(&self, key: &SessionKey) {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = lock_or_recover(&self.sessions);
         if sessions
             .get(&key.name)
             .is_some_and(|slot| slot.id() == key.id)
@@ -370,6 +382,7 @@ fn guest_can_request(request: &Request) -> bool {
                 | Command::NewTab
                 | Command::Split(_)
                 | Command::Adjust { .. }
+                | Command::AdjustPane { .. }
                 | Command::ClosePane(_)
                 | Command::CloseTab { .. }
                 | Command::TakeSize

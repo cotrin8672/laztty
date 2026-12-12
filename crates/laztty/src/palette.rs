@@ -1,6 +1,7 @@
 use crate::cell_row::{blank, write_text};
-use crate::config::{Action, Direction, KeyMap, LaunchCommand};
+use crate::config::{Action, KeyMap, LaunchCommand};
 use laztty_core::{Cell, Cursor, CursorShape, Frame, Rgb};
+use laztty_session::Direction;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -11,8 +12,8 @@ const COMMANDS: &[(&str, Action)] = &[
     ("Previous tab", Action::ActivateTabRelative(-1)),
     ("Split pane left", Action::SplitPane(Direction::Left)),
     ("Split pane right", Action::SplitPane(Direction::Right)),
-    ("Split pane up", Action::SplitPane(Direction::Up)),
-    ("Split pane down", Action::SplitPane(Direction::Down)),
+    ("Split pane up", Action::SplitPane(Direction::Above)),
+    ("Split pane down", Action::SplitPane(Direction::Below)),
     (
         "Activate pane left",
         Action::ActivatePaneDirection(Direction::Left),
@@ -23,11 +24,11 @@ const COMMANDS: &[(&str, Action)] = &[
     ),
     (
         "Activate pane up",
-        Action::ActivatePaneDirection(Direction::Up),
+        Action::ActivatePaneDirection(Direction::Above),
     ),
     (
         "Activate pane down",
-        Action::ActivatePaneDirection(Direction::Down),
+        Action::ActivatePaneDirection(Direction::Below),
     ),
     ("Copy selection to clipboard", Action::CopyTo),
     ("Paste from clipboard", Action::PasteFrom),
@@ -281,8 +282,9 @@ impl CommandPalette {
         }
         let prompt = format!("{prefix}{suffix}");
         let blank = blank(light, dark, launcher);
+        let cells = frame.cells_mut();
         if launcher {
-            frame.cells.fill(blank.clone());
+            cells.fill(blank.clone());
         }
         for line in 0..=height {
             let index = first + line.saturating_sub(1);
@@ -293,11 +295,11 @@ impl CommandPalette {
                 (light, dark)
             };
             let start = (top + line) * cols + left;
-            if left > 0 && frame.cells[start].wide_spacer {
-                frame.cells[start - 1].text.clear();
-                frame.cells[start - 1].wide = false;
+            if left > 0 && cells[start].wide_spacer {
+                cells[start - 1].text.clear();
+                cells[start - 1].wide = false;
             }
-            let cells = &mut frame.cells[start..start + width];
+            let cells = &mut cells[start..start + width];
             if !launcher {
                 cells.fill(Cell {
                     fg,

@@ -14,11 +14,22 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-from bench_windows import ROOT, activate, capture, find_window, wait_until, nushell_executable, wezterm_start
-from check_config_windows import close
-from check_daily_windows import chord
-from check_ime import imm, physical_key, user
-from check_windows import wait_file
+from win32_harness import (
+    ROOT,
+    activate,
+    capture,
+    chord,
+    close,
+    find_window,
+    imm,
+    nushell_executable,
+    physical_key,
+    type_keys as harness_type_keys,
+    user,
+    wait_file,
+    wait_until,
+    wezterm_start,
+)
 
 
 def select_marker_word(hwnd, color):
@@ -133,13 +144,7 @@ def check(host, binary, directory, out):
         wait_file(directory / "ready", "ok")
 
         def type_keys(line):
-            for c in line:
-                vk = ctypes.windll.user32.VkKeyScanW(ord(c))
-                assert vk >= 0
-                mods = [
-                    k for flag, k in [(1, 0x10), (2, 0x11), (4, 0x12)] if vk >> 8 & flag
-                ]
-                chord(hwnd, *mods, vk & 255, settle=0.02)
+            harness_type_keys(hwnd, line, settle=0.02)
 
         type_keys("source proof.nu")
         select_marker_word(hwnd, colors[-1])

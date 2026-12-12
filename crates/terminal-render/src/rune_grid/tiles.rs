@@ -9,12 +9,38 @@ use rune::{
     text::{GlyphEffect, GlyphQuad, RichLayoutOptions, TextSystem, outline::Emit},
 };
 
+use std::{
+    cell::RefCell,
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+};
+
+#[cfg(test)]
+thread_local! {
+    static TILE_CACHE_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_tile_cache_hits_for_test() -> usize {
+    TILE_CACHE_HITS.with(|hits| hits.replace(0))
+}
+
 pub(super) struct Tile {
     pub(super) col: u16,
     pub(super) columns: u16,
     pub(super) text: String,
     pub(super) fit: CellFit,
     pub(super) color: Color,
+}
+
+pub(super) struct DrawnTiles {
+    emit_key: u64,
+    cell: (u32, u32),
+    pitch: f32,
+    active_key: u64,
+    row_y: f32,
+    instances: Vec<Instance>,
+    pages: Vec<(u16, u32)>,
 }
 
 pub(super) fn append(
@@ -28,78 +54,263 @@ pub(super) fn append(
     let (cw, ch) = (scene.cell.0 as f32, scene.cell.1 as f32);
     let pitch = scene.row_pitch() as f32;
     runtime.text.set_emit(Emit::Atlas);
+    runtime.text.set_glyph_effect(None);
+    runtime.text.set_glide([0.; 2]);
+    runtime.text.set_glyph_inks(Color::TRANSPARENT, &[]);
     for (row, (narrow, pinned)) in scene.narrow.iter().zip(&scene.pinned).enumerate() {
-        for tile in narrow.tiles.iter().chain(&pinned.tiles) {
-            let x = f32::from(tile.col) * cw;
-            let y = row as f32 * pitch;
-            let clip = [x, y, x + f32::from(tile.columns) * cw, y + ch];
-            let [dx, dy] = tile.fit.offset;
-            let origin = [x + dx, y + dy];
-            let active = rows::active(
-                cursors,
-                tile.col,
-                row as u16,
-                row * usize::from(scene.cols) + usize::from(tile.col),
-            );
+        for (tiles, drawn) in [
+            (&narrow.tiles, &narrow.drawn),
+            (&pinned.tiles, &pinned.drawn),
+        ] {
+            if !tiles.is_empty() {
+                emit_row_tiles(
+                    output,
+                    scene,
+                    runtime,
+                    quads,
+                    cursors,
+                    tint,
+                    (cw, ch),
+                    pitch,
+                    row,
+                    tiles,
+                    drawn,
+                );
+            }
+        }
+    }
+}
 
-            let layout = runtime.text.layout_rich_with(
-                &tile.text,
-                &[],
-                tile.fit.style,
-                1.,
-                None,
-                RichLayoutOptions::default().byte_order(true),
-            );
-            runtime.text.set_glyph_inks(tile.color, &[]);
-            let original = tile.color.premul_srgb(1.);
-            let fill = if active {
-                original
-            } else {
-                tint.dim_fill(original)
+/// Returns the exact vertical shift `dy = new_y - old_y` when shifting cached instances matches
+/// fresh emission bit-for-bit (integer shift, matching subpixel phase, no zero-crossing or round drift).
+fn drawn_dy(tiles: &[Tile], old_y: f32, new_y: f32) -> Option<f32> {
+    if new_y.to_bits() == old_y.to_bits() {
+        return Some(0.);
+    }
+    let dy = new_y - old_y;
+    if !dy.is_finite()
+        || dy == 0.
+        || dy != dy.trunc()
+        || old_y + dy != new_y
+        || (old_y * 256.).fract() != 0.
+        || (new_y * 256.).fract() != 0.
+    {
+        return None;
+    }
+    for tile in tiles {
+        let off = tile.fit.offset[1];
+        let old_at = old_y + off;
+        let new_at = new_y + off;
+        if old_at + dy != new_at
+            || old_at.is_sign_negative() != new_at.is_sign_negative()
+            || (new_at - new_at.floor()).to_bits() != (old_at - old_at.floor()).to_bits()
+        {
+            return None;
+        }
+        if let CellRaster::FittedOutline { impression, .. } = tile.fit.raster {
+            let shift_round_matches = |offset_y: f32| {
+                let old_at = old_y + offset_y;
+                let new_at = new_y + offset_y;
+                let old_rounded = old_at.round();
+                let new_rounded = new_at.round();
+                old_rounded + dy == new_rounded
+                    && (new_at - new_rounded).to_bits() == (old_at - old_rounded).to_bits()
             };
-            let (scale, impression) = match tile.fit.raster {
-                CellRaster::Glyph { .. } => (None, None),
-                CellRaster::FittedOutline { scale, impression } => (Some(scale), impression),
-            };
-            let emit = |text: &mut TextSystem, at: [f32; 2], quads: &mut Vec<GlyphQuad>| {
-                quads.clear();
-                if let Some(scale) = scale {
-                    let rounded = at.map(f32::round);
-                    text.set_glide([at[0] - rounded[0], at[1] - rounded[1]]);
-                    text.glyphs_for_layout_scaled(&layout, rounded, scale, false, quads);
-                    text.set_glide([0.; 2]);
-                } else {
-                    text.glyphs_for_layout(&layout, 1., at, false, quads);
-                }
-            };
-            if let CellRaster::Glyph { stroke } = tile.fit.raster
-                && stroke > 0.
+            if !shift_round_matches(off) {
+                return None;
+            }
+            if let Some([_, imp_dy]) = impression
+                && !shift_round_matches(off + imp_dy)
             {
-                runtime
-                    .text
-                    .set_glyph_effect(Some(GlyphEffect::Stroke { width_px: stroke }));
-                emit(&mut runtime.text, origin, quads);
-                output.extend(
-                    quads
-                        .iter()
-                        .filter(|q| q.color == 0)
-                        .map(|q| mask(q, clip, fill)),
-                );
-                runtime.text.set_glyph_effect(None);
+                return None;
             }
+        }
+    }
+    Some(dy)
+}
 
-            emit(&mut runtime.text, origin, quads);
-            append_quads(output, runtime, quads, clip, fill, active, tint);
-            if let Some([dx, dy]) = impression {
-                let fill = fill.map(|channel| channel * 0.94);
-                emit(&mut runtime.text, [origin[0] + dx, origin[1] + dy], quads);
-                output.extend(
-                    quads
-                        .iter()
-                        .filter(|q| q.color == 0)
-                        .map(|q| mask(q, clip, fill)),
-                );
+#[allow(clippy::too_many_arguments)]
+fn emit_row_tiles(
+    output: &mut Vec<Instance>,
+    scene: &Scene,
+    runtime: &mut Runtime<Scene>,
+    quads: &mut Vec<GlyphQuad>,
+    cursors: GridCursors<'_>,
+    tint: &mut PaneTint,
+    (cw, ch): (f32, f32),
+    pitch: f32,
+    row: usize,
+    tiles: &[Tile],
+    drawn: &RefCell<Option<DrawnTiles>>,
+) {
+    let row_y = row as f32 * pitch;
+    // Query inside the loop so any atlas allocation/eviction by earlier rows in this frame is observed.
+    let emit_key = runtime.text.emit_key();
+    let mut hasher = DefaultHasher::new();
+    cursors.pane.is_some().hash(&mut hasher);
+    tiles.len().hash(&mut hasher);
+    for tile in tiles {
+        rows::active(
+            cursors,
+            tile.col,
+            row as u16,
+            row * usize::from(scene.cols) + usize::from(tile.col),
+        )
+        .hash(&mut hasher);
+    }
+    let active_key = hasher.finish();
+    let borrowed = drawn.borrow();
+    if let Some(cached) = borrowed.as_ref().filter(|cached| {
+        cached.emit_key == emit_key
+            && cached.cell == scene.cell
+            && cached.pitch == pitch
+            && cached.active_key == active_key
+    }) && let Some(dy) = drawn_dy(tiles, cached.row_y, row_y)
+    {
+        #[cfg(test)]
+        TILE_CACHE_HITS.with(|hits| hits.set(hits.get().saturating_add(1)));
+        for &(page, texels) in &cached.pages {
+            runtime.text.touch_quad(page, texels);
+        }
+        if dy == 0. {
+            output.extend_from_slice(&cached.instances);
+        } else {
+            output.extend(cached.instances.iter().map(|item| {
+                let mut shifted = *item;
+                shifted.rect[1] += dy;
+                shifted.clip[1] += dy;
+                shifted.clip[3] += dy;
+                shifted
+            }));
+        }
+        return;
+    }
+    drop(borrowed);
+
+    let start = output.len();
+    let mut pages = Some(Vec::new());
+    for tile in tiles {
+        let x = f32::from(tile.col) * cw;
+        let y = row_y;
+        let clip = [x, y, x + f32::from(tile.columns) * cw, y + ch];
+        let [dx, dy] = tile.fit.offset;
+        let origin = [x + dx, y + dy];
+        let active = rows::active(
+            cursors,
+            tile.col,
+            row as u16,
+            row * usize::from(scene.cols) + usize::from(tile.col),
+        );
+
+        let layout = runtime.text.layout_rich_with(
+            &tile.text,
+            &[],
+            tile.fit.style,
+            1.,
+            None,
+            RichLayoutOptions::default().byte_order(true),
+        );
+        runtime.text.set_glyph_inks(tile.color, &[]);
+        let original = tile.color.premul_srgb(1.);
+        let fill = if active {
+            original
+        } else {
+            tint.dim_fill(original)
+        };
+        let (scale, impression) = match tile.fit.raster {
+            CellRaster::Glyph { .. } => (None, None),
+            CellRaster::FittedOutline { scale, impression } => (Some(scale), impression),
+        };
+        let emit = |text: &mut TextSystem, at: [f32; 2], quads: &mut Vec<GlyphQuad>| {
+            quads.clear();
+            if let Some(scale) = scale {
+                let rounded = at.map(f32::round);
+                text.set_glide([at[0] - rounded[0], at[1] - rounded[1]]);
+                text.glyphs_for_layout_scaled(&layout, rounded, scale, false, quads);
+                text.set_glide([0.; 2]);
+            } else {
+                text.glyphs_for_layout(&layout, 1., at, false, quads);
             }
+        };
+        if let CellRaster::Glyph { stroke } = tile.fit.raster
+            && stroke > 0.
+        {
+            runtime
+                .text
+                .set_glyph_effect(Some(GlyphEffect::Stroke { width_px: stroke }));
+            emit(&mut runtime.text, origin, quads);
+            append_masks(output, quads, clip, fill, &mut pages);
+            runtime.text.set_glyph_effect(None);
+        }
+
+        emit(&mut runtime.text, origin, quads);
+        append_quads_cached(output, runtime, quads, clip, fill, active, tint, &mut pages);
+        if let Some([dx, dy]) = impression {
+            let fill = fill.map(|channel| channel * 0.94);
+            emit(&mut runtime.text, [origin[0] + dx, origin[1] + dy], quads);
+            append_masks(output, quads, clip, fill, &mut pages);
+        }
+    }
+    if let Some(pages) = pages {
+        *drawn.borrow_mut() = Some(DrawnTiles {
+            emit_key: runtime.text.emit_key(),
+            cell: scene.cell,
+            pitch,
+            active_key,
+            row_y,
+            instances: output[start..].to_vec(),
+            pages,
+        });
+    }
+}
+
+fn record_mask_page(q: &GlyphQuad, pages: &mut Option<Vec<(u16, u32)>>) {
+    if q.outline.is_some() {
+        *pages = None;
+        return;
+    }
+    if let Some(pages) = pages.as_mut() {
+        let page = q.atlas_page() as u16;
+        let texels = (q.rect[2] * if q.lcd { 3.0 } else { 1.0 } * q.rect[3]) as u32;
+        if let Some(entry) = pages.iter_mut().find(|entry| entry.0 == page) {
+            entry.1 += texels;
+        } else {
+            pages.push((page, texels));
+        }
+    }
+}
+
+fn append_masks(
+    output: &mut Vec<Instance>,
+    quads: &[GlyphQuad],
+    clip: [f32; 4],
+    fill: [f32; 4],
+    pages: &mut Option<Vec<(u16, u32)>>,
+) {
+    for q in quads.iter().filter(|q| q.color == 0) {
+        record_mask_page(q, pages);
+        output.push(mask(q, clip, fill));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_quads_cached(
+    output: &mut Vec<Instance>,
+    runtime: &mut Runtime<Scene>,
+    quads: &[GlyphQuad],
+    clip: [f32; 4],
+    fill: [f32; 4],
+    active: bool,
+    tint: &mut PaneTint,
+    pages: &mut Option<Vec<(u16, u32)>>,
+) {
+    for q in quads {
+        if q.color == 0 {
+            record_mask_page(q, pages);
+            output.push(mask(q, clip, fill));
+        } else {
+            *pages = None;
+            push_color_glyph(output, runtime, q, clip, fill, active, tint);
         }
     }
 }
@@ -225,30 +436,44 @@ fn append_quads(
     for q in quads.iter() {
         if q.color == 0 {
             output.push(mask(q, clip, fill));
-        } else if let Some(source) = runtime.text.color_glyph_opt(q.color).cloned() {
-            let source = if active {
-                source
-            } else {
-                tint.dim_image(&source).cloned().unwrap_or(source)
-            };
-            if let Some(placed) = runtime.images.place(&source, [q.rect[2], q.rect[3]]) {
-                // Rune's image instance flags encode premultiplication and Display P3.
-                let flags = u8::from(placed.premultiplied)
-                    | (u8::from(placed.gamut == ColorGamut::DisplayP3) << 3);
-                output.push(Instance {
-                    rect: q.rect,
-                    clip,
-                    fill: [0., 0., 0., fill[3]],
-                    params: [
-                        placed.page as f32,
-                        Kind::Image.as_f32(),
-                        f32::from(flags),
-                        1.,
-                    ],
-                    uv: placed.rect.map(|v| v as f32),
-                    ..Instance::zeroed()
-                });
-            }
+        } else {
+            push_color_glyph(output, runtime, q, clip, fill, active, tint);
+        }
+    }
+}
+
+fn push_color_glyph(
+    output: &mut Vec<Instance>,
+    runtime: &mut Runtime<Scene>,
+    q: &GlyphQuad,
+    clip: [f32; 4],
+    fill: [f32; 4],
+    active: bool,
+    tint: &mut PaneTint,
+) {
+    if let Some(source) = runtime.text.color_glyph_opt(q.color).cloned() {
+        let source = if active {
+            source
+        } else {
+            tint.dim_image(&source).cloned().unwrap_or(source)
+        };
+        if let Some(placed) = runtime.images.place(&source, [q.rect[2], q.rect[3]]) {
+            // Rune's image instance flags encode premultiplication and Display P3.
+            let flags = u8::from(placed.premultiplied)
+                | (u8::from(placed.gamut == ColorGamut::DisplayP3) << 3);
+            output.push(Instance {
+                rect: q.rect,
+                clip,
+                fill: [0., 0., 0., fill[3]],
+                params: [
+                    placed.page as f32,
+                    Kind::Image.as_f32(),
+                    f32::from(flags),
+                    1.,
+                ],
+                uv: placed.rect.map(|v| v as f32),
+                ..Instance::zeroed()
+            });
         }
     }
 }
@@ -263,5 +488,63 @@ pub(super) fn mask(q: &GlyphQuad, clip: [f32; 4], fill: [f32; 4]) -> Instance {
         params: [0., Kind::Glyph.as_f32(), q.atlas_page() as f32, 1.],
         uv: [u, v, 0., 0.],
         ..Instance::zeroed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_tile(offset_y: f32, raster: CellRaster) -> Tile {
+        Tile {
+            col: 0,
+            columns: 1,
+            text: "x".into(),
+            fit: CellFit {
+                style: rune::TextStyle::new(14., 400.),
+                offset: [0., offset_y],
+                raster,
+            },
+            color: Color::WHITE,
+        }
+    }
+
+    #[test]
+    fn drawn_dy_guards_zero_crossing_impression_and_round_drift() {
+        let zero_cross = test_tile(
+            -0.5,
+            CellRaster::FittedOutline {
+                scale: 0.75,
+                impression: None,
+            },
+        );
+        assert_eq!(drawn_dy(&[zero_cross], 0., 20.), None);
+
+        let imp_cross = test_tile(
+            1.25,
+            CellRaster::FittedOutline {
+                scale: 0.75,
+                impression: Some([0.5, -1.75]),
+            },
+        );
+        assert_eq!(drawn_dy(&[imp_cross], 0., 20.), None);
+
+        let safe = test_tile(
+            2.25,
+            CellRaster::FittedOutline {
+                scale: 0.75,
+                impression: Some([0.5, -0.5]),
+            },
+        );
+        assert_eq!(drawn_dy(&[safe], 0., 20.), Some(20.));
+
+        let drift = test_tile(
+            0.49999997,
+            CellRaster::FittedOutline {
+                scale: 0.75,
+                impression: None,
+            },
+        );
+        assert_eq!(drawn_dy(&[drift], 0., 500.), None);
     }
 }

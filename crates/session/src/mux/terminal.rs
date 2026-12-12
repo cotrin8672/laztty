@@ -2,16 +2,30 @@ use super::{Direction, EndOutcome, Multiplexer, PaneId, TabId};
 use crate::SshHost;
 use anyhow::Result;
 use laztty_core::{TerminalProgress, TerminalSession};
+use serde::{Deserialize, Serialize};
 use std::{ops::Deref, path::PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabSummary {
+    pub directory: String,
+    pub program: String,
+    pub program_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<TerminalProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_host: Option<String>,
+}
 
 pub struct TabInfo {
     pub id: TabId,
     pub active: bool,
-    pub directory: String,
-    pub program: String,
-    pub program_status: Option<String>,
-    pub progress: Option<TerminalProgress>,
-    pub ssh_host: Option<String>,
+    pub summary: TabSummary,
+}
+
+impl From<TabInfo> for TabSummary {
+    fn from(info: TabInfo) -> Self {
+        info.summary
+    }
 }
 
 impl Multiplexer {
@@ -30,11 +44,44 @@ impl Multiplexer {
     }
 
     pub fn adjust_and_resize(&mut self, direction: Direction, cells: i32) -> Result<bool> {
-        let Some(before) = self.resize_divider(self.active_id(), direction, cells, true) else {
+        self.adjust_pane_and_resize(self.active_id(), direction, cells)
+    }
+
+    /// Move the divider on the axis nearest `pane` toward `direction`.
+    pub fn adjust_pane_and_resize(
+        &mut self,
+        id: PaneId,
+        direction: Direction,
+        cells: i32,
+    ) -> Result<bool> {
+        self.resize_divider_and_terminals(id, direction, cells, true)
+    }
+
+    /// Move the divider on the `direction` side of `pane` by `cells`, as a
+    /// pointer drag does. Unlike `adjust_pane_and_resize`, it never falls back
+    /// to the divider on the opposite side.
+    pub fn drag_divider_and_resize(
+        &mut self,
+        pane: PaneId,
+        direction: Direction,
+        cells: i32,
+    ) -> Result<bool> {
+        self.resize_divider_and_terminals(pane, direction, cells, false)
+    }
+
+    fn resize_divider_and_terminals(
+        &mut self,
+        id: PaneId,
+        direction: Direction,
+        cells: i32,
+        nearest_axis: bool,
+    ) -> Result<bool> {
+        let Some((tab_index, before)) = self.resize_divider(id, direction, cells, nearest_axis)
+        else {
             return Ok(false);
         };
         if let Err(error) = self.resize_terminals() {
-            self.tabs[self.active_tab].layout = before;
+            self.tabs[tab_index].layout = before;
             self.layout(self.size);
             let _ = self.resize_terminals();
             return Err(error);
@@ -45,6 +92,12 @@ impl Multiplexer {
     pub fn for_each(&self, mut visit: impl FnMut(&TerminalSession)) {
         for pane in self.panes.values() {
             visit(&pane.session);
+        }
+    }
+
+    pub fn for_each_pane(&self, mut visit: impl FnMut(PaneId, &TerminalSession)) {
+        for (&id, pane) in &self.panes {
+            visit(id, &pane.session);
         }
     }
 
@@ -62,18 +115,20 @@ impl Multiplexer {
             TabInfo {
                 id: tab.id,
                 active: index == active_tab,
-                directory: pane.session.display_directory().map_or_else(
-                    || pane.directory.to_string_lossy().into_owned(),
-                    |s| s.to_string(),
-                ),
-                program: pane.program.as_str().into(),
-                program_status: pane.session.program_status_summary(),
-                progress: pane.session.progress(),
-                ssh_host: pane
-                    .program
-                    .ssh_host()
-                    .map(SshHost::as_str)
-                    .map(str::to_owned),
+                summary: TabSummary {
+                    directory: pane.session.display_directory().map_or_else(
+                        || pane.directory.to_string_lossy().into_owned(),
+                        |s| s.to_string(),
+                    ),
+                    program: pane.program.as_str().into(),
+                    program_status: pane.session.program_status_summary(),
+                    progress: pane.session.progress(),
+                    ssh_host: pane
+                        .program
+                        .ssh_host()
+                        .map(SshHost::as_str)
+                        .map(str::to_owned),
+                },
             }
         })
     }

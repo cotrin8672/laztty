@@ -13,19 +13,19 @@ import time
 from pathlib import Path
 
 import psutil
-from bench_windows import ROOT, activate, capture, find_window, wait_until, nushell_executable, wezterm_start
-from check_daily_windows import chord
-from check_windows import wait_file
-
-user = ctypes.windll.user32
-
-
-def type_keys(hwnd, text):
-    for char in text:
-        key = user.VkKeyScanW(ord(char))
-        assert key != -1
-        mods = [vk for i, vk in enumerate([0x10, 0x11, 0x12]) if (key >> 8) & (1 << i)]
-        chord(hwnd, *mods, key & 255, settle=0.018)
+from win32_harness import (
+    ROOT,
+    activate,
+    capture,
+    chord,
+    find_window,
+    nushell_executable,
+    type_keys,
+    user,
+    wait_file,
+    wait_until,
+    wezterm_start,
+)
 
 
 def check(host, binary, directory, out):

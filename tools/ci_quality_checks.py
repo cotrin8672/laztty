@@ -7,13 +7,14 @@ import re
 import sys
 
 
-CHECKS = {"mutation", "geometry", "coverage", "host-coverage", "dependencies", "miri", "timings"}
+CHECKS = {"mutation", "geometry", "coverage", "host-coverage", "dependencies", "shear", "miri", "actions", "timings"}
 
 # Builds the libghostty-vt archive that Linux and Windows jobs link.
 NATIVE_GHOSTTY = r"^\.github/actions/ghostty-vt/"
 WINDOWS_ACTIONS = rf"^\.github/actions/(windows-build|windows-cargo-build-cache|windows-cargo-sources)/|{NATIVE_GHOSTTY}"
 CARGO_INPUTS = r"(^|/)Cargo\.(lock|toml)$"
 RUST_CONFIGURATION = r"^(\.cargo/config(\.toml)?|rust-toolchain(\.toml)?)$"
+CACHE_WARM_INPUTS = rf"{CARGO_INPUTS}|{RUST_CONFIGURATION}|{NATIVE_GHOSTTY}"
 QUALITY_WORKFLOWS = r"^\.github/workflows/(quality|windows)\.yml$"
 COVERAGE_INPUTS = rf"{CARGO_INPUTS}|{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}|^tools/check_line_coverage\.py$|^tests/fixtures/"
 QUALITY_HARNESS = (
@@ -21,18 +22,23 @@ QUALITY_HARNESS = (
     r"^tools/(bench_rust_tests|check_quality_mutants|check_vt_reference|ci_quality_checks|test_ci_quality_checks)\.py$"
 )
 CORE_COVERAGE = (
-    rf"{COVERAGE_INPUTS}|^crates/(ghostty|terminal-core|session)/((src|tests)/|.*\.rs$)|"
+    rf"{COVERAGE_INPUTS}|^crates/(ghostty|terminal-core|session|window-geometry)/((src|tests)/|.*\.rs$)|"
     rf"^tools/check_vt_reference\.py$|{NATIVE_GHOSTTY}"
 )
-WINDOWS_COVERAGE = rf"{COVERAGE_INPUTS}|^crates/[^/]+/((src|tests)/|.*\.rs$)|^vendor/|{WINDOWS_ACTIONS}"
+WINDOWS_COVERAGE = (
+    rf"{COVERAGE_INPUTS}|^crates/[^/]+/((src|tests)/|.*\.rs$)|^vendor/|{WINDOWS_ACTIONS}|"
+    r"^tools/(build_windows|check_session_protocol_windows|webview_test_artifacts)\.py$"
+)
 MIRI_INPUTS = (
     r"^crates/(ghostty|terminal-core)/(src/.*\.rs|build\.rs|Cargo\.toml)$|^Cargo\.(toml|lock)$|"
     rf"{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}"
 )
 GUIDE_INPUTS = r"^guide/|^\.github/workflows/pages\.yml$|^\.github/actions/build-guide/"
+ACTIONS_INPUTS = r"^\.github/(workflows/|actions/|zizmor\.yml$)"
+SHEAR_INPUTS = rf"{CARGO_INPUTS}|^crates/[^/]+/.*\.rs$|^\.github/workflows/quality\.yml$"
 DESKTOP_INPUTS = (
     rf"{CARGO_INPUTS}|{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}|{WINDOWS_ACTIONS}|"
-    r"^crates/(laztty|session|surface-ipc|terminal-core|terminal-render)/|^vendor/|"
+    r"^crates/(laztty|session|surface-ipc|terminal-core|terminal-render|win-ipc|window-geometry)/|^vendor/|"
     r"^tests/fixtures/distribution-desktop/|^tools/distribution_desktop/|"
     r"^tools/(build_windows|package_windows|check_distribution_desktop|check_session_protocol_windows|ci_quality_checks)\.py$"
 )
@@ -57,7 +63,12 @@ def required_jobs(check, event, paths):
 
     timing = event == "workflow_dispatch" or (event == "push" and matches(QUALITY_HARNESS, paths))
     if check == "reused":
-        return ["timings"] if timing else []
+        jobs = []
+        if matches(CACHE_WARM_INPUTS, paths):
+            jobs.extend(["coverage", "host-coverage"])
+        if timing:
+            jobs.append("timings")
+        return jobs
     if check != "all":
         raise ValueError(f"unknown quality check {check!r}")
 
@@ -71,8 +82,12 @@ def required_jobs(check, event, paths):
         jobs.append("host-coverage")
     if matches(rf"{CARGO_INPUTS}|^(\.github/workflows/quality\.yml|deny\.toml)$", paths):
         jobs.append("dependencies")
+    if matches(SHEAR_INPUTS, paths):
+        jobs.append("shear")
     if matches(MIRI_INPUTS, paths):
         jobs.append("miri")
+    if matches(ACTIONS_INPUTS, paths):
+        jobs.append("actions")
     if event in {"pull_request", "merge_group"} and matches(GUIDE_INPUTS, paths):
         jobs.append("documentation")
     if timing:

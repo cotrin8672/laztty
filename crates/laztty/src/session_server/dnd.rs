@@ -1,6 +1,7 @@
 //! OSC 72 events waiting for the attachment that owns the transfer.
 //! Terminal workers push here without the session lock; window polls drain it.
 use crate::session_wire::PaneDnd;
+use laztty_core::lock_or_recover;
 use laztty_core::{DndBytes, DndEvent};
 use laztty_session::PaneId;
 use std::{
@@ -27,16 +28,16 @@ struct Queue {
 
 impl DndOutbox {
     pub fn attach(&self, owner: u64) {
-        self.0.lock().unwrap().entry(owner).or_default();
+        lock_or_recover(&self.0).entry(owner).or_default();
     }
 
     pub fn detach(&self, owner: u64) {
-        self.0.lock().unwrap().remove(&owner);
+        lock_or_recover(&self.0).remove(&owner);
     }
 
     /// Queue an event for a live attachment. Events for other owners are dropped.
     pub fn push(&self, owner: u64, pane: PaneId, mut event: DndEvent) {
-        let mut queues = self.0.lock().unwrap();
+        let mut queues = lock_or_recover(&self.0);
         let Some(queue) = queues.get_mut(&owner) else {
             return;
         };
@@ -75,7 +76,7 @@ impl DndOutbox {
     }
 
     pub fn end_pane(&self, pane: PaneId) {
-        for queue in self.0.lock().unwrap().values_mut() {
+        for queue in lock_or_recover(&self.0).values_mut() {
             queue.events.retain(|queued| {
                 if queued.pane == pane {
                     queue.bytes = queue.bytes.saturating_sub(payload_size(&queued.event));
@@ -94,7 +95,7 @@ impl DndOutbox {
 
     /// Events for one window reply, oldest first.
     pub fn take(&self, owner: u64) -> Vec<PaneDnd> {
-        let mut queues = self.0.lock().unwrap();
+        let mut queues = lock_or_recover(&self.0);
         let Some(queue) = queues.get_mut(&owner) else {
             return Vec::new();
         };
@@ -113,6 +114,12 @@ impl DndOutbox {
             queue.overflowed = false;
         }
         taken
+    }
+
+    pub fn has_pending(&self, owner: u64) -> bool {
+        lock_or_recover(&self.0)
+            .get(&owner)
+            .is_some_and(|queue| !queue.events.is_empty())
     }
 }
 

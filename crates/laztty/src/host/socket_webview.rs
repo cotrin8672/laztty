@@ -43,7 +43,8 @@ impl Host {
         registration: SocketRegistration,
     ) -> std::result::Result<(), String> {
         if self
-            .socket_webviews
+            .webviews
+            .socket
             .registrations
             .contains_key(handle.as_str())
         {
@@ -51,7 +52,8 @@ impl Host {
         }
         let handle: Rc<str> = handle.into();
         self.register_socket_instance(instance, registration.pane, handle.clone())?;
-        self.socket_webviews
+        self.webviews
+            .socket
             .registrations
             .insert(handle, registration);
         Ok(())
@@ -65,7 +67,8 @@ impl Host {
         instance: String,
     ) -> std::result::Result<(), String> {
         let handle = self
-            .socket_webviews
+            .webviews
+            .socket
             .registrations
             .get_key_value(handle)
             .filter(|(_, registration)| registration.owns(pane, owner))
@@ -81,7 +84,7 @@ impl Host {
         handle: Rc<str>,
     ) -> std::result::Result<(), String> {
         let session = self.session.session(pane).ok_or("owner_gone")?;
-        if let Entry::Vacant(entry) = self.socket_webviews.instances.entry(instance.into())
+        if let Entry::Vacant(entry) = self.webviews.socket.instances.entry(instance.into())
             && session.register_webview(entry.key())
         {
             entry.insert(SocketInstance {
@@ -103,8 +106,8 @@ impl Host {
         owner: u64,
         instance: &str,
     ) -> Option<&TerminalSession> {
-        let web = self.socket_webviews.instances.get(instance)?;
-        let registration = self.socket_webviews.registrations.get(&web.handle)?;
+        let web = self.webviews.socket.instances.get(instance)?;
+        let registration = self.webviews.socket.registrations.get(&web.handle)?;
         if registration.owns(pane, owner) {
             self.session.session(pane)
         } else {
@@ -141,7 +144,8 @@ impl Host {
 
     pub(super) fn unregister_socket_webview(&mut self, pane: PaneId, owner: u64, handle: &str) {
         if self
-            .socket_webviews
+            .webviews
+            .socket
             .registrations
             .get(handle)
             .is_some_and(|registration| registration.owns(pane, owner))
@@ -159,7 +163,7 @@ impl Host {
     }
 
     pub(super) fn advance_hidden_socket_webview(&mut self) {
-        if self.window.is_minimized() == Some(true) && !self.socket_webviews.instances.is_empty() {
+        if self.window.is_minimized() == Some(true) && !self.webviews.socket.instances.is_empty() {
             // Minimized panes do not take snapshots to rearm output wakes. Inactive
             // panes have already been acknowledged by the multiplexer.
             if let Some(session) = self.session.session(self.session.active_id()) {
@@ -170,13 +174,13 @@ impl Host {
     }
 
     pub(super) fn start_socket_webview(&mut self, id: &str) -> Result<()> {
-        let Some(web) = self.socket_webviews.instances.get_mut(id) else {
+        let Some(web) = self.webviews.socket.instances.get_mut(id) else {
             return Ok(());
         };
         if web.pane.view.is_none()
             && let Some(mount) = &web.mount
         {
-            let registration = &self.socket_webviews.registrations[&web.handle];
+            let registration = &self.webviews.socket.registrations[&web.handle];
             let overlay = self.renderer.add_terminal_webview()?;
             let proxy = self.output_proxy.clone();
             let mut view = WebView::start_protocol(
@@ -196,8 +200,8 @@ impl Host {
     }
 
     pub(super) fn socket_webview_failed(&mut self, id: &Rc<str>, error: anyhow::Error) {
-        eprintln!("laztty: registered WebView2: {error:#}");
-        if let Some(web) = self.socket_webviews.instances.get(id) {
+        tracing::error!("registered WebView2: {error:#}");
+        if let Some(web) = self.webviews.socket.instances.get(id) {
             let pane = web.pane.owner;
             if let Some(mount) = &web.mount {
                 self.end_socket_mount(pane, mount.id);
@@ -211,11 +215,12 @@ impl Host {
     }
 
     fn drop_socket_registration(&mut self, handle: &str) {
-        let Some(registration) = self.socket_webviews.registrations.remove(handle) else {
+        let Some(registration) = self.webviews.socket.registrations.remove(handle) else {
             return;
         };
         let ids: Vec<_> = self
-            .socket_webviews
+            .webviews
+            .socket
             .instances
             .iter()
             .filter(|(_, web)| web.handle.as_ref() == handle)
@@ -223,14 +228,15 @@ impl Host {
             .collect();
         for id in ids {
             if let Some(mount) = self
-                .socket_webviews
+                .webviews
+                .socket
                 .instances
                 .get(&id)
                 .and_then(|web| web.mount.as_ref())
             {
                 self.end_socket_mount(registration.pane, mount.id);
             }
-            self.socket_webviews.instances.remove(&id);
+            self.webviews.socket.instances.remove(&id);
             if let Some(session) = self.session.session(registration.pane) {
                 session.remove_webview(&id);
             }
@@ -240,7 +246,8 @@ impl Host {
 
     fn drop_socket_registrations(&mut self, matches: impl Fn(&Self, &SocketRegistration) -> bool) {
         let handles: Vec<_> = self
-            .socket_webviews
+            .webviews
+            .socket
             .registrations
             .iter()
             .filter(|(_, registration)| matches(self, registration))

@@ -1,0 +1,107 @@
+name: Windows build cache
+# PR runs can restore caches saved on dev or main, but not ones saved by other PRs.
+# Save each Windows job's dependency build outputs on dev so PRs into dev start warm.
+# Auto-merged PRs push with GITHUB_TOKEN, so tools/auto_merge_dev_pr.py dispatches this too.
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Keep each job's build commands and cache scope in step with the job it warms.
+  debug:
+    name: Warm windows.yml debug
+    if: github.ref == 'refs/heads/dev'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build
+        id: build
+        with:
+          save-downloads: 'true'
+          build-cache-scope: debug
+      - name: Build what the debug job compiles
+        if: steps.build.outputs.build-cache-hit != 'true'
+        shell: pwsh
+        run: |
+          cargo +stable clippy --locked --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable test --locked --workspace --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable test --locked -p laztty-ghostty --test ghostty_abi --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --locked -p laztty-core --example history_probe
+      - uses: ./.github/actions/windows-cargo-build-cache
+        if: steps.build.outputs.build-cache-hit != 'true'
+        with:
+          key: ${{ steps.build.outputs.build-cache-key }}
+          save: 'true'
+
+  distribution:
+    name: Warm windows.yml distribution
+    if: github.ref == 'refs/heads/dev'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build
+        id: build
+        with:
+          build-cache-scope: distribution
+      - name: Build the Windows distribution
+        if: steps.build.outputs.build-cache-hit != 'true'
+        run: python tools/build_windows.py --output-dir target/distribution
+      - uses: ./.github/actions/windows-cargo-build-cache
+        if: steps.build.outputs.build-cache-hit != 'true'
+        with:
+          key: ${{ steps.build.outputs.build-cache-key }}
+          save: 'true'
+
+  host-coverage:
+    name: Warm quality.yml Windows workspace coverage
+    if: github.ref == 'refs/heads/dev'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build
+        id: build
+        with:
+          build-cache-scope: windows-workspace-llvm-cov-0.9.4-continuous-v1
+      - run: rustup component add --toolchain stable llvm-tools-preview
+        if: steps.build.outputs.build-cache-hit != 'true'
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+        if: steps.build.outputs.build-cache-hit != 'true'
+        with:
+          tool: cargo-llvm-cov@0.9.4
+          fallback: none
+      - name: Build what the coverage job compiles
+        if: steps.build.outputs.build-cache-hit != 'true'
+        shell: pwsh
+        run: |
+          Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode | Out-String)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable llvm-cov clean --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable test --locked --workspace --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --locked -p laztty --bin laztty
+      - uses: ./.github/actions/windows-cargo-build-cache
+        if: steps.build.outputs.build-cache-hit != 'true'
+        with:
+          key: ${{ steps.build.outputs.build-cache-key }}
+          save: 'true'

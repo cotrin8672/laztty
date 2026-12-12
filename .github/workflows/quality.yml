@@ -10,7 +10,7 @@ on:
         description: Check to run
         type: choice
         default: all
-        options: [all, mutation, geometry, coverage, host-coverage, dependencies, miri, timings]
+        options: [all, mutation, geometry, coverage, host-coverage, dependencies, shear, miri, actions, timings]
       reuse_verified_merge:
         description: Reuse verified PR quality checks for a dev merge commit
         type: boolean
@@ -25,9 +25,6 @@ on:
       passed:
         description: Whether all selected quality and documentation checks passed.
         value: ${{ jobs.require-checks.outputs.passed }}
-      desktop-required:
-        description: Whether to test the distribution ZIP in a private Windows desktop.
-        value: ${{ jobs.source.outputs.desktop-required }}
 
 permissions:
   contents: read
@@ -52,7 +49,6 @@ jobs:
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
       required: ${{ steps.plan.outputs.required }}
-      desktop-required: ${{ steps.plan.outputs.desktop_required }}
     steps:
       - id: commit
         env:
@@ -64,8 +60,8 @@ jobs:
           fi
           [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
           printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
-          printf 'Source commit `%s`\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+          printf "Source commit \`%s\`\n" "$sha" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ steps.commit.outputs.sha }}
           fetch-depth: 2
@@ -128,7 +124,7 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
@@ -141,7 +137,7 @@ jobs:
           shared-key: scroll-mutation-v1-ghostty-${{ steps.ghostty.outputs.fingerprint }}
           cache-bin: 'false'
           cache-workspace-crates: 'false'
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
@@ -164,73 +160,31 @@ jobs:
           retention-days: 14
 
   geometry:
-    name: Windows geometry mutations (${{ matrix.label }})
+    name: Geometry mutations
     if: contains(fromJSON(needs.source.outputs.required || '[]'), 'geometry')
     needs: source
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: webview-1
-            scope: webview
-            shard: '0/2'
-            cache_writer: true
-          - label: webview-2
-            scope: webview
-            shard: '1/2'
-            cache_writer: false
-          - label: grid
-            scope: grid
-            shard: ''
-            cache_writer: false
-    runs-on: windows-latest
-    timeout-minutes: 35
-    env:
-      CARGO_PROFILE_TEST_DEBUG: '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
-      - uses: ./.github/actions/windows-build
-        id: build
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
-          build-cache-scope: windows-geometry-mutation-v1
-          save-downloads: ${{ matrix.cache_writer && 'true' || 'false' }}
-      - name: Install pinned cargo-mutants
-        shell: pwsh
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      - name: Run mutations against the window geometry crate
         run: |
-          $tools = Join-Path $env:RUNNER_TEMP 'laztty-cargo-mutants'
-          $archive = "$tools.zip"
-          $url = 'https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-x86_64-pc-windows-msvc.zip'
-          $sha256 = '2a2f00e47d4b458262a41501b0820aa26015fd35779903d2c8b30b2993f36791'
-          curl.exe --fail --silent --show-error --location --retry 3 --retry-all-errors --output $archive $url
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $sha256) {
-            throw 'The cargo-mutants archive failed SHA-256 verification.'
-          }
-          Expand-Archive -LiteralPath $archive -DestinationPath $tools
-          $tools >> $env:GITHUB_PATH
-      - name: Run the host baseline and mutate ${{ matrix.label }} calculations
-        shell: pwsh
-        env:
-          MUTATION_SCOPE: ${{ matrix.scope }}
-          MUTATION_SHARD: ${{ matrix.shard }}
-        run: |
-          $env:CARGO_INCREMENTAL = '1'
-          python tools/check_quality_mutants.py $env:MUTATION_SCOPE --in-place "--shard=$env:MUTATION_SHARD"
+          export CARGO_INCREMENTAL=1
+          python tools/check_quality_mutants.py geometry --in-place
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: host-geometry-mutations-${{ matrix.label }}-${{ needs.source.outputs.sha }}
+          name: geometry-mutations-${{ needs.source.outputs.sha }}
           path: target/quality/geometry-mutation/
           if-no-files-found: warn
           retention-days: 14
-      - uses: ./.github/actions/windows-cargo-build-cache
-        if: matrix.cache_writer && steps.build.outputs.build-cache-hit != 'true'
-        with:
-          key: ${{ steps.build.outputs.build-cache-key }}
-          save: 'true'
 
   coverage:
     name: Core and session coverage
@@ -239,7 +193,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
@@ -248,7 +202,7 @@ jobs:
         with:
           save-downloads: 'true'
       - run: rustup component add --toolchain stable llvm-tools-preview
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
           tool: cargo-llvm-cov@0.9.4
           fallback: none
@@ -259,7 +213,7 @@ jobs:
           workspaces: . -> target/llvm-cov-target
       - name: Generate Rust coverage reports
         run: |
-          scope=(--locked --package laztty-core --package laztty-ghostty --package laztty-session)
+          scope=(--locked --package laztty-core --package laztty-geometry --package laztty-ghostty --package laztty-session)
           cargo +stable llvm-cov "${scope[@]}" --lib --html --output-dir target/quality/coverage
           cargo +stable llvm-cov report "${scope[@]}" --json --summary-only \
             --output-path target/quality/coverage/summary.json
@@ -286,27 +240,100 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - uses: ./.github/actions/windows-build
         id: build
         with:
-          build-cache-scope: windows-workspace-llvm-cov-0.9.4-v1
+          build-cache-scope: windows-workspace-llvm-cov-0.9.4-continuous-v1
       - run: rustup component add --toolchain stable llvm-tools-preview
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
           tool: cargo-llvm-cov@0.9.4
           fallback: none
       - name: Generate Windows workspace coverage reports
         id: report
         shell: pwsh
+        env:
+          # Coverage comes from the instrumentation counters, not from debug info. Keeping only line
+          # tables shrinks the PDBs the linker writes, and backtraces still show file and line.
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
         run: |
-          cargo +stable llvm-cov --locked --workspace --html --output-dir target/quality/host-coverage
+          Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode | Out-String)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable llvm-cov clean --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable test --locked --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path target/quality/host-coverage | Out-Null
           cargo +stable llvm-cov report --locked --json --summary-only `
+            --output-path target/quality/host-coverage/unit-only-summary.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --locked -p laztty --bin laztty
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $stage = Join-Path $env:RUNNER_TEMP 'host-coverage-e2e'
+          $e2eOut = Join-Path $env:RUNNER_TEMP 'host-coverage-e2e-out'
+          $instrumentedExe = Join-Path $env:CARGO_TARGET_DIR 'debug/laztty.exe'
+          python tools/build_windows.py --conpty-only --binary $instrumentedExe --output-dir $stage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install psutil==7.2.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/check_session_protocol_windows.py --binary (Join-Path $stage 'laztty.exe') --out $e2eOut
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable llvm-cov report --locked --object $instrumentedExe --html --output-dir target/quality/host-coverage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable llvm-cov report --locked --object $instrumentedExe --json --summary-only `
             --output-path target/quality/host-coverage/summary.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          import json, os
+          from pathlib import Path
+
+          before = json.loads(Path("target/quality/host-coverage/unit-only-summary.json").read_text(encoding="utf-8"))
+          after = json.loads(Path("target/quality/host-coverage/summary.json").read_text(encoding="utf-8"))
+
+          def index(doc):
+              out = {}
+              for f in doc["data"][0]["files"]:
+                  name = f["filename"].replace("\\", "/")
+                  if "/crates/" in name:
+                      name = "crates/" + name.split("/crates/", 1)[1]
+                  lines = f["summary"]["lines"]
+                  out[name] = (lines["covered"], lines["count"])
+              return out
+
+          b_map, a_map = index(before), index(after)
+          buckets = [
+              ("workspace (all)", lambda n: True),
+              ("host (crates/laztty/src/)", lambda n: n.startswith("crates/laztty/src/")),
+              ("session_cli", lambda n: n.startswith("crates/laztty/src/session_cli")),
+              ("session_server", lambda n: n.startswith("crates/laztty/src/session_server")),
+              ("session_pipe/wire/frame/bridge", lambda n: any(n.startswith(p) for p in (
+                  "crates/laztty/src/session_pipe",
+                  "crates/laztty/src/session_wire",
+                  "crates/laztty/src/session_frame",
+                  "crates/laztty/src/session_bridge",
+              ))),
+              ("crates/session/src/", lambda n: n.startswith("crates/session/src/")),
+          ]
+          lines_out = ["### Windows coverage delta (unit-only vs unit + session E2E)", "", "| Scope | Unit-only | Unit + E2E | Delta |", "| --- | --- | --- | --- |"]
+          for label, pred in buckets:
+              bc = sum(v[0] for k, v in b_map.items() if pred(k))
+              bt = sum(v[1] for k, v in b_map.items() if pred(k))
+              ac = sum(v[0] for k, v in a_map.items() if pred(k))
+              at = sum(v[1] for k, v in a_map.items() if pred(k))
+              bp = (100.0 * bc / bt) if bt else 0.0
+              ap = (100.0 * ac / at) if at else 0.0
+              lines_out.append(f"| {label} | {bc}/{bt} ({bp:.2f}%) | {ac}/{at} ({ap:.2f}%) | {ac - bc:+d} lines ({ap - bp:+.2f}pp) |")
+          report = "\n".join(lines_out) + "\n"
+          print(report)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write(report)
+          '@ | python -
       - name: Check Windows host line coverage
         if: ${{ !cancelled() && steps.report.outcome == 'success' }}
         shell: pwsh
@@ -322,8 +349,11 @@ jobs:
           path: target/quality/host-coverage/
           if-no-files-found: warn
           retention-days: 14
+      # A PR's cache is visible only to that PR. dev and main caches come from windows-build-cache.yml and main pushes.
       - uses: ./.github/actions/windows-cargo-build-cache
-        if: steps.build.outputs.build-cache-hit != 'true'
+        if: |
+          steps.build.outputs.build-cache-hit != 'true' &&
+          github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           key: ${{ steps.build.outputs.build-cache-key }}
           save: 'true'
@@ -335,7 +365,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
@@ -348,11 +378,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
           tool: cargo-deny@0.22.3
           fallback: none
@@ -375,6 +405,29 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  shear:
+    name: Unused Cargo dependencies
+    if: contains(fromJSON(needs.source.outputs.required || '[]'), 'shear')
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+        with:
+          tool: cargo-shear@1.14.1
+          fallback: none
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-cargo-deny-sources
+          cache-bin: 'false'
+          cache-targets: 'false'
+      - name: Check unused Cargo dependencies
+        run: cargo-shear --locked --deny-warnings
+
   miri:
     name: Miri Ghostty callbacks
     if: contains(fromJSON(needs.source.outputs.required || '[]'), 'miri')
@@ -384,7 +437,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-08-10
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
@@ -395,10 +448,11 @@ jobs:
           cache-bin: 'false'
           workspaces: . -> target/miri
           cache-directories: ~/.cache/miri
-      - name: Interpret laztty's APC boundary and snapshot writer tests
+      - name: Interpret laztty's APC boundary and snapshot tests
         run: |
           cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p laztty-ghostty --lib checked_apc
           cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p laztty-ghostty --lib bounded_writer
+          cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p laztty-ghostty --lib snapshot_parser
       - name: Resolve the libghostty-rs revision
         id: upstream
         run: |
@@ -413,7 +467,7 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print(f"rev={revision}", file=output)
           PY
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: Uzaaft/libghostty-rs
           ref: ${{ steps.upstream.outputs.rev }}
@@ -426,6 +480,33 @@ jobs:
           cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p libghostty-vt --lib alloc::tests::
           cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p libghostty-vt --lib miri_soundness
 
+  actions:
+    name: GitHub Actions lint
+    if: contains(fromJSON(needs.source.outputs.required || '[]'), 'actions')
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - name: Install actionlint
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" -o "$archive"
+          printf '%s  %s\n' '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' "$archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          chmod +x "$RUNNER_TEMP/actionlint"
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+        with:
+          tool: zizmor@1.33.1
+          fallback: none
+      - name: Run actionlint
+        run: '"$RUNNER_TEMP/actionlint"'
+      - name: Run zizmor
+        run: zizmor --offline .
+
   timings:
     name: Ubuntu history regression timings
     if: contains(fromJSON(needs.source.outputs.required || '[]'), 'timings')
@@ -435,7 +516,7 @@ jobs:
     env:
       PROPTEST_RNG_SEED: '37'
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
@@ -463,10 +544,148 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # Reports coverage, mutation and complexity numbers. It never fails the build on a
+  # regression, and require-checks does not wait for it.
+  summary:
+    name: Quality summary
+    if: ${{ !cancelled() && needs.source.result == 'success' }}
+    # Every other quality job is listed so the page can show their results.
+    needs: [source, mutation, geometry, coverage, host-coverage, documentation, dependencies, shear, miri, actions, timings]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SOURCE_SHA: ${{ needs.source.outputs.sha }}
+      RCA_REV: 50f61cd7b675beda39d006f40ef8d1cd5f53153b
+      RCA_ROOT: ${{ github.workspace }}/../rust-code-analysis
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Test the summary scripts
+        run: python3 -m unittest discover -s tools -p test_quality_summary.py
+      - name: Restore rust-code-analysis
+        id: rca
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.RCA_ROOT }}
+          key: rust-code-analysis-cli-${{ env.RCA_REV }}-${{ runner.os }}
+      # crates.io stopped at 0.0.25 (2023), so the CLI is built from a pinned upstream commit.
+      - name: Build rust-code-analysis
+        if: steps.rca.outputs.cache-hit != 'true'
+        run: |
+          cargo +stable install --locked --git https://github.com/mozilla/rust-code-analysis --rev "$RCA_REV" \
+            rust-code-analysis-cli --root "$RCA_ROOT"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.rca.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        with:
+          path: ${{ env.RCA_ROOT }}
+          key: ${{ steps.rca.outputs.cache-primary-key }}
+      - name: Download this run's quality results
+        id: results
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{rust-coverage,windows-workspace-coverage,core-mutations,geometry-mutations,dependency-policy,ubuntu-core-test-timings}-${{ needs.source.outputs.sha }}'
+          path: target/quality/inputs
+      - name: Find the summary to compare with
+        id: stream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          MERGE_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          merged=()
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              ref="$HEAD_REF"; compare="${BASE_REF:-dev}"; label="$compare"
+              base=$(git rev-parse --verify "$SOURCE_SHA^1" 2>/dev/null || true) ;;
+            merge_group) ref="${GITHUB_REF#refs/heads/}"; compare=dev; label=dev; base="$MERGE_BASE" ;;
+            push)
+              ref="${GITHUB_REF#refs/heads/}"; compare="$ref"; label="前回の $ref"; base="$PUSH_BEFORE"
+              [[ "$ref" == dev ]] && merged=(--merged-from "$SOURCE_SHA") ;;
+            # Scheduled runs measure dev from the default branch's workflow.
+            schedule) ref=dev; compare=dev; label="前回の dev"; base='' ;;
+            *) ref="${GITHUB_REF#refs/heads/}"; compare="$ref"; label="前回の $ref"; base='' ;;
+          esac
+          python3 tools/quality_summary.py fetch --repo "$GITHUB_REPOSITORY" --branch "$compare" "${merged[@]}" \
+            --exclude-run "$GITHUB_RUN_ID" --output target/quality/previous/summary.json
+          [[ "$base" =~ ^[0-9a-f]{40}$ && "$base" != 0000000000000000000000000000000000000000 ]] || base=''
+          {
+            printf 'ref=%s\n' "$ref"
+            printf 'label=%s\n' "$label"
+            printf 'base=%s\n' "$base"
+          } >> "$GITHUB_OUTPUT"
+      - name: Measure cognitive complexity
+        env:
+          BASE_SHA: ${{ steps.stream.outputs.base }}
+        run: |
+          cli="$RCA_ROOT/bin/rust-code-analysis-cli"
+          python3 tools/quality_complexity.py . target/quality/summary/complexity.json --cli "$cli"
+          if [[ -n "$BASE_SHA" ]] &&
+             { git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"; }; then
+            git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+            python3 tools/quality_complexity.py "$RUNNER_TEMP/base" target/quality/base-complexity.json --cli "$cli"
+          fi
+      - name: Summarize
+        env:
+          STREAM_REF: ${{ steps.stream.outputs.ref }}
+          BASE_LABEL: ${{ steps.stream.outputs.label }}
+          BASE_SHA: ${{ steps.stream.outputs.base }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          inputs=target/quality/inputs
+          out=target/quality/summary
+          python3 tools/quality_summary.py build --sha "$SOURCE_SHA" --ref "$STREAM_REF" --event "$GITHUB_EVENT_NAME" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --complexity "$out/complexity.json" \
+            --core-coverage "$inputs/rust-coverage-$SOURCE_SHA/summary.json" \
+            --windows-coverage "$inputs/windows-workspace-coverage-$SOURCE_SHA/summary.json" \
+            --windows-unit-coverage "$inputs/windows-workspace-coverage-$SOURCE_SHA/unit-only-summary.json" \
+            --dependency-log "$inputs/dependency-policy-$SOURCE_SHA" \
+            --timings-log "$inputs/ubuntu-core-test-timings-$SOURCE_SHA" --checks "$NEEDS" \
+            --mutations "$inputs" --previous target/quality/previous/summary.json --output "$out/summary.json"
+          rm "$out/complexity.json"
+          python3 tools/quality_summary.py report "$out/summary.json" --base target/quality/previous/summary.json \
+            --base-complexity target/quality/base-complexity.json --base-sha "$BASE_SHA" --base-label "$BASE_LABEL" \
+            --output "$out/report.md" > /dev/null
+          cat "$out/report.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Render the Pages preview
+        env:
+          STREAM_REF: ${{ steps.stream.outputs.ref }}
+        run: |
+          preview=(--preview)
+          [[ "$STREAM_REF" == main ]] && preview=()
+          python3 tools/quality_page.py target/quality/summary/summary.json target/quality/page \
+            --repo "$GITHUB_REPOSITORY" "${preview[@]}"
+          echo "::group::Summary shown on the page"
+          cat target/quality/page/latest.json
+          echo "::endgroup::"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-summary
+          path: target/quality/summary/
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-page-preview
+          path: target/quality/page/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
   require-checks:
     name: Require selected quality and documentation checks
     if: always()
-    needs: [source, mutation, geometry, coverage, host-coverage, documentation, dependencies, miri, timings]
+    needs: [source, mutation, geometry, coverage, host-coverage, documentation, dependencies, shear, miri, actions, timings]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -476,7 +695,7 @@ jobs:
         env:
           SOURCE_RESULT: ${{ needs.source.result }}
         run: test "$SOURCE_RESULT" = success
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false

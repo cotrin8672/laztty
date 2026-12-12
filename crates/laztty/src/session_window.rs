@@ -14,12 +14,9 @@ use crate::{
     config::{SHELL_CALLBACK_BUDGET, SHELL_CALLBACKS_PER_WAKE},
     dnd::DndHub,
     gui::{hwnd, window_dpi as dpi},
-    host::{
-        Wake, WindowEvent as GuiEvent, dropped_files::FileDrag, grid_for_client,
-        keyboard::ShortcutState,
-    },
+    host::{Wake, WindowEvent as GuiEvent, dropped_files::FileDrag, grid_for_client},
     input_state::Blink,
-    keyboard::Keyboard,
+    keyboard::{Keyboard, LeaderImeGate, ShortcutState, cancel_ime_composition},
     options::Options,
     session_client::{SessionClient, WindowConnection, WindowUpdate},
     session_wire::{
@@ -62,6 +59,7 @@ pub(crate) struct AttachedWindow {
     scene: Option<Scene>,
     shortcut: ShortcutState,
     keys: Keyboard,
+    ime_gate: std::rc::Rc<LeaderImeGate>,
     pointer: pointer::Pointer,
     file_drag: FileDrag,
     dnd: Arc<DndHub>,
@@ -89,12 +87,17 @@ impl AttachedWindow {
             .and_then(|scene| scene.active_frame().progress)
     }
 
+    pub(crate) fn leader_deadline(&self) -> Option<Instant> {
+        self.shortcut.leader_deadline
+    }
+
     pub(crate) fn create(
         window: Arc<Window>,
         renderer: Renderer,
         options: Options,
         mut client: SessionClient,
         proxy: &EventLoopProxy<Wake>,
+        ime_gate: std::rc::Rc<LeaderImeGate>,
     ) -> Result<Self> {
         let watch_notice = client.watch_view(hwnd(&window)? as usize as u64)?;
         let queued = Arc::new(AtomicBool::new(false));
@@ -133,6 +136,7 @@ impl AttachedWindow {
             options,
             scene: None,
             keys: Keyboard::default(),
+            ime_gate,
             pointer: pointer::Pointer::default(),
             file_drag: FileDrag::default(),
             dnd,
@@ -166,11 +170,12 @@ impl AttachedWindow {
                 false
             }
             GuiEvent::Message(WM_SETTINGCHANGE, _, _) => {
-                self.animations_enabled = client_animations_enabled();
-                if !self.animations_enabled {
+                if !crate::window_state::apply_setting_change(
+                    &mut self.animations_enabled,
+                    &mut self.split_transition,
+                    &mut self.renderer,
+                ) {
                     self.settle_wheel();
-                    self.split_transition = None;
-                    self.renderer.reset_cursor_animation();
                 }
                 self.window.request_redraw();
                 false
@@ -210,6 +215,16 @@ impl AttachedWindow {
             }
             GuiEvent::NonClientLeave => {
                 self.chrome_pointer(None);
+                false
+            }
+            GuiEvent::MaximizeButton => {
+                if let Ok(hwnd) = crate::gui::hwnd(&self.window) {
+                    crate::chrome::press_window_button(
+                        &self.window,
+                        hwnd,
+                        crate::chrome::WindowButton::Maximize,
+                    );
+                }
                 false
             }
             GuiEvent::Wake(Wake::KittyDnd) => {
@@ -302,7 +317,11 @@ impl AttachedWindow {
         self.scene = Some(next);
         if former != self.active_pane() {
             self.pointer_focus_changed();
-            self.keys.preedit = None;
+            if let Ok(handle) = hwnd(&self.window) {
+                self.keys.cancel_composition(handle);
+            } else {
+                self.keys.reset_composition();
+            }
             self.shortcut.leader_deadline = None;
             self.blink.stop();
             if self.focused {
@@ -367,6 +386,9 @@ impl AttachedWindow {
                     self.renderer.reset_cursor_animation();
                     self.flush_keyboard(true)?;
                     self.release_keys();
+                    if let Ok(handle) = hwnd(&self.window) {
+                        cancel_ime_composition(handle);
+                    }
                     self.release_pointer();
                     self.shortcut.leader_deadline = None;
                     self.blink.stop();
@@ -396,10 +418,13 @@ impl AttachedWindow {
         let (w, h) = self.window.inner_size().into();
         if w == 0 || h == 0 || self.window.is_minimized() == Some(true) {
             self.cancel_wheel();
-            self.chrome.reset();
-            self.split_transition = None;
-            self.presented_split = None;
-            self.renderer.reset_cursor_animation();
+            crate::window_state::reset_minimized_motion(
+                &mut self.chrome,
+                &mut self.blink,
+                &mut self.split_transition,
+                &mut self.presented_split,
+                &mut self.renderer,
+            );
             return Ok(());
         }
         let dpi = dpi(&self.window);
@@ -512,34 +537,40 @@ impl AttachedWindow {
             self.window.set_title("laztty");
             self.refresh_title();
         }
-        let cursor_due = self.renderer.cursor_animation_due(now);
         let wheel_deadline = self.wheel_timer(now);
-        let split_due = self
-            .split_transition
-            .as_mut()
-            .is_some_and(|motion| crate::input_state::take_due(&mut motion.deadline, now));
-        let leader_expired = self.shortcut.expire_leader(now);
-        let hwnd = hwnd(&self.window).ok();
-        let chrome_due = self
-            .chrome
-            .tick(now, || hwnd.and_then(crate::chrome::cursor_in_client));
-        if self.blink.tick(now) || cursor_due || split_due || leader_expired || chrome_due {
+        let hwnd = self.hwnd_for_chrome();
+        if crate::window_state::tick_common_timers(
+            now,
+            &mut self.chrome,
+            &mut self.blink,
+            &mut self.shortcut.leader_deadline,
+            &mut self.split_transition,
+            &mut self.renderer,
+            || hwnd.and_then(crate::chrome::cursor_in_client),
+        ) {
             self.window.request_redraw();
         }
-        [
-            self.chrome.deadline(now, self.frame_interval),
-            self.blink.next_deadline(),
+        let common = crate::window_state::min_common_deadline(
+            now,
+            self.frame_interval,
+            &self.chrome,
+            &self.blink,
             self.shortcut.leader_deadline,
-            self.renderer.cursor_animation_deadline(),
+            self.split_transition.as_ref(),
+            &self.renderer,
+        );
+        [
+            common,
             wheel_deadline,
-            self.split_transition
-                .as_ref()
-                .and_then(|motion| motion.deadline),
             self.notice.as_ref().map(|(_, deadline)| *deadline),
         ]
         .into_iter()
         .flatten()
         .min()
+    }
+
+    fn hwnd_for_chrome(&self) -> Option<windows_sys::Win32::Foundation::HWND> {
+        hwnd(&self.window).ok()
     }
 
     fn refresh_title(&mut self) {

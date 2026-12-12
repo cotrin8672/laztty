@@ -27,14 +27,14 @@ pub use input::{
 pub use libghostty_vt::text_sizing::{AVAILABLE as TEXT_SIZING_AVAILABLE, SizedCell};
 pub use native::{
     ApcBoundary, ApcWrite, ApcWriteError, HISTORY_LINES, KittyGraphicsOptions, NativeEvent,
-    NativeTerminal as Terminal, SemanticPrompt,
+    NativeTerminal as Terminal, SemanticPrompt, SnapshotCell, TextSnapshot, TextSnapshotRow,
 };
 pub use physical_key::PhysicalKey;
 pub use pin::Pin;
 pub use program_status::{ProgramStatusRecord, ProgramStatusReport, ProgramStatusState};
 pub use render_state::{
-    Overscan, PackedCell, PackedRow, RenderCell, RenderCells, RenderCursor, RenderRow, RenderRows,
-    RenderSnapshot,
+    CellContent, DecodedCell, LazyRenderCells, Overscan, PackedCell, PackedRow, RenderCell,
+    RenderCells, RenderCursor, RenderRow, RenderRows, RenderSnapshot, StyleId,
 };
 pub use selection::{SelectionKind, SelectionRange, SelectionSnapshot};
 pub use style::{CellWidth, RenderColors, Style};

@@ -84,3 +84,173 @@ fn pending_synchronized_output_does_not_expose_hit_targets() {
         "https://example.org"
     );
 }
+
+#[test]
+fn find_link_fetches_each_cell_at_most_once() {
+    use std::{cell::RefCell, collections::HashMap};
+
+    let text = "see https://example.org/path end";
+    let cells: Vec<LinkCell> = text
+        .chars()
+        .map(|ch| LinkCell {
+            text: ch.to_string(),
+            target: None,
+            hidden: false,
+            tail: false,
+            spacer: false,
+        })
+        .collect();
+    let counts = RefCell::new(HashMap::<i64, usize>::new());
+    let link = find_link(
+        10,
+        40,
+        0..40,
+        cells.len() as i64,
+        |i| {
+            *counts.borrow_mut().entry(i).or_default() += 1;
+            cells.get(i as usize).map(|c| LinkCell {
+                text: c.text.clone(),
+                target: c.target.clone(),
+                hidden: c.hidden,
+                tail: c.tail,
+                spacer: c.spacer,
+            })
+        },
+        |_| false,
+    )
+    .unwrap();
+    assert_eq!(link.target, "https://example.org/path");
+    assert_eq!(link.cells, 4..=27);
+    assert!(
+        counts.borrow().values().all(|&count| count == 1),
+        "each queried cell should be fetched once: {:?}",
+        counts.borrow()
+    );
+}
+
+#[test]
+fn find_link_caches_wide_cells_and_explicit_osc8_targets() {
+    use std::{cell::RefCell, collections::HashMap};
+
+    let cells = [
+        LinkCell {
+            text: "界".into(),
+            target: Some("https://example.org/osc8".into()),
+            hidden: false,
+            tail: false,
+            spacer: false,
+        },
+        LinkCell {
+            text: String::new(),
+            target: None,
+            hidden: false,
+            tail: true,
+            spacer: true,
+        },
+        LinkCell {
+            text: "!".into(),
+            target: None,
+            hidden: false,
+            tail: false,
+            spacer: false,
+        },
+    ];
+    let counts = RefCell::new(HashMap::<i64, usize>::new());
+    let link = find_link(
+        1,
+        10,
+        0..10,
+        cells.len() as i64,
+        |i| {
+            *counts.borrow_mut().entry(i).or_default() += 1;
+            cells.get(i as usize).map(|c| LinkCell {
+                text: c.text.clone(),
+                target: c.target.clone(),
+                hidden: c.hidden,
+                tail: c.tail,
+                spacer: c.spacer,
+            })
+        },
+        |_| false,
+    )
+    .unwrap();
+    assert_eq!(link.target, "https://example.org/osc8");
+    assert_eq!(link.cells, 0..=1);
+    assert!(
+        counts.borrow().values().all(|&count| count == 1),
+        "each queried cell should be fetched once: {:?}",
+        counts.borrow()
+    );
+}
+
+#[test]
+fn find_link_caches_soft_wrapped_urls_and_out_of_bounds_none_cells() {
+    use std::{cell::RefCell, collections::HashMap};
+
+    let text = "https://example.org/wrapped";
+    let cells: Vec<LinkCell> = text
+        .chars()
+        .map(|ch| LinkCell {
+            text: ch.to_string(),
+            target: None,
+            hidden: false,
+            tail: false,
+            spacer: false,
+        })
+        .collect();
+    let counts = RefCell::new(HashMap::<i64, usize>::new());
+    let link = find_link(
+        22,
+        16,
+        0..32,
+        cells.len() as i64,
+        |i| {
+            *counts.borrow_mut().entry(i).or_default() += 1;
+            (i >= 0)
+                .then(|| cells.get(i as usize))
+                .flatten()
+                .map(|c| LinkCell {
+                    text: c.text.clone(),
+                    target: c.target.clone(),
+                    hidden: c.hidden,
+                    tail: c.tail,
+                    spacer: c.spacer,
+                })
+        },
+        |row| row == 0,
+    )
+    .unwrap();
+    assert_eq!(link.target, text);
+    assert_eq!(link.cells, 0..=cells.len() - 1);
+    assert!(counts.borrow().values().all(|&count| count == 1));
+}
+
+#[test]
+fn web_address_accepts_only_clean_http_and_https_urls() {
+    for valid in [
+        "https://example.org",
+        "http://example.org/path?a=1#frag",
+        "HTTPS://EXAMPLE.ORG:8443/別",
+        "http://[::1]:8080/path",
+        "https://[2001:db8::1]/test",
+        "https://[2001:db8::1]:65535/",
+    ] {
+        assert!(web_address(valid), "{valid}");
+    }
+    for invalid in [
+        "file:///C:/app.exe",
+        "javascript:alert(1)",
+        "https://",
+        "http:///no-host",
+        "https://example.org/a b",
+        "https://example.org/a\\b",
+        "https://example.org/a\nb",
+        "https://example.org/<tag>",
+        "https://example.org/\"quoted\"",
+        "http://example.org:65536/path",
+        "https://example.org:99999/path",
+        "http://[::1]:70000/path",
+    ] {
+        assert!(!web_address(invalid), "{invalid}");
+    }
+}

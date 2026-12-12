@@ -27,7 +27,7 @@ pub(crate) fn frame(cols: u16, rows: u16, text: &str) -> Frame {
         cursor_border: white,
         cols,
         rows,
-        cells: vec![cell; usize::from(cols) * usize::from(rows)],
+        cells: std::sync::Arc::new(vec![cell; usize::from(cols) * usize::from(rows)]),
         cursor: Some(Cursor {
             blinking: true,
             col: 1,
@@ -160,14 +160,14 @@ fn panes_share_one_grid_with_local_cursor_and_selection_offsets() {
 }
 
 #[test]
-fn card_gutter_keeps_divider_hit_cells_without_drawing_box_characters() {
+fn unified_card_draws_hairline_dividers_and_keeps_hit_cells() {
     let panes = vec![
         (pane(1, 0, 0, 2, 1), frame(2, 1, "A")),
         (pane(2, 3, 0, 2, 1), frame(2, 1, "B")),
     ];
     let composed = compose_frames((5, 1), 1, panes, None, None, true);
     assert_eq!(composed.focus.unwrap().dividers, [2]);
-    assert!(composed.frame.cells[2].text.is_empty());
+    assert_eq!(composed.frame.cells[2].text, "│");
     assert_eq!(composed.frame.cells[3].text, "B");
 }
 
@@ -248,7 +248,7 @@ fn card_split_keeps_the_stationary_sibling_background() {
 #[test]
 fn nested_dividers_join_and_wide_cells_do_not_bleed_between_panes() {
     let mut top = frame(4, 1, "日");
-    top.cells[2].wide = true;
+    top.cells_mut()[2].wide = true;
     let composed = compose_frames(
         (8, 3),
         1,
@@ -292,7 +292,7 @@ fn split_clips_composed_history_layers_and_hides_the_new_caret_until_visible() {
     retained.default_bg = source_bg;
     retained.preceding = Some(PrecedingRow {
         cursor: None,
-        cells: frame(10, 1, "P").cells,
+        cells: frame(10, 1, "P").take_cells(),
         selection: std::iter::once(0..=0).collect(),
     });
     retained.selection.push(1..=1);
@@ -504,7 +504,7 @@ fn closing_viewport_draws_detached_ink_without_placing_its_surfaces() {
     let fade = composed.split.layers().fading.unwrap();
     assert_eq!(
         (fade.pane, fade.clip, fade.opacity),
-        (bottom.id, [20, 54, 12, 10], 0.5)
+        (bottom.id, [14, 54, 24, 10], 0.5)
     );
     let retiring = composed
         .split
@@ -519,6 +519,14 @@ fn closing_viewport_draws_detached_ink_without_placing_its_surfaces() {
     assert_eq!(expanding.frame.rows, 2);
     assert_eq!(expanding.frame.cells[0].text, "previous");
     assert_eq!(composed.frame.cells[5].text, "stationary");
+}
+
+#[test]
+fn color_frame_selection_with_empty_selection_preserves_shared_cells() {
+    let shared = frame(4, 2, "A");
+    let mut cloned = shared.clone();
+    super::color_frame_selection(&mut cloned, &crate::config::Palette::default());
+    assert!(std::sync::Arc::ptr_eq(&shared.cells, &cloned.cells));
 }
 
 #[test]

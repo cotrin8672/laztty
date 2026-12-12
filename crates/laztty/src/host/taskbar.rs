@@ -43,8 +43,10 @@ impl Shell {
     fn new() -> windows::core::Result<Self> {
         let apartment = ComApartment::new()?;
         // The apartment outlives the interface and both stay on the GUI thread.
+        // SAFETY: COM STA is initialized by `apartment` on this thread.
         let list: ITaskbarList3 =
             unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)? };
+        // SAFETY: `list` is a live `ITaskbarList3` COM object on this STA.
         unsafe { list.HrInit()? };
         Ok(Self {
             list,
@@ -54,7 +56,7 @@ impl Shell {
 
     fn show(&self, hwnd: HWND, indicator: Indicator) -> windows::core::Result<()> {
         // WindowDispatch retains the HWND and queues synchronous window
-        // messages until the COM calls and state update return.
+        // SAFETY: `self.list` and `hwnd` are valid on this STA thread.
         unsafe {
             if indicator.state == TBPF_INDETERMINATE {
                 // Clear the old value so Explorer leaves its error/paused bar
@@ -102,7 +104,7 @@ impl From<Option<TerminalProgress>> for Indicator {
 impl TaskbarProgress {
     pub(super) fn new(hwnd: windows_sys::Win32::Foundation::HWND) -> Self {
         // This is installed on an owned HWND before it becomes visible. Allow
-        // Explorer to report button creation when laztty runs elevated as well.
+        // SAFETY: `hwnd` is live and the message name is a static UTF-16 literal.
         let button_created = unsafe {
             let id = RegisterWindowMessageW(windows_sys::w!("TaskbarButtonCreated"));
             if id != 0 {
@@ -146,7 +148,7 @@ impl TaskbarProgress {
 impl Drop for TaskbarProgress {
     fn drop(&mut self) {
         if let ShellConnection::Available(shell) = &self.state.get_mut().connection {
-            // WindowDispatch retains its HWND until after this field drops.
+            // SAFETY: `WindowDispatch` retains `self.hwnd` until after this field drops.
             let _ = unsafe { shell.list.SetProgressState(self.hwnd, TBPF_NOPROGRESS) };
         }
     }

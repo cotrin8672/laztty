@@ -26,8 +26,10 @@ runs:
       id: pins
       shell: pwsh
       env:
-        RECIPE: ${{ hashFiles('.github/actions/ghostty-vt/**') }}
-      run: |
+        # Only files that change the built archive. Comments and action pins in this file must
+        # not invalidate every Cargo build cache keyed by the fingerprint below.
+        RECIPE: ${{ hashFiles('.github/actions/ghostty-vt/prepare-source.ps1', '.github/actions/ghostty-vt/*.patch') }}
+      run: | # zizmor: ignore[github-env]
         $source = & (Join-Path $env:GITHUB_ACTION_PATH 'prepare-source.ps1') -Root $env:RUNNER_TEMP -Describe
         $ghosttyVersion = $source.version
         $sourceSha = $source.sourceSha
@@ -36,6 +38,11 @@ runs:
         $zigVersion = '0.17.1'
         # Match the release build, which links Zig's ReleaseFast archive for every profile.
         $optimize = 'ReleaseFast'
+        # The same options libghostty-vt-sys passes for a native build with
+        # GHOSTTY_ZIG_SYSTEM_DIR and LIBGHOSTTY_VT_SYS_OPTIMIZE set.
+        $zigOptions = "-Demit-lib-vt=true -Doptimize=$optimize -Dcpu=baseline -Demit-xcframework=false -Dapp-runtime=none"
+        $optionsDigest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($zigOptions))
+        $optionsHash = [Convert]::ToHexString($optionsDigest).Substring(0, 16).ToLowerInvariant()
         if ($env:RUNNER_ARCH -ne 'X64') { throw "No pinned Zig archive for $env:RUNNER_ARCH runners." }
         if ($IsWindows) {
           $zigName = "zig-x86_64-windows-$zigVersion"
@@ -50,7 +57,8 @@ runs:
         }
         $downloads = Join-Path $env:RUNNER_TEMP 'laztty-downloads'
         $prefix = Join-Path $env:RUNNER_TEMP "libghostty-vt-$ghosttyVersion-$optimize"
-        $key = "libghostty-vt-prefix-v1-$env:RUNNER_OS-$env:RUNNER_ARCH-$optimize-$zigSha-$sourceSha-$depsSha-$env:RECIPE"
+        # Bump v1 when the build step changes the archive in a way these inputs do not capture.
+        $key = "libghostty-vt-prefix-v1-$env:RUNNER_OS-$env:RUNNER_ARCH-$optimize-$optionsHash-$zigSha-$sourceSha-$depsSha-$env:RECIPE"
         $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($key))
         $fingerprint = [Convert]::ToHexString($digest).Substring(0, 16).ToLowerInvariant()
         @(
@@ -64,7 +72,7 @@ runs:
         ) >> $env:GITHUB_OUTPUT
         @(
           "LAZTTY_CI_GHOSTTY_VERSION=$ghosttyVersion"
-          "LAZTTY_CI_GHOSTTY_OPTIMIZE=$optimize"
+          "LAZTTY_CI_GHOSTTY_ZIG_OPTIONS=$zigOptions"
           "LAZTTY_CI_ZIG_VERSION=$zigVersion"
           "LAZTTY_CI_ZIG_NAME=$zigName"
           "LAZTTY_CI_ZIG_FILE=$zigFile"
@@ -123,13 +131,11 @@ runs:
           throw "Expected Zig $env:LAZTTY_CI_ZIG_VERSION, got '$zigVersion'."
         }
         $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $work 'zig-global-cache'
-        # The same options libghostty-vt-sys passes for a native build with
-        # GHOSTTY_ZIG_SYSTEM_DIR and LIBGHOSTTY_VT_SYS_OPTIMIZE set.
+        $zigOptions = $env:LAZTTY_CI_GHOSTTY_ZIG_OPTIONS -split ' '
         Push-Location -LiteralPath $inputs.source
         try {
           & $zig build --prefix $env:PREFIX --system $inputs.deps `
-            --cache-dir (Join-Path $work 'zig-cache') -Demit-lib-vt=true "-Doptimize=$env:LAZTTY_CI_GHOSTTY_OPTIMIZE" `
-            -Dcpu=baseline -Demit-xcframework=false -Dapp-runtime=none
+            --cache-dir (Join-Path $work 'zig-cache') @zigOptions
           if ($LASTEXITCODE -ne 0) { throw "zig build failed with exit code $LASTEXITCODE" }
         } finally {
           Pop-Location
@@ -138,7 +144,7 @@ runs:
       shell: pwsh
       env:
         PREFIX: ${{ steps.pins.outputs.prefix }}
-      run: |
+      run: | # zizmor: ignore[github-env]
         $archive = Join-Path $env:PREFIX ($IsWindows ? 'lib/ghostty-vt-static.lib' : 'lib/libghostty-vt.a')
         $include = Join-Path $env:PREFIX 'include'
         $pcDir = Join-Path $env:PREFIX 'lib/pkgconfig'

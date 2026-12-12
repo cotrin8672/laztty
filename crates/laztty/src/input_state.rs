@@ -9,6 +9,7 @@ pub struct Clicks {
 
 impl Clicks {
     pub fn at(&mut self, x: i32, y: i32) -> SelectionKind {
+        // SAFETY: `GetMessageTime` and `GetDoubleClickTime`/`GetSystemMetrics` take only value parameters.
         unsafe {
             self.advance(
                 GetMessageTime() as u32,

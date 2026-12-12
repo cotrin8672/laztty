@@ -41,7 +41,7 @@ pub(crate) fn row_boundaries(
     }
 }
 
-fn eligible(cell: &Cell) -> bool {
+pub(crate) fn eligible(cell: &Cell) -> bool {
     !cell.wide
         && !cell.wide_spacer
         && cell.text.len() == 1
@@ -60,12 +60,24 @@ fn same_style(left: &Cell, right: &Cell) -> bool {
 
 /// Character classes only choose candidate runs. The font's GSUB tables decide
 /// which runs contain ligatures; no operator or glyph substitution table lives here.
+#[cfg(test)]
 pub(crate) fn candidates(cells: &[Cell], boundaries: &[u8], cell_width: u32) -> Vec<Range<usize>> {
+    let mut result = Vec::new();
+    candidates_into(cells, boundaries, cell_width, &mut result);
+    result
+}
+
+pub(crate) fn candidates_into(
+    cells: &[Cell],
+    boundaries: &[u8],
+    cell_width: u32,
+    result: &mut Vec<Range<usize>>,
+) {
+    result.clear();
     let limit = (1024 / cell_width.max(1)).min(64) as usize;
     if limit < 2 {
-        return Vec::new();
+        return;
     }
-    let mut result = Vec::new();
     let mut start = 0;
     while start < cells.len() {
         if !eligible(&cells[start]) || boundaries[start] & CARET != 0 {
@@ -86,30 +98,21 @@ pub(crate) fn candidates(cells: &[Cell], boundaries: &[u8], cell_width: u32) -> 
         }
         start = end;
     }
-    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::cell_with_colors;
     fn cells(text: &str) -> Vec<Cell> {
+        let fg = Rgb {
+            r: 255,
+            g: 255,
+            b: 255,
+        };
+        let bg = Rgb { r: 0, g: 0, b: 0 };
         text.chars()
-            .map(|ch| Cell {
-                text: ch.to_string(),
-                fg: Rgb {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                },
-                bg: Rgb { r: 0, g: 0, b: 0 },
-                default_background: true,
-                bold: false,
-                italic: false,
-                underline: None,
-                strikeout: false,
-                wide: false,
-                wide_spacer: false,
-            })
+            .map(|ch| cell_with_colors(&ch.to_string(), fg, bg))
             .collect()
     }
 

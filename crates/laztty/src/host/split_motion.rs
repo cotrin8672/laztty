@@ -208,20 +208,6 @@ impl SplitAnimation {
         second_from.start[axis] = edge;
         let mut divider_from = first_from;
         divider_from.start[axis] = edge;
-        if cards {
-            // The opening pane grows out of the freed edge and expands around
-            // its center on the perpendicular axis. The retained pane and the
-            // divider still share the same moving edge across the full parent.
-            let opening = if first.id == source.id {
-                &mut second_from
-            } else {
-                &mut first_from
-            };
-            let cross = 1 - axis;
-            let center = opening.start[cross] + (opening.end[cross] - opening.start[cross]) / 2;
-            opening.start[cross] = center;
-            opening.end[cross] = center;
-        }
 
         let mut panes: Vec<_> = prior
             .into_iter()

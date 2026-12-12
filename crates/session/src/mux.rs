@@ -5,12 +5,37 @@ mod terminal;
 mod tests;
 
 use crate::SshHost;
-pub use kukaku::{Direction, Rect as PaneRect};
+pub use kukaku::Rect as PaneRect;
 use kukaku::{LayoutNode, LeafRemoval, Rect};
 use layout::{divider_delta, placements};
 use laztty_core::TerminalSession;
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
-pub use terminal::TabInfo;
+pub use terminal::{TabInfo, TabSummary};
+
+/// Cardinal direction for splitting, focusing, and resizing panes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Direction {
+    #[serde(alias = "left")]
+    Left,
+    #[serde(alias = "right")]
+    Right,
+    #[serde(rename = "Up", alias = "up", alias = "Above", alias = "above")]
+    Above,
+    #[serde(rename = "Down", alias = "down", alias = "Below", alias = "below")]
+    Below,
+}
+
+impl From<Direction> for kukaku::Direction {
+    fn from(direction: Direction) -> Self {
+        match direction {
+            Direction::Left => Self::Left,
+            Direction::Right => Self::Right,
+            Direction::Above => Self::Above,
+            Direction::Below => Self::Below,
+        }
+    }
+}
 
 pub type PaneId = u64;
 pub const FIRST_PANE_ID: PaneId = 0;
@@ -44,6 +69,7 @@ struct Pane<S> {
     rect: PaneRect,
     directory: PathBuf,
     program: PaneProgram,
+    focused_at: u64,
 }
 
 pub enum PaneProgram {
@@ -116,6 +142,7 @@ pub struct Multiplexer<S = TerminalSession> {
     active_tab: usize,
     next_pane_id: PaneId,
     next_tab_id: u64,
+    focus_seq: u64,
     size: (u16, u16),
 }
 
@@ -127,16 +154,76 @@ impl<S> Multiplexer<S> {
             active_tab: 0,
             next_pane_id: FIRST_PANE_ID,
             next_tab_id: 0,
+            focus_seq: 0,
             size,
         };
         result.add_tab(session, directory, program);
         result
     }
 
+    pub fn record_focus(&mut self, id: PaneId) {
+        if let Some(pane) = self.panes.get_mut(&id) {
+            self.focus_seq = self.focus_seq.wrapping_add(1);
+            pane.focused_at = self.focus_seq;
+        }
+    }
+
     pub fn reserve_pane(&mut self) -> PaneReservation {
         let pane = PaneReservation(self.next_pane_id);
         self.next_pane_id += 1;
         pane
+    }
+
+    /// Places a reserved pane in a new tab or by splitting a specific pane
+    /// without changing the multiplexer's active tab or active pane.
+    ///
+    /// Returns `None` without inserting the pane if `split` targets a pane
+    /// that no longer exists.
+    pub fn place_pane_at(
+        &mut self,
+        pane: PaneReservation,
+        session: S,
+        directory: PathBuf,
+        program: PaneProgram,
+        split: Option<(PaneId, Direction)>,
+    ) -> Option<PaneId> {
+        let id = pane.id();
+        assert!(id < self.next_pane_id && !self.panes.contains_key(&id));
+        let target_tab = match split {
+            Some((target, direction)) => {
+                let index = self
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.layout.contains_pane(target))?;
+                Some((index, target, direction))
+            }
+            None => None,
+        };
+        self.panes.insert(
+            id,
+            Pane {
+                session,
+                rect: PaneRect::sized(0, 0),
+                directory,
+                program,
+                focused_at: 0,
+            },
+        );
+        if let Some((tab_index, target, direction)) = target_tab {
+            self.tabs[tab_index]
+                .layout
+                .split_leaf(target, id, direction.into(), 0.5);
+        } else {
+            let tab_id = TabId(self.next_tab_id);
+            self.next_tab_id += 1;
+            self.tabs.push(Tab {
+                id: tab_id,
+                layout: LayoutNode::leaf(id),
+                active: id,
+            });
+        }
+        self.layout(self.size);
+        Some(id)
     }
 
     pub fn place_pane(
@@ -147,32 +234,11 @@ impl<S> Multiplexer<S> {
         program: PaneProgram,
         split: Option<Direction>,
     ) -> PaneId {
-        let id = pane.id();
-        assert!(id < self.next_pane_id && !self.panes.contains_key(&id));
-        self.panes.insert(
-            id,
-            Pane {
-                session,
-                rect: PaneRect::sized(0, 0),
-                directory,
-                program,
-            },
-        );
-        if let Some(direction) = split {
-            let tab = &mut self.tabs[self.active_tab];
-            tab.layout.split_leaf(tab.active, id, direction, 0.5);
-            tab.active = id;
-        } else {
-            let tab_id = TabId(self.next_tab_id);
-            self.next_tab_id += 1;
-            self.tabs.push(Tab {
-                id: tab_id,
-                layout: LayoutNode::leaf(id),
-                active: id,
-            });
-            self.active_tab = self.tabs.len() - 1;
-        }
-        self.layout(self.size);
+        let target = split.map(|direction| (self.active_id(), direction));
+        let id = self
+            .place_pane_at(pane, session, directory, program, target)
+            .expect("active pane exists");
+        self.activate(id);
         id
     }
 
@@ -203,6 +269,13 @@ impl<S> Multiplexer<S> {
             .map(|tab| tab.id)
     }
 
+    pub fn tab_active_pane(&self, id: TabId) -> Option<PaneId> {
+        self.tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.active)
+    }
+
     pub fn tab_count(&self) -> usize {
         self.tabs.len()
     }
@@ -224,19 +297,30 @@ impl<S> Multiplexer<S> {
     }
 
     pub fn active_ssh_host(&self) -> Option<&SshHost> {
-        self.panes[&self.active_id()].program.ssh_host()
+        self.ssh_host(self.active_id())
+    }
+
+    pub fn ssh_host(&self, id: PaneId) -> Option<&SshHost> {
+        self.panes.get(&id)?.program.ssh_host()
     }
 
     pub fn active_rect(&self) -> PaneRect {
         self.panes[&self.active_id()].rect
     }
 
+    pub fn pane_rect(&self, id: PaneId) -> Option<PaneRect> {
+        self.panes.get(&id).map(|pane| pane.rect)
+    }
+
     pub fn visible_rect(&self, id: PaneId) -> Option<PaneRect> {
+        let tab = self.active_tab_id()?;
+        self.visible_rect_in(tab, id)
+    }
+
+    pub fn visible_rect_in(&self, tab: TabId, id: PaneId) -> Option<PaneRect> {
         let pane = self.panes.get(&id)?;
-        self.tabs[self.active_tab]
-            .layout
-            .contains_pane(id)
-            .then_some(pane.rect)
+        let tab = self.tabs.iter().find(|t| t.id == tab)?;
+        tab.layout.contains_pane(id).then_some(pane.rect)
     }
 
     pub fn activate(&mut self, id: PaneId) -> bool {
@@ -250,6 +334,23 @@ impl<S> Multiplexer<S> {
         let changed = index != self.active_tab || self.tabs[index].active != id;
         self.active_tab = index;
         self.tabs[index].active = id;
+        self.record_focus(id);
+        changed
+    }
+
+    /// Updates the active pane for the tab containing `id` and records MRU
+    /// focus without changing the multiplexer's global `active_tab`.
+    pub fn set_tab_active(&mut self, id: PaneId) -> bool {
+        let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.layout.contains_pane(id))
+        else {
+            return false;
+        };
+        let changed = self.tabs[index].active != id;
+        self.tabs[index].active = id;
+        self.record_focus(id);
         changed
     }
 
@@ -262,7 +363,19 @@ impl<S> Multiplexer<S> {
     }
 
     pub fn relative_tab(&self, delta: i32) -> usize {
-        (self.active_tab as i64 + i64::from(delta)).rem_euclid(self.tabs.len() as i64) as usize
+        self.relative_tab_from(self.active_tab, delta)
+            .expect("active tab exists")
+    }
+
+    pub fn relative_tab_from(&self, index: usize, delta: i32) -> Option<usize> {
+        if index >= self.tabs.len() {
+            return None;
+        }
+        Some((index as i64 + i64::from(delta)).rem_euclid(self.tabs.len() as i64) as usize)
+    }
+
+    pub fn relative_tab_of(&self, tab: TabId, delta: i32) -> Option<usize> {
+        self.relative_tab_from(self.tab_index_of(tab)?, delta)
     }
 
     pub fn tab_index(&self, index: isize) -> Option<usize> {
@@ -275,7 +388,11 @@ impl<S> Multiplexer<S> {
     }
 
     pub fn split_size(&self, direction: Direction) -> Option<(u16, u16)> {
-        let rect = self.active_rect();
+        self.split_size_for(self.active_id(), direction)
+    }
+
+    pub fn split_size_for(&self, id: PaneId, direction: Direction) -> Option<(u16, u16)> {
+        let rect = self.panes.get(&id)?.rect;
         let enough = match direction {
             Direction::Left | Direction::Right => rect.w >= 5,
             Direction::Above | Direction::Below => rect.h >= 3,
@@ -283,8 +400,9 @@ impl<S> Multiplexer<S> {
         if !enough {
             return None;
         }
-        let mut layout = self.tabs[self.active_tab].layout.clone();
-        layout.split_leaf(self.active_id(), self.next_pane_id, direction, 0.5);
+        let tab = self.tabs.iter().find(|tab| tab.layout.contains_pane(id))?;
+        let mut layout = tab.layout.clone();
+        layout.split_leaf(id, self.next_pane_id, direction.into(), 0.5);
         let rect = placements(&layout, self.size)
             .into_iter()
             .find(|pane| pane.id == self.next_pane_id)?
@@ -303,21 +421,93 @@ impl<S> Multiplexer<S> {
         self.place_pane(pane, session, directory, program, Some(direction));
     }
 
+    /// Splits a specific pane without changing the multiplexer's active tab or
+    /// active pane.
+    pub fn split_pane(
+        &mut self,
+        target: PaneId,
+        session: S,
+        directory: PathBuf,
+        program: PaneProgram,
+        direction: Direction,
+    ) -> Option<PaneId> {
+        self.tab_for_pane(target)?;
+        let pane = self.reserve_pane();
+        self.place_pane_at(pane, session, directory, program, Some((target, direction)))
+    }
+
     pub fn neighbor(&self, direction: Direction) -> Option<PaneId> {
-        self.tabs[self.active_tab].layout.neighbor(
-            self.active_id(),
-            direction,
-            Rect::sized(self.size.0, self.size.1),
-        )
+        self.neighbor_of(self.active_id(), direction)
+    }
+
+    pub fn neighbor_of(&self, target: PaneId, direction: Direction) -> Option<PaneId> {
+        let tab = self
+            .tabs
+            .iter()
+            .find(|tab| tab.layout.contains_pane(target))?;
+        let rects = tab
+            .layout
+            .compute_rects(Rect::sized(self.size.0, self.size.1));
+        let me = rects.iter().find(|(p, _)| *p == target).map(|(_, r)| *r)?;
+        // Prefer the nearest candidate (smallest gap), breaking ties by most
+        // recently focused pane so back-and-forth navigation returns to the
+        // pane the user came from, then by largest shared edge.
+        let mut best: Option<(PaneId, u32, u64, u32)> = None;
+        for (pane, r) in rects {
+            if pane == target {
+                continue;
+            }
+            let (on_side, gap, overlap) = match direction {
+                Direction::Left => (
+                    r.right() <= u32::from(me.x),
+                    u32::from(me.x).saturating_sub(r.right()),
+                    span_overlap(u32::from(r.y), r.bottom(), u32::from(me.y), me.bottom()),
+                ),
+                Direction::Right => (
+                    u32::from(r.x) >= me.right(),
+                    u32::from(r.x).saturating_sub(me.right()),
+                    span_overlap(u32::from(r.y), r.bottom(), u32::from(me.y), me.bottom()),
+                ),
+                Direction::Above => (
+                    r.bottom() <= u32::from(me.y),
+                    u32::from(me.y).saturating_sub(r.bottom()),
+                    span_overlap(u32::from(r.x), r.right(), u32::from(me.x), me.right()),
+                ),
+                Direction::Below => (
+                    u32::from(r.y) >= me.bottom(),
+                    u32::from(r.y).saturating_sub(me.bottom()),
+                    span_overlap(u32::from(r.x), r.right(), u32::from(me.x), me.right()),
+                ),
+            };
+            if on_side && overlap > 0 {
+                let focused_at = self.panes.get(&pane).map_or(0, |p| p.focused_at);
+                let better = match best {
+                    None => true,
+                    Some((_, best_gap, best_focus, best_overlap)) => {
+                        gap < best_gap
+                            || (gap == best_gap
+                                && (focused_at > best_focus
+                                    || (focused_at == best_focus && overlap > best_overlap)))
+                    }
+                };
+                if better {
+                    best = Some((pane, gap, focused_at, overlap));
+                }
+            }
+        }
+        best.map(|(p, _, _, _)| p)
     }
 
     pub fn adjust(&mut self, id: PaneId, direction: Direction, cells: i32) -> bool {
         self.resize_divider(id, direction, cells, false).is_some()
     }
 
+    pub fn adjust_split(&mut self, id: PaneId, direction: Direction, cells: i32) -> bool {
+        self.resize_divider(id, direction, cells, true).is_some()
+    }
+
     pub fn adjust_active_split(&mut self, direction: Direction, cells: i32) -> bool {
-        self.resize_divider(self.active_id(), direction, cells, true)
-            .is_some()
+        self.adjust_split(self.active_id(), direction, cells)
     }
 
     fn resize_divider(
@@ -326,21 +516,34 @@ impl<S> Multiplexer<S> {
         direction: Direction,
         cells: i32,
         nearest_axis: bool,
-    ) -> Option<LayoutNode<PaneId>> {
-        let tab = &mut self.tabs[self.active_tab];
-        let (direction, delta) =
-            divider_delta(&tab.layout, id, direction, self.size, cells, nearest_axis)?;
+    ) -> Option<(usize, LayoutNode<PaneId>)> {
+        let tab_index = self
+            .tabs
+            .iter()
+            .position(|tab| tab.layout.contains_pane(id))?;
+        let tab = &mut self.tabs[tab_index];
+        let (direction, delta) = divider_delta(
+            &tab.layout,
+            id,
+            direction.into(),
+            self.size,
+            cells,
+            nearest_axis,
+        )?;
         let before = tab.layout.clone();
         let changed = tab.layout.resize_leaf(id, direction, delta);
-        if placements(&tab.layout, self.size)
+        let updated = placements(&tab.layout, self.size);
+        if updated
             .iter()
             .any(|pane| pane.rect.w < 2 || pane.rect.h < 1)
         {
             tab.layout = before;
             return None;
         }
-        self.layout(self.size);
-        changed.then_some(before)
+        for placement in updated {
+            self.panes.get_mut(&placement.id).unwrap().rect = placement.rect;
+        }
+        changed.then_some((tab_index, before))
     }
 
     pub fn close_pane(&mut self, id: PaneId) -> EndOutcome<S> {
@@ -402,13 +605,28 @@ impl<S> Multiplexer<S> {
         outcome
     }
 
+    fn fallback_pane(&self, layout: &LayoutNode<PaneId>) -> PaneId {
+        let panes = layout.panes();
+        let mut best = panes[0];
+        let mut best_focus = self.panes.get(&best).map_or(0, |pane| pane.focused_at);
+        for pane in panes.into_iter().skip(1) {
+            let focus = self.panes.get(&pane).map_or(0, |pane| pane.focused_at);
+            if focus > best_focus {
+                best = pane;
+                best_focus = focus;
+            }
+        }
+        best
+    }
+
     fn remove(&mut self, id: PaneId) -> Option<S> {
         let index = self
             .tabs
             .iter()
             .position(|tab| tab.layout.contains_pane(id))?;
-        let tab = &mut self.tabs[index];
-        match tab.layout.remove_leaf(id) {
+        let mut new_active = None;
+        let removal = self.tabs[index].layout.remove_leaf(id);
+        match removal {
             LeafRemoval::WasRoot => {
                 self.tabs.remove(index);
                 if index < self.active_tab {
@@ -418,11 +636,16 @@ impl<S> Multiplexer<S> {
                 }
             }
             LeafRemoval::Removed => {
-                if tab.active == id {
-                    tab.active = tab.layout.panes()[0];
+                if self.tabs[index].active == id {
+                    let next = self.fallback_pane(&self.tabs[index].layout);
+                    self.tabs[index].active = next;
+                    new_active = Some(next);
                 }
             }
             LeafRemoval::NotFound => return None,
+        }
+        if let Some(next) = new_active {
+            self.record_focus(next);
         }
         self.panes.remove(&id).map(|pane| pane.session)
     }
@@ -434,7 +657,22 @@ impl<S> Multiplexer<S> {
     pub fn visible_in(&self, index: usize) -> Vec<PanePlacement> {
         self.tabs
             .get(index)
-            .map(|tab| placements(&tab.layout, self.size))
+            .map(|tab| {
+                tab.layout
+                    .panes()
+                    .into_iter()
+                    .map(|id| PanePlacement {
+                        id,
+                        rect: self.panes[&id].rect,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn visible_in_tab(&self, id: TabId) -> Vec<PanePlacement> {
+        self.tab_index_of(id)
+            .map(|index| self.visible_in(index))
             .unwrap_or_default()
     }
 
@@ -446,4 +684,8 @@ impl<S> Multiplexer<S> {
             }
         }
     }
+}
+
+fn span_overlap(a0: u32, a1: u32, b0: u32, b1: u32) -> u32 {
+    a1.min(b1).saturating_sub(a0.max(b0))
 }

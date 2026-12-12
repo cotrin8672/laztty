@@ -93,9 +93,8 @@ impl Host {
             if yank {
                 self.copy();
             }
-            self.copy_mode = false;
-            self.copy_exit_key = Some(vk);
-            self.wheel_animation = None;
+            self.overlay.exit_copy_mode(vk);
+            self.clear_wheel_animation();
             self.renderer.reset_cursor_animation();
             self.session.copy_command(Close);
             return true;
@@ -143,7 +142,7 @@ impl Host {
                 self.renderer.reset_cursor_animation();
                 self.schedule_copy_scroll(pane, distance, edge);
             } else if self.copy_scroll_edge(pane).is_some() {
-                self.wheel_animation = None;
+                self.clear_wheel_animation();
             }
             return;
         }

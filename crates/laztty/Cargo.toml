@@ -4,6 +4,9 @@ version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 
+[lints]
+workspace = true
+
 [build-dependencies]
 embed-manifest = "1.5.1"
 embed-resource = "3.0.12"
@@ -14,48 +17,56 @@ loom = "0.7.2"
 [target.'cfg(windows)'.dev-dependencies]
 # Runs the JavaScript shipped to WebView2 in protocol tests.
 rquickjs = "0.15"
-tempfile = "3"
-windows-sys = { version = "0.101", features = ["Win32_UI_Shell_Common"] }
+proptest.workspace = true
+tempfile.workspace = true
+windows-sys = { workspace = true, features = ["Win32_UI_Shell_Common"] }
 
 [target.'cfg(windows)'.dependencies]
-anyhow = "1"
-base64 = "0.23"
-cap-std = "4"
-clap = { version = "4.6", features = ["derive"] }
+anyhow.workspace = true
+base64.workspace = true
+cap-std.workspace = true
+ciborium = "0.2"
+clap.workspace = true
 clipboard-win = "5.4.3"
-data-encoding = "2.11.1"
+data-encoding.workspace = true
 mime_guess = { version = "2.0", default-features = false }
 mlua = { version = "0.12", features = ["lua54", "vendored", "serde", "error-send"] }
-percent-encoding = "2.3"
-rayon = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+percent-encoding.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 hmac = "0.13"
 sha2 = "0.11"
 notify = { version = "9.0.0", default-features = false }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync"] }
-unicode-segmentation = "1"
-unicode-width = "0.2"
-url = "2"
-laztty-core = { path = "../terminal-core" }
-laztty-render = { path = "../terminal-render" }
-laztty-session = { path = "../session" }
-laztty-surface = { path = "../surface-ipc" }
-webview2-com = "0.39"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "macros", "sync"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+url.workspace = true
+laztty-core.workspace = true
+laztty-geometry.workspace = true
+laztty-render.workspace = true
+laztty-session.workspace = true
+laztty-surface.workspace = true
+laztty-win-ipc.workspace = true
+webview2-com.workspace = true
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
-windows = { version = "0.62", features = [
+windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_SystemServices",
     "Win32_UI_Shell",
 ] }
-windows-core = "0.62"
-windows-sys = { version = "0.101", features = [
+windows-core.workspace = true
+windows-registry.workspace = true
+windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
@@ -69,7 +80,6 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_JobObjects",
     "Win32_System_Memory",
     "Win32_System_Pipes",
-    "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_StationsAndDesktops",
     "Win32_UI_Controls",

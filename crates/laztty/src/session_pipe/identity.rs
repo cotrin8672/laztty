@@ -1,9 +1,11 @@
 use super::{Access, Scope, build::sha256, checked};
 use anyhow::{Context, Result, bail, ensure};
-use laztty_surface::windows_security::{
+use laztty_core::lock_or_recover;
+use laztty_win_ipc::security::{
     SecurityDescriptor, SidString, TokenInformationError, process_token,
 };
 use std::{
+    collections::HashMap,
     ffi::OsString,
     fs::File,
     io,
@@ -11,6 +13,9 @@ use std::{
         ffi::OsStringExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::SystemTime,
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_NOT_FOUND, HANDLE},
@@ -18,6 +23,7 @@ use windows_sys::Win32::{
         PSID, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_USER,
         TokenIntegrityLevel, TokenLogonSid, TokenUser,
     },
+    Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
     System::Threading::{
         GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
@@ -33,18 +39,19 @@ pub(super) struct Identity {
 
 impl Identity {
     pub(super) fn current() -> Result<Self> {
+        // SAFETY: `GetCurrentProcess` returns the always-valid current-process pseudo-handle.
         Self::from_process(unsafe { GetCurrentProcess() })
     }
 
     fn from_process(process: HANDLE) -> Result<Self> {
-        // The caller keeps the process handle alive through the token query.
+        // SAFETY: Caller keeps `process` alive through the token query.
         let token = unsafe { process_token(process) }.context("open the Windows process token")?;
         let user = token_information(&token, TokenUser)?;
         let logon = logon_sid(&token)?;
         let integrity = token_information(&token, TokenIntegrityLevel)?;
 
         // GetTokenInformation wrote these structures and their SID storage
-        // into separate aligned allocations, kept alive through sid_string.
+        // SAFETY: `user` and `integrity` are `usize`-aligned buffers populated by `GetTokenInformation` and live through `sid_string`.
         unsafe {
             Ok(Self {
                 user: sid_string((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid)?,
@@ -59,18 +66,20 @@ impl Identity {
     }
 
     pub(super) fn check_peer(&self, pid: u32, scope: Scope, build: &str) -> Result<Access> {
+        // SAFETY: `OpenProcess` takes only value arguments and its null return is checked below.
         let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if process.is_null() {
             return Err(io::Error::last_os_error()).context("open the session pipe peer process");
         }
+        // SAFETY: `process` was verified non-null and is uniquely owned from `OpenProcess`.
         let process = unsafe { OwnedHandle::from_raw_handle(process) };
         let peer = Self::from_process(process.as_raw_handle())?;
         let access = self.access_to(&peer, scope)?;
         if scope == Scope::SshShare {
             let image = image_path(&process)?;
-            let file = File::open(image).context("open the session pipe peer's executable")?;
+            let file = File::open(&image).context("open the session pipe peer's executable")?;
             ensure!(
-                sha256(file)? == build,
+                cached_sha256(Path::new(&image), file)? == build,
                 "the SSH-shared session pipe peer is from a different laztty build"
             );
         }
@@ -144,17 +153,74 @@ fn logon_sid(token: &OwnedHandle) -> Result<Option<String>> {
     // GroupCount is the leading DWORD. Only read the first SID when the
     // kernel reports an entry in the variable-length TOKEN_GROUPS buffer.
     let groups = buffer.as_ptr().cast::<TOKEN_GROUPS>();
+    // SAFETY: `buffer` is aligned for `TOKEN_GROUPS` and populated by `GetTokenInformation(TokenLogonSid)`.
     match unsafe { (&raw const (*groups).GroupCount).read() } {
         0 => Ok(None),
+        // SAFETY: `GroupCount == 1` guarantees `Groups[0].Sid` is initialized and valid for `buffer`'s lifetime.
         1 => unsafe { sid_string((*groups).Groups[0].Sid).map(Some) },
         _ => bail!("the process has multiple Windows logon SIDs"),
     }
+}
+
+/// Digest of a peer executable, reused while its identity, length and
+/// modification time stay the same.
+pub(super) fn cached_sha256(path: &Path, file: File) -> Result<String> {
+    let stamp = file_stamp(&file);
+    if let Some(stamp) = stamp
+        && let Some((cached_stamp, hash)) = lock_or_recover(sha256_cache()).get(path)
+        && *cached_stamp == stamp
+    {
+        return Ok(hash.clone());
+    }
+    let hash = sha256(file)?;
+    if let Some(stamp) = stamp {
+        let mut cache = lock_or_recover(sha256_cache());
+        // Executables are a small fixed set; the cap only bounds stranger paths.
+        if cache.len() >= 16 && !cache.contains_key(path) {
+            cache.clear();
+        }
+        cache.insert(path.to_path_buf(), (stamp, hash.clone()));
+    }
+    Ok(hash)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: SystemTime,
+    volume: u32,
+    index: u64,
+}
+
+fn file_stamp(file: &File) -> Option<FileStamp> {
+    let metadata = file.metadata().ok()?;
+    let modified = metadata.modified().ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `file` is an open handle and `info` is a valid out-pointer.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    if ok == 0 {
+        return None;
+    }
+    Some(FileStamp {
+        len: metadata.len(),
+        modified,
+        volume: info.dwVolumeSerialNumber,
+        index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    })
+}
+
+type ExeDigestCache = Mutex<HashMap<PathBuf, (FileStamp, String)>>;
+
+fn sha256_cache() -> &'static ExeDigestCache {
+    static CACHE: OnceLock<ExeDigestCache> = OnceLock::new();
+    CACHE.get_or_init(Mutex::default)
 }
 
 fn image_path(process: &OwnedHandle) -> Result<OsString> {
     // Win32 extended-length paths have a maximum of 32,767 UTF-16 code units.
     let mut path = vec![0; 32_768];
     let mut length = path.len() as u32;
+    // SAFETY: `process` is a live handle and `path` has `length` UTF-16 elements of writable space.
     checked(unsafe {
         QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut length)
     })
@@ -163,7 +229,7 @@ fn image_path(process: &OwnedHandle) -> Result<OsString> {
 }
 
 fn token_information(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<usize>> {
-    match laztty_surface::windows_security::token_information(token, class) {
+    match laztty_win_ipc::security::token_information(token, class) {
         Ok(buffer) => Ok(buffer),
         Err(TokenInformationError::Size(error)) => {
             Err(error).with_context(|| format!("query Windows token information class {class}"))
@@ -175,6 +241,7 @@ fn token_information(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Res
 }
 
 unsafe fn sid_string(sid: PSID) -> Result<String> {
+    // SAFETY: Caller guarantees `sid` is a valid readable `PSID` for this call.
     let text = unsafe { SidString::new(sid) }.context("convert the Windows token SID to text")?;
     Ok(text.to_utf8()?)
 }
@@ -211,7 +278,7 @@ mod tests {
             let (mut control, mut revision) = (0, 0);
             let (mut present, mut defaulted, mut acl, mut ace) = (0, 0, null_mut(), null_mut());
             // Windows owns the descriptor layout and its pointers stay valid
-            // until security is dropped after these reads.
+            // SAFETY: `ptr` is owned by `security` and remains valid until `security` drops after these reads.
             unsafe {
                 checked(GetSecurityDescriptorControl(
                     ptr,
@@ -266,6 +333,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn executable_digest_is_cached_until_the_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("laztty.exe");
+        std::fs::write(&path, b"first").unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let first = cached_sha256(&path, File::open(&path).unwrap()).unwrap();
+        assert_eq!(first, sha256(&b"first"[..]).unwrap());
+
+        // Same path, length and modification time: the cached digest is reused.
+        std::fs::write(&path, b"other").unwrap();
+        set_modified(&path, modified);
+        assert_eq!(
+            cached_sha256(&path, File::open(&path).unwrap()).unwrap(),
+            first
+        );
+
+        // A changed modification time invalidates the entry.
+        set_modified(&path, modified + std::time::Duration::from_secs(60));
+        let second = cached_sha256(&path, File::open(&path).unwrap()).unwrap();
+        assert_eq!(second, sha256(&b"other"[..]).unwrap());
+        assert_ne!(second, first);
+
+        // Replacing the file with a distinct inode/file index also invalidates even with matching mtime.
+        let replacement = dir.path().join("replacement.exe");
+        std::fs::write(&replacement, b"third").unwrap();
+        set_modified(&replacement, modified + std::time::Duration::from_secs(60));
+        std::fs::rename(&replacement, &path).unwrap();
+        let third = cached_sha256(&path, File::open(&path).unwrap()).unwrap();
+        assert_eq!(third, sha256(&b"third"[..]).unwrap());
+    }
+
+    fn set_modified(path: &Path, modified: SystemTime) {
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
     }
 
     #[test]

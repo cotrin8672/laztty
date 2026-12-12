@@ -169,6 +169,7 @@ fn coalesced_window_snapshots_keep_bounded_ordered_shell_events() {
         window_started: true,
         local_pipe: false,
         features: Vec::new(),
+        codec: WireCodec::Json,
         reader: Box::new(peer.try_clone().unwrap()),
         writer: Box::new(peer),
         lifetime: ConnectionLifetime(Arc::new(Disconnect {
@@ -365,6 +366,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
         window_started: true,
         local_pipe: false,
         features: Vec::new(),
+        codec: WireCodec::Json,
         reader: Box::new(peer.try_clone().unwrap()),
         writer: Box::new(peer),
         lifetime: ConnectionLifetime(Arc::new(Disconnect {
@@ -434,7 +436,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
         Request::Poll { after: Some(2) }
     ));
     window
-        .send(Command::FocusDirection(crate::config::Direction::Left))
+        .send(Command::FocusDirection(laztty_session::Direction::Left))
         .unwrap();
     assert!(window.selection_pending());
     assert!(matches!(
@@ -466,6 +468,7 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
         window_started: false,
         local_pipe: false,
         features: Vec::new(),
+        codec: WireCodec::Json,
         reader: Box::new(peer.try_clone().unwrap()),
         writer: Box::new(PausePollFlush {
             peer,
@@ -582,4 +585,240 @@ impl Write for PausePollFlush {
         self.start_written = true;
         self.peer.flush()
     }
+}
+
+#[test]
+fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
+    use laztty_core::{Image, ImageLayer, ImagePlacement};
+    use std::sync::Arc;
+
+    let (peer, mut server) = connected_streams();
+    let shutdown = peer.try_clone().unwrap();
+    let rgba: Arc<[u8]> = Arc::from(vec![0xABu8; 32 * 32 * 4]);
+    let mut frame = crate::session_frame::tests::frame();
+    frame.images = vec![ImagePlacement {
+        image: Image {
+            id: 404,
+            generation: 7,
+            width: 32,
+            height: 32,
+            rgba: rgba.clone(),
+        },
+        layer: ImageLayer::BelowText,
+        z: 0,
+        col: 0,
+        row: 0,
+        offset: [0, 0],
+        size: [32, 32],
+        source: [0, 0, 32, 32],
+    }];
+
+    let expected_rgba = rgba.clone();
+    let mock = thread::spawn(move || {
+        let Request::Hello {
+            version: wire::VERSION,
+            binary_wire: true,
+            ..
+        } = wire::read(&mut server).unwrap()
+        else {
+            panic!("expected binary-capable hello");
+        };
+        wire::write(
+            &mut server,
+            &Reply::Hello {
+                version: wire::VERSION,
+                build: "test".into(),
+                instance: "binary-client-test".into(),
+                server_pid: 1,
+                features: vec![wire::FEATURE_BINARY_WIRE.into()],
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            wire::read_with(&mut server, WireCodec::Binary).unwrap(),
+            Request::Attach { .. }
+        ));
+        wire::write_with(&mut server, &Reply::Ok, WireCodec::Binary).unwrap();
+        assert!(matches!(
+            wire::read_with(&mut server, WireCodec::Binary).unwrap(),
+            Request::StartWindow
+        ));
+        wire::write_with(&mut server, &Reply::Ok, WireCodec::Binary).unwrap();
+
+        let mut confirmed = crate::session_frame::WireImageMetaCache::default();
+        assert!(matches!(
+            wire::read_with(&mut server, WireCodec::Binary).unwrap(),
+            Request::Poll { after: None }
+        ));
+        let mut budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
+        let mut sent_1 = Vec::new();
+        let wf1 = crate::session_frame::WireFrame::encode_with_cache(
+            &frame,
+            &mut budget,
+            None,
+            Some(&confirmed),
+            &mut sent_1,
+        )
+        .unwrap();
+        assert_eq!(wf1.image_byte_count(), 32 * 32 * 4);
+        let snap1 = Snapshot {
+            revision: 10,
+            layout_revision: 1,
+            grid: (frame.cols, frame.rows),
+            active: 1,
+            tab: 0,
+            tabs: 1,
+            labels: Vec::new(),
+            panes: vec![crate::session_wire::PaneFrame {
+                id: 1,
+                rect: [0, 0, frame.cols, frame.rows],
+                frame: wf1,
+                history_rows: 0,
+                screen_revision: None,
+            }],
+            scroll_ack: None,
+            shell_events: Vec::new(),
+        };
+        wire::write_view_with(
+            &mut server,
+            &WindowReply {
+                dnd: Vec::new(),
+                view: Reply::Snapshot(snap1),
+                clipboard: None,
+                copied: None,
+                notice: None,
+                clipboard_read: None,
+            },
+            WireCodec::Binary,
+        )
+        .unwrap();
+
+        // Client only advances `after = Some(10)` after resolving Frame 1's pixels.
+        assert!(matches!(
+            wire::read_with(&mut server, WireCodec::Binary).unwrap(),
+            Request::Poll { after: Some(10) }
+        ));
+        confirmed.touch_or_confirm(&sent_1);
+
+        let mut budget2 = laztty_core::MAX_FRAME_IMAGE_BYTES;
+        let mut sent_2 = Vec::new();
+        let wf2 = crate::session_frame::WireFrame::encode_with_cache(
+            &frame,
+            &mut budget2,
+            None,
+            Some(&confirmed),
+            &mut sent_2,
+        )
+        .unwrap();
+        assert_eq!(wf2.image_byte_count(), 0);
+        let snap2 = Snapshot {
+            revision: 11,
+            layout_revision: 1,
+            grid: (frame.cols, frame.rows),
+            active: 1,
+            tab: 0,
+            tabs: 1,
+            labels: Vec::new(),
+            panes: vec![crate::session_wire::PaneFrame {
+                id: 1,
+                rect: [0, 0, frame.cols, frame.rows],
+                frame: wf2,
+                history_rows: 0,
+                screen_revision: None,
+            }],
+            scroll_ack: None,
+            shell_events: Vec::new(),
+        };
+        wire::write_view_with(
+            &mut server,
+            &WindowReply {
+                dnd: Vec::new(),
+                view: Reply::Snapshot(snap2),
+                clipboard: None,
+                copied: None,
+                notice: None,
+                clipboard_read: None,
+            },
+            WireCodec::Binary,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            wire::read_with(&mut server, WireCodec::Binary).unwrap(),
+            Request::Poll { after: Some(11) }
+        ));
+        wire::write_view_with(
+            &mut server,
+            &WindowReply {
+                dnd: Vec::new(),
+                view: Reply::Ended,
+                clipboard: None,
+                copied: None,
+                notice: None,
+                clipboard_read: None,
+            },
+            WireCodec::Binary,
+        )
+        .unwrap();
+    });
+
+    let mut client = SessionClient::from_stream(
+        peer.try_clone().unwrap(),
+        peer,
+        move || {
+            let _ = shutdown.shutdown(Shutdown::Both);
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(client.codec, WireCodec::Binary);
+    client
+        .execute(Request::Attach { name: "bin".into() })
+        .unwrap();
+    let (window, ready) = start_window(client);
+
+    ready.recv_timeout(TIMEOUT).unwrap();
+    let Ok(WindowUpdate::Snapshot(s1)) = window.take_update().unwrap() else {
+        panic!("expected first binary snapshot");
+    };
+    assert_eq!(s1.revision, 10);
+    assert_eq!(
+        &s1.panes
+            .into_iter()
+            .next()
+            .unwrap()
+            .frame
+            .into_frame()
+            .unwrap()
+            .images[0]
+            .image
+            .rgba[..],
+        &expected_rgba[..]
+    );
+
+    ready.recv_timeout(TIMEOUT).unwrap();
+    let Ok(WindowUpdate::Snapshot(s2)) = window.take_update().unwrap() else {
+        panic!("expected second hydrated snapshot");
+    };
+    assert_eq!(s2.revision, 11);
+    assert_eq!(
+        &s2.panes
+            .into_iter()
+            .next()
+            .unwrap()
+            .frame
+            .into_frame()
+            .unwrap()
+            .images[0]
+            .image
+            .rgba[..],
+        &expected_rgba[..]
+    );
+
+    ready.recv_timeout(TIMEOUT).unwrap();
+    assert!(matches!(
+        window.take_update(),
+        Some(Ok(WindowUpdate::Ended))
+    ));
+    mock.join().unwrap();
 }

@@ -11,8 +11,16 @@ import subprocess
 import sys
 import time
 
-from bench_windows import ROOT, capture, executable, find_window, place_on_screen, wait_until
-from check_windows import user
+from win32_harness import (
+    ROOT,
+    capture,
+    close,
+    executable,
+    find_window,
+    place_on_screen,
+    user,
+    wait_until,
+)
 
 ANSI = [0x17191d, 0xcd5555, 0x75b66e, 0xd5b86b, 0x648dd4, 0xb080c7, 0x67b7bc, 0xc5c8cc,
         0x737780, 0xf07878, 0x9ad794, 0xf5d78a, 0x92b6f2, 0xd8a6e4, 0x97dde0, 0xf3f4f6]
@@ -48,13 +56,7 @@ def get_screen(binary, child, check, destination):
         image = wait_until(verified, 10, str(destination.name))
         image.save(destination)
     finally:
-        if hwnd:
-            user.PostMessageW(hwnd, 0x10, 0, 0)
-        try:
-            process.wait(4)
-        except subprocess.TimeoutExpired:
-            process.terminate()
-            process.wait(5)
+        close(process, hwnd)
 
 
 def run(binary, out):

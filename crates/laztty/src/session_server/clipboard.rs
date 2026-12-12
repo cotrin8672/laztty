@@ -2,6 +2,7 @@ use crate::session_wire::{
     ClipboardReadPrompt, ClipboardWrite, LEGACY_CLIPBOARD_BYTES, clipboard_part,
 };
 use laztty_core::ClipboardReadRequest;
+use laztty_core::lock_or_recover;
 use laztty_session::PaneId;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -48,7 +49,7 @@ impl Clipboard {
     }
 
     pub fn focus(&self, id: u64, pane: PaneId, epoch: Option<u64>, transfer: bool) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = lock_or_recover(&self.0);
         state.focused.retain(|view| view.id != id);
         if let Some(epoch) = epoch {
             // A new foreground view supersedes an undelivered write for this
@@ -69,13 +70,13 @@ impl Clipboard {
     }
 
     pub fn detach(&self, id: u64) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = lock_or_recover(&self.0);
         state.focused.retain(|view| view.id != id);
         state.reads.retain(|read| read.view != id);
     }
 
     pub fn select(&self, id: u64, pane: PaneId) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = lock_or_recover(&self.0);
         if let Some(view) = state.focused.iter_mut().find(|view| view.id == id)
             && view.pane != pane
         {
@@ -89,7 +90,7 @@ impl Clipboard {
 
     /// The next write for this view: a whole text or the next part of it.
     pub fn take(&self, id: u64) -> Option<ClipboardWrite> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = lock_or_recover(&self.0);
         let view = state.focused.iter_mut().find(|view| view.id == id)?;
         let pending = view.pending.as_mut()?;
         if !view.transfer {
@@ -113,9 +114,24 @@ impl Clipboard {
         Some(write)
     }
 
+    pub fn has_pending(&self, id: u64) -> bool {
+        let state = lock_or_recover(&self.0);
+        let has_write = state.focused.iter().any(|view| {
+            view.id == id
+                && view.pending.as_ref().is_some_and(|pending| {
+                    view.transfer || pending.text.len() <= LEGACY_CLIPBOARD_BYTES
+                })
+        });
+        let has_read = state
+            .reads
+            .iter()
+            .any(|read| read.view == id && !read.offered);
+        has_write || has_read
+    }
+
     /// A query not yet offered to this view.
     pub fn offer_read(&self, id: u64) -> Option<ClipboardReadPrompt> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = lock_or_recover(&self.0);
         let read = state
             .reads
             .iter_mut()
@@ -130,7 +146,7 @@ impl Clipboard {
     /// Only the view that was offered the query can answer it, and only while
     /// it still shows the querying pane. Anything else releases nothing here.
     pub fn answer_read(&self, id: u64, request: u64, text: Option<String>) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = lock_or_recover(&self.0);
         let Some(index) = state
             .reads
             .iter()
@@ -159,7 +175,7 @@ impl Source {
 
     pub fn write(&self, text: String) {
         let Some(&pane) = self.pane.get() else { return };
-        let mut state = self.clipboard.0.lock().unwrap();
+        let mut state = lock_or_recover(&self.clipboard.0);
         state.serial += 1;
         let serial = state.serial;
         if let Some(view) = state
@@ -182,7 +198,7 @@ impl Source {
     /// a v1 window that cannot answer, the request is released here.
     pub fn read(&self, request: ClipboardReadRequest) {
         let Some(&pane) = self.pane.get() else { return };
-        let mut state = self.clipboard.0.lock().unwrap();
+        let mut state = lock_or_recover(&self.clipboard.0);
         let Some(view) = state
             .focused
             .iter()

@@ -1,15 +1,14 @@
 use crate::{
-    attach_cli,
-    config::Direction,
-    gui, host,
+    attach_cli, host,
     options::{self, ChildArgs, Options, WindowArgs},
-    session_bridge::{self, SshDestination},
+    session_bridge,
     session_client::SessionClient,
     session_pipe::Scope,
     session_wire::{Launch, Reply, Request},
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, error::ErrorKind};
+use laztty_session::{Direction, SshDestination};
 use laztty_surface::PANE_IPC_ENV;
 use std::process::ExitCode;
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
@@ -188,6 +187,7 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
         Err(error) => {
             let message = error.to_string();
             if attach_cli(STD_ERROR_HANDLE) {
+                // Direct CLI stderr output expected by users and session E2E tests.
                 eprint!("{message}");
             } else {
                 host::show_error(message.trim_end());
@@ -200,6 +200,7 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
         Err(error) => {
             let message = format!("laztty session: {error:#}");
             if attach_cli(STD_ERROR_HANDLE) {
+                // Direct CLI stderr output expected by users and session E2E tests.
                 eprintln!("{message}");
             } else {
                 host::show_error(&message);
@@ -276,9 +277,9 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             } else if right {
                 Direction::Right
             } else if up {
-                Direction::Up
+                Direction::Above
             } else {
-                Direction::Down
+                Direction::Below
             };
             control::split(name, pane_id, direction, launch)
         }
@@ -322,7 +323,7 @@ fn open_session_window(
         }
         Ok(client)
     })?;
-    gui::run(options, Some(client))
+    host::run(options, Some(client))
 }
 
 #[derive(Debug, PartialEq, Eq)]

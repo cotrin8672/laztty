@@ -11,6 +11,7 @@ use anyhow::{Context, Result, ensure};
 use laztty_core::{
     ColorOutput, KittyGraphicsOptions, TerminalEvent, TerminalHooks, TerminalSession,
 };
+use laztty_core::{read_or_recover, write_or_recover};
 use laztty_session::{PaneId, PaneProgram, SshHost};
 use laztty_surface::PANE_IPC_ENV;
 use std::{
@@ -102,7 +103,7 @@ impl SpawnContext {
     }
 
     pub fn watch_shell_events(&self, filter: ShellEventFilter) {
-        *self.shell_event_filter.write().unwrap() = filter;
+        *write_or_recover(&self.shell_event_filter) = filter;
     }
 
     pub fn start(
@@ -143,13 +144,16 @@ impl SpawnContext {
             TerminalHooks {
                 notify: move |event| match event {
                     TerminalEvent::Output => wake.ready(),
-                    TerminalEvent::ClipboardWrite(text) => clipboard.write(text),
+                    TerminalEvent::ClipboardWrite(text) => {
+                        clipboard.write(text);
+                        wake.ready();
+                    }
                     TerminalEvent::ClipboardRead(request) => {
                         clipboard.read(request);
                         wake.ready();
                     }
                     TerminalEvent::Shell(event) => {
-                        if shell_event_filter.read().unwrap().accepts(&event)
+                        if read_or_recover(&shell_event_filter).accepts(&event)
                             && shell_events
                                 .try_send(PaneEvent {
                                     pane_id: pane,
@@ -161,7 +165,10 @@ impl SpawnContext {
                         }
                     }
                     // The owning window collects these with its next poll.
-                    TerminalEvent::KittyDnd { owner, event } => dnd.push(owner, pane, event),
+                    TerminalEvent::KittyDnd { owner, event } => {
+                        dnd.push(owner, pane, event);
+                        wake.ready();
+                    }
                 },
                 clipboard: None,
                 kitty_graphics: self.kitty_graphics.for_local_pty(ssh_host.is_none()),

@@ -1,12 +1,12 @@
 use crate::{
     attach_cli,
-    config::Direction,
     session_client::SessionClient,
     session_pipe::Scope,
     session_wire::{Control, ControlReply, Reply, Request},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::Args;
+use laztty_session::Direction;
 use serde::Serialize;
 use std::io::{self, BufRead, Read, Write};
 use windows_sys::Win32::System::Console::{STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};

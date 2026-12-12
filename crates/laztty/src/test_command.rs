@@ -1,7 +1,7 @@
 use crate::{attach_cli, options::Options, run_window};
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, ValueEnum};
-use laztty_surface::{DemoMode, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV};
+use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV};
 use std::{
     io,
     path::PathBuf,
@@ -11,6 +11,14 @@ use windows_sys::Win32::{
     Foundation::ERROR_ACCESS_DENIED,
     System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE},
 };
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+enum DemoMode {
+    #[default]
+    All,
+    Webview,
+    Kgp,
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -44,6 +52,7 @@ pub(super) fn run(args: impl Iterator<Item = String>) -> ExitCode {
         Ok(None) => ExitCode::SUCCESS,
         Err(error) => {
             attach_cli(STD_ERROR_HANDLE);
+            // Direct user-facing CLI subcommand exit error.
             eprintln!("laztty test: {error:#}");
             ExitCode::FAILURE
         }

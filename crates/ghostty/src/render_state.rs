@@ -5,7 +5,7 @@ use crate::{
 use anyhow::Result;
 use libghostty_vt::{
     render,
-    screen::{Cell as NativeCell, CellContentTag, CellWide, Row},
+    screen::{Cell as NativeCell, CellContentTag, CellWide, Row, cell},
     style,
     terminal::CursorStyle,
 };
@@ -167,6 +167,26 @@ impl<'a> RenderRow<'a> {
     }
 
     #[inline]
+    pub fn raw_and_lazy_cells(
+        &mut self,
+        cols: u16,
+    ) -> Option<(
+        impl ExactSizeIterator<Item = PackedCell> + use<'a>,
+        LazyRenderCells<'_, 'a>,
+    )> {
+        let cells = self.row.cells_raw().ok()?;
+        (cells.len() == usize::from(cols)).then_some((
+            cells.map(PackedCell),
+            LazyRenderCells {
+                state: LazyCellsState::Uninit {
+                    row: self.row,
+                    cells: self.cells,
+                },
+            },
+        ))
+    }
+
+    #[inline]
     pub fn cells(&mut self) -> Option<RenderCells<'_>> {
         self.cells.update(self.row).ok().map(RenderCells)
     }
@@ -175,6 +195,39 @@ impl<'a> RenderRow<'a> {
     pub fn selection(&self) -> Option<RangeInclusive<u16>> {
         let range = self.row.selection().ok()??;
         Some(range.start_x..=range.end_x)
+    }
+}
+
+enum LazyCellsState<'row, 'a> {
+    Uninit {
+        row: &'row render::RowIteration<'static, 'a>,
+        cells: &'row mut render::CellIterator<'static>,
+    },
+    Ready(render::CellIteration<'static, 'row>),
+    Empty,
+}
+
+pub struct LazyRenderCells<'row, 'a> {
+    state: LazyCellsState<'row, 'a>,
+}
+
+impl LazyRenderCells<'_, '_> {
+    #[inline]
+    pub fn select(&mut self, col: u16) -> Option<RenderCell<'_>> {
+        if matches!(self.state, LazyCellsState::Uninit { .. }) {
+            let LazyCellsState::Uninit { row, cells } =
+                std::mem::replace(&mut self.state, LazyCellsState::Empty)
+            else {
+                unreachable!()
+            };
+            let iter = cells.update(row).ok()?;
+            self.state = LazyCellsState::Ready(iter);
+        }
+        let LazyCellsState::Ready(iter) = &mut self.state else {
+            return None;
+        };
+        iter.select(col).ok()?;
+        Some(RenderCell(iter))
     }
 }
 
@@ -226,10 +279,61 @@ impl RenderCell<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellContent {
+    Codepoint(u32),
+    Grapheme,
+    Background(Option<Rgb>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DecodedCell {
+    pub width: CellWidth,
+    pub style_id: Option<StyleId>,
+    pub content: CellContent,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PackedCell(pub(crate) NativeCell);
 
 impl PackedCell {
+    #[inline]
+    pub fn decode(self, colors: &RenderColors) -> Option<DecodedCell> {
+        let (tag, wide, has_styling) = self
+            .0
+            .get_multi((cell::ContentTag, cell::Wide, cell::HasStyling))
+            .ok()?;
+        let width = match wide {
+            CellWide::Wide => CellWidth::Wide,
+            CellWide::SpacerHead => CellWidth::SpacerHead,
+            CellWide::SpacerTail => CellWidth::SpacerTail,
+            CellWide::Narrow => CellWidth::Narrow,
+        };
+        let style_id = if has_styling {
+            self.0.style_id().ok().map(StyleId)
+        } else {
+            None
+        };
+        let content = match tag {
+            CellContentTag::Codepoint => CellContent::Codepoint(self.codepoint()),
+            CellContentTag::CodepointGrapheme => CellContent::Grapheme,
+            CellContentTag::BgColorPalette => CellContent::Background(
+                self.0
+                    .bg_color_palette()
+                    .ok()
+                    .map(|index| colors.palette(index.0)),
+            ),
+            CellContentTag::BgColorRgb => {
+                CellContent::Background(self.0.bg_color_rgb().ok().map(Rgb::from_native))
+            }
+        };
+        Some(DecodedCell {
+            width,
+            style_id,
+            content,
+        })
+    }
+
     #[inline]
     pub fn codepoint(self) -> u32 {
         self.0.codepoint().map_or(0, u32::from)

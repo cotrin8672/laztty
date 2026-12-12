@@ -5,7 +5,7 @@ mod geometry;
 
 use geometry::append_cards;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-audit"))]
 mod tests;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -58,7 +58,7 @@ pub(crate) struct PaneCards {
     foreground: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
     ink: Option<InkTarget>,
-    buffer: Option<wgpu::Buffer>,
+    buffer: crate::gpu_buffer::UploadBuffer,
     cards: Vec<Card>,
     prepared: Option<(BackgroundStyle, Option<PaneFocus>)>,
 }
@@ -133,7 +133,7 @@ impl PaneCards {
             composite: pipeline("composite"),
             texture_layout,
             ink: None,
-            buffer: None,
+            buffer: crate::gpu_buffer::UploadBuffer::default(),
             cards: Vec::new(),
             prepared: None,
         }
@@ -165,24 +165,12 @@ impl PaneCards {
         self.prepared = (!moving).then(|| (style, focus.cloned()));
 
         let bytes = bytemuck::cast_slice(&self.cards);
-        if !bytes.is_empty() {
-            let size = bytes.len() as u64;
-            if self
-                .buffer
-                .as_ref()
-                .is_none_or(|buffer| buffer.size() < size)
-            {
-                self.buffer = Some(surface.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("pane card instances"),
-                    size: size.next_power_of_two(),
-                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::VERTEX,
-                    mapped_at_creation: false,
-                }));
-            }
-            surface
-                .queue
-                .write_buffer(self.buffer.as_ref().unwrap(), 0, bytes);
-        }
+        self.buffer.upload(
+            &surface.device,
+            &surface.queue,
+            "pane card instances",
+            bytes,
+        );
     }
 
     pub fn ink_view(&self) -> &wgpu::TextureView {
@@ -203,7 +191,7 @@ impl PaneCards {
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) {
-        if let Some(buffer) = self.buffer.as_ref().filter(|_| !self.cards.is_empty()) {
+        if let Some(buffer) = self.buffer.buffer().filter(|_| !self.cards.is_empty()) {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.ink.as_ref().unwrap().bind, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));

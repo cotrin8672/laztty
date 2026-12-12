@@ -171,32 +171,32 @@ fn moving_border_meets_the_static_divider_on_each_side() {
 }
 
 #[test]
-fn opening_card_grows_on_both_axes_and_retained_pane_keeps_its_outer_edge() {
+fn opening_unified_card_glides_along_split_axis_and_keeps_outer_edge() {
     let before = [pane(1, 2, 1, 10, 6)];
     let cases = [
-        // Left, right, above and below. Each moving gutter meets both panes.
+        // Left, right, above and below. Each moving divider meets both panes along the split axis.
         (
             [pane(2, 2, 1, 4, 6), pane(1, 7, 1, 5, 6)],
             [48, 19, 67, 96],
-            [25, 43, 18, 48],
+            [25, 19, 18, 96],
             [43, 19, 5, 96],
         ),
         (
             [pane(1, 2, 1, 4, 6), pane(2, 7, 1, 5, 6)],
             [25, 19, 63, 96],
-            [92, 43, 23, 48],
+            [92, 19, 23, 96],
             [88, 19, 4, 96],
         ),
         (
             [pane(2, 2, 1, 10, 2), pane(1, 2, 4, 10, 3)],
             [25, 43, 90, 72],
-            [47, 19, 46, 16],
+            [25, 19, 90, 16],
             [25, 35, 90, 8],
         ),
         (
             [pane(1, 2, 1, 10, 2), pane(2, 2, 4, 10, 3)],
             [25, 19, 90, 64],
-            [47, 91, 46, 24],
+            [25, 91, 90, 24],
             [25, 83, 90, 8],
         ),
     ];
@@ -249,8 +249,8 @@ fn nesting_an_opening_card_preserves_the_displayed_growth() {
     assert_eq!(start.pane(3).unwrap().clip, None);
 
     let middle = animation.sample(0.5);
-    assert_eq!(middle.pane(3).unwrap().clip, Some([29, 31, 19, 16]));
-    assert_eq!(middle.pane(2).unwrap().clip, Some([25, 55, 27, 48]));
+    assert_eq!(middle.pane(3).unwrap().clip, Some([25, 19, 27, 16]));
+    assert_eq!(middle.pane(2).unwrap().clip, Some([25, 43, 27, 72]));
 }
 
 #[test]
@@ -271,8 +271,8 @@ fn opening_card_does_not_expose_the_next_divider_as_a_resize_target() {
         .sample(0.);
 
     let point = (45, 30);
-    assert!(!prior.contains(point));
-    assert!(!start.pane(2).unwrap().contains(point));
+    assert!(prior.contains(point));
+    assert!(start.pane(2).unwrap().contains(point));
     assert!(!start.pane(3).unwrap().contains(point));
     assert!(start.contains(point));
     assert!(!start.contains((44, 10)));
@@ -305,7 +305,7 @@ fn closing_recently_opened_card_retargets_the_presented_ink() {
     assert!(start.contains((30, 50)));
     let midway = closing.sample(0.5);
     let [_, _, width, height] = midway.pane(2).unwrap().clip.unwrap();
-    assert!(width < 18 && height < 48);
+    assert!(width < 18 && height == 96);
     assert_eq!(midway.retiring_pane().unwrap().2, 0.5);
     let end = closing.sample(1.);
     assert_eq!(end.pane(1).unwrap().clip, Some([25, 19, 90, 96]));

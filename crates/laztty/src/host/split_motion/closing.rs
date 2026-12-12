@@ -50,12 +50,6 @@ impl SplitAnimation {
         let mut retired_to = retired_from;
         retired_to.start[axis] = edge;
         retired_to.end[axis] = edge;
-        if cards {
-            let cross = 1 - axis;
-            let center = (retired_from.start[cross] + retired_from.end[cross]) / 2;
-            retired_to.start[cross] = center;
-            retired_to.end[cross] = center;
-        }
 
         let mut panes = Vec::with_capacity(before.len());
         for (old, next) in survivors {
@@ -82,22 +76,19 @@ impl SplitAnimation {
             source: Some(retired_source),
         });
 
-        let divider = (!cards)
-            .then(|| subdivision(after, before))
-            .flatten()
-            .map(|old| {
-                let from = PixelRect::of(body, old.divider, cell);
-                let mut to = from;
-                to.start[axis] = edge;
-                to.end[axis] = edge;
-                DividerMotion {
-                    from,
-                    to,
-                    rect: old.divider,
-                    axis,
-                    joins: divider_joins(old.divider, axis, before, &[]),
-                }
-            });
+        let divider = subdivision(after, before).map(|old| {
+            let from = PixelRect::of(body, old.divider, cell);
+            let mut to = from;
+            to.start[axis] = edge;
+            to.end[axis] = edge;
+            DividerMotion {
+                from,
+                to,
+                rect: old.divider,
+                axis,
+                joins: divider_joins(old.divider, axis, before, &[]),
+            }
+        });
         Some(Self {
             body,
             cell,

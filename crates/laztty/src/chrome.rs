@@ -7,55 +7,30 @@
 //! reads the layout of the last painted frame. Cells and shapes are rebuilt
 //! only when their inputs change; the renderer keeps each layer's GPU
 //! resources.
-use crate::{
-    cell_row::{Row, blank},
-    status_line::{StatusLineOptions, TabLabel, shorten, tab_title},
-};
-use laztty_core::{Cell, Rgb};
-use laztty_render::{ChromeCells, ChromeLayer, ChromePlacement, ChromeShape, Renderer};
-use std::{
-    collections::HashMap,
-    ops::Range,
-    path::Path,
-    time::{Duration, Instant},
-};
-use windows_sys::Win32::{
-    Foundation::{HWND, POINT},
-    Graphics::Gdi::ScreenToClient,
-    UI::WindowsAndMessaging::{GetCursorPos, PostMessageW, WM_CLOSE},
-};
-use winit::window::Window;
+mod layout;
+mod sidebar;
+mod title_bar;
+mod win32;
 
-const REVEAL_DIP: u32 = 26;
-const HOTZONE_DIP: u32 = 16;
-/// Extra height that keeps an open title bar open while the pointer settles.
-const HYSTERESIS_DIP: u32 = 8;
-const DISMISS_DELAY: Duration = Duration::from_millis(200);
-const REVEAL_DURATION: Duration = Duration::from_millis(120);
-const SETTLE_LIMIT: Duration = Duration::from_millis(250);
-const BUTTON_COLS: u16 = 5;
-const BUTTONS: [WindowButton; 3] = [
-    WindowButton::Minimize,
-    WindowButton::Maximize,
-    WindowButton::Close,
-];
-const PILL_HEIGHT_DIP: u32 = 28;
-const PILL_GAP_DIP: u32 = 4;
-const PILL_PAD_X_DIP: u32 = 12;
-const ICON_WIDTH_DIP: u32 = 14;
-const ICON_HEIGHT_DIP: u32 = 11;
-const ICON_GAP_DIP: u32 = 8;
-const SELECTED_PILL_ALPHA: f32 = 0.14;
-const HOVER_PILL_ALPHA: f32 = 0.06;
-const CLOSE_HOVER: Rgb = Rgb {
-    r: 240,
-    g: 120,
-    b: 120,
-};
+use crate::status_line::{StatusLineOptions, TabLabel};
+use layout::{DISMISS_DELAY, Layout, REVEAL_DIP, Reveal, SETTLE_LIMIT, buttons_width, dips};
+use laztty_core::Rgb;
+use laztty_render::{ChromeCells, ChromeLayer, ChromePlacement, Renderer};
+use sidebar::{SidebarKey, sidebar_cells, sidebar_shapes};
+use std::time::{Duration, Instant};
+use title_bar::{ButtonsKey, button_shapes, title_bar_shapes};
+use windows_sys::Win32::Foundation::POINT;
 
-fn dips(value: u32, dpi: u32) -> u32 {
-    (value * dpi + 48) / 96
-}
+pub(crate) use win32::{cursor_in_client, press_window_button};
+
+#[cfg(test)]
+use {
+    layout::{REVEAL_DURATION, SidebarLayout},
+    laztty_core::Cell,
+    laztty_render::ChromeShape,
+    sidebar::{HOVER_PILL_ALPHA, PILL_RADIUS_DIP, SELECTED_PILL_ALPHA, STATUS_OK, sidebar_titles},
+    title_bar::{BUTTON_HOVER_ALPHA, CLOSE_HOVER, CLOSE_HOVER_ICON},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WindowButton {
@@ -81,275 +56,6 @@ pub(crate) struct ChromeFrame<'a> {
     pub animate: bool,
 }
 
-/// Reversible title bar progress from 0 (hidden) to 1 (open).
-#[derive(Default)]
-struct Reveal {
-    from: f32,
-    to: f32,
-    start: Option<Instant>,
-    duration: Duration,
-    dismiss_at: Option<Instant>,
-}
-
-impl Reveal {
-    fn progress(&self, now: Instant) -> f32 {
-        let Some(start) = self.start else {
-            return self.to;
-        };
-        let t = if self.duration.is_zero() {
-            1.
-        } else {
-            (now.saturating_duration_since(start).as_secs_f32() / self.duration.as_secs_f32())
-                .clamp(0., 1.)
-        };
-        self.from + (self.to - self.from) * t * t * (3. - 2. * t)
-    }
-
-    fn open(&self) -> bool {
-        self.to > 0.5
-    }
-
-    /// Start from the displayed progress so a reversal never jumps.
-    fn animate_to(&mut self, open: bool, now: Instant, animate: bool) -> bool {
-        let to = if open { 1. } else { 0. };
-        if self.to == to {
-            return false;
-        }
-        let from = self.progress(now);
-        self.from = from;
-        self.to = to;
-        self.duration = if animate {
-            REVEAL_DURATION.mul_f32((to - from).abs())
-        } else {
-            Duration::ZERO
-        };
-        self.start = Some(now);
-        true
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SidebarMetrics {
-    width: u32,
-    pill_height: u32,
-    gap: u32,
-    pad_x: u32,
-    icon_width: u32,
-    icon_height: u32,
-    icon_gap: u32,
-    rows: u16,
-    title_cols: u16,
-    dpi: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SidebarLayout {
-    x: i32,
-    y: i32,
-    width: u32,
-    pill_height: u32,
-    gap: u32,
-    pad_x: u32,
-    icon_width: u32,
-    icon_height: u32,
-    icon_gap: u32,
-    rows: u16,
-    title_cols: u16,
-    dpi: u32,
-}
-
-impl SidebarLayout {
-    fn stride(&self) -> u32 {
-        self.pill_height + self.gap
-    }
-
-    fn text_offset_x(&self) -> u32 {
-        self.pad_x + self.icon_width + self.icon_gap
-    }
-
-    fn text_offset_y(&self, cell_height: u32) -> u32 {
-        self.pill_height.saturating_sub(cell_height) / 2
-    }
-
-    fn metrics(&self) -> SidebarMetrics {
-        SidebarMetrics {
-            width: self.width,
-            pill_height: self.pill_height,
-            gap: self.gap,
-            pad_x: self.pad_x,
-            icon_width: self.icon_width,
-            icon_height: self.icon_height,
-            icon_gap: self.icon_gap,
-            rows: self.rows,
-            title_cols: self.title_cols,
-            dpi: self.dpi,
-        }
-    }
-
-    fn row_at(&self, point: POINT, bottom: u32) -> Option<usize> {
-        if point.x < self.x
-            || point.x >= self.x + self.width as i32
-            || point.y < self.y
-            || point.y >= bottom as i32
-        {
-            return None;
-        }
-        let rel_y = (point.y - self.y) as u32;
-        let stride = self.stride().max(1);
-        let row = (rel_y / stride) as usize;
-        let in_row = rel_y % stride;
-        (row < usize::from(self.rows) && in_row < self.pill_height).then_some(row)
-    }
-}
-
-/// Geometry of the painted frame, in client pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Layout {
-    client: (u32, u32),
-    cell: (u32, u32),
-    band: u32,
-    hotzone: u32,
-    hold: u32,
-    offset: u32,
-    /// Top of the clipped card aperture below the revealed title bar and its
-    /// top gutter, in client pixels. Zero while the title bar is hidden.
-    aperture_top: u32,
-    /// Left edge of the top title-bar overlay band, in client pixels. Starts
-    /// past the sidebar so both share the foreground plane while only the
-    /// recessed terminal/card opening is covered.
-    bar_x: u32,
-    /// Sidebar pills and titles, in client pixels.
-    sidebar: Option<SidebarLayout>,
-    /// Where the cards end; sidebar rows clip here.
-    bottom: u32,
-    buttons_x: i32,
-}
-
-impl Layout {
-    fn new(
-        renderer: &Renderer,
-        client: (u32, u32),
-        dpi: u32,
-        offset: u32,
-        maximized: bool,
-    ) -> Self {
-        let cell = renderer.cell_size();
-        let inset = renderer.card_inset();
-        let band = dips(REVEAL_DIP, dpi).max(cell.1);
-        let top = renderer.grid_placement().origin.1;
-        let bottom = client.1.saturating_sub(inset);
-        let cols = renderer.sidebar_columns_for(client.0);
-        let bar_x = renderer.sidebar_width_for(client.0).min(client.0);
-        let width = u32::from(cols) * cell.0;
-        let pill_height = dips(PILL_HEIGHT_DIP, dpi).max(cell.1 + dips(6, dpi));
-        let gap = dips(PILL_GAP_DIP, dpi);
-        let pad_x = dips(PILL_PAD_X_DIP, dpi);
-        let icon_width = dips(ICON_WIDTH_DIP, dpi);
-        let icon_height = dips(ICON_HEIGHT_DIP, dpi);
-        let icon_gap = dips(ICON_GAP_DIP, dpi);
-        let stride = pill_height + gap;
-        let available = (bottom as i32 - top).max(0) as u32;
-        let rows = (available + gap) / stride.max(1);
-        let text_x = pad_x + icon_width + icon_gap;
-        let title_cols = width.saturating_sub(text_x + pad_x) / cell.0.max(1);
-        let sidebar = (cols > 0 && rows > 0 && title_cols > 0).then_some(SidebarLayout {
-            x: inset as i32,
-            y: top,
-            width,
-            pill_height,
-            gap,
-            pad_x,
-            icon_width,
-            icon_height,
-            icon_gap,
-            rows: rows.min(u32::from(u16::MAX)) as u16,
-            title_cols: title_cols.min(u32::from(u16::MAX)) as u16,
-            dpi,
-        });
-        // Maximized, Close meets the screen corner; otherwise it aligns with the cards.
-        let right = if maximized {
-            0
-        } else {
-            inset.saturating_sub(dips(6, dpi))
-        };
-        Self {
-            client,
-            cell,
-            band,
-            hotzone: dips(HOTZONE_DIP, dpi),
-            hold: band + dips(HYSTERESIS_DIP, dpi),
-            offset,
-            aperture_top: renderer.chrome_aperture_top(),
-            bar_x,
-            sidebar,
-            bottom,
-            buttons_x: client.0 as i32 - (right + buttons_width(cell)) as i32,
-        }
-    }
-
-    fn bar_width(&self) -> u32 {
-        self.client.0.saturating_sub(self.bar_x)
-    }
-
-    fn band_top(&self) -> i32 {
-        self.offset as i32 - self.band as i32
-    }
-
-    fn in_bar(&self, point: POINT) -> bool {
-        self.offset > 0
-            && point.x >= self.bar_x as i32
-            && (point.x as u32) < self.client.0
-            && point.y >= 0
-            && (point.y as u32) < self.offset
-    }
-
-    fn covers(&self, point: POINT) -> bool {
-        self.aperture_top > 0
-            && point.x >= self.bar_x as i32
-            && (point.x as u32) < self.client.0
-            && point.y >= 0
-            && (point.y as u32) < self.aperture_top
-    }
-
-    /// Buttons accept input only once fully revealed, never while sliding
-    /// under a resting pointer.
-    fn button_at(&self, point: POINT) -> Option<WindowButton> {
-        if self.offset < self.band || !self.in_bar(point) {
-            return None;
-        }
-        let x = point.x - self.buttons_x;
-        let width = i32::from(BUTTON_COLS) * self.cell.0 as i32;
-        (x >= 0)
-            .then(|| BUTTONS.get((x / width) as usize).copied())
-            .flatten()
-    }
-
-    fn sidebar_row(&self, point: POINT) -> Option<usize> {
-        if self.covers(point) {
-            return None;
-        }
-        self.sidebar?.row_at(point, self.bottom)
-    }
-
-    fn in_zone(&self, point: POINT, zone: u32) -> bool {
-        point.x >= 0 && (point.x as u32) < self.client.0 && point.y >= 0 && (point.y as u32) < zone
-    }
-}
-
-fn buttons_width((cw, _): (u32, u32)) -> u32 {
-    u32::from(BUTTON_COLS) * BUTTONS.len() as u32 * cw
-}
-
-#[derive(PartialEq)]
-struct SidebarKey {
-    tabs: Vec<TabLabel>,
-    metrics: SidebarMetrics,
-    cell: (u32, u32),
-    options: StatusLineOptions,
-    foreground: Rgb,
-    hovered_tab: Option<usize>,
-}
-
 #[derive(Default)]
 pub(crate) struct WindowChrome {
     reveal: Reveal,
@@ -358,7 +64,7 @@ pub(crate) struct WindowChrome {
     tab_rows: Vec<usize>,
     sidebar_key: Option<SidebarKey>,
     title_bar_key: Option<(u32, u32)>,
-    buttons_key: Option<(Option<WindowButton>, bool, StatusLineOptions)>,
+    buttons_key: Option<ButtonsKey>,
     hover: Option<WindowButton>,
     hovered_tab: Option<usize>,
     pressed: Option<WindowButton>,
@@ -383,7 +89,7 @@ impl WindowChrome {
         let band = dips(REVEAL_DIP, frame.dpi).max(renderer.cell_size().1);
         let offset = (self.reveal.progress(now) * band as f32).round() as u32;
         renderer.set_chrome_overlay(offset);
-        let layout = Layout::new(renderer, client, frame.dpi, offset, frame.maximized);
+        let layout = Layout::new(renderer, client, frame.dpi, offset);
         self.place_sidebar(
             renderer,
             &layout,
@@ -393,30 +99,25 @@ impl WindowChrome {
         );
         self.place_title_bar(renderer, &layout);
         let buttons = (offset > 0).then(|| {
-            let key = (self.hover, frame.maximized, frame.options);
+            let key = ButtonsKey {
+                hover: self.hover,
+                maximized: frame.maximized,
+                foreground: frame.foreground,
+                width: layout.button_width,
+                band: layout.band,
+                dpi: frame.dpi,
+            };
             if self.buttons_key != Some(key) {
-                renderer.set_chrome_cells(
-                    ChromeLayer::TitleButtons,
-                    ChromeCells {
-                        cols: BUTTON_COLS * BUTTONS.len() as u16,
-                        rows: 1,
-                        offset: (0, 0),
-                        row_stride: 0,
-                        cells: button_cells(self.hover, frame.maximized, frame.options),
-                    },
-                );
+                renderer.set_chrome_shapes(ChromeLayer::TitleButtons, button_shapes(key));
                 self.buttons_key = Some(key);
             }
-            let ch = layout.cell.1;
             let clip_x = layout.buttons_x.max(layout.bar_x as i32).max(0) as u32;
-            let clip_right = (layout.buttons_x + buttons_width(layout.cell) as i32)
+            let clip_right = (layout.buttons_x + buttons_width(layout.button_width) as i32)
                 .clamp(clip_x as i32, layout.client.0 as i32) as u32;
             ChromePlacement {
-                origin: (
-                    layout.buttons_x,
-                    layout.band_top() + (layout.band - ch) as i32 / 2,
-                ),
-                // The band ends at the content edge as it slides in.
+                // The buttons rest where the open bar shows them; the reveal
+                // only uncovers them as the card edge moves down past them.
+                origin: (layout.buttons_x, 0),
                 clip: [clip_x, 0, clip_right - clip_x, offset],
             }
         });
@@ -534,6 +235,14 @@ impl WindowChrome {
         self.layout
             .as_ref()
             .is_some_and(|layout| layout.in_bar(point) && layout.button_at(point).is_none())
+    }
+
+    /// Whether `point` is on the fully revealed Maximize button. The window
+    /// reports it as `HTMAXBUTTON` so Windows 11 shows its snap layouts.
+    pub(crate) fn maximize_contains(&self, point: POINT) -> bool {
+        self.layout
+            .as_ref()
+            .is_some_and(|layout| layout.button_at(point) == Some(WindowButton::Maximize))
     }
 
     /// Whether `point` lies under the foreground top title-bar overlay band.
@@ -664,247 +373,6 @@ impl WindowChrome {
             .then(|| self.last_paint.map_or(now, |paint| paint + frame_interval));
         frame.into_iter().chain(self.reveal.dismiss_at).min()
     }
-}
-
-/// The pointer in client coordinates, read directly from Windows.
-pub(crate) fn cursor_in_client(hwnd: HWND) -> Option<POINT> {
-    let mut point = POINT { x: 0, y: 0 };
-    unsafe { GetCursorPos(&mut point) != 0 && ScreenToClient(hwnd, &mut point) != 0 }
-        .then_some(point)
-}
-
-/// Run a window button. Close goes through `WM_CLOSE`, the same graceful
-/// path as Alt+F4 and the taskbar.
-pub(crate) fn press_window_button(window: &Window, hwnd: HWND, button: WindowButton) {
-    match button {
-        WindowButton::Minimize => window.set_minimized(true),
-        WindowButton::Maximize => window.set_maximized(!window.is_maximized()),
-        WindowButton::Close => unsafe {
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
-        },
-    }
-}
-
-/// The sidebar title: SSH host and program status when present, else the
-/// launch program and directory. Per-tab terminal titles are not part of the
-/// session labels, so titles that would display identically within `limit`
-/// columns take the tab number, shortening the base title to leave room for it.
-fn sidebar_titles(tabs: &[TabLabel], options: StatusLineOptions, limit: usize) -> Vec<String> {
-    let titles: Vec<String> = tabs
-        .iter()
-        .map(|tab| {
-            if tab.ssh_host.is_some() || tab.program_status.is_some() {
-                return tab_title(tab).into_owned();
-            }
-            let directory = shorten(
-                &tab_title(tab),
-                usize::from(options.directory_max_width.get()),
-            );
-            let program = Path::new(&tab.program)
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if program.is_empty() {
-                directory
-            } else {
-                format!("{program} · {directory}")
-            }
-        })
-        .collect();
-    let shown: Vec<String> = titles.iter().map(|title| shorten(title, limit)).collect();
-    let mut counts = HashMap::<&str, usize>::with_capacity(shown.len());
-    for display in &shown {
-        *counts.entry(display.as_str()).or_default() += 1;
-    }
-    shown
-        .iter()
-        .zip(&titles)
-        .zip(tabs)
-        .map(|((display, title), tab)| {
-            if counts[display.as_str()] < 2 {
-                return display.clone();
-            }
-            let suffix = format!(" {}", tab.index + 1);
-            let base = shorten(title, limit.saturating_sub(suffix.len()));
-            shorten(&format!("{base}{suffix}"), limit)
-        })
-        .collect()
-}
-
-fn visible_range(tabs: &[TabLabel], rows: u16) -> Range<usize> {
-    let visible = usize::from(rows).min(tabs.len());
-    if visible == 0 {
-        return 0..0;
-    }
-    let active = tabs.iter().position(|tab| tab.active).unwrap_or(0);
-    let first = active.saturating_sub(visible - 1).min(tabs.len() - visible);
-    first..first + visible
-}
-
-fn mix_rgb(from: Rgb, to: Rgb, t: f32) -> Rgb {
-    let mix = |a: u8, b: u8| {
-        (f32::from(a) + (f32::from(b) - f32::from(a)) * t)
-            .round()
-            .clamp(0., 255.) as u8
-    };
-    Rgb {
-        r: mix(from.r, to.r),
-        g: mix(from.g, to.g),
-        b: mix(from.b, to.b),
-    }
-}
-
-/// One row per visible tab: regular title text in neutral theme foreground,
-/// transparent over the backdrop and pill shapes. With more tabs than rows,
-/// the visible window keeps the active tab in view.
-fn sidebar_cells(
-    tabs: &[TabLabel],
-    title_cols: u16,
-    rows: u16,
-    options: StatusLineOptions,
-    foreground: Rgb,
-    hovered_tab: Option<usize>,
-) -> (Vec<Cell>, Vec<usize>) {
-    let range = visible_range(tabs, rows);
-    let cols = usize::from(title_cols);
-    if range.is_empty() || cols == 0 {
-        return (Vec::new(), Vec::new());
-    }
-    let titles = sidebar_titles(tabs, options, cols);
-    let mut cells = Vec::with_capacity(cols * range.len());
-    let mut visible_rows = Vec::with_capacity(range.len());
-    for (tab, title) in tabs[range.clone()].iter().zip(&titles[range]) {
-        let fg = if tab.active {
-            foreground
-        } else if hovered_tab == Some(tab.index) {
-            mix_rgb(options.background, foreground, 0.88)
-        } else {
-            mix_rgb(options.background, foreground, 0.72)
-        };
-        let mut line = Row {
-            cells: vec![blank(fg, options.background, true); cols],
-            pos: 0,
-        };
-        line.push(title, fg, options.background, false);
-        cells.extend(line.cells);
-        visible_rows.push(tab.index);
-    }
-    (cells, visible_rows)
-}
-
-/// Antialiased pill highlights (selected and subtler hover) and a small
-/// neutral outline terminal icon per visible row.
-fn sidebar_shapes(
-    tabs: &[TabLabel],
-    sidebar: SidebarLayout,
-    foreground: Rgb,
-    hovered_tab: Option<usize>,
-) -> Vec<ChromeShape> {
-    let range = visible_range(tabs, sidebar.rows);
-    if range.is_empty() || sidebar.title_cols == 0 {
-        return Vec::new();
-    }
-    let pill_h = sidebar.pill_height as f32;
-    let width = sidebar.width as f32;
-    let stride = sidebar.stride() as f32;
-    let ix = sidebar.pad_x as f32;
-    let iw = sidebar.icon_width as f32;
-    let ih = sidebar.icon_height as f32;
-    let scale = sidebar.dpi as f32 / 96.0;
-    let stroke = (1.25 * scale).max(1.0);
-    let icon_radius = 2.0 * scale;
-    let mut shapes = Vec::with_capacity(range.len() * 5);
-    for (row, tab) in tabs[range].iter().enumerate() {
-        let row_y = row as f32 * stride;
-        let hovered = !tab.active && hovered_tab == Some(tab.index);
-        if tab.active || hovered {
-            shapes.push(ChromeShape::Box {
-                rect: [0., row_y, width, pill_h],
-                radius: pill_h * 0.5,
-                stroke: 0.,
-                color: foreground,
-                alpha: if tab.active {
-                    SELECTED_PILL_ALPHA
-                } else {
-                    HOVER_PILL_ALPHA
-                },
-            });
-        }
-        let icon_alpha = if tab.active {
-            1.0
-        } else if hovered {
-            0.72
-        } else {
-            0.55
-        };
-        let iy = row_y + (pill_h - ih) * 0.5;
-        shapes.push(ChromeShape::Box {
-            rect: [ix, iy, iw, ih],
-            radius: icon_radius,
-            stroke,
-            color: foreground,
-            alpha: icon_alpha,
-        });
-        shapes.push(ChromeShape::Line {
-            from: [ix + iw * 0.28, iy + ih * 0.34],
-            to: [ix + iw * 0.46, iy + ih * 0.52],
-            width: stroke,
-            color: foreground,
-            alpha: icon_alpha,
-        });
-        shapes.push(ChromeShape::Line {
-            from: [ix + iw * 0.46, iy + ih * 0.52],
-            to: [ix + iw * 0.28, iy + ih * 0.70],
-            width: stroke,
-            color: foreground,
-            alpha: icon_alpha,
-        });
-        shapes.push(ChromeShape::Line {
-            from: [ix + iw * 0.56, iy + ih * 0.68],
-            to: [ix + iw * 0.74, iy + ih * 0.68],
-            width: stroke,
-            color: foreground,
-            alpha: icon_alpha,
-        });
-    }
-    shapes
-}
-
-/// Swapchain backdrop band drawn above terminal cards and images, and under the
-/// caption buttons, clipped to the current reveal height.
-fn title_bar_shapes(width: u32, height: u32) -> Vec<ChromeShape> {
-    if width == 0 || height == 0 {
-        return Vec::new();
-    }
-    vec![ChromeShape::Backdrop {
-        rect: [0., 0., width as f32, height as f32],
-    }]
-}
-
-fn button_cells(
-    hover: Option<WindowButton>,
-    maximized: bool,
-    options: StatusLineOptions,
-) -> Vec<Cell> {
-    let mut cells = Vec::with_capacity(usize::from(BUTTON_COLS) * BUTTONS.len());
-    for button in BUTTONS {
-        let (fg, bg, idle) = match (button, hover == Some(button)) {
-            (WindowButton::Close, true) => (options.background, CLOSE_HOVER, false),
-            (_, true) => (options.accent, options.surface, false),
-            _ => (options.accent, options.background, true),
-        };
-        let glyph = match button {
-            WindowButton::Minimize => "\u{2500}",
-            WindowButton::Maximize if maximized => "\u{2750}",
-            WindowButton::Maximize => "\u{25a1}",
-            WindowButton::Close => "\u{2715}",
-        };
-        let start = cells.len();
-        cells.resize(start + usize::from(BUTTON_COLS), blank(fg, bg, idle));
-        cells[start + usize::from(BUTTON_COLS) / 2].text = glyph.into();
-    }
-    cells
 }
 
 #[cfg(test)]

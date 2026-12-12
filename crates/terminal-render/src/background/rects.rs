@@ -1,5 +1,5 @@
 use super::{BackgroundStyle, GpuSurface, PaneFocus, SplitLayers, pane_rgb};
-use crate::{PositionedDivider, rune_grid::symbols::divider_span};
+use crate::{PositionedDivider, gpu_buffer::UploadBuffer, rune_grid::symbols::divider_span};
 use bytemuck::{Pod, Zeroable};
 
 #[repr(C)]
@@ -11,7 +11,7 @@ struct Vertex {
 
 pub(super) struct BackgroundRects {
     pipeline: wgpu::RenderPipeline,
-    buffer: Option<wgpu::Buffer>,
+    buffer: UploadBuffer,
     vertices: Vec<Vertex>,
 }
 
@@ -52,7 +52,7 @@ impl BackgroundRects {
             });
         Self {
             pipeline,
-            buffer: None,
+            buffer: UploadBuffer::default(),
             vertices: Vec::new(),
         }
     }
@@ -114,24 +114,51 @@ impl BackgroundRects {
         }
 
         let data = bytemuck::cast_slice(&self.vertices);
-        if data.is_empty() {
-            return;
+        self.buffer.upload(
+            &surface.device,
+            &surface.queue,
+            "pane background vertices",
+            data,
+        );
+    }
+
+    pub(super) fn prepare_dividers(
+        &mut self,
+        surface: &GpuSurface,
+        style: BackgroundStyle,
+        dividers: &[PositionedDivider],
+    ) {
+        self.vertices.clear();
+        let (width, height) = style.placement.viewport;
+        let x_pos = |x: u32| 2. * x as f32 / width as f32 - 1.;
+        let y_pos = |y: u32| 1. - 2. * y as f32 / height as f32;
+        for divider in dividers {
+            let Some([left, top, w, h]) = divider_stroke(divider, style.cell_size) else {
+                continue;
+            };
+            let (left, right) = (x_pos(left), x_pos(left + w));
+            let (top, bottom) = (y_pos(top), y_pos(top + h));
+            let [r, g, b] = pane_rgb(divider.color, true);
+            let color = [r, g, b, 1.];
+            self.vertices.extend(
+                [
+                    [left, top],
+                    [right, top],
+                    [left, bottom],
+                    [left, bottom],
+                    [right, top],
+                    [right, bottom],
+                ]
+                .map(|position| Vertex { position, color }),
+            );
         }
-        let size = data.len() as u64;
-        if self
-            .buffer
-            .as_ref()
-            .is_none_or(|buffer| buffer.size() < size)
-        {
-            self.buffer = Some(surface.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("pane background vertices"),
-                size: size.next_power_of_two(),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::VERTEX,
-                mapped_at_creation: false,
-            }));
-        }
-        let buffer = self.buffer.as_ref().unwrap();
-        surface.queue.write_buffer(buffer, 0, data);
+        let data = bytemuck::cast_slice(&self.vertices);
+        self.buffer.upload(
+            &surface.device,
+            &surface.queue,
+            "pane divider vertices",
+            data,
+        );
     }
 
     pub(super) fn draw(
@@ -145,7 +172,7 @@ impl BackgroundRects {
         let clip_height = height - top;
         if let Some(buffer) = self
             .buffer
-            .as_ref()
+            .buffer()
             .filter(|_| size != 0 && width != 0 && clip_height != 0)
         {
             pass.set_scissor_rect(0, top, width, clip_height);

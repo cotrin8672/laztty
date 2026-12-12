@@ -16,6 +16,7 @@ fuzzing = ["dep:libfuzzer-sys"]
 [dependencies]
 arbitrary = "1"
 laztty-core = { path = "../crates/terminal-core", optional = true, features = ["apc-fuzzing"] }
+laztty-geometry = { path = "../crates/window-geometry" }
 libfuzzer-sys = { version = "0.4", optional = true }
 
 [dev-dependencies]

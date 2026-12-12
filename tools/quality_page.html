@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>laztty コード品質</title>
+<meta name="claude:search" content="laztty のコード品質を一枚にまとめた統計ページ。行カバレッジ、認知的複雑度、変異テスト、CI の検査結果を大きな数字とグラフで示す。クレート別のカバレッジ、テストを通らない行が多いファイル、複雑な関数の一覧も載せる。品質ダッシュボード、コード品質レポート。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Sofia+Sans+Condensed:wght@700;800&display=swap">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #120d0b);
+  --ink: light-dark(#111111, #f3eeea);
+  --muted: light-dark(#5f5b57, #a89f98);
+  --line: light-dark(#e6e2de, #342c28);
+  --soft: light-dark(#f5f2ef, #1c1613);
+  --mass: light-dark(#1c1a19, #e6dfd9);
+  --accent: light-dark(#ff4a1c, #ff6a40);
+  --good: #0aac23;
+  --warn: #fbb315;
+  --bad: #dc3c3d;
+  --good-text: light-dark(#006c10, #53c556);
+  --warn-text: light-dark(#8a5a00, #f2b84a);
+  --bad-text: light-dark(#b4231f, #ff7a6b);
+  --band-0: light-dark(#d6d1cc, #3d3531);
+  --band-1: light-dark(#9a948f, #6d625b);
+  --band-2: light-dark(#4a4542, #a99e96);
+  --band-3: light-dark(#ff9a6b, #ff8a5c);
+  --band-4: var(--accent);
+  --skip: light-dark(#b5afa9, #5c534d);
+  --num: "Sofia Sans Condensed", "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", system-ui, sans-serif;
+}
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+* { box-sizing: border-box; min-width: 0; }
+html { scroll-padding-top: 24px; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink); overflow-x: clip;
+  font: 16px/1.5 "Instrument Sans", "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", system-ui, sans-serif;
+}
+a { color: inherit; text-underline-offset: 3px; text-decoration-color: var(--line); }
+a:hover { text-decoration-color: currentColor; }
+.band {
+  padding-block: clamp(24px, 4vw, 52px);
+  padding-left: max(5vw, 16px, env(safe-area-inset-left, 0px));
+  padding-right: max(5vw, 16px, env(safe-area-inset-right, 0px));
+}
+.wrap { max-width: 1240px; margin-inline: auto; }
+.band + .band { border-top: 1px solid var(--line); }
+h1, h2, .big, .fig b { font-family: var(--num); font-weight: 800; line-height: 1.05; }
+h1 { font-size: clamp(32px, 5vw, 52px); margin: 0; }
+h2 { font-size: clamp(26px, 3.4vw, 38px); margin: 0 0 20px; }
+h3 { font-size: 15px; font-weight: 600; margin: 0 0 12px; }
+.meta { color: var(--muted); font-size: 14px; margin: 8px 0 0; }
+#banner { background: var(--warn); color: #0b0b0b; padding: 8px 16px; margin: 0; font-size: 14px; font-weight: 600; }
+.tag { font: 600 13px/1 "Instrument Sans", system-ui, sans-serif; color: var(--muted); margin-left: 10px; vertical-align: middle; }
+.cap { color: var(--muted); font-size: 14px; }
+
+/* Hero: every line of the workspace, one column per crate */
+.hero { display: grid; gap: clamp(20px, 3vw, 40px); grid-template-columns: minmax(0, 1fr); align-items: end; }
+@media (min-width: 860px) { .hero { grid-template-columns: minmax(0, 5fr) minmax(0, 8fr); } }
+.big { font-size: clamp(72px, 13vw, 156px); letter-spacing: -0.02em; }
+.big small { font-size: 0.45em; }
+.goalbar { position: relative; height: 10px; background: var(--soft); border-radius: 5px; margin: 18px 0 8px; }
+.goalbar i { position: absolute; inset: 0 auto 0 0; border-radius: 5px; }
+.goalbar u { position: absolute; top: -6px; bottom: -6px; border-left: 2px solid var(--ink); }
+.goalbar s { position: absolute; top: -6px; bottom: -6px; border-left: 1.5px dashed var(--muted); }
+.mosaic { display: flex; gap: 2px; height: clamp(200px, 30vw, 320px); }
+.mosaic > div { display: flex; flex-direction: column; flex-basis: 0; min-width: 3px; }
+.mosaic .u { background: var(--accent); border-radius: 4px 4px 0 0; }
+.mosaic .c { background: var(--mass); flex: 1; }
+.mosaic-names { display: flex; gap: 2px; margin-top: 8px; font-size: 13px; }
+.mosaic-names > div { flex-basis: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mosaic-names b { display: block; font-family: var(--num); font-size: 20px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--muted); font-size: 13px; margin-top: 12px; }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; background: var(--k); vertical-align: -1px; }
+
+/* Key figures */
+.figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 0 clamp(16px, 3vw, 28px); }
+.fig { border-top: 2px solid var(--ink); padding: 14px 0 22px; }
+.fig b { display: block; font-size: clamp(40px, 5vw, 58px); margin: 6px 0 8px; }
+.fig b small { font-size: 0.5em; color: var(--muted); }
+.st { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+.st::before { content: attr(data-i); display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 11px; color: #fff; background: var(--good); }
+.st.good { color: var(--good-text); }
+.st.warn { color: var(--warn-text); }
+.st.warn::before { background: var(--warn); color: #0b0b0b; }
+.st.bad { color: var(--bad-text); }
+.st.bad::before { background: var(--bad); }
+.st.skip { color: var(--muted); }
+.st.skip::before { background: var(--skip); }
+
+/* Horizontal bar charts made of rows */
+.charts { display: grid; gap: 36px clamp(24px, 4vw, 56px); grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); }
+.chart + .chart, .charts + .chart, .chart + .charts { margin-top: 36px; }
+.rows { display: grid; gap: 8px; }
+.r { display: grid; grid-template-columns: minmax(5.5em, 34%) minmax(0, 1fr); align-items: center; gap: 12px; font-size: 14px; }
+.r > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.track { padding-right: 4.2em; }
+.inner { position: relative; display: flex; align-items: center; height: 18px; }
+.inner i { height: 16px; flex: none; }
+.inner i:first-child { border-radius: 0; }
+.inner i:last-of-type { border-radius: 0 4px 4px 0; }
+.inner i + i { margin-left: 2px; }
+.inner .v { padding-left: 8px; white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 600; }
+.inner s { position: absolute; top: -5px; bottom: -5px; border-left: 1.5px dashed var(--muted); }
+.axisnote { color: var(--muted); font-size: 12px; margin-top: 6px; }
+
+/* Status chips for CI jobs */
+.chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr)); gap: 10px; }
+.chip { background: var(--soft); border-radius: 8px; padding: 12px 14px; display: grid; gap: 4px; }
+.chip span:first-child { font-size: 14px; }
+
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 13px; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+td code { font-size: 13px; overflow-wrap: anywhere; }
+.scroll { overflow-x: auto; }
+.mini { display: inline-block; height: 8px; border-radius: 0 4px 4px 0; vertical-align: middle; margin-right: 8px; }
+details { margin-top: 24px; }
+summary { cursor: pointer; font-weight: 600; min-height: 44px; display: flex; align-items: center; }
+summary:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.empty { color: var(--muted); font-size: 14px; }
+footer.band { color: var(--muted); font-size: 13px; }
+@media (max-width: 600px) {
+  table { font-size: 13px; }
+  .r { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .stack thead { display: none; }
+  .stack tr { display: grid; padding-block: 10px; border-bottom: 1px solid var(--line); }
+  .stack td { display: flow-root; border: 0; padding: 3px 0; padding-inline-start: 6.5em; text-align: start; }
+  .stack td::before { content: attr(data-l); float: inline-start; width: 6em; margin-inline-start: -6.5em; color: var(--muted); }
+  .stack td:empty { display: none; }
+}
+</style>
+</head>
+<body>
+<p id="banner" hidden></p>
+<header class="band"><div class="wrap">
+  <h1>laztty コード品質</h1>
+  <p class="meta" id="meta"></p>
+</div></header>
+
+<section class="band"><div class="wrap hero">
+  <div>
+    <div class="cap">ワークスペースの行カバレッジ</div>
+    <div class="big" id="hero-value">—</div>
+    <div class="goalbar" id="hero-goal"></div>
+    <div class="cap" id="hero-sub"></div>
+  </div>
+  <div>
+    <div class="mosaic" id="mosaic" role="img"></div>
+    <div class="mosaic-names" id="mosaic-names" aria-hidden="true"></div>
+    <div class="legend"><span style="--k:var(--mass)">テスト済みの行</span><span style="--k:var(--accent)">テストを通らない行</span><span>幅はクレートの行数</span></div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap"><div class="figs" id="figs"></div></div></section>
+
+<section class="band" id="coverage"><div class="wrap">
+  <h2>カバレッジ<span class="tag" id="coverage-tag"></span></h2>
+  <div class="charts">
+    <div class="chart"><h3>クレート別の行カバレッジ</h3><div class="rows" id="crate-pct"></div>
+      <div class="legend"><span style="--k:var(--good)">80% 以上</span><span style="--k:var(--warn)">50〜80%</span><span style="--k:var(--bad)">50% 未満</span><span>点線は目標の 80%</span></div></div>
+    <div class="chart"><h3>テストを通らない行 (クレート別)</h3><div class="rows" id="crate-missing"></div></div>
+  </div>
+  <div class="chart"><h3>テストを通らない行が多いファイル</h3><div class="rows" id="file-missing"></div></div>
+  <details><summary>全ファイルの表</summary><div class="scroll"><table class="stack" id="all-files"></table></div></details>
+</div></section>
+
+<section class="band" id="complexity"><div class="wrap">
+  <h2>認知的複雑度<span class="tag" id="complexity-tag"></span></h2>
+  <div class="charts">
+    <div class="chart"><h3>関数の分布</h3><div class="rows" id="bands"></div></div>
+    <div class="chart"><h3>15 を超える関数 (クレート別)</h3><div class="rows" id="crate-complex"></div>
+      <div class="legend"><span style="--k:var(--band-3)">16〜25</span><span style="--k:var(--band-4)">26 以上</span></div></div>
+  </div>
+  <div class="chart"><h3>複雑な関数 上位 15</h3><div class="scroll"><table class="stack" id="worst"></table></div></div>
+</div></section>
+
+<section class="band" id="mutation"><div class="wrap">
+  <h2>変異テスト<span class="tag" id="mutation-tag"></span></h2>
+  <div class="rows" id="mutants"></div>
+  <div class="legend"><span style="--k:var(--good)">捕捉</span><span style="--k:var(--skip)">コンパイル不可</span><span style="--k:var(--bad)">生存・タイムアウト</span></div>
+  <div id="survivors"></div>
+</div></section>
+
+<section class="band" id="checks"><div class="wrap">
+  <h2>CI の検査</h2>
+  <div class="chips" id="jobs"></div>
+  <div class="charts" style="margin-top:36px">
+    <div class="chart"><h3>依存関係 (cargo-deny)</h3><div class="chips" id="deny"></div></div>
+    <div class="chart" id="timing-box"><h3>履歴検索のテスト時間</h3><div class="rows" id="timings"></div></div>
+  </div>
+</div></section>
+
+<footer class="band"><div class="wrap" id="sources"></div></footer>
+
+<script>
+{
+const DATA = /*QUALITY_DATA*/null;
+const S = DATA.summary, M = S.metrics, GOAL = DATA.goal || 80;
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const num = (v) => Number(v).toLocaleString("ja-JP");
+const pct = (c, t) => (t ? (100 * c) / t : null);
+const f1 = (v) => (v == null ? "—" : v.toFixed(1));
+const short = (sha) => (sha || "").slice(0, 7);
+const strip = (path) => path.replace(/^crates\//, "");
+const blob = (sha, path, line) => `https://github.com/${DATA.repo}/blob/${sha}/${path}${line ? `#L${line}` : ""}`;
+const ICON = { good: "✓", warn: "!", bad: "✕", skip: "–" };
+const chip = (kind, text) => `<span class="st ${kind}" data-i="${ICON[kind]}">${esc(text)}</span>`;
+const covKind = (p, floor) => (p == null ? "skip" : p >= GOAL ? "good" : p >= (floor ?? 50) ? "warn" : "bad");
+const KIND_COLOR = { good: "var(--good)", warn: "var(--warn)", bad: "var(--bad)", skip: "var(--skip)" };
+const carried = (m) => (m && !m.measured && m.sha ? `前回 ${short(m.sha)} の値` : "");
+const empty = (id, text) => { $(id).innerHTML = `<p class="empty">${esc(text)}</p>`; };
+
+// One horizontal bar row. parts: [[value, color], ...] on a scale of `max`.
+function bar(label, parts, max, value, title, goal) {
+  const fills = parts.filter(([v]) => v > 0)
+    .map(([v, color]) => `<i style="width:${(100 * v) / (max || 1)}%;background:${color}"></i>`).join("");
+  const line = goal == null ? "" : `<s style="left:${goal}%"></s>`;
+  return `<div class="r" title="${esc(title)}"><span>${label}</span>`
+    + `<div class="track"><div class="inner">${fills}<span class="v">${esc(value)}</span>${line}</div></div></div>`;
+}
+
+const coverage = M["coverage.workspace"] || M["coverage.core"];
+const files = coverage ? Object.entries(coverage.files || {}) : [];
+
+function header() {
+  const date = S.created_at ? new Date(S.created_at).toLocaleString("ja-JP", { dateStyle: "medium", timeStyle: "short" }) : "";
+  const run = S.run_url ? ` · <a href="${esc(S.run_url)}">計測した実行</a>` : "";
+  $("meta").innerHTML = `${esc(S.ref || "")} <a href="https://github.com/${esc(DATA.repo)}/commit/${esc(S.sha)}"><code>${esc(short(S.sha))}</code></a> · ${esc(date)}${run}`;
+  if (DATA.preview) {
+    $("banner").hidden = false;
+    $("banner").textContent = "プレビュー: プルリクエストの CI で計測した値です。公開ページは main の値を出します。";
+  }
+}
+
+function hero() {
+  if (!coverage) { $("hero-value").textContent = "—"; $("hero-sub").textContent = "まだ計測していません"; return; }
+  const scope = M["coverage.workspace"] ? "workspace" : "core";
+  const p = pct(coverage.lines_covered, coverage.lines_total), floor = DATA.floors?.[scope];
+  $("hero-value").innerHTML = `${esc(f1(p))}<small>%</small>`;
+  $("hero-goal").innerHTML = `<i style="width:${p}%;background:${KIND_COLOR[covKind(p, floor)]}"></i>`
+    + (floor ? `<s style="left:${floor}%" title="CI の下限 ${f1(floor)}%"></s>` : "")
+    + `<u style="left:${GOAL}%" title="目標 ${GOAL}%"></u>`;
+  $("hero-sub").innerHTML = `${num(coverage.lines_covered)} / ${num(coverage.lines_total)} 行 · 目標 ${GOAL}%`
+    + (floor ? ` · CI の下限 ${f1(floor)}%` : "") + ` &nbsp;${chip(covKind(p, floor), p >= GOAL ? "目標達成" : `目標まで ${f1(GOAL - p)} pt`)}`;
+  const crates = Object.entries(coverage.crates || {}).sort((a, b) => b[1].lines_total - a[1].lines_total);
+  const total = coverage.lines_total || 1;
+  $("mosaic").setAttribute("aria-label", crates.map(([n, c]) => `${n}: ${f1(pct(c.lines_covered, c.lines_total))}%`).join("、"));
+  $("mosaic").innerHTML = crates.map(([name, c]) => {
+    const miss = c.lines_total - c.lines_covered;
+    return `<div style="flex-grow:${c.lines_total}" title="${esc(name)}: ${num(c.lines_total)} 行のうち ${num(miss)} 行がテストを通らない (${f1(pct(c.lines_covered, c.lines_total))}% テスト済み)">`
+      + `<div class="u" style="height:${(100 * miss) / (c.lines_total || 1)}%"></div><div class="c"></div></div>`;
+  }).join("");
+  $("mosaic-names").innerHTML = crates.map(([name, c]) => `<div style="flex-grow:${c.lines_total}">`
+    + (c.lines_total / total >= 0.08 ? `<b>${esc(f1(pct(c.lines_covered, c.lines_total)))}%</b>${esc(name)}` : "") + "</div>").join("");
+}
+
+function figures() {
+  const out = [];
+  const fig = (label, value, status) => out.push(`<div class="fig"><div class="cap">${esc(label)}</div><b>${value}</b>${status}</div>`);
+  for (const [scope, label] of [["core", "Linux のコア"], ["host", "Windows のホスト"]]) {
+    const m = M[`coverage.${scope}`];
+    if (!m) continue;
+    const p = pct(m.lines_covered, m.lines_total), floor = DATA.floors?.[scope];
+    fig(`${label} 行カバレッジ`, `${esc(f1(p))}<small>%</small>`, chip(covKind(p, floor), floor ? `下限 ${f1(floor)}%` : `目標 ${GOAL}%`));
+  }
+  const unit = M["coverage.workspace"]?.unit_only;
+  if (unit) {
+    const p = pct(unit.lines_covered, unit.lines_total);
+    fig("単体テストだけのカバレッジ", `${esc(f1(p))}<small>%</small>`, chip(covKind(p), `E2E が +${num(M["coverage.workspace"].lines_covered - unit.lines_covered)} 行`));
+  }
+  const c = M.complexity;
+  if (c) {
+    fig("複雑度 15 超の関数", `${num(c.over_15)}<small> / ${num(c.functions)}</small>`,
+      chip(c.over_25 ? "warn" : "good", `${f1(pct(c.over_15, c.functions))}% · 25 超 ${num(c.over_25)} 個`));
+    fig("いちばん高い複雑度", num(c.max), chip(c.max > 25 ? "warn" : "good", c.max > 25 ? "25 を超えています" : "25 以下"));
+  }
+  const muts = Object.entries(M).filter(([k]) => k.startsWith("mutation."));
+  if (muts.length) {
+    const sum = (f) => muts.reduce((a, [, v]) => a + (v[f] || 0), 0);
+    const caught = sum("caught"), missed = sum("missed") + sum("timeout");
+    const p = pct(caught, caught + missed);
+    fig("変異テストの捕捉率", `${esc(f1(p))}<small>%</small>`, chip(missed ? "bad" : "good", missed ? `${num(missed)} 個が生存` : `${num(caught)} 個すべて捕捉`));
+  }
+  const jobs = Object.entries(S.checks || {}).filter(([n]) => n !== "source");
+  if (jobs.length) {
+    const failed = jobs.filter(([, r]) => r === "failure" || r === "cancelled").length;
+    const ran = jobs.filter(([, r]) => r !== "skipped").length;
+    fig("CI の検査", `${num(ran - failed)}<small> / ${num(ran)}</small>`, chip(failed ? "bad" : "good", failed ? `${num(failed)} 件が失敗` : "すべて成功"));
+  }
+  const d = M.dependencies;
+  if (d) {
+    const checks = Object.values(d.checks || {}), ok = checks.filter((v) => v === "ok").length;
+    fig("依存関係の検査", `${num(ok)}<small> / ${num(checks.length)}</small>`, chip(ok === checks.length ? "good" : "bad", ok === checks.length ? "cargo-deny 通過" : "cargo-deny で失敗"));
+  }
+  $("figs").innerHTML = out.join("");
+}
+
+function coverageCharts() {
+  if (!coverage) { for (const id of ["crate-pct", "crate-missing", "file-missing"]) empty(id, "まだ計測していません"); return; }
+  $("coverage-tag").textContent = carried(coverage);
+  const linux = M["coverage.core"]?.crates || {}, unit = M["coverage.workspace"]?.unit_only?.crates || {};
+  const crates = Object.entries(coverage.crates || {}).map(([name, c]) => ({
+    name, c, p: pct(c.lines_covered, c.lines_total), miss: c.lines_total - c.lines_covered,
+  }));
+  $("crate-pct").innerHTML = [...crates].sort((a, b) => a.p - b.p).map(({ name, c, p }) => {
+    const extra = [linux[name] && `Linux ${f1(pct(linux[name].lines_covered, linux[name].lines_total))}%`,
+      unit[name] && `単体テストだけ ${f1(pct(unit[name][0], unit[name][1]))}%`].filter(Boolean).join("、");
+    return bar(esc(name), [[p, KIND_COLOR[covKind(p)]]], 100, `${f1(p)}%`,
+      `${name}: ${num(c.lines_covered)} / ${num(c.lines_total)} 行${extra ? `、${extra}` : ""}`, GOAL);
+  }).join("");
+  const missing = [...crates].filter((x) => x.miss > 0).sort((a, b) => b.miss - a.miss);
+  const maxMiss = missing[0]?.miss || 1, allMiss = missing.reduce((a, x) => a + x.miss, 0) || 1;
+  $("crate-missing").innerHTML = missing.map(({ name, miss }) =>
+    bar(esc(name), [[miss, "var(--accent)"]], maxMiss, num(miss), `${name}: ${num(miss)} 行 (全体の ${f1(pct(miss, allMiss))}%)`)).join("");
+
+  const ranked = files.map(([path, [cov, total]]) => ({ path, cov, total, miss: total - cov }))
+    .filter((f) => f.miss > 0).sort((a, b) => b.miss - a.miss || a.path.localeCompare(b.path));
+  const top = ranked.slice(0, 12), maxFile = top[0]?.miss || 1;
+  $("file-missing").innerHTML = top.length ? top.map((f) => bar(
+    `<a href="${esc(blob(coverage.sha, f.path))}">${esc(strip(f.path))}</a>`, [[f.miss, "var(--accent)"]], maxFile,
+    num(f.miss), `${strip(f.path)}: ${num(f.miss)} / ${num(f.total)} 行がテストを通らない (${f1(pct(f.cov, f.total))}% テスト済み)`)).join("")
+    : '<p class="empty">テストを通らない行はありません</p>';
+  $("file-missing").insertAdjacentHTML("afterend", top.length ? '<div class="axisnote">棒はテストを通らない行数</div>' : "");
+
+  const all = files.map(([path, [cov, total]]) => ({ path, cov, total, p: pct(cov, total) }))
+    .sort((a, b) => (a.p ?? 101) - (b.p ?? 101) || b.total - a.total);
+  $("all-files").innerHTML = `<thead><tr><th>ファイル</th><th class="n">行</th><th class="n">カバレッジ</th></tr></thead><tbody>`
+    + all.map((f) => `<tr><td><a href="${esc(blob(coverage.sha, f.path))}"><code>${esc(strip(f.path))}</code></a></td>`
+      + `<td class="n">${num(f.cov)} / ${num(f.total)}</td><td class="n">${esc(f1(f.p))}%</td></tr>`).join("") + "</tbody>";
+}
+
+function complexityCharts() {
+  const c = M.complexity;
+  if (!c) { for (const id of ["bands", "crate-complex", "worst"]) empty(id, "まだ計測していません"); return; }
+  $("complexity-tag").textContent = carried(c);
+  const limits = c.bands || [5, 10, 15, 25];
+  const crates = Object.entries(c.crates || {});
+  const totals = limits.map(() => 0).concat(0);
+  for (const [, v] of crates) v.bands.forEach((n, i) => { totals[i] += n; });
+  const labels = limits.map((l, i) => (i ? `${limits[i - 1] + 1}〜${l}` : `${l} 以下`)).concat(`${limits.at(-1) + 1} 以上`);
+  const maxBand = Math.max(...totals, 1);
+  $("bands").innerHTML = totals.map((n, i) => bar(esc(labels[i]), [[n, `var(--band-${i})`]], maxBand, num(n),
+    `複雑度 ${labels[i]}: ${num(n)} 関数 (${f1(pct(n, c.functions))}%)`)).join("");
+  const hi = crates.map(([name, v]) => ({ name, mid: v.bands[3] || 0, top: v.bands[4] || 0, max: v.max }))
+    .filter((x) => x.mid + x.top > 0).sort((a, b) => b.mid + b.top - (a.mid + a.top) || b.top - a.top);
+  const maxHi = hi[0] ? hi[0].mid + hi[0].top : 1;
+  $("crate-complex").innerHTML = hi.length ? hi.map((x) => bar(esc(x.name),
+    [[x.mid, "var(--band-3)"], [x.top, "var(--band-4)"]], maxHi, num(x.mid + x.top),
+    `${x.name}: 16〜25 が ${num(x.mid)} 個、26 以上が ${num(x.top)} 個、最大 ${x.max}`)).join("")
+    : '<p class="empty">15 を超える関数はありません</p>';
+  const worst = (c.worst || []).slice(0, 15), maxW = worst[0]?.cognitive || 1;
+  $("worst").innerHTML = `<thead><tr><th>関数</th><th>場所</th><th class="n">複雑度</th></tr></thead><tbody>`
+    + worst.map((w) => {
+      const at = w.name.indexOf(".rs::"), path = at < 0 ? "" : w.name.slice(0, at + 3), fn = at < 0 ? w.name : w.name.slice(at + 5);
+      const color = w.cognitive > limits.at(-1) ? "var(--band-4)" : "var(--band-3)";
+      return `<tr><td><code>${esc(fn)}</code></td><td>${path ? `<a href="${esc(blob(c.sha, path, w.line))}">${esc(strip(path))}:${esc(w.line)}</a>` : ""}</td>`
+        + `<td class="n"><span class="mini" style="width:${(60 * w.cognitive) / maxW}px;background:${color}"></span>${esc(w.cognitive)}</td></tr>`;
+    }).join("") + "</tbody>";
+}
+
+function mutationCharts() {
+  const muts = Object.entries(M).filter(([k]) => k.startsWith("mutation.")).sort();
+  if (!muts.length) { empty("mutants", "まだ計測していません"); return; }
+  $("mutation-tag").textContent = [...new Set(muts.map(([, v]) => carried(v)).filter(Boolean))].join("、");
+  $("mutants").innerHTML = muts.map(([key, v]) => {
+    const name = key.slice("mutation.".length).replace(/^laztty-/, "");
+    const missed = (v.missed || 0) + (v.timeout || 0);
+    return bar(esc(name), [[v.caught || 0, "var(--good)"], [v.unviable || 0, "var(--skip)"], [missed, "var(--bad)"]],
+      v.total_mutants || 1, `${num(v.caught || 0)} / ${num((v.caught || 0) + missed)}`,
+      `${name}: 捕捉 ${v.caught || 0}、コンパイル不可 ${v.unviable || 0}、生存 ${v.missed || 0}、タイムアウト ${v.timeout || 0}`);
+  }).join("");
+  const survivors = muts.flatMap(([, v]) => (v.survivors || []).map((s) => ({ ...s, sha: v.sha })));
+  $("survivors").innerHTML = survivors.length
+    ? `<h3 style="margin-top:28px">生き残った変異</h3><div class="scroll"><table class="stack"><thead><tr><th>場所</th><th>関数</th><th>置き換え</th></tr></thead><tbody>`
+      + survivors.map((s) => `<tr><td><a href="${esc(blob(s.sha, s.file, s.line))}">${esc(strip(s.file))}:${esc(s.line)}</a></td>`
+        + `<td><code>${esc(s.function || "")}</code></td><td><code>${esc(s.replacement || "")}</code></td></tr>`).join("") + "</tbody></table></div>"
+    : `<p style="margin-top:20px">${chip("good", "生き残った変異はありません")}</p>`;
+}
+
+const JOBS = {
+  coverage: "Linux のカバレッジ", "host-coverage": "Windows のカバレッジ", mutation: "スクロールと APC の変異テスト",
+  geometry: "ジオメトリの変異テスト", documentation: "ガイドのビルド", dependencies: "依存クレートの方針",
+  shear: "使われていない依存", miri: "Miri (Ghostty コールバック)", actions: "GitHub Actions の lint",
+  timings: "履歴検索のテスト時間",
+};
+const RESULTS = { success: ["good", "成功"], failure: ["bad", "失敗"], cancelled: ["bad", "取り消し"], skipped: ["skip", "変更なしで省略"] };
+const DENY = { advisories: "脆弱性", licenses: "ライセンス", bans: "禁止クレート", sources: "取得元" };
+
+function checks() {
+  const jobs = Object.entries(S.checks || {}).filter(([n]) => n !== "source");
+  $("jobs").innerHTML = jobs.length ? jobs.map(([name, result]) => {
+    const [kind, word] = RESULTS[result] || ["skip", result];
+    return `<div class="chip"><span>${esc(JOBS[name] || name)}</span>${chip(kind, word)}</div>`;
+  }).join("") : '<p class="empty">この実行の記録がありません</p>';
+  const d = M.dependencies;
+  if (!d) empty("deny", "まだ計測していません");
+  else {
+    const warnings = Object.entries(d.diagnostics || {}).flatMap(([level, codes]) =>
+      Object.entries(codes).map(([code, n]) => `<div class="chip"><span>${esc(level)}[${esc(code)}]</span>${chip(level === "error" ? "bad" : "warn", `${num(n)} 件`)}</div>`));
+    $("deny").innerHTML = Object.entries(d.checks || {}).map(([name, v]) =>
+      `<div class="chip"><span>${esc(DENY[name] || name)}</span>${chip(v === "ok" ? "good" : "bad", v === "ok" ? "OK" : "失敗")}</div>`).join("") + warnings.join("");
+  }
+  const t = M.timings?.steps;
+  if (!t || !Object.keys(t).length) empty("timings", "履歴検索のコードが変わった実行だけ計測します");
+  else {
+    const entries = Object.entries(t), max = Math.max(...entries.map(([, s]) => s), 1);
+    $("timings").innerHTML = entries.map(([label, s]) => bar(esc(label), [[s, "var(--mass)"]], max, `${s.toFixed(1)} 秒`, `${label}: ${s} 秒`)).join("");
+  }
+}
+
+function sources() {
+  const names = { "coverage.core": "Linux のカバレッジ", "coverage.host": "Windows のホストのカバレッジ", "coverage.workspace": "Windows のワークスペースのカバレッジ", complexity: "複雑度", dependencies: "cargo-deny", timings: "テスト時間" };
+  const rows = Object.entries(M).map(([key, v]) => {
+    const name = names[key] || key.replace(/^mutation\./, "変異テスト ");
+    return `${esc(name)} <a href="https://github.com/${esc(DATA.repo)}/commit/${esc(v.sha)}"><code>${esc(short(v.sha))}</code></a>${v.measured ? "" : " (前回の値)"}`;
+  });
+  $("sources").innerHTML = `計測したコミット: ${rows.join(" · ")}`;
+}
+
+for (const draw of [header, hero, figures, coverageCharts, complexityCharts, mutationCharts, checks, sources]) {
+  try { draw(); } catch (error) { console.error(draw.name, error); }
+}
+}
+</script>
+</body>
+</html>

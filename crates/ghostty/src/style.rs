@@ -56,6 +56,10 @@ impl Style {
         resolve_color(self.0.fg_color, colors).unwrap_or_else(|| colors.foreground())
     }
 
+    pub fn background_color(&self, colors: &RenderColors) -> Option<Rgb> {
+        resolve_color(self.0.bg_color, colors)
+    }
+
     pub fn underline_color(&self, colors: &RenderColors) -> Option<Rgb> {
         resolve_color(self.0.underline_color, colors)
     }

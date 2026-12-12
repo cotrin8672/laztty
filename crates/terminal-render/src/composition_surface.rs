@@ -208,6 +208,7 @@ impl Layer {
             let dx12 = unsafe { texture.as_hal::<wgpu::hal::api::Dx12>() }
                 .ok_or_else(|| Error::from_hresult(DXGI_ERROR_DEVICE_REMOVED))?;
             let mut wrapped = None;
+            // SAFETY: `bridge.on12` and `dx12.raw_resource()` belong to the same live D3D12 device.
             unsafe {
                 bridge.on12.CreateWrappedResource(
                     dx12.raw_resource(),

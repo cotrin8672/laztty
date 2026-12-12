@@ -1,7 +1,9 @@
 //! Native Windows drag and drop for panes that speak the kitty protocol.
 //! Pane events arrive on terminal or session threads. Data for an active
 //! transfer bypasses the UI thread, which may be inside a modal drag loop.
+use laztty_core::lock_or_recover;
 pub(crate) mod incoming;
+pub(crate) mod medium;
 pub(crate) mod outgoing;
 #[cfg(test)]
 mod tests;
@@ -26,11 +28,24 @@ use windows_sys::Win32::System::{
 };
 
 pub(super) fn registered_format(name: &str) -> u16 {
+    static CACHE: OnceLock<Mutex<HashMap<String, u16>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Mutex::default);
+    if let Some(&id) = lock_or_recover(cache).get(name) {
+        return id;
+    }
     let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     // SAFETY: The name is a null-terminated UTF-16 string.
-    unsafe {
+    let id = unsafe {
         windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW(wide.as_ptr()) as u16
+    };
+    if id != 0 {
+        let mut cache = lock_or_recover(cache);
+        // Format names are a fixed small set; the cap only guards against strangers.
+        if cache.len() < 256 {
+            cache.insert(name.to_owned(), id);
+        }
     }
+    id
 }
 
 /// Sends drag and drop requests to one pane.
@@ -92,6 +107,7 @@ impl DragRoute {
             return Err(std::io::Error::last_os_error());
         }
         let wait = Arc::new(DragWait {
+            // SAFETY: `handle` is non-null and freshly created by `CreateEventW` above.
             ready: unsafe { OwnedHandle::from_raw_handle(handle) },
             cancelled: AtomicBool::new(false),
         });
@@ -199,7 +215,7 @@ impl DndHub {
             self.forget_pane(pane);
             return;
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.state);
         if state.closed {
             return;
         }
@@ -312,11 +328,11 @@ impl DndHub {
     }
 
     pub(crate) fn take_ui(&self) -> Vec<(u64, DndEvent)> {
-        self.state.lock().unwrap().ui.drain(..).collect()
+        lock_or_recover(&self.state).ui.drain(..).collect()
     }
 
     pub(crate) fn status(&self, pane: u64, hover: u64) -> Option<KittyDropStatus> {
-        let state = self.state.lock().unwrap();
+        let state = lock_or_recover(&self.state);
         let &(current, status) = state.status.get(&pane)?;
         (current == hover).then_some(status)
     }
@@ -329,7 +345,7 @@ impl DndHub {
         jobs: mpsc::Sender<DndEvent>,
         alive: Arc<AtomicBool>,
     ) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.state);
         if let Some(previous) = state.readers.insert(
             pane,
             Reader {
@@ -345,7 +361,7 @@ impl DndHub {
 
     /// The pane declined the drop: its prepared transfer has nothing to serve.
     pub(crate) fn stop_reader(&self, pane: u64, transfer: u64) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.state);
         if state
             .readers
             .get(&pane)
@@ -357,7 +373,7 @@ impl DndHub {
     }
 
     pub(crate) fn start_drag(&self, route: DragRoute) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.state);
         if state.closed
             || state.drag.is_some()
             || state
@@ -372,17 +388,17 @@ impl DndHub {
     }
 
     pub(crate) fn finish_drag(&self) {
-        self.state.lock().unwrap().drag = None;
+        lock_or_recover(&self.state).drag = None;
     }
 
     /// A drag from this window is in progress.
     pub(crate) fn dragging(&self) -> bool {
-        self.state.lock().unwrap().drag.is_some()
+        lock_or_recover(&self.state).drag.is_some()
     }
 
     /// Release the transfers of a pane that ended.
     pub(crate) fn forget_pane(&self, pane: u64) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.state);
         state.status.remove(&pane);
         state.cancelled.remove(&pane);
         state.presented.remove(&pane);
@@ -396,7 +412,7 @@ impl DndHub {
     }
 
     pub(crate) fn close(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.state);
         state.closed = true;
         state.drag = None;
         for (_, reader) in state.readers.drain() {
@@ -429,29 +445,15 @@ pub(crate) fn machine_id() -> &'static str {
 }
 
 fn machine_guid() -> Option<String> {
-    use windows_sys::Win32::System::Registry::{
-        HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
-    };
-    let mut buffer = [0u16; 128];
-    let mut size = std::mem::size_of_val(&buffer) as u32;
-    // SAFETY: The value is written into this buffer, whose byte size is passed.
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            windows_sys::w!("SOFTWARE\\Microsoft\\Cryptography"),
-            windows_sys::w!("MachineGuid"),
-            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
-            std::ptr::null_mut(),
-            buffer.as_mut_ptr().cast(),
-            &mut size,
-        )
-    };
-    if status != 0 {
-        return None;
-    }
-    let len = (size as usize / 2).min(buffer.len());
-    let text = String::from_utf16(&buffer[..len]).ok()?;
-    Some(text.trim_end_matches('\0').trim_end().to_owned())
+    const KEY_WOW64_64KEY: u32 = 0x0100;
+    let key = windows_registry::LOCAL_MACHINE
+        .options()
+        .read()
+        .access(KEY_WOW64_64KEY)
+        .open(r"SOFTWARE\Microsoft\Cryptography")
+        .ok()?;
+    let text = key.get_string("MachineGuid").ok()?;
+    Some(text.trim_end().to_owned())
 }
 
 /// RFC 2104 HMAC with SHA-256, hex encoded.

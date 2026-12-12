@@ -1,12 +1,11 @@
 use super::{BG, TestResult, cell};
 use crate::{
     PaneBackground, PaneFocus, Renderer,
-    audit::read_pixels,
-    trial::{HiddenWindow, fixture},
+    test_support::{HiddenWindow, fixture_frame, read_pixels},
 };
 use laztty_core::{Frame, Rgb};
-use std::path::Path;
-use windows::{Win32::UI::WindowsAndMessaging::IsWindowVisible, core::w};
+use std::{path::Path, sync::Arc};
+use windows::core::w;
 
 fn render(renderer: &mut Renderer, frame: &Frame) -> TestResult<Vec<u8>> {
     renderer.draw_cells(frame)?;
@@ -92,18 +91,19 @@ fn inactive_pane_hsb_focus_and_alpha_gpu() -> TestResult {
     });
     let window = HiddenWindow::new(w!("laztty pane focus readback"))?;
     let family = Some("UDEV Gothic 35NFLG");
+    // SAFETY: `window` is a live `HiddenWindow` that outlives `renderer`.
     let mut renderer = unsafe { Renderer::new(window.0.0 as isize, 96, 1., family, 11.)? };
     renderer.set_synthetic_bold(true);
     let (cw, ch) = renderer.cell_size();
     let (width, height) = (u32::from(cols) * cw, 3 * ch);
     renderer.resize(width, height, 96)?;
-    let mut frame = fixture();
+    let mut frame = fixture_frame();
     frame.cols = cols;
     frame.rows = 3;
-    frame.cells = cells;
+    frame.cells = Arc::new(cells);
     frame.default_bg = BG;
     let footer = Frame {
-        cells: vec![cell("F"); usize::from(cols)],
+        cells: Arc::new(vec![cell("F"); usize::from(cols)]),
         rows: 1,
         ..frame.clone()
     };
@@ -227,6 +227,6 @@ fn inactive_pane_hsb_focus_and_alpha_gpu() -> TestResult {
         directory.join("result.json"),
         "{\"passed\":true,\"opacity_cases\":[0,0.7,1],\"focus_swaps\":3,\"alpha_preserved\":true,\"glyph_cache_reused\":true,\"color_atlas_checked\":true,\"footer_unchanged\":true,\"hidden_hwnd\":true}",
     )?;
-    assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
+    assert!(!window.is_visible());
     Ok(())
 }

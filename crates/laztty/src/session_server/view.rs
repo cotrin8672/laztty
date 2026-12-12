@@ -2,13 +2,53 @@ use super::{input::InputState, launch::Geometry};
 use crate::session_frame::EncodedCells;
 use crate::session_wire::{PaneEvent, SESSION_CHANGED_MESSAGE, ScrollAck, ShellEventFilter};
 use anyhow::{Result, ensure};
+use laztty_core::lock_or_recover;
 use laztty_session::{Multiplexer, PaneId, TabId};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
-    time::Instant,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW};
+
+#[derive(Default)]
+pub(super) struct ViewWake {
+    seq: Mutex<u64>,
+    changed: Condvar,
+    closed: AtomicBool,
+}
+
+impl ViewWake {
+    pub fn seq(&self) -> u64 {
+        *lock_or_recover(&self.seq)
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    pub fn notify(&self) {
+        let mut seq = lock_or_recover(&self.seq);
+        *seq = seq.wrapping_add(1);
+        self.changed.notify_all();
+    }
+
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.notify();
+    }
+
+    pub fn wait_timeout(&self, seen: u64, timeout: Duration) {
+        let guard = lock_or_recover(&self.seq);
+        if *guard != seen || self.is_closed() {
+            return;
+        }
+        let _ = self.changed.wait_timeout(guard, timeout);
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Location {
@@ -37,7 +77,9 @@ pub(super) struct View {
     pub shell_event_filter: ShellEventFilter,
     pub shell_events: Vec<PaneEvent>,
     pub window: Option<UpdateWindow>,
+    pub wake: Arc<ViewWake>,
     pub revision: u64,
+    pub tab_summary_digest: u64,
     chosen: BTreeMap<TabId, PaneId>,
 }
 
@@ -53,41 +95,39 @@ impl View {
             shell_event_filter: ShellEventFilter::default(),
             shell_events: Vec::new(),
             window: None,
+            wake: Arc::new(ViewWake::default()),
             revision: 1,
+            tab_summary_digest: 0,
             chosen: BTreeMap::from([(location.tab, location.pane)]),
         }
     }
 
     pub fn changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        self.wake.notify();
     }
 
-    pub fn select(&mut self, mux: &Multiplexer) {
-        self.location = Location::current(mux);
-        self.chosen.insert(self.location.tab, self.location.pane);
-    }
-
-    pub fn choose_tab(&self, mux: &mut Multiplexer, index: usize) {
-        mux.activate_tab(index);
-        let tab = mux.active_tab_id().expect("live mux has an active tab");
-        let pane = self.pane_for(mux, mux.active_tab(), tab);
-        mux.activate(pane);
+    pub fn select(&mut self, location: Location) {
+        self.location = location;
+        self.chosen.insert(location.tab, location.pane);
     }
 
     pub fn pane_for(&self, mux: &Multiplexer, index: usize, tab: TabId) -> PaneId {
         self.chosen
             .get(&tab)
             .copied()
+            .or_else(|| mux.tab_active_pane(tab))
             .unwrap_or_else(|| mux.visible_in(index)[0].id)
     }
 
-    pub fn repair(&mut self, mux: &mut Multiplexer, previous_tabs: &[TabId]) {
+    pub fn repair(&mut self, mux: &Multiplexer, previous_tabs: &[TabId]) {
         self.chosen.retain(|_, pane| mux.session(*pane).is_some());
         self.input.prune(mux);
         if mux.session(self.location.pane).is_none() {
             let index = fallback_index(mux, self.location, previous_tabs);
-            self.choose_tab(mux, index);
-            self.select(mux);
+            let tab = mux.tab_at(index).expect("live mux has a surviving tab");
+            let pane = self.pane_for(mux, index, tab);
+            self.select(Location { tab, pane });
         }
     }
 }
@@ -114,12 +154,14 @@ impl UpdateWindow {
 
     fn belongs_to_peer(&self) -> bool {
         let mut pid = 0;
+        // SAFETY: `GetWindowThreadProcessId` safely validates the HWND and writes the owner PID into `pid`.
         let thread = unsafe { GetWindowThreadProcessId(self.hwnd as _, &mut pid) };
         thread != 0 && pid == self.owner
     }
 
     pub fn notify(&mut self) {
         if !self.pending && self.belongs_to_peer() {
+            // SAFETY: `self.hwnd` was verified to belong to `self.owner` and the message carries no pointers.
             self.pending =
                 unsafe { PostMessageW(self.hwnd as _, SESSION_CHANGED_MESSAGE, 0, 0) } != 0;
         }
@@ -144,4 +186,26 @@ pub(super) fn tab_order(mux: &Multiplexer) -> Vec<TabId> {
     (0..mux.tab_count())
         .filter_map(|index| mux.tab_at(index))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_wake_recovers_from_poisoned_seq_mutex() {
+        let wake = Arc::new(ViewWake::default());
+        let poisoned = Arc::clone(&wake);
+        let handle = std::thread::spawn(move || {
+            let mut seq = poisoned.seq.lock().unwrap();
+            *seq = 7;
+            panic!("intentional view wake poison");
+        });
+        assert!(handle.join().is_err());
+        assert!(wake.seq.is_poisoned());
+        assert_eq!(wake.seq(), 7);
+        wake.notify();
+        assert_eq!(wake.seq(), 8);
+        wake.wait_timeout(7, Duration::from_millis(10));
+    }
 }

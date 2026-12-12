@@ -5,7 +5,7 @@ inputs:
     description: Cache key for the job's Rust, native dependencies and manifests.
     required: true
   restore-prefix:
-    description: Fallback key prefix for earlier manifests in the same build configuration.
+    description: Ordered newline-separated fallback key prefixes for earlier builds in the same configuration.
     default: ''
   save:
     description: Clean and save the job's build outputs.

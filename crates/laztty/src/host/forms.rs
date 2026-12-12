@@ -12,11 +12,9 @@ use serde_json::Value;
 use std::{
     path::PathBuf,
     sync::{Arc, mpsc},
-    time::{Duration, Instant},
+    time::Instant,
 };
 use winit::event_loop::EventLoopProxy;
-
-const ANCHOR_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) struct PaneForms {
     receiver: mpsc::Receiver<ServerEvent>,
@@ -53,12 +51,12 @@ impl PaneForms {
             if previous.map(|(_, visible)| visible) != Some(visible)
                 && let Err(error) = socket.set_visible(visible)
             {
-                eprintln!("laztty: update socket pane visibility: {error:#}");
+                tracing::warn!("update socket pane visibility: {error:#}");
             }
             if previous.map(|(active, _)| active) != Some(active)
                 && let Err(error) = socket.set_active(active)
             {
-                eprintln!("laztty: update socket pane focus: {error:#}");
+                tracing::warn!("update socket pane focus: {error:#}");
             }
         }
     }
@@ -69,7 +67,7 @@ pub(super) struct CliForm {
     pub(super) size: CellSize,
     connection: u64,
     ticket: String,
-    pending: Option<(Page, Instant)>,
+    pending: Option<Page>,
     reply: Responder,
 }
 
@@ -178,7 +176,7 @@ impl Host {
             return Err("A WebView2 form is already open in this window".into());
         }
         let page = Page::new(&html).map_err(|error| {
-            eprintln!("laztty: open WebView2 form: {error:#}");
+            tracing::error!("open WebView2 form: {error:#}");
             "Could not open the WebView2 form".to_owned()
         })?;
         if !session.register_inline_anchor(&ticket) {
@@ -190,9 +188,10 @@ impl Host {
             size,
             connection,
             ticket,
-            pending: Some((page, Instant::now() + ANCHOR_TIMEOUT)),
+            pending: Some(page),
             reply,
         });
+        self.timers.arm_form_anchor(Instant::now());
         Ok(())
     }
 
@@ -200,14 +199,6 @@ impl Host {
         let form = self.cli_form.as_ref()?;
         let session = self.session.session(form.pane.owner)?;
         Some(session.inline_anchor(&form.ticket))
-    }
-
-    pub(super) fn form_anchor_deadline(&self) -> Option<Instant> {
-        self.cli_form
-            .as_ref()?
-            .pending
-            .as_ref()
-            .map(|(_, deadline)| *deadline)
     }
 
     pub(super) fn advance_form_anchor(&mut self, now: Instant) {
@@ -225,11 +216,7 @@ impl Host {
             Some(InlineAnchor::Retired) => {
                 self.finish_form(Err("The form's terminal output line is unavailable".into()))
             }
-            Some(InlineAnchor::Pending)
-                if self
-                    .form_anchor_deadline()
-                    .is_some_and(|deadline| deadline <= now) =>
-            {
+            Some(InlineAnchor::Pending) if self.timers.is_form_anchor_due(now) => {
                 self.finish_form(Err(
                     "Timed out waiting for the form's terminal output marker".into(),
                 ));
@@ -240,9 +227,10 @@ impl Host {
     }
 
     fn mount_cli_form(&mut self) {
-        let Some((page, _)) = self.cli_form.as_mut().and_then(|form| form.pending.take()) else {
+        let Some(page) = self.cli_form.as_mut().and_then(|form| form.pending.take()) else {
             return;
         };
+        self.timers.clear_form_anchor();
         let view = (|| -> Result<WebView> {
             let overlay = self.renderer.add_composition_overlay()?;
             let proxy = self.output_proxy.clone();
@@ -263,13 +251,13 @@ impl Host {
 
     pub(super) fn submit_cli_form(&mut self, result: Result<Value>) {
         self.finish_form(result.map_err(|error| {
-            eprintln!("laztty: WebView2 form submission: {error:#}");
+            tracing::warn!("WebView2 form submission: {error:#}");
             "The WebView2 form response was invalid or too large".to_owned()
         }));
     }
 
     pub(super) fn form_failed(&mut self, error: anyhow::Error) {
-        eprintln!("laztty: WebView2 form: {error:#}");
+        tracing::error!("WebView2 form: {error:#}");
         self.finish_form(Err("The WebView2 form failed".into()));
     }
 
@@ -288,6 +276,7 @@ impl Host {
     }
 
     fn close_registered_form(&mut self, result: std::result::Result<Value, String>) {
+        self.timers.clear_form_anchor();
         if let Some(form) = self.cli_form.take() {
             if let Some(session) = self.session.session(form.pane.owner) {
                 session.remove_inline_anchor(&form.ticket);

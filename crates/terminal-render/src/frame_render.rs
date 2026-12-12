@@ -1,5 +1,5 @@
 use super::{
-    ChromeSlot, FrameOverlays, GridPlacement, PaneFocus, Renderer,
+    ChromeSlot, FrameOverlays, GridPlacement, PaneFocus, PaneImage, Renderer, SplitLayers,
     background::BackgroundStyle,
     chrome_shapes::ShapePipeline,
     images::ImageRenderer,
@@ -8,6 +8,15 @@ use super::{
 };
 use laztty_core::{Frame, ImageLayer};
 use windows::core::Result;
+
+struct CellsPassContext<'a> {
+    style: BackgroundStyle,
+    clear: wgpu::Color,
+    layered: bool,
+    has_images: bool,
+    overlay_clips: &'a [[u32; 4]],
+    split: SplitLayers<'a>,
+}
 
 impl Renderer {
     pub(super) fn present_frame(
@@ -38,7 +47,14 @@ impl Renderer {
         let default_bg = background
             .as_ref()
             .map(|output| output.texture().create_view(&Default::default()));
-        self.render_with_cursors(frame, focused, &target, default_bg.as_ref(), overlays)?;
+        self.render_with_style(
+            frame,
+            style,
+            focused,
+            &target,
+            default_bg.as_ref(),
+            overlays,
+        )?;
         self.surface.present(output, background)?;
         if default_bg.is_some() {
             self.background
@@ -48,7 +64,7 @@ impl Renderer {
         Ok(true)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-audit"))]
     pub(super) fn render_to(
         &mut self,
         frame: &Frame,
@@ -79,43 +95,92 @@ impl Renderer {
         }
     }
 
+    #[cfg(all(test, feature = "gpu-audit"))]
     pub(super) fn render_with_cursors(
         &mut self,
         frame: &Frame,
         focused: bool,
         view: &wgpu::TextureView,
         default_bg: Option<&wgpu::TextureView>,
-        FrameOverlays {
-            inactive,
-            scrolled,
-            images,
-            cursor_position,
-            extra_positions,
-            split,
-        }: FrameOverlays<'_>,
+        overlays: FrameOverlays<'_>,
     ) -> Result<()> {
         let style = self.background_style(frame, focused);
+        self.render_with_style(frame, style, focused, view, default_bg, overlays)
+    }
+
+    fn render_with_style(
+        &mut self,
+        frame: &Frame,
+        style: BackgroundStyle,
+        focused: bool,
+        view: &wgpu::TextureView,
+        default_bg: Option<&wgpu::TextureView>,
+        overlays: FrameOverlays<'_>,
+    ) -> Result<()> {
         let layered = self.surface.has_background();
-        let fading = split.fading.map(|fade| fade.pane);
+        let clear = if layered {
+            wgpu::Color::TRANSPARENT
+        } else {
+            style.clear_color()
+        };
+
+        self.sync_fading_image_pane(overlays.split.fading.map(|fade| fade.pane));
+        self.prepare_cards(style, overlays.split);
+        let has_images = self.prepare_images(overlays.images);
+        self.prepare_body(frame, style.placement, focused, &overlays)?;
+        let overlay_clips = self.prepare_overlay_panes(style, focused, &overlays)?;
+        self.prepare_footer(style.cell_size)?;
+        self.prepare_chrome(clear)?;
+
+        let mut encoder = self
+            .surface
+            .device
+            .create_command_encoder(&Default::default());
+        if let Some(bg_view) = default_bg {
+            self.encode_background_pass(&mut encoder, bg_view, style, overlays.split);
+        }
+        let pass_ctx = CellsPassContext {
+            style,
+            clear,
+            layered,
+            has_images,
+            overlay_clips: &overlay_clips,
+            split: overlays.split,
+        };
+        self.encode_cells_pass(&mut encoder, view, &pass_ctx);
+        if style.cards.is_some() {
+            self.encode_cards_composite_pass(&mut encoder, view, clear, layered);
+        }
+        self.surface.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
+    fn sync_fading_image_pane(&mut self, fading: Option<u64>) {
         if self.fading_image_pane != fading {
             if let Some(pane) = self.fading_image_pane {
                 self.forget_pane_images(pane);
             }
             self.fading_image_pane = fading;
         }
-        let cards = style.cards.map(|card_style| {
-            let cards = self
-                .cards
-                .get_or_insert_with(|| Box::new(PaneCards::new(&self.surface)));
-            cards.prepare(
-                &self.surface,
-                style,
-                card_style,
-                self.pane_focus.as_ref(),
-                split,
-            );
-            &**cards
-        });
+    }
+
+    fn prepare_cards(&mut self, style: BackgroundStyle, split: SplitLayers<'_>) {
+        let Some(card_style) = style.cards else {
+            return;
+        };
+        let cards = self
+            .cards
+            .get_or_insert_with(|| Box::new(PaneCards::new(&self.surface)));
+        cards.prepare(
+            &self.surface,
+            style,
+            card_style,
+            self.pane_focus.as_ref(),
+            split,
+        );
+    }
+
+    fn prepare_images(&mut self, images: &[PaneImage]) -> bool {
         if !images.is_empty() {
             self.images.get_or_insert_with(|| {
                 Box::new(ImageRenderer::new(
@@ -124,12 +189,19 @@ impl Renderer {
                 ))
             });
         }
-        let images = self.images.as_deref_mut().and_then(|renderer| {
+        self.images.as_deref_mut().is_some_and(|renderer| {
             renderer.prepare(&self.surface.device, &self.surface.queue, self.size, images);
-            renderer.has_draws().then_some(&*renderer)
-        });
-        let images_under_bg = images.is_some_and(ImageRenderer::draws_below_background);
-        let splitting = !split.backgrounds.is_empty();
+            renderer.has_draws()
+        })
+    }
+
+    fn prepare_body(
+        &mut self,
+        frame: &Frame,
+        placement: GridPlacement,
+        focused: bool,
+        overlays: &FrameOverlays<'_>,
+    ) -> Result<()> {
         let cursor = frame.cursor.as_ref().map(|cursor| GridCursor {
             cursor: *cursor,
             foreground: frame.cursor_fg,
@@ -142,26 +214,35 @@ impl Renderer {
             &frame.cells,
             frame.cols,
             frame.rows,
-            style.placement,
+            placement,
             GridCursors {
                 active: cursor,
-                active_position: cursor_position,
+                active_position: overlays.cursor_position,
                 extra: &frame.extra_cursors,
-                extra_positions,
+                extra_positions: overlays.extra_positions,
                 extra_focused: focused,
-                inactive,
+                inactive: overlays.inactive,
                 caret: frame.input_position,
                 selection: &frame.selection,
                 sized_text: &frame.sized_text,
                 pane: self.pane_focus.as_ref().map(|focus| GridPane { focus }),
             },
-        )?;
+        )
+    }
+
+    fn prepare_overlay_panes(
+        &mut self,
+        style: BackgroundStyle,
+        focused: bool,
+        overlays: &FrameOverlays<'_>,
+    ) -> Result<Vec<[u32; 4]>> {
         let (cw, ch) = style.cell_size;
+        let splitting = !overlays.split.backgrounds.is_empty();
         let visible_panes = self
             .pane_focus
             .as_ref()
             .map_or(1, |focus| focus.backgrounds.len());
-        let overlay_count = scrolled.len() + split.panes.len();
+        let overlay_count = overlays.scrolled.len() + overlays.split.panes.len();
         let keep = if splitting {
             self.scrolled_before_split
                 .get_or_insert(self.scrolled.len());
@@ -180,7 +261,9 @@ impl Renderer {
                 self.surface.format,
             ));
         }
-        let positioned = scrolled
+
+        let positioned = overlays
+            .scrolled
             .iter()
             .filter_map(|pane| {
                 let [x, y, cols, rows] = pane.rect;
@@ -188,21 +271,23 @@ impl Renderer {
                 let clip = base.clip_grid((cols, rows), (cw, ch))?;
                 let placement = pane.placement(style.placement, (cw, ch));
                 let cursor = if pane.active {
-                    pane.cursor_position.or(cursor_position)
+                    pane.cursor_position.or(overlays.cursor_position)
                 } else {
                     None
                 };
                 Some((placement, clip, pane.active, cursor, &pane.frame))
             })
-            .chain(split.panes.iter().map(|pane| {
+            .chain(overlays.split.panes.iter().map(|pane| {
                 let placement = GridPlacement {
                     origin: pane.origin,
                     ..style.placement
                 };
                 (placement, pane.clip, pane.active, None, &pane.frame)
             }));
-        for (grid, (placement, _, active, cursor_position, frame)) in
-            self.scrolled.iter_mut().zip(positioned.clone())
+
+        let mut clips = Vec::with_capacity(overlay_count);
+        for (grid, (placement, clip, active, cursor_position, frame)) in
+            self.scrolled.iter_mut().zip(positioned)
         {
             let focus = PaneFocus {
                 active: [
@@ -238,48 +323,52 @@ impl Renderer {
                     ..GridCursors::default()
                 },
             )?;
+            clips.push(clip);
         }
-        if let Some(row) = self.status_line.as_mut().filter(|row| !row.is_empty()) {
-            let footer = self.footer.get_or_insert_with(|| {
-                Box::new(RuneGrid::new(
-                    &self.surface.device,
-                    &self.surface.queue,
-                    self.surface.format,
-                ))
-            });
-            // Paint the status background through the final partial column.
-            let cols = self.size.0.div_ceil(cw).min(u32::from(u16::MAX)) as u16;
-            let original_len = row.len();
-            if let Some(last) = row.last().filter(|_| original_len < usize::from(cols)) {
-                let mut fill = last.clone();
-                fill.text.clear();
-                fill.underline = None;
-                fill.strikeout = false;
-                fill.wide = false;
-                fill.wide_spacer = false;
-                row.resize(usize::from(cols), fill);
-            }
-            let result = footer.prepare(
-                &mut self.glyphs,
-                row,
-                cols,
-                1,
-                GridPlacement {
-                    viewport: self.size,
-                    origin: (0, self.size.1.saturating_sub(ch) as i32),
-                },
-                GridCursors::default(),
-            );
-            row.truncate(original_len);
-            result?;
-        } else {
+        Ok(clips)
+    }
+
+    fn prepare_footer(&mut self, cell_size: (u32, u32)) -> Result<()> {
+        let (cw, ch) = cell_size;
+        let Some(row) = self.status_line.as_mut().filter(|row| !row.is_empty()) else {
             self.footer = None;
-        }
-        let clear = if layered {
-            wgpu::Color::TRANSPARENT
-        } else {
-            style.clear_color()
+            return Ok(());
         };
+        let footer = self.footer.get_or_insert_with(|| {
+            Box::new(RuneGrid::new(
+                &self.surface.device,
+                &self.surface.queue,
+                self.surface.format,
+            ))
+        });
+        // Paint the status background through the final partial column.
+        let cols = self.size.0.div_ceil(cw).min(u32::from(u16::MAX)) as u16;
+        let original_len = row.len();
+        if let Some(last) = row.last().filter(|_| original_len < usize::from(cols)) {
+            let mut fill = last.clone();
+            fill.text.clear();
+            fill.underline = None;
+            fill.strikeout = false;
+            fill.wide = false;
+            fill.wide_spacer = false;
+            row.resize(usize::from(cols), fill);
+        }
+        let result = footer.prepare(
+            &mut self.glyphs,
+            row,
+            cols,
+            1,
+            GridPlacement {
+                viewport: self.size,
+                origin: (0, self.size.1.saturating_sub(ch) as i32),
+            },
+            GridCursors::default(),
+        );
+        row.truncate(original_len);
+        result
+    }
+
+    fn prepare_chrome(&mut self, clear: wgpu::Color) -> Result<()> {
         let backdrop = [
             clear.r as f32,
             clear.g as f32,
@@ -335,6 +424,42 @@ impl Renderer {
                 slot.prepared = Some(key);
             }
         }
+        Ok(())
+    }
+
+    fn encode_background_pass(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        style: BackgroundStyle,
+        split: SplitLayers<'_>,
+    ) {
+        let mut pass = color_pass(
+            encoder,
+            "terminal default background",
+            view,
+            style.clear_color(),
+        );
+        if let Some(cards) = style.cards.and(self.cards.as_deref()) {
+            cards.draw_backdrop(&mut pass);
+        } else {
+            self.background.draw(
+                &mut pass,
+                &self.surface,
+                style,
+                self.pane_focus.as_ref(),
+                split,
+            );
+        }
+    }
+
+    fn encode_cells_pass(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        ctx: &CellsPassContext<'_>,
+    ) {
+        let ch = ctx.style.cell_size.1;
         // Terminal text stops at the footer.
         let body_clip = [
             0,
@@ -344,78 +469,46 @@ impl Renderer {
                 .1
                 .saturating_sub(u32::from(self.status_line.is_some()) * ch),
         ];
-        let mut encoder = self
-            .surface
-            .device
-            .create_command_encoder(&Default::default());
-        if let Some(view) = default_bg {
-            let mut pass = color_pass(
-                &mut encoder,
-                "terminal default background",
-                view,
-                style.clear_color(),
+        let cards = ctx.style.cards.and(self.cards.as_deref());
+        let images = ctx.has_images.then_some(self.images.as_deref()).flatten();
+        let images_under_bg = images.is_some_and(ImageRenderer::draws_below_background);
+        // A transparent intermediate preserves explicit fills while clipping every
+        // terminal layer together, including images and positioned pane snapshots.
+        let (target, ink_clear) = cards.map_or((view, ctx.clear), |cards| {
+            (cards.ink_view(), wgpu::Color::TRANSPARENT)
+        });
+        let mut pass = color_pass(encoder, "terminal cells", target, ink_clear);
+        if !ctx.layered && cards.is_none() {
+            self.background.draw(
+                &mut pass,
+                &self.surface,
+                ctx.style,
+                self.pane_focus.as_ref(),
+                ctx.split,
             );
-            if let Some(cards) = cards {
-                cards.draw_backdrop(&mut pass);
-            } else {
-                self.background.draw(
-                    &mut pass,
-                    &self.surface,
-                    style,
-                    self.pane_focus.as_ref(),
-                    split,
-                );
-            }
         }
-        {
-            // A transparent intermediate preserves explicit fills while clipping every
-            // terminal layer together, including images and positioned pane snapshots.
-            let (target, ink_clear) = cards.map_or((view, clear), |cards| {
-                (cards.ink_view(), wgpu::Color::TRANSPARENT)
-            });
-            let mut pass = color_pass(&mut encoder, "terminal cells", target, ink_clear);
-            if !layered && cards.is_none() {
-                self.background.draw(
-                    &mut pass,
-                    &self.surface,
-                    style,
-                    self.pane_focus.as_ref(),
-                    split,
-                );
-            }
-            if let Some(images) = images.filter(|_| images_under_bg) {
-                images.draw(&mut pass, self.size, ImageLayer::BelowBackground);
-            }
-            self.body.draw_background_over(&mut pass, Some(body_clip));
-            let clips = positioned.map(|(_, clip, _, _, _)| intersect(clip, body_clip));
-            for (grid, clip) in self.scrolled.iter_mut().zip(clips.clone()) {
-                grid.draw_background_over(&mut pass, Some(clip));
-            }
-            if let Some(images) = images {
-                images.draw(&mut pass, self.size, ImageLayer::BelowText);
-            }
-            self.body.draw_text(&mut pass, Some(body_clip));
-            for (grid, clip) in self.scrolled.iter_mut().zip(clips) {
-                grid.draw_text(&mut pass, Some(clip));
-            }
-            if let Some(images) = images {
-                images.draw(&mut pass, self.size, ImageLayer::AboveText);
-            }
-            if cards.is_none() {
-                draw_chrome(
-                    &mut self.chrome,
-                    self.chrome_shapes.as_ref(),
-                    self.size,
-                    &mut pass,
-                );
-                if let Some(footer) = &mut self.footer {
-                    footer.draw(&mut pass);
-                }
-            }
+        if let Some(images) = images.filter(|_| images_under_bg) {
+            images.draw(&mut pass, self.size, ImageLayer::BelowBackground);
         }
-        if let Some(cards) = cards {
-            let mut pass = color_pass(&mut encoder, "terminal pane cards", view, clear);
-            cards.draw_content(&mut pass, layered);
+        self.body.draw_background_over(&mut pass, Some(body_clip));
+        for (grid, &clip) in self.scrolled.iter_mut().zip(ctx.overlay_clips) {
+            grid.draw_background_over(&mut pass, Some(intersect(clip, body_clip)));
+        }
+        if let Some(images) = images {
+            images.draw(&mut pass, self.size, ImageLayer::BelowText);
+        }
+        self.body.draw_text(&mut pass, Some(body_clip));
+        for (grid, &clip) in self.scrolled.iter_mut().zip(ctx.overlay_clips) {
+            grid.draw_text(&mut pass, Some(intersect(clip, body_clip)));
+        }
+        if cards.is_some() && !ctx.split.dividers.is_empty() {
+            self.background
+                .draw_dividers(&mut pass, &self.surface, ctx.style, ctx.split);
+        }
+        if let Some(images) = images {
+            images.draw(&mut pass, self.size, ImageLayer::AboveText);
+        }
+        if cards.is_none() {
             draw_chrome(
                 &mut self.chrome,
                 self.chrome_shapes.as_ref(),
@@ -426,8 +519,29 @@ impl Renderer {
                 footer.draw(&mut pass);
             }
         }
-        self.surface.queue.submit([encoder.finish()]);
-        Ok(())
+    }
+
+    fn encode_cards_composite_pass(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        clear: wgpu::Color,
+        layered: bool,
+    ) {
+        let Some(cards) = self.cards.as_deref() else {
+            return;
+        };
+        let mut pass = color_pass(encoder, "terminal pane cards", view, clear);
+        cards.draw_content(&mut pass, layered);
+        draw_chrome(
+            &mut self.chrome,
+            self.chrome_shapes.as_ref(),
+            self.size,
+            &mut pass,
+        );
+        if let Some(footer) = &mut self.footer {
+            footer.draw(&mut pass);
+        }
     }
 }
 

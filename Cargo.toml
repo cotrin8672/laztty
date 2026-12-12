@@ -7,6 +7,8 @@ members = [
     "crates/surface-ipc",
     "crates/terminal-core",
     "crates/terminal-render",
+    "crates/win-ipc",
+    "crates/window-geometry",
 ]
 default-members = ["crates/laztty"]
 exclude = ["vendor/libghostty-vt-0.2.1", "vendor/orzma-vt-host-0.6.1"]
@@ -16,16 +18,92 @@ resolver = "3"
 edition = "2024"
 publish = false
 
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.23"
+cap-std = "4"
+clap = { version = "4.6", features = ["derive"] }
+crossbeam-channel = "0.5"
+data-encoding = "2.11.1"
+laztty-core = { path = "crates/terminal-core" }
+laztty-geometry = { path = "crates/window-geometry" }
+laztty-ghostty = { path = "crates/ghostty" }
+laztty-render = { path = "crates/terminal-render" }
+laztty-session = { path = "crates/session" }
+laztty-surface = { path = "crates/surface-ipc" }
+laztty-win-ipc = { path = "crates/win-ipc" }
+percent-encoding = "2.3"
+proptest = { version = "1", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tokio = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+unicode-segmentation = "1"
+unicode-width = "0.2"
+url = "2"
+webview2-com = "0.39"
+windows = "0.62"
+windows-core = "0.62"
+windows-registry = "0.6"
+windows-sys = "0.101"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+mem_forget = "warn"
+disallowed_methods = "warn"
+
 [profile.dev.package."*"]
 debug = false
+
+# Rune's text shaping and glyph rasterization run inside the render tests. Unoptimized,
+# they make one atlas test take about a minute. Optimizing these dependencies leaves
+# laztty's own crates unoptimized, and coverage instruments only laztty's own crates.
+[profile.dev.package.rune]
+opt-level = 2
+[profile.dev.package.rune-core]
+opt-level = 2
+[profile.dev.package.rune-text]
+opt-level = 2
+[profile.dev.package.rune-image]
+opt-level = 2
+[profile.dev.package.rune-paint]
+opt-level = 2
+[profile.dev.package.rune-render]
+opt-level = 2
+[profile.dev.package.rune-gpu]
+opt-level = 2
+[profile.dev.package.rune-tiny-skia-path]
+opt-level = 2
+[profile.dev.package.parley]
+opt-level = 2
+[profile.dev.package.parley_engine]
+opt-level = 2
+[profile.dev.package.harfrust]
+opt-level = 2
+[profile.dev.package.skrifa]
+opt-level = 2
+[profile.dev.package.read-fonts]
+opt-level = 2
+[profile.dev.package.fontique]
+opt-level = 2
+[profile.dev.package.zeno]
+opt-level = 2
+[profile.dev.package.tiny-skia]
+opt-level = 2
 
 [patch.crates-io]
 # Cargo reads patches only from the root. Use Rune's own revision for its
 # GPU shader, window-system and font fixes as well as the renderer.
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff" }
 
 [patch."https://github.com/not-elm/orzma"]
 # The host uses five VT types. The full VT pins unicode-width 0.2.0,

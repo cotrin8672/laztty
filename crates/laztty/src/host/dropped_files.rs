@@ -18,19 +18,13 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::POINT,
-    UI::{
-        Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP},
-        WindowsAndMessaging::{GetSystemMetrics, SM_CXDRAG, SM_CYDRAG},
-    },
+    UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDRAG, SM_CYDRAG},
 };
 
 pub(crate) use ole::DropHost;
 pub(super) use ole::Registration;
 
-/// The system drag rectangle around the press point.
-pub(crate) fn beyond_drag_threshold(start: POINT, point: POINT) -> bool {
-    // SAFETY: Reads system metrics.
-    let (dx, dy) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+fn exceeds_drag_threshold(start: POINT, point: POINT, (dx, dy): (i32, i32)) -> bool {
     (point.x - start.x).abs() > dx.max(1) || (point.y - start.y).abs() > dy.max(1)
 }
 
@@ -38,48 +32,6 @@ pub(crate) fn beyond_drag_threshold(start: POINT, point: POINT) -> bool {
 pub(crate) fn shell_paste_text(paths: &[PathBuf], program: Option<&str>) -> String {
     let quoting = program.map_or(Quoting::Windows, Quoting::for_program);
     arguments(paths.iter().filter_map(|path| path.to_str()), quoting)
-}
-
-/// A WM_DROPFILES message transfers ownership to the window procedure.
-pub(super) unsafe fn take_drop(drop: HDROP) -> Option<(POINT, Vec<PathBuf>)> {
-    let mut point = POINT::default();
-    // SAFETY: Called for the owned message handle. DragQueryPoint reports
-    // whether this point is in the receiving window's client area.
-    let paths = unsafe {
-        let paths = if DragQueryPoint(drop, &mut point) != 0 {
-            read_paths(drop)
-        } else {
-            Vec::new()
-        };
-        DragFinish(drop);
-        paths
-    };
-    (!paths.is_empty()).then_some((point, paths))
-}
-
-/// Copy the names from a borrowed CF_HDROP. The caller still owns the medium.
-unsafe fn read_paths(drop: HDROP) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    // SAFETY: The caller provides a live HDROP and retains its ownership.
-    unsafe {
-        let count = DragQueryFileW(drop, u32::MAX, std::ptr::null_mut(), 0);
-        for index in 0..count {
-            let len = DragQueryFileW(drop, index, std::ptr::null_mut(), 0);
-            let Some(capacity) = len.checked_add(1).filter(|&capacity| capacity > 1) else {
-                continue;
-            };
-            let mut buf = vec![0; capacity as usize];
-            if DragQueryFileW(drop, index, buf.as_mut_ptr(), capacity) != len {
-                continue;
-            }
-            if let Ok(path) = String::from_utf16(&buf[..len as usize])
-                && !path.chars().any(char::is_control)
-            {
-                paths.push(PathBuf::from(path));
-            }
-        }
-    }
-    paths
 }
 
 struct Gesture {
@@ -138,8 +90,18 @@ impl FileDrag {
     }
 
     pub(crate) fn move_gesture(&mut self, point: POINT) -> Option<(PaneId, DndInput)> {
+        // SAFETY: Reads system metrics.
+        let threshold = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+        self.move_gesture_within(point, threshold)
+    }
+
+    pub(crate) fn move_gesture_within(
+        &mut self,
+        point: POINT,
+        threshold: (i32, i32),
+    ) -> Option<(PaneId, DndInput)> {
         let gesture = self.gesture.as_mut()?;
-        if gesture.offered || !beyond_drag_threshold(gesture.start, point) {
+        if gesture.offered || !exceeds_drag_threshold(gesture.start, point, threshold) {
             return None;
         }
         gesture.offered = true;
@@ -150,6 +112,62 @@ impl FileDrag {
                 position: gesture.position,
             },
         ))
+    }
+
+    pub(crate) fn handle_hub_events(
+        &mut self,
+        hub: &DndHub,
+        mut link_for: impl FnMut(PaneId) -> Option<PaneLink>,
+    ) {
+        for (pane, event) in hub.take_ui() {
+            if let Some(link) = link_for(pane) {
+                self.handle_event(hub, pane, link, event);
+            }
+        }
+    }
+
+    pub(crate) fn cancel_gesture_with(
+        &mut self,
+        link_for: impl FnOnce(PaneId) -> Option<PaneLink>,
+    ) {
+        if let Some((pane, input)) = self.cancel_gesture()
+            && let Some(link) = link_for(pane)
+        {
+            let _ = link.send(input);
+        }
+    }
+
+    pub(crate) fn move_gesture_with(
+        &mut self,
+        point: POINT,
+        link_for: impl FnOnce(PaneId) -> Option<PaneLink>,
+    ) -> Result<()> {
+        if let Some((pane, input)) = self.move_gesture(point)
+            && let Some(link) = link_for(pane)
+        {
+            link.send(input)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn leave_pane(
+        &mut self,
+        link_for: impl FnOnce(PaneId) -> Option<PaneLink>,
+    ) -> Result<()> {
+        if let Some((pane, _)) = self.pane.take()
+            && let Some(link) = link_for(pane)
+        {
+            link.send(DndInput::Leave)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn end_drag(
+        &mut self,
+        link_for: impl FnOnce(PaneId) -> Option<PaneLink>,
+    ) -> Result<()> {
+        self.protocol_panes.clear();
+        self.leave_pane(link_for)
     }
 
     pub(crate) fn cancel_gesture(&mut self) -> Option<(PaneId, DndInput)> {
@@ -255,34 +273,33 @@ impl FileDrag {
     }
 }
 
+fn direct_link(session: &laztty_session::Multiplexer, pane: PaneId) -> Option<PaneLink> {
+    session
+        .session(pane)
+        .map(|session| PaneLink::Direct(session.kitty_dnd_port()))
+}
+
 impl Host {
     pub(super) fn dnd_hub(&self) -> Arc<DndHub> {
         self.notifications.dnd.clone()
     }
 
     fn pane_link(&self, pane: PaneId) -> Option<PaneLink> {
-        self.session
-            .session(pane)
-            .map(|session| PaneLink::Direct(session.kitty_dnd_port()))
+        direct_link(&self.session, pane)
     }
 
     /// Requests of panes that need the UI thread: starting a native drag.
     pub(super) fn handle_dnd_events(&mut self) {
         let hub = self.dnd_hub();
-        for (pane, event) in hub.take_ui() {
-            let Some(link) = self.pane_link(pane) else {
-                continue;
-            };
-            self.file_drag.handle_event(&hub, pane, link, event);
-        }
+        let session = &self.session;
+        self.file_drag
+            .handle_hub_events(&hub, |pane| direct_link(session, pane));
     }
 
     pub(super) fn cancel_dnd_gesture(&mut self) {
-        if let Some((pane, input)) = self.file_drag.cancel_gesture()
-            && let Some(link) = self.pane_link(pane)
-        {
-            let _ = link.send(input);
-        }
+        let session = &self.session;
+        self.file_drag
+            .cancel_gesture_with(|pane| direct_link(session, pane));
     }
 
     /// Offer a drag to the pane once the pressed pointer moves past the drag threshold.
@@ -298,11 +315,9 @@ impl Host {
             }
             Some(false) => self.cancel_dnd_gesture(),
             None => {
-                if let Some((pane, input)) = self.file_drag.move_gesture(point)
-                    && let Some(link) = self.pane_link(pane)
-                {
-                    link.send(input)?;
-                }
+                let session = &self.session;
+                self.file_drag
+                    .move_gesture_with(point, |pane| direct_link(session, pane))?;
             }
         }
         Ok(())
@@ -319,24 +334,19 @@ impl Host {
     }
 
     fn file_drop_is_local_ui(&self, pane: PaneId) -> bool {
-        pane == self.session.active_id()
-            && (self.copy_mode || self.search.is_some() || self.command_palette.is_some())
+        pane == self.session.active_id() && self.overlay.is_active()
     }
 
     fn leave_file_drag_pane(&mut self) -> Result<()> {
-        if let Some((pane, _)) = self.file_drag.pane.take()
-            && let Some(link) = self.pane_link(pane)
-        {
-            link.send(DndInput::Leave)?;
-        }
-        Ok(())
+        let session = &self.session;
+        self.file_drag.leave_pane(|pane| direct_link(session, pane))
     }
 }
 
 impl DropHost for Host {
     fn drag_end(&mut self) -> Result<()> {
-        self.file_drag.protocol_panes.clear();
-        self.leave_file_drag_pane()
+        let session = &self.session;
+        self.file_drag.end_drag(|pane| direct_link(session, pane))
     }
 
     fn drag_over(&mut self, point: Option<POINT>, offer: DropOffer, ops: u8) -> Result<u8> {
@@ -353,7 +363,7 @@ impl DropHost for Host {
         let fallback = u8::from(offer.files && ops & 1 != 0);
         if self.file_drop_is_local_ui(pane) {
             self.leave_file_drag_pane()?;
-            return Ok(if !self.copy_mode && !protocol {
+            return Ok(if !self.overlay.is_copy_mode() && !protocol {
                 fallback
             } else {
                 0
@@ -393,7 +403,7 @@ impl DropHost for Host {
         let protocol = self.file_drag.protocol_panes.contains(&pane);
         let paths = &data.paths;
         if self.file_drop_is_local_ui(pane) {
-            if self.copy_mode || protocol || paths.is_empty() {
+            if self.overlay.is_copy_mode() || protocol || paths.is_empty() {
                 return Ok(0);
             }
             let text = paths
@@ -401,9 +411,9 @@ impl DropHost for Host {
                 .filter_map(|path| path.to_str())
                 .collect::<Vec<_>>()
                 .join(" ");
-            if let Some(search) = &mut self.search {
+            if let Some(search) = self.overlay.search_mut() {
                 crate::search::append(search, &text);
-            } else if let Some(palette) = &mut self.command_palette {
+            } else if let Some(palette) = self.overlay.palette_mut() {
                 palette.type_text(&text);
             }
             self.invalidate();

@@ -9,7 +9,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 pub(crate) fn client_animations_enabled() -> bool {
     let mut enabled = 0i32;
-    // This SPI writes a Win32 BOOL into the caller's buffer.
+    // SAFETY: `SPI_GETCLIENTAREAANIMATION` writes a Win32 `BOOL` into `enabled`.
     unsafe {
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0) != 0
             && enabled != 0
@@ -102,7 +102,7 @@ impl SplitTransition {
         }?;
         Some(Self {
             animation,
-            duration: Duration::from_millis(if cards || closing { 140 } else { 180 }),
+            duration: Duration::from_millis(if closing { 115 } else { 150 }),
             layout: after,
             body,
             cell,
@@ -126,7 +126,7 @@ impl SplitTransition {
             .started
             .map_or(Duration::ZERO, |start| now.saturating_duration_since(start));
         let t = elapsed.as_secs_f64() / self.duration.as_secs_f64();
-        (t < 1.).then(|| self.animation.sample(1. - (1. - t).powi(3)))
+        (t < 1.).then(|| self.animation.sample(1. - (1. - t).powi(4)))
     }
 
     // Anchor the animation to its first visible frame. Spawning a shell or

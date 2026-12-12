@@ -69,14 +69,14 @@ pub(crate) fn frame() -> Frame {
         cursor_border: Rgb { r: 1, g: 2, b: 3 },
         cols: 3,
         rows: 2,
-        cells: vec![
+        cells: std::sync::Arc::new(vec![
             wide,
             spacer,
             blank.clone(),
             decorated.clone(),
             blank.clone(),
             blank.clone(),
-        ],
+        ]),
         preceding: Some(PrecedingRow {
             cursor: None,
             cells: vec![decorated, blank.clone(), blank.clone()],
@@ -199,7 +199,7 @@ fn blank_grid_uses_a_single_cell_and_run() {
     let mut frame = frame();
     frame.cols = 220;
     frame.rows = 60;
-    frame.cells = vec![frame.cells[2].clone(); 220 * 60];
+    frame.cells = std::sync::Arc::new(vec![frame.cells[2].clone(); 220 * 60]);
     frame.preceding = None;
     frame.images.clear();
     let encoded = serde_json::to_vec(&encode(&frame)).unwrap();
@@ -269,6 +269,41 @@ fn transfers_a_presented_image_over_64_mib_on_the_view_wire() {
         &decoded.images[0].image.rgba,
         &decoded.images[1].image.rgba
     ));
+
+    // Binary CBOR view framing avoids Base64 expansion while remaining valid over 64 MiB.
+    let mut binary_bytes = Vec::new();
+    crate::session_wire::write_view_with(
+        &mut binary_bytes,
+        &encoded,
+        crate::session_wire::WireCodec::Binary,
+    )
+    .unwrap();
+    crate::session_wire::write_with(
+        &mut binary_bytes,
+        &crate::session_wire::Request::List,
+        crate::session_wire::WireCodec::Binary,
+    )
+    .unwrap();
+    assert!(
+        binary_bytes.len() < bytes.len(),
+        "binary framing ({}) should be smaller than JSON Base64 ({})",
+        binary_bytes.len(),
+        bytes.len()
+    );
+    let mut binary_wire = binary_bytes.as_slice();
+    let binary_decoded: WireFrame = crate::session_wire::read_view_with(
+        &mut binary_wire,
+        crate::session_wire::WireCodec::Binary,
+    )
+    .unwrap();
+    assert!(matches!(
+        crate::session_wire::read_with(&mut binary_wire, crate::session_wire::WireCodec::Binary)
+            .unwrap(),
+        crate::session_wire::Request::List
+    ));
+    assert!(binary_wire.is_empty());
+    let binary_decoded = binary_decoded.into_frame().unwrap();
+    assert_eq!(&binary_decoded.images[0].image.rgba[..], &rgba[..]);
 
     // A legacy viewer advertises no large-view support. It still receives
     // the pane and text using the original envelope and pixel representation.
@@ -443,7 +478,432 @@ fn reuses_encoded_cells_without_reusing_presentation_or_budgets() {
     );
     assert!(
         changed
-            .cache_encoded_cells(source, Some(cached), &mut 1)
+            .cache_encoded_cells(source.clone(), Some(cached), &mut 1)
             .is_none()
     );
+    let mut cached_budget = 64 << 20;
+    let fresh_cached = original
+        .cache_encoded_cells(source.clone(), None, &mut cached_budget)
+        .expect("cached entry");
+    let mut mutated = source;
+    mutated.cells_mut()[0].text = "Z".into();
+    assert_ne!(fresh_cached.viewport_for_test(), mutated.cells.as_slice());
+}
+
+#[test]
+fn wire_image_cache_hits_evicts_and_rejects_mismatches() {
+    use crate::session_frame::images::{WireImageMetaCache, WireImagePixelCache, WireImageSent};
+
+    let mut base = frame();
+    let original_rgba: Arc<[u8]> = Arc::from(vec![0x5Au8; 32 * 32 * 4]);
+    for placement in &mut base.images {
+        placement.image.width = 32;
+        placement.image.height = 32;
+        placement.image.rgba = original_rgba.clone();
+        placement.size = [32, 32];
+        placement.source = [0, 0, 32, 32];
+    }
+    let img_bytes = original_rgba.len();
+    let mut server_meta = WireImageMetaCache::default();
+    let mut client_pixels = WireImagePixelCache::default();
+    let mut budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
+
+    // Frame 1: unconfirmed cache sends full pixels and reports sent_assets.
+    let mut sent_assets = Vec::new();
+    let wire1 = WireFrame::encode_with_cache(
+        &base,
+        &mut budget,
+        None,
+        Some(&server_meta),
+        &mut sent_assets,
+    )
+    .unwrap();
+    assert_eq!(sent_assets.len(), 1);
+    assert_eq!(wire1.image_byte_count(), img_bytes);
+
+    // Frame 2 BEFORE rev confirmation still sends full pixels (unconfirmed rollback safety).
+    let mut budget2 = laztty_core::MAX_FRAME_IMAGE_BYTES;
+    let mut sent2 = Vec::new();
+    let wire_unconfirmed =
+        WireFrame::encode_with_cache(&base, &mut budget2, None, Some(&server_meta), &mut sent2)
+            .unwrap();
+    assert_eq!(wire_unconfirmed.image_byte_count(), img_bytes);
+
+    // Client receives Frame 1 and populates WireImagePixelCache; server confirms rev 1.
+    let mut wire1_cbor = Vec::new();
+    crate::session_wire::write_view_with(
+        &mut wire1_cbor,
+        &wire1,
+        crate::session_wire::WireCodec::Binary,
+    )
+    .unwrap();
+    let mut wire1_decoded: WireFrame = crate::session_wire::read_view_with(
+        &mut wire1_cbor.as_slice(),
+        crate::session_wire::WireCodec::Binary,
+    )
+    .unwrap();
+    wire1_decoded
+        .resolve_image_cache(&mut client_pixels)
+        .unwrap();
+    assert_eq!(client_pixels.len(), 1);
+    server_meta.touch_or_confirm(&sent_assets);
+
+    // Frame 3 after confirmation omits pixel payload (`cached: true`), shrinking CBOR size,
+    // and client hydrates the identical Arc<[u8]> pixels.
+    let mut budget3 = laztty_core::MAX_FRAME_IMAGE_BYTES;
+    let mut sent3 = Vec::new();
+    let wire3 =
+        WireFrame::encode_with_cache(&base, &mut budget3, None, Some(&server_meta), &mut sent3)
+            .unwrap();
+    assert_eq!(wire3.image_byte_count(), 0);
+    assert_eq!(budget3, laztty_core::MAX_FRAME_IMAGE_BYTES - img_bytes);
+    let mut wire3_cbor = Vec::new();
+    crate::session_wire::write_view_with(
+        &mut wire3_cbor,
+        &wire3,
+        crate::session_wire::WireCodec::Binary,
+    )
+    .unwrap();
+    assert!(wire3_cbor.len() < wire1_cbor.len());
+    let mut wire3_decoded: WireFrame = crate::session_wire::read_view_with(
+        &mut wire3_cbor.as_slice(),
+        crate::session_wire::WireCodec::Binary,
+    )
+    .unwrap();
+    wire3_decoded
+        .resolve_image_cache(&mut client_pixels)
+        .unwrap();
+    let restored = wire3_decoded.into_frame().unwrap();
+    assert_eq!(restored.images.len(), base.images.len());
+    assert_eq!(&restored.images[0].image.rgba[..], &original_rgba[..]);
+
+    // Missing generation on client must error instead of producing corrupt pixels.
+    let mut mismatch_budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
+    let mut mismatch_sent = Vec::new();
+    let mut mismatched = WireFrame::encode_with_cache(
+        &base,
+        &mut mismatch_budget,
+        None,
+        Some(&server_meta),
+        &mut mismatch_sent,
+    )
+    .unwrap();
+    assert!(
+        mismatched
+            .resolve_image_cache(&mut WireImagePixelCache::default())
+            .is_err()
+    );
+
+    // Eviction boundary (> 512 entries): pushing 520 distinct images keeps server/client coherent.
+    let mut large_meta = WireImageMetaCache::default();
+    let mut large_pixels = WireImagePixelCache::default();
+    for id in 100..620u32 {
+        let mut f = frame();
+        f.images.truncate(1);
+        f.images[0].image = Image {
+            id,
+            generation: 1,
+            width: 1,
+            height: 1,
+            rgba: Arc::from([id as u8, 2, 3, 255]),
+        };
+        f.images[0].size = [1, 1];
+        f.images[0].source = [0, 0, 1, 1];
+        let mut b = laztty_core::MAX_FRAME_IMAGE_BYTES;
+        let mut sent = Vec::new();
+        let mut w =
+            WireFrame::encode_with_cache(&f, &mut b, None, Some(&large_meta), &mut sent).unwrap();
+        w.resolve_image_cache(&mut large_pixels).unwrap();
+        large_meta.touch_or_confirm(&sent);
+    }
+    assert_eq!(large_pixels.len(), 512);
+    assert!(!large_meta.contains(100, 1, 1, 1, 4));
+    assert!(large_meta.contains(619, 1, 1, 1, 4));
+    let _: WireImageSent = sent_assets[0];
+}
+
+#[test]
+fn two_phase_image_cache_protects_oldest_cached_asset_across_panes_and_bounds_lru_queue() {
+    use crate::session_frame::images::{WireImageMetaCache, WireImagePixelCache};
+
+    let mut meta = WireImageMetaCache::default();
+    let mut pixels = WireImagePixelCache::default();
+    let make_frame = |id: u32| {
+        let mut f = frame();
+        f.images.truncate(1);
+        f.images[0].image = Image {
+            id,
+            generation: 1,
+            width: 1,
+            height: 1,
+            rgba: Arc::from([(id & 0xFF) as u8, ((id >> 8) & 0xFF) as u8, 3, 255]),
+        };
+        f.images[0].size = [1, 1];
+        f.images[0].source = [0, 0, 1, 1];
+        f
+    };
+
+    // Fill cache to capacity (512). id=0 is the oldest LRU entry; id=1 is second-oldest.
+    for id in 0..512u32 {
+        let f = make_frame(id);
+        let mut b = laztty_core::MAX_FRAME_IMAGE_BYTES;
+        let mut sent = Vec::new();
+        let mut w = WireFrame::encode_with_cache(&f, &mut b, None, Some(&meta), &mut sent).unwrap();
+        w.resolve_image_cache(&mut pixels).unwrap();
+        meta.touch_or_confirm(&sent);
+    }
+    assert_eq!(pixels.len(), 512);
+
+    // Multi-pane snapshot where Pane 0 has a brand-new image (id=999, uncached) BEFORE Pane 1,
+    // which still shows the oldest cached image (id=0, cached=true).
+    let f_new = make_frame(999);
+    let f_oldest = make_frame(0);
+    let mut budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
+    let mut sent = Vec::new();
+    let mut pane0 =
+        WireFrame::encode_with_cache(&f_new, &mut budget, None, Some(&meta), &mut sent).unwrap();
+    let mut pane1 =
+        WireFrame::encode_with_cache(&f_oldest, &mut budget, None, Some(&meta), &mut sent).unwrap();
+    assert_eq!(pane0.image_byte_count(), 4);
+    assert_eq!(pane1.image_byte_count(), 0);
+
+    // Client runs two-phase resolution across both panes: touch cached first, then commit uncached.
+    pane0.touch_cached_images(&mut pixels).unwrap();
+    pane1.touch_cached_images(&mut pixels).unwrap();
+    pane0.commit_uncached_images(&mut pixels).unwrap();
+    pane1.commit_uncached_images(&mut pixels).unwrap();
+    meta.touch_or_confirm(&sent);
+
+    assert_eq!(pixels.len(), 512);
+    assert!(
+        meta.contains(0, 1, 1, 1, 4),
+        "oldest active asset must survive"
+    );
+    assert!(
+        !meta.contains(1, 1, 1, 1, 4),
+        "second-oldest unused asset evicted"
+    );
+    assert!(meta.contains(999, 1, 1, 1, 4), "new asset cached");
+    assert_eq!(
+        &pane1.into_frame().unwrap().images[0].image.rgba[..],
+        &make_frame(0).images[0].image.rgba[..]
+    );
+
+    // Verify touching a static cached image 2,000 times compacts `order` instead of leaking.
+    for _ in 0..2_000 {
+        let mut b = laztty_core::MAX_FRAME_IMAGE_BYTES;
+        let mut loop_sent = Vec::new();
+        let mut w =
+            WireFrame::encode_with_cache(&f_oldest, &mut b, None, Some(&meta), &mut loop_sent)
+                .unwrap();
+        w.touch_cached_images(&mut pixels).unwrap();
+        w.commit_uncached_images(&mut pixels).unwrap();
+        meta.touch_or_confirm(&loop_sent);
+    }
+    assert!(
+        meta.queue_len() <= pixels.len() * 2 + 16,
+        "server LRU queue grew unboundedly: {}",
+        meta.queue_len()
+    );
+    assert!(
+        pixels.queue_len() <= pixels.len() * 2 + 16,
+        "client LRU queue grew unboundedly: {}",
+        pixels.queue_len()
+    );
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
+
+    #[test]
+    fn wire_frame_binary_and_json_roundtrips_preserve_exact_frame(
+        cols in 2u16..=20,
+        rows in 2u16..=10,
+        has_preceding in proptest::bool::ANY,
+        text_a in "[a-z0-9 ]{0,4}",
+        text_b in "e\u{301}|[A-Z]{0,2}",
+        r in 0u8..=255,
+        g in 0u8..=255,
+        b in 0u8..=255,
+        bold in proptest::bool::ANY,
+        italic in proptest::bool::ANY,
+        percent in proptest::option::of(0u8..=100),
+        scroll_offset in 0usize..=500,
+        img_w in 1u32..=8,
+        img_h in 1u32..=8,
+        pixel_seed in 0u8..=255,
+    ) {
+        use crate::session_wire::{WireCodec, read_view_with, write_view_with};
+        use laztty_core::{PrecedingRow, TerminalProgress};
+
+        let cell_a = Cell {
+            text: text_a,
+            fg: Rgb { r, g, b },
+            bg: Rgb { r: 255 - r, g: 255 - g, b: 255 - b },
+            default_background: false,
+            bold,
+            italic,
+            underline: Some(Underline {
+                style: UnderlineStyle::Single,
+                color: Some(Rgb { r: 10, g: 20, b: 30 }),
+            }),
+            strikeout: !bold,
+            wide: false,
+            wide_spacer: false,
+        };
+        let cell_b = Cell {
+            text: text_b,
+            fg: Rgb { r: 250, g: 240, b: 230 },
+            bg: Rgb { r: 1, g: 2, b: 3 },
+            default_background: true,
+            bold: false,
+            italic: false,
+            underline: None,
+            strikeout: false,
+            wide: false,
+            wide_spacer: false,
+        };
+        let total = usize::from(cols) * usize::from(rows);
+        let cells: Vec<Cell> = (0..total)
+            .map(|i| if i % 3 == 0 { cell_a.clone() } else { cell_b.clone() })
+            .collect();
+        let preceding = has_preceding.then(|| PrecedingRow {
+            cursor: None,
+            cells: vec![cell_a.clone(); usize::from(cols)],
+            selection: std::iter::once(0..=usize::from(cols.saturating_sub(1))).collect(),
+        });
+        let rgba: Vec<u8> = (0..(img_w * img_h * 4))
+            .map(|i| pixel_seed.wrapping_add(i as u8))
+            .collect();
+        let mut original = frame();
+        original.cols = cols;
+        original.rows = rows;
+        original.selection = std::iter::once(0..=usize::from(cols.min(2) - 1)).collect();
+        original.cells = cells.into();
+        original.preceding = preceding;
+        original.progress = percent.map(|p| TerminalProgress {
+            state: ProgressState::Normal,
+            percent: Some(p),
+        });
+        original.scroll_offset = scroll_offset;
+        original.input_position = Some((0, 0));
+        original.cursor = Some(laztty_core::Cursor {
+            col: 0,
+            row: 0,
+            shape: CursorShape::Block,
+            blinking: italic,
+        });
+        original.extra_cursors.clear();
+        original.sized_text.clear();
+        original.images = vec![ImagePlacement {
+            image: Image {
+                id: 99,
+                generation: 42,
+                width: img_w,
+                height: img_h,
+                rgba: Arc::from(rgba),
+            },
+            layer: ImageLayer::AboveText,
+            z: 1,
+            col: 0,
+            row: 0,
+            offset: [0, 0],
+            size: [img_w, img_h],
+            source: [0, 0, img_w, img_h],
+        }];
+
+        let mut remaining = laztty_core::MAX_FRAME_IMAGE_BYTES;
+        let wire = WireFrame::encode(&original, &mut remaining, None).unwrap();
+
+        let mut json_wire = Vec::new();
+        write_view_with(&mut json_wire, &wire, WireCodec::Json).unwrap();
+        let mut cbor_wire = Vec::new();
+        write_view_with(&mut cbor_wire, &wire, WireCodec::Binary).unwrap();
+        proptest::prop_assert!(cbor_wire.len() < json_wire.len());
+
+        let json_decoded = read_view_with::<WireFrame>(&mut json_wire.as_slice(), WireCodec::Json)
+            .unwrap()
+            .into_frame()
+            .unwrap();
+        let cbor_decoded =
+            read_view_with::<WireFrame>(&mut cbor_wire.as_slice(), WireCodec::Binary)
+                .unwrap()
+                .into_frame()
+                .unwrap();
+
+        proptest::prop_assert_eq!(&cbor_decoded.cells, &original.cells);
+        proptest::prop_assert_eq!(&json_decoded.cells, &cbor_decoded.cells);
+        proptest::prop_assert_eq!(cbor_decoded.cols, original.cols);
+        proptest::prop_assert_eq!(cbor_decoded.rows, original.rows);
+        proptest::prop_assert_eq!(cbor_decoded.scroll_offset, original.scroll_offset);
+        proptest::prop_assert_eq!(cbor_decoded.selection, original.selection);
+        proptest::prop_assert_eq!(
+            &cbor_decoded.images[0].image.rgba[..],
+            &original.images[0].image.rgba[..]
+        );
+    }
+}
+
+#[test]
+fn packed_binary_cell_table_rejects_corrupt_payloads() {
+    use crate::session_wire::{WireCodec, read_view_with, write_view_with};
+
+    // Start from a valid CBOR-serialized WireFrame containing packed CellTable bytes,
+    // verify roundtrip with all underline styles, and mutate the packed cell blob to confirm rejection.
+    let mut source = frame();
+    source.next_image_frame = None;
+    source.images.clear();
+    let mut cells = (*source.cells).clone();
+    cells[1].underline = Some(Underline {
+        style: UnderlineStyle::Dashed,
+        color: None,
+    });
+    cells[2].underline = Some(Underline {
+        style: UnderlineStyle::Dotted,
+        color: Some(Rgb { r: 9, g: 8, b: 7 }),
+    });
+    source.cells = Arc::new(cells);
+    let mut budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
+    let wire = WireFrame::encode(&source, &mut budget, None).unwrap();
+
+    let mut cbor = Vec::new();
+    write_view_with(&mut cbor, &wire, WireCodec::Binary).unwrap();
+    let decoded = read_view_with::<WireFrame>(&mut cbor.as_slice(), WireCodec::Binary)
+        .unwrap()
+        .into_frame()
+        .unwrap();
+    assert_eq!(decoded.cells, source.cells);
+
+    // Corrupt packed CellRuns byte payloads directly via ciborium Value mutation on the "cells" entry.
+    let mut value: ciborium::Value = ciborium::from_reader(&cbor[4..]).unwrap();
+    let cells_index = value
+        .as_map()
+        .unwrap()
+        .iter()
+        .position(|(k, _)| k.as_text() == Some("cells"))
+        .unwrap();
+    let valid_blob = value.as_map().unwrap()[cells_index]
+        .1
+        .as_bytes()
+        .unwrap()
+        .to_vec();
+    assert!(valid_blob.len() > 12);
+
+    for bad_blob in [
+        Vec::new(),
+        valid_blob[..valid_blob.len() - 1].to_vec(),
+        {
+            let mut v = valid_blob.clone();
+            v.push(0x00);
+            v
+        },
+        vec![0xFF; 12],
+    ] {
+        value.as_map_mut().unwrap()[cells_index].1 = ciborium::Value::Bytes(bad_blob);
+        let mut bad_body = Vec::new();
+        ciborium::into_writer(&value, &mut bad_body).unwrap();
+        let mut framed = (bad_body.len() as u32).to_le_bytes().to_vec();
+        framed.extend_from_slice(&bad_body);
+        assert!(read_view_with::<WireFrame>(&mut framed.as_slice(), WireCodec::Binary).is_err());
+    }
 }

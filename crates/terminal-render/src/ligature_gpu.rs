@@ -3,15 +3,17 @@ use crate::{
     GridPlacement,
     rune_font::RuneFont,
     rune_grid::{GridCursors, RuneGrid},
+    test_support::{cell_with_colors, dx12_device},
 };
 use laztty_core::{Cell, Rgb};
+#[cfg(feature = "gpu-audit")]
 use rune::text::{RichLayoutOptions, parley::PositionedLayoutItem};
-use std::{
-    error::Error,
-    path::{Path, PathBuf},
-};
+use std::error::Error;
+#[cfg(feature = "gpu-audit")]
+use std::path::{Path, PathBuf};
 
 mod cursor;
+#[cfg(feature = "gpu-audit")]
 mod pane_focus;
 
 type TestResult<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -27,18 +29,7 @@ const BG: Rgb = Rgb {
 };
 
 fn cell(text: &str) -> Cell {
-    Cell {
-        text: text.into(),
-        fg: FG,
-        bg: BG,
-        default_background: true,
-        bold: false,
-        italic: false,
-        underline: None,
-        strikeout: false,
-        wide: false,
-        wide_spacer: false,
-    }
+    cell_with_colors(text, FG, BG)
 }
 
 struct Offscreen {
@@ -49,6 +40,7 @@ struct Offscreen {
 }
 
 impl Offscreen {
+    #[cfg(feature = "gpu-audit")]
     fn new() -> TestResult<Self> {
         let font = RuneFont::new(96, Some("UDEV Gothic 35NFLG"), 11., true)?;
         assert_eq!(font.cell_size(), (9, 18));
@@ -56,18 +48,11 @@ impl Offscreen {
     }
 
     fn with_adapter(font: RuneFont, force_fallback_adapter: bool) -> TestResult<Self> {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::DX12;
-        let instance = wgpu::Instance::new(descriptor);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
+        let (device, queue, info) = dx12_device(
+            wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter,
-            ..Default::default()
-        }))?;
-        println!("ligature readback adapter: {:?}", adapter.get_info());
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
+        )?;
+        println!("ligature readback adapter: {info:?}");
         let grid = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
         Ok(Self {
             device,
@@ -183,6 +168,7 @@ impl Offscreen {
     }
 }
 
+#[cfg(feature = "gpu-audit")]
 fn save(path: &Path, width: u32, height: u32, pixels: &[u8]) -> TestResult {
     let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
     ppm.extend(
@@ -196,6 +182,7 @@ fn save(path: &Path, width: u32, height: u32, pixels: &[u8]) -> TestResult {
     Ok(())
 }
 
+#[cfg(feature = "gpu-audit")]
 #[test]
 #[ignore = "actual DX12 GPU readback; requires installed UDEV Gothic 35NFLG"]
 fn terminal_blocks_and_double_rules_reach_cell_edges() -> TestResult {
@@ -220,6 +207,7 @@ fn terminal_blocks_and_double_rules_reach_cell_edges() -> TestResult {
     Ok(())
 }
 
+#[cfg(feature = "gpu-audit")]
 #[test]
 #[ignore = "actual DX12 GPU readback; requires installed UDEV Gothic 35NFLG"]
 fn regional_flag_uses_color_and_does_not_move_the_following_cell() -> TestResult {
@@ -248,6 +236,7 @@ fn regional_flag_uses_color_and_does_not_move_the_following_cell() -> TestResult
     Ok(())
 }
 
+#[cfg(feature = "gpu-audit")]
 #[test]
 #[ignore = "actual DX12 GPU readback; requires installed UDEV Gothic 35NFLG"]
 fn contextual_operators_gpu_pixels_and_boundaries() -> TestResult {
@@ -397,6 +386,7 @@ fn contextual_operators_gpu_pixels_and_boundaries() -> TestResult {
     Ok(())
 }
 
+#[cfg(feature = "gpu-audit")]
 #[test]
 #[ignore = "requires a DX12 adapter"]
 fn text_sizing_preserves_glyph_origin_when_only_the_lower_row_is_visible() -> TestResult {
@@ -465,6 +455,108 @@ fn text_sizing_preserves_glyph_origin_when_only_the_lower_row_is_visible() -> Te
         if !in_lower_row {
             assert_eq!(row(&fractional, y), row(&blank, y));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn cached_tiles_and_ligatures_match_fresh_gpu_pixels() -> TestResult {
+    let font = RuneFont::new(96, Some("Consolas"), 11., true)?;
+    let mut cached = Offscreen::with_adapter(font, true)?;
+    let (cols, rows) = (16u16, 4u16);
+    let mut cells = vec![cell(" "); usize::from(cols) * usize::from(rows)];
+    let row_prefixes = ["a", "b", "c", "d"];
+    let row_wide = ["日", "本", "語", "文"];
+    let row_tail = ["\u{e0b0}", "\u{e0b2}", "🚀", "\u{e0b4}"];
+    for r in 0..usize::from(rows) {
+        let base = r * usize::from(cols);
+        for (i, ch_s) in [
+            row_prefixes[r],
+            " ",
+            "=",
+            ">",
+            " ",
+            "x",
+            " ",
+            row_wide[r],
+            "",
+            " ",
+            row_tail[r],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            cells[base + i] = cell(ch_s);
+        }
+        cells[base + 10].bold = true;
+        cells[base + 7].wide = true;
+        cells[base + 8].wide_spacer = true;
+    }
+
+    let steps: &[(bool, Option<(u16, u16)>)] = &[
+        (false, Some((5, 0))),
+        (false, Some((5, 1))),
+        (false, Some((2, 0))),
+        (true, Some((5, 0))),
+        (true, Some((5, 2))),
+        (true, Some((2, 1))),
+    ];
+    for &(rotate, caret) in steps {
+        if rotate {
+            cells.rotate_left(usize::from(cols));
+        }
+        let cursors = GridCursors {
+            caret,
+            ..Default::default()
+        };
+        let cached_pixels = cached.render(&cells, cols, cursors)?;
+        let fresh_font = RuneFont::new(96, Some("Consolas"), 11., true)?;
+        let mut fresh = Offscreen::with_adapter(fresh_font, true)?;
+        let fresh_pixels = fresh.render(&cells, cols, cursors)?;
+        assert_eq!(
+            cached_pixels, fresh_pixels,
+            "rotate={rotate} caret={caret:?}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "gpu-audit")]
+#[test]
+#[ignore = "actual DX12 GPU readback; requires installed UDEV Gothic 35NFLG"]
+fn udev_cached_ligature_split_and_scroll_matches_fresh_gpu_pixels() -> TestResult {
+    let mut cached = Offscreen::new()?;
+    let (cols, rows) = (16u16, 4u16);
+    let mut cells = vec![cell(" "); usize::from(cols) * usize::from(rows)];
+    let samples = ["a=>b ; != x", "c->d ; === y", "e=>f ; !== z", "g->h ; <= w"];
+    for (r, line) in samples.iter().enumerate() {
+        let base = r * usize::from(cols);
+        for (i, ch) in line.chars().enumerate() {
+            cells[base + i] = cell(&ch.to_string());
+        }
+    }
+    let steps: &[(bool, Option<(u16, u16)>)] = &[
+        (false, Some((0, 0))),
+        (false, Some((5, 0))),
+        (false, Some((1, 0))),
+        (true, Some((7, 0))),
+        (true, Some((1, 1))),
+    ];
+    for &(rotate, caret) in steps {
+        if rotate {
+            cells.rotate_left(usize::from(cols));
+        }
+        let cursors = GridCursors {
+            caret,
+            ..Default::default()
+        };
+        let cached_pixels = cached.render(&cells, cols, cursors)?;
+        let mut fresh = Offscreen::new()?;
+        let fresh_pixels = fresh.render(&cells, cols, cursors)?;
+        assert_eq!(
+            cached_pixels, fresh_pixels,
+            "udev rotate={rotate} caret={caret:?}"
+        );
     }
     Ok(())
 }

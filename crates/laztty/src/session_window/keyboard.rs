@@ -4,8 +4,8 @@ use crate::{
     clipboard::get as get_clipboard,
     config::{Action, Shortcut},
     keyboard::{
-        HeldKey, KeyPress, KeyboardEvent, NativeInput, append_text, is_window_close_chord,
-        uses_ime_commit,
+        HeldKey, KeyPress, KeyRoute, KeyboardEvent, NativeInput, ShortcutDecision, append_text,
+        is_window_close_chord, prepare_shortcut_step, uses_ime_commit,
     },
     session_wire::{Command, Input, Physical},
 };
@@ -36,13 +36,6 @@ const INTERRUPT_MODIFIERS: Modifiers = Modifiers {
     ctrl: true,
 };
 
-#[derive(Clone, Copy)]
-enum KeyRoute {
-    Forward,
-    Consumed,
-    Interrupt,
-}
-
 impl AttachedWindow {
     pub(super) fn set_modifiers(&mut self, state: ModifiersState) {
         self.keys.mods = Modifiers {
@@ -67,7 +60,8 @@ impl AttachedWindow {
 
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
         if !synthetic {
-            self.keys.push_key(event, self.keys.mods);
+            let skip_late_text = self.ime_gate.take_skipped();
+            self.keys.push_key(event, self.keys.mods, skip_late_text);
             self.flush_keyboard(false)?;
         }
         Ok(())
@@ -120,6 +114,7 @@ impl AttachedWindow {
                     }
                     let handle = hwnd(&self.window)?;
                     ensure!(
+                        // SAFETY: `handle` is the live window handle and `WM_CLOSE` carries no pointers.
                         (unsafe { PostMessageW(handle, WM_CLOSE, 0, 0) }) != 0,
                         "close attached window: {}",
                         std::io::Error::last_os_error()
@@ -205,19 +200,55 @@ impl AttachedWindow {
     }
 
     fn resolve_shortcut(&mut self, vk: u16, mods: KeyModifiers, repeat: bool) -> Result<KeyRoute> {
-        let (shortcut, leader_changed) =
-            self.shortcut
-                .resolve(vk, mods, repeat, false, Instant::now());
-        if leader_changed {
+        let (handlers, active, vars) = match &self.scene {
+            Some(scene) => (
+                Some(&self.options.shell_handlers),
+                scene.active,
+                Some(&scene.active_frame().user_vars),
+            ),
+            None => (None, 0, None),
+        };
+        let mut callback_error = None;
+        let step = prepare_shortcut_step(
+            &mut self.shortcut,
+            vk,
+            mods,
+            repeat,
+            false,
+            Instant::now(),
+            |index| {
+                let (Some(handlers), Some(vars)) = (handlers, vars) else {
+                    return Shortcut::Pass;
+                };
+                match handlers.key(index, active, vars) {
+                    Ok(action) => action.map_or(Shortcut::Pass, Shortcut::Action),
+                    Err(error) => {
+                        callback_error = Some(error);
+                        Shortcut::Pass
+                    }
+                }
+            },
+        );
+        if let Some(error) = callback_error {
+            self.show_notice(format!("{error:#}"));
+        }
+        if step.leader_changed {
+            if step.cancel_composition
+                && let Ok(handle) = hwnd(&self.window)
+            {
+                self.keys.cancel_composition(handle);
+            }
             self.window.request_redraw();
         }
-        match shortcut {
+        match step.decision {
             // Attached windows have no selection to copy. The pane decides how
             // the interrupt key is encoded, as it does for an unbound Ctrl+C.
-            Shortcut::Action(Action::CopyOrInterrupt) => return Ok(KeyRoute::Interrupt),
-            Shortcut::Action(action) => self.perform(action, None)?,
-            Shortcut::Leader(_) | Shortcut::Consumed => (),
-            Shortcut::Pass => return Ok(KeyRoute::Forward),
+            ShortcutDecision::CopyOrInterrupt => return Ok(KeyRoute::Interrupt),
+            ShortcutDecision::Action { action, from_lua } => match self.perform(action, None) {
+                Err(error) if from_lua => self.show_notice(format!("Lua key function: {error:#}")),
+                result => result?,
+            },
+            ShortcutDecision::Route(route) => return Ok(route),
         }
         Ok(KeyRoute::Consumed)
     }
@@ -249,6 +280,12 @@ impl AttachedWindow {
     pub(super) fn ime(&mut self, event: Ime) -> Result<()> {
         let pane = self.active_pane();
         let handle = hwnd(&self.window)?;
+        if self.shortcut.leader_is_active(Instant::now()) {
+            if !matches!(event, Ime::Disabled) {
+                self.keys.cancel_composition(handle);
+            }
+            return Ok(());
+        }
         self.keys.push_ime(event, handle, pane);
         self.flush_keyboard(false)?;
         self.window.request_redraw();
@@ -288,6 +325,15 @@ impl AttachedWindow {
                 direction,
                 cells: i32::from(cells),
             },
+            Action::AdjustSidebarWidth(columns) => {
+                if self
+                    .renderer
+                    .adjust_sidebar(i32::from(columns), self.size.0)
+                {
+                    self.resize()?;
+                }
+                return Ok(());
+            }
             Action::ActivateTabRelative(delta) => Command::RelativeTab(delta),
             Action::ActivateTab(index) => {
                 let tabs = self.scene.as_ref().map_or(0, |scene| scene.tabs);
@@ -392,7 +438,7 @@ impl AttachedWindow {
             }
             Action::ReloadConfiguration => return self.unsupported("Reloading configuration"),
             Action::ReleaseWebViewFocus => return self.unsupported("WebView controls"),
-            Action::DisableDefaultAssignment => return Ok(()),
+            Action::DisableDefaultAssignment | Action::KeyCallback(_) => return Ok(()),
         };
         if let Some(pane) = source_pane {
             self.client.send_from_pane(pane, command)?;
@@ -405,6 +451,7 @@ impl AttachedWindow {
     fn confirm_close(&self, label: &str) -> Result<bool> {
         let label: Vec<_> = label.encode_utf16().chain(Some(0)).collect();
         let hwnd = hwnd(&self.window)?;
+        // SAFETY: `hwnd` is live and all UTF-16 string pointers live through `MessageBoxW`.
         Ok(unsafe {
             MessageBoxW(
                 hwnd,

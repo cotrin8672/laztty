@@ -28,25 +28,28 @@ fn read_web_message<T>(
     decode: impl FnOnce(Option<&[u16]>) -> T,
 ) -> windows::core::Result<T> {
     read_com_text(
-        |raw| unsafe { args.WebMessageAsJson(raw) },
+        |raw| {
+            // SAFETY: `args` is a live COM event-args pointer and `raw` is a valid out-pointer.
+            unsafe { args.WebMessageAsJson(raw) }
+        },
         |text| {
             let text = text.as_ref();
             let text = text.as_pcwstr();
-            // The COM string remains owned by read_com_text during decoding.
-            decode((!text.is_null()).then(|| unsafe { text.as_wide() }))
+            decode((!text.is_null()).then(|| {
+                // SAFETY: `text` is a valid null-terminated COM string owned by `read_com_text` during decoding.
+                unsafe { text.as_wide() }
+            }))
         },
     )
 }
 
-pub(super) fn read_json_message(
+pub(super) fn read_json_text(
     args: &ICoreWebView2WebMessageReceivedEventArgs,
     max_units: usize,
-) -> windows::core::Result<Option<(Value, usize)>> {
+) -> windows::core::Result<Option<String>> {
     read_web_message(args, |wide| {
         let wide = wide.filter(|wide| wide.len() <= max_units)?;
-        let json = String::from_utf16(wide).ok()?;
-        let value = serde_json::from_str(&json).ok()?;
-        Some((value, json.len()))
+        String::from_utf16(wide).ok()
     })
 }
 

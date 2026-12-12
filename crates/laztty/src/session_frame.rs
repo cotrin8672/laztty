@@ -2,7 +2,7 @@ mod bounds;
 mod cells;
 mod images;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 pub(crate) use tests::frame as test_frame;
 mod text_sizing;
@@ -11,6 +11,7 @@ use anyhow::{Context, Result, ensure};
 use bounds::{BoundedText, BoundedVec};
 use cells::CellTable;
 use images::FrameImages;
+pub(crate) use images::{WireImageMetaCache, WireImagePixelCache, WireImageSent};
 use laztty_core::{
     Cell, Cursor, ExtraCursor, Frame, InlineAnchor, MAX_EXTRA_CURSORS, Modes, PrecedingRow, Rgb,
     TerminalProgress, WebviewPlacement,
@@ -76,17 +77,22 @@ pub(crate) struct WireFrame {
 pub(crate) struct EncodedCells {
     cols: u16,
     rows: u16,
-    viewport: Vec<Cell>,
+    viewport: Arc<Vec<Cell>>,
     preceding: Option<Vec<Cell>>,
     table: CellTable,
     pub(crate) retained_bytes: usize,
 }
 
 impl EncodedCells {
+    #[cfg(test)]
+    pub(crate) fn viewport_for_test(&self) -> &[Cell] {
+        &self.viewport
+    }
+
     fn matches(&self, frame: &Frame) -> bool {
         (self.cols, self.rows) == (frame.cols, frame.rows)
             && self.preceding.as_ref() == frame.preceding.as_ref().map(|row| &row.cells)
-            && self.viewport == frame.cells
+            && (Arc::ptr_eq(&self.viewport, &frame.cells) || *self.viewport == *frame.cells)
     }
 }
 
@@ -102,10 +108,22 @@ impl WireFrame {
         Self::encode(frame, remaining_images, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn encode(
         frame: &Frame,
         remaining_images: &mut usize,
         previous: Option<&EncodedCells>,
+    ) -> Result<Self> {
+        let mut unused = Vec::new();
+        Self::encode_with_cache(frame, remaining_images, previous, None, &mut unused)
+    }
+
+    pub(crate) fn encode_with_cache(
+        frame: &Frame,
+        remaining_images: &mut usize,
+        previous: Option<&EncodedCells>,
+        image_cache: Option<&WireImageMetaCache>,
+        sent_images: &mut Vec<WireImageSent>,
     ) -> Result<Self> {
         let (viewport_count, total_count) =
             grid_lengths(frame.cols, frame.rows, frame.preceding.is_some())?;
@@ -188,7 +206,7 @@ impl WireFrame {
                     total_count,
                 )?,
             },
-            images: FrameImages::encode(&frame.images, remaining_images)?,
+            images: FrameImages::encode(&frame.images, remaining_images, image_cache, sent_images)?,
             sized_text: text_sizing::encode(
                 &frame.sized_text,
                 frame.cols,
@@ -215,7 +233,7 @@ impl WireFrame {
                 EncodedCells {
                     cols: frame.cols,
                     rows: frame.rows,
-                    viewport: frame.cells,
+                    viewport: Arc::clone(&frame.cells),
                     preceding,
                     table: self.cells.clone(),
                     retained_bytes,
@@ -229,6 +247,19 @@ impl WireFrame {
     #[cfg(test)]
     pub(crate) fn shares_encoded_cells(&self, other: &Self) -> bool {
         self.cells.shares_runs(&other.cells)
+    }
+
+    pub(crate) fn touch_cached_images(&mut self, cache: &mut WireImagePixelCache) -> Result<()> {
+        self.images.touch_cached(cache)
+    }
+
+    pub(crate) fn commit_uncached_images(&mut self, cache: &mut WireImagePixelCache) -> Result<()> {
+        self.images.commit_uncached(cache)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resolve_image_cache(&mut self, cache: &mut WireImagePixelCache) -> Result<()> {
+        self.images.resolve_cache(cache)
     }
 
     pub(crate) fn image_byte_count(&self) -> usize {
@@ -328,7 +359,7 @@ impl WireFrame {
             cursor_border: self.cursor_border,
             cols: self.cols,
             rows: self.rows,
-            cells,
+            cells: Arc::new(cells),
             preceding,
             cursor: self.cursor,
             extra_cursors,

@@ -76,7 +76,7 @@ impl PageAction {
             Self::Navigate(navigation) => view.navigate(&navigation),
         };
         if let Err(error) = result {
-            eprintln!("laztty: apply WebView2 page command: {error:#}");
+            tracing::warn!("apply WebView2 page command: {error:#}");
         }
     }
 }
@@ -90,7 +90,7 @@ impl Host {
         if let Some(socket) = self.socket_host(pane)
             && let Err(error) = socket.command(command)
         {
-            eprintln!("laztty: send WebView2 event: {error:#}");
+            tracing::warn!("send WebView2 event: {error:#}");
         }
     }
 
@@ -113,7 +113,7 @@ impl Host {
                     WebviewChange::Evicted { instances } => socket.placements_evicted(&instances),
                 };
                 if let Err(error) = result {
-                    eprintln!("laztty: synchronize WebView2 placement: {error:#}");
+                    tracing::warn!("synchronize WebView2 placement: {error:#}");
                 }
             }
         }
@@ -133,7 +133,7 @@ impl Host {
             WebviewEvent::AssetRegistered { handle, asset } => {
                 if let WebviewAsset::Inline(html) = asset
                     && let Some(registration) =
-                        self.socket_webviews.registrations.get_mut(handle.as_str())
+                        self.webviews.socket.registrations.get_mut(handle.as_str())
                     && registration.pane == pane
                 {
                     registration.asset = Some(Arc::new(AssetSource::Inline(Arc::new(html))));
@@ -141,7 +141,7 @@ impl Host {
             }
             WebviewEvent::AssetReleased { handle } => {
                 if let Some(registration) =
-                    self.socket_webviews.registrations.get_mut(handle.as_str())
+                    self.webviews.socket.registrations.get_mut(handle.as_str())
                     && registration.pane == pane
                 {
                     registration.asset = None;
@@ -173,7 +173,7 @@ impl Host {
             WebviewEvent::FocusChanged { focused } => self.socket_focus_changed(pane, focused),
             WebviewEvent::ForwardKeysChanged { handle, keys } => {
                 for web in
-                    self.socket_webviews.instances.values_mut().filter(|web| {
+                    self.webviews.socket.instances.values_mut().filter(|web| {
                         web.handle.as_ref() == handle.as_str() && web.pane.owner == pane
                     })
                 {
@@ -220,7 +220,8 @@ impl Host {
         spec: MountSpec,
     ) {
         let Some((id, web)) = self
-            .socket_webviews
+            .webviews
+            .socket
             .instances
             .get_key_value(instance.as_str())
         else {
@@ -236,7 +237,7 @@ impl Host {
             }
             self.end_socket_mount(pane, prior.id);
         }
-        let web = self.socket_webviews.instances.get_mut(&id).unwrap();
+        let web = self.webviews.socket.instances.get_mut(&id).unwrap();
         web.pane.interactive = spec.interactive();
         let size = spec.size();
         web.mount = Some(SocketMount {
@@ -250,15 +251,15 @@ impl Host {
             pending: VecDeque::new(),
             pending_bytes: 0,
         });
-        self.socket_webviews.mounts.insert((pane, mount), id);
+        self.webviews.socket.mounts.insert((pane, mount), id);
         self.invalidate();
     }
 
     fn resize_socket_mount(&mut self, pane: PaneId, mount: MountId, size: CellSize) {
-        let Some(id) = self.socket_webviews.mounts.get(&(pane, mount)).cloned() else {
+        let Some(id) = self.webviews.socket.mounts.get(&(pane, mount)).cloned() else {
             return;
         };
-        let Some(web) = self.socket_webviews.instances.get_mut(&id) else {
+        let Some(web) = self.webviews.socket.instances.get_mut(&id) else {
             return;
         };
         let Some(mount) = &mut web.mount else {
@@ -274,14 +275,14 @@ impl Host {
     }
 
     pub(super) fn end_socket_mount(&mut self, pane: PaneId, mount: MountId) {
-        let Some(id) = self.socket_webviews.mounts.remove(&(pane, mount)) else {
+        let Some(id) = self.webviews.socket.mounts.remove(&(pane, mount)) else {
             return;
         };
-        if self.socket_webviews.requested_focus == Some((pane, mount)) {
-            self.socket_webviews.requested_focus = None;
+        if self.webviews.socket.requested_focus == Some((pane, mount)) {
+            self.webviews.socket.requested_focus = None;
         }
         self.forget_webview(&WebViewTarget::Socket(id.clone()));
-        if let Some(web) = self.socket_webviews.instances.get_mut(&id) {
+        if let Some(web) = self.webviews.socket.instances.get_mut(&id) {
             web.mount = None;
             web.pane.view = None;
         }
@@ -298,21 +299,23 @@ impl Host {
             return;
         }
         if let Some(mount) = mount {
-            if self.socket_webviews.mounts.contains_key(&(pane, mount)) {
-                self.socket_webviews.requested_focus = Some((pane, mount));
+            if self.webviews.socket.mounts.contains_key(&(pane, mount)) {
+                self.webviews.socket.requested_focus = Some((pane, mount));
                 self.apply_socket_focus();
             }
         } else {
             if self
-                .socket_webviews
+                .webviews
+                .socket
                 .requested_focus
                 .is_some_and(|(owner, _)| owner == pane)
             {
-                self.socket_webviews.requested_focus = None;
+                self.webviews.socket.requested_focus = None;
             }
-            if let Some(WebViewTarget::Socket(id)) = &self.webview_focus
+            if let Some(WebViewTarget::Socket(id)) = self.webviews.focus()
                 && self
-                    .socket_webviews
+                    .webviews
+                    .socket
                     .instances
                     .get(id)
                     .is_some_and(|web| web.pane.owner == pane)
@@ -324,7 +327,8 @@ impl Host {
 
     pub(super) fn select_socket_pane(&mut self, pane: PaneId) {
         let Some(focus) = self
-            .socket_webviews
+            .webviews
+            .socket
             .requested_focus
             .filter(|&(owner, mount)| {
                 owner == pane && self.socket_focus_matches(pane, Some(mount))
@@ -334,28 +338,28 @@ impl Host {
         };
         // The placement host sends FocusChanged first, then SelectPane.
         // Preserve that request while the pane switch releases old focus.
-        self.socket_webviews.requested_focus = None;
+        self.webviews.socket.requested_focus = None;
         if let Err(error) = self.activate_pane(pane) {
-            eprintln!("laztty: select the WebView2 pane: {error:#}");
+            tracing::warn!("select the WebView2 pane: {error:#}");
         } else {
-            self.socket_webviews.requested_focus = Some(focus);
+            self.webviews.socket.requested_focus = Some(focus);
             self.apply_socket_focus();
         }
     }
 
     pub(super) fn apply_socket_focus(&mut self) {
-        let Some((pane, mount)) = self.socket_webviews.requested_focus else {
+        let Some((pane, mount)) = self.webviews.socket.requested_focus else {
             return;
         };
         if self.session.active_id() != pane || self.renderer.composition_pending() {
             return;
         }
         if !self.socket_focus_matches(pane, Some(mount)) {
-            self.socket_webviews.requested_focus = None;
+            self.webviews.socket.requested_focus = None;
             return;
         }
-        let Some(id) = self.socket_webviews.mounts.get(&(pane, mount)).cloned() else {
-            self.socket_webviews.requested_focus = None;
+        let Some(id) = self.webviews.socket.mounts.get(&(pane, mount)).cloned() else {
+            self.webviews.socket.requested_focus = None;
             return;
         };
         let target = WebViewTarget::Socket(id.clone());
@@ -364,7 +368,7 @@ impl Host {
             .and_then(WebView::placement)
             .is_some()
         {
-            self.socket_webviews.requested_focus = None;
+            self.webviews.socket.requested_focus = None;
             if let Err(error) = self.focus_webview_native(&target) {
                 self.socket_webview_failed(&id, error);
             }
@@ -373,10 +377,11 @@ impl Host {
 
     pub(super) fn notify_socket_focus(&self, target: &WebViewTarget, focused: bool) {
         if let WebViewTarget::Socket(id) = target
-            && let Some(web) = self.socket_webviews.instances.get(id)
+            && let Some(web) = self.webviews.socket.instances.get(id)
             && let Some(mount) = &web.mount
             && self
-                .socket_webviews
+                .webviews
+                .socket
                 .mounts
                 .contains_key(&(web.pane.owner, mount.id))
         {
@@ -391,12 +396,14 @@ impl Host {
 
     pub(super) fn update_socket_compositing(&mut self) {
         let panes: HashSet<_> = self
-            .socket_webviews
+            .webviews
+            .socket
             .mounts
             .iter()
             .filter_map(|(&(pane, _), instance)| {
                 let mount = self
-                    .socket_webviews
+                    .webviews
+                    .socket
                     .instances
                     .get(instance)?
                     .mount
@@ -413,7 +420,8 @@ impl Host {
             for placement in session.webview_placements_with_overscan(self.scroll_pixels(pane) != 0)
             {
                 if let Some(web) = self
-                    .socket_webviews
+                    .webviews
+                    .socket
                     .instances
                     .get_mut(placement.id.as_str())
                     && web.pane.owner == pane
@@ -427,7 +435,7 @@ impl Host {
                     };
                     let bridged = mount.spec.bridged();
                     let mount = mount.id;
-                    let id = self.socket_webviews.mounts[&(pane, mount)].clone();
+                    let id = self.webviews.socket.mounts[&(pane, mount)].clone();
                     if let Err(error) = self.start_socket_webview(&id) {
                         self.socket_webview_failed(&id, error);
                     } else if bridged {
@@ -439,7 +447,7 @@ impl Host {
     }
 
     fn deliver_page_action(&mut self, pane: PaneId, mount: MountId, action: PageAction) {
-        let Some(id) = self.socket_webviews.mounts.get(&(pane, mount)).cloned() else {
+        let Some(id) = self.webviews.socket.mounts.get(&(pane, mount)).cloned() else {
             return;
         };
         if let Err(error) = self.start_socket_webview(&id) {
@@ -447,7 +455,7 @@ impl Host {
             return;
         }
         self.poll_socket_page(&id);
-        let Some(web) = self.socket_webviews.instances.get_mut(&id) else {
+        let Some(web) = self.webviews.socket.instances.get_mut(&id) else {
             return;
         };
         let (Some(current), Some(view)) = (&mut web.mount, &mut web.pane.view) else {
@@ -463,13 +471,13 @@ impl Host {
                 current.pending.push_back((bytes, action));
                 current.pending_bytes += bytes;
             } else {
-                eprintln!("laztty: pending WebView2 page commands exceeded the queue limit");
+                tracing::warn!("pending WebView2 page commands exceeded the queue limit");
             }
         }
     }
 
     pub(super) fn poll_socket_page(&mut self, id: &Rc<str>) {
-        let Some(web) = self.socket_webviews.instances.get_mut(id) else {
+        let Some(web) = self.webviews.socket.instances.get_mut(id) else {
             return;
         };
         let (Some(mount), Some(view)) = (&mut web.mount, &mut web.pane.view) else {
@@ -516,7 +524,7 @@ impl Host {
                     if let Err(error) =
                         self.forward_socket_key(pane, id, &chord, scan, repeats, text)
                     {
-                        eprintln!("laztty: forward WebView2 key to terminal: {error:#}");
+                        tracing::warn!("forward WebView2 key to terminal: {error:#}");
                     }
                     continue;
                 }
