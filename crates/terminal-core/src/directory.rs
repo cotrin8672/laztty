@@ -97,10 +97,21 @@ impl Directory {
             }) {
                 return;
             }
-            let Ok(path) = percent_encoding::percent_decode_str(path).decode_utf8() else {
+            let Ok(decoded) = percent_encoding::percent_decode_str(path).decode_utf8() else {
                 return;
             };
-            path.into_owned()
+            // `url::Url::parse` collapses `file:////server/share` (empty host +
+            // UNC path) into a single leading slash (`/server/share`). Restore
+            // the UNC `//` prefix so `working_directory` keeps an absolute path.
+            let unc_empty_host = value
+                .get(..9)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:////"))
+                && url.host_str().is_none();
+            if unc_empty_host && !decoded.starts_with("//") {
+                format!("/{decoded}")
+            } else {
+                decoded.into_owned()
+            }
         } else {
             value.trim_matches('"').to_string()
         };
@@ -247,5 +258,71 @@ mod tests {
         controls.advance(&mut screen, b"\\");
         assert_eq!(screen.title, "~/new");
         assert_eq!(screen.directory.display.as_deref(), Some("~/new"));
+    }
+
+    #[test]
+    fn unc_and_local_drive_file_uris_preserve_expected_paths_and_locality() {
+        let mut dir = Directory::default();
+
+        // Local UNC paths with empty host (`file:////server/share...`) must
+        // keep the leading `//` so Windows treats them as absolute UNC paths.
+        dir.report(DirectoryReport::FileUri, "file:////server/share");
+        assert_eq!(dir.display.as_deref(), Some("//server/share"));
+        assert!(dir.source == Source::Local);
+        #[cfg(windows)]
+        assert!(Path::new(dir.display.as_deref().unwrap()).is_absolute());
+
+        dir.report(
+            DirectoryReport::FileUri,
+            "file:////server/share/dir%20one/%E6%97%A5",
+        );
+        assert_eq!(dir.display.as_deref(), Some("//server/share/dir one/日"));
+        assert!(dir.source == Source::Local);
+
+        dir.report(DirectoryReport::FileUri, "file://///server/share/dir");
+        assert_eq!(dir.display.as_deref(), Some("//server/share/dir"));
+        assert!(dir.source == Source::Local);
+
+        // `file://server/share` names a non-local host in OSC 7, so it stays
+        // remote rather than being treated as a local path.
+        dir.report(DirectoryReport::FileUri, "file://server/share");
+        assert_eq!(dir.display.as_deref(), Some("/share"));
+        assert!(dir.source == Source::Remote);
+
+        // Local Windows drive paths work with both `file:///C:/...` and `file://C:/...`.
+        for uri in ["file:///C:/Users/local", "file://C:/Users/local"] {
+            dir.report(DirectoryReport::FileUri, uri);
+            assert_eq!(dir.display.as_deref(), Some("/C:/Users/local"), "{uri}");
+            assert!(dir.source == Source::Local, "{uri}");
+        }
+    }
+
+    #[test]
+    fn url_parser_normalizes_dot_segments_and_rejects_queries_and_fragments() {
+        let mut dir = Directory::default();
+
+        dir.report(DirectoryReport::FileUri, "file:///C:/a/./b/../c");
+        assert_eq!(dir.display.as_deref(), Some("/C:/a/c"));
+        assert!(dir.source == Source::Local);
+
+        dir.report(DirectoryReport::FileUri, "file:////server/share/a/../b");
+        assert_eq!(dir.display.as_deref(), Some("//server/share/b"));
+        assert!(dir.source == Source::Local);
+
+        for rejected in [
+            "file:///C:/a?x=1",
+            "file:///C:/a#frag",
+            "file:////server/share?x=1",
+            "file:////server/share#frag",
+            "file:///C:/a\nb",
+        ] {
+            dir.report(DirectoryReport::FileUri, rejected);
+            assert_eq!(
+                dir.display.as_deref(),
+                Some("//server/share/b"),
+                "{rejected}"
+            );
+            assert!(dir.source == Source::Local, "{rejected}");
+        }
     }
 }
