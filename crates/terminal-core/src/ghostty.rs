@@ -38,6 +38,11 @@ pub(crate) use hold::SYNCHRONIZED_OUTPUT_MODE;
 pub(crate) use rows::RowCommand;
 pub(crate) use search_capture::SearchCapture;
 
+pub(crate) struct ClipboardTerminatorOutcome {
+    pub(crate) write: Option<String>,
+    pub(crate) error: Option<anyhow::Error>,
+}
+
 pub(crate) struct Terminal {
     apc_payload_len: Option<usize>,
     awaiting_st: Option<Command>,
@@ -53,6 +58,8 @@ pub(crate) struct Terminal {
     copy: Option<copy::CopyMode>,
     kitty_apc: search_capture::KittyApcPrefix,
     attached_viewports: viewport::AttachedViewports,
+    #[cfg(test)]
+    pub(crate) fail_next_clipboard_begin: bool,
     // Drop the tracked pins before their native terminal.
     native: NativeTerminal,
 }
@@ -179,6 +186,8 @@ impl Terminal {
             copy: None,
             kitty_apc: Default::default(),
             attached_viewports: Default::default(),
+            #[cfg(test)]
+            fail_next_clipboard_begin: false,
             native: NativeTerminal::new(size.cols, size.rows)?,
         };
         terminal.set_colors(&Default::default());
@@ -230,13 +239,24 @@ impl Terminal {
         &mut self,
         command: crate::clipboard::ClipboardCommand,
         byte: u8,
-    ) -> Result<Option<String>> {
-        if let Err(error) = self.native.begin_clipboard(command) {
-            self.write(&[byte]);
-            return Err(error);
-        }
+    ) -> ClipboardTerminatorOutcome {
+        #[cfg(test)]
+        let injected = std::mem::take(&mut self.fail_next_clipboard_begin)
+            .then(|| anyhow::anyhow!("injected begin_clipboard failure"));
+        #[cfg(not(test))]
+        let injected = None;
+        let begin_err = injected.or_else(|| self.native.begin_clipboard(command).err());
         self.write(&[byte]);
-        self.native.end_clipboard()
+        match self.native.end_clipboard() {
+            Ok(write) => ClipboardTerminatorOutcome {
+                write,
+                error: begin_err,
+            },
+            Err(end_err) => ClipboardTerminatorOutcome {
+                write: None,
+                error: begin_err.or(Some(end_err)),
+            },
+        }
     }
 
     pub(crate) fn install_clipboard(

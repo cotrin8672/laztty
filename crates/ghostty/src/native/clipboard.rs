@@ -32,7 +32,11 @@ impl NativeTerminal {
         effects.clipboard_command = Some(command);
         // libghostty-rs registers each effect with its handler. Toggle the
         // clipboard effects at the OSC boundary where host policy applies.
-        self.install_callbacks(effects, read, write)
+        if let Err(error) = self.install_callbacks(effects, read, write) {
+            self.restore_idle_clipboard_callbacks();
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn end_clipboard(&mut self) -> Result<Option<String>> {
@@ -40,8 +44,23 @@ impl NativeTerminal {
         let text = effects.clipboard_write.take();
         effects.clipboard_command = None;
         let read = effects.clipboard_backend.is_some();
-        self.install_callbacks(effects, read, false)?;
+        if let Err(error) = self.install_callbacks(effects, read, false) {
+            self.restore_idle_clipboard_callbacks();
+            return Err(error);
+        }
         Ok(text)
+    }
+
+    fn restore_idle_clipboard_callbacks(&mut self) {
+        let mut effects = self
+            .inner
+            .effect_handler_mut::<Effects>()
+            .map(std::mem::take)
+            .unwrap_or_default();
+        effects.clipboard_command = None;
+        effects.clipboard_write = None;
+        let read = effects.clipboard_backend.is_some();
+        let _ = self.install_callbacks(effects, read, false);
     }
 
     pub fn clipboard_paste_events(&self) -> bool {
@@ -236,5 +255,73 @@ impl effect::OnClipboardRead for Effects {
         read.reply(Ok(&contents))
             .with_available_mimes(&available)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::FailInstallCallbacks;
+
+    struct DummyBackend;
+
+    impl ClipboardBackend for DummyBackend {
+        fn supports_kitty(&self) -> bool {
+            true
+        }
+
+        fn formats(&self) -> Vec<&'static str> {
+            vec!["text/plain"]
+        }
+
+        fn write(&self, _: &[ClipboardFormat<'_>]) -> Result<(), ClipboardError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn begin_clipboard_failure_after_register_rolls_back_command_and_preserves_backend() {
+        let mut terminal = NativeTerminal::new(20, 4).unwrap();
+        terminal.install_clipboard(Arc::new(DummyBackend)).unwrap();
+
+        terminal.fail_next_install_callbacks = Some(FailInstallCallbacks::AfterRegister);
+        assert!(
+            terminal
+                .begin_clipboard(ClipboardCommand::LegacyWrite)
+                .is_err()
+        );
+        assert!(terminal.effects().clipboard_command.is_none());
+        assert!(terminal.effects().clipboard_backend.is_some());
+
+        // Subsequent clipboard operations still work normally.
+        terminal
+            .begin_clipboard(ClipboardCommand::LegacyWrite)
+            .unwrap();
+        assert_eq!(terminal.end_clipboard().unwrap(), None);
+    }
+
+    #[test]
+    fn begin_clipboard_failure_before_register_restores_idle_handler() {
+        let mut terminal = NativeTerminal::new(20, 4).unwrap();
+        terminal.fail_next_install_callbacks = Some(FailInstallCallbacks::BeforeRegister);
+        assert!(
+            terminal
+                .begin_clipboard(ClipboardCommand::LegacyRead)
+                .is_err()
+        );
+        assert!(terminal.effects().clipboard_command.is_none());
+        assert_eq!(terminal.end_clipboard().unwrap(), None);
+    }
+
+    #[test]
+    fn end_clipboard_failure_restores_idle_state_without_leaking_command() {
+        let mut terminal = NativeTerminal::new(20, 4).unwrap();
+        terminal
+            .begin_clipboard(ClipboardCommand::LegacyWrite)
+            .unwrap();
+        terminal.fail_next_install_callbacks = Some(FailInstallCallbacks::AfterRegister);
+        assert!(terminal.end_clipboard().is_err());
+        assert!(terminal.effects().clipboard_command.is_none());
+        assert!(terminal.effects().clipboard_write.is_none());
     }
 }
