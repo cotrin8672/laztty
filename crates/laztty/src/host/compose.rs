@@ -321,10 +321,9 @@ impl Host {
                 } else {
                     let session = self.session.session(placement.id)?;
                     let overscan = self.scroll_phase_enabled(placement.id);
-                    let mut frame = if self.hover_pane == Some(placement.id)
-                        && let Some((col, row)) = self.hover_cell
-                        && !self.dragging
-                        && self.app_button.is_none()
+                    let mut frame = if let Some((col, row)) =
+                        self.pointer.hovered_in_pane(placement.id)
+                        && !self.pointer.has_terminal_gesture()
                     {
                         session.displayed_frame_at_pointer(col, row, overscan).0
                     } else {
@@ -405,7 +404,7 @@ impl Host {
         let next_image_frame = composed.images.next_frame;
         let animate = self.animations_enabled
             && self.scroll_phase_enabled(active_id)
-            && (!self.copy_mode || !self.wheel_moves_pane(active_id))
+            && (!self.overlay.is_copy_mode() || !self.wheel_moves_pane(active_id))
             && self.split_transition.is_none();
         let frame_interval = self.frame_interval();
         let leader = self.focused
@@ -415,10 +414,10 @@ impl Host {
         let presented = composed.paint(
             &mut self.renderer,
             &self.window,
-            &mut self.blink,
+            &mut self.timers.blink,
             PaintCursor {
                 animate,
-                copy_mode: self.copy_mode,
+                copy_mode: self.overlay.is_copy_mode(),
                 pin_copy_cursor: edge.is_some(),
                 frame_interval,
                 focused: self.focused,
@@ -435,7 +434,8 @@ impl Host {
         let now = Instant::now();
         let interval = self.frame_interval();
         self.finish_wheel_frame(presented, now);
-        self.image_deadline = next_image_frame.map(|deadline| deadline.max(now + interval));
+        self.timers
+            .set_image(next_image_frame.map(|deadline| deadline.max(now + interval)));
         self.apply_socket_focus();
         Ok(presented)
     }

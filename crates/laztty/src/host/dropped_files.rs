@@ -334,8 +334,7 @@ impl Host {
     }
 
     fn file_drop_is_local_ui(&self, pane: PaneId) -> bool {
-        pane == self.session.active_id()
-            && (self.copy_mode || self.search.is_some() || self.command_palette.is_some())
+        pane == self.session.active_id() && self.overlay.is_active()
     }
 
     fn leave_file_drag_pane(&mut self) -> Result<()> {
@@ -364,7 +363,7 @@ impl DropHost for Host {
         let fallback = u8::from(offer.files && ops & 1 != 0);
         if self.file_drop_is_local_ui(pane) {
             self.leave_file_drag_pane()?;
-            return Ok(if !self.copy_mode && !protocol {
+            return Ok(if !self.overlay.is_copy_mode() && !protocol {
                 fallback
             } else {
                 0
@@ -404,7 +403,7 @@ impl DropHost for Host {
         let protocol = self.file_drag.protocol_panes.contains(&pane);
         let paths = &data.paths;
         if self.file_drop_is_local_ui(pane) {
-            if self.copy_mode || protocol || paths.is_empty() {
+            if self.overlay.is_copy_mode() || protocol || paths.is_empty() {
                 return Ok(0);
             }
             let text = paths
@@ -412,9 +411,9 @@ impl DropHost for Host {
                 .filter_map(|path| path.to_str())
                 .collect::<Vec<_>>()
                 .join(" ");
-            if let Some(search) = &mut self.search {
+            if let Some(search) = self.overlay.search_mut() {
                 crate::search::append(search, &text);
-            } else if let Some(palette) = &mut self.command_palette {
+            } else if let Some(palette) = self.overlay.palette_mut() {
                 palette.type_text(&text);
             }
             self.invalidate();

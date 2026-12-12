@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::ptr::{from_ref, null, null_mut};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 #[cfg(test)]
 mod chrome_tests;
 mod clipboard_read;
@@ -17,9 +17,11 @@ pub(crate) mod dividers;
 pub(crate) mod dropped_files;
 mod forms;
 pub(crate) mod keyboard;
+mod modal_overlay;
 pub(crate) mod motion;
 mod panes;
 pub(crate) mod pointer;
+mod pointer_capture;
 mod shell_events;
 mod socket_protocol;
 mod socket_webview;
@@ -35,7 +37,6 @@ use std::sync::{
 };
 
 use crate::clipboard::{ClipboardOwner, get as get_clipboard, set as set_clipboard};
-use crate::input_state::{Blink, Clicks};
 use crate::keyboard::ShortcutState;
 use crate::options::{Background, Options};
 use crate::palette::CommandPalette;
@@ -51,6 +52,7 @@ use laztty_core::{ClipboardBackend, Modifiers, TerminalEvent, TerminalHooks, Ter
 use laztty_render::Renderer;
 use laztty_session::{EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PaneProgram, SshHost};
 use laztty_surface::PANE_IPC_ENV;
+use pointer_capture::DragScrollTransition;
 use shell_events::ShellNotifications;
 use socket_webview::SocketWebViews;
 use webview::{PaneWebView, WebViewTarget};
@@ -72,10 +74,6 @@ use winit::{
     window::{CursorIcon, Fullscreen, Window},
 };
 
-const CONFIG_DELAY: Duration = Duration::from_millis(150);
-const WEB_ASSETS_DELAY: Duration = Duration::from_millis(150);
-const DRAG_INTERVAL: Duration = Duration::from_millis(50);
-const SEARCH_DELAY: Duration = Duration::from_millis(100);
 const CONFIRM_CLOSE: u32 = WM_APP + 7;
 const NON_RUDE_WINDOW: *const u16 = windows_sys::w!("NonRudeHWND");
 
@@ -537,7 +535,6 @@ impl Host {
             webview_capture: None,
             form_listeners,
             webview_error: None,
-            web_assets_deadline: None,
             renderer,
             size: (w, h, dpi),
             cells: (cols, rows),
@@ -545,39 +542,20 @@ impl Host {
             title: crate::status_line::WindowTitle::default(),
             keyboard: Default::default(),
             ime_gate,
-            clicks: Clicks::default(),
-            drag_point: POINT { x: 0, y: 0 },
-            drag_scroll: 0,
-            config_deadline: None,
-            search_deadline: None,
-            image_deadline: None,
-            drag_deadline: None,
-            blink: Blink::default(),
+            timers: timers::Timers::default(),
             focused: false,
             stacked_under_taskbar: None,
             taskbar_order_pending: true,
-            command_palette: None,
-            search: None,
-            copy_mode: false,
-            copy_exit_key: None,
+            overlay: modal_overlay::ModalOverlay::default(),
             zoom_steps: 0,
             backdrop_override: None,
-            dragging: false,
-            split_drag: None,
-            sidebar_drag: None,
-            hover_pane: None,
-            hover_cell: None,
-            link_cursor: false,
-            pressed_link: None,
+            pointer: pointer_capture::PointerCapture::default(),
             modifiers: Modifiers::default(),
             super_pressed: false,
-            pointer_position: None,
-            pointer_inside: false,
             wheel_remainder: 0.,
             wheel_animation: None,
             wheel_step: None,
             scroll_pending: false,
-            app_button: None,
             options,
             config_error: None,
             exit: false,
@@ -711,7 +689,6 @@ struct Host {
     webview_capture: Option<WebViewTarget>,
     form_listeners: BTreeMap<PaneId, PaneForms>,
     webview_error: Option<String>,
-    web_assets_deadline: Option<Instant>,
     renderer: Renderer,
     size: (u32, u32, u32),
     cells: (u16, u16),
@@ -719,39 +696,20 @@ struct Host {
     title: crate::status_line::WindowTitle,
     keyboard: crate::keyboard::Keyboard,
     ime_gate: Rc<crate::keyboard::LeaderImeGate>,
-    clicks: Clicks,
-    drag_point: POINT,
-    drag_scroll: i32,
-    config_deadline: Option<Instant>,
-    search_deadline: Option<Instant>,
-    image_deadline: Option<Instant>,
-    drag_deadline: Option<Instant>,
-    blink: Blink,
+    timers: timers::Timers,
     focused: bool,
     stacked_under_taskbar: Option<HWND>,
     taskbar_order_pending: bool,
-    command_palette: Option<CommandPalette>,
-    search: Option<laztty_core::HistorySearch>,
-    copy_mode: bool,
-    copy_exit_key: Option<u16>,
+    overlay: modal_overlay::ModalOverlay,
     zoom_steps: i32,
     backdrop_override: Option<(Background, f32)>,
-    dragging: bool,
-    split_drag: Option<dividers::SplitDrag>,
-    sidebar_drag: Option<i64>,
-    hover_pane: Option<PaneId>,
-    hover_cell: Option<(u16, i32)>,
-    link_cursor: bool,
-    pressed_link: Option<String>,
+    pointer: pointer_capture::PointerCapture,
     modifiers: Modifiers,
     super_pressed: bool,
-    pointer_position: Option<POINT>,
-    pointer_inside: bool,
     wheel_remainder: f64,
     wheel_animation: Option<wheel::WheelAnimation>,
     wheel_step: Option<std::sync::mpsc::Receiver<()>>,
     scroll_pending: bool,
-    app_button: Option<pointer::AppButton>,
     options: Options,
     config_error: Option<String>,
     exit: bool,
@@ -1029,13 +987,13 @@ impl WindowDispatch {
 impl Host {
     /// The revealed title bar around its buttons drags the window.
     fn caption_hit(&self, point: POINT) -> bool {
-        let blocked = self.dragging || self.app_button.is_some() || self.split_drag.is_some();
+        let blocked = self.pointer.blocks_chrome();
         crate::window_state::chrome_caption_hit(&self.window, &self.chrome, blocked, point)
     }
 
     /// The revealed Maximize button, reported to Windows for snap layouts.
     fn maximize_hit(&self, point: POINT) -> bool {
-        let blocked = self.dragging || self.app_button.is_some() || self.split_drag.is_some();
+        let blocked = self.pointer.blocks_chrome();
         crate::window_state::chrome_maximize_hit(&self.window, &self.chrome, blocked, point)
     }
 
@@ -1045,7 +1003,7 @@ impl Host {
 
     /// Follow the pointer for the title bar unless a terminal gesture owns it.
     fn chrome_pointer(&mut self, point: Option<POINT>) {
-        let blocked = self.dragging || self.app_button.is_some() || self.split_drag.is_some();
+        let blocked = self.pointer.blocks_chrome();
         if crate::window_state::chrome_pointer_moved(
             &mut self.chrome,
             point,
@@ -1100,19 +1058,19 @@ impl Host {
                 self.drain_socket_placements();
                 self.update_socket_compositing();
                 self.advance_hidden_socket_webview();
-                if self.search.as_ref().is_some_and(|s| !s.query().is_empty()) {
+                if self.overlay.has_active_search_query() {
                     // Coalesce live history rescans. Output notifications remain
                     // held until the next snapshot, so input stays responsive.
-                    self.search_deadline = Some(Instant::now() + SEARCH_DELAY);
+                    self.timers.arm_search(Instant::now());
                 } else {
                     self.invalidate();
                 }
             }
             WindowEvent::Wake(Wake::ConfigChanged) => {
-                self.config_deadline = Some(Instant::now() + CONFIG_DELAY);
+                self.timers.arm_config(Instant::now());
             }
             WindowEvent::Wake(Wake::WebAssetsChanged) => {
-                self.web_assets_deadline = Some(Instant::now() + WEB_ASSETS_DELAY);
+                self.timers.arm_web_assets(Instant::now());
             }
             WindowEvent::Wake(Wake::WebView) => self.poll_webview()?,
             WindowEvent::Wake(Wake::KittyDnd) => self.handle_dnd_events(),
@@ -1160,7 +1118,7 @@ impl Host {
                     self.keyboard.reset_focus();
                     crate::keyboard::cancel_ime_composition(self.hwnd);
                 }
-                self.blink.stop();
+                self.timers.blink.stop();
                 self.invalidate();
                 self.session.focus(focused)?;
                 self.keyboard.clear_surrogate();
@@ -1170,7 +1128,7 @@ impl Host {
                 is_synthetic,
                 ..
             }) => {
-                if !self.copy_mode
+                if !self.overlay.is_copy_mode()
                     && !is_synthetic
                     && event.state == winit::event::ElementState::Pressed
                 {
@@ -1179,7 +1137,7 @@ impl Host {
                 self.keyboard(event, is_synthetic)?;
             }
             WindowEvent::Winit(WinitEvent::Ime(event)) => {
-                if !self.copy_mode {
+                if !self.overlay.is_copy_mode() {
                     self.wheel_animation = None;
                 }
                 self.ime(event)?;
@@ -1190,7 +1148,7 @@ impl Host {
                 self.webview_parent_moved();
                 self.taskbar_order_pending = true;
                 self.invalidate();
-                if self.hover_cell.is_some() {
+                if self.pointer.has_hover() {
                     self.refresh_hover_position();
                     self.invalidate();
                 }
@@ -1210,7 +1168,7 @@ impl Host {
             }
             WindowEvent::Message(crate::session_wire::SESSION_CHANGED_MESSAGE, _, _) => (),
             WindowEvent::Message(id, wp, lp) => {
-                if !self.copy_mode {
+                if !self.overlay.is_copy_mode() {
                     self.wheel_animation = None;
                 }
                 self.native_keyboard(id, wp, lp)?;
@@ -1261,7 +1219,7 @@ impl Host {
             if let Err(error) = watcher.refresh() {
                 tracing::warn!("{error:#}");
             } else if !self.options.config_is_unchanged() {
-                self.config_deadline = Some(Instant::now() + CONFIG_DELAY);
+                self.timers.arm_config(Instant::now());
             }
         }
         self.config_error = result.err().map(|error| {
@@ -1340,12 +1298,12 @@ impl Host {
         if self.window.is_minimized() == Some(true) {
             crate::window_state::reset_minimized_motion(
                 &mut self.chrome,
-                &mut self.blink,
+                &mut self.timers.blink,
                 &mut self.split_transition,
                 &mut self.presented_split,
                 &mut self.renderer,
             );
-            self.image_deadline = None;
+            self.timers.clear_image();
             self.cancel_wheel_animation();
             self.place_webview((0, 0));
             return Ok(());
@@ -1373,7 +1331,7 @@ impl Host {
         let rect = self.session.active_rect();
         self.cells = (rect.w.max(2), rect.h.max(1));
         self.check_split_layout();
-        if self.hover_cell.is_some() {
+        if self.pointer.has_hover() {
             self.refresh_hover_position();
         }
         self.place_webview((w, h));
@@ -1385,37 +1343,33 @@ impl Host {
         if self.window.is_minimized() == Some(true) {
             crate::window_state::reset_minimized_motion(
                 &mut self.chrome,
-                &mut self.blink,
+                &mut self.timers.blink,
                 &mut self.split_transition,
                 &mut self.presented_split,
                 &mut self.renderer,
             );
-            self.image_deadline = None;
+            self.timers.clear_image();
             self.cancel_wheel_animation();
             return Ok(());
         }
         self.advance_wheel_frame(Instant::now());
-        if self.hover_cell.is_some() {
+        if self.pointer.has_hover() {
             self.refresh_hover_position();
         }
         let overscan = self.scroll_phase_enabled(self.session.active_id());
-        let (mut frame, mut link_cursor) = if let Some(search) = &mut self.search {
+        let (mut frame, mut link_cursor) = if let Some(search) = self.overlay.search_mut() {
             (self.session.search_snapshot(search), false)
-        } else if let Some((col, row)) = self.hover_cell
-            && self.hover_pane == Some(self.session.active_id())
-            && self.command_palette.is_none()
-            && !self.copy_mode
-            && !self.dragging
+        } else if let Some((col, row)) = self.pointer.hovered_in_pane(self.session.active_id())
+            && !self.overlay.is_active()
+            && !self.pointer.is_dragging()
         {
             self.session.displayed_frame_at_pointer(col, row, overscan)
         } else {
             (self.session.frame_with_overscan(overscan), false)
         };
-        if let Some(id) = self.hover_pane.filter(|id| *id != self.session.active_id())
-            && let Some((col, row)) = self.hover_cell
+        if let Some((id, (col, row))) = self.pointer.hovered_other_pane(self.session.active_id())
             && let Some(session) = self.session.session(id)
-            && !self.dragging
-            && self.app_button.is_none()
+            && !self.pointer.has_terminal_gesture()
         {
             link_cursor = !session.display_modes().mouse_reporting
                 && session.displayed_pointer_is_link(col, row);
@@ -1434,8 +1388,7 @@ impl Host {
                 ssh_host: tab.ssh_host,
             })
             .collect();
-        if self.link_cursor != link_cursor {
-            self.link_cursor = link_cursor;
+        if self.pointer.update_link_cursor(link_cursor) {
             self.window.set_cursor(if link_cursor {
                 CursorIcon::Pointer
             } else {
@@ -1467,10 +1420,10 @@ impl Host {
             self.window.set_title(&title);
         }
         self.color_frame_selection(&mut frame);
-        if let Some(palette) = &self.command_palette {
+        if let Some(palette) = self.overlay.palette() {
             palette.draw(&mut frame);
         }
-        if let Some(search) = &self.search {
+        if let Some(search) = self.overlay.search() {
             let fg = self
                 .options
                 .palette
@@ -1499,7 +1452,7 @@ impl Host {
 
     fn clear_selection(&mut self) {
         self.session.clear_selection();
-        if self.blink.on_input(Instant::now()) {
+        if self.timers.blink.on_input(Instant::now()) {
             self.invalidate();
         }
     }
@@ -1539,11 +1492,11 @@ impl Host {
 
     fn refresh_hover_position(&mut self) {
         let hover = self
-            .pointer_position
-            .filter(|_| self.pointer_inside)
+            .pointer
+            .inside_position()
             .and_then(|point| self.pane_at_pointer(point));
-        self.hover_pane = hover.map(|(pane, _)| pane.id);
-        self.hover_cell = hover.map(|(_, cell)| cell);
+        self.pointer
+            .set_hover(hover.map(|(pane, _)| pane.id), hover.map(|(_, cell)| cell));
     }
 
     fn pointer_cell(&self, pt: POINT) -> (u16, i32, bool) {
@@ -1563,20 +1516,16 @@ impl Host {
     }
 
     fn extend_drag(&self) {
-        let (col, row, right) = self.pointer_cell(self.drag_point);
+        let (col, row, right) = self.pointer_cell(self.pointer.drag_point());
         self.session.selection_extend_at(col, row, right);
     }
 
     fn set_drag_scroll(&mut self, amount: i32) {
-        if self.drag_scroll == amount {
-            return;
+        match self.pointer.set_drag_scroll(amount) {
+            DragScrollTransition::Unchanged | DragScrollTransition::Updated => {}
+            DragScrollTransition::Stopped => self.timers.clear_drag(),
+            DragScrollTransition::Started => self.timers.arm_drag(Instant::now()),
         }
-        if amount == 0 {
-            self.drag_deadline = None;
-        } else if self.drag_scroll == 0 {
-            self.drag_deadline = Some(Instant::now() + DRAG_INTERVAL);
-        }
-        self.drag_scroll = amount;
     }
 
     fn spawn_window(&self, entry: Option<LaunchTarget<'_>>) -> Result<()> {
@@ -1685,21 +1634,21 @@ impl Host {
                 }
             }
             Action::ActivateCopyMode => {
-                if !self.dragging && self.app_button.is_none() {
+                if !self.pointer.has_terminal_gesture() {
                     self.renderer.reset_cursor_animation();
-                    self.copy_mode = true;
+                    self.overlay.enter_copy_mode();
                     self.wheel_remainder = 0.;
                     self.session.copy_command(laztty_core::CopyCommand::Start);
                 }
             }
             Action::ClearScrollback => {
                 self.session.clear_scrollback();
-                self.pressed_link = None;
+                self.pointer.clear_pressed_link();
                 self.refresh_hover_position();
             }
             Action::Search => {
-                if !self.dragging && self.app_button.is_none() {
-                    self.search = Some(self.session.begin_search());
+                if !self.pointer.has_terminal_gesture() {
+                    self.overlay.open_search(self.session.begin_search());
                     self.wheel_remainder = 0.;
                     self.invalidate();
                 }
@@ -1720,12 +1669,13 @@ impl Host {
                 self.invalidate();
             }
             Action::ActivateCommandPalette | Action::ShowLauncher => {
-                if !self.dragging && self.app_button.is_none() {
-                    self.command_palette = Some(if matches!(action, Action::ShowLauncher) {
-                        CommandPalette::launcher(&self.options.keys, &self.options.launch_menu)
-                    } else {
-                        CommandPalette::new(&self.options.keys)
-                    });
+                if !self.pointer.has_terminal_gesture() {
+                    self.overlay
+                        .open_palette(if matches!(action, Action::ShowLauncher) {
+                            CommandPalette::launcher(&self.options.keys, &self.options.launch_menu)
+                        } else {
+                            CommandPalette::new(&self.options.keys)
+                        });
                     self.wheel_remainder = 0.;
                     self.invalidate();
                 }
