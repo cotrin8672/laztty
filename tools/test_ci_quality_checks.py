@@ -46,9 +46,8 @@ class QualityPlanTest(unittest.TestCase):
                     )
 
     def test_host_changes_run_windows_coverage_and_core_changes_run_both(self):
-        # Windows workspace coverage runs after merge, so these use dev pushes.
         self.assertEqual(
-            required_jobs("all", "push", ["crates/laztty/src/host.rs"]),
+            required_jobs("all", "pull_request", ["crates/laztty/src/host.rs"]),
             ["mutation", "geometry", "host-coverage", "shear"],
         )
         for path in (
@@ -58,7 +57,7 @@ class QualityPlanTest(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertEqual(
-                    required_jobs("all", "push", [path]),
+                    required_jobs("all", "pull_request", [path]),
                     ["mutation", "geometry", "host-coverage"],
                 )
         for path in (
@@ -70,25 +69,12 @@ class QualityPlanTest(unittest.TestCase):
                 expected = ["mutation", "geometry", "coverage", "host-coverage", "shear"]
                 if not path.startswith("crates/window-geometry/"):
                     expected.append("miri")
-                self.assertEqual(required_jobs("all", "push", [path]), expected)
-
-    def test_pull_requests_leave_windows_coverage_to_the_merge(self):
-        for path in ("crates/laztty/src/host.rs", "tools/build_windows.py", "Cargo.lock"):
-            for event in ("pull_request", "merge_group"):
-                with self.subTest(path=path, event=event):
-                    self.assertNotIn("host-coverage", required_jobs("all", event, [path]))
-        self.assertIn("coverage", required_jobs("all", "pull_request", ["crates/terminal-core/src/lib.rs"]))
-        self.assertIn("host-coverage", required_jobs("all", "schedule", None))
-        self.assertIn("host-coverage", required_jobs("all", "push", None))
+                self.assertEqual(required_jobs("all", "pull_request", [path]), expected)
 
     def test_native_ghostty_build_changes_run_linux_and_windows_coverage(self):
         self.assertEqual(
             required_jobs("all", "pull_request", [".github/actions/ghostty-vt/action.yml"]),
-            ["mutation", "geometry", "coverage", "actions"],
-        )
-        self.assertEqual(
-            required_jobs("all", "push", [".github/actions/ghostty-vt/action.yml"]),
-            ["mutation", "geometry", "coverage", "host-coverage", "actions", "timings"],
+            ["mutation", "geometry", "coverage", "host-coverage", "actions"],
         )
         self.assertEqual(
             required_jobs("reused", "push", [".github/actions/ghostty-vt/action.yml"]),
@@ -98,13 +84,13 @@ class QualityPlanTest(unittest.TestCase):
     def test_unknown_diff_runs_all_applicable_checks(self):
         self.assertEqual(
             required_jobs("all", "pull_request", None),
-            ["mutation", "geometry", "coverage", "dependencies", "shear", "miri", "actions", "documentation"],
+            ["mutation", "geometry", "coverage", "host-coverage", "dependencies", "shear", "miri", "actions", "documentation"],
         )
 
     def test_shear_runs_for_rust_sources_and_cargo_manifests_without_forcing_cargo_deny(self):
         self.assertEqual(
             required_jobs("all", "pull_request", ["crates/composition-probe/src/main.rs"]),
-            ["mutation", "geometry", "shear"],
+            ["mutation", "geometry", "host-coverage", "shear"],
         )
         self.assertIn("shear", required_jobs("all", "pull_request", ["crates/ghostty/build.rs"]))
         self.assertIn("shear", required_jobs("all", "pull_request", ["crates/session/tests/integration.rs"]))
@@ -141,9 +127,7 @@ class QualityPlanTest(unittest.TestCase):
 
     def test_manual_selection_and_verified_push_reuse(self):
         self.assertEqual(required_jobs("host-coverage", "workflow_dispatch", None), ["host-coverage"])
-        # Pull requests skip Windows coverage, so a merge that reuses their results still runs it.
-        self.assertEqual(required_jobs("reused", "push", ["crates/laztty/src/lib.rs"]), ["host-coverage"])
-        self.assertEqual(required_jobs("reused", "push", ["docs/quality.md"]), [])
+        self.assertEqual(required_jobs("reused", "push", ["crates/laztty/src/lib.rs"]), [])
         self.assertEqual(
             required_jobs("reused", "push", ["Cargo.lock"]),
             ["coverage", "host-coverage"],
