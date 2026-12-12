@@ -1,7 +1,7 @@
 use crate::{
     attach_cli,
     config::Direction,
-    gui, host,
+    host,
     options::{self, ChildArgs, Options, WindowArgs},
     session_bridge::{self, SshDestination},
     session_client::SessionClient,
@@ -324,7 +324,7 @@ fn open_session_window(
         }
         Ok(client)
     })?;
-    gui::run(options, Some(client))
+    host::run(options, Some(client))
 }
 
 #[derive(Debug, PartialEq, Eq)]

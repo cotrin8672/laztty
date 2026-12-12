@@ -37,7 +37,7 @@ impl Host {
         }
 
         let rows = wheel_rows(delta, self.renderer.cell_size().1, true);
-        self.wheel_remainder = 0.;
+        self.wheel.reset_remainder();
         if rows == 0. {
             return true;
         }
@@ -46,10 +46,10 @@ impl Host {
             self.schedule_wheel(pane, rows);
             return true;
         }
-        self.wheel_animation = None;
+        self.wheel.clear_animation();
         self.timers.clear_wheel();
         if session.scroll_precise(rows) {
-            self.scroll_pending = true;
+            self.wheel.mark_scroll_pending();
             self.pointer.clear_pressed_link();
             self.refresh_hover_position();
             if self.pointer.is_dragging() {

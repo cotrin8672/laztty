@@ -1,18 +1,15 @@
 use super::{
-    Host, Wake,
-    dispatch::{Model, WindowDispatch, WindowEvent},
+    Host,
+    dispatch::{Model, WindowDispatch},
 };
-use crate::gui::window_dpi;
+use crate::gui::{Wake, WindowEvent, window_dpi};
 use anyhow::{Result, ensure};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Foundation::*,
-    Graphics::{
-        Dwm::*,
-        Gdi::{
-            GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-            ScreenToClient,
-        },
+    Graphics::Gdi::{
+        GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        ScreenToClient,
     },
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
@@ -264,28 +261,6 @@ pub(super) unsafe extern "system" fn window_proc(
         // Keep winit's key bookkeeping, capture, and leave tracking synchronized.
         DefSubclassProc(hwnd, id, wp, lp)
     }
-}
-
-pub(crate) fn set_acrylic(hwnd: HWND, enabled: bool) -> Result<()> {
-    let backdrop = if enabled {
-        DWMSBT_TRANSIENTWINDOW
-    } else {
-        DWMSBT_NONE
-    };
-    // SAFETY: `hwnd` is live and the attribute pointer/size match `DWMWA_SYSTEMBACKDROP_TYPE`.
-    unsafe {
-        let hr = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE as u32,
-            (&backdrop as *const i32).cast(),
-            4,
-        );
-        ensure!(
-            hr >= 0,
-            "Desktop Acrylic requires Windows 11 build 22621 or later (DWM {hr:#x})"
-        );
-    }
-    Ok(())
 }
 
 pub(super) fn open_web_link(hwnd: HWND, url: &str) {

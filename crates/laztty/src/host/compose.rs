@@ -377,7 +377,7 @@ impl Host {
         if let Some(message) = self
             .config_error
             .as_ref()
-            .or(self.webview_error.as_ref())
+            .or(self.webviews.error())
             .or(self.shell_event_error.as_ref())
         {
             let start = frame.cells.len().saturating_sub(usize::from(frame.cols));
@@ -429,7 +429,7 @@ impl Host {
         )?;
         if presented {
             self.publish_webview_hits();
-            self.scroll_pending = self.wheel_step.is_some();
+            self.wheel.on_presented();
         }
         let now = Instant::now();
         let interval = self.frame_interval();
