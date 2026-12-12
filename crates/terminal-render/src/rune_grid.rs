@@ -541,10 +541,12 @@ mod tests {
         let (device, queue) = test_device();
         let mut cached = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
         let mut nocache = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
-        let mut cached_font = RuneFont::new(96, Some("Consolas"), 64., true).unwrap();
-        let mut nocache_font = RuneFont::new(96, Some("Consolas"), 64., true).unwrap();
+        // Large glyphs on a small grid: each frame still fills roughly one atlas page, so the
+        // pages evict within a few frames while far fewer glyphs are shaped and rasterized.
+        let mut cached_font = RuneFont::new(96, Some("Consolas"), 128., true).unwrap();
+        let mut nocache_font = RuneFont::new(96, Some("Consolas"), 128., true).unwrap();
         let (cw, ch) = cached_font.cell_size();
-        let (cols, rows) = (32u16, 16u16);
+        let (cols, rows) = (16u16, 8u16);
         let placement = GridPlacement {
             viewport: (u32::from(cols) * cw, u32::from(rows) * ch),
             origin: (0, 0),
