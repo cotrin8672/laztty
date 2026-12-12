@@ -1,3 +1,4 @@
+use laztty_core::lock_or_recover;
 mod clipboard;
 mod dnd;
 mod input;
@@ -193,10 +194,7 @@ impl Server {
                 bail!("start a session window before sending focus or clipboard replies")
             }
             Request::List => {
-                let names = self
-                    .sessions
-                    .lock()
-                    .unwrap()
+                let names = lock_or_recover(&self.sessions)
                     .iter()
                     .filter(|(_, slot)| matches!(slot, Slot::Running(_)))
                     .map(|(name, _)| name.to_string())
@@ -295,7 +293,7 @@ impl Server {
     }
 
     fn get(&self, name: &str) -> Result<Arc<Session>> {
-        match self.sessions.lock().unwrap().get(name) {
+        match lock_or_recover(&self.sessions).get(name) {
             Some(Slot::Running(session)) => Ok(session.clone()),
             Some(Slot::Starting(_)) => bail!("session {name:?} is still starting"),
             None => bail!("session {name:?} is unavailable"),
@@ -308,7 +306,7 @@ impl Server {
             "invalid session name"
         );
         let name: Arc<str> = name.into();
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = lock_or_recover(&self.sessions);
         match sessions.entry(name.clone()) {
             Entry::Vacant(entry) => {
                 let id = next_id(&self.next_session)?;
@@ -326,10 +324,7 @@ impl Server {
             let id = format!("{}-{}", self.instance, key.id);
             let session = Arc::new(Session::open(wake.clone(), id, launch)?);
             let attachment = self.attach(session.clone())?;
-            self.sessions
-                .lock()
-                .unwrap()
-                .insert(key.name.clone(), Slot::Running(session));
+            lock_or_recover(&self.sessions).insert(key.name.clone(), Slot::Running(session));
             // A fast child can notify before its mux has been registered.
             wake.ready();
             Ok(attachment)
@@ -347,7 +342,7 @@ impl Server {
     }
 
     fn remove(&self, key: &SessionKey) {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = lock_or_recover(&self.sessions);
         if sessions
             .get(&key.name)
             .is_some_and(|slot| slot.id() == key.id)

@@ -4,6 +4,7 @@ use crate::{
     session_wire::{PaneEvent, SHELL_EVENT_QUEUE_CAPACITY, ShellEventFilter},
 };
 use laztty_core::ShellEvent;
+use laztty_core::{read_or_recover, write_or_recover};
 use std::{
     sync::{
         RwLock,
@@ -25,11 +26,11 @@ impl ShellNotifications {
     }
 
     pub(super) fn update(&self, handlers: &ShellHandlers) {
-        *self.filter.write().unwrap() = handlers.filter();
+        *write_or_recover(&self.filter) = handlers.filter();
     }
 
     pub(super) fn send(&self, pane_id: PaneId, event: ShellEvent) -> bool {
-        if !self.filter.read().unwrap().accepts(&event) {
+        if !read_or_recover(&self.filter).accepts(&event) {
             return false;
         }
         // The terminal worker also answers requests from the GUI thread.

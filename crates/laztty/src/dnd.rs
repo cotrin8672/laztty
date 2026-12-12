@@ -1,6 +1,7 @@
 //! Native Windows drag and drop for panes that speak the kitty protocol.
 //! Pane events arrive on terminal or session threads. Data for an active
 //! transfer bypasses the UI thread, which may be inside a modal drag loop.
+use laztty_core::lock_or_recover;
 pub(crate) mod incoming;
 pub(crate) mod medium;
 pub(crate) mod outgoing;
@@ -29,7 +30,7 @@ use windows_sys::Win32::System::{
 pub(super) fn registered_format(name: &str) -> u16 {
     static CACHE: OnceLock<Mutex<HashMap<String, u16>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Mutex::default);
-    if let Some(&id) = cache.lock().unwrap().get(name) {
+    if let Some(&id) = lock_or_recover(cache).get(name) {
         return id;
     }
     let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
@@ -38,7 +39,7 @@ pub(super) fn registered_format(name: &str) -> u16 {
         windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW(wide.as_ptr()) as u16
     };
     if id != 0 {
-        let mut cache = cache.lock().unwrap();
+        let mut cache = lock_or_recover(cache);
         // Format names are a fixed small set; the cap only guards against strangers.
         if cache.len() < 256 {
             cache.insert(name.to_owned(), id);
@@ -214,7 +215,7 @@ impl DndHub {
             self.forget_pane(pane);
             return;
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.state);
         if state.closed {
             return;
         }
@@ -327,11 +328,11 @@ impl DndHub {
     }
 
     pub(crate) fn take_ui(&self) -> Vec<(u64, DndEvent)> {
-        self.state.lock().unwrap().ui.drain(..).collect()
+        lock_or_recover(&self.state).ui.drain(..).collect()
     }
 
     pub(crate) fn status(&self, pane: u64, hover: u64) -> Option<KittyDropStatus> {
-        let state = self.state.lock().unwrap();
+        let state = lock_or_recover(&self.state);
         let &(current, status) = state.status.get(&pane)?;
         (current == hover).then_some(status)
     }
@@ -344,7 +345,7 @@ impl DndHub {
         jobs: mpsc::Sender<DndEvent>,
         alive: Arc<AtomicBool>,
     ) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.state);
         if let Some(previous) = state.readers.insert(
             pane,
             Reader {
@@ -360,7 +361,7 @@ impl DndHub {
 
     /// The pane declined the drop: its prepared transfer has nothing to serve.
     pub(crate) fn stop_reader(&self, pane: u64, transfer: u64) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.state);
         if state
             .readers
             .get(&pane)
@@ -372,7 +373,7 @@ impl DndHub {
     }
 
     pub(crate) fn start_drag(&self, route: DragRoute) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.state);
         if state.closed
             || state.drag.is_some()
             || state
@@ -387,17 +388,17 @@ impl DndHub {
     }
 
     pub(crate) fn finish_drag(&self) {
-        self.state.lock().unwrap().drag = None;
+        lock_or_recover(&self.state).drag = None;
     }
 
     /// A drag from this window is in progress.
     pub(crate) fn dragging(&self) -> bool {
-        self.state.lock().unwrap().drag.is_some()
+        lock_or_recover(&self.state).drag.is_some()
     }
 
     /// Release the transfers of a pane that ended.
     pub(crate) fn forget_pane(&self, pane: u64) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.state);
         state.status.remove(&pane);
         state.cancelled.remove(&pane);
         state.presented.remove(&pane);
@@ -411,7 +412,7 @@ impl DndHub {
     }
 
     pub(crate) fn close(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.state);
         state.closed = true;
         state.drag = None;
         for (_, reader) in state.readers.drain() {

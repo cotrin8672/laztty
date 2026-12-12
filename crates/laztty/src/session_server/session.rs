@@ -1,3 +1,4 @@
+use laztty_core::lock_or_recover;
 mod control;
 
 use super::{
@@ -107,7 +108,7 @@ impl Session {
     }
 
     pub fn control(&self, operation: Control) -> Result<ControlReply> {
-        let mut guard = self.live.lock().unwrap();
+        let mut guard = lock_or_recover(&self.live);
         let live = guard.as_mut().context("session has ended")?;
         let reply = live.control(operation)?;
         if matches!(
@@ -128,7 +129,7 @@ impl Session {
     }
 
     pub fn attach(&self, id: u64) -> Result<()> {
-        let mut guard = self.live.lock().unwrap();
+        let mut guard = lock_or_recover(&self.live);
         let live = guard.as_mut().context("session has ended")?;
         let mut view = View::new(live.last, live.geometry);
         view.tab_summary_digest = tab_labels_digest(&live.mux, &view);
@@ -139,9 +140,7 @@ impl Session {
     }
 
     pub fn view_wake(&self, id: u64) -> Option<Arc<ViewWake>> {
-        self.live
-            .lock()
-            .unwrap()
+        lock_or_recover(&self.live)
             .as_ref()?
             .views
             .get(&id)
@@ -150,7 +149,7 @@ impl Session {
 
     pub fn detach(&self, id: u64) {
         self.dnd.detach(id);
-        let mut guard = self.live.lock().unwrap();
+        let mut guard = lock_or_recover(&self.live);
         let Some(live) = guard.as_mut() else { return };
         live.clipboard.detach(id);
         if let Some(view) = live.views.remove(&id) {
@@ -177,7 +176,7 @@ impl Session {
     }
 
     pub fn focus_window(&self, id: u64, focused: bool, epoch: u64, transfer: bool) -> Result<()> {
-        let guard = self.live.lock().unwrap();
+        let guard = lock_or_recover(&self.live);
         let live = guard.as_ref().context("session has ended")?;
         let view = live.views.get(&id).context("attachment has ended")?;
         live.clipboard
@@ -187,15 +186,18 @@ impl Session {
     }
 
     pub fn take_clipboard(&self, id: u64) -> Option<ClipboardWrite> {
-        self.live.lock().unwrap().as_ref()?.clipboard.take(id)
+        lock_or_recover(&self.live).as_ref()?.clipboard.take(id)
     }
 
     pub fn offer_clipboard_read(&self, id: u64) -> Option<ClipboardReadPrompt> {
-        self.live.lock().unwrap().as_ref()?.clipboard.offer_read(id)
+        lock_or_recover(&self.live)
+            .as_ref()?
+            .clipboard
+            .offer_read(id)
     }
 
     pub fn answer_clipboard_read(&self, id: u64, request: u64, text: Option<String>) {
-        let (clipboard, wake) = match self.live.lock().unwrap().as_ref() {
+        let (clipboard, wake) = match lock_or_recover(&self.live).as_ref() {
             Some(live) => (
                 live.clipboard.clone(),
                 live.views.get(&id).map(|view| Arc::clone(&view.wake)),
@@ -209,7 +211,7 @@ impl Session {
     }
 
     pub fn scroll(&self, id: u64, layout: u64, scroll: WheelScroll) -> Result<()> {
-        let mut guard = self.live.lock().unwrap();
+        let mut guard = lock_or_recover(&self.live);
         let live = guard.as_mut().context("session has ended")?;
         live.apply_scroll(id, layout, scroll)
     }
@@ -231,7 +233,7 @@ impl Session {
                 .all(|name| laztty_core::UserVars::valid_name(name)),
             "invalid user variable name"
         );
-        let mut guard = self.live.lock().unwrap();
+        let mut guard = lock_or_recover(&self.live);
         let live = guard.as_mut().context("session has ended")?;
         let view = live.views.get_mut(&id).context("attachment has ended")?;
         view.shell_events
@@ -243,7 +245,7 @@ impl Session {
 
     pub fn watch_view(&self, id: u64, hwnd: u64, peer_pid: u32) -> Result<()> {
         let window = UpdateWindow::new(hwnd, peer_pid)?;
-        let mut guard = self.live.lock().unwrap();
+        let mut guard = lock_or_recover(&self.live);
         let live = guard.as_mut().context("session has ended")?;
         let view = live.views.get_mut(&id).context("attachment has ended")?;
         view.window = Some(window);
@@ -251,7 +253,7 @@ impl Session {
     }
 
     pub fn close(&self) {
-        let ended = self.live.lock().unwrap().take();
+        let ended = lock_or_recover(&self.live).take();
         if let Some(live) = &ended {
             live.wake_all();
         }
@@ -259,7 +261,7 @@ impl Session {
     }
 
     pub fn output_ready(&self) -> bool {
-        let mut guard = self.live.lock().unwrap();
+        let mut guard = lock_or_recover(&self.live);
         let Some(live) = guard.as_mut() else {
             return true;
         };
@@ -290,7 +292,7 @@ impl Session {
         source: Option<PaneId>,
         command: Command,
     ) -> Result<(Reply, bool)> {
-        let mut guard = self.live.lock().unwrap();
+        let mut guard = lock_or_recover(&self.live);
         let Some(live) = guard.as_mut() else {
             return Ok((Reply::Ended, true));
         };
@@ -342,7 +344,7 @@ impl Session {
         image_cache: Option<&WireImageMetaCache>,
     ) -> Result<PollOutcome> {
         let (capture, deadline) = {
-            let mut guard = self.live.lock().unwrap();
+            let mut guard = lock_or_recover(&self.live);
             let Some(live) = guard.as_mut() else {
                 return Ok(PollOutcome::Ended);
             };
@@ -944,7 +946,7 @@ impl Capture {
     ) -> Result<(Snapshot, Vec<WireImageSent>)> {
         // This lock belongs to this attachment's encoding cache. The live
         // session lock is already released and other attachments can encode.
-        let mut cache = self.encoded_cells.lock().unwrap();
+        let mut cache = lock_or_recover(&self.encoded_cells);
         let (panes, sent_assets) =
             encode_panes(&self.panes, &cache, image_cache).or_else(|error| {
                 // Keep the viewport available when its optional preceding rows

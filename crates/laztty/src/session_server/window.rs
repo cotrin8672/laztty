@@ -8,6 +8,7 @@ use crate::{
     session_wire::{self as wire, ClipboardParts, Reply, Request, WindowReply, WireCodec},
 };
 use anyhow::{Context, Result, bail};
+use laztty_core::lock_or_recover;
 use std::{
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -57,7 +58,7 @@ impl Server {
                         let seq = output_wake.as_ref().map_or(0, |w| w.seq());
                         let outcome = session.poll_view(id, after, confirmed_images.as_ref());
                         let Feedback { copied, notice } =
-                            std::mem::take(&mut *updates.lock().unwrap());
+                            std::mem::take(&mut *lock_or_recover(&updates));
                         let dnd = session.take_dnd(id);
                         let clipboard = session.take_clipboard(id);
                         let clipboard_read = session.offer_clipboard_read(id);
@@ -191,7 +192,7 @@ impl Server {
         loop {
             let request = wire::read_with(pipe, codec)?;
             if access == Access::Guest && !guest_can_request(&request) {
-                feedback.lock().unwrap().notice = Some(GUEST_REQUEST_DENIED.into());
+                lock_or_recover(feedback).notice = Some(GUEST_REQUEST_DENIED.into());
                 if let Some(wake) = wake {
                     wake.notify();
                 }
@@ -245,13 +246,13 @@ impl Server {
             match reply.unwrap_or_else(error_reply) {
                 Reply::Ok | Reply::Ended => (),
                 Reply::CopiedOutput(text) => {
-                    feedback.lock().unwrap().copied = Some(text);
+                    lock_or_recover(feedback).copied = Some(text);
                     if let Some(wake) = wake {
                         wake.notify();
                     }
                 }
                 Reply::Error(message) => {
-                    feedback.lock().unwrap().notice = Some(message);
+                    lock_or_recover(feedback).notice = Some(message);
                     if let Some(wake) = wake {
                         wake.notify();
                     }
