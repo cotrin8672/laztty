@@ -544,6 +544,144 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # Reports coverage, mutation and complexity numbers. It never fails the build on a
+  # regression, and require-checks does not wait for it.
+  summary:
+    name: Quality summary
+    if: ${{ !cancelled() && needs.source.result == 'success' }}
+    # Every other quality job is listed so the page can show their results.
+    needs: [source, mutation, geometry, coverage, host-coverage, documentation, dependencies, shear, miri, actions, timings]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SOURCE_SHA: ${{ needs.source.outputs.sha }}
+      RCA_REV: 50f61cd7b675beda39d006f40ef8d1cd5f53153b
+      RCA_ROOT: ${{ github.workspace }}/../rust-code-analysis
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Test the summary scripts
+        run: python3 -m unittest discover -s tools -p test_quality_summary.py
+      - name: Restore rust-code-analysis
+        id: rca
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.RCA_ROOT }}
+          key: rust-code-analysis-cli-${{ env.RCA_REV }}-${{ runner.os }}
+      # crates.io stopped at 0.0.25 (2023), so the CLI is built from a pinned upstream commit.
+      - name: Build rust-code-analysis
+        if: steps.rca.outputs.cache-hit != 'true'
+        run: |
+          cargo +stable install --locked --git https://github.com/mozilla/rust-code-analysis --rev "$RCA_REV" \
+            rust-code-analysis-cli --root "$RCA_ROOT"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.rca.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        with:
+          path: ${{ env.RCA_ROOT }}
+          key: ${{ steps.rca.outputs.cache-primary-key }}
+      - name: Download this run's quality results
+        id: results
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{rust-coverage,windows-workspace-coverage,core-mutations,geometry-mutations,dependency-policy,ubuntu-core-test-timings}-${{ needs.source.outputs.sha }}'
+          path: target/quality/inputs
+      - name: Find the summary to compare with
+        id: stream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          MERGE_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          merged=()
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              ref="$HEAD_REF"; compare="${BASE_REF:-dev}"; label="$compare"
+              base=$(git rev-parse --verify "$SOURCE_SHA^1" 2>/dev/null || true) ;;
+            merge_group) ref="${GITHUB_REF#refs/heads/}"; compare=dev; label=dev; base="$MERGE_BASE" ;;
+            push)
+              ref="${GITHUB_REF#refs/heads/}"; compare="$ref"; label="前回の $ref"; base="$PUSH_BEFORE"
+              [[ "$ref" == dev ]] && merged=(--merged-from "$SOURCE_SHA") ;;
+            # Scheduled runs measure dev from the default branch's workflow.
+            schedule) ref=dev; compare=dev; label="前回の dev"; base='' ;;
+            *) ref="${GITHUB_REF#refs/heads/}"; compare="$ref"; label="前回の $ref"; base='' ;;
+          esac
+          python3 tools/quality_summary.py fetch --repo "$GITHUB_REPOSITORY" --branch "$compare" "${merged[@]}" \
+            --exclude-run "$GITHUB_RUN_ID" --output target/quality/previous/summary.json
+          [[ "$base" =~ ^[0-9a-f]{40}$ && "$base" != 0000000000000000000000000000000000000000 ]] || base=''
+          {
+            printf 'ref=%s\n' "$ref"
+            printf 'label=%s\n' "$label"
+            printf 'base=%s\n' "$base"
+          } >> "$GITHUB_OUTPUT"
+      - name: Measure cognitive complexity
+        env:
+          BASE_SHA: ${{ steps.stream.outputs.base }}
+        run: |
+          cli="$RCA_ROOT/bin/rust-code-analysis-cli"
+          python3 tools/quality_complexity.py . target/quality/summary/complexity.json --cli "$cli"
+          if [[ -n "$BASE_SHA" ]] &&
+             { git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"; }; then
+            git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+            python3 tools/quality_complexity.py "$RUNNER_TEMP/base" target/quality/base-complexity.json --cli "$cli"
+          fi
+      - name: Summarize
+        env:
+          STREAM_REF: ${{ steps.stream.outputs.ref }}
+          BASE_LABEL: ${{ steps.stream.outputs.label }}
+          BASE_SHA: ${{ steps.stream.outputs.base }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          inputs=target/quality/inputs
+          out=target/quality/summary
+          python3 tools/quality_summary.py build --sha "$SOURCE_SHA" --ref "$STREAM_REF" --event "$GITHUB_EVENT_NAME" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --complexity "$out/complexity.json" \
+            --core-coverage "$inputs/rust-coverage-$SOURCE_SHA/summary.json" \
+            --windows-coverage "$inputs/windows-workspace-coverage-$SOURCE_SHA/summary.json" \
+            --windows-unit-coverage "$inputs/windows-workspace-coverage-$SOURCE_SHA/unit-only-summary.json" \
+            --dependency-log "$inputs/dependency-policy-$SOURCE_SHA" \
+            --timings-log "$inputs/ubuntu-core-test-timings-$SOURCE_SHA" --checks "$NEEDS" \
+            --mutations "$inputs" --previous target/quality/previous/summary.json --output "$out/summary.json"
+          rm "$out/complexity.json"
+          python3 tools/quality_summary.py report "$out/summary.json" --base target/quality/previous/summary.json \
+            --base-complexity target/quality/base-complexity.json --base-sha "$BASE_SHA" --base-label "$BASE_LABEL" \
+            --output "$out/report.md" > /dev/null
+          cat "$out/report.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Render the Pages preview
+        env:
+          STREAM_REF: ${{ steps.stream.outputs.ref }}
+        run: |
+          preview=(--preview)
+          [[ "$STREAM_REF" == main ]] && preview=()
+          python3 tools/quality_page.py target/quality/summary/summary.json target/quality/page \
+            --repo "$GITHUB_REPOSITORY" "${preview[@]}"
+          echo "::group::Summary shown on the page"
+          cat target/quality/page/latest.json
+          echo "::endgroup::"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-summary
+          path: target/quality/summary/
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-page-preview
+          path: target/quality/page/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
   require-checks:
     name: Require selected quality and documentation checks
     if: always()
