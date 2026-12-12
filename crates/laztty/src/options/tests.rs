@@ -315,3 +315,278 @@ fn read_config_source_and_reload_with_source_match_disk_reload() {
     std::fs::remove_file(&path).unwrap();
     assert!(explicit.read_config_source().is_err());
 }
+
+#[test]
+fn cli_flags_override_lua_config_and_unset_flags_fall_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("laztty.lua");
+    let custom_cwd = dir.path().join("work");
+    std::fs::create_dir(&custom_cwd).unwrap();
+    std::fs::write(
+        &cfg_path,
+        r#"return {
+            window_decorations = "TITLE | RESIZE",
+            font = "Cascadia Mono",
+            font_size = 16,
+            win32_system_backdrop = "Acrylic",
+            window_background_opacity = 0.35,
+            default_prog = { "pwsh.exe", "-NoLogo" },
+        }"#,
+    )
+    .unwrap();
+    let cfg = cfg_path.to_str().unwrap();
+    let cwd_arg = custom_cwd.to_str().unwrap();
+
+    // Unset CLI flags fall back to the Lua configuration.
+    let from_cfg = parse(&["--config-file", cfg]).unwrap();
+    assert!(!from_cfg.resize_only);
+    assert_eq!(from_cfg.font.as_deref(), Some("Cascadia Mono"));
+    assert_eq!(from_cfg.font_size, 16.0);
+    assert_eq!(from_cfg.background, Background::Acrylic);
+    assert_eq!(from_cfg.opacity, 0.35);
+    assert_eq!(from_cfg.command, ["pwsh.exe", "-NoLogo"]);
+    assert_eq!(from_cfg.default_command, ["pwsh.exe", "-NoLogo"]);
+    assert_eq!(from_cfg.cwd, std::env::current_dir().unwrap());
+
+    // Explicit CLI flags override every corresponding Lua setting.
+    let overridden = parse(&[
+        "--config-file",
+        cfg,
+        "--decorations",
+        "resize",
+        "--font",
+        "JetBrains Mono",
+        "--font-size",
+        "13.5",
+        "--background",
+        "transparent",
+        "--opacity",
+        "0.6",
+        "--cwd",
+        cwd_arg,
+        "--",
+        "cmd.exe",
+        "/c",
+        "echo",
+        "hi",
+    ])
+    .unwrap();
+    assert!(overridden.resize_only);
+    assert_eq!(overridden.font.as_deref(), Some("JetBrains Mono"));
+    assert_eq!(overridden.font_size, 13.5);
+    assert_eq!(overridden.background, Background::Transparent);
+    assert_eq!(overridden.opacity, 0.6);
+    assert_eq!(overridden.cwd, std::path::absolute(&custom_cwd).unwrap());
+    assert_eq!(overridden.command, ["cmd.exe", "/c", "echo", "hi"]);
+    assert_eq!(overridden.default_command, ["pwsh.exe", "-NoLogo"]);
+
+    // Partial CLI override keeps unrelated Lua settings intact.
+    let partial = parse(&["--config-file", cfg, "--font-size", "14"]).unwrap();
+    assert_eq!(partial.font_size, 14.0);
+    assert!(!partial.resize_only);
+    assert_eq!(partial.font.as_deref(), Some("Cascadia Mono"));
+    assert_eq!(partial.background, Background::Acrylic);
+    assert_eq!(partial.opacity, 0.35);
+    assert_eq!(partial.command, ["pwsh.exe", "-NoLogo"]);
+
+    // --ssh overrides Lua default_prog for command while keeping default_command.
+    let ssh = parse(&["--config-file", cfg, "--ssh", "prod-box"]).unwrap();
+    assert_eq!(ssh.command, ["ssh.exe", "prod-box"]);
+    assert_eq!(ssh.ssh_host.as_ref().map(SshHost::as_str), Some("prod-box"));
+    assert_eq!(ssh.default_command, ["pwsh.exe", "-NoLogo"]);
+}
+
+#[test]
+fn cli_decorations_and_backdrop_negative_overrides_beat_lua_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("laztty.lua");
+    let cfg = cfg_path.to_str().unwrap();
+
+    // Decorations: CLI overrides Lua in both directions, and last CLI flag wins.
+    for lua_val in ["FULL", "TITLE|RESIZE", "TITLE | RESIZE"] {
+        std::fs::write(
+            &cfg_path,
+            format!("return {{ window_decorations = {lua_val:?} }}"),
+        )
+        .unwrap();
+        assert!(!parse(&["--config-file", cfg]).unwrap().resize_only);
+        assert!(
+            parse(&["--config-file", cfg, "--decorations", "resize"])
+                .unwrap()
+                .resize_only
+        );
+    }
+    std::fs::write(&cfg_path, r#"return { window_decorations = "RESIZE" }"#).unwrap();
+    assert!(parse(&["--config-file", cfg]).unwrap().resize_only);
+    assert!(
+        !parse(&["--config-file", cfg, "--decorations", "full"])
+            .unwrap()
+            .resize_only
+    );
+    assert!(
+        parse(&[
+            "--config-file",
+            cfg,
+            "--decorations",
+            "full",
+            "--decorations",
+            "resize",
+        ])
+        .unwrap()
+        .resize_only
+    );
+    assert!(
+        !parse(&[
+            "--config-file",
+            cfg,
+            "--decorations",
+            "resize",
+            "--decorations",
+            "full",
+        ])
+        .unwrap()
+        .resize_only
+    );
+
+    // Backdrop + opacity: --background opaque clears translucent Lua opacity.
+    std::fs::write(
+        &cfg_path,
+        r#"return { win32_system_backdrop = "Acrylic", window_background_opacity = 0.35 }"#,
+    )
+    .unwrap();
+    let opaque = parse(&["--config-file", cfg, "--background", "opaque"]).unwrap();
+    assert_eq!(opaque.background, Background::Opaque);
+    assert_eq!(opaque.opacity, 1.0);
+
+    let transparent = parse(&["--config-file", cfg, "--background", "transparent"]).unwrap();
+    assert_eq!(transparent.background, Background::Transparent);
+    assert_eq!(transparent.opacity, 0.35);
+
+    let custom_opacity = parse(&["--config-file", cfg, "--opacity", "0.5"]).unwrap();
+    assert_eq!(custom_opacity.background, Background::Acrylic);
+    assert_eq!(custom_opacity.opacity, 0.5);
+
+    // Translucent Lua config overridden back to opaque via --opacity 1.0.
+    std::fs::write(&cfg_path, "return { window_background_opacity = 0.5 }").unwrap();
+    let translucent = parse(&["--config-file", cfg]).unwrap();
+    assert_eq!(translucent.background, Background::Transparent);
+    assert_eq!(translucent.opacity, 0.5);
+    let restored_opaque = parse(&["--config-file", cfg, "--opacity", "1.0"]).unwrap();
+    assert_eq!(restored_opaque.background, Background::Opaque);
+    assert_eq!(restored_opaque.opacity, 1.0);
+
+    // Disabled backdrop in Lua overridden by CLI --background acrylic or --opacity.
+    std::fs::write(&cfg_path, r#"return { win32_system_backdrop = "Disable" }"#).unwrap();
+    let acrylic = parse(&["--config-file", cfg, "--background", "acrylic"]).unwrap();
+    assert_eq!(acrylic.background, Background::Acrylic);
+    assert_eq!(acrylic.opacity, 0.20);
+    let tinted = parse(&["--config-file", cfg, "--opacity", "0.7"]).unwrap();
+    assert_eq!(tinted.background, Background::Transparent);
+    assert_eq!(tinted.opacity, 0.7);
+}
+
+#[test]
+fn config_source_precedence_and_reload_preserve_cli_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let default_cfg = dir.path().join("default.lua");
+    let explicit_cfg = dir.path().join("explicit.lua");
+    let absent_cfg = dir.path().join("missing.lua");
+
+    std::fs::write(
+        &default_cfg,
+        r#"return {
+            font = "Default Font",
+            font_size = 18,
+            window_decorations = "TITLE | RESIZE",
+        }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &explicit_cfg,
+        r#"return {
+            font = "Explicit Font",
+            font_size = 20,
+            window_decorations = "RESIZE",
+        }"#,
+    )
+    .unwrap();
+    let explicit = explicit_cfg.to_str().unwrap();
+
+    let load = |args: &[&str], default_path: Option<PathBuf>| {
+        Options::load_with_default_path(args.iter().map(|s| (*s).to_owned()), default_path)
+            .unwrap()
+            .unwrap()
+    };
+
+    // Default user file wins over bundled defaults.
+    let from_default = load(&[], Some(default_cfg.clone()));
+    assert_eq!(from_default.font.as_deref(), Some("Default Font"));
+    assert_eq!(from_default.font_size, 18.0);
+    assert!(!from_default.resize_only);
+
+    // --config-file overrides an existing default config file.
+    let from_explicit = load(&["--config-file", explicit], Some(default_cfg.clone()));
+    assert_eq!(from_explicit.font.as_deref(), Some("Explicit Font"));
+    assert_eq!(from_explicit.font_size, 20.0);
+    assert!(from_explicit.resize_only);
+
+    // --no-config overrides an existing default config file and falls back to generic defaults.
+    let generic = load(&["--no-config"], Some(default_cfg.clone()));
+    assert!(generic.font.is_none());
+    assert_eq!(generic.font_size, 12.0);
+    assert!(generic.resize_only);
+    assert_eq!(generic.background, Background::Opaque);
+    assert_eq!(generic.opacity, 1.0);
+
+    // Last config selector flag wins (--no-config followed by --config-file loads the file).
+    let last_wins = load(
+        &["--no-config", "--config-file", explicit],
+        Some(default_cfg.clone()),
+    );
+    assert_eq!(last_wins.font.as_deref(), Some("Explicit Font"));
+    assert_eq!(last_wins.font_size, 20.0);
+
+    // CLI flags override bundled profile values when the default file is absent.
+    let bundled_overridden = load(
+        &[
+            "--decorations",
+            "full",
+            "--font-size",
+            "15",
+            "--background",
+            "opaque",
+        ],
+        Some(absent_cfg),
+    );
+    assert!(!bundled_overridden.resize_only);
+    assert_eq!(bundled_overridden.font_size, 15.0);
+    assert_eq!(bundled_overridden.background, Background::Opaque);
+    assert_eq!(bundled_overridden.opacity, 1.0);
+    assert_eq!(
+        bundled_overridden.font.as_deref(),
+        Some("UDEV Gothic 35NFLG")
+    );
+
+    // Reloading picks up new Lua values while preserving CLI overrides.
+    let with_cli = load(
+        &["--font-size", "15", "--decorations", "resize"],
+        Some(default_cfg.clone()),
+    );
+    assert_eq!(with_cli.font.as_deref(), Some("Default Font"));
+    assert_eq!(with_cli.font_size, 15.0);
+    assert!(with_cli.resize_only);
+
+    std::fs::write(
+        &default_cfg,
+        r#"return {
+            font = "Reloaded Font",
+            font_size = 24,
+            window_decorations = "TITLE | RESIZE",
+        }"#,
+    )
+    .unwrap();
+    let reloaded = with_cli.reload().unwrap();
+    assert_eq!(reloaded.font.as_deref(), Some("Reloaded Font"));
+    assert_eq!(reloaded.font_size, 15.0);
+    assert!(reloaded.resize_only);
+}

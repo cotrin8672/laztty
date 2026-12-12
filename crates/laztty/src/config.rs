@@ -126,12 +126,12 @@ fn deserialize_color_output<'de, D: serde::Deserializer<'de>>(
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, clap::ValueEnum)]
 pub enum Decorations {
-    #[serde(rename = "RESIZE")]
-    Resize,
     #[serde(rename = "TITLE | RESIZE", alias = "TITLE|RESIZE", alias = "FULL")]
     Full,
+    #[serde(rename = "RESIZE")]
+    Resize,
 }
 
 #[derive(Deserialize)]
