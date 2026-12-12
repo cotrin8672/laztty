@@ -31,16 +31,12 @@ impl Host {
         if !web.interactive {
             return None;
         }
-        let rect = self
-            .presented_webviews
-            .iter()
-            .find(|(id, _)| id == target)?
-            .1;
+        let rect = self.webviews.presented_placement(target)?;
         Some(pointer_in_viewport(rect, point))
     }
 
     fn webview_hit(&self, point: POINT) -> Option<(WebViewTarget, POINT, bool)> {
-        if let Some(target) = &self.webview_capture
+        if let Some(target) = self.webviews.capture()
             && let Some((local, inside)) = self.locate_webview(target, point)
         {
             return Some((target.clone(), local, inside));
@@ -53,7 +49,8 @@ impl Host {
         if self.chrome.covers(point) {
             return None;
         }
-        self.presented_webviews
+        self.webviews
+            .presented()
             .iter()
             .rev()
             .find_map(|(target, rect)| {
@@ -69,10 +66,10 @@ impl Host {
         if self.split_transition.is_some() {
             return Ok(true);
         }
-        if self.scroll_pending || self.renderer.composition_pending() {
+        if self.wheel.is_scroll_pending() || self.renderer.composition_pending() {
             self.paint()?;
         }
-        Ok(!self.scroll_pending && !self.renderer.composition_pending())
+        Ok(!self.wheel.is_scroll_pending() && !self.renderer.composition_pending())
     }
 
     pub(in crate::host) fn webview_wheel(
@@ -80,7 +77,7 @@ impl Host {
         delta: MouseScrollDelta,
         point: POINT,
     ) -> Result<bool> {
-        if self.webview_focus.is_none() {
+        if !self.webviews.has_focus() {
             return Ok(false);
         }
         if !self.prepare_webview_hit_geometry()? {
@@ -118,15 +115,15 @@ impl Host {
     ) -> Result<bool> {
         let pressed = matches!(input, PointerInput::Button(ElementState::Pressed, _));
         if pressed {
-            if !self.webview_order.is_empty() {
+            if self.webviews.has_ordered() {
                 self.flush_keyboard(true)?;
             }
             if self.exit || !self.prepare_webview_hit_geometry()? {
                 return Ok(true);
             }
         } else if self.split_transition.is_none()
-            && (self.scroll_pending || self.renderer.composition_pending())
-            && self.webview_capture.is_none()
+            && (self.wheel.is_scroll_pending() || self.renderer.composition_pending())
+            && !self.webviews.has_capture()
         {
             return Ok(false);
         }
@@ -165,9 +162,9 @@ impl Host {
             inside = new_inside;
         }
         let hover = inside.then_some(&target);
-        if self.webview_hover.as_ref() != hover {
+        if self.webviews.hover() != hover {
             self.webview_pointer_left();
-            self.webview_hover = hover.cloned();
+            self.webviews.set_hover(hover.cloned());
             if inside {
                 self.pointer.clear_hover_for_webview();
                 self.window.set_cursor(CursorIcon::Default);
@@ -222,12 +219,13 @@ impl Host {
         let buttons = web.buttons;
         let keys = mouse_keys(buttons, modifiers);
         let sent = view.mouse(message, keys, data, point.x, point.y);
-        self.webview_capture = (buttons != 0).then(|| target.clone());
+        self.webviews
+            .set_capture((buttons != 0).then(|| target.clone()));
         sent.map(|()| true)
     }
 
     pub(in crate::host) fn webview_pointer_left(&mut self) {
-        if let Some(target) = self.webview_hover.take()
+        if let Some(target) = self.webviews.take_hover()
             && let Some(view) = self.webview_for(&target)
             && let Err(error) = view.mouse(WM_MOUSELEAVE, 0, 0, 0, 0)
         {
@@ -236,27 +234,23 @@ impl Host {
     }
 
     pub(in crate::host) fn webview_capture_lost(&mut self) {
-        if let Some(target) = self.webview_capture.clone() {
+        if let Some(target) = self.webviews.capture().cloned() {
             self.clear_webview_pointer(&target);
         }
     }
 
     pub(super) fn clear_webview_pointer(&mut self, target: &WebViewTarget) {
-        if self.webview_capture.as_ref() == Some(target) {
-            self.webview_capture = None;
-            if let Some(web) = self.pane_webview_mut(target)
-                && let Err(error) = web.cancel_buttons()
-            {
-                tracing::warn!("cancel WebView2 mouse input: {error:#}");
-            }
+        if self.webviews.clear_capture_if(target)
+            && let Some(web) = self.pane_webview_mut(target)
+            && let Err(error) = web.cancel_buttons()
+        {
+            tracing::warn!("cancel WebView2 mouse input: {error:#}");
         }
-        if self.webview_hover.as_ref() == Some(target) {
-            self.webview_hover = None;
-            if let Some(view) = self.webview_for(target)
-                && let Err(error) = view.mouse(WM_MOUSELEAVE, 0, 0, 0, 0)
-            {
-                tracing::warn!("leave WebView2: {error:#}");
-            }
+        if self.webviews.clear_hover_if(target)
+            && let Some(view) = self.webview_for(target)
+            && let Err(error) = view.mouse(WM_MOUSELEAVE, 0, 0, 0, 0)
+        {
+            tracing::warn!("leave WebView2: {error:#}");
         }
     }
 }
