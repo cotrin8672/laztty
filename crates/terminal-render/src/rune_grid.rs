@@ -541,12 +541,13 @@ mod tests {
         let (device, queue) = test_device();
         let mut cached = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
         let mut nocache = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
-        // Large glyphs on a small grid: each frame still fills roughly one atlas page, so the
-        // pages evict within a few frames while far fewer glyphs are shaped and rasterized.
-        let mut cached_font = RuneFont::new(96, Some("Consolas"), 128., true).unwrap();
-        let mut nocache_font = RuneFont::new(96, Some("Consolas"), 128., true).unwrap();
+        let mut cached_font = RuneFont::new(96, Some("Consolas"), 64., true).unwrap();
+        let mut nocache_font = RuneFont::new(96, Some("Consolas"), 64., true).unwrap();
         let (cw, ch) = cached_font.cell_size();
-        let (cols, rows) = (16u16, 8u16);
+        // A small grid keeps each frame's new glyphs well under half an atlas page, so the
+        // atlas holds its steady two pages and evicts once they fill. A full-screen grid adds
+        // pages each frame and rasterizes several pages of glyphs before the first eviction.
+        let (cols, rows) = (16u16, 4u16);
         let placement = GridPlacement {
             viewport: (u32::from(cols) * cw, u32::from(rows) * ch),
             origin: (0, 0),
@@ -618,7 +619,7 @@ mod tests {
 
         // Keep row 0 identical so its Rc<Row> and DrawnTiles survive while rows 1.. evict pages.
         let mut batch = 0u32;
-        while cached.runtime.text.atlas.resets() == 0 && batch < 32 {
+        while cached.runtime.text.atlas.resets() == 0 && batch < 64 {
             let offset = 0x4f00 + batch * total as u32;
             let mut flush_cells = initial_cells.clone();
             for (i, slot) in flush_cells.iter_mut().enumerate().skip(col_count) {
