@@ -1,8 +1,8 @@
-# cargo-nextest settings for `cargo nextest run`, used by the Windows debug and coverage jobs.
+# cargo-nextest settings for `cargo nextest run`, used by the Windows debug job.
 
 [[profile.default.overrides]]
 # The ConPTY tests wait for real shell output with a 12 s deadline. nextest runs every test
-# binary at once, and under coverage the GPU tests then starved cmd.exe past that deadline.
+# binary at once, and the GPU tests can starve cmd.exe past that deadline.
 # Give each ConPTY test the whole machine, as cargo test did by running one binary at a time.
 filter = 'package(laztty-core) & binary(conpty)'
 threads-required = 'num-cpus'

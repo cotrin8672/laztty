@@ -255,7 +255,7 @@ jobs:
       - run: rustup component add --toolchain stable llvm-tools-preview
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
-          tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.152
+          tool: cargo-llvm-cov@0.9.4
           fallback: none
       - name: Generate Windows workspace coverage reports
         id: report
@@ -265,7 +265,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable llvm-cov clean --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable nextest run --locked --workspace
+          cargo +stable test --locked --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path target/quality/host-coverage | Out-Null
           cargo +stable llvm-cov report --locked --json --summary-only `
