@@ -256,6 +256,10 @@ jobs:
       - name: Generate Windows workspace coverage reports
         id: report
         shell: pwsh
+        env:
+          # Coverage comes from the instrumentation counters, not from debug info. Keeping only line
+          # tables shrinks the PDBs the linker writes, and backtraces still show file and line.
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
         run: |
           Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode | Out-String)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
