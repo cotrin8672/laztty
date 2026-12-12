@@ -1,15 +1,28 @@
 #![cfg(windows)]
 
 use laztty_core::{Frame, Key, Modifiers, TerminalSession};
-use std::sync::mpsc;
+use std::sync::{Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
+
+const WAIT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Serialize in-process ConPTY tests so instrumented runs (such as
+/// `cargo-llvm-cov` on hosted runners) do not spawn 5 concurrent `conhost.exe`
+/// + `cmd.exe`/`powershell.exe` trees competing for the same 4 vCPUs.
+static CONPTY_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn serialize_conpty() -> MutexGuard<'static, ()> {
+    CONPTY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn wait(
     session: &TerminalSession,
     wake: &mpsc::Receiver<()>,
     predicate: impl Fn(&Frame) -> bool,
 ) -> Frame {
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + WAIT_TIMEOUT;
     loop {
         let frame = session.snapshot();
         if predicate(&frame) {
@@ -30,7 +43,7 @@ fn wait(
 ///
 /// A saturated runner can slow the console host's output by two orders of
 /// magnitude, so a fixed deadline for the whole stream fails while the shell is
-/// still responsive. A stream that stops advancing for 12 s is a real stall.
+/// still responsive. A stream that stops advancing for 30 s is a real stall.
 /// Even a stream that keeps advancing fails after 120 s, so the job cannot hang.
 fn wait_while_advancing(
     session: &TerminalSession,
@@ -40,7 +53,7 @@ fn wait_while_advancing(
 ) -> Frame {
     let mut last = 0;
     let limit = Instant::now() + Duration::from_secs(120);
-    let mut deadline = Instant::now() + Duration::from_secs(12);
+    let mut deadline = Instant::now() + WAIT_TIMEOUT;
     loop {
         let frame = session.snapshot();
         if predicate(&frame) {
@@ -50,11 +63,12 @@ fn wait_while_advancing(
         let reached = progress(&frame);
         if reached > last {
             last = reached;
-            deadline = now + Duration::from_secs(12);
+            deadline = now + WAIT_TIMEOUT;
         }
         if now >= deadline || now >= limit {
             panic!(
-                "terminal output stopped advancing for 12 s or ran past 120 s (exited={}): {:?}",
+                "terminal output stopped advancing for {} s or ran past 120 s (exited={}): {:?}",
+                WAIT_TIMEOUT.as_secs(),
                 session.exited(),
                 rows(&frame)
             );
@@ -83,6 +97,7 @@ fn rows(frame: &Frame) -> Vec<String> {
 
 #[test]
 fn server_launch_uses_the_creators_path_and_environment() {
+    let _conpty_guard = serialize_conpty();
     use laztty_core::{ColorOutput, TerminalHooks};
     let root = tempfile::tempdir().unwrap();
     let bin = root.path().join("bin");
@@ -179,6 +194,7 @@ fn neovim_receives_alt_letter_and_control_space() {
 
 #[test]
 fn piped_output_resize_and_scrollback_keep_the_shell_responsive() {
+    let _conpty_guard = serialize_conpty();
     let (tx, rx) = mpsc::channel();
     let session = TerminalSession::spawn(
         vec!["cmd.exe".into(), "/d".into(), "/q".into()],
@@ -253,6 +269,7 @@ fn piped_output_resize_and_scrollback_keep_the_shell_responsive() {
 
 #[test]
 fn shell_input_resize_and_clean_exit() {
+    let _conpty_guard = serialize_conpty();
     let (tx, rx) = mpsc::channel();
     let session = TerminalSession::spawn(
         vec!["cmd.exe".into(), "/d".into(), "/q".into()],
@@ -288,6 +305,7 @@ fn interrupt_foreground_fixture() {
 
 #[test]
 fn ctrl_c_interrupts_a_foreground_program_and_shell_remains_usable() {
+    let _conpty_guard = serialize_conpty();
     use laztty_core::{ColorOutput, TerminalEvent, TerminalHooks};
 
     let (tx, rx) = mpsc::channel();
@@ -538,6 +556,7 @@ fn nushell_typed_and_pasted_symbols() {
 
 #[test]
 fn unicode_output_from_windows_powershell() {
+    let _conpty_guard = serialize_conpty();
     let (tx, rx) = mpsc::channel();
     let text = "e\u{301}|𠮷|🙂|👨‍👩‍👧‍👦|👩🏽‍💻|👍🏽|🇯🇵|☀️|♥︎|1️⃣|ｶ|カ|Ａ|";
     let command = format!(

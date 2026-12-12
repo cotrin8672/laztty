@@ -172,16 +172,23 @@ class Motion:
                 for name, rect in self.baseline.items()}
 
     def wheel(self, name, delta, offset, *, animated=True):
+        observed_intermediates = set()
         for retry in range(self.sample_retries + 1):
             label = name if retry == 0 else f"{name}-retry-{retry}"
             target, intermediate = self.measure_wheel(label, delta, offset, animated=animated)
-            if not animated or len(intermediate) >= 2:
+            observed_intermediates.update(intermediate)
+            if not animated or len(intermediate) >= 2 or (self.sample_retries > 0 and len(observed_intermediates) >= 2):
                 self.report["wheel_runs"][label]["accepted"] = True
                 return target
             if not intermediate or retry == self.sample_retries:
-                raise RuntimeError(f"{label}: expected at least two intermediate frames, observed {intermediate}")
+                raise RuntimeError(
+                    f"{label}: expected at least two intermediate frames, observed {intermediate} "
+                    f"(distinct across retries: {sorted(observed_intermediates)})"
+                )
             print(f"{label}: captured one intermediate frame; measuring the same notch again", flush=True)
             self.measure_wheel(f"{label}-reset", -delta, target, animated=True)
+            # Shift capture phase slightly so slow WARP PrintWindow readbacks do not phase-lock onto the same offset.
+            time.sleep(0.017 * (retry + 1))
 
     def measure_wheel(self, name, delta, offset, *, animated):
         window = self.window
