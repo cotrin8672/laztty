@@ -24,6 +24,7 @@ impl Host {
             .wheel_animation
             .take()
             .filter(|motion| motion.pane == pane);
+        self.timers.clear_wheel();
         let curve = previous.as_ref().map(|motion| &motion.curve);
         let accumulate = copy_edge.is_none()
             && previous
@@ -35,15 +36,22 @@ impl Host {
         if let Some(curve) = retarget_wheel_curve(curve, rows, accumulate, |candidate| {
             session.clamp_scroll_delta(candidate)
         }) {
+            let deadline = curve.deadline;
             self.wheel_animation = Some(WheelAnimation {
                 pane,
                 curve,
                 copy_edge,
             });
-            if curve.deadline.is_none() {
+            self.timers.set_wheel(deadline);
+            if deadline.is_none() {
                 self.invalidate();
             }
         }
+    }
+
+    pub(super) fn clear_wheel_animation(&mut self) {
+        self.wheel_animation = None;
+        self.timers.clear_wheel();
     }
 
     pub(super) fn history_scroll_allowed(&self, pane: PaneId, modes: Modes) -> bool {
@@ -64,14 +72,15 @@ impl Host {
             .copy_edge
     }
 
-    pub(super) fn wheel_deadline(&self) -> Option<Instant> {
-        self.wheel_animation.as_ref()?.curve.deadline
-    }
-
     pub(super) fn wheel_due(&mut self, now: Instant) -> bool {
-        self.wheel_animation
-            .as_mut()
-            .is_some_and(|motion| crate::input_state::take_due(&mut motion.curve.deadline, now))
+        if self.timers.take_wheel_due(now) {
+            if let Some(motion) = &mut self.wheel_animation {
+                motion.curve.deadline = None;
+            }
+            true
+        } else {
+            false
+        }
     }
 
     pub(super) fn advance_wheel_frame(&mut self, now: Instant) {
@@ -94,7 +103,7 @@ impl Host {
         let pane = motion.pane;
         let rows = motion.curve.step(now, interval);
         if !self.apply_wheel_frame(pane, rows) {
-            self.wheel_animation = None;
+            self.clear_wheel_animation();
         }
     }
 
@@ -106,11 +115,12 @@ impl Host {
         {
             self.settle_wheel_animation();
         } else {
-            self.wheel_animation = None;
+            self.clear_wheel_animation();
         }
     }
 
     pub(super) fn settle_wheel_animation(&mut self) {
+        self.timers.clear_wheel();
         if let Some(motion) = self.wheel_animation.take() {
             self.apply_wheel_frame(motion.pane, motion.curve.remaining());
         }
@@ -147,13 +157,14 @@ impl Host {
         let interval = self.frame_interval();
         if let Some(motion) = &mut self.wheel_animation
             && motion.curve.deadline.is_none()
-            && !(presented && motion.curve.presented(now, interval))
         {
-            if !presented && motion.copy_edge.is_some() {
+            if presented && motion.curve.presented(now, interval) {
+                self.timers.set_wheel(motion.curve.deadline);
+            } else if !presented && motion.copy_edge.is_some() {
                 self.settle_wheel_animation();
                 self.invalidate();
             } else {
-                self.wheel_animation = None;
+                self.clear_wheel_animation();
             }
         }
     }

@@ -46,13 +46,8 @@ impl Host {
         self.restore_terminal_focus();
         self.release_app_button();
         self.cancel_pointer();
-        let (search, copy_mode) = self.overlay.prepare_pane_switch();
-        if let Some(search) = search {
-            self.session.end_search(search);
-        }
-        if copy_mode {
-            self.session.copy_command(laztty_core::CopyCommand::Close);
-        }
+        let displaced = self.overlay.prepare_pane_switch();
+        self.cleanup_displaced_modal(displaced);
         self.session.focus(false)
     }
 

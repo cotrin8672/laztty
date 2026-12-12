@@ -9,6 +9,7 @@ const CONFIG_DELAY: Duration = Duration::from_millis(150);
 const WEB_ASSETS_DELAY: Duration = Duration::from_millis(150);
 const DRAG_INTERVAL: Duration = Duration::from_millis(50);
 const SEARCH_DELAY: Duration = Duration::from_millis(100);
+const FORM_ANCHOR_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Scheduled host deadlines and cursor blink timing.
 #[derive(Default)]
@@ -18,6 +19,8 @@ pub(super) struct Timers {
     search: Option<Instant>,
     image: Option<Instant>,
     drag: Option<Instant>,
+    form_anchor: Option<Instant>,
+    wheel: Option<Instant>,
     pub(super) blink: Blink,
 }
 
@@ -54,6 +57,26 @@ impl Timers {
         self.drag = None;
     }
 
+    pub(super) fn arm_form_anchor(&mut self, now: Instant) {
+        self.form_anchor = Some(now + FORM_ANCHOR_TIMEOUT);
+    }
+
+    pub(super) fn clear_form_anchor(&mut self) {
+        self.form_anchor = None;
+    }
+
+    pub(super) fn is_form_anchor_due(&self, now: Instant) -> bool {
+        self.form_anchor.is_some_and(|deadline| deadline <= now)
+    }
+
+    pub(super) fn set_wheel(&mut self, deadline: Option<Instant>) {
+        self.wheel = deadline;
+    }
+
+    pub(super) fn clear_wheel(&mut self) {
+        self.wheel = None;
+    }
+
     pub(super) fn reset_for_pane_switch(&mut self) {
         self.search = None;
         self.image = None;
@@ -70,6 +93,8 @@ impl Timers {
             self.search,
             self.image,
             self.drag,
+            self.form_anchor,
+            self.wheel,
         ]
         .into_iter()
         .chain(extra)
@@ -96,6 +121,10 @@ impl Timers {
     pub(super) fn take_drag_due(&mut self, now: Instant) -> bool {
         take_due(&mut self.drag, now)
     }
+
+    pub(super) fn take_wheel_due(&mut self, now: Instant) -> bool {
+        take_due(&mut self.wheel, now)
+    }
 }
 
 impl Host {
@@ -110,8 +139,7 @@ impl Host {
             self.split_transition.as_ref(),
             &self.renderer,
         );
-        self.timers
-            .next_deadline([self.form_anchor_deadline(), self.wheel_deadline(), common])
+        self.timers.next_deadline([common])
     }
 
     pub(super) fn run_due_timers(&mut self, now: Instant) {
@@ -121,10 +149,7 @@ impl Host {
         if self.timers.take_web_assets_due(now) {
             self.reload_webview();
         }
-        if self
-            .form_anchor_deadline()
-            .is_some_and(|deadline| deadline <= now)
-        {
+        if self.timers.is_form_anchor_due(now) {
             self.advance_form_anchor(now);
         }
         let search_due = self.timers.take_search_due(now);
@@ -164,12 +189,19 @@ mod tests {
         let mut timers = Timers::default();
         assert_eq!(timers.next_deadline([]), None);
 
+        timers.arm_form_anchor(now);
+        assert_eq!(timers.next_deadline([]), Some(now + FORM_ANCHOR_TIMEOUT));
+
         timers.arm_config(now);
         timers.arm_search(now);
         assert_eq!(timers.next_deadline([]), Some(now + SEARCH_DELAY));
 
         timers.arm_drag(now);
         assert_eq!(timers.next_deadline([]), Some(now + DRAG_INTERVAL));
+
+        let wheel = now + Duration::from_millis(25);
+        timers.set_wheel(Some(wheel));
+        assert_eq!(timers.next_deadline([]), Some(wheel));
 
         let external = now + Duration::from_millis(10);
         assert_eq!(timers.next_deadline([Some(external)]), Some(external));
@@ -184,6 +216,12 @@ mod tests {
         timers.arm_search(now);
         timers.set_image(Some(now + Duration::from_millis(75)));
         timers.arm_drag(now);
+        timers.set_wheel(Some(now + Duration::from_millis(30)));
+        timers.arm_form_anchor(now);
+
+        assert!(!timers.take_wheel_due(now + Duration::from_millis(29)));
+        assert!(timers.take_wheel_due(now + Duration::from_millis(30)));
+        assert!(!timers.take_wheel_due(now + Duration::from_millis(30)));
 
         assert!(!timers.take_drag_due(now + Duration::from_millis(49)));
         assert!(timers.take_drag_due(now + DRAG_INTERVAL));
@@ -195,6 +233,11 @@ mod tests {
         assert!(timers.take_search_due(now + SEARCH_DELAY));
         assert!(timers.take_config_due(now + CONFIG_DELAY));
         assert!(timers.take_web_assets_due(now + WEB_ASSETS_DELAY));
+
+        assert!(!timers.is_form_anchor_due(now + FORM_ANCHOR_TIMEOUT - Duration::from_millis(1)));
+        assert!(timers.is_form_anchor_due(now + FORM_ANCHOR_TIMEOUT));
+        timers.clear_form_anchor();
+        assert!(!timers.is_form_anchor_due(now + FORM_ANCHOR_TIMEOUT));
         assert_eq!(timers.next_deadline([]), None);
     }
 
@@ -207,9 +250,13 @@ mod tests {
         timers.arm_search(now);
         timers.set_image(Some(now + Duration::from_millis(20)));
         timers.arm_drag(now);
+        timers.set_wheel(Some(now + Duration::from_millis(15)));
+        timers.arm_form_anchor(now);
 
         timers.clear_web_assets();
         timers.clear_drag();
+        timers.clear_wheel();
+        timers.clear_form_anchor();
         timers.reset_for_pane_switch();
 
         assert_eq!(timers.next_deadline([]), Some(now + CONFIG_DELAY));
