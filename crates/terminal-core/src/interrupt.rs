@@ -159,14 +159,14 @@ impl InterruptWatch {
                 })
                 .collect()
         }
-        *self.family.lock().unwrap() = collect(self.root, &mut children);
+        *crate::worker::lock_or_recover(&self.family) = collect(self.root, &mut children);
     }
 
     pub fn wait_after_exit(&self, status: u32) {
         if status != STATUS_CONTROL_C_EXIT as u32 {
             return;
         }
-        let family = mem::take(&mut *self.family.lock().unwrap());
+        let family = mem::take(&mut *crate::worker::lock_or_recover(&self.family));
         for child in family {
             if !self.wait_branch(child) {
                 break;

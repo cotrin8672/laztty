@@ -115,11 +115,11 @@ impl TerminalSession {
         let id = InlineTicket::parse(id.as_bytes()).context("invalid WebView instance")?;
         let size = Extent::new(cols, rows).context("invalid WebView rectangle size")?;
         anyhow::ensure!(!self.exited(), "terminal closed");
-        self.worker.update(true, move |screen| {
+        self.worker.try_update(true, move |screen| {
             let result = screen.ghostty.mount(id, col, row, size);
             let changed = result.is_ok();
             (result, changed)
-        })
+        })?
     }
 
     pub fn unmount_webview(&self, id: &str) -> bool {
@@ -166,7 +166,9 @@ impl TerminalSession {
         let Some(id) = InlineTicket::parse(id.as_bytes()) else {
             return WebviewState::Unregistered;
         };
-        self.worker.query(move |screen| screen.ghostty.state(id))
+        self.worker
+            .try_query(move |screen| screen.ghostty.state(id))
+            .unwrap_or(WebviewState::Unregistered)
     }
 
     /// Consume the changes since the previous call, including hidden placements.

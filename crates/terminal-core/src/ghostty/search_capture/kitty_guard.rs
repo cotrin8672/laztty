@@ -69,10 +69,7 @@ mod tests {
     use crate::{
         Screen, Size,
         control_strings::ControlStrings,
-        ghostty::{
-            Terminal,
-            search_capture::{SearchCapture, primary_pages},
-        },
+        ghostty::{Terminal, search_capture::SearchCapture},
         inline_anchors::InlineTicket,
     };
 
@@ -189,9 +186,8 @@ mod tests {
             assert!(!terminal.native.alternate() && terminal.at_ground());
             // The typed native image byte counter excludes an unfinished
             // transfer, but its serialized record is outside the text format.
-            let raw = terminal.native.capture_snapshot(1024).unwrap();
             assert!(
-                primary_pages(&raw).is_none(),
+                terminal.native.capture_text_snapshot().is_none(),
                 "{registered} {alternate} {introducer:?}"
             );
             assert!(matches!(
@@ -212,8 +208,7 @@ mod tests {
             &mut screen,
             &[HISTORY, PARTIAL, finish, DELETE, b"\x1b[!p"].concat(),
         );
-        let raw = screen.ghostty.native.capture_snapshot(1024).unwrap();
-        assert!(primary_pages(&raw).is_some());
+        assert!(screen.ghostty.native.capture_text_snapshot().is_some());
         assert!(matches!(
             screen.ghostty.search_capture(),
             Some(SearchCapture::Rendered(_))

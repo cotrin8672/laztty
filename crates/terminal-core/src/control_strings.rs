@@ -365,10 +365,13 @@ impl ControlStrings {
         // Keep native callbacks and replies ordered ahead of this OSC's effects.
         screen.collect_native_events();
         if let OscEffect::Clipboard(command) = effect {
-            if let Some(text) = screen
+            let outcome = screen
                 .ghostty
-                .write_clipboard_terminator(command, terminator)
-            {
+                .write_clipboard_terminator(command, terminator);
+            if let Some(error) = outcome.error {
+                tracing::warn!("laztty-core: clipboard callback toggle failed: {error:#}");
+            }
+            if let Some(text) = outcome.write {
                 screen.clipboard_write = Some(text);
             }
             screen.collect_native_events();
@@ -377,10 +380,20 @@ impl ControlStrings {
         if let OscEffect::ClipboardRead = effect {
             // Ghostty completes the OSC without a read handler. The pane keeps
             // an owned query instead of replying inside the borrowed callback.
-            screen
+            let replies_before = screen.pty_replies.len();
+            let outcome = screen
                 .ghostty
                 .write_clipboard_terminator(ClipboardCommand::LegacyRead, terminator);
             screen.collect_native_events();
+            if let Some(error) = outcome.error {
+                tracing::warn!("laztty-core: clipboard read callback toggle failed: {error:#}");
+                // If disabling Ghostty's read callback failed while a backend
+                // was installed, discard any synchronous denial reply emitted
+                // during terminator processing before queueing the legacy query.
+                screen.pty_replies.truncate(replies_before);
+            }
+            // Always enqueue the legacy OSC 52 query so the application still
+            // receives a reply even if toggling Ghostty's read callback failed.
             screen.clipboard_reads.query(terminator);
             return;
         }

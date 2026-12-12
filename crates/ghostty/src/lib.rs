@@ -27,7 +27,7 @@ pub use input::{
 pub use libghostty_vt::text_sizing::{AVAILABLE as TEXT_SIZING_AVAILABLE, SizedCell};
 pub use native::{
     ApcBoundary, ApcWrite, ApcWriteError, HISTORY_LINES, KittyGraphicsOptions, NativeEvent,
-    NativeTerminal as Terminal, SemanticPrompt,
+    NativeTerminal as Terminal, SemanticPrompt, SnapshotCell, TextSnapshot, TextSnapshotRow,
 };
 pub use physical_key::PhysicalKey;
 pub use pin::Pin;
