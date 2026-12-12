@@ -25,9 +25,6 @@ on:
       passed:
         description: Whether all selected quality and documentation checks passed.
         value: ${{ jobs.require-checks.outputs.passed }}
-      desktop-required:
-        description: Whether to test the distribution ZIP in a private Windows desktop.
-        value: ${{ jobs.source.outputs.desktop-required }}
 
 permissions:
   contents: read
@@ -52,7 +49,6 @@ jobs:
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
       required: ${{ steps.plan.outputs.required }}
-      desktop-required: ${{ steps.plan.outputs.desktop_required }}
     steps:
       - id: commit
         env:
