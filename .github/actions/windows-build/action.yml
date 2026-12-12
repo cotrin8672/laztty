@@ -17,6 +17,22 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Keep Windows Defender off the build directories
+      shell: pwsh
+      run: |
+        # Real-time scanning inspects every object, rlib and executable the build writes and
+        # every cache archive it unpacks. The runner is discarded after the job.
+        $status = Get-MpComputerStatus -ErrorAction SilentlyContinue
+        if (-not $status -or -not $status.RealTimeProtectionEnabled) {
+          Write-Output 'Windows Defender real-time protection is already off.'
+          exit 0
+        }
+        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+        $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
+        $paths = $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE
+        Add-MpPreference -ExclusionPath $paths
+        Add-MpPreference -ExclusionProcess 'cargo.exe', 'rustc.exe', 'link.exe', 'lld-link.exe', 'zig.exe'
+        Write-Output "Excluded from Windows Defender: $($paths -join ', ')"
     - name: Configure build paths
       shell: pwsh
       run: | # zizmor: ignore[github-env]
