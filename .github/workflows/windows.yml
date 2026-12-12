@@ -100,7 +100,13 @@ jobs:
             throw 'The Windows host must use the Ghostty grid for every pane. Run cargo tree -i alacritty_terminal to locate the dependency.'
           }
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo +stable test --locked --workspace
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+        with:
+          tool: cargo-nextest@0.9.152
+          fallback: none
+      # nextest runs every test binary at once, so one slow binary no longer holds up the rest.
+      - run: cargo +stable nextest run --locked --workspace
+      - run: cargo +stable test --locked --workspace --doc
       - run: cargo +stable test --locked -p laztty-render -p laztty --lib --features laztty-render/gpu-audit --no-run
       - name: Compile the ABI assertions with the linked Ghostty build's C headers
         id: abi
