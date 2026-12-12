@@ -149,7 +149,7 @@ impl Host {
         self.forget_webview(&WebViewTarget::Configured);
         self.webview = None;
         self.webview_error = None;
-        self.web_assets_deadline = None;
+        self.timers.clear_web_assets();
         let Some(config) = &self.options.webview else {
             return;
         };
@@ -424,13 +424,9 @@ impl Host {
             self.forget_webview(&WebViewTarget::Configured);
             self.webview = None;
             self.webview_error = None;
-            self.web_assets_deadline = None;
+            self.timers.clear_web_assets();
         }
-        if self.window.is_minimized() == Some(true)
-            || self.command_palette.is_some()
-            || self.search.is_some()
-            || self.copy_mode
-        {
+        if self.window.is_minimized() == Some(true) || self.overlay.is_active() {
             cells.clear();
         } else if let (Some(web), Some(config), None) =
             (&self.webview, &self.options.webview, &self.config_error)
@@ -804,9 +800,7 @@ impl Host {
             self.webview_pointer_left();
             self.webview_hover = hover.cloned();
             if inside {
-                self.hover_cell = None;
-                self.hover_pane = None;
-                self.link_cursor = false;
+                self.pointer.clear_hover_for_webview();
                 self.window.set_cursor(CursorIcon::Default);
                 self.invalidate();
             }
