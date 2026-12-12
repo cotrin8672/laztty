@@ -2,6 +2,7 @@ use super::{input::InputState, launch::Geometry};
 use crate::session_frame::EncodedCells;
 use crate::session_wire::{PaneEvent, SESSION_CHANGED_MESSAGE, ScrollAck, ShellEventFilter};
 use anyhow::{Result, ensure};
+use laztty_core::lock_or_recover;
 use laztty_session::{Multiplexer, PaneId, TabId};
 use std::{
     collections::BTreeMap,
@@ -22,7 +23,7 @@ pub(super) struct ViewWake {
 
 impl ViewWake {
     pub fn seq(&self) -> u64 {
-        *self.seq.lock().unwrap()
+        *lock_or_recover(&self.seq)
     }
 
     pub fn is_closed(&self) -> bool {
@@ -30,7 +31,7 @@ impl ViewWake {
     }
 
     pub fn notify(&self) {
-        let mut seq = self.seq.lock().unwrap();
+        let mut seq = lock_or_recover(&self.seq);
         *seq = seq.wrapping_add(1);
         self.changed.notify_all();
     }
@@ -41,7 +42,7 @@ impl ViewWake {
     }
 
     pub fn wait_timeout(&self, seen: u64, timeout: Duration) {
-        let guard = self.seq.lock().unwrap();
+        let guard = lock_or_recover(&self.seq);
         if *guard != seen || self.is_closed() {
             return;
         }
@@ -190,4 +191,26 @@ pub(super) fn tab_order(mux: &Multiplexer) -> Vec<TabId> {
     (0..mux.tab_count())
         .filter_map(|index| mux.tab_at(index))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_wake_recovers_from_poisoned_seq_mutex() {
+        let wake = Arc::new(ViewWake::default());
+        let poisoned = Arc::clone(&wake);
+        let handle = std::thread::spawn(move || {
+            let mut seq = poisoned.seq.lock().unwrap();
+            *seq = 7;
+            panic!("intentional view wake poison");
+        });
+        assert!(handle.join().is_err());
+        assert!(wake.seq.is_poisoned());
+        assert_eq!(wake.seq(), 7);
+        wake.notify();
+        assert_eq!(wake.seq(), 8);
+        wake.wait_timeout(7, Duration::from_millis(10));
+    }
 }

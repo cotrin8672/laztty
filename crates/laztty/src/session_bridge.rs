@@ -1,4 +1,5 @@
 //! A framed session connection carried by OpenSSH standard I/O.
+use laztty_core::lock_or_recover;
 
 use crate::{
     session_client::SessionClient,
@@ -33,16 +34,12 @@ struct Process {
 
 impl Process {
     fn diagnose(&self, error: anyhow::Error) -> anyhow::Error {
-        if self.stderr.lock().unwrap().is_empty() {
+        if lock_or_recover(&self.stderr).is_empty() {
             // SSH can close stdout immediately after printing a diagnostic.
             // Give its stderr reader time to publish that message.
-            let _ = self
-                .stderr_done
-                .lock()
-                .unwrap()
-                .recv_timeout(Duration::from_millis(100));
+            let _ = lock_or_recover(&self.stderr_done).recv_timeout(Duration::from_millis(100));
         }
-        let stderr = self.stderr.lock().unwrap();
+        let stderr = lock_or_recover(&self.stderr);
         let text: String = String::from_utf8_lossy(&stderr)
             .chars()
             .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\r' | '\t'))
@@ -56,7 +53,7 @@ impl Process {
     }
 
     fn cancel(&self) {
-        let child = self.child.lock().unwrap().take();
+        let child = lock_or_recover(&self.child).take();
         if let Some(mut child) = child {
             let _ = child.kill();
             let _ = child.wait();
@@ -154,7 +151,7 @@ pub(crate) fn with_connection<T: Send + 'static>(
         .spawn(move || {
             let mut buffer = [0; 4096];
             while let Ok(size @ 1..) = input.read(&mut buffer) {
-                let mut stderr = slot.lock().unwrap();
+                let mut stderr = lock_or_recover(&slot);
                 // Drain the channel continuously while remembering the last 8 KiB.
                 let discard = (stderr.len() + size).saturating_sub(8192);
                 stderr.drain(..discard);
