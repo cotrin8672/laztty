@@ -7,6 +7,7 @@ members = [
     "crates/surface-ipc",
     "crates/terminal-core",
     "crates/terminal-render",
+    "crates/win-ipc",
     "crates/window-geometry",
 ]
 default-members = ["crates/laztty"]
@@ -30,6 +31,7 @@ laztty-ghostty = { path = "crates/ghostty" }
 laztty-render = { path = "crates/terminal-render" }
 laztty-session = { path = "crates/session" }
 laztty-surface = { path = "crates/surface-ipc" }
+laztty-win-ipc = { path = "crates/win-ipc" }
 percent-encoding = "2.3"
 proptest = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }

@@ -10,7 +10,7 @@ class QualityPlanTest(unittest.TestCase):
         for path in (
             "crates/laztty/src/host/keyboard.rs", "crates/session/src/mux.rs",
             "crates/terminal-core/src/lib.rs", "crates/terminal-render/src/lib.rs",
-            "crates/window-geometry/src/grid.rs",
+            "crates/win-ipc/src/lib.rs", "crates/window-geometry/src/grid.rs",
             "crates/surface-ipc/src/lib.rs", "vendor/ghostty/build.zig", "Cargo.lock",
             "tools/build_windows.py", "tools/package_windows.py",
             "tools/distribution_desktop/pane_input.py", "tests/fixtures/distribution-desktop/scroll.html",
