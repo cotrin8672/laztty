@@ -329,6 +329,8 @@ impl Owner {
                 recv(timer) -> _ => (),
                 recv(output) -> data => match data {
                     Ok(bytes) => {
+                        crate::diag::PARSED_BYTES
+                            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
                         self.dirty |= controls.advance(&mut self.screen, &bytes);
                         self.screen.normalize_scroll_fraction();
                         self.screen.revision = self.screen.revision.wrapping_add(1);

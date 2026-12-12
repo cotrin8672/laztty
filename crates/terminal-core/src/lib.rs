@@ -3,6 +3,8 @@
 mod clipboard;
 mod control_strings;
 mod copy_mode;
+#[doc(hidden)]
+pub mod diag;
 mod directory;
 mod fractional_scroll;
 mod frame;
@@ -485,11 +487,14 @@ impl TerminalSession {
                 {
                     watch.prepare();
                 }
-                if output
+                diag::WRITER_WRITING.store(true, Ordering::Relaxed);
+                let failed = output
                     .write_all(&bytes)
                     .and_then(|_| output.flush())
-                    .is_err()
-                {
+                    .is_err();
+                diag::WRITER_WRITING.store(false, Ordering::Relaxed);
+                diag::wrote(&bytes);
+                if failed {
                     break;
                 }
             }
@@ -497,10 +502,17 @@ impl TerminalSession {
         thread::spawn(move || {
             let mut buf = [0u8; 16384];
             loop {
-                match reader.read(&mut buf) {
+                diag::READER_READING.store(true, Ordering::Relaxed);
+                let result = reader.read(&mut buf);
+                diag::READER_READING.store(false, Ordering::Relaxed);
+                match result {
                     Ok(0) => break,
                     Ok(n) => {
-                        if reads.send(buf[..n].to_vec()).is_err() {
+                        diag::read(&buf[..n]);
+                        diag::READER_SENDING.store(true, Ordering::Relaxed);
+                        let sent = reads.send(buf[..n].to_vec());
+                        diag::READER_SENDING.store(false, Ordering::Relaxed);
+                        if sent.is_err() {
                             break;
                         }
                     }
@@ -824,10 +836,14 @@ impl TerminalSession {
         };
         // ResizePseudoConsole can wait for the output pipe. The parser must
         // stay available to drain it while the platform call runs here.
+        diag::PTY_RESIZING.store(true, Ordering::Relaxed);
+        let started = std::time::Instant::now();
         let resized = match master.as_ref().filter(|_| grid_changed) {
             Some(pty) => pty.resize(size.pty()),
             None => Ok(()),
         };
+        diag::LAST_RESIZE_US.store(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+        diag::PTY_RESIZING.store(false, Ordering::Relaxed);
         if resized.is_ok() {
             replies.extend(resize_replies);
         } else {
