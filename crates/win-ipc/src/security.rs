@@ -133,6 +133,13 @@ impl SidString {
 
 pub struct SecurityDescriptor(LocalAllocation);
 
+// SAFETY: `ConvertStringSecurityDescriptorToSecurityDescriptorW` returns an immutable
+// self-relative descriptor allocated on the process heap; it is safe to read concurrently
+// across threads and to release via `LocalFree` from any thread on drop.
+unsafe impl Send for SecurityDescriptor {}
+// SAFETY: `SecurityDescriptor` never mutates its underlying descriptor bytes after creation.
+unsafe impl Sync for SecurityDescriptor {}
+
 impl SecurityDescriptor {
     pub fn from_sddl(sddl: &str) -> io::Result<Self> {
         let sddl: Vec<_> = sddl.encode_utf16().chain([0]).collect();

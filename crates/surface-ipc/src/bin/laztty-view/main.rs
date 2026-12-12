@@ -6,8 +6,8 @@ mod cli {
     use anyhow::{Context, Result, ensure};
     use clap::{Parser, value_parser};
     use laztty_surface::{
-        CellSize, Hello, MAX_EVENT, MAX_OPEN_LINE, Open, PIPE_ENV, PIPE_PREFIX, PROTOCOL_VERSION,
-        PipeReply, TOKEN_ENV,
+        CellSize, MAX_EVENT, MAX_OPEN_LINE, PIPE_ENV, PIPE_PREFIX, PipeReply, PipeRequest,
+        TOKEN_ENV,
     };
     use laztty_win_ipc::pipe::connect_blocking;
     use serde::Serialize;
@@ -43,16 +43,16 @@ mod cli {
     }
 
     impl Args {
-        fn request(self) -> Result<Open> {
-            Ok(Open {
-                v: PROTOCOL_VERSION,
-                op: "open".into(),
-                html: absolute(&self.html).context("resolve HTML file path")?,
-                size: CellSize {
-                    rows: self.rows,
+        fn request(self) -> Result<(PipeRequest, u16)> {
+            let rows = self.rows;
+            let request = PipeRequest::open(
+                absolute(&self.html).context("resolve HTML file path")?,
+                CellSize {
+                    rows,
                     cols: self.cols,
                 },
-            })
+            );
+            Ok((request, rows))
         }
     }
 
@@ -178,7 +178,7 @@ mod cli {
             #[cfg(not(feature = "demo"))]
             anyhow::bail!("laztty-view was built without the demo feature");
         }
-        let request = Args::parse_from(std::iter::once(name).chain(args)).request()?;
+        let (request, rows) = Args::parse_from(std::iter::once(name).chain(args)).request()?;
         let path = env::var(PIPE_ENV)
             .ok()
             .context("no surface pipe; run inside a laztty pane")?;
@@ -191,18 +191,11 @@ mod cli {
             SetConsoleCtrlHandler(None, 0);
         }
         let mut pipe = BufReader::new(connect(&path)?);
-        send(
-            pipe.get_mut(),
-            &Hello {
-                v: PROTOCOL_VERSION,
-                op: "hello".into(),
-                token,
-            },
-        )?;
+        send(pipe.get_mut(), &PipeRequest::hello(token))?;
         receive(&mut pipe)?.into_ack()?;
         send(pipe.get_mut(), &request)?;
         let ticket = receive(&mut pipe)?.into_ticket()?;
-        reserve_rows(&console, &ticket, request.size.rows)?;
+        reserve_rows(&console, &ticket, rows)?;
         let event = receive(&mut pipe)?.into_event()?;
         let mut output = std::io::stdout().lock();
         serde_json::to_writer(&mut output, &event)?;
