@@ -25,7 +25,7 @@ pub(super) enum DragScrollTransition {
     Updated,
 }
 
-/// Mutually exclusive active pointer capture mode.
+/// Mutually exclusive active local pointer drag/capture mode.
 #[derive(Default)]
 enum ActiveCapture {
     #[default]
@@ -37,7 +37,6 @@ enum ActiveCapture {
     },
     Split(SplitDrag),
     Sidebar(i64),
-    App(AppButton),
 }
 
 /// Pointer hover, link tracking, multi-click, and active drag/capture state for `Host`.
@@ -45,6 +44,9 @@ enum ActiveCapture {
 pub(super) struct PointerCapture {
     clicks: Clicks,
     active: ActiveCapture,
+    /// Kept independent of `active` so a local selection (e.g. Shift+LeftClick)
+    /// while an app mouse button is held does not drop the app button's release.
+    app_button: Option<AppButton>,
     hover_pane: Option<PaneId>,
     hover_cell: Option<(u16, i32)>,
     link_cursor: bool,
@@ -59,18 +61,15 @@ impl PointerCapture {
 
     /// True while a terminal selection drag or application mouse button capture owns the pointer.
     pub(super) fn has_terminal_gesture(&self) -> bool {
-        matches!(
-            self.active,
-            ActiveCapture::Selection { .. } | ActiveCapture::App(_)
-        )
+        matches!(self.active, ActiveCapture::Selection { .. }) || self.app_button.is_some()
     }
 
     /// True while a terminal gesture or split divider drag blocks title bar / wheel chrome handling.
     pub(super) fn blocks_chrome(&self) -> bool {
         matches!(
             self.active,
-            ActiveCapture::Selection { .. } | ActiveCapture::App(_) | ActiveCapture::Split(_)
-        )
+            ActiveCapture::Selection { .. } | ActiveCapture::Split(_)
+        ) || self.app_button.is_some()
     }
 
     pub(super) fn position(&self) -> Option<POINT> {
@@ -277,38 +276,30 @@ impl PointerCapture {
     }
 
     pub(super) fn press_app_button(&mut self, held: AppButton) {
-        self.active = ActiveCapture::App(held);
+        self.app_button = Some(held);
     }
 
     pub(super) fn matches_app_button(&self, button: MouseButton) -> bool {
-        matches!(self.active, ActiveCapture::App(held) if held.button == button)
+        self.app_button.is_some_and(|held| held.button == button)
     }
 
     pub(super) fn held_app_button(&self) -> Option<MouseButton> {
-        match self.active {
-            ActiveCapture::App(held) => Some(held.button),
-            _ => None,
-        }
+        self.app_button.map(|held| held.button)
     }
 
     pub(super) fn update_app_button_position(&mut self, col: u16, row: u16, pixels: MousePixels) {
-        if let ActiveCapture::App(held) = &mut self.active {
+        if let Some(held) = &mut self.app_button {
             (held.col, held.row, held.pixels) = (col, row, pixels);
         }
     }
 
     pub(super) fn take_app_button(&mut self) -> Option<AppButton> {
-        if !matches!(self.active, ActiveCapture::App(_)) {
-            return None;
-        }
-        match std::mem::take(&mut self.active) {
-            ActiveCapture::App(held) => Some(held),
-            _ => None,
-        }
+        self.app_button.take()
     }
 
     /// Cancels any active pointer/drag capture and returns the resulting drag-scroll transition.
     pub(super) fn cancel_active_capture(&mut self) -> DragScrollTransition {
+        self.app_button = None;
         match std::mem::take(&mut self.active) {
             ActiveCapture::Selection { drag_scroll, .. } if drag_scroll != 0 => {
                 DragScrollTransition::Stopped
@@ -323,10 +314,10 @@ mod tests {
     use super::*;
     use laztty_session::Direction;
 
-    fn sample_app_button() -> AppButton {
+    fn sample_app_button(button: MouseButton) -> AppButton {
         AppButton {
             pane: 1,
-            button: MouseButton::Left,
+            button,
             col: 2,
             row: 3,
             mods: Modifiers::default(),
@@ -401,9 +392,8 @@ mod tests {
         assert!(!capture.has_terminal_gesture());
         assert!(!capture.blocks_chrome());
 
-        // App button capture replaces sidebar drag exclusively.
-        capture.press_app_button(sample_app_button());
-        assert!(capture.sidebar_drag().is_none());
+        // App button capture counts as a terminal gesture and is cleared by cancel.
+        capture.press_app_button(sample_app_button(MouseButton::Left));
         assert!(capture.has_terminal_gesture());
         assert!(capture.blocks_chrome());
         assert!(capture.matches_app_button(MouseButton::Left));
@@ -413,9 +403,38 @@ mod tests {
             capture.cancel_active_capture(),
             DragScrollTransition::Unchanged
         );
+        assert!(capture.sidebar_drag().is_none());
         assert!(!capture.has_terminal_gesture());
         assert!(!capture.blocks_chrome());
         assert!(capture.take_app_button().is_none());
+    }
+
+    #[test]
+    fn selection_drag_preserves_held_app_button_until_released() {
+        let mut capture = PointerCapture::default();
+        capture.press_app_button(sample_app_button(MouseButton::Right));
+        assert!(capture.matches_app_button(MouseButton::Right));
+        assert!(capture.has_terminal_gesture());
+
+        // Shift+LeftClick starts and ends a local selection without clobbering the held app button.
+        capture.start_selection_drag(POINT { x: 10, y: 20 });
+        assert!(capture.is_dragging());
+        assert!(capture.matches_app_button(MouseButton::Right));
+        assert_eq!(capture.held_app_button(), Some(MouseButton::Right));
+
+        assert_eq!(
+            capture.finish_selection_drag(),
+            DragScrollTransition::Unchanged
+        );
+        assert!(!capture.is_dragging());
+        assert!(capture.has_terminal_gesture());
+        assert!(capture.blocks_chrome());
+        assert!(capture.matches_app_button(MouseButton::Right));
+
+        let released = capture.take_app_button();
+        assert!(released.is_some_and(|held| held.button == MouseButton::Right));
+        assert!(!capture.has_terminal_gesture());
+        assert!(!capture.blocks_chrome());
     }
 
     #[test]

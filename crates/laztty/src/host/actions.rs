@@ -15,6 +15,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 use winit::window::Fullscreen;
 
 impl Host {
+    pub(super) fn cleanup_displaced_modal(
+        &mut self,
+        displaced: super::modal_overlay::DisplacedModal,
+    ) {
+        if let Some(search) = displaced.search {
+            self.session.end_search(search);
+        }
+        if displaced.copy_mode {
+            self.session.copy_command(laztty_core::CopyCommand::Close);
+        }
+    }
+
     pub(super) fn copy(&self) -> bool {
         let Some(text) = self.session.selection_text() else {
             return false;
@@ -138,7 +150,8 @@ impl Host {
             Action::ActivateCopyMode => {
                 if !self.pointer.has_terminal_gesture() {
                     self.renderer.reset_cursor_animation();
-                    self.overlay.enter_copy_mode();
+                    let displaced = self.overlay.enter_copy_mode();
+                    self.cleanup_displaced_modal(displaced);
                     self.wheel_remainder = 0.;
                     self.session.copy_command(laztty_core::CopyCommand::Start);
                 }
@@ -150,7 +163,12 @@ impl Host {
             }
             Action::Search => {
                 if !self.pointer.has_terminal_gesture() {
-                    self.overlay.open_search(self.session.begin_search());
+                    // Tear down any active pane modal before starting a new session search so
+                    // `end_search` on a prior search cannot overwrite the new search state.
+                    let displaced = self.overlay.dismiss_pane_modal();
+                    self.cleanup_displaced_modal(displaced);
+                    let displaced = self.overlay.open_search(self.session.begin_search());
+                    self.cleanup_displaced_modal(displaced);
                     self.wheel_remainder = 0.;
                     self.invalidate();
                 }
@@ -172,12 +190,17 @@ impl Host {
             }
             Action::ActivateCommandPalette | Action::ShowLauncher => {
                 if !self.pointer.has_terminal_gesture() {
-                    self.overlay
-                        .open_palette(if matches!(action, Action::ShowLauncher) {
-                            CommandPalette::launcher(&self.options.keys, &self.options.launch_menu)
-                        } else {
-                            CommandPalette::new(&self.options.keys)
-                        });
+                    let displaced =
+                        self.overlay
+                            .open_palette(if matches!(action, Action::ShowLauncher) {
+                                CommandPalette::launcher(
+                                    &self.options.keys,
+                                    &self.options.launch_menu,
+                                )
+                            } else {
+                                CommandPalette::new(&self.options.keys)
+                            });
+                    self.cleanup_displaced_modal(displaced);
                     self.wheel_remainder = 0.;
                     self.invalidate();
                 }
