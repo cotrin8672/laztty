@@ -10,7 +10,7 @@ $deadline = (Get-Date).AddMinutes($Minutes)
 $iteration = 0
 $stalls = 0
 function Dump($procId, $label) {
-  Write-Output "---- $label: cdb dump of pid $procId"
+  Write-Output "---- ${label}: cdb dump of pid $procId"
   & $cdb -pv -p $procId -c ".sympath srv*;$deps; .reload /f; !runaway 7; ~*kn 40; q" 2>&1 |
     Select-String -Pattern '^\s*$|NatVis|Debugger Extensions|Repository|checksum' -NotMatch |
     Select-Object -First 1200 | ForEach-Object { $_.Line }
@@ -28,7 +28,7 @@ while ((Get-Date) -lt $deadline) {
     if (-not $dumped -and $text -match 'pre_sent_mime_data_is_reassembled_across_bounded_window_replies has been running') {
       $stalls++
       $dumped = $true
-      Write-Output "::warning::iteration $iteration: the drag-and-drop test stalled"
+      Write-Output "::warning::iteration ${iteration}: the drag-and-drop test stalled"
       $proc = Get-Process | Where-Object { $_.ProcessName -like 'laztty-*' } | Sort-Object StartTime | Select-Object -First 1
       Get-Process | Where-Object { $_.ProcessName -like 'laztty-*' } | ForEach-Object { Write-Output "process $($_.Id) $($_.ProcessName) cpu=$($_.CPU) ws=$($_.WorkingSet64)" }
       Dump $proc.Id 'first'
@@ -47,6 +47,6 @@ while ((Get-Date) -lt $deadline) {
   }
   $secs = [int]((Get-Date) - $started).TotalSeconds
   $failed = (Select-String -LiteralPath $log -Pattern '^test .* FAILED$' | ForEach-Object { $_.Line }) -join '; '
-  Write-Output "iteration $iteration: ${secs}s exit=$($job.ExitCode) failed=[$failed]"
+  Write-Output "iteration ${iteration}: ${secs}s exit=$($job.ExitCode) failed=[$failed]"
 }
 Write-Output "iterations: $iteration, stalls: $stalls"
