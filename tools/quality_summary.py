@@ -26,7 +26,10 @@ SCHEMA = 1
 ARTIFACT = "quality-summary"
 COMMENT_MARKER = "<!-- laztty-quality-summary -->"
 COMPLEXITY_LIMITS = (15, 25)
-WORST_COUNT = 15
+WORST_COUNT = 30
+SURVIVOR_LIMIT = 50
+# Upper bounds of the cognitive complexity bands shown per crate; the last band is open.
+COMPLEXITY_BANDS = (5, 10, 15, 25)
 CHANGED_LIMIT = 20
 
 # Same package scopes as tools/check_line_coverage.py.
@@ -47,24 +50,34 @@ COVERAGE_LABELS = {
 
 
 def coverage_counts(report, scope):
-    """Line and function counts of an llvm-cov JSON summary for one scope."""
+    """Line and function counts of an llvm-cov JSON summary for one scope.
+
+    Besides the totals, `crates` holds the same counts per crate and `files` holds
+    [covered, total] lines per source file, keyed by its path from the repository root.
+    """
     packages = COVERAGE_SCOPES[scope]
     entries = report["data"]
     if len(entries) != 1:
         raise ValueError("expected one merged llvm-cov report")
-    totals = {"lines_covered": 0, "lines_total": 0, "functions_covered": 0, "functions_total": 0}
+    fields = ("lines_covered", "lines_total", "functions_covered", "functions_total")
+    totals = dict.fromkeys(fields, 0)
+    crates, files = {}, {}
     for entry in entries[0]["files"]:
-        source = re.search(r"(?:^|/)crates/([^/]+)/src/", entry["filename"].replace("\\", "/"))
-        if not source or (packages is not None and source[1] not in packages):
+        source = re.search(r"(?:^|/)(crates/([^/]+)/src/.+)$", entry["filename"].replace("\\", "/"))
+        if not source or (packages is not None and source[2] not in packages):
             continue
         summary = entry["summary"]
-        totals["lines_covered"] += summary["lines"]["covered"]
-        totals["lines_total"] += summary["lines"]["count"]
-        totals["functions_covered"] += summary["functions"]["covered"]
-        totals["functions_total"] += summary["functions"]["count"]
+        counts = (summary["lines"]["covered"], summary["lines"]["count"],
+                  summary["functions"]["covered"], summary["functions"]["count"])
+        crate = crates.setdefault(source[2], dict.fromkeys(fields, 0))
+        for field, value in zip(fields, counts):
+            totals[field] += value
+            crate[field] += value
+        if counts[1]:
+            files[source[1]] = [counts[0], counts[1]]
     if not totals["lines_total"]:
         raise ValueError(f"no measured lines for {scope}")
-    return totals
+    return {**totals, "crates": dict(sorted(crates.items())), "files": dict(sorted(files.items()))}
 
 
 def read_json(path):
@@ -82,6 +95,29 @@ def coverage_metrics(core_report, windows_report):
     return metrics
 
 
+def surviving_mutants(data):
+    """Mutants the tests did not catch (missed or timed out), from cargo-mutants' outcomes.json."""
+    survivors = []
+    for outcome in data.get("outcomes", []):
+        summary = outcome.get("summary")
+        scenario = outcome.get("scenario")
+        if summary not in ("MissedMutant", "Timeout") or not isinstance(scenario, dict):
+            continue
+        mutant = scenario.get("Mutant") or {}
+        function = mutant.get("function") or {}
+        span = mutant.get("span") or {}
+        survivors.append({
+            "outcome": "missed" if summary == "MissedMutant" else "timeout",
+            "file": mutant.get("file", ""),
+            "line": (span.get("start") or {}).get("line"),
+            "function": function.get("function_name", ""),
+            "replacement": mutant.get("replacement", ""),
+            "name": mutant.get("name", ""),
+        })
+    survivors.sort(key=lambda item: (item["file"], item["line"] or 0, item["name"]))
+    return survivors[:SURVIVOR_LIMIT]
+
+
 def mutation_metrics(directory):
     """One metric per cargo-mutants output found under directory."""
     metrics = {}
@@ -92,21 +128,36 @@ def mutation_metrics(directory):
         try:
             data = read_json(outcomes)
             metrics[f"mutation.{label}"] = {
-                key: int(data[key]) for key in ("total_mutants", "caught", "missed", "unviable", "timeout")
+                **{key: int(data[key]) for key in ("total_mutants", "caught", "missed", "unviable", "timeout")},
+                "survivors": surviving_mutants(data),
             }
         except (ValueError, KeyError) as error:
             print(f"::warning::Skipping mutation outcomes {outcomes}: {error}")
     return metrics
 
 
+def complexity_band(score):
+    return next((index for index, limit in enumerate(COMPLEXITY_BANDS) if score <= limit), len(COMPLEXITY_BANDS))
+
+
 def complexity_metric(functions):
     scores = [entry["cognitive"] for entry in functions.values()]
     worst = sorted(functions.items(), key=lambda item: (-item[1]["cognitive"], item[0]))[:WORST_COUNT]
+    crates = {}
+    for key, entry in functions.items():
+        crate = re.match(r"crates/([^/]+)/", key)
+        crate = crates.setdefault(crate[1] if crate else "other",
+                                  {"functions": 0, "max": 0, "bands": [0] * (len(COMPLEXITY_BANDS) + 1)})
+        crate["functions"] += 1
+        crate["max"] = max(crate["max"], entry["cognitive"])
+        crate["bands"][complexity_band(entry["cognitive"])] += 1
     metric = {
         "functions": len(scores),
         "max": max(scores, default=0),
         "total": sum(scores),
         "worst": [{"name": key, **entry} for key, entry in worst],
+        "bands": list(COMPLEXITY_BANDS),
+        "crates": dict(sorted(crates.items())),
     }
     for limit in COMPLEXITY_LIMITS:
         metric[f"over_{limit}"] = sum(score > limit for score in scores)

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Render the quality summary page that GitHub Pages serves under /quality/.
 
-The page keeps its own history: each build reads history.json from the published
-site, adds the new summary and publishes the result. No branch is written to.
+The page shows the state of one summary in detail: coverage per crate and the least
+covered files, complexity per crate and the most complex functions, mutation results
+with the mutants that survived, and a short plain-language assessment. It keeps no
+history. When no summary is available, the live page is published again as it is.
 """
 
 import argparse
@@ -14,28 +16,13 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from quality_summary import COMPLEXITY_LIMITS, COVERAGE_LABELS, mutation_totals, percent  # noqa: E402
+from quality_summary import COMPLEXITY_LIMITS, mutation_totals, percent  # noqa: E402
 
 
-HISTORY_LIMIT = 400
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def history_point(summary):
-    metrics = summary.get("metrics", {})
-    point = {"sha": summary["sha"], "date": summary.get("created_at"), "coverage": {}, "complexity": {}}
-    for scope in COVERAGE_LABELS:
-        value = metrics.get(f"coverage.{scope}")
-        if value:
-            point["coverage"][scope] = round(percent(value["lines_covered"], value["lines_total"]), 2)
-    complexity = metrics.get("complexity")
-    if complexity:
-        point["complexity"] = {key: complexity[key] for key in
-                               ("functions", "max", *[f"over_{limit}" for limit in COMPLEXITY_LIMITS])}
-    totals = mutation_totals(summary)
-    if totals:
-        point["mutation"] = {"caught": totals["caught"], "missed": totals["missed"]}
-    return point
+COVERAGE_GOAL = 80.0
+WEAK_CRATE = 50.0
+WEAK_FILE_MIN_LINES = 50
 
 
 def site_url():
@@ -44,25 +31,10 @@ def site_url():
     return url.rstrip("/") + "/"
 
 
-def published_history(url):
-    """The history list on the live site; empty before the first publish."""
-    try:
-        with urllib.request.urlopen(url, timeout=30) as response:
-            data = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            print(f"No published history at {url}; starting a new one")
-            return []
-        raise
-    if not isinstance(data, list):
-        raise ValueError(f"{url} is not a history list")
-    return data
-
-
 def keep_published(base_url, output):
-    """Copy the live page as it is, so a publish without a new summary keeps the history."""
+    """Copy the live page as it is, for a publish that has no new summary."""
     output.mkdir(parents=True, exist_ok=True)
-    for name in ("index.html", "history.json", "latest.json"):
+    for name in ("index.html", "latest.json"):
         try:
             with urllib.request.urlopen(base_url + name, timeout=30) as response:
                 (output / name).write_bytes(response.read())
@@ -72,11 +44,70 @@ def keep_published(base_url, output):
             print(f"{base_url + name} is not published yet")
 
 
-def merge_history(history, summary):
-    point = history_point(summary)
-    entries = [entry for entry in history if entry.get("sha") != point["sha"]]
-    entries.append(point)
-    return entries[-HISTORY_LIMIT:]
+def short_path(path):
+    return path.removeprefix("crates/")
+
+
+def assessment(summary):
+    """A few plain sentences on where quality is weak, worst first within each topic."""
+    metrics = summary.get("metrics", {})
+    notes = []
+
+    workspace = metrics.get("coverage.workspace")
+    if workspace:
+        overall = percent(workspace["lines_covered"], workspace["lines_total"])
+        gap = "目標の 80% に届いていません" if overall < COVERAGE_GOAL else "目標の 80% を超えています"
+        notes.append(f"ワークスペース全体の行カバレッジは {overall:.1f}% で、{gap}。")
+        crates = workspace.get("crates", {})
+        weak = sorted(((name, percent(c["lines_covered"], c["lines_total"]), c["lines_total"] - c["lines_covered"])
+                       for name, c in crates.items() if c["lines_total"]), key=lambda item: -item[2])
+        missing = sum(item[2] for item in weak)
+        low = [item for item in weak if item[1] < WEAK_CRATE]
+        if low:
+            parts = "、".join(f"{name} ({pct:.1f}%)" for name, pct, _ in low)
+            notes.append(f"行カバレッジが {WEAK_CRATE:.0f}% 未満のクレートは {parts} です。")
+        if weak and missing:
+            name, pct, lines = weak[0]
+            notes.append(f"テストを通らない行の {100 * lines / missing:.0f}% ({lines} 行) が {name} にあり、"
+                         "ここを増やすのが全体を上げる近道です。")
+        files = sorted(((path, total - covered) for path, (covered, total) in workspace.get("files", {}).items()
+                        if total >= WEAK_FILE_MIN_LINES and covered == 0), key=lambda item: -item[1])
+        if files:
+            names = "、".join(short_path(path) for path, _ in files[:3])
+            notes.append(f"一度もテストを通らない {WEAK_FILE_MIN_LINES} 行以上のファイルが {len(files)} 個あります"
+                         f" (多い順に {names} など)。")
+
+    complexity = metrics.get("complexity")
+    if complexity and complexity.get("functions"):
+        over = complexity.get(f"over_{COMPLEXITY_LIMITS[0]}", 0)
+        top = complexity["worst"][0] if complexity.get("worst") else None
+        notes.append(f"テストを除く関数 {complexity['functions']} 個のうち、認知的複雑度が {COMPLEXITY_LIMITS[0]} を超えるのは"
+                     f" {over} 個 ({100 * over / complexity['functions']:.1f}%) です。")
+        crates = complexity.get("crates", {})
+        if crates:
+            name, crate = max(crates.items(), key=lambda item: (item[1]["bands"][-1], item[0]))
+            if crate["bands"][-1]:
+                notes.append(f"{COMPLEXITY_LIMITS[1]} を超える関数がいちばん多いのは {name} の {crate['bands'][-1]} 個です。")
+        if top:
+            file, _, name = top["name"].partition("::")
+            notes.append(f"いちばん複雑なのは {short_path(file)} の {name} で、認知的複雑度は {top['cognitive']} です。")
+
+    totals = mutation_totals(summary)
+    if totals:
+        tested = totals["caught"] + totals["missed"] + totals["timeout"]
+        areas = sum(1 for key in metrics if key.startswith("mutation."))
+        if totals["missed"] or totals["timeout"]:
+            notes.append(f"変異テストでは {tested} 個の変更のうち {totals['missed'] + totals['timeout']} 個をテストが見逃しました。"
+                         "下の表に場所を載せています。")
+        else:
+            notes.append(f"変異テストでは {tested} 個の変更をすべてテストが捕まえました。"
+                         f"ただし対象は CI で選んだ {areas} 範囲だけで、コード全体ではありません。")
+
+    carried = sorted({value.get("sha") for value in metrics.values()
+                      if not value.get("measured") and value.get("sha")})
+    if carried:
+        notes.append("一部の指標はこの実行では計測しておらず、前に計測したコミットの値です (下の「計測の出どころ」)。")
+    return notes
 
 
 def embed(value):
@@ -84,48 +115,34 @@ def embed(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
 
 
-def render(summary, history, repo, preview):
+def page_summary(summary):
+    return {key: value for key, value in summary.items() if key != "complexity_functions"}
+
+
+def render(summary, repo, preview):
     template = (Path(__file__).resolve().parent / "quality_page.html").read_text(encoding="utf-8")
-    page_summary = {key: value for key, value in summary.items() if key != "complexity_functions"}
-    data = {"summary": page_summary, "history": history, "repo": repo, "preview": preview}
+    data = {"summary": page_summary(summary), "assessment": assessment(summary), "repo": repo, "preview": preview}
     return template.replace("/*QUALITY_DATA*/null", embed(data))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("summary", type=Path, help="Summary to publish; if missing, keep the live page")
-    parser.add_argument("output", type=Path, help="Directory to write index.html, history.json and latest.json")
+    parser.add_argument("output", type=Path, help="Directory to write index.html and latest.json")
     parser.add_argument("--repo", required=True)
-    parser.add_argument("--history", type=Path, help="Read history from a file instead of the live site")
-    parser.add_argument("--preview", action="store_true",
-                        help="Mark the page as a preview; an unreachable live history then starts empty")
+    parser.add_argument("--preview", action="store_true", help="Mark the page as a preview")
     args = parser.parse_args()
 
-    base_url = site_url() + "quality/"
     if not args.summary.is_file():
         print(f"::warning::No quality summary at {args.summary}; keeping the published page")
-        keep_published(base_url, args.output)
+        keep_published(site_url() + "quality/", args.output)
         return
     summary = json.loads(args.summary.read_text(encoding="utf-8"))
-    if args.history:
-        history = json.loads(args.history.read_text(encoding="utf-8")) if args.history.is_file() else []
-    else:
-        try:
-            history = published_history(base_url + "history.json")
-        except (OSError, ValueError) as error:
-            if not args.preview:
-                raise
-            print(f"::warning::Published history unavailable for the preview: {error}")
-            history = []
-    history = merge_history(history, summary)
-
     args.output.mkdir(parents=True, exist_ok=True)
-    (args.output / "index.html").write_text(render(summary, history, args.repo, args.preview), encoding="utf-8")
-    (args.output / "history.json").write_text(json.dumps(history, separators=(",", ":")) + "\n", encoding="utf-8")
-    latest = {key: value for key, value in summary.items() if key != "complexity_functions"}
-    (args.output / "latest.json").write_text(json.dumps(latest, ensure_ascii=False, indent=1) + "\n",
+    (args.output / "index.html").write_text(render(summary, args.repo, args.preview), encoding="utf-8")
+    (args.output / "latest.json").write_text(json.dumps(page_summary(summary), ensure_ascii=False, indent=1) + "\n",
                                              encoding="utf-8")
-    print(f"Wrote {args.output / 'index.html'} with {len(history)} history entries")
+    print(f"Wrote {args.output / 'index.html'}")
 
 
 if __name__ == "__main__":

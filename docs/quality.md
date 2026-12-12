@@ -56,7 +56,7 @@ gh workflow run windows.yml --ref dev -f suite=runtime
 Rust quality の最後の `Quality summary` ジョブが、行カバレッジ、`cargo-mutants` の捕捉・生存数、認知的複雑度をひとつの表にまとめる。報告だけのジョブで、数値が悪化しても CI は失敗せず、`check` もこのジョブを待たない。
 
 - **PR:** `dev` の最新の記録と比べた差を PR コメントに書く。コメントは PR ごとに1件で、push のたびに書き換える。同じ表はジョブの要約にも残る。複雑度は PR の仮マージとその `dev` 側の親を同じ実行で計測し、上がった関数と新しく 15 を超えた関数を挙げる。書き込み権限を持つのは Windows ワークフローの `Post the quality summary` だけで、このジョブはリポジトリのコードを実行しない。フォークからの PR は読み取り専用のトークンになるため、コメントを書かずジョブの要約だけに残す。
-- **`main`:** 統合のたびに [品質サマリーのページ](https://cotrin8672.github.io/laztty/quality/) をガイドと一緒に公開する。推移のグラフは公開中の `quality/history.json` を読み、新しい値を足して公開し直すことで作る。ブランチへの書き込みは使わない。
+- **`main`:** 統合のたびに [品質サマリーのページ](https://cotrin8672.github.io/laztty/quality/) をガイドと一緒に公開する。ページは最新の記録だけを詳しく載せる。短い評価、クレートごとの行カバレッジとテストを通らない行の多いファイル、クレートごとの複雑度の分布と複雑な関数、変異テストの範囲ごとの結果とテストが見逃した変更の場所を表示する。推移は残さない。
 - **計測しなかった指標:** 差分から選ばれなかったカバレッジや変異のジョブは、前回の記録の値を引き継ぎ、計測したコミットを添えて表示する。`dev` への push では、マージした PR の記録を先に引き継ぐ。記録は `quality-summary` 成果物として 90 日保存する。
 - **複雑度:** [rust-code-analysis](https://github.com/mozilla/rust-code-analysis) の固定コミットを CI でビルドし、`crates/` のテスト以外の関数を数える。ビルド結果は `dev` と `main` でキャッシュする。ローカルでは `python tools/quality_complexity.py . out.json --cli path/to/rust-code-analysis-cli` で同じ集計ができる。
 - **プレビュー:** 各実行の `quality-page-preview` 成果物に、その実行の値で作ったページが入る。

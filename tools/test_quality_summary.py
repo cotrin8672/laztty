@@ -1,4 +1,4 @@
-"""Tests for the quality summary, its report and the Pages history."""
+"""Tests for the quality summary, its report and the Pages page."""
 
 import argparse
 import json
@@ -56,6 +56,29 @@ class CoverageTest(Fixture):
         workspace = quality_summary.coverage_counts(report, "workspace")
         self.assertEqual((workspace["lines_covered"], workspace["lines_total"]), (11, 20))
         self.assertEqual((workspace["functions_covered"], workspace["functions_total"]), (2, 3))
+        self.assertEqual(workspace["crates"]["laztty"]["lines_covered"], 3)
+        self.assertEqual(workspace["files"], {"crates/laztty/src/b.rs": [3, 10],
+                                              "crates/terminal-core/src/a.rs": [8, 10]})
+
+
+class DetailTest(Fixture):
+    def test_survivors_and_complexity_bands(self):
+        def outcome(summary, line, replacement):
+            return {"summary": summary, "scenario": {"Mutant": {
+                "name": f"crates/x/src/a.rs:{line}: {replacement}", "file": "crates/x/src/a.rs",
+                "function": {"function_name": "f"}, "span": {"start": {"line": line, "column": 1}},
+                "replacement": replacement}}}
+        data = {"total_mutants": 3, "caught": 1, "missed": 1, "unviable": 0, "timeout": 1, "outcomes": [
+            {"summary": "Success", "scenario": "Baseline"}, outcome("CaughtMutant", 1, "true"),
+            outcome("Timeout", 9, "loop"), outcome("MissedMutant", 4, "false")]}
+        self.write("m/area/mutants.out/outcomes.json", data)
+        functions = {f"crates/x/src/a.rs::f{score}": {"cognitive": score, "cyclomatic": 1, "line": 1}
+                     for score in (0, 6, 15, 16, 26)}
+        summary = self.build("a" * 40, functions, mutations=self.dir / "m")
+        survivors = summary["metrics"]["mutation.area"]["survivors"]
+        self.assertEqual([(s["line"], s["outcome"]) for s in survivors], [(4, "missed"), (9, "timeout")])
+        crate = summary["metrics"]["complexity"]["crates"]["x"]
+        self.assertEqual((crate["bands"], crate["max"]), ([1, 1, 1, 1, 1], 26))
 
 
 class BuildTest(Fixture):
@@ -109,16 +132,23 @@ class ReportTest(Fixture):
 
 
 class PageTest(Fixture):
-    def test_history_replaces_the_same_commit_and_keeps_order(self):
-        head = self.build("b" * 40, {"f.rs::f": {"cognitive": 1, "cyclomatic": 1, "line": 1}})
-        history = [{"sha": "a" * 40}, {"sha": "b" * 40, "stale": True}]
-        merged = quality_page.merge_history(history, head)
-        self.assertEqual([entry["sha"] for entry in merged], ["a" * 40, "b" * 40])
-        self.assertNotIn("stale", merged[-1])
+    def test_assessment_names_the_weak_spots(self):
+        windows = self.write("win.json", llvm_report([
+            ("C:/w/crates/laztty/src/big.rs", 0, 300, 0, 9),
+            ("C:/w/crates/laztty/src/ok.rs", 90, 100, 1, 1),
+            ("C:/w/crates/session/src/a.rs", 95, 100, 1, 1),
+        ]))
+        head = self.build("b" * 40, {"crates/laztty/src/big.rs::Big::run": {"cognitive": 40, "cyclomatic": 9, "line": 7}},
+                          windows=windows)
+        notes = quality_page.assessment(head)
+        self.assertIn("ワークスペース全体の行カバレッジは 37.0% で、目標の 80% に届いていません。", notes)
+        self.assertIn("行カバレッジが 50% 未満のクレートは laztty (22.5%) です。", notes)
+        self.assertTrue(any("1 個あります (多い順に laztty/src/big.rs など)" in note for note in notes))
+        self.assertIn("いちばん複雑なのは laztty/src/big.rs の Big::run で、認知的複雑度は 40 です。", notes)
 
     def test_inline_data_cannot_close_the_script(self):
         head = self.build("b" * 40, {"f.rs::</script><b>": {"cognitive": 99, "cyclomatic": 1, "line": 1}})
-        html = quality_page.render(head, quality_page.merge_history([], head), "o/r", False)
+        html = quality_page.render(head, "o/r", False)
         self.assertEqual(html.count("</script>"), 1)
         self.assertNotIn("/*QUALITY_DATA*/", html)
 
