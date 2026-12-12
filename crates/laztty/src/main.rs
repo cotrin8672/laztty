@@ -19,6 +19,8 @@ mod input_state;
 #[cfg(windows)]
 mod keyboard;
 #[cfg(windows)]
+mod logging;
+#[cfg(windows)]
 mod options;
 #[cfg(windows)]
 mod palette;
@@ -57,6 +59,7 @@ mod window_state;
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    logging::init();
     let mut args = std::env::args().skip(1).peekable();
     if args.next_if(|arg| arg == "__session-server").is_some() {
         let scope = if args.next_if(|arg| arg == "--ssh-share").is_some() {
@@ -70,6 +73,7 @@ fn main() -> std::process::ExitCode {
         return match session_server::run(scope) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
+                // Direct stderr exit diagnostic captured by callers and session server E2E tests.
                 eprintln!("laztty session server: {error:#}");
                 ExitCode::FAILURE
             }
@@ -82,6 +86,7 @@ fn main() -> std::process::ExitCode {
         return match session_bridge::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
+                // Direct stderr exit diagnostic read by SSH transport (`session_bridge`) and E2E tests.
                 eprintln!("laztty session bridge: {error:#}");
                 ExitCode::FAILURE
             }
@@ -103,6 +108,7 @@ fn main() -> std::process::ExitCode {
         Err(error) => {
             let message = format!("{error:#}\nRun laztty --help for usage.");
             if attach_cli(STD_ERROR_HANDLE) {
+                // Direct user-facing CLI argument parse error when attached to a console.
                 eprintln!("laztty: {message}");
             } else {
                 host::show_error(&message);
@@ -142,6 +148,7 @@ fn attach_cli(stream: u32) -> bool {
 
 #[cfg(not(windows))]
 fn main() -> std::process::ExitCode {
+    // Direct user-facing CLI error on unsupported platforms (tracing is Windows-only here).
     eprintln!("laztty requires a Windows desktop session.");
     std::process::ExitCode::FAILURE
 }

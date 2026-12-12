@@ -150,7 +150,7 @@ impl FileDropTarget {
         match result {
             Ok(value) => Some(value),
             Err(error) => {
-                eprintln!("laztty: handle file drop: {error:#}");
+                tracing::warn!("handle file drop: {error:#}");
                 None
             }
         }

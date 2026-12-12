@@ -6,10 +6,10 @@ use rune::{Cx, El, Env, Runtime, grid};
 use std::{ops::Range, rc::Rc};
 use windows::{Win32::Foundation::E_INVALIDARG, core::Result};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-audit"))]
 mod mask_probe;
 mod overlays;
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-audit"))]
 pub(crate) use mask_probe::ProbeGlyph;
 mod pane_tint;
 mod rows;
@@ -123,12 +123,12 @@ impl RuneGrid {
         self.configure_font = true;
         self.pane_tint = Default::default();
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-audit"))]
     pub(crate) fn text_system(&mut self) -> &mut rune::text::TextSystem {
         &mut self.runtime.text
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-audit"))]
     pub(crate) fn cache_state(&self) -> (usize, u32) {
         (
             self.runtime.text.atlas.glyph_entries(),
@@ -315,46 +315,32 @@ impl RuneGrid {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PaneFocus, rune_grid::GridPane};
+    use crate::{
+        PaneFocus,
+        rune_grid::GridPane,
+        test_support::{cell_with_colors, warp_device},
+    };
     use laztty_core::{Cursor, CursorShape, Rgb};
     use std::rc::Rc;
 
     fn test_device() -> (wgpu::Device, wgpu::Queue) {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::DX12;
-        let instance = wgpu::Instance::new(descriptor);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            compatible_surface: None,
-            force_fallback_adapter: true,
-            ..Default::default()
-        }))
-        .expect("WARP adapter");
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-            .expect("WARP device")
+        warp_device()
     }
 
     fn cell(text: &str) -> Cell {
-        Cell {
-            text: text.into(),
-            fg: Rgb {
+        cell_with_colors(
+            text,
+            Rgb {
                 r: 210,
                 g: 215,
                 b: 225,
             },
-            bg: Rgb {
+            Rgb {
                 r: 20,
                 g: 22,
                 b: 26,
             },
-            default_background: true,
-            bold: false,
-            italic: false,
-            underline: None,
-            strikeout: false,
-            wide: false,
-            wide_spacer: false,
-        }
+        )
     }
 
     #[test]

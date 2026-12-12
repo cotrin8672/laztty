@@ -103,24 +103,16 @@ pub(crate) fn candidates_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::cell_with_colors;
     fn cells(text: &str) -> Vec<Cell> {
+        let fg = Rgb {
+            r: 255,
+            g: 255,
+            b: 255,
+        };
+        let bg = Rgb { r: 0, g: 0, b: 0 };
         text.chars()
-            .map(|ch| Cell {
-                text: ch.to_string(),
-                fg: Rgb {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                },
-                bg: Rgb { r: 0, g: 0, b: 0 },
-                default_background: true,
-                bold: false,
-                italic: false,
-                underline: None,
-                strikeout: false,
-                wide: false,
-                wide_spacer: false,
-            })
+            .map(|ch| cell_with_colors(&ch.to_string(), fg, bg))
             .collect()
     }
 

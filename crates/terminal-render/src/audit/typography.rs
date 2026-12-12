@@ -1,11 +1,10 @@
-use super::{PAD_X, PAD_Y, STRIDE, TILE_COLS, TILE_H, TILE_W, read_texture, reference::Reference};
+use super::{PAD_X, PAD_Y, STRIDE, TILE_COLS, TILE_H, TILE_W, reference::Reference};
 use crate::{
     FrameOverlays, Renderer,
-    trial::{HiddenWindow, fixture},
+    test_support::{HiddenWindow, blank_frame, read_texture},
 };
 use laztty_core::Frame;
 use rune::text::{TextLayout, resolved_family_of};
-use std::sync::Arc;
 use windows::core::{Result, w};
 
 const LINES: [(&str, bool); 4] = [
@@ -14,16 +13,6 @@ const LINES: [(&str, bool); 4] = [
     ("$ cargo check", false),
     ("?? tests/panes.rs", false),
 ];
-
-fn blank_frame(cols: usize, rows: usize) -> Frame {
-    let mut frame = fixture();
-    let mut blank = frame.cells[0].clone();
-    blank.text.clear();
-    frame.cols = cols as u16;
-    frame.rows = rows as u16;
-    frame.cells = Arc::new(vec![blank; cols * rows]);
-    frame
-}
 
 fn ink(pixels: &[[u8; 4]], stride: u32, origin: (u32, u32), size: (u32, u32)) -> Vec<u8> {
     (origin.1..origin.1 + size.1)
@@ -67,7 +56,7 @@ fn rendered_ink(renderer: &mut Renderer, frame: &Frame, cards: bool) -> Result<V
 #[ignore = "requires a Windows composition device, DX12 readback and both installed test fonts"]
 fn command_line_ascii_draws_at_the_fonts_natural_size() -> Result<()> {
     let cols = LINES.iter().map(|(line, _)| line.len()).max().unwrap();
-    let mut frame = blank_frame(cols, LINES.len());
+    let mut frame = blank_frame(cols as u16, LINES.len() as u16);
     let mut letters = Vec::new();
     for (row, (line, bold)) in LINES.into_iter().enumerate() {
         for (col, letter) in line.char_indices().filter(|(_, c)| !c.is_whitespace()) {
@@ -78,7 +67,10 @@ fn command_line_ascii_draws_at_the_fonts_natural_size() -> Result<()> {
         }
     }
     // Blank guard cells keep each unscaled reference glyph separate.
-    let mut grid = blank_frame(STRIDE, letters.len().div_ceil(TILE_COLS) * TILE_H);
+    let mut grid = blank_frame(
+        STRIDE as u16,
+        (letters.len().div_ceil(TILE_COLS) * TILE_H) as u16,
+    );
     let raw_cells: Vec<_> = letters
         .iter()
         .enumerate()

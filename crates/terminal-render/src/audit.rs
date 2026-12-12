@@ -1,14 +1,14 @@
 //! Desktop-only readback audit. Each sample has blank cells on all four sides.
 use super::*;
-use crate::{native_text::Font, trial::fixture};
+use crate::{
+    native_text::Font,
+    test_support::{HiddenWindow, fixture_frame, read_pixels},
+};
 use std::{collections::BTreeMap, ffi::c_void, sync::Arc};
 use unicode_general_category::{GeneralCategory as G, get_general_category};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::{
-    Win32::UI::WindowsAndMessaging::*,
-    core::{BOOL, IUnknown, Interface, Ref, w},
-};
+use windows::core::{BOOL, IUnknown, Interface, Ref, w};
 use windows_core::implement;
 
 // Observe the exact glyph IDs used by the cell's DirectWrite layout after
@@ -214,109 +214,6 @@ const PAD_X: usize = 1;
 const PAD_Y: usize = 1;
 const STRIDE: usize = TILE_COLS * TILE_W;
 
-impl Renderer {
-    pub(super) fn draw_cells(&mut self, frame: &Frame) -> Result<()> {
-        self.draw_cells_with_cursor(frame, true)
-    }
-
-    pub(super) fn draw_cells_with_cursor(&mut self, frame: &Frame, focused: bool) -> Result<()> {
-        let texture = self.readback_texture();
-        let view = texture.create_view(&Default::default());
-        self.render_to(frame, focused, &view)?;
-        self.last_texture = Some(texture);
-        Ok(())
-    }
-
-    pub(super) fn readback_texture(&self) -> wgpu::Texture {
-        self.surface
-            .device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("terminal GPU readback fixture"),
-                size: wgpu::Extent3d {
-                    width: self.size.0,
-                    height: self.size.1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.surface.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            })
-    }
-}
-
-pub(super) fn read_pixels(renderer: &Renderer) -> Result<Vec<[u8; 4]>> {
-    let source = renderer
-        .last_texture
-        .as_ref()
-        .expect("draw fixture before readback");
-    read_texture(renderer, source)
-}
-
-fn read_texture(renderer: &Renderer, source: &wgpu::Texture) -> Result<Vec<[u8; 4]>> {
-    use windows::{Win32::Foundation::E_FAIL, core::Error};
-    let (width, height) = (source.width(), source.height());
-    let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = renderer
-        .surface
-        .device
-        .create_buffer(&wgpu::BufferDescriptor {
-            label: Some("terminal readback buffer"),
-            size: u64::from(stride) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-    let mut encoder = renderer
-        .surface
-        .device
-        .create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        source.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(stride),
-                rows_per_image: None,
-            },
-        },
-        source.size(),
-    );
-    renderer.surface.queue.submit([encoder.finish()]);
-    let (tx, rx) = std::sync::mpsc::channel();
-    buffer
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, move |mapped| {
-            let _ = tx.send(mapped);
-        });
-    renderer
-        .surface
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| Error::new(E_FAIL, e.to_string()))?;
-    rx.recv()
-        .unwrap()
-        .map_err(|e| Error::new(E_FAIL, e.to_string()))?;
-    let mapped = buffer
-        .slice(..)
-        .get_mapped_range()
-        .map_err(|e| Error::new(E_FAIL, e.to_string()))?;
-    let mut pixels: Vec<[u8; 4]> = mapped
-        .chunks_exact(stride as usize)
-        .flat_map(|row| row[..width as usize * 4].as_chunks::<4>().0.iter().copied())
-        .collect();
-    if source.format() == wgpu::TextureFormat::Rgba8Unorm {
-        for pixel in &mut pixels {
-            pixel.swap(0, 2);
-        }
-    }
-    drop(mapped);
-    buffer.unmap();
-    Ok(pixels)
-}
-
 fn scan(
     renderer: &mut Renderer,
     native: &mut Font,
@@ -332,7 +229,7 @@ fn scan(
         h * (TILE_ROWS * TILE_H) as u32,
         renderer.glyphs.dpi(),
     )?;
-    let mut frame = fixture();
+    let mut frame = fixture_frame();
     let mut blank = frame.cells[0].clone();
     blank.text.clear();
     blank.bold = bold;
@@ -520,23 +417,10 @@ fn scan(
 #[test]
 #[ignore = "exhaustive hardware readback; requires both installed audit fonts"]
 fn glyph_audit() -> Result<()> {
-    // SAFETY: Creates a hidden test window with valid UTF-16 literals and cleans it up before returning.
+    let window = HiddenWindow::with_size(w!("laztty glyph audit"), 960, 720)?;
+    // SAFETY: `window` is a live `HiddenWindow` that outlives `renderer`, and DirectWrite COM calls use valid strings/buffers.
     unsafe {
-        let hwnd = CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP,
-            w!("STATIC"),
-            w!("laztty glyph audit"),
-            WS_POPUP,
-            0,
-            0,
-            960,
-            720,
-            None,
-            None,
-            None,
-            None,
-        )?;
-        let mut renderer = Renderer::new(hwnd.0 as isize, 96, 0., None, 12.)?;
+        let mut renderer = Renderer::new(window.0.0 as isize, 96, 0., None, 12.)?;
         let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         println!("{}", renderer.adapter_info()?);
         for (family, points) in [("Cascadia Mono", 12.), ("UDEV Gothic 35NFLG", 11.)] {
@@ -598,7 +482,6 @@ fn glyph_audit() -> Result<()> {
             }
         }
         drop(renderer);
-        DestroyWindow(hwnd)?;
     }
     Ok(())
 }

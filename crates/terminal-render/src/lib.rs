@@ -1,7 +1,7 @@
 //! Rune terminal grids presented through a premultiplied wgpu composition surface.
 #![cfg(windows)]
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-audit"))]
 mod audit;
 mod background;
 mod chrome_shapes;
@@ -14,12 +14,14 @@ mod images;
 #[cfg(test)]
 mod ligature_gpu;
 mod ligatures;
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-audit"))]
 mod native_text;
 mod pane_cards;
 mod rune_font;
 mod rune_grid;
 #[cfg(test)]
+pub(crate) mod test_support;
+#[cfg(all(test, feature = "gpu-audit"))]
 mod trial;
 
 use background::WindowBackground;
@@ -208,7 +210,7 @@ pub struct Renderer {
     fullscreen_layout: bool,
     pane_focus: Option<PaneFocus>,
     cursor_motion: Motion,
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-audit"))]
     last_texture: Option<wgpu::Texture>,
 }
 
@@ -283,7 +285,7 @@ impl Renderer {
             fullscreen_layout: false,
             pane_focus: None,
             cursor_motion: Motion::default(),
-            #[cfg(test)]
+            #[cfg(all(test, feature = "gpu-audit"))]
             last_texture: None,
         })
     }
@@ -319,7 +321,7 @@ impl Renderer {
         self.pane_focus = focus;
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-audit"))]
     pub fn show_status_line(&mut self, visible: bool) {
         if visible {
             self.status_line.get_or_insert_with(Vec::new);
@@ -328,7 +330,7 @@ impl Renderer {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-audit"))]
     pub fn status_cells(&mut self) -> Option<&mut Vec<Cell>> {
         self.status_line.as_mut()
     }
