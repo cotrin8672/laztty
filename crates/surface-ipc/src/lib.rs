@@ -68,17 +68,58 @@ impl CellSize {
 }
 
 /// Typed request sent over the surface named-pipe protocol.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PipeRequest {
-    /// Authenticate a client connection (`{"op":"hello","v":3,"token":"..."}`).
+    /// Authenticate a client connection (`{"v":3,"op":"hello","token":"..."}`).
     Hello { v: u8, token: String },
-    /// Request an inline HTML surface (`{"op":"open","v":3,"html":"...","size":...}`).
+    /// Request an inline HTML surface (`{"v":3,"op":"open","html":"...","size":...}`).
     Open {
         v: u8,
         html: PathBuf,
         size: CellSize,
     },
+}
+
+impl Serialize for PipeRequest {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        // Emit `v` before `op` to stay byte-identical to the legacy wire structs.
+        match self {
+            Self::Hello { v, token } => {
+                #[derive(Serialize)]
+                struct WireHello<'a> {
+                    v: u8,
+                    op: &'static str,
+                    token: &'a str,
+                }
+                WireHello {
+                    v: *v,
+                    op: "hello",
+                    token,
+                }
+                .serialize(serializer)
+            }
+            Self::Open { v, html, size } => {
+                #[derive(Serialize)]
+                struct WireOpen<'a> {
+                    v: u8,
+                    op: &'static str,
+                    html: &'a Path,
+                    size: CellSize,
+                }
+                WireOpen {
+                    v: *v,
+                    op: "open",
+                    html,
+                    size: *size,
+                }
+                .serialize(serializer)
+            }
+        }
+    }
 }
 
 impl PipeRequest {
@@ -235,18 +276,18 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn pipe_request_round_trips_and_matches_declaration_json_key_order() {
+    fn pipe_request_round_trips_and_matches_legacy_wire_key_order() {
         let hello = PipeRequest::hello("secret-token");
         let hello_json = serde_json::to_string(&hello).unwrap();
-        assert_eq!(hello_json, r#"{"op":"hello","v":3,"token":"secret-token"}"#);
+        assert_eq!(hello_json, r#"{"v":3,"op":"hello","token":"secret-token"}"#);
         assert_eq!(
             serde_json::from_str::<PipeRequest>(&hello_json).unwrap(),
             hello
         );
 
-        // Also accepts legacy field order (`v`, `op`, `token`).
+        // Also accepts tag-first field order (`op`, `v`, `token`).
         assert_eq!(
-            serde_json::from_str::<PipeRequest>(r#"{"v":3,"op":"hello","token":"secret-token"}"#)
+            serde_json::from_str::<PipeRequest>(r#"{"op":"hello","v":3,"token":"secret-token"}"#)
                 .unwrap(),
             hello
         );
@@ -258,7 +299,7 @@ mod tests {
         let open_json = serde_json::to_string(&open).unwrap();
         assert_eq!(
             open_json,
-            r#"{"op":"open","v":3,"html":"C:\\forms\\demo.html","size":{"rows":8,"cols":40}}"#
+            r#"{"v":3,"op":"open","html":"C:\\forms\\demo.html","size":{"rows":8,"cols":40}}"#
         );
         assert_eq!(
             serde_json::from_str::<PipeRequest>(&open_json).unwrap(),
