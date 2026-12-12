@@ -9,6 +9,8 @@ const SSH_PROBE: &str = "ssh_profile_probe_child";
 const SSH_PROBE_ENV: &str = "LAZTTY_TEST_SSH_PROFILE_PROBE";
 const PTY_PROBE: &str = "session_server::tests::pty_probe_child";
 const PTY_PROBE_ENV: &str = "LAZTTY_TEST_SESSION_PTY_PROBE";
+const WHEEL_PROBE: &str = "session_server::tests::wheel_rows_child";
+const WHEEL_PROBE_ENV: &str = "LAZTTY_TEST_SESSION_WHEEL_PROBE";
 
 #[test]
 fn output_wakes_coalesce_and_rearm_before_processing() {
@@ -403,18 +405,38 @@ fn pty_probe_child() {
 }
 
 #[test]
+fn wheel_rows_child() {
+    if std::env::var_os(WHEEL_PROBE_ENV).is_none() {
+        return;
+    }
+    // The prompt follows every log newline and emits no newline of its own.
+    let mut output = std::io::stdout().lock();
+    write!(output, "\r\n").unwrap();
+    for row in 0..40 {
+        write!(output, "row-{row:02}\r\n").unwrap();
+    }
+    write!(output, "WHEEL-READY>").unwrap();
+    output.flush().unwrap();
+    drop(output);
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+}
+
+#[test]
 fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
     let harness = Harness::new();
-    // The prompt follows every log newline and emits no newline of its own.
-    let script = concat!(
-        "0..39 | ForEach-Object { [Console]::WriteLine(('row-{0:00}' -f $_)) }; ",
-        "[Console]::Write('WHEEL-READY>'); [void][Console]::ReadLine()"
-    );
-    let launch = launch_fixture(
-        ["powershell.exe", "-NoProfile", "-Command", script]
-            .map(str::to_owned)
-            .to_vec(),
-    );
+    // The test binary prints the rows itself. PowerShell took longer than the
+    // 15 s wait to start on a busy CI runner.
+    let mut launch = launch_fixture(vec![
+        std::env::current_exe()
+            .unwrap()
+            .into_os_string()
+            .into_string()
+            .unwrap(),
+        "--exact".into(),
+        WHEEL_PROBE.into(),
+        "--nocapture".into(),
+    ]);
+    launch.env.push((WHEEL_PROBE_ENV.into(), "1".into()));
     let mut view = None;
     harness.ok(
         &mut view,
