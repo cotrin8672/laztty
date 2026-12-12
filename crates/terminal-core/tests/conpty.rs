@@ -31,6 +31,7 @@ fn wait(
 /// A saturated runner can slow the console host's output by two orders of
 /// magnitude, so a fixed deadline for the whole stream fails while the shell is
 /// still responsive. A stream that stops advancing for 12 s is a real stall.
+/// Even a stream that keeps advancing fails after 120 s, so the job cannot hang.
 fn wait_while_advancing(
     session: &TerminalSession,
     wake: &mpsc::Receiver<()>,
@@ -38,6 +39,7 @@ fn wait_while_advancing(
     predicate: impl Fn(&Frame) -> bool,
 ) -> Frame {
     let mut last = 0;
+    let limit = Instant::now() + Duration::from_secs(120);
     let mut deadline = Instant::now() + Duration::from_secs(12);
     loop {
         let frame = session.snapshot();
@@ -50,9 +52,9 @@ fn wait_while_advancing(
             last = reached;
             deadline = now + Duration::from_secs(12);
         }
-        if now >= deadline {
+        if now >= deadline || now >= limit {
             panic!(
-                "terminal output stopped advancing for 12 s (exited={}): {:?}",
+                "terminal output stopped advancing for 12 s or ran past 120 s (exited={}): {:?}",
                 session.exited(),
                 rows(&frame)
             );
