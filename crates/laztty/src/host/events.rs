@@ -1,5 +1,5 @@
-use super::{Host, Wake, dispatch::WindowEvent, dropped_files::DropHost, grid_for_client};
-use crate::gui::window_dpi;
+use super::{Host, Wake, dropped_files::DropHost, grid_for_client};
+use crate::gui::{WindowEvent, window_dpi};
 use anyhow::Result;
 use laztty_core::Modifiers;
 use laztty_session::SshHost;
@@ -293,11 +293,11 @@ impl Host {
             .map(|(index, tab)| crate::status_line::TabLabel {
                 index,
                 active: tab.active,
-                directory: tab.directory,
-                program: tab.program,
-                program_status: tab.program_status,
-                progress: tab.progress,
-                ssh_host: tab.ssh_host,
+                directory: tab.summary.directory,
+                program: tab.summary.program,
+                program_status: tab.summary.program_status,
+                progress: tab.summary.progress,
+                ssh_host: tab.summary.ssh_host,
             })
             .collect();
         if self.pointer.update_link_cursor(link_cursor) {

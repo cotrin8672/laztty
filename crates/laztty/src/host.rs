@@ -29,9 +29,9 @@ mod webview;
 mod wheel;
 mod win32;
 
-pub(crate) use config::scaled_font_size;
-pub(crate) use dispatch::{WindowDispatch, WindowEvent};
-pub(crate) use win32::set_acrylic;
+pub(crate) use crate::gui::{Wake, WindowEvent};
+pub(crate) use dispatch::WindowDispatch;
+pub use dispatch::run;
 pub use win32::show_error;
 
 #[cfg(test)]
@@ -57,7 +57,6 @@ use laztty_render::Renderer;
 use laztty_session::{EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PaneProgram};
 use laztty_surface::PANE_IPC_ENV;
 use shell_events::ShellNotifications;
-use socket_webview::SocketWebViews;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -68,25 +67,10 @@ use std::{
         mpsc::Receiver,
     },
 };
-use webview::{PaneWebView, WebViewTarget};
 #[cfg(test)]
 use win32::wide;
 use windows_sys::Win32::{Foundation::*, UI::Input::KeyboardAndMouse::*};
 use winit::{event_loop::EventLoopProxy, window::Window};
-
-#[derive(Clone, Copy)]
-pub(crate) enum Wake {
-    Output,
-    ConfigChanged,
-    WebAssetsChanged,
-    WebView,
-    FormRequest,
-    Exit,
-    PointerCancelled,
-    ClosePane,
-    CloseTab,
-    KittyDnd,
-}
 
 pub(super) struct TerminalNotifications {
     proxy: EventLoopProxy<Wake>,
@@ -158,17 +142,10 @@ pub(super) struct Host {
     hwnd: HWND,
     session: Multiplexer,
     session_end: Option<EndOutcome>,
-    // The controller must close before the renderer and its composition target.
-    webview: Option<PaneWebView>,
+    // Controllers inside `webviews` must close before the renderer and its composition target.
+    webviews: webview::WebViewState,
     cli_form: Option<CliForm>,
-    socket_webviews: SocketWebViews,
-    webview_order: Vec<WebViewTarget>,
-    presented_webviews: Vec<(WebViewTarget, crate::webview::Placement)>,
-    webview_focus: Option<WebViewTarget>,
-    webview_hover: Option<WebViewTarget>,
-    webview_capture: Option<WebViewTarget>,
     form_listeners: BTreeMap<PaneId, PaneForms>,
-    webview_error: Option<String>,
     renderer: Renderer,
     size: (u32, u32, u32),
     cells: (u16, u16),
@@ -186,10 +163,7 @@ pub(super) struct Host {
     pointer: pointer_capture::PointerCapture,
     modifiers: Modifiers,
     super_pressed: bool,
-    wheel_remainder: f64,
-    wheel_animation: Option<wheel::WheelAnimation>,
-    wheel_step: Option<std::sync::mpsc::Receiver<()>>,
-    scroll_pending: bool,
+    wheel: wheel::WheelState,
     options: Options,
     config_error: Option<String>,
     exit: bool,
@@ -278,16 +252,9 @@ impl Host {
             output_proxy: proxy.clone(),
             session,
             session_end: None,
-            webview: None,
+            webviews: webview::WebViewState::default(),
             cli_form: None,
-            socket_webviews: SocketWebViews::default(),
-            webview_order: Vec::new(),
-            presented_webviews: Vec::new(),
-            webview_focus: None,
-            webview_hover: None,
-            webview_capture: None,
             form_listeners,
-            webview_error: None,
             renderer,
             size: (w, h, dpi),
             cells: (cols, rows),
@@ -305,10 +272,7 @@ impl Host {
             pointer: pointer_capture::PointerCapture::default(),
             modifiers: Modifiers::default(),
             super_pressed: false,
-            wheel_remainder: 0.,
-            wheel_animation: None,
-            wheel_step: None,
-            scroll_pending: false,
+            wheel: wheel::WheelState::default(),
             options,
             config_error: None,
             exit: false,

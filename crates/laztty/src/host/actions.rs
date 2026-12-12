@@ -100,14 +100,14 @@ impl Host {
                 }
             }
             Action::ActivatePaneDirection(direction) => {
-                if let Some(id) = self.session.neighbor(direction.into()) {
+                if let Some(id) = self.session.neighbor(direction) {
                     self.activate_pane(id)?;
                 }
             }
             Action::AdjustPaneSize(direction, amount) => {
                 if self
                     .session
-                    .adjust_active_split(direction.into(), i32::from(amount))
+                    .adjust_active_split(direction, i32::from(amount))
                 {
                     self.relayout_sessions()?;
                     self.invalidate();
@@ -152,7 +152,7 @@ impl Host {
                     self.renderer.reset_cursor_animation();
                     let displaced = self.overlay.enter_copy_mode();
                     self.cleanup_displaced_modal(displaced);
-                    self.wheel_remainder = 0.;
+                    self.wheel.reset_remainder();
                     self.session.copy_command(laztty_core::CopyCommand::Start);
                 }
             }
@@ -169,7 +169,7 @@ impl Host {
                     self.cleanup_displaced_modal(displaced);
                     let displaced = self.overlay.open_search(self.session.begin_search());
                     self.cleanup_displaced_modal(displaced);
-                    self.wheel_remainder = 0.;
+                    self.wheel.reset_remainder();
                     self.invalidate();
                 }
             }
@@ -201,7 +201,7 @@ impl Host {
                                 CommandPalette::new(&self.options.keys)
                             });
                     self.cleanup_displaced_modal(displaced);
-                    self.wheel_remainder = 0.;
+                    self.wheel.reset_remainder();
                     self.invalidate();
                 }
             }

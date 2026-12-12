@@ -1,9 +1,9 @@
-use crate::{config::Direction, session_frame::WireFrame};
+use crate::session_frame::WireFrame;
 use laztty_core::{
-    ColorOutput, CursorShape, DndEvent, KittyGraphicsOptions, Rgb, ShellEvent, TerminalProgress,
-    TerminalSession,
+    ColorOutput, CursorShape, DndEvent, KittyGraphicsOptions, Rgb, ShellEvent, TerminalSession,
 };
-use laztty_session::SshHost;
+pub use laztty_session::TabSummary;
+use laztty_session::{Direction, SshHost};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
@@ -308,17 +308,6 @@ pub struct WheelScroll {
 pub struct ScrollAck {
     pub serial: u64,
     pub moved: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct TabSummary {
-    pub directory: String,
-    pub program: String,
-    pub program_status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub progress: Option<TerminalProgress>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ssh_host: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -5,12 +5,37 @@ mod terminal;
 mod tests;
 
 use crate::SshHost;
-pub use kukaku::{Direction, Rect as PaneRect};
+pub use kukaku::Rect as PaneRect;
 use kukaku::{LayoutNode, LeafRemoval, Rect};
 use layout::{divider_delta, placements};
 use laztty_core::TerminalSession;
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
-pub use terminal::TabInfo;
+pub use terminal::{TabInfo, TabSummary};
+
+/// Cardinal direction for splitting, focusing, and resizing panes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Direction {
+    #[serde(alias = "left")]
+    Left,
+    #[serde(alias = "right")]
+    Right,
+    #[serde(rename = "Up", alias = "up", alias = "Above", alias = "above")]
+    Above,
+    #[serde(rename = "Down", alias = "down", alias = "Below", alias = "below")]
+    Below,
+}
+
+impl From<Direction> for kukaku::Direction {
+    fn from(direction: Direction) -> Self {
+        match direction {
+            Direction::Left => Self::Left,
+            Direction::Right => Self::Right,
+            Direction::Above => Self::Above,
+            Direction::Below => Self::Below,
+        }
+    }
+}
 
 pub type PaneId = u64;
 pub const FIRST_PANE_ID: PaneId = 0;
@@ -187,7 +212,7 @@ impl<S> Multiplexer<S> {
         if let Some((tab_index, target, direction)) = target_tab {
             self.tabs[tab_index]
                 .layout
-                .split_leaf(target, id, direction, 0.5);
+                .split_leaf(target, id, direction.into(), 0.5);
         } else {
             let tab_id = TabId(self.next_tab_id);
             self.next_tab_id += 1;
@@ -377,7 +402,7 @@ impl<S> Multiplexer<S> {
         }
         let tab = self.tabs.iter().find(|tab| tab.layout.contains_pane(id))?;
         let mut layout = tab.layout.clone();
-        layout.split_leaf(id, self.next_pane_id, direction, 0.5);
+        layout.split_leaf(id, self.next_pane_id, direction.into(), 0.5);
         let rect = placements(&layout, self.size)
             .into_iter()
             .find(|pane| pane.id == self.next_pane_id)?
@@ -497,8 +522,14 @@ impl<S> Multiplexer<S> {
             .iter()
             .position(|tab| tab.layout.contains_pane(id))?;
         let tab = &mut self.tabs[tab_index];
-        let (direction, delta) =
-            divider_delta(&tab.layout, id, direction, self.size, cells, nearest_axis)?;
+        let (direction, delta) = divider_delta(
+            &tab.layout,
+            id,
+            direction.into(),
+            self.size,
+            cells,
+            nearest_axis,
+        )?;
         let before = tab.layout.clone();
         let changed = tab.layout.resize_leaf(id, direction, delta);
         let updated = placements(&tab.layout, self.size);

@@ -57,7 +57,7 @@ impl Host {
         self.clipboard_reads.cancel();
         self.keyboard.cancel_composition(self.hwnd);
         self.pointer.reset_for_pane_switch();
-        self.wheel_remainder = 0.;
+        self.wheel.reset_remainder();
         self.shortcuts.borrow_mut().leader_deadline = None;
         let rect = self.session.active_rect();
         self.cells = (rect.w.max(2), rect.h.max(1));
@@ -95,9 +95,8 @@ impl Host {
     pub(super) fn open_session(
         &mut self,
         entry: Option<LaunchTarget<'_>>,
-        direction: Option<crate::config::Direction>,
+        direction: Option<laztty_session::Direction>,
     ) -> Result<()> {
-        let direction = direction.map(laztty_session::Direction::from);
         let cells = if let Some(direction) = direction {
             let Some(size) = self.session.split_size(direction) else {
                 return Ok(());

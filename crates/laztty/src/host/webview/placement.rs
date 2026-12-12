@@ -78,7 +78,8 @@ impl Host {
     ) {
         for anchor in anchors {
             if let Some((id, web)) = self
-                .socket_webviews
+                .webviews
+                .socket
                 .instances
                 .get_key_value(anchor.id.as_str())
                 && web.pane.owner == pane
@@ -119,20 +120,22 @@ impl Host {
         split: Option<&SplitFrame>,
     ) {
         if self
-            .webview
+            .webviews
+            .configured
             .as_ref()
             .is_some_and(|web| self.session.session(web.owner).is_none())
         {
             self.forget_webview(&WebViewTarget::Configured);
-            self.webview = None;
-            self.webview_error = None;
+            self.webviews.clear_configured();
             self.timers.clear_web_assets();
         }
         if self.window.is_minimized() == Some(true) || self.overlay.is_active() {
             cells.clear();
-        } else if let (Some(web), Some(config), None) =
-            (&self.webview, &self.options.webview, &self.config_error)
-            && web.view.is_some()
+        } else if let (Some(web), Some(config), None) = (
+            &self.webviews.configured,
+            &self.options.webview,
+            &self.config_error,
+        ) && web.view.is_some()
         {
             cells.push(WebViewCells {
                 target: WebViewTarget::Configured,
@@ -169,7 +172,7 @@ impl Host {
             })
             .collect();
 
-        for target in self.webview_order.clone() {
+        for target in self.webviews.order().to_vec() {
             if !placements.iter().any(|(visible, _, _)| *visible == target) {
                 self.clear_webview_focus(&target);
                 self.clear_webview_pointer(&target);
@@ -190,7 +193,7 @@ impl Host {
                 let pane_moving = split
                     .or(self.presented_split.as_ref())
                     .is_some_and(|frame| frame.pane(owner).is_some());
-                if !(pane_moving && self.webview_capture.as_ref() == Some(&target))
+                if !(pane_moving && self.webviews.is_captured(&target))
                     && self.webview_for(&target).and_then(WebView::placement) != Some(rect)
                 {
                     self.clear_webview_pointer(&target);
@@ -227,7 +230,7 @@ impl Host {
     }
 
     fn set_webview_order(&mut self, order: Vec<WebViewTarget>) {
-        if self.webview_order == order {
+        if self.webviews.order() == order.as_slice() {
             return;
         }
         let mut ordered = Vec::with_capacity(order.len());
@@ -242,19 +245,14 @@ impl Host {
             }
             ordered.push(target);
         }
-        self.webview_order = ordered;
+        self.webviews.set_order(ordered);
     }
 
     pub(in crate::host) fn publish_webview_hits(&mut self) {
         // SetBounds/SetClip have already been staged. The order and bounds
         // become the hit-test scene only after the raster's successful commit.
-        let mut presented = std::mem::take(&mut self.presented_webviews);
-        presented.clear();
-        presented.extend(self.webview_order.iter().filter_map(|target| {
-            let rect = self.webview_for(target)?.placement()?;
-            Some((target.clone(), rect))
-        }));
-        self.presented_webviews = presented;
+        self.webviews
+            .publish_presented(self.cli_form.as_ref().map(|form| &form.pane));
     }
 }
 

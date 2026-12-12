@@ -1,5 +1,5 @@
 use super::*;
-use laztty_core::{DndInput, PhysicalKey};
+use laztty_core::{DndInput, PhysicalKey, TerminalProgress};
 use std::path::PathBuf;
 
 #[test]
@@ -293,4 +293,22 @@ fn binary_wire_roundtrip_avoids_base64_and_rejects_corrupt_cbor() {
     trailing.extend_from_slice(&bin_wire[4..]);
     trailing.push(0x00);
     assert!(read_with::<Request>(&mut trailing.as_slice(), WireCodec::Binary).is_err());
+}
+
+#[test]
+fn tab_summary_wire_json_omits_optional_progress_and_ssh_host() {
+    let minimal = TabSummary {
+        directory: "C:\\work".into(),
+        program: "nu".into(),
+        program_status: None,
+        progress: None,
+        ssh_host: None,
+    };
+    let json = serde_json::to_string(&minimal).unwrap();
+    assert_eq!(
+        json,
+        r#"{"directory":"C:\\work","program":"nu","program_status":null}"#
+    );
+    let decoded: TabSummary = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, minimal);
 }

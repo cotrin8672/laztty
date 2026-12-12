@@ -33,7 +33,8 @@ fn command_finished_callback_can_set_and_reset_the_cursor_color() {
 
 #[test]
 fn user_var_handlers_receive_each_event_and_reload_from_config() {
-    use crate::{config::Direction, options::Options};
+    use crate::options::Options;
+    use laztty_session::Direction;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("laztty.lua");
@@ -162,10 +163,11 @@ fn keymap_factories_match_both_spellings_and_decode_every_action() {
 #[test]
 fn lua_profile_applies_settings_and_legacy_bindings() {
     use crate::{
-        config::{Action, Direction},
+        config::Action,
         options::{Background, Options},
     };
     use laztty_core::{ColorOutput, KeyModifiers};
+    use laztty_session::Direction;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         VK_ESCAPE, VK_F9, VK_F12, VK_LEFT, VK_OEM_MINUS, VK_OEM_PLUS, VK_RIGHT,
     };
@@ -290,7 +292,7 @@ fn lua_profile_applies_settings_and_legacy_bindings() {
 
 #[test]
 fn key_functions_read_pane_user_vars_and_return_an_action_or_nil() {
-    use crate::config::Direction;
+    use laztty_session::Direction;
 
     let cfg = evaluate(
         Path::new("laztty.lua"),

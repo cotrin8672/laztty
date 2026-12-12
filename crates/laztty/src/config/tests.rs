@@ -262,3 +262,36 @@ fn rejects_malformed_settings_and_unsupported_actions() {
         assert!(evaluate(Path::new("test.lua"), source).is_err(), "{source}");
     }
 }
+
+#[test]
+fn direction_serde_preserves_wire_and_config_compatibility() {
+    for (raw, expected) in [
+        ("left", Direction::Left),
+        ("Left", Direction::Left),
+        ("right", Direction::Right),
+        ("Right", Direction::Right),
+        ("up", Direction::Above),
+        ("Up", Direction::Above),
+        ("above", Direction::Above),
+        ("Above", Direction::Above),
+        ("down", Direction::Below),
+        ("Down", Direction::Below),
+        ("below", Direction::Below),
+        ("Below", Direction::Below),
+    ] {
+        let parsed: Direction = serde_json::from_str(&format!("\"{raw}\"")).unwrap();
+        assert_eq!(parsed, expected, "{raw}");
+    }
+    assert!(serde_json::from_str::<Direction>("\"Sideways\"").is_err());
+
+    assert_eq!(serde_json::to_string(&Direction::Left).unwrap(), "\"Left\"");
+    assert_eq!(
+        serde_json::to_string(&Direction::Right).unwrap(),
+        "\"Right\""
+    );
+    assert_eq!(serde_json::to_string(&Direction::Above).unwrap(), "\"Up\"");
+    assert_eq!(
+        serde_json::to_string(&Direction::Below).unwrap(),
+        "\"Down\""
+    );
+}

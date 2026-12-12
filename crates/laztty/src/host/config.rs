@@ -1,5 +1,9 @@
-use super::{Host, win32::set_acrylic};
-use crate::{gui::window_dpi, keyboard::ShortcutState, options::Background};
+use super::Host;
+use crate::{
+    gui::{scaled_font_size, set_acrylic, window_dpi},
+    keyboard::ShortcutState,
+    options::Background,
+};
 use anyhow::Result;
 use std::time::Instant;
 
@@ -145,25 +149,4 @@ impl Host {
         self.invalidate();
         Ok(())
     }
-}
-
-pub(crate) fn scaled_font_size(base: f32, step: i32, factor: f64) -> (i32, f32) {
-    let base = f64::from(base);
-    let min = base.min(1.);
-    let max = 256.;
-    let step = step.clamp(
-        (min / base).log(factor).floor() as i32,
-        (max / base).log(factor).ceil() as i32,
-    );
-    (step, (base * factor.powi(step)).clamp(min, max) as f32)
-}
-
-#[cfg(test)]
-#[test]
-fn configured_font_zoom_keeps_the_base_size_and_limits() {
-    assert_eq!(scaled_font_size(10., 0, 1.25), (0, 10.));
-    assert_eq!(scaled_font_size(10., 1, 1.25), (1, 12.5));
-    assert_eq!(scaled_font_size(10., -1, 1.25), (-1, 8.));
-    assert_eq!(scaled_font_size(10., i32::MAX, 1.01).1, 256.);
-    assert_eq!(scaled_font_size(10., i32::MIN, 1.01).1, 1.);
 }

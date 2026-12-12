@@ -121,7 +121,7 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(windows)]
 fn run_window(options: options::Options) -> std::process::ExitCode {
-    match gui::run(options, None) {
+    match host::run(options, None) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             host::show_error(&format!("{error:#}"));
