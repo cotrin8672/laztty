@@ -29,7 +29,7 @@ impl TerminalSession {
     }
 
     pub(crate) fn latest_display(&self) -> Arc<crate::worker::Display> {
-        self.shared.display.lock().unwrap().clone()
+        crate::worker::lock_or_recover(&self.shared.display).clone()
     }
 }
 

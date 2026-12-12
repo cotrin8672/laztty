@@ -200,7 +200,7 @@ impl TerminalSession {
             let known = search.revision;
             let cached = search.history.clone();
             let capture = search.pattern.is_some();
-            let (revision, history) = self.worker.query(move |screen| {
+            let Ok((revision, history)) = self.worker.try_query(move |screen| {
                 let revision = screen.revision;
                 let history = if !capture || known == Some(revision) {
                     None
@@ -211,7 +211,11 @@ impl TerminalSession {
                     }
                 };
                 (revision, history)
-            });
+            }) else {
+                search.matches.clear();
+                search.revision = None;
+                return;
+            };
             if known == Some(revision) {
                 return;
             }
@@ -220,7 +224,7 @@ impl TerminalSession {
                 // Regex matching stays off the terminal thread.
                 find_matches(history, pattern, &mut matches);
             }
-            if self.worker.query(|screen| screen.revision) == revision {
+            if self.worker.try_query(|screen| screen.revision).ok() == Some(revision) {
                 search.history = history.map(|history| (revision, history));
                 let was_empty = search.matches.is_empty();
                 search.matches = matches;
