@@ -7,6 +7,7 @@ use crate::{
     },
 };
 use laztty_core::KeyModifiers;
+use std::time::Instant;
 use winit::event::{Ime, KeyEvent};
 
 mod kitty;
@@ -137,14 +138,8 @@ impl Host {
             for c in text.chars() {
                 self.copy_character(c, repeats);
             }
-        } else if let Some(search) = self.overlay.search_mut() {
-            let text: String = text
-                .chars()
-                .filter(|c| !c.is_control())
-                .flat_map(|c| std::iter::repeat_n(c, repeats))
-                .collect();
-            crate::search::append(search, &text);
-            self.invalidate();
+        } else if self.search_text(text, repeats) {
+            return Ok(());
         } else if let Some(palette) = self.overlay.palette_mut() {
             let mut action = None;
             'characters: for c in text.chars().filter(|c| !c.is_control()) {
@@ -207,51 +202,7 @@ impl Host {
             });
         }
         if self.overlay.search().is_some() {
-            if self.keyboard.composing {
-                return Ok(KeyRoute::Forward);
-            }
-            let ctrl = mods.ctrl && !mods.alt && !mods.super_key;
-            if vk == VK_ESCAPE {
-                if let Some(search) = self.overlay.take_search() {
-                    self.session.end_search(search);
-                }
-                self.invalidate();
-                return Ok(KeyRoute::Consumed);
-            }
-            if let Some(search) = self.overlay.search_mut() {
-                match vk {
-                    VK_BACK => crate::search::backspace(search, repeats),
-                    VK_UP | VK_RETURN => self.session.search_step(search, false, false),
-                    VK_DOWN => self.session.search_step(search, true, false),
-                    VK_PRIOR | VK_NEXT => self.session.search_step(search, vk == VK_NEXT, true),
-                    k if ctrl && (k == u16::from(b'N') || k == u16::from(b'P')) => self
-                        .session
-                        .search_step(search, k == u16::from(b'N'), false),
-                    k if ctrl && k == u16::from(b'R') => {
-                        search.set_query(search.query().to_owned(), search.kind().next())
-                    }
-                    k if ctrl && k == u16::from(b'U') => {
-                        search.set_query(String::new(), search.kind())
-                    }
-                    _ if matches!(
-                        self.options.keys.lookup(vk, mods),
-                        Some(Action::CopyTo | Action::CopyOrInterrupt)
-                    ) =>
-                    {
-                        if let Some(text) = self.session.search_match_text(search) {
-                            set_clipboard(self.notifications.clipboard_hwnd(self.hwnd), &text);
-                        }
-                    }
-                    _ if matches!(self.options.keys.lookup(vk, mods), Some(Action::PasteFrom)) => {
-                        if let Some(text) = get_clipboard(self.hwnd) {
-                            crate::search::append(search, &text);
-                        }
-                    }
-                    _ => return Ok(KeyRoute::Forward),
-                }
-            }
-            self.invalidate();
-            return Ok(KeyRoute::Consumed);
+            return Ok(self.search_key(vk, mods, repeats));
         }
         if let Some(palette) = self.overlay.palette_mut() {
             if self.keyboard.composing {

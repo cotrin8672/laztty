@@ -1,40 +1,53 @@
 use crate::palette::CommandPalette;
 
+/// Mutually exclusive active local modal UI mode.
+#[derive(Default)]
+enum ActiveModal {
+    #[default]
+    None,
+    CommandPalette(CommandPalette),
+    Search(laztty_core::HistorySearch),
+    CopyMode,
+}
+
 /// Local modal UI state (`CommandPalette`, scrollback `HistorySearch`, and Vim-style copy mode).
 #[derive(Default)]
 pub(super) struct ModalOverlay {
-    command_palette: Option<CommandPalette>,
-    search: Option<laztty_core::HistorySearch>,
-    copy_mode: bool,
+    active: ActiveModal,
     copy_exit_key: Option<u16>,
 }
 
 impl ModalOverlay {
     /// True when any local modal UI intercepts terminal keyboard/file-drop/WebView input.
     pub(super) fn is_active(&self) -> bool {
-        self.copy_mode || self.search.is_some() || self.command_palette.is_some()
+        !matches!(self.active, ActiveModal::None)
     }
 
     /// True when an overlay disables smooth scroll-phase overscan and link hover on the active pane.
     pub(super) fn blocks_scroll_phase(&self) -> bool {
-        self.search.is_some() || self.command_palette.is_some()
+        matches!(
+            self.active,
+            ActiveModal::Search(_) | ActiveModal::CommandPalette(_)
+        )
     }
 
     /// True when mouse wheel ticks scroll the active pane directly instead of passing through.
     pub(super) fn scrolls_on_wheel(&self) -> bool {
-        self.search.is_some() || self.copy_mode
+        matches!(self.active, ActiveModal::Search(_) | ActiveModal::CopyMode)
     }
 
     pub(super) fn is_copy_mode(&self) -> bool {
-        self.copy_mode
+        matches!(self.active, ActiveModal::CopyMode)
     }
 
     pub(super) fn enter_copy_mode(&mut self) {
-        self.copy_mode = true;
+        self.active = ActiveModal::CopyMode;
     }
 
     pub(super) fn exit_copy_mode(&mut self, exit_vk: u16) {
-        self.copy_mode = false;
+        if matches!(self.active, ActiveModal::CopyMode) {
+            self.active = ActiveModal::None;
+        }
         self.copy_exit_key = Some(exit_vk);
     }
 
@@ -49,52 +62,74 @@ impl ModalOverlay {
     }
 
     pub(super) fn open_search(&mut self, search: laztty_core::HistorySearch) {
-        self.search = Some(search);
+        self.active = ActiveModal::Search(search);
     }
 
     pub(super) fn search(&self) -> Option<&laztty_core::HistorySearch> {
-        self.search.as_ref()
+        match &self.active {
+            ActiveModal::Search(search) => Some(search),
+            _ => None,
+        }
     }
 
     pub(super) fn search_mut(&mut self) -> Option<&mut laztty_core::HistorySearch> {
-        self.search.as_mut()
+        match &mut self.active {
+            ActiveModal::Search(search) => Some(search),
+            _ => None,
+        }
     }
 
     pub(super) fn take_search(&mut self) -> Option<laztty_core::HistorySearch> {
-        self.search.take()
+        if !matches!(self.active, ActiveModal::Search(_)) {
+            return None;
+        }
+        match std::mem::take(&mut self.active) {
+            ActiveModal::Search(search) => Some(search),
+            _ => None,
+        }
     }
 
     pub(super) fn has_active_search_query(&self) -> bool {
-        self.search
-            .as_ref()
+        self.search()
             .is_some_and(|search| !search.query().is_empty())
     }
 
     pub(super) fn open_palette(&mut self, palette: CommandPalette) {
-        self.command_palette = Some(palette);
+        self.active = ActiveModal::CommandPalette(palette);
     }
 
     pub(super) fn palette(&self) -> Option<&CommandPalette> {
-        self.command_palette.as_ref()
+        match &self.active {
+            ActiveModal::CommandPalette(palette) => Some(palette),
+            _ => None,
+        }
     }
 
     pub(super) fn palette_mut(&mut self) -> Option<&mut CommandPalette> {
-        self.command_palette.as_mut()
+        match &mut self.active {
+            ActiveModal::CommandPalette(palette) => Some(palette),
+            _ => None,
+        }
     }
 
     pub(super) fn close_palette(&mut self) {
-        self.command_palette = None;
+        if matches!(self.active, ActiveModal::CommandPalette(_)) {
+            self.active = ActiveModal::None;
+        }
     }
 
     /// Extracts pane-scoped modal state before switching the active pane.
     pub(super) fn prepare_pane_switch(&mut self) -> (Option<laztty_core::HistorySearch>, bool) {
-        (self.search.take(), self.copy_mode)
+        let copy_mode = self.is_copy_mode();
+        let search = self.take_search();
+        (search, copy_mode)
     }
 
-    /// Resets pane-scoped modal state after switching the active pane.
+    /// Resets pane-scoped modal state after switching the active pane, keeping window-scoped palette open.
     pub(super) fn finish_pane_switch(&mut self) {
-        self.search = None;
-        self.copy_mode = false;
+        if matches!(self.active, ActiveModal::Search(_) | ActiveModal::CopyMode) {
+            self.active = ActiveModal::None;
+        }
         self.copy_exit_key = None;
     }
 }
@@ -127,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn command_palette_lifecycle_and_pane_switch_isolation() {
+    fn modes_are_mutually_exclusive_and_pane_switch_preserves_palette() {
         let mut overlay = ModalOverlay::default();
         overlay.open_palette(CommandPalette::new(&KeyMap::default()));
         assert!(overlay.is_active());
@@ -135,15 +170,28 @@ mod tests {
         assert!(!overlay.scrolls_on_wheel());
         assert!(overlay.palette().is_some());
 
-        // Switching panes clears pane-scoped modes without dismissing the command palette.
+        // Switching panes while the palette is open keeps the palette intact.
+        let (search, was_copy_mode) = overlay.prepare_pane_switch();
+        assert!(search.is_none());
+        assert!(!was_copy_mode);
+        overlay.finish_pane_switch();
+        assert!(overlay.palette().is_some());
+
+        // Entering copy mode replaces the palette exclusively.
         overlay.enter_copy_mode();
+        assert!(overlay.is_copy_mode());
+        assert!(overlay.palette().is_none());
+
+        // Switching panes clears pane-scoped copy mode.
         let (search, was_copy_mode) = overlay.prepare_pane_switch();
         assert!(search.is_none());
         assert!(was_copy_mode);
         overlay.finish_pane_switch();
+        assert!(!overlay.is_active());
         assert!(!overlay.is_copy_mode());
-        assert!(overlay.palette().is_some());
 
+        // Opening and closing palette returns to inactive.
+        overlay.open_palette(CommandPalette::new(&KeyMap::default()));
         overlay.close_palette();
         assert!(!overlay.is_active());
         assert!(!overlay.blocks_scroll_phase());

@@ -25,56 +25,52 @@ pub(super) enum DragScrollTransition {
     Updated,
 }
 
+/// Mutually exclusive active pointer capture mode.
+#[derive(Default)]
+enum ActiveCapture {
+    #[default]
+    None,
+    Selection {
+        drag_point: POINT,
+        drag_scroll: i32,
+        pressed_link: Option<String>,
+    },
+    Split(SplitDrag),
+    Sidebar(i64),
+    App(AppButton),
+}
+
 /// Pointer hover, link tracking, multi-click, and active drag/capture state for `Host`.
+#[derive(Default)]
 pub(super) struct PointerCapture {
     clicks: Clicks,
-    drag_point: POINT,
-    drag_scroll: i32,
-    dragging: bool,
-    split_drag: Option<SplitDrag>,
-    sidebar_drag: Option<i64>,
+    active: ActiveCapture,
     hover_pane: Option<PaneId>,
     hover_cell: Option<(u16, i32)>,
     link_cursor: bool,
-    pressed_link: Option<String>,
     pointer_position: Option<POINT>,
     pointer_inside: bool,
-    app_button: Option<AppButton>,
-}
-
-impl Default for PointerCapture {
-    fn default() -> Self {
-        Self {
-            clicks: Clicks::default(),
-            drag_point: POINT { x: 0, y: 0 },
-            drag_scroll: 0,
-            dragging: false,
-            split_drag: None,
-            sidebar_drag: None,
-            hover_pane: None,
-            hover_cell: None,
-            link_cursor: false,
-            pressed_link: None,
-            pointer_position: None,
-            pointer_inside: false,
-            app_button: None,
-        }
-    }
 }
 
 impl PointerCapture {
     pub(super) fn is_dragging(&self) -> bool {
-        self.dragging
+        matches!(self.active, ActiveCapture::Selection { .. })
     }
 
     /// True while a terminal selection drag or application mouse button capture owns the pointer.
     pub(super) fn has_terminal_gesture(&self) -> bool {
-        self.dragging || self.app_button.is_some()
+        matches!(
+            self.active,
+            ActiveCapture::Selection { .. } | ActiveCapture::App(_)
+        )
     }
 
     /// True while a terminal gesture or split divider drag blocks title bar / wheel chrome handling.
     pub(super) fn blocks_chrome(&self) -> bool {
-        self.dragging || self.app_button.is_some() || self.split_drag.is_some()
+        matches!(
+            self.active,
+            ActiveCapture::Selection { .. } | ActiveCapture::App(_) | ActiveCapture::Split(_)
+        )
     }
 
     pub(super) fn position(&self) -> Option<POINT> {
@@ -149,7 +145,7 @@ impl PointerCapture {
     pub(super) fn reset_for_pane_switch(&mut self) {
         self.hover_cell = None;
         self.hover_pane = None;
-        self.pressed_link = None;
+        self.clear_pressed_link();
         self.link_cursor = false;
     }
 
@@ -166,15 +162,22 @@ impl PointerCapture {
     }
 
     pub(super) fn set_pressed_link(&mut self, target: Option<String>) {
-        self.pressed_link = target;
+        if let ActiveCapture::Selection { pressed_link, .. } = &mut self.active {
+            *pressed_link = target;
+        }
     }
 
     pub(super) fn clear_pressed_link(&mut self) {
-        self.pressed_link = None;
+        if let ActiveCapture::Selection { pressed_link, .. } = &mut self.active {
+            *pressed_link = None;
+        }
     }
 
     pub(super) fn take_pressed_link(&mut self) -> Option<String> {
-        self.pressed_link.take()
+        match &mut self.active {
+            ActiveCapture::Selection { pressed_link, .. } => pressed_link.take(),
+            _ => None,
+        }
     }
 
     pub(super) fn click_selection_kind(&mut self, x: i32, y: i32) -> SelectionKind {
@@ -182,96 +185,136 @@ impl PointerCapture {
     }
 
     pub(super) fn drag_point(&self) -> POINT {
-        self.drag_point
+        match self.active {
+            ActiveCapture::Selection { drag_point, .. } => drag_point,
+            _ => POINT { x: 0, y: 0 },
+        }
     }
 
     pub(super) fn set_drag_point(&mut self, point: POINT) {
-        self.drag_point = point;
+        if let ActiveCapture::Selection { drag_point, .. } = &mut self.active {
+            *drag_point = point;
+        }
     }
 
     pub(super) fn drag_scroll(&self) -> i32 {
-        self.drag_scroll
+        match self.active {
+            ActiveCapture::Selection { drag_scroll, .. } => drag_scroll,
+            _ => 0,
+        }
     }
 
     pub(super) fn start_selection_drag(&mut self, point: POINT) {
-        self.dragging = true;
-        self.drag_point = point;
+        self.active = ActiveCapture::Selection {
+            drag_point: point,
+            drag_scroll: 0,
+            pressed_link: None,
+        };
     }
 
     pub(super) fn finish_selection_drag(&mut self) -> DragScrollTransition {
-        self.dragging = false;
-        self.set_drag_scroll(0)
+        if !matches!(self.active, ActiveCapture::Selection { .. }) {
+            return DragScrollTransition::Unchanged;
+        }
+        match std::mem::take(&mut self.active) {
+            ActiveCapture::Selection { drag_scroll, .. } if drag_scroll != 0 => {
+                DragScrollTransition::Stopped
+            }
+            _ => DragScrollTransition::Unchanged,
+        }
     }
 
     pub(super) fn set_drag_scroll(&mut self, amount: i32) -> DragScrollTransition {
-        if self.drag_scroll == amount {
+        let ActiveCapture::Selection { drag_scroll, .. } = &mut self.active else {
+            return DragScrollTransition::Unchanged;
+        };
+        if *drag_scroll == amount {
             return DragScrollTransition::Unchanged;
         }
         let transition = if amount == 0 {
             DragScrollTransition::Stopped
-        } else if self.drag_scroll == 0 {
+        } else if *drag_scroll == 0 {
             DragScrollTransition::Started
         } else {
             DragScrollTransition::Updated
         };
-        self.drag_scroll = amount;
+        *drag_scroll = amount;
         transition
     }
 
     pub(super) fn split_drag(&self) -> Option<SplitDrag> {
-        self.split_drag
+        match self.active {
+            ActiveCapture::Split(split) => Some(split),
+            _ => None,
+        }
     }
 
     pub(super) fn start_split_drag(&mut self, split: SplitDrag) {
-        self.split_drag = Some(split);
+        self.active = ActiveCapture::Split(split);
     }
 
     pub(super) fn finish_split_drag(&mut self) {
-        self.split_drag = None;
+        if matches!(self.active, ActiveCapture::Split(_)) {
+            self.active = ActiveCapture::None;
+        }
     }
 
     pub(super) fn sidebar_drag(&self) -> Option<i64> {
-        self.sidebar_drag
+        match self.active {
+            ActiveCapture::Sidebar(grab) => Some(grab),
+            _ => None,
+        }
     }
 
     pub(super) fn start_sidebar_drag(&mut self, grab: i64) {
-        self.sidebar_drag = Some(grab);
+        self.active = ActiveCapture::Sidebar(grab);
     }
 
     pub(super) fn finish_sidebar_drag(&mut self) {
-        self.sidebar_drag = None;
+        if matches!(self.active, ActiveCapture::Sidebar(_)) {
+            self.active = ActiveCapture::None;
+        }
     }
 
     pub(super) fn press_app_button(&mut self, held: AppButton) {
-        self.app_button = Some(held);
+        self.active = ActiveCapture::App(held);
     }
 
     pub(super) fn matches_app_button(&self, button: MouseButton) -> bool {
-        self.app_button.is_some_and(|held| held.button == button)
+        matches!(self.active, ActiveCapture::App(held) if held.button == button)
     }
 
     pub(super) fn held_app_button(&self) -> Option<MouseButton> {
-        self.app_button.map(|held| held.button)
+        match self.active {
+            ActiveCapture::App(held) => Some(held.button),
+            _ => None,
+        }
     }
 
     pub(super) fn update_app_button_position(&mut self, col: u16, row: u16, pixels: MousePixels) {
-        if let Some(held) = &mut self.app_button {
+        if let ActiveCapture::App(held) = &mut self.active {
             (held.col, held.row, held.pixels) = (col, row, pixels);
         }
     }
 
     pub(super) fn take_app_button(&mut self) -> Option<AppButton> {
-        self.app_button.take()
+        if !matches!(self.active, ActiveCapture::App(_)) {
+            return None;
+        }
+        match std::mem::take(&mut self.active) {
+            ActiveCapture::App(held) => Some(held),
+            _ => None,
+        }
     }
 
-    /// Cancels all active pointer/drag captures and returns the resulting drag-scroll transition.
+    /// Cancels any active pointer/drag capture and returns the resulting drag-scroll transition.
     pub(super) fn cancel_active_capture(&mut self) -> DragScrollTransition {
-        self.split_drag = None;
-        self.sidebar_drag = None;
-        self.pressed_link = None;
-        self.dragging = false;
-        self.app_button = None;
-        self.set_drag_scroll(0)
+        match std::mem::take(&mut self.active) {
+            ActiveCapture::Selection { drag_scroll, .. } if drag_scroll != 0 => {
+                DragScrollTransition::Stopped
+            }
+            _ => DragScrollTransition::Unchanged,
+        }
     }
 }
 
@@ -297,8 +340,13 @@ mod tests {
     }
 
     #[test]
-    fn drag_scroll_transitions_cover_start_update_stop() {
+    fn drag_scroll_transitions_cover_start_update_stop_only_during_selection() {
         let mut capture = PointerCapture::default();
+        // Outside a selection drag, drag-scroll updates are ignored.
+        assert_eq!(capture.set_drag_scroll(3), DragScrollTransition::Unchanged);
+        assert_eq!(capture.drag_scroll(), 0);
+
+        capture.start_selection_drag(POINT { x: 1, y: 2 });
         assert_eq!(capture.set_drag_scroll(0), DragScrollTransition::Unchanged);
         assert_eq!(capture.set_drag_scroll(3), DragScrollTransition::Started);
         assert_eq!(capture.drag_scroll(), 3);
@@ -307,10 +355,18 @@ mod tests {
         assert_eq!(capture.drag_scroll(), -5);
         assert_eq!(capture.set_drag_scroll(0), DragScrollTransition::Stopped);
         assert_eq!(capture.drag_scroll(), 0);
+
+        assert_eq!(capture.set_drag_scroll(2), DragScrollTransition::Started);
+        assert_eq!(
+            capture.finish_selection_drag(),
+            DragScrollTransition::Stopped
+        );
+        assert!(!capture.is_dragging());
+        assert_eq!(capture.drag_scroll(), 0);
     }
 
     #[test]
-    fn capture_guards_and_cancel_clear_all_active_gestures() {
+    fn capture_modes_are_mutually_exclusive_and_cancel_clears_active_mode() {
         let mut capture = PointerCapture::default();
         assert!(!capture.has_terminal_gesture());
         assert!(!capture.blocks_chrome());
@@ -321,12 +377,33 @@ mod tests {
         });
         assert!(!capture.has_terminal_gesture());
         assert!(capture.blocks_chrome());
+        assert!(capture.split_drag().is_some());
 
+        // Starting a selection drag replaces the split drag exclusively.
         capture.start_selection_drag(POINT { x: 12, y: 34 });
+        assert!(capture.split_drag().is_none());
+        assert!(capture.is_dragging());
+        assert!(capture.has_terminal_gesture());
+        assert!(capture.blocks_chrome());
         assert_eq!(capture.set_drag_scroll(2), DragScrollTransition::Started);
-        capture.start_sidebar_drag(8);
         capture.set_pressed_link(Some("https://example.com".to_owned()));
+        assert_eq!(
+            capture.cancel_active_capture(),
+            DragScrollTransition::Stopped
+        );
+        assert!(!capture.is_dragging());
+        assert!(capture.take_pressed_link().is_none());
+        assert_eq!(capture.drag_scroll(), 0);
+
+        // Sidebar drag does not block chrome or count as a terminal gesture.
+        capture.start_sidebar_drag(8);
+        assert_eq!(capture.sidebar_drag(), Some(8));
+        assert!(!capture.has_terminal_gesture());
+        assert!(!capture.blocks_chrome());
+
+        // App button capture replaces sidebar drag exclusively.
         capture.press_app_button(sample_app_button());
+        assert!(capture.sidebar_drag().is_none());
         assert!(capture.has_terminal_gesture());
         assert!(capture.blocks_chrome());
         assert!(capture.matches_app_button(MouseButton::Left));
@@ -334,16 +411,11 @@ mod tests {
 
         assert_eq!(
             capture.cancel_active_capture(),
-            DragScrollTransition::Stopped
+            DragScrollTransition::Unchanged
         );
-        assert!(!capture.is_dragging());
         assert!(!capture.has_terminal_gesture());
         assert!(!capture.blocks_chrome());
-        assert!(capture.split_drag().is_none());
-        assert!(capture.sidebar_drag().is_none());
-        assert!(capture.take_pressed_link().is_none());
         assert!(capture.take_app_button().is_none());
-        assert_eq!(capture.drag_scroll(), 0);
     }
 
     #[test]
