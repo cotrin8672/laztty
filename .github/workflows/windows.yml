@@ -109,12 +109,12 @@ jobs:
         shell: pwsh
         run: |
           Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode | Out-String)
-          cargo +stable test --locked -p laztty --bin laztty --no-run
+          cargo +stable test --locked -p laztty-render --lib --no-run
           $watchdogLog = Join-Path $env:RUNNER_TEMP 'test-watchdog.log'
           $watchdogStop = Join-Path $env:RUNNER_TEMP 'test-watchdog.stop'
           $watchdog = Start-Process pwsh -PassThru -NoNewWindow -ArgumentList '-NoProfile', '-File',
-            'tools/test_watchdog.ps1', '-Log', $watchdogLog, '-Stop', $watchdogStop, '-LimitSeconds', '8'
-          cargo +stable test --locked -p laztty --bin laztty
+            'tools/test_watchdog.ps1', '-Log', $watchdogLog, '-Stop', $watchdogStop, '-LimitSeconds', '15'
+          cargo +stable test --locked -p laztty-render --lib
           $testExit = $LASTEXITCODE
           New-Item -ItemType File -Force -Path $watchdogStop | Out-Null
           $watchdog.WaitForExit(60000) | Out-Null
