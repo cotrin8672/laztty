@@ -1,4 +1,5 @@
 use super::dividers::{self, SplitDrag};
+use super::pointer_capture::{AppButton, DragScrollTransition};
 use super::split_motion::PanePixels;
 use super::{Host, is_window_drag_chord, open_web_link};
 use crate::{
@@ -24,18 +25,6 @@ pub(super) enum PointerInput {
     Move,
     Button(ElementState, MouseButton),
     Wheel(i32),
-}
-
-/// A button reported to the application, with the pane that received the
-/// press and the last position reported to it.
-#[derive(Clone, Copy)]
-pub(super) struct AppButton {
-    pane: PaneId,
-    button: MouseButton,
-    col: u16,
-    row: u16,
-    mods: Modifiers,
-    pixels: MousePixels,
 }
 
 pub(crate) fn client_point(position: PhysicalPosition<f64>) -> POINT {
@@ -81,22 +70,19 @@ impl Host {
             }
             WindowEvent::CursorLeft { .. } => {
                 self.webview_pointer_left();
-                self.pointer_inside = false;
+                let (prev_pane, had_link) = self.pointer.on_cursor_left();
                 self.chrome_pointer(None);
-                if let Some(session) = self.hover_pane.and_then(|pane| self.session.session(pane)) {
+                if let Some(session) = prev_pane.and_then(|pane| self.session.session(pane)) {
                     session.clear_displayed_pointer();
                 }
-                self.hover_pane = None;
-                self.hover_cell = None;
-                if self.link_cursor {
+                if had_link {
                     self.invalidate();
                 }
                 return Ok(());
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let point = client_point(position);
-                self.pointer_position = Some(point);
-                self.pointer_inside = true;
+                self.pointer.on_cursor_moved(point);
                 self.chrome_pointer(Some(point));
                 PointerInput::Move
             }
@@ -121,7 +107,7 @@ impl Host {
                 PointerInput::Button(state, button)
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let Some(point) = self.pointer_position else {
+                let Some(point) = self.pointer.position() else {
                     return Ok(());
                 };
                 let notched = is_notched(delta);
@@ -129,9 +115,7 @@ impl Host {
                     // WebView hit testing may flush a pending paint first.
                     self.wheel_animation = None;
                 }
-                if !self.dragging
-                    && self.app_button.is_none()
-                    && self.split_drag.is_none()
+                if !self.pointer.blocks_chrome()
                     && !self.chrome.covers(point)
                     && self.webview_wheel(delta, point)?
                 {
@@ -139,8 +123,7 @@ impl Host {
                     return Ok(());
                 }
                 let hovered = self.pane_at_pixel(point).map(|(pane, _, _)| pane.id);
-                if !self.dragging
-                    && self.app_button.is_none()
+                if !self.pointer.has_terminal_gesture()
                     && hovered.is_none()
                     && self.chrome.tab_at(point).is_none()
                 {
@@ -167,19 +150,16 @@ impl Host {
             self.invalidate();
         }
         self.cancel_wheel_animation();
-        self.split_drag = None;
-        self.sidebar_drag = None;
-        self.pressed_link = None;
-        self.dragging = false;
-        self.set_drag_scroll(0);
-        self.app_button = None;
+        if self.pointer.cancel_active_capture() == DragScrollTransition::Stopped {
+            self.timers.clear_drag();
+        }
         self.cancel_dnd_gesture();
     }
 
     /// Before another pane becomes active, end an application drag in the
     /// pane that received its press. The next active pane receives no release.
     pub(super) fn release_app_button(&mut self) {
-        if let Some(held) = self.app_button.take()
+        if let Some(held) = self.pointer.take_app_button()
             && let Some(session) = self.session.session(held.pane)
         {
             let _ = session.mouse_at(
@@ -283,9 +263,7 @@ impl Host {
         self.config_error.is_none()
             && self.webview_error.is_none()
             && (pane != self.session.active_id()
-                || (self.search.is_none()
-                    && self.command_palette.is_none()
-                    && !self.keyboard.composing))
+                || (!self.overlay.blocks_scroll_phase() && !self.keyboard.composing))
     }
 
     fn mouse_position(&self, point: POINT, id: PaneId, pane: PaneRect) -> (u16, MousePixels) {
@@ -302,11 +280,11 @@ impl Host {
         hovered: Option<PaneId>,
         notched: bool,
     ) -> bool {
-        if self.split_drag.is_some() {
+        if self.pointer.split_drag().is_some() {
             return false;
         }
         let active = self.session.active_id();
-        let target = if self.dragging || self.app_button.is_some() {
+        let target = if self.pointer.has_terminal_gesture() {
             Some(active)
         } else if self.chrome.tab_at(point).is_some() {
             None
@@ -329,18 +307,18 @@ impl Host {
         if rows == 0. {
             return true;
         }
-        if notched && self.animations_enabled && !self.dragging && self.app_button.is_none() {
-            self.pressed_link = None;
+        if notched && self.animations_enabled && !self.pointer.has_terminal_gesture() {
+            self.pointer.clear_pressed_link();
             self.schedule_wheel(pane, rows);
             return true;
         }
         self.wheel_animation = None;
         if session.scroll_precise(rows) {
             self.scroll_pending = true;
-            self.pressed_link = None;
+            self.pointer.clear_pressed_link();
             self.refresh_hover_position();
-            if self.dragging {
-                self.drag_point = point;
+            if self.pointer.is_dragging() {
+                self.pointer.set_drag_point(point);
                 self.extend_drag();
             }
             self.invalidate();
@@ -368,7 +346,7 @@ impl Host {
             .into_iter()
             .find(|pane| pane.id == split.pane)
         else {
-            self.split_drag = None;
+            self.pointer.finish_split_drag();
             return Ok(());
         };
         let delta = dividers::split_delta(split, pane.rect, self.body_cell(point));
@@ -405,7 +383,7 @@ impl Host {
             return Ok(());
         };
         match classify_wheel_step(
-            wheel_mode(session.modes(), mods, self.dragging),
+            wheel_mode(session.modes(), mods, self.pointer.is_dragging()),
             ticks,
             None,
         ) {
@@ -422,8 +400,8 @@ impl Host {
             }
             Some(WheelStep::HistoryTicks(steps)) => {
                 session.scroll(steps * 3);
-                if self.dragging {
-                    self.drag_point = point;
+                if self.pointer.is_dragging() {
+                    self.pointer.set_drag_point(point);
                     self.extend_drag();
                 }
             }
@@ -437,7 +415,7 @@ impl Host {
 
     fn pointer_input(&mut self, input: PointerInput) -> Result<()> {
         // Winit buttons and wheel events use the last CursorMoved position.
-        let Some(pt) = self.pointer_position else {
+        let Some(pt) = self.pointer.position() else {
             return Ok(());
         };
         if self.scroll_pending
@@ -449,17 +427,17 @@ impl Host {
                 return Ok(());
             }
         }
-        if let Some(split) = self.split_drag {
+        if let Some(split) = self.pointer.split_drag() {
             match input {
                 PointerInput::Move => self.move_split(pt, split)?,
                 PointerInput::Button(ElementState::Released, MouseButton::Left) => {
-                    self.split_drag = None
+                    self.pointer.finish_split_drag()
                 }
                 _ => (),
             }
             return Ok(());
         }
-        if let Some(grab) = self.sidebar_drag {
+        if let Some(grab) = self.pointer.sidebar_drag() {
             self.window.set_cursor(CursorIcon::ColResize);
             match input {
                 PointerInput::Move => {
@@ -469,41 +447,39 @@ impl Host {
                     }
                 }
                 PointerInput::Button(ElementState::Released, MouseButton::Left) => {
-                    self.sidebar_drag = None
+                    self.pointer.finish_sidebar_drag()
                 }
                 _ => (),
             }
             return Ok(());
         }
-        if !self.dragging
-            && self.app_button.is_none()
+        if !self.pointer.has_terminal_gesture()
             && !matches!(input, PointerInput::Wheel(_))
             && !self.chrome.covers(pt)
             && let Some(grab) =
                 dividers::sidebar_grab_at(&self.renderer, self.size.0, self.size.2, pt.x)
         {
             self.webview_pointer_left();
-            if self.hover_cell.take().is_some() {
+            if self.pointer.clear_hover() {
                 self.invalidate();
             }
-            self.hover_pane = None;
             self.window.set_cursor(CursorIcon::ColResize);
             if matches!(
                 input,
                 PointerInput::Button(ElementState::Pressed, MouseButton::Left)
             ) {
                 self.cancel_pointer();
-                self.sidebar_drag = Some(grab);
+                self.pointer.start_sidebar_drag(grab);
             }
             return Ok(());
         }
         if matches!(
             input,
             PointerInput::Button(ElementState::Released, MouseButton::Left)
-        ) && let Some(button) = self
-            .chrome
-            .release(self.pointer_inside.then_some(pt), std::time::Instant::now())
-        {
+        ) && let Some(button) = self.chrome.release(
+            self.pointer.is_inside().then_some(pt),
+            std::time::Instant::now(),
+        ) {
             if let Some(button) = button {
                 self.taskbar_order_pending = true;
                 crate::chrome::press_window_button(&self.window, self.hwnd, button);
@@ -511,12 +487,11 @@ impl Host {
             self.invalidate();
             return Ok(());
         }
-        let chrome = (!self.dragging && self.app_button.is_none())
+        let chrome = (!self.pointer.has_terminal_gesture())
             .then(|| self.chrome.hit(pt))
             .flatten();
-        let covered = !self.dragging && self.app_button.is_none() && self.chrome.covers(pt);
-        if !self.dragging
-            && self.app_button.is_none()
+        let covered = !self.pointer.has_terminal_gesture() && self.chrome.covers(pt);
+        if !self.pointer.has_terminal_gesture()
             && chrome.is_none()
             && (!covered || self.webview_capture.is_some())
             && !matches!(input, PointerInput::Wheel(_))
@@ -525,13 +500,12 @@ impl Host {
             return Ok(());
         }
         let mut known_body_cell = None;
-        if !self.dragging && self.app_button.is_none() {
+        if !self.pointer.has_terminal_gesture() {
             if let Some(hit) = chrome {
                 self.webview_pointer_left();
-                if self.hover_cell.take().is_some() {
+                if self.pointer.clear_hover() {
                     self.invalidate();
                 }
-                self.hover_pane = None;
                 match (hit, input) {
                     (
                         ChromeHit::Tab(tab),
@@ -557,20 +531,18 @@ impl Host {
             }
             if covered {
                 self.webview_pointer_left();
-                if self.hover_cell.take().is_some() {
+                if self.pointer.clear_hover() {
                     self.invalidate();
                 }
-                self.hover_pane = None;
                 if let Some(icon) = crate::window_state::chrome_cursor_icon(None, true) {
                     self.window.set_cursor(icon);
                 }
                 return Ok(());
             }
             if let Some(split) = self.split_at_pointer(pt) {
-                if self.hover_cell.take().is_some() {
+                if self.pointer.clear_hover() {
                     self.invalidate();
                 }
-                self.hover_pane = None;
                 self.window.set_cursor(match split.direction {
                     Direction::Right => CursorIcon::ColResize,
                     _ => CursorIcon::RowResize,
@@ -580,7 +552,7 @@ impl Host {
                     PointerInput::Button(ElementState::Pressed, MouseButton::Left)
                 ) {
                     self.cancel_pointer();
-                    self.split_drag = Some(split);
+                    self.pointer.start_split_drag(split);
                 }
                 return Ok(());
             }
@@ -597,10 +569,7 @@ impl Host {
                     return Ok(());
                 } else if matches!(input, PointerInput::Move) && pane.id != self.session.active_id()
                 {
-                    let hovered_changed =
-                        self.hover_pane != Some(pane.id) || self.hover_cell != Some(local);
-                    self.hover_pane = Some(pane.id);
-                    self.hover_cell = Some(local);
+                    let hovered_changed = self.pointer.set_hover(Some(pane.id), Some(local));
                     let link = self.session.session(pane.id).is_some_and(|session| {
                         !session.modes().mouse_reporting
                             && session.link_target_at(local.0, local.1).is_some()
@@ -625,8 +594,7 @@ impl Host {
                     // Reflow can change the text at every source cell.
                     self.activate_pane(id)?;
                 }
-                self.hover_cell = None;
-                self.hover_pane = None;
+                self.pointer.clear_hover();
                 self.window.set_cursor(CursorIcon::Text);
                 return Ok(());
             }
@@ -639,35 +607,35 @@ impl Host {
         let (col, row, right) = self.pointer_cell(pt);
         let (mouse_row, mouse_pixels) = self.mouse_position(pt, self.session.active_id(), rect);
         let body_cell = known_body_cell.or_else(|| self.active_pane_cell_at(rect, pt));
-        if matches!(input, PointerInput::Move) && !self.link_cursor {
+        if matches!(input, PointerInput::Move) && !self.pointer.link_cursor() {
             self.window.set_cursor(CursorIcon::Text);
         }
         if matches!(input, PointerInput::Move)
-            && (body_cell != self.hover_cell || self.hover_pane != Some(self.session.active_id()))
+            && (body_cell != self.pointer.hover_cell()
+                || self.pointer.hover_pane() != Some(self.session.active_id()))
         {
-            self.hover_cell = body_cell;
-            self.hover_pane = body_cell.map(|_| self.session.active_id());
-            if body_cell.is_none() && self.link_cursor && !self.dragging {
+            self.pointer
+                .set_hover(body_cell.map(|_| self.session.active_id()), body_cell);
+            if body_cell.is_none() && self.pointer.link_cursor() && !self.pointer.is_dragging() {
                 self.window.set_cursor(CursorIcon::Text);
             }
-            if self.link_cursor
-                || (!self.dragging
+            if self.pointer.link_cursor()
+                || (!self.pointer.is_dragging()
                     && body_cell.is_some()
-                    && self.command_palette.is_none()
-                    && self.search.is_none()
+                    && !self.overlay.blocks_scroll_phase()
                     && !self.session.modes().mouse_reporting
                     && self.session.link_target_at(col, row).is_some())
             {
                 self.invalidate();
             }
         }
-        if self.search.is_some() || self.copy_mode {
+        if self.overlay.scrolls_on_wheel() {
             if let PointerInput::Wheel(ticks) = input {
                 self.session.scroll(ticks * 3);
             }
             return Ok(());
         }
-        if let Some(palette) = &mut self.command_palette {
+        if let Some(palette) = self.overlay.palette_mut() {
             match input {
                 PointerInput::Wheel(ticks) => {
                     palette.move_by(-(ticks as isize));
@@ -679,7 +647,7 @@ impl Host {
                 PointerInput::Button(ElementState::Released, MouseButton::Left) => {
                     let (dismiss, action) = palette.release(col, mouse_row, self.cells);
                     if dismiss {
-                        self.command_palette = None;
+                        self.overlay.close_palette();
                     }
                     if let Some(action) = action {
                         self.perform(action)?;
@@ -691,7 +659,7 @@ impl Host {
             return Ok(());
         }
         if let PointerInput::Wheel(ticks) = input {
-            self.pressed_link = None;
+            self.pointer.clear_pressed_link();
             return self.terminal_wheel(
                 self.session.active_id(),
                 pt,
@@ -712,7 +680,7 @@ impl Host {
         }
         let mods = self.modifiers;
         let modes = self.session.modes();
-        let report = !mods.shift && !self.dragging && modes.mouse_reporting;
+        let report = !mods.shift && !self.pointer.is_dragging() && modes.mouse_reporting;
         match input {
             PointerInput::Button(
                 ElementState::Pressed,
@@ -732,7 +700,7 @@ impl Host {
                     button,
                 ) =>
             {
-                self.app_button = Some(AppButton {
+                self.pointer.press_app_button(AppButton {
                     pane: self.session.active_id(),
                     button,
                     col,
@@ -749,7 +717,7 @@ impl Host {
                 )?;
             }
             PointerInput::Button(ElementState::Released, button)
-                if self.app_button.is_some_and(|held| held.button == button) =>
+                if self.pointer.matches_app_button(button) =>
             {
                 self.session.mouse_at(
                     MouseEvent::Release(button),
@@ -758,14 +726,13 @@ impl Host {
                     mods,
                     mouse_pixels,
                 )?;
-                self.app_button = None;
+                self.pointer.take_app_button();
             }
             PointerInput::Move if report => {
-                if let Some(held) = &mut self.app_button {
-                    (held.col, held.row, held.pixels) = (col, mouse_row, mouse_pixels);
-                }
+                self.pointer
+                    .update_app_button_position(col, mouse_row, mouse_pixels);
                 self.session.mouse_at(
-                    MouseEvent::Move(self.app_button.map(|held| held.button)),
+                    MouseEvent::Move(self.pointer.held_app_button()),
                     col,
                     mouse_row,
                     mods,
@@ -782,8 +749,7 @@ impl Host {
                 }
             }
             PointerInput::Button(ElementState::Pressed, MouseButton::Left) if !mods.ctrl => {
-                self.dragging = true;
-                self.drag_point = pt;
+                self.pointer.start_selection_drag(pt);
                 let single = if mods.shift && !modes.mouse_reporting {
                     self.session
                         .selection_shift_click_at(col, row, right, mods.alt);
@@ -792,31 +758,32 @@ impl Host {
                     let kind = if mods.alt {
                         SelectionKind::Block
                     } else {
-                        self.clicks.at(pt.x, pt.y)
+                        self.pointer.click_selection_kind(pt.x, pt.y)
                     };
                     self.session.selection_start_at(col, row, right, kind);
                     kind == SelectionKind::Simple
                 };
-                self.pressed_link =
+                self.pointer.set_pressed_link(
                     if single && body_cell.is_some() && !mods.alt && !modes.mouse_reporting {
                         self.session.link_target_at(col, row)
                     } else {
                         None
-                    };
+                    },
+                );
             }
             PointerInput::Move
             | PointerInput::Button(ElementState::Released, MouseButton::Left)
-                if self.dragging =>
+                if self.pointer.is_dragging() =>
             {
-                let moved = self.pointer_cell(self.drag_point) != (col, row, right);
-                self.drag_point = pt;
+                let moved = self.pointer_cell(self.pointer.drag_point()) != (col, row, right);
+                self.pointer.set_drag_point(pt);
                 if moved {
-                    self.pressed_link = None;
+                    self.pointer.clear_pressed_link();
                     self.extend_drag();
                 }
                 if matches!(input, PointerInput::Button(ElementState::Released, _)) {
                     let copied = self.copy();
-                    let open = self.pressed_link.take().filter(|target| {
+                    let open = self.pointer.take_pressed_link().filter(|target| {
                         !copied
                             && body_cell.is_some()
                             && !mods.alt
@@ -824,8 +791,9 @@ impl Host {
                             && !modes.mouse_reporting
                             && self.session.link_target_at(col, row).as_ref() == Some(target)
                     });
-                    self.dragging = false;
-                    self.set_drag_scroll(0);
+                    if self.pointer.finish_selection_drag() == DragScrollTransition::Stopped {
+                        self.timers.clear_drag();
+                    }
                     if let Some(target) = open {
                         open_web_link(self.hwnd, &target);
                     }
