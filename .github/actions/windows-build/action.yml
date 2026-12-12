@@ -78,6 +78,8 @@ runs:
         $volume = Format-Volume -Partition $partition -DevDrive -FileSystem ReFS -NewFileSystemLabel 'cargo-ci' -Confirm:$false -Force
         New-Item -ItemType Directory -Path $target | Out-Null
         Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $partition.PartitionNumber -AccessPath "$target\"
+        # Without a drive letter Windows reports running executables on the volume as \path\to.exe.
+        Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $partition.PartitionNumber -AssignDriveLetter
         Write-Output "Mounted a $($volume.FileSystem) Dev Drive at $target"
         fsutil devdrv query "$target\"
         exit 0
