@@ -70,18 +70,23 @@ impl Directory {
     pub(crate) fn report(&mut self, report: DirectoryReport, value: &str) {
         let mut source = Source::Local;
         let result = if matches!(report, DirectoryReport::FileUri) {
-            let Some((host, path)) = value
-                .strip_prefix("file://")
-                .and_then(|s| s.split_once('/'))
-            else {
+            if value.chars().any(char::is_control) {
+                return;
+            }
+            let Ok(url) = url::Url::parse(value) else {
                 return;
             };
-            if !host.is_empty()
+            if url.scheme() != "file" || url.query().is_some() || url.fragment().is_some() {
+                return;
+            }
+            if let Some(host) = url.host_str()
+                && !host.is_empty()
                 && !host.eq_ignore_ascii_case("localhost")
                 && !std::env::var("COMPUTERNAME").is_ok_and(|name| name.eq_ignore_ascii_case(host))
             {
                 source = Source::Remote;
             }
+            let path = url.path();
             // The decoder preserves malformed escapes. OSC 7 rejects them.
             if path.bytes().enumerate().any(|(i, byte)| {
                 byte == b'%'
@@ -92,10 +97,23 @@ impl Directory {
             }) {
                 return;
             }
-            let Ok(path) = percent_encoding::percent_decode_str(path).decode_utf8() else {
+            let Ok(decoded) = percent_encoding::percent_decode_str(path).decode_utf8() else {
                 return;
             };
-            format!("/{path}")
+            // `url::Url::parse` collapses local UNC file URIs (e.g.
+            // `file:////server/share`, `file://localhost//server/share`, and
+            // backslash variants like `file://\\server\share`) into a single
+            // leading slash (`/server/share`). Restore the UNC `//` prefix so
+            // `working_directory` keeps an absolute path.
+            if source == Source::Local
+                && has_unc_file_uri_prefix(value)
+                && decoded.starts_with('/')
+                && !decoded.starts_with("//")
+            {
+                format!("/{decoded}")
+            } else {
+                decoded.into_owned()
+            }
         } else {
             value.trim_matches('"').to_string()
         };
@@ -104,6 +122,21 @@ impl Directory {
             self.source = source;
         }
     }
+}
+
+fn has_unc_file_uri_prefix(value: &str) -> bool {
+    let Some(prefix) = value.get(..7) else {
+        return false;
+    };
+    if !prefix.eq_ignore_ascii_case("file://") {
+        return false;
+    }
+    let rest = &value[7..];
+    let Some(path_start) = rest.find(['/', '\\']) else {
+        return false;
+    };
+    let bytes = &rest.as_bytes()[path_start..];
+    bytes.len() >= 2 && matches!(bytes[0], b'/' | b'\\') && matches!(bytes[1], b'/' | b'\\')
 }
 
 #[cfg(test)]
@@ -147,6 +180,25 @@ mod tests {
         assert!(dir.source == Source::Remote);
         dir.title("C:\\local");
         assert_eq!(dir.display.as_deref(), Some("/home/user"));
+
+        // Windows drive URIs without a leading third slash stay local, while
+        // queries, fragments, and raw control characters are rejected.
+        dir.report(DirectoryReport::FileUri, "file://C:/Users/local");
+        assert_eq!(dir.display.as_deref(), Some("/C:/Users/local"));
+        assert!(dir.source == Source::Local);
+        for rejected in [
+            "file:///C:/Users/local?query=1",
+            "file:///C:/Users/local#frag",
+            "file:///C:/Users/\tlocal",
+            "https://example.org/path",
+        ] {
+            dir.report(DirectoryReport::FileUri, rejected);
+            assert_eq!(
+                dir.display.as_deref(),
+                Some("/C:/Users/local"),
+                "{rejected}"
+            );
+        }
     }
 
     #[test]
@@ -223,5 +275,90 @@ mod tests {
         controls.advance(&mut screen, b"\\");
         assert_eq!(screen.title, "~/new");
         assert_eq!(screen.directory.display.as_deref(), Some("~/new"));
+    }
+
+    #[test]
+    fn unc_and_local_drive_file_uris_preserve_expected_paths_and_locality() {
+        let mut dir = Directory::default();
+
+        // Local UNC paths with empty host (`file:////server/share...`) must
+        // keep the leading `//` so Windows treats them as absolute UNC paths.
+        dir.report(DirectoryReport::FileUri, "file:////server/share");
+        assert_eq!(dir.display.as_deref(), Some("//server/share"));
+        assert!(dir.source == Source::Local);
+        #[cfg(windows)]
+        assert!(Path::new(dir.display.as_deref().unwrap()).is_absolute());
+
+        dir.report(
+            DirectoryReport::FileUri,
+            "file:////server/share/dir%20one/%E6%97%A5",
+        );
+        assert_eq!(dir.display.as_deref(), Some("//server/share/dir one/日"));
+        assert!(dir.source == Source::Local);
+
+        dir.report(DirectoryReport::FileUri, "file://///server/share/dir");
+        assert_eq!(dir.display.as_deref(), Some("//server/share/dir"));
+        assert!(dir.source == Source::Local);
+
+        // `localhost` and backslash UNC forms must also preserve the leading `//`.
+        for uri in [
+            "file://localhost//server/share",
+            "file://localhost//server/share/",
+            r"file://\\server\share",
+            r"file:///\\server\share",
+            r"file://localhost\\server\share",
+            r"file://localhost/\\server\share",
+        ] {
+            dir.report(DirectoryReport::FileUri, uri);
+            let expected = if uri.ends_with('/') {
+                "//server/share/"
+            } else {
+                "//server/share"
+            };
+            assert_eq!(dir.display.as_deref(), Some(expected), "{uri}");
+            assert!(dir.source == Source::Local, "{uri}");
+        }
+
+        // `file://server/share` names a non-local host in OSC 7, so it stays
+        // remote rather than being treated as a local path.
+        dir.report(DirectoryReport::FileUri, "file://server/share");
+        assert_eq!(dir.display.as_deref(), Some("/share"));
+        assert!(dir.source == Source::Remote);
+
+        // Local Windows drive paths work with both `file:///C:/...` and `file://C:/...`.
+        for uri in ["file:///C:/Users/local", "file://C:/Users/local"] {
+            dir.report(DirectoryReport::FileUri, uri);
+            assert_eq!(dir.display.as_deref(), Some("/C:/Users/local"), "{uri}");
+            assert!(dir.source == Source::Local, "{uri}");
+        }
+    }
+
+    #[test]
+    fn url_parser_normalizes_dot_segments_and_rejects_queries_and_fragments() {
+        let mut dir = Directory::default();
+
+        dir.report(DirectoryReport::FileUri, "file:///C:/a/./b/../c");
+        assert_eq!(dir.display.as_deref(), Some("/C:/a/c"));
+        assert!(dir.source == Source::Local);
+
+        dir.report(DirectoryReport::FileUri, "file:////server/share/a/../b");
+        assert_eq!(dir.display.as_deref(), Some("//server/share/b"));
+        assert!(dir.source == Source::Local);
+
+        for rejected in [
+            "file:///C:/a?x=1",
+            "file:///C:/a#frag",
+            "file:////server/share?x=1",
+            "file:////server/share#frag",
+            "file:///C:/a\nb",
+        ] {
+            dir.report(DirectoryReport::FileUri, rejected);
+            assert_eq!(
+                dir.display.as_deref(),
+                Some("//server/share/b"),
+                "{rejected}"
+            );
+            assert!(dir.source == Source::Local, "{rejected}");
+        }
     }
 }

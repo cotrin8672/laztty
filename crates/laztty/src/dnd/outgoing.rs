@@ -155,11 +155,23 @@ pub(crate) fn safe_name(name: &str) -> Option<String> {
     })
 }
 
-fn uri_name(uri: &str) -> Option<String> {
-    let path = uri.strip_prefix("file://")?;
-    let decoded = percent_encoding::percent_decode_str(path)
-        .decode_utf8()
-        .ok()?;
+pub(crate) fn uri_name(uri: &str) -> Option<String> {
+    let decoded = url::Url::parse(uri)
+        .ok()
+        .filter(|url| url.scheme() == "file")
+        .and_then(|url| {
+            percent_encoding::percent_decode_str(url.path())
+                .decode_utf8()
+                .ok()
+                .map(std::borrow::Cow::into_owned)
+        })
+        .or_else(|| {
+            let path = uri.strip_prefix("file://")?;
+            percent_encoding::percent_decode_str(path)
+                .decode_utf8()
+                .ok()
+                .map(std::borrow::Cow::into_owned)
+        })?;
     safe_name(
         decoded
             .trim_end_matches(['/', '\\'])
