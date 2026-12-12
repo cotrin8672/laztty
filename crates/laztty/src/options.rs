@@ -5,7 +5,7 @@ mod tests;
 pub use self::cli::help;
 pub(crate) use self::cli::{ChildArgs, WindowArgs, extract_window_args};
 
-use self::cli::{Cli, Decorations, ParsedArgs};
+use self::cli::{Cli, ParsedArgs};
 use crate::config::{self, KeyMap, Palette};
 use crate::session_wire::LaunchStyle;
 use anyhow::{Context, Result, ensure};
@@ -153,7 +153,6 @@ impl Options {
         let mut command = parsed.command.clone();
         let window_args = parsed.window_args.clone();
         let cwd = cwd.unwrap_or(std::env::current_dir()?);
-        let resize_only = decorations.map(|v| matches!(v, Decorations::Resize));
         let explicit = config_file.is_some();
         let use_bundled = !no_config && !explicit;
         if no_config {
@@ -241,10 +240,10 @@ impl Options {
             font_size: font_size.or(cfg.font_size).unwrap_or(12.),
             font_zoom_factor: cfg.font_zoom_factor.unwrap_or(1.1),
             synthetic_bold: cfg.synthetic_bold,
-            resize_only: resize_only.unwrap_or(!matches!(
-                cfg.window_decorations,
+            resize_only: !matches!(
+                decorations.or(cfg.window_decorations),
                 Some(config::Decorations::Full)
-            )),
+            ),
             keys: KeyMap::new_with_tables(cfg.keys, cfg.leader, cfg.key_tables)
                 .with_context(location)?,
             clipboard_read: cfg.clipboard_read,

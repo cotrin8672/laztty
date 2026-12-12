@@ -10,6 +10,7 @@
 mod layout;
 mod sidebar;
 mod title_bar;
+mod win32;
 
 use crate::status_line::{StatusLineOptions, TabLabel};
 use layout::{DISMISS_DELAY, Layout, REVEAL_DIP, Reveal, SETTLE_LIMIT, buttons_width, dips};
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 use title_bar::{ButtonsKey, button_shapes, title_bar_shapes};
 use windows_sys::Win32::Foundation::POINT;
 
-pub(crate) use title_bar::{cursor_in_client, press_window_button};
+pub(crate) use win32::{cursor_in_client, press_window_button};
 
 #[cfg(test)]
 use {
