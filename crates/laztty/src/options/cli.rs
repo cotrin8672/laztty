@@ -1,5 +1,6 @@
 use super::Background;
-use clap::{ArgMatches, Args, Command, CommandFactory, Parser, ValueEnum, parser::ValueSource};
+use crate::config::Decorations;
+use clap::{ArgMatches, Args, Command, CommandFactory, Parser, parser::ValueSource};
 use laztty_session::SshHost;
 use std::path::PathBuf;
 
@@ -116,12 +117,6 @@ pub(super) struct ParsedArgs {
     pub(super) child: ChildArgs,
     pub(super) command: Vec<String>,
     pub(super) window_args: Vec<String>,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-pub(super) enum Decorations {
-    Full,
-    Resize,
 }
 
 fn parse_opacity(value: &str) -> std::result::Result<f32, String> {
