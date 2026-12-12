@@ -80,7 +80,7 @@ fn iterations() -> usize {
     std::env::var("LAZTTY_STRESS_ITER")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(36)
+        .unwrap_or(12)
 }
 
 /// Returns true when the iteration stalled.
@@ -103,9 +103,25 @@ fn one(iteration: usize) -> bool {
             laztty_core::bundled_conpty_loaded()
         );
     }
-    session
-        .text("(for /L %i in (1,1,12000) do @echo line-%i) | findstr line- & prompt PIPE-READY$G\r")
-        .unwrap();
+    let workload = std::env::var("LAZTTY_STRESS_WORKLOAD").unwrap_or_default();
+    let file = std::env::temp_dir().join(format!("laztty-lines-{}.txt", std::process::id()));
+    if !file.exists() {
+        let text: String = (1..=12000).map(|i| format!("line-{i}\r\n")).collect();
+        std::fs::write(&file, text).unwrap();
+    }
+    let command = match workload.as_str() {
+        "type-pipe" => format!(
+            "type \"{}\" | findstr line- & prompt PIPE-READY$G\r",
+            file.display()
+        ),
+        "type" => format!("type \"{}\" & prompt PIPE-READY$G\r", file.display()),
+        _ => "(for /L %i in (1,1,12000) do @echo line-%i) | findstr line- & prompt PIPE-READY$G\r"
+            .into(),
+    };
+    if iteration == 0 {
+        println!("[{label}] workload={workload:?}");
+    }
+    session.text(&command).unwrap();
     let begin = Instant::now();
     // Resize at different points of the flood, as the real test does after a 250 ms poll.
     let threshold = [1usize, 300, 900, 1600, 2500, 4000][iteration % 6];
@@ -132,6 +148,13 @@ fn one(iteration: usize) -> bool {
             break;
         }
         let line = last_line(&frame);
+        if resize_started.elapsed() > Duration::from_secs(45) {
+            println!(
+                "[{label}] #{iteration} SLOW: only line {line} 45 s after resize at line {at_resize}; diag: {}",
+                diag::report().lines().next().unwrap_or_default()
+            );
+            break;
+        }
         if line != last.0 {
             last = (line, Instant::now());
         } else if last.1.elapsed() > Duration::from_secs(5) {

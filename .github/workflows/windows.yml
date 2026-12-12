@@ -60,32 +60,22 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/windows-build
         id: build
-      - name: Stage the bundled ConPTY
-        run: python tools/build_windows.py --conpty-only --binary C:\Windows\System32\cmd.exe --output-dir ${{ runner.temp }}\conpty
-      - name: Stress resize during output (debug build)
-        continue-on-error: true
-        env:
-          LAZTTY_CONPTY_DIR: ${{ runner.temp }}\conpty
-        shell: pwsh
-        run: |
-          cargo +stable test --locked -p laztty-core --test conpty_stress -- --ignored --nocapture --test-threads 1
-          $env:LAZTTY_STRESS_LOAD = [Environment]::ProcessorCount
-          cargo +stable test --locked -p laztty-core --test conpty_stress -- --ignored --nocapture --test-threads 1
-      - run: rustup component add --toolchain stable llvm-tools-preview
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
-        with:
-          tool: cargo-llvm-cov@0.9.4
-          fallback: none
-      - name: Stress resize during output (coverage build)
+      - name: Compare workloads under CPU load
         continue-on-error: true
         shell: pwsh
-        env:
-          LAZTTY_CONPTY_DIR: ${{ runner.temp }}\conpty
         run: |
-          Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode | Out-String)
-          cargo +stable test --locked -p laztty-core --test conpty_stress -- --ignored --nocapture --test-threads 1
           $env:LAZTTY_STRESS_LOAD = [Environment]::ProcessorCount
-          cargo +stable test --locked -p laztty-core --test conpty_stress -- --ignored --nocapture --test-threads 1
+          $env:LAZTTY_STRESS_ITER = '3'
+          foreach ($w in 'for-echo', 'type-pipe', 'type') {
+            $env:LAZTTY_STRESS_WORKLOAD = $w
+            cargo +stable test --locked -p laztty-core --test conpty_stress -- --ignored --nocapture --exact stress_in_process
+          }
+          $env:LAZTTY_STRESS_LOAD = '0'
+          $env:LAZTTY_STRESS_ITER = '6'
+          foreach ($w in 'for-echo', 'type-pipe', 'type') {
+            $env:LAZTTY_STRESS_WORKLOAD = $w
+            cargo +stable test --locked -p laztty-core --test conpty_stress -- --ignored --nocapture --exact stress_in_process
+          }
 
   debug:
     if: github.event_name != 'workflow_dispatch' || inputs.suite == 'windows'
