@@ -11,6 +11,7 @@ use anyhow::{Context, Result, ensure};
 use laztty_core::{
     ColorOutput, KittyGraphicsOptions, TerminalEvent, TerminalHooks, TerminalSession,
 };
+use laztty_core::{read_or_recover, write_or_recover};
 use laztty_session::{PaneId, PaneProgram, SshHost};
 use laztty_surface::PANE_IPC_ENV;
 use std::{
@@ -102,7 +103,7 @@ impl SpawnContext {
     }
 
     pub fn watch_shell_events(&self, filter: ShellEventFilter) {
-        *self.shell_event_filter.write().unwrap() = filter;
+        *write_or_recover(&self.shell_event_filter) = filter;
     }
 
     pub fn start(
@@ -152,7 +153,7 @@ impl SpawnContext {
                         wake.ready();
                     }
                     TerminalEvent::Shell(event) => {
-                        if shell_event_filter.read().unwrap().accepts(&event)
+                        if read_or_recover(&shell_event_filter).accepts(&event)
                             && shell_events
                                 .try_send(PaneEvent {
                                     pane_id: pane,
