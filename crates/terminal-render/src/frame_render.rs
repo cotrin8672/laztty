@@ -55,7 +55,7 @@ impl Renderer {
         Ok(true)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-audit"))]
     pub(super) fn render_to(
         &mut self,
         frame: &Frame,
@@ -86,7 +86,7 @@ impl Renderer {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-audit"))]
     pub(super) fn render_with_cursors(
         &mut self,
         frame: &Frame,

@@ -101,6 +101,7 @@ jobs:
           }
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
+      - run: cargo +stable test --locked -p laztty-render -p laztty --lib --features laztty-render/gpu-audit --no-run
       - name: Compile the ABI assertions with the linked Ghostty build's C headers
         id: abi
         if: steps.ghostty_abi.outputs.changed == 'true'

@@ -1,8 +1,7 @@
 use crate::{
     FrameOverlays, PaneBackground, PaneFocus, PositionedBackground, PositionedPane, Renderer,
     SplitLayers,
-    audit::read_pixels,
-    trial::{HiddenWindow, fixture},
+    test_support::{HiddenWindow, bgra, blank_frame as empty, pixel, read_pixels},
 };
 use laztty_core::{Frame, Rgb};
 use windows::core::{Result, w};
@@ -17,33 +16,10 @@ const EXPLICIT: Rgb = Rgb {
     b: 87,
 };
 
-fn empty(cols: u16, rows: u16) -> Frame {
-    let mut frame = fixture();
-    frame.cols = cols;
-    frame.rows = rows;
-    frame
-        .cells_mut()
-        .truncate(usize::from(cols) * usize::from(rows));
-    for cell in frame.cells_mut() {
-        cell.text.clear();
-        cell.wide = false;
-        cell.wide_spacer = false;
-    }
-    frame
-}
-
 fn fill(frame: &mut Frame, index: usize, color: Rgb) {
     let cells = frame.cells_mut();
     cells[index].bg = color;
     cells[index].default_background = false;
-}
-
-fn bgra(color: Rgb) -> [u8; 4] {
-    [color.b, color.g, color.r, 255]
-}
-
-fn pixel(pixels: &[[u8; 4]], width: u32, x: u32, y: u32) -> [u8; 4] {
-    pixels[(y * width + x) as usize]
 }
 
 fn darker_translucent_card(base: [u8; 4], card: [u8; 4]) {
@@ -58,10 +34,7 @@ fn darker_translucent_card(base: [u8; 4], card: [u8; 4]) {
 }
 
 fn single_pixels(renderer: &mut Renderer, frame: &Frame) -> Result<Pixels> {
-    let texture = renderer.readback_texture();
-    renderer.render_to(frame, true, &texture.create_view(&Default::default()))?;
-    renderer.last_texture = Some(texture);
-    read_pixels(renderer)
+    renderer.capture_readback(frame, true, FrameOverlays::default(), None)
 }
 
 #[test]
@@ -158,10 +131,7 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
     let red_edge = pixel(&focused, width, x_mid, y - 6);
     let face = pixel(&focused, width, x_mid, y + ch);
     assert!(red_edge[2] > face[2] && red_edge[1] <= face[1]);
-    let texture = renderer.readback_texture();
-    renderer.render_to(&frame, false, &texture.create_view(&Default::default()))?;
-    renderer.last_texture = Some(texture);
-    let unfocused = read_pixels(&renderer)?;
+    let unfocused = renderer.capture_readback(&frame, false, FrameOverlays::default(), None)?;
     assert_eq!(pixel(&unfocused, width, x_mid, y - 6), face);
 
     frame.default_bg = Rgb { r: 0, g: 0, b: 0 };
