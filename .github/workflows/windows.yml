@@ -66,7 +66,11 @@ jobs:
         continue-on-error: true
         env:
           LAZTTY_CONPTY_DIR: ${{ runner.temp }}\conpty
-        run: cargo +stable test --locked -p laztty-core --test conpty_stress -- --ignored --nocapture --test-threads 1
+        shell: pwsh
+        run: |
+          cargo +stable test --locked -p laztty-core --test conpty_stress -- --ignored --nocapture --test-threads 1
+          $env:LAZTTY_STRESS_LOAD = [Environment]::ProcessorCount
+          cargo +stable test --locked -p laztty-core --test conpty_stress -- --ignored --nocapture --test-threads 1
       - run: rustup component add --toolchain stable llvm-tools-preview
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
@@ -79,6 +83,8 @@ jobs:
           LAZTTY_CONPTY_DIR: ${{ runner.temp }}\conpty
         run: |
           Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode | Out-String)
+          cargo +stable test --locked -p laztty-core --test conpty_stress -- --ignored --nocapture --test-threads 1
+          $env:LAZTTY_STRESS_LOAD = [Environment]::ProcessorCount
           cargo +stable test --locked -p laztty-core --test conpty_stress -- --ignored --nocapture --test-threads 1
 
   debug:

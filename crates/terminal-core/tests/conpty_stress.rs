@@ -80,7 +80,7 @@ fn iterations() -> usize {
     std::env::var("LAZTTY_STRESS_ITER")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(25)
+        .unwrap_or(36)
 }
 
 /// Returns true when the iteration stalled.
@@ -107,7 +107,9 @@ fn one(iteration: usize) -> bool {
         .text("(for /L %i in (1,1,12000) do @echo line-%i) | findstr line- & prompt PIPE-READY$G\r")
         .unwrap();
     let begin = Instant::now();
-    while last_line(&session.snapshot()) == 0 {
+    // Resize at different points of the flood, as the real test does after a 250 ms poll.
+    let threshold = [1usize, 300, 900, 1600, 2500, 4000][iteration % 6];
+    while last_line(&session.snapshot()) < threshold {
         assert!(
             begin.elapsed() < Duration::from_secs(30),
             "[{label}] no output at all"
@@ -183,6 +185,21 @@ fn one(iteration: usize) -> bool {
 #[test]
 #[ignore = "ConPTY stall diagnostics"]
 fn stress_in_process() {
+    let load: usize = std::env::var("LAZTTY_STRESS_LOAD")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for _ in 0..load {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut x = 0u64;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+            }
+        });
+    }
+    println!("[{}] load threads={load}", label());
     let mut stalls = 0;
     let n = iterations();
     for i in 0..n {
