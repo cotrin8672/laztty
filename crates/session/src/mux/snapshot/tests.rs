@@ -70,6 +70,58 @@ fn layout_round_trip_recomputes_cells_without_children_or_launch_details() {
 }
 
 #[test]
+fn closing_restored_tab_resumes_nested_split_after_tab_indices_shift() {
+    let mut mux = Multiplexer::new(0, (80, 24), PathBuf::new(), "nu".into());
+    let top = mux.add_tab(10, PathBuf::new(), "nu".into());
+    let editor = mux.active_tab_id().unwrap();
+    mux.split(20, PathBuf::new(), "nu".into(), Direction::Below);
+    let right = mux.active_id();
+    mux.split(30, PathBuf::new(), "nu".into(), Direction::Left);
+    let left = mux.active_id();
+    assert!(mux.adjust(top, Direction::Below, -6));
+    assert!(mux.activate(right));
+    let logs = mux.add_tab(40, PathBuf::new(), "nu".into());
+    let logs_tab = mux.active_tab_id().unwrap();
+    assert_eq!(mux.close_pane(0).panes(), &[0]);
+
+    let saved = mux.snapshot((logs_tab, logs), |_, &value| value);
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    let decoded: MuxSnapshot<u32> = serde_json::from_slice(&bytes).unwrap();
+    let mut restored = Multiplexer::restore(decoded.validate().unwrap(), (100, 40), |_, _, v| {
+        (v, "nu".into())
+    });
+    assert_eq!(restored.active_tab(), 1);
+    assert_eq!(restored.active_id(), logs);
+    // The hidden tab keeps a quarter-height top pane and a split bottom row.
+    assert_eq!(restored.pane_rect(top), Some(PaneRect::sized(100, 9)));
+    assert_eq!(restored.close_tab(logs_tab).panes(), &[logs]);
+    assert_eq!(restored.active_tab_id(), Some(editor));
+    assert_eq!(restored.active_id(), right);
+    assert_eq!(restored.session(right), Some(&20));
+    assert_eq!(
+        restored.active_rect(),
+        PaneRect {
+            x: 50,
+            y: 10,
+            w: 50,
+            h: 30
+        }
+    );
+    assert_eq!(restored.neighbor(Direction::Left), Some(left));
+    assert_eq!(restored.close_pane(left).panes(), &[left]);
+    assert_eq!(
+        restored.active_rect(),
+        PaneRect {
+            x: 0,
+            y: 10,
+            w: 100,
+            h: 30
+        }
+    );
+    assert_eq!(restored.neighbor(Direction::Above), Some(top));
+}
+
+#[test]
 fn last_location_takes_precedence_over_tab_selection_on_restore() {
     let mut saved: MuxSnapshot<u32> = serde_json::from_value(fixture()).unwrap();
     saved.last_location.1 = 0;
