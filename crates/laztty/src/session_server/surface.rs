@@ -133,7 +133,59 @@ impl Document {
     }
 }
 
+// A second window's hover or leave would move the same WebView2 pointer,
+// potentially interrupting the owner's drag. Wheel input is independent.
+fn passive_pointer(input: &Input, focus_owner: Option<u64>) -> bool {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_CONTROL as CTRL,
+        COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_SHIFT as SHIFT,
+    };
+    use windows_sys::Win32::UI::{
+        Controls::WM_MOUSELEAVE,
+        WindowsAndMessaging::{WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL},
+    };
+    let Input::Mouse { kind, keys, .. } = *input else {
+        return false;
+    };
+    keys & !(CTRL.0 | SHIFT.0) as u32 == 0
+        && match kind {
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => true,
+            WM_MOUSEMOVE | WM_MOUSELEAVE => focus_owner.is_none(),
+            _ => false,
+        }
+}
+
 impl Surfaces {
+    // Release before a tab switch makes the old pane ineligible for client input.
+    pub fn release_focus(&mut self, view: u64, pane: PaneId) {
+        let Some(state) = self.0.get_mut(&pane) else {
+            return;
+        };
+        let documents = state
+            .form
+            .iter_mut()
+            .map(|form| &mut form.document)
+            .chain(state.sockets.documents_mut());
+        let mut released = Vec::new();
+        for doc in documents {
+            if doc.focus_owner == Some(view) {
+                doc.focus_from(view, false);
+                released.push(doc.id);
+            }
+        }
+        for id in released {
+            state.socket_focus(id, false);
+            if let Some(host) = &state.host
+                && let Err(error) = host.send(HostCommand::Input {
+                    id,
+                    input: Input::Focus(false),
+                })
+            {
+                tracing::warn!("release WebView focus: {error:#}");
+            }
+        }
+    }
+
     pub fn remove(&mut self, id: PaneId) {
         self.0.remove(&id);
     }
@@ -172,6 +224,28 @@ impl Surfaces {
         let Some(state) = self.0.get_mut(&pane) else {
             return Ok(());
         };
+        let Some(doc) = state.document_mut(id) else {
+            return Ok(());
+        };
+        ensure!(doc.interactive, "read-only surface");
+        if let Input::Focus(focused) = &input {
+            let transfer = *focused && doc.focus_owner.is_some_and(|owner| owner != view);
+            if !doc.focus_from(view, *focused) {
+                return Ok(());
+            }
+            if transfer {
+                // The old owner's eventual button-up and IME cancellation
+                // no longer apply. Unwind them before the new owner's click.
+                state.send(HostCommand::Input {
+                    id,
+                    input: Input::Focus(false),
+                })?;
+            }
+            state.socket_focus(id, *focused);
+        } else if doc.focus_owner != Some(view) && !passive_pointer(&input, doc.focus_owner) {
+            // A pane can stay visible after focus moved to its neighbour.
+            return Ok(());
+        }
         if matches!(input, Input::Cancel) {
             if state
                 .form
@@ -182,16 +256,6 @@ impl Surfaces {
                 state.wake.ready();
             }
             return Ok(());
-        }
-        let Some(doc) = state.document_mut(id) else {
-            return Ok(());
-        };
-        ensure!(doc.interactive, "read-only surface");
-        if let Input::Focus(focused) = &input {
-            if !doc.focus_from(view, *focused) {
-                return Ok(());
-            }
-            state.socket_focus(id, *focused);
         }
         state.send(HostCommand::Input { id, input })
     }

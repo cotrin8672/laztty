@@ -39,6 +39,7 @@ pub(super) struct Document {
     view: WebView,
     size: (u32, u32),
     capture: Capture,
+    held: input::Held,
     loading: Option<Instant>,
     pending: VecDeque<(usize, Action)>,
     bytes: usize,
@@ -75,6 +76,7 @@ impl Document {
             view,
             size,
             capture: Capture::default(),
+            held: input::Held::default(),
             loading: Some(Instant::now()),
             pending: VecDeque::new(),
             bytes: 0,
@@ -116,7 +118,8 @@ impl Document {
                 if let super::super::Input::Focus(focused) = &input {
                     self.capture.focused = *focused;
                 }
-                input::deliver(&self.view, input)
+                self.held
+                    .deliver(input, |event| input::deliver(&self.view, event))
             }
             Action::ForwardKeys(keys) => {
                 self.view

@@ -85,6 +85,13 @@ impl Visibility {
 }
 
 impl Host {
+    #[cfg(test)]
+    pub(crate) fn recording() -> (Self, Receiver<HostCommand>) {
+        let (commands, receiver) = mpsc::sync_channel(32);
+        let (_, events) = mpsc::channel();
+        (Self { commands, events }, receiver)
+    }
+
     pub fn spawn(wake: impl Fn() + Send + Sync + 'static) -> Result<Self> {
         let mut command = Command::new(std::env::current_exe()?);
         #[cfg(not(test))]

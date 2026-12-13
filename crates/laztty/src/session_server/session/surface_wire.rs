@@ -1,14 +1,20 @@
 use crate::{
     session_client::{SessionClient, WindowUpdate},
     session_pipe::{Access, Scope, tests::window_test_pair},
-    session_server::tests::{Harness, fixture, ready_pid},
-    session_wire::Request,
-    surface_host::Frame,
+    session_server::{
+        Attachment,
+        tests::{Harness, fixture, ready_pid},
+    },
+    session_wire::{Command, Request},
+    surface_host::{Frame, HostCommand, Input},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{
     thread,
     time::{Duration, Instant},
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
 };
 
 #[test]
@@ -94,4 +100,208 @@ fn owner_reuses_and_guest_receives_the_same_webview_pixels_across_polls() {
         });
     }
     h.ok(&mut view, Request::Close { name: name.into() });
+}
+
+struct RecordedForm {
+    pane: u64,
+    document: u64,
+    _client: std::io::BufReader<std::fs::File>,
+    commands: std::sync::mpsc::Receiver<HostCommand>,
+}
+
+fn start_form(h: &Harness, name: &str) -> (Option<Attachment>, Option<Attachment>, RecordedForm) {
+    let mut owner = None;
+    h.ok(
+        &mut owner,
+        Request::Create {
+            name: name.into(),
+            launch: fixture(),
+        },
+    );
+    h.wait(&mut owner, ready_pid);
+    let session = h.server.get(name).unwrap();
+    let other = Some(h.server.attach(session.clone(), true).unwrap());
+    let mut guard = session.lock_live();
+    let live = guard.as_mut().unwrap();
+    let pane = live.last.pane;
+    let (client, document, commands) = live
+        .launch
+        .surfaces
+        .record_form_input(pane, live.mux.terminal(pane).unwrap());
+    (
+        owner,
+        other,
+        RecordedForm {
+            pane,
+            document,
+            _client: client,
+            commands,
+        },
+    )
+}
+
+impl RecordedForm {
+    fn input(&self) -> Vec<Input> {
+        self.commands
+            .try_iter()
+            .filter_map(|command| match command {
+                HostCommand::Input { id, input } => {
+                    assert_eq!(id, self.document);
+                    Some(input)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn surface(&self, input: Input) -> Command {
+        Command::Surface {
+            pane: self.pane,
+            id: self.document,
+            input,
+        }
+    }
+
+    fn start_drag(&self, h: &Harness, owner: &mut Option<Attachment>, layout: Option<u64>) {
+        for event in [
+            Input::Focus(true),
+            mouse(WM_LBUTTONDOWN, 1),
+            Input::Preedit("に".into()),
+        ] {
+            h.command(owner, layout, self.surface(event));
+        }
+        assert!(matches!(self.input().as_slice(), [
+            Input::Focus(true),
+            Input::Mouse { kind: WM_LBUTTONDOWN, .. },
+            Input::Preedit(text)
+        ] if text == "に"));
+    }
+}
+
+fn mouse(kind: u32, keys: u32) -> Input {
+    Input::Mouse {
+        kind,
+        keys,
+        data: 0,
+        x: 1,
+        y: 2,
+    }
+}
+
+#[test]
+fn detach_blurs_a_dragging_form_only_when_its_owner_leaves() {
+    let h = Harness::new();
+    let name = "surface-detach";
+    let (mut owner, other, form) = start_form(&h, name);
+    let layout = Some(h.snapshot(&mut owner).layout_revision);
+    form.start_drag(&h, &mut owner, layout);
+    drop(other);
+    assert!(form.input().is_empty());
+
+    let mut remaining = Some(h.server.attach(h.server.get(name).unwrap(), true).unwrap());
+    drop(owner);
+    // The host unwinds held buttons and preedit on this single blur.
+    assert!(matches!(form.input().as_slice(), [Input::Focus(false)]));
+    let layout = Some(h.snapshot(&mut remaining).layout_revision);
+    // A stale owner would cause a second blur on the next focus transfer.
+    form.start_drag(&h, &mut remaining, layout);
+    drop(remaining);
+    assert!(matches!(form.input().as_slice(), [Input::Focus(false)]));
+    h.ok(&mut None, Request::Close { name: name.into() });
+}
+
+#[test]
+fn switching_panes_and_tabs_blurs_only_the_departing_views_document() {
+    let h = Harness::new();
+    let name = "surface-blur";
+    let (mut owner, mut other, form) = start_form(&h, name);
+    let pane = form.pane;
+    let layout = Some(h.snapshot(&mut owner).layout_revision);
+    h.command(
+        &mut owner,
+        layout,
+        Command::Split(laztty_session::Direction::Right),
+    );
+    h.wait(&mut owner, ready_pid);
+    let split = h.snapshot(&mut owner);
+    let layout = Some(split.layout_revision);
+    assert_ne!(split.active, pane);
+    h.command(&mut owner, layout, Command::FocusPane(pane));
+    form.start_drag(&h, &mut owner, layout);
+    // The second window cannot end the first window's drag or IME session.
+    for event in [
+        Input::Focus(false),
+        mouse(WM_LBUTTONUP, 0),
+        mouse(WM_MOUSEMOVE, 0),
+        mouse(WM_MOUSEMOVE, 8),
+        Input::leave(),
+        Input::Commit("二".into()),
+    ] {
+        h.command(&mut other, layout, form.surface(event));
+    }
+    assert!(form.input().is_empty());
+    h.command(&mut other, layout, form.surface(mouse(WM_MOUSEWHEEL, 0)));
+    assert!(matches!(
+        form.input().as_slice(),
+        [Input::Mouse {
+            kind: WM_MOUSEWHEEL,
+            ..
+        }]
+    ));
+    h.command(&mut owner, layout, form.surface(mouse(WM_MOUSEMOVE, 1)));
+    assert!(matches!(
+        form.input().as_slice(),
+        [Input::Mouse {
+            kind: WM_MOUSEMOVE,
+            keys: 1,
+            ..
+        }]
+    ));
+    h.command(&mut owner, layout, Command::FocusPane(split.active));
+    assert!(matches!(form.input().as_slice(), [Input::Focus(false)]));
+    // The old pane is still visible. A delayed focus request without a new
+    // FocusPane must not restart the drag or composition.
+    for event in [
+        Input::Focus(true),
+        Input::Preedit("に".into()),
+        mouse(WM_LBUTTONDOWN, 1),
+        mouse(WM_MOUSEMOVE, 1),
+        Input::Key {
+            down: true,
+            vk: 65,
+            modifiers: 0,
+            text: "a".into(),
+        },
+    ] {
+        h.command(&mut owner, layout, form.surface(event));
+    }
+    assert!(form.input().is_empty());
+    assert_eq!(h.snapshot(&mut owner).active, split.active);
+    for event in [
+        mouse(WM_MOUSEMOVE, 0),
+        mouse(WM_MOUSEWHEEL, 8),
+        mouse(WM_MOUSEHWHEEL, 0),
+        Input::leave(),
+    ] {
+        h.command(&mut owner, layout, form.surface(event));
+        assert_eq!(form.input().len(), 1);
+    }
+    h.command(&mut owner, layout, Command::FocusPane(pane));
+    h.command(&mut owner, layout, form.surface(Input::Focus(true)));
+    assert!(matches!(form.input().as_slice(), [Input::Focus(true)]));
+    for view in [&mut other, &mut owner] {
+        h.command(view, layout, form.surface(Input::Focus(true)));
+        assert!(matches!(
+            form.input().as_slice(),
+            [Input::Focus(false), Input::Focus(true)]
+        ));
+    }
+    h.command(&mut other, layout, Command::NewTab);
+    h.wait(&mut other, ready_pid);
+    assert!(form.input().is_empty());
+    let layout = Some(h.snapshot(&mut owner).layout_revision);
+    h.command(&mut owner, layout, Command::FocusTab(1));
+    assert_ne!(h.snapshot(&mut owner).active, pane);
+    assert!(matches!(form.input().as_slice(), [Input::Focus(false)]));
+    h.ok(&mut owner, Request::Close { name: name.into() });
 }

@@ -77,10 +77,10 @@ impl Sockets {
             .collect()
     }
     pub(super) fn document_mut(&mut self, id: u64) -> Option<&mut Document> {
-        self.mounts
-            .values_mut()
-            .map(|m| &mut m.document)
-            .find(|doc| doc.id == id)
+        self.documents_mut().find(|doc| doc.id == id)
+    }
+    pub(super) fn documents_mut(&mut self) -> impl Iterator<Item = &mut Document> {
+        self.mounts.values_mut().map(|m| &mut m.document)
     }
     fn mount(&self, id: u64) -> Option<MountId> {
         self.mounts
@@ -408,7 +408,13 @@ impl Pane {
     }
 
     pub(super) fn socket_focus(&self, id: u64, focused: bool) {
-        if let Some(key) = self.sockets.mount(id) {
+        if let Some(key) = self.sockets.mount(id)
+            && (focused
+                || self
+                    .listener
+                    .socket_host()
+                    .is_some_and(|socket| socket.focus_matches(Some(key))))
+        {
             self.socket_command(WebviewCommand::Focus {
                 mount: focused.then_some(key),
             });

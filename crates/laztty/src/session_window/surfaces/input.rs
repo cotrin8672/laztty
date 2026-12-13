@@ -13,10 +13,7 @@ use crate::{
 use laztty_core::{KeyModifiers, Modifiers, MouseButton};
 use windows_sys::Win32::{
     Foundation::POINT,
-    UI::{
-        Controls::WM_MOUSELEAVE,
-        WindowsAndMessaging::{WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL},
-    },
+    UI::WindowsAndMessaging::{WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL},
 };
 use winit::{
     event::{ElementState, Ime, MouseScrollDelta},
@@ -53,40 +50,13 @@ impl Surfaces {
     }
 
     fn leave(&mut self) -> Option<(Id, Input)> {
-        Some((
-            self.hover.take()?,
-            Input::Mouse {
-                kind: WM_MOUSELEAVE,
-                keys: 0,
-                data: 0,
-                x: 0,
-                y: 0,
-            },
-        ))
+        Some((self.hover.take()?, Input::leave()))
     }
 
     fn cancel_drag(&mut self) -> impl Iterator<Item = (Id, Input)> + use<> {
-        let mut buttons = std::mem::take(&mut self.buttons);
         let focused = self.focused;
-        let releases = [MouseButton::Left, MouseButton::Middle, MouseButton::Right]
-            .into_iter()
-            .filter_map(move |button| {
-                let (mask, _, kind) = button_message(button);
-                if buttons & mask == 0 {
-                    return None;
-                }
-                buttons &= !mask;
-                Some((
-                    focused?,
-                    Input::Mouse {
-                        kind,
-                        keys: buttons,
-                        data: 0,
-                        x: -1,
-                        y: -1,
-                    },
-                ))
-            });
+        let releases = Input::release_buttons(std::mem::take(&mut self.buttons))
+            .filter_map(move |input| Some((focused?, input)));
         releases.chain(self.leave())
     }
 

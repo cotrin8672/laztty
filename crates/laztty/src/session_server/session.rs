@@ -276,6 +276,7 @@ impl Session {
         live.launch.notify_ready();
         live.programs.detach(id);
         if let Some(view) = live.views.remove(&id) {
+            live.launch.surfaces.release_focus(id, view.location.pane);
             view.wake.close();
             view.input.release(&live.mux, &live.views);
             if !view.shell_event_filter.is_empty() {
@@ -642,13 +643,18 @@ impl Live {
     fn surface_input(
         &mut self,
         id: u64,
-        tab: TabId,
+        location: Location,
         pane: PaneId,
         surface: u64,
         input: crate::surface_host::Input,
     ) -> Result<()> {
+        // Clicking an inactive split queues FocusPane first. A later request
+        // for focus on the old pane must not reopen its released input stream.
+        if pane != location.pane && matches!(input, crate::surface_host::Input::Focus(true)) {
+            return Ok(());
+        }
         ensure!(
-            self.mux.visible_rect_in(tab, pane).is_some(),
+            self.mux.visible_rect_in(location.tab, pane).is_some(),
             "pane is not visible"
         );
         if let Some(terminal) = self.mux.terminal(pane) {
@@ -682,7 +688,7 @@ impl Live {
                 pane,
                 id: surface,
                 input,
-            } => self.surface_input(id, location.tab, pane, surface, input)?,
+            } => self.surface_input(id, location, pane, surface, input)?,
             Command::Reload(settings) => self.reload_settings(id, *settings)?,
             Command::Resize { grid, cell_px } => {
                 let requested = Geometry::new(grid, cell_px)?;
@@ -1119,6 +1125,7 @@ impl Live {
         view.select(location);
         if previous != view.location.pane {
             view.input.release_buttons(&self.mux);
+            self.launch.surfaces.release_focus(id, previous);
             self.programs.dismiss(id);
         }
         self.last = view.location;

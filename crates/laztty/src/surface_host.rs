@@ -57,6 +57,41 @@ pub(crate) enum Input {
     Preedit(String),
 }
 
+impl Input {
+    fn button_messages() -> impl Iterator<Item = (u32, u32, u32)> {
+        use laztty_core::MouseButton;
+        [MouseButton::Left, MouseButton::Middle, MouseButton::Right]
+            .into_iter()
+            .map(crate::host::webview::input::button_message)
+    }
+
+    pub fn release_buttons(mut buttons: u32) -> impl Iterator<Item = Self> {
+        Self::button_messages().filter_map(move |(mask, _, kind)| {
+            if buttons & mask == 0 {
+                return None;
+            }
+            buttons &= !mask;
+            Some(Self::Mouse {
+                kind,
+                keys: buttons,
+                data: 0,
+                x: -1,
+                y: -1,
+            })
+        })
+    }
+
+    pub fn leave() -> Self {
+        Self::Mouse {
+            kind: windows_sys::Win32::UI::Controls::WM_MOUSELEAVE,
+            keys: 0,
+            data: 0,
+            x: 0,
+            y: 0,
+        }
+    }
+}
+
 pub(crate) enum HostCommand {
     Form {
         id: u64,

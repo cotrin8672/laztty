@@ -133,3 +133,28 @@ impl Drop for Pane {
         self.listener.pane_closed();
     }
 }
+
+#[cfg(test)]
+impl super::Surfaces {
+    pub(in crate::session_server) fn record_form_input(
+        &mut self,
+        pane: laztty_session::PaneId,
+        terminal: &TerminalSession,
+    ) -> (
+        std::io::BufReader<std::fs::File>,
+        u64,
+        std::sync::mpsc::Receiver<HostCommand>,
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("fixture.html");
+        std::fs::write(&path, "<input>").unwrap();
+        let state = self.0.get_mut(&pane).unwrap();
+        let (client, id) = super::tests::request(state, terminal, &path);
+        // Substitute the host handoff after the pipe has registered the form.
+        // No placement deadline remains once the host owns the document.
+        state.form.as_mut().unwrap().pending = None;
+        let (host, commands) = super::Host::recording();
+        state.host = Some(host);
+        (client, id, commands)
+    }
+}

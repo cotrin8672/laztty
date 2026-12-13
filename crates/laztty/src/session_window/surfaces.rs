@@ -158,6 +158,25 @@ impl Scene {
 }
 
 impl Surfaces {
+    // The server already blurred the old document. Drop its local capture
+    // before more input can arrive, even if the next present needs a retry.
+    pub fn pane_changed(&mut self, active: Option<u64>) {
+        if self.focused.is_some_and(|id| Some(id.0) != active) {
+            self.set_focus(None);
+        }
+    }
+
+    fn set_focus(&mut self, focus: Option<Id>) {
+        if self.focused != focus {
+            if self.hover == self.focused {
+                self.hover = None;
+            }
+            self.focused = focus;
+            self.composing = false;
+            self.buttons = 0;
+        }
+    }
+
     pub fn present(&mut self, targets: Vec<Target>, active: u64, window: &winit::window::Window) {
         // A paint can still carry the old focus after the user has clicked
         // back into the terminal. Only apply a *change* from the server.
@@ -175,11 +194,7 @@ impl Surfaces {
             self.focused
                 .filter(|id| id.0 == active && targets.iter().any(|t| t.id == *id))
         };
-        if self.focused != focus {
-            self.focused = focus;
-            self.composing = false;
-            self.buttons = 0;
-        }
+        self.set_focus(focus);
         if let Some(target) = targets.iter().find(|t| Some(t.id) == self.focused)
             && let Some([x, y]) = target.caret
         {

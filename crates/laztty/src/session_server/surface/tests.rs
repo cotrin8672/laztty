@@ -119,7 +119,11 @@ fn large_surfaces_share_a_budget_and_leave_room_for_smaller_pages() {
     assert!(page.snapshot(7, 7, None, &mut 5).is_none());
 }
 
-fn request(pane: &mut Pane, terminal: &TerminalSession, path: &Path) -> (BufReader<File>, u64) {
+pub(super) fn request(
+    pane: &mut Pane,
+    terminal: &TerminalSession,
+    path: &Path,
+) -> (BufReader<File>, u64) {
     let env: BTreeMap<_, _> = pane.listener.child_env().into_iter().collect();
     let pipe = OpenOptions::new()
         .read(true)
@@ -216,6 +220,9 @@ fn caller_observes_exactly_one_result_even_when_frames_or_submissions_arrive_lat
     pane.host_event(&terminal, submit(first));
     pane.host_event(&terminal, HostEvent::Failed { id: first });
     assert_eq!(pane.form.as_ref().unwrap().document.id, second);
+    assert!(pane.document_mut(second).unwrap().focus_from(7, true));
+    panes.input(8, 1, second, Input::Cancel, &terminal).unwrap();
+    assert!(panes.0[&1].form.is_some());
     panes.input(7, 1, second, Input::Cancel, &terminal).unwrap();
     assert!(matches!(read(&mut next),PipeReply::Error{error} if error.contains("cancelled")));
     let pane = panes.0.get_mut(&1).unwrap();

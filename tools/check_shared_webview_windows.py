@@ -5,7 +5,8 @@
 """Exercise a live form across two attached windows and a zero-window interval.
 
 Run with uv run --script tools/check_shared_webview_windows.py. Add --socket
-for the Orzma directory registration and transparent overlay, or --probe with
+for the Orzma directory registration and transparent overlay, --blur to leave
+a dragged WebView by switching tabs, or --probe with
 the test executable reported by cargo test -p laztty --bin laztty --no-run
 to check preedit, commit, resizing and RGBA directly in the host.
 """
@@ -144,6 +145,107 @@ def scenario(check, view, desktop):
     check.cli("close", name)
 
 
+def blur_scenario(check, view, desktop, split):
+    from distribution_desktop.window import GuiThreadInfo, gui_info
+
+    name = "blur-" + secrets.token_hex(5)
+    check.profile.write_text("""local act = require('laztty').action
+return {
+  default_prog = { 'cmd.exe', '/d', '/q' },
+  keys = {
+    { key = 'F2', action = act.SplitPane { direction = 'Right' } },
+    { key = 'F4', action = act.SpawnTab },
+    { key = 'F5', action = act.activate_tab(0) },
+  }
+}
+""", encoding="utf-8")
+    (check.cwd / "form.html").write_text("""<!doctype html><meta charset=utf-8>
+<style>
+body{margin:0;background:#1974ad}
+button{display:block;width:160px;height:60px;border:none}
+#drag{background:#ae4425}
+#done{background:#ba56cf}
+</style>
+<button id=drag>Drag</button><button id=done>Submit</button>
+<script>
+const events = [];
+drag.onpointerdown = e => {
+  drag.setPointerCapture(e.pointerId);
+  events.push(["down", e.buttons, document.hasFocus()]);
+};
+drag.onpointermove = e => {
+  if (e.buttons === 1 && events.length === 1) {
+    events.push(["drag", e.buttons, document.hasFocus()]);
+    drag.style.background = "#28a285";
+  }
+};
+drag.onpointerup = e => {
+  events.push(["up", e.buttons, document.hasFocus()]);
+  drag.style.background = "#24bdcd";
+};
+window.onblur = () => {
+  events.push(["blur", document.hasFocus()]);
+  document.body.style.background = "#394c80";
+};
+done.onclick = () => chrome.webview.postMessage({events});
+</script>""", encoding="utf-8")
+    client = check.open("drag", ["session", "new", name, "--config-file", check.profile,
+        "--cwd", check.cwd, "--", sys._base_executable,
+        "-I", "-S", Path(__file__).resolve(), "--fixture", view],
+        check.root, foreground=False, desktop=desktop)
+    x, y = marker(check, client, (174, 68, 37), "before-drag")
+    _, server = workspace(check, name)
+    host, = [p for p in server.children() if p.cmdline()[1:] == ["__surface-host"]]
+
+    def host_focus(label):
+        state = GuiThreadInfo(size=ctypes.sizeof(GuiThreadInfo))
+        queues = [dict(thread=t.id, active=state.active, focus=state.focus) for t in host.threads()
+                  if gui_info(t.id, ctypes.byref(state)) and (state.active or state.focus)]
+        check.record(label, host=host.pid, queues=queues)
+        assert queues and any(q["focus"] for q in queues) == (label == "dragging"), queues
+
+    hwnd = client.hwnd
+    with attached_keyboard(USER.GetWindowThreadProcessId(hwnd, None)):
+        focus(hwnd)
+        USER.SendMessageW(hwnd, 0x86, 1, 0)
+        USER.SendMessageW(hwnd, 0x07, 0, 0)
+        assert USER.PostMessageW(hwnd, 0x200, 0, pack_point(x, y))
+        assert USER.PostMessageW(hwnd, 0x201, 1, pack_point(x, y))
+        assert USER.PostMessageW(hwnd, 0x200, 1, pack_point(x + 16, y))
+        marker(check, client, (40, 162, 133), "dragging")
+        host_focus("dragging")
+        if split:
+            # The form remains visible in the inactive pane. The submit click
+            # below must also refocus it after the drag has been released.
+            tap(hwnd, 0x71)
+        else:
+            tap(hwnd, 0x73)  # F4: open a terminal tab without releasing the drag.
+
+            def hidden():
+                image = capture_client(hwnd)
+                if not bounds(image, (40, 162, 133)) and not bounds(image, (186, 86, 207)):
+                    image.save(check.output / "hidden.png")
+                    return True
+
+            wait_until(hidden, 10, "old tab hidden")
+            check.record("drag hidden", hwnd=hwnd, start=[x, y], end=[x + 16, y])
+            tap(hwnd, 0x74)  # F5: restore the old tab.
+        # Require the host-generated release and blur before posting WM_LBUTTONUP.
+        marker(check, client, (36, 189, 205), "drag-released")
+        host_focus("released")
+        marker(check, client, (57, 76, 128), "page-blurred")
+        assert USER.PostMessageW(hwnd, 0x202, 0, pack_point(x + 16, y))
+    click(check, client, (186, 86, 207), "submit")
+    assert wait_file(check.cwd / "status") == "0"
+    result = json.loads((check.cwd / "reply").read_bytes())
+    check.record("drag events", **result)
+    assert result["events"] == [
+        ["down", 1, True], ["drag", 1, True], ["up", 0, True], ["blur", False]
+    ], result
+    check.detach(client)
+    check.cli("close", name)
+
+
 def socket_scenario(check, desktop):
     name = "socket-" + secrets.token_hex(5)
     check.profile.write_text("return { font_size = 12 }", encoding="utf-8")
@@ -173,6 +275,9 @@ def main():
     parser.add_argument("--view", type=Path, default=ROOT/"target/debug/laztty-view.exe")
     parser.add_argument("--probe", type=Path, help="laztty unit test executable for the isolated Host probe")
     parser.add_argument("--socket", action="store_true")
+    blur = parser.add_mutually_exclusive_group()
+    blur.add_argument("--blur", action="store_true")
+    blur.add_argument("--split-blur", action="store_true")
     parser.add_argument("--out", type=Path, default=ROOT/"target/measurements/shared-webview")
     args = parser.parse_args()
     USER.SetProcessDPIAware()
@@ -191,6 +296,8 @@ def main():
                     assert "1 passed" in (check.output / "probe.log").read_text(errors="replace")
                 finally:
                     proc.terminate()
+            elif args.blur or args.split_blur:
+                check.finish(lambda: blur_scenario(check, args.view.resolve(), desktop, args.split_blur))
             elif args.socket:
                 check.finish(lambda: socket_scenario(check,desktop))
             else:

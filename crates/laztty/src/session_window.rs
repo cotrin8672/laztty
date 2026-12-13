@@ -373,6 +373,7 @@ impl AttachedWindow {
             self.reload_webview_config(true, false);
         }
         if former != self.active_pane() || former_terminal != self.active_terminal() {
+            self.surfaces.pane_changed(self.active_terminal());
             self.pointer_focus_changed();
             self.clipboard_reads.cancel();
             self.close_history(history::Transition::PaneSwitch);

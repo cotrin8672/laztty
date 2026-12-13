@@ -2,6 +2,29 @@ use super::*;
 use crate::{surface_host::Frame, webview::Placement};
 use laztty_surface::CellSize;
 use windows::Win32::Foundation::RECT;
+use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
+
+#[test]
+fn pane_switch_drops_the_old_capture_but_preserves_a_click_that_selected_the_new_pane() {
+    let mut s = Surfaces {
+        focused: Some((1, 7)),
+        hover: Some((1, 7)),
+        buttons: 1,
+        composing: true,
+        ..Default::default()
+    };
+    s.pane_changed(Some(1));
+    assert_eq!(s.focused, Some((1, 7)));
+    assert_eq!(s.hover, s.focused);
+    assert_eq!(s.buttons, 1);
+    assert!(s.composing);
+    s.pane_changed(Some(2));
+    assert_eq!(s.focused, None);
+    assert_eq!(s.hover, None);
+    assert!(!s.composing);
+    assert_eq!(s.buttons, 0);
+    assert!(s.cancel_drag().next().is_none());
+}
 
 fn target(id: Id, form: bool) -> Target {
     Target {
