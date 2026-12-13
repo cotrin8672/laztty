@@ -354,19 +354,58 @@ fn failed_choice_keeps_candidate_then_two_views_can_start_only_one_shell() {
 
 #[test]
 fn off_recovery_removes_the_candidate_even_after_a_second_unclean_stop() {
-    let (root, h) = isolated();
+    let (_root, h) = isolated();
     let store = h.server.store.as_ref().unwrap();
     candidate(store);
     assert!(record(store).is_some());
     let mut view = recover(&h, false).unwrap();
     assert!(record(store).is_none());
     h.wait(&mut view, ready_pid);
+    check_consumed_after_restart(h, view);
+}
+
+impl Harness {
+    // Called by the bundled ConPTY test. Only the owner departure is simulated.
+    pub(in crate::session_server) fn check_report_after_restart(mut launch: Launch) {
+        let (_root, h) = isolated();
+        launch.program_resume = true;
+        let view = h.server.create(NAME.into(), launch, None).unwrap();
+        let store = h.server.store.as_ref().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let original = loop {
+            if let Some(report) = record(store) {
+                break report;
+            }
+            assert!(Instant::now() < deadline, "no committed ConPTY report");
+            h.receive(deadline.min(Instant::now() + Duration::from_millis(25)));
+        };
+        assert_eq!(original.argv, ["nvim", "-S", "x"]);
+        assert_eq!(original.exit_state, ExitState::Running);
+        let h = restart(h, Some(view));
+        let mut view = recover(&h, true).unwrap();
+        let revision = pending(&h, &mut view);
+        let store = h.server.store.as_ref().unwrap();
+        assert_eq!(record(store).as_ref(), Some(&original));
+        assert_eq!(h.server.get(NAME).unwrap().shell_starts_for_test(), 0);
+        choose(view.as_ref().unwrap(), revision).unwrap();
+        assert!(h.wait(&mut view, ready_pid) > 0);
+        let data = pane_data(store);
+        assert!(data.resume.is_none());
+        let attempt = data.last_attempt.unwrap();
+        assert_eq!(attempt.record_id, original.record_id);
+        assert_eq!(attempt.outcome, model::Outcome::Skipped);
+        check_consumed_after_restart(h, view);
+    }
+}
+
+fn restart(h: Harness, view: Option<Attachment>) -> Harness {
+    let store = h.server.store.as_ref().unwrap();
     let dir = store.lookup(NAME).unwrap().unwrap();
-    let epoch = store.saved(NAME).last_run_epoch;
+    let root = store.root.clone();
     drop(view);
     drop(h); // No Close request; preserve the latest committed tree.
     let mut restarted = Harness::new();
-    let store = Store::isolated(root.path().join("v1")).unwrap();
+    let store = Store::isolated(root).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     while acquire(&dir).is_err() {
         assert!(
@@ -377,6 +416,12 @@ fn off_recovery_removes_the_candidate_even_after_a_second_unclean_stop() {
     }
     mark_departed(&store, &dir);
     restarted.server.store = Some(store);
+    restarted
+}
+
+fn check_consumed_after_restart(h: Harness, view: Option<Attachment>) {
+    let epoch = h.server.store.as_ref().unwrap().saved(NAME).last_run_epoch;
+    let restarted = restart(h, view);
     let mut view = recover(&restarted, true).unwrap();
     restarted.wait(&mut view, ready_pid);
     let store = restarted.server.store.as_ref().unwrap();

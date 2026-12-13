@@ -254,9 +254,7 @@ fn report_child() {
     assert_ne!(std::io::stdin().read_line(&mut String::new()).unwrap(), 0);
 }
 
-#[test]
-#[ignore = "requires the bundled ConPTY and OpenConsole beside the test executable"]
-fn real_pty_reports_reach_only_the_local_receiver() {
+fn report_launch(mode: &str) -> crate::session_wire::Launch {
     let mut launch = crate::session_server::tests::launch_fixture(vec![
         std::env::current_exe()
             .unwrap()
@@ -269,7 +267,14 @@ fn real_pty_reports_reach_only_the_local_receiver() {
     ]);
     launch
         .env
-        .push(("LAZTTY_RESUME_TEST_CHILD".into(), "1".into()));
+        .push(("LAZTTY_RESUME_TEST_CHILD".into(), mode.into()));
+    launch
+}
+
+#[test]
+#[ignore = "requires the bundled ConPTY and OpenConsole beside the test executable"]
+fn real_pty_reports_reach_only_the_local_receiver() {
+    let mut launch = report_launch("1");
     launch.env.push(("osc7577_token".into(), KEY.into()));
     let (wake, ready) = wake();
     let policy = Policy::with_elevation(Scope::Logon, true, true, || Ok(false));
@@ -392,4 +397,5 @@ fn real_pty_reports_reach_only_the_local_receiver() {
             .drain(|_| ());
     }
     exit::recovered_shell_exit_reaches_disk_before_reaping();
+    crate::session_server::tests::Harness::check_report_after_restart(report_launch("nested"));
 }
