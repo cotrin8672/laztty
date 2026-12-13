@@ -19,6 +19,40 @@ pub(super) enum Mode {
     Copy { jump: bool },
 }
 
+#[derive(Default)]
+pub(super) struct ExitKey(Option<u16>);
+
+impl ExitKey {
+    fn consumes(&mut self, vk: u16, repeated: bool) -> bool {
+        if !repeated {
+            self.0 = None;
+        }
+        self.0 == Some(vk)
+    }
+}
+
+pub(super) enum Transition {
+    PaneSwitch,
+    OpenOverlay,
+}
+
+impl Transition {
+    fn displace(
+        self,
+        history: &mut Option<(u64, Mode)>,
+        palette: &mut Option<crate::palette::CommandPalette>,
+    ) -> Option<Command> {
+        if matches!(self, Self::OpenOverlay) {
+            *palette = None;
+        }
+        let (pane, _) = history.take()?;
+        Some(Command::History {
+            pane,
+            action: HistoryAction::Close,
+        })
+    }
+}
+
 impl AttachedWindow {
     pub(super) fn history_active(&self) -> bool {
         self.history.is_some()
@@ -28,12 +62,9 @@ impl AttachedWindow {
         matches!(self.history, Some((_, Mode::Copy { .. })))
     }
 
-    pub(super) fn close_history(&mut self) {
-        if let Some((pane, _)) = self.history.take() {
-            self.send(Command::History {
-                pane,
-                action: HistoryAction::Close,
-            });
+    pub(super) fn close_history(&mut self, transition: Transition) {
+        if let Some(command) = transition.displace(&mut self.history, &mut self.palette) {
+            self.send(command);
         }
     }
 
@@ -60,7 +91,9 @@ impl AttachedWindow {
                     Action::CopyOrInterrupt => HistoryAction::CopyOrInterrupt,
                     _ => HistoryAction::ClearScrollback,
                 };
-                self.send(Command::History { pane, action });
+                if self.send(Command::History { pane, action }) {
+                    self.pointer.stop_selection(pane);
+                }
                 return;
             }
             _ => unreachable!("only history actions"),
@@ -71,14 +104,17 @@ impl AttachedWindow {
         self.release_pointer();
         self.restore_terminal_focus();
         self.renderer.reset_cursor_animation();
-        self.palette = None;
-        self.close_history();
+        self.close_history(Transition::OpenOverlay);
         if self.send(Command::History { pane, action }) {
             self.history = Some((pane, mode));
         }
     }
 
     pub(super) fn history_key(&mut self, key: &KeyPress) -> bool {
+        if self.history_exit.consumes(key.vk, key.repeat()) {
+            self.keys.suppress_character(key);
+            return true;
+        }
         let Some((pane, mode)) = self.history else {
             return false;
         };
@@ -92,6 +128,10 @@ impl AttachedWindow {
         };
         if let Some(action) = action {
             self.history_send(pane, action);
+            if self.history.is_none() {
+                // A held exit key must not fire a shortcut after leaving the overlay.
+                self.history_exit = ExitKey(Some(key.vk));
+            }
         } else if let Some(text) = key.text() {
             self.history_text(text, key.repeats);
         }

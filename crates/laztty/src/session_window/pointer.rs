@@ -87,7 +87,74 @@ struct HistoryViewport {
     displacement: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Divider,
+    Terminal,
+    Chrome,
+    Body,
+}
+
+enum WebLayer {
+    Surface,
+    Configured,
+}
+
+impl Target {
+    fn web(self, mut dispatch: impl FnMut(WebLayer) -> bool) -> bool {
+        self == Self::Body && (dispatch(WebLayer::Surface) || dispatch(WebLayer::Configured))
+    }
+}
+
 impl Pointer {
+    fn allows_selection(&self, button: MouseButton, mods: Modifiers) -> bool {
+        button == MouseButton::Left
+            && mods.shift
+            && self.selection.is_none()
+            && self
+                .press
+                .is_some_and(|(held, _)| held != MouseButton::Left)
+    }
+
+    fn take_button(&mut self, button: MouseButton) -> Option<Hit> {
+        let (held, hit) = self.press?;
+        if held != button {
+            return None;
+        }
+        self.press = None;
+        Some(hit)
+    }
+
+    fn target(&self, chrome: impl FnOnce() -> bool) -> Target {
+        if self.drag.is_some() {
+            Target::Divider
+        } else if self.terminal_gesture() {
+            Target::Terminal
+        } else if chrome() {
+            Target::Chrome
+        } else {
+            Target::Body
+        }
+    }
+
+    fn divider_button(&mut self, state: ElementState, button: MouseButton) -> bool {
+        if self.drag.is_none() {
+            return false;
+        }
+        if (state, button) == (ElementState::Released, MouseButton::Left) {
+            self.drag = None;
+        }
+        true
+    }
+
+    // A local selection can coexist with a reported application button.
+    fn motion(&self, shift: bool) -> Option<(Option<u64>, MouseEvent)> {
+        if let Some((button, last)) = self.press {
+            return Some((Some(last.pane), MouseEvent::Move(Some(button))));
+        }
+        (!shift && self.selection.is_none()).then_some((None, MouseEvent::Move(None)))
+    }
+
     fn wheel_steps(&mut self, pane: Option<u64>, mode: WheelMode, rows: f64) -> i32 {
         let mut remainder = self
             .wheel
@@ -152,6 +219,23 @@ struct Hit {
 }
 
 impl AttachedWindow {
+    fn pointer_target(&self) -> Target {
+        self.pointer
+            .target(|| self.chrome.pressing() || self.chrome_at_pointer().is_some())
+    }
+
+    fn web_pointer(
+        &mut self,
+        target: Target,
+        point: POINT,
+        button: Option<(ElementState, MouseButton)>,
+    ) -> bool {
+        target.web(|layer| match layer {
+            WebLayer::Surface => self.surface_pointer(point, button),
+            WebLayer::Configured => self.configured_pointer(point, button),
+        })
+    }
+
     pub(super) fn move_pointer(&mut self, position: PhysicalPosition<f64>) {
         let point = client_point(position);
         self.pointer.position = Some(point);
@@ -162,31 +246,31 @@ impl AttachedWindow {
             return;
         }
         self.chrome_cursor();
+        let target = self.pointer_target();
+        if target == Target::Chrome {
+            self.surface_leave();
+            self.configured.leave();
+        }
         if self.palette.is_some()
             || self.history_active()
-            || (self.pointer.press.is_none()
-                && self.pointer.selection.is_none()
-                && (self.surface_pointer(point, None) || self.configured_pointer(point, None)))
+            || target == Target::Chrome
+            || self.web_pointer(target, point, None)
         {
             self.clear_link();
             return;
         }
         self.move_dnd_gesture(point);
         self.update_link();
-        if self.extend_selection(false) {
-            return;
-        }
+        self.extend_selection(false);
         let mods = self.keys.mods;
-        if let Some((button, last)) = self.pointer.press {
-            if let Some(hit) = self.hit(Some(last.pane)) {
-                self.pointer.press = Some((button, hit));
-                self.report_mouse(hit, MouseEvent::Move(Some(button)), mods);
-            }
-        } else if !mods.shift
-            && let Some(hit) = self.hit(None)
-            && hit.modes.mouse_reporting
+        if let Some((held, event)) = self.pointer.motion(mods.shift)
+            && let Some(hit) = self.hit(held)
+            && (held.is_some() || hit.modes.mouse_reporting)
         {
-            self.report_mouse(hit, MouseEvent::Move(None), mods);
+            if let Some((_, last)) = &mut self.pointer.press {
+                *last = hit;
+            }
+            self.report_mouse(hit, event, mods);
         }
     }
 
@@ -203,7 +287,7 @@ impl AttachedWindow {
         if crate::window_state::chrome_pointer_moved(
             &mut self.chrome,
             point,
-            self.pointer.press.is_some(),
+            self.pointer.terminal_gesture() || self.pointer.drag.is_some(),
             std::time::Instant::now(),
         ) {
             self.window.request_redraw();
@@ -213,10 +297,7 @@ impl AttachedWindow {
     /// Like the direct window: a hand over tabs and the arrow over the title
     /// bar overlay and buttons, back to the window's text cursor elsewhere.
     fn chrome_cursor(&mut self) {
-        let icon = self
-            .pointer
-            .press
-            .is_none()
+        let icon = (!self.pointer.terminal_gesture())
             .then(|| {
                 if let Some(drag) = self.pointer.drag.or_else(|| self.divider_at_pointer()) {
                     Some(drag.cursor())
@@ -255,6 +336,11 @@ impl AttachedWindow {
     /// The server released this view's held buttons when it selected another
     /// pane. A press on the newly selected pane selected it and remains held.
     pub(super) fn pointer_focus_changed(&mut self) {
+        if let Some(pane) = self.pointer.selection_pane()
+            && Some(pane) != self.active_terminal()
+        {
+            self.pointer.stop_selection(pane);
+        }
         let Some((button, last)) = self.pointer.press else {
             return;
         };
@@ -275,7 +361,12 @@ impl AttachedWindow {
         let Some(button) = terminal_button(button) else {
             return;
         };
+        if self.pointer.divider_button(state, button) {
+            self.chrome_cursor();
+            return;
+        }
         if state == ElementState::Pressed
+            && !self.pointer.terminal_gesture()
             && button == MouseButton::Left
             && crate::host::is_window_drag_chord(self.keys.mods, self.super_pressed)
             && self.window.is_resizable()
@@ -294,37 +385,38 @@ impl AttachedWindow {
             }
             return;
         }
-        if self.pointer.drag.is_none()
-            && self.pointer.press.is_none()
-            && self.pointer.selection.is_none()
-            && let Some(point) = self.pointer.position
-            && (self.surface_pointer(point, Some((state, button)))
-                || self.configured_pointer(point, Some((state, button))))
+        let target = self.pointer_target();
+        if target == Target::Chrome {
+            // A real tab or button wins. A masked area without a hit still
+            // allows a captured WebView to receive its release.
+            if state == ElementState::Released {
+                self.surface_cancel_drag();
+                self.configured.cancel();
+            }
+        } else if let Some(point) = self.pointer.position
+            && self.web_pointer(target, point, Some((state, button)))
         {
             return;
         }
         let mods = self.keys.mods;
-        if button == MouseButton::Left {
-            if state == ElementState::Released && self.pointer.drag.take().is_some() {
-                self.chrome_cursor();
-                return;
-            }
-            if state == ElementState::Pressed
-                && self.pointer.press.is_none()
-                && let Some(drag) = self.divider_at_pointer()
-            {
-                self.cancel_wheel();
-                self.cancel_dnd_gesture();
-                self.pointer.divider_sent = None;
-                self.pointer.drag = Some(drag);
-                return;
-            }
+        if target == Target::Body
+            && button == MouseButton::Left
+            && state == ElementState::Pressed
+            && let Some(drag) = self.divider_at_pointer()
+        {
+            self.cancel_wheel();
+            self.cancel_dnd_gesture();
+            self.pointer.divider_sent = None;
+            self.pointer.drag = Some(drag);
+            return;
         }
         if state == ElementState::Released {
             self.release_button(button, mods);
             return;
         }
-        self.press_button(button, mods);
+        if target != Target::Terminal || self.pointer.allows_selection(button, mods) {
+            self.press_button(button, mods);
+        }
     }
 
     fn release_button(&mut self, button: MouseButton, mods: Modifiers) {
@@ -346,16 +438,17 @@ impl AttachedWindow {
                 return;
             }
         }
-        if let Some((held, last)) = self.pointer.press.filter(|(held, _)| *held == button) {
-            self.pointer.press = None;
+        if let Some(last) = self.pointer.take_button(button) {
             let hit = self.hit(Some(last.pane)).unwrap_or(last);
-            self.report_mouse(hit, MouseEvent::Release(held), mods);
+            self.report_mouse(hit, MouseEvent::Release(button), mods);
         }
     }
 
     fn press_button(&mut self, button: MouseButton, mods: Modifiers) {
         self.cancel_wheel();
-        if let Some(hit) = self.chrome_at_pointer() {
+        if !self.pointer.terminal_gesture()
+            && let Some(hit) = self.chrome_at_pointer()
+        {
             // The sidebar selects this view's tab; other views keep their own.
             match (hit, button) {
                 (ChromeHit::Tab(tab), MouseButton::Left) => {
@@ -368,8 +461,10 @@ impl AttachedWindow {
             }
             return;
         }
-        let Some(hit) = self.hit(None) else {
-            if self.layout_displayed()
+        let held = self.pointer.press.map(|(_, hit)| hit.pane);
+        let Some(hit) = self.hit(held) else {
+            if held.is_none()
+                && self.layout_displayed()
                 && let Some(point) = self.pointer.position
                 && !self.chrome.covers(point)
                 && let Some(click) = self.focus_target(point, button == MouseButton::Left)
@@ -435,12 +530,23 @@ impl AttachedWindow {
             self.window.request_redraw();
             return Ok(());
         }
+        let target = self.pointer_target();
+        if matches!(target, Target::Divider | Target::Chrome) {
+            return Ok(());
+        }
         if let Some(point) = self.pointer.position
-            && (self.surface_wheel(delta, point) || self.configured_wheel(delta, point))
+            && target.web(|layer| match layer {
+                WebLayer::Surface => self.surface_wheel(delta, point),
+                WebLayer::Configured => self.configured_wheel(delta, point),
+            })
         {
             return Ok(());
         }
-        let Some(hit) = self.hit(None) else {
+        let held = self
+            .pointer
+            .selection_pane()
+            .or_else(|| self.pointer.press.map(|(_, hit)| hit.pane));
+        let Some(hit) = self.hit(held) else {
             return Ok(());
         };
         self.clear_link();
@@ -696,7 +802,7 @@ impl AttachedWindow {
         crate::window_state::chrome_maximize_hit(
             &self.window,
             &self.chrome,
-            self.pointer.press.is_some(),
+            self.pointer.terminal_gesture() || self.pointer.drag.is_some(),
             point,
         )
     }
@@ -706,7 +812,7 @@ impl AttachedWindow {
         crate::window_state::chrome_caption_hit(
             &self.window,
             &self.chrome,
-            self.pointer.press.is_some(),
+            self.pointer.terminal_gesture() || self.pointer.drag.is_some(),
             point,
         )
     }

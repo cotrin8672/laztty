@@ -3,6 +3,55 @@ use laztty_core::CopyMotion;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LEFT, VK_TAB};
 
 #[test]
+fn copy_exit_suppresses_only_its_repeats_until_the_next_press() {
+    let q = u16::from(b'Q');
+    assert!(matches!(
+        copy_key(q, Modifiers::default(), 1, false),
+        Some(HistoryAction::Close)
+    ));
+    let mut key = ExitKey(Some(q));
+    assert!(key.consumes(q, true));
+    assert!(!key.consumes(VK_LEFT, true));
+    assert!(key.consumes(q, true));
+    assert!(!key.consumes(q, false));
+    assert!(!key.consumes(q, true));
+}
+
+#[test]
+fn switching_panes_closes_history_at_its_original_pane_but_keeps_the_palette() {
+    let mut history = None;
+    let mut palette = Some(crate::palette::CommandPalette::new(&Default::default()));
+    assert!(
+        Transition::PaneSwitch
+            .displace(&mut history, &mut palette)
+            .is_none()
+    );
+    assert!(palette.is_some());
+    assert!(
+        Transition::OpenOverlay
+            .displace(&mut history, &mut palette)
+            .is_none()
+    );
+    assert!(palette.is_none());
+    for (mode, transition) in [
+        (Mode::Search, Transition::PaneSwitch),
+        (Mode::Copy { jump: true }, Transition::OpenOverlay),
+    ] {
+        history = Some((7, mode));
+        let command = transition.displace(&mut history, &mut palette).unwrap();
+        assert!(!command.needs_layout());
+        assert!(matches!(
+            command,
+            Command::History {
+                pane: 7,
+                action: HistoryAction::Close
+            }
+        ));
+        assert!(history.is_none());
+    }
+}
+
+#[test]
 fn copy_jump_target_takes_precedence_over_yank_and_quit() {
     let plain = Modifiers::default();
     for vk in *b"YQ" {
