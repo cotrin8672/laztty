@@ -54,6 +54,9 @@ class QualityPlanTest(unittest.TestCase):
             "tools/build_windows.py",
             "tools/check_session_protocol_windows.py",
             "tools/check_changed_coverage.py",
+            "tools/check_coverage_panes.py",
+            "tools/distribution_desktop/pane_input.py",
+            "tools/quality_complexity.py",
             "tools/webview_test_artifacts.py",
         ):
             with self.subTest(path=path):

@@ -69,7 +69,7 @@ jobs:
           persist-credentials: false
       - name: Test CI routing and result checks
         run: |
-          for pattern in test_ci_quality_checks.py 'test_quality*.py' test_inventory_test.py test_coverage.py; do
+          for pattern in test_ci_quality_checks.py 'test_quality*.py' test_inventory_test.py test_check_test_execution.py test_coverage.py; do
             python -m unittest discover -s tools -p "$pattern"
           done
       - name: Inventory ignored Rust tests
@@ -295,9 +295,11 @@ jobs:
           $instrumentedExe = Join-Path $env:CARGO_TARGET_DIR 'debug/laztty.exe'
           python tools/build_windows.py --conpty-only --binary $instrumentedExe --output-dir $stage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pip install psutil==7.2.2
+          python -m pip install psutil==7.2.2 "pillow>=11.2"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/check_session_protocol_windows.py --binary (Join-Path $stage 'laztty.exe') --out $e2eOut
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/check_coverage_panes.py $stage --output target/quality/host-coverage/panes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable llvm-cov report --locked --object $instrumentedExe --html --output-dir target/quality/host-coverage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -312,8 +314,12 @@ jobs:
             }
             cargo +stable llvm-cov report --locked --object $instrumentedExe --lcov --output-path "$env:RUNNER_TEMP/coverage.info"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            python tools/check_changed_coverage.py "$env:RUNNER_TEMP/coverage.info" --base $env:BASE_SHA --output target/quality/host-coverage/changed.json
+            $gate = @()
+            if ($env:GITHUB_EVENT_NAME -in 'pull_request', 'merge_group') { $gate += '--enforce' }
+            python tools/check_changed_coverage.py "$env:RUNNER_TEMP/coverage.info" --base $env:BASE_SHA --output target/quality/host-coverage/changed.json @gate
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } elseif ($env:GITHUB_EVENT_NAME -in 'pull_request', 'merge_group') {
+            throw 'Missing base SHA for changed-line coverage'
           }
           @'
           import json, os
@@ -346,7 +352,7 @@ jobs:
               ))),
               ("crates/session/src/", lambda n: n.startswith("crates/session/src/")),
           ]
-          lines_out = ["### Windows coverage delta (workspace tests vs tests + session E2E)", "", "| Scope | Workspace tests | Tests + session E2E | Delta |", "| --- | --- | --- | --- |"]
+          lines_out = ["### Windows coverage delta (session and pane input E2E)", "", "| Scope | Workspace tests | Tests + E2E | Delta |", "| --- | --- | --- | --- |"]
           for label, pred in buckets:
               bc = sum(v[0] for k, v in b_map.items() if pred(k))
               bt = sum(v[1] for k, v in b_map.items() if pred(k))

@@ -7,8 +7,36 @@ from pathlib import Path
 import re
 import subprocess
 
-from check_line_coverage import is_test_path
+from check_line_coverage import FLOORS, GOAL, is_test_path
 from quality_complexity import scan_test_regions
+
+
+# A single line changes the percentage by more than 20 points below five lines.
+# Keep those diffs visible, but enforce the floor on larger changes per crate.
+MIN_LINES = 5
+CHANGE_FLOORS = {"laztty": FLOORS["host"] // 100, "terminal-render": 54}
+
+
+def evaluate(report):
+    """Do not let covered code in one crate compensate for untested changes in another."""
+    totals = {}
+    failures = []
+    if report["status"] == "unavailable":
+        failures.append("Missing comparison base")
+    for row in report["files"]:
+        path = row["path"]
+        if row["status"] == "unmeasured":
+            failures.append(f"{path}: no LCOV measurement")
+        crate = path.split("/")[1]
+        group = totals.setdefault(crate, {"covered": 0, "total": 0, "minimum": CHANGE_FLOORS.get(crate, GOAL)})
+        group["covered"] += row["covered"]
+        group["total"] += row["total"]
+    for crate, group in totals.items():
+        covered, total, minimum = group["covered"], group["total"], group["minimum"]
+        group["required"] = total >= MIN_LINES
+        if group["required"] and covered * 100 < minimum * total:
+            failures.append(f"crates/{crate}: {covered}/{total} changed lines covered, need {minimum}%")
+    return {"crates": totals, "failures": failures}
 
 
 def git(*args):
@@ -112,6 +140,12 @@ def markdown(report):
         for row in report["files"]:
             path = row["path"].replace("|", r"\|").replace("`", "&#96;")
             lines.append(f"| `{path}` | {display(row)} | {', '.join(row['missed']) or '-'} |")
+    if gate := report.get("gate"):
+        lines.append("")
+        for crate, row in gate["crates"].items():
+            policy = f"minimum {row['minimum']}%" if row["required"] else f"report only below {MIN_LINES} lines"
+            lines.append(f"- `{crate}` {row['covered']}/{row['total']} ({policy})")
+        lines.extend(f"- **Failed** {reason}" for reason in gate["failures"])
     return "\n".join(lines) + "\n\n"
 
 
@@ -120,6 +154,7 @@ def main():
     parser.add_argument("lcov", type=Path)
     parser.add_argument("--base", required=True, help="Base commit of the tested diff")
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--enforce", action="store_true", help="require changed-line coverage per crate")
     args = parser.parse_args()
     head = git("rev-parse", "HEAD").strip()
     if args.base.strip("0"):
@@ -130,12 +165,16 @@ def main():
         base = None
         report = {"status": "unavailable", "covered": 0, "total": 0, "files": []}
     report.update(base=base, head=head)
+    if args.enforce:
+        report["gate"] = evaluate(report)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     summary = markdown(report)
     print(summary)
     if destination := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(destination).open("a", encoding="utf-8") as stream:
             stream.write(summary)
+    if args.enforce and report["gate"]["failures"]:
+        raise SystemExit("\n".join(report["gate"]["failures"]))
 
 
 if __name__ == "__main__":

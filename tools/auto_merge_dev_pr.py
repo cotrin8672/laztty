@@ -27,6 +27,9 @@ MANUAL_REVIEW_FILES = {
     "tools/check_quality_mutants.py",
     "tools/test_inventory.py",
     "tools/check_windows_native.py",
+    "tools/check_test_execution.py",
+    "tools/check_coverage_panes.py",
+    "tools/distribution_desktop/pane_input.py",
     "tools/verified_pr_quality.py",
     "tools/auto_merge_dev_pr.py",
 }

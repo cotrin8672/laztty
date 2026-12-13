@@ -21,7 +21,7 @@ import subprocess
 import sys
 import zipfile
 
-from check_changed_coverage import display
+from check_changed_coverage import MIN_LINES, display
 from check_line_coverage import CORE, HOST
 from quality_complexity import COMPLEXITY_LIMITS
 
@@ -397,6 +397,11 @@ def report(head, base, head_functions, base_functions, title, base_label, comple
             lines.append({"no_changes": "対象の Rust ソースに追加・変更行はありません。",
                           "no_executable_lines": "変更行に計測対象の実行可能行はありません。"
                           }.get(delta["status"], "変更行のカバレッジは取得できませんでした。"))
+        if gate := delta.get("gate"):
+            for crate, row in gate["crates"].items():
+                policy = f"下限 {row['minimum']}%" if row["required"] else f"{MIN_LINES}行未満は報告のみ"
+                lines.append(f"- `{crate}` {row['covered']}/{row['total']}行（{policy}）")
+            lines.extend(f"- **不合格** {reason}" for reason in gate["failures"])
         missing = [row for row in delta["files"] if row["missed"] or row["status"] == "unmeasured"]
         for row in missing[:CHANGED_LIMIT]:
             numbers = ", ".join(row["missed"][:10]) or "未計測"

@@ -163,6 +163,19 @@ class Routing:
             self.active(window, pane)
             self.press(window, pane, key)
 
+    def click_and_press(self, window):
+        # Starting on the left after switch_and_press. Stay well inside each
+        # pane, away from the sidebar, split handle and title bar.
+        width, height = window.size()
+        points = {"left": (width * 2 // 5, height // 2), "right": (width * 4 // 5, height // 2)}
+        self.report["click_points"] = points
+        window.wheel(points["right"], 120)
+        self.press(window, "left", "F5")
+        for pane, key in (("right", "F6"), ("left", "F7")):
+            window.click(points[pane])
+            self.active(window, pane)
+            self.press(window, pane, key)
+
 
 def run(case, entry, binaries, output, report):
     case.mkdir()
@@ -178,6 +191,7 @@ def run(case, entry, binaries, output, report):
         require_children(first.pid, (left, right))
         direct.report.update(children=[left, right], loaded_runtime=loaded_runtime(first.pid, binaries))
         direct.switch_and_press(first)
+        direct.click_and_press(first)
     print("Direct launch: keys reached only the selected pane", flush=True)
 
     report["reattached"] = {}
@@ -201,4 +215,5 @@ def run(case, entry, binaries, output, report):
             reopened.focus_terminal()
             attached.press(reopened, initial, "F5")
             attached.switch_and_press(reopened)
+            attached.click_and_press(reopened)
     print("Session attach: the same pane processes received only their own keys", flush=True)

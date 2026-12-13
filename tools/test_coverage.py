@@ -47,6 +47,44 @@ class CoverageGates(unittest.TestCase):
 
 
 class ChangedCoverage(unittest.TestCase):
+    def test_gate_groups_files_but_does_not_offset_one_crate_against_another(self):
+        for crate, minimum in [("laztty", 46), ("terminal-render", 54), ("session", 80), ("win-ipc", 80)]:
+            with self.subTest(crate=crate):
+                path = f"crates/{crate}/src/one.rs"
+                extra = f"crates/{crate}/src/two.rs"
+                other = "crates/another/src/lib.rs"
+                files = {path: {i: i < minimum for i in range(90)}, extra: dict.fromkeys(range(10), False),
+                         other: dict.fromkeys(range(200), True)}
+                changes = {p: set(rows) for p, rows in files.items()}
+                self.assertEqual(changed.evaluate(changed.summarize(changes, files))["failures"], [])
+                files[path][0] = False
+                failure, = changed.evaluate(changed.summarize(changes, files))["failures"]
+                self.assertIn(crate, failure)
+                self.assertIn(f"{minimum}%", failure)
+
+    def test_small_changes_are_reported_but_missing_measurements_fail(self):
+        path = "crates/session/src/lib.rs"
+        coverage = {path: dict.fromkeys(range(5), False)}
+        for count in (0, 4, 5):
+            report = changed.summarize({path: set(range(count))}, coverage)
+            gate = changed.evaluate(report)
+            self.assertEqual(bool(gate["failures"]), count == 5)
+        self.assertEqual(changed.evaluate(changed.summarize({}, {}))["failures"], [])
+        self.assertIn(path, changed.evaluate(changed.summarize({path: {5}}, {}))["failures"][0])
+
+    def test_enforced_cli_preserves_failed_report_for_review(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lcov, output = (Path(directory) / f for f in ("test.info", "out.json"))
+            lcov.write_text("SF:crates/laztty/src/ui.rs\n" + "".join(
+                f"DA:{i},0\n" for i in range(1, 6)), encoding="utf-8")
+            with patch.object(changed, "git", side_effect=["head", "base"]), redirect_stdout(StringIO()), \
+                    patch.object(changed, "changed_lines", return_value={"crates/laztty/src/ui.rs": set(range(1, 6))}), \
+                    patch.dict(os.environ, GITHUB_STEP_SUMMARY=""), \
+                    patch("sys.argv", ["check", str(lcov), "--base", "base", "--output", str(output), "--enforce"]):
+                with self.assertRaisesRegex(SystemExit, "laztty: 0/5"):
+                    changed.main()
+            self.assertTrue(json.loads(output.read_text())["gate"]["failures"])
+
     def test_cfg_test_modules_and_inline_tests_do_not_inflate_the_delta(self):
         diff = ("diff --git a/a b/crates/demo/src/search.rs\n+++ b/crates/demo/src/search.rs\n@@ -0,0 +1,7 @@\n"
                 "diff --git a/b b/crates/demo/src/search/regression.rs\n"

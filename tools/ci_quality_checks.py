@@ -28,7 +28,9 @@ CORE_COVERAGE = (
 )
 WINDOWS_COVERAGE = (
     rf"{COVERAGE_INPUTS}|^crates/[^/]+/((src|tests)/|.*\.rs$)|^vendor/|{WINDOWS_ACTIONS}|"
-    r"^tools/(build_windows|check_session_protocol_windows|webview_test_artifacts|check_changed_coverage)\.py$"
+    r"^tools/distribution_desktop/|"
+    r"^tools/(build_windows|check_session_protocol_windows|check_coverage_panes|webview_test_artifacts|"
+    r"check_changed_coverage|quality_complexity)\.py$"
 )
 MIRI_INPUTS = (
     r"^crates/(ghostty|terminal-core)/(src/.*\.rs|build\.rs|Cargo\.toml)$|^Cargo\.(toml|lock)$|"
