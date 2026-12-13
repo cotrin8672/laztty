@@ -18,12 +18,8 @@ impl Live {
                 argv,
             } => {
                 self.require_pane(pane_id)?;
-                let directory = self.mux.directory(pane_id).context("pane has ended")?;
-                self.open_external(
-                    Some((pane_id, direction)),
-                    argv,
-                    resolve_cwd(directory, cwd.as_deref()),
-                )
+                let directory = self.pane_cwd(pane_id, cwd.as_deref())?;
+                self.open_external(Some((pane_id, direction)), argv, directory)
             }
             Control::NewTab { cwd, argv } => {
                 let directory = resolve_cwd(self.launch.directory.clone(), cwd.as_deref());

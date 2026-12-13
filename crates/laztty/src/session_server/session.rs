@@ -686,6 +686,19 @@ impl Live {
         Ok(())
     }
 
+    fn pane_cwd(&self, pane: PaneId, requested: Option<&str>) -> Result<PathBuf> {
+        let directory = self.mux.directory(pane).context("pane has ended")?;
+        // A restored directory may have disappeared. Do not reinterpret an
+        // explicit path, or change where a live terminal opens a child.
+        if requested.is_none()
+            && matches!(self.mux.session(pane), Some(PaneSlot::Dormant))
+            && !directory.is_dir()
+        {
+            return Ok(self.launch.directory.clone());
+        }
+        Ok(resolve_cwd(directory, requested))
+    }
+
     fn open(
         &mut self,
         id: u64,
@@ -695,8 +708,7 @@ impl Live {
         requested: Option<&str>,
         split: Option<Direction>,
     ) -> Result<()> {
-        let directory = self.mux.directory(source_pane).context("pane has ended")?;
-        let cwd = resolve_cwd(directory, requested);
+        let cwd = self.pane_cwd(source_pane, requested)?;
         let split = split.map(|direction| (source_pane, direction));
         if let Some(pane) = self.open_pane(argv, ssh_host, cwd, split)? {
             let tab = self.mux.tab_for_pane(pane).expect("created pane has a tab");

@@ -6,9 +6,12 @@ use std::path::PathBuf;
 // Exercise the server's normal attachment, command and output paths without
 // exposing a recovery flag or starting children during layout restoration.
 fn restore(harness: &Harness, selected: u64) -> Option<Attachment> {
+    restore_in(harness, selected, std::env::current_dir().unwrap())
+}
+
+fn restore_in(harness: &Harness, selected: u64, cwd: PathBuf) -> Option<Attachment> {
     let mut launch = fixture();
     launch.argv = vec!["must-not-start-this-command.exe".into()];
-    let cwd = PathBuf::from(&launch.cwd);
     let mut mux = Multiplexer::new((), (100, 30), cwd.clone(), "old".into());
     for split in [Some((0, Direction::Right)), None] {
         let reservation = mux.reserve_pane();
@@ -218,6 +221,42 @@ fn split_runs_only_the_new_child_and_its_exit_preserves_the_dormant_parent() {
         (restored.active, restored.dormant.len(), restored.tabs),
         (0, 2, 2)
     );
+}
+
+#[test]
+fn missing_dormant_directory_only_falls_back_for_implicit_working_directories() {
+    let h = Harness::new();
+    let root = tempfile::tempdir().unwrap();
+    let missing = root.path().join("gone");
+    let mut view = restore_in(&h, 0, missing.clone());
+    let session = h.server.get(NAME).unwrap();
+    let split = |cwd| {
+        session.control(Control::Split {
+            pane_id: 0,
+            direction: Direction::Right,
+            cwd,
+            argv: Vec::new(),
+        })
+    };
+    assert!(split(Some(missing.to_string_lossy().into_owned())).is_err());
+    let ControlReply::Created { pane_id, .. } = split(None).unwrap() else {
+        panic!()
+    };
+    let mixed = h.snapshot(&mut view);
+    assert_eq!(mixed.active, 0);
+    let layout = mixed.layout_revision;
+    assert!(screen(mixed).is_empty());
+    h.command(&mut view, Some(layout), Command::NewTab);
+    assert!(h.wait(&mut view, ready_pid) > 0);
+    let tab = h.snapshot(&mut view);
+    assert_eq!(tab.tabs, 3);
+    let ControlReply::Panes { panes } = session.control(Control::Panes {}).unwrap() else {
+        panic!()
+    };
+    for id in [pane_id, tab.active] {
+        let pane = panes.iter().find(|p| p.pane_id == id).unwrap();
+        assert_eq!(PathBuf::from(&pane.cwd), std::env::current_dir().unwrap());
+    }
 }
 
 #[test]

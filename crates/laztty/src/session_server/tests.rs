@@ -901,11 +901,19 @@ fn ready_pid(snapshot: Snapshot) -> Option<u32> {
 }
 
 fn screen(snapshot: Snapshot) -> Vec<String> {
-    let pane = snapshot
+    let Some(pane) = snapshot
         .panes
         .into_iter()
         .find(|pane| pane.id == snapshot.active)
-        .unwrap();
+    else {
+        assert!(
+            snapshot
+                .dormant
+                .iter()
+                .any(|pane| pane.id == snapshot.active)
+        );
+        return Vec::new();
+    };
     let frame = pane.frame.into_frame().unwrap();
     frame
         .cells
