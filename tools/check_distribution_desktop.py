@@ -168,10 +168,44 @@ class Motion:
         finally:
             if hasattr(self, "live_frame"):
                 self.live_frame.save(self.output / "live.png")
+        self.stationary = (sibling[0] - cw, inset, width, height - inset)
+        self.reference = self.live_frame.crop(self.stationary)
+        self.report["stationary_region_px"] = self.stationary
 
     def expected(self, offset):
         return {name: rect if name == "stationary_sibling" else translated(rect, offset, self.pane_y)
                 for name, rect in self.baseline.items()}
+
+    def inspect_frame(self, frame):
+        # Partial readbacks can leave the same color bounds even when the
+        # divider and parts of the stationary pane are missing inside them.
+        changed = ImageChops.difference(self.reference, frame.crop(self.stationary)).getbbox()
+        return observe(frame, self.colors), changed
+
+    def wait_for_start(self, name, offset):
+        # A posted click may still be updating the scene. Require consecutive
+        # complete frames before dispatching input. Once sent, check every frame.
+        expected = self.expected(offset)
+        state = {"expected_px": expected, "captures": 0, "consecutive": 0}
+        self.report.setdefault("wheel_start", {})[name] = state
+
+        def settled():
+            frame = self.window.capture()
+            actual, changed = self.inspect_frame(frame)
+            state.update(captures=state["captures"] + 1, bounds_px=actual, stationary_difference_px=changed)
+            if actual != expected or changed:
+                state["consecutive"] = 0
+                if "first_mismatch" not in state:
+                    path = self.output / f"{name}-waiting.png"
+                    frame.save(path)
+                    state["first_mismatch"] = {"screenshot": path.name, "bounds_px": actual,
+                                               "stationary_difference_px": changed}
+                return None
+            state["consecutive"] += 1
+            return frame if state["consecutive"] >= 2 else None
+
+        before = self.window.until(settled, f"{name}: two complete frames at {offset}px")
+        before.save(self.output / f"{name}-before.png")
 
     def wheel(self, name, delta, offset, *, animated=True):
         observed_intermediates = set()
@@ -195,10 +229,7 @@ class Motion:
     def measure_wheel(self, name, delta, offset, *, animated):
         window = self.window
         target = offset + int(self.cell_height * 3 * delta / 120 + (0.5 if delta > 0 else -0.5))
-        before = window.capture()
-        before.save(self.output / f"{name}-before.png")
-        if observe(before, self.colors) != self.expected(offset):
-            raise RuntimeError(f"{name}: layers are not at the expected starting offset {offset}px")
+        self.wait_for_start(name, offset)
         started = time.perf_counter()
         messages = window.wheel(self.point, delta)
         returned = time.perf_counter()
@@ -212,15 +243,9 @@ class Motion:
                  "samples": []}
         self.report["wheel_runs"][name] = event
 
-        # A partial readback can leave the same color bounds even when the
-        # divider and parts of the stationary pane are missing inside them.
-        sibling = self.baseline["stationary_sibling"]
-        stationary = (sibling[0] - self.report["cell_px"][0], self.pane_y[0], before.width, self.pane_y[1])
-        reference = before.crop(stationary)
         screenshots = {}
         for index, (begin, end, frame) in enumerate(frames):
-            actual = observe(frame, self.colors)
-            changed = ImageChops.difference(reference, frame.crop(stationary)).getbbox()
+            actual, changed = self.inspect_frame(frame)
             key = (tuple(actual.values()), changed)
             if key not in screenshots:
                 screenshots[key] = f"{name}-{index:03}.png"
@@ -237,7 +262,7 @@ class Motion:
             if changed := sample["stationary_difference_px"]:
                 raise RuntimeError(
                     f"{name} {sample['screenshot']}: divider or stationary pane changed at {changed} "
-                    f"relative to {stationary}"
+                    f"relative to {self.stationary}"
                 )
             moved = sample["offset_px"]
             if moved is None:
@@ -310,14 +335,8 @@ class Motion:
             self.report["webview"] = browser.state()
             # Seed history well above the latest position before either evaluated notch.
             starting_offset = 3 * self.cell_height
+            self.wait_for_start("seed", 0)
             self.window.wheel(self.point, 120)
-
-            def scrolled():
-                frame = self.window.capture()
-                self.report["initial_scroll_px"] = observe(frame, self.colors)
-                return self.report["initial_scroll_px"] == self.expected(starting_offset)
-
-            self.window.until(scrolled, "first scrolled position away from the history edge")
             moved = self.wheel("up", 120, starting_offset)
             clipped = self.expected(moved)["webview"]
             if clipped[3] != self.pane_y[1] or clipped[3] - clipped[1] >= fixture.VIEW_ROWS * self.cell_height:
