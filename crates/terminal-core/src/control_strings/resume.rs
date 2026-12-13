@@ -50,53 +50,56 @@ impl ControlStrings {
                         changed |= self.advance_vt(screen, prefix);
                     }
                 }
-                Capture::Body(body) => {
-                    let n = data
-                        .iter()
-                        .position(|b| matches!(b, 7 | 0x18 | 0x1a | 0x1b))
-                        .unwrap_or(data.len());
-                    if let Some(bytes) = body {
-                        if bytes.len() + n <= MAX_BODY {
-                            bytes.extend_from_slice(&data[..n]);
-                        } else {
-                            *body = None;
-                        }
-                    }
-                    let Some((&end, rest)) = data[n..].split_first() else {
-                        break;
-                    };
-                    data = rest;
-                    if end == 0x1b {
-                        self.resume = Capture::Escape(body.take());
-                        continue;
-                    }
-                    if end == 7
-                        && let Some(bytes) = body.take()
-                    {
-                        screen.collect_native_events();
-                        screen.program_resume_reports.push(bytes);
-                    }
-                    self.resume = Capture::Idle;
-                }
-                Capture::Escape(body) => {
-                    if data[0] == b'\\' {
-                        if let Some(bytes) = body.take()
-                            && bytes.len() < MAX_BODY
-                        {
-                            screen.collect_native_events();
-                            screen.program_resume_reports.push(bytes);
-                        }
-                        data = &data[1..];
-                        self.resume = Capture::Idle;
-                    } else {
-                        // An incomplete ST gives ESC back to the next command.
-                        self.resume = Capture::Prefix(1);
-                    }
-                }
+                Capture::Body(body) => self.resume = capture_body(screen, body, &mut data),
+                Capture::Escape(body) => self.resume = capture_escape(screen, body, &mut data),
             }
         }
         changed
     }
+}
+
+fn capture_body(screen: &mut Screen, body: &mut Option<Vec<u8>>, data: &mut &[u8]) -> Capture {
+    let n = data
+        .iter()
+        .position(|b| matches!(b, 7 | 0x18 | 0x1a | 0x1b))
+        .unwrap_or(data.len());
+    if let Some(bytes) = body {
+        if bytes.len() + n <= MAX_BODY {
+            bytes.extend_from_slice(&data[..n]);
+        } else {
+            *body = None;
+        }
+    }
+    let Some((&end, rest)) = data[n..].split_first() else {
+        *data = &[];
+        return Capture::Body(body.take());
+    };
+    *data = rest;
+    if end == 0x1b {
+        return Capture::Escape(body.take());
+    }
+    if end == 7
+        && let Some(bytes) = body.take()
+    {
+        screen.collect_native_events();
+        screen.program_resume_reports.push(bytes);
+    }
+    Capture::Idle
+}
+
+fn capture_escape(screen: &mut Screen, body: &mut Option<Vec<u8>>, data: &mut &[u8]) -> Capture {
+    if data[0] != b'\\' {
+        // An incomplete ST gives ESC back to the next command.
+        return Capture::Prefix(1);
+    }
+    *data = &data[1..];
+    if let Some(bytes) = body.take()
+        && bytes.len() < MAX_BODY
+    {
+        screen.collect_native_events();
+        screen.program_resume_reports.push(bytes);
+    }
+    Capture::Idle
 }
 
 // Keep ordinary VT traffic batched, including other OSCs and CSI-heavy output.
