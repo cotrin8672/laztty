@@ -8,7 +8,7 @@ mod socket;
 mod tests;
 
 use super::{SessionMux, Wake, clipboard, view::View};
-use crate::session_wire::{PageRequest, Surface, WindowPush};
+use crate::session_wire::{PageRequest, Surface};
 use anyhow::{Context, Result, ensure};
 use laztty_core::{Frame, FrameHistory, TerminalSession};
 use laztty_session::{PaneId, PanePlacement};
@@ -72,7 +72,7 @@ impl Surfaces {
         self.panes.remove(&id);
     }
 
-    pub fn subscribe(&mut self, id: u64, push: Arc<dyn Fn(WindowPush) -> bool + Send + Sync>) {
+    pub fn subscribe(&mut self, id: u64, push: super::window::PushSink) {
         self.subscribers
             .entry(id)
             .or_insert_with(|| Arc::new(Connection::new(push)));

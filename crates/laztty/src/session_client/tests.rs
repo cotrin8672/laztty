@@ -658,6 +658,35 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
 }
 
 #[test]
+fn stalled_gui_limits_assets_without_losing_the_session_or_resync() {
+    use wire::{PagePush, WindowPush};
+    let mut state = WindowState {
+        push_bytes: 96 << 20,
+        ..Default::default()
+    };
+    let push = |action| WindowPush {
+        pane: 1,
+        id: 2,
+        generation: 3,
+        action,
+    };
+    state
+        .queue_webview(push(PagePush::Asset {
+            request: 7,
+            status: 200,
+            mime: "image/png".into(),
+            bytes: vec![1, 2],
+        }))
+        .unwrap();
+    assert!(state.queue_webview(push(PagePush::Resync)).unwrap());
+    assert!(!state.take_event_gap());
+    assert!(matches!(state.pushes.pop_front().unwrap().action,
+        PagePush::Asset{request:7,status:503,bytes,..} if bytes.is_empty()));
+    assert!(state.take_event_gap());
+    assert!(!state.take_event_gap());
+}
+
+#[test]
 fn stalled_window_coalesces_event_loss_and_preserves_replies() {
     use wire::{PagePush, WindowPush};
     let mut state = WindowState::default();

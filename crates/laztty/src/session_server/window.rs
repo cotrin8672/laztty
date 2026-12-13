@@ -17,59 +17,9 @@ use std::{
 
 const LONG_POLL_TIMEOUT: Duration = Duration::from_millis(250);
 
-type PushSink = Arc<dyn Fn(wire::WindowPush) -> bool + Send + Sync>;
-
-/// Neither asset I/O nor an idle Poll can hold the page reply lane. All
-/// lanes serialize writes through the same packet-sized critical section.
-fn push_sink(pipe: &Pipe, output: &Arc<Mutex<Pipe>>, codec: WireCodec) -> Result<PushSink> {
-    fn lane(
-        pipe: &Pipe,
-        output: &Arc<Mutex<Pipe>>,
-        codec: WireCodec,
-        kind: wire::Lane,
-    ) -> Result<impl Fn(wire::WindowPush) -> bool + Send + Sync + use<>> {
-        let (tx, rx) = mpsc::sync_channel::<(wire::WindowPush, usize)>(256);
-        let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let used = pending.clone();
-        let writer = output.clone();
-        let cancel = pipe.clone();
-        thread::Builder::new()
-            .name("session page delivery".into())
-            .spawn(move || {
-                for (push, cost) in rx {
-                    let result = wire::write_window(&writer, codec, kind, &push);
-                    used.fetch_sub(cost, std::sync::atomic::Ordering::Relaxed);
-                    if result.is_err() {
-                        cancel.cancel();
-                        break;
-                    }
-                }
-            })?;
-        let overflow = pipe.clone();
-        Ok(move |push: wire::WindowPush| {
-            use std::sync::atomic::Ordering::Relaxed;
-            let cost = push.cost();
-            if pending.fetch_add(cost, Relaxed) + cost <= (96 << 20)
-                && tx.try_send((push, cost)).is_ok()
-            {
-                return true;
-            }
-            pending.fetch_sub(cost, Relaxed);
-            // Never silently drop a reply and leave a page waiting forever.
-            overflow.cancel();
-            false
-        })
-    }
-    let events = lane(pipe, output, codec, wire::Lane::Control)?;
-    let assets = lane(pipe, output, codec, wire::Lane::Asset)?;
-    Ok(Arc::new(move |push| {
-        if push.is_asset() {
-            assets(push)
-        } else {
-            events(push)
-        }
-    }))
-}
+mod delivery;
+pub(super) use delivery::PushSink;
+use delivery::push_sink;
 
 #[derive(Default)]
 struct Feedback {

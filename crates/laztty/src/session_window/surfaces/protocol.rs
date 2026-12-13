@@ -1,17 +1,46 @@
 use super::{AttachedWindow, Id, Page, PageAction, WindowConnection};
 use crate::{
-    session_wire::{PagePush, WindowPush},
+    session_wire::{ASSET_REQUESTS, PAGE_CALLS, PagePush, WindowPush},
     webview::{FocusEvent, NativePageEvent},
 };
 use anyhow::Result;
 
+// Count only live page generations. Dropping a controller also releases
+// its share of the attachment budget, even if its replies are still in flight.
+#[derive(Default)]
+pub(super) struct Requests {
+    assets: usize,
+    calls: usize,
+}
+
+impl Requests {
+    fn outstanding<'a>(pages: impl Iterator<Item = &'a Page>) -> Self {
+        let mut total = Self::default();
+        for page in pages {
+            total.assets += page.requests.assets;
+            total.calls += page.requests.calls;
+        }
+        total
+    }
+}
+
 impl Page {
-    fn forward(&self, client: &WindowConnection, id: Id, event: NativePageEvent) -> Result<()> {
+    fn forward(
+        &mut self,
+        client: &WindowConnection,
+        id: Id,
+        event: NativePageEvent,
+        total: &mut Requests,
+    ) -> Result<()> {
         if let NativePageEvent::Asset { request, url } = event {
-            if self
-                .send(client, id, PageAction::Asset { request, url })
-                .is_err()
+            if total.assets < ASSET_REQUESTS
+                && self
+                    .send(client, id, PageAction::Asset { request, url })
+                    .is_ok()
             {
+                self.requests.assets += 1;
+                total.assets += 1;
+            } else {
                 self.view
                     .asset_reply(request, String::new(), Vec::new(), 503);
             }
@@ -21,12 +50,17 @@ impl Page {
             NativePageEvent::Call { page_req, .. } => Some(page_req.clone()),
             _ => None,
         };
-        if let Err(error) = self.send(client, id, PageAction::Protocol(event)) {
-            if let Some(req) = call {
-                self.view.send_page_reply(&req, &Err("overloaded".into()))?;
+        if let Some(req) = call {
+            if total.calls < PAGE_CALLS
+                && self.send(client, id, PageAction::Protocol(event)).is_ok()
+            {
+                self.requests.calls += 1;
+                total.calls += 1;
             } else {
-                tracing::warn!("send Orzma event: {error:#}");
+                self.view.send_page_reply(&req, &Err("overloaded".into()))?;
             }
+        } else if let Err(error) = self.send(client, id, PageAction::Protocol(event)) {
+            tracing::warn!("send Orzma event: {error:#}");
         }
         Ok(())
     }
@@ -74,13 +108,19 @@ impl AttachedWindow {
             return Ok(());
         };
         match push.action {
+            // Normally consumed by WindowState before dispatch.
+            PagePush::Resync => self.resync_pages(),
             PagePush::Asset {
                 request,
                 mime,
                 bytes,
                 status,
-            } => page.view.asset_reply(request, mime, bytes, status),
+            } => {
+                page.requests.assets = page.requests.assets.saturating_sub(1);
+                page.view.asset_reply(request, mime, bytes, status)
+            }
             PagePush::Reply { page_req, outcome } => {
+                page.requests.calls = page.requests.calls.saturating_sub(1);
                 page.view.send_page_reply(&page_req, &outcome)?
             }
             PagePush::Event { event, payload } => {
@@ -180,18 +220,24 @@ impl AttachedWindow {
     }
 
     fn forward_surface_events(
-        &self,
+        &mut self,
         id: Id,
         native: bool,
         messages: Vec<NativePageEvent>,
     ) -> Result<()> {
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let mut total = Requests::outstanding(self.surfaces.pages.values());
         for message in messages {
             if matches!(message, NativePageEvent::ForwardKey { .. })
                 && (!native || self.surfaces.focused != Some(id) || !self.surfaces.accepts(id))
             {
                 continue;
             }
-            self.surfaces.pages[&id].forward(&self.client, id, message)?;
+            if let Some(page) = self.surfaces.pages.get_mut(&id) {
+                page.forward(&self.client, id, message, &mut total)?;
+            }
         }
         Ok(())
     }

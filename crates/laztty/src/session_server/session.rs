@@ -299,11 +299,7 @@ impl Session {
         }
     }
 
-    pub fn subscribe_webviews(
-        &self,
-        id: u64,
-        push: Arc<dyn Fn(crate::session_wire::WindowPush) -> bool + Send + Sync>,
-    ) -> Result<()> {
+    pub fn subscribe_webviews(&self, id: u64, push: super::window::PushSink) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         let view = live.views.get_mut(&id).context("attachment has ended")?;

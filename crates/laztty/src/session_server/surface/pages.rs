@@ -1,7 +1,8 @@
 //! Per-attachment delivery and bounded RPC/resource work. Only a live page
 //! holds its route strongly. A late file read cannot address a replacement.
 use crate::{
-    session_wire::{PagePush, WindowPush},
+    session_server::window::PushSink,
+    session_wire::{ASSET_REQUESTS, PAGE_CALLS, PagePush, WindowPush},
     webview::{AssetSource, queue_asset_work},
 };
 use laztty_surface::{MountId, PageOutcome, SocketHost, WebviewCommand};
@@ -19,16 +20,18 @@ use tokio::{
 };
 
 pub(super) struct Connection {
-    push: Arc<dyn Fn(WindowPush) -> bool + Send + Sync>,
+    push: PushSink,
     assets: Arc<Semaphore>,
+    transfer: Arc<Semaphore>,
     calls: Arc<Semaphore>,
 }
 impl Connection {
-    pub(super) fn new(push: Arc<dyn Fn(WindowPush) -> bool + Send + Sync>) -> Self {
+    pub(super) fn new(push: PushSink) -> Self {
         Self {
             push,
-            assets: Arc::new(Semaphore::new(32)),
-            calls: Arc::new(Semaphore::new(16)),
+            assets: Arc::new(Semaphore::new(ASSET_REQUESTS)),
+            transfer: Arc::new(Semaphore::new(1)),
+            calls: Arc::new(Semaphore::new(PAGE_CALLS)),
         }
     }
 }
@@ -41,24 +44,38 @@ struct Route {
 }
 impl Route {
     fn send(&self, action: PagePush) {
-        (self.connection.push)(WindowPush {
-            pane: self.pane,
-            id: self.id,
-            generation: self.generation,
-            action,
-        });
+        self.deliver(action, None);
     }
-    fn asset(&self, request: u64, result: Result<(String, Vec<u8>), u16>) {
+    fn deliver(&self, action: PagePush, transfer: Option<OwnedSemaphorePermit>) {
+        (self.connection.push)(
+            WindowPush {
+                pane: self.pane,
+                id: self.id,
+                generation: self.generation,
+                action,
+            },
+            transfer,
+        );
+    }
+    fn asset(
+        &self,
+        request: u64,
+        result: Result<(String, Vec<u8>), u16>,
+        transfer: Option<OwnedSemaphorePermit>,
+    ) {
         let (status, mime, bytes) = match result {
             Ok((mime, bytes)) => (200, mime, bytes),
             Err(status) => (status, String::new(), Vec::new()),
         };
-        self.send(PagePush::Asset {
-            request,
-            status,
-            mime,
-            bytes,
-        });
+        self.deliver(
+            PagePush::Asset {
+                request,
+                status,
+                mime,
+                bytes,
+            },
+            transfer,
+        );
     }
 }
 
@@ -131,25 +148,39 @@ impl Slot {
     ) {
         let Some(route) = &self.route else { return };
         let Some(source) = source.cloned() else {
-            return route.asset(request, Err(404));
+            return route.asset(request, Err(404), None);
         };
         let Ok(permit) = route.connection.assets.clone().try_acquire_owned() else {
-            return route.asset(request, Err(503));
+            return route.asset(request, Err(503), None);
+        };
+        let Ok(runtime) = laztty_surface::shared_runtime() else {
+            return route.asset(request, Err(503), None);
         };
         let pending = Arc::downgrade(route);
+        let transfer = route.connection.transfer.clone();
         let handle = handle.to_owned();
-        if !queue_asset_work(move || {
-            let _permit = permit;
-            if pending.strong_count() == 0 {
+        // Wait for the previous write without occupying an asset worker or
+        // holding a page alive. Queue only request metadata, not file bodies.
+        runtime.spawn(async move {
+            let Ok(transfer) = transfer.acquire_owned().await else {
                 return;
+            };
+            let Some(route) = pending.upgrade() else {
+                return;
+            };
+            if !queue_asset_work(move || {
+                let _permit = permit;
+                if pending.strong_count() == 0 {
+                    return;
+                }
+                let result = source.read_asset(&url, &handle);
+                if let Some(route) = pending.upgrade() {
+                    route.asset(request, result, Some(transfer));
+                }
+            }) {
+                route.asset(request, Err(503), None);
             }
-            let result = source.read_asset(&url, &handle);
-            if let Some(route) = pending.upgrade() {
-                route.asset(request, result);
-            }
-        }) {
-            route.asset(request, Err(503));
-        }
+        });
     }
 
     pub(super) fn call(
@@ -214,6 +245,57 @@ impl Slot {
             });
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn an_inflight_asset_delays_only_further_reads_on_its_attachment() {
+    use std::sync::mpsc;
+    let (tx, rx) = mpsc::channel();
+    let connection = Arc::new(Connection::new(Arc::new(move |push, permit| {
+        tx.send((push.action, permit)).is_ok()
+    })));
+    let slot = Slot {
+        route: Some(Arc::new(Route {
+            connection: connection.clone(),
+            pane: 1,
+            id: 2,
+            generation: 3,
+        })),
+        generation: Some(3),
+        visible: true,
+        ready: true,
+        calls: HashMap::new(),
+    };
+    let source = Arc::new(AssetSource::Inline(Arc::new(b"ok".to_vec())));
+    let request = |id| slot.asset(Some(&source), "demo", id, "orzma://demo/index.html".into());
+    let receive = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    request(1);
+    let (first, held) = receive();
+    assert!(matches!(
+        first,
+        PagePush::Asset {
+            request: 1,
+            status: 200,
+            ..
+        }
+    ));
+    assert_eq!(connection.transfer.available_permits(), 0);
+    request(2);
+    slot.push(PagePush::Reply {
+        page_req: "rpc".into(),
+        outcome: Ok(true.into()),
+    });
+    assert!(matches!(receive().0, PagePush::Reply { .. }));
+    drop(held);
+    assert!(matches!(
+        receive().0,
+        PagePush::Asset {
+            request: 2,
+            status: 200,
+            ..
+        }
+    ));
 }
 
 impl Drop for Slot {

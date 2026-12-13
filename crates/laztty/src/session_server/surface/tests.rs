@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     session_server::{SessionKey, guest_can_request},
-    session_wire::{Command, LinkPoint, PageAction, PagePush, Request},
+    session_wire::{Command, LinkPoint, PageAction, PagePush, Request, WindowPush},
     webview::NativePageEvent,
 };
 use laztty_session::PaneRect;
@@ -39,11 +39,11 @@ fn guest_webview_opt_in_does_not_grant_desktop_access() {
 #[test]
 fn last_foreground_subscriber_wins_until_blur_or_detach() {
     let mut s = Surfaces::default();
-    s.subscribe(1, Arc::new(|_| true));
+    s.subscribe(1, Arc::new(|_, _| true));
     s.focus(1, true, 1);
     s.focus(2, true, 3);
     assert_eq!(s.target(), Some(1));
-    s.subscribe(2, Arc::new(|_| true));
+    s.subscribe(2, Arc::new(|_, _| true));
     assert!(!s.focus(2, false, 2));
     assert_eq!(s.target(), Some(2));
     s.focus(1, false, 2);
@@ -80,7 +80,7 @@ fn subscribe(
     terminal: &TerminalSession,
 ) -> (Surface, mpsc::Receiver<WindowPush>) {
     let (tx, rx) = mpsc::channel();
-    state.subscribe(id, Arc::new(move |push| tx.send(push).is_ok()));
+    state.subscribe(id, Arc::new(move |push, _| tx.send(push).is_ok()));
     let (frame, history) = terminal.frame_with_history(false);
     let pane = PanePlacement {
         id: 1,

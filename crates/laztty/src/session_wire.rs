@@ -18,6 +18,9 @@ mod tests;
 mod view;
 mod webview;
 mod window;
+// Limit page requests across the whole attachment, including all mounts.
+pub(crate) const ASSET_REQUESTS: usize = 32;
+pub(crate) const PAGE_CALLS: usize = 16;
 pub use webview::{PageAction, PagePush, PageRequest, Surface, WindowPush};
 pub(crate) use window::{Lane, WindowReader, write_window};
 

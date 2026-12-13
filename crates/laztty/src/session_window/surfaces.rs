@@ -22,6 +22,7 @@ struct Page {
     generation: u64,
     view: WebView,
     projected: bool,
+    requests: protocol::Requests,
 }
 
 impl Page {
@@ -153,6 +154,7 @@ impl AttachedWindow {
                 generation: self.surfaces.generation,
                 view,
                 projected: false,
+                requests: protocol::Requests::default(),
             },
         );
         Ok(())

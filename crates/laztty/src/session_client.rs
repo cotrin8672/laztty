@@ -332,13 +332,33 @@ struct WindowState {
 }
 
 impl WindowState {
-    fn queue_webview(&mut self, push: wire::WindowPush) -> Result<bool> {
-        let cost = push.cost();
+    fn queue_webview(&mut self, mut push: wire::WindowPush) -> Result<bool> {
+        let mut cost = push.cost();
+        // A stalled GUI can receive another full body before it consumes the
+        // first one. Fail that resource only and preserve space for replies.
+        if self.push_bytes + cost > 96 << 20
+            && let wire::PagePush::Asset {
+                request,
+                status: 200,
+                ..
+            } = push.action
+        {
+            push.action = wire::PagePush::Asset {
+                request,
+                status: 503,
+                mime: String::new(),
+                bytes: Vec::new(),
+            };
+            cost = push.cost();
+        }
         // A modal dialog can suspend GUI dispatch indefinitely. Reserve room
         // for replies, assets and lifecycle operations. After a gap, withhold
         // deltas until the GUI has drained older updates and can resynchronize.
-        if matches!(push.action, wire::PagePush::Event { .. })
-            && (self.missed_events || self.pushes.len() >= 256 || self.push_bytes + cost > 32 << 20)
+        if matches!(push.action, wire::PagePush::Resync)
+            || matches!(push.action, wire::PagePush::Event { .. })
+                && (self.missed_events
+                    || self.pushes.len() >= 256
+                    || self.push_bytes + cost > 32 << 20)
         {
             let notify = !self.missed_events;
             self.missed_events = true;

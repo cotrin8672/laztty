@@ -45,6 +45,8 @@ pub struct WindowPush {
 
 #[derive(Serialize, Deserialize)]
 pub enum PagePush {
+    /// Connection-wide gap after previously accepted events.
+    Resync,
     Reply {
         page_req: String,
         outcome: PageOutcome,
