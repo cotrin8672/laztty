@@ -427,7 +427,27 @@ def seed_pending(check, directory):
     return item
 
 
+def start_managed_server(check, desktop, label):
+    """Hosted runners forbid job breakaway. Keep the real server in the test job."""
+    if not check.report["managed_server"]:
+        return
+    from check_session_protocol_windows import Wire, endpoint
+    from check_session_server_windows import Client, DesktopProcess
+
+    server = DesktopProcess(desktop, check.binary, ["__session-server"], check.root,
+                            check.env, check.output / f"{label}-server.txt")
+    check.launches.append(Client(server, 0))
+    build = check.report["sha256"]
+    wire = Wire(endpoint(build), {server.pid})
+    try:
+        wire.handshake(build)
+    finally:
+        wire.close()
+    check.record("managed server ready on isolated pipe", pid=server.pid, label=label)
+
+
 def initial_report(check, mode, desktop, name, initial, admin):
+    start_managed_server(check, desktop, f"new-{mode}")
     client = check.open(f"new-{mode}", [
         "session", "new", name, "--cwd", check.cwd, "--",
         *initial,
@@ -499,6 +519,7 @@ def scenario(check, mode, desktop, admin):
 
     def recover(policy, label, program):
         configure(policy, program)
+        start_managed_server(check, desktop, label)
         restored = check.open(label, ["session", "recover", name], check.root,
                               foreground=False, desktop=desktop)
         focus_private(restored)
@@ -589,6 +610,8 @@ def main():
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/laztty.exe")
     parser.add_argument("--out", type=Path, default=ROOT / "target/measurements/program-resume")
     parser.add_argument("--case", choices=CASES, action="append", help="run only these scenarios")
+    parser.add_argument("--managed-server", action="store_true",
+                        help="start each server inside a runner that forbids job breakaway")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     USER.SetProcessDPIAware()
@@ -603,6 +626,7 @@ def main():
         for mode in args.case or cases:
             with TemporaryDirectory(prefix="laztty-resume-") as tmp:
                 check = isolated_check(args.binary, Path(tmp).resolve(), args.out / mode)
+                check.report["managed_server"] = args.managed_server
                 try:
                     check.finish(lambda: scenario(check, mode, desktop, admin))
                 except Exception:
