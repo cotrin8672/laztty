@@ -25,7 +25,7 @@ import time
 
 PYTHON = Path(sys._base_executable).resolve()
 DEFAULT_CASES = ("ask", "off", "allowlist", "allowlist-mismatch", "allowlist-crash",
-                 "job-pwsh", "job-nu", "job-nu-path")
+                 "job-pwsh", "job-nu", "job-nu-path", "job-pwsh-repeat", "job-nu-repeat")
 
 
 def reported_argv():
@@ -50,17 +50,18 @@ def resumed():
     path.with_suffix(".part").write_text(json.dumps(receipt), encoding="utf-8")
     path.with_suffix(".part").replace(path)
     deadline = time.monotonic() + 120
+    request = root / "report-job"
     while not (root / "exit-job").exists() and time.monotonic() < deadline:
+        if request.exists():
+            request.unlink()
+            emit, report = reporter(Path.cwd())
+            emit(report)
         time.sleep(.025)
 
 
-def application():
-    # Run the base interpreter directly so the reporting PID is the PTY root.
+def reporter(target):
     import msvcrt
 
-    if Path("reported").exists():
-        Path("unexpected-launch").touch()
-        return
     kernel = ctypes.windll.kernel32
     handle = wintypes.HANDLE(msvcrt.get_osfhandle(sys.stdout.fileno()))
     mode = wintypes.DWORD()
@@ -79,8 +80,15 @@ def application():
     def encode(value):
         return base64.b64encode(value.encode()).decode("ascii")
 
-    target = Path.cwd() / "復旧 work"
     report = "argv=" + ",".join(map(encode, reported_argv())) + ":cwd=" + encode(str(target))
+    return emit, report
+
+
+def application():
+    if Path("reported").exists():
+        Path("unexpected-launch").touch()
+        return
+    emit, report = reporter(Path.cwd() / "復旧 work")
     emit(report)
     Path("reported").write_text(str(os.getpid()))
     for signal, fields in (("clear", "clear=1"), ("again", report), ("hold", None)):
@@ -199,14 +207,23 @@ def clean_shutdown(check, server, directory):
     check.record("fixture accepted end-session messages and committed Clean")
 
 
-def pending_frame(client, *, left_split=False):
-    frame = capture_client(client.hwnd)
+def marker_mask(frame, left_split=False):
     w, h = frame.size
-    # Three bright lines centered on a dark idle pane. The owner-bound
-    # confirmation dialog independently identifies the rendered state.
     left, right = (w // 8, w // 2) if left_split else (w // 4, 3 * w // 4)
     center = frame.crop((left, h // 3, right, 2 * h // 3))
-    bounds = center.convert("L").point(lambda x: 255 if x > 140 else 0).getbbox()
+    return center.convert("L").point(lambda x: 255 if x > 140 else 0)
+
+
+def pending_frame(client, *, left_split=False, lines=None):
+    frame = capture_client(client.hwnd)
+    marker = marker_mask(frame, left_split)
+    if lines is not None:
+        # Wait for the marker to change before either click in job-cancel.
+        rows = marker.getprojection()[1]
+        if sum(row and not prev for row, prev in zip(rows, [0, *rows])) == lines:
+            return frame
+        return None
+    bounds = marker.getbbox()
     if bounds and bounds[3] - bounds[1] > 30:
         return frame
 
@@ -218,8 +235,14 @@ def focus_private(client):
     USER.SendMessageW(client.hwnd, 0x07, 0, 0)  # WM_SETFOCUS
 
 
-def decide(check, client, action, image=PYTHON, *, left_split=False, follow_up=False):
+def post_click(hwnd, dx, dy):
     # SendMessage would block the harness in the modal dialog.
+    for msg, buttons in ((0x200, 0), (0x201, 1), (0x202, 0)):
+        if not USER.PostMessageW(hwnd, msg, buttons, dx | (dy << 16)):
+            raise ctypes.WinError()
+
+
+def decide(check, client, action, image=PYTHON, *, left_split=False, follow_up=False):
     x, y, right, bottom = window_rect(client.hwnd, client=True)
     dx, dy = (right - x) // (4 if left_split else 2), (bottom - y) // 2
     state = GuiThreadInfo(ctypes.sizeof(GuiThreadInfo))
@@ -232,9 +255,7 @@ def decide(check, client, action, image=PYTHON, *, left_split=False, follow_up=F
         dx += 16
     else:
         focus_private(client)
-    for msg, buttons in ((0x200, 0), (0x201, 1), (0x202, 0)):
-        if not USER.PostMessageW(client.hwnd, msg, buttons, dx | (dy << 16)):
-            raise ctypes.WinError()
+    post_click(client.hwnd, dx, dy)
     pid = client.process.pid
     dialog, owner = wait_until(lambda: find_window(pid, "#32770"), 6, "resume decision dialog")
     title = ctypes.create_unicode_buffer(128)
@@ -281,10 +302,12 @@ def decide(check, client, action, image=PYTHON, *, left_split=False, follow_up=F
                  active=state.active, focus=state.focus)
 
 
-def pending(check, client, server, directory, record, label, *, left_pane=None):
-    frame = wait_until(lambda: pending_frame(client, left_split=left_pane is not None), 10, label, interval=.1)
+def pending(check, client, server, directory, record, label, *, left_pane=None, lines=None):
+    frame = wait_until(lambda: pending_frame(client, left_split=left_pane is not None, lines=lines),
+                       10, label, interval=.1)
     frame.save(check.output / f"{label}.png")
-    assert saved(directory, True, pane_id=left_pane)["data"]["resume"] == record
+    data = saved(directory, True, pane_id=left_pane)["data"]
+    assert data["resume"] == record
     children = server.children(recursive=True)
     if left_pane is None:
         assert not children, "A process started while resume was pending"
@@ -292,6 +315,7 @@ def pending(check, client, server, directory, record, label, *, left_pane=None):
         assert not any(Path(p.exe()).samefile(PYTHON) for p in children), "App started before approval"
     assert not (check.cwd / "unexpected-launch").exists()
     assert not list(check.cwd.glob("resumed-*.json"))
+    return data
 
 
 def verify_resumed(check, client, server, directory, item, image):
@@ -321,7 +345,7 @@ def verify_resumed(check, client, server, directory, item, image):
 def job_commands(check, mode):
     check.env["RESUME_TEST_PYTHON"] = str(PYTHON)
     check.env["RESUME_TEST_SCRIPT"] = str(Path(__file__).resolve())
-    if mode == "job-pwsh":
+    if mode.startswith("job-pwsh"):
         shell = [executable("pwsh"), "-NoLogo", "-NoProfile"]
         launch = ["-NoExit", "-Command", "& $env:RESUME_TEST_PYTHON -I -S $env:RESUME_TEST_SCRIPT --fixture"]
     else:
@@ -350,11 +374,70 @@ def change_shell_path(check):
     return image
 
 
-def verify_job_return(check, mode, client, process, shell):
+def slow_shell_profile(check):
+    # The original job uses --no-config-file. Only the recovery shell waits.
+    config = Path(check.env["XDG_CONFIG_HOME"]) / "nushell"
+    config.mkdir()
+    (config / "config.nu").touch()
+    (config / "env.nu").write_text("""
+let root = $env.RESUME_TEST_DIRECTORY
+let release = ($root | path join 'allow-retry')
+if not ($release | path exists) {
+    $nu.pid | into string | save ($root | path join 'profile-started')
+    let deadline = (date now) + 18sec
+    while (date now) < $deadline {
+        if ($release | path exists) { break }
+        sleep 50ms
+    }
+    'finished' | save ($root | path join 'profile-finished')
+}
+""", encoding="utf-8")
+
+
+def cancel_preparation(check, client, server, directory, item, shell):
+    pid = int(wait_file(check.cwd / "profile-started", timeout=6))
+    profile, = [p for p in server.children(recursive=True) if p.pid == pid]
+    assert Path(profile.exe()).samefile(shell[0])
+    frame = wait_until(lambda: pending_frame(client, lines=2), 5,
+                       "two-line shell wait marker", interval=.05)
+    frame.save(check.output / "preparing-shell.png")
+    started = time.monotonic()
+    # Click the painted second line. Replaying the first review's coordinates
+    # after the modal dialog can leave winit without a fresh CursorMoved event.
+    left, top, right, bottom = marker_mask(frame).getbbox()
+    dx = frame.width // 4 + (left + right) // 2
+    dy = frame.height // 3 + (top + 3 * bottom) // 4
+    post_click(client.hwnd, dx, dy)
+    try:
+        wait_until(lambda: not server.children(recursive=True), 6, "cancelled profile to stop")
+    except RuntimeError:
+        title = ctypes.create_unicode_buffer(256)
+        USER.GetWindowTextW(client.hwnd, title, len(title))
+        check.record("shell cancellation timed out", title=title.value,
+                     children=[(p.name(), p.pid) for p in server.children(recursive=True)],
+                     finished=(check.cwd / "profile-finished").exists())
+        capture_client(client.hwnd).save(check.output / "cancel-timeout.png")
+        raise
+    assert not profile.is_running() and not (check.cwd / "profile-finished").exists()
+    elapsed = time.monotonic() - started
+    data = pending(check, client, server, directory, item["data"]["resume"], "after-job-cancel", lines=3)
+    assert data["last_attempt"] == item["data"]["last_attempt"]
+    check.record("click cancelled the blocked shell before claim", shell=pid, seconds=elapsed,
+                 click=[dx, dy])
+    (check.cwd / "allow-retry").touch()
+    decide(check, client, "resume", follow_up=True)
+
+
+def job_parents(check, process, shell):
     helper = process.parent()
     parent = helper.parent()
     assert Path(helper.exe()).samefile(check.binary) and helper.cmdline()[1] == "__resume-job"
     assert Path(parent.exe()).samefile(shell[0])
+    return helper, parent
+
+
+def verify_job_return(check, mode, client, process, shell):
+    helper, parent = job_parents(check, process, shell)
     with attached_keyboard(USER.GetWindowThreadProcessId(client.hwnd, None)):
         focus(client.hwnd)
         for count in (1, 2):
@@ -407,12 +490,19 @@ def elevated():
         win.CloseHandle(token.value)
 
 
-def elevated_session(check, mode, desktop):
-    """A high-integrity server must allow live sessions but never persist them."""
+def volatile_session(check, mode, desktop):
+    """An elevated server or unavailable storage must still allow live sessions."""
+    blocked = mode == "storage-unavailable"
+    if blocked:
+        # A regular file where the store expects its private v1 directory.
+        obstacle = check.root / "LOCALAPPDATA/laztty/workspaces/v1"
+        obstacle.parent.mkdir(parents=True, exist_ok=True)
+        obstacle.write_bytes(b"preserve me")
     name = f"volatile-{mode}-{secrets.token_hex(6)}"
     profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.lua"
     profile.parent.mkdir(exist_ok=True)
-    profile.write_text(f'return {{program_resume = {{mode = "{mode}"}}}}', encoding="utf-8")
+    policy = "ask" if blocked else mode
+    profile.write_text(f'return {{program_resume = {{mode = "{policy}"}}}}', encoding="utf-8")
     start_managed_server(check, desktop, f"new-{mode}")
     client = check.open(f"new-{mode}", [
         "session", "new", name, "--cwd", check.cwd, "--",
@@ -427,11 +517,14 @@ def elevated_session(check, mode, desktop):
     assert int(wait_file(check.cwd / "responsive")) == pid
     check.detach(restored)
     unavailable = check.cli("recover", "--list", required=False)
-    assert unavailable.returncode and "workspace storage requires medium integrity" in unavailable.stderr, unavailable
+    reason = "workspace storage unavailable" if blocked else "workspace storage requires medium integrity"
+    assert unavailable.returncode and reason in unavailable.stderr, unavailable
+    if blocked:
+        assert obstacle.read_bytes() == b"preserve me"
     assert not list((check.root / "LOCALAPPDATA").rglob("name-*.id"))
     check.cli("close", name)
     assert not check.listed(name)
-    check.record("elevated live session reattached without reporting or storage", mode=mode, pid=pid)
+    check.record("live session reattached without reporting or storage", mode=mode, pid=pid)
 
 
 def start_managed_server(check, desktop, label):
@@ -501,10 +594,43 @@ def recover_session(check, desktop, name, directory, label):
     return restored, owner
 
 
+def repeat_job(check, client, server, directory, child, item, shell, recover):
+    # The initial crash required approval. The app behind the helper must
+    # remain eligible when it reports again after each successful claim.
+    pane = item["id"]
+    for cycle in (1, 2):
+        helper, parent = job_parents(check, child, shell)
+        (check.cwd / f"resumed-{child.pid}.json").rename(check.cwd / f"receipt-{cycle}.json")
+        (check.cwd / "report-job").touch()
+        previous = item["data"]["resume"]
+        item = saved(directory, True, pane_id=pane)
+        record = item["data"]["resume"]
+        assert record["record_id"] != previous["record_id"]
+        assert record["owner_kind"] == "Job" and record.get("confirm") is False
+        assert Path(record["verification_summary"]["image"]).samefile(child.exe())
+        relationship = record["verification_summary"]["relationship"]
+        check.record("resumed job reported again", cycle=cycle, child=child.pid,
+                     helper=helper.pid, shell=parent.pid, pane=pane, relationship=relationship)
+        check.detach(client)
+        clean_shutdown(check, server, directory)
+        if server.is_running():
+            stop_server(check, server)
+        wait_until(lambda: not child.is_running(), 10, "job to exit after shutdown")
+        assert saved(directory, True, "Clean")["data"]["resume"] == record
+        assert relationship == "DirectShellChild", relationship
+        client, server = recover("allowlist", f"automatic-{cycle}", shell)
+        child = verify_resumed(check, client, server, directory, item, PYTHON)
+        check.record("job resumed automatically", cycle=cycle, child=child.pid)
+    job_parents(check, child, shell)
+    return client, server, child
+
+
 def mixed(check, desktop, name, shell, initial):
     from check_workspace_recovery_windows import split_profile
     from program_resume_mixed import split_and_crash
 
+    # A four-cell green bar lets ready_pane wait for this cmd prompt on screen.
+    check.env["PROMPT"] = "$E[48;2;32;240;64m$S$S$S$S$E[0m$G"
     split_profile(check, shell, ["/d", "/q"], ask=True)
     client, directory, server, child, item = start_report(check, "mixed", desktop, name, initial)
     focus_private(client)
@@ -539,6 +665,9 @@ def scenario(check, mode, desktop):
         if mode == "job-nu-path":
             job_shell.remove("--no-config-file")
             image = change_shell_path(check)
+        elif mode == "job-cancel":
+            job_shell.remove("--no-config-file")
+            slow_shell_profile(check)
     else:
         fixture = "--fixture"
         initial = [PYTHON, "-I", "-S", str(Path(__file__).resolve()), fixture]
@@ -593,7 +722,9 @@ def scenario(check, mode, desktop):
             pending(check, restored, server, directory, record, mode)
             decide(check, restored, "resume")
             check.record("explicit approval required", mode=mode)
-        if mode == "job-nu-path":
+        if mode == "job-cancel":
+            cancel_preparation(check, restored, server, directory, item, job_shell)
+        elif mode == "job-nu-path":
             def profile_loaded():
                 check_decision(restored)
                 path = check.cwd / "profile-loaded"
@@ -617,7 +748,11 @@ def scenario(check, mode, desktop):
                   [entry.name for entry in check.cwd.iterdir()], flush=True)
             capture_client(restored.hwnd).save(check.output / "launch-failure.png")
             raise
-        if job:
+        if mode.endswith("-repeat"):
+            restored, server, previous = repeat_job(
+                check, restored, server, directory, previous, item, job_shell, recover
+            )
+        elif job:
             previous = verify_job_return(check, mode, restored, previous, job_shell)
 
     # Kill before detaching so a graceful GUI shutdown cannot flush a late update.
@@ -642,15 +777,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/laztty.exe")
     parser.add_argument("--out", type=Path, default=ROOT / "target/measurements/program-resume")
-    parser.add_argument("--case", choices=(*DEFAULT_CASES, "mixed"), action="append",
-                        help="run only these scenarios (mixed is opt-in)")
+    parser.add_argument("--case", choices=(*DEFAULT_CASES, "storage-unavailable", "mixed", "job-cancel"),
+                        action="append", help="run only these scenarios (mixed and job-cancel are opt-in)")
     parser.add_argument("--managed-server", action="store_true",
                         help="start each server inside a runner that forbids job breakaway")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     USER.SetProcessDPIAware()
     admin = elevated()
-    cases = ("ask", "off") if admin else DEFAULT_CASES
+    cases = ("ask", "off") if admin else (*DEFAULT_CASES, "storage-unavailable")
     if admin and args.case and not set(args.case).issubset(cases):
         parser.error("program execution tests require a non-elevated process")
     # Never switch the input desktop. All HWNDs and focus changes stay on this one.
@@ -660,7 +795,7 @@ def main():
                 check = isolated_check(args.binary, Path(tmp).resolve(), args.out / mode)
                 check.report["managed_server"] = args.managed_server
                 try:
-                    run = elevated_session if admin else scenario
+                    run = volatile_session if admin or mode == "storage-unavailable" else scenario
                     check.finish(lambda: run(check, mode, desktop))
                 except Exception:
                     error = check.cwd / "fixture-error"

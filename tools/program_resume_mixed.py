@@ -1,5 +1,6 @@
 """Two-tab layout checks for check_program_resume_windows.py --case mixed."""
 
+import time
 from pathlib import Path
 from typing import NamedTuple
 
@@ -19,6 +20,26 @@ def shape(layout):
     return [(tab["id"], tab["layout"]) for tab in layout["tabs"]]
 
 
+def ready_pane(check, client, label, *, split=False):
+    # Discovering cmd.exe can precede installation of its PTY in the restored pane.
+    # Wait for its green prompt in the right split or the left half of the new tab.
+    start = time.monotonic()
+
+    def prompt():
+        frame = client.image()
+        w, h = frame.size
+        left, right = (w // 2, w) if split else (0, w // 2)
+        crop = frame.crop((left, 0, right, h // 2))
+        return any(
+            count > 80 and g > 150 and r < 100 and b < 100
+            for count, (r, g, b) in crop.getcolors(crop.width * crop.height)
+        )
+
+    wait_until(prompt, 10, f"{label} cmd prompt", interval=.05)
+    check.record("cmd prompt visible", label=label, elapsed_ms=round((time.monotonic() - start) * 1000))
+    return pane(check, client, label)
+
+
 class MixedLayout(NamedTuple):
     directory: Path
     shell: Path
@@ -29,7 +50,7 @@ class MixedLayout(NamedTuple):
 
     def check_visible(self, check, client, server):
         visible, = shells(server, self.shell, 1)
-        assert pane(check, client, "first-active") == self.right
+        assert ready_pane(check, client, "first-active", split=True) == self.right
         assert shape(layout_at(self.directory, 0, self.right)) == self.tabs
         check.record("only the right shell started while the left pane was pending", pid=visible.pid)
         return visible
@@ -40,7 +61,7 @@ class MixedLayout(NamedTuple):
         client.key(0x75)  # F6, reveal the other tab
         active = shells(server, self.shell, 2)
         other, = set(active) - {visible}
-        assert pane(check, client, "revealed") == self.hidden
+        assert ready_pane(check, client, "revealed") == self.hidden
         assert shape(layout_at(self.directory, 1, self.hidden)) == self.tabs
         client.key(0x74)  # F5
         assert shape(layout_at(self.directory, 0, self.left)) == self.tabs
@@ -53,10 +74,10 @@ class MixedLayout(NamedTuple):
 def split_and_crash(check, client, directory, server, child, item, shell):
     client.key(F2)
     shells(server, shell, 1)
-    right = pane(check, client, "right")
+    right = ready_pane(check, client, "right", split=True)
     client.key(F4)
     original = shells(server, shell, 2)
-    hidden = pane(check, client, "hidden")
+    hidden = ready_pane(check, client, "hidden")
     assert len({item["id"], right, hidden}) == 3
     layout_at(directory, 1, hidden)
     client.key(0x74)  # F5, back to the split tab
