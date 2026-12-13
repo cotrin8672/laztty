@@ -2,7 +2,7 @@ use crate::{
     session_client::{SessionClient, WindowUpdate},
     session_pipe::{Access, Scope, tests::window_test_pair},
     session_server::tests::{Harness, fixture, ready_pid},
-    session_wire::Request,
+    session_wire::{PageAction, PagePush, PageRequest, Request},
 };
 use std::{
     thread,
@@ -59,6 +59,19 @@ fn owner_receives_placement_and_guest_must_opt_in_before_it_is_delivered() {
                 };
                 snapshot
             };
+            let request_asset = |pane, id| {
+                window
+                    .webview(PageRequest {
+                        pane,
+                        id,
+                        generation: 7,
+                        action: PageAction::Asset {
+                            request: 9,
+                            url: "orzma://wire-test/index.html".into(),
+                        },
+                    })
+                    .unwrap();
+            };
             if access == Access::Guest {
                 let snapshot = receive();
                 assert!(snapshot.surfaces.is_empty());
@@ -71,6 +84,20 @@ fn owner_receives_placement_and_guest_must_opt_in_before_it_is_delivered() {
                     .into_frame()
                     .unwrap();
                 assert!(frame.webviews.is_empty());
+                // Before consent a request must be refused before looking up
+                // any pane, even if the sender supplies a plausible page ID.
+                request_asset(snapshot.active, 1);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    ready
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .unwrap();
+                    assert!(window.take_webview().is_none());
+                    if let Some(reason) = window.take_notice() {
+                        assert!(reason.contains("WebView delivery disabled"), "{reason}");
+                        break;
+                    }
+                }
                 window.enable_webviews().unwrap();
             }
             let visible = || {
@@ -84,11 +111,32 @@ fn owner_receives_placement_and_guest_must_opt_in_before_it_is_delivered() {
                 assert_eq!(frame.webviews.len(), 1);
                 assert_eq!(frame.webviews[0].id, surface.instance);
                 assert_eq!(surface.spec.url(), "orzma://wire-test/index.html");
-                (snapshot.revision, surface.id)
+                (snapshot.revision, surface.id, pane.id)
             };
-            let (first, page) = visible();
+            let (first, page, pane) = visible();
+            // The fixture has no asset source. A 404 still exercises the
+            // page route and push stream independently of snapshot delivery.
+            request_asset(pane, page);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let push = loop {
+                ready
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap();
+                if let Some(push) = window.take_webview() {
+                    break push;
+                }
+            };
+            assert_eq!((push.pane, push.id, push.generation), (pane, page, 7));
+            assert!(matches!(
+                push.action,
+                PagePush::Asset {
+                    request: 9,
+                    status: 404,
+                    ..
+                }
+            ));
             session.lock_live().as_mut().unwrap().changed();
-            let (second, same_page) = visible();
+            let (second, same_page, _) = visible();
             assert_ne!(first, second);
             assert_eq!(page, same_page);
         });
