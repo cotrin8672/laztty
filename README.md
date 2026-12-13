@@ -127,7 +127,20 @@ laztty session new-tab work -- nvim
 
 [smart-splits.nvim との連携](integrations/neovim/README.md)では、Neovim の起動時に開いた接続を使って、フォーカス移動とサイズ変更をサーバーに送ります。Neovim はペインに `IS_NVIM` を設定します。[キーに関数を割り当てる](guide/docs/config/keys.md#key-functions)と、この値を見て同じキーを Neovim の中と外で使い分けられます。
 
-最初の GUI が端末サイズを決めます。別のウィンドウにサイズを合わせるには `laztty session attach work --take-size` を使います。個々のペインやタブを明示的に閉じるとその子は終了します。セッション内の全プログラムを終了するには `laztty session close work` を使います。サーバープロセスの停止や Windows の再起動でセッションは終了します。
+最初の GUI が端末サイズを決めます。別のウィンドウにサイズを合わせるには `laztty session attach work --take-size` を使います。個々のペインやタブを明示的に閉じるとその子は終了します。セッション内の全プログラムを終了するには `laztty session close work` を使います。サーバープロセスの停止や Windows の再起動で子プロセスは終了します。
+
+### サーバー停止後に作業場所を戻す
+
+通常権限で作ったローカルの名前付きセッションは、同じ Windows ユーザーと同じビルドで復旧できます。GUI を閉じただけなら `laztty session attach work` で実行中のセッションに戻れます。
+
+```powershell
+laztty session recover --list
+laztty session recover work
+```
+
+復旧すると、保存したタブと分割に、現在の設定の既定シェルが開きます。非表示のタブは初めて表示したときに起動します。ペイン作成時の作業ディレクトリがなくなっていれば、復旧コマンドを実行した場所を使います。シェルの起動に失敗したペインはクリックで再試行できます。SSH のペインをクリックするとローカルシェルを開きます。SSH 共有セッションは保存しません。
+
+画面履歴、実行中だったアプリ、未保存の編集内容は復元されません。保存を破棄して同じ名前を使い直す場合だけ、`laztty session recover work --discard` を実行してください。
 
 ### 別の Windows PC から名前付きセッションに接続する
 

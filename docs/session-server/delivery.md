@@ -31,6 +31,7 @@ PR 1 では `laztty-session` に mux、ペインとタブの ID、終了理由�
 | Windows で再実行する試験 | 確認する結果 |
 | --- | --- |
 | `uv run --script tools/check_session_server_windows.py --binary <配布版の exe> --baseline <変更前の exe>` | 新旧の直接起動で子の終了を比較。名前付きセッションで通常切断と GUI 強制終了を実行し、同じシェル PID・変数、切断中の出力と履歴、Neovim の未保存バッファと描画、非表示ペインの自然終了、明示終了を確認する |
+| `uv run --script tools/check_workspace_recovery_windows.py --binary <配布版の exe>` | 通常権限の実ウィンドウで専用サーバーを強制終了し、保存した名前の保護、分割の復旧、非表示タブの遅延起動、明示破棄と同名再作成を確認する |
 | `uv run --script tools/check_session_protocol_windows.py --binary <配布版の exe>` | 隔離用の exe コピーを使い、同時起動、複数接続、ビューごとの履歴位置、OSC の進捗・終了結果・クリップボード、寸法権移譲と実 PTY 寸法、古いレイアウトの拒否、サーバー異常終了を検査する |
 
 通常起動の Host は同一プロセスの mux を使う。名前付きセッションの GUI は入力を画面応答と並行して送り、接続中に受け取った OSC 52 をフォーカス先で反映する。検索、範囲選択からのコピー、Surface・WebView の接続、描画の差分転送は引き続き計画に含まれる。
