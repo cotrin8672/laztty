@@ -1329,7 +1329,7 @@ impl Capture {
                 remaining.saturating_sub(pane.frame.image_byte_count())
             });
         self.surfaces.retain(|surface| {
-            let Some(next) = budget.checked_sub(super::surface::frame_cost(&surface.frame)) else {
+            let Some(next) = budget.checked_sub(surface.frame.snapshot_cost()) else {
                 return false;
             };
             budget = next;

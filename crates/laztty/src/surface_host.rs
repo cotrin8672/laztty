@@ -26,6 +26,16 @@ pub(crate) struct Frame {
     pub caret: Option<[i32; 2]>,
 }
 
+impl Frame {
+    /// The snapshot budget must accommodate either representation of the frame.
+    pub(crate) fn snapshot_cost(&self) -> usize {
+        (self.width as usize)
+            .saturating_mul(self.height as usize)
+            .saturating_mul(4)
+            .max(self.png.len())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Input {
     Focus(bool),

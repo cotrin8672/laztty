@@ -119,7 +119,7 @@ impl Document {
         budget: &mut usize,
     ) -> Option<Surface> {
         let frame = self.frame.as_ref()?;
-        *budget = budget.checked_sub(frame_cost(frame))?;
+        *budget = budget.checked_sub(frame.snapshot_cost())?;
         Some(Surface {
             reuse_png: false,
             pane,
@@ -131,15 +131,6 @@ impl Document {
             interactive: self.interactive,
         })
     }
-}
-
-// Charge both the GPU texture and the encoded payload against the same
-// ceiling before copying a frame into an attachment's snapshot.
-pub(super) fn frame_cost(frame: &Frame) -> usize {
-    (frame.width as usize)
-        .saturating_mul(frame.height as usize)
-        .saturating_mul(4)
-        .max(frame.png.len())
 }
 
 impl Surfaces {

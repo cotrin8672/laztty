@@ -8,6 +8,22 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP};
 
 const START: &[u8] = b"\n-----WebView-host-----\n";
 
+#[test]
+fn snapshot_budget_covers_both_encodings_without_wrapping() {
+    let mut frame = Frame {
+        width: 1,
+        height: 2,
+        png: "encoded-data".into(),
+        caret: None,
+    };
+    assert_eq!(frame.snapshot_cost(), 12);
+    frame.width = 3;
+    assert_eq!(frame.snapshot_cost(), 24);
+    frame.width = u32::MAX;
+    frame.height = u32::MAX;
+    assert_eq!(frame.snapshot_cost(), usize::MAX);
+}
+
 // A test invocation uses libtest's own executable, so consume its banner
 // before switching to the same binary transport as the production host.
 pub(super) fn skip_test_header(input: &mut impl Read) -> io::Result<()> {
