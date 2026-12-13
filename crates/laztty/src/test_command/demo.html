@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>laztty WebView2 test</title>
+<style>
+  html { block-size: 100%; }
+  body {
+    box-sizing: border-box;
+    min-block-size: 100%;
+    margin: 0;
+    padding: 12px;
+    background: #12284a;
+    color: #fff;
+    font: 14px system-ui, sans-serif;
+  }
+  body.verified { background: #164934; }
+  form { display: flex; flex-wrap: wrap; gap: 8px; }
+  label { flex-basis: 100%; }
+  input, button { font: inherit; padding: 4px 8px; }
+  input { flex: 1 0 100px; min-inline-size: 0; }
+  #result { margin: 10px 0 0; overflow-wrap: anywhere; }
+</style>
+<form id="test-form">
+  <label for="test-text">Type a message to verify WebView2 input</label>
+  <input id="test-text" maxlength="64" autocomplete="off">
+  <button id="verify" type="submit">Verify</button>
+  <button id="close" type="button">Close</button>
+</form>
+<p id="result" role="status">Waiting for a message.</p>
+<script>
+  const form = document.getElementById("test-form");
+  const input = document.getElementById("test-text");
+  const result = document.getElementById("result");
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    window.orzma.emit("verify", input.value);
+    result.textContent = "Verifying…";
+  });
+  document.getElementById("close").addEventListener("click", () => window.orzma.emit("close", null));
+  window.orzma.on("verified", (text) => {
+    result.textContent = "Verified: " + text;
+    document.body.classList.add("verified");
+  });
+</script>

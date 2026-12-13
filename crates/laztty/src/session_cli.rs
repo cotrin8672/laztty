@@ -219,6 +219,19 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if matches!(
+        command,
+        SessionCommand::New { .. }
+            | SessionCommand::Attach { .. }
+            | SessionCommand::Recover {
+                name: Some(_),
+                discard: false,
+                ..
+            }
+    ) && let Some(status) = crate::detach_interactive_window()
+    {
+        return status;
+    }
     match execute(command, window_args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

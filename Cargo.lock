@@ -1800,6 +1800,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uds_windows",
  "unicode-segmentation",
  "unicode-width",
  "url",

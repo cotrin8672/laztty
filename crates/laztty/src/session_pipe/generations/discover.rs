@@ -122,10 +122,15 @@ struct Runtime {
 impl Runtime {
     fn forward(&self, binding: Binding) -> Result<()> {
         verify_private_directory(&self.dir)?;
-        let manifest = hashes(&read_bytes(&self.dir.join(MANIFEST), 4096)?, &self.build)?;
+        let manifest = runtime_hashes(
+            &read_bytes(&self.dir.join(MANIFEST), 4096)?,
+            &self.build,
+            true,
+        )?;
         let _files = FILES
-            .iter()
-            .map(|name| checked_file(&self.dir.join(name), &manifest[*name]))
+            .into_iter()
+            .chain(manifest.contains_key(LEGACY_VIEW).then_some(LEGACY_VIEW))
+            .map(|name| checked_file(&self.dir.join(name), &manifest[name]))
             .collect::<Result<Vec<_>>>()?;
         let status = Command::new(self.dir.join(FILES[0]))
             .args(["session", "__generation"])
@@ -292,7 +297,7 @@ pub(super) fn retire(dir: &Path, retained: impl FnOnce() -> Result<bool>) -> Res
     ensure!(!registrations.is_empty(), "no confirmed previous owner");
     ensure!(!retained()?, "saved workspace still requires this runtime");
     // Never recursively remove this directory or follow unknown entries.
-    for name in FILES.into_iter().chain([MANIFEST]) {
+    for name in FILES.into_iter().chain([MANIFEST, LEGACY_VIEW]) {
         let path = dir.join(name);
         if path.try_exists()? {
             fs::remove_file(path)?;
