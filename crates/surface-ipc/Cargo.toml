@@ -7,14 +7,6 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[features]
-default = ["demo"]
-demo = []
-
-[[bin]]
-name = "laztty-view"
-path = "src/bin/laztty-view/main.rs"
-
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true
