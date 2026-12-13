@@ -213,7 +213,7 @@ fn natural_exit_retries_nonsharing_deletion_and_hides_the_ended_session() {
         Reply::Sessions(names) if names.is_empty())
     );
     assert!(h.server.reserve(NAME.into()).is_err());
-    assert!(h.server.attach(session).is_err());
+    assert!(h.server.attach(session, true).is_err());
     std::fs::rename(held, index).unwrap();
     while h.server.get(NAME).is_ok() {
         assert!(
