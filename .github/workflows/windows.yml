@@ -198,7 +198,18 @@ jobs:
             throw 'The Windows host must use the Ghostty grid for every pane. Run cargo tree -i alacritty_terminal to locate the dependency.'
           }
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo +stable test --locked --workspace
+      - name: Run workspace tests and match each result to the compiled inventory
+        id: workspace-tests
+        env:
+          PYTHONUTF8: '1'
+        run: python tools/check_test_execution.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}
+        with:
+          name: windows-test-execution
+          path: target/quality/test-execution.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Verify DX12 readback, native clipboard, OLE drops and applicable ConPTY applications
         timeout-minutes: 15
         env:
