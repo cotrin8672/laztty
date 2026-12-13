@@ -198,23 +198,28 @@ fn verify_access(file: &File, kind: Kind, user: &str) -> io::Result<()> {
             )
         };
         let sid = sid.to_utf8().map_err(io::Error::other)?;
-        if kind == Kind::SharedParent {
-            // Local System and the built-in Administrators group may also manage the parent.
-            if sid != user
-                && !matches!(sid.as_str(), "S-1-5-18" | "S-1-5-32-544")
-                && mask & !(FILE_GENERIC_READ | FILE_GENERIC_EXECUTE) != 0
-            {
-                return Err(denied("another principal can modify the workspace parent"));
-            }
+        verify_grant(kind, user, &sid, mask, flags)?;
+    }
+    Ok(())
+}
+
+fn verify_grant(kind: Kind, user: &str, sid: &str, mask: u32, flags: u32) -> io::Result<()> {
+    if kind == Kind::SharedParent {
+        // Local System and the built-in Administrators group may also manage the parent.
+        if sid != user
+            && !matches!(sid, "S-1-5-18" | "S-1-5-32-544")
+            && mask & !(FILE_GENERIC_READ | FILE_GENERIC_EXECUTE) != 0
+        {
+            return Err(denied("another principal can modify the workspace parent"));
+        }
+    } else {
+        let inherit = if kind == Kind::PrivateDirectory {
+            OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
         } else {
-            let inherit = if kind == Kind::PrivateDirectory {
-                OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
-            } else {
-                0
-            };
-            if sid != user || mask != FILE_ALL_ACCESS || flags & !INHERITED_ACE != inherit {
-                return Err(denied("workspace storage lacks a private user-only ACL"));
-            }
+            0
+        };
+        if sid != user || mask != FILE_ALL_ACCESS || flags & !INHERITED_ACE != inherit {
+            return Err(denied("workspace storage lacks a private user-only ACL"));
         }
     }
     Ok(())
