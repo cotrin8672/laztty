@@ -29,7 +29,7 @@ pub fn check_pane_navigation(input: &[u8]) {
             }
             7 if panes.len() > 1 => {
                 let active = mux.active_id();
-                mux.close_pane(id);
+                assert_eq!(mux.close_pane(id).panes(), &[id]);
                 if active == id {
                     focused.insert(mux.active_id(), step + 2);
                 }
