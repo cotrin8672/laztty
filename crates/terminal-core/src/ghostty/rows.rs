@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use super::{GridSpace, PlacementChange, Terminal};
+use super::{GridSpace, Terminal, placements::AnchorBase};
 use std::ops::RangeInclusive;
 use vte::{Params, Parser, Perform};
 
@@ -75,11 +75,9 @@ impl Terminal {
             .expect("CSI boundary includes the final byte");
         self.write(prefix);
         let alternate = self.native.alternate();
-        if !self
-            .anchors
-            .iter()
-            .any(|anchor| anchor.alternate == alternate)
-        {
+        if !self.anchors.iter().any(|anchor| {
+            anchor.alternate == alternate && matches!(anchor.base, AnchorBase::Pinned { .. })
+        }) {
             self.write(std::slice::from_ref(final_byte));
             return;
         }
@@ -131,11 +129,13 @@ impl Terminal {
             .iter()
             .filter(|anchor| anchor.alternate == alternate)
             .filter_map(|anchor| {
-                let point = anchor.pin.point(GridSpace::Active)?;
+                let AnchorBase::Pinned { pin, column, .. } = &anchor.base else {
+                    return None;
+                };
+                let point = pin.point(GridSpace::Active)?;
+                let column = if alternate { *column } else { point.x };
                 let current_row = u16::try_from(point.y).ok()?;
-                if (full_width || cols.contains(&anchor.column(point.x)))
-                    && rows.contains(&current_row)
-                {
+                if (full_width || cols.contains(&column)) && rows.contains(&current_row) {
                     let destination = u16::try_from(i32::from(current_row) + delta)
                         .ok()
                         .filter(|row| rows.contains(row));
@@ -148,29 +148,34 @@ impl Terminal {
         let might_write_selection = self.selection_intersects_active();
         self.vt_write(std::slice::from_ref(final_byte));
         self.invalidate_changed_selection(might_write_selection);
-        let height = self.native.rows();
         let mut evicted = Vec::new();
-        self.anchors.retain_mut(|anchor| {
-            if anchor.alternate != alternate {
-                return true;
-            }
+        for anchor in self
+            .anchors
+            .iter_mut()
+            .filter(|anchor| anchor.alternate == alternate)
+        {
+            let AnchorBase::Pinned {
+                pin,
+                last_row,
+                following,
+                ..
+            } = &mut anchor.base
+            else {
+                continue;
+            };
             if let Some(&(_, col, row)) = affected.iter().find(|(id, _, _)| *id == anchor.id) {
-                let point =
-                    row.filter(|row| anchor.pin.move_active(&mut self.native, col, (*row).into()));
+                let point = row.filter(|row| pin.move_active(&mut self.native, col, (*row).into()));
                 let Some(row) = point else {
                     evicted.push(anchor.id);
-                    return false;
+                    continue;
                 };
-                anchor.last_row = row.into();
+                *last_row = row.into();
             }
             if alternate {
-                anchor.following = anchor.following_pin(&self.native, height);
+                *following = Self::following_pin(pin, &self.native);
             }
-            true
-        });
-        for instance in evicted {
-            self.changed(PlacementChange::Evicted(instance));
         }
+        self.evict_anchors(&evicted);
         self.reconcile();
     }
 

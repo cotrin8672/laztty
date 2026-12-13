@@ -3,7 +3,7 @@
 mod composition;
 mod swapchain;
 
-pub use composition::{CompositionOverlay, WebViewRoot};
+pub use composition::{CompositionOverlay, WebViewLayer};
 
 use crate::composition_surface::CompositionSurfaces;
 use composition::Composition;
@@ -81,7 +81,7 @@ impl GpuSurface {
     }
 
     pub fn add_composition_overlay(&self) -> Result<CompositionOverlay> {
-        self.composition.add_overlay(&self.composition.overlay)
+        self.composition.add_overlay(WebViewLayer::Overlay)
     }
 
     pub fn add_terminal_webview(&mut self) -> Result<CompositionOverlay> {
@@ -89,7 +89,7 @@ impl GpuSurface {
             self.check_device()?;
             self.background = Some(Swapchain::new(&self.instance, &self.composition.root)?);
         }
-        self.composition.add_overlay(&self.composition.inline)
+        self.composition.add_overlay(WebViewLayer::Inline)
     }
 
     pub fn commit_composition(&self) -> Result<()> {

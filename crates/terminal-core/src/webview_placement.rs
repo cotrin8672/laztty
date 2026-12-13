@@ -1,16 +1,6 @@
-use crate::{TerminalSession, inline_anchors::InlineTicket};
-use anyhow::{Context, Result};
-
-/// A WebView's top-left cell and requested size in the pane's current viewport.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct WebviewPlacement {
-    pub id: String,
-    pub col: u16,
-    /// May be negative when the top of the rectangle is above the viewport.
-    pub row: i32,
-    pub cols: u16,
-    pub rows: u16,
-}
+use crate::TerminalSession;
+mod model;
+pub use model::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WebviewState {
@@ -111,15 +101,78 @@ impl TerminalSession {
     }
 
     /// Mount at an absolute cell of the active screen, even in scrollback or DECOM.
-    pub fn mount_webview(&self, id: &str, col: u16, row: u16, cols: u16, rows: u16) -> Result<()> {
-        let id = InlineTicket::parse(id.as_bytes()).context("invalid WebView instance")?;
-        let size = Extent::new(cols, rows).context("invalid WebView rectangle size")?;
-        anyhow::ensure!(!self.exited(), "terminal closed");
-        self.worker.try_update(true, move |screen| {
-            let result = screen.ghostty.mount(id, col, row, size);
-            let changed = result.is_ok();
-            (result, changed)
-        })?
+    pub fn mount_webview(
+        &self,
+        id: &str,
+        col: u16,
+        row: u16,
+        cols: u16,
+        rows: u16,
+    ) -> anyhow::Result<()> {
+        self.mount_webview_with(
+            id,
+            AnchorKind::Active { col, row },
+            cols,
+            rows,
+            SurfaceLayout::default(),
+        )?;
+        Ok(())
+    }
+
+    /// The session owner checks connection ownership and registration-level
+    /// input permission before submitting a placement to the grid worker.
+    pub fn mount_webview_with(
+        &self,
+        id: &str,
+        anchor: AnchorKind,
+        cols: u16,
+        rows: u16,
+        layout: SurfaceLayout,
+    ) -> Result<(), WebviewError> {
+        let size = Extent::new(cols, rows).ok_or(WebviewError::SizeOutOfRange)?;
+        self.edit_webview(id, move |terminal, id| {
+            terminal.mount_with(id, anchor, size, layout)
+        })
+    }
+
+    pub fn update_webview(&self, id: &str, update: SurfaceUpdate) -> Result<(), WebviewError> {
+        self.edit_webview(id, move |terminal, id| terminal.update(id, update))
+    }
+
+    fn edit_webview(
+        &self,
+        id: &str,
+        edit: impl FnOnce(&mut crate::ghostty::Terminal, InlineTicket) -> Result<(), WebviewError>
+        + Send
+        + 'static,
+    ) -> Result<(), WebviewError> {
+        let id = InlineTicket::parse(id.as_bytes()).ok_or(WebviewError::MalformedInstance)?;
+        if self.exited() {
+            return Err(WebviewError::OwnerGone);
+        }
+        self.worker
+            .try_update(true, move |screen| {
+                let result = edit(&mut screen.ghostty, id);
+                let changed = result.is_ok();
+                (result, changed)
+            })
+            .map_err(|_| WebviewError::OwnerGone)?
+    }
+
+    /// The published input override for one instance, including hidden placements.
+    pub fn webview_interactive(&self, id: &str) -> Option<bool> {
+        let id = InlineTicket::parse(id.as_bytes())?;
+        self.worker
+            .try_query(move |screen| screen.ghostty.interactive(id))
+            .ok()
+            .flatten()
+    }
+
+    /// Consume lifecycle changes and take all published input overrides in
+    /// one worker turn, including hidden placements and the held frame.
+    pub fn take_webview_state(&self) -> (Vec<WebviewChange>, Vec<(String, bool)>) {
+        self.worker
+            .query(|screen| screen.ghostty.take_webview_state())
     }
 
     pub fn unmount_webview(&self, id: &str) -> bool {
@@ -143,7 +196,7 @@ impl TerminalSession {
         })
     }
 
-    /// Visible placements ordered back to front for drawing and hit testing.
+    /// Candidate placements ordered back to front, before pixel clipping.
     pub fn webview_placements(&self) -> Vec<WebviewPlacement> {
         self.webview_placements_with_overscan(false)
     }
@@ -157,7 +210,9 @@ impl TerminalSession {
             .frame
             .webviews
             .iter()
-            .filter(|view| include_preceding || view.row + i32::from(view.rows) > 0)
+            .filter(|view| {
+                view.candidate(display.frame.cols, display.frame.rows, include_preceding)
+            })
             .cloned()
             .collect()
     }
@@ -167,7 +222,11 @@ impl TerminalSession {
             return WebviewState::Unregistered;
         };
         self.worker
-            .try_query(move |screen| screen.ghostty.state(id))
+            .try_query(move |screen| {
+                screen
+                    .ghostty
+                    .state_with_fraction(id, screen.scroll_fraction)
+            })
             .unwrap_or(WebviewState::Unregistered)
     }
 

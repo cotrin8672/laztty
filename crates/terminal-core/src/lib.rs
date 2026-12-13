@@ -7,7 +7,6 @@ mod directory;
 mod fractional_scroll;
 mod frame;
 mod ghostty;
-mod inline_anchors;
 mod input;
 #[cfg(windows)]
 mod interrupt;
@@ -34,7 +33,6 @@ pub use clipboard::{ClipboardBackend, ClipboardData, ClipboardError, ClipboardFo
 pub use copy_mode::{CopyCommand, CopyMotion};
 pub use frame::*;
 pub use ghostty::{SelectionGesture, SelectionHit};
-pub use inline_anchors::InlineAnchor;
 pub use input::{
     Key, KeyAction, KeyDispatch, KeyModifiers, KittyKeyboardFlags, Modifiers, MouseButton,
     MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent,
@@ -54,7 +52,10 @@ pub use user_vars::UserVars;
 #[cfg(feature = "apc-fuzzing")]
 #[doc(hidden)]
 pub use webview_placement::check_apc_stream;
-pub use webview_placement::{WebviewChange, WebviewPlacement, WebviewState};
+pub use webview_placement::{
+    AnchorKind, InlineTicket, RelativeTo, SurfaceLayout, SurfaceUpdate, WebviewChange,
+    WebviewError, WebviewPlacement, WebviewState,
+};
 pub use worker::{ClipboardReadRequest, lock_or_recover, read_or_recover, write_or_recover};
 
 pub(crate) use laztty_ghostty::Scroll;

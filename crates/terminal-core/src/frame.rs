@@ -74,9 +74,7 @@ pub struct Frame {
     pub default_fg: Rgb,
     pub default_bg: Rgb,
     pub modes: Modes,
-    /// Placement projected against the same grid and scroll offset as `cells`.
-    pub inline_anchor: Option<crate::InlineAnchor>,
-    /// Visible Orzma placements, back to front, projected against the same viewport as `cells`.
+    /// Candidate Orzma placements, back to front, projected against the same viewport as `cells`.
     pub webviews: Vec<crate::WebviewPlacement>,
     /// Image placements in back-to-front order within each image layer.
     pub images: Vec<ImagePlacement>,
@@ -108,7 +106,7 @@ impl Frame {
         let removed = self.preceding.take().is_some();
         self.scroll_fraction = 0.;
         self.webviews
-            .retain(|view| view.row + i32::from(view.rows) > 0);
+            .retain(|view| view.candidate(self.cols, self.rows, false));
         for block in &mut self.sized_text {
             block.clip_to([0, 0, i32::from(self.cols), i32::from(self.rows)]);
         }
@@ -439,7 +437,6 @@ impl Screen {
                     default_fg,
                     default_bg,
                     modes: self.ghostty.native().modes(),
-                    inline_anchor: None,
                     webviews: Vec::new(),
                     images: Vec::new(),
                     sized_text: Vec::new(),
