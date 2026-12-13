@@ -20,6 +20,13 @@ fn fixture() -> Value {
     })
 }
 
+fn restored_program(kind: PaneKind) -> PaneProgram {
+    match kind {
+        PaneKind::Local => "shell".into(),
+        PaneKind::SshPlaceholder => PaneProgram::SshPlaceholder,
+    }
+}
+
 #[test]
 fn unstarted_slots_keep_tab_metadata_and_layout_through_resize_and_reap() {
     struct Dormant;
@@ -31,11 +38,7 @@ fn unstarted_slots_keep_tab_metadata_and_layout_through_resize_and_reap() {
 
     let saved: MuxSnapshot<u32> = serde_json::from_value(fixture()).unwrap();
     let mut mux = Multiplexer::restore(saved.validate().unwrap(), (80, 24), |_, kind, _| {
-        let program = match kind {
-            PaneKind::Local => "shell".into(),
-            PaneKind::SshPlaceholder => PaneProgram::SshPlaceholder,
-        };
-        (Dormant, program)
+        (Dormant, restored_program(kind))
     });
     mux.resize_all((120, 42), (8, 16)).unwrap();
     mux.drain_inactive();
@@ -50,6 +53,39 @@ fn unstarted_slots_keep_tab_metadata_and_layout_through_resize_and_reap() {
     assert_eq!(tab.summary.directory, "C:/third");
     assert_eq!(tab.summary.program, "shell");
     assert_eq!(mux.close_tab(tab.id).panes(), &[2]);
+}
+
+#[test]
+fn replacing_a_hidden_slot_preserves_geometry_selection_and_retired_ids() {
+    let saved: MuxSnapshot<u32> = serde_json::from_value(fixture()).unwrap();
+    let layout = saved.map_data(|_, _| ()).validate().unwrap();
+    let mut mux = Multiplexer::restore(layout, (120, 42), |_, kind, ()| {
+        (None, restored_program(kind))
+    });
+    assert!(mux.activate_tab(1));
+    let last = (mux.active_tab_id().unwrap(), mux.active_id());
+    let mut expected = mux.snapshot(last, |_, &value| value);
+    assert_eq!(mux.visible_rect(0), None);
+    assert_eq!(mux.pane_rect(0), Some(PaneRect::sized(29, 42)));
+    assert_eq!(
+        mux.replace_pane_session(0, Some(40), "C:/fallback".into(), "nu".into()),
+        Some(None)
+    );
+    assert_eq!(mux.active_id(), last.1);
+    assert_eq!(mux.program(0), Some("nu"));
+    assert_eq!(mux.pane_rect(0), Some(PaneRect::sized(29, 42)));
+    expected.panes[0].data = Some(40);
+    expected.panes[0].start_dir = "C:/fallback".into();
+    assert_eq!(mux.snapshot(last, |_, &value| value), expected);
+
+    assert_eq!(mux.close_pane(0).panes(), &[0]);
+    let closed = mux.snapshot(last, |_, &value| value);
+    assert_eq!(
+        mux.replace_pane_session(0, Some(50), "C:/late".into(), "cmd".into()),
+        None
+    );
+    assert_eq!(mux.snapshot(last, |_, &value| value), closed);
+    assert_eq!(mux.active_id(), last.1);
 }
 
 #[test]
@@ -73,11 +109,7 @@ fn layout_round_trip_recomputes_cells_without_children_or_launch_details() {
     let validated = saved.validate().unwrap();
     assert_eq!(validated.last_location(), last);
     let mut restored = Multiplexer::restore(validated, (120, 42), |_, kind, value| {
-        let program = match kind {
-            PaneKind::Local => "shell".into(),
-            PaneKind::SshPlaceholder => PaneProgram::SshPlaceholder,
-        };
-        (value, program)
+        (value, restored_program(kind))
     });
     assert_eq!(restored.active_tab(), 0);
     assert_eq!(restored.active_id(), 1);

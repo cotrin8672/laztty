@@ -292,6 +292,20 @@ impl<S> Multiplexer<S> {
         self.panes.get(&id).map(|pane| &pane.session)
     }
 
+    /// Install a started child without moving focus or recreating a closed pane.
+    pub fn replace_pane_session(
+        &mut self,
+        id: PaneId,
+        session: S,
+        directory: PathBuf,
+        program: PaneProgram,
+    ) -> Option<S> {
+        let pane = self.panes.get_mut(&id)?;
+        pane.directory = directory;
+        pane.program = program;
+        Some(std::mem::replace(&mut pane.session, session))
+    }
+
     pub fn active_program(&self) -> &str {
         self.panes[&self.active_id()].program.as_str()
     }
@@ -312,6 +326,7 @@ impl<S> Multiplexer<S> {
         self.panes[&self.active_id()].rect
     }
 
+    /// Current grid placement, including panes on inactive tabs.
     pub fn pane_rect(&self, id: PaneId) -> Option<PaneRect> {
         self.panes.get(&id).map(|pane| pane.rect)
     }
