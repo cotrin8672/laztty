@@ -80,6 +80,9 @@ fn main() -> std::process::ExitCode {
         }
         return report_service_result("bridge", session_bridge::run());
     }
+    if args.next_if(|arg| arg == "__session-window").is_some() {
+        return session_cli::launch::child(args);
+    }
     if args.next_if(|arg| arg == "session").is_some() {
         return session_cli::run(args);
     }
@@ -139,8 +142,15 @@ fn report_service_result(name: &str, result: anyhow::Result<()>) -> std::process
 
 #[cfg(windows)]
 fn run_window(options: options::Options) -> std::process::ExitCode {
-    if let Some(status) = detach_interactive_window() {
-        return status;
+    if let Some(mut launch) = interactive_window_command() {
+        return match launch.args(std::env::args_os().skip(1)).spawn() {
+            Ok(_) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                // Direct CLI diagnostic for a failed window launch.
+                eprintln!("laztty: start window: {error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
     }
     match session_cli::open_default(options) {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -154,11 +164,11 @@ fn run_window(options: options::Options) -> std::process::ExitCode {
 // Keep the shell prompt available when opening a window interactively.
 // Redirected callers may track the window PID and wait for its exit.
 #[cfg(windows)]
-fn detach_interactive_window() -> Option<std::process::ExitCode> {
+fn interactive_window_command() -> Option<std::process::Command> {
     use std::{
         io::{self, IsTerminal},
         os::windows::process::CommandExt,
-        process::{Command, ExitCode, Stdio},
+        process::{Command, Stdio},
     };
     use windows_sys::Win32::System::{
         Console::{FreeConsole, GetConsoleProcessList},
@@ -175,23 +185,31 @@ fn detach_interactive_window() -> Option<std::process::ExitCode> {
         }
         return None;
     }
-    let child = std::env::current_exe().and_then(|exe| {
-        Command::new(exe)
-            .args(std::env::args_os().skip(1))
-            .creation_flags(DETACHED_PROCESS)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-    });
-    Some(match child {
-        Ok(_) => ExitCode::SUCCESS,
-        Err(error) => {
-            // Direct CLI diagnostic for a failed window launch.
-            eprintln!("laztty: start window: {error}");
-            ExitCode::FAILURE
+    let mut launch = Command::new(std::env::current_exe().ok()?);
+    // The long-lived child uses its own stdio. In particular, retaining an
+    // inherited copy of PowerShell's stderr pipe keeps a redirected command
+    // waiting for EOF even after this launcher has exited.
+    use windows_sys::Win32::{
+        Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation},
+        Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType},
+        System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE},
+    };
+    for stream in [STD_INPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: These are borrowed process handles. This changes only their
+        // inheritance flag in this short-lived launcher and never closes them.
+        unsafe {
+            let handle = GetStdHandle(stream);
+            if GetFileType(handle) == FILE_TYPE_PIPE {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
         }
-    })
+    }
+    launch
+        .creation_flags(DETACHED_PROCESS)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Some(launch)
 }
 
 #[cfg(windows)]

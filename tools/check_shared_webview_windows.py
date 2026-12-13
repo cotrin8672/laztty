@@ -18,6 +18,10 @@ from tempfile import TemporaryDirectory
 
 
 def fixture(view):
+    # Keep stdout on ConPTY so the interactive window launcher is exercised.
+    failed = subprocess.run([view, "session", "attach", "missing-" + secrets.token_hex(6)],
+                            stderr=subprocess.PIPE, timeout=30)
+    Path("launch.json").write_text(json.dumps([failed.returncode, failed.stderr.decode(errors="replace")]))
     with open("reply", "wb") as output, open("stderr", "wb") as errors:
         proc = subprocess.Popen([view, "view", "--rows", "12", "--cols", "50", "form.html"],
                                 stdout=output, stderr=errors)
@@ -182,6 +186,8 @@ def scenario(check, view, desktop):
         return check.open(label, ["session", *args], check.root, foreground=False, desktop=desktop)
     a = launch("first", "new", name, "--config-file", check.profile, "--cwd", check.cwd, "--", sys._base_executable,
                "-I", "-S", Path(__file__).resolve(), "--fixture", view)
+    status, diagnostic = json.loads(wait_file(check.cwd / "launch.json"))
+    assert status == 1 and "is unavailable" in diagnostic, (status, diagnostic)
     caller = psutil.Process(int(wait_file(check.cwd / "pid")))
     # Elevated sessions intentionally do not write a persistent workspace.
     server, = (parent for parent in caller.parents() if fixture_server(parent, check))

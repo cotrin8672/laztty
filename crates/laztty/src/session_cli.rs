@@ -14,6 +14,7 @@ use std::{ffi::OsString, process::ExitCode};
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 
 mod control;
+pub(crate) mod launch;
 mod recovery;
 #[cfg(test)]
 mod tests;
@@ -219,22 +220,12 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if matches!(
-        command,
-        SessionCommand::New { .. }
-            | SessionCommand::Attach { .. }
-            | SessionCommand::Recover {
-                name: Some(_),
-                discard: false,
-                ..
-            }
-    ) && let Some(status) = crate::detach_interactive_window()
-    {
-        return status;
-    }
     match execute(command, window_args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            if launch::notify(Err(format!("{error:#}"))) {
+                return ExitCode::FAILURE;
+            }
             let message = format!("laztty session: {error:#}");
             if attach_cli(STD_ERROR_HANDLE) {
                 // Direct CLI stderr output expected by users and session E2E tests.
@@ -281,6 +272,12 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
     }
     if generations::forward_existing(destination(&command))? {
         return Ok(());
+    }
+    if opens_window(&command)
+        && !launch::pending()
+        && let Some(child) = crate::interactive_window_command()
+    {
+        return launch::start(child);
     }
     match command {
         SessionCommand::Recover {
@@ -370,6 +367,19 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             name, session_id, ..
         } => control::run_stdio(name, session_id),
     }
+}
+
+fn opens_window(command: &SessionCommand) -> bool {
+    matches!(
+        command,
+        SessionCommand::New { .. }
+            | SessionCommand::Attach { .. }
+            | SessionCommand::Recover {
+                name: Some(_),
+                discard: false,
+                ..
+            }
+    )
 }
 
 fn local_scope(ssh_share: bool) -> Scope {
