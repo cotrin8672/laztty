@@ -40,7 +40,17 @@ def exercise(check):
     process = psutil.Process(client.process.pid)
 
     def fixtures():
-        return [child for child in process.children() if Path(child.exe()).samefile(check.binary)]
+        matches = []
+        for child in process.children():
+            try:
+                if Path(child.exe()).samefile(check.binary):
+                    matches.append(child)
+            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                # ConPTY helpers may disappear during enumeration. Do not
+                # hide an inspection failure for a child that is still alive.
+                if child.is_running():
+                    raise
+        return matches
 
     def markers(name, expected):
         # Default window has a left tab strip (~19% of the width).

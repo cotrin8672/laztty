@@ -370,7 +370,8 @@ fn dormant_window_fixture() -> Result<()> {
         Some("test"),
     )?;
     client.execute(Request::Attach { name: NAME.into() })?;
+    let session = server.get(NAME)?;
     let result = crate::host::run(options, Some(client));
-    server.get(NAME)?.close();
+    session.close();
     result
 }
