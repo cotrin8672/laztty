@@ -437,6 +437,8 @@ def job_parents(check, process, shell):
 
 
 def verify_job_return(check, mode, client, process, shell):
+    import psutil
+
     helper, parent = job_parents(check, process, shell)
     with attached_keyboard(USER.GetWindowThreadProcessId(client.hwnd, None)):
         focus(client.hwnd)
@@ -444,10 +446,22 @@ def verify_job_return(check, mode, client, process, shell):
             with hold_modifier(client.hwnd, VK_CONTROL, VK_LCONTROL):
                 tap(client.hwnd, ord("C"))
                 assert int(wait_file(check.cwd / f"interrupt-{count}")) == process.pid
+            # PowerShell can stop a native pipeline asynchronously after the
+            # app acknowledges Ctrl+C. The helper must keep waiting until the
+            # app exits, even when interrupt delivery has already completed.
+            try:
+                code = helper.wait(timeout=.25)
+            except psutil.TimeoutExpired:
+                pass
+            else:
+                capture_client(client.hwnd).save(check.output / "premature-prompt.png")
+                raise AssertionError(f"helper {helper.pid} exited ({code}) after Ctrl+C {count}, "
+                                     f"app alive={process.is_running()}, shell alive={parent.is_running()}")
             assert process.is_running() and helper.is_running() and parent.is_running()
             assert process.parent() == helper and helper.parent() == parent
     check.record("child handled two interrupts with original helper and shell alive",
                  mode=mode, child=process.pid, helper=helper.pid, shell=parent.pid)
+    assert job_parents(check, process, shell) == (helper, parent)
     (check.cwd / "exit-job").touch()
     wait_until(lambda: not process.is_running() and not helper.is_running(), 10, "resumed job exit")
     assert parent.is_running()
