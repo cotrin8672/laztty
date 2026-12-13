@@ -71,18 +71,49 @@ mod windows {
         if let Some(expected) = env::var_os(IMAGE) {
             let mut args = env::args_os();
             let first = args.next().context("missing argv[0]")?;
-            ensure!(exe == Path::new(&expected), "wrong executable");
+            let image = exe.canonicalize()?;
+            ensure!(
+                image == Path::new(&expected).canonicalize()?,
+                "wrong executable"
+            );
             ensure!(args.eq(ARGS.map(OsStr::new)), "argv[1..] mismatch");
-            if env::var_os("LAZTTY_PROBE_PTY").is_some() {
+            if let Some(cwd) = env::var_os("LAZTTY_PROBE_PTY") {
+                ensure!(
+                    env::current_dir()?.canonicalize()? == Path::new(&cwd).canonicalize()?,
+                    "wrong working directory"
+                );
                 emit()?;
             }
-            if first == exe {
-                std::process::exit(2);
+            if first == NAME {
+                return Ok(());
             }
-            ensure!(first == NAME, "unexpected argv[0]");
-            return Ok(());
+            let path = Path::new(&first);
+            ensure!(
+                path.is_absolute() && path.canonicalize()? == image,
+                "unexpected argv[0]"
+            );
+            std::process::exit(2);
         }
 
+        let root = exe.parent().context("missing directory")?;
+        let a = root.join("A");
+        let b = root.join("B");
+        let mut rewritten = false;
+        for (label, paths, expected) in [
+            ("original", vec![root], exe.clone()),
+            ("A then B", vec![a.as_path(), b.as_path()], a.join(NAME)),
+            ("B then A", vec![b.as_path(), a.as_path()], b.join(NAME)),
+        ] {
+            println!("PATH: {label}");
+            rewritten |= probe(root, &env::join_paths(paths)?, &expected)?;
+        }
+        if rewritten {
+            std::process::exit(2);
+        }
+        Ok(())
+    }
+
+    fn probe(cwd: &Path, path: &OsStr, expected: &Path) -> Result<bool> {
         let pair = native_pty_system().openpty(PtySize {
             cols: 160,
             rows: 40,
@@ -95,9 +126,10 @@ mod windows {
         let mut reader = pair.master.try_clone_reader()?;
         let mut command = CommandBuilder::new(NAME);
         command.args(ARGS);
-        command.env("PATH", exe.parent().context("missing directory")?);
-        command.env(IMAGE, &exe);
-        command.env("LAZTTY_PROBE_PTY", "1");
+        command.cwd(cwd);
+        command.env("PATH", path);
+        command.env(IMAGE, expected);
+        command.env("LAZTTY_PROBE_PTY", cwd);
         let mut child = pair
             .slave
             .spawn_command(command)
@@ -119,9 +151,9 @@ mod windows {
         ensure!(matched == 8, "OSC transport mismatch");
         if code == 2 {
             println!("argv[0] changed to the absolute executable path");
-            std::process::exit(2);
+        } else {
+            println!("argv[0] preserved");
         }
-        println!("argv[0] preserved");
-        Ok(())
+        Ok(code == 2)
     }
 }
