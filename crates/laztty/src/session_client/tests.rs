@@ -688,10 +688,18 @@ fn stalled_window_coalesces_event_loss_and_preserves_replies() {
         state.pushes.back().unwrap().action,
         PagePush::Reply { .. }
     ));
+    assert!(!state.needs_page_drain());
+    for _ in 0..128 {
+        state
+            .queue_webview(push(PagePush::Navigate(laztty_surface::Navigation::Back)))
+            .unwrap();
+    }
+    assert!(state.needs_page_drain());
     while let Some(item) = state.pushes.pop_front() {
         state.push_bytes -= item.cost();
     }
     assert_eq!(state.push_bytes, 0);
+    assert!(!state.needs_page_drain());
     assert!(state.take_event_gap());
     assert!(!state.take_event_gap());
     assert!(state.queue_webview(event()).unwrap());

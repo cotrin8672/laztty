@@ -353,6 +353,12 @@ impl WindowState {
         Ok(true)
     }
 
+    fn needs_page_drain(&self) -> bool {
+        // Navigation history and RPC responses must stay ordered. Leave the
+        // modal loop with headroom for messages in flight until the next tick.
+        self.pushes.len() >= 384 || self.push_bytes >= 96 << 20
+    }
+
     fn take_event_gap(&mut self) -> bool {
         self.pushes.is_empty() && std::mem::take(&mut self.missed_events)
     }
@@ -853,7 +859,11 @@ impl WindowConnection {
     /// A native dialog may have held up rendering while the reader kept polling.
     pub fn program_prompt_current(&self, prompt: &wire::ProgramPrompt) -> bool {
         let state = lock_or_recover(&self.window.state);
-        if !state.focus.0 || self.window.disconnect.closed() || state.program_prompt.is_some() {
+        if !state.focus.0
+            || self.window.disconnect.closed()
+            || state.program_prompt.is_some()
+            || state.needs_page_drain()
+        {
             return false;
         }
         match &state.latest {
