@@ -598,7 +598,10 @@ fn dormant_window_fixture() -> Result<()> {
         .map_err(|_| anyhow::anyhow!("invalid test config path"))?;
     let options = crate::options::Options::parse(["--config-file".into(), config].into_iter())?
         .context("missing window options")?;
-    let h = Harness::new();
+    let mut h = Harness::new();
+    if let Some(root) = std::env::var_os("LAZTTY_DORMANT_TEST_STORE") {
+        h.server.store = Some(super::super::persistence::Store::isolated(root.into())?);
+    }
     drop(restore(&h, 0));
     let (mut server_pipe, pipe) = session_pipe::tests::window_test_pair();
     let server = Arc::new(h.server);

@@ -4,6 +4,7 @@
 # ///
 """Render restored panes through an isolated test server and the actual window client."""
 
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -35,9 +36,48 @@ def test_binary():
 
 def exercise(check):
     check.env["LAZTTY_DORMANT_TEST_CONFIG"] = str(check.profile)
+    storage = check.root / "store"
+    check.env["LAZTTY_DORMANT_TEST_STORE"] = str(storage)
     client = check.open("waiting", ["--ignored", "--exact", TEST, "--nocapture"], check.root)
     place_on_screen(client.hwnd)
     process = psutil.Process(client.process.pid)
+
+    def saved(expected, after=0):
+        def read():
+            (binding,) = storage.glob("name-*.id")
+            try:
+                directory = storage / binding.read_text(encoding="ascii")
+                current = json.loads((directory / "index.json").read_bytes())["current"]
+            except (FileNotFoundError, PermissionError):
+                return None
+            generation = current["number"]
+            if generation <= after:
+                return None
+            path = directory / f"generation-{generation}-{current['suffix']}.json"
+            try:
+                data = path.read_bytes()
+            except (FileNotFoundError, PermissionError):
+                # Two subsequent commits can retire a generation while reading.
+                return None
+            assert hashlib.sha256(data).hexdigest() == current["sha256"]
+            state = json.loads(data)
+            assert state["saved_generation"] == generation
+            layout = state["layout"]
+            if expected is None:
+                if state["shutdown_state"] != "Deleted":
+                    return None
+                assert layout is None
+            else:
+                ids = sorted(p["id"] for p in layout["panes"])
+                if ids != expected:
+                    return None
+                assert len(layout["tabs"]) == 2
+                assert layout["next_pane_id"] >= max(expected) + 1
+                if after:
+                    assert layout["next_pane_id"] >= 4
+            check.record("saved workspace", generation=generation, panes=expected)
+            return generation
+        return wait_until(read, 10, f"saved panes {expected}", interval=.08)
 
     def fixtures():
         matches = []
@@ -102,12 +142,14 @@ def exercise(check):
 
     initial = markers("two-waiting", (True, False, True))
     initial_peak = left_brightness(initial)
+    first = saved([0, 1, 2])
     assert not fixtures()
     chord(client.hwnd, 0x75)  # F6 selects the second tab.
     markers("one-waiting", (False, True, False))
     assert not fixtures()
     chord(client.hwnd, 0x71)  # F2 splits the waiting pane to its right.
     markers("mixed", (True, False, False))
+    split = saved([0, 1, 2, 3], first)
     children = wait_until(fixtures, 10, "new terminal child")
     assert len(children) == 1, children
     check.record("only the new pane started a child", pid=children[0].pid)
@@ -121,7 +163,9 @@ def exercise(check):
     wait_until(lambda: not children[0].is_running(), 10, "test child exited")
     markers("after-child-exit", (False, True, False))
     assert not fixtures()
+    closed = saved([0, 1, 2], split)
     check.detach(client)
+    saved(None, closed)
 
 
 def main():
