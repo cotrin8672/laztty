@@ -274,9 +274,9 @@ impl AttachedWindow {
         }
         let Some(hit) = self.hit(None) else {
             if self.layout_displayed()
-                && let (Some(split), Some(point)) = (&self.presented_split, self.pointer.position)
+                && let Some(point) = self.pointer.position
                 && !self.chrome.covers(point)
-                && let Some(id) = split.retained_source_at((point.x, point.y))
+                && let Some(id) = self.focus_target(point)
                 && Some(id) != self.active_pane()
             {
                 self.send(Command::FocusPane(id));
@@ -365,6 +365,22 @@ impl AttachedWindow {
                 pixels: hit.pixels,
             },
         );
+    }
+
+    // A waiting pane accepts focus without offering terminal mouse, drop or history targets.
+    fn focus_target(&self, point: POINT) -> Option<u64> {
+        let point = (point.x, point.y);
+        let split = self.presented_split.as_ref();
+        if let Some(id) = split.and_then(|motion| motion.retained_source_at(point)) {
+            return Some(id);
+        }
+        let body = self.body_grid();
+        let cell = self.renderer.cell_size();
+        self.scene.as_ref()?.dormant.iter().find_map(|placement| {
+            PanePixels::live_terminal(split, *placement, body, cell)?
+                .contains(point)
+                .then_some(placement.id)
+        })
     }
 
     fn hit(&self, held_pane: Option<u64>) -> Option<Hit> {
@@ -458,7 +474,7 @@ impl AttachedWindow {
             return None;
         }
         let (col, row) = self.body_cell(point);
-        let panes: Vec<_> = scene.panes.iter().map(|pane| pane.placement).collect();
+        let panes: Vec<_> = scene.placements().collect();
         dividers::split_at_cell(
             &panes,
             scene.grid,
@@ -484,16 +500,11 @@ impl AttachedWindow {
             }
             Drag::Split(split) => {
                 let Some(scene) = &self.scene else { return };
-                let Some(pane) = scene
-                    .panes
-                    .iter()
-                    .find(|pane| pane.placement.id == split.pane)
-                else {
+                let Some(pane) = scene.placements().find(|pane| pane.id == split.pane) else {
                     self.pointer.drag = None;
                     return;
                 };
-                let cells =
-                    dividers::split_delta(split, pane.placement.rect, self.body_cell(point));
+                let cells = dividers::split_delta(split, pane.rect, self.body_cell(point));
                 let revision = scene.layout_revision;
                 let waiting = self.pointer.divider_sent.is_some_and(|(sent, at)| {
                     sent == revision && at.elapsed() < DIVIDER_REPLY_WAIT

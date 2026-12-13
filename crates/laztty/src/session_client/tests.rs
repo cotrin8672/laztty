@@ -199,6 +199,7 @@ fn coalesced_window_snapshots_keep_bounded_ordered_shell_events() {
             Request::Poll { after } if after == expected_after
         ));
         let snapshot = Snapshot {
+            dormant: vec![],
             revision,
             layout_revision: revision,
             grid: (80, 24),
@@ -378,6 +379,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
     };
     let (window, ready) = start_window(client);
     let snapshot = |revision| Snapshot {
+        dormant: vec![],
         revision,
         layout_revision: 1,
         grid: (80, 24),
@@ -662,6 +664,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         .unwrap();
         assert_eq!(wf1.image_byte_count(), 32 * 32 * 4);
         let snap1 = Snapshot {
+            dormant: vec![],
             revision: 10,
             layout_revision: 1,
             grid: (frame.cols, frame.rows),
@@ -712,6 +715,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         .unwrap();
         assert_eq!(wf2.image_byte_count(), 0);
         let snap2 = Snapshot {
+            dormant: vec![],
             revision: 11,
             layout_revision: 1,
             grid: (frame.cols, frame.rows),

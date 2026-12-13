@@ -1,4 +1,4 @@
-use super::view::View;
+use super::{SessionMux, view::View};
 use crate::{
     keyboard::append_text,
     session_wire::{Input, Physical},
@@ -8,11 +8,12 @@ use laztty_core::{
     Key, KeyAction, KeyDispatch, KeyModifiers, Modifiers, MouseButton, MouseEvent, MousePixels,
     PhysicalKeyEvent, TerminalSession,
 };
-use laztty_session::{Multiplexer, PaneId};
+use laztty_session::{PaneId, TerminalSlot};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct InputState {
+    // Window focus follows the selected slot, even while it has no PTY.
     focused: Option<PaneId>,
     keys: Vec<HeldKey>,
     buttons: Vec<HeldButton>,
@@ -25,9 +26,9 @@ struct HeldKey {
 }
 
 impl HeldKey {
-    fn release(&self, mux: &Multiplexer, modifiers: KeyModifiers) -> Result<()> {
+    fn release(&self, mux: &SessionMux, modifiers: KeyModifiers) -> Result<()> {
         if self.report_release
-            && let Some(terminal) = mux.session(self.pane)
+            && let Some(terminal) = mux.terminal(self.pane)
         {
             terminal.physical_key(PhysicalKeyEvent {
                 action: KeyAction::Release,
@@ -52,8 +53,8 @@ struct HeldButton {
 }
 
 impl HeldButton {
-    fn release(self, mux: &Multiplexer) {
-        if let Some(terminal) = mux.session(self.pane) {
+    fn release(self, mux: &SessionMux) {
+        if let Some(terminal) = mux.terminal(self.pane) {
             let _ = terminal.mouse_at(
                 MouseEvent::Release(self.button),
                 self.col,
@@ -70,18 +71,19 @@ impl InputState {
         self.focused == Some(pane)
     }
 
-    pub fn prune(&mut self, mux: &Multiplexer) {
-        self.keys.retain(|held| mux.session(held.pane).is_some());
-        self.buttons.retain(|held| mux.session(held.pane).is_some());
+    pub fn prune(&mut self, mux: &SessionMux) {
+        self.keys.retain(|held| mux.terminal(held.pane).is_some());
+        self.buttons
+            .retain(|held| mux.terminal(held.pane).is_some());
     }
 
-    pub fn release_buttons(&mut self, mux: &Multiplexer) {
+    pub fn release_buttons(&mut self, mux: &SessionMux) {
         for held in self.buttons.drain(..) {
             held.release(mux);
         }
     }
 
-    pub fn release(self, mux: &Multiplexer, remaining: &BTreeMap<u64, View>) {
+    pub fn release(self, mux: &SessionMux, remaining: &BTreeMap<u64, View>) {
         for held in self.keys {
             if !remaining.values().any(|view| view.input.holds(&held)) {
                 let modifiers = KeyModifiers {
@@ -99,7 +101,7 @@ impl InputState {
             && !remaining
                 .values()
                 .any(|view| view.input.focused == Some(pane))
-            && let Some(terminal) = mux.session(pane)
+            && let Some(terminal) = mux.terminal(pane)
         {
             let _ = terminal.focus(false);
         }
@@ -131,7 +133,7 @@ impl InputState {
 }
 
 pub(super) fn handle(
-    mux: &Multiplexer,
+    mux: &SessionMux,
     views: &mut BTreeMap<u64, View>,
     id: u64,
     pane: PaneId,
@@ -173,7 +175,9 @@ pub(super) fn handle(
                 "pointer lies outside the pane"
             );
             let pixels = server_pixels(col, row, pixels, cell_px)?;
-            let terminal = mux.session(pane).context("pane has ended")?;
+            let Some(terminal) = input_terminal(mux, pane)? else {
+                return Ok(false);
+            };
             let ((), followed) = terminal.follow_attachment_after_input(id, || {
                 terminal.mouse_at(event, col, row, mods, pixels)
             })?;
@@ -195,8 +199,15 @@ pub(super) fn handle(
             }
             Ok(followed)
         }
-        input => basic(mux.session(pane).context("pane has ended")?, id, input),
+        input => match input_terminal(mux, pane)? {
+            Some(terminal) => basic(terminal, id, input),
+            None => Ok(false),
+        },
     }
+}
+
+fn input_terminal(mux: &SessionMux, pane: PaneId) -> Result<Option<&TerminalSession>> {
+    Ok(mux.session(pane).context("pane has ended")?.terminal())
 }
 
 fn server_pixels(
@@ -264,7 +275,7 @@ fn write_basic(terminal: &TerminalSession, input: Input) -> Result<()> {
 }
 
 fn physical(
-    mux: &Multiplexer,
+    mux: &SessionMux,
     views: &mut BTreeMap<u64, View>,
     id: u64,
     pane: PaneId,
@@ -287,14 +298,21 @@ fn physical(
         }
         return Ok(false);
     }
-    let pane = if let Some(index) = index.filter(|_| event.action == KeyAction::Repeat) {
+    let pane = if event.action == KeyAction::Repeat {
+        // A press routed to a dormant selection has no owner. The client
+        // may still address repeats to the last terminal it displayed.
+        let Some(index) = index else {
+            return Ok(false);
+        };
         let held = &views[&id].input.keys[index];
         event.unshifted = held.event.unshifted;
         held.pane
     } else {
         pane
     };
-    let terminal = mux.session(pane).context("pane has ended")?;
+    let Some(terminal) = input_terminal(mux, pane)? else {
+        return Ok(false);
+    };
     let (dispatch, followed) = terminal.follow_attachment_after_input(id, || {
         let dispatch = terminal.physical_key(event.event())?;
         if matches!(dispatch, KeyDispatch::Legacy) {
@@ -356,7 +374,7 @@ fn legacy_input(
 }
 
 fn set_focus(
-    mux: &Multiplexer,
+    mux: &SessionMux,
     views: &mut BTreeMap<u64, View>,
     id: u64,
     next: PaneId,
@@ -372,12 +390,14 @@ fn set_focus(
     };
     if let Some(pane) = previous
         && !another_focused(pane)
-        && let Some(terminal) = mux.session(pane)
+        && let Some(terminal) = mux.terminal(pane)
     {
         let _ = terminal.focus(false);
     }
-    if !another_focused(next) {
-        mux.session(next).context("pane has ended")?.focus(true)?;
+    if !another_focused(next)
+        && let Some(terminal) = input_terminal(mux, next)?
+    {
+        terminal.focus(true)?;
     }
     views
         .get_mut(&id)
@@ -387,7 +407,7 @@ fn set_focus(
     Ok(())
 }
 
-pub(super) fn align_focus(mux: &Multiplexer, views: &mut BTreeMap<u64, View>, id: u64) {
+pub(super) fn align_focus(mux: &SessionMux, views: &mut BTreeMap<u64, View>, id: u64) {
     let view = &views[&id];
     let pane = view.location.pane;
     if view.input.focused.is_some() {

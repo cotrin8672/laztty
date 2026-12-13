@@ -15,8 +15,11 @@ use crate::{
     session_wire::{self as wire, Command, Launch, Reply, Request, WheelScroll},
 };
 use anyhow::{Context, Result, bail, ensure};
+use laztty_core::TerminalSession;
+use laztty_session::{Multiplexer, TerminalSlot, ValidatedMux};
 use output_wake::{OutputWake, SessionKey, Wake};
 use session::Session;
+
 use std::sync as output_sync;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
@@ -37,6 +40,29 @@ pub(crate) const NAMED_PANE_ENV: [&str; 4] = [
 ];
 
 const GUEST_REQUEST_DENIED: &str = "this request requires the session server's Windows logon";
+
+type SessionMux = Multiplexer<PaneSlot>;
+
+/// A restored layout owns a slot even before a PTY exists for it.
+enum PaneSlot {
+    Dormant,
+    Running(Box<TerminalSession>),
+}
+
+impl TerminalSlot for PaneSlot {
+    fn terminal(&self) -> Option<&TerminalSession> {
+        match self {
+            Self::Dormant => None,
+            Self::Running(terminal) => Some(terminal),
+        }
+    }
+}
+
+impl PaneSlot {
+    fn available(&self) -> bool {
+        self.terminal().is_none_or(|terminal| !terminal.exited())
+    }
+}
 
 enum Slot {
     Starting(u64),
@@ -202,7 +228,7 @@ impl Server {
                 Ok(Reply::Sessions(names))
             }
             Request::Create { name, launch } => {
-                *attachment = Some(self.create(name, launch)?);
+                *attachment = Some(self.create(name, launch, None)?);
                 Ok(Reply::Ok)
             }
             Request::Attach { name } => {
@@ -317,12 +343,17 @@ impl Server {
         }
     }
 
-    fn create(&self, name: String, launch: Launch) -> Result<Attachment> {
+    fn create(
+        &self,
+        name: String,
+        launch: Launch,
+        layout: Option<ValidatedMux<()>>,
+    ) -> Result<Attachment> {
         let key = self.reserve(name)?;
         let wake = Wake::new(key.clone(), self.output.clone());
         let opened = (|| {
             let id = format!("{}-{}", self.instance, key.id);
-            let session = Arc::new(Session::open(wake.clone(), id, launch)?);
+            let session = Arc::new(Session::open(wake.clone(), id, launch, layout)?);
             let attachment = self.attach(session.clone())?;
             lock_or_recover(&self.sessions).insert(key.name.clone(), Slot::Running(session));
             // A fast child can notify before its mux has been registered.

@@ -2,7 +2,7 @@ use laztty_core::lock_or_recover;
 mod control;
 
 use super::{
-    SessionKey, Wake,
+    PaneSlot, SessionKey, SessionMux, Wake,
     clipboard::Clipboard,
     dnd::DndOutbox,
     input,
@@ -17,15 +17,16 @@ use crate::{
         WireImageMetaCache, WireImageSent,
     },
     session_wire::{
-        ClipboardReadPrompt, ClipboardWrite, Command, Control, ControlReply, Input, Launch,
-        PaneEvent, PaneFrame, Reply, SHELL_EVENT_QUEUE_CAPACITY, ScrollAck, ShellEventFilter,
-        Snapshot, TabSummary, WheelScroll,
+        ClipboardReadPrompt, ClipboardWrite, Command, Control, ControlReply, DormantPane, Input,
+        Launch, PaneEvent, PaneFrame, Reply, SHELL_EVENT_QUEUE_CAPACITY, ScrollAck,
+        ShellEventFilter, Snapshot, TabSummary, WheelScroll,
     },
 };
 use anyhow::{Context, Result, ensure};
 use laztty_core::{DndEvent, DndInput, Frame, FrameHistory, KittyDropStatus};
 use laztty_session::{
-    Direction, EndOutcome, FIRST_PANE_ID, Multiplexer, PaneId, PanePlacement, SshHost, TabId,
+    Direction, EndOutcome, FIRST_PANE_ID, PaneId, PaneKind, PanePlacement, PaneProgram, SshHost,
+    TabId, ValidatedMux,
 };
 use std::{
     collections::{BTreeMap, hash_map::DefaultHasher},
@@ -55,7 +56,7 @@ pub(super) struct Session {
 }
 
 struct Live {
-    mux: Multiplexer,
+    mux: SessionMux,
     launch: SpawnContext,
     clipboard: Clipboard,
     dnd: DndOutbox,
@@ -67,18 +68,41 @@ struct Live {
 }
 
 impl Session {
-    pub fn open(wake: Wake, id: String, mut launch: Launch) -> Result<Self> {
+    pub fn open(
+        wake: Wake,
+        id: String,
+        mut launch: Launch,
+        layout: Option<ValidatedMux<()>>,
+    ) -> Result<Self> {
         let key = wake.key().clone();
         let ssh_host = launch.ssh_host.take();
         let clipboard = Clipboard::default();
         let dnd = DndOutbox::default();
         let (launch, argv, geometry) =
             SpawnContext::new(wake, &id, launch, clipboard.clone(), dnd.clone())?;
-        let cwd = launch.directory.clone();
-        let (terminal, program, source) =
-            launch.start(FIRST_PANE_ID, argv, ssh_host, &cwd, geometry)?;
-        let mux = Multiplexer::new(terminal, geometry.grid, cwd, program);
-        source.bind(mux.active_id());
+        let mux = if let Some(layout) = layout {
+            // Restoring a layout never runs the caller's command. The fresh
+            // session's default shell is used only for newly requested panes.
+            SessionMux::restore(layout, geometry.grid, |_, kind, ()| {
+                let program = match kind {
+                    PaneKind::Local => PaneProgram::Local(String::new()),
+                    PaneKind::SshPlaceholder => PaneProgram::SshPlaceholder,
+                };
+                (PaneSlot::Dormant, program)
+            })
+        } else {
+            let cwd = launch.directory.clone();
+            let (terminal, program, source) =
+                launch.start(FIRST_PANE_ID, argv, ssh_host, &cwd, geometry)?;
+            let mux = SessionMux::new(
+                PaneSlot::Running(Box::new(terminal)),
+                geometry.grid,
+                cwd,
+                program,
+            );
+            source.bind(mux.active_id());
+            mux
+        };
         let last = Location::current(&mux);
         Ok(Self {
             key,
@@ -446,7 +470,7 @@ impl Live {
         }
         let moved = layout == self.layout_revision
             && self.mux.tab_for_pane(scroll.pane) == Some(view.location.tab)
-            && self.mux.session(scroll.pane).is_some_and(|terminal| {
+            && self.mux.terminal(scroll.pane).is_some_and(|terminal| {
                 terminal.scroll_attachment_for_frame(id, scroll.rows, scroll.shift)
             });
         if let Some(serial) = scroll.serial {
@@ -486,11 +510,9 @@ impl Live {
                     self.mux.visible_rect_in(location.tab, pane).is_some(),
                     "pane is not visible"
                 );
-                let output = self
-                    .mux
-                    .session(pane)
-                    .context("pane has ended")?
-                    .command_output_from_frame(col, row, scroll_offset, screen_revision);
+                let output = self.mux.terminal(pane).and_then(|terminal| {
+                    terminal.command_output_from_frame(col, row, scroll_offset, screen_revision)
+                });
                 return Ok((output.map_or(Reply::Ok, Reply::CopiedOutput), false));
             }
             Command::KittyDnd {
@@ -507,7 +529,7 @@ impl Live {
                 );
                 let terminal = self
                     .mux
-                    .session(pane)
+                    .terminal(pane)
                     .filter(|_| !pointer || self.mux.visible_rect_in(location.tab, pane).is_some());
                 let failure = match input {
                     DndInput::Hover { hover, .. } => Some(DndEvent::DropStatus {
@@ -706,15 +728,19 @@ impl Live {
                 .start(pane_id, argv, ssh_host, &cwd, self.geometry.pane(grid))?;
         if let Some((target, _)) = split {
             ensure!(
-                self.mux
-                    .session(target)
-                    .is_some_and(|terminal| !terminal.exited()),
+                self.mux.session(target).is_some_and(PaneSlot::available),
                 "split parent has exited"
             );
         }
         let placed = self
             .mux
-            .place_pane_at(reservation, terminal, cwd, program, split)
+            .place_pane_at(
+                reservation,
+                PaneSlot::Running(Box::new(terminal)),
+                cwd,
+                program,
+                split,
+            )
             .context("split parent has ended")?;
         debug_assert_eq!(placed, pane_id);
         if let Err(error) = self
@@ -732,11 +758,11 @@ impl Live {
     }
 
     fn focus_neighbor(&mut self, id: u64, source: PaneId, direction: Direction) -> Result<bool> {
-        let Some(pane) = self.mux.neighbor_of(source, direction).filter(|&pane| {
-            self.mux
-                .session(pane)
-                .is_some_and(|terminal| !terminal.exited())
-        }) else {
+        let Some(pane) = self
+            .mux
+            .neighbor_of(source, direction)
+            .filter(|&pane| self.mux.session(pane).is_some_and(PaneSlot::available))
+        else {
             return Ok(false);
         };
         let Some(tab) = self.mux.tab_for_pane(pane) else {
@@ -754,7 +780,7 @@ impl Live {
         Ok(resized)
     }
 
-    fn finish_removal(&mut self, outcome: EndOutcome, previous_tabs: &[TabId]) -> bool {
+    fn finish_removal(&mut self, outcome: EndOutcome<PaneSlot>, previous_tabs: &[TabId]) -> bool {
         for &pane in outcome.panes() {
             self.dnd.end_pane(pane);
         }
@@ -850,20 +876,24 @@ impl Live {
         // Keep the established wire cell limit even for very large grids.
         let mut overscan_budget =
             MAX_FRAME_CELLS - usize::from(self.geometry.grid.0) * usize::from(self.geometry.grid.1);
-        let panes: Vec<_> = self
-            .mux
-            .visible_in(tab)
-            .into_iter()
-            .map(|placement| {
-                let terminal = self.mux.session(placement.id).context("pane has ended")?;
-                let (frame, history) = terminal
-                    .frame_for_attachment(id, usize::from(placement.rect.w) <= overscan_budget);
-                if let Some(preceding) = &frame.preceding {
-                    overscan_budget = overscan_budget.saturating_sub(preceding.cells.len());
-                }
-                Ok((placement, frame, history))
-            })
-            .collect::<Result<_>>()?;
+        let mut panes = Vec::new();
+        let mut dormant = Vec::new();
+        for placement in self.mux.visible_in(tab) {
+            let Some(terminal) = self.mux.terminal(placement.id) else {
+                let rect = placement.rect;
+                dormant.push(DormantPane {
+                    id: placement.id,
+                    rect: [rect.x, rect.y, rect.w, rect.h],
+                });
+                continue;
+            };
+            let (frame, history) =
+                terminal.frame_for_attachment(id, usize::from(placement.rect.w) <= overscan_budget);
+            if let Some(preceding) = &frame.preceding {
+                overscan_budget = overscan_budget.saturating_sub(preceding.cells.len());
+            }
+            panes.push((placement, frame, history));
+        }
         let cells: usize = panes.iter().map(|(_, frame, _)| frame.cells.len()).sum();
         ensure!(
             cells <= MAX_FRAME_CELLS,
@@ -892,6 +922,7 @@ impl Live {
                 tabs: self.mux.tab_count(),
                 labels,
                 panes,
+                dormant,
                 scroll_ack: view.scroll_ack,
                 shell_events: std::mem::take(&mut view.shell_events),
             }),
@@ -900,7 +931,7 @@ impl Live {
     }
 }
 
-fn tab_summaries(mux: &Multiplexer, active_tab: usize, view: &View) -> Vec<TabSummary> {
+fn tab_summaries(mux: &SessionMux, active_tab: usize, view: &View) -> Vec<TabSummary> {
     mux.tab_info_for(active_tab, |index, id| view.pane_for(mux, index, id))
         .map(TabSummary::from)
         .collect()
@@ -930,7 +961,7 @@ fn sync_active_tab_label(
     }
 }
 
-fn tab_labels_digest(mux: &Multiplexer, view: &View) -> u64 {
+fn tab_labels_digest(mux: &SessionMux, view: &View) -> u64 {
     hash_tab_labels(&tab_summaries(mux, 0, view))
 }
 
@@ -965,6 +996,7 @@ struct Capture {
     tabs: usize,
     labels: Vec<TabSummary>,
     panes: Vec<(PanePlacement, Frame, FrameHistory)>,
+    dormant: Vec<DormantPane>,
     scroll_ack: Option<ScrollAck>,
     shell_events: Vec<PaneEvent>,
 }
@@ -977,8 +1009,8 @@ impl Capture {
         // This lock belongs to this attachment's encoding cache. The live
         // session lock is already released and other attachments can encode.
         let mut cache = lock_or_recover(&self.encoded_cells);
-        let (panes, sent_assets) =
-            encode_panes(&self.panes, &cache, image_cache).or_else(|error| {
+        let (panes, sent_assets) = encode_panes(&self.panes, &self.dormant, &cache, image_cache)
+            .or_else(|error| {
                 // Keep the viewport available when its optional preceding rows
                 // take a valid snapshot past the wire limits.
                 let mut trimmed = false;
@@ -986,7 +1018,7 @@ impl Capture {
                     trimmed |= frame.omit_preceding();
                 }
                 if trimmed {
-                    encode_panes(&self.panes, &cache, image_cache)
+                    encode_panes(&self.panes, &self.dormant, &cache, image_cache)
                 } else {
                     Err(error)
                 }
@@ -1015,6 +1047,7 @@ impl Capture {
                 tabs: self.tabs,
                 labels: self.labels,
                 panes,
+                dormant: self.dormant,
                 scroll_ack: self.scroll_ack,
                 shell_events: self.shell_events,
             },
@@ -1025,6 +1058,7 @@ impl Capture {
 
 fn encode_panes(
     panes: &[(PanePlacement, Frame, FrameHistory)],
+    dormant: &[DormantPane],
     cache: &BTreeMap<PaneId, EncodedCells>,
     image_cache: Option<&WireImageMetaCache>,
 ) -> Result<(Vec<PaneFrame>, Vec<WireImageSent>)> {
@@ -1049,9 +1083,8 @@ fn encode_panes(
             })
         })
         .collect::<Result<_>>()?;
-    let cells: usize = panes.iter().map(|pane| pane.frame.cell_count()).sum();
     ensure!(
-        cells <= MAX_FRAME_CELLS,
+        crate::session_wire::fits_cell_limit(&panes, dormant),
         "session snapshot exceeds the cell limit"
     );
     let text: usize = panes.iter().map(|pane| pane.frame.text_byte_count()).sum();
@@ -1118,6 +1151,42 @@ mod tests {
                 screen_revision: Some(1),
             },
         )
+    }
+
+    #[test]
+    fn dormant_cells_consume_the_same_budget_as_the_optional_preceding_row() {
+        let frame = crate::session_frame::tests::frame();
+        assert!(frame.preceding.is_some());
+        let capture = Capture {
+            encoded_cells: Default::default(),
+            revision: 1,
+            layout_revision: 1,
+            grid: (1000, 1000),
+            active: 1,
+            tab: 0,
+            tabs: 1,
+            labels: vec![tab_summary("/", None)],
+            panes: vec![pane_entry(1, frame)],
+            // Exactly a million cells with the visible 3 by 2 terminal.
+            dormant: vec![
+                DormantPane {
+                    id: 2,
+                    rect: [3, 0, 997, 2],
+                },
+                DormantPane {
+                    id: 3,
+                    rect: [0, 2, 1000, 998],
+                },
+            ],
+            scroll_ack: None,
+            shell_events: Vec::new(),
+        };
+        let (snapshot, _) = capture.encode(None).unwrap();
+        assert_eq!(snapshot.panes[0].frame.cell_count(), 6);
+        assert!(crate::session_wire::fits_cell_limit(
+            &snapshot.panes,
+            &snapshot.dormant
+        ));
     }
 
     #[test]

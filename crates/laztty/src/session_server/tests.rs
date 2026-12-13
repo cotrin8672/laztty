@@ -1,3 +1,5 @@
+mod dormant;
+
 use super::*;
 use crate::session_wire::{Command, Input, Physical, Snapshot};
 use laztty_core::{ColorOutput, Key, KeyAction, KeyModifiers, Modifiers, PhysicalKey};
@@ -532,26 +534,12 @@ fn followed_input_reaches_the_tab_selected_just_before_it() {
         Some(presented.layout_revision),
         Command::FocusTab(0),
     );
-    let key = |action| Input::Physical {
-        event: Physical {
-            key: PhysicalKey::Q.code(),
-            action,
-            modifiers: KeyModifiers::default(),
-            consumed_modifiers: KeyModifiers::default(),
-            unshifted: Some('q'),
-            text: Some("q".into()),
-            composing: false,
-            legacy_interrupt: false,
-        },
-        legacy: None,
-        mods: Modifiers::default(),
-    };
     for (input, follow_selection) in [
-        (key(KeyAction::Press), true),
+        (physical_q(KeyAction::Press), true),
         // The window addresses a held key to its presented pane. The server
         // keeps the repeat and release with the pane that took the press.
-        (key(KeyAction::Repeat), false),
-        (key(KeyAction::Release), false),
+        (physical_q(KeyAction::Repeat), false),
+        (physical_q(KeyAction::Release), false),
         (Input::Text("w".into()), true),
         // Explicitly addressed input keeps its pane.
         (Input::Text("kept".into()), false),
@@ -765,6 +753,23 @@ fn view_wake_long_poll_wakes_on_notify_close_and_sideband() {
     // Session::close wakes waiters immediately with closed=true.
     session.close();
     assert!(session_wake.is_closed());
+}
+
+fn physical_q(action: KeyAction) -> Input {
+    Input::Physical {
+        event: Physical {
+            key: PhysicalKey::Q.code(),
+            action,
+            modifiers: KeyModifiers::default(),
+            consumed_modifiers: KeyModifiers::default(),
+            unshifted: Some('q'),
+            text: Some("q".into()),
+            composing: false,
+            legacy_interrupt: false,
+        },
+        legacy: None,
+        mods: Modifiers::default(),
+    }
 }
 
 fn fixture() -> Launch {

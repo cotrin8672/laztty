@@ -79,9 +79,7 @@ impl Live {
 
     fn require_pane(&self, pane: PaneId) -> Result<()> {
         ensure!(
-            self.mux
-                .session(pane)
-                .is_some_and(|terminal| !terminal.exited()),
+            self.mux.session(pane).is_some_and(|slot| slot.available()),
             "pane {pane} is unavailable"
         );
         Ok(())

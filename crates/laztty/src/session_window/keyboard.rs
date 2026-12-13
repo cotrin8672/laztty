@@ -166,6 +166,16 @@ impl AttachedWindow {
     /// Send a key using the pane's keyboard protocol. A mapped interrupt
     /// reports Ctrl+C like direct launch and falls back to ETX in legacy input.
     fn send_key(&mut self, key: &KeyPress, pane: u64, interrupt: bool) {
+        if !key.repeat()
+            && !self.client.selection_pending()
+            && self
+                .scene
+                .as_ref()
+                .is_some_and(|scene| scene.is_dormant(pane))
+        {
+            self.keys.suppress_character(key);
+            return;
+        }
         let mut physical = key.physical(interrupt && key.remaps_interrupt());
         if let Some(held) = self.keys.held(key) {
             held.retarget(&mut physical);
@@ -200,11 +210,16 @@ impl AttachedWindow {
     }
 
     fn resolve_shortcut(&mut self, vk: u16, mods: KeyModifiers, repeat: bool) -> Result<KeyRoute> {
+        let empty_vars = laztty_core::UserVars::default();
         let (handlers, active, vars) = match &self.scene {
             Some(scene) => (
                 Some(&self.options.shell_handlers),
                 scene.active,
-                Some(&scene.active_frame().user_vars),
+                Some(
+                    scene
+                        .active_frame()
+                        .map_or(&empty_vars, |frame| &frame.user_vars),
+                ),
             ),
             None => (None, 0, None),
         };
@@ -278,7 +293,7 @@ impl AttachedWindow {
     }
 
     pub(super) fn ime(&mut self, event: Ime) -> Result<()> {
-        let pane = self.active_pane();
+        let pane = self.active_terminal();
         let handle = hwnd(&self.window)?;
         if self.shortcut.leader_is_active(Instant::now()) {
             if !matches!(event, Ime::Disabled) {
@@ -373,7 +388,8 @@ impl AttachedWindow {
                 let rows = self
                     .scene
                     .as_ref()
-                    .map_or(1, |scene| scene.active_frame().rows);
+                    .and_then(|scene| scene.active_frame())
+                    .map_or(1, |frame| frame.rows);
                 self.action_input(
                     source_pane,
                     Input::Scroll(-i32::from(pages) * i32::from(rows)),

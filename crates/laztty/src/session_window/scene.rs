@@ -4,13 +4,16 @@ use crate::{
     session_frame::{
         CELL_CACHE_BYTES, DecodedCells, MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, validate_progress,
     },
-    session_wire::{ScrollAck, Snapshot},
+    session_wire::{Input, ScrollAck, Snapshot},
     status_line::TabLabel,
 };
 use anyhow::{Result, ensure};
-use laztty_core::Frame;
+use laztty_core::{Frame, Rgb};
 use laztty_session::{PanePlacement, PaneRect};
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+};
 
 pub(super) struct Scene {
     pub revision: u64,
@@ -21,6 +24,8 @@ pub(super) struct Scene {
     pub tab: usize,
     pub tabs: usize,
     pub panes: Vec<Pane>,
+    pub dormant: Vec<PanePlacement>,
+    waiting: OnceCell<Vec<(PanePlacement, Frame)>>,
     labels: Vec<TabLabel>,
 }
 
@@ -42,6 +47,7 @@ impl Scene {
             tab,
             tabs,
             panes,
+            dormant,
             labels,
             scroll_ack,
             ..
@@ -57,11 +63,7 @@ impl Scene {
             "invalid session tab list"
         );
         ensure!(
-            panes
-                .iter()
-                .try_fold(0usize, |cells, pane| cells
-                    .checked_add(pane.frame.cell_count()))
-                .is_some_and(|cells| cells <= MAX_FRAME_CELLS),
+            crate::session_wire::fits_cell_limit(&panes, &dormant),
             "session frame exceeds the cell limit"
         );
         ensure!(
@@ -96,7 +98,23 @@ impl Scene {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut ids = HashSet::with_capacity(panes.len());
+        let mut ids = HashSet::with_capacity(panes.len() + dormant.len());
+        let mut placement = |id, [x, y, w, h]: [u16; 4]| -> Result<PanePlacement> {
+            ensure!(ids.insert(id), "duplicate pane in the session layout");
+            ensure!(
+                x.checked_add(w).is_some_and(|end| end <= grid.0)
+                    && y.checked_add(h).is_some_and(|end| end <= grid.1),
+                "pane extends beyond the session grid"
+            );
+            Ok(PanePlacement {
+                id,
+                rect: PaneRect { x, y, w, h },
+            })
+        };
+        let dormant = dormant
+            .into_iter()
+            .map(|pane| placement(pane.id, pane.rect))
+            .collect::<Result<Vec<_>>>()?;
         // A layout change may still need the old frames for the split animation.
         let mut previous =
             previous.filter(|scene| scene.layout_revision == layout_revision && scene.tab == tab);
@@ -106,13 +124,7 @@ impl Scene {
             .into_iter()
             .enumerate()
             .map(|(index, pane)| {
-                let [x, y, w, h] = pane.rect;
-                ensure!(ids.insert(pane.id), "duplicate pane in the session layout");
-                ensure!(
-                    x.checked_add(w).is_some_and(|end| end <= grid.0)
-                        && y.checked_add(h).is_some_and(|end| end <= grid.1),
-                    "pane extends beyond the session grid"
-                );
+                let placement = placement(pane.id, pane.rect)?;
                 let cached = previous
                     .as_ref()
                     .and_then(|scene| scene.panes.get(index))
@@ -124,10 +136,7 @@ impl Scene {
                     reused.push(index);
                 }
                 Ok(Pane {
-                    placement: PanePlacement {
-                        id: pane.id,
-                        rect: PaneRect { x, y, w, h },
-                    },
+                    placement,
                     frame,
                     decoded_cells,
                     history_rows: pane.history_rows,
@@ -140,7 +149,11 @@ impl Scene {
             "the session's active pane is absent from its visible grid"
         );
         // Move buffers only after the entire snapshot has passed validation.
+        let mut waiting = OnceCell::new();
         if let Some(previous) = previous.take() {
+            if dormant == previous.dormant {
+                waiting = std::mem::take(&mut previous.waiting);
+            }
             for index in reused {
                 let prior = &mut previous.panes[index].frame;
                 let frame = &mut panes[index].frame;
@@ -161,6 +174,8 @@ impl Scene {
             tab,
             tabs,
             panes,
+            dormant,
+            waiting,
             labels,
         })
     }
@@ -173,6 +188,40 @@ impl Scene {
         self.pane(id).is_some()
     }
 
+    pub fn is_dormant(&self, id: u64) -> bool {
+        self.dormant.iter().any(|pane| pane.id == id)
+    }
+
+    pub fn routes_input(&self, pane: u64, follow_selection: bool, input: &Input) -> bool {
+        // Focus is logical. A key pressed during a selection change can be
+        // held by another terminal, so let the server route its repeat/release.
+        follow_selection
+            || !self.is_dormant(pane)
+            || matches!(input, Input::Focus(_))
+            || matches!(input, Input::Physical { event, .. } if event.action != laztty_core::KeyAction::Press)
+    }
+
+    fn waiting_frames(&self, palette: &crate::config::Palette) -> &[(PanePlacement, Frame)] {
+        // The window palette is fixed. Match terminal-core's ConfiguredColors
+        // defaults independently of any terminal's dynamic OSC color changes.
+        self.waiting.get_or_init(|| {
+            let fg = palette.foreground.unwrap_or(Rgb {
+                r: 0xd8,
+                g: 0xdb,
+                b: 0xe1,
+            });
+            let bg = palette.background.unwrap_or(Rgb {
+                r: 0x14,
+                g: 0x16,
+                b: 0x1a,
+            });
+            self.dormant
+                .iter()
+                .map(|&p| (p, waiting_frame(p.rect, fg, bg)))
+                .collect()
+        })
+    }
+
     pub fn program_status(&self) -> Option<&str> {
         self.labels[self.tab].program_status.as_deref()
     }
@@ -181,8 +230,15 @@ impl Scene {
         self.labels[self.tab].ssh_host.as_deref()
     }
 
-    pub fn active_frame(&self) -> &Frame {
-        &self.pane(self.active).expect("validated active pane").frame
+    pub fn active_frame(&self) -> Option<&Frame> {
+        self.pane(self.active).map(|pane| &pane.frame)
+    }
+
+    pub fn placements(&self) -> impl Iterator<Item = PanePlacement> + '_ {
+        self.panes
+            .iter()
+            .map(|pane| pane.placement)
+            .chain(self.dormant.iter().copied())
     }
 }
 
@@ -200,7 +256,7 @@ impl AttachedWindow {
         let previous = self.scene.as_ref().unwrap();
         let body = self.body_grid();
         let cell = self.renderer.cell_size();
-        let after = next.panes.iter().map(|p| p.placement).collect::<Vec<_>>();
+        let after = next.placements().collect::<Vec<_>>();
         if self
             .split_transition
             .as_ref()
@@ -214,11 +270,7 @@ impl AttachedWindow {
             && next.tab == previous.tab
             && next.grid == previous.grid
         {
-            let before = previous
-                .panes
-                .iter()
-                .map(|p| p.placement)
-                .collect::<Vec<_>>();
+            let before = previous.placements().collect::<Vec<_>>();
             self.split_transition = super::SplitTransition::new(
                 &before,
                 after,
@@ -258,7 +310,7 @@ impl AttachedWindow {
             .split_transition
             .as_ref()
             .and_then(|motion| motion.sample(std::time::Instant::now()));
-        let panes = scene
+        let mut panes: Vec<_> = scene
             .panes
             .iter()
             .map(|pane| {
@@ -303,6 +355,7 @@ impl AttachedWindow {
                 g: 232,
                 b: 235,
             });
+        panes.extend_from_slice(scene.waiting_frames(&self.options.palette));
         let chrome_frame = crate::chrome::ChromeFrame {
             tabs: &scene.labels,
             options: self.options.status_line,
@@ -375,6 +428,45 @@ impl AttachedWindow {
             self.window.request_redraw();
         }
         Ok(())
+    }
+}
+
+// A display-only layer. It never enters the decoded terminal cache or hit testing.
+fn waiting_frame(rect: PaneRect, fg: Rgb, bg: Rgb) -> Frame {
+    let cols = usize::from(rect.w);
+    let rows = usize::from(rect.h);
+    let mut cells = vec![crate::cell_row::blank(fg, bg, true); cols * rows];
+    if rows > 0 && cols > 0 {
+        let row = (rows / 2) * cols;
+        let start = row + cols.saturating_sub("Waiting".len()) / 2;
+        crate::cell_row::write_text(&mut cells[start..row + cols], "Waiting", |_| {});
+    }
+    Frame {
+        cols: rect.w,
+        rows: rect.h,
+        cells: cells.into(),
+        default_fg: fg,
+        default_bg: bg,
+        cursor_fg: bg,
+        cursor_bg: fg,
+        cursor_border: fg,
+        cursor: None,
+        extra_cursors: Vec::new(),
+        input_position: None,
+        selection: Vec::new(),
+        preceding: None,
+        title: String::new(),
+        user_vars: Default::default(),
+        directory: None,
+        progress: None,
+        scroll_offset: 0,
+        scroll_fraction: 0.,
+        modes: Default::default(),
+        inline_anchor: None,
+        webviews: Vec::new(),
+        images: Vec::new(),
+        sized_text: Vec::new(),
+        next_image_frame: None,
     }
 }
 

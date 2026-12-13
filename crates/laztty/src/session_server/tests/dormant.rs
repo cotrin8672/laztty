@@ -1,0 +1,334 @@
+use super::*;
+use crate::session_wire::{Control, ControlReply, WheelScroll, WireCodec};
+use laztty_session::{Direction, PaneProgram};
+use std::path::PathBuf;
+
+// Exercise the server's normal attachment, command and output paths without
+// exposing a recovery flag or starting children during layout restoration.
+fn restore(harness: &Harness, selected: u64) -> Option<Attachment> {
+    let mut launch = fixture();
+    launch.argv = vec!["must-not-start-this-command.exe".into()];
+    let cwd = PathBuf::from(&launch.cwd);
+    let mut mux = Multiplexer::new((), (100, 30), cwd.clone(), "old".into());
+    for split in [Some((0, Direction::Right)), None] {
+        let reservation = mux.reserve_pane();
+        mux.place_pane_at(
+            reservation,
+            (),
+            cwd.clone(),
+            PaneProgram::SshPlaceholder,
+            split,
+        )
+        .unwrap();
+    }
+    let layout = mux
+        .snapshot((mux.tab_for_pane(selected).unwrap(), selected), |_, _| ())
+        .validate()
+        .unwrap();
+    Some(
+        harness
+            .server
+            .create(NAME.into(), launch, Some(layout))
+            .unwrap(),
+    )
+}
+
+#[test]
+fn dormant_layout_round_trips_without_frames_and_repairs_independent_views() {
+    let h = Harness::new();
+    let mut a = restore(&h, 0);
+    let mut b = None;
+    h.ok(&mut b, Request::Attach { name: NAME.into() });
+    assert!(!h.server.get(NAME).unwrap().output_ready());
+    let initial = h.snapshot(&mut a);
+    let layout = initial.layout_revision;
+    assert_eq!(
+        (initial.active, initial.tabs, initial.grid),
+        (0, 2, (80, 24))
+    );
+    for codec in [WireCodec::Json, WireCodec::Binary] {
+        let mut bytes = Vec::new();
+        wire::write_with(&mut bytes, &initial, codec).unwrap();
+        let decoded: Snapshot = wire::read_with(&mut &bytes[..], codec).unwrap();
+        assert!(decoded.panes.is_empty());
+        let mut positions: Vec<_> = decoded.dormant.iter().map(|p| (p.id, p.rect)).collect();
+        positions.sort();
+        // Column 39 is the divider.
+        assert_eq!(positions, [(0, [0, 0, 39, 24]), (1, [40, 0, 40, 24])]);
+    }
+    let session = h.server.get(NAME).unwrap();
+    let ControlReply::Panes { panes } = session.control(Control::Panes {}).unwrap() else {
+        panic!()
+    };
+    assert_eq!(panes.len(), 3);
+    // No command from the saved workspace or caller is advertised as running.
+    assert_eq!(panes.iter().find(|p| p.pane_id == 0).unwrap().program, "");
+    assert!(initial.labels[0].program.is_empty());
+    assert!(initial.labels[1].ssh_host.is_none());
+    assert!(
+        panes
+            .iter()
+            .any(|p| p.pane_id == 2 && p.rect == [0, 0, 80, 24])
+    );
+    h.command(
+        &mut a,
+        None,
+        Command::Input {
+            pane: 0,
+            input: Input::Focus(true),
+            follow_selection: false,
+        },
+    );
+    assert!(matches!(
+        session
+            .control(Control::Focus {
+                pane_id: 0,
+                direction: Direction::Right
+            })
+            .unwrap(),
+        ControlReply::Focused { moved: true }
+    ));
+    assert_eq!(h.snapshot(&mut a).active, 1);
+    assert_eq!(h.snapshot(&mut b).active, 0);
+    h.command(&mut b, Some(layout), Command::FocusTab(1));
+    assert_eq!(h.snapshot(&mut b).active, 2);
+    assert!(matches!(
+        session
+            .control(Control::Resize {
+                pane_id: 1,
+                direction: Direction::Left,
+                cells: 4
+            })
+            .unwrap(),
+        ControlReply::Resized { resized: true }
+    ));
+    let resized = h.snapshot(&mut a);
+    assert_eq!(
+        resized.dormant.iter().find(|p| p.id == 1).unwrap().rect,
+        [36, 0, 44, 24]
+    );
+    h.command(&mut a, Some(resized.layout_revision), Command::ClosePane(1));
+    let single = h.snapshot(&mut a);
+    assert_eq!(single.active, 0);
+    assert_eq!(single.dormant[0].rect, [0, 0, 80, 24]);
+    assert_eq!(h.snapshot(&mut b).active, 2);
+    h.command(
+        &mut b,
+        Some(single.layout_revision),
+        Command::CloseTab { pane: 2 },
+    );
+    let repaired = h.snapshot(&mut b);
+    assert_eq!((repaired.active, repaired.tabs), (0, 1));
+    h.command(
+        &mut a,
+        Some(repaired.layout_revision),
+        Command::ClosePane(0),
+    );
+    assert!(h.server.get(NAME).is_err());
+}
+
+#[test]
+fn split_runs_only_the_new_child_and_its_exit_preserves_the_dormant_parent() {
+    let h = Harness::new();
+    let mut view = restore(&h, 0);
+    let layout = h.snapshot(&mut view).layout_revision;
+    h.command(&mut view, Some(layout), Command::Split(Direction::Below));
+    let child = h.wait(&mut view, ready_pid);
+    let mixed = h.snapshot(&mut view);
+    assert_eq!(
+        (mixed.active, mixed.panes.len(), mixed.dormant.len()),
+        (3, 1, 2)
+    );
+    assert_eq!(mixed.panes[0].id, 3);
+    let layout = mixed.layout_revision;
+    h.command(&mut view, Some(layout), Command::FocusPane(0));
+    for input in [
+        Input::Paste("discard".into()),
+        Input::Text("discard".into()),
+        physical_q(KeyAction::Press),
+    ] {
+        h.command(
+            &mut view,
+            None,
+            Command::Input {
+                pane: 3,
+                input,
+                follow_selection: true,
+            },
+        );
+    }
+    // The window still shows the old child (3) until the focus change
+    // arrives. Its repeat must not type a "q" into that child.
+    h.command(
+        &mut view,
+        None,
+        Command::Input {
+            pane: 3,
+            input: physical_q(KeyAction::Repeat),
+            follow_selection: false,
+        },
+    );
+    let a = view.as_ref().unwrap();
+    a.session
+        .scroll(
+            a.id,
+            layout,
+            WheelScroll {
+                pane: 0,
+                rows: 1.0,
+                shift: false,
+                serial: Some(42),
+            },
+        )
+        .unwrap();
+    let waiting = h.snapshot(&mut view);
+    let ack = waiting.scroll_ack.unwrap();
+    assert_eq!((ack.serial, ack.moved), (42, false));
+    assert_eq!(waiting.active, 0);
+    h.command(&mut view, Some(layout), Command::FocusPane(3));
+    h.command(
+        &mut view,
+        None,
+        Command::Input {
+            pane: 3,
+            input: physical_q(KeyAction::Release),
+            follow_selection: false,
+        },
+    );
+    assert_eq!(h.wait(&mut view, ready_pid), child);
+    h.enter_line(&mut view, 3, "kept");
+    h.wait(&mut view, |s| {
+        let lines = screen(s);
+        let ack = lines
+            .iter()
+            .find(|line| line.starts_with("ACK[") && line.ends_with(']'))?;
+        assert_eq!(ack, "ACK[kept]");
+        Some(())
+    });
+    h.enter_line(&mut view, 3, "QUIT");
+    h.wait(&mut view, |s| {
+        (s.panes.is_empty() && s.active == 0 && s.dormant.len() == 2).then_some(())
+    });
+    assert!(!h.server.get(NAME).unwrap().output_ready());
+    drop(view);
+    let mut next = None;
+    h.ok(&mut next, Request::Attach { name: NAME.into() });
+    let restored = h.snapshot(&mut next);
+    assert_eq!(
+        (restored.active, restored.dormant.len(), restored.tabs),
+        (0, 2, 2)
+    );
+}
+
+#[test]
+fn restored_ssh_placeholder_resizes_and_splits_into_a_local_shell() {
+    let h = Harness::new();
+    let mut view = restore(&h, 2);
+    let initial = h.snapshot(&mut view);
+    assert_eq!((initial.tab, initial.active), (1, 2));
+    h.command(
+        &mut view,
+        None,
+        Command::Resize {
+            grid: (96, 32),
+            cell_px: (8, 16),
+        },
+    );
+    let snapshot = h.snapshot(&mut view);
+    assert_eq!(snapshot.dormant[0].rect, [0, 0, 96, 32]);
+    let owner = view.as_ref().unwrap();
+    let ControlReply::Created { pane_id, .. } = owner
+        .session
+        .control(Control::Split {
+            pane_id: 2,
+            direction: Direction::Right,
+            cwd: None,
+            argv: Vec::new(),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let mixed = h.snapshot(&mut view);
+    assert_eq!(
+        (mixed.active, mixed.dormant.len(), mixed.panes.len()),
+        (2, 1, 1)
+    );
+    h.command(
+        &mut view,
+        Some(mixed.layout_revision),
+        Command::FocusPane(pane_id),
+    );
+    assert!(h.wait(&mut view, ready_pid) > 0);
+    h.command(
+        &mut view,
+        Some(mixed.layout_revision),
+        Command::CloseTab { pane: 2 },
+    );
+    let next = h.snapshot(&mut view);
+    assert!(next.panes.is_empty());
+    assert_eq!((next.tabs, next.dormant.len()), (1, 2));
+}
+
+#[test]
+fn dormant_mouse_copy_and_drag_requests_never_require_a_terminal() {
+    use laztty_core::{
+        DndEvent, DndInput, KittyDropPosition, KittyDropStatus, MouseButton, MouseEvent,
+        MousePixels,
+    };
+    let h = Harness::new();
+    let mut view = restore(&h, 0);
+    let layout = Some(h.snapshot(&mut view).layout_revision);
+    for command in [
+        Command::CopyOutput {
+            pane: 0,
+            col: 0,
+            row: 0,
+            scroll_offset: 0,
+            screen_revision: 1,
+        },
+        Command::Input {
+            pane: 0,
+            follow_selection: false,
+            input: Input::Mouse {
+                event: MouseEvent::Press(MouseButton::Left),
+                col: 0,
+                row: 0,
+                mods: Modifiers::default(),
+                pixels: MousePixels {
+                    x: 0,
+                    y: 0,
+                    cell_width: 9,
+                    cell_height: 18,
+                },
+            },
+        },
+        Command::KittyDnd {
+            pane: 0,
+            input: DndInput::Hover {
+                hover: 9,
+                position: KittyDropPosition {
+                    col: 0,
+                    row: 0,
+                    x: 0,
+                    y: 0,
+                },
+                mimes: vec![],
+                operations: 1,
+            },
+            fallback_paths: vec![],
+        },
+    ] {
+        h.command(&mut view, layout, command);
+    }
+    let a = view.as_ref().unwrap();
+    let replies = a.session.take_dnd(a.id);
+    assert_eq!(replies.len(), 1);
+    assert!(matches!(
+        replies[0].event,
+        DndEvent::DropStatus {
+            hover: 9,
+            status: KittyDropStatus::Reject
+        }
+    ));
+}

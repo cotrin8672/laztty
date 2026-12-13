@@ -262,6 +262,9 @@ pub struct Snapshot {
     pub tabs: usize,
     pub labels: Vec<TabSummary>,
     pub panes: Vec<PaneFrame>,
+    /// Non-running placements carry no terminal cells, history, or modes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dormant: Vec<DormantPane>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scroll_ack: Option<ScrollAck>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -308,6 +311,27 @@ pub struct WheelScroll {
 pub struct ScrollAck {
     pub serial: u64,
     pub moved: bool,
+}
+
+/// The GUI also allocates display cells for waiting panes. Include these
+/// in the same budget on both sides before committing any cached frames.
+pub(crate) fn fits_cell_limit(panes: &[PaneFrame], dormant: &[DormantPane]) -> bool {
+    panes
+        .iter()
+        .map(|pane| pane.frame.cell_count())
+        .chain(
+            dormant
+                .iter()
+                .map(|pane| usize::from(pane.rect[2]) * usize::from(pane.rect[3])),
+        )
+        .try_fold(0usize, usize::checked_add)
+        .is_some_and(|cells| cells <= crate::session_frame::MAX_FRAME_CELLS)
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct DormantPane {
+    pub id: u64,
+    pub rect: [u16; 4],
 }
 
 #[derive(Serialize, Deserialize)]

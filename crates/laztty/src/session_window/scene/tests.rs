@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     session_frame::{WireFrame, test_frame},
-    session_wire::{PaneFrame, TabSummary},
+    session_wire::{DormantPane, PaneFrame, TabSummary},
 };
 use serde_json::json;
 
@@ -35,9 +35,168 @@ fn snapshot(layout: u64, title: &str) -> Snapshot {
             ssh_host: None,
         }],
         panes,
+        dormant: Vec::new(),
         scroll_ack: None,
         shell_events: Vec::new(),
     }
+}
+
+#[test]
+fn waiting_is_display_only_and_can_become_a_terminal_in_a_mixed_scene() {
+    let mut waiting = snapshot(8, "before");
+    waiting.panes.clear();
+    waiting.grid = (9, 3);
+    waiting.dormant.push(DormantPane {
+        id: 1,
+        rect: [0, 0, 9, 3],
+    });
+    let mut scene = Scene::decode(waiting, None).unwrap();
+    assert!(scene.panes.is_empty());
+    assert!(scene.active_frame().is_none());
+    let palette = crate::config::Palette::default();
+    let frame = &scene.waiting_frames(&palette)[0].1;
+    let text = frame.cells[10..17]
+        .iter()
+        .map(|cell| cell.text.as_str())
+        .collect::<String>();
+    assert_eq!(text, "Waiting");
+    assert!(frame.cursor.is_none() && frame.input_position.is_none());
+    assert_eq!(
+        frame.default_bg,
+        Rgb {
+            r: 0x14,
+            g: 0x16,
+            b: 0x1a
+        }
+    );
+    let cells = frame.cells.clone();
+    assert!(std::sync::Arc::ptr_eq(
+        &cells,
+        &scene.waiting_frames(&palette)[0].1.cells
+    ));
+
+    let mixed_snapshot = || {
+        let mut mixed = snapshot(9, "mixed");
+        let first = mixed.panes.remove(0);
+        mixed.dormant.push(DormantPane {
+            id: first.id,
+            rect: first.rect,
+        });
+        mixed
+    };
+    let mut mixed = Scene::decode(mixed_snapshot(), Some(&mut scene)).unwrap();
+    assert!(mixed.is_dormant(mixed.active));
+    assert!(mixed.pane(1).is_none());
+    assert_eq!(mixed.pane(2).unwrap().frame.title, "mixed");
+    assert_eq!(mixed.placements().count(), 2);
+    let frame = &mixed.waiting_frames(&palette)[0].1;
+    assert_ne!(cells.as_ptr(), frame.cells.as_ptr());
+    assert_eq!(
+        frame
+            .cells
+            .iter()
+            .map(|cell| cell.text.as_str())
+            .collect::<String>(),
+        "Wai"
+    );
+
+    let cached = frame.cells.clone();
+    let mut mixed = Scene::decode(mixed_snapshot(), Some(&mut mixed)).unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &cached,
+        &mixed.waiting_frames(&palette)[0].1.cells
+    ));
+    let live = Scene::decode(snapshot(10, "running"), Some(&mut mixed)).unwrap();
+    assert_eq!(live.active_frame().unwrap().title, "running");
+    assert!(live.dormant.is_empty());
+    assert!(live.waiting_frames(&palette).is_empty());
+}
+
+#[test]
+fn tiny_split_keeps_both_running_and_waiting_placements() {
+    let palette = crate::config::Palette::default();
+    for (running, rect) in [([0, 0, 2, 1], [2, 0, 0, 1]), ([0, 0, 2, 0], [0, 1, 2, 0])] {
+        let mut tiny = snapshot(8, "tiny");
+        tiny.grid = (2, 1);
+        tiny.panes.truncate(1);
+        tiny.panes[0].rect = running;
+        tiny.dormant.push(DormantPane { id: 2, rect });
+        tiny.active = 2;
+        let scene = Scene::decode(tiny, None).unwrap();
+        assert_eq!(scene.pane(1).unwrap().placement.rect.h, running[3]);
+        assert!(scene.waiting_frames(&palette)[0].1.cells.is_empty());
+    }
+}
+
+#[test]
+fn waiting_routes_focus_and_held_keys_but_no_direct_terminal_input() {
+    use crate::session_wire::Physical;
+    use laztty_core::KeyAction;
+    let physical = |action| Input::Physical {
+        event: Physical {
+            key: 1,
+            action,
+            modifiers: Default::default(),
+            consumed_modifiers: Default::default(),
+            unshifted: None,
+            text: None,
+            composing: false,
+            legacy_interrupt: false,
+        },
+        legacy: None,
+        mods: Default::default(),
+    };
+    let mut mixed = snapshot(8, "live");
+    let pane = mixed.panes.pop().unwrap();
+    mixed.dormant.push(DormantPane {
+        id: pane.id,
+        rect: pane.rect,
+    });
+    let scene = Scene::decode(mixed, None).unwrap();
+    for input in [
+        Input::Focus(true),
+        Input::Focus(false),
+        physical(KeyAction::Repeat),
+        physical(KeyAction::Release),
+    ] {
+        assert!(scene.routes_input(2, false, &input));
+    }
+    for input in [physical(KeyAction::Press), Input::Text("a".into())] {
+        assert!(!scene.routes_input(2, false, &input));
+        assert!(scene.routes_input(2, true, &input));
+        assert!(scene.routes_input(1, false, &input));
+    }
+}
+
+#[test]
+fn invalid_waiting_placements_cannot_consume_cached_terminal_cells() {
+    let mut previous = Scene::decode(snapshot(8, "before"), None).unwrap();
+    let cells = previous.panes[0].frame.cells.as_ptr();
+    for (id, rect) in [
+        (1, [3, 0, 3, 2]),
+        (2, [4, 0, 3, 2]),
+        (2, [3, u16::MAX, 0, 2]),
+    ] {
+        let mut invalid = snapshot(8, "invalid");
+        invalid.panes.pop();
+        invalid.dormant.push(DormantPane { id, rect });
+        assert!(Scene::decode(invalid, Some(&mut previous)).is_err());
+    }
+    let mut oversized = snapshot(8, "oversized");
+    oversized.grid = (1000, 1000);
+    oversized.dormant.push(DormantPane {
+        id: 3,
+        rect: [0, 0, 1000, 1000],
+    });
+    assert_eq!(
+        Scene::decode(oversized, Some(&mut previous))
+            .err()
+            .unwrap()
+            .to_string(),
+        "session frame exceeds the cell limit"
+    );
+    let next = Scene::decode(snapshot(8, "after"), Some(&mut previous)).unwrap();
+    assert_eq!(next.panes[0].frame.cells.as_ptr(), cells);
 }
 
 #[test]
