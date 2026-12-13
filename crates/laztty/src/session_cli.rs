@@ -14,6 +14,7 @@ use std::process::ExitCode;
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 
 mod control;
+mod recovery;
 #[cfg(test)]
 mod tests;
 
@@ -90,6 +91,19 @@ enum SessionCommand {
         #[command(flatten)]
         target: RemoteTargetArgs,
     },
+    /// Restore a saved local workspace with fresh shells.
+    #[command(group(ArgGroup::new("workspace").required(true).args(["name", "list"])))]
+    Recover {
+        name: Option<String>,
+        /// List recoverable local workspaces as JSON.
+        #[arg(long, conflicts_with = "WindowArgs")]
+        list: bool,
+        /// Permanently discard the named saved workspace without opening it.
+        #[arg(long, requires = "name", conflicts_with_all = ["list", "WindowArgs"])]
+        discard: bool,
+        #[command(flatten)]
+        window: WindowArgs,
+    },
     /// Terminate a named session and its child processes.
     Close {
         name: String,
@@ -156,7 +170,9 @@ fn parse(args: impl Iterator<Item = String>) -> std::result::Result<ParsedSessio
     match cli.command {
         Some(command) => {
             let window_args = match &command {
-                SessionCommand::New { .. } | SessionCommand::Attach { .. } => matches
+                SessionCommand::New { .. }
+                | SessionCommand::Attach { .. }
+                | SessionCommand::Recover { .. } => matches
                     .subcommand()
                     .map(|(_, sub)| options::extract_window_args(sub))
                     .unwrap_or_default(),
@@ -212,6 +228,12 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
 
 fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
     match command {
+        SessionCommand::Recover {
+            name,
+            discard,
+            window,
+            ..
+        } => recovery::run(name, discard, window, window_args),
         SessionCommand::List { target } => {
             let target = target.into_target();
             let names =
@@ -308,10 +330,7 @@ fn open_session_window(
     let filter = options.shell_handlers.filter();
     let ssh = matches!(target, Target::Ssh(_));
     let client = target.with_connection(start, move |mut client| {
-        client.execute(request)?;
-        if !filter.is_empty() {
-            client.execute(Request::WatchShellEvents(filter))?;
-        }
+        attach_window(&mut client, request, filter)?;
         if take_size {
             client.execute(Request::Command {
                 layout: None,
@@ -324,6 +343,18 @@ fn open_session_window(
         Ok(client)
     })?;
     host::run(options, Some(client))
+}
+
+fn attach_window(
+    client: &mut SessionClient,
+    request: Request,
+    filter: crate::session_wire::ShellEventFilter,
+) -> Result<()> {
+    client.execute(request)?;
+    if !filter.is_empty() {
+        client.execute(Request::WatchShellEvents(filter))?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]

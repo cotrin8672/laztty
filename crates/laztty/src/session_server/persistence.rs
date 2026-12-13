@@ -1,9 +1,9 @@
-//! Workspace persistence is internal until users can recover and discard names.
 //! Registry publication and a generation switch are separate atomic operations:
 //! an unpublished first generation is an orphan, never a recovery candidate.
 mod disk;
 mod model;
 mod owner;
+mod recovery;
 #[cfg(test)]
 mod tests;
 mod writer;
@@ -96,7 +96,11 @@ impl Store {
     }
 
     fn lookup(&self, name: &str) -> Result<Option<PathBuf>> {
-        let raw = match disk::read_bytes(&self.pointer(name), 32) {
+        self.lookup_pointer(&self.pointer(name))
+    }
+
+    fn lookup_pointer(&self, pointer: &Path) -> Result<Option<PathBuf>> {
+        let raw = match disk::read_bytes(pointer, 32) {
             Ok(raw) => raw,
             Err(err)
                 if err
@@ -115,11 +119,15 @@ impl Store {
     }
 
     fn checked(&self, dir: &Path, name: &str) -> Result<Workspace> {
+        let state = self.read_owned(dir)?;
+        ensure!(state.name == name, "workspace identity mismatch");
+        Ok(state)
+    }
+
+    fn read_owned(&self, dir: &Path) -> Result<Workspace> {
         let state = disk::read(dir)?;
         ensure!(
-            dir == self.root.join(&state.workspace_id)
-                && state.name == name
-                && state.owner_sid == self.sid,
+            dir == self.root.join(&state.workspace_id) && state.owner_sid == self.sid,
             "workspace identity mismatch"
         );
         Ok(state)
@@ -168,48 +176,23 @@ impl Store {
         Writer::start(self.reserve(name)?)
     }
 
-    // The public recovery command is introduced in 8b-3. Require the exact
-    // identity seen during enumeration, even if the name has since been reused.
-    #[cfg_attr(not(test), allow(dead_code))]
+    // Require the exact identity seen during enumeration, even if the name
+    // has since been reused.
     fn recover(&self, name: &str, id: &str, generation: u64) -> Result<Lease> {
-        verify_private_directory(&self.root)?;
-        let _registration = lock(&self.pointer(name).with_extension("lock"))?;
-        let dir = self.lookup(name)?.context("no saved workspace")?;
-        let guard = acquire(&dir)?;
-        let mut state = self.checked(&dir, name)?;
-        ensure!(
-            state.workspace_id == id && state.saved_generation == generation,
-            "stale recovery request"
-        );
-        ensure!(
-            state.shutdown_state != ShutdownState::Deleted,
-            "workspace was deleted"
-        );
-        ensure!(
-            state.build_id == self.owner.build,
-            "workspace belongs to a different build"
-        );
-        let previous = read_owner(&dir)?;
-        ensure!(
-            previous.build == state.build_id,
-            "inconsistent workspace owner"
-        );
-        previous.ensure_exited()?;
+        let (_registration, mut lease) = self.selected(name, id, generation)?;
         // Both locks are held. Publish the epoch before replacing owner data.
-        // If the second write fails, the old owner is already known dead and
-        // the caller can enumerate again without restarting the server.
-        state.last_run_epoch += 1;
-        state.shutdown_state = ShutdownState::Running;
-        state.saved_generation += 1;
-        disk::commit(&dir, &state)?;
-        disk::atomic_write(&dir.join("owner.json"), &serde_json::to_vec(&self.owner)?)
-            .context("epoch committed but owner update failed; refresh workspace list")?;
-        Ok(Lease {
-            dir,
-            _guard: guard,
-            publish: None,
-            state,
-        })
+        // If the second write fails the prior owner is dead or still marked
+        // as an unpublished restore, so the new generation remains eligible.
+        let mut next = lease.state.clone();
+        next.last_run_epoch += 1;
+        next.shutdown_state = ShutdownState::Running;
+        lease.commit(next)?;
+        disk::atomic_write(
+            &lease.dir.join("owner.json"),
+            &serde_json::to_vec(&self.owner.restoring(&lease.state))?,
+        )
+        .context("epoch committed but owner update failed; refresh workspace list")?;
+        Ok(lease)
     }
 }
 

@@ -7,6 +7,54 @@ fn parse_args(args: &[&str]) -> std::result::Result<ParsedSession, clap::Error> 
 }
 
 #[test]
+fn recovery_requires_one_local_target_and_explicit_discard() {
+    for (args, expected) in [
+        (&["recover", "--list"][..], (None, true, false)),
+        (&["recover", "work"], (Some("work"), false, false)),
+        (
+            &["recover", "work", "--discard"],
+            (Some("work"), false, true),
+        ),
+    ] {
+        let ParsedSession::Command {
+            command:
+                SessionCommand::Recover {
+                    name,
+                    list,
+                    discard,
+                    ..
+                },
+            ..
+        } = parse_args(args).unwrap()
+        else {
+            panic!("expected recover for {args:?}");
+        };
+        assert_eq!((name.as_deref(), list, discard), expected);
+    }
+    for args in [
+        &["recover"][..],
+        &["recover", "--discard"],
+        &["recover", "--list", "--discard"],
+        &["recover", "work", "--list"],
+        &["recover", "--list", "--no-config"],
+        &[
+            "recover",
+            "work",
+            "--discard",
+            "--config-file",
+            "invalid.lua",
+        ],
+        &["recover", "work", "--cwd", "."],
+        &["recover", "work", "--ssh-share"],
+        &["recover", "--list", "--via-ssh", "host"],
+        &["recover", "work", "--ssh", "host"],
+        &["recover", "work", "--", "app.exe"],
+    ] {
+        assert!(parse_args(args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
 fn split_requires_one_direction_and_preserves_child_arguments() {
     let base = ["split", "example", "--pane-id", "4"];
     for directions in [&[][..], &["--right", "--down"][..]] {
@@ -283,6 +331,7 @@ fn help_succeeds_for_all_levels_and_invalid_input_fails_clap_parsing() {
         &["new", "--help"],
         &["attach", "-h"],
         &["list", "--help"],
+        &["recover", "--help"],
         &["close", "--help"],
         &["panes", "--help"],
         &["split", "--help"],

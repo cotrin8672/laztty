@@ -3,7 +3,7 @@
 use super::{Lease, model::ShutdownState};
 use crate::session_server::Wake;
 use anyhow::{Context, Result, ensure};
-use laztty_session::{MuxSnapshot, PaneSnapshot};
+use laztty_session::MuxSnapshot;
 use std::{
     collections::BTreeMap,
     sync::mpsc::{self, Receiver, Sender},
@@ -147,6 +147,7 @@ fn next_save(rx: &Receiver<Save>, failed: Option<Save>, delay: Duration) -> Opti
 }
 
 fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
+    let mut published = false;
     let mut retry = None;
     let mut delay = COALESCE;
     while let Some((mut save, retrying)) = next_save(&rx, retry.take(), delay) {
@@ -170,7 +171,10 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
             }
             return;
         }
-        let reschedule = lease.publish.is_none()
+        // An unsuccessful save_initial aborts setup. A delayed retry could
+        // otherwise advance the generation after the caller saw a failure.
+        published |= result.is_ok();
+        let reschedule = published
             && result
                 .as_ref()
                 .is_err_and(|error| !retrying || super::disk::should_retry(error));
@@ -225,22 +229,7 @@ impl Lease {
                     "retired pane ID"
                 );
             }
-            Some(MuxSnapshot {
-                next_tab_id: snapshot.next_tab_id,
-                next_pane_id: snapshot.next_pane_id,
-                last_location: snapshot.last_location,
-                tabs: snapshot.tabs,
-                panes: snapshot
-                    .panes
-                    .into_iter()
-                    .map(|p| PaneSnapshot {
-                        id: p.id,
-                        kind: p.kind,
-                        start_dir: p.start_dir,
-                        data: previous.remove(&p.id).unwrap_or_default(),
-                    })
-                    .collect(),
-            })
+            Some(snapshot.map_data(|id, ()| previous.remove(&id).unwrap_or_default()))
         } else {
             next.shutdown_state = ShutdownState::Deleted;
             None

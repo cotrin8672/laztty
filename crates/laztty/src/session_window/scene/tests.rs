@@ -56,6 +56,7 @@ fn dormant_click_excludes_the_divider_and_the_live_terminal() {
     mixed.grid = (7, 2);
     mixed.panes.pop();
     mixed.dormant.push(DormantPane {
+        state: DormantState::Waiting,
         id: 2,
         rect: [4, 0, 3, 2],
     });
@@ -64,7 +65,7 @@ fn dormant_click_excludes_the_divider_and_the_live_terminal() {
         origin: (20, 10),
         viewport: (90, 50),
     };
-    let hit = |x, y| scene.dormant_at(None, body, (10, 20), (x, y));
+    let hit = |x, y| scene.dormant_at(None, body, (10, 20), (x, y), true);
     assert_eq!(hit(49, 10), None);
     assert_eq!(hit(59, 10), None);
     assert_eq!(hit(60, 10), Some(2));
@@ -78,11 +79,66 @@ fn dormant_click_excludes_the_divider_and_the_live_terminal() {
 }
 
 #[test]
+fn unchanged_layout_refreshes_markers_and_only_actionable_states_accept_active_clicks() {
+    use DormantState::*;
+    let palette = crate::config::Palette::default();
+    let mut previous = None;
+    for (state, title, action) in [
+        (Waiting, "Waiting", None),
+        (Starting, "Starting", None),
+        (
+            Failed,
+            "Failed to start shell",
+            Some("Click to retry local shell"),
+        ),
+        (
+            SshPlaceholder,
+            "SSH not restored",
+            Some("Click for a local shell"),
+        ),
+    ] {
+        let mut next = snapshot(8, "");
+        next.grid = (36, 5);
+        next.panes.remove(0);
+        next.panes[0].rect[0] = 33;
+        next.dormant.push(DormantPane {
+            id: 1,
+            rect: [0, 0, 32, 5],
+            state,
+        });
+        let mut scene = Scene::decode(next, previous.as_mut()).unwrap();
+        assert_eq!(scene.active_title(), title);
+        let frame = &scene.waiting_frames(&palette)[0].1;
+        let text = frame
+            .cells
+            .iter()
+            .map(|cell| cell.text.as_str())
+            .collect::<String>();
+        assert!(text.contains(title));
+        if let Some(action) = action {
+            assert!(text.contains(action) && text.contains("Or close this pane"));
+        }
+        let body = laztty_render::GridPlacement {
+            origin: (0, 0),
+            viewport: (360, 100),
+        };
+        let hit = |scene: &Scene, primary| scene.dormant_at(None, body, (10, 20), (5, 5), primary);
+        assert_eq!(hit(&scene, true), action.map(|_| 1));
+        assert_eq!(hit(&scene, false), None);
+        scene.active = 2;
+        assert_eq!(hit(&scene, true), Some(1));
+        assert_eq!(hit(&scene, false), action.is_none().then_some(1));
+        previous = Some(scene);
+    }
+}
+
+#[test]
 fn waiting_is_display_only_and_can_become_a_terminal_in_a_mixed_scene() {
     let mut waiting = snapshot(8, "before");
     waiting.panes.clear();
     waiting.grid = (9, 3);
     waiting.dormant.push(DormantPane {
+        state: DormantState::Waiting,
         id: 1,
         rect: [0, 0, 9, 3],
     });
@@ -117,6 +173,7 @@ fn waiting_is_display_only_and_can_become_a_terminal_in_a_mixed_scene() {
         let mut mixed = snapshot(9, "mixed");
         let first = mixed.panes.remove(0);
         mixed.dormant.push(DormantPane {
+            state: DormantState::Waiting,
             id: first.id,
             rect: first.rect,
         });
@@ -156,6 +213,7 @@ fn waiting_chrome_ignores_color_changes_in_another_terminal() {
     let mut mixed = snapshot(9, "mixed");
     let pane = mixed.panes.remove(0);
     mixed.dormant.push(DormantPane {
+        state: DormantState::Waiting,
         id: pane.id,
         rect: pane.rect,
     });
@@ -180,7 +238,11 @@ fn tiny_split_keeps_both_running_and_waiting_placements() {
         tiny.grid = (2, 1);
         tiny.panes.truncate(1);
         tiny.panes[0].rect = running;
-        tiny.dormant.push(DormantPane { id: 2, rect });
+        tiny.dormant.push(DormantPane {
+            id: 2,
+            rect,
+            state: DormantState::Waiting,
+        });
         tiny.active = 2;
         let scene = Scene::decode(tiny, None).unwrap();
         assert_eq!(scene.pane(1).unwrap().placement.rect.h, running[3]);
@@ -209,6 +271,7 @@ fn waiting_routes_focus_and_held_keys_but_no_direct_terminal_input() {
     let mut mixed = snapshot(8, "live");
     let pane = mixed.panes.pop().unwrap();
     mixed.dormant.push(DormantPane {
+        state: DormantState::Waiting,
         id: pane.id,
         rect: pane.rect,
     });
@@ -239,12 +302,17 @@ fn invalid_waiting_placements_cannot_consume_cached_terminal_cells() {
     ] {
         let mut invalid = snapshot(8, "invalid");
         invalid.panes.pop();
-        invalid.dormant.push(DormantPane { id, rect });
+        invalid.dormant.push(DormantPane {
+            id,
+            rect,
+            state: DormantState::Waiting,
+        });
         assert!(Scene::decode(invalid, Some(&mut previous)).is_err());
     }
     let mut oversized = snapshot(8, "oversized");
     oversized.grid = (1000, 1000);
     oversized.dormant.push(DormantPane {
+        state: DormantState::Waiting,
         id: 3,
         rect: [0, 0, 1000, 1000],
     });

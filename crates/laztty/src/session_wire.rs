@@ -35,6 +35,8 @@ pub const FEATURE_KITTY_DND: &str = "kitty-dnd";
 pub const FEATURE_ADJUST_PANE: &str = "adjust-pane";
 /// The peer negotiates binary CBOR framing after the JSON hello handshake.
 pub const FEATURE_BINARY_WIRE: &str = "binary-wire";
+/// Local owners can list, recover and discard saved workspace generations.
+pub const FEATURE_WORKSPACE_RECOVERY: &str = "workspace-recovery-v1";
 pub const SHELL_EVENT_QUEUE_CAPACITY: usize = 256;
 pub const SESSION_CHANGED_MESSAGE: u32 = WM_APP + 8;
 
@@ -88,6 +90,21 @@ impl LaunchStyle {
     }
 }
 
+/// Identify the exact generation shown to the caller, even if a name is reused.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecoveryTarget {
+    pub name: String,
+    pub id: String,
+    pub generation: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecoveryEntry {
+    pub target: RecoveryTarget,
+    pub saved_at_unix_ms: u64,
+    pub reason: String,
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     Hello {
@@ -97,6 +114,8 @@ pub enum Request {
         large_views: bool,
         #[serde(default)]
         binary_wire: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        workspace_recovery: bool,
     },
     // Force attach-only access for a stdio bridge running in the owner's logon.
     BridgeHello {
@@ -108,6 +127,14 @@ pub enum Request {
         binary_wire: bool,
     },
     List,
+    ListRecoverable,
+    Recover {
+        target: RecoveryTarget,
+        launch: Launch,
+    },
+    Discard {
+        target: RecoveryTarget,
+    },
     Create {
         name: String,
         launch: Launch,
@@ -175,6 +202,7 @@ pub enum Reply {
         features: Vec<String>,
     },
     Sessions(Vec<String>),
+    Recoverable(Vec<RecoveryEntry>),
     Controlled(ControlReply),
     CopiedOutput(String),
     Ok,
@@ -328,10 +356,27 @@ pub(crate) fn fits_cell_limit(panes: &[PaneFrame], dormant: &[DormantPane]) -> b
         .is_some_and(|cells| cells <= crate::session_frame::MAX_FRAME_CELLS)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DormantState {
+    #[default]
+    Waiting,
+    Starting,
+    Failed,
+    SshPlaceholder,
+}
+
+impl DormantState {
+    fn is_waiting(&self) -> bool {
+        *self == Self::Waiting
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct DormantPane {
     pub id: u64,
     pub rect: [u16; 4],
+    #[serde(default, skip_serializing_if = "DormantState::is_waiting")]
+    pub state: DormantState,
 }
 
 #[derive(Serialize, Deserialize)]

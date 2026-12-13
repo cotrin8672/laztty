@@ -30,6 +30,63 @@ fn connected_streams() -> (TcpStream, TcpStream) {
 }
 
 #[test]
+fn workspace_recovery_requires_both_local_logon_and_server_support() {
+    for (scope, offered, allowed) in [
+        (Some(Scope::Logon), true, true),
+        (Some(Scope::Logon), false, false),
+        (Some(Scope::SshShare), true, false),
+        (None, true, false),
+    ] {
+        let (peer, mut server) = connected_streams();
+        wire::write(
+            &mut server,
+            &Reply::Hello {
+                version: wire::VERSION,
+                build: "test".into(),
+                instance: "instance".into(),
+                server_pid: 1,
+                features: if offered {
+                    vec![wire::FEATURE_WORKSPACE_RECOVERY.into()]
+                } else {
+                    Vec::new()
+                },
+            },
+        )
+        .unwrap();
+        let mut client =
+            SessionClient::handshake(peer.try_clone().unwrap(), peer, || {}, Some("test"), scope)
+                .unwrap();
+        let Request::Hello {
+            workspace_recovery, ..
+        } = wire::read(&mut server).unwrap()
+        else {
+            panic!("expected Hello");
+        };
+        assert_eq!(workspace_recovery, scope == Some(Scope::Logon));
+        if allowed {
+            wire::write(&mut server, &Reply::Recoverable(Vec::new())).unwrap();
+            assert!(matches!(
+                client.request(Request::ListRecoverable),
+                Ok(Reply::Recoverable(_))
+            ));
+            assert!(matches!(
+                wire::read(&mut server).unwrap(),
+                Request::ListRecoverable
+            ));
+        } else {
+            // The rejected request must not consume the next ordinary reply.
+            wire::write(&mut server, &Reply::Sessions(Vec::new())).unwrap();
+            assert!(client.request(Request::ListRecoverable).is_err());
+            assert!(matches!(
+                client.request(Request::List),
+                Ok(Reply::Sessions(_))
+            ));
+            assert!(matches!(wire::read(&mut server).unwrap(), Request::List));
+        }
+    }
+}
+
+#[test]
 fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
     let (peer, mut server) = connected_streams();
 

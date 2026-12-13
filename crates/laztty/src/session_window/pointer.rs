@@ -276,8 +276,7 @@ impl AttachedWindow {
             if self.layout_displayed()
                 && let Some(point) = self.pointer.position
                 && !self.chrome.covers(point)
-                && let Some(id) = self.focus_target(point)
-                && Some(id) != self.active_pane()
+                && let Some(id) = self.focus_target(point, button == MouseButton::Left)
             {
                 self.send(Command::FocusPane(id));
             }
@@ -368,15 +367,17 @@ impl AttachedWindow {
     }
 
     // A waiting pane accepts focus without offering terminal mouse, drop or history targets.
-    fn focus_target(&self, point: POINT) -> Option<u64> {
+    fn focus_target(&self, point: POINT, primary: bool) -> Option<u64> {
         let point = (point.x, point.y);
         let split = self.presented_split.as_ref();
         if let Some(id) = split.and_then(|motion| motion.retained_source_at(point)) {
-            return Some(id);
+            return (Some(id) != self.active_pane()).then_some(id);
         }
         let body = self.body_grid();
         let cell = self.renderer.cell_size();
-        self.scene.as_ref()?.dormant_at(split, body, cell, point)
+        self.scene
+            .as_ref()?
+            .dormant_at(split, body, cell, point, primary)
     }
 
     fn hit(&self, held_pane: Option<u64>) -> Option<Hit> {

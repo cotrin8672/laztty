@@ -4,7 +4,7 @@ use crate::{
     session_frame::{
         CELL_CACHE_BYTES, DecodedCells, MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, validate_progress,
     },
-    session_wire::{Input, ScrollAck, Snapshot},
+    session_wire::{DormantState, Input, ScrollAck, Snapshot},
     status_line::TabLabel,
 };
 use anyhow::{Result, ensure};
@@ -36,7 +36,7 @@ pub(super) struct Scene {
     pub tab: usize,
     pub tabs: usize,
     pub panes: Vec<Pane>,
-    pub dormant: Vec<PanePlacement>,
+    dormant: Vec<(PanePlacement, DormantState)>,
     waiting: OnceCell<Vec<(PanePlacement, Frame)>>,
     labels: Vec<TabLabel>,
 }
@@ -125,7 +125,7 @@ impl Scene {
         };
         let dormant = dormant
             .into_iter()
-            .map(|pane| placement(pane.id, pane.rect))
+            .map(|pane| Ok((placement(pane.id, pane.rect)?, pane.state)))
             .collect::<Result<Vec<_>>>()?;
         // A layout change may still need the old frames for the split animation.
         let mut previous =
@@ -201,12 +201,17 @@ impl Scene {
     }
 
     pub fn is_dormant(&self, id: u64) -> bool {
-        self.dormant.iter().any(|pane| pane.id == id)
+        self.dormant.iter().any(|(pane, _)| pane.id == id)
     }
 
     pub fn active_title(&self) -> &str {
-        self.active_frame()
-            .map_or("Waiting", |frame| frame.title.as_str())
+        if let Some(frame) = self.active_frame() {
+            return &frame.title;
+        }
+        self.dormant
+            .iter()
+            .find(|(pane, _)| pane.id == self.active)
+            .map_or("Waiting", |(_, state)| marker(*state)[0])
     }
 
     pub fn dormant_at(
@@ -215,8 +220,15 @@ impl Scene {
         body: laztty_render::GridPlacement,
         cell: (u32, u32),
         point: (i32, i32),
+        primary: bool,
     ) -> Option<u64> {
-        self.dormant.iter().find_map(|placement| {
+        self.dormant.iter().find_map(|(placement, state)| {
+            // FocusPane is also the explicit local-shell request. Never trigger
+            // one on a secondary click, even on a currently inactive pane.
+            let actionable = matches!(state, DormantState::Failed | DormantState::SshPlaceholder);
+            if (actionable && !primary) || (!actionable && placement.id == self.active) {
+                return None;
+            }
             crate::host::split_motion::PanePixels::live_terminal(split, *placement, body, cell)?
                 .contains(point)
                 .then_some(placement.id)
@@ -250,7 +262,7 @@ impl Scene {
             let bg = palette.background.unwrap_or(WAITING_BG);
             self.dormant
                 .iter()
-                .map(|&p| (p, waiting_frame(p.rect, fg, bg)))
+                .map(|&(p, state)| (p, waiting_frame(p.rect, state, fg, bg)))
                 .collect()
         })
     }
@@ -271,7 +283,7 @@ impl Scene {
         self.panes
             .iter()
             .map(|pane| pane.placement)
-            .chain(self.dormant.iter().copied())
+            .chain(self.dormant.iter().map(|&(placement, _)| placement))
     }
 }
 
@@ -447,15 +459,34 @@ impl AttachedWindow {
     }
 }
 
-// A display-only layer. It never enters the decoded terminal cache or hit testing.
-fn waiting_frame(rect: PaneRect, fg: Rgb, bg: Rgb) -> Frame {
+fn marker(state: DormantState) -> &'static [&'static str] {
+    match state {
+        DormantState::Waiting => &["Waiting"],
+        DormantState::Starting => &["Starting"],
+        DormantState::Failed => &[
+            "Failed to start shell",
+            "Click to retry local shell",
+            "Or close this pane",
+        ],
+        DormantState::SshPlaceholder => &[
+            "SSH not restored",
+            "Click for a local shell",
+            "Or close this pane",
+        ],
+    }
+}
+
+// A display-only layer. It never enters the decoded terminal cache or terminal hit testing.
+fn waiting_frame(rect: PaneRect, state: DormantState, fg: Rgb, bg: Rgb) -> Frame {
     let cols = usize::from(rect.w);
     let rows = usize::from(rect.h);
     let mut cells = vec![crate::cell_row::blank(fg, bg, true); cols * rows];
-    if rows > 0 && cols > 0 {
-        let row = (rows / 2) * cols;
-        let start = row + cols.saturating_sub("Waiting".len()) / 2;
-        crate::cell_row::write_text(&mut cells[start..row + cols], "Waiting", |_| {});
+    let lines = marker(state);
+    let top = rows.saturating_sub(lines.len()).div_ceil(2);
+    for (index, line) in lines.iter().take(rows).enumerate() {
+        let row = (top + index) * cols;
+        let start = row + cols.saturating_sub(line.len()) / 2;
+        crate::cell_row::write_text(&mut cells[start..row + cols], line, |_| {});
     }
     Frame {
         cols: rect.w,

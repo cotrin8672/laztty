@@ -1,3 +1,5 @@
+mod recovery;
+
 use super::model::{
     Claim, CwdSource, ExitState, OwnerKind, PaneData, Relationship, Resume, VerificationSummary,
 };
@@ -195,6 +197,7 @@ fn kill_before_and_after_claim_preserves_exactly_the_committed_state() {
         let id = &saved.workspace_id;
         let generation = saved.saved_generation;
         assert!(store.recover(NAME, id, generation).is_err());
+        assert!(store.list_recoverable().unwrap().is_empty());
         child.kill().unwrap();
         child.wait().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -202,6 +205,24 @@ fn kill_before_and_after_claim_preserves_exactly_the_committed_state() {
             assert!(Instant::now() < deadline, "OS lock was not released");
             std::thread::sleep(Duration::from_millis(10));
         }
+        let listed = store.list_recoverable().unwrap();
+        assert_eq!(listed.len(), 1);
+        let entry = &listed[0];
+        assert_eq!(entry.target.name, NAME);
+        assert_eq!(entry.target.id, *id);
+        assert_eq!(entry.target.generation, generation);
+        assert_eq!(
+            entry.saved_at_unix_ms,
+            disk::saved_at_unix_ms(&dir).unwrap()
+        );
+        assert_eq!(
+            entry.reason,
+            if claimed {
+                "unclean shutdown"
+            } else {
+                "clean shutdown"
+            }
+        );
         assert_eq!(
             store
                 .recover(NAME, id, generation + 1)
@@ -220,6 +241,8 @@ fn kill_before_and_after_claim_preserves_exactly_the_committed_state() {
         );
         let mut other = Store::isolated(root.path().join("v1")).unwrap();
         other.owner.build = "other".into();
+        assert!(other.list_recoverable().unwrap().is_empty());
+        assert!(other.discard(&entry.target).is_err());
         assert_eq!(
             other
                 .recover(NAME, id, generation)
@@ -231,6 +254,7 @@ fn kill_before_and_after_claim_preserves_exactly_the_committed_state() {
         let owner = dir.join("owner.json");
         let original = std::fs::read(&owner).unwrap();
         disk::atomic_write(&owner, &serde_json::to_vec(&other.owner).unwrap()).unwrap();
+        assert!(store.list_recoverable().unwrap().is_empty());
         assert_eq!(
             store
                 .recover(NAME, id, generation)
@@ -260,6 +284,8 @@ fn kill_before_and_after_claim_preserves_exactly_the_committed_state() {
         assert_eq!(std::fs::read(&owner).unwrap(), original);
         drop(blocker);
         assert_eq!(disk::read(&dir).unwrap().saved_generation, generation + 1);
+        assert!(store.discard(&entry.target).is_err());
+        assert!(store.recover_session(&entry.target).is_err());
         let mut next = store.recover(NAME, id, generation + 1).unwrap();
         assert_eq!(next.state.last_run_epoch, 3);
         assert_eq!(next.state.saved_generation, generation + 2);
@@ -410,4 +436,108 @@ fn missing_workspace_directory_is_never_recreated_during_lookup() {
     std::fs::rename(&dir, store.root.join("unavailable")).unwrap();
     assert!(store.lookup(NAME).is_err());
     assert!(!dir.exists());
+}
+
+// Simulate a previous owner whose PID has been reused by this test process.
+fn released_candidate(store: &Store) -> crate::session_wire::RecoveryTarget {
+    let lease = start(store);
+    let mut old = serde_json::to_value(&store.owner).unwrap();
+    old["created"] = serde_json::json!(1);
+    disk::atomic_write(
+        &lease.dir.join("owner.json"),
+        &serde_json::to_vec(&old).unwrap(),
+    )
+    .unwrap();
+    drop(lease);
+    let mut entries = store.list_recoverable().unwrap();
+    assert_eq!(entries.len(), 1);
+    entries.remove(0).target
+}
+
+#[test]
+fn discard_requires_the_exact_selected_generation_and_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::isolated(root.path().join("v1")).unwrap();
+    let first = released_candidate(&store);
+    let mut stale = first.clone();
+    stale.generation += 1;
+    assert!(store.discard(&stale).is_err());
+    let reservation = lock(&store.pointer(NAME).with_extension("lock")).unwrap();
+    assert!(store.list_recoverable().unwrap().is_empty());
+    assert!(store.discard(&first).is_err());
+    drop(reservation);
+    let blocker = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(store.index_path(NAME))
+        .unwrap();
+    assert!(store.discard(&first).is_err());
+    drop(blocker);
+    assert_eq!(store.list_recoverable().unwrap()[0].target, first);
+    store.discard(&first).unwrap();
+    assert!(store.list_recoverable().unwrap().is_empty());
+    let deleted = store.saved(NAME);
+    assert_eq!(deleted.shutdown_state, ShutdownState::Deleted);
+    assert!(deleted.layout.is_none());
+    let second = released_candidate(&store);
+    assert_eq!(first.generation, second.generation);
+    assert_ne!(first.id, second.id);
+    assert!(store.discard(&first).is_err());
+    assert!(store.recover_session(&first).is_err());
+    assert_eq!(store.list_recoverable().unwrap()[0].target, second);
+}
+
+#[test]
+fn only_an_unpublished_restore_can_retry_with_a_live_owner() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::isolated(root.path().join("v1")).unwrap();
+    let target = released_candidate(&store);
+    let original = store.saved(NAME);
+    let (layout_only, writer) = store.recover_session(&target).unwrap();
+    assert_eq!(
+        layout_only.last_location(),
+        original.layout.as_ref().unwrap().last_location
+    );
+    assert!(store.list_recoverable().unwrap().is_empty());
+    let mut retry = target.clone();
+    retry.generation += 1;
+    assert!(store.discard(&retry).is_err());
+    assert!(store.recover_session(&retry).is_err());
+    drop(writer); // Setup failed before Session::save_initial.
+    let mut foreign = Store::isolated(store.root.clone()).unwrap();
+    foreign.owner.instance.push_str("-other");
+    assert!(foreign.list_recoverable().unwrap().is_empty());
+    assert!(foreign.recover_session(&retry).is_err());
+    assert_eq!(store.list_recoverable().unwrap()[0].target, retry);
+    assert!(store.recover_session(&target).is_err());
+    let blocker = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(store.root.join(&target.id).join("owner.json"))
+        .unwrap();
+    assert!(store.recover_session(&retry).is_err());
+    drop(blocker);
+    retry.generation += 1;
+    assert_eq!(store.list_recoverable().unwrap()[0].target, retry);
+    let (_, writer) = store.recover_session(&retry).unwrap();
+    let blocker = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(store.index_path(NAME))
+        .unwrap();
+    assert!(writer.save(Some(layout(())), true).unwrap().wait().is_err());
+    drop(writer);
+    drop(blocker);
+    retry.generation += 1;
+    assert_eq!(store.list_recoverable().unwrap()[0].target, retry);
+    let (_, writer) = store.recover_session(&retry).unwrap();
+    writer.save(Some(layout(())), true).unwrap().wait().unwrap();
+    drop(writer);
+    let saved = store.saved(NAME);
+    assert_eq!(saved.layout, original.layout);
+    assert_eq!(saved.last_run_epoch, original.last_run_epoch + 4);
+    assert!(store.list_recoverable().unwrap().is_empty());
+    retry.generation = saved.saved_generation;
+    assert!(store.discard(&retry).is_err());
+    assert!(store.recover_session(&retry).is_err());
 }

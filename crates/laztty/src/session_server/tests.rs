@@ -1,4 +1,5 @@
 mod dormant;
+mod recovery;
 
 use super::*;
 use crate::session_wire::{Command, Input, Physical, Snapshot};
@@ -789,7 +790,7 @@ fn physical_q(action: KeyAction) -> Input {
     }
 }
 
-fn fixture() -> Launch {
+pub(super) fn fixture() -> Launch {
     let executable = std::env::current_exe().unwrap().into_os_string();
     let mut launch = launch_fixture(vec![
         executable.into_string().unwrap(),
@@ -823,13 +824,13 @@ fn launch_fixture(argv: Vec<String>) -> Launch {
 
 mod persistence;
 
-struct Harness {
-    server: Server,
+pub(super) struct Harness {
+    pub(super) server: Server,
     ready: mpsc::Receiver<Arc<OutputWake>>,
 }
 
 impl Harness {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let (output, ready) = mpsc::channel();
         Self {
             server: Server {
@@ -845,7 +846,7 @@ impl Harness {
         }
     }
 
-    fn ok(&self, view: &mut Option<Attachment>, request: Request) {
+    pub(super) fn ok(&self, view: &mut Option<Attachment>, request: Request) {
         assert!(matches!(
             self.server
                 .request(view, request, std::process::id())
@@ -854,11 +855,16 @@ impl Harness {
         ));
     }
 
-    fn command(&self, view: &mut Option<Attachment>, layout: Option<u64>, command: Command) {
+    pub(super) fn command(
+        &self,
+        view: &mut Option<Attachment>,
+        layout: Option<u64>,
+        command: Command,
+    ) {
         self.ok(view, Request::Command { layout, command });
     }
 
-    fn snapshot(&self, view: &mut Option<Attachment>) -> Snapshot {
+    pub(super) fn snapshot(&self, view: &mut Option<Attachment>) -> Snapshot {
         match self
             .server
             .request(view, Request::Poll { after: None }, std::process::id())
@@ -887,7 +893,11 @@ impl Harness {
     }
 
     #[track_caller]
-    fn wait<T>(&self, view: &mut Option<Attachment>, inspect: impl Fn(Snapshot) -> Option<T>) -> T {
+    pub(super) fn wait<T>(
+        &self,
+        view: &mut Option<Attachment>,
+        inspect: impl Fn(Snapshot) -> Option<T>,
+    ) -> T {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             if let Some(result) = inspect(self.snapshot(view)) {
@@ -914,7 +924,7 @@ impl Harness {
     }
 }
 
-fn ready_pid(snapshot: Snapshot) -> Option<u32> {
+pub(super) fn ready_pid(snapshot: Snapshot) -> Option<u32> {
     screen(snapshot)
         .into_iter()
         .find_map(|line| line.strip_prefix("READY=")?.parse().ok())
@@ -935,6 +945,10 @@ fn screen(snapshot: Snapshot) -> Vec<String> {
         return Vec::new();
     };
     let frame = pane.frame.into_frame().unwrap();
+    frame_rows(&frame)
+}
+
+pub(super) fn frame_rows(frame: &laztty_core::Frame) -> Vec<String> {
     frame
         .cells
         .chunks(usize::from(frame.cols))

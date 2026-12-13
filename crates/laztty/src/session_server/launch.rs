@@ -52,6 +52,15 @@ impl Geometry {
 }
 
 pub(super) struct SpawnContext {
+    launcher: Arc<Launcher>,
+    pub default_command: Vec<String>,
+    pub directory: PathBuf,
+    pub shell_events: mpsc::Receiver<PaneEvent>,
+}
+
+// Only the session drains shell events. Workers share the sending side,
+// including changes to the watch filter made while a shell is starting.
+struct Launcher {
     wake: Wake,
     clipboard: Clipboard,
     dnd: DndOutbox,
@@ -59,11 +68,19 @@ pub(super) struct SpawnContext {
     color: ColorOutput,
     kitty_graphics: KittyGraphicsOptions,
     style: Option<LaunchStyle>,
-    pub default_command: Vec<String>,
-    pub directory: PathBuf,
     shell_event_filter: Arc<RwLock<ShellEventFilter>>,
     shell_event_input: mpsc::SyncSender<PaneEvent>,
-    pub shell_events: mpsc::Receiver<PaneEvent>,
+}
+
+pub(super) type StartedShell = (TerminalSession, PaneProgram, Source, PathBuf);
+
+pub(super) struct PreparedShell {
+    launcher: Arc<Launcher>,
+    pane: PaneId,
+    command: Vec<String>,
+    cwd: PathBuf,
+    fallback: PathBuf,
+    geometry: Geometry,
 }
 
 impl SpawnContext {
@@ -84,17 +101,19 @@ impl SpawnContext {
         let (shell_event_input, shell_events) = mpsc::sync_channel(SHELL_EVENT_QUEUE_CAPACITY);
         Ok((
             Self {
-                wake,
-                clipboard,
-                dnd,
-                env,
-                color: launch.color,
-                kitty_graphics: launch.kitty_graphics,
-                style: launch.style,
+                launcher: Arc::new(Launcher {
+                    wake,
+                    clipboard,
+                    dnd,
+                    env,
+                    color: launch.color,
+                    kitty_graphics: launch.kitty_graphics,
+                    style: launch.style,
+                    shell_event_filter: Arc::default(),
+                    shell_event_input,
+                }),
                 default_command: launch.default_command,
                 directory: PathBuf::from(launch.cwd),
-                shell_event_filter: Arc::default(),
-                shell_event_input,
                 shell_events,
             },
             launch.argv,
@@ -103,7 +122,31 @@ impl SpawnContext {
     }
 
     pub fn watch_shell_events(&self, filter: ShellEventFilter) {
-        *write_or_recover(&self.shell_event_filter) = filter;
+        *write_or_recover(&self.launcher.shell_event_filter) = filter;
+    }
+
+    /// Replay a wake that may have been drained before a worker's terminal
+    /// was installed in the mux (including an immediate process exit).
+    pub(super) fn notify_ready(&self) {
+        self.launcher.wake.ready();
+    }
+
+    /// Capture only the current default shell. Directory access and process
+    /// creation are deferred until the worker is outside the session lock.
+    pub(super) fn prepare_shell(
+        &self,
+        pane: PaneId,
+        cwd: PathBuf,
+        geometry: Geometry,
+    ) -> PreparedShell {
+        PreparedShell {
+            launcher: Arc::clone(&self.launcher),
+            pane,
+            command: self.default_command.clone(),
+            cwd,
+            fallback: self.directory.clone(),
+            geometry,
+        }
     }
 
     pub fn start(
@@ -114,11 +157,47 @@ impl SpawnContext {
         cwd: &Path,
         geometry: Geometry,
     ) -> Result<(TerminalSession, PaneProgram, Source)> {
-        ensure!(
-            cwd.is_absolute() && cwd.is_dir(),
-            "directory not found: {}",
-            cwd.display()
-        );
+        check_directory(cwd)?;
+        self.launcher.start(pane, argv, ssh_host, cwd, geometry)
+    }
+}
+
+impl PreparedShell {
+    pub(super) fn start(self) -> Result<StartedShell> {
+        let cwd = shell_directory(self.cwd, self.fallback)?;
+        let (terminal, program, source) =
+            self.launcher
+                .start(self.pane, self.command, None, &cwd, self.geometry)?;
+        Ok((terminal, program, source, cwd))
+    }
+}
+
+fn shell_directory(saved: PathBuf, fallback: PathBuf) -> Result<PathBuf> {
+    if saved.is_absolute() && saved.is_dir() {
+        return Ok(saved);
+    }
+    check_directory(&fallback)?;
+    Ok(fallback)
+}
+
+fn check_directory(cwd: &Path) -> Result<()> {
+    ensure!(
+        cwd.is_absolute() && cwd.is_dir(),
+        "directory not found: {}",
+        cwd.display()
+    );
+    Ok(())
+}
+
+impl Launcher {
+    fn start(
+        &self,
+        pane: PaneId,
+        argv: Vec<String>,
+        ssh_host: Option<SshHost>,
+        cwd: &Path,
+        geometry: Geometry,
+    ) -> Result<(TerminalSession, PaneProgram, Source)> {
         let argv = ssh_host.as_ref().map_or(argv, SshHost::command);
         let program = argv.first().context("missing shell executable")?.clone();
         ensure!(!program.is_empty(), "missing shell executable");
@@ -202,6 +281,24 @@ fn environment(caller: Vec<(String, String)>) -> Result<Vec<(String, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovered_shell_prefers_saved_directory_and_requires_a_usable_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let fallback = root.path().to_owned();
+        let saved = fallback.join("saved");
+        let missing = fallback.join("missing");
+        std::fs::create_dir(&saved).unwrap();
+        assert_eq!(
+            shell_directory(saved.clone(), missing.clone()).unwrap(),
+            saved
+        );
+        assert_eq!(
+            shell_directory(missing.clone(), fallback.clone()).unwrap(),
+            fallback
+        );
+        assert!(shell_directory(missing, PathBuf::from(".")).is_err());
+    }
 
     #[test]
     fn named_launch_drops_inherited_pane_variables_case_insensitively() {

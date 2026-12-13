@@ -225,9 +225,8 @@ fn failed_deletion_after_natural_exit_retries_without_another_command() {
 
 #[test]
 fn unsupported_scopes_do_not_open_storage_and_errors_do_not_stop_the_server() {
-    assert!(optional_store(Scope::Logon, false, || panic!()).is_none());
-    assert!(optional_store(Scope::SshShare, true, || panic!()).is_none());
-    assert!(optional_store(Scope::Logon, true, || anyhow::bail!("unavailable")).is_none());
+    assert!(optional_store(Scope::SshShare, || panic!()).is_none());
+    assert!(optional_store(Scope::Logon, || anyhow::bail!("unavailable")).is_none());
 }
 
 #[test]

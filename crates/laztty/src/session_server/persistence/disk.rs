@@ -253,6 +253,14 @@ fn load(dir: &Path, bytes: &[u8]) -> Result<(Index, Workspace)> {
     Ok((index, current))
 }
 
+pub(super) fn saved_at_unix_ms(dir: &Path) -> Result<u64> {
+    let modified = open_private(&dir.join(INDEX))?.metadata()?.modified()?;
+    Ok(modified
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis()
+        .try_into()?)
+}
+
 pub(super) fn read(dir: &Path) -> Result<Workspace> {
     let bytes = read_bytes(&dir.join(INDEX), INDEX_LIMIT)?;
     load(dir, &bytes).map(|(_, state)| state)

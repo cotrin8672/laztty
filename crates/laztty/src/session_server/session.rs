@@ -1,5 +1,6 @@
 use laztty_core::lock_or_recover;
 mod control;
+mod recovery;
 mod save;
 
 use super::{
@@ -19,9 +20,9 @@ use crate::{
         WireImageMetaCache, WireImageSent,
     },
     session_wire::{
-        ClipboardReadPrompt, ClipboardWrite, Command, Control, ControlReply, DormantPane, Input,
-        Launch, PaneEvent, PaneFrame, Reply, SHELL_EVENT_QUEUE_CAPACITY, ScrollAck,
-        ShellEventFilter, Snapshot, TabSummary, WheelScroll,
+        ClipboardReadPrompt, ClipboardWrite, Command, Control, ControlReply, DormantPane,
+        DormantState, Input, Launch, PaneEvent, PaneFrame, Reply, SHELL_EVENT_QUEUE_CAPACITY,
+        ScrollAck, ShellEventFilter, Snapshot, TabSummary, WheelScroll,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -60,6 +61,7 @@ pub(super) struct Session {
 }
 
 struct Live {
+    recovery: Option<recovery::Recovery>,
     mux: SessionMux,
     launch: SpawnContext,
     clipboard: Clipboard,
@@ -78,6 +80,7 @@ impl Session {
         mut launch: Launch,
         layout: Option<ValidatedMux<()>>,
         writer: Option<Writer>,
+        recovered: bool,
     ) -> Result<Self> {
         let key = wake.key().clone();
         if let Some(writer) = &writer {
@@ -88,10 +91,13 @@ impl Session {
         let dnd = DndOutbox::default();
         let (launch, argv, geometry) =
             SpawnContext::new(wake, &id, launch, clipboard.clone(), dnd.clone())?;
+        let mut recovery = recovered.then(recovery::Recovery::default);
         let mux = if let Some(layout) = layout {
-            // Restoring a layout never runs the caller's command. The fresh
-            // session's default shell is used only for newly requested panes.
-            SessionMux::restore(layout, geometry.grid, |_, kind, ()| {
+            // Construct the whole layout before starting any visible shell.
+            SessionMux::restore(layout, geometry.grid, |pane, kind, ()| {
+                if let Some(recovery) = &mut recovery {
+                    recovery.register(pane, kind);
+                }
                 let program = match kind {
                     PaneKind::Local => PaneProgram::Local(String::new()),
                     PaneKind::SshPlaceholder => PaneProgram::SshPlaceholder,
@@ -119,6 +125,7 @@ impl Session {
             deletion: Mutex::default(),
             live: Mutex::new(Some(Live {
                 mux,
+                recovery,
                 launch,
                 clipboard,
                 dnd: dnd.clone(),
@@ -188,14 +195,19 @@ impl Session {
         Ok(reply)
     }
 
-    pub fn attach(&self, id: u64) -> Result<()> {
+    pub fn attach(&self, id: u64, supports_recovery: bool) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
+        ensure!(
+            supports_recovery || live.recovery.is_none(),
+            "update laztty to view a restored workspace"
+        );
         let mut view = View::new(live.last, live.geometry);
         view.tab_summary_digest = tab_labels_digest(&live.mux, &view);
         live.views.insert(id, view);
         live.size_owner.get_or_insert(id);
         self.dnd.attach(id);
+        live.request_visible();
         Ok(())
     }
 
@@ -630,6 +642,9 @@ impl Live {
             }
             Command::FocusPane(pane) => {
                 let tab = self.mux.tab_for_pane(pane).context("pane has ended")?;
+                if let Some(recovery) = &mut self.recovery {
+                    recovery.select(pane);
+                }
                 self.remember(id, Location { tab, pane })?;
             }
             Command::FocusDirection(direction) => {
@@ -825,6 +840,7 @@ impl Live {
     fn finish_removal(&mut self, outcome: EndOutcome<PaneSlot>, previous_tabs: &[TabId]) -> bool {
         for &pane in outcome.panes() {
             self.dnd.end_pane(pane);
+            self.forget_pending(pane);
         }
         if outcome.last_pane().is_some() {
             return true;
@@ -857,6 +873,7 @@ impl Live {
                 tracing::warn!("resize surviving session panes: {error:#}");
             }
             self.layout_changed();
+            self.request_visible();
         }
         false
     }
@@ -879,6 +896,7 @@ impl Live {
         self.clipboard.select(id, view.location.pane);
         view.changed();
         input::align_focus(&self.mux, &mut self.views, id);
+        self.request_visible();
         Ok(())
     }
 
@@ -925,6 +943,11 @@ impl Live {
                 let rect = placement.rect;
                 dormant.push(DormantPane {
                     id: placement.id,
+                    state: self
+                        .recovery
+                        .as_ref()
+                        .map(|r| r.state(placement.id))
+                        .unwrap_or_default(),
                     rect: [rect.x, rect.y, rect.w, rect.h],
                 });
                 continue;
@@ -1212,10 +1235,12 @@ mod tests {
             // Exactly a million cells with the visible 3 by 2 terminal.
             dormant: vec![
                 DormantPane {
+                    state: Default::default(),
                     id: 2,
                     rect: [3, 0, 997, 2],
                 },
                 DormantPane {
+                    state: Default::default(),
                     id: 3,
                     rect: [0, 2, 1000, 998],
                 },
