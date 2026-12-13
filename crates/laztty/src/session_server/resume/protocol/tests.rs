@@ -1,5 +1,10 @@
 use super::*;
 
+fn verify(body: &[u8], token: &[u8], received: u64, last: impl Fn(u32) -> Option<u64>) -> Outcome {
+    authenticate(body.to_vec(), token)
+        .map_or(Outcome::Ignore, |body| super::verify(&body, received, last))
+}
+
 const TOKEN: &[u8] = b"dummy-token-replace-me";
 const CLEAR: &[u8] = b"pid=74877:time=1795543200:clear=1:mac=c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93";
 

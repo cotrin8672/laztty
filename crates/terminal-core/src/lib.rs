@@ -37,6 +37,8 @@ pub use input::{
     Key, KeyAction, KeyDispatch, KeyModifiers, KittyKeyboardFlags, Modifiers, MouseButton,
     MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent,
 };
+#[cfg(windows)]
+pub use interrupt::process_parents;
 pub use kitty_drop::{
     DndBytes, DndEvent, DndInput, DndKey, KittyDndPort, KittyDropPosition, KittyDropStatus,
 };

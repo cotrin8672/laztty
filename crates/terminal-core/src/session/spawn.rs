@@ -12,7 +12,7 @@ use std::thread;
 
 enum ChildEnvironment<'a> {
     Overrides(&'a [(&'a str, Option<&'a str>)]),
-    Launcher(&'a [(String, String)]),
+    Launcher(crate::LauncherEnvironment<'a>),
 }
 
 impl TerminalSession {
@@ -79,7 +79,7 @@ impl TerminalSession {
         cell_size: (u32, u32),
         color_output: ColorOutput,
         cwd: &std::path::Path,
-        env: &[(String, String)],
+        env: crate::LauncherEnvironment<'_>,
         hooks: TerminalHooks<impl Fn(TerminalEvent) + Send + Sync + 'static>,
     ) -> Result<Self> {
         Self::spawn_child(
@@ -114,7 +114,7 @@ impl TerminalSession {
         let mut output = pair.master.take_writer()?;
         #[cfg(windows)]
         let image = match env {
-            ChildEnvironment::Launcher(entries) => launcher::image(program, cwd, entries)?,
+            ChildEnvironment::Launcher(entries) => launcher::image(program, cwd, entries.entries)?,
             ChildEnvironment::Overrides(_) => std::path::PathBuf::from(program),
         };
         #[cfg(not(windows))]
@@ -124,7 +124,7 @@ impl TerminalSession {
         match env {
             ChildEnvironment::Launcher(environment) => {
                 command.env_clear();
-                for (key, value) in environment {
+                for (key, value) in environment.entries {
                     ensure!(
                         !key.is_empty() && !key.contains(['=', '\0']) && !value.contains('\0'),
                         "invalid launcher environment entry"
@@ -160,6 +160,13 @@ impl TerminalSession {
                     None => command.env_remove(name),
                 }
             }
+        }
+        // Never inherit a parent pane's token, including via overrides.
+        command.env_remove(crate::RESUME_TOKEN_ENV);
+        if let ChildEnvironment::Launcher(launcher) = env
+            && let Some(token) = launcher.resume_token
+        {
+            command.env(crate::RESUME_TOKEN_ENV, token);
         }
         command.cwd(cwd);
         let (writer, writes) = mpsc::channel::<Vec<u8>>();

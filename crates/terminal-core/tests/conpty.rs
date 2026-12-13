@@ -96,6 +96,39 @@ fn rows(frame: &Frame) -> Vec<String> {
 }
 
 #[test]
+fn direct_launch_strips_resume_token_even_after_overrides() {
+    let _guard = serialize_conpty();
+    let (tx, rx) = mpsc::channel();
+    let session = TerminalSession::spawn_with_hooks(
+        vec![
+            "cmd.exe".into(),
+            "/d".into(),
+            "/c".into(),
+            "if defined OSC7577_TOKEN (echo INHERITED) else (echo STRIPPED)".into(),
+        ],
+        (80, 6),
+        (8, 16),
+        laztty_core::ColorOutput::Auto,
+        &std::env::current_dir().unwrap(),
+        &[("oSc7577_ToKeN", Some("inherited"))],
+        laztty_core::TerminalHooks {
+            notify: move |_| {
+                let _ = tx.send(());
+            },
+            clipboard: None,
+            kitty_graphics: Default::default(),
+        },
+    )
+    .unwrap();
+    let frame = wait(&session, &rx, |frame| {
+        rows(frame)
+            .iter()
+            .any(|s| matches!(s.trim(), "STRIPPED" | "INHERITED"))
+    });
+    assert!(rows(&frame).iter().any(|s| s.trim() == "STRIPPED"));
+}
+
+#[test]
 fn server_launch_uses_the_creators_path_and_environment() {
     let _conpty_guard = serialize_conpty();
     use laztty_core::{ColorOutput, TerminalHooks};
@@ -109,6 +142,7 @@ fn server_launch_uses_the_creators_path_and_environment() {
         ("PATHEXT".into(), ".EXE".into()),
         ("SystemRoot".into(), std::env::var("SystemRoot").unwrap()),
         ("LAZTTY_FIXTURE".into(), "CALLER".into()),
+        ("oSc7577_ToKeN".into(), "inherited".into()),
         ("TERM".into(), "dumb".into()),
     ];
     let (tx, rx) = mpsc::channel();
@@ -119,13 +153,13 @@ fn server_launch_uses_the_creators_path_and_environment() {
                 program.into(),
                 "/d".into(),
                 "/c".into(),
-                "if not defined USERPROFILE echo %LAZTTY_FIXTURE%-%TERM%".into(),
+                "if not defined USERPROFILE if not defined OSC7577_TOKEN echo %LAZTTY_FIXTURE%-%TERM%".into(),
             ],
             (80, 6),
             (8, 16),
             ColorOutput::Auto,
             root.path(),
-            &env,
+            laztty_core::LauncherEnvironment { entries: &env, resume_token: None },
             TerminalHooks {
                 notify: move |_| {
                     let _ = tx.send(());

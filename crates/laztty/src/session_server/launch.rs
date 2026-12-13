@@ -53,6 +53,7 @@ impl Geometry {
 
 pub(super) struct SpawnContext {
     wake: Wake,
+    pub(super) resume: super::resume::Policy,
     clipboard: Clipboard,
     dnd: DndOutbox,
     env: Vec<(String, String)>,
@@ -73,6 +74,7 @@ impl SpawnContext {
         launch: Launch,
         clipboard: Clipboard,
         dnd: DndOutbox,
+        resume: super::resume::Policy,
     ) -> Result<(Self, Vec<String>, Geometry)> {
         let geometry = Geometry::new(launch.grid, launch.cell_px)?;
         let mut env = environment(launch.env)?;
@@ -85,6 +87,7 @@ impl SpawnContext {
         Ok((
             Self {
                 wake,
+                resume,
                 clipboard,
                 dnd,
                 env,
@@ -114,21 +117,6 @@ impl SpawnContext {
         cwd: &Path,
         geometry: Geometry,
     ) -> Result<(TerminalSession, PaneProgram, Source)> {
-        // No key is issued until owner monitoring, storage and confirmation
-        // are available together. Never use a key supplied by a launcher.
-        self.start_with_receiver(pane, argv, ssh_host, cwd, geometry, None)
-    }
-
-    pub(super) fn start_with_receiver(
-        &self,
-        pane: PaneId,
-        argv: Vec<String>,
-        ssh_host: Option<SshHost>,
-        cwd: &Path,
-        geometry: Geometry,
-        resume: Option<Arc<super::resume::Receiver>>,
-    ) -> Result<(TerminalSession, PaneProgram, Source)> {
-        let resume = resume.filter(|_| ssh_host.is_none());
         ensure!(
             cwd.is_absolute() && cwd.is_dir(),
             "directory not found: {}",
@@ -141,6 +129,8 @@ impl SpawnContext {
             argv.iter().all(|arg| !arg.contains('\0')),
             "invalid command argument"
         );
+        let pending = self.resume.prepare(ssh_host.is_none(), self.wake.clone());
+        let resume = pending.as_ref().map(|item| item.inbox.clone());
         let wake = self.wake.clone();
         let shell_events = self.shell_event_input.clone();
         let shell_event_filter = self.shell_event_filter.clone();
@@ -155,13 +145,16 @@ impl SpawnContext {
             geometry.cell_px,
             self.color,
             cwd,
-            &env,
+            laztty_core::LauncherEnvironment {
+                entries: &env,
+                resume_token: pending.as_ref().map(|item| item.inbox.token.as_str()),
+            },
             TerminalHooks {
                 notify: move |event| match event {
                     TerminalEvent::Output => wake.ready(),
                     TerminalEvent::ProgramResume(body) => {
-                        if resume.as_ref().is_some_and(|pane| pane.receive(&body)) {
-                            wake.ready();
+                        if let Some(inbox) = &resume {
+                            inbox.receive(body);
                         }
                     }
                     TerminalEvent::ClipboardWrite(text) => {
@@ -195,6 +188,9 @@ impl SpawnContext {
             },
         )
         .context("launch terminal process")?;
+        if let Some(pending) = pending {
+            self.resume.bind(pane, pending, &terminal);
+        }
         if let Some(style) = &self.style {
             style.apply(&terminal);
         }

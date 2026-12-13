@@ -30,15 +30,14 @@ pub(super) struct Verified {
     pub(super) cwd: Option<String>,
 }
 
+pub(super) struct Authenticated(Vec<u8>);
+
 pub(super) fn verify(
-    body: &[u8],
-    token: &[u8],
+    body: &Authenticated,
     received_at: u64,
     last_accepted: impl Fn(u32) -> Option<u64>,
 ) -> Outcome {
-    let Some(unsigned) = authenticate(body, token) else {
-        return Outcome::Ignore;
-    };
+    let unsigned = &body.0;
     // Only authenticated, fresh input may invalidate an existing record. Scan
     // byte fields first so even malformed UTF-8 elsewhere respects that order.
     let Some(time) = number(unsigned, b"time=") else {
@@ -54,7 +53,7 @@ pub(super) fn verify(
         .unwrap_or(Outcome::Reject(pid, time))
 }
 
-fn authenticate<'a>(body: &'a [u8], token: &[u8]) -> Option<&'a [u8]> {
+pub(super) fn authenticate(mut body: Vec<u8>, token: &[u8]) -> Option<Authenticated> {
     if token.is_empty() {
         return None;
     }
@@ -68,7 +67,11 @@ fn authenticate<'a>(body: &'a [u8], token: &[u8]) -> Option<&'a [u8]> {
         .chain_update(b":")
         .chain_update(token)
         .finalize();
-    constant_time_eq_32(&mac, &digest.into()).then_some(unsigned)
+    if !constant_time_eq_32(&mac, &digest.into()) {
+        return None;
+    }
+    body.truncate(unsigned.len());
+    Some(Authenticated(body))
 }
 
 fn number(body: &[u8], prefix: &[u8]) -> Option<u64> {
