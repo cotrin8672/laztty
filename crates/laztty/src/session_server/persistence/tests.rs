@@ -362,7 +362,9 @@ fn neither_clean_nor_damaged_workspaces_are_silently_overwritten() {
     let mut lease = start(&store);
     let mut clean = lease.state.clone();
     clean.shutdown_state = ShutdownState::Clean;
-    lease.commit(clean.clone()).unwrap();
+    lease.commit(clean).unwrap();
+    let clean = lease.state.clone();
+    assert_eq!(clean.saved_generation, 2);
     drop(lease);
     assert!(
         store

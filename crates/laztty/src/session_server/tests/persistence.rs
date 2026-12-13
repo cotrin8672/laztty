@@ -320,21 +320,25 @@ fn repeated_close_of_a_removed_pane_still_confirms_the_latest_layout() {
     );
     let split = h.snapshot(&mut view);
     let blocker = block_commit(store);
-    let attachment = view.as_ref().unwrap();
-    let close = || {
-        attachment
-            .session
-            .command(attachment.id, None, None, Command::ClosePane(split.active))
+    let close = |view: &mut Option<Attachment>| {
+        let revision = h.snapshot(view).layout_revision;
+        let attachment = view.as_ref().unwrap();
+        attachment.session.command(
+            attachment.id,
+            Some(revision),
+            None,
+            Command::ClosePane(split.active),
+        )
     };
     for _ in 0..2 {
-        let err = close()
+        let err = close(&mut view)
             .err()
             .expect("unconfirmed close must not be acknowledged");
         assert!(err.to_string().contains("save unconfirmed"), "{err:#}");
     }
     assert_eq!(store.saved(NAME).layout.unwrap().panes.len(), 2);
     drop(blocker);
-    close().unwrap();
+    close(&mut view).unwrap();
     let layout = store.saved(NAME).layout.unwrap();
     assert_eq!(layout.panes.len(), 1);
     assert_eq!(layout.panes[0].id, before.active);
