@@ -8,6 +8,19 @@ import subprocess
 
 
 DESKTOP_STEP = "Verify scroll, WebView clicks and pane input using the packaged ZIP"
+RUNTIME_CHECKS = {
+    "address-sanitizer": {
+        "ASan": "Test the terminal core and Ghostty wrapper with Rust AddressSanitizer",
+    },
+    "loom-and-fuzz": {
+        "Corpus": "Replay the geometry, registered-pane APC and pane navigation corpora",
+        "Loom": "Model the session server wake",
+        "fuzz · grid_placement": "Generate bounded geometry cases",
+        "fuzz · apc_stream": "Vary chunk boundaries for valid registered-pane APC operations",
+        "fuzz · pane_navigation": "Compare pane navigation with a cell grid after layout and focus changes",
+    },
+}
+LOOKUP_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError)
 
 
 def api(endpoint):
@@ -15,12 +28,36 @@ def api(endpoint):
     return json.loads(result.stdout)
 
 
-def runtime(actions):
+def runtime_jobs(actions, run_id):
+    response = api(f"{actions}/runs/{run_id}/jobs?per_page=100")
+    jobs = {job["name"]: job for job in response["jobs"]}
+    results = {}
+    for name, checks in RUNTIME_CHECKS.items():
+        job = jobs.get(name, {})
+        steps = {step["name"]: step["conclusion"] for step in job.get("steps", [])}
+        missing = "skipped" if job.get("conclusion") == "skipped" else None
+        results[name] = {"id": job.get("id"), "result": job.get("conclusion"),
+                         "steps": {label: steps.get(step, missing) for label, step in checks.items()}}
+    return results
+
+
+def runtime(actions, event="schedule"):
     # Scheduled runs resolve dev themselves. head_sha describes the trigger on main.
-    runs = api(f"{actions}/workflows/runtime-quality.yml/runs?event=schedule&status=completed&per_page=1")
-    for run in runs["workflow_runs"]:
-        return {"run": run["id"], "date": run["updated_at"], "result": run["conclusion"],
-                "event": "schedule", "branch": "dev"}
+    endpoint = f"{actions}/workflows/runtime-quality.yml/runs?event={event}"
+    runs = api(f"{endpoint}&status=completed&per_page=1")["workflow_runs"]
+    if not runs:
+        pending = api(f"{endpoint}&per_page=1")["workflow_runs"]
+        return {"result": "no_completed_runs" if pending else "no_runs"}
+    run = runs[0]
+    entry = {"run": run["id"], "date": run["updated_at"], "result": run["conclusion"],
+             "event": event, "branch": "dev" if event == "schedule" else run["head_branch"]}
+    if event == "workflow_dispatch":
+        entry["sha"] = run["head_sha"]
+    try:
+        entry["jobs"] = runtime_jobs(actions, run["id"])
+    except LOOKUP_ERRORS as error:
+        print(f"::warning::Could not read {event} jobs ({type(error).__name__})")
+    return entry
 
 
 def desktop(actions):
@@ -41,10 +78,11 @@ def desktop(actions):
 
 def history(repo):
     results = {}
-    for name, lookup in (("runtime", runtime), ("desktop", desktop)):
+    for name, lookup in (("runtime", runtime), ("manual", lambda a: runtime(a, "workflow_dispatch")),
+                         ("desktop", desktop)):
         try:
             results[name] = lookup(f"repos/{repo}/actions")
-        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+        except LOOKUP_ERRORS as error:
             print(f"::warning::Could not read {name} history ({type(error).__name__})")
             results[name] = None
     return results
