@@ -345,6 +345,13 @@ def fixture(label: str, folder: Path):
         if parts == ["text-sizing"]:
             text_sizing_probe()
             continue
+        if parts == ["resume-frames"]:
+            # The marker cannot be produced by input echo. An OSC body or
+            # terminator leaking to cells breaks this contiguous line.
+            print("\r\nW7577<\x1b]7577;?\x07"
+                  "\x1b]7577;pid=1:time=1:argv=d2lyZS1vbmx5:mac=" + "0" * 64 + "\x1b\\"
+                  "\x1b]7577;" + "x" * 8193 + "\x07>READY !", flush=True)
+            continue
         if parts == ["repeat-shell-events"]:
             sequence = "\x1b]1337;SetUserVar=repeat=c2FtZQ==\x07"
             noise = "\x1b]1337;SetUserVar=noise=c2FtZQ==\x07"
@@ -811,6 +818,16 @@ def run_checks(binary: Path, working: Path, report: dict):
                                           "attached client received the sized-text frame")
                 assert sized_pane(attached) == sized_pane(sized)
             record("OSC 66 width, scale and partial sizing through bundled ConPTY and attach")
+
+            write_line(first, a, "resume-frames")
+            for client in (first, second, third):
+                snap = snapshot_until(client, lambda s: contains_line(s, a, "W7577<>READY !"),
+                                      "OSC 7577 followed by visible text")
+                for item in snap["panes"]:
+                    text = "".join(frame_lines(item))
+                    assert "d2lyZS1vbmx5" not in text and ":mac=" not in text, "OSC 7577 in cells"
+                assert "d2lyZS1vbmx5" not in json.dumps(snap), "OSC 7577 in snapshot metadata"
+            record("OSC 7577 BEL, ST and overlong output stay out of three attached views")
 
             write_line(first, a, "history")
             bottom_marker = f"WVIEWPORT A {a_pid} !"
