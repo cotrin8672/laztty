@@ -6,6 +6,8 @@ pub(super) use program::ShellImage;
 mod recovery;
 mod save;
 mod shutdown;
+#[cfg(test)]
+mod surface_wire;
 
 use super::{
     Access, PaneSlot, SessionKey, SessionMux, Wake,

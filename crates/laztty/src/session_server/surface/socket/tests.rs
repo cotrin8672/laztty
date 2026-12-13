@@ -3,6 +3,29 @@ use crate::session_server::{SessionKey, Wake};
 use laztty_core::WebviewState;
 use laztty_surface::CellRect;
 
+impl crate::session_server::surface::Surfaces {
+    pub(in crate::session_server) fn mount_test_frame(
+        &mut self,
+        pane: PaneId,
+        terminal: &TerminalSession,
+        frame: crate::surface_host::Frame,
+    ) {
+        let instance = "abcd".repeat(8);
+        assert!(terminal.register_webview(&instance));
+        terminal.mount_webview(&instance, 0, 0, 1, 1).unwrap();
+        let mut document = Document::new(23, CellSize { rows: 1, cols: 1 }, true);
+        document.frame = Some(frame);
+        self.0.get_mut(&pane).unwrap().sockets.mounts.insert(
+            MountId::new(42),
+            Mounted {
+                document,
+                instance,
+                bridged: true,
+            },
+        );
+    }
+}
+
 #[test]
 fn socket_focus_follows_the_requesting_view_until_the_next_focus_change() {
     let mut sockets = Sockets::default();

@@ -7,6 +7,27 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 mod resume;
 
+impl SessionClient {
+    pub(crate) fn test_window_on_pipe(
+        pipe: session_pipe::Pipe,
+        scope: Option<Scope>,
+        name: &str,
+    ) -> (WindowConnection, mpsc::Receiver<()>) {
+        let mut client = Self::handshake(
+            pipe.clone(),
+            pipe.clone(),
+            move || pipe.cancel(),
+            Some("test"),
+            scope,
+        )
+        .unwrap();
+        client
+            .execute(Request::Attach { name: name.into() })
+            .unwrap();
+        start_window(client)
+    }
+}
+
 fn start_window(client: SessionClient) -> (WindowConnection, mpsc::Receiver<()>) {
     let (wake, ready) = mpsc::channel();
     let window = client
