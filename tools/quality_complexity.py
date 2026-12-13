@@ -17,6 +17,20 @@ import subprocess
 import sys
 import tempfile
 
+from quality_summary import COMPLEXITY_LIMITS
+
+
+def regressions(functions, base):
+    """A file and qualified name identify a function, as in the PR summary."""
+    if not functions or not base:
+        raise ValueError("Cannot compare empty complexity measurements")
+    limit = COMPLEXITY_LIMITS[-1]
+    for key, entry in sorted(functions.items()):
+        score = entry["cognitive"]
+        before = base[key]["cognitive"] if key in base else None
+        if score > limit and (before is None or score > before):
+            yield f"{key} (line {entry['line']}): {before if before is not None else 'new'} -> {score}"
+
 
 CFG_TEST = re.compile(r"#\[cfg\((?:all|any)?\(?[^]]*\btest\b[^]]*\)\]")
 MOD_DECL = re.compile(r"\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*(;|\{)")
@@ -158,11 +172,16 @@ def main():
     parser.add_argument("root", type=Path, help="Checkout to measure")
     parser.add_argument("output", type=Path, help="JSON file to write {key: {cognitive, cyclomatic, line}}")
     parser.add_argument("--cli", default="rust-code-analysis-cli")
+    parser.add_argument("--compare", type=Path, help="Fail on new or increased scores above 25 vs this JSON")
     args = parser.parse_args()
     functions = measure(args.root, args.cli)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(functions, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"{len(functions)} product functions measured in {args.root}", file=sys.stderr)
+    if args.compare:
+        errors = list(regressions(functions, json.loads(args.compare.read_text(encoding="utf-8"))))
+        if errors:
+            raise SystemExit("Cognitive complexity regression:\n" + "\n".join(errors))
 
 
 if __name__ == "__main__":

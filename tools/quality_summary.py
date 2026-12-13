@@ -21,6 +21,9 @@ import subprocess
 import sys
 import zipfile
 
+from check_changed_coverage import display
+from check_line_coverage import CORE, HOST
+
 
 SCHEMA = 1
 ARTIFACT = "quality-summary"
@@ -34,8 +37,8 @@ CHANGED_LIMIT = 20
 
 # Same package scopes as tools/check_line_coverage.py.
 COVERAGE_SCOPES = {
-    "core": {"ghostty", "session", "terminal-core", "window-geometry"},
-    "host": {"laztty"},
+    "core": CORE,
+    "host": HOST,
     "workspace": None,
 }
 COVERAGE_LABELS = {
@@ -241,6 +244,11 @@ def build(args):
     measured.update(timings_metric(getattr(args, "timings_log", None)))
     functions = read_json(args.complexity)
     measured["complexity"] = complexity_metric(functions)
+    changed = getattr(args, "changed_coverage", None)
+    delta = read_json(changed) if changed and changed.is_file() else None
+    if delta and delta["head"] != args.sha:
+        raise ValueError("Changed coverage must refer to the measured commit")
+    history = getattr(args, "history", None)
 
     metrics = {}
     for key, value in measured.items():
@@ -262,6 +270,8 @@ def build(args):
         "complexity_functions": {key: entry["cognitive"] for key, entry in sorted(functions.items())},
         # Job results belong to this run only, so they are never carried over.
         "checks": check_results(getattr(args, "checks", None)),
+        "changed_coverage": delta,
+        "history": read_json(history) if history else {},
     }
 
 
@@ -379,6 +389,19 @@ def report(head, base, head_functions, base_functions, title, base_label, comple
     if carried_any:
         lines += ["", "※ この変更では計測が走らなかった指標です。前回の記録の値をそのまま載せています。"]
 
+    if delta := head.get("changed_coverage"):
+        lines += ["", f"### 変更行のカバレッジ（Windows、基準 `{short(delta['base'])}`）",
+                  "", f"変更した実行可能行のうち **{display(delta)}** を通過しました。"]
+        missing = [row for row in delta["files"] if row["missed"] or row["status"] == "unmeasured"]
+        for row in missing[:CHANGED_LIMIT]:
+            numbers = ", ".join(row["missed"][:10]) or "未計測"
+            if len(row["missed"]) > 10:
+                numbers += " …"
+            path = row["path"].replace("`", "&#96;")
+            lines.append(f"- `{path}` の未通過行　{numbers}")
+        if len(missing) > CHANGED_LIMIT:
+            lines.append(f"- ほか {len(missing) - CHANGED_LIMIT} ファイル。全件は Windows カバレッジの成果物にあります。")
+
     if base_functions is not None:
         rose, crossed, new_over, fell = complexity_changes(head_functions, base_functions)
         limit = COMPLEXITY_LIMITS[0]
@@ -397,7 +420,8 @@ def report(head, base, head_functions, base_functions, title, base_label, comple
             if len(entries) > CHANGED_LIMIT:
                 lines.append(f"| ほか {len(entries) - CHANGED_LIMIT} 個 | | |")
         lines.append("")
-        lines.append(f"⚠️ は新しく {limit} を超えた関数です。この表は報告だけで、CI を失敗させません。")
+        lines.append(f"⚠️ は新しく {limit} を超えた関数です。PR とマージキューでは、"
+                     f"新規または増加した値が {COMPLEXITY_LIMITS[-1]} を超えると検査が失敗します。")
 
     if head.get("run_url"):
         lines += ["", f"[計測した実行]({head['run_url']})"]
@@ -487,9 +511,11 @@ def main():
     build_parser.add_argument("--complexity", type=Path, required=True)
     build_parser.add_argument("--core-coverage", type=Path)
     build_parser.add_argument("--windows-coverage", type=Path)
+    build_parser.add_argument("--changed-coverage", type=Path)
+    build_parser.add_argument("--history", type=Path)
     build_parser.add_argument("--mutations", type=Path)
     build_parser.add_argument("--windows-unit-coverage", type=Path,
-                              help="llvm-cov summary of the Windows unit tests alone")
+                              help="Windows workspace tests before the session E2E run")
     build_parser.add_argument("--dependency-log", type=Path, help="cargo-deny log, or the artifact directory")
     build_parser.add_argument("--timings-log", type=Path, help="Timings log, or the artifact directory")
     build_parser.add_argument("--checks", help="JSON of the summary job's needs context")

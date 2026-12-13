@@ -9,26 +9,35 @@ import re
 
 GOAL = 80
 # Hundredths of a percent. Raise a floor after validating the new baseline in CI.
-FLOORS = {"core": 8000, "host": 3440, "workspace": 5080}
+FLOORS = {"core": 8500, "host": 4600, "workspace": 6100}
+CORE = {"ghostty", "session", "terminal-core", "window-geometry"}
+HOST = {"laztty"}
+EXPECTED = {
+    "core": CORE,
+    "host": HOST,
+    "workspace": CORE | HOST | {"composition-probe", "surface-ipc", "terminal-render", "win-ipc"},
+}
 
 
 def line_counts(report, scope):
     entries = report["data"]
     if len(entries) != 1:
         raise ValueError("expected one merged llvm-cov report")
-    packages = {"core": {"ghostty", "session", "terminal-core", "window-geometry"}, "host": {"laztty"}}
+    measured = set()
     covered = total = 0
     for entry in entries[0]["files"]:
         source = re.search(r"(?:^|/)crates/([^/]+)/src/", entry["filename"].replace("\\", "/"))
-        if not source or (scope in packages and source[1] not in packages[scope]):
+        if not source or (scope != "workspace" and source[1] not in EXPECTED[scope]):
             continue
         lines = entry["summary"]["lines"]
         if not 0 <= lines["covered"] <= lines["count"]:
             raise ValueError(f"invalid coverage counts for {entry['filename']}")
+        if lines["count"]:
+            measured.add(source[1])
         covered += lines["covered"]
         total += lines["count"]
-    if not total:
-        raise ValueError(f"no measured lines for {scope}")
+    if missing := EXPECTED[scope] - measured:
+        raise ValueError(f"no measured lines for {scope} crates: {', '.join(sorted(missing))}")
     return covered, total
 
 

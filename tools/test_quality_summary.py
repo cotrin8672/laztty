@@ -44,6 +44,25 @@ class Fixture(unittest.TestCase):
 
 
 class CoverageTest(Fixture):
+    def test_changed_coverage_is_specific_to_this_comparison(self):
+        delta = {"head": "abc", "base": "def", "status": "partial", "total": 2, "covered": 1,
+                 "files": [{"path": "a.rs", "missed": ["9"]},
+                           {"path": "b.rs", "status": "unmeasured", "missed": []}]}
+        args = argparse.Namespace(sha="abc", ref="dev", event="pull_request", run_url="",
+                                  complexity=self.write("cx.json", {}), core_coverage=None,
+                                  windows_coverage=None, mutations=None, previous=None,
+                                  changed_coverage=self.write("changed.json", delta))
+        head = quality_summary.build(args)
+        text = quality_summary.report(head, None, {}, None, "品質", "dev")
+        self.assertIn("1/2 (partial)", text)
+        self.assertIn("未計測", text)
+        self.assertIn("a.rs", text)
+        next_head = self.build("xyz", {}, previous=self.write("prior.json", head))
+        self.assertIsNone(next_head["changed_coverage"])
+        args.sha = "xyz"
+        with self.assertRaises(ValueError):
+            quality_summary.build(args)
+
     def test_scopes_follow_the_floor_script(self):
         report = llvm_report([
             ("/work/crates/terminal-core/src/a.rs", 8, 10, 1, 2),
@@ -204,6 +223,20 @@ class ComplexityTest(Fixture):
         self.write("rca/crates/demo/src/tests.rs.json", {"name": "crates/demo/src/tests.rs",
                                                          "spaces": [space("other", 1)]})
         self.assertEqual(list(quality_complexity.collect(root, rca)), ["crates/demo/src/lib.rs::product"])
+
+
+class ComplexityGateTest(unittest.TestCase):
+    def test_only_new_or_increased_scores_above_25_fail(self):
+        def scores(**values):
+            return {key: {"cognitive": score, "line": 7} for key, score in values.items()}
+
+        before = scores(same=42, improved=40, allowed=24, crossed=25, worse=28, removed=55)
+        after = scores(same=42, improved=32, allowed=25, crossed=26, worse=29, new=26, small=25)
+        self.assertEqual(list(quality_complexity.regressions(after, before)), [
+            "crossed (line 7): 25 -> 26", "new (line 7): new -> 26", "worse (line 7): 28 -> 29",
+        ])
+        with self.assertRaises(ValueError):
+            list(quality_complexity.regressions(after, {}))
 
 
 if __name__ == "__main__":
