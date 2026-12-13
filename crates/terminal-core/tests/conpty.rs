@@ -332,9 +332,45 @@ const INTERRUPT_FIXTURE: &str = "LAZTTY_TEST_INTERRUPT_FIXTURE";
 fn interrupt_foreground_fixture() {
     if std::env::var_os(INTERRUPT_FIXTURE).is_some() {
         // The leading newline separates the readiness line from libtest's prefix.
-        println!("\nBUSYCHILD");
+        println!("\nPID={}\nBUSYCHILD", std::process::id());
         std::thread::sleep(Duration::from_secs(60));
     }
+}
+
+#[test]
+fn terminal_root_matches_the_process_reporting_from_its_own_pty() {
+    let _conpty_guard = serialize_conpty();
+    let (tx, rx) = mpsc::channel();
+    let session = TerminalSession::spawn_with_hooks(
+        vec![
+            std::env::current_exe().unwrap().to_str().unwrap().into(),
+            "--ignored".into(),
+            "--exact".into(),
+            "interrupt_foreground_fixture".into(),
+            "--nocapture".into(),
+        ],
+        (100, 12),
+        (0, 0),
+        laztty_core::ColorOutput::Auto,
+        &std::env::current_dir().unwrap(),
+        &[(INTERRUPT_FIXTURE, Some("1"))],
+        laztty_core::TerminalHooks {
+            notify: move |_| {
+                let _ = tx.send(());
+            },
+            clipboard: None,
+            kitty_graphics: Default::default(),
+        },
+    )
+    .unwrap();
+    let frame = wait(&session, &rx, |f| {
+        rows(f).iter().any(|s| s.trim() == "BUSYCHILD")
+    });
+    let reported = rows(&frame)
+        .iter()
+        .find_map(|row| row.trim().strip_prefix("PID=")?.parse::<u32>().ok())
+        .unwrap();
+    assert_eq!(session.root_process_id(), Some(reported));
 }
 
 #[test]

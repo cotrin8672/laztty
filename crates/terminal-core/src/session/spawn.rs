@@ -273,3 +273,93 @@ impl TerminalSession {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{LauncherEnvironment, RESUME_TOKEN_ENV};
+    use std::ffi::OsStr;
+
+    #[test]
+    fn launcher_rejects_invalid_environment_entries() {
+        for (key, value) in [("", "x"), ("a=b", "x"), ("a\0b", "x"), ("a", "x\0y")] {
+            let mut command = CommandBuilder::new("shell");
+            let result = ChildEnvironment::Launcher(LauncherEnvironment {
+                entries: &[(key.into(), value.into())],
+                resume_token: None,
+            })
+            .apply(&mut command, ColorOutput::Auto);
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "invalid launcher environment entry"
+            );
+        }
+    }
+
+    #[test]
+    fn launcher_applies_color_policy_and_only_accepts_an_issued_token() {
+        let entries = [
+            ("NO_COLOR".into(), "caller".into()),
+            (RESUME_TOKEN_ENV.into(), "untrusted".into()),
+        ];
+        for (color, expected, issued) in [
+            (ColorOutput::Always, None, Some("issued")),
+            (ColorOutput::Never, Some("1"), None),
+            (ColorOutput::Auto, Some("caller"), None),
+        ] {
+            let mut command = CommandBuilder::new("shell");
+            command.env("TERM", "dumb");
+            ChildEnvironment::Launcher(LauncherEnvironment {
+                entries: &entries,
+                resume_token: issued,
+            })
+            .apply(&mut command, color)
+            .unwrap();
+            assert_eq!(command.get_env("NO_COLOR"), expected.map(OsStr::new));
+            assert_eq!(command.get_env(RESUME_TOKEN_ENV), issued.map(OsStr::new));
+        }
+    }
+
+    #[test]
+    fn overrides_can_remove_color_policy_but_cannot_add_a_resume_token() {
+        let mut command = CommandBuilder::new("shell");
+        ChildEnvironment::Overrides(&[
+            ("NO_COLOR", None),
+            ("TERM", Some("custom")),
+            (RESUME_TOKEN_ENV, Some("untrusted")),
+        ])
+        .apply(&mut command, ColorOutput::Never)
+        .unwrap();
+        assert_eq!(command.get_env("TERM"), Some(OsStr::new("custom")));
+        assert!(command.get_env("NO_COLOR").is_none());
+        assert!(command.get_env(RESUME_TOKEN_ENV).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn missing_path_does_not_restore_the_registry_path() {
+        // Run only this test with PATH removed, leaving sibling tests untouched.
+        const CHILD: &str = "LAZTTY_TEST_MISSING_PATH";
+        if std::env::var_os(CHILD).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "session::spawn::tests::missing_path_does_not_restore_the_registry_path",
+                ])
+                .env(CHILD, "1")
+                .env_remove("PATH")
+                .output()
+                .unwrap();
+            assert!(child.status.success());
+            assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+            return;
+        }
+        assert!(std::env::var_os("PATH").is_none());
+        let mut command = CommandBuilder::new("shell");
+        command.env("Path", "registry");
+        ChildEnvironment::Overrides(&[])
+            .apply(&mut command, ColorOutput::Auto)
+            .unwrap();
+        assert!(command.get_env("Path").is_none());
+    }
+}
