@@ -264,6 +264,38 @@ fn clear_reset_alt_screen_ed_and_ind_scroll_semantics() {
 }
 
 #[test]
+fn querying_cursor_visibility_does_not_soft_reset_extra_cursors() {
+    let mut screen = Screen::new(Size::new(6, 4).unwrap()).unwrap();
+    let mut controls = ControlStrings::default();
+    // DECRQM and DECSTR both end in 'p', but only CSI ! p resets the terminal.
+    controls.advance(&mut screen, b"\x1b[>1;2:2:3 q\x1b[?25$p");
+    let frame = screen.frame();
+    assert_eq!(frame.extra_cursors.len(), 1);
+    let cursor = frame.extra_cursors[0];
+    assert_eq!((cursor.col, cursor.row), (2, 1));
+}
+
+#[test]
+fn deferred_clear_ends_on_valid_replacement_or_loss_of_last_held_cursor() {
+    let mut screen = Screen::new(Size::new(6, 4).unwrap()).unwrap();
+    let mut controls = ControlStrings::default();
+    // Drive the parser without a worker so no timer can commit the clear.
+    controls.advance(&mut screen, b"\x1b[>29;2:2:3 q\x1b[>0 q");
+    let deadline = screen.multiple_cursors.clear_deadline().unwrap();
+    controls.advance(&mut screen, b"\x1b[>29;2:5:1 q"); // invalid row
+    assert_eq!(screen.multiple_cursors.clear_deadline(), Some(deadline));
+    controls.advance(&mut screen, b"\x1b[>29;2:2:6;2:4:3 q");
+    assert_eq!(screen.multiple_cursors.clear_deadline(), None);
+
+    controls.advance(&mut screen, b"\x1b[>0;4 q");
+    let deadline = screen.multiple_cursors.clear_deadline().unwrap();
+    screen.multiple_cursors.clip_to(5, 4); // drops column 6, keeps row 4
+    assert_eq!(screen.multiple_cursors.clear_deadline(), Some(deadline));
+    screen.multiple_cursors.clip_to(5, 3); // row 4 is now outside too
+    assert_eq!(screen.multiple_cursors.clear_deadline(), None);
+}
+
+#[test]
 fn neovim_clear_and_set_across_pty_splits_avoids_flash_while_preserving_intentional_clear() {
     let (wake, wakes) = mpsc::channel();
     let (write, reads) = crossbeam_channel::bounded(4);

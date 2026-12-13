@@ -19,6 +19,24 @@ fn keyboard_moves_nearest_divider_in_both_directions() {
 }
 
 #[test]
+fn resizing_to_one_row_succeeds_but_zero_rows_preserves_the_layout() {
+    let mut mux = mux();
+    mux.layout((81, 6));
+    let top = mux.active_id();
+    mux.split((), PathBuf::new(), "nu".into(), Direction::Below);
+
+    assert!(mux.adjust_active_split(Direction::Above, 1));
+    assert_eq!(mux.pane_rect(top).unwrap().h, 1);
+    assert_eq!(mux.active_rect().h, 4);
+    let minimum = mux.visible();
+    assert!(!mux.adjust_active_split(Direction::Above, 1));
+    assert_eq!(mux.visible(), minimum);
+    // Recompute from the split tree to check rollback beyond the cached rectangles.
+    mux.layout((81, 6));
+    assert_eq!(mux.visible(), minimum);
+}
+
+#[test]
 fn repeated_resize_moves_exactly_one_cell_in_odd_width_windows() {
     let mut mux = mux();
     mux.layout((213, 58));
@@ -275,6 +293,29 @@ fn dragging_a_divider_lands_it_on_the_target_cell_even_from_another_tab() {
     assert!(mux.adjust(left, Direction::Right, -20));
     assert_eq!(rect(&mux, left).right(), edge - 13);
     assert_eq!(u32::from(rect(&mux, right).x), rect(&mux, left).right() + 1);
+}
+
+#[test]
+fn equal_unfocused_neighbors_use_layout_order_until_the_shared_edge_differs() {
+    let mut mux = mux();
+    mux.layout((81, 24));
+    let bottom = mux
+        .split_pane(
+            mux.active_id(),
+            (),
+            PathBuf::new(),
+            "nu".into(),
+            Direction::Right,
+        )
+        .unwrap();
+    let top = mux
+        .split_pane(bottom, (), PathBuf::new(), "nu".into(), Direction::Above)
+        .unwrap();
+
+    // Both span 12 rows including the divider. The upper pane was created last.
+    assert_eq!(mux.neighbor(Direction::Right), Some(top));
+    assert!(mux.adjust(bottom, Direction::Above, 1));
+    assert_eq!(mux.neighbor(Direction::Right), Some(bottom));
 }
 
 #[test]
