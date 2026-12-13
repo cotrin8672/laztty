@@ -356,6 +356,70 @@ fn retired_ids_cannot_be_reintroduced_by_a_stale_layout() {
 }
 
 #[test]
+fn occupied_private_slot_rejects_a_junction_even_when_dangling() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let target = base.join("target");
+    std::fs::create_dir(&target).unwrap();
+    let link = base.join("laztty-sessions");
+    let output = std::process::Command::new("cmd.exe")
+        .current_dir(base)
+        .args(["/d", "/c", "mklink", "/J", "laztty-sessions", "target"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let rejected = || {
+        assert!(directory_exists(&link).is_err());
+        assert!(Store::application_root(base).is_err());
+        assert!(!base.join("laztty/workspaces").exists());
+    };
+    rejected();
+    std::fs::remove_dir(target).unwrap();
+    rejected();
+}
+
+#[test]
+fn untrusted_shared_parent_uses_private_storage_and_keeps_it_after_repair() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let shared = base.join("laztty");
+    std::fs::create_dir(&shared).unwrap();
+    let webview = shared.join("WebView2");
+    std::fs::create_dir(&webview).unwrap();
+    let denied = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    let fallback = Store::choose_parent(base, denied).unwrap();
+    assert_eq!(fallback, base.join("laztty-sessions"));
+    verify_private_directory(&fallback).unwrap();
+    assert!(!shared.join("workspaces").exists());
+    assert!(webview.is_dir());
+    let owner = || Owner::current("test", "instance", "endpoint").unwrap();
+    let store = Store::under(base, owner()).unwrap();
+    assert_eq!(store.root, fallback.join("workspaces").join("v1"));
+    let saved = start(&store).state;
+    assert_eq!(Store::under(base, owner()).unwrap().saved(NAME), saved);
+    std::fs::create_dir(shared.join("workspaces")).unwrap();
+    assert!(Store::under(base, owner()).is_err());
+    assert_eq!(store.saved(NAME), saved);
+}
+
+#[test]
+fn cannot_fork_or_repair_an_unverifiable_existing_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let store = Store::under(
+        base,
+        Owner::current("test", "instance", "endpoint").unwrap(),
+    )
+    .unwrap();
+    let saved = start(&store).state;
+    let error =
+        Store::choose_parent(base, |_| Err(io::ErrorKind::PermissionDenied.into())).unwrap_err();
+    assert!(error.to_string().contains("existing workspace storage"));
+    assert!(!base.join("laztty-sessions").exists());
+    assert_eq!(store.saved(NAME), saved);
+}
+
+#[test]
 fn application_directory_accepts_a_shared_parent_but_rechecks_private_children() {
     let tmp = tempfile::tempdir().unwrap();
     let open = || {

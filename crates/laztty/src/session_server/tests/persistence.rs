@@ -187,6 +187,133 @@ fn failed_close_never_acknowledges_or_releases_the_name_until_retried() {
 }
 
 #[test]
+fn natural_exit_retries_nonsharing_deletion_and_hides_the_ended_session() {
+    let (_root, h) = harness();
+    let store = h.server.store.as_ref().unwrap();
+    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    h.wait(&mut view, ready_pid);
+    let session = h.server.get(NAME).unwrap();
+    let pane = h.snapshot(&mut view).active;
+    // Simulate a briefly unavailable index without a sharing violation.
+    // This used to exhaust the only retry and leave an inert list entry.
+    let index = store.index_path(NAME);
+    let held = index.with_extension("unavailable");
+    std::fs::rename(&index, &held).unwrap();
+    h.enter_line(&mut view, pane, "QUIT");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while session.is_running() {
+        assert!(h.receive(deadline), "last child did not exit");
+    }
+    while session.save_failures() < 2 {
+        assert!(Instant::now() < deadline, "missing deletion retry");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        matches!(h.server.request(&mut None, Request::List, std::process::id()).unwrap(),
+        Reply::Sessions(names) if names.is_empty())
+    );
+    assert!(h.server.reserve(NAME.into()).is_err());
+    assert!(h.server.attach(session).is_err());
+    std::fs::rename(held, index).unwrap();
+    while h.server.get(NAME).is_ok() {
+        assert!(
+            h.receive(deadline),
+            "confirmed deletion did not release the name"
+        );
+    }
+    assert!(store.saved(NAME).layout.is_none());
+    let mut replacement = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    h.ok(&mut replacement, Request::Close { name: NAME.into() });
+}
+
+#[test]
+fn natural_exit_retries_an_interrupted_save_and_releases_the_name() {
+    let (_root, h) = harness();
+    let store = h.server.store.as_ref().unwrap();
+    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    h.wait(&mut view, ready_pid);
+    let session = h.server.get(NAME).unwrap();
+    let pane = h.snapshot(&mut view).active;
+    session.panic_next_save(false);
+    h.enter_line(&mut view, pane, "QUIT");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while h.server.get(NAME).is_ok() {
+        assert!(h.receive(deadline), "interrupted deletion did not recover");
+    }
+    assert!(session.save_failures() >= 1);
+    assert!(store.saved(NAME).layout.is_none());
+    let mut next = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    h.ok(&mut next, Request::Close { name: NAME.into() });
+}
+
+#[test]
+fn interrupted_save_rejects_close_until_the_deletion_is_confirmed() {
+    let (_root, h) = harness();
+    let store = h.server.store.as_ref().unwrap();
+    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    let before = store.saved(NAME);
+    let session = h.server.get(NAME).unwrap();
+    let blocker = block_commit(store);
+    session.panic_next_save(false);
+    let close = || Request::Close { name: NAME.into() };
+    let err = h
+        .server
+        .request(&mut view, close(), std::process::id())
+        .err()
+        .unwrap();
+    assert!(
+        format!("{err:#}").contains("workspace save interrupted"),
+        "{err:#}"
+    );
+    assert!(h.server.running_names().is_empty());
+    assert!(h.server.reserve(NAME.into()).is_err());
+    assert_eq!(store.saved(NAME), before);
+    drop(blocker);
+    h.ok(&mut view, close());
+    assert!(h.server.get(NAME).is_err());
+    assert!(store.saved(NAME).layout.is_none());
+}
+
+#[test]
+fn stopped_worker_never_acknowledges_a_delete_or_strands_a_dead_session() {
+    let (_root, h) = harness();
+    let store = h.server.store.as_ref().unwrap();
+    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    h.wait(&mut view, ready_pid);
+    let before = store.saved(NAME);
+    let session = h.server.get(NAME).unwrap();
+    session.panic_next_save(true);
+    let close = || Request::Close { name: NAME.into() };
+    assert!(
+        h.server
+            .request(&mut view, close(), std::process::id())
+            .is_err()
+    );
+    assert!(
+        h.server
+            .request(&mut view, close(), std::process::id())
+            .is_err()
+    );
+    assert!(h.server.running_names().is_empty());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while h.server.get(NAME).is_ok() {
+        assert!(
+            h.receive(deadline),
+            "dead writer did not release the session"
+        );
+    }
+    let attachment = view.as_ref().unwrap();
+    assert!(
+        session
+            .command(attachment.id, None, None, Command::ClosePane(0))
+            .is_err()
+    );
+    assert!(session.close().is_err());
+    assert_eq!(store.saved(NAME), before);
+    assert!(store.create(NAME).is_err());
+}
+
+#[test]
 fn failed_deletion_after_natural_exit_retries_without_another_command() {
     let (_root, h) = harness();
     let store = h.server.store.as_ref().unwrap();

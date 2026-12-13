@@ -26,9 +26,22 @@ struct Save {
 #[derive(Default)]
 struct Status {
     deleted: AtomicBool,
+    stopped: AtomicBool,
+    #[cfg(test)]
+    panic_in_save: AtomicBool,
+    #[cfg(test)]
+    stop_worker: AtomicBool,
     #[cfg(test)]
     failed: std::sync::atomic::AtomicUsize,
     wake: OnceLock<Wake>,
+}
+
+impl Status {
+    fn notify(&self) {
+        if let Some(wake) = self.wake.get() {
+            wake.ready();
+        }
+    }
 }
 
 pub(in crate::session_server) struct Writer {
@@ -67,7 +80,18 @@ impl Writer {
         let shared = Arc::clone(&status);
         let worker = thread::Builder::new()
             .name("workspace writer".into())
-            .spawn(move || run(lease, rx, shared))?;
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run(lease, rx, shared.clone());
+                }));
+                if result.is_err() {
+                    shared.stopped.store(true, Ordering::Release);
+                    tracing::error!(
+                        "workspace writer stopped unexpectedly; retaining the last confirmed save"
+                    );
+                    shared.notify();
+                }
+            })?;
         Ok(Self {
             tx: Mutex::new(Some(tx)),
             worker: Some(worker),
@@ -83,13 +107,22 @@ impl Writer {
     // Disconnect the queue so stale attachments cannot publish a tombstone.
     pub(in crate::session_server) fn abandon(&self) {
         drop(laztty_core::lock_or_recover(&self.tx).take());
-        if let Some(wake) = self.status.wake.get() {
-            wake.ready();
-        }
+        self.status.notify();
     }
 
     pub(in crate::session_server) fn abandoned(&self) -> bool {
-        laztty_core::lock_or_recover(&self.tx).is_none()
+        self.status.stopped.load(Ordering::Acquire)
+            || laztty_core::lock_or_recover(&self.tx).is_none()
+    }
+
+    #[cfg(test)]
+    pub(in crate::session_server) fn panic_next(&self, stop_worker: bool) {
+        let flag = if stop_worker {
+            &self.status.stop_worker
+        } else {
+            &self.status.panic_in_save
+        };
+        flag.store(true, Ordering::Release);
     }
 
     pub(in crate::session_server) fn deleted(&self) -> bool {
@@ -116,7 +149,12 @@ impl Writer {
             .as_ref()
             .context("abnormal session stop; workspace retained for recovery")?
             .send(Save { layout, ack })
-            .map_err(|_| anyhow::anyhow!("workspace writer stopped"))?;
+            .map_err(|_| {
+                // The worker's original wake may have been drained while the
+                // session was live. Closing it must trigger a fresh check.
+                self.status.notify();
+                anyhow::anyhow!("workspace writer stopped; last confirmed save retained")
+            })?;
         Ok(Pending(completion))
     }
 }
@@ -157,15 +195,26 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
                 rx.recv_timeout(remaining).ok()
             });
         }
-        let result = lease.save_layout(save.layout.clone());
+        #[cfg(test)]
+        assert!(
+            !status.stop_worker.swap(false, Ordering::AcqRel),
+            "injected writer exit"
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            assert!(
+                !status.panic_in_save.swap(false, Ordering::AcqRel),
+                "injected save panic"
+            );
+            lease.save_layout(save.layout.clone())
+        }))
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("workspace save interrupted")));
         if result.is_ok() && lease.state.shutdown_state == ShutdownState::Deleted {
             // A disconnected attachment may keep Session alive. Release the
             // lock before reporting success so the name can be reused now.
             drop(lease);
             status.deleted.store(true, Ordering::Release);
-            if let Some(wake) = status.wake.get() {
-                wake.ready();
-            }
+            status.notify();
             if let Some(ack) = save.ack {
                 let _ = ack.send(result);
             }
@@ -175,9 +224,9 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
         // otherwise advance the generation after the caller saw a failure.
         published |= result.is_ok();
         let reschedule = published
-            && result
-                .as_ref()
-                .is_err_and(|error| !retrying || super::disk::should_retry(error));
+            && result.as_ref().is_err_and(|error| {
+                save.layout.is_none() || !retrying || super::disk::should_retry(error)
+            });
         delay = if retrying {
             (delay * 2).min(Duration::from_secs(5))
         } else {
