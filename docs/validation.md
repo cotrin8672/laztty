@@ -23,7 +23,14 @@ uv run --script tools/check_shared_webview_windows.py --annotations target/debug
 uv run --script tools/check_ssh_webview_windows.py --recovery
 ```
 
-最後の試験はローカルで `__session-bridge` を通す。別の PC への OpenSSH 接続の所要時間、DPI が違う 2 台間の操作、実際の IME 変換はこの測定には含まれない。
+最後の試験ではテスト用アダプターから `__session-bridge` を起動する。
+
+別途、同じ PC のループバックで Windows OpenSSH クライアントから一時的な AsyncSSH サーバーを経由し、実際の `__session-bridge` に接続した。試験用に隔離する前の実行ファイルは SHA-256 `b92dc83cb63b56818966936fc627cd2bd2371b2632097889174596f629f63f61`、ConPTY は 1.25.261109001。
+
+- SSH で描いた 32 点の線を保存すると、直接接続した GUI でも線を確認できた。描いた GUI を強制終了し、残る GUI を閉じてから SSH で再接続した。3 画面で線の外接矩形の中心は (556, 181) px だった。
+- フォームの入力欄を SSH 側で編集し、直接接続側の入力欄が変わらないことを確認した。両 GUI を強制終了した後、SSH で再接続すると実行許可が再び表示された。入力欄は空に戻り、回答は 1 回だけ CLI に届いた。
+
+別 PC 間の通信、異なる DPI での同時操作、日本語 IME の実変換は未検証。
 
 ## 過去の配布版の検証
 
