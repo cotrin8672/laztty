@@ -4,6 +4,8 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  schedule:
+    - cron: '27 19 * * 2'
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
@@ -145,9 +147,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.event_name == 'schedule' && 'refs/heads/dev' || github.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Find changes affecting the Ghostty ABI
+      - name: Find changes affecting the Ghostty ABI and external ConPTY tests
         id: ghostty_abi
         shell: bash
         env:
@@ -173,10 +176,18 @@ jobs:
             changed=false
           fi
           printf 'changed=%s\n' "$changed" >> "$GITHUB_OUTPUT"
+          # Run on scheduled/manual builds and whenever the test harness or PTY changes.
+          external=true
+          if [[ "$base" =~ ^[a-f0-9]{40}$ ]] &&
+             git diff --quiet "$base" HEAD -- crates/terminal-core Cargo.toml Cargo.lock \
+               .github/workflows/windows.yml tools/build_windows.py tools/check_windows_native.py; then
+            external=false
+          fi
+          printf 'external=%s\n' "$external" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/windows-build
         id: build
         with:
-          save-downloads: 'true'
+          save-downloads: ${{ github.event_name != 'schedule' }}
       - run: cargo +stable fmt --all --check
       - name: Check the Windows host's terminal dependencies
         shell: pwsh
@@ -189,6 +200,16 @@ jobs:
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
       - run: cargo +stable test --locked -p laztty-render -p laztty --lib --features laztty-render/gpu-audit --no-run
+      - name: Verify DX12 readback, native clipboard, OLE drops and applicable ConPTY applications
+        timeout-minutes: 15
+        env:
+          EXTERNAL: ${{ steps.ghostty_abi.outputs.external }}
+        run: |
+          switch ($env:EXTERNAL) {
+            'true' { python tools/check_windows_native.py --external }
+            'false' { python tools/check_windows_native.py }
+            default { throw 'Missing external ConPTY check decision.' }
+          }
       - name: Compile the ABI assertions with the linked Ghostty build's C headers
         id: abi
         if: steps.ghostty_abi.outputs.changed == 'true'
@@ -222,13 +243,14 @@ jobs:
       - uses: ./.github/actions/windows-cargo-build-cache
         if: |
           steps.build.outputs.build-cache-hit != 'true' &&
+          github.event_name != 'schedule' &&
           github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           key: ${{ steps.build.outputs.build-cache-key }}
           save: 'true'
 
   distribution:
-    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'windows'
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -314,7 +336,7 @@ jobs:
           path: target/desktop-e2e/
 
   check:
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows') }}
+    if: ${{ always() && github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows') }}
     needs: [debug, distribution, quality, runtime, desktop-plan, desktop]
     runs-on: ubuntu-latest
     steps:
