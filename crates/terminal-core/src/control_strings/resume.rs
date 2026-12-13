@@ -101,9 +101,6 @@ fn next_candidate(data: &[u8]) -> usize {
     if !data.contains(&0x1b) {
         return data.len();
     }
-    if !data.contains(&0x1b) {
-        return data.len();
-    }
     let mut start = 0;
     while let Some(offset) = data[start..].iter().position(|&b| b == 0x1b) {
         let i = start + offset;
@@ -126,6 +123,14 @@ mod tests {
             ControlStrings::default(),
             Screen::new(Size::new(30, 3).unwrap()).unwrap(),
         )
+    }
+
+    #[test]
+    fn split_escape_preserves_an_ordinary_cursor_query() {
+        let (_, mut screen) = setup();
+        screen.write_output(b"\x1b");
+        screen.write_output(b"[6n");
+        assert_eq!(screen.take_replies(), [b"\x1b[1;1R".to_vec()]);
     }
 
     #[test]

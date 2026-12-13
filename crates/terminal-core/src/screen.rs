@@ -7,6 +7,8 @@ use anyhow::Result;
 use std::sync::mpsc;
 
 pub(crate) struct Screen {
+    #[cfg(test)]
+    controls: crate::control_strings::ControlStrings,
     pub(crate) revision: u64,
     pub(crate) last_search: (String, MatchType),
     pub(crate) cursor_foreground: Option<Rgb>,
@@ -32,6 +34,8 @@ pub(crate) struct Screen {
 impl Screen {
     pub(crate) fn new(size: Size) -> Result<Self> {
         Ok(Self {
+            #[cfg(test)]
+            controls: Default::default(),
             revision: 0,
             last_search: Default::default(),
             cursor_foreground: None,
@@ -142,9 +146,10 @@ impl Screen {
 
     #[cfg(test)]
     pub(crate) fn write_output(&mut self, bytes: &[u8]) {
-        // Most model tests give complete sequences. Tests that feed split
-        // reads use one ControlStrings instance across the whole stream.
-        crate::control_strings::ControlStrings::default().advance(self, bytes);
+        // Match the PTY worker: one parser for the entire output stream.
+        let mut controls = std::mem::take(&mut self.controls);
+        controls.advance(self, bytes);
+        self.controls = controls;
         self.revision = self.revision.wrapping_add(1);
         self.collect_native_events();
     }
