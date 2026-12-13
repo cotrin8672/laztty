@@ -39,6 +39,7 @@ pub(crate) struct GpuSurface {
     raster_incomplete: bool,
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
+    software: bool,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub format: wgpu::TextureFormat,
@@ -60,6 +61,7 @@ impl GpuSurface {
             raster: None,
             raster_incomplete: false,
             instance: resources.instance,
+            software: resources.adapter.get_info().device_type == wgpu::DeviceType::Cpu,
             adapter: resources.adapter,
             device: resources.device,
             queue: resources.queue,
@@ -153,6 +155,7 @@ impl GpuSurface {
         }
         self.foreground = resources.foreground;
         self.instance = resources.instance;
+        self.software = resources.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
         self.adapter = resources.adapter;
         self.device = resources.device;
         self.queue = resources.queue;
@@ -224,7 +227,18 @@ impl GpuSurface {
 
     /// Call after submitting rendering commands for this frame to `queue`.
     pub fn present(&mut self, frame: RenderTarget, background: Option<RenderTarget>) -> Result<()> {
-        self.check_device()?;
+        // On WARP a composition swapchain can expose partially rasterized
+        // tiles during Present. Finish the submitted frame first. Hardware
+        // queues and the transactional composition path stay asynchronous.
+        let poll = if self.software && matches!(frame, RenderTarget::Swapchain(_)) {
+            wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(5)),
+            }
+        } else {
+            wgpu::PollType::Poll
+        };
+        self.poll_device(poll)?;
         let paint_background = background.is_some();
         match (frame, background) {
             (RenderTarget::Composition(_), None | Some(RenderTarget::Composition(_))) => {
@@ -260,12 +274,14 @@ impl GpuSurface {
     }
 
     fn check_device(&self) -> Result<()> {
+        self.poll_device(wgpu::PollType::Poll)
+    }
+
+    fn poll_device(&self, poll: wgpu::PollType) -> Result<()> {
         if self.lost.load(Ordering::Acquire) {
             return Err(device_lost());
         }
-        self.device
-            .poll(wgpu::PollType::Poll)
-            .map_err(|_| device_lost())?;
+        self.device.poll(poll).map_err(|_| device_lost())?;
         if self.lost.load(Ordering::Acquire) {
             return Err(device_lost());
         }
