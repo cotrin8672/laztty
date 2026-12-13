@@ -11,6 +11,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE_FILTERS = {
+    "workspace": ("session_server::persistence::",),
     "dormant": ("session_server::tests::dormant::", "session_window::scene::tests::"),
     "scroll": ("fractional_scroll::tests",),
     "apc": ("native::tests::checked_apc",),
@@ -19,6 +20,12 @@ CORE_FILTERS = {
     "geometry": ("surface::tests", "grid::tests"),
 }
 SCOPES = {
+    "workspace": (
+        ("laztty", "crates/laztty/src/session_server/persistence/disk.rs", ("verify_successor",),
+         r"replace verify_successor .* with Ok"),
+        ("laztty", "crates/laztty/src/session_server/persistence/model.rs", ("claim",),
+         r"replace == with != in Workspace::claim"),
+    ),
     "dormant": (
         ("laztty", "crates/laztty/src/session_server/session.rs", ("pane_cwd",),
          r"delete ! in Live::pane_cwd"),
@@ -141,7 +148,7 @@ def main():
     for package, *_ in SCOPES[args.scope]:
         if package not in packages:
             packages.append(package)
-    target = "--bin=laztty" if args.scope == "dormant" else "--lib"
+    target = "--bin=laztty" if args.scope in ("dormant", "workspace") else "--lib"
     for package in packages:
         require_tests(["cargo", "test", "--locked", "-p", package, target], filters)
 
