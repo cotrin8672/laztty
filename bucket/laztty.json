@@ -1,30 +1,30 @@
 {
-  "version": "0.3.0",
-  "description": "Native Windows terminal emulator",
-  "homepage": "https://github.com/cotrin8672/laztty",
-  "license": "Unknown",
-  "architecture": {
-    "64bit": {
-      "url": "https://github.com/cotrin8672/laztty/releases/download/v0.3.0/laztty-windows-x64.zip",
-      "hash": "b8fc49e27c5d544155142be69e1862a9d23b8e95f278bc5ab3d6d4802f4558fa"
-    }
-  },
-  "bin": [
-    "laztty.exe",
-    "laztty-view.exe"
-  ],
-  "shortcuts": [
-    [
-      "laztty.exe",
-      "laztty"
-    ]
-  ],
-  "checkver": "github",
-  "autoupdate": {
+    "version": "0.4.0",
+    "description": "Native Windows terminal emulator",
+    "homepage": "https://github.com/cotrin8672/laztty",
+    "license": "Unknown",
     "architecture": {
-      "64bit": {
-        "url": "https://github.com/cotrin8672/laztty/releases/download/v$version/laztty-windows-x64.zip"
-      }
+        "64bit": {
+            "url": "https://github.com/cotrin8672/laztty/releases/download/v0.4.0/laztty-windows-x64.zip",
+            "hash": "0316daa57c2d8be6c2ffd868c70819f9b9a102bf45d1ea47c8c94313b249a92c"
+        }
+    },
+    "bin": [
+        "laztty.exe",
+        "laztty-view.exe"
+    ],
+    "shortcuts": [
+        [
+            "laztty.exe",
+            "laztty"
+        ]
+    ],
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/cotrin8672/laztty/releases/download/v$version/laztty-windows-x64.zip"
+            }
+        }
     }
-  }
 }
