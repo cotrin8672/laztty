@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 from uuid import uuid4
 
+from PIL import ImageChops
 from websocket import create_connection
 
 from distribution_desktop import fixture, pane_input
@@ -211,10 +212,16 @@ class Motion:
                  "samples": []}
         self.report["wheel_runs"][name] = event
 
+        # A partial readback can leave the same color bounds even when the
+        # divider and parts of the stationary pane are missing inside them.
+        sibling = self.baseline["stationary_sibling"]
+        stationary = (sibling[0] - self.report["cell_px"][0], self.pane_y[0], before.width, self.pane_y[1])
+        reference = before.crop(stationary)
         screenshots = {}
         for index, (begin, end, frame) in enumerate(frames):
             actual = observe(frame, self.colors)
-            key = tuple(actual.values())
+            changed = ImageChops.difference(reference, frame.crop(stationary)).getbbox()
+            key = (tuple(actual.values()), changed)
             if key not in screenshots:
                 screenshots[key] = f"{name}-{index:03}.png"
                 frame.save(self.output / screenshots[key])
@@ -222,10 +229,16 @@ class Motion:
             moved = ruler[1] - self.baseline["cell_bg"][1] if ruler else None
             event["samples"].append({"capture_start_ms": round((begin - started) * 1000, 3),
                                      "capture_end_ms": round((end - started) * 1000, 3),
-                                     "bounds_px": actual, "offset_px": moved, "screenshot": screenshots[key]})
+                                     "bounds_px": actual, "offset_px": moved, "screenshot": screenshots[key],
+                                     "stationary_difference_px": changed})
 
         offsets = [offset]
         for sample in event["samples"]:
+            if changed := sample["stationary_difference_px"]:
+                raise RuntimeError(
+                    f"{name} {sample['screenshot']}: divider or stationary pane changed at {changed} "
+                    f"relative to {stationary}"
+                )
             moved = sample["offset_px"]
             if moved is None:
                 raise RuntimeError(f"{name}: cell background disappeared in {sample['screenshot']}")
