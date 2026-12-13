@@ -43,21 +43,24 @@ fn owner_receives_placement_and_guest_must_opt_in_before_it_is_delivered() {
             });
             let local = (access == Access::Owner).then_some(Scope::SshShare);
             let (window, ready) = SessionClient::test_window_on_pipe(client, local, name);
-            let receive = || {
+            let receive = |wait_for_consent: bool| {
                 // Notifications may be coalesced into the latest snapshot.
                 let deadline = Instant::now() + Duration::from_secs(5);
-                let update = loop {
+                loop {
                     ready
                         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                         .unwrap();
-                    if let Some(update) = window.take_update() {
-                        break update.unwrap();
+                    let Some(update) = window.take_update() else {
+                        continue;
+                    };
+                    let WindowUpdate::Snapshot(snapshot) = update.unwrap() else {
+                        panic!("{access:?} window ended");
+                    };
+                    // PTY output can leave a pre-consent frame in flight.
+                    if !wait_for_consent || !snapshot.surfaces.is_empty() {
+                        break snapshot;
                     }
-                };
-                let WindowUpdate::Snapshot(snapshot) = update else {
-                    panic!("{access:?} window ended");
-                };
-                snapshot
+                }
             };
             let request_asset = |pane, id| {
                 window
@@ -73,7 +76,7 @@ fn owner_receives_placement_and_guest_must_opt_in_before_it_is_delivered() {
                     .unwrap();
             };
             if access == Access::Guest {
-                let snapshot = receive();
+                let snapshot = receive(false);
                 assert!(snapshot.surfaces.is_empty());
                 let frame = snapshot
                     .panes
@@ -100,8 +103,8 @@ fn owner_receives_placement_and_guest_must_opt_in_before_it_is_delivered() {
                 }
                 window.enable_webviews().unwrap();
             }
-            let visible = || {
-                let snapshot = receive();
+            let visible = |wait_for_consent| {
+                let snapshot = receive(wait_for_consent);
                 let [surface] = snapshot.surfaces.as_slice() else {
                     panic!("expected one WebView for {access:?}");
                 };
@@ -113,7 +116,7 @@ fn owner_receives_placement_and_guest_must_opt_in_before_it_is_delivered() {
                 assert_eq!(surface.spec.url(), "orzma://wire-test/index.html");
                 (snapshot.revision, surface.id, pane.id)
             };
-            let (first, page, pane) = visible();
+            let (first, page, pane) = visible(access == Access::Guest);
             // The fixture has no asset source. A 404 still exercises the
             // page route and push stream independently of snapshot delivery.
             request_asset(pane, page);
@@ -136,7 +139,7 @@ fn owner_receives_placement_and_guest_must_opt_in_before_it_is_delivered() {
                 }
             ));
             session.lock_live().as_mut().unwrap().changed();
-            let (second, same_page, _) = visible();
+            let (second, same_page, _) = visible(false);
             assert_ne!(first, second);
             assert_eq!(page, same_page);
         });
