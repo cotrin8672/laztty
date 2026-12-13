@@ -73,6 +73,10 @@ impl ClipboardBackend for Source {
             .as_deref()
             .is_some_and(ClipboardBackend::supports_kitty)
     }
+    fn handles_osc52_writes(&self) -> bool {
+        // Only the receiving window can check that its focus epoch still matches.
+        false
+    }
     fn formats(&self) -> Vec<&'static str> {
         self.owner()
             .map(ClipboardBackend::formats)
