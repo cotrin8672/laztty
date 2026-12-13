@@ -1,0 +1,141 @@
+use super::*;
+use crate::security::SecurityDescriptor;
+use std::{
+    fs,
+    os::windows::{ffi::OsStrExt, fs::symlink_file, process::CommandExt},
+    process::Command,
+};
+use windows_sys::Win32::{
+    Foundation::ERROR_PRIVILEGE_NOT_HELD, Storage::FileSystem::CreateDirectoryW,
+    System::Threading::CREATE_NO_WINDOW,
+};
+
+fn directory_with_acl(path: &Path, extra: &str) {
+    let sid = current_user_sid().unwrap();
+    let acl =
+        SecurityDescriptor::from_sddl(&format!("O:{sid}D:P(A;OICI;FA;;;{sid}){extra}")).unwrap();
+    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: wide is terminated, and acl outlives the CreateDirectoryW call.
+    checked(unsafe { CreateDirectoryW(wide.as_ptr(), &acl.attributes()) }).unwrap();
+}
+
+fn rejected(result: io::Result<()>) {
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn creates_one_level_and_checks_inherited_files_and_link_counts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("private");
+    assert!(ensure_private_directory(&dir.join("nested")).is_err());
+    assert!(!dir.exists());
+    ensure_private_directory(&dir).unwrap();
+    ensure_private_directory(&dir).unwrap();
+    verify_user_directory(&dir).unwrap();
+    let parent = OpenOptions::new()
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(&dir)
+        .unwrap();
+    rejected(verify_access(&parent, Kind::SharedParent, "S-1-5-32-544"));
+    let path = dir.join("state");
+    let file = File::create_new(&path).unwrap();
+    verify_private_file(&file).unwrap();
+    // Substitute a different caller without requiring privileges to change the owner.
+    let mismatch = verify_access(&file, Kind::PrivateFile, "S-1-0-0").unwrap_err();
+    assert_eq!(
+        mismatch.to_string(),
+        "workspace storage belongs to another user"
+    );
+    rejected(ensure_private_directory(&path));
+    fs::hard_link(&path, dir.join("alias")).unwrap();
+    rejected(verify_private_file(&file));
+}
+
+#[test]
+fn shared_parent_may_grant_read_only_access_but_private_storage_cannot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("shared");
+    directory_with_acl(&dir, "(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;WD)");
+    verify_user_directory(&dir).unwrap();
+    rejected(ensure_private_directory(&dir));
+    // Failure must not silently rewrite the shared directory's existing ACL.
+    rejected(ensure_private_directory(&dir));
+    let file = File::create_new(dir.join("state")).unwrap();
+    rejected(verify_private_file(&file));
+    ensure_private_directory(&dir.join("private")).unwrap();
+}
+
+#[test]
+fn shared_parent_ignores_denies_and_inherit_only_grants_but_checks_later_entries() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, ace) in [("deny", "(D;;FW;;;AN)"), ("children", "(A;OICIIO;FW;;;WD)")] {
+        let parent = tmp.path().join(name);
+        directory_with_acl(&parent, ace);
+        verify_user_directory(&parent).unwrap();
+        rejected(ensure_private_directory(&parent));
+        ensure_private_directory(&parent.join("private")).unwrap();
+
+        let writable = tmp.path().join(format!("{name}-writable"));
+        directory_with_acl(&writable, &format!("{ace}(A;;FW;;;WD)"));
+        rejected(verify_user_directory(&writable));
+    }
+}
+
+#[test]
+fn shared_parent_rejects_untrusted_writers_and_delete_permissions() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, rights) in [("write", "FW"), ("delete", "SD"), ("acl", "WD")] {
+        let dir = tmp.path().join(name);
+        directory_with_acl(&dir, &format!("(A;;{rights};;;WD)"));
+        rejected(verify_user_directory(&dir));
+    }
+}
+
+#[test]
+fn reparse_points_are_rejected_even_when_the_target_is_private() {
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("target");
+    ensure_private_directory(&target).unwrap();
+    let result = Command::new("cmd.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .current_dir(tmp.path())
+        .args(["/d", "/c", "mklink", "/J", "junction", "target"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let junction = tmp.path().join("junction");
+    rejected(verify_user_directory(&junction));
+    rejected(ensure_private_directory(&junction));
+    ensure_private_directory(&target).unwrap();
+
+    let state = target.join("state");
+    verify_private_file(&File::create_new(&state).unwrap()).unwrap();
+    let link = target.join("link");
+    let path = match symlink_file(&state, &link) {
+        Ok(()) => &link,
+        // Without Developer Mode or symlink privileges, exercise the same
+        // handle check with a junction and distinguish it from a type error.
+        Err(error) if crate::security::win_error(&error, ERROR_PRIVILEGE_NOT_HELD) => &junction,
+        Err(error) => panic!("create file symlink: {error}"),
+    };
+    let file = OpenOptions::new()
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .unwrap();
+    let error = verify_private_file(&file).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        error.to_string(),
+        "workspace storage cannot be a reparse point"
+    );
+}
+
+#[test]
+fn embedded_nul_does_not_create_a_truncated_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let err = create_private_directory(&tmp.path().join("before\0after")).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    assert!(!tmp.path().join("before").exists());
+}
