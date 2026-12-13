@@ -45,6 +45,9 @@ pub(super) struct Surfaces {
 }
 
 impl Decoded {
+    fn accepts_input(&self, local_owner: bool) -> bool {
+        local_owner && self.wire.interactive
+    }
     pub fn pane(&self) -> u64 {
         self.wire.pane
     }
@@ -99,12 +102,15 @@ impl AttachedWindow {
         split: Option<&SplitFrame>,
         scroll: &HashMap<u64, u32>,
     ) -> Vec<Target> {
+        // Only an authenticated local owner negotiates a LocalSession. Keep
+        // the pixels visible to guests without intercepting their PTY input.
+        let local_owner = self.client.local.is_some();
         let cell = self.renderer.cell_size();
         let body = self.body_grid();
         scene
             .surfaces
             .iter()
-            .filter(|doc| doc.wire.interactive)
+            .filter(|doc| doc.accepts_input(local_owner))
             .filter_map(|doc| {
                 let s = &doc.wire;
                 let pane = scene.pane(s.pane)?;

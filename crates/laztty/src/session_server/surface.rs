@@ -26,6 +26,22 @@ use std::{
 #[derive(Default)]
 pub(super) struct Surfaces(BTreeMap<PaneId, Pane>);
 
+pub(super) fn select_view(
+    views: impl IntoIterator<Item = (u64, bool, bool)>,
+    owner: Option<u64>,
+) -> Option<u64> {
+    let mut fallback = None;
+    for (id, visible, focused) in views {
+        if visible && focused {
+            return Some(id);
+        }
+        if visible && Some(id) == owner {
+            fallback = Some(id);
+        }
+    }
+    fallback
+}
+
 /// Bind only after a successful mux insertion, including a recovery worker's
 /// handoff. Until then, early requests wait on this exact terminal's queue.
 pub(super) struct Source {
@@ -58,6 +74,8 @@ struct Pane {
     events: mpsc::Receiver<forms::Event>,
     overflow: Arc<AtomicBool>,
     host: Option<Host>,
+    capture: crate::surface_host::Visibility,
+    restart: crate::surface_host::Restart,
     cell: (u32, u32),
     state: Option<(bool, bool)>,
     form: Option<forms::Form>,
@@ -69,6 +87,7 @@ struct Document {
     size: CellSize,
     frame: Option<Frame>,
     focused: bool,
+    focus_owner: Option<u64>,
     interactive: bool,
 }
 impl Document {
@@ -78,20 +97,48 @@ impl Document {
             size,
             frame: None,
             focused: false,
+            focus_owner: None,
             interactive,
         }
     }
-    fn snapshot(&self, pane: PaneId, instance: Option<String>) -> Option<Surface> {
+    fn focus_from(&mut self, view: u64, focused: bool) -> bool {
+        // A late blur from a previous window cannot release the new owner's focus.
+        if !focused && self.focus_owner.is_some_and(|owner| owner != view) {
+            return false;
+        }
+        self.focus_owner = focused.then_some(view);
+        self.focused = focused;
+        true
+    }
+
+    fn snapshot(
+        &self,
+        view: u64,
+        pane: PaneId,
+        instance: Option<String>,
+        budget: &mut usize,
+    ) -> Option<Surface> {
+        let frame = self.frame.as_ref()?;
+        *budget = budget.checked_sub(frame_cost(frame))?;
         Some(Surface {
             pane,
             id: self.id,
             instance,
             size: self.size,
-            frame: self.frame.clone()?,
-            focused: self.focused,
+            frame: frame.clone(),
+            focused: self.focused && self.focus_owner == Some(view),
             interactive: self.interactive,
         })
     }
+}
+
+// Charge both the GPU texture and the encoded payload against the same
+// ceiling before copying a frame into an attachment's snapshot.
+pub(super) fn frame_cost(frame: &Frame) -> usize {
+    (frame.width as usize)
+        .saturating_mul(frame.height as usize)
+        .saturating_mul(4)
+        .max(frame.png.len())
 }
 
 impl Surfaces {
@@ -100,21 +147,31 @@ impl Surfaces {
     }
 
     pub fn snapshots(
-        &self,
+        &mut self,
+        view: u64,
         pane: PaneId,
-        placements: &[laztty_core::WebviewPlacement],
+        frame: &laztty_core::Frame,
+        budget: &mut usize,
         output: &mut Vec<Surface>,
     ) {
-        if let Some(state) = self.0.get(&pane) {
-            state.sockets.snapshot(pane, placements, output);
-            if let Some(form) = &state.form {
-                output.extend(form.document.snapshot(pane, None));
+        if let Some(state) = self.0.get_mut(&pane) {
+            let ids = state
+                .sockets
+                .snapshot(view, pane, &frame.webviews, budget, output);
+            let form_visible = matches!(
+                frame.inline_anchor,
+                Some(laztty_core::InlineAnchor::Positioned { .. })
+            );
+            if form_visible && let Some(form) = &state.form {
+                output.extend(form.document.snapshot(view, pane, None, budget));
             }
+            state.visible(view, ids, form_visible);
         }
     }
 
     pub fn input(
         &mut self,
+        view: u64,
         pane: PaneId,
         id: u64,
         input: Input,
@@ -139,7 +196,9 @@ impl Surfaces {
         };
         ensure!(doc.interactive, "read-only surface");
         if let Input::Focus(focused) = &input {
-            doc.focused = *focused;
+            if !doc.focus_from(view, *focused) {
+                return Ok(());
+            }
             state.socket_focus(id, *focused);
         }
         state.send(HostCommand::Input { id, input })
@@ -163,12 +222,22 @@ impl Surfaces {
                 return false;
             }
             let active = views.values().any(|view| view.location.pane == pane);
+            state.sockets.focused_view = views.iter().find_map(|(&id, view)| {
+                (view.location.pane == pane && view.input.focused_on(pane)).then_some(id)
+            });
             let visible = views
                 .values()
                 .any(|view| mux.visible_rect_in(view.location.tab, pane).is_some());
             state.socket_state(active, visible);
             if state.poll(terminal, cell, &mut select, pane) {
                 dirty.push(pane);
+            }
+            if let Some(host) = &state.host {
+                state.capture.sync(host, |id| {
+                    views
+                        .get(&id)
+                        .is_some_and(|view| mux.visible_rect_in(view.location.tab, pane).is_some())
+                });
             }
             true
         });
@@ -203,6 +272,8 @@ impl Pane {
             events,
             overflow,
             host: None,
+            capture: Default::default(),
+            restart: Default::default(),
             cell: (0, 0),
             state: None,
             form: None,
@@ -216,8 +287,18 @@ impl Pane {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         NEXT.fetch_add(1, Ordering::Relaxed)
     }
+    fn visible(&mut self, view: u64, mut ids: Vec<u64>, form_visible: bool) {
+        if form_visible && let Some(form) = &self.form {
+            ids.push(form.document.id);
+        }
+        if self.capture.update(view, ids) {
+            self.wake.ready();
+        }
+    }
+
     fn send(&mut self, cmd: HostCommand) -> Result<()> {
         if self.host.is_none() {
+            self.restart.start(&cmd, std::time::Instant::now())?;
             let wake = self.wake.clone();
             self.host = Some(Host::spawn(move || wake.ready())?);
         }
@@ -326,6 +407,7 @@ impl Pane {
             }
             HostEvent::Exited => {
                 self.host = None;
+                self.capture = Default::default();
                 self.finish_form(terminal, Err("The WebView2 host exited".into()));
                 self.socket_exited(terminal);
             }

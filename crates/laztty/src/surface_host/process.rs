@@ -6,11 +6,13 @@ use crate::session_wire::{WireCodec, read_with, write_with};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io::Write,
     os::windows::io::AsRawHandle,
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, SyncSender},
     thread,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle},
@@ -20,6 +22,66 @@ use windows_sys::Win32::{
 pub(crate) struct Host {
     commands: SyncSender<HostCommand>,
     events: Receiver<HostEvent>,
+}
+
+/// Only a new document can start a host. Bound repeated failures per pane,
+/// without disabling the pane after a transient WebView2 startup failure.
+#[derive(Default)]
+pub(crate) struct Restart(VecDeque<Instant>);
+
+impl Restart {
+    pub fn start(&mut self, command: &HostCommand, now: Instant) -> Result<()> {
+        ensure!(
+            matches!(
+                command,
+                HostCommand::Form { .. } | HostCommand::Mount { .. }
+            ),
+            "missing WebView2 host"
+        );
+        self.0
+            .retain(|at| now.duration_since(*at) < Duration::from_secs(30));
+        ensure!(self.0.len() < 3, "WebView2 host restarted too often");
+        self.0.push_back(now);
+        Ok(())
+    }
+}
+
+/// A page is visible while any attachment's viewport contains it. Include
+/// pages whose first bitmap is still pending, or they would never be painted.
+#[derive(Default)]
+pub(crate) struct Visibility {
+    views: BTreeMap<u64, Vec<u64>>,
+    capturing: BTreeSet<u64>,
+}
+
+impl Visibility {
+    pub fn update(&mut self, view: u64, ids: Vec<u64>) -> bool {
+        if ids.is_empty() {
+            return self.views.remove(&view).is_some();
+        }
+        if self.views.get(&view) == Some(&ids) {
+            return false;
+        }
+        self.views.insert(view, ids);
+        true
+    }
+
+    pub fn sync(&mut self, host: &Host, visible: impl Fn(u64) -> bool) {
+        self.views.retain(|&view, _| visible(view));
+        let requested: BTreeSet<_> = self.views.values().flatten().copied().collect();
+        for &id in self.capturing.symmetric_difference(&requested) {
+            if host
+                .send(HostCommand::Capture {
+                    id,
+                    visible: requested.contains(&id),
+                })
+                .is_err()
+            {
+                return;
+            }
+        }
+        self.capturing = requested;
+    }
 }
 
 impl Host {

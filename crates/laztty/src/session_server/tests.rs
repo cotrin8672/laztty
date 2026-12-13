@@ -268,6 +268,18 @@ fn configured_style_matches_direct_and_named_sessions() {
     let mut first = None;
     harness.ok(&mut first, wire::read(&mut request.as_slice()).unwrap());
     let original = harness.wait(&mut first, ready_pid);
+    // A guest can own the PTY size after detach but never the shared settings.
+    let mut guest = None;
+    harness
+        .server
+        .request_as(
+            &mut guest,
+            Request::Attach { name: NAME.into() },
+            std::process::id(),
+            RecoveryFeatures::default(),
+            Access::Guest,
+        )
+        .unwrap();
     let mut next = None;
     harness.ok(&mut next, Request::Attach { name: NAME.into() });
     assert_eq!(harness.wait(&mut next, ready_pid), original);
@@ -342,8 +354,8 @@ fn configured_style_matches_direct_and_named_sessions() {
         .into_frame()
         .unwrap();
     assert_eq!(unchanged.default_fg, rgb(0x13, 0x2f, 0x47));
-    harness.command(&mut first, None, reload(true));
     drop(first);
+    harness.command(&mut next, None, reload(true));
     let wait_for_color = |view: &mut Option<Attachment>| {
         harness.wait(view, |snapshot| {
             let frame = snapshot
@@ -360,7 +372,27 @@ fn configured_style_matches_direct_and_named_sessions() {
     let layout = harness.snapshot(&mut next).layout_revision;
     harness.command(&mut next, Some(layout), Command::NewTab);
     wait_for_color(&mut next);
-    harness.ok(&mut next, Request::Close { name: NAME.into() });
+    drop(next);
+    // A later local attachment inherits control even if only guests remained.
+    let mut returning = None;
+    harness.ok(&mut returning, Request::Attach { name: NAME.into() });
+    let Command::Reload(mut reset) = reload(true) else {
+        unreachable!()
+    };
+    reset.style = options.launch_style();
+    harness.command(&mut returning, None, Command::Reload(reset));
+    harness.wait(&mut returning, |snapshot| {
+        let frame = snapshot
+            .panes
+            .into_iter()
+            .next()?
+            .frame
+            .into_frame()
+            .unwrap();
+        (frame.default_fg == rgb(0x13, 0x2f, 0x47)).then_some(())
+    });
+    drop(guest);
+    harness.ok(&mut returning, Request::Close { name: NAME.into() });
 }
 
 #[test]

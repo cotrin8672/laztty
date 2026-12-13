@@ -41,6 +41,8 @@ struct Pending {
 
 #[derive(Default)]
 pub(super) struct Capture {
+    pub visible: bool,
+    pub focused: bool,
     pending: Rc<Pending>,
     last: Option<Frame>,
     started: Option<Instant>,
@@ -85,6 +87,9 @@ impl Capture {
     pub fn tick(&mut self, id: u64, view: &ICoreWebView2, size: (u32, u32)) -> Result<()> {
         if let Some(frame) = self.pending.frame.take() {
             self.started = None;
+            if !self.visible {
+                return Ok(());
+            }
             if frame.png.is_empty() {
                 self.retries += 1;
                 ensure!(self.retries < 20, "WebView2 screenshot unavailable");
@@ -111,6 +116,9 @@ impl Capture {
             );
             return Ok(());
         }
+        if !self.visible {
+            return Ok(());
+        }
         let now = Instant::now();
         if self.after.is_some_and(|after| after > now) {
             return Ok(());
@@ -120,21 +128,25 @@ impl Capture {
         self.begin(view, size)
     }
     fn begin(&self, view: &ICoreWebView2, (width, height): (u32, u32)) -> Result<()> {
-        let pending = self.pending.clone();
-        let expression = include_str!("caret.js");
-        call(
-            view,
-            "Runtime.evaluate",
-            json!({"expression":expression,"returnByValue":true}),
-            move |result| {
-                let caret = result
-                    .and_then(|json| serde_json::from_str::<Value>(&json).ok())
-                    .and_then(|result| {
-                        serde_json::from_value(result["result"]["value"].clone()).ok()
-                    });
-                pending.caret.set(caret);
-            },
-        )?;
+        if self.focused {
+            let pending = self.pending.clone();
+            let expression = include_str!("caret.js");
+            call(
+                view,
+                "Runtime.evaluate",
+                json!({"expression":expression,"returnByValue":true}),
+                move |result| {
+                    let caret = result
+                        .and_then(|json| serde_json::from_str::<Value>(&json).ok())
+                        .and_then(|result| {
+                            serde_json::from_value(result["result"]["value"].clone()).ok()
+                        });
+                    pending.caret.set(caret);
+                },
+            )?;
+        } else {
+            self.pending.caret.set(None);
+        }
         let pending = self.pending.clone();
         call(
             view,

@@ -41,7 +41,11 @@ fn live_document() {
     let path = dir.path().join("form.html");
     std::fs::write(&path,r#"<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0}textarea,button{display:block;width:160px;height:64px}</style>
 <textarea id="editor"></textarea><button id="send">OK</button>
-<script>send.onclick=()=>chrome.webview.postMessage({text:editor.value})</script>"#).unwrap();
+<script>
+let changed=false;
+addEventListener("load",()=>new MutationObserver(()=>changed=true).observe(document.body,{childList:true}));
+send.onclick=()=>chrome.webview.postMessage({text:editor.value,changed});
+</script>"#).unwrap();
     let (signal, receive) = mpsc::channel();
     let host = Host::spawn(move || {
         let _ = signal.send(());
@@ -62,6 +66,13 @@ fn live_document() {
     })
     .unwrap();
     assert!(matches!(next(), HostEvent::Ready { id: 19 }));
+    // Hidden pages must still load and report Ready without sending a bitmap.
+    assert!(matches!(
+        receive.recv_timeout(Duration::from_millis(300)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    host.send(HostCommand::Capture { id, visible: true })
+        .unwrap();
     assert!(matches!(next(),HostEvent::Frame{id:19,frame} if !frame.png.is_empty()));
     let input = |input| host.send(HostCommand::Input { id, input }).unwrap();
     let click = |y| {
@@ -96,7 +107,7 @@ fn live_document() {
         match next() {
             HostEvent::Frame { .. } => continue,
             HostEvent::Submitted { id: 19, value } => {
-                assert_eq!(value, serde_json::json!({"text":"日本"}));
+                assert_eq!(value, serde_json::json!({"text":"日本","changed":false}));
                 break;
             }
             _ => panic!("document failed instead of submitting"),
@@ -121,6 +132,11 @@ fn live_document() {
         size: (320, 220),
     })
     .unwrap();
+    host.send(HostCommand::Capture {
+        id: 20,
+        visible: true,
+    })
+    .unwrap();
     loop {
         match next() {
             HostEvent::Frame { id: 20, frame } => {
@@ -142,6 +158,27 @@ fn live_document() {
             _ => continue,
         }
     }
+}
+
+#[test]
+fn stale_input_cannot_start_a_host_and_repeated_launch_failures_are_bounded() {
+    let mut guard = Restart::default();
+    let now = Instant::now();
+    let launch = HostCommand::Form {
+        id: 1,
+        path: "fixture.html".into(),
+        size: (320, 220),
+    };
+    let input = HostCommand::Input {
+        id: 1,
+        input: Input::Focus(true),
+    };
+    assert!(guard.start(&input, now).is_err());
+    for _ in 0..3 {
+        guard.start(&launch, now).unwrap();
+    }
+    assert!(guard.start(&launch, now + Duration::from_secs(29)).is_err());
+    guard.start(&launch, now + Duration::from_secs(30)).unwrap();
 }
 
 #[test]

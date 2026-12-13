@@ -11,19 +11,29 @@ use std::{
 pub(in crate::session_window) fn decode(
     surfaces: Vec<Surface>,
     previous: Option<&Scene>,
-) -> Result<Vec<Decoded>> {
+) -> Vec<Decoded> {
+    decode_with_budget(surfaces, previous, MAX_FRAME_IMAGE_BYTES)
+}
+
+fn decode_with_budget(
+    surfaces: Vec<Surface>,
+    previous: Option<&Scene>,
+    mut budget: usize,
+) -> Vec<Decoded> {
     let mut ids = HashSet::new();
-    let mut budget = MAX_FRAME_IMAGE_BYTES;
     let mut result = Vec::new();
     for wire in surfaces {
         let id = (wire.pane, wire.id);
-        ensure!(ids.insert(id), "duplicate document");
-        wire.size.validate()?;
         let frame = &wire.frame;
-        ensure!(
-            (1..=16384).contains(&frame.width) && (1..=16384).contains(&frame.height),
-            "invalid viewport dimensions"
-        );
+        // Web content is optional. A malformed or over-budget document must
+        // not prevent this window from rendering the terminal or other pages.
+        if !ids.insert(id)
+            || wire.size.validate().is_err()
+            || !(1..=16384).contains(&frame.width)
+            || !(1..=16384).contains(&frame.height)
+        {
+            continue;
+        }
         let cached = previous.and_then(|s| {
             s.surfaces
                 .iter()
@@ -31,15 +41,19 @@ pub(in crate::session_window) fn decode(
         });
         let image = match cached {
             Some(doc) => doc.image.clone(),
-            None => decode_png(&frame.png, budget)?,
+            None => match decode_png(&frame.png, budget) {
+                Ok(image) => image,
+                Err(_) => continue,
+            },
         };
-        budget = budget
-            .checked_sub(image.rgba.len())
-            .context("web surfaces exceed frame budget")?;
+        let Some(next) = budget.checked_sub(image.rgba.len()) else {
+            continue;
+        };
+        budget = next;
         result.push(Decoded { wire, image });
     }
     result.sort_by_key(|doc| doc.wire.instance.is_none());
-    Ok(result)
+    result
 }
 
 fn decode_png(encoded: &str, budget: usize) -> Result<Image> {
@@ -85,4 +99,36 @@ fn decode_png(encoded: &str, budget: usize) -> Result<Image> {
         height,
         rgba: rgba.into(),
     })
+}
+
+#[test]
+fn a_page_over_budget_cannot_discard_another_pages_pixels() {
+    use crate::surface_host::Frame;
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&[0, 1, 2, 3])
+        .unwrap();
+    let pages = (1..=2)
+        .map(|id| Surface {
+            pane: id,
+            id,
+            interactive: true,
+            instance: None,
+            focused: false,
+            size: laztty_surface::CellSize { rows: 1, cols: 1 },
+            frame: Frame {
+                width: 1,
+                height: 1,
+                png: STANDARD.encode(&bytes),
+                caret: None,
+            },
+        })
+        .collect();
+    let decoded = decode_with_budget(pages, None, 4);
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[0].pane(), 1);
 }

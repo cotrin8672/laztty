@@ -30,7 +30,7 @@ PR 1 では `laztty-session` に mux、ペインとタブの ID、終了理由�
 
 サーバーがタブ・分割木・ペイン ID・子プロセス・ConPTY・Ghostty の画面と履歴を保持する。ウィンドウを閉じても子プロセスは動き続け、`laztty session attach NAME` で同じ端末に戻れる。全ペインの自然終了、最後のペインの明示終了、`laztty session close NAME` でセッションが終了し、保存した配置も削除する。全セッションが終了してもサーバーは待機する。
 
-[接続ウィンドウ](../../crates/laztty/src/session_window.rs)は IPC で入力と mux 操作を送り、検査済みのスナップショットからペインと画像を合成して描画する。表示タブ、アクティブペイン、履歴位置、検索と選択は接続ごとに管理する。最初の GUI が端末サイズを決め、切断すると次の接続に権利が移る。`laztty session attach NAME --take-size` でも引き継げる。セッションを作成・復旧したウィンドウは[共有する設定](../../guide/docs/config/index.md#reload)も更新できる。通常のパイプは実行ファイルのハッシュ、Windows ユーザー、ログオン、整合性レベルで決まる。SSH 経由の接続には `--ssh-share` で作成したセッションを使う。[共有パイプと SSH の接続条件](protocol.md#接続状態と配送)
+[接続ウィンドウ](../../crates/laztty/src/session_window.rs)は IPC で入力と mux 操作を送り、検査済みのスナップショットからペインと画像を合成して描画する。表示タブ、アクティブペイン、履歴位置、検索と選択は接続ごとに管理する。最初の GUI が端末サイズを決め、切断すると次の接続に権利が移る。`laztty session attach NAME --take-size` でも引き継げる。[共有する設定](../../guide/docs/config/index.md#reload)を更新できるのは、接続中のローカル所有者のうち最初に接続したウィンドウである。切断時は次のローカル所有者に引き継ぐ。サイズ決定権の移譲とは独立し、ゲストは対象外とする。通常のパイプは実行ファイルのハッシュ、Windows ユーザー、ログオン、整合性レベルで決まる。SSH 経由の接続には `--ssh-share` で作成したセッションを使う。[共有パイプと SSH の接続条件](protocol.md#接続状態と配送)
 
 ### サーバー停止後の復旧と配布更新
 
@@ -40,6 +40,7 @@ PR 1 では `laztty-session` に mux、ペインとタブの ID、終了理由�
 
 | Windows で再実行する試験 | 確認する結果 |
 | --- | --- |
+| `uv run --script tools/check_session_server_windows.py --binary <配布版の exe> --private-desktop` | 隔離デスクトップで自動名と指定名のセッションを起動し、分割後の再接続、切断中の出力と履歴、GUI 強制終了後の Neovim の未保存バッファと描画、非表示ペインの自然終了、明示終了を確認する。隔離時は `PrintWindow` で描画を取得し、履歴はキー割り当てで上下に 30 行動かす。通常のデスクトップで実キー入力とホイールを使う場合は `--private-desktop` を外す。旧単体版の終了動作も比較する場合だけ `--baseline <サーバー導入前の exe>` を追加する |
 | `uv run --script tools/check_ordinary_launch_windows.py --binary <配布版の exe>` | 通常起動とコマンド指定の別名、作業フォルダー、環境、GUI を閉じた後の PID 継続と再接続を確認する |
 | `uv run --script tools/check_session_generations_windows.py --zip <配布 ZIP>` | ZIP 更新、旧世代への再接続、切り戻し、復旧と不要になった世代の回収を確認する |
 | `uv run --script tools/check_shared_webview_windows.py --binary <配布版の exe> --view <同梱の laztty-view.exe>` | 同じフォームを複数の接続から操作し、すべてのウィンドウを閉じた後も再接続で状態が続くことを確認する |

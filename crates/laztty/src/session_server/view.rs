@@ -1,4 +1,4 @@
-use super::{SessionMux, input::InputState, launch::Geometry};
+use super::{Access, SessionMux, input::InputState, launch::Geometry};
 use crate::session_frame::EncodedCells;
 use crate::session_wire::{PaneEvent, SESSION_CHANGED_MESSAGE, ScrollAck, ShellEventFilter};
 use anyhow::{Result, ensure};
@@ -68,6 +68,7 @@ impl Location {
 pub(super) type EncodedPaneCells = Arc<Mutex<BTreeMap<PaneId, EncodedCells>>>;
 
 pub(super) struct View {
+    pub access: Access,
     pub history: super::session::history::History,
     pub location: Location,
     pub encoded_cells: EncodedPaneCells,
@@ -85,8 +86,9 @@ pub(super) struct View {
 }
 
 impl View {
-    pub fn new(location: Location, preferred: Geometry) -> Self {
+    pub fn new(location: Location, preferred: Geometry, access: Access) -> Self {
         Self {
+            access,
             location,
             encoded_cells: EncodedPaneCells::default(),
             preferred,

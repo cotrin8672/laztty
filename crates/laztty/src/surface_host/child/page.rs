@@ -12,7 +12,7 @@ use anyhow::{Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use laztty_render::WebViewRoot;
 use std::{
-    collections::VecDeque,
+    collections::{VecDeque, hash_map::Entry},
     os::windows::io::FromRawHandle,
     sync::Arc,
     time::{Duration, Instant},
@@ -45,20 +45,28 @@ pub(super) struct Document {
 }
 
 impl Document {
-    pub fn new(hwnd: HWND, root: &WebViewRoot, action: Action) -> Result<Self> {
+    pub fn install(
+        hwnd: HWND,
+        root: &WebViewRoot,
+        mut action: Action,
+        entry: Entry<'_, u64, Self>,
+    ) -> Result<()> {
+        // Own the transferred directory before any fallible operation, even
+        // duplicate-id rejection or failure to allocate the composition layer.
+        let asset = match &mut action {
+            Action::Mount(_, asset, _) => asset.take().map(Asset::open).transpose()?,
+            _ => None,
+        };
+        let Entry::Vacant(entry) = entry else {
+            anyhow::bail!("duplicate document");
+        };
         let (view, size) = match action {
             Action::Form(path, size) => (
                 WebView::start_form(hwnd, root.overlay()?, Page::new(&path)?, || {})?,
                 size,
             ),
-            Action::Mount(spec, asset, size) => (
-                WebView::start_protocol(
-                    hwnd,
-                    root.overlay()?,
-                    &spec.into(),
-                    asset.map(Asset::open).transpose()?,
-                    || {},
-                )?,
+            Action::Mount(spec, _, size) => (
+                WebView::start_protocol(hwnd, root.overlay()?, &spec.into(), asset, || {})?,
                 size,
             ),
             _ => anyhow::bail!("missing document"),
@@ -72,7 +80,8 @@ impl Document {
             bytes: 0,
         };
         doc.resize(size)?;
-        Ok(doc)
+        entry.insert(doc);
+        Ok(())
     }
     fn resize(&mut self, (width, height): (u32, u32)) -> Result<()> {
         ensure!(
@@ -99,7 +108,16 @@ impl Document {
     pub fn command(&mut self, action: Action) -> Result<()> {
         match action {
             Action::Resize(size) => self.resize(size),
-            Action::Input(input) => input::deliver(&self.view, input),
+            Action::Capture(visible) => {
+                self.capture.visible = visible;
+                Ok(())
+            }
+            Action::Input(input) => {
+                if let super::super::Input::Focus(focused) = &input {
+                    self.capture.focused = *focused;
+                }
+                input::deliver(&self.view, input)
+            }
             Action::ForwardKeys(keys) => {
                 self.view
                     .set_forward_keys(&keys.into_iter().map(Into::into).collect::<Vec<_>>());

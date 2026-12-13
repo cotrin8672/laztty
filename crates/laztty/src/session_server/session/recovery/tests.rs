@@ -1,6 +1,6 @@
 use super::*;
 use crate::session_server::{
-    SessionKey, Wake,
+    Access, SessionKey, Wake,
     tests::{fixture, frame_rows},
 };
 use crate::session_wire::Command;
@@ -62,7 +62,7 @@ fn panicking_launch_only_fails_its_pane_and_the_worker_can_retry() {
         .launch
         .panic_next_shell();
     session.prepare_recovery().unwrap();
-    session.attach(1, true).unwrap();
+    session.attach(1, true, Access::Owner).unwrap();
     let wake = session.view_wake(1).unwrap();
     let wait = |ready: fn(&Live) -> bool| {
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -97,7 +97,7 @@ fn panicking_launch_only_fails_its_pane_and_the_worker_can_retry() {
 fn retry_requires_explicit_selection_and_never_duplicates_a_pending_launch() {
     let session = paused();
     assert!(take(&session).is_none());
-    session.attach(1, true).unwrap();
+    session.attach(1, true, Access::Owner).unwrap();
     command(&session, Command::FocusPane(0));
     let (pane, _) = take(&session).unwrap();
     assert_eq!(pane, 0);
@@ -124,7 +124,7 @@ fn retry_requires_explicit_selection_and_never_duplicates_a_pending_launch() {
     );
     assert!(take(&session).is_none());
     session.detach(1);
-    session.attach(1, true).unwrap();
+    session.attach(1, true, Access::Owner).unwrap();
     assert!(take(&session).is_none());
     command(&session, Command::FocusPane(0));
     let (pane, shell) = take(&session).unwrap();
@@ -147,7 +147,7 @@ fn retry_requires_explicit_selection_and_never_duplicates_a_pending_launch() {
         assert_eq!((frame.cols, frame.rows), (60, 17));
     }
     command(&session, Command::ClosePane(1));
-    session.attach(2, false).unwrap();
+    session.attach(2, false, Access::Owner).unwrap();
     session.close().unwrap();
 }
 
@@ -160,7 +160,7 @@ fn closing_during_start_drops_the_late_child_and_preserves_the_remaining_tab() {
     };
     for close_session in [false, true] {
         let session = paused();
-        session.attach(1, true).unwrap();
+        session.attach(1, true, Access::Owner).unwrap();
         let (pane, shell) = take(&session).unwrap();
         let started = shell.start().unwrap();
         let deadline = Instant::now() + Duration::from_secs(15);

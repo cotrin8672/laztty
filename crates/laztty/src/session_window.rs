@@ -72,6 +72,7 @@ pub(crate) struct AttachedWindow {
     options: Options,
     scene: Option<Scene>,
     history: Option<(u64, history::Mode)>,
+    history_exit: history::ExitKey,
     shortcut: std::rc::Rc<std::cell::RefCell<ShortcutState>>,
     keys: Keyboard,
     ime_gate: std::rc::Rc<LeaderImeGate>,
@@ -164,6 +165,7 @@ impl AttachedWindow {
             options,
             scene: None,
             history: None,
+            history_exit: Default::default(),
             keys: Keyboard::default(),
             ime_gate,
             pointer: pointer::Pointer::default(),
@@ -371,7 +373,7 @@ impl AttachedWindow {
         if former != self.active_pane() || former_terminal != self.active_terminal() {
             self.pointer_focus_changed();
             self.clipboard_reads.cancel();
-            self.close_history();
+            self.close_history(history::Transition::PaneSwitch);
             if let Ok(handle) = hwnd(&self.window) {
                 self.keys.cancel_composition(handle);
             } else {

@@ -58,9 +58,15 @@ fn form_and_socket_project_separate_anchors_and_preserve_alpha() {
             caret: None,
         },
     };
-    let docs =
-        super::super::decode(vec![wire(1, None), wire(2, Some("web".into()))], None).unwrap();
+    let mut broken = wire(3, None);
+    broken.frame.png = "not a PNG".into();
+    let docs = super::super::decode(
+        vec![wire(1, None), broken, wire(2, Some("web".into()))],
+        None,
+    );
     let mut frame = crate::session_frame::test_frame();
+    assert!(docs.iter().all(|doc| doc.accepts_input(true)));
+    assert!(!docs.iter().any(|doc| doc.accepts_input(false)));
     frame.webviews = vec![laztty_core::WebviewPlacement {
         id: "web".into(),
         row: -1,

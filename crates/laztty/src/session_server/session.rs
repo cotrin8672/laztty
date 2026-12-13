@@ -8,7 +8,7 @@ mod save;
 mod shutdown;
 
 use super::{
-    PaneSlot, SessionKey, SessionMux, Wake,
+    Access, PaneSlot, SessionKey, SessionMux, Wake,
     clipboard::Clipboard,
     dnd::DndOutbox,
     input,
@@ -80,8 +80,6 @@ struct Live {
     geometry: Geometry,
     last: Location,
     views: BTreeMap<u64, View>,
-    // Only the original launcher supplied the session's shell and PTY defaults.
-    config_owner: Option<u64>,
     size_owner: Option<u64>,
     layout_revision: u64,
 }
@@ -171,7 +169,6 @@ impl Session {
                 geometry,
                 last,
                 views: BTreeMap::new(),
-                config_owner: None,
                 size_owner: None,
                 layout_revision: 1,
             })),
@@ -244,17 +241,16 @@ impl Session {
         Ok(reply)
     }
 
-    pub fn attach(&self, id: u64, supports_recovery: bool) -> Result<()> {
+    pub fn attach(&self, id: u64, supports_recovery: bool, access: Access) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         ensure!(
             supports_recovery || live.recovery.is_none(),
             "update laztty to view a restored workspace"
         );
-        let mut view = View::new(live.last, live.geometry);
+        let mut view = View::new(live.last, live.geometry, access);
         view.tab_summary_digest = tab_labels_digest(&live.mux, &view);
         live.views.insert(id, view);
-        live.config_owner.get_or_insert(id);
         live.size_owner.get_or_insert(id);
         self.dnd.attach(id);
         live.launch.notify_ready();
@@ -454,7 +450,7 @@ impl Session {
             );
         }
         let before = save::Before::command(live, &command);
-        let (reply, ended) = live.apply(id, command)?;
+        let (reply, ended) = live.apply(id, source, command)?;
         if ended {
             self.finish_close(guard)?;
         } else if let Some(urgent) = before.urgency(live) {
@@ -617,12 +613,14 @@ impl Live {
                 .surfaces
                 .update(&self.mux, &self.views, self.geometry.cell_px, dirty);
         for pane in select {
-            if let Some(id) = self
-                .views
-                .iter()
-                .find_map(|(&id, view)| view.input.focused_on(view.location.pane).then_some(id))
-                .or(self.size_owner)
-            {
+            let views = self.views.iter().map(|(&id, view)| {
+                (
+                    id,
+                    self.mux.visible_rect_in(view.location.tab, pane).is_some(),
+                    view.input.focused_on(view.location.pane),
+                )
+            });
+            if let Some(id) = super::surface::select_view(views, self.size_owner) {
                 let _ = self.focus_pane(id, pane);
             }
         }
@@ -630,6 +628,7 @@ impl Live {
 
     fn surface_input(
         &mut self,
+        id: u64,
         tab: TabId,
         pane: PaneId,
         surface: u64,
@@ -644,7 +643,9 @@ impl Live {
                 input,
                 crate::surface_host::Input::Focus(_) | crate::surface_host::Input::Cancel
             );
-            self.launch.surfaces.input(pane, surface, input, terminal)?;
+            self.launch
+                .surfaces
+                .input(id, pane, surface, input, terminal)?;
             if changed {
                 self.changed();
             }
@@ -652,7 +653,12 @@ impl Live {
         Ok(())
     }
 
-    fn apply(&mut self, id: u64, command: Command) -> Result<(Reply, bool)> {
+    fn apply(
+        &mut self,
+        id: u64,
+        source: Option<PaneId>,
+        command: Command,
+    ) -> Result<(Reply, bool)> {
         let location = self
             .views
             .get(&id)
@@ -663,7 +669,7 @@ impl Live {
                 pane,
                 id: surface,
                 input,
-            } => self.surface_input(location.tab, pane, surface, input)?,
+            } => self.surface_input(id, location.tab, pane, surface, input)?,
             Command::Reload(settings) => {
                 settings.validate()?;
                 let crate::session_wire::Reload {
@@ -675,7 +681,13 @@ impl Live {
                     filter,
                 } = *settings;
                 self.watch_shell_events(id, filter)?;
-                if self.config_owner != Some(id) {
+                // Attachment IDs increase monotonically. The oldest remaining
+                // local owner controls shared settings, independent of PTY sizing.
+                let owner = self
+                    .views
+                    .iter()
+                    .find(|(_, view)| view.access == Access::Owner);
+                if !matches!(owner, Some((&owner, _)) if owner == id) {
                     return Ok((Reply::Ok, false));
                 }
                 self.mux.for_each(|terminal| {
@@ -771,7 +783,7 @@ impl Live {
                 self.size_owner = Some(id);
             }
             Command::PasteClipboard => {
-                let pane = location.pane;
+                let pane = source.unwrap_or(location.pane);
                 if let Some(terminal) = self.mux.terminal(pane)
                     && self.clipboard.paste(id, pane, terminal)?
                 {
@@ -1135,6 +1147,7 @@ impl Live {
         let mut panes = Vec::new();
         let mut dormant = Vec::new();
         let mut surfaces = Vec::new();
+        let mut surface_budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
         for placement in self.mux.visible_in(tab) {
             let Some(terminal) = self.mux.terminal(placement.id) else {
                 let rect = placement.rect;
@@ -1158,9 +1171,13 @@ impl Live {
             if let Some(preceding) = &frame.preceding {
                 overscan_budget = overscan_budget.saturating_sub(preceding.cells.len());
             }
-            self.launch
-                .surfaces
-                .snapshots(placement.id, &frame.webviews, &mut surfaces);
+            self.launch.surfaces.snapshots(
+                id,
+                placement.id,
+                &frame,
+                &mut surface_budget,
+                &mut surfaces,
+            );
             panes.push((placement, frame, history));
         }
         let cells: usize = panes.iter().map(|(_, frame, _)| frame.cells.len()).sum();
@@ -1295,6 +1312,18 @@ impl Capture {
                 }
             })?;
         let mut previous = std::mem::take(&mut *cache);
+        let mut budget = panes
+            .iter()
+            .fold(laztty_core::MAX_FRAME_IMAGE_BYTES, |remaining, pane| {
+                remaining.saturating_sub(pane.frame.image_byte_count())
+            });
+        self.surfaces.retain(|surface| {
+            let Some(next) = budget.checked_sub(super::surface::frame_cost(&surface.frame)) else {
+                return false;
+            };
+            budget = next;
+            true
+        });
         let mut remaining = CELL_CACHE_BYTES;
         *cache = panes
             .iter()

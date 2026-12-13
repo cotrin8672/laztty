@@ -12,6 +12,7 @@ mod tests;
 
 #[derive(Default)]
 pub(super) struct Sockets {
+    pub(super) focused_view: Option<u64>,
     registrations: HashMap<String, Registration>,
     instances: HashMap<String, String>,
     mounts: HashMap<MountId, Mounted>,
@@ -31,17 +32,27 @@ struct Mounted {
 impl Sockets {
     pub(super) fn snapshot(
         &self,
+        view: u64,
         pane: PaneId,
         placements: &[laztty_core::WebviewPlacement],
+        budget: &mut usize,
         out: &mut Vec<Surface>,
-    ) {
+    ) -> Vec<u64> {
+        let mut visible = Vec::new();
         // Preserve terminal stacking order and only copy images for this
         // attachment's viewport. Hidden pages still run in the host.
         for placement in placements {
             if let Some(mount) = self.mounts.values().find(|m| m.instance == placement.id) {
-                out.extend(mount.document.snapshot(pane, Some(mount.instance.clone())));
+                visible.push(mount.document.id);
+                out.extend(mount.document.snapshot(
+                    view,
+                    pane,
+                    Some(mount.instance.clone()),
+                    budget,
+                ));
             }
         }
+        visible
     }
     pub(super) fn sizes(&self) -> Vec<(u64, CellSize)> {
         self.mounts
@@ -372,6 +383,7 @@ impl Pane {
                 let active = Some(*key) == focused;
                 if m.document.focused != active {
                     m.document.focused = active;
+                    m.document.focus_owner = self.sockets.focused_view.filter(|_| active);
                     if let Some(host) = self.host.as_mut() {
                         let _ = host.send(HostCommand::Input {
                             id: m.document.id,

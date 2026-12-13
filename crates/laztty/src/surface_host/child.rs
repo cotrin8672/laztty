@@ -164,9 +164,7 @@ impl Pages<'_> {
     fn dispatch(&mut self, id: u64, action: Action) -> Result<()> {
         match action {
             Action::Form(..) | Action::Mount(..) => {
-                ensure!(!self.documents.contains_key(&id), "duplicate document");
-                let document = Document::new(self.hwnd, self.root, action)?;
-                self.documents.insert(id, document);
+                Document::install(self.hwnd, self.root, action, self.documents.entry(id))?;
             }
             Action::Close => {
                 self.documents.remove(&id);

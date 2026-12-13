@@ -163,7 +163,7 @@ impl Scene {
             "the session's active pane is absent from its visible grid"
         );
         // Move buffers only after the entire snapshot has passed validation.
-        let surfaces = super::surfaces::decode(surfaces, previous.as_deref())?;
+        let surfaces = super::surfaces::decode(surfaces, previous.as_deref());
         let mut waiting = OnceCell::new();
         if let Some(previous) = previous.take() {
             if dormant == previous.dormant {

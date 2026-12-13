@@ -295,7 +295,7 @@ impl Server {
             let reply = if access == Access::Guest && !guest_can_request(&request) {
                 Reply::Error(GUEST_REQUEST_DENIED.into())
             } else {
-                self.request_with_features(&mut attachment, request, peer_pid, recovery)
+                self.request_as(&mut attachment, request, peer_pid, recovery, access)
                     .unwrap_or_else(|error| Reply::Error(format!("{error:#}")))
             };
             if matches!(reply, Reply::Snapshot(_)) {
@@ -320,12 +320,24 @@ impl Server {
         self.request_with_features(attachment, request, peer_pid, RecoveryFeatures::default())
     }
 
+    #[cfg(test)]
     fn request_with_features(
         &self,
         attachment: &mut Option<Attachment>,
         request: Request,
         peer_pid: u32,
         recovery: RecoveryFeatures,
+    ) -> Result<Reply> {
+        self.request_as(attachment, request, peer_pid, recovery, Access::Owner)
+    }
+
+    fn request_as(
+        &self,
+        attachment: &mut Option<Attachment>,
+        request: Request,
+        peer_pid: u32,
+        recovery: RecoveryFeatures,
+        access: Access,
     ) -> Result<Reply> {
         recovery.check(&request)?;
         match request {
@@ -363,7 +375,7 @@ impl Server {
                     recovery.program || !session.has_pending_program(),
                     "update laztty to view saved program choices"
                 );
-                *attachment = Some(self.attach(session, recovery.workspace)?);
+                *attachment = Some(self.attach_as(session, recovery.workspace, access)?);
                 Ok(Reply::Ok)
             }
             Request::AttachedSession => {
@@ -580,8 +592,17 @@ impl Server {
     }
 
     fn attach(&self, session: Arc<Session>, recovery: bool) -> Result<Attachment> {
+        self.attach_as(session, recovery, Access::Owner)
+    }
+
+    fn attach_as(
+        &self,
+        session: Arc<Session>,
+        recovery: bool,
+        access: Access,
+    ) -> Result<Attachment> {
         let id = next_id(&self.next_attachment)?;
-        session.attach(id, recovery)?;
+        session.attach(id, recovery, access)?;
         Ok(Attachment { id, session })
     }
 

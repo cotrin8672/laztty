@@ -14,7 +14,7 @@ use serde_json::Value;
 use std::{path::PathBuf, sync::Arc};
 
 pub(crate) use child::run;
-pub(crate) use process::Host;
+pub(crate) use process::{Host, Restart, Visibility};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Frame {
@@ -62,6 +62,10 @@ pub(crate) enum HostCommand {
     Resize {
         id: u64,
         size: (u32, u32),
+    },
+    Capture {
+        id: u64,
+        visible: bool,
     },
     Input {
         id: u64,

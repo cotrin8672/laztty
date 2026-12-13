@@ -17,6 +17,7 @@ pub(super) enum Action {
     Form(PathBuf, (u32, u32)),
     Mount(Mount, Option<Asset>, (u32, u32)),
     Resize((u32, u32)),
+    Capture(bool),
     Input(Input),
     Close,
     Navigate(Destination),
@@ -114,6 +115,7 @@ impl Packet {
                 (id, Action::Mount(spec.into(), asset, size))
             }
             HostCommand::Resize { id, size } => (id, Action::Resize(size)),
+            HostCommand::Capture { id, visible } => (id, Action::Capture(visible)),
             HostCommand::Input { id, input } => (id, Action::Input(input)),
             HostCommand::Close { id } => (id, Action::Close),
             HostCommand::Navigate { id, navigation } => (

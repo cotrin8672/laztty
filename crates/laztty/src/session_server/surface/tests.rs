@@ -8,10 +8,115 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[test]
+fn guest_commands_cannot_send_web_input_read_links_or_paste_desktop_contents() {
+    use crate::{
+        session_server::guest_can_request,
+        session_wire::{Command, LinkPoint, Request},
+    };
+    for pane_request in [true, false] {
+        for command in [
+            Command::PasteClipboard,
+            Command::Surface {
+                pane: 2,
+                id: 4,
+                input: Input::Focus(true),
+            },
+        ] {
+            let request = if pane_request {
+                Request::PaneCommand {
+                    pane_id: 2,
+                    command,
+                }
+            } else {
+                Request::Command {
+                    layout: Some(1),
+                    command,
+                }
+            };
+            assert!(!guest_can_request(&request));
+        }
+    }
+    assert!(!guest_can_request(&Request::LinkAt(LinkPoint {
+        pane: 2,
+        col: 0,
+        row: 0,
+        offset: 0,
+        revision: 1,
+        preceding: false
+    })));
+}
+
+#[test]
+fn select_pane_never_switches_another_windows_tab() {
+    let views = [(1, false, true), (2, true, false), (3, true, true)];
+    assert_eq!(select_view(views, Some(1)), Some(3));
+    assert_eq!(select_view(views[..2].iter().copied(), Some(1)), None);
+    assert_eq!(select_view(views[..2].iter().copied(), Some(2)), Some(2));
+}
+
 fn read(client: &mut BufReader<File>) -> PipeReply {
     let mut line = String::new();
     client.read_line(&mut line).unwrap();
     serde_json::from_str(&line).unwrap()
+}
+
+#[test]
+fn only_the_selecting_window_receives_the_document_focus() {
+    let mut page = Document::new(23, CellSize { rows: 2, cols: 4 }, true);
+    page.frame = Some(Frame {
+        width: 32,
+        height: 32,
+        ..Frame::default()
+    });
+    assert!(page.focus_from(7, true));
+    let mut budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
+    let a = page.snapshot(7, 1, None, &mut budget).unwrap();
+    let b = page.snapshot(8, 1, None, &mut budget).unwrap();
+    assert!(a.focused);
+    assert!(!b.focused);
+    assert_eq!(a.id, b.id);
+    assert!(page.focus_from(8, true));
+    assert!(!page.focus_from(7, false));
+    assert!(!page.snapshot(7, 1, None, &mut budget).unwrap().focused);
+    assert!(page.snapshot(8, 1, None, &mut budget).unwrap().focused);
+    assert!(page.focus_from(8, false));
+    assert!(!page.snapshot(8, 1, None, &mut budget).unwrap().focused);
+}
+
+#[test]
+fn large_surfaces_share_a_budget_and_leave_room_for_smaller_pages() {
+    let mut page = Document::new(
+        1,
+        CellSize {
+            rows: 200,
+            cols: 400,
+        },
+        true,
+    );
+    page.frame = Some(Frame {
+        width: 3600,
+        height: 3800,
+        ..Frame::default()
+    });
+    let mut budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
+    for pane in 1..=4 {
+        assert!(page.snapshot(7, pane, None, &mut budget).is_some());
+    }
+    assert!(page.snapshot(7, 5, None, &mut budget).is_none());
+    page.frame = Some(Frame {
+        width: 80,
+        height: 80,
+        ..Frame::default()
+    });
+    assert!(page.snapshot(7, 6, None, &mut budget).is_some());
+    page.frame = Some(Frame {
+        width: 1,
+        height: 1,
+        png: "extended".into(),
+        ..Frame::default()
+    });
+    assert!(page.snapshot(7, 7, None, &mut 5).is_none());
 }
 
 fn request(pane: &mut Pane, terminal: &TerminalSession, path: &Path) -> (BufReader<File>, u64) {
@@ -85,7 +190,15 @@ fn caller_observes_exactly_one_result_even_when_frames_or_submissions_arrive_lat
         },
     );
     let mut frame = Vec::new();
-    panes.snapshots(1, &[], &mut frame);
+    let mut terminal_frame = crate::session_frame::test_frame();
+    terminal_frame.inline_anchor = Some(laztty_core::InlineAnchor::Positioned { row: 0, col: 0 });
+    panes.snapshots(
+        7,
+        1,
+        &terminal_frame,
+        &mut { laztty_core::MAX_FRAME_IMAGE_BYTES },
+        &mut frame,
+    );
     assert_eq!(frame[0].id, first);
     let pane = panes.0.get_mut(&1).unwrap();
     let submit = |id| HostEvent::Submitted {
@@ -103,7 +216,7 @@ fn caller_observes_exactly_one_result_even_when_frames_or_submissions_arrive_lat
     pane.host_event(&terminal, submit(first));
     pane.host_event(&terminal, HostEvent::Failed { id: first });
     assert_eq!(pane.form.as_ref().unwrap().document.id, second);
-    panes.input(1, second, Input::Cancel, &terminal).unwrap();
+    panes.input(7, 1, second, Input::Cancel, &terminal).unwrap();
     assert!(matches!(read(&mut next),PipeReply::Error{error} if error.contains("cancelled")));
     let pane = panes.0.get_mut(&1).unwrap();
     let (mut last, _) = request(pane, &terminal, &page);
