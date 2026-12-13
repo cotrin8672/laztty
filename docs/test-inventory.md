@@ -19,6 +19,8 @@ python tools/check_windows_native.py --external
 cargo test --locked -p laztty-ghostty --test ghostty_abi -- --include-ignored
 ```
 
+ドロップ検査では OLE が返すファイル URI と作成したパスを照合する。Windows の一時ディレクトリに `RUNNER~1` のような短縮名がある場合、シェルが返す長い名前と一致しない。検査スクリプトは子プロセスの `TEMP` と `TMP` に専用ディレクトリの長いパスを渡す。
+
 手動の描画検査は `--list` で実際にビルドされた名前を確認し、一覧の名前を `--exact` に渡す。実行結果に対象名と `ok` があることを確認する。
 
 ```powershell

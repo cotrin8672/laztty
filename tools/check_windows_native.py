@@ -93,6 +93,13 @@ def run_tests(binary, names, env=None):
         raise RuntimeError(f"{Path(binary).name} did not run all required tests: {missing}")
 
 
+def host_environment(directory):
+    # The hosted runner's TEMP may contain RUNNER~1. Explorer expands that alias
+    # in CF_HDROP, but the fixture compares the exact URI of its original file.
+    long_path = str(directory.resolve(strict=True))
+    return dict(os.environ, TMP=long_path, TEMP=long_path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--external", action="store_true", help="also test pinned Neovim, Nushell and bat")
@@ -112,7 +119,7 @@ def main():
         directory = Path(temp)
         stage_conpty(directory, "x64")
         host = select_binary(workspace, "bin", "laztty")
-        verify(shutil.copy2(host, directory), HOST_TESTS)
+        verify(shutil.copy2(host, directory), HOST_TESTS, host_environment(directory))
         verify(select_binary(gpu, "lib", "laztty_render"), GPU_TESTS)
         if args.external:
             conpty = select_binary(workspace, "test", "conpty")
