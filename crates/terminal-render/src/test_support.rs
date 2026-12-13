@@ -4,7 +4,6 @@ use std::{error::Error, sync::Arc};
 
 #[cfg(feature = "gpu-audit")]
 use crate::{FrameOverlays, Renderer};
-#[cfg(feature = "gpu-audit")]
 use windows::{
     Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
     core::{PCWSTR, Result, w},
@@ -125,10 +124,8 @@ pub(crate) fn pixel(pixels: &[[u8; 4]], width: u32, x: u32, y: u32) -> [u8; 4] {
     pixels[(y * width + x) as usize]
 }
 
-#[cfg(feature = "gpu-audit")]
 pub(crate) struct HiddenWindow(pub(crate) HWND);
 
-#[cfg(feature = "gpu-audit")]
 impl HiddenWindow {
     pub(crate) fn new(title: PCWSTR) -> Result<Self> {
         Self::with_size(title, 160, 160)
@@ -160,7 +157,6 @@ impl HiddenWindow {
     }
 }
 
-#[cfg(feature = "gpu-audit")]
 impl Drop for HiddenWindow {
     fn drop(&mut self) {
         // SAFETY: `self.0` is an owned HWND created in `HiddenWindow::with_size` and destroyed once on drop.
