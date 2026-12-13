@@ -445,12 +445,12 @@ impl AttachedWindow {
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize()?,
             WindowEvent::Focused(focused) => {
-                self.focused = focused;
-                // The writer sends the latest focus before queued commands. A
-                // stale modal blur would revoke the offer before DecideProgram.
-                if !self.modal_blur(focused)
-                    && let Err(error) = self.client.focus(focused)
-                {
+                // A stale modal blur must neither revoke a queued decision
+                // nor clear local focus and forward a false focus-out to the PTY.
+                let Some(input) = self.focus_event(focused) else {
+                    return Ok(());
+                };
+                if let Err(error) = self.client.focus(focused) {
                     self.show_notice(error.to_string());
                 }
                 if !focused {
@@ -466,7 +466,7 @@ impl AttachedWindow {
                     self.shortcut.borrow_mut().leader_deadline = None;
                     self.blink.stop();
                 }
-                self.input(Input::Focus(focused));
+                self.input(input);
                 self.window.request_redraw();
             }
             WindowEvent::KeyboardInput {
