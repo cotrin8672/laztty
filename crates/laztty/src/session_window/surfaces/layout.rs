@@ -92,6 +92,10 @@ impl Surfaces {
         if order == self.order {
             return Ok(());
         }
+        // Reordering changes the composition tree incrementally. A failure
+        // (including an early return for the configured view) can leave
+        // neither the old nor the requested order in effect.
+        self.invalidate_order();
         let mut previous = None;
         for &(id, layer) in &order {
             let below = previous
@@ -113,7 +117,9 @@ impl Surfaces {
                 view.place_above(&self.pages[&below].view)?;
             }
         }
-        self.order = order;
+        if self.errors.is_empty() {
+            self.order = order;
+        }
         Ok(())
     }
 
