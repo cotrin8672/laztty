@@ -7,10 +7,20 @@ const MAX_BODY: usize = 8192 - PREFIX.len() - 1; // BEL. ST costs one more byte.
 pub(super) enum Capture {
     #[default]
     Idle,
-    Prefix(usize),
+    Prefix {
+        matched: usize,
+        interrupted: usize,
+    },
     // None discards an oversized report through its terminator.
     Body(Option<Vec<u8>>),
     Escape(Option<Vec<u8>>),
+}
+
+impl Capture {
+    const ESC: Self = Self::Prefix {
+        matched: 1,
+        interrupted: 0,
+    };
 }
 
 impl ControlStrings {
@@ -28,15 +38,24 @@ impl ControlStrings {
                         break;
                     }
                     if screen.ghostty.at_ground() && self.waiting_for_st.is_none() {
-                        self.resume = Capture::Prefix(1);
+                        self.resume = Capture::ESC;
                     } else {
                         changed |= self.advance_vt(screen, &data[..1]);
                     }
                     data = &data[1..];
                 }
-                Capture::Prefix(matched) => {
-                    if *matched == 1 && data[0] == 0x1b {
-                        // A second ESC restarts the command, including across reads.
+                Capture::Prefix {
+                    matched,
+                    interrupted,
+                } => {
+                    if data[0] == 0x1b {
+                        // ESC can restart a still-incomplete numeric selector.
+                        // Keep the last fragment for ordinary VT (including ST)
+                        // until the replacement is known to be OSC 7577.
+                        if *matched > 1 {
+                            *interrupted = *matched;
+                            *matched = 1;
+                        }
                         data = &data[1..];
                     } else if data[0] == PREFIX[*matched] {
                         data = &data[1..];
@@ -45,8 +64,10 @@ impl ControlStrings {
                             self.resume = Capture::Body(Some(Vec::new()));
                         }
                     } else {
+                        let previous = &PREFIX[..*interrupted];
                         let prefix = &PREFIX[..*matched];
                         self.resume = Capture::Idle;
+                        changed |= self.advance_vt(screen, previous);
                         changed |= self.advance_vt(screen, prefix);
                     }
                 }
@@ -90,7 +111,7 @@ fn capture_body(screen: &mut Screen, body: &mut Option<Vec<u8>>, data: &mut &[u8
 fn capture_escape(screen: &mut Screen, body: &mut Option<Vec<u8>>, data: &mut &[u8]) -> Capture {
     if data[0] != b'\\' {
         // An incomplete ST gives ESC back to the next command.
-        return Capture::Prefix(1);
+        return Capture::ESC;
     }
     *data = &data[1..];
     if let Some(bytes) = body.take()
@@ -110,8 +131,12 @@ fn next_candidate(data: &[u8]) -> usize {
     let mut start = 0;
     while let Some(offset) = data[start..].iter().position(|&b| b == 0x1b) {
         let i = start + offset;
-        let len = PREFIX.len().min(data.len() - i);
-        if data[i..i + len] == PREFIX[..len] || data.get(i + 1) == Some(&0x1b) {
+        let matched = data[i..]
+            .iter()
+            .zip(PREFIX)
+            .take_while(|(a, b)| a == b)
+            .count();
+        if matched == PREFIX.len() || data.get(i + matched).is_none_or(|&b| b == 0x1b) {
             return i;
         }
         start = i + 1;
@@ -188,8 +213,44 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_selector_restarts_at_the_next_report_across_reads() {
+        // The signed clear fixture is opaque here. Authentication belongs to the server.
+        let body = b"pid=74877:time=1795543200:clear=1:mac=c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93";
+        for end in [b"\x07".as_slice(), b"\x1b\\"] {
+            let stream = [b"A\x1b]75".as_slice(), PREFIX, body, end, b"B"].concat();
+            for split in 0..=stream.len() {
+                let (mut controls, mut screen) = setup();
+                controls.advance(&mut screen, &stream[..split]);
+                controls.advance(&mut screen, &stream[split..]);
+                assert_eq!(
+                    screen.program_resume_reports,
+                    [body.as_slice()],
+                    "split {split}"
+                );
+                assert_eq!(screen.ghostty.native().cursor_position(), (2, 0));
+                assert!(screen.take_replies().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_selectors_preserve_other_commands_and_string_terminators() {
+        let stream = b"\x1b]7\x1b\\A\x1b]75\x1b[6n\x1b]757\x1b]7501;state=working\x07\
+            \x1b]7577\x1b]75\x1b]7577;next\x07";
+        for n in [1, stream.len()] {
+            let (mut controls, mut screen) = setup();
+            for chunk in stream.chunks(n) {
+                controls.advance(&mut screen, chunk);
+            }
+            assert_eq!(screen.program_resume_reports, [b"next"]);
+            assert_eq!(screen.take_replies(), [b"\x1b[1;2R".to_vec()]);
+            assert_eq!(screen.program_status.summary().as_deref(), Some("Working"));
+        }
+    }
+
+    #[test]
     fn embedded_and_partial_prefixes_cannot_start_a_report() {
-        for lead in [b"\x1bPq".as_slice(), b"\x1b_", b"\x1b]2;"] {
+        for lead in [b"\x1bPq".as_slice(), b"\x1b_", b"\x1b]2;", b"\x1b]75;"] {
             let stream = [
                 lead,
                 b"\x1b]7577;fake\x1b\\]7577;fragment\x07\x1b]75\x0077;bad\x07\x1b]7577;ok\x07",
