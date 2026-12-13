@@ -130,34 +130,11 @@ impl AttachedWindow {
             let messages = page.view.drain_protocol_events();
             let native = page.view.has_native_focus();
             for event in events {
-                match event {
-                    FocusEvent::GotFocus if native => {
-                        if self.surfaces.focused == Some(id) && self.surfaces.accepts(id) {
-                            self.surfaces.pages[&id].view.set_input_focus(true);
-                        } else {
-                            self.surfaces.pages[&id].view.set_input_focus(false);
-                            self.focus_terminal_hwnd();
-                        }
-                    }
-                    FocusEvent::LostFocus if !native && self.surfaces.focused == Some(id) => {
-                        self.blur_surface()
-                    }
-                    FocusEvent::MoveFocusRequested if self.surfaces.focused == Some(id) => {
-                        self.blur_surface()
-                    }
-                    _ => {}
-                }
+                self.apply_surface_focus(id, native, event);
             }
-            for message in messages {
-                if matches!(message, NativePageEvent::ForwardKey { .. })
-                    && (!native || self.surfaces.focused != Some(id) || !self.surfaces.accepts(id))
-                {
-                    continue;
-                }
-                if let Err(error) = self.surfaces.pages[&id].forward(&self.client, id, message) {
-                    self.surface_failed(id, error);
-                    break;
-                }
+            if let Err(error) = self.forward_surface_events(id, native, messages) {
+                self.surface_failed(id, error);
+                continue;
             }
             for (action, _, _) in shortcuts {
                 if self.surfaces.focused != Some(id) || !self.surfaces.focused() {
@@ -168,6 +145,39 @@ impl AttachedWindow {
             }
         }
         self.window.request_redraw();
+        Ok(())
+    }
+
+    fn apply_surface_focus(&mut self, id: Id, native: bool, event: FocusEvent) {
+        let owns_focus = self.surfaces.focused == Some(id);
+        match event {
+            FocusEvent::GotFocus if native => {
+                let allowed = owns_focus && self.surfaces.accepts(id);
+                self.surfaces.pages[&id].view.set_input_focus(allowed);
+                if !allowed {
+                    self.focus_terminal_hwnd();
+                }
+            }
+            FocusEvent::LostFocus if !native && owns_focus => self.blur_surface(),
+            FocusEvent::MoveFocusRequested if owns_focus => self.blur_surface(),
+            _ => {}
+        }
+    }
+
+    fn forward_surface_events(
+        &self,
+        id: Id,
+        native: bool,
+        messages: Vec<NativePageEvent>,
+    ) -> Result<()> {
+        for message in messages {
+            if matches!(message, NativePageEvent::ForwardKey { .. })
+                && (!native || self.surfaces.focused != Some(id) || !self.surfaces.accepts(id))
+            {
+                continue;
+            }
+            self.surfaces.pages[&id].forward(&self.client, id, message)?;
+        }
         Ok(())
     }
 }

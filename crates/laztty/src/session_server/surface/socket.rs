@@ -3,8 +3,8 @@ use crate::{session_wire::PagePush, webview::AssetSource};
 use laztty_core::{Frame, TerminalSession};
 use laztty_session::PaneId;
 use laztty_surface::{
-    ForwardChord, MountId, MountSpec, Navigation, ServerEvent, WebviewAsset, WebviewCommand,
-    WebviewEvent,
+    ForwardChord, MountId, MountSpec, Navigation, PageOutcome, PlacementReady, ServerEvent,
+    WebviewAsset, WebviewCommand, WebviewEvent,
 };
 use std::{
     collections::HashMap,
@@ -125,6 +125,62 @@ impl Sockets {
         Ok(())
     }
 
+    fn forward_keys(&mut self, handle: &str, keys: &[ForwardChord]) {
+        for m in self
+            .mounts
+            .values_mut()
+            .filter(|m| m.spec.handle().as_str() == handle)
+        {
+            m.keys = keys.to_vec();
+            for page in m.pages.values() {
+                page.push(PagePush::ForwardKeys(m.keys.clone()));
+            }
+        }
+    }
+
+    fn page_reply(&mut self, mount: MountId, page_req: &str, outcome: PageOutcome) {
+        if let Some(m) = self.mounts.get_mut(&mount) {
+            let mut result = Some(outcome);
+            for page in m.pages.values_mut() {
+                page.reply(page_req, &mut result);
+            }
+        }
+    }
+
+    fn page_event(&self, mount: MountId, event: &str, payload: &serde_json::Value) {
+        if let Some(m) = self.mounts.get(&mount).filter(|m| m.spec.bridged()) {
+            for page in m.pages.values() {
+                page.push(PagePush::Event {
+                    event: event.into(),
+                    payload: payload.clone(),
+                });
+            }
+        }
+    }
+
+    // Only an explicit destination changes the next attachment's start URL.
+    // History commands belong to the current foreground page.
+    fn navigate(&mut self, mount: MountId, navigation: Navigation) -> bool {
+        let Some(m) = self.mounts.get_mut(&mount) else {
+            return false;
+        };
+        if let Navigation::To(url) = &navigation {
+            m.url = Some(url.clone());
+            for page in m.pages.values() {
+                page.push(PagePush::Navigate(navigation.clone()));
+            }
+            return true;
+        }
+        if let Some(page) = self
+            .focused_view
+            .and_then(|view| m.pages.get(&view))
+            .filter(|p| p.visible && p.ready)
+        {
+            page.push(PagePush::Navigate(navigation));
+        }
+        false
+    }
+
     fn unmount(&mut self, mount: MountId) {
         self.mounts.remove(&mount);
         if self.focused.is_some_and(|(_, key)| key == mount) {
@@ -202,6 +258,33 @@ impl Pane {
         }
     }
 
+    // Legacy socket mounts have no result channel. Both extended commands
+    // must win admission before touching the terminal, then publish once.
+    fn apply_placement(
+        &mut self,
+        terminal: &TerminalSession,
+        ready: Option<PlacementReady>,
+        apply: impl FnOnce(&Self) -> Result<(), String>,
+    ) -> bool {
+        let accepted = match ready {
+            Some(ready) => {
+                let Some(accepted) = ready.accept() else {
+                    return false;
+                };
+                Some(accepted)
+            }
+            None => None,
+        };
+        let result = apply(self);
+        if result.is_ok() {
+            self.drain_placements(terminal);
+        }
+        if let Some(accepted) = accepted {
+            accepted.complete(result);
+        }
+        true
+    }
+
     pub(super) fn socket_event(&mut self, terminal: &TerminalSession, event: ServerEvent) -> bool {
         match event {
             ServerEvent::Registered {
@@ -254,20 +337,9 @@ impl Pane {
                 layout,
                 ready,
             } => {
-                let accepted = match ready {
-                    Some(ready) => match ready.accept() {
-                        Some(a) => Some(a),
-                        None => return false,
-                    },
-                    None => None,
-                };
-                let result = self.place(terminal, owner, &instance, size, layout);
-                if result.is_ok() {
-                    self.drain_placements(terminal);
-                }
-                if let Some(accepted) = accepted {
-                    accepted.complete(result);
-                }
+                return self.apply_placement(terminal, ready, |pane| {
+                    pane.place(terminal, owner, &instance, size, layout)
+                });
             }
             ServerEvent::Update {
                 owner,
@@ -275,14 +347,9 @@ impl Pane {
                 update,
                 ready,
             } => {
-                let Some(accepted) = ready.accept() else {
-                    return false;
-                };
-                let result = self.update(terminal, owner, &instance, update);
-                if result.is_ok() {
-                    self.drain_placements(terminal);
-                }
-                accepted.complete(result);
+                return self.apply_placement(terminal, Some(ready), |pane| {
+                    pane.update(terminal, owner, &instance, update)
+                });
             }
             ServerEvent::Unmount { owner, instance }
                 if self
@@ -402,29 +469,14 @@ impl Pane {
                 return false;
             }
             WebviewEvent::ForwardKeysChanged { handle, keys } => {
-                for m in self
-                    .sockets
-                    .mounts
-                    .values_mut()
-                    .filter(|m| m.spec.handle() == &handle)
-                {
-                    m.keys = keys.clone();
-                    for page in m.pages.values() {
-                        page.push(PagePush::ForwardKeys(keys.clone()));
-                    }
-                }
+                self.sockets.forward_keys(handle.as_str(), &keys)
             }
             WebviewEvent::PageReply {
                 mount,
                 page_req,
                 outcome,
             } => {
-                if let Some(m) = self.sockets.mounts.get_mut(&mount) {
-                    let mut result = Some(outcome);
-                    for page in m.pages.values_mut() {
-                        page.reply(&page_req, &mut result);
-                    }
-                }
+                self.sockets.page_reply(mount, &page_req, outcome);
                 return false;
             }
             WebviewEvent::PageEvent {
@@ -432,36 +484,11 @@ impl Pane {
                 event,
                 payload,
             } => {
-                if let Some(m) = self.sockets.mounts.get(&mount).filter(|m| m.spec.bridged()) {
-                    for page in m.pages.values() {
-                        page.push(PagePush::Event {
-                            event: event.clone(),
-                            payload: payload.clone(),
-                        });
-                    }
-                }
+                self.sockets.page_event(mount, &event, &payload);
                 return false;
             }
             WebviewEvent::Navigate { mount, navigation } => {
-                let Some(m) = self.sockets.mounts.get_mut(&mount) else {
-                    return false;
-                };
-                if let Navigation::To(url) = &navigation {
-                    m.url = Some(url.clone());
-                    for page in m.pages.values() {
-                        page.push(PagePush::Navigate(navigation.clone()));
-                    }
-                } else {
-                    if let Some(page) = self
-                        .sockets
-                        .focused_view
-                        .and_then(|view| m.pages.get(&view))
-                        .filter(|p| p.visible && p.ready)
-                    {
-                        page.push(PagePush::Navigate(navigation));
-                    }
-                    return false;
-                }
+                return self.sockets.navigate(mount, navigation);
             }
         }
         true

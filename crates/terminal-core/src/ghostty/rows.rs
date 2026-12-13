@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use super::{GridSpace, Terminal, placements::AnchorBase};
+use super::{GridSpace, InlineTicket, Terminal, placements::AnchorBase};
 use std::ops::RangeInclusive;
 use vte::{Params, Parser, Perform};
 
@@ -50,6 +50,19 @@ struct Margins {
     cols: RangeInclusive<u16>,
 }
 
+struct RowShift {
+    rows: RangeInclusive<u16>,
+    cols: RangeInclusive<u16>,
+    full_width: bool,
+    delta: i32,
+}
+
+struct PinMove {
+    id: InlineTicket,
+    col: u16,
+    destination: Option<u16>,
+}
+
 impl Perform for Margins {
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
         if ignore || !intermediates.is_empty() {
@@ -75,76 +88,15 @@ impl Terminal {
             .expect("CSI boundary includes the final byte");
         self.write(prefix);
         let alternate = self.native.alternate();
-        if !self.anchors.iter().any(|anchor| {
-            anchor.alternate == alternate && matches!(anchor.base, AnchorBase::Pinned { .. })
-        }) {
-            self.write(std::slice::from_ref(final_byte));
-            return;
-        }
-        let Some(Margins { mut rows, cols }) = self.margins() else {
+        let Some(shift) = self.row_shift(command, alternate) else {
             self.write(std::slice::from_ref(final_byte));
             return;
         };
-
-        let (delta, at_cursor) = match command {
-            RowCommand::ScrollUp(count) => (-i32::from(count), false),
-            RowCommand::ScrollDown(count) => (i32::from(count), false),
-            RowCommand::Insert(count) => (i32::from(count), true),
-            RowCommand::Delete(count) => (-i32::from(count), true),
-            RowCommand::ReverseIndex => (1, true),
-            RowCommand::Index => (-1, true),
-        };
-        // A normal-screen scroll starting at the top and spanning the full
-        // width can retain rows in history. Let Ghostty move those pins.
-        let width = self.native.cols();
-        let full_width = *cols.start() == 0 && *cols.end() == width - 1;
-        let moves_into_history = !alternate
-            && matches!(command, RowCommand::Index | RowCommand::ScrollUp(_))
-            && *rows.start() == 0
-            && full_width;
-        if delta == 0 || moves_into_history {
-            self.write(std::slice::from_ref(final_byte));
-            return;
-        }
-        if at_cursor {
-            let (x, y) = self.native.cursor_position();
-            if !cols.contains(&x)
-                || !rows.contains(&y)
-                || (matches!(command, RowCommand::ReverseIndex) && y != *rows.start())
-                || (matches!(command, RowCommand::Index) && y != *rows.end())
-            {
-                self.write(std::slice::from_ref(final_byte));
-                return;
-            }
-            if matches!(command, RowCommand::Insert(_) | RowCommand::Delete(_)) {
-                rows = y..=*rows.end();
-            }
-        }
 
         // Some of Ghostty's in-place row edits keep their grid pins fixed or
         // clamp erased pins. Map affected anchors from the active points just
         // before the operation, and rebind in the resulting native grid.
-        let affected: Vec<_> = self
-            .anchors
-            .iter()
-            .filter(|anchor| anchor.alternate == alternate)
-            .filter_map(|anchor| {
-                let AnchorBase::Pinned { pin, column, .. } = &anchor.base else {
-                    return None;
-                };
-                let point = pin.point(GridSpace::Active)?;
-                let column = if alternate { *column } else { point.x };
-                let current_row = u16::try_from(point.y).ok()?;
-                if (full_width || cols.contains(&column)) && rows.contains(&current_row) {
-                    let destination = u16::try_from(i32::from(current_row) + delta)
-                        .ok()
-                        .filter(|row| rows.contains(row));
-                    Some((anchor.id, point.x, destination))
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let affected = self.affected_pins(shift, alternate);
         let might_write_selection = self.selection_intersects_active();
         self.vt_write(std::slice::from_ref(final_byte));
         self.invalidate_changed_selection(might_write_selection);
@@ -163,8 +115,10 @@ impl Terminal {
             else {
                 continue;
             };
-            if let Some(&(_, col, row)) = affected.iter().find(|(id, _, _)| *id == anchor.id) {
-                let point = row.filter(|row| pin.move_active(&mut self.native, col, (*row).into()));
+            if let Some(movement) = affected.iter().find(|m| m.id == anchor.id) {
+                let point = movement
+                    .destination
+                    .filter(|row| pin.move_active(&mut self.native, movement.col, (*row).into()));
                 let Some(row) = point else {
                     evicted.push(anchor.id);
                     continue;
@@ -177,6 +131,88 @@ impl Terminal {
         }
         self.evict_anchors(&evicted);
         self.reconcile();
+    }
+
+    fn row_shift(&self, command: RowCommand, alternate: bool) -> Option<RowShift> {
+        if !self.anchors.iter().any(|anchor| {
+            anchor.alternate == alternate && matches!(anchor.base, AnchorBase::Pinned { .. })
+        }) {
+            return None;
+        }
+        let Margins { mut rows, cols } = self.margins()?;
+
+        let (delta, at_cursor) = match command {
+            RowCommand::ScrollUp(count) => (-i32::from(count), false),
+            RowCommand::ScrollDown(count) => (i32::from(count), false),
+            RowCommand::Insert(count) => (i32::from(count), true),
+            RowCommand::Delete(count) => (-i32::from(count), true),
+            RowCommand::ReverseIndex => (1, true),
+            RowCommand::Index => (-1, true),
+        };
+        // A normal-screen scroll starting at the top and spanning the full
+        // width can retain rows in history. Let Ghostty move those pins.
+        let width = self.native.cols();
+        let full_width = *cols.start() == 0 && *cols.end() == width - 1;
+        let moves_into_history = !alternate
+            && matches!(command, RowCommand::Index | RowCommand::ScrollUp(_))
+            && *rows.start() == 0
+            && full_width;
+        if delta == 0 || moves_into_history {
+            return None;
+        }
+        if at_cursor {
+            let (x, y) = self.native.cursor_position();
+            if !cols.contains(&x)
+                || !rows.contains(&y)
+                || (matches!(command, RowCommand::ReverseIndex) && y != *rows.start())
+                || (matches!(command, RowCommand::Index) && y != *rows.end())
+            {
+                return None;
+            }
+            if matches!(command, RowCommand::Insert(_) | RowCommand::Delete(_)) {
+                rows = y..=*rows.end();
+            }
+        }
+
+        Some(RowShift {
+            rows,
+            cols,
+            full_width,
+            delta,
+        })
+    }
+
+    fn affected_pins(&self, shift: RowShift, alternate: bool) -> Vec<PinMove> {
+        let RowShift {
+            rows,
+            cols,
+            full_width,
+            delta,
+        } = shift;
+        self.anchors
+            .iter()
+            .filter(|anchor| anchor.alternate == alternate)
+            .filter_map(|anchor| {
+                let AnchorBase::Pinned { pin, column, .. } = &anchor.base else {
+                    return None;
+                };
+                let point = pin.point(GridSpace::Active)?;
+                let column = if alternate { *column } else { point.x };
+                let current_row = u16::try_from(point.y).ok()?;
+                if (full_width || cols.contains(&column)) && rows.contains(&current_row) {
+                    let destination = u16::try_from(i32::from(current_row) + delta)
+                        .ok()
+                        .filter(|row| rows.contains(row));
+                    Some(PinMove {
+                        id: anchor.id,
+                        col: point.x,
+                        destination,
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     fn margins(&self) -> Option<Margins> {
