@@ -1011,6 +1011,11 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     working = output / f"isolated-{secrets.token_hex(6)}"
     working.mkdir()
+    # The image hash isolates the pipe, but the persisted name "main" is
+    # shared between builds. Give this run's server and CLIs their own store.
+    local = working / "LOCALAPPDATA"
+    local.mkdir()
+    os.environ["LOCALAPPDATA"] = str(local)
     report = {"binary": str(options.binary.resolve()), "working": str(working)}
     try:
         run_checks(options.binary.resolve(), working, report)
