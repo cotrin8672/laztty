@@ -310,7 +310,7 @@ fn splitting_uses_a_restored_directory_distinct_from_the_recovery_directory() {
         let pane = panes.iter().find(|p| p.pane_id == pane_id).unwrap();
         assert_eq!(PathBuf::from(&pane.cwd), expected);
     }
-    session.close();
+    session.close().unwrap();
 }
 
 #[test]
@@ -629,6 +629,6 @@ fn dormant_window_fixture() -> Result<()> {
     client.execute(Request::Attach { name: NAME.into() })?;
     let session = server.get(NAME)?;
     let result = crate::host::run(options, Some(client));
-    session.close();
+    session.close()?;
     result
 }

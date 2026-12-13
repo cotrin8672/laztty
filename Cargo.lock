@@ -1774,6 +1774,7 @@ dependencies = [
  "dunce",
  "embed-manifest",
  "embed-resource",
+ "getrandom 0.4.4",
  "hmac",
  "laztty-core",
  "laztty-geometry",

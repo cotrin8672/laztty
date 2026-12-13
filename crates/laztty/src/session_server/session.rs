@@ -1,5 +1,6 @@
 use laztty_core::lock_or_recover;
 mod control;
+mod save;
 
 use super::{
     PaneSlot, SessionKey, SessionMux, Wake,
@@ -7,6 +8,7 @@ use super::{
     dnd::DndOutbox,
     input,
     launch::{Geometry, SpawnContext},
+    persistence::Writer,
     view::{EncodedPaneCells, Location, UpdateWindow, View, ViewWake, fallback_index, tab_order},
 };
 use crate::session_wire::PaneDnd;
@@ -51,6 +53,8 @@ pub(super) struct Session {
     key: SessionKey,
     id: String,
     live: Mutex<Option<Live>>,
+    writer: Option<Writer>,
+    deletion: Mutex<()>,
     /// Kept outside `live` so terminal workers never wait for the session lock.
     dnd: DndOutbox,
 }
@@ -73,8 +77,12 @@ impl Session {
         id: String,
         mut launch: Launch,
         layout: Option<ValidatedMux<()>>,
+        writer: Option<Writer>,
     ) -> Result<Self> {
         let key = wake.key().clone();
+        if let Some(writer) = &writer {
+            writer.notify_on_deletion(wake.clone());
+        }
         let ssh_host = launch.ssh_host.take();
         let clipboard = Clipboard::default();
         let dnd = DndOutbox::default();
@@ -107,6 +115,8 @@ impl Session {
         Ok(Self {
             key,
             id,
+            writer,
+            deletion: Mutex::default(),
             live: Mutex::new(Some(Live {
                 mux,
                 launch,
@@ -120,6 +130,13 @@ impl Session {
             })),
             dnd,
         })
+    }
+
+    pub(super) fn save_initial(&self) -> Result<()> {
+        if self.writer.is_some() {
+            self.save_layout(self.lock_live(), true)?;
+        }
+        Ok(())
     }
 
     pub fn key(&self) -> &SessionKey {
@@ -136,6 +153,7 @@ impl Session {
     fn lock_live(&self) -> MutexGuard<'_, Option<Live>> {
         lock_live_or_close(&self.live, &self.id, |live| {
             live.wake_all();
+            self.enqueue_exit(None);
             drop(live);
         })
     }
@@ -157,6 +175,7 @@ impl Session {
             {
                 window.notify();
             }
+            self.save_layout(guard, matches!(reply, ControlReply::Created { .. }))?;
         }
         Ok(reply)
     }
@@ -282,18 +301,10 @@ impl Session {
         Ok(())
     }
 
-    pub fn close(&self) {
-        let ended = self.lock_live().take();
-        if let Some(live) = &ended {
-            live.wake_all();
-        }
-        drop(ended);
-    }
-
     pub fn output_ready(&self) -> bool {
         let mut guard = self.lock_live();
         let Some(live) = guard.as_mut() else {
-            return true;
+            return self.can_unregister();
         };
         let dirty_shell_views = live.collect_shell_events();
         let mut dirty_panes = Vec::new();
@@ -306,13 +317,21 @@ impl Session {
         let outcome = live.mux.reap_exited();
         let exited_panes = !outcome.panes().is_empty();
         let ended = live.finish_removal(outcome, &previous_tabs);
+        if !exited_panes {
+            live.notify_dirty_views(&dirty_panes, &dirty_shell_views);
+            return false;
+        }
+        // This output thread serves every session. The writer wakes us again
+        // once the final deletion is durable, without blocking other sessions.
         if ended {
             live.wake_all();
+            self.enqueue_exit(None);
             *guard = None;
-        } else if !exited_panes {
-            live.notify_dirty_views(&dirty_panes, &dirty_shell_views);
+            self.can_unregister()
+        } else {
+            self.enqueue_exit(Some(live));
+            false
         }
-        ended
     }
 
     pub fn command(
@@ -324,6 +343,7 @@ impl Session {
     ) -> Result<(Reply, bool)> {
         let mut guard = self.lock_live();
         let Some(live) = guard.as_mut() else {
+            ensure!(self.can_unregister(), "session deletion is not confirmed");
             return Ok((Reply::Ended, true));
         };
         if let Some(pane) = source {
@@ -336,10 +356,12 @@ impl Session {
                 "session layout has changed"
             );
         }
+        let before = save::Before::command(live, &command);
         let (reply, ended) = live.apply(id, command)?;
         if ended {
-            live.wake_all();
-            *guard = None;
+            self.finish_close(guard)?;
+        } else if let Some(urgent) = before.urgency(live) {
+            self.save_layout(guard, urgent)?;
         }
         Ok((reply, ended))
     }

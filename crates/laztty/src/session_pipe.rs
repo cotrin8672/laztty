@@ -48,6 +48,15 @@ pub(crate) enum Access {
     Guest,
 }
 
+pub(crate) fn endpoint_name(scope: Scope) -> Result<String> {
+    let endpoint = Endpoint::current(scope)?;
+    anyhow::ensure!(
+        endpoint.identity.can_persist(),
+        "workspace storage requires medium integrity"
+    );
+    Ok(endpoint.name)
+}
+
 struct Endpoint {
     name: String,
     wide_name: Vec<u16>,

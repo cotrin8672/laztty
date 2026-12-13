@@ -4,6 +4,7 @@ mod dnd;
 mod input;
 mod launch;
 mod output_wake;
+mod persistence;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -79,6 +80,7 @@ impl Slot {
 }
 
 struct Server {
+    store: Option<persistence::Store>,
     build: String,
     instance: String,
     sessions: Mutex<BTreeMap<Arc<str>, Slot>>,
@@ -87,13 +89,38 @@ struct Server {
     output: mpsc::Sender<Arc<OutputWake>>,
 }
 
+fn optional_store(
+    scope: Scope,
+    enabled: bool,
+    open: impl FnOnce() -> Result<persistence::Store>,
+) -> Option<persistence::Store> {
+    if !enabled || scope != Scope::Logon {
+        return None;
+    }
+    match open() {
+        Ok(store) => Some(store),
+        Err(err) => {
+            tracing::warn!("workspace storage unavailable: {err:#}");
+            None
+        }
+    }
+}
+
 pub(crate) fn run(scope: Scope) -> Result<()> {
     let build = session_pipe::build_id()?;
     let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let (output, ready) = mpsc::channel();
+    let instance = format!("{}-{started:x}", std::process::id());
+    // Enable saves together with the recovery and discard commands in 8b-3.
+    // A server must never reserve a name on disk with no way to reclaim it.
+    const RECOVERY_COMMANDS_AVAILABLE: bool = false;
+    let store = optional_store(scope, RECOVERY_COMMANDS_AVAILABLE, || {
+        persistence::Store::local(&build, &instance)
+    });
     let server = Arc::new(Server {
+        store,
         build,
-        instance: format!("{}-{started:x}", std::process::id()),
+        instance,
         sessions: Mutex::default(),
         next_session: AtomicU64::new(1),
         next_attachment: AtomicU64::new(1),
@@ -255,7 +282,7 @@ impl Server {
             }
             Request::Close { name } => {
                 let session = self.get(&name)?;
-                session.close();
+                session.close()?;
                 self.remove(session.key());
                 Ok(Reply::Ok)
             }
@@ -353,8 +380,14 @@ impl Server {
         let wake = Wake::new(key.clone(), self.output.clone());
         let opened = (|| {
             let id = format!("{}-{}", self.instance, key.id);
-            let session = Arc::new(Session::open(wake.clone(), id, launch, layout)?);
+            let writer = self
+                .store
+                .as_ref()
+                .map(|store| store.create(&key.name))
+                .transpose()?;
+            let session = Arc::new(Session::open(wake.clone(), id, launch, layout, writer)?);
             let attachment = self.attach(session.clone())?;
+            session.save_initial()?;
             lock_or_recover(&self.sessions).insert(key.name.clone(), Slot::Running(session));
             // A fast child can notify before its mux has been registered.
             wake.ready();

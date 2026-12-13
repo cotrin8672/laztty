@@ -768,7 +768,7 @@ fn view_wake_long_poll_wakes_on_notify_close_and_sideband() {
     assert!(!session.take_dnd(attach_id).is_empty());
 
     // Session::close wakes waiters immediately with closed=true.
-    session.close();
+    session.close().unwrap();
     assert!(session_wake.is_closed());
 }
 
@@ -821,6 +821,8 @@ fn launch_fixture(argv: Vec<String>) -> Launch {
     }
 }
 
+mod persistence;
+
 struct Harness {
     server: Server,
     ready: mpsc::Receiver<Arc<OutputWake>>,
@@ -831,6 +833,7 @@ impl Harness {
         let (output, ready) = mpsc::channel();
         Self {
             server: Server {
+                store: None,
                 build: "test".into(),
                 instance: "test".into(),
                 sessions: Mutex::default(),

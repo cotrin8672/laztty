@@ -1,0 +1,380 @@
+use super::model::{
+    Claim, CwdSource, ExitState, OwnerKind, PaneData, Relationship, Resume, VerificationSummary,
+};
+use super::*;
+use laztty_session::{Multiplexer, MuxSnapshot};
+use std::os::windows::fs::OpenOptionsExt;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const NAME: &str = "editor/../日本語";
+const CHILD: &str = "LAZTTY_STORE_TEST_DIR";
+const TEST: &str = "session_server::persistence::tests::crash_writer";
+const RECORD: &str = "00112233445566778899aabbccddeeff";
+
+pub(super) fn layout<T>(data: T) -> MuxSnapshot<T> {
+    let mux = Multiplexer::new((), (80, 24), PathBuf::from("C:/work"), "not-saved".into());
+    let id = mux.active_id();
+    let mut value = Some(data);
+    mux.snapshot((mux.tab_for_pane(id).unwrap(), id), |_, _| {
+        value.take().unwrap()
+    })
+}
+
+pub(super) fn sample() -> Workspace {
+    Workspace {
+        schema_version: 1,
+        workspace_id: "a".repeat(32),
+        name: NAME.into(),
+        owner_sid: "S-1-5-21-42".into(),
+        build_id: "test".into(),
+        saved_generation: 1,
+        last_run_epoch: 1,
+        shutdown_state: ShutdownState::Running,
+        layout: Some(layout(PaneData::default())),
+    }
+}
+
+fn start(store: &Store) -> Lease {
+    let mut lease = store.reserve(NAME).unwrap();
+    let mut next = lease.state.clone();
+    next.layout = Some(layout(PaneData {
+        resume: Some(Resume {
+            record_id: RECORD.into(),
+            argv: vec!["editor.exe".into(), "dummy".into()],
+            cwd: None,
+            cwd_source: CwdSource::Default,
+            owner_kind: OwnerKind::Root,
+            reported_at: 1,
+            exit_state: ExitState::Running,
+            verification_summary: VerificationSummary {
+                image: "C:/editor.exe".into(),
+                relationship: Relationship::Root,
+            },
+        }),
+        ..Default::default()
+    }));
+    lease.commit(next).unwrap();
+    lease
+}
+
+fn claim(state: &Workspace) -> Claim {
+    Claim {
+        workspace_id: state.workspace_id.clone(),
+        run_epoch: state.last_run_epoch,
+        pane_id: 0,
+        pane_epoch: 1,
+        record_id: RECORD.into(),
+        expected_revision: state.saved_generation,
+    }
+}
+
+#[test]
+fn claim_returns_data_only_after_index_replacement_and_layout_cannot_restore_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::isolated(tmp.path().join("v1")).unwrap();
+    let mut lease = start(&store);
+    let dir = lease.dir.clone();
+    let request = claim(&lease.state);
+    let blocker = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(dir.join("index.json"))
+        .unwrap();
+    assert!(lease.claim(request.clone()).is_err());
+    assert_eq!(disk::read(&dir).unwrap(), lease.state);
+    drop(blocker);
+    assert_eq!(lease.claim(request.clone()).unwrap().record_id, RECORD);
+    assert!(lease.claim(request).is_err());
+    let writer = Writer::start(lease).unwrap();
+    writer.save(Some(layout(())), true).unwrap().wait().unwrap();
+    let after = disk::read(&dir).unwrap();
+    assert_eq!(after.saved_generation, 3);
+    let data = &after.layout.as_ref().unwrap().panes[0].data;
+    assert!(data.resume.is_none());
+    assert_eq!(data.last_attempt.as_ref().unwrap().record_id, RECORD);
+    writer.save(None, true).unwrap().wait().unwrap();
+    assert_eq!(
+        store
+            .recover(NAME, &after.workspace_id, 4)
+            .err()
+            .unwrap()
+            .to_string(),
+        "workspace was deleted"
+    );
+}
+
+#[test]
+fn startup_is_exclusive_and_dropping_an_unpublished_reservation_does_not_bind_the_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::isolated(tmp.path().join("v1")).unwrap();
+    let first = store.reserve(NAME).unwrap();
+    assert!(store.reserve(NAME).is_err());
+    assert!(store.reserve("different").is_ok());
+    drop(first);
+    assert!(store.lookup(NAME).unwrap().is_none());
+    let lease = start(&store);
+    let state = &lease.state;
+    assert_eq!(store.lookup(NAME).unwrap().unwrap(), lease.dir);
+    assert!(store.recover(NAME, &state.workspace_id, 1).is_err());
+    let id = state.workspace_id.clone();
+    drop(lease);
+    // Losing the OS lock while its recorded owner is alive is ambiguous.
+    assert!(
+        store
+            .recover(NAME, &id, 1)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("owner still running")
+    );
+    assert!(store.create(NAME).is_err());
+    disk::atomic_write(&store.pointer(NAME), b"../escape").unwrap();
+    assert!(store.create(NAME).is_err());
+}
+
+// Child stops at an explicit, observed boundary. The parent kills it without
+// running destructors, then tries the same operation from a fresh owner.
+#[test]
+fn crash_writer() {
+    let Some(path) = std::env::var_os(CHILD) else {
+        return;
+    };
+    let root = PathBuf::from(path);
+    let store = Store::isolated(root.join("v1")).unwrap();
+    let mut lease = start(&store);
+    if std::env::var_os("LAZTTY_STORE_TEST_CLAIM").is_some() {
+        lease.claim(claim(&lease.state)).unwrap();
+    } else {
+        let mut clean = lease.state.clone();
+        clean.shutdown_state = ShutdownState::Clean;
+        lease.commit(clean).unwrap();
+    }
+    std::fs::write(root.join("ready"), b"ready").unwrap();
+    std::thread::park_timeout(Duration::from_secs(60));
+}
+
+#[test]
+fn kill_before_and_after_claim_preserves_exactly_the_committed_state() {
+    for claimed in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", TEST])
+            .env(CHILD, root.path())
+            .stdout(Stdio::null())
+            .env_remove("LAZTTY_STORE_TEST_CLAIM");
+        if claimed {
+            command.env("LAZTTY_STORE_TEST_CLAIM", "1");
+        }
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut guard = Child(command.spawn().unwrap());
+        let child = &mut guard.0;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !root.path().join("ready").exists() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "writer failed before commit"
+            );
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("writer did not reach the commit boundary");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let store = Store::isolated(root.path().join("v1")).unwrap();
+        let dir = store.lookup(NAME).unwrap().unwrap();
+        let saved = disk::read(&dir).unwrap();
+        let id = &saved.workspace_id;
+        let generation = saved.saved_generation;
+        assert!(store.recover(NAME, id, generation).is_err());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while acquire(&dir).is_err() {
+            assert!(Instant::now() < deadline, "OS lock was not released");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            store
+                .recover(NAME, id, generation + 1)
+                .err()
+                .unwrap()
+                .to_string(),
+            "stale recovery request"
+        );
+        assert_eq!(
+            store
+                .recover(NAME, &"0".repeat(32), generation)
+                .err()
+                .unwrap()
+                .to_string(),
+            "stale recovery request"
+        );
+        let mut other = Store::isolated(root.path().join("v1")).unwrap();
+        other.owner.build = "other".into();
+        assert_eq!(
+            other
+                .recover(NAME, id, generation)
+                .err()
+                .unwrap()
+                .to_string(),
+            "workspace belongs to a different build"
+        );
+        let owner = dir.join("owner.json");
+        let original = std::fs::read(&owner).unwrap();
+        disk::atomic_write(&owner, &serde_json::to_vec(&other.owner).unwrap()).unwrap();
+        assert_eq!(
+            store
+                .recover(NAME, id, generation)
+                .err()
+                .unwrap()
+                .to_string(),
+            "inconsistent workspace owner"
+        );
+        disk::atomic_write(&owner, &original).unwrap();
+        let blocker = File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(dir.join("index.json"))
+            .unwrap();
+        let err = store.recover(NAME, id, generation).err().unwrap();
+        assert!(err.to_string().contains("index.json"), "{err:#}");
+        assert_eq!(std::fs::read(&owner).unwrap(), original);
+        drop(blocker);
+        assert_eq!(disk::read(&dir).unwrap(), saved);
+        let blocker = File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&owner)
+            .unwrap();
+        let err = store.recover(NAME, id, generation).err().unwrap();
+        assert!(err.to_string().contains("epoch committed"), "{err:#}");
+        assert_eq!(std::fs::read(&owner).unwrap(), original);
+        drop(blocker);
+        assert_eq!(disk::read(&dir).unwrap().saved_generation, generation + 1);
+        let mut next = store.recover(NAME, id, generation + 1).unwrap();
+        assert_eq!(next.state.last_run_epoch, 3);
+        assert_eq!(next.state.saved_generation, generation + 2);
+        assert_eq!(next.claim(claim(&next.state)).is_ok(), !claimed);
+        assert!(next.claim(claim(&next.state)).is_err());
+        assert!(
+            disk::read(&dir).unwrap().layout.unwrap().panes[0]
+                .data
+                .resume
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn failed_name_publication_keeps_the_committed_generation_for_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::isolated(tmp.path().join("v1")).unwrap();
+    let mut lease = store.reserve(NAME).unwrap();
+    let path = store.pointer(NAME);
+    std::fs::create_dir(&path).unwrap();
+    let mut next = lease.state.clone();
+    next.layout = Some(layout(PaneData::default()));
+    assert!(lease.commit(next.clone()).is_err());
+    assert_eq!(lease.state.saved_generation, 1);
+    assert_eq!(disk::read(&lease.dir).unwrap(), lease.state);
+    std::fs::remove_dir(path).unwrap();
+    lease.commit(next).unwrap();
+    assert_eq!(store.saved(NAME).saved_generation, 2);
+}
+
+#[test]
+fn retired_ids_cannot_be_reintroduced_by_a_stale_layout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::isolated(tmp.path().join("v1")).unwrap();
+    let writer = store.create(NAME).unwrap();
+    let mut initial = layout(());
+    initial.next_tab_id = 2;
+    initial.next_pane_id = 2;
+    writer
+        .save(Some(initial.clone()), true)
+        .unwrap()
+        .wait()
+        .unwrap();
+    let mut tab = serde_json::to_value(&initial).unwrap();
+    tab["tabs"][0]["id"] = 1.into();
+    tab["last_location"][0] = 1.into();
+    let mut pane = serde_json::to_value(&initial).unwrap();
+    pane["tabs"][0]["layout"]["pane"] = 1.into();
+    pane["tabs"][0]["active_pane"] = 1.into();
+    pane["last_location"][1] = 1.into();
+    pane["panes"][0]["id"] = 1.into();
+    for (value, reason) in [
+        (tab, "retired tab ID"),
+        (pane, "retired pane ID"),
+        (
+            serde_json::to_value(layout(())).unwrap(),
+            "IDs went backwards",
+        ),
+    ] {
+        let next: MuxSnapshot<()> = serde_json::from_value(value).unwrap();
+        next.clone().validate().unwrap();
+        let err = writer.save(Some(next), true).unwrap().wait().unwrap_err();
+        assert!(format!("{err:#}").contains(reason), "{err:#}");
+    }
+    writer.save(Some(initial), true).unwrap().wait().unwrap();
+    assert_eq!(store.saved(NAME).saved_generation, 2);
+}
+
+#[test]
+fn application_directory_accepts_a_shared_parent_but_rechecks_private_children() {
+    let tmp = tempfile::tempdir().unwrap();
+    let open = || {
+        Store::under(
+            tmp.path(),
+            Owner::current("test", "instance", "endpoint").unwrap(),
+        )
+    };
+    let store = open().unwrap();
+    assert_eq!(open().unwrap().root, store.root);
+    assert!(
+        store
+            .recover(NAME, RECORD, 1)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("no saved workspace")
+    );
+    std::fs::remove_file(store.pointer(NAME).with_extension("lock")).unwrap();
+    std::fs::remove_dir(&store.root).unwrap();
+    std::fs::write(&store.root, b"conflict").unwrap();
+    assert!(open().is_err());
+    assert_eq!(std::fs::read(&store.root).unwrap(), b"conflict");
+}
+
+#[test]
+fn neither_clean_nor_damaged_workspaces_are_silently_overwritten() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::isolated(tmp.path().join("v1")).unwrap();
+    let mut lease = start(&store);
+    let mut clean = lease.state.clone();
+    clean.shutdown_state = ShutdownState::Clean;
+    lease.commit(clean.clone()).unwrap();
+    drop(lease);
+    assert!(
+        store
+            .reserve(NAME)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("recover or discard")
+    );
+    assert_eq!(store.saved(NAME), clean);
+    let path = store.index_path(NAME);
+    std::fs::write(&path, b"corrupt").unwrap();
+    assert!(store.reserve(NAME).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), b"corrupt");
+}
