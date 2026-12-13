@@ -182,7 +182,7 @@ def guest(check, desktop, name, label, allow):
     return client, started
 
 
-def scenario(check, desktop):
+def scenario(check, desktop, recovery):
     name = "ssh-webview-" + secrets.token_hex(4)
     check.profile.write_text("return { font_size = 12 }", encoding="utf-8")
     (check.cwd / "page.html").write_text(PAGE)
@@ -201,6 +201,7 @@ def scenario(check, desktop):
                        "--config-file", check.profile, "--cwd", check.cwd, "--",
                        sys.executable, Path(__file__).resolve(), "--fixture"],
                        check.root, foreground=False, desktop=desktop)
+
     def verify_click(client, label):
         click(check, client, LOADED, label)
         marker(check, client, CLICKED, label + "-click")
@@ -217,14 +218,16 @@ def scenario(check, desktop):
     check.detach(denied)
     assert not profiles() and count_acks(check) == 1
     previous = set()
-    for label, expected in (("accepted", 2), ("reattached", 3)):
+
+    def attach(label):
+        expected = count_acks(check) + 1
         allowed, start = guest(check, desktop, name, label, True)
         marker(check, allowed, LOADED, label + "-ready")
         wait_until(lambda: count_acks(check) == expected, 10, f"{label} RPC acknowledgement")
         elapsed = time.monotonic() - start
-        active = profiles()
-        assert len(active) == 1 and not active & previous, active
-        token = next(iter(active))
+        fresh = profiles() - previous
+        assert len(fresh) == 1, fresh
+        token = next(iter(fresh))
         pids = []
         for child in psutil.Process(allowed.process.pid).children(recursive=True):
             try:
@@ -235,7 +238,7 @@ def scenario(check, desktop):
             except psutil.NoSuchProcess:
                 pass
         assert pids, "no WebView2 process used this attachment's UDF"
-        previous.update(active)
+        previous.add(token)
         total = 0
         for entry in token.rglob("*"):
             try:
@@ -247,11 +250,40 @@ def scenario(check, desktop):
                      profile=token.name, milliseconds=round(elapsed * 1000),
                      bytes=total)
         verify_click(allowed, label)
+        return allowed, token, pids
+
+    def retire(allowed, token, label):
         begin = time.monotonic()
         check.detach(allowed)
         wait_until(lambda: not token.exists(), 10, "isolated UDF removed")
         check.record("profile retired", label=label, milliseconds=round((time.monotonic()-begin)*1000))
         marker(check, owner, CLICKED, label + "-direct-retained")
+    accepted, live, _ = attach("accepted")
+    if recovery:
+        parallel, stale, pids = attach("parallel")
+        assert profiles() == {live, stale}
+        retained = psutil.Process(accepted.process.pid)
+        group = [psutil.Process(pid) for pid in pids if psutil.pid_exists(pid)]
+        # Only this DesktopProcess handle belongs to the sacrificial guest.
+        # Leave WebView2 and the other GUI to shut down on their own.
+        assert Path(psutil.Process(parallel.process.pid).exe()) == check.binary
+        check.detach(parallel, force=True)
+        wait_until(lambda: not any(p.is_running() for p in group), 20,
+                   "forced guest's WebView2 processes exited", interval=.05)
+        assert stale.is_dir(), "expected an abandoned profile after forced termination"
+        replacement, fresh, _ = attach("replacement")
+        wait_until(lambda: not stale.exists(), 12, "abandoned UDF retired", interval=.05)
+        assert profiles() == {live, fresh} and retained.is_running()
+        marker(check, accepted, CLICKED, "concurrent-guest-retained")
+        check.record("forced guest recovered", abandoned=stale.name,
+                     replacement=fresh.name, retained=live.name)
+        retire(replacement, fresh, "replacement")
+        assert profiles() == {live}
+    retire(accepted, live, "accepted")
+    assert not profiles()
+    reattached, fresh, _ = attach("reattached")
+    retire(reattached, fresh, "reattached")
+    assert not profiles()
     check.detach(owner)
     check.cli("close", name, "--ssh-share")
 
@@ -260,6 +292,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/laztty.exe")
     parser.add_argument("--out", type=Path, default=ROOT / "target/measurements/ssh-webview")
+    parser.add_argument("--recovery", action="store_true",
+                        help="force-close a second guest and verify safe UDF recovery")
     args = parser.parse_args()
     USER.SetProcessDPIAware()
     with TemporaryDirectory(prefix="laztty-ssh-") as tmp:
@@ -270,7 +304,7 @@ def main():
             check = isolated_check(args.binary, root, args.out.resolve())
             check.report.update(desktop=desktop, transport="local __session-bridge loopback")
             try:
-                check.finish(lambda: scenario(check, desktop))
+                check.finish(lambda: scenario(check, desktop, args.recovery))
             finally:
                 for process in psutil.process_iter(["exe"]):
                     if process.info["exe"] and Path(process.info["exe"]) == check.binary:

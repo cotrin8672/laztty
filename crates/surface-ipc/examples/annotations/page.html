@@ -44,6 +44,7 @@ const role = document.body.className;
 const nav = document.querySelector("nav"), label = document.querySelector("output");
 const call = (method, params={}) => window.orzma.call(method,{documentId:"summit",...params});
 function log(stage, extra={}) {
+  if (!__TRACE__) return;
   window.orzma.emit("trace",{role,stage,elapsed:performance.now(),dpr:devicePixelRatio,
     width:innerWidth,height:innerHeight,...extra});
 }
@@ -101,8 +102,17 @@ if (role==="card") {
     point(e);
     log("stroke",{x:e.clientX,y:e.clientY});
   };
-  canvas.onpointermove=e=>{if(active && canvas.hasPointerCapture(e.pointerId)) point(e)};
-  canvas.onlostpointercapture=()=>{active=null};
+  window.onpointermove=e=>{
+    if(active && e.isPrimary && (e.buttons & 1)) point(e);
+  };
+  window.onpointerup=e=>{
+    if (!active || !e.isPrimary) return;
+    point(e);
+    log("stroke-end",{points:active.length});
+    active=null;
+  };
+  window.onpointercancel=()=>{active=null};
+  window.onblur=()=>{active=null};
   window.onresize=paint;
   function status() {
     label.textContent=dirty && newest>revision ? "Conflict · remote v"+newest : "Editing v"+revision;

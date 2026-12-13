@@ -69,7 +69,10 @@ impl Client {
     }
 
     fn register(&mut self, role: &str) -> Result<Page> {
-        let html = include_str!("page.html").replace("__ROLE__", role);
+        let html = include_str!("page.html").replace("__ROLE__", role).replace(
+            "__TRACE__",
+            if self.log.is_some() { "true" } else { "false" },
+        );
         self.send(json!({"op":"register","kind":"inline","html":html}))?;
         let reply = self.read()?;
         ensure!(reply["ok"] == true, "register: {reply}");

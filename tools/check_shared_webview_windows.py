@@ -278,12 +278,57 @@ def placement_scenario(check, desktop):
     check.cli("close", name)
 
 
+def annotation_scenario(check, desktop, example):
+    name = "annotation-" + secrets.token_hex(5)
+    check.report["session"] = name
+    check.profile.write_text("return { font_size = 12 }", encoding="utf-8")
+    check.env["LAZTTY_ANNOTATION_LOG"] = str(check.output.resolve() / "annotations.jsonl")
+    a = check.open("annotations", ["session", "new", name, "--config-file", check.profile,
+        "--cwd", check.cwd, "--", example.resolve()], check.root, foreground=False, desktop=desktop)
+    primary = (249, 208, 128)
+    secondary = (55, 88, 93)
+    ink = (255, 71, 93)
+    click(check, a, primary, "card")
+    marker(check, a, secondary, "viewer")
+    click(check, a, primary, "enable-ink")
+
+    def editing():
+        box = bounds(capture_client(a.hwnd), primary)
+        return box if box and box[2] - box[0] > 85 else None
+
+    save = wait_until(editing, 15, "Save & done button")
+    x, y = save[0] - 220, save[1] + 100
+    with attached_keyboard(USER.GetWindowThreadProcessId(a.hwnd, None)):
+        focus(a.hwnd)
+        for msg, pressed in ((0x200, 0), (0x201, 1)):
+            assert USER.PostMessageW(a.hwnd, msg, pressed, pack_point(x, y))
+        for i in range(1, 31):
+            time.sleep(.016)
+            assert USER.PostMessageW(a.hwnd, 0x200, 1, pack_point(x + 5*i, y + 4*min(i, 30-i)))
+        assert USER.PostMessageW(a.hwnd, 0x202, 0, pack_point(x+150, y))
+    before = marker(check, a, ink, "stroke")
+    click(check, a, primary, "save")
+    wait_until(lambda: not editing(), 15, "save acknowledged and edit mode left")
+    check.detach(a, force=True)
+    b = check.open("annotations-reattach", ["session", "attach", name, "--config-file", check.profile],
+                   check.root, foreground=False, desktop=desktop)
+    after = marker(check, b, ink, "stroke-restored")
+    assert all(abs(a-b) <= 1 for a,b in zip(before, after)), (before, after)
+    check.record("saved stroke recovered after losing original GUI", before=before, after=after)
+    click(check, b, secondary, "close-viewer")
+    wait_until(lambda: not bounds(capture_client(b.hwnd), ink), 10, "annotation overlay removed")
+    marker(check, b, primary, "card-restored")
+    check.detach(b)
+    check.cli("close", name)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path, default=ROOT/"target/debug/laztty.exe")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--socket", action="store_true")
     mode.add_argument("--placement", action="store_true")
+    mode.add_argument("--annotations", type=Path, help="path to the built annotations example")
     parser.add_argument("--out", type=Path, default=ROOT/"target/measurements/shared-webview")
     args = parser.parse_args()
     USER.SetProcessDPIAware()
@@ -295,7 +340,9 @@ def main():
         check.env.update(LAZTTY_LOG_FILE=str(check.output.resolve() / "session.log"),
                          RUST_LOG="laztty::session_window=debug,laztty::webview=debug")
         try:
-            if args.placement:
+            if args.annotations:
+                check.finish(lambda: annotation_scenario(check, desktop, args.annotations))
+            elif args.placement:
                 check.finish(lambda: placement_scenario(check, desktop))
             elif args.socket:
                 check.finish(lambda: socket_scenario(check,desktop))
