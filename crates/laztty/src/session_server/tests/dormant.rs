@@ -110,7 +110,21 @@ fn dormant_layout_round_trips_without_frames_and_repairs_independent_views() {
         resized.dormant.iter().find(|p| p.id == 1).unwrap().rect,
         [36, 0, 44, 24]
     );
-    h.command(&mut a, Some(resized.layout_revision), Command::ClosePane(1));
+    h.command(
+        &mut a,
+        Some(resized.layout_revision),
+        Command::AdjustPane {
+            pane: 0,
+            direction: Direction::Right,
+            cells: 4,
+        },
+    );
+    let dragged = h.snapshot(&mut a);
+    assert_eq!(
+        dragged.dormant.iter().find(|p| p.id == 1).unwrap().rect,
+        [40, 0, 40, 24]
+    );
+    h.command(&mut a, Some(dragged.layout_revision), Command::ClosePane(1));
     let single = h.snapshot(&mut a);
     assert_eq!(single.active, 0);
     assert_eq!(single.dormant[0].rect, [0, 0, 80, 24]);
@@ -206,6 +220,35 @@ fn split_runs_only_the_new_child_and_its_exit_preserves_the_dormant_parent() {
             .iter()
             .find(|line| line.starts_with("ACK[") && line.ends_with(']'))?;
         assert_eq!(ack, "ACK[kept]");
+        Some(())
+    });
+    // A lost release can leave the original child holding Q when a
+    // second press is routed to the dormant selection.
+    for (action, follow_selection) in [
+        (KeyAction::Press, false),
+        (KeyAction::Press, true),
+        (KeyAction::Repeat, false),
+        (KeyAction::Release, false),
+    ] {
+        if follow_selection {
+            h.command(&mut view, Some(layout), Command::FocusPane(0));
+        }
+        h.command(
+            &mut view,
+            None,
+            Command::Input {
+                pane: 3,
+                input: physical_q(action),
+                follow_selection,
+            },
+        );
+    }
+    h.command(&mut view, Some(layout), Command::FocusPane(3));
+    h.enter_line(&mut view, 3, "once");
+    h.wait(&mut view, |s| {
+        let lines = screen(s);
+        let ack = lines.iter().find(|line| line.ends_with("once]"))?;
+        assert_eq!(ack, "ACK[qonce]");
         Some(())
     });
     h.enter_line(&mut view, 3, "QUIT");

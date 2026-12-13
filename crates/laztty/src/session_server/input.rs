@@ -284,18 +284,23 @@ fn physical(
     mods: Modifiers,
 ) -> Result<bool> {
     let index = views[&id].input.key_index(event.key);
-    if event.action == KeyAction::Release {
-        if let Some(index) = index {
-            let held = views
-                .get_mut(&id)
-                .context("attachment has ended")?
-                .input
-                .keys
-                .swap_remove(index);
-            if !views.values().any(|view| view.input.holds(&held)) {
-                held.release(mux, event.modifiers)?;
-            }
+    // A fresh press supersedes the old owner even if the new slot is dormant.
+    if event.action != KeyAction::Repeat
+        && let Some(index) = index
+    {
+        let held = views
+            .get_mut(&id)
+            .context("attachment has ended")?
+            .input
+            .keys
+            .swap_remove(index);
+        if (event.action == KeyAction::Release || held.pane != pane)
+            && !views.values().any(|view| view.input.holds(&held))
+        {
+            held.release(mux, event.modifiers)?;
         }
+    }
+    if event.action == KeyAction::Release {
         return Ok(false);
     }
     let pane = if event.action == KeyAction::Repeat {
@@ -339,9 +344,6 @@ fn physical(
         // to a pane the window has not presented yet, and its repeats must
         // reach the same pane.
         let state = &mut views.get_mut(&id).context("attachment has ended")?.input;
-        if let Some(index) = index {
-            state.keys.swap_remove(index);
-        }
         state.keys.push(HeldKey {
             pane,
             event,
