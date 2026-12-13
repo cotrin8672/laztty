@@ -23,7 +23,7 @@ from tempfile import TemporaryDirectory
 import psutil
 
 from check_kitty_keyboard_windows import private_desktop
-from check_session_server_windows import USER, Client, DesktopProcess, isolated_check
+from check_session_server_windows import start_managed_server, USER, Client, DesktopProcess, isolated_check
 from check_shared_webview_windows import click, marker
 from distribution_desktop.fixture import Console, connect_control, cup, mark
 from distribution_desktop.window import private_webviews
@@ -198,6 +198,7 @@ def scenario(check, desktop, recovery):
     check.env["RUST_LOG"] = "warn,laztty::session_window=debug"
     check.env["LAZTTY_LOG_FILE"] = str(check.output / "window.log")
     check.env["PATH"] = str(check.root) + os.pathsep + check.env["PATH"]
+    start_managed_server(check, desktop, "webview", ssh_share=True)
     owner = check.open("direct", ["session", "new", name, "--ssh-share",
                        "--config-file", check.profile, "--cwd", check.cwd, "--",
                        sys.executable, Path(__file__).resolve(), "--fixture"],
@@ -287,6 +288,8 @@ def main():
     parser.add_argument("--out", type=Path, default=ROOT / "target/measurements/ssh-webview")
     parser.add_argument("--recovery", action="store_true",
                         help="force-close a second guest and verify safe UDF recovery")
+    parser.add_argument("--managed-server", action="store_true",
+                        help="run the server in the current Windows job")
     args = parser.parse_args()
     USER.SetProcessDPIAware()
     with TemporaryDirectory(prefix="laztty-ssh-") as tmp:
@@ -295,6 +298,7 @@ def main():
                        input=SHIM, check=True, text=True, cwd=root)
         with private_desktop() as (desktop, _):
             check = isolated_check(args.binary, root, args.out.resolve())
+            check.report["managed_server"] = args.managed_server
             check.report.update(desktop=desktop, transport="local __session-bridge loopback")
             try:
                 check.finish(lambda: scenario(check, desktop, args.recovery))

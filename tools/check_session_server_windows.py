@@ -370,6 +370,44 @@ def isolated_check(source, root, output):
     return check
 
 
+def start_managed_server(check, desktop, label, *, ssh_share=False):
+    """Hosted runners forbid job breakaway. Keep the real server in the test job."""
+    if not check.report["managed_server"]:
+        return
+    from check_session_protocol_windows import Wire, endpoint
+
+    args = ["__session-server"]
+    if ssh_share:
+        args.append("--ssh-share")
+    server = DesktopProcess(desktop, check.binary, args, check.root,
+                            check.env, check.output / f"{label}-server.txt")
+    check.launches.append(Client(server, 0))
+    build = check.report["sha256"]
+    if ssh_share:
+        # A shared pipe accepts only this build of laztty. Wait for it to
+        # listen, then let the real GUI establish the first connection.
+        import _winapi
+        pipe = endpoint(build, ssh_share=True)
+
+        def listening():
+            if server.poll() is not None:
+                raise RuntimeError(f"shared server exited with {server.returncode}")
+            try:
+                _winapi.WaitNamedPipe(pipe, 100)
+                return True
+            except FileNotFoundError:
+                return False
+
+        wait_until(listening, 15, "SSH-shared server pipe")
+    else:
+        wire = Wire(endpoint(build), {server.pid})
+        try:
+            wire.handshake(build)
+        finally:
+            wire.close()
+    check.record("managed server ready on isolated pipe", pid=server.pid, label=label)
+
+
 def fixture_server(process, check):
     return (Path(process.exe()) == check.binary
             and process.cmdline()[1:] == ["__session-server"])

@@ -100,15 +100,18 @@ def read_sid(token, kind, logon_group=False):
         local_free(ct.cast(text, ct.c_void_p))
 
 
-def endpoint(build: str) -> str:
+def endpoint(build: str, *, ssh_share=False) -> str:
     token = wt.HANDLE()
     checked(open_token(win.GetCurrentProcess(), 0x0008, ct.byref(token)))  # TOKEN_QUERY
     try:
         identity = [read_sid(token, 1), read_sid(token, 28, logon_group=True), read_sid(token, 25)]
     finally:
         win.CloseHandle(token.value)
+    if ssh_share:
+        identity.pop(1)  # Shared sessions span logons of the same user.
     scope = hashlib.sha256("\0".join(identity).encode("utf-8")).hexdigest()
-    return rf"\\.\pipe\laztty-session-{build}-{scope}"
+    prefix = "laztty-session-ssh" if ssh_share else "laztty-session"
+    return rf"\\.\pipe\{prefix}-{build}-{scope}"
 
 
 def complete_io(overlapped, error, deadline: float) -> int:

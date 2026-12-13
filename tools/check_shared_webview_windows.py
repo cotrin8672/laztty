@@ -118,7 +118,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--socket-fixture"]:
 
 import psutil
 from check_kitty_keyboard_windows import attached_keyboard, focus, private_desktop, tap
-from check_session_server_windows import USER, cleanup_servers, fixture_server, isolated_check
+from check_session_server_windows import start_managed_server, USER, cleanup_servers, fixture_server, isolated_check
 from distribution_desktop.window import GuiThreadInfo, gui_info, capture_client, client_to_screen, pack_point, bounds
 from win32_harness import ROOT, wait_until, wait_file
 
@@ -339,6 +339,8 @@ def main():
     mode.add_argument("--placement", action="store_true")
     mode.add_argument("--annotations", type=Path, help="path to the built annotations example")
     parser.add_argument("--out", type=Path, default=ROOT/"target/measurements/shared-webview")
+    parser.add_argument("--managed-server", action="store_true",
+                        help="run the server in the current Windows job")
     args = parser.parse_args()
     USER.SetProcessDPIAware()
     with private_desktop() as (desktop, _), TemporaryDirectory(prefix="laztty-webview-") as tmp:
@@ -348,7 +350,9 @@ def main():
         check.env.pop("WEBVIEW2_USER_DATA_FOLDER", None)
         check.env.update(LAZTTY_LOG_FILE=str(check.output.resolve() / "session.log"),
                          RUST_LOG="laztty::session_window=debug,laztty::webview=debug")
+        check.report["managed_server"] = args.managed_server
         try:
+            start_managed_server(check, desktop, "webview")
             if args.annotations:
                 check.finish(lambda: annotation_scenario(check, desktop, args.annotations))
             elif args.placement:

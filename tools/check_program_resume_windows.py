@@ -120,6 +120,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--resumed"]:
 from check_kitty_keyboard_windows import (
     VK_CONTROL, VK_LCONTROL, attached_keyboard, focus, hold_modifier, private_desktop, tap,
 )
+from check_session_server_windows import start_managed_server
 from check_session_protocol_windows import checked, open_token, token_info, win
 from distribution_desktop.window import (
     GuiThreadInfo, WindowEnum, capture_client, gui_info, owner, send, window_class,
@@ -429,25 +430,6 @@ def elevated_session(check, mode, desktop):
     check.cli("close", name)
     assert not check.listed(name)
     check.record("elevated live session reattached without reporting or storage", mode=mode, pid=pid)
-
-
-def start_managed_server(check, desktop, label):
-    """Hosted runners forbid job breakaway. Keep the real server in the test job."""
-    if not check.report["managed_server"]:
-        return
-    from check_session_protocol_windows import Wire, endpoint
-    from check_session_server_windows import Client, DesktopProcess
-
-    server = DesktopProcess(desktop, check.binary, ["__session-server"], check.root,
-                            check.env, check.output / f"{label}-server.txt")
-    check.launches.append(Client(server, 0))
-    build = check.report["sha256"]
-    wire = Wire(endpoint(build), {server.pid})
-    try:
-        wire.handshake(build)
-    finally:
-        wire.close()
-    check.record("managed server ready on isolated pipe", pid=server.pid, label=label)
 
 
 def start_report(check, mode, desktop, name, initial):
