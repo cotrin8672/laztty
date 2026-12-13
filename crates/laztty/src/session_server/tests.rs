@@ -13,6 +13,7 @@ const SSH_PROBE: &str = "ssh_profile_probe_child";
 const SSH_PROBE_ENV: &str = "LAZTTY_TEST_SSH_PROFILE_PROBE";
 const PTY_PROBE: &str = "session_server::tests::pty_probe_child";
 const PTY_PROBE_ENV: &str = "LAZTTY_TEST_SESSION_PTY_PROBE";
+const ROUTING_TRACE: &str = "LAZTTY_TEST_ROUTING_TRACE";
 
 #[test]
 fn ordinary_launch_reserves_a_free_name_and_reports_its_identity_to_the_owner() {
@@ -496,6 +497,14 @@ fn pty_probe_child() {
         "{}",
         std::io::Error::last_os_error()
     );
+    // Only the two synthetic routing probes request this trace. Preserve
+    // partial input even if Enter never arrives and no ACK can be emitted.
+    let mut trace = std::env::var_os(ROUTING_TRACE).map(|dir| {
+        std::fs::File::create_new(
+            std::path::PathBuf::from(dir).join(std::process::id().to_string()),
+        )
+        .unwrap()
+    });
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     write!(output, "\r\nREADY={}\r\n", std::process::id()).unwrap();
@@ -506,6 +515,9 @@ fn pty_probe_child() {
         let len = input.read(&mut bytes).unwrap();
         if len == 0 {
             return;
+        }
+        if let Some(file) = trace.as_mut() {
+            file.write_all(&bytes[..len]).unwrap();
         }
         for &byte in &bytes[..len] {
             if !matches!(byte, b'\r' | b'\n') {
@@ -656,20 +668,25 @@ fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
 
 #[test]
 fn followed_input_reaches_the_tab_selected_just_before_it() {
+    let trace = tempfile::tempdir().unwrap();
+    let mut launch = fixture();
+    launch
+        .env
+        .push((ROUTING_TRACE.into(), trace.path().to_str().unwrap().into()));
     let harness = Harness::new();
     let mut view = None;
     harness.ok(
         &mut view,
         Request::Create {
             name: NAME.into(),
-            launch: fixture(),
+            launch,
         },
     );
-    harness.wait(&mut view, ready_pid);
+    let pid_a = harness.wait(&mut view, ready_pid);
     let initial = harness.snapshot(&mut view);
     let a = initial.active;
     harness.command(&mut view, Some(initial.layout_revision), Command::NewTab);
-    harness.wait(&mut view, ready_pid);
+    let pid_b = harness.wait(&mut view, ready_pid);
     let presented = harness.snapshot(&mut view);
     let b = presented.active;
     assert_ne!(a, b);
@@ -701,19 +718,33 @@ fn followed_input_reaches_the_tab_selected_just_before_it() {
             },
         );
     }
-    harness.wait(&mut view, |snapshot| {
-        let active = snapshot.active;
-        (active == a && screen(snapshot).iter().any(|line| line == "ACK[qqw]")).then_some(())
-    });
+    let wait_ack = |view: &mut Option<Attachment>, pane, expected: &str| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let snapshot = harness.snapshot(view);
+            let active = snapshot.active;
+            if active == pane && screen(snapshot).iter().any(|line| line == expected) {
+                return;
+            }
+            if !harness.receive(deadline) {
+                let session = &view.as_ref().unwrap().session;
+                let evidence = [(a, pid_a), (b, pid_b)].map(|(id, pid)| {
+                    let input = std::fs::read(trace.path().join(pid.to_string()));
+                    session.inspect_pane_for_test(id, |term| {
+                        (id, pid, input, term.exited(), frame_rows(&term.snapshot()))
+                    })
+                });
+                panic!(
+                    "waiting for {expected} on pane {pane}, active {active}, (pane, pid, input bytes, exited, screen): {evidence:?}"
+                );
+            }
+        }
+    };
+    wait_ack(&mut view, a, "ACK[qqw]");
     let layout = harness.snapshot(&mut view).layout_revision;
     harness.command(&mut view, Some(layout), Command::FocusTab(1));
     harness.enter_line(&mut view, b, "B");
-    harness.wait(&mut view, |snapshot| {
-        screen(snapshot)
-            .iter()
-            .any(|line| line == "ACK[keptB]")
-            .then_some(())
-    });
+    wait_ack(&mut view, b, "ACK[keptB]");
     harness.ok(&mut view, Request::Close { name: NAME.into() });
 }
 
