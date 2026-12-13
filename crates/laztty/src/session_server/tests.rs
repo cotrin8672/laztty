@@ -394,6 +394,15 @@ fn pty_probe_child() {
             if line == b"PROGRESS" {
                 write!(output, "\x1b]9;4;1;75\x07").unwrap();
             }
+            if line == b"WHEEL" {
+                for row in 0..40 {
+                    write!(output, "row-{row:02}\r\n").unwrap();
+                }
+                write!(output, "WHEEL-READY>").unwrap();
+                output.flush().unwrap();
+                line.clear();
+                continue;
+            }
             let text = std::str::from_utf8(&line).unwrap();
             write!(output, "ACK[{text}]\r\n").unwrap();
             output.flush().unwrap();
@@ -405,24 +414,18 @@ fn pty_probe_child() {
 #[test]
 fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
     let harness = Harness::new();
-    // The prompt follows every log newline and emits no newline of its own.
-    let script = concat!(
-        "0..39 | ForEach-Object { [Console]::WriteLine(('row-{0:00}' -f $_)) }; ",
-        "[Console]::Write('WHEEL-READY>'); [void][Console]::ReadLine()"
-    );
-    let launch = launch_fixture(
-        ["powershell.exe", "-NoProfile", "-Command", script]
-            .map(str::to_owned)
-            .to_vec(),
-    );
     let mut view = None;
     harness.ok(
         &mut view,
         Request::Create {
             name: NAME.into(),
-            launch,
+            launch: fixture(),
         },
     );
+    harness.wait(&mut view, ready_pid);
+    let initial = harness.snapshot(&mut view);
+    // The prompt follows every log newline and emits no newline of its own.
+    harness.enter_line(&mut view, initial.active, "WHEEL");
     let (pane, layout, revision) = harness.wait(&mut view, |snapshot| {
         let ids = (snapshot.active, snapshot.layout_revision, snapshot.revision);
         screen(snapshot)
@@ -659,14 +662,32 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
     let fg_after_switch = harness.snapshot(&mut view);
     let seq_before_progress = wake.seq();
     harness.enter_line(&mut view, bg_pane, "PROGRESS");
-    let fg_updated = harness.wait(&mut view, |snapshot| {
-        snapshot
-            .labels
-            .first()
-            .and_then(|label| label.progress)
-            .filter(|p| p.percent == Some(75))
-            .map(|_| snapshot)
-    });
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let fg_updated = loop {
+        assert!(
+            harness.receive(deadline),
+            "waiting for background progress wake, last labels: {:?}",
+            harness.snapshot(&mut view).labels
+        );
+        if let Reply::Snapshot(snapshot) = harness
+            .server
+            .request(
+                &mut view,
+                Request::Poll {
+                    after: Some(fg_after_switch.revision),
+                },
+                std::process::id(),
+            )
+            .unwrap()
+            && snapshot
+                .labels
+                .first()
+                .and_then(|label| label.progress)
+                .is_some_and(|p| p.percent == Some(75))
+        {
+            break snapshot;
+        }
+    };
     assert!(fg_updated.revision > fg_after_switch.revision);
     assert!(wake.seq() > seq_before_progress);
 
