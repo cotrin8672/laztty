@@ -45,6 +45,8 @@ mod session_wire;
 #[cfg(windows)]
 mod status_line;
 #[cfg(windows)]
+mod surface_host;
+#[cfg(windows)]
 mod test_command;
 #[cfg(windows)]
 mod watch;
@@ -71,6 +73,13 @@ fn main() -> std::process::ExitCode {
     // SAFETY: This is Windows startup, before any worker or logging thread.
     // A GUI started inside a pane must not pass its key to ShellExecuteW.
     unsafe { std::env::remove_var(laztty_core::RESUME_TOKEN_ENV) };
+    if args.next_if(|arg| arg == "__surface-host").is_some() {
+        return if args.next().is_none() && surface_host::run().is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     logging::init();
     if args.next_if(|arg| arg == "__session-server").is_some() {
         let scope = if args.next_if(|arg| arg == "--ssh-share").is_some() {

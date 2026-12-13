@@ -68,6 +68,7 @@ impl Location {
 pub(super) type EncodedPaneCells = Arc<Mutex<BTreeMap<PaneId, EncodedCells>>>;
 
 pub(super) struct View {
+    pub history: super::session::history::History,
     pub location: Location,
     pub encoded_cells: EncodedPaneCells,
     pub preferred: Geometry,
@@ -90,6 +91,7 @@ impl View {
             encoded_cells: EncodedPaneCells::default(),
             preferred,
             input: InputState::default(),
+            history: Default::default(),
             image_deadline: None,
             scroll_ack: None,
             shell_event_filter: ShellEventFilter::default(),

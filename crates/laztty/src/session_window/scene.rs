@@ -36,6 +36,7 @@ pub(super) struct Scene {
     pub tab: usize,
     pub tabs: usize,
     pub panes: Vec<Pane>,
+    pub surfaces: Vec<super::surfaces::Decoded>,
     dormant: Vec<(PanePlacement, DormantState)>,
     waiting: OnceCell<Vec<(PanePlacement, Frame)>>,
     labels: Vec<TabLabel>,
@@ -52,6 +53,7 @@ pub(super) struct Pane {
 impl Scene {
     pub fn decode(snapshot: Snapshot, previous: Option<&mut Self>) -> Result<Self> {
         let Snapshot {
+            surfaces,
             revision,
             layout_revision,
             grid,
@@ -161,6 +163,7 @@ impl Scene {
             "the session's active pane is absent from its visible grid"
         );
         // Move buffers only after the entire snapshot has passed validation.
+        let surfaces = super::surfaces::decode(surfaces, previous.as_deref())?;
         let mut waiting = OnceCell::new();
         if let Some(previous) = previous.take() {
             if dormant == previous.dormant {
@@ -178,6 +181,7 @@ impl Scene {
             }
         }
         Ok(Self {
+            surfaces,
             revision,
             layout_revision,
             scroll_ack,
@@ -274,8 +278,11 @@ impl Scene {
         })
     }
 
+    pub(super) fn clear_waiting(&mut self) {
+        self.waiting.take();
+    }
+
     fn waiting_frames(&self, palette: &crate::config::Palette) -> &[(PanePlacement, Frame)] {
-        // The window palette is fixed independently of per-terminal OSC color changes.
         self.waiting.get_or_init(|| {
             let fg = palette.foreground.unwrap_or(WAITING_FG);
             let bg = palette.background.unwrap_or(WAITING_BG);
@@ -356,6 +363,12 @@ impl AttachedWindow {
 
     pub(super) fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
+            self.restore_terminal_focus();
+            self.configured.cancel();
+            self.configured.presented = None;
+            if let Err(error) = self.configured.place(None) {
+                self.configured_failed(error);
+            }
             self.cancel_program_prompt();
             self.cancel_wheel();
             crate::window_state::reset_minimized_motion(
@@ -366,6 +379,9 @@ impl AttachedWindow {
                 &mut self.renderer,
             );
             return Ok(());
+        }
+        if self.configured.focused() && self.configured_placement(None).is_none() {
+            self.restore_terminal_focus();
         }
         self.refresh_title();
         let Some(scene) = &self.scene else {
@@ -390,20 +406,22 @@ impl AttachedWindow {
                     color_frame_selection(&mut frame, &self.options.palette);
                     frame
                 };
-                if scene.active == placement.id
-                    && self
-                        .keys
-                        .composition_pane
-                        .is_none_or(|id| id == placement.id)
-                    && let Some(preedit) = &self.keys.preedit
-                {
-                    preedit.paint(&mut frame, self.options.palette.compose_cursor);
+                if self.show_surfaces() {
+                    for doc in scene
+                        .surfaces
+                        .iter()
+                        .filter(|doc| doc.pane() == placement.id)
+                    {
+                        doc.append(&mut frame, self.renderer.cell_size());
+                    }
                 }
+                self.paint_link(pane, &mut frame);
                 (placement, frame)
             })
             .collect();
         // Paint the chrome layers and record the current title bar overlay.
         panes.extend_from_slice(scene.waiting_frames(&self.options.palette));
+        self.draw_input_overlay(scene.active, &mut panes);
         let chrome_frame = crate::chrome::ChromeFrame {
             tabs: &scene.labels,
             options: self.options.status_line,
@@ -420,7 +438,7 @@ impl AttachedWindow {
             std::time::Instant::now(),
         );
         let mut scroll_offsets = HashMap::new();
-        let composite = compose_viewport(
+        let mut composite = compose_viewport(
             Viewport {
                 cards: self.renderer.card_inset() != 0,
                 body: self.body_grid(),
@@ -438,16 +456,41 @@ impl AttachedWindow {
                 }
             },
         );
+        let targets = if self.show_surfaces() {
+            self.surface_targets(scene, split.as_ref(), &scroll_offsets)
+        } else {
+            Vec::new()
+        };
+        let next = self.configured_placement(split.as_ref());
+        if next.is_none() {
+            self.configured.cancel();
+        }
+        if let Err(error) = self.configured.place(next) {
+            self.configured_failed(error);
+            return Ok(());
+        }
+        if let Some(message) = self
+            .config
+            .error
+            .as_ref()
+            .or(self.configured.error.as_ref())
+        {
+            composite.draw_error(message);
+        }
         let leader = self.focused
             && self.options.palette.compose_cursor.is_some()
-            && self.shortcut.leader_is_active(std::time::Instant::now());
+            && self
+                .shortcut
+                .borrow()
+                .leader_is_active(std::time::Instant::now());
+        let copying = self.copying();
         let presented = composite.paint(
             &mut self.renderer,
             &self.window,
             &mut self.blink,
             PaintCursor {
                 animate: self.animations_enabled && self.split_transition.is_none(),
-                copy_mode: false,
+                copy_mode: copying,
                 pin_copy_cursor: false,
                 frame_interval: self.frame_interval,
                 focused: self.focused,
@@ -466,6 +509,11 @@ impl AttachedWindow {
             presented,
         );
         if presented {
+            self.surfaces.present(targets, scene.active, &self.window);
+            self.configured.presented = self
+                .configured
+                .view()
+                .and_then(crate::webview::WebView::placement);
             let scroll_ack = scene.scroll_ack;
             self.displayed_layout = Some(scene.layout_revision);
             self.pointer.present_history(&scene.panes, &scroll_offsets);

@@ -25,6 +25,7 @@ fn snapshot(layout_revision: u64) -> Reply {
         tabs: 1,
         labels: Vec::new(),
         panes: Vec::new(),
+        surfaces: Vec::new(),
         dormant: vec![DormantPane {
             id: 7,
             rect: [0, 0, 80, 24],
@@ -110,6 +111,7 @@ fn prompt_wakes_window_survives_repaint_and_expires_on_pending_layout_change() {
         wire::write(
             &mut server,
             &WindowReply {
+                link: None,
                 view,
                 program_prompt,
                 clipboard: None,

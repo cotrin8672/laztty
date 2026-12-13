@@ -70,6 +70,10 @@ impl Drop for WebView {
 }
 
 impl WebView {
+    pub(crate) fn core(&self) -> Option<&ICoreWebView2> {
+        self.live.as_ref().map(|live| &live.view)
+    }
+
     pub(crate) fn start(
         hwnd: windows_sys::Win32::Foundation::HWND,
         overlay: CompositionOverlay,

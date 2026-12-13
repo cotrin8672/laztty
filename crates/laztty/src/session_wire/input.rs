@@ -9,6 +9,14 @@ use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize)]
 pub enum Command {
+    /// Explicit paste from the local Windows logon, only in a focused view.
+    PasteClipboard,
+    Surface {
+        pane: u64,
+        id: u64,
+        input: crate::surface_host::Input,
+    },
+    Reload(Box<super::Reload>),
     Resize {
         grid: (u16, u16),
         cell_px: (u32, u32),
@@ -57,6 +65,10 @@ pub enum Command {
         pane: u64,
     },
     TakeSize,
+    History {
+        pane: u64,
+        action: super::HistoryAction,
+    },
     CopyOutput {
         pane: u64,
         col: u16,
@@ -102,6 +114,11 @@ impl Command {
                     input: Input::Mouse { .. },
                     ..
                 } | Self::CopyOutput { .. }
+                    | Self::Surface { .. }
+                    | Self::History {
+                        action: super::HistoryAction::Select(_),
+                        ..
+                    }
                     | Self::NewTab
                     | Self::OpenSsh(_)
                     | Self::Split(_)

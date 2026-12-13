@@ -3,7 +3,7 @@
 mod composition;
 mod swapchain;
 
-pub use composition::CompositionOverlay;
+pub use composition::{CompositionOverlay, WebViewRoot};
 
 use crate::composition_surface::CompositionSurfaces;
 use composition::Composition;

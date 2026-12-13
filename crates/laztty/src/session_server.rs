@@ -10,8 +10,9 @@ mod resume;
 mod session;
 pub(crate) mod shell_job;
 mod shutdown;
+mod surface;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod view;
 mod window;
 
@@ -234,6 +235,7 @@ impl Server {
                 wire::FEATURE_LOCAL_SESSION.into(),
             ]
         };
+        features.push(wire::FEATURE_HISTORY.into());
         let recovery = RecoveryFeatures::negotiate(
             scope,
             access,
@@ -242,6 +244,9 @@ impl Server {
             program_resume,
             &mut features,
         );
+        if scope == Scope::Logon && access == Access::Owner {
+            features.push(wire::FEATURE_LOCAL_PASTE.into());
+        }
         if binary_wire {
             features.push(wire::FEATURE_BINARY_WIRE.into());
         }
@@ -318,6 +323,7 @@ impl Server {
                 bail!("session handshake already completed")
             }
             Request::StartWindow => bail!("attach to a session before starting a window"),
+            Request::LinkAt(_) => bail!("start a session window before querying a link"),
             Request::WindowFocus { .. } | Request::ClipboardReply { .. } => {
                 bail!("start a session window before sending focus or clipboard replies")
             }
@@ -432,6 +438,10 @@ impl Server {
         source: Option<u64>,
         command: Command,
     ) -> Result<Reply> {
+        ensure!(
+            self.scope == Scope::Logon || !matches!(command, Command::PasteClipboard),
+            "desktop clipboard paste is local only"
+        );
         let (reply, ended) = attachment
             .session
             .command(attachment.id, layout, source, command)?;
@@ -524,7 +534,10 @@ impl Server {
                 wake.clone(),
                 id,
                 launch,
-                policy,
+                session::Services {
+                    resume: policy,
+                    clipboard: clipboard::Clipboard::new(self.scope),
+                },
                 layout,
                 writer,
                 recovered,
@@ -608,6 +621,7 @@ fn guest_can_request(request: &Request) -> bool {
                 | Command::CloseTab { .. }
                 | Command::TakeSize
                 | Command::CopyOutput { .. }
+                | Command::History { .. }
         ),
         _ => false,
     }

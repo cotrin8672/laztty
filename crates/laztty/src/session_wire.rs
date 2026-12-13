@@ -10,7 +10,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
 mod clipboard;
 mod codec;
+mod history;
 mod input;
+pub use history::HistoryAction;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -33,6 +35,8 @@ pub const VERSION: u32 = 1;
 pub const FEATURE_KITTY_DND: &str = "kitty-dnd";
 /// The server accepts `Command::AdjustPane`.
 pub const FEATURE_ADJUST_PANE: &str = "adjust-pane";
+pub const FEATURE_HISTORY: &str = "history-actions-v1";
+pub const FEATURE_LOCAL_PASTE: &str = "local-clipboard-paste-v1";
 /// Local owners can address the attached session from another connection.
 pub const FEATURE_LOCAL_SESSION: &str = "local-session";
 /// The peer negotiates binary CBOR framing after the JSON hello handshake.
@@ -77,6 +81,29 @@ pub struct ProgramRule {
 pub enum ProgramArgument {
     Literal(String),
     Uuid,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Reload {
+    pub default_command: Vec<String>,
+    pub style: LaunchStyle,
+    pub palette_changed: bool,
+    pub color: ColorOutput,
+    pub kitty_graphics: KittyGraphicsOptions,
+    pub filter: ShellEventFilter,
+}
+
+impl Reload {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.default_command
+                .first()
+                .is_some_and(|exe| !exe.is_empty())
+                && self.default_command.iter().all(|arg| !arg.contains('\0')),
+            "invalid default command"
+        );
+        self.filter.validate()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -221,6 +248,7 @@ pub enum Request {
         launch: Launch,
     },
     AttachedSession,
+    LinkAt(LinkPoint),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -323,8 +351,26 @@ impl std::fmt::Debug for ProgramPrompt {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkPoint {
+    pub pane: u64,
+    pub col: u16,
+    pub row: i32,
+    pub offset: u32,
+    pub revision: u64,
+    pub preceding: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct LinkResult {
+    pub point: LinkPoint,
+    pub link: Option<(String, std::ops::RangeInclusive<usize>)>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct WindowReply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<LinkResult>,
     /// OSC 72 events for drops and drags this window owns, in pane order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dnd: Vec<PaneDnd>,
@@ -348,7 +394,21 @@ pub struct PaneDnd {
 }
 
 #[derive(Serialize, Deserialize)]
+pub struct Surface {
+    pub pane: u64,
+    pub id: u64,
+    /// Socket placement ID, or the pane's inline form anchor when absent.
+    pub instance: Option<String>,
+    pub size: laztty_surface::CellSize,
+    pub frame: crate::surface_host::Frame,
+    pub focused: bool,
+    pub interactive: bool,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surfaces: Vec<Surface>,
     pub revision: u64,
     pub layout_revision: u64,
     pub grid: (u16, u16),
@@ -382,6 +442,16 @@ pub struct ShellEventFilter {
 }
 
 impl ShellEventFilter {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.user_vars
+                .iter()
+                .all(|name| laztty_core::UserVars::valid_name(name)),
+            "invalid user variable name"
+        );
+        Ok(())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.user_vars.is_empty() && !self.command_finished
     }

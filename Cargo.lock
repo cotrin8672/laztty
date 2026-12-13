@@ -1789,6 +1789,7 @@ dependencies = [
  "notify",
  "nucleo-matcher",
  "percent-encoding",
+ "png 0.18.1",
  "proptest",
  "rquickjs",
  "serde",

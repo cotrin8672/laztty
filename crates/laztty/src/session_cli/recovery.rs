@@ -41,7 +41,7 @@ pub(super) fn run(
     };
     attach_window(&mut client, request, options.shell_handlers.filter())
         .map_err(|error| attach_hint(error, &name, client.request(Request::List)))?;
-    host::run(options, Some(client))
+    host::run(options, client)
 }
 
 fn attach_hint(error: anyhow::Error, name: &str, running: Result<Reply>) -> anyhow::Error {

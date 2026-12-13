@@ -70,6 +70,23 @@ impl Composition {
     }
 }
 
+/// Composition target for a standalone WebView host without a terminal swap chain.
+pub struct WebViewRoot(Composition);
+
+impl WebViewRoot {
+    pub fn new(hwnd: HWND) -> Result<Self> {
+        Composition::new(hwnd).map(Self)
+    }
+
+    pub fn overlay(&self) -> Result<CompositionOverlay> {
+        self.0.add_overlay(&self.0.overlay)
+    }
+
+    pub fn commit(&self) -> Result<()> {
+        self.0.commit()
+    }
+}
+
 /// A child visual in one of the WebView layers in the window's composition tree.
 pub struct CompositionOverlay {
     parent: IDCompositionVisual,

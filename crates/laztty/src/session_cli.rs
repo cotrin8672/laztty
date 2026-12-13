@@ -398,7 +398,7 @@ fn open_session_window(
         }
         Ok(client)
     })?;
-    host::run(options, Some(client))
+    host::run(options, client)
 }
 
 fn attach_window(

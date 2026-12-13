@@ -247,6 +247,8 @@ impl SessionClient {
         let local = self.attached_session()?;
         let dnd = dnd.filter(|_| self.supports_kitty_dnd());
         let adjust_pane = self.supports_adjust_pane();
+        let history = self.features.iter().any(|f| f == wire::FEATURE_HISTORY);
+        let local_paste = self.features.iter().any(|f| f == wire::FEATURE_LOCAL_PASTE);
         let program_resume = self.supports_program_resume();
         let Self {
             reader,
@@ -285,6 +287,8 @@ impl SessionClient {
             displayed_layout: Cell::new(None),
             selections: Cell::new(0),
             adjust_pane,
+            history,
+            local_paste,
             _lifetime: lifetime,
             dnd_data,
         })
@@ -317,6 +321,7 @@ struct WindowState {
     clipboard_parts: ClipboardParts,
     clipboard_read: Option<ClipboardReadPrompt>,
     program_prompt: Option<wire::ProgramPrompt>,
+    link: Option<wire::LinkResult>,
     clipboard_reply: Option<(u64, Option<String>)>,
 }
 
@@ -378,6 +383,7 @@ impl WindowWorker {
         let mut image_cache = (codec == WireCodec::Binary).then(WireImagePixelCache::default);
         loop {
             let WindowReply {
+                link,
                 dnd,
                 view,
                 clipboard,
@@ -419,6 +425,7 @@ impl WindowWorker {
                 || copied.is_some()
                 || notice.is_some()
                 || program_prompt.is_some()
+                || link.is_some()
                 || clipboard_read.is_some();
             let refresh = {
                 let mut state = lock_or_recover(&self.state);
@@ -439,6 +446,9 @@ impl WindowWorker {
                 }
                 if program_prompt.is_some() {
                     state.program_prompt = program_prompt;
+                }
+                if link.is_some() {
+                    state.link = link;
                 }
                 if let Some(copied) = copied {
                     state.copied = Some(copied);
@@ -681,6 +691,8 @@ pub struct WindowConnection {
     /// Selection commands queued by this window, in request order.
     selections: Cell<u64>,
     adjust_pane: bool,
+    pub history: bool,
+    pub local_paste: bool,
     _lifetime: ConnectionLifetime,
     dnd_data: mpsc::SyncSender<Request>,
 }
@@ -750,6 +762,14 @@ impl WindowConnection {
 
     /// Called after presenting the pane. Ordinary frame replacements don't
     /// consume a prompt and a prompt-only response wakes the window too.
+    pub fn link_at(&self, point: wire::LinkPoint) -> bool {
+        self.local.is_some() && self.try_send(Request::LinkAt(point)).is_ok()
+    }
+
+    pub fn take_link(&self) -> Option<wire::LinkResult> {
+        lock_or_recover(&self.window.state).link.take()
+    }
+
     pub fn take_program_prompt(&self) -> Option<wire::ProgramPrompt> {
         lock_or_recover(&self.window.state).program_prompt.take()
     }

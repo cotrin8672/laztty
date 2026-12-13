@@ -1,7 +1,8 @@
 use super::{
     NAMED_PANE_ENV, Wake,
-    clipboard::{Clipboard, Source},
+    clipboard::Clipboard,
     dnd::DndOutbox,
+    surface::{Source, Surfaces},
 };
 use crate::{
     session_frame::MAX_FRAME_CELLS,
@@ -57,6 +58,7 @@ pub(super) struct SpawnContext {
     pub default_command: Vec<String>,
     pub directory: PathBuf,
     pub shell_events: mpsc::Receiver<PaneEvent>,
+    pub surfaces: Surfaces,
 }
 
 // Only the session drains shell events. Workers share the sending side,
@@ -67,11 +69,15 @@ struct Launcher {
     clipboard: Clipboard,
     dnd: DndOutbox,
     env: Vec<(String, String)>,
+    defaults: RwLock<Defaults>,
+    shell_event_filter: Arc<RwLock<ShellEventFilter>>,
+    shell_event_input: mpsc::SyncSender<PaneEvent>,
+}
+
+struct Defaults {
     color: ColorOutput,
     kitty_graphics: KittyGraphicsOptions,
     style: Option<LaunchStyle>,
-    shell_event_filter: Arc<RwLock<ShellEventFilter>>,
-    shell_event_input: mpsc::SyncSender<PaneEvent>,
 }
 
 pub(super) type StartedShell = (TerminalSession, PaneProgram, Source, PathBuf);
@@ -111,15 +117,18 @@ impl SpawnContext {
                     clipboard,
                     dnd,
                     env,
-                    color: launch.color,
-                    kitty_graphics: launch.kitty_graphics,
-                    style: launch.style,
+                    defaults: RwLock::new(Defaults {
+                        color: launch.color,
+                        kitty_graphics: launch.kitty_graphics,
+                        style: launch.style,
+                    }),
                     shell_event_filter: Arc::default(),
                     shell_event_input,
                 }),
                 default_command: launch.default_command,
                 directory: PathBuf::from(launch.cwd),
                 shell_events,
+                surfaces: Surfaces::default(),
             },
             launch.argv,
             geometry,
@@ -136,6 +145,21 @@ impl SpawnContext {
 
     pub(super) fn resume_policy(&self) -> &super::resume::Policy {
         &self.launcher.resume
+    }
+
+    pub(super) fn reload(
+        &mut self,
+        command: Vec<String>,
+        style: LaunchStyle,
+        color: ColorOutput,
+        kitty_graphics: KittyGraphicsOptions,
+    ) {
+        self.default_command = command;
+        *write_or_recover(&self.launcher.defaults) = Defaults {
+            color,
+            kitty_graphics,
+            style: Some(style),
+        };
     }
 
     pub fn watch_shell_events(&self, filter: ShellEventFilter) {
@@ -255,14 +279,19 @@ impl Launcher {
         let shell_event_filter = self.shell_event_filter.clone();
         let mut env = self.env.clone();
         env.push(("LAZTTY_PANE_ID".into(), pane.to_string()));
-        let source = self.clipboard.source();
-        let clipboard = source.clone();
+        let source = Source::new(self.clipboard.source(), &wake, &mut env);
+        let clipboard = source.clipboard.clone();
+        let backend = clipboard.backend();
         let dnd = self.dnd.clone();
+        let (color, kitty_graphics) = {
+            let defaults = read_or_recover(&self.defaults);
+            (defaults.color, defaults.kitty_graphics)
+        };
         let terminal = TerminalSession::spawn_from_launcher(
             argv,
             geometry.grid,
             geometry.cell_px,
-            self.color,
+            color,
             cwd,
             laztty_core::LauncherEnvironment {
                 entries: &env,
@@ -303,15 +332,15 @@ impl Launcher {
                         wake.ready();
                     }
                 },
-                clipboard: None,
-                kitty_graphics: self.kitty_graphics.for_local_pty(ssh_host.is_none()),
+                clipboard: backend,
+                kitty_graphics: kitty_graphics.for_local_pty(ssh_host.is_none()),
             },
         )
         .context("launch terminal process")?;
         if let Some(pending) = pending {
             self.resume.bind(pane, pending, &terminal);
         }
-        if let Some(style) = &self.style {
+        if let Some(style) = &read_or_recover(&self.defaults).style {
             style.apply(&terminal);
         }
         let program = ssh_host.map_or(PaneProgram::Local(program), PaneProgram::Ssh);

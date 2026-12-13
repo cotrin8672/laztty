@@ -15,6 +15,7 @@ mod kitty_drop;
 #[cfg(windows)]
 mod launcher;
 mod links;
+pub use links::{underline_link, web_address};
 mod multiple_cursors;
 pub use multiple_cursors::{ExtraCursor, MAX_EXTRA_CURSORS};
 mod program_status;
@@ -32,6 +33,7 @@ mod worker;
 pub use clipboard::{ClipboardBackend, ClipboardData, ClipboardError, ClipboardFormat};
 pub use copy_mode::{CopyCommand, CopyMotion};
 pub use frame::*;
+pub use ghostty::{SelectionGesture, SelectionHit};
 pub use inline_anchors::InlineAnchor;
 pub use input::{
     Key, KeyAction, KeyDispatch, KeyModifiers, KittyKeyboardFlags, Modifiers, MouseButton,

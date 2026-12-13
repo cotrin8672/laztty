@@ -259,6 +259,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
         wire::write(
             &mut server,
             &WindowReply {
+                link: None,
                 dnd: Vec::new(),
                 view: Reply::Unchanged,
                 clipboard: Some(ClipboardWrite {
@@ -358,6 +359,7 @@ fn coalesced_window_snapshots_keep_bounded_ordered_shell_events() {
             Request::Poll { after } if after == expected_after
         ));
         let snapshot = Snapshot {
+            surfaces: Vec::new(),
             dormant: vec![],
             revision,
             layout_revision: revision,
@@ -378,6 +380,7 @@ fn coalesced_window_snapshots_keep_bounded_ordered_shell_events() {
         wire::write(
             &mut server,
             &WindowReply {
+                link: None,
                 dnd: Vec::new(),
                 view: Reply::Snapshot(snapshot),
                 clipboard: None,
@@ -539,6 +542,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
     };
     let (window, ready) = start_window(client);
     let snapshot = |revision| Snapshot {
+        surfaces: Vec::new(),
         dormant: vec![],
         revision,
         layout_revision: 1,
@@ -552,6 +556,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
         shell_events: Vec::new(),
     };
     let reply = |view| WindowReply {
+        link: None,
         dnd: Vec::new(),
         view,
         clipboard: None,
@@ -678,6 +683,7 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
     wire::write(
         &mut server,
         &WindowReply {
+            link: None,
             dnd: Vec::new(),
             view: Reply::Unchanged,
             clipboard: Some(ClipboardWrite {
@@ -826,6 +832,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         .unwrap();
         assert_eq!(wf1.image_byte_count(), 32 * 32 * 4);
         let snap1 = Snapshot {
+            surfaces: Vec::new(),
             dormant: vec![],
             revision: 10,
             layout_revision: 1,
@@ -847,6 +854,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         wire::write_view_with(
             &mut server,
             &WindowReply {
+                link: None,
                 dnd: Vec::new(),
                 view: Reply::Snapshot(snap1),
                 clipboard: None,
@@ -878,6 +886,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         .unwrap();
         assert_eq!(wf2.image_byte_count(), 0);
         let snap2 = Snapshot {
+            surfaces: Vec::new(),
             dormant: vec![],
             revision: 11,
             layout_revision: 1,
@@ -899,6 +908,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         wire::write_view_with(
             &mut server,
             &WindowReply {
+                link: None,
                 dnd: Vec::new(),
                 view: Reply::Snapshot(snap2),
                 clipboard: None,
@@ -918,6 +928,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         wire::write_view_with(
             &mut server,
             &WindowReply {
+                link: None,
                 dnd: Vec::new(),
                 view: Reply::Ended,
                 clipboard: None,

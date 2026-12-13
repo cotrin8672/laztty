@@ -27,12 +27,15 @@ fn paused() -> Session {
         Wake::new(key, mpsc::channel().0),
         "test".into(),
         launch,
-        crate::session_server::resume::Policy::with_elevation(
-            crate::session_pipe::Scope::Logon,
-            false,
-            false,
-            || Ok(false),
-        ),
+        crate::session_server::session::Services {
+            clipboard: Default::default(),
+            resume: crate::session_server::resume::Policy::with_elevation(
+                crate::session_pipe::Scope::Logon,
+                false,
+                false,
+                || Ok(false),
+            ),
+        },
         Some(layout),
         None,
         true,

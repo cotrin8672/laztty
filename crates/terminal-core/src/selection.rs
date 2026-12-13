@@ -13,7 +13,12 @@ impl Screen {
         )
     }
 
-    fn row_at_scroll_offset(&self, row: i32, offset: u32, preceding: bool) -> Option<u32> {
+    pub(crate) fn row_at_scroll_offset(
+        &self,
+        row: i32,
+        offset: u32,
+        preceding: bool,
+    ) -> Option<u32> {
         if self.ghostty.hold_deadline().is_some() {
             return None;
         }

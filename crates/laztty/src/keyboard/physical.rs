@@ -60,25 +60,6 @@ pub(crate) fn single_printable(text: &str) -> Option<char> {
     (chars.next().is_none() && !character.is_control()).then_some(character)
 }
 
-pub(crate) fn is_modifier(key: PhysicalKey) -> bool {
-    matches!(
-        key,
-        PhysicalKey::ALT_LEFT
-            | PhysicalKey::ALT_RIGHT
-            | PhysicalKey::CONTROL_LEFT
-            | PhysicalKey::CONTROL_RIGHT
-            | PhysicalKey::SHIFT_LEFT
-            | PhysicalKey::SHIFT_RIGHT
-            | PhysicalKey::META_LEFT
-            | PhysicalKey::META_RIGHT
-            | PhysicalKey::CAPS_LOCK
-            | PhysicalKey::NUM_LOCK
-            | PhysicalKey::SCROLL_LOCK
-            | PhysicalKey::FN
-            | PhysicalKey::FN_LOCK
-    )
-}
-
 pub(crate) fn physical_key(physical: WinitPhysicalKey, logical: &WinitKey) -> PhysicalKey {
     use KeyCode::*;
 

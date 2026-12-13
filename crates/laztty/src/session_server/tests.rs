@@ -1,4 +1,5 @@
 mod dormant;
+mod history;
 mod recovery;
 
 use super::*;
@@ -267,7 +268,6 @@ fn configured_style_matches_direct_and_named_sessions() {
     let mut first = None;
     harness.ok(&mut first, wire::read(&mut request.as_slice()).unwrap());
     let original = harness.wait(&mut first, ready_pid);
-    drop(first);
     let mut next = None;
     harness.ok(&mut next, Request::Attach { name: NAME.into() });
     assert_eq!(harness.wait(&mut next, ready_pid), original);
@@ -296,6 +296,70 @@ fn configured_style_matches_direct_and_named_sessions() {
     harness.command(&mut next, Some(layout), Command::NewTab);
     assert_ne!(harness.wait(&mut next, ready_pid), original);
     check_style(check_view(&mut next));
+    // A live reload affects both the running pane and subsequent launches.
+    let foreground = rgb(31, 47, 59);
+    let reload = |change_palette: bool| {
+        let mut style = options.launch_style();
+        style.foreground = Some(foreground);
+        Command::Reload(Box::new(wire::Reload {
+            default_command: fixture().argv,
+            style,
+            palette_changed: change_palette,
+            color: options.color_output,
+            kitty_graphics: options.kitty_graphics,
+            filter: Default::default(),
+        }))
+    };
+    assert!(!guest_can_request(&Request::Command {
+        layout: None,
+        command: reload(true)
+    }));
+    let Command::Reload(mut invalid) = reload(true) else {
+        unreachable!()
+    };
+    invalid.default_command.clear();
+    assert!(
+        harness
+            .server
+            .request(
+                &mut first,
+                Request::Command {
+                    layout: None,
+                    command: Command::Reload(invalid)
+                },
+                std::process::id()
+            )
+            .is_err()
+    );
+    harness.command(&mut first, None, reload(false));
+    // A second GUI can change its own hooks but cannot override PTY defaults.
+    harness.command(&mut next, None, reload(true));
+    let unchanged = harness
+        .snapshot(&mut next)
+        .panes
+        .remove(0)
+        .frame
+        .into_frame()
+        .unwrap();
+    assert_eq!(unchanged.default_fg, rgb(0x13, 0x2f, 0x47));
+    harness.command(&mut first, None, reload(true));
+    drop(first);
+    let wait_for_color = |view: &mut Option<Attachment>| {
+        harness.wait(view, |snapshot| {
+            let frame = snapshot
+                .panes
+                .into_iter()
+                .next()?
+                .frame
+                .into_frame()
+                .unwrap();
+            (frame.default_fg == foreground).then_some(())
+        });
+    };
+    wait_for_color(&mut next);
+    let layout = harness.snapshot(&mut next).layout_revision;
+    harness.command(&mut next, Some(layout), Command::NewTab);
+    wait_for_color(&mut next);
     harness.ok(&mut next, Request::Close { name: NAME.into() });
 }
 
@@ -1000,4 +1064,66 @@ pub(super) fn frame_rows(frame: &laztty_core::Frame) -> Vec<String> {
                 .to_string()
         })
         .collect()
+}
+
+/// A private one-shot window transport. The last connection owns the test server.
+pub(crate) fn window_client() -> Result<crate::session_client::SessionClient> {
+    let h = Harness::new();
+    let (mut server_pipe, pipe) = session_pipe::tests::window_test_pair();
+    let server = Arc::new(h.server);
+    let output = Arc::downgrade(&server);
+    thread::spawn(move || {
+        for wake in h.ready {
+            let Some(server) = output.upgrade() else {
+                break;
+            };
+            server.output_ready(&wake);
+        }
+    });
+    thread::spawn(move || {
+        let _ = server.serve(
+            &mut server_pipe,
+            Scope::Logon,
+            Access::Owner,
+            std::process::id(),
+        );
+        if let Ok(session) = server.get(NAME) {
+            let _ = session.close();
+        }
+    });
+    crate::session_client::SessionClient::from_stream(
+        pipe.clone(),
+        pipe.clone(),
+        move || pipe.cancel(),
+        Some("test"),
+    )
+}
+
+pub(crate) fn drop_fixture(
+    command: Vec<String>,
+    left: &std::path::Path,
+    right: &std::path::Path,
+) -> Result<(crate::session_client::SessionClient, u64, u64)> {
+    let mut client = window_client()?;
+    let mut launch = launch_fixture(command.clone());
+    launch.cwd = left.to_string_lossy().into_owned();
+    client.execute(Request::Create {
+        name: NAME.into(),
+        launch,
+    })?;
+    let Reply::Snapshot(before) = client.request(Request::Poll { after: None })? else {
+        bail!("initial pane missing")
+    };
+    client.execute(Request::Command {
+        layout: Some(before.layout_revision),
+        command: Command::Open {
+            split: Some(laztty_session::Direction::Right),
+            argv: command,
+            cwd: Some(right.to_string_lossy().into_owned()),
+        },
+    })?;
+    let Reply::Snapshot(after) = client.request(Request::Poll { after: None })? else {
+        bail!("split pane missing")
+    };
+    Ok((client, before.active, after.active))
 }
