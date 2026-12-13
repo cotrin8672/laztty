@@ -69,11 +69,18 @@ impl Pane {
             read(&mut socket),
             json!({"op":"hello", "token":"pane-token"})
         );
+        let mut registration = read(&mut socket);
+        // PowerShell expands 8.3 path components in the working directory.
+        let root = registration["root"].take();
+        let path = std::path::Path::new(root.as_str().unwrap());
+        assert!(path.is_absolute());
         assert_eq!(
-            read(&mut socket),
-            json!({
-                "op":"register", "kind":"dir", "root":self.root.path().join("built assets"), "entry":FILE
-            })
+            fs::canonicalize(path).unwrap(),
+            fs::canonicalize(self.root.path().join("built assets")).unwrap()
+        );
+        assert_eq!(
+            registration,
+            json!({"op":"register", "kind":"dir", "root":null, "entry":FILE})
         );
         (child, socket)
     }

@@ -306,9 +306,11 @@ def annotation_scenario(check, desktop, example):
             time.sleep(.016)
             assert USER.PostMessageW(a.hwnd, 0x200, 1, pack_point(x + 5*i, y + 4*min(i, 30-i)))
         assert USER.PostMessageW(a.hwnd, 0x202, 0, pack_point(x+150, y))
-    before = marker(check, a, ink, "stroke")
+    # Capture the committed line after the page has applied the save reply.
+    # A frame captured immediately after posting button-up may still be drawing.
     click(check, a, primary, "save")
     wait_until(lambda: not editing(), 15, "save acknowledged and edit mode left")
+    before = marker(check, a, ink, "stroke")
     check.detach(a, force=True)
     b = check.open("annotations-reattach", ["session", "attach", name, "--config-file", check.profile],
                    check.root, foreground=False, desktop=desktop)
