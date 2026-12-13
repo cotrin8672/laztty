@@ -15,6 +15,59 @@ enum ChildEnvironment<'a> {
     Launcher(crate::LauncherEnvironment<'a>),
 }
 
+impl ChildEnvironment<'_> {
+    fn apply(self, command: &mut CommandBuilder, color_output: ColorOutput) -> Result<()> {
+        match self {
+            Self::Launcher(environment) => {
+                command.env_clear();
+                for (key, value) in environment.entries {
+                    ensure!(
+                        !key.is_empty() && !key.contains(['=', '\0']) && !value.contains('\0'),
+                        "invalid launcher environment entry"
+                    );
+                    command.env(key, value);
+                }
+            }
+            Self::Overrides(_) => {
+                // portable-pty rebuilds Windows PATH from the registry. Preserve
+                // the PATH supplied by the launcher, including virtual environments.
+                #[cfg(windows)]
+                match std::env::var_os("PATH") {
+                    Some(path) => command.env("Path", path),
+                    None => command.env_remove("Path"),
+                }
+            }
+        }
+        let dumb_launcher = command
+            .get_env("TERM")
+            .is_some_and(|term| term.eq_ignore_ascii_case("dumb"));
+        match color_output {
+            ColorOutput::Always => command.env_remove("NO_COLOR"),
+            ColorOutput::Auto if dumb_launcher => command.env_remove("NO_COLOR"),
+            ColorOutput::Never => command.env("NO_COLOR", "1"),
+            ColorOutput::Auto => (),
+        }
+        command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
+        if let Self::Overrides(overrides) = self {
+            for &(name, value) in overrides {
+                match value {
+                    Some(value) => command.env(name, value),
+                    None => command.env_remove(name),
+                }
+            }
+        }
+        // Never inherit a parent pane's token, including via overrides.
+        command.env_remove(crate::RESUME_TOKEN_ENV);
+        if let Self::Launcher(launcher) = self
+            && let Some(token) = launcher.resume_token
+        {
+            command.env(crate::RESUME_TOKEN_ENV, token);
+        }
+        Ok(())
+    }
+}
+
 impl TerminalSession {
     pub fn spawn(
         argv: Vec<String>,
@@ -121,53 +174,7 @@ impl TerminalSession {
         let image = program;
         let mut command = CommandBuilder::new(image);
         command.args(args);
-        match env {
-            ChildEnvironment::Launcher(environment) => {
-                command.env_clear();
-                for (key, value) in environment.entries {
-                    ensure!(
-                        !key.is_empty() && !key.contains(['=', '\0']) && !value.contains('\0'),
-                        "invalid launcher environment entry"
-                    );
-                    command.env(key, value);
-                }
-            }
-            ChildEnvironment::Overrides(_) => {
-                // portable-pty rebuilds Windows PATH from the registry. Preserve
-                // the PATH supplied by the launcher, including virtual environments.
-                #[cfg(windows)]
-                match std::env::var_os("PATH") {
-                    Some(path) => command.env("Path", path),
-                    None => command.env_remove("Path"),
-                }
-            }
-        }
-        let dumb_launcher = command
-            .get_env("TERM")
-            .is_some_and(|term| term.eq_ignore_ascii_case("dumb"));
-        match color_output {
-            ColorOutput::Always => command.env_remove("NO_COLOR"),
-            ColorOutput::Auto if dumb_launcher => command.env_remove("NO_COLOR"),
-            ColorOutput::Never => command.env("NO_COLOR", "1"),
-            ColorOutput::Auto => (),
-        }
-        command.env("TERM", "xterm-256color");
-        command.env("COLORTERM", "truecolor");
-        if let ChildEnvironment::Overrides(overrides) = env {
-            for &(name, value) in overrides {
-                match value {
-                    Some(value) => command.env(name, value),
-                    None => command.env_remove(name),
-                }
-            }
-        }
-        // Never inherit a parent pane's token, including via overrides.
-        command.env_remove(crate::RESUME_TOKEN_ENV);
-        if let ChildEnvironment::Launcher(launcher) = env
-            && let Some(token) = launcher.resume_token
-        {
-            command.env(crate::RESUME_TOKEN_ENV, token);
-        }
+        env.apply(&mut command, color_output)?;
         command.cwd(cwd);
         let (writer, writes) = mpsc::channel::<Vec<u8>>();
         // Keep PTY reads bounded even while input or a redraw takes priority.
