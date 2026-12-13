@@ -338,6 +338,13 @@ impl Session {
     }
 
     #[cfg(test)]
+    pub(super) fn pane_output_for_test(&self, pane: PaneId) -> Option<(Frame, bool)> {
+        let guard = self.lock_live();
+        let terminal = guard.as_ref()?.mux.terminal(pane)?;
+        Some((terminal.snapshot(), terminal.exited()))
+    }
+
+    #[cfg(test)]
     pub(super) fn push_dnd_for_test(&self, owner: u64, pane: PaneId, event: DndEvent) {
         self.dnd.push(owner, pane, event);
     }

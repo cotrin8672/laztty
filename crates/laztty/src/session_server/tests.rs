@@ -739,14 +739,29 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
     let fg_rev = fg_snap.revision;
     let attachment = view.as_ref().unwrap();
     let wake = attachment.session.view_wake(attachment.id).unwrap();
+    let session = Arc::clone(&attachment.session);
+    let background = || {
+        let (frame, exited) = session
+            .pane_output_for_test(bg_pane)
+            .expect("background PTY disappeared");
+        (frame_rows(&frame), exited)
+    };
     let wake_seq = wake.seq();
 
-    // Write only to the background tab; output wakes server but foreground tab is unaffected.
+    // Wait for the child's complete reply without selecting the hidden tab.
+    // An unrelated or partial write can wake the server before the ACK.
     harness.enter_line(&mut view, bg_pane, "BG_ONLY");
     let deadline = Instant::now() + Duration::from_secs(5);
-    assert!(harness.receive(deadline), "expected background PTY wake");
-    // Drain any split write/echo coalescing wakes without changing foreground state.
-    while harness.receive(Instant::now() + Duration::from_millis(50)) {}
+    loop {
+        assert!(
+            harness.receive(deadline),
+            "waiting for ACK[BG_ONLY], last (screen, exited): {:?}",
+            background()
+        );
+        if background().0.iter().any(|line| line == "ACK[BG_ONLY]") {
+            break;
+        }
+    }
 
     assert_eq!(wake.seq(), wake_seq);
     assert!(matches!(
@@ -800,8 +815,10 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
     let fg_updated = loop {
         assert!(
             harness.receive(deadline),
-            "waiting for background progress wake, last labels: {:?}",
-            harness.snapshot(&mut view).labels
+            "waiting for background progress wake (75%), last labels: {:?}, \
+             expected ACK[PROGRESS], last (screen, exited): {:?}",
+            harness.snapshot(&mut view).labels,
+            background()
         );
         if let Reply::Snapshot(snapshot) = harness
             .server
