@@ -227,6 +227,12 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
 }
 
 fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
+    if matches!(command, SessionCommand::Recover { .. }) {
+        ensure!(
+            crate::session_pipe::can_persist()?,
+            "workspace storage requires medium integrity. Run session recover without elevation."
+        );
+    }
     match command {
         SessionCommand::Recover {
             name,
@@ -271,7 +277,7 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             let scope = local_scope(ssh_share);
             let request = Request::Create {
                 name,
-                launch: launch(&options, scope)?,
+                launch: new_launch(&options, scope, crate::session_pipe::can_persist)?,
             };
             open_session_window(Target::Local(scope), request, options, true, false)
         }
@@ -402,6 +408,18 @@ fn launch_environment(
         env.push((key, value));
     }
     Ok(env)
+}
+
+fn new_launch(
+    options: &Options,
+    scope: Scope,
+    can_persist: impl FnOnce() -> Result<bool>,
+) -> Result<Launch> {
+    let mut launch = launch(options, scope)?;
+    // Only a new session can safely fall back to off. Recovery in off mode
+    // would discard saved candidates. Keep server compatibility checks intact.
+    launch.program_resume = launch.program_resume && can_persist()?;
+    Ok(launch)
 }
 
 fn launch(options: &Options, scope: Scope) -> Result<Launch> {

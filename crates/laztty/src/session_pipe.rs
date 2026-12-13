@@ -49,6 +49,10 @@ pub(crate) enum Access {
     Guest,
 }
 
+pub(crate) fn can_persist() -> Result<bool> {
+    Ok(Identity::current()?.can_persist())
+}
+
 pub(crate) fn endpoint_name(scope: Scope) -> Result<String> {
     let endpoint = Endpoint::current(scope)?;
     anyhow::ensure!(
