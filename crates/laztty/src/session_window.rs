@@ -95,6 +95,7 @@ pub(crate) struct AttachedWindow {
     zoom: i32,
     clipboard_reads: crate::clipboard::ReadGate<ClipboardReadPrompt>,
     program_prompt: Option<crate::session_wire::ProgramPrompt>,
+    review_focus: program::ReviewFocus,
 }
 
 impl AttachedWindow {
@@ -187,6 +188,7 @@ impl AttachedWindow {
             zoom: 0,
             clipboard_reads: Default::default(),
             program_prompt: None,
+            review_focus: program::ReviewFocus::default(),
         };
         if let Some(message) = watch_notice {
             state.show_notice(format!("Session update notifications: {message}"));
@@ -444,7 +446,11 @@ impl AttachedWindow {
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize()?,
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
-                if let Err(error) = self.client.focus(focused) {
+                // The writer sends the latest focus before queued commands. A
+                // stale modal blur would revoke the offer before DecideProgram.
+                if !self.modal_blur(focused)
+                    && let Err(error) = self.client.focus(focused)
+                {
                     self.show_notice(error.to_string());
                 }
                 if !focused {
