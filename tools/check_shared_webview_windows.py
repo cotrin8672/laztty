@@ -283,7 +283,11 @@ def annotation_scenario(check, desktop, example):
     name = "annotation-" + secrets.token_hex(5)
     check.report["session"] = name
     check.profile.write_text("return { font_size = 12 }", encoding="utf-8")
-    check.env["LAZTTY_ANNOTATION_LOG"] = str(check.output.resolve() / "annotations.jsonl")
+    log = check.output.resolve() / "annotations.jsonl"
+    if log.exists():
+        log = log.with_name(f"{name}.jsonl")
+    check.env["LAZTTY_ANNOTATION_LOG"] = str(log)
+    check.report["annotation_log"] = log.name
     a = check.open("annotations", ["session", "new", name, "--config-file", check.profile,
         "--cwd", check.cwd, "--", example.resolve()], check.root, foreground=False, desktop=desktop)
     primary = (249, 208, 128)
@@ -315,6 +319,8 @@ def annotation_scenario(check, desktop, example):
     check.detach(a, force=True)
     b = check.open("annotations-reattach", ["session", "attach", name, "--config-file", check.profile],
                    check.root, foreground=False, desktop=desktop)
+    # The two WebViews can finish loading in either order.
+    marker(check, b, secondary, "viewer-restored")
     after = marker(check, b, ink, "stroke-restored")
     assert all(abs(a-b) <= 1 for a,b in zip(before, after)), (before, after)
     check.record("saved stroke recovered after losing original GUI", before=before, after=after)
