@@ -130,6 +130,62 @@ fn selection_and_regex_matches_keep_grapheme_cell_ranges() {
 }
 
 #[test]
+fn clearing_the_query_releases_the_captured_scrollback() {
+    let terminal = terminal(8, 3);
+    write(&terminal, "old\r\na\r\nb\r\nc");
+    let mut search = terminal.begin_search();
+    search.set_query("old".into(), MatchType::CaseSensitive);
+    assert_eq!(
+        terminal.search_match_text(&mut search).as_deref(),
+        Some("old")
+    );
+
+    // The search UI can stay open with no query. It should no longer hold
+    // a potentially large scrollback capture after the next refresh.
+    search.set_query(String::new(), MatchType::CaseSensitive);
+    assert_eq!(terminal.search_match_text(&mut search), None);
+    assert_eq!(search.count(), 0);
+    assert!(search.history.is_none());
+}
+
+#[test]
+fn smart_case_steps_and_pages_wrap_between_distinct_matches() {
+    let terminal = terminal(8, 3);
+    write(&terminal, "tag\r\nTag\r\ntAg\r\nTAG");
+    let mut search = terminal.begin_search();
+    search.set_query("tag".into(), MatchType::SmartCase);
+    assert_eq!(
+        terminal.search_match_text(&mut search).as_deref(),
+        Some("TAG")
+    );
+    assert_eq!((search.number(), search.count()), (1, 4));
+
+    // The search bar leaves two rows per page. Match numbers start at the newest.
+    for (newer, page, text, number) in [
+        (true, false, "tag", 4),
+        (false, true, "TAG", 1),
+        (false, true, "Tag", 3),
+        (true, true, "TAG", 1),
+        (false, false, "tAg", 2),
+        (true, false, "TAG", 1),
+    ] {
+        terminal.search_step(&mut search, newer, page);
+        assert_eq!(
+            terminal.search_match_text(&mut search).as_deref(),
+            Some(text)
+        );
+        assert_eq!(search.number(), number);
+    }
+
+    search.set_query("Tag".into(), MatchType::SmartCase);
+    assert_eq!(
+        terminal.search_match_text(&mut search).as_deref(),
+        Some("Tag")
+    );
+    assert_eq!(search.count(), 1);
+}
+
+#[test]
 fn repeated_search_refreshes_after_pty_output_resize_and_alternate_screen() {
     let terminal = terminal(5, 6);
     write(&terminal, "abcd界Q\r\nnext CACHE\r\n");
