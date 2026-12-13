@@ -130,6 +130,40 @@ fn a_user_drop_is_required_after_operation_and_mime_negotiation() {
     );
 }
 
+#[test]
+fn resetting_a_hover_revokes_copy_for_its_owner() {
+    for cancel in [Some("t=A:i=4"), Some("t=a:i=5"), None] {
+        let mut state = KittyDrop::default();
+        request(&mut state, "t=a:i=4", b"");
+        state.input(7, hover(&[URI_LIST], 1));
+        state.take_events();
+        request(&mut state, "t=m:o=1:i=4", URI_LIST.as_bytes());
+        if let Some(command) = cancel {
+            request(&mut state, command, b"");
+        } else {
+            state.reset_transfer();
+        }
+        let statuses = state
+            .take_events()
+            .into_iter()
+            .map(|(owner, event)| {
+                let DndEvent::DropStatus { hover, status } = event else {
+                    panic!("unexpected event: {event:?}");
+                };
+                (owner, hover, status)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            statuses,
+            [
+                (7, 1, KittyDropStatus::Copy),
+                (7, 1, KittyDropStatus::Reject)
+            ],
+            "{cancel:?}"
+        );
+    }
+}
+
 fn dropped(state: &mut KittyDrop, machine: Option<&str>) -> u64 {
     request(state, "t=a:i=4", b"text/uri-list");
     if let Some(machine) = machine {

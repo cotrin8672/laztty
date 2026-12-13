@@ -97,6 +97,7 @@ pub(crate) struct AttachedWindow {
     zoom: i32,
     clipboard_reads: crate::clipboard::ReadGate<ClipboardReadPrompt>,
     program_prompt: Option<crate::session_wire::ProgramPrompt>,
+    review_focus: program::ReviewFocus,
 }
 
 impl AttachedWindow {
@@ -205,6 +206,7 @@ impl AttachedWindow {
             zoom: 0,
             clipboard_reads: Default::default(),
             program_prompt: None,
+            review_focus: program::ReviewFocus::default(),
         };
         if let Some(message) = watch_notice {
             state.show_notice(format!("Session update notifications: {message}"));
@@ -474,7 +476,11 @@ impl AttachedWindow {
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
                 let handoff = !focused && self.attachment_foreground();
-                if let Err(error) = self.client.focus(focused || handoff) {
+                // A stale modal blur must not revoke the program decision.
+                // A focus transfer to our WebView stays in this attachment.
+                if !self.modal_blur(focused)
+                    && let Err(error) = self.client.focus(focused || handoff)
+                {
                     self.show_notice(error.to_string());
                 }
                 if !focused {

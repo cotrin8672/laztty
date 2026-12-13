@@ -355,7 +355,7 @@ jobs:
           uv run --python 3.13 --script tools/check_distribution_desktop.py target/package/laztty-windows-x64.zip --manifest target/package/laztty.json --output target/desktop-e2e --configure-hosted-runner
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Expand-Archive -LiteralPath target/package/laztty-windows-x64.zip -DestinationPath target/resume-bundle
-          uv run --python 3.13 --script tools/check_program_resume_windows.py --binary target/resume-bundle/laztty.exe --out target/desktop-e2e/program-resume
+          uv run --python 3.13 --script tools/check_program_resume_windows.py --managed-server --binary target/resume-bundle/laztty.exe --out target/desktop-e2e/program-resume
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           'passed=true' >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -281,19 +281,25 @@ def capture_client(hwnd):
         delete_dc(dc)
 
 
+def private_environment(case, port):
+    inherited_ipc = {"ORZMA_SOCK", "ORZMA_TOKEN", "LAZTTY_SURFACE_PIPE", "LAZTTY_SURFACE_TOKEN"}
+    env = {key: value for key, value in os.environ.items()
+           if key.upper() not in inherited_ipc and not key.upper().startswith("WEBVIEW2_")}
+    env.update(LOCALAPPDATA=str(case), WEBVIEW2_USER_DATA_FOLDER=str(case / "profile"))
+    if port is not None:
+        env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = debug_arguments(port)
+    return env
+
+
 class PrivateWindow:
-    def __init__(self, binary, case, log_path, port, *, arguments=()):
+    def __init__(self, binary, case, log_path, port, *, arguments=(), desktop_name=None):
         self.process = ProcessInfo()
         self.hwnd = None
-        self.desktop_name = f"laztty_verification_{uuid4().hex}"
+        # CreateDesktopW opens another handle when the server already owns this desktop.
+        self.desktop_name = desktop_name or f"laztty_verification_{uuid4().hex}"
         self.desktop = check(create_desktop(self.desktop_name, None, None, 0, DESKTOP_RIGHTS, None))
         try:
-            inherited_ipc = {"ORZMA_SOCK", "ORZMA_TOKEN", "LAZTTY_SURFACE_PIPE", "LAZTTY_SURFACE_TOKEN"}
-            env = {key: value for key, value in os.environ.items()
-                   if key.upper() not in inherited_ipc and not key.upper().startswith("WEBVIEW2_")}
-            env.update(LOCALAPPDATA=str(case), WEBVIEW2_USER_DATA_FOLDER=str(case / "profile"))
-            if port is not None:
-                env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = debug_arguments(port)
+            env = private_environment(case, port)
             launch = [str(binary), *arguments, "--config-file", str(case / "laztty.lua")]
             start_on_desktop(self.process, self.desktop_name, binary, launch, case, env, log_path)
             self.hwnd = self.until(self.owned_window, "LazttyWindow on the private desktop")
@@ -377,8 +383,11 @@ class PrivateWindow:
 
     def click(self, point):
         messages = (WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP)
+        self.require_owner()
+        # Queue a complete gesture. Synchronous sends on the private desktop
+        # can interleave a synthetic pointer leave before the press.
         for message in messages:
-            self.message(message, int(message == WM_LBUTTONDOWN), pack_point(*point))
+            check(post(self.hwnd, message, int(message == WM_LBUTTONDOWN), pack_point(*point)))
         return messages
 
     def key(self, vk):
@@ -387,11 +396,14 @@ class PrivateWindow:
         self.message(0x0101, vk, 1 | (scan << 16) | (3 << 30))
 
     def wheel(self, point, delta):
-        self.message(WM_MOUSEMOVE, 0, pack_point(*point))
+        self.require_owner()
         screen = wt.POINT(*point)
         check(client_to_screen(self.hwnd, ct.byref(screen)))
-        self.message(WM_MOUSEWHEEL, (delta & 0xFFFF) << 16, pack_point(screen.x, screen.y))
-        return (WM_MOUSEMOVE, WM_MOUSEWHEEL)
+        # winit may coalesce a move to a previously reported position.
+        check(post(self.hwnd, WM_MOUSEMOVE, 0, pack_point(point[0] + 1, point[1])))
+        check(post(self.hwnd, WM_MOUSEMOVE, 0, pack_point(*point)))
+        check(post(self.hwnd, WM_MOUSEWHEEL, (delta & 0xFFFF) << 16, pack_point(screen.x, screen.y)))
+        return (WM_MOUSEMOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL)
 
     def size(self):
         self.require_owner()

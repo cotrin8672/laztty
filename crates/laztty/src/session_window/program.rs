@@ -4,8 +4,46 @@ mod dialog;
 use super::{AttachedWindow, hwnd};
 use crate::session_wire::{Command, ProgramAction, ProgramPrompt};
 use std::fmt::Write;
+use windows_sys::Win32::{
+    Foundation::HWND,
+    UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus},
+};
+
+fn owns_focus(owner: HWND) -> bool {
+    // winit also requires WM_NCACTIVATE, which a private desktop can omit
+    // when returning focus to the owner of a modal dialog.
+    // SAFETY: Both queries read the input queue of this window's GUI thread.
+    unsafe { GetActiveWindow() == owner && GetFocus() == owner }
+}
+
+// DialogBox runs a nested message loop. winit delivers the owner's blur
+// after the redraw handler returns, even when focus has already come back.
+#[derive(Default)]
+pub(super) struct ReviewFocus {
+    restored: bool,
+}
+
+impl ReviewFocus {
+    fn finish(&mut self, action: ProgramAction, owner_focused: bool) -> ProgramAction {
+        self.restored = owner_focused && action != ProgramAction::Cancel;
+        if self.restored {
+            action
+        } else {
+            ProgramAction::Cancel
+        }
+    }
+
+    fn modal_blur(&mut self, focused: bool, owner_focused: bool) -> bool {
+        std::mem::take(&mut self.restored) && !focused && owner_focused
+    }
+}
 
 impl AttachedWindow {
+    pub(super) fn modal_blur(&mut self, focused: bool) -> bool {
+        let restored = self.review_focus.restored && hwnd(&self.window).is_ok_and(owns_focus);
+        self.review_focus.modal_blur(focused, restored)
+    }
+
     fn can_review(&self, prompt: &ProgramPrompt) -> bool {
         self.focused
             && self.window.has_focus()
@@ -51,7 +89,8 @@ impl AttachedWindow {
         let action = if self.can_review(&prompt)
             && let Ok(owner) = hwnd(&self.window)
         {
-            dialog::ask(owner, &self.client, &prompt)
+            let action = dialog::ask(owner, &self.client, &prompt);
+            self.review_focus.finish(action, owns_focus(owner))
         } else {
             ProgramAction::Cancel
         };
@@ -127,6 +166,28 @@ fn details(prompt: &ProgramPrompt) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modal_blur_cannot_expire_a_decision_or_hide_a_real_focus_loss() {
+        let mut focus = ReviewFocus::default();
+        for action in [ProgramAction::Resume, ProgramAction::Shell] {
+            assert_eq!(focus.finish(action, true), action);
+            assert!(focus.modal_blur(false, true));
+            assert!(!focus.modal_blur(true, true));
+            assert!(!focus.modal_blur(false, true));
+
+            assert_eq!(focus.finish(action, false), ProgramAction::Cancel);
+            assert!(!focus.modal_blur(false, true));
+            assert_eq!(focus.finish(action, true), action);
+            assert!(!focus.modal_blur(false, false));
+            assert!(!focus.modal_blur(false, true));
+        }
+        assert_eq!(
+            focus.finish(ProgramAction::Cancel, true),
+            ProgramAction::Cancel
+        );
+        assert!(!focus.modal_blur(false, true));
+    }
 
     #[test]
     fn review_preserves_argument_boundaries_and_full_text() {
