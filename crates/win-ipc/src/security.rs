@@ -1,7 +1,10 @@
 //! Windows token and security descriptor operations shared by local IPC endpoints.
 
 mod storage;
-pub use storage::{ensure_private_directory, verify_private_file, verify_user_directory};
+pub use storage::{
+    create_private_file, ensure_private_directory, open_private_lock, verify_private_directory,
+    verify_private_file, verify_user_directory,
+};
 
 use std::{
     ffi::c_void,

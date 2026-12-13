@@ -2,7 +2,7 @@
 //! commit point. Neither recovery nor cleanup enumerates unreferenced files.
 use super::model::{ShutdownState, Workspace};
 use anyhow::{Context, Result, ensure};
-use laztty_win_ipc::security::verify_private_file;
+use laztty_win_ipc::security::{create_private_file, verify_private_file};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -96,7 +96,7 @@ pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
     }
-    let mut file = NamedTempFile::new_in(dir)?;
+    let mut file = Builder::new().make_in(dir, create_private_file)?;
     write_synced(&mut file, bytes)?;
     let deadline = Instant::now() + Duration::from_millis(250);
     loop {
@@ -190,7 +190,7 @@ impl Generation {
             .prefix(&prefix)
             .rand_bytes(RANDOM_CHARS)
             .suffix(".json")
-            .tempfile_in(dir)?;
+            .make_in(dir, create_private_file)?;
         write_synced(&mut file, &bytes)?;
         let suffix = file
             .path()

@@ -1,13 +1,21 @@
 //! Check the object behind the open handle before trusting workspace data.
-use super::{LocalAllocation, SidString, checked, create_private_directory, current_user_sid};
+use super::{
+    LocalAllocation, SecurityDescriptor, SidString, checked, create_private_directory,
+    current_user_sid,
+};
 use std::{
     fs::{File, OpenOptions},
     io,
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::{
+        ffi::OsStrExt,
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle},
+    },
     path::Path,
     ptr,
 };
 use windows_sys::Win32::{
+    Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
     Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER,
         Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
@@ -15,10 +23,11 @@ use windows_sys::Win32::{
         OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
     },
     Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_READ_ATTRIBUTES, GetFileInformationByHandle,
-        READ_CONTROL,
+        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ALL_ACCESS,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        GetFileInformationByHandle, OPEN_ALWAYS, READ_CONTROL,
     },
     System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE},
 };
@@ -28,6 +37,49 @@ enum Kind {
     SharedParent,
     PrivateDirectory,
     PrivateFile,
+}
+
+/// Create a fresh user-owned file, even if the token's default owner is a group.
+pub fn create_private_file(path: &Path) -> io::Result<File> {
+    open_storage_file(
+        path,
+        CREATE_NEW,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    )
+}
+
+/// Open or create a lock without permitting replacement while held. Existing
+/// objects retain their ACL and must pass verification before use.
+pub fn open_private_lock(path: &Path) -> io::Result<File> {
+    let file = open_storage_file(path, OPEN_ALWAYS, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
+    verify_private_file(&file)?;
+    Ok(file)
+}
+
+fn open_storage_file(path: &Path, disposition: u32, share: u32) -> io::Result<File> {
+    let sid = current_user_sid()?;
+    let acl = SecurityDescriptor::from_sddl(&format!("O:{sid}D:P(A;;FA;;;{sid})"))?;
+    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    if wide[..wide.len() - 1].contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // SAFETY: wide is NUL-terminated, acl lives through CreateFileW, no template is used.
+    let raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            share,
+            &acl.attributes(),
+            disposition,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            ptr::null_mut(),
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: The successful call returned a newly owned file handle.
+    Ok(unsafe { File::from_raw_handle(raw) })
 }
 
 /// Check an existing shared application directory without changing its ACL.
@@ -42,6 +94,11 @@ pub fn ensure_private_directory(path: &Path) -> io::Result<()> {
     {
         return Err(error);
     }
+    verify_private_directory(path)
+}
+
+/// Verify an existing component without re-creating missing workspace data.
+pub fn verify_private_directory(path: &Path) -> io::Result<()> {
     verify_directory(path, Kind::PrivateDirectory)
 }
 

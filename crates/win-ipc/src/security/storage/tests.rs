@@ -1,8 +1,7 @@
 use super::*;
-use crate::security::SecurityDescriptor;
 use std::{
     fs,
-    os::windows::{ffi::OsStrExt, fs::symlink_file, process::CommandExt},
+    os::windows::{fs::symlink_file, process::CommandExt},
     process::Command,
 };
 use windows_sys::Win32::{
@@ -39,7 +38,14 @@ fn creates_one_level_and_checks_inherited_files_and_link_counts() {
         .unwrap();
     rejected(verify_access(&parent, Kind::SharedParent, "S-1-5-32-544"));
     let path = dir.join("state");
-    let file = File::create_new(&path).unwrap();
+    let file = create_private_file(&path).unwrap();
+    assert_eq!(
+        create_private_file(&path).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    let lock = dir.join("lease");
+    drop(open_private_lock(&lock).unwrap());
+    verify_private_file(&open_private_lock(&lock).unwrap()).unwrap();
     verify_private_file(&file).unwrap();
     // Substitute a different caller without requiring privileges to change the owner.
     let mismatch = verify_access(&file, Kind::PrivateFile, "S-1-0-0").unwrap_err();
@@ -63,6 +69,7 @@ fn shared_parent_may_grant_read_only_access_but_private_storage_cannot() {
     rejected(ensure_private_directory(&dir));
     let file = File::create_new(dir.join("state")).unwrap();
     rejected(verify_private_file(&file));
+    assert!(open_private_lock(&dir.join("state")).is_err());
     ensure_private_directory(&dir.join("private")).unwrap();
 }
 
@@ -110,7 +117,7 @@ fn reparse_points_are_rejected_even_when_the_target_is_private() {
     ensure_private_directory(&target).unwrap();
 
     let state = target.join("state");
-    verify_private_file(&File::create_new(&state).unwrap()).unwrap();
+    verify_private_file(&create_private_file(&state).unwrap()).unwrap();
     let link = target.join("link");
     let path = match symlink_file(&state, &link) {
         Ok(()) => &link,

@@ -302,7 +302,7 @@ fn refuses_epoch_rollback_resurrection_and_missing_history() {
     let mut bad = index(&dir);
     let source = bad.current.path(&dir).unwrap();
     bad.current.number += 1;
-    fs::copy(source, bad.current.path(&dir).unwrap()).unwrap();
+    atomic_write(&bad.current.path(&dir).unwrap(), &fs::read(source).unwrap()).unwrap();
     assert!(format!("{:#}", bad.current.load(&dir).unwrap_err()).contains("generation mismatch"));
 }
 
@@ -336,4 +336,18 @@ fn replacement_refuses_a_linked_target_without_changing_either_name() {
     assert!(atomic_write(&path, b"after").is_err());
     assert_eq!(fs::read(path).unwrap(), b"before");
     assert_eq!(fs::read(alias).unwrap(), b"before");
+}
+
+#[test]
+fn ordinary_permission_and_data_errors_are_not_persistent_retry_conditions() {
+    let system_error =
+        |code| anyhow::Error::new(io::Error::from_raw_os_error(code as i32)).context("read");
+    assert!(should_retry(&system_error(ERROR_SHARING_VIOLATION)));
+    assert!(!should_retry(&system_error(ERROR_ACCESS_DENIED)));
+    assert!(!should_retry(&anyhow::Error::new(io::Error::from(
+        io::ErrorKind::InvalidData
+    ))));
+    let blocked =
+        system_error(ERROR_ACCESS_DENIED).context(BlockedReplacement("index.json".into()));
+    assert!(should_retry(&blocked));
 }

@@ -12,8 +12,8 @@ use crate::session_pipe::{self, Scope};
 use anyhow::{Context, Result, bail, ensure};
 use data_encoding::HEXLOWER;
 use laztty_win_ipc::security::{
-    create_private_directory, current_user_sid, ensure_private_directory, verify_private_file,
-    verify_user_directory,
+    create_private_directory, current_user_sid, ensure_private_directory, open_private_lock,
+    verify_private_directory, verify_user_directory,
 };
 use model::{ShutdownState, Workspace};
 use owner::Owner;
@@ -21,12 +21,10 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{File, TryLockError},
     io,
-    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
-};
+#[cfg(test)]
+use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 pub(super) use writer::Writer;
 
 pub(super) struct Store {
@@ -36,27 +34,12 @@ pub(super) struct Store {
 }
 
 fn lock(path: &Path) -> Result<File> {
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    verify_private_file(&file)?;
+    let file = open_private_lock(path)?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => bail!("workspace is busy"),
         Err(TryLockError::Error(err)) => Err(err.into()),
     }
-}
-
-fn private_existing(path: &Path) -> Result<()> {
-    // Never manufacture a missing directory while resolving a saved name.
-    path.symlink_metadata()?;
-    ensure_private_directory(path)?;
-    Ok(())
 }
 
 impl Store {
@@ -127,7 +110,7 @@ impl Store {
         let id = std::str::from_utf8(&raw)?;
         ensure!(model::valid_id(id), "invalid workspace name binding");
         let dir = self.root.join(id);
-        private_existing(&dir)?;
+        verify_private_directory(&dir)?;
         Ok(Some(dir))
     }
 
@@ -143,7 +126,7 @@ impl Store {
     }
 
     fn reserve(&self, name: &str) -> Result<Lease> {
-        private_existing(&self.root)?;
+        verify_private_directory(&self.root)?;
         let pointer = self.pointer(name);
         // Independent names can start concurrently. Keep this short-lived
         // reservation through the first commit only, including a failed launch.
@@ -189,7 +172,7 @@ impl Store {
     // identity seen during enumeration, even if the name has since been reused.
     #[cfg_attr(not(test), allow(dead_code))]
     fn recover(&self, name: &str, id: &str, generation: u64) -> Result<Lease> {
-        private_existing(&self.root)?;
+        verify_private_directory(&self.root)?;
         let _registration = lock(&self.pointer(name).with_extension("lock"))?;
         let dir = self.lookup(name)?.context("no saved workspace")?;
         let guard = acquire(&dir)?;
@@ -258,7 +241,7 @@ impl Lease {
             self.state.shutdown_state != ShutdownState::Deleted,
             "workspace was deleted"
         );
-        private_existing(&self.dir)?;
+        verify_private_directory(&self.dir)?;
         next.saved_generation = self
             .state
             .saved_generation
