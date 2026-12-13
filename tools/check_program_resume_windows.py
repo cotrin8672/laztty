@@ -118,7 +118,9 @@ from check_kitty_keyboard_windows import (
     VK_CONTROL, VK_LCONTROL, attached_keyboard, focus, hold_modifier, private_desktop, tap,
 )
 from check_session_protocol_windows import checked, open_token, token_info, win
-from distribution_desktop.window import WindowEnum, capture_client, owner, send, window_class
+from distribution_desktop.window import (
+    GuiThreadInfo, WindowEnum, capture_client, gui_info, owner, send, window_class,
+)
 from check_workspace_recovery_windows import (
     USER, cleanup_servers, fixture_server, isolated_check, shells, stop_server, workspace,
 )
@@ -128,8 +130,19 @@ from win32_harness import (
 )
 
 
-def saved(directory, present, shutdown=None, start_dir=None):
+def check_decision(client):
+    # The server's rejection appears only in the owner title for three seconds.
+    # Read it during the wait, before a launch timeout loses that evidence.
+    title = ctypes.create_unicode_buffer(256)
+    USER.GetWindowTextW(client.hwnd, title, len(title))
+    if title.value == "laztty — program request expired":
+        raise RuntimeError(title.value)
+
+
+def saved(directory, present, shutdown=None, start_dir=None, *, decision=None):
     def committed():
+        if decision is not None:
+            check_decision(decision)
         try:
             current = json.loads((directory / "index.json").read_bytes())["current"]
             data = (directory / "generation-{number}-{suffix}.json".format(**current)).read_bytes()
@@ -201,7 +214,7 @@ def focus_private(client):
     USER.SendMessageW(client.hwnd, 0x07, 0, 0)  # WM_SETFOCUS
 
 
-def decide(client, action, image=PYTHON, *, admin=False):
+def decide(check, client, action, image=PYTHON, *, admin=False):
     # SendMessage would block the harness in the modal dialog.
     x, y, right, bottom = window_rect(client.hwnd, client=True)
     dx, dy = (right - x) // 2, (bottom - y) // 2
@@ -237,13 +250,33 @@ def decide(client, action, image=PYTHON, *, admin=False):
         expected = f"argv[{index}] = {json.dumps(value, ensure_ascii=False)}"
         assert expected in details.value, f"missing argv[{index}] in resume dialog"
     assert USER.SendMessageW(dialog, 0x400, 0, 0) & 0xffff == 2  # DM_GETDEFID, IDCANCEL
+    thread = USER.GetWindowThreadProcessId(dialog, None)
+    state = GuiThreadInfo(ctypes.sizeof(GuiThreadInfo))
+    cancel = USER.GetDlgItem(dialog, 2)
+    assert cancel
+
+    def ready():
+        if not gui_info(thread, ctypes.byref(state)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return state.active == dialog and state.focus == cancel
+
+    try:
+        wait_until(ready, 3, "active decision dialog with default Cancel focused")
+    finally:
+        check.record("before decision", action=action, dialog=dialog, cancel=cancel,
+                     active=state.active, focus=state.focus)
     if action != "cancel":
         button = USER.GetDlgItem(dialog, {"resume": 1001, "shell": 1002}[action])
-        if not button or not USER.PostMessageW(button, 0xF5, 0, 0):  # BM_CLICK
-            raise ctypes.WinError()
+        assert button and USER.IsWindowEnabled(button)
+        if not send(button, 0xF5, 0, 0, 2, 3000, None):  # BM_CLICK
+            raise ctypes.WinError(ctypes.get_last_error())
     else:
         key(dialog, 0x0D)  # Accept the safe default.
     wait_until(lambda: not USER.IsWindow(dialog), 6, "decision dialog to close")
+    if not gui_info(thread, ctypes.byref(state)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    check.record("after decision", action=action, parent=client.hwnd,
+                 active=state.active, focus=state.focus)
 
 
 def pending(check, client, server, directory, record, label):
@@ -255,8 +288,12 @@ def pending(check, client, server, directory, record, label):
     assert not list(check.cwd.glob("resumed-*.json"))
 
 
-def verify_resumed(check, server, directory, item, image):
-    path, = wait_until(lambda: list(check.cwd.glob("resumed-*.json")), 25, "resumed child receipt")
+def verify_resumed(check, client, server, directory, item, image):
+    def receipts():
+        check_decision(client)
+        return list(check.cwd.glob("resumed-*.json"))
+
+    path, = wait_until(receipts, 25, "resumed child receipt")
     proof = json.loads(path.read_bytes())
     process, = shells(server, image, 1)
     assert proof["pid"] == process.pid and proof["pane"] == item["id"]
@@ -473,7 +510,7 @@ def scenario(check, mode, desktop, admin):
         # Opening a program commits its new directory to the layout. A
         # discarded or disabled candidate leaves the original directory intact.
         cwd = check.cwd if mode in ("ask", "off") else check.cwd / "復旧 work"
-        saved(directory, False, start_dir=cwd)
+        saved(directory, False, start_dir=cwd, decision=client)
         process, = shells(owner, shell, 1)
         assert process.cmdline()[1:] == ["/d", "/q"]
         command(client.hwnd, f">{label}.txt echo %LAZTTY_PANE_ID%")
@@ -491,7 +528,7 @@ def scenario(check, mode, desktop, admin):
         key(restored.hwnd, 0x0D)
         assert not find_window(restored.process.pid, "#32770")
         pending(check, restored, server, directory, record, "after-input")
-        decide(restored, "cancel", admin=admin)
+        decide(check, restored, "cancel", admin=admin)
         pending(check, restored, server, directory, record, "after-cancel")
         check.record("pending request survived input and default cancellation")
     elif mode == "off":
@@ -500,11 +537,16 @@ def scenario(check, mode, desktop, admin):
     else:
         if mode != "allowlist":
             pending(check, restored, server, directory, record, mode)
-            decide(restored, "resume")
+            decide(check, restored, "resume")
             check.record("explicit approval required", mode=mode)
         if mode == "job-nu-path":
+            def profile_loaded():
+                check_decision(restored)
+                path = check.cwd / "profile-loaded"
+                return path.exists() and "ready" in path.read_text(encoding="utf-8")
+
             try:
-                wait_file(check.cwd / "profile-loaded", "ready", timeout=22)
+                wait_until(profile_loaded, 22, "shell profile to load")
             except RuntimeError:
                 print("Path review diagnostics", [p.name() for p in server.children(recursive=True)],
                       [p.name for p in check.cwd.iterdir()], flush=True)
@@ -512,10 +554,10 @@ def scenario(check, mode, desktop, admin):
                 raise
             wait_until(lambda: not server.children(recursive=True), 25, "old shell hook to stop")
             pending(check, restored, server, directory, record, "path-changed")
-            decide(restored, "resume", image)
+            decide(check, restored, "resume", image)
             check.record("shell PATH change required review of a different executable")
         try:
-            previous = verify_resumed(check, server, directory, item, image)
+            previous = verify_resumed(check, restored, server, directory, item, image)
         except RuntimeError:
             print("Observed processes", [(p.name(), p.pid) for p in server.children(recursive=True)],
                   [entry.name for entry in check.cwd.iterdir()], flush=True)
@@ -533,7 +575,7 @@ def scenario(check, mode, desktop, admin):
     restored, server = recover("ask", f"second-recovery-after-{mode}", default)
     if mode == "ask":
         pending(check, restored, server, directory, record, "after-second-crash")
-        decide(restored, "shell", admin=admin)
+        decide(check, restored, "shell", admin=admin)
     process = verify_shell(restored, server, f"second-shell-after-{mode}")
     check.record("second ask recovery verified and default shell responsive", mode=mode, pid=process.pid)
     check.detach(restored)
