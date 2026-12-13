@@ -46,6 +46,7 @@ HISTORY = (163, 83, 185)
 TAIL = (36, 155, 161)
 BEFORE_RESUME = (185, 146, 61)
 EDITOR = (202, 81, 46)
+AFTER_EDITOR = (58, 152, 203)
 F2, F4 = 0x71, 0x73
 USER = ctypes.windll.user32
 
@@ -518,7 +519,11 @@ def managed(check):
                  shell=shell.pid, split=b.pid, tab=c.pid)
 
     ready = 'call writefile([v:servername, string(getpid())], "editor-ready.txt")'
-    submit(second, f"^'{Path(nvim).as_posix()}' --clean -i NONE -n draft.txt -c '{ready}'")
+    # Only the prompt after Neovim exits may display this color. Waiting for the
+    # process alone can send the next command while Nu still restores input mode.
+    prompt = paint(AFTER_EDITOR).replace("\x1b", r"\e")
+    submit(second, f"^'{Path(nvim).as_posix()}' --clean -i NONE -n draft.txt -c '{ready}'; "
+           f'$env.PROMPT_COMMAND = {{|| "{prompt}" }}')
     server, editor_pid = wait_file(check.cwd / "editor-ready.txt").splitlines()
     editor = psutil.Process(int(editor_pid))
     check.children.append(editor)
@@ -560,6 +565,7 @@ def managed(check):
     submit(third, ":wq")
     assert wait_file(draft, editor_text) == disk_text + editor_text
     editor.wait(8)
+    show_color(third, AFTER_EDITOR, "Nushell prompt after Neovim exited")
     recovered = check.shell(third, "shell-after-kill")
     assert_shell(recovered, original, columns)
     check.record("forced disconnect preserved Neovim and the hidden split disappeared",
