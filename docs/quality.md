@@ -72,7 +72,7 @@ Rust quality の `Quality summary` ジョブが、行カバレッジ、`cargo-mu
 
 PR とマージキューでは、ベースと検査対象で同じ解析器を使う。認知的複雑度が 25 を超え、かつ関数が新規か以前より増えた場合は失敗する。ファイルと修飾名で照合するため、別ファイルへの移動や改名は新規扱いになる。15 超は引き続き報告する。ローカルで同じ版の解析器を使い、`python tools/quality_complexity.py ../base base.json` の後に `python tools/quality_complexity.py . head.json --compare base.json` で比較できる。
 
-Windows では `cargo test --workspace`（統合テストを含む）にセッション E2E を加えた LCOV と、ベースから増減した Rust コードを照合する。PR には追加・変更した実行可能行の通過数と未通過の行番号を掲載する。複雑度の集計と同じファイル名規則でテスト専用ファイルを除く。残ったファイルがレポートにない場合は未計測とし、全体の割合を出さない。配布 ZIP の Desktop E2E はこの計装の対象外。再確認には `python tools/check_changed_coverage.py coverage.info --base <SHA> --output changed.json` を使う。
+Windows では `cargo test --workspace`（統合テストを含む）にセッション E2E を加えた LCOV と、ベースから増減した Rust コードを照合する。PR には追加・変更した実行可能行の通過数と未通過の行番号を掲載する。複雑度の集計と同じファイル名規則と `#[cfg(test)]` の検出処理でテスト専用のファイルと領域を除く。残ったファイルがレポートにない場合は未計測とし、全体の割合を出さない。配布 ZIP の Desktop E2E はこの計装の対象外。再確認には `python tools/check_changed_coverage.py coverage.info --base <SHA> --output changed.json` を使う。
 
 - **PR:** `dev` の最新の記録と比べた差を PR コメントに書く。コメントは PR ごとに1件で、push のたびに書き換える。同じ表はジョブの要約にも残る。複雑度は PR の仮マージとその `dev` 側の親を同じ実行で計測し、上がった関数と新しく 15 を超えた関数を挙げる。書き込み権限を持つのは Windows ワークフローの `Post the quality summary` だけで、このジョブはリポジトリのコードを実行しない。フォークからの PR は読み取り専用のトークンになるため、コメントを書かずジョブの要約だけに残す。
 - **`main`:** 統合のたびに [品質サマリーのページ](https://cotrin8672.github.io/laztty/quality/) をガイドと一緒に公開する。カバレッジと下限、複雑度の分布、変異テスト、依存関係、履歴検索の計測結果に加え、直近の定期 Runtime quality と、最近の Windows 実行で実際に配布 ZIP を検査した Desktop E2E の結果を今回のジョブと区別して示す。記録が取得できないときは合格扱いにしない。

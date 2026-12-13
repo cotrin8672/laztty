@@ -23,12 +23,12 @@ import zipfile
 
 from check_changed_coverage import display
 from check_line_coverage import CORE, HOST
+from quality_complexity import COMPLEXITY_LIMITS
 
 
 SCHEMA = 1
 ARTIFACT = "quality-summary"
 COMMENT_MARKER = "<!-- laztty-quality-summary -->"
-COMPLEXITY_LIMITS = (15, 25)
 WORST_COUNT = 30
 SURVIVOR_LIMIT = 50
 # Upper bounds of the cognitive complexity bands shown per crate; the last band is open.

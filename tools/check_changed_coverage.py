@@ -8,13 +8,14 @@ import re
 import subprocess
 
 from check_line_coverage import is_test_path
+from quality_complexity import scan_test_regions
 
 
 def git(*args):
     return subprocess.check_output(["git", "-c", "core.quotePath=false", *args], encoding="utf-8")
 
 
-def changed_lines(base, head):
+def changed_lines(base, head, root=Path(".")):
     # Compare the tested merge tree directly with the event's base tree.
     diff = git("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames",
                "--dst-prefix=b/", "--unified=0", base, head, "--", ":(glob)crates/*/src/**/*.rs")
@@ -29,7 +30,22 @@ def changed_lines(base, head):
             start, count = int(hunk[1]), int(hunk[2] or 1)
             if count and not is_test_path(path):
                 changes.setdefault(path, set()).update(range(start, start + count))
-    return changes
+    if not changes:
+        return changes
+
+    # LLVM can instrument tests reached through #[cfg(test)] mod regression;
+    # their execution says nothing about the product lines exercised by the PR.
+    test_files, regions = scan_test_regions(root)
+    product = {}
+    for path, lines in changes.items():
+        source = (root / path).resolve()
+        if source in test_files:
+            continue
+        for start, end in regions.get(source, []):
+            lines.difference_update(range(start, end + 1))
+        if lines:
+            product[path] = lines
+    return product
 
 
 def read_lcov(lines):

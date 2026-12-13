@@ -18,7 +18,9 @@ import sys
 import tempfile
 
 from check_line_coverage import is_test_path
-from quality_summary import COMPLEXITY_LIMITS
+
+
+COMPLEXITY_LIMITS = (15, 25)
 
 
 def regressions(functions, base):
@@ -58,7 +60,8 @@ def scan_test_regions(root):
         spans = []
         i = 0
         while i < len(lines):
-            if not is_cfg_test(lines[i]):
+            attr = lines[i].strip()
+            if not is_cfg_test(attr) and not (TEST_ATTR.match(attr) and attr.endswith("]")):
                 i += 1
                 continue
             j = i + 1
@@ -68,6 +71,7 @@ def scan_test_regions(root):
                 break
             decl = MOD_DECL.match(lines[j])
             if decl and decl[2] == ";":
+                spans.append((i + 1, j + 1))
                 attr = next((m[1] for k in range(i, j) if (m := PATH_ATTR.search(lines[k]))), None)
                 base = path.parent if path.name in ("mod.rs", "lib.rs", "main.rs") else path.parent / path.stem
                 candidates = [path.parent / attr] if attr else [base / f"{decl[1]}.rs", base / decl[1] / "mod.rs"]

@@ -47,6 +47,20 @@ class CoverageGates(unittest.TestCase):
 
 
 class ChangedCoverage(unittest.TestCase):
+    def test_cfg_test_modules_and_inline_tests_do_not_inflate_the_delta(self):
+        diff = ("diff --git a/a b/crates/demo/src/search.rs\n+++ b/crates/demo/src/search.rs\n@@ -0,0 +1,7 @@\n"
+                "diff --git a/b b/crates/demo/src/search/regression.rs\n"
+                "+++ b/crates/demo/src/search/regression.rs\n@@ -0,0 +1 @@\n")
+        with tempfile.TemporaryDirectory() as directory, patch.object(changed, "git", return_value=diff):
+            root = Path(directory)
+            source = root / "crates/demo/src"
+            (source / "search").mkdir(parents=True)
+            (source / "search/regression.rs").write_text("#[test] fn example() {}")
+            (source / "search.rs").write_text(
+                "#[cfg(test)]\nmod regression;\nfn product() {}\n#[cfg(test)]\nmod tests {}\n"
+                "#[test]\nfn standalone() {}\n")
+            self.assertEqual(changed.changed_lines("base", "head", root), {"crates/demo/src/search.rs": {3}})
+
     def test_separate_test_files_do_not_make_the_product_delta_partial(self):
         diff = "".join(f"diff --git a/{name} b/{name}\n+++ b/{name}\n@@ -0,0 +1 @@\n+line\n"
                        for name in ["crates/a/src/new.rs", "crates/a/src/new/tests.rs", "crates/a/src/tests/x.rs"])
