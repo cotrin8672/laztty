@@ -113,10 +113,10 @@ fn shortcut_handler(
         let args = args.ok_or(E_POINTER)?;
         // SAFETY: `args` is a live COM event-args pointer on this STA.
         let source = read_string(|value| unsafe { args.Source(value) })?;
-        if allows_local_page(&source, &origin) {
-            if let Ok(frame) = read_shortcut(&args) {
-                protocol::handle_shortcut_message(&frame, sender.as_ref(), &inbox);
-            }
+        if allows_local_page(&source, &origin)
+            && let Ok(frame) = read_shortcut(&args)
+        {
+            protocol::handle_shortcut_message(&frame, sender.as_ref(), &inbox);
         }
         Ok(())
     }))

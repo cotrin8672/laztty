@@ -15,6 +15,10 @@ pub(super) fn update_taskbar(event: &GuiEvent) -> bool {
     )
 }
 
+pub(super) fn attachment_active(owner: HWND, foreground: HWND, active: HWND) -> bool {
+    foreground == owner || (foreground.is_null() && active == owner)
+}
+
 // Capture loss is queued. The same HWND might already own a new gesture.
 fn cancel_lost_capture(window: HWND, capture: HWND, cancel: impl FnOnce()) {
     if capture != window {
@@ -39,6 +43,17 @@ pub(super) fn key_interrupts_wheel(copying: bool, state: ElementState, synthetic
 mod tests {
     use super::*;
     use std::ptr;
+
+    #[test]
+    fn moving_focus_into_a_controller_keeps_the_attachment_active_on_a_private_desktop() {
+        let (mut owner, mut other) = (0u8, 0u8);
+        let window = ptr::from_mut(&mut owner).cast();
+        let other = ptr::from_mut(&mut other).cast();
+        assert!(attachment_active(window, ptr::null_mut(), window));
+        assert!(attachment_active(window, window, ptr::null_mut()));
+        assert!(!attachment_active(window, other, window));
+        assert!(!attachment_active(window, ptr::null_mut(), other));
+    }
 
     #[test]
     fn delayed_capture_loss_preserves_a_new_gesture_only_on_the_same_window() {

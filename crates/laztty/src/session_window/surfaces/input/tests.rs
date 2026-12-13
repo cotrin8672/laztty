@@ -1,16 +1,12 @@
 use super::*;
-use crate::{surface_host::Frame, webview::Placement};
-use laztty_surface::CellSize;
+use crate::webview::Placement;
 use windows::Win32::Foundation::RECT;
 
-#[test]
-fn clipped_shared_view_uses_full_origin_and_scales_into_host_pixels() {
-    let target = Target {
-        id: (1, 5),
-        form: true,
-        size: (200, 120),
-        caret: None,
-        focused: false,
+fn target(id: u64) -> Target {
+    Target {
+        id: (1, id),
+        interactive: true,
+        zindex: 0,
         placement: Placement {
             bounds: RECT {
                 left: 10,
@@ -25,63 +21,63 @@ fn clipped_shared_view_uses_full_origin_and_scales_into_host_pixels() {
                 bottom: 60,
             },
         },
-    };
-    let hit = target.point(POINT { x: 60, y: 10 }, false).unwrap();
-    assert_eq!((hit.x, hit.y), (100, 60));
-    let clipped = POINT { x: 105, y: 20 };
-    assert!(target.point(clipped, false).is_none());
-    assert_eq!(target.point(clipped, true).unwrap().x, 190);
+    }
 }
 
 #[test]
-fn form_and_socket_project_separate_anchors_and_preserve_alpha() {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
-    let mut pixels = Vec::new();
-    let mut writer = png::Encoder::new(&mut pixels, 1, 1);
-    writer.set_color(png::ColorType::Rgba);
-    writer
-        .write_header()
-        .unwrap()
-        .write_image_data(&[55, 44, 33, 22])
-        .unwrap();
-    let wire = |id, instance| crate::session_wire::Surface {
-        pane: 1,
-        id,
-        instance,
-        interactive: true,
-        focused: false,
-        size: CellSize { rows: 2, cols: 3 },
-        frame: Frame {
-            width: 1,
-            height: 1,
-            png: STANDARD.encode(&pixels),
-            caret: None,
-        },
+fn clipped_page_uses_full_origin_and_capture_survives_reordering() {
+    let mut surfaces = Surfaces {
+        targets: vec![target(1), target(2)],
+        ..Default::default()
     };
-    let mut broken = wire(3, None);
-    broken.frame.png = "not a PNG".into();
-    let docs = super::super::decode(
-        vec![wire(1, None), broken, wire(2, Some("web".into()))],
-        None,
-    );
-    let mut frame = crate::session_frame::test_frame();
-    assert!(docs.iter().all(|doc| doc.accepts_input(true)));
-    assert!(!docs.iter().any(|doc| doc.accepts_input(false)));
-    frame.webviews = vec![laztty_core::WebviewPlacement {
-        id: "web".into(),
-        row: -1,
-        col: 2,
-        rows: 2,
-        cols: 3,
-    }];
-    frame.inline_anchor = Some(laztty_core::InlineAnchor::Positioned { row: 1, col: 0 });
-    frame.images.clear();
-    for doc in docs {
-        doc.append(&mut frame, (8, 16));
+    let hit = surfaces.hit(POINT { x: 60, y: 10 }).unwrap();
+    assert_eq!(hit.0.id, (1, 2));
+    assert_eq!((hit.1.x, hit.1.y), (50, 30));
+    let clipped = POINT { x: 105, y: 20 };
+    assert!(surfaces.hit(clipped).is_none());
+    surfaces.focused = Some(hit.0.id);
+    surfaces.buttons = 1;
+    surfaces.targets.reverse();
+    let hit = surfaces.hit(clipped).unwrap();
+    assert_eq!(hit.0.id, (1, 2));
+    assert_eq!(hit.1.x, 95);
+    surfaces.targets[0].interactive = false;
+    assert!(surfaces.hit(clipped).is_none());
+}
+
+#[test]
+fn publishing_an_input_only_change_exposes_the_page_below() {
+    let mut surfaces = Surfaces {
+        targets: vec![target(1), target(2)],
+        ..Default::default()
+    };
+    let point = POINT { x: 20, y: 30 };
+    let mut next = surfaces.targets.clone();
+    next[1].interactive = false;
+    assert_eq!(surfaces.hit(point).unwrap().0.id, (1, 2));
+    surfaces.targets = next;
+    assert!(!surfaces.accepts((1, 2)));
+    assert_eq!(surfaces.hit(point).unwrap().0.id, (1, 1));
+    surfaces.targets[0].interactive = false;
+    assert!(surfaces.hit(point).is_none());
+}
+
+#[test]
+fn host_focus_loss_between_down_and_up_preserves_the_webview_release() {
+    let mut surfaces = Surfaces {
+        targets: vec![target(7)],
+        focused: Some((1, 7)),
+        buttons: 1,
+        ..Default::default()
+    };
+    // MoveFocus may precede native GotFocus, including when the window
+    // manager cannot yet identify the foreground HWND.
+    for handoff in [true, false] {
+        assert!(!surfaces.cancel_pointer_on_host_blur(handoff));
     }
-    assert_eq!(frame.images.len(), 2);
-    assert_eq!(frame.images[0].row, -1);
-    assert_eq!(frame.images[0].size, [24, 32]);
-    assert_eq!(frame.images[1].row, 1);
-    assert_eq!(&*frame.images[1].image.rgba, &[55, 44, 33, 22]);
+    let (target, up) = surfaces.hit(POINT { x: 73, y: 37 }).unwrap();
+    assert_eq!(target.id, (1, 7));
+    assert_eq!((up.x, up.y), (63, 57));
+    surfaces.buttons = 0;
+    assert!(surfaces.cancel_pointer_on_host_blur(false));
 }

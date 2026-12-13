@@ -48,7 +48,7 @@ impl AttachedWindow {
 
     pub(super) fn native_key_message(&mut self, id: u32, wp: WPARAM, lp: LPARAM) -> Result<()> {
         if let Some(input) = NativeInput::capture(id, wp, lp)
-            && (!self.configured.focused() || input.is_system_close())
+            && (!self.webview_focused() || input.is_system_close())
         {
             let character = input.is_character();
             self.keys.push_native(input, self.keys.mods, true);
@@ -62,7 +62,7 @@ impl AttachedWindow {
     }
 
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
-        if !synthetic && !self.configured.focused() {
+        if !synthetic && !self.webview_focused() {
             let skip_late_text = self.ime_gate.take_skipped();
             self.keys.push_key(event, self.keys.mods, skip_late_text);
             self.flush_keyboard(false)?;
@@ -141,7 +141,7 @@ impl AttachedWindow {
     fn send_standalone_text(&mut self, text: &mut String, commit: bool) {
         if !text.is_empty() {
             let text = std::mem::take(text);
-            if self.history_text(&text, 1) || self.surface_text(&text) {
+            if self.history_text(&text, 1) {
                 return;
             }
             let input = if commit {
@@ -170,7 +170,7 @@ impl AttachedWindow {
     }
 
     fn route_key(&mut self, key: &KeyPress, route: KeyRoute) {
-        if matches!(route, KeyRoute::Consumed) || self.surface_key(key) || key.repeat() {
+        if matches!(route, KeyRoute::Consumed) || key.repeat() {
             return;
         }
         let Some(pane) = self.active_pane() else {
@@ -305,7 +305,7 @@ impl AttachedWindow {
     }
 
     pub(super) fn ime(&mut self, event: Ime) -> Result<()> {
-        if self.configured.focused() || self.surface_ime(&event) {
+        if self.webview_focused() {
             return Ok(());
         }
         let pane = self.active_terminal();
@@ -488,7 +488,7 @@ impl AttachedWindow {
                 "Close this pane and end its program?",
             )
         };
-        Ok((!confirm || self.confirm_close(label)?).then_some(command))
+        Ok((!confirm || self.confirm_dialog(label)?).then_some(command))
     }
 
     fn tab_command(&mut self, entry: crate::config::LaunchCommand) -> Option<Command> {
@@ -524,7 +524,7 @@ impl AttachedWindow {
         }
     }
 
-    fn confirm_close(&self, label: &str) -> Result<bool> {
+    pub(super) fn confirm_dialog(&self, label: &str) -> Result<bool> {
         let label: Vec<_> = label.encode_utf16().chain(Some(0)).collect();
         let hwnd = hwnd(&self.window)?;
         // SAFETY: `hwnd` is live and all UTF-16 string pointers live through `MessageBoxW`.

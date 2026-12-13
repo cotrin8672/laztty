@@ -91,12 +91,20 @@ impl WindowReply {
 }
 
 fn subscribe(
-    pipe: &Pipe, writer: &Arc<Mutex<Pipe>>, codec: WireCodec, attachment: &Attachment,
-    access: Access, large_views: bool,
+    pipe: &Pipe,
+    writer: &Arc<Mutex<Pipe>>,
+    codec: WireCodec,
+    attachment: &Attachment,
+    access: Access,
+    large_views: bool,
 ) -> Result<Option<PushSink>> {
-    if !large_views {return Ok(None)}
+    if !large_views {
+        return Ok(None);
+    }
     let sink = push_sink(pipe, writer, codec)?;
-    if access == Access::Guest {return Ok(Some(sink))}
+    if access == Access::Guest {
+        return Ok(Some(sink));
+    }
     attachment.session.subscribe_webviews(attachment.id, sink)?;
     Ok(None)
 }

@@ -1,193 +1,200 @@
-//! Shared WebViews use the terminal image path for composition. Keep hit
-//! targets from the last successful present, including its fractional scroll.
-mod bitmap;
+//! Per-attachment WebView2 controllers. Snapshots carry registration and layout,
+//! while only a successfully presented frame can publish new input targets.
 mod input;
+mod layout;
+mod protocol;
 
-use super::{AttachedWindow, scene::Scene};
+use super::{AttachedWindow, Scene, Wake, hwnd};
 use crate::{
-    host::{
-        split_motion::{PanePixels, SplitFrame},
-        webview::placement::placement,
-    },
-    session_wire::Surface,
-    webview::Placement,
+    keyboard::ShortcutState,
+    session_client::WindowConnection,
+    session_wire::{PageAction, PageRequest, Surface},
+    webview::{SshEnvironment, WebView},
 };
-use laztty_core::{Frame, Image, ImageLayer, ImagePlacement, InlineAnchor};
-use laztty_render::GridPlacement;
-use std::collections::HashMap;
-use winit::dpi::{PhysicalPosition, PhysicalSize};
+use anyhow::Result;
+use layout::Target;
+use laztty_render::WebViewLayer;
+use std::collections::{HashMap, HashSet};
 
-pub(super) use bitmap::decode;
-
-pub(super) struct Decoded {
-    wire: Surface,
-    image: Image,
-}
 type Id = (u64, u64);
 
-#[derive(Clone, Copy)]
-pub(super) struct Target {
-    id: Id,
-    form: bool,
-    placement: Placement,
-    size: (u32, u32),
-    caret: Option<[i32; 2]>,
-    focused: bool,
+struct Page {
+    generation: u64,
+    view: WebView,
+    projected: bool,
+}
+
+impl Page {
+    fn send(&self, client: &WindowConnection, (pane, id): Id, action: PageAction) -> Result<()> {
+        client.webview(PageRequest {
+            pane,
+            id,
+            generation: self.generation,
+            action,
+        })
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Surfaces {
+    // Drop every controller before releasing this attach's environment.
+    pages: HashMap<Id, Page>,
+    ssh: Option<SshEnvironment>,
+    asked: bool,
+    generation: u64,
+    failed: HashSet<Id>,
+    errors: Vec<(Id, anyhow::Error)>,
+    order: Vec<(Option<Id>, WebViewLayer)>,
     targets: Vec<Target>,
-    focused: Option<Id>,
     hover: Option<Id>,
+    focused: Option<Id>,
     buttons: u32,
-    composing: bool,
 }
 
-impl Decoded {
-    fn accepts_input(&self, local_owner: bool) -> bool {
-        local_owner && self.wire.interactive
-    }
-    pub fn pane(&self) -> u64 {
-        self.wire.pane
-    }
-    fn id(&self) -> Id {
-        (self.wire.pane, self.wire.id)
-    }
-    fn origin(&self, frame: &Frame) -> Option<(i32, i32)> {
-        if let Some(instance) = &self.wire.instance {
-            let anchor = frame.webviews.iter().find(|w| w.id == *instance)?;
-            Some((i32::from(anchor.col), anchor.row))
-        } else if let Some(InlineAnchor::Positioned { row, col }) = frame.inline_anchor {
-            Some((i32::from(col), row))
-        } else {
-            None
-        }
+impl Surfaces {
+    pub fn cancel_pointer_on_host_blur(&self, handoff: bool) -> bool {
+        !handoff && !self.captured()
     }
 
-    pub fn append(&self, frame: &mut Frame, cell: (u32, u32)) {
-        let Some((col, row)) = self.origin(frame) else {
-            return;
-        };
-        let image = &self.image;
-        let size = self.wire.size;
-        let form = self.wire.instance.is_none();
-        frame.images.push(ImagePlacement {
-            image: image.clone(),
-            layer: if form {
-                ImageLayer::AboveText
-            } else {
-                ImageLayer::BelowText
-            },
-            z: i32::MAX,
-            col,
-            row,
-            offset: [0, 0],
-            size: [
-                cell.0.saturating_mul(u32::from(size.cols)),
-                cell.1.saturating_mul(u32::from(size.rows)),
-            ],
-            source: [0, 0, image.width, image.height],
-        });
+    fn captured(&self) -> bool {
+        self.buttons != 0 && self.focused.is_some()
+    }
+
+    pub fn focused(&self) -> bool {
+        self.focused
+            .and_then(|id| self.pages.get(&id))
+            .is_some_and(|page| page.view.has_native_focus())
+    }
+
+    pub fn invalidate_order(&mut self) {
+        self.order.clear();
+    }
+
+    pub fn parent_moved(&self) {
+        for page in self.pages.values() {
+            if let Err(error) = page.view.parent_moved() {
+                tracing::warn!("move Orzma WebView2: {error:#}");
+            }
+        }
     }
 }
 
 impl AttachedWindow {
-    pub(super) fn show_surfaces(&self) -> bool {
-        self.palette.is_none() && !self.history_active() && self.config.error.is_none()
-    }
-    pub(super) fn surface_targets(
-        &self,
-        scene: &Scene,
-        split: Option<&SplitFrame>,
-        scroll: &HashMap<u64, u32>,
-    ) -> Vec<Target> {
-        // Only an authenticated local owner negotiates a LocalSession. Keep
-        // the pixels visible to guests without intercepting their PTY input.
-        let local_owner = self.client.local.is_some();
-        let cell = self.renderer.cell_size();
-        let body = self.body_grid();
-        scene
-            .surfaces
-            .iter()
-            .filter(|doc| doc.accepts_input(local_owner))
-            .filter_map(|doc| {
-                let s = &doc.wire;
-                let pane = scene.pane(s.pane)?;
-                let pixels = PanePixels::displayed(split, pane.placement, body, cell);
-                let placement = placement(
-                    doc.origin(&pane.frame)?,
-                    s.size,
-                    cell,
-                    GridPlacement {
-                        origin: pixels.origin,
-                        ..body
-                    },
-                    pixels.clip?,
-                    scroll.get(&s.pane).copied().unwrap_or_default(),
-                    self.renderer.chrome_aperture_top(),
-                )?;
-                Some(Target {
-                    id: doc.id(),
-                    form: s.instance.is_none(),
-                    placement,
-                    size: (s.frame.width, s.frame.height),
-                    caret: s.frame.caret,
-                    focused: s.focused,
-                })
-            })
-            .collect()
-    }
-}
-
-impl Surfaces {
-    pub fn present(&mut self, targets: Vec<Target>, active: u64, window: &winit::window::Window) {
-        // A paint can still carry the old focus after the user has clicked
-        // back into the terminal. Only apply a *change* from the server.
-        let server_focus = |list: &[Target]| {
-            list.iter()
-                .rev()
-                .find(|t| t.focused && t.id.0 == active)
-                .map(|t| t.id)
-        };
-        let old = server_focus(&self.targets);
-        let new = server_focus(&targets);
-        let focus = if old != new {
-            new
-        } else {
-            self.focused
-                .filter(|id| id.0 == active && targets.iter().any(|t| t.id == *id))
-        };
-        if self.focused != focus {
-            self.focused = focus;
-            self.composing = false;
-            self.buttons = 0;
+    pub(super) fn allow_surfaces(&mut self) -> Result<()> {
+        if !self.client.is_remote() || std::mem::replace(&mut self.surfaces.asked, true) {
+            return Ok(());
         }
-        if let Some(target) = targets.iter().find(|t| Some(t.id) == self.focused)
-            && let Some([x, y]) = target.caret
+        // The owner must be visible before opening its modal consent dialog.
+        if self.window.is_visible() == Some(false) {
+            self.window.set_visible(true);
+        }
+        if self.confirm_dialog(
+                "Allow this shared SSH session to run HTML and JavaScript in WebView2 on this PC?\n\n\
+                 Only allow a trusted session. This applies to all its shared pages for this attachment. \
+                 Choose No to continue with the terminal only.",
+            )?
         {
-            let bounds = target.placement.bounds;
-            window.set_ime_cursor_area(
-                PhysicalPosition::new(
-                    bounds.left.saturating_add(scale(
-                        x,
-                        bounds.right - bounds.left,
-                        target.size.0 as i32,
-                    )),
-                    bounds.top.saturating_add(scale(
-                        y,
-                        bounds.bottom - bounds.top,
-                        target.size.1 as i32,
-                    )),
-                ),
-                PhysicalSize::new(1u32, 1u32),
-            );
+            match self.client.enable_webviews() {
+                Ok(()) => self.surfaces.ssh = Some(SshEnvironment::default()),
+                Err(error) => self.show_notice(format!("Enable shared WebViews: {error:#}")),
+            }
         }
-        self.targets = targets;
+        Ok(())
     }
-}
 
-fn scale(value: i32, numerator: i32, denominator: i32) -> i32 {
-    let scaled = i64::from(value) * i64::from(numerator) / i64::from(denominator.max(1));
-    scaled.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    pub(super) fn sync_surfaces(&mut self, next: &Scene) {
+        if self.client.is_remote() && self.surfaces.ssh.is_none() {
+            return;
+        }
+        let mounted: HashSet<_> = next.surfaces.iter().map(|s| (s.pane, s.id)).collect();
+        let removed: Vec<_> = self
+            .surfaces
+            .pages
+            .keys()
+            .copied()
+            .filter(|id| !mounted.contains(id))
+            .collect();
+        for id in removed {
+            self.close_surface(id);
+        }
+        self.surfaces.failed.retain(|id| mounted.contains(id));
+        for surface in &next.surfaces {
+            let id = (surface.pane, surface.id);
+            if self.surfaces.pages.contains_key(&id)
+                || self.surfaces.failed.contains(&id)
+                || !next.pane(surface.pane).is_some_and(|pane| {
+                    pane.frame.webviews.iter().any(|w| w.id == surface.instance)
+                })
+            {
+                continue;
+            }
+            if let Err(error) = self.open_surface(id, surface) {
+                self.surface_failed(id, error);
+            }
+        }
+    }
+
+    fn open_surface(&mut self, id: Id, surface: &Surface) -> Result<()> {
+        let overlay = self.renderer.add_terminal_webview()?;
+        let proxy = self.output_proxy.clone();
+        let view = WebView::start_session(
+            hwnd(&self.window)?,
+            overlay,
+            surface,
+            self.surfaces.ssh.as_ref(),
+            move || {
+                let _ = proxy.send_event(Wake::WebView);
+            },
+        )?;
+        ShortcutState::bind_webview(&self.shortcut, &view);
+        self.surfaces.generation += 1;
+        self.surfaces.pages.insert(
+            id,
+            Page {
+                generation: self.surfaces.generation,
+                view,
+                projected: false,
+            },
+        );
+        Ok(())
+    }
+
+    fn close_surface(&mut self, id: Id) {
+        if self.surfaces.focused == Some(id) {
+            self.blur_surface();
+        }
+        if self.surfaces.hover == Some(id) {
+            self.surface_leave();
+        }
+        self.surfaces.targets.retain(|target| target.id != id);
+        if let Some(page) = self.surfaces.pages.remove(&id) {
+            let _ = page.send(&self.client, id, PageAction::Closed);
+            self.surfaces.invalidate_order();
+            self.window.request_redraw();
+        }
+    }
+
+    fn surface_failed(&mut self, id: Id, error: anyhow::Error) {
+        self.close_surface(id);
+        self.surfaces.failed.insert(id);
+        tracing::warn!(?id, "Orzma WebView2: {error:#}");
+        self.show_notice(format!("Orzma WebView2: {}", error.root_cause()));
+    }
+
+    pub(super) fn update_surface_shortcuts(&self) {
+        let shortcuts = self.shortcut.borrow().printable_shortcuts();
+        for page in self.surfaces.pages.values() {
+            page.view.set_modal_shortcuts(&shortcuts);
+        }
+    }
+
+    pub(super) fn hide_surfaces(&mut self) {
+        self.surface_cancel_drag();
+        self.surfaces.targets.clear();
+        for page in self.surfaces.pages.values_mut() {
+            if let Err(error) = page.view.place(None) {
+                tracing::warn!("hide Orzma WebView2: {error:#}");
+            }
+        }
+    }
 }

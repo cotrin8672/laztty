@@ -48,8 +48,10 @@ impl Configured {
 
 impl AttachedWindow {
     pub(super) fn reload_webview_config(&mut self, changed: bool, force: bool) {
+        self.update_surface_shortcuts();
         if changed {
-            self.restore_terminal_focus();
+            self.restore_configured_focus();
+            self.surfaces.invalidate_order();
             self.configured = Configured::default();
         }
         if let Some(view) = self.configured.view() {
@@ -99,7 +101,7 @@ impl AttachedWindow {
     }
 
     pub(super) fn configured_failed(&mut self, error: anyhow::Error) {
-        self.restore_terminal_focus();
+        self.restore_configured_focus();
         tracing::warn!("WebView2: {error:#}");
         self.configured.error = Some(format!("WebView2: {}", error.root_cause()));
         if let Some(web) = &mut self.configured.pane {
@@ -157,6 +159,11 @@ impl AttachedWindow {
     }
 
     pub(super) fn restore_terminal_focus(&mut self) {
+        self.blur_surface();
+        self.restore_configured_focus();
+    }
+
+    fn restore_configured_focus(&mut self) {
         if !std::mem::take(&mut self.configured.focused) {
             return;
         }
@@ -164,6 +171,10 @@ impl AttachedWindow {
         if let Some(view) = self.configured.view() {
             view.set_input_focus(false);
         }
+        self.focus_terminal_hwnd();
+    }
+
+    pub(super) fn focus_terminal_hwnd(&self) {
         if let Ok(hwnd) = hwnd(&self.window) {
             // SAFETY: The HWND is live on this thread. Preserve another app's focus.
             unsafe {
