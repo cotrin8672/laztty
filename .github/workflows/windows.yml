@@ -188,6 +188,8 @@ jobs:
           }
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
+      - name: Check OSC 7577 reception through bundled ConPTY
+        run: python tools/check_resume_receiver_windows.py
       - run: cargo +stable test --locked -p laztty-render -p laztty --lib --features laztty-render/gpu-audit --no-run
       - name: Compile the ABI assertions with the linked Ghostty build's C headers
         id: abi

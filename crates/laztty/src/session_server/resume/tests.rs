@@ -82,11 +82,29 @@ fn report_child() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let report = signed(std::process::id(), now, "argv=bnZpbQ==,LVM=,eA==");
+    let pid = std::process::id();
+    let first = signed(pid, now, "argv=bnZpbQ==,LVM=,eA==");
+    let update = signed(pid, now, "argv=bnZpbQ,,5pel5pys6Kqe");
+    let reject = signed(pid, now, "argv=%%%");
+    let clear = signed(pid, now, "clear=1");
     let mut out = std::io::stdout().lock();
-    write!(out, "\x1b]7577;{report}\x1b\\").unwrap();
-    out.flush().unwrap();
-    std::io::stdin().read_line(&mut String::new()).unwrap();
+    for (marker, body, end) in [
+        ("FIRST", first.as_str(), "\x07"),
+        ("IGNORED", "?", "\x1b\\"),
+        ("UPDATE", update.as_str(), "\x1b\\"),
+        ("REJECT", reject.as_str(), "\x07"),
+        ("AGAIN", first.as_str(), "\x1b\\"),
+        ("CLEAR", clear.as_str(), "\x07"),
+    ] {
+        write!(
+            out,
+            "\r\n<\x1b]7577;{body}{end}\x1b]1337;SetUserVar=stage=b2s=\x07{marker}>\r\n"
+        )
+        .unwrap();
+        out.flush().unwrap();
+        // Only proceed when the parent has observed this stage in the rendered frame.
+        assert_ne!(std::io::stdin().read_line(&mut String::new()).unwrap(), 0);
+    }
 }
 
 #[test]
@@ -121,6 +139,10 @@ fn real_pty_reports_reach_only_the_local_receiver() {
         DndOutbox::default(),
     )
     .unwrap();
+    context.watch_shell_events(crate::session_wire::ShellEventFilter {
+        user_vars: ["stage".to_owned()].into(),
+        command_finished: true,
+    });
     let pane = Arc::new(receiver());
     let (terminal, _, source) = context
         .start_with_receiver(
@@ -134,20 +156,58 @@ fn real_pty_reports_reach_only_the_local_receiver() {
         .unwrap();
     source.bind(0);
     assert!(laztty_core::bundled_conpty_loaded());
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        let event = ready
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap();
-        if event.drain(|_| !lock_or_recover(&pane.owners).is_empty()) {
-            break;
+    // All reports share one timestamp. Finish within the 60-second freshness window.
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let first = Some(["nvim", "-S", "x"]);
+    for (marker, expected) in [
+        ("<FIRST>", first),
+        ("<IGNORED>", first),
+        ("<UPDATE>", Some(["nvim", "", "日本語"])),
+        ("<REJECT>", None),
+        ("<AGAIN>", first),
+        ("<CLEAR>", None),
+    ] {
+        loop {
+            let text: String = terminal
+                .snapshot()
+                .cells
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect();
+            assert!(!text.contains(":mac="), "resume payload reached the screen");
+            if text.contains(marker) {
+                break;
+            }
+            assert!(!terminal.exited(), "test child exited before {marker}");
+            ready
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|_| panic!("missing {marker} in {text:?}"))
+                .drain(|_| ());
         }
-        assert!(!terminal.exited(), "test child exited without a report");
+        let owners = lock_or_recover(&pane.owners);
+        assert_eq!(owners.len(), 1, "{marker}");
+        let record = owners.values().next().unwrap().record.as_ref();
+        match (record, expected) {
+            (Some(record), Some(argv)) => assert_eq!(record.argv, argv, "{marker}"),
+            (None, None) => {}
+            _ => panic!("unexpected candidate presence at {marker}"),
+        }
+        drop(owners);
+        let event = context.shell_events.try_recv().unwrap();
+        assert_eq!(event.pane_id, 0);
+        assert!(
+            matches!(event.event, laztty_core::ShellEvent::UserVarSet { name, value }
+            if name == "stage" && value == "ok")
+        );
+        assert!(context.shell_events.try_recv().is_err());
+        terminal.write(b"\r").unwrap();
     }
-    let owners = lock_or_recover(&pane.owners);
-    let record = owners.values().next().unwrap().record.as_ref().unwrap();
-    assert_eq!(record.argv, ["nvim", "-S", "x"]);
-    assert!(context.shell_events.try_recv().is_err());
-    drop(owners);
-    terminal.write(b"\r").unwrap();
+    // Do not race the final input with TerminalSession::drop and kill the child.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !terminal.exited() {
+        ready
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("test child did not close the PTY")
+            .drain(|_| ());
+    }
 }
