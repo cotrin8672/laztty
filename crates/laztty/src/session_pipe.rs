@@ -5,7 +5,7 @@ mod identity;
 mod io_pipe;
 mod launch;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use build::build_id;
 pub(crate) use io_pipe::Pipe;

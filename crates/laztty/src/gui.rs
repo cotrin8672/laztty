@@ -68,6 +68,8 @@ where
     let ime_gate = Rc::new(LeaderImeGate::default());
     let hook_gate = Rc::clone(&ime_gate);
     let event_loop = EventLoop::<Wake>::with_user_event()
+        // Libtest runs the dedicated window fixture on a worker thread.
+        .with_any_thread(cfg!(test))
         .with_msg_hook(move |msg| {
             // Skip TranslateMessage while awaiting the key after <leader> so an
             // active IME never captures it as composition text or candidates.

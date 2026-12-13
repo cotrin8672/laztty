@@ -332,3 +332,45 @@ fn dormant_mouse_copy_and_drag_requests_never_require_a_terminal() {
         }
     ));
 }
+
+/// Driven by the desktop harness in a dedicated libtest process. The server
+/// and window exchange real window requests over a private one-shot pipe.
+#[test]
+#[ignore = "run with tools/check_dormant_window_windows.py on an interactive desktop"]
+fn dormant_window_fixture() -> Result<()> {
+    let config = std::env::var("LAZTTY_DORMANT_TEST_CONFIG")?;
+    let options = crate::options::Options::parse(["--config-file".into(), config].into_iter())?
+        .context("missing window options")?;
+    let h = Harness::new();
+    drop(restore(&h, 0));
+    let (mut server_pipe, pipe) = session_pipe::tests::window_test_pair();
+    let server = Arc::new(h.server);
+    let output = Arc::downgrade(&server);
+    thread::spawn(move || {
+        for wake in h.ready {
+            let Some(server) = output.upgrade() else {
+                break;
+            };
+            server.output_ready(&wake);
+        }
+    });
+    let listener = server.clone();
+    thread::spawn(move || {
+        listener.serve(
+            &mut server_pipe,
+            Scope::Logon,
+            Access::Owner,
+            std::process::id(),
+        )
+    });
+    let mut client = crate::session_client::SessionClient::from_stream(
+        pipe.clone(),
+        pipe.clone(),
+        move || pipe.cancel(),
+        Some("test"),
+    )?;
+    client.execute(Request::Attach { name: NAME.into() })?;
+    let result = crate::host::run(options, Some(client));
+    server.get(NAME)?.close();
+    result
+}
