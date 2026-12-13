@@ -3,6 +3,138 @@ use laztty_core::CopyMotion;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LEFT, VK_TAB};
 
 #[test]
+fn only_modal_history_bindings_open_an_overlay() {
+    let mut palette = Palette::default();
+    let fg = Some(laztty_core::Rgb { r: 1, g: 2, b: 3 });
+    palette.selection_fg = fg;
+    let binding = |action| history_binding(action, &palette);
+    assert!(matches!(binding(Action::Search),
+        (Some(Mode::Search), HistoryAction::Search { foreground, background: None }) if foreground == fg));
+    assert!(matches!(
+        binding(Action::ActivateCopyMode),
+        (
+            Some(Mode::Copy { jump: false }),
+            HistoryAction::CopyMode {
+                command: CopyCommand::Start,
+                repeats: 1,
+                target: None
+            }
+        )
+    ));
+    assert!(matches!(
+        binding(Action::CopyTo),
+        (None, HistoryAction::Copy)
+    ));
+    assert!(matches!(
+        binding(Action::CopyOrInterrupt),
+        (None, HistoryAction::CopyOrInterrupt)
+    ));
+    assert!(matches!(
+        binding(Action::ClearScrollback),
+        (None, HistoryAction::ClearScrollback)
+    ));
+}
+
+#[test]
+fn search_intercepts_copy_and_paste_but_reserves_navigation_keys() {
+    let config = crate::config::evaluate(
+        std::path::Path::new("search-keys.lua"),
+        r#"local laztty = require 'laztty'
+            local set, act = laztty.keymap.set, laztty.action
+            set('<C-x>', act.copy_to('Clipboard'))
+            set('<C-c>', act.copy_or_interrupt())
+            set('<C-v>', act.paste_from('Clipboard'))
+            set('<C-n>', act.paste_from('Clipboard'))
+            set('<C-t>', act.spawn_tab())
+            return {}"#,
+    )
+    .unwrap();
+    let keys = KeyMap::new(config.keys, config.leader).unwrap();
+    let ctrl = KeyModifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    let key = |vk: u8| {
+        search_key(&keys, vk.into(), ctrl, 1, || {
+            panic!("unexpected clipboard read")
+        })
+    };
+    for vk in *b"XC" {
+        assert!(matches!(key(vk), Some(HistoryAction::Copy)));
+    }
+    assert!(matches!(
+        key(b'N'),
+        Some(HistoryAction::Step {
+            newer: true,
+            page: false
+        })
+    ));
+    assert!(key(b'T').is_none());
+    assert!(
+        matches!(search_key(&keys, b'V'.into(), ctrl, 2, || Some("検索".into())), Some(HistoryAction::Append(s)) if s == "検索")
+    );
+}
+
+#[test]
+fn search_commits_printable_scalars_in_one_edit_and_closes_only_on_success() {
+    let mut edits = Vec::new();
+    let mode = Mode::Search
+        .text("a\r\n🦀", 2, |action| {
+            edits.push(action);
+            true
+        })
+        .unwrap();
+    assert!(matches!(edits.as_slice(), [HistoryAction::Append(s)] if s == "aa🦀🦀"));
+    let mode = mode.text("\t", 1, |_| panic!("empty query edit")).unwrap();
+    assert!(matches!(
+        mode.send(HistoryAction::Close, |_| false),
+        Some(Mode::Search)
+    ));
+    assert!(mode.send(HistoryAction::Close, |_| true).is_none());
+}
+
+#[test]
+fn copy_commit_consumes_exactly_one_jump_target_after_delivery() {
+    let mut actions = Vec::new();
+    let mode = Mode::Copy { jump: false }
+        .text("f\n界qh", usize::MAX, |action| {
+            actions.push(action);
+            actions.len() != 2
+        })
+        .unwrap();
+    assert!(matches!(
+        actions.as_slice(),
+        [
+            HistoryAction::CopyMode {
+                command: CopyCommand::StartJump {
+                    forward: true,
+                    before: false
+                },
+                repeats: u16::MAX,
+                target: None
+            },
+            HistoryAction::CopyMode {
+                target: Some('界'),
+                repeats: 1,
+                ..
+            },
+            HistoryAction::CopyMode {
+                target: Some('q'),
+                repeats: 1,
+                ..
+            },
+            HistoryAction::CopyMode {
+                command: CopyCommand::Motion(CopyMotion::Left),
+                repeats: u16::MAX,
+                target: None
+            }
+        ]
+    ));
+    assert!(matches!(mode, Mode::Copy { jump: false }));
+    assert!(mode.send(HistoryAction::Yank, |_| true).is_none());
+}
+
+#[test]
 fn copy_exit_suppresses_only_its_repeats_until_the_next_press() {
     let q = u16::from(b'Q');
     assert!(matches!(

@@ -273,6 +273,12 @@ fn destination(command: &SessionCommand) -> Option<generations::Destination<'_>>
 }
 
 fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
+    if matches!(command, SessionCommand::Recover { .. }) {
+        ensure!(
+            crate::session_pipe::can_persist()?,
+            "workspace storage requires medium integrity. Run session recover without elevation."
+        );
+    }
     if generations::forward_existing(destination(&command))? {
         return Ok(());
     }
@@ -324,7 +330,7 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             let scope = local_scope(ssh_share);
             let request = Request::Create {
                 name,
-                launch: launch(&options, scope)?,
+                launch: new_launch(&options, scope, crate::session_pipe::can_persist)?,
             };
             open_session_window(Target::Local(scope), request, options, true, false)
         }
@@ -376,16 +382,15 @@ fn local_scope(ssh_share: bool) -> Scope {
 
 pub(crate) fn open_default(options: Options) -> Result<()> {
     let scope = Scope::Logon;
-    let request = ordinary_request(&options, crate::session_server::ordinary_resume_supported())?;
+    let request = ordinary_request(
+        &options,
+        crate::session_server::ordinary_resume_supported() && crate::session_pipe::can_persist()?,
+    )?;
     open_session_window(Target::Local(scope), request, options, true, false)
 }
 
 fn ordinary_request(options: &Options, can_resume: bool) -> Result<Request> {
-    let mut launch = launch(options, Scope::Logon)?;
-    if !can_resume {
-        launch.program_resume = false;
-        launch.resume_rules.clear();
-    }
+    let launch = new_launch(options, Scope::Logon, || Ok(can_resume))?;
     Ok(Request::CreateAuto { launch })
 }
 
@@ -470,6 +475,21 @@ fn launch_environment(
         env.push((key, value));
     }
     Ok(env)
+}
+
+fn new_launch(
+    options: &Options,
+    scope: Scope,
+    can_persist: impl FnOnce() -> Result<bool>,
+) -> Result<Launch> {
+    let mut launch = launch(options, scope)?;
+    // Only a new session can safely fall back to off. Recovery in off mode
+    // would discard saved candidates. Keep server compatibility checks intact.
+    if launch.program_resume && !can_persist()? {
+        launch.program_resume = false;
+        launch.resume_rules.clear();
+    }
+    Ok(launch)
 }
 
 fn launch(options: &Options, scope: Scope) -> Result<Launch> {

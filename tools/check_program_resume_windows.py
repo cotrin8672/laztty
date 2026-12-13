@@ -99,6 +99,9 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--disabled-fixture"]:
         Path("fixture-error").write_text("unexpected program resume capability", encoding="utf-8")
         sys.exit(1)
     Path("disabled").write_text(str(os.getpid()), encoding="ascii")
+    if input() != "probe":
+        sys.exit(1)
+    Path("responsive").write_text(str(os.getpid()), encoding="ascii")
     time.sleep(120)
     sys.exit()
 
@@ -214,7 +217,7 @@ def focus_private(client):
     USER.SendMessageW(client.hwnd, 0x07, 0, 0)  # WM_SETFOCUS
 
 
-def decide(check, client, action, image=PYTHON, *, admin=False):
+def decide(check, client, action, image=PYTHON):
     # SendMessage would block the harness in the modal dialog.
     x, y, right, bottom = window_rect(client.hwnd, client=True)
     dx, dy = (right - x) // 2, (bottom - y) // 2
@@ -237,13 +240,8 @@ def decide(check, client, action, image=PYTHON, *, admin=False):
     details = ctypes.create_unicode_buffer(32768)
     if not send(edit, 0x0D, len(details), ctypes.addressof(details), 2, 3000, None):  # WM_GETTEXT
         raise ctypes.WinError(ctypes.get_last_error())
-    if admin:
-        assert not USER.GetDlgItem(dialog, 1001), "Resume must be absent on an elevated server"
-        assert "Resume unavailable" in details.value and "non-elevated local server" in details.value
-        assert "Executable = (unresolved)" in details.value
-    else:
-        assert USER.GetDlgItem(dialog, 1001), "Resume missing on an eligible server"
-        assert f"Executable = {lua(image)}\r\n" in details.value, "incorrect executable in resume dialog"
+    assert USER.GetDlgItem(dialog, 1001), "Resume missing on an eligible server"
+    assert f"Executable = {lua(image)}\r\n" in details.value, "incorrect executable in resume dialog"
     for index, value in enumerate(reported_argv()):
         if index == 3:  # The path may contain user-specific escaped Unicode.
             continue
@@ -400,31 +398,31 @@ def elevated():
         win.CloseHandle(token.value)
 
 
-def seed_pending(check, directory):
-    """Model a prior non-elevated run in the stopped fixture's private workspace."""
-    index_file = directory / "index.json"
-    index = json.loads(index_file.read_bytes())
-    current = index["current"]
-    generation = directory / "generation-{number}-{suffix}.json".format(**current)
-    raw = generation.read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == current["sha256"]
-    state = json.loads(raw)
-    item, = state["layout"]["panes"]
-    assert item["data"]["resume"] is None
-    item["data"]["resume"] = {
-        "record_id": secrets.token_hex(16), "argv": reported_argv(),
-        "cwd": str(check.cwd / "復旧 work"), "cwd_source": "Reported", "owner_kind": "Root",
-        "reported_at": time.time_ns() // 1_000_000, "exit_state": "Running",
-        "verification_summary": {"image": str(PYTHON), "relationship": "Root"},
-    }
-    # Keep every other byte of the canonical workspace JSON and preserve the private ACLs.
-    assert raw.count(b'"resume":null') == 1
-    record = json.dumps(item["data"]["resume"], separators=(",", ":"), ensure_ascii=False)
-    encoded = raw.replace(b'"resume":null', b'"resume":' + record.encode())
-    generation.write_bytes(encoded)
-    current["sha256"] = hashlib.sha256(encoded).hexdigest()
-    index_file.write_text(json.dumps(index, separators=(",", ":")), encoding="utf-8")
-    return item
+def elevated_session(check, mode, desktop):
+    """A high-integrity server must allow live sessions but never persist them."""
+    name = f"volatile-{mode}-{secrets.token_hex(6)}"
+    profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.lua"
+    profile.parent.mkdir(exist_ok=True)
+    profile.write_text(f'return {{program_resume = {{mode = "{mode}"}}}}', encoding="utf-8")
+    start_managed_server(check, desktop, f"new-{mode}")
+    client = check.open(f"new-{mode}", [
+        "session", "new", name, "--cwd", check.cwd, "--",
+        sys._base_executable, "-I", "-S", str(Path(__file__).resolve()), "--disabled-fixture",
+    ], check.root, foreground=False, desktop=desktop)
+    pid = int(wait_file(check.cwd / "disabled"))
+    check.detach(client)
+    assert check.listed(name)
+    restored = check.open(f"attach-{mode}", ["session", "attach", name], check.root,
+                          foreground=False, desktop=desktop)
+    command(restored.hwnd, "probe")
+    assert int(wait_file(check.cwd / "responsive")) == pid
+    check.detach(restored)
+    unavailable = check.cli("recover", "--list", required=False)
+    assert unavailable.returncode and "workspace storage requires medium integrity" in unavailable.stderr, unavailable
+    assert not list((check.root / "LOCALAPPDATA").rglob("name-*.id"))
+    check.cli("close", name)
+    assert not check.listed(name)
+    check.record("elevated live session reattached without reporting or storage", mode=mode, pid=pid)
 
 
 def start_managed_server(check, desktop, label):
@@ -446,46 +444,41 @@ def start_managed_server(check, desktop, label):
     check.record("managed server ready on isolated pipe", pid=server.pid, label=label)
 
 
-def initial_report(check, mode, desktop, name, initial, admin):
+def initial_report(check, mode, desktop, name, initial):
     start_managed_server(check, desktop, f"new-{mode}")
     client = check.open(f"new-{mode}", [
         "session", "new", name, "--cwd", check.cwd, "--",
         *initial,
     ], check.root, foreground=False, desktop=desktop)
     directory, server = workspace(check, name)
-    pid = int(wait_file(check.cwd / ("disabled" if admin else "reported")))
+    pid = int(wait_file(check.cwd / "reported"))
     child, = [p for p in server.children(recursive=True) if p.pid == pid]
     assert Path(child.exe()).samefile(sys._base_executable)
-    first = saved(directory, not admin)
-    if not admin:
-        (check.cwd / "clear").touch()
-        saved(directory, False)
+    first = saved(directory, True)
+    (check.cwd / "clear").touch()
+    saved(directory, False)
     check.detach(client)
     assert child.is_running()
-    if not admin:
-        (check.cwd / "again").touch()
-        item = saved(directory, True)
-        record = item["data"]["resume"]
-        assert item["id"] == first["id"]
-        assert record["record_id"] != first["data"]["resume"]["record_id"]
-        assert record["owner_kind"] == ("Job" if mode.startswith("job-") else "Root")
-        assert record["argv"] == reported_argv()
-        assert record["cwd_source"] == "Reported" and Path(record["cwd"]).samefile(check.cwd / "復旧 work")
-        assert Path(record["verification_summary"]["image"]).samefile(child.exe())
-        check.record("signed report, clear and detached replacement committed", mode=mode, pid=pid)
-        if mode in ("allowlist", "allowlist-mismatch"):
-            clean_shutdown(check, server, directory)
+    (check.cwd / "again").touch()
+    item = saved(directory, True)
+    record = item["data"]["resume"]
+    assert item["id"] == first["id"]
+    assert record["record_id"] != first["data"]["resume"]["record_id"]
+    assert record["owner_kind"] == ("Job" if mode.startswith("job-") else "Root")
+    assert record["argv"] == reported_argv()
+    assert record["cwd_source"] == "Reported" and Path(record["cwd"]).samefile(check.cwd / "復旧 work")
+    assert Path(record["verification_summary"]["image"]).samefile(child.exe())
+    check.record("signed report, clear and detached replacement committed", mode=mode, pid=pid)
+    if mode in ("allowlist", "allowlist-mismatch"):
+        clean_shutdown(check, server, directory)
     if server.is_running():
         stop_server(check, server)
     wait_until(lambda: not child.is_running(), 10, "application to exit after server crash")
-    if admin:
-        item = seed_pending(check, directory)
-        check.record("elevated child received no capability; seeded pending fixture", mode=mode, pid=pid)
     assert saved(directory, True)["data"]["resume"] == item["data"]["resume"]
     return directory, item
 
 
-def scenario(check, mode, desktop, admin):
+def scenario(check, mode, desktop):
     name = f"resume-{mode}-{secrets.token_hex(6)}"
     shell = (Path(os.environ["SystemRoot"]) / "System32/cmd.exe").resolve()
     profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.lua"
@@ -503,7 +496,7 @@ def scenario(check, mode, desktop, admin):
             job_shell.remove("--no-config-file")
             image = change_shell_path(check)
     else:
-        fixture = "--disabled-fixture" if admin else "--fixture"
+        fixture = "--fixture"
         initial = [PYTHON, "-I", "-S", str(Path(__file__).resolve()), fixture]
 
     def configure(policy, program):
@@ -514,7 +507,7 @@ def scenario(check, mode, desktop, admin):
 """, encoding="utf-8")
 
     configure("ask", default)
-    directory, item = initial_report(check, mode, desktop, name, initial, admin)
+    directory, item = initial_report(check, mode, desktop, name, initial)
     record = item["data"]["resume"]
 
     def recover(policy, label, program):
@@ -536,9 +529,6 @@ def scenario(check, mode, desktop, admin):
         assert process.cmdline()[1:] == ["/d", "/q"]
         command(client.hwnd, f">{label}.txt echo %LAZTTY_PANE_ID%")
         assert int(wait_file(cwd / f"{label}.txt")) == item["id"]
-        if admin:
-            command(client.hwnd, f"if not defined OSC7577_TOKEN >{label}-policy.txt echo disabled")
-            assert wait_file(cwd / f"{label}-policy.txt") == "disabled"
         assert not (check.cwd / "unexpected-launch").exists()
         return process
 
@@ -549,7 +539,7 @@ def scenario(check, mode, desktop, admin):
         key(restored.hwnd, 0x0D)
         assert not find_window(restored.process.pid, "#32770")
         pending(check, restored, server, directory, record, "after-input")
-        decide(check, restored, "cancel", admin=admin)
+        decide(check, restored, "cancel")
         pending(check, restored, server, directory, record, "after-cancel")
         check.record("pending request survived input and default cancellation")
     elif mode == "off":
@@ -596,7 +586,7 @@ def scenario(check, mode, desktop, admin):
     restored, server = recover("ask", f"second-recovery-after-{mode}", default)
     if mode == "ask":
         pending(check, restored, server, directory, record, "after-second-crash")
-        decide(check, restored, "shell", admin=admin)
+        decide(check, restored, "shell")
     process = verify_shell(restored, server, f"second-shell-after-{mode}")
     check.record("second ask recovery verified and default shell responsive", mode=mode, pid=process.pid)
     check.detach(restored)
@@ -616,8 +606,6 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     USER.SetProcessDPIAware()
     admin = elevated()
-    # Elevated servers cannot start a saved program. Exercise both policies
-    # for previously saved requests without requesting a privilege change.
     cases = ("ask", "off") if admin else CASES
     if args.case and not set(args.case).issubset(cases):
         parser.error("program execution tests require a non-elevated process")
@@ -628,7 +616,8 @@ def main():
                 check = isolated_check(args.binary, Path(tmp).resolve(), args.out / mode)
                 check.report["managed_server"] = args.managed_server
                 try:
-                    check.finish(lambda: scenario(check, mode, desktop, admin))
+                    run = elevated_session if admin else scenario
+                    check.finish(lambda: run(check, mode, desktop))
                 except Exception:
                     error = check.cwd / "fixture-error"
                     if error.exists():

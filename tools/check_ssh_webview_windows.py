@@ -26,6 +26,7 @@ from check_kitty_keyboard_windows import private_desktop
 from check_session_server_windows import USER, Client, DesktopProcess, isolated_check
 from check_shared_webview_windows import click, marker
 from distribution_desktop.fixture import Console, connect_control, cup, mark
+from distribution_desktop.window import private_webviews
 from win32_harness import ROOT, wait_until
 
 # rustc emits this executable only in the private fixture directory.
@@ -228,15 +229,7 @@ def scenario(check, desktop, recovery):
         fresh = profiles() - previous
         assert len(fresh) == 1, fresh
         token = next(iter(fresh))
-        pids = []
-        for child in psutil.Process(allowed.process.pid).children(recursive=True):
-            try:
-                if child.name().lower() == "msedgewebview2.exe" and any(
-                    str(token / "profile").lower() in arg.lower() for arg in child.cmdline()
-                ):
-                    pids.append(child.pid)
-            except psutil.NoSuchProcess:
-                pass
+        pids = [child.pid for child in private_webviews(token / "profile")]
         assert pids, "no WebView2 process used this attachment's UDF"
         previous.add(token)
         total = 0

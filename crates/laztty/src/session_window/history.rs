@@ -1,6 +1,6 @@
 use super::{AttachedWindow, hwnd};
 use crate::{
-    config::Action,
+    config::{Action, KeyMap, Palette},
     host::copy_mode,
     keyboard::KeyPress,
     session_wire::{Command, HistoryAction},
@@ -76,27 +76,12 @@ impl AttachedWindow {
             self.show_notice("This session server does not support history actions");
             return;
         }
-        let (mode, action) = match action {
-            Action::Search => (
-                Mode::Search,
-                HistoryAction::Search {
-                    foreground: self.options.palette.selection_fg,
-                    background: self.options.palette.selection_bg,
-                },
-            ),
-            Action::ActivateCopyMode => (Mode::Copy { jump: false }, copy(CopyCommand::Start, 1)),
-            Action::CopyTo | Action::CopyOrInterrupt | Action::ClearScrollback => {
-                let action = match action {
-                    Action::CopyTo => HistoryAction::Copy,
-                    Action::CopyOrInterrupt => HistoryAction::CopyOrInterrupt,
-                    _ => HistoryAction::ClearScrollback,
-                };
-                if self.send(Command::History { pane, action }) {
-                    self.pointer.stop_selection(pane);
-                }
-                return;
+        let (mode, action) = history_binding(action, &self.options.palette);
+        let Some(mode) = mode else {
+            if self.send(Command::History { pane, action }) {
+                self.pointer.stop_selection(pane);
             }
-            _ => unreachable!("only history actions"),
+            return;
         };
         if self.pointer.terminal_gesture() {
             return;
@@ -123,11 +108,21 @@ impl AttachedWindow {
             return true;
         }
         let action = match mode {
-            Mode::Search => self.search_key(key),
+            Mode::Search => search_key(
+                &self.options.keys,
+                key.vk,
+                key.shortcut_modifiers(),
+                key.repeats,
+                || hwnd(&self.window).ok().and_then(crate::clipboard::get),
+            ),
             Mode::Copy { jump } => copy_key(key.vk, key.mods, key.repeats, jump),
         };
         if let Some(action) = action {
-            self.history_send(pane, action);
+            self.history = mode
+                .send(action, |action| {
+                    self.send(Command::History { pane, action })
+                })
+                .map(|next| (pane, next));
             if self.history.is_none() {
                 // A held exit key must not fire a shortcut after leaving the overlay.
                 self.history_exit = ExitKey(Some(key.vk));
@@ -138,71 +133,96 @@ impl AttachedWindow {
         true
     }
 
-    fn history_send(&mut self, pane: u64, action: HistoryAction) {
-        let next = match action {
-            HistoryAction::Close | HistoryAction::Yank => None,
-            HistoryAction::CopyMode { command, .. } => Some((
-                pane,
-                Mode::Copy {
-                    jump: matches!(command, CopyCommand::StartJump { .. }),
-                },
-            )),
-            _ => self.history,
-        };
-        if self.send(Command::History { pane, action }) {
-            self.history = next;
-        }
-    }
-
     pub(super) fn history_text(&mut self, text: &str, repeats: usize) -> bool {
         let Some((pane, mode)) = self.history else {
             return false;
         };
+        self.history = mode
+            .text(text, repeats, |action| {
+                self.send(Command::History { pane, action })
+            })
+            .map(|next| (pane, next));
+        true
+    }
+}
+
+fn history_binding(action: Action, palette: &Palette) -> (Option<Mode>, HistoryAction) {
+    match action {
+        Action::Search => (
+            Some(Mode::Search),
+            HistoryAction::Search {
+                foreground: palette.selection_fg,
+                background: palette.selection_bg,
+            },
+        ),
+        Action::ActivateCopyMode => (
+            Some(Mode::Copy { jump: false }),
+            HistoryAction::copy_mode(CopyCommand::Start, 1),
+        ),
+        Action::CopyTo => (None, HistoryAction::Copy),
+        Action::CopyOrInterrupt => (None, HistoryAction::CopyOrInterrupt),
+        Action::ClearScrollback => (None, HistoryAction::ClearScrollback),
+        _ => unreachable!("only history actions"),
+    }
+}
+
+impl Mode {
+    fn send(self, action: HistoryAction, send: impl FnOnce(HistoryAction) -> bool) -> Option<Self> {
+        let next = match action {
+            HistoryAction::Close | HistoryAction::Yank => None,
+            HistoryAction::CopyMode { command, .. } => Some(Mode::Copy {
+                jump: matches!(command, CopyCommand::StartJump { .. }),
+            }),
+            _ => Some(self),
+        };
+        if send(action) { next } else { Some(self) }
+    }
+
+    fn text(
+        mut self,
+        text: &str,
+        repeats: usize,
+        mut send: impl FnMut(HistoryAction) -> bool,
+    ) -> Option<Self> {
         let chars = text.chars().filter(|c| !c.is_control());
-        match mode {
+        match self {
             Mode::Search => {
                 let text: String = chars
                     .flat_map(|c| std::iter::repeat_n(c, repeats))
                     .collect();
                 if !text.is_empty() {
-                    self.history_send(pane, HistoryAction::Append(text));
+                    send(HistoryAction::Append(text));
                 }
             }
             Mode::Copy { .. } => {
                 for c in chars {
-                    if matches!(self.history, Some((_, Mode::Copy { jump: true }))) {
-                        self.history_send(
-                            pane,
-                            HistoryAction::CopyMode {
-                                command: CopyCommand::CancelJump,
-                                repeats: 1,
-                                target: Some(c),
-                            },
-                        );
+                    let action = if matches!(self, Mode::Copy { jump: true }) {
+                        HistoryAction::jump_target(c)
                     } else if let Some(command) = copy_mode::character(c) {
-                        self.history_send(pane, copy(command, repeats));
-                    }
+                        HistoryAction::copy_mode(command, repeats)
+                    } else {
+                        continue;
+                    };
+                    self = self.send(action, &mut send)?;
                 }
             }
         }
-        true
+        Some(self)
     }
+}
 
-    fn search_key(&self, key: &KeyPress) -> Option<HistoryAction> {
-        let mods = key.shortcut_modifiers();
-        search_control(key.vk, mods, key.repeats).or_else(|| {
-            match self.options.keys.lookup(key.vk, mods) {
-                Some(Action::CopyTo | Action::CopyOrInterrupt) => Some(HistoryAction::Copy),
-                Some(Action::PasteFrom) => Some(HistoryAction::Append(
-                    hwnd(&self.window)
-                        .ok()
-                        .and_then(crate::clipboard::get)
-                        .unwrap_or_default(),
-                )),
-                _ => None,
-            }
-        })
-    }
+fn search_key(
+    keys: &KeyMap,
+    vk: u16,
+    mods: KeyModifiers,
+    repeats: usize,
+    clipboard: impl FnOnce() -> Option<String>,
+) -> Option<HistoryAction> {
+    search_control(vk, mods, repeats).or_else(|| match keys.lookup(vk, mods) {
+        Some(Action::CopyTo | Action::CopyOrInterrupt) => Some(HistoryAction::Copy),
+        Some(Action::PasteFrom) => Some(HistoryAction::Append(clipboard().unwrap_or_default())),
+        _ => None,
+    })
 }
 
 fn search_control(vk: u16, mods: KeyModifiers, repeats: usize) -> Option<HistoryAction> {
@@ -229,17 +249,10 @@ fn search_control(vk: u16, mods: KeyModifiers, repeats: usize) -> Option<History
     })
 }
 
-fn copy(command: CopyCommand, repeats: usize) -> HistoryAction {
-    HistoryAction::CopyMode {
-        command,
-        repeats: repeats.try_into().unwrap_or(u16::MAX),
-        target: None,
-    }
-}
-
 fn copy_key(vk: u16, mods: Modifiers, repeats: usize, jump: bool) -> Option<HistoryAction> {
     if jump {
-        return copy_mode::cancels_jump(vk, mods).then(|| copy(CopyCommand::CancelJump, 1));
+        return copy_mode::cancels_jump(vk, mods)
+            .then(|| HistoryAction::copy_mode(CopyCommand::CancelJump, 1));
     }
     let plain = !mods.ctrl && !mods.alt && !mods.shift;
     let ctrl = mods.ctrl && !mods.alt && !mods.shift;
@@ -249,5 +262,5 @@ fn copy_key(vk: u16, mods: Modifiers, repeats: usize, jump: bool) -> Option<Hist
     if plain && matches!(vk, VK_ESCAPE | 0x51) || ctrl && matches!(vk, 0x43 | 0x47) {
         return Some(HistoryAction::Close);
     }
-    copy_mode::navigation(vk, mods).map(|command| copy(command, repeats))
+    copy_mode::navigation(vk, mods).map(|command| HistoryAction::copy_mode(command, repeats))
 }

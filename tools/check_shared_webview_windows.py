@@ -118,7 +118,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--socket-fixture"]:
 
 import psutil
 from check_kitty_keyboard_windows import attached_keyboard, focus, private_desktop, tap
-from check_workspace_recovery_windows import USER, cleanup_servers, isolated_check, workspace
+from check_session_server_windows import USER, cleanup_servers, fixture_server, isolated_check
 from distribution_desktop.window import GuiThreadInfo, gui_info, capture_client, client_to_screen, pack_point, bounds
 from win32_harness import ROOT, wait_until, wait_file
 
@@ -182,8 +182,9 @@ def scenario(check, view, desktop):
         return check.open(label, ["session", *args], check.root, foreground=False, desktop=desktop)
     a = launch("first", "new", name, "--config-file", check.profile, "--cwd", check.cwd, "--", sys._base_executable,
                "-I", "-S", Path(__file__).resolve(), "--fixture", view)
-    _, server = workspace(check, name)
     caller = psutil.Process(int(wait_file(check.cwd / "pid")))
+    # Elevated sessions intentionally do not write a persistent workspace.
+    server, = (parent for parent in caller.parents() if fixture_server(parent, check))
     check.record("caller", pid=caller.pid)
     click(check, a, (174, 68, 37), "initial")
     marker(check, a, (40, 162, 133), "first-sees-click")

@@ -161,3 +161,41 @@ impl Drop for CompositionOverlay {
         }
     }
 }
+
+#[test]
+fn webview_layers_commits_page_order_and_removal() -> Result<()> {
+    use crate::test_support::HiddenWindow;
+    use windows::core::w;
+
+    let window = HiddenWindow::new(w!("WebView layers"))?;
+    let root = Composition::new(window.0)?;
+    let first = root.add_overlay(WebViewLayer::Inline)?;
+    assert_eq!(*first.parent.borrow(), root.layers.inline);
+    root.commit()?;
+    assert!(!root.dirty.get());
+
+    let second = root.add_overlay(WebViewLayer::Overlay)?;
+    assert_ne!(first.visual(), second.visual());
+    assert!(root.dirty.get());
+    root.commit()?;
+    assert!(!root.dirty.get());
+
+    assert!(first.place_above(&second).is_err());
+    assert!(!root.dirty.get());
+    let visual = first.visual().clone();
+    first.set_layer(WebViewLayer::Overlay)?;
+    assert_eq!(first.visual(), &visual);
+    assert_eq!(*first.parent.borrow(), root.layers.overlay);
+    root.commit()?;
+    first.place_above(&second)?;
+    assert!(root.dirty.get());
+    root.commit()?;
+    assert!(!root.dirty.get());
+
+    drop(first);
+    assert!(root.dirty.get());
+    root.commit()?;
+    assert!(!root.dirty.get());
+    assert!(!window.is_visible());
+    Ok(())
+}

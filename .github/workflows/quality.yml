@@ -301,6 +301,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/check_coverage_panes.py $stage --output target/quality/host-coverage/panes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/check_shared_webview_windows.py --binary $instrumentedExe --out target/quality/host-coverage/webview
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/check_shared_webview_windows.py --binary $instrumentedExe --placement --out target/quality/host-coverage/placement
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/check_ssh_webview_windows.py --binary $instrumentedExe --recovery --out target/quality/host-coverage/ssh-webview
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable llvm-cov report --locked --object $instrumentedExe --html --output-dir target/quality/host-coverage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable llvm-cov report --locked --object $instrumentedExe --json --summary-only `

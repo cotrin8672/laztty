@@ -97,6 +97,7 @@ create_dc = api(gdi32, "CreateCompatibleDC", wt.HDC, wt.HDC)
 delete_dc = api(gdi32, "DeleteDC", wt.BOOL, wt.HDC)
 create_dib = api(gdi32, "CreateDIBSection", wt.HANDLE, wt.HDC, ct.POINTER(BitmapInfo), wt.UINT,
                  ct.POINTER(ct.c_void_p), wt.HANDLE, wt.DWORD)
+gdi_flush = api(gdi32, "GdiFlush", wt.BOOL)
 select_object = api(gdi32, "SelectObject", wt.HANDLE, wt.HDC, wt.HANDLE)
 delete_object = api(gdi32, "DeleteObject", wt.BOOL, wt.HANDLE)
 
@@ -271,6 +272,9 @@ def capture_client(hwnd):
             try:
                 # PW_CLIENTONLY | PW_RENDERFULLCONTENT
                 check(print_window(hwnd, dc, 3))
+                # CreateDIBSection requires synchronization before reading the
+                # shared bitmap bits directly, even after PrintWindow returns.
+                check(gdi_flush())
                 return Image.frombytes("RGB", (width, height),
                                        ct.string_at(memory, width * height * 4), "raw", "BGRX")
             finally:
@@ -391,9 +395,12 @@ class PrivateWindow:
         return messages
 
     def key(self, vk):
+        self.require_owner()
         scan = check(map_key(vk, 0))
-        self.message(0x0100, vk, 1 | (scan << 16))
-        self.message(0x0101, vk, 1 | (scan << 16) | (3 << 30))
+        # Queue keys with the other input. A synchronous send can overtake
+        # pending focus changes on the newly attached window.
+        check(post(self.hwnd, 0x0100, vk, 1 | (scan << 16)))
+        check(post(self.hwnd, 0x0101, vk, 1 | (scan << 16) | (3 << 30)))
 
     def wheel(self, point, delta):
         self.require_owner()
