@@ -83,7 +83,9 @@ impl Session {
     }
 
     pub(super) fn can_unregister(&self) -> bool {
-        self.writer.as_ref().is_none_or(|writer| writer.deleted())
+        self.writer
+            .as_ref()
+            .is_none_or(|writer| writer.deleted() || writer.abandoned())
     }
 
     pub(super) fn finish_close(&self, mut guard: MutexGuard<'_, Option<Live>>) -> Result<()> {

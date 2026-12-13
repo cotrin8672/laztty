@@ -153,9 +153,17 @@ impl Session {
     fn lock_live(&self) -> MutexGuard<'_, Option<Live>> {
         lock_live_or_close(&self.live, &self.id, |live| {
             live.wake_all();
-            self.enqueue_exit(None);
+            if let Some(writer) = &self.writer {
+                writer.abandon();
+            }
             drop(live);
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn poison_live_for_test(&self) {
+        let _guard = self.lock_live();
+        panic!("interrupted mutation");
     }
 
     pub fn control(&self, operation: Control) -> Result<ControlReply> {

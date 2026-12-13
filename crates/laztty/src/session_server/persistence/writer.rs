@@ -8,7 +8,7 @@ use std::{
     collections::BTreeMap,
     sync::mpsc::{self, Receiver, Sender},
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -32,7 +32,7 @@ struct Status {
 }
 
 pub(in crate::session_server) struct Writer {
-    tx: Option<Sender<Save>>,
+    tx: Mutex<Option<Sender<Save>>>,
     worker: Option<thread::JoinHandle<()>>,
     status: Arc<Status>,
 }
@@ -40,7 +40,7 @@ pub(in crate::session_server) struct Writer {
 impl Drop for Writer {
     fn drop(&mut self) {
         // Dropping an unpublished session must synchronously release its name.
-        drop(self.tx.take());
+        drop(laztty_core::lock_or_recover(&self.tx).take());
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -69,7 +69,7 @@ impl Writer {
             .name("workspace writer".into())
             .spawn(move || run(lease, rx, shared))?;
         Ok(Self {
-            tx: Some(tx),
+            tx: Mutex::new(Some(tx)),
             worker: Some(worker),
             status,
         })
@@ -77,6 +77,19 @@ impl Writer {
 
     pub(in crate::session_server) fn notify_on_deletion(&self, wake: Wake) {
         let _ = self.status.wake.set(wake);
+    }
+
+    // A poisoned session is an abnormal stop, never an explicit deletion.
+    // Disconnect the queue so stale attachments cannot publish a tombstone.
+    pub(in crate::session_server) fn abandon(&self) {
+        drop(laztty_core::lock_or_recover(&self.tx).take());
+        if let Some(wake) = self.status.wake.get() {
+            wake.ready();
+        }
+    }
+
+    pub(in crate::session_server) fn abandoned(&self) -> bool {
+        laztty_core::lock_or_recover(&self.tx).is_none()
     }
 
     pub(in crate::session_server) fn deleted(&self) -> bool {
@@ -99,9 +112,9 @@ impl Writer {
         } else {
             (None, None)
         };
-        self.tx
+        laztty_core::lock_or_recover(&self.tx)
             .as_ref()
-            .expect("writer not dropped")
+            .context("abnormal session stop; workspace retained for recovery")?
             .send(Save { layout, ack })
             .map_err(|_| anyhow::anyhow!("workspace writer stopped"))?;
         Ok(Pending(completion))
@@ -121,24 +134,22 @@ fn coalesce(mut save: Save, mut receive: impl FnMut(Instant) -> Option<Save>) ->
     save
 }
 
+// A new snapshot or deletion supersedes a failed layout.
+fn next_save(rx: &Receiver<Save>, failed: Option<Save>, delay: Duration) -> Option<(Save, bool)> {
+    let Some(failed) = failed else {
+        return rx.recv().ok().map(|save| (save, false));
+    };
+    match rx.recv_timeout(delay) {
+        Ok(newer) => Some((newer, false)),
+        Err(mpsc::RecvTimeoutError::Timeout) => Some((failed, true)),
+        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+    }
+}
+
 fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
     let mut retry = None;
     let mut delay = COALESCE;
-    loop {
-        // Retry a failed published layout even if no new user
-        // action arrives. A newer complete snapshot always takes precedence.
-        let (mut save, retrying) = if let Some(failed) = retry.take() {
-            match rx.recv_timeout(delay) {
-                Ok(newer) => (newer, false),
-                Err(mpsc::RecvTimeoutError::Timeout) => (failed, true),
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            }
-        } else {
-            let Ok(save) = rx.recv() else {
-                return;
-            };
-            (save, false)
-        };
+    while let Some((mut save, retrying)) = next_save(&rx, retry.take(), delay) {
         if !retrying {
             save = coalesce(save, |deadline| {
                 let remaining = deadline.checked_duration_since(Instant::now())?;
@@ -241,6 +252,28 @@ impl Lease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_deletion_supersedes_a_failed_layout_and_disconnect_cancels_retry() {
+        let (tx, rx) = mpsc::channel();
+        let failed = || {
+            Some(Save {
+                layout: Some(super::super::tests::layout(())),
+                ack: None,
+            })
+        };
+        tx.send(Save {
+            layout: None,
+            ack: None,
+        })
+        .unwrap();
+        let (next, retrying) = next_save(&rx, failed(), Duration::ZERO).unwrap();
+        assert!(!retrying && next.layout.is_none());
+        let (next, retrying) = next_save(&rx, failed(), Duration::ZERO).unwrap();
+        assert!(retrying && next.layout.is_some());
+        drop(tx);
+        assert!(next_save(&rx, failed(), Duration::ZERO).is_none());
+    }
 
     #[test]
     fn continuous_changes_keep_one_deadline_and_end_at_the_first_urgent_save() {

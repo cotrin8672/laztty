@@ -380,3 +380,34 @@ fn neither_clean_nor_damaged_workspaces_are_silently_overwritten() {
     assert!(store.reserve(NAME).is_err());
     assert_eq!(std::fs::read(path).unwrap(), b"corrupt");
 }
+
+#[test]
+fn name_and_owner_must_match_the_workspace_even_for_a_valid_pointer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::isolated(tmp.path().join("v1")).unwrap();
+    let lease = start(&store);
+    let id = lease.state.workspace_id.clone();
+    drop(lease);
+    disk::atomic_write(&store.pointer("alias"), id.as_bytes()).unwrap();
+    let mismatch = |store: &Store, name: &str| {
+        assert_eq!(
+            store.recover(name, &id, 1).err().unwrap().to_string(),
+            "workspace identity mismatch"
+        );
+    };
+    mismatch(&store, "alias");
+    store.sid = "S-1-0-0".into();
+    mismatch(&store, NAME);
+}
+
+#[test]
+fn missing_workspace_directory_is_never_recreated_during_lookup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::isolated(tmp.path().join("v1")).unwrap();
+    let lease = start(&store);
+    let dir = lease.dir.clone();
+    drop(lease);
+    std::fs::rename(&dir, store.root.join("unavailable")).unwrap();
+    assert!(store.lookup(NAME).is_err());
+    assert!(!dir.exists());
+}

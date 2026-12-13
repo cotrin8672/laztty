@@ -344,3 +344,99 @@ fn repeated_close_of_a_removed_pane_still_confirms_the_latest_layout() {
     assert_eq!(layout.panes[0].id, before.active);
     h.ok(&mut view, Request::Close { name: NAME.into() });
 }
+
+#[test]
+fn panic_retains_the_last_committed_layout_even_after_a_stale_close() {
+    let (_root, h) = harness();
+    let store = h.server.store.as_ref().unwrap();
+    let view = h.server.create(NAME.into(), fixture(), None).unwrap();
+    let saved = store.saved(NAME);
+    std::thread::scope(|scope| {
+        let result = scope.spawn(|| view.session.poison_live_for_test()).join();
+        assert!(result.is_err());
+    });
+    assert!(view.session.output_ready());
+    assert!(view.session.close().is_err());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while h.server.get(NAME).is_ok() {
+        assert!(h.receive(deadline), "abandoned session still registered");
+    }
+    drop(view);
+    assert_eq!(store.saved(NAME), saved);
+    assert!(store.create(NAME).is_err());
+}
+
+#[test]
+fn control_resize_then_focus_and_partial_child_exit_each_reach_disk_without_followup_edits() {
+    let (_root, h) = harness();
+    let store = h.server.store.as_ref().unwrap();
+    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    h.wait(&mut view, ready_pid);
+    let original = h.snapshot(&mut view).active;
+    let session = h.server.get(NAME).unwrap();
+    let ControlReply::Created { pane_id, .. } = session
+        .control(Control::Split {
+            pane_id: original,
+            direction: Direction::Right,
+            cwd: None,
+            argv: Vec::new(),
+        })
+        .unwrap()
+    else {
+        panic!("missing new pane")
+    };
+    let saved = store.saved(NAME);
+    let split = saved.layout.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let wait_change = |generation| loop {
+        let saved = store.saved(NAME);
+        if saved.saved_generation > generation {
+            break saved;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no new generation after {generation}"
+        );
+        h.receive(deadline.min(Instant::now() + Duration::from_millis(20)));
+    };
+    assert!(matches!(
+        session
+            .control(Control::Resize {
+                pane_id: original,
+                direction: Direction::Right,
+                cells: 3
+            })
+            .unwrap(),
+        ControlReply::Resized { resized: true }
+    ));
+    let resized = wait_change(saved.saved_generation);
+    assert_ne!(resized.layout.unwrap().tabs[0].layout, split.tabs[0].layout);
+    h.command(
+        &mut view,
+        None,
+        Command::Input {
+            pane: original,
+            follow_selection: false,
+            input: Input::Focus(true),
+        },
+    );
+    assert!(matches!(
+        session
+            .control(Control::Focus {
+                pane_id: original,
+                direction: Direction::Right
+            })
+            .unwrap(),
+        ControlReply::Focused { moved: true }
+    ));
+    let focused = wait_change(resized.saved_generation);
+    assert_eq!(focused.layout.unwrap().last_location.1, pane_id);
+    h.wait(&mut view, ready_pid);
+    h.enter_line(&mut view, pane_id, "QUIT");
+    let exited = wait_change(focused.saved_generation).layout.unwrap();
+    assert_eq!(exited.panes.len(), 1);
+    assert_eq!(exited.panes[0].id, original);
+    assert_eq!(exited.last_location.1, original);
+    assert_eq!(exited.next_pane_id, split.next_pane_id);
+    h.ok(&mut view, Request::Close { name: NAME.into() });
+}
