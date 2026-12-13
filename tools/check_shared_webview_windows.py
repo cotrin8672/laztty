@@ -6,7 +6,7 @@
 
 Run with uv run --script tools/check_shared_webview_windows.py. Add --socket
 for the Orzma directory registration and transparent overlay, --blur to leave
-a dragged WebView by switching tabs, or --probe with
+a dragged WebView by switching tabs, --split-blur to split it instead, or --probe with
 the test executable reported by cargo test -p laztty --bin laztty --no-run
 to check preedit, commit, resizing and RGBA directly in the host.
 """

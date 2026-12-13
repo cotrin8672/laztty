@@ -76,6 +76,25 @@ fn socket_focus_follows_the_requesting_view_until_the_next_focus_change() {
     sockets.apply_focus(Some(mount), None);
     assert!(!focused(&sockets, 7));
     assert!(focused(&sockets, 8));
+
+    // A view leaving a pane releases only documents it owns. This path also
+    // runs when an external socket focus notification has not caught up yet.
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let wake = Wake::new(
+        SessionKey {
+            name: "socket-blur".into(),
+            id: 1,
+        },
+        tx,
+    );
+    let mut pane = Pane::listen(wake).unwrap();
+    pane.sockets = sockets;
+    let mut surfaces = crate::session_server::surface::Surfaces::default();
+    surfaces.0.insert(1, pane);
+    surfaces.release_focus(7, 1);
+    assert!(focused(&surfaces.0[&1].sockets, 8));
+    surfaces.release_focus(8, 1);
+    assert!(!focused(&surfaces.0[&1].sockets, 8));
 }
 
 #[test]
