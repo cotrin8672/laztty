@@ -76,6 +76,7 @@ if (role==="card") {
   const ctx=canvas.getContext("2d");
   let revision=-1, newest=-1, strokes=[], dirty=false, saving=false, active=null, changes=0;
   let pending=null, read=0;
+  const discardPrompt="Discard edits? Click Reload again";
   function paint() {
     canvas.width=Math.round(innerWidth*devicePixelRatio);
     canvas.height=Math.round(innerHeight*devicePixelRatio);
@@ -97,6 +98,7 @@ if (role==="card") {
   canvas.onpointerdown=e=>{
     if (revision<0 || !e.isPrimary) return;
     canvas.setPointerCapture(e.pointerId);
+    if (label.textContent===discardPrompt) status();
     active=[];
     strokes.push(active);
     point(e);
@@ -149,8 +151,8 @@ if (role==="card") {
   button("Reload",async()=>{
     if (saving || pending || active) return;
     // Reload is the explicit discard action, never triggered by a notification.
-    if (dirty && label.textContent!=="Discard edits? Click Reload again") {
-      label.textContent="Discard edits? Click Reload again";
+    if (dirty && label.textContent!==discardPrompt) {
+      label.textContent=discardPrompt;
       return;
     }
     dirty=false;

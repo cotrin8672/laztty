@@ -82,8 +82,8 @@ impl Client {
         })
     }
 
-    // Only the dependent operation waits. Preserve any calls or events that
-    // arrive before the matching result and dispatch them in arrival order.
+    // Only calls need deferred dispatch. Reply to excess calls immediately
+    // and keep reading until the placement's own result arrives.
     fn place(&mut self, mut command: Value) -> Result<()> {
         self.next += 1;
         let request_id = self.next.to_string();
@@ -98,8 +98,14 @@ impl Client {
                 ensure!(msg["ok"] == true, "placement: {msg}");
                 return Ok(());
             }
-            ensure!(self.queue.len() < 128, "too many queued calls");
-            self.queue.push_back(msg);
+            if msg["op"] != "call" {
+                self.record("push", &msg)?;
+            } else if self.queue.len() < 128 {
+                self.queue.push_back(msg);
+            } else {
+                self.send(json!({"op":"reply","reqId":msg["reqId"],"ok":false,
+                    "error":"too many queued calls"}))?;
+            }
         }
     }
 }
@@ -237,6 +243,41 @@ pub(super) fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placement_rejects_excess_calls_without_losing_the_result() -> Result<()> {
+        let (stream, mut peer) = UnixStream::pair()?;
+        let timeout = Some(std::time::Duration::from_secs(5));
+        stream.set_read_timeout(timeout)?;
+        peer.set_read_timeout(timeout)?;
+        let mut client = Client {
+            stream: BufReader::new(stream),
+            queue: VecDeque::new(),
+            next: 0,
+            start: Instant::now(),
+            log: None,
+        };
+        for id in 0..=128 {
+            writeln!(peer, "{}", json!({"op":"call","reqId":id.to_string()}))?;
+        }
+        writeln!(
+            peer,
+            "{}",
+            json!({"op":"laztty.mount_result","reqId":"1","ok":true})
+        )?;
+        client.place(json!({"op":"laztty.mount"}))?;
+        assert_eq!(client.queue.len(), 128);
+        for (id, msg) in client.queue.iter().enumerate() {
+            assert_eq!(msg["reqId"], id.to_string());
+        }
+        let mut lines = BufReader::new(peer).lines();
+        let _mount = lines.next().unwrap()?;
+        let rejected: Value = serde_json::from_str(&lines.next().unwrap()?)?;
+        assert_eq!(rejected["op"], "reply");
+        assert_eq!(rejected["reqId"], "128");
+        assert_eq!(rejected["ok"], false);
+        Ok(())
+    }
 
     #[test]
     fn save_retries_and_conflicts_leave_the_committed_drawing_intact() {
