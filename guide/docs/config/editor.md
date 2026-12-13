@@ -16,4 +16,4 @@ LuaLS 向けの型定義を読み込むと、`config.` に続く全 **26** の�
 
 型定義の先頭の `---@meta laztty` はエディター用のモジュール名を指定します。`config_builder()` の戻り値を `---@return laztty.Config` と宣言し、`---@class (exact)` で未定義フィールドのタイプミスを警告できるようにしています。カーソル形状や背景素材のように候補が決まる値には文字列リテラルの集合を使います。
 
-数値の範囲、`#RRGGBB` 形式、名前付きセッションでの対応可否は各リファレンスにまとめています。[設定項目リファレンス](reference.md) · [アクション・イベント一覧](actions.md) · [LuaLS の定義ファイル](https://luals.github.io/wiki/definition-files/)
+数値の範囲、`#RRGGBB` 形式、設定の反映時期は各リファレンスにまとめています。[設定項目リファレンス](reference.md) · [アクション・イベント一覧](actions.md) · [LuaLS の定義ファイル](https://luals.github.io/wiki/definition-files/)

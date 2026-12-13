@@ -104,6 +104,8 @@ laztty session new dev --ssh devbox
 
 ### GUI を閉じても端末を残す
 
+`laztty` や `laztty -- PROGRAM ARG...` で開いたウィンドウにも、自動でセッション名が付きます。ウィンドウを閉じた後は `laztty session list` で名前を調べ、`laztty session attach NAME` で戻れます。自分で名前を付ける場合は `laztty session new NAME` を使います。
+
 名前付きセッションでは、同じ Windows ログオンの独立した laztty プロセスが mux、ConPTY、端末の画面と履歴を所有します。たとえば `work` で Neovim を使っている途中でウィンドウを閉じても、同じビルドから次のように戻れます。
 
 ```powershell
@@ -140,7 +142,7 @@ laztty session recover work
 
 復旧すると、保存したタブと分割に、現在の設定の既定シェルが開きます。非表示のタブは初めて表示したときに起動します。ペイン作成時の作業ディレクトリがなくなっていれば、復旧コマンドを実行した場所を使います。シェルの起動に失敗したペインはクリックで再試行できます。SSH のペインをクリックするとローカルシェルを開きます。SSH 共有セッションは保存しません。
 
-画面履歴、実行中だったアプリ、未保存の編集内容は復元されません。保存を破棄して同じ名前を使い直す場合だけ、`laztty session recover work --discard` を実行してください。
+画面履歴、実行中のプロセス、未保存の編集内容は復元されません。対応アプリは [`program_resume`](guide/docs/config/reference.md#program-resume) を有効にすると、OSC 7577 で報告した引数と作業ディレクトリで起動し直せます。既定は無効です。`ask` なら再起動前に内容を確認できます。保存を破棄して同じ名前を使い直す場合だけ、`laztty session recover work --discard` を実行してください。
 
 ### 別の Windows PC から名前付きセッションに接続する
 
@@ -163,7 +165,7 @@ laztty session attach work --via-ssh desktop-home --take-size
 
 手元の GUI を閉じても接続先の端末は動き続けます。セッションを作ったログオンからは、`laztty session attach work --ssh-share` で開き、`laztty session close work --ssh-share` で終了できます。共有セッションのローカル一覧は `laztty session list --ssh-share` で確認できます。
 
-名前付きセッションの GUI はキー入力、貼り付け、マウス入力、タブ、ペイン分割に対応します。履歴検索、選択コピー、コマンドパレット、ペイン内 WebView が必要なときは通常起動の `laztty` を使ってください。
+ローカルでは、通常起動と `session attach` のどちらでも履歴検索、選択コピー、コマンドパレット、[ペイン内 WebView](docs/session-server/surface.md) を使えます。
 
 ## TUI との連携
 

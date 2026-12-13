@@ -23,14 +23,16 @@
 
 ## 起動・端末（6 項目） { #launch-terminal }
 
-| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期（通常 GUI / 名前付きセッション） |
+セッションで共有する設定は、作成・復旧したウィンドウから更新できます。`session attach` で開いたウィンドウから更新できる項目は[設定の反映時期](index.md#reload)を参照してください。
+
+| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期 |
 | --- | --- | --- | --- |
-| `default_prog` | `string[]`（先頭は空でない実行ファイル名またはパス） | `%COMSPEC%` または `cmd.exe`（組み込み: `{ 'nu' }`、不在時は `%COMSPEC%`） | 通常: 新規タブ・ペイン・ウィンドウから / セッション: `session new` 作成時にサーバーが保持 |
-| [`program_resume`](#program-resume) | `laztty.ProgramResume` | `{ mode = 'off' }`（組み込みも同じ） | ローカルの名前付きセッションの作成時・復旧時 |
-| `launch_menu` | `LaunchCommand[]`（下の入れ子表を参照） | `{}`（組み込み: `{}`） | 通常: 起動・再読込で `ShowLauncher` に反映 / セッション: `ShowLauncher` 未対応のため未使用 |
-| `color_output` | `'auto'` / `'always'` / `'never'` | `'auto'`（組み込み: `'always'`） | 通常: 新規ペインから / セッション: `session new` 作成時にサーバーが保持 |
-| `initial_cols` | 整数 `2`〜`32767` | `100`（組み込み: `80`） | 通常: ウィンドウ起動時のみ / セッション: 初期グリッドは `new` 時、ウィンドウ初期幅は `new` / `attach` 時 |
-| `initial_rows` | 整数 `1`〜`32767` | `30`（組み込み: `25`） | 通常: ウィンドウ起動時のみ / セッション: 初期グリッドは `new` 時、ウィンドウ初期高さは `new` / `attach` 時 |
+| `default_prog` | `string[]`（先頭は空でない実行ファイル名またはパス） | `%COMSPEC%` または `cmd.exe`（組み込み: `{ 'nu' }`、不在時は `%COMSPEC%`） | セッションで共有し、新規ペインに適用 |
+| [`program_resume`](#program-resume) | `laztty.ProgramResume` | `{ mode = 'off' }`（組み込みも同じ） | 通常権限のローカルセッションの作成時・復旧時 |
+| `launch_menu` | `LaunchCommand[]`（下の入れ子表を参照） | `{}`（組み込み: `{}`） | 各ウィンドウの起動・再読み込み時に `ShowLauncher` に反映 |
+| `color_output` | `'auto'` / `'always'` / `'never'` | `'auto'`（組み込み: `'always'`） | セッションで共有し、新規ペインに適用 |
+| `initial_cols` | 整数 `2`〜`32767` | `100`（組み込み: `80`） | ウィンドウ起動時のみ |
+| `initial_rows` | 整数 `1`〜`32767` | `30`（組み込み: `25`） | ウィンドウ起動時のみ |
 
 ### アプリの再開候補を保存する（`program_resume`） { #program-resume }
 
@@ -45,7 +47,7 @@ return {
 !!! warning "再開用の引数がディスクに残ります"
     `ask` または `allowlist` にすると、アプリが報告した引数や作業フォルダーがユーザー専用の `%LOCALAPPDATA%\laztty\workspaces\v1\` に保存されます。引数にパスワードや API キーなどを含めるアプリを使う場合は、`off` のままにしてください。
 
-対象は、昇格せずに同じ Windows ログオンで作成したローカル名前付きセッションのローカルペインです。SSH 共有セッション、SSH ペインでは無効です。`session new` と `session recover NAME` はそれぞれ実行時の設定を読み込みます。`session attach` で稼働中の設定は変わりません。
+対象は、昇格せずに同じ Windows ログオンで作成したローカル名前付きセッションのローカルペインです。SSH 共有セッション、SSH ペインでは無効です。`laztty`、`laztty -- PROGRAM`、新規ウィンドウ、`session new NAME` は作成時、`session recover NAME` は復旧時の設定を使います。`session attach` や設定の再読み込みでは再開規則は変わりません。
 
 - `ask` で復旧すると、候補のあるペインは保留になります。ペインを左クリックして、実行ファイル、引数、作業フォルダーを確認します。再開を選ぶと一度だけ実行します。キャンセルすると保留のまま残ります。通常シェルを選ぶと候補を破棄します。
 - `allowlist` は、Windows の終了通知に応じて正常に保存できた場合に限り、規則に一致した候補を自動で再開します。強制終了後や所有者を確認できない場合は、一致していても確認画面を表示します。
@@ -86,55 +88,55 @@ return {
 
 実用例は [フォント・背景・カーソル](appearance.md) を参照してください。CLI オプションの `--font`・`--font-size`・`--background`・`--opacity`・`--decorations` が指定された場合は設定ファイルの値より優先します。
 
-| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期（通常 GUI / 名前付きセッション） |
+| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期 |
 | --- | --- | --- | --- |
-| `font` | 空白以外の文字列（`laztty.font('名前')` 可） | 端末既定フォント（組み込み: `'UDEV Gothic 35NFLG'`） | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI |
-| `font_size` | 数値 `0 < pt <= 256`（ポイント） | `12`（組み込み: `11`） | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI |
-| `font_zoom_factor` | 数値 `1.01`〜`2` | `1.1`（組み込み: `1.1`） | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI |
-| `synthetic_bold` | 真偽値 | `false`（組み込み: `true`） | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI |
-| `window_decorations` | `'RESIZE'` / <code>'TITLE &#124; RESIZE'</code>（別名 <code>'TITLE&#124;RESIZE'</code>, `'FULL'`） | `'RESIZE'` 相当（組み込み: `'RESIZE'`） | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI |
-| `win32_system_backdrop` | `'Acrylic'` / `'Disable'` | 指定なし（組み込み: `'Acrylic'`、DWM 不可時は不透明へフォールバック） | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI。明示的な `'Acrylic'` は DWM 非対応環境でエラー |
-| `window_background_opacity` | 数値 `0`〜`1` | `Acrylic` 時は `0.55`、通常は `1`（組み込み: `0`） | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI。`Acrylic` なしで `1` 未満にすると透過背景になる |
-| `backdrop_toggle_opacity` | 数値 `0`〜`1` | `0.7`（組み込み: `0.7`） | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI。`ToggleBackdrop` で Acrylic から透過へ切り替えたときの不透明度 |
-| `start_maximized` | 真偽値 | `false`（組み込み: `true`） | 通常: ウィンドウ起動時のみ / セッション: `new`・`attach` のウィンドウ起動時のみ |
+| `font` | 空白以外の文字列（`laztty.font('名前')` 可） | 端末既定フォント（組み込み: `'UDEV Gothic 35NFLG'`） | 各ウィンドウの起動・再読み込み時 |
+| `font_size` | 数値 `0 < pt <= 256`（ポイント） | `12`（組み込み: `11`） | 各ウィンドウの起動・再読み込み時 |
+| `font_zoom_factor` | 数値 `1.01`〜`2` | `1.1`（組み込み: `1.1`） | 各ウィンドウの起動・再読み込み時 |
+| `synthetic_bold` | 真偽値 | `false`（組み込み: `true`） | 各ウィンドウの起動・再読み込み時 |
+| `window_decorations` | `'RESIZE'` / <code>'TITLE &#124; RESIZE'</code>（別名 <code>'TITLE&#124;RESIZE'</code>, `'FULL'`） | `'RESIZE'` 相当（組み込み: `'RESIZE'`） | 各ウィンドウの起動・再読み込み時 |
+| `win32_system_backdrop` | `'Acrylic'` / `'Disable'` | 指定なし（組み込み: `'Acrylic'`、DWM 不可時は不透明へフォールバック） | 各ウィンドウの起動・再読み込み時。明示的な `'Acrylic'` は DWM 非対応環境でエラー |
+| `window_background_opacity` | 数値 `0`〜`1` | `Acrylic` 時は `0.55`、通常は `1`（組み込み: `0`） | 各ウィンドウの起動・再読み込み時。`Acrylic` なしで `1` 未満にすると透過背景になる |
+| `backdrop_toggle_opacity` | 数値 `0`〜`1` | `0.7`（組み込み: `0.7`） | 各ウィンドウの起動・再読み込み時。`ToggleBackdrop` で Acrylic から透過へ切り替えたときの不透明度 |
+| `start_maximized` | 真偽値 | `false`（組み込み: `true`） | ウィンドウ起動時のみ |
 
 ## カーソル・色（3 項目） { #cursor-colors }
 
-| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期（通常 GUI / 名前付きセッション） |
+| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期 |
 | --- | --- | --- | --- |
-| `default_cursor_style` | `'BlinkingBlock'` / `'SteadyBlock'` / `'BlinkingBar'` / `'SteadyBar'` / `'BlinkingUnderline'` / `'SteadyUnderline'` | `'BlinkingBlock'`（組み込み: `'BlinkingBlock'`） | 通常: 起動・再読込 / セッション: `session new` 作成時にサーバーが保持 |
-| `cursor_blink_rate` | 1 以上の整数（ミリ秒、`0` 不可） | `500`（組み込み: `500`） | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI |
+| `default_cursor_style` | `'BlinkingBlock'` / `'SteadyBlock'` / `'BlinkingBar'` / `'SteadyBar'` / `'BlinkingUnderline'` / `'SteadyUnderline'` | `'BlinkingBlock'`（組み込み: `'BlinkingBlock'`） | セッション作成・復旧時と共有設定の再読み込み時 |
+| `cursor_blink_rate` | 1 以上の整数（ミリ秒、`0` 不可） | `500`（組み込み: `500`） | 各ウィンドウの起動・再読み込み時 |
 | `colors` | `Colors` テーブル（下の全 12 項目を参照） | 各項目未設定（組み込み: ダーク配色） | 下の `colors` 表を参照 |
 
 ### `colors` の全 12 項目 { #colors-fields }
 
 色文字列はすべて `#RRGGBB` 形式（7 文字、16 進数 6 桁）で指定します。
 
-| フィールド | 型 | ファイル内省略時（組み込みプロファイル） | 名前付きセッションでの扱い |
+| フィールド | 型 | ファイル内省略時（組み込みプロファイル） | 適用範囲 |
 | --- | --- | --- | --- |
-| `foreground` | `#RRGGBB` | 端末既定（組み込み: `#ffffff`） | `session new` 作成時にサーバーが保持 |
-| `background` | `#RRGGBB` | 端末既定（組み込み: `#16181a`） | `session new` 作成時にサーバーが保持 |
-| `ansi` | `#RRGGBB` × 8 の配列 | 端末既定（組み込み: 8 色定義） | `session new` 作成時にサーバーが保持 |
-| `brights` | `#RRGGBB` × 8 の配列 | 端末既定（組み込み: 8 色定義） | `session new` 作成時にサーバーが保持 |
-| `cursor_fg` | `#RRGGBB` | 端末既定（組み込み: `#16181a`） | `session new` 作成時にサーバーが保持 |
-| `cursor_bg` | `#RRGGBB` | 端末既定（組み込み: `#ffffff`） | `session new` 作成時にサーバーが保持 |
-| `cursor_border` | `#RRGGBB` | 端末既定（組み込み: `#ffffff`） | `session new` 作成時にサーバーが保持 |
-| `split` | `#RRGGBB` | 既定色（組み込み: `#7b8496`） | `new`・`attach` 時の GUI が分割線に使用 |
-| `pane_focus_glow` | `#RRGGBB` | `#8edbb4`（組み込み: `#8edbb4`） | `new`・`attach` 時の GUI が Acrylic 光彩に使用 |
-| `compose_cursor` | `#RRGGBB` | 未設定（組み込み: `#ffbd5e`） | `new`・`attach` 時の GUI が Leader 待機・IME 変換中に使用 |
-| `selection_fg` | `#RRGGBB` | 背景色反転（組み込み: `#ffffff`） | `new`・`attach` 時の GUI が描画に使用 |
-| `selection_bg` | `#RRGGBB` | 文字色反転（組み込み: `#3c4048`） | `new`・`attach` 時の GUI が描画に使用 |
+| `foreground` | `#RRGGBB` | 端末既定（組み込み: `#ffffff`） | セッションで共有 |
+| `background` | `#RRGGBB` | 端末既定（組み込み: `#16181a`） | セッションで共有 |
+| `ansi` | `#RRGGBB` × 8 の配列 | 端末既定（組み込み: 8 色定義） | セッションで共有 |
+| `brights` | `#RRGGBB` × 8 の配列 | 端末既定（組み込み: 8 色定義） | セッションで共有 |
+| `cursor_fg` | `#RRGGBB` | 端末既定（組み込み: `#16181a`） | セッションで共有 |
+| `cursor_bg` | `#RRGGBB` | 端末既定（組み込み: `#ffffff`） | セッションで共有 |
+| `cursor_border` | `#RRGGBB` | 端末既定（組み込み: `#ffffff`） | セッションで共有 |
+| `split` | `#RRGGBB` | 既定色（組み込み: `#7b8496`） | 各ウィンドウが分割線に使用 |
+| `pane_focus_glow` | `#RRGGBB` | `#8edbb4`（組み込み: `#8edbb4`） | 各ウィンドウが Acrylic 光彩に使用 |
+| `compose_cursor` | `#RRGGBB` | 未設定（組み込み: `#ffbd5e`） | 各ウィンドウが Leader 待機・IME 変換中に使用 |
+| `selection_fg` | `#RRGGBB` | 背景色反転（組み込み: `#ffffff`） | 各ウィンドウが描画に使用 |
+| `selection_bg` | `#RRGGBB` | 文字色反転（組み込み: `#3c4048`） | 各ウィンドウが描画に使用 |
 
-通常 GUI では 12 項目すべて起動時および再読み込み時に反映されます。
+共有する色はセッションを作成・復旧したウィンドウから更新できます。その他の色は各ウィンドウで設定を再読み込みすると反映されます。[設定の反映時期](index.md#reload)
 
 ## サイドバー・タイトルバー（2 項目） { #status-line }
 
 タブ一覧は左サイドバーに、ウィンドウボタンは上端ホバー時のタイトルバーに表示されます（下部ステータスバーは廃止）。設定キーは互換性のため `status_line`・`show_status_line` のままです。
 
-| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期（通常 GUI / 名前付きセッション） |
+| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期 |
 | --- | --- | --- | --- |
 | `show_status_line` | 真偽値 | `false`（組み込み: `true`）。互換用に受理されるが現在の描画では未使用 | 互換用（描画には反映されない） |
-| `status_line` | `StatusLineOptions` テーブル | 下表の既定値（組み込みも同じ） | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI |
+| `status_line` | `StatusLineOptions` テーブル | 下表の既定値（組み込みも同じ） | 各ウィンドウの起動・再読み込み時 |
 
 ### `status_line` の入れ子項目（5 項目）
 
@@ -148,20 +150,20 @@ return {
 
 ## クリップボード・入力（2 項目） { #clipboard-input }
 
-| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期（通常 GUI / 名前付きセッション） |
+| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期 |
 | --- | --- | --- | --- |
-| `clipboard_read` | `'ask'` / `'allow'` / `'deny'` | `'ask'`（組み込み: `'ask'`） | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI。フォーカス中ウィンドウの選択中ペインのみ対象 |
-| `report_unmodified_auxiliary_buttons` | 真偽値 | `true`（組み込み: `false`） | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI。マウス報告有効時に修飾なしの左以外ボタンを端末へ送るか制御 |
+| `clipboard_read` | `'ask'` / `'allow'` / `'deny'` | `'ask'`（組み込み: `'ask'`） | 各ウィンドウの起動・再読み込み時。フォーカス中ウィンドウの選択中ペインのみ対象 |
+| `report_unmodified_auxiliary_buttons` | 真偽値 | `true`（組み込み: `false`） | 各ウィンドウの起動・再読み込み時。マウス報告有効時に修飾なしの左以外ボタンを端末へ送るか制御 |
 
 ## キーマップ（3 項目） { #keymaps }
 
 書き方と修飾キー・キー名の詳細は [キーマップとイベント](keys.md) を参照してください。
 
-| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期（通常 GUI / 名前付きセッション） |
+| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期 |
 | --- | --- | --- | --- |
-| `keys` | `KeyBinding[]`（欠番なし配列） | `{}`（組み込み: `{}`） | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI |
-| `key_tables` | `table<string, KeyBinding[]>`（テーブル名は空白不可） | `{}`（組み込み: `{}`） | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI |
-| `leader` | `Leader` テーブル | `nil`（組み込み: `nil`） | 通常: 起動・再読込 / セッション: `new`・`attach` 時の GUI |
+| `keys` | `KeyBinding[]`（欠番なし配列） | `{}`（組み込み: `{}`） | 各ウィンドウの起動・再読み込み時 |
+| `key_tables` | `table<string, KeyBinding[]>`（テーブル名は空白不可） | `{}`（組み込み: `{}`） | 各ウィンドウの起動・再読み込み時 |
+| `leader` | `Leader` テーブル | `nil`（組み込み: `nil`） | 各ウィンドウの起動・再読み込み時 |
 
 ### `keys` / `key_tables` の各要素（`KeyBinding`）と `leader`
 
@@ -176,10 +178,10 @@ return {
 
 ## 画像・WebView（2 項目） { #graphics-webview }
 
-| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期（通常 GUI / 名前付きセッション） |
+| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期 |
 | --- | --- | --- | --- |
-| `kitty_graphics` | `KittyGraphicsOptions` テーブル | `{ allow_local_media = false, image_storage_mib = 64 }` | 通常: 新規ペインから / セッション: `session new` 作成時にサーバーが保持 |
-| `webview` | `WebViewConfig` テーブル | `nil`（組み込み: `nil`） | 通常: 起動・再読込（`ReloadConfiguration` で変更なしでも再読込） / セッション: 接続ウィンドウでは未使用 |
+| `kitty_graphics` | `KittyGraphicsOptions` テーブル | `{ allow_local_media = false, image_storage_mib = 64 }` | セッションで共有し、新規ペインに適用 |
+| `webview` | `WebViewConfig` テーブル | `nil`（組み込み: `nil`） | 各ウィンドウの起動・再読み込み時（`ReloadConfiguration` で変更なしでも再読み込み） |
 
 ### `kitty_graphics` の入れ子項目（2 項目）
 
