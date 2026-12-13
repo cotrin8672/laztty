@@ -37,14 +37,8 @@ impl Receiver {
             match protocol::verify(body, self.token.as_bytes(), now, |pid| {
                 owners.get(&pid).map(|owner| owner.accepted)
             }) {
-                Outcome::Ignore | Outcome::Reject(None) => return false,
-                Outcome::Reject(Some(pid)) => {
-                    return owners
-                        .get_mut(&pid)
-                        .and_then(|owner| owner.record.take())
-                        .is_some();
-                }
-                Outcome::Clear(pid, time) => (pid, time, None),
+                Outcome::Ignore | Outcome::Reject(None, _) => return false,
+                Outcome::Reject(Some(pid), time) | Outcome::Clear(pid, time) => (pid, time, None),
                 Outcome::Report(report) => (report.pid, report.time, Some(report)),
             };
         owners

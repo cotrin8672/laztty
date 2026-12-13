@@ -21,7 +21,7 @@ fn published_vectors_authenticate_before_applying_windows_rules() {
         ]
     );
     assert_eq!(report.cwd, None);
-    assert!(matches!(check(b"pid=74877:time=1795543200:argv=bGF6eWdpdA==:cwd=L2hvbWUvdXNlci9zcmMvcHJvamVjdA==:mac=35cb909805c380336efd3689a125acc774a9dec8422a1d21492ebec06ca758e1"), Outcome::Reject(Some(74877))));
+    assert!(matches!(check(b"pid=74877:time=1795543200:argv=bGF6eWdpdA==:cwd=L2hvbWUvdXNlci9zcmMvcHJvamVjdA==:mac=35cb909805c380336efd3689a125acc774a9dec8422a1d21492ebec06ca758e1"), Outcome::Reject(Some(74877), 1795543200)));
 }
 
 fn sign(raw: &[u8]) -> Vec<u8> {
@@ -101,7 +101,7 @@ fn rejection_only_identifies_an_unambiguous_owner() {
         assert!(
             matches!(
                 check(&format!("{prefix}time=100:clear=1")),
-                Outcome::Reject(None)
+                Outcome::Reject(None, 100)
             ),
             "{prefix}"
         );
@@ -136,7 +136,7 @@ fn rejection_only_identifies_an_unambiguous_owner() {
         assert!(
             matches!(
                 check(&format!("pid=7:time=100:{tail}")),
-                Outcome::Reject(Some(7))
+                Outcome::Reject(Some(7), 100)
             ),
             "{tail}"
         );
@@ -144,7 +144,7 @@ fn rejection_only_identifies_an_unambiguous_owner() {
     let signed = sign(b"x=\xff:pid=7:time=100:clear=1");
     assert!(matches!(
         verify(&signed, TOKEN, 100, |_| None),
-        Outcome::Reject(Some(7))
+        Outcome::Reject(Some(7), 100)
     ));
 }
 
@@ -158,7 +158,7 @@ fn empty_arguments_count_toward_the_limit() {
     assert!(report.argv[1..].iter().all(String::is_empty));
     assert!(matches!(
         check(&raw.replacen(',', ",,", 1)),
-        Outcome::Reject(Some(7))
+        Outcome::Reject(Some(7), 100)
     ));
 }
 
@@ -193,7 +193,7 @@ fn windows_paths_and_arguments_are_preserved_without_normalization() {
             assert!(
                 matches!(
                     check(&format!("pid=7:time=100:{tail}")),
-                    Outcome::Reject(Some(7))
+                    Outcome::Reject(Some(7), 100)
                 ),
                 "{path} {tail}"
             );

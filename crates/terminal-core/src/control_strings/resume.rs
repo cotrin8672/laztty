@@ -35,7 +35,10 @@ impl ControlStrings {
                     data = &data[1..];
                 }
                 Capture::Prefix(matched) => {
-                    if data[0] == PREFIX[*matched] {
+                    if *matched == 1 && data[0] == 0x1b {
+                        // A second ESC restarts the command, including across reads.
+                        data = &data[1..];
+                    } else if data[0] == PREFIX[*matched] {
                         data = &data[1..];
                         *matched += 1;
                         if *matched == PREFIX.len() {
@@ -105,7 +108,7 @@ fn next_candidate(data: &[u8]) -> usize {
     while let Some(offset) = data[start..].iter().position(|&b| b == 0x1b) {
         let i = start + offset;
         let len = PREFIX.len().min(data.len() - i);
-        if data[i..i + len] == PREFIX[..len] {
+        if data[i..i + len] == PREFIX[..len] || data.get(i + 1) == Some(&0x1b) {
             return i;
         }
         start = i + 1;
@@ -166,6 +169,18 @@ mod tests {
             assert_eq!(screen.program_status.summary().as_deref(), Some("Working"));
             assert!(screen.take_replies().is_empty());
             assert_eq!(screen.ghostty.native().cursor_position(), (4, 0));
+        }
+    }
+
+    #[test]
+    fn repeated_escape_starts_a_fresh_command() {
+        let stream = b"\x1b\x1b]7577;ok\x07\x1b\x1b[6n";
+        for split in 0..=stream.len() {
+            let (mut controls, mut screen) = setup();
+            controls.advance(&mut screen, &stream[..split]);
+            controls.advance(&mut screen, &stream[split..]);
+            assert_eq!(screen.program_resume_reports, [b"ok"], "split {split}");
+            assert_eq!(screen.take_replies(), [b"\x1b[1;1R".to_vec()]);
         }
     }
 

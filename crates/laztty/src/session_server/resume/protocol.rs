@@ -18,7 +18,7 @@ mod tests;
 
 pub(super) enum Outcome {
     Ignore,
-    Reject(Option<u32>),
+    Reject(Option<u32>, u64),
     Clear(u32, u64),
     Report(Verified),
 }
@@ -51,7 +51,7 @@ pub(super) fn verify(
         return Outcome::Ignore;
     }
     pid.and_then(|pid| parse(unsigned, pid, time))
-        .unwrap_or(Outcome::Reject(pid))
+        .unwrap_or(Outcome::Reject(pid, time))
 }
 
 fn authenticate<'a>(body: &'a [u8], token: &[u8]) -> Option<&'a [u8]> {

@@ -39,6 +39,7 @@ fn only_valid_changes_notify_and_clear_prevents_replay() {
     assert!(!apply(1, 100, report));
     assert!(apply(1, 101, report));
     assert!(apply(1, 102, "argv=%%%"));
+    assert!(!apply(1, 101, report));
     let owners = lock_or_recover(&pane.owners);
     assert!(owners[&1].record.is_none());
     assert_eq!(owners[&2].record.as_ref().unwrap().argv, ["nvim"]);
