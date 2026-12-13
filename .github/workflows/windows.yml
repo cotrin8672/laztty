@@ -19,7 +19,7 @@ on:
         description: Check to select when suite is quality
         type: choice
         default: all
-        options: [all, mutation, geometry, coverage, host-coverage, dependencies, shear, miri, actions, timings]
+        options: [all, mutation, geometry, extended-mutations, coverage, host-coverage, dependencies, shear, miri, actions, timings]
 
 permissions:
   contents: read
@@ -199,7 +199,6 @@ jobs:
           }
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
-      - run: cargo +stable test --locked -p laztty-render -p laztty --lib --features laztty-render/gpu-audit --no-run
       - name: Verify DX12 readback, native clipboard, OLE drops and applicable ConPTY applications
         timeout-minutes: 15
         env:

@@ -7,7 +7,8 @@ import re
 import sys
 
 
-CHECKS = {"mutation", "geometry", "coverage", "host-coverage", "dependencies", "shear", "miri", "actions", "timings"}
+CHECKS = {"mutation", "geometry", "extended-mutations", "coverage", "host-coverage", "dependencies",
+          "shear", "miri", "actions", "timings"}
 
 # Builds the libghostty-vt archive that Linux and Windows jobs link.
 NATIVE_GHOSTTY = r"^\.github/actions/ghostty-vt/"

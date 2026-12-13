@@ -10,7 +10,7 @@ on:
         description: Check to run
         type: choice
         default: all
-        options: [all, mutation, geometry, coverage, host-coverage, dependencies, shear, miri, actions, timings]
+        options: [all, mutation, geometry, extended-mutations, coverage, host-coverage, dependencies, shear, miri, actions, timings]
       reuse_verified_merge:
         description: Reuse verified PR quality checks for a dev merge commit
         type: boolean

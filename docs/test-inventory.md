@@ -22,8 +22,8 @@ cargo test --locked -p laztty-ghostty --test ghostty_abi -- --include-ignored
 手動の描画検査は `--list` で実際にビルドされた名前を確認し、一覧の名前を `--exact` に渡す。実行結果に対象名と `ok` があることを確認する。
 
 ```powershell
-cargo test --locked -p laztty-render --lib --features gpu-audit -- --ignored --list
-cargo test --locked -p laztty-render --lib --features gpu-audit -- --ignored --exact trial::focused_and_inactive_cursor_pixels --nocapture
+cargo test --locked -p laztty-render -p laztty --lib --features laztty-render/gpu-audit -- --ignored --list
+cargo test --locked -p laztty-render -p laztty --lib --features laztty-render/gpu-audit -- --ignored --exact trial::focused_and_inactive_cursor_pixels --nocapture
 ```
 
 `audit` は Cascadia Mono と UDEV Gothic 35NFLG、`rune_font` は UDEV Gothic 35NFLG と MS Gothic を使う。`trial::render_trial` の計測値は同じ機材・ビルド構成で比較する。

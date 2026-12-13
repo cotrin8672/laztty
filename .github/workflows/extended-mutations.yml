@@ -39,7 +39,7 @@ jobs:
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
-      - name: Check session activation, cursor shape, control string boundaries and search counts
+      - name: Check session activation, cursor clearing and reset, control string boundaries and search counts
         env:
           CARGO_INCREMENTAL: '1'
         run: |

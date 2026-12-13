@@ -27,8 +27,8 @@ SCOPES = {
          r"replace \|\| with && in .*::activate\b"),
     ),
     "cursors": (
-        ("laztty-core", "crates/terminal-core/src/multiple_cursors.rs", ("resolve",),
-         r"replace StoredShape::resolve\b"),
+        ("laztty-core", "crates/terminal-core/src/multiple_cursors.rs", ("clear_immediately", "reset"),
+         r"replace MultipleCursors::(?:clear_immediately|reset)\b"),
     ),
     "control": (
         ("laztty-core", "crates/terminal-core/src/control_strings.rs", ("unhook",),

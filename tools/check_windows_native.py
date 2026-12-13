@@ -63,14 +63,22 @@ def external_environment(directory):
     return env
 
 
-def test_binary(*args):
+def test_binaries(*args):
+    # Match the CI workspace and feature selections exactly. Asking Cargo for a single
+    # package here can change feature unification and rebuild the entire graphics stack.
     output = subprocess.check_output([
         "cargo", "test", "--locked", "--no-run", "--message-format=json-render-diagnostics", *args,
     ], cwd=ROOT, encoding="utf-8")
-    # Integration tests can also build regular binaries. Select only the libtest executable.
-    binary, = (Path(item["executable"]) for item in map(json.loads, output.splitlines())
-               if item.get("executable") and item["profile"]["test"])
-    return binary
+    return [item for item in map(json.loads, output.splitlines())
+            if item.get("executable") and item["profile"]["test"]]
+
+
+def select_binary(binaries, kind, name):
+    matches = [Path(item["executable"]) for item in binaries
+               if item["target"]["name"] == name and kind in item["target"]["kind"]]
+    if len(matches) != 1:
+        raise RuntimeError(f"Expected one {kind} test executable for {name}, got {matches}")
+    return matches[0]
 
 
 def run_tests(binary, names, env=None):
@@ -89,16 +97,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--external", action="store_true", help="also test pinned Neovim, Nushell and bat")
     args = parser.parse_args()
-    run_tests(test_binary("-p", "laztty-render", "--lib", "--features", "gpu-audit"), GPU_TESTS)
+    gpu = test_binaries("-p", "laztty-render", "-p", "laztty", "--lib", "--features", "laztty-render/gpu-audit")
+    workspace = test_binaries("--workspace")
+    failures = []
+
+    def verify(binary, names, env=None):
+        try:
+            run_tests(binary, names, env)
+        except (subprocess.SubprocessError, RuntimeError) as error:
+            # Run independent groups even if one environment or assertion fails.
+            failures.append(str(error))
     # Keep the bundled runtime out of Cargo's deps directory and unrelated workspace tests.
     with TemporaryDirectory(prefix="laztty-native-") as temp:
         directory = Path(temp)
         stage_conpty(directory, "x64")
-        host = test_binary("-p", "laztty", "--bin", "laztty")
-        run_tests(shutil.copy2(host, directory), HOST_TESTS)
+        host = select_binary(workspace, "bin", "laztty")
+        verify(shutil.copy2(host, directory), HOST_TESTS)
+        verify(select_binary(gpu, "lib", "laztty_render"), GPU_TESTS)
         if args.external:
-            conpty = test_binary("-p", "laztty-core", "--test", "conpty")
-            run_tests(shutil.copy2(conpty, directory), EXTERNAL_TESTS, external_environment(directory))
+            conpty = select_binary(workspace, "test", "conpty")
+            verify(shutil.copy2(conpty, directory), EXTERNAL_TESTS, external_environment(directory))
+    if failures:
+        raise SystemExit("\n".join(failures))
 
 
 if __name__ == "__main__":
