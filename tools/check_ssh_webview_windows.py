@@ -138,13 +138,15 @@ def guest(check, desktop, name, label, allow):
             if pid.value == proc.pid:
                 name = ctypes.create_unicode_buffer(256)
                 USER.GetClassNameW(hwnd, name, len(name))
-                if name.value == kind:
+                if name.value == kind and USER.IsWindowVisible(hwnd):
                     found.append(hwnd)
             return True
         USER.EnumWindows(enum, 0)
         return found[0] if found else None
 
-    prompt = wait_until(lambda: window("#32770"), 30, f"{label} execution consent", interval=.1)
+    # MessageBox creates its HWND before showing it. Do not issue synchronous
+    # cross-thread messages to its controls while it is still initializing.
+    prompt = wait_until(lambda: window("#32770"), 30, f"{label} visible execution consent", interval=.2)
     text = ctypes.create_unicode_buffer(2048)
     # The test can only answer the expected question in its own GUI.
     get_item = USER.GetDlgItemTextW
@@ -164,7 +166,6 @@ def guest(check, desktop, name, label, allow):
             if "shared SSH session" in text.value:
                 break
     assert "shared SSH session" in text.value and "JavaScript" in text.value, text.value
-    wait_until(lambda: USER.IsWindowVisible(prompt), 12, f"{label} visible execution consent")
     assert USER.SendMessageW(prompt, 0x0400, 0, 0) & 0xFFFF == 7, "consent must default to No"
     from distribution_desktop.window import capture_client
     def painted():
