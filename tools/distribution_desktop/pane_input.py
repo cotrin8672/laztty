@@ -15,7 +15,10 @@ import psutil
 from check_session_protocol_windows import Wire, endpoint
 from . import fixture
 from .bundle import loaded_runtime
-from .window import PrivateWindow, api, bounds, check, child_processes, kernel32, reap
+from .window import (
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, PrivateWindow, api, bounds, check,
+    child_processes, kernel32, pack_point, post, reap,
+)
 
 COLORS = {"left": fixture.GRID, "right": fixture.COLORS["stationary_sibling"]}
 FOCUS_KEYS = {"left": 0x71, "right": 0x72}  # F2 and F3, bound by fixture.prepare.
@@ -163,6 +166,25 @@ class Routing:
             self.active(window, pane)
             self.press(window, pane, key)
 
+    def click_and_press(self, window):
+        # Starting on the left after switch_and_press. Stay well inside each
+        # pane, away from the sidebar, split handle and title bar.
+        width, height = window.size()
+        points = {"left": (width * 2 // 5, height // 2), "right": (width * 4 // 5, height // 2)}
+        self.report["click_points"] = points
+        # winit coalesces moves to the last reported position. Move within
+        # the pane between wheel and click, even on the private desktop.
+        window.wheel((points["right"][0] - 10, points["right"][1]), 120)
+        self.press(window, "left", "F5")
+        for pane, key in (("right", "F6"), ("left", "F7")):
+            window.require_owner()
+            # Queue the gesture together. Synchronous sends can allow a
+            # synthetic leave between the move and press on this desktop.
+            for message in (WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP):
+                check(post(window.hwnd, message, int(message == WM_LBUTTONDOWN), pack_point(*points[pane])))
+            self.active(window, pane)
+            self.press(window, pane, key)
+
 
 def run(case, entry, binaries, output, report):
     case.mkdir()
@@ -178,6 +200,7 @@ def run(case, entry, binaries, output, report):
         require_children(first.pid, (left, right))
         direct.report.update(children=[left, right], loaded_runtime=loaded_runtime(first.pid, binaries))
         direct.switch_and_press(first)
+        direct.click_and_press(first)
     print("Direct launch: keys reached only the selected pane", flush=True)
 
     report["reattached"] = {}
@@ -201,4 +224,5 @@ def run(case, entry, binaries, output, report):
             reopened.focus_terminal()
             attached.press(reopened, initial, "F5")
             attached.switch_and_press(reopened)
+            attached.click_and_press(reopened)
     print("Session attach: the same pane processes received only their own keys", flush=True)

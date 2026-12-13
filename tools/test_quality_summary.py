@@ -44,6 +44,29 @@ class Fixture(unittest.TestCase):
 
 
 class CoverageTest(Fixture):
+    def test_changed_coverage_is_specific_to_this_comparison(self):
+        delta = {"head": "abc", "base": "def", "status": "partial", "total": 2, "covered": 1,
+                 "files": [{"path": "a.rs", "missed": ["9"]},
+                           {"path": "b.rs", "status": "unmeasured", "missed": []}]}
+        args = argparse.Namespace(sha="abc", ref="dev", event="pull_request", run_url="",
+                                  complexity=self.write("cx.json", {}), core_coverage=None,
+                                  windows_coverage=None, mutations=None, previous=None,
+                                  changed_coverage=self.write("changed.json", delta))
+        head = quality_summary.build(args)
+        text = quality_summary.report(head, None, {}, None, "品質", "dev")
+        self.assertIn("1/2 (partial)", text)
+        self.assertIn("未計測", text)
+        self.assertIn("a.rs", text)
+        next_head = self.build("xyz", {}, previous=self.write("prior.json", head))
+        self.assertIsNone(next_head["changed_coverage"])
+        args.sha = "xyz"
+        with self.assertRaises(ValueError):
+            quality_summary.build(args)
+        args.changed_coverage = None
+        args.checks = json.dumps({"changed-coverage": {"result": "success"}})
+        with self.assertRaisesRegex(ValueError, "changed-coverage"):
+            quality_summary.build(args)
+
     def test_scopes_follow_the_floor_script(self):
         report = llvm_report([
             ("/work/crates/terminal-core/src/a.rs", 8, 10, 1, 2),
@@ -82,6 +105,17 @@ class DetailTest(Fixture):
 
 
 class BuildTest(Fixture):
+    def test_successful_job_cannot_silently_carry_an_older_measurement(self):
+        old = self.write("previous.json", {"schema": quality_summary.SCHEMA, "metrics": {
+            "coverage.host": {"sha": "old"}, "coverage.core": {"sha": "old"}}})
+        for job in ("coverage", "host-coverage"):
+            args = argparse.Namespace(
+                sha="new", ref="dev", event="workflow_dispatch", run_url="", previous=old,
+                complexity=self.write("cx.json", {}), core_coverage=None, windows_coverage=None,
+                mutations=None, checks=json.dumps({job: {"result": "success"}}))
+            with self.subTest(job=job), self.assertRaisesRegex(ValueError, f"{job} succeeded"):
+                quality_summary.build(args)
+
     def test_missing_metrics_are_carried_with_their_commit(self):
         core = self.write("core.json", llvm_report([("crates/session/src/a.rs", 9, 10, 1, 1)]))
         outcomes = {"total_mutants": 4, "caught": 3, "missed": 1, "unviable": 0, "timeout": 0}
@@ -194,7 +228,7 @@ class ComplexityTest(Fixture):
         (root / "crates/demo/src/tests.rs").write_text("fn other() {}\n", encoding="utf-8")
 
         def space(name, line):
-            return {"kind": "function", "name": name, "start_line": line, "spaces": [],
+            return {"kind": "function", "name": name, "start_line": line, "end_line": line, "spaces": [],
                     "metrics": {"cognitive": {"sum": 1.0}, "cyclomatic": {"sum": 1.0}}}
 
         rca = self.dir / "rca"
@@ -204,6 +238,46 @@ class ComplexityTest(Fixture):
         self.write("rca/crates/demo/src/tests.rs.json", {"name": "crates/demo/src/tests.rs",
                                                          "spaces": [space("other", 1)]})
         self.assertEqual(list(quality_complexity.collect(root, rca)), ["crates/demo/src/lib.rs::product"])
+
+
+class ComplexityGateTest(unittest.TestCase):
+    def test_moved_method_uses_the_same_baseline_in_gate_and_report(self):
+        old = "crates/demo/src/lib.rs::Host::perform"
+        new = "crates/demo/src/actions.rs::Host::perform"
+        for score in (30, 40, 41):
+            with self.subTest(score=score):
+                errors = list(quality_complexity.regressions(
+                    {new: {"cognitive": score, "line": 7}}, {old: {"cognitive": 40}}))
+                self.assertEqual(errors, [f"{new} (line 7): 40 -> 41"] if score == 41 else [])
+                self.assertEqual(quality_summary.complexity_changes({new: score}, {old: 40}),
+                                 ([(new, 40, 41)] if score == 41 else [], [], [], int(score == 30)))
+
+    def test_copy_ambiguous_move_and_different_owner_get_no_allowance(self):
+        old = "crates/demo/src/lib.rs::Host::perform"
+        new = "crates/demo/src/actions.rs::Host::perform"
+        other = "crates/demo/src/other.rs::Host::perform"
+        for before, after in [
+            ([old], [old, new]), ([old, other], [new]), ([old], [new, other]),
+            ([old.replace("demo", "second")], [new]), ([old.replace("Host", "Window")], [new]),
+            ([old.replace("perform", "dispatch")], [new]),
+        ]:
+            with self.subTest(before=before, after=after):
+                errors = list(quality_complexity.regressions(
+                    dict.fromkeys(after, {"cognitive": 30, "line": 1}),
+                    dict.fromkeys(before, {"cognitive": 40})))
+                self.assertIn(f"{new} (line 1): new -> 30", errors)
+
+    def test_only_new_or_increased_scores_above_25_fail(self):
+        def scores(**values):
+            return {key: {"cognitive": score, "line": 7} for key, score in values.items()}
+
+        before = scores(same=42, improved=40, allowed=24, crossed=25, worse=28, removed=55)
+        after = scores(same=42, improved=32, allowed=25, crossed=26, worse=29, new=26, small=25)
+        self.assertEqual(list(quality_complexity.regressions(after, before)), [
+            "crossed (line 7): 25 -> 26", "new (line 7): new -> 26", "worse (line 7): 28 -> 29",
+        ])
+        with self.assertRaises(ValueError):
+            list(quality_complexity.regressions(after, {}))
 
 
 if __name__ == "__main__":

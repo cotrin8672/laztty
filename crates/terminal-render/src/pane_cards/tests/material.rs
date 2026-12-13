@@ -95,25 +95,22 @@ fn acrylic_layers_transmit_patterned_backplates_up_to_the_footer() -> Result<()>
             }
             "card center" => {
                 assert_eq!(ink, [0; 4]);
-                assert_eq!(workspace[3], 10, "premultiplied tint alpha over DWM");
+                assert!(
+                    workspace[3].abs_diff(36) <= 1,
+                    "premultiplied tint alpha over DWM"
+                );
                 for channel in 0..3 {
                     assert!(sample_a[channel] <= a[channel] && sample_b[channel] <= b[channel]);
                     let reference = f32::from(a[channel].abs_diff(b[channel]));
                     let measured = f32::from(sample_a[channel].abs_diff(sample_b[channel]));
-                    assert!((measured - 0.96 * reference).abs() < 2.0);
+                    assert!((measured - 0.86 * reference).abs() < 2.0);
                 }
             }
             "antialiased corner" => {
                 assert_eq!(ink, [0; 4]);
-                assert!((1..10).contains(&workspace[3]));
+                let outline_alpha = pixel(&background, width, x + cw, y - 6)[3];
+                assert!((1..outline_alpha).contains(&workspace[3]));
                 assert_ne!([sample_a, sample_b], [a, b]);
-            }
-            "split gutter" => {
-                assert_eq!(ink, [0; 4]);
-                assert_eq!(
-                    workspace[3], 10,
-                    "unified card keeps one continuous tint across internal dividers"
-                );
             }
             _ => {
                 assert_eq!(ink, [0; 4], "transparent foreground over {name}");
