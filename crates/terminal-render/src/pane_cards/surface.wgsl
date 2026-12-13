@@ -51,16 +51,24 @@ fn card_fill(card: Card, distance: f32) -> vec4<f32> {
     if card.glow.w == 0.0 {
         return card.fill;
     }
-    let depth_dip = -distance / card.glow.w;
+    let is_active = card.glow.w > 0.0;
+    let scale = abs(card.glow.w);
+    let depth_dip = -distance / scale;
     if depth_dip >= 1.4 {
         return card.fill;
     }
     let height = card.bounds.w - card.bounds.y;
     let down = (card.position.y - card.bounds.y) / height;
     let upper = 1.0 - smoothstep(0.0, 0.25, down);
-    let contour = 1.0 - smoothstep(0.6, 1.4, depth_dip);
-    let strength = mix(0.28, 0.45, upper) * contour;
-    return vec4(mix(card.fill.rgb, card.glow.rgb * card.fill.a, strength), card.fill.a);
+    let contour = 1.0 - smoothstep(0.55, 1.35, depth_dip);
+    let border_alpha = select(
+        mix(0.08, 0.15, upper),
+        mix(0.22, 0.38, upper),
+        is_active,
+    ) * contour;
+    let rgb = card.glow.rgb * border_alpha + card.fill.rgb * (1.0 - border_alpha);
+    let alpha = border_alpha + card.fill.a * (1.0 - border_alpha);
+    return vec4(rgb, alpha);
 }
 
 @fragment
