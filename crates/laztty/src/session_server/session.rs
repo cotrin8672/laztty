@@ -670,35 +670,7 @@ impl Live {
                 id: surface,
                 input,
             } => self.surface_input(id, location.tab, pane, surface, input)?,
-            Command::Reload(settings) => {
-                settings.validate()?;
-                let crate::session_wire::Reload {
-                    default_command,
-                    style,
-                    palette_changed,
-                    color,
-                    kitty_graphics,
-                    filter,
-                } = *settings;
-                self.watch_shell_events(id, filter)?;
-                // Attachment IDs increase monotonically. The oldest remaining
-                // local owner controls shared settings, independent of PTY sizing.
-                let owner = self
-                    .views
-                    .iter()
-                    .find(|(_, view)| view.access == Access::Owner);
-                if !matches!(owner, Some((&owner, _)) if owner == id) {
-                    return Ok((Reply::Ok, false));
-                }
-                self.mux.for_each(|terminal| {
-                    if palette_changed {
-                        style.apply_palette(terminal);
-                    }
-                    style.apply_cursor(terminal);
-                });
-                self.launch
-                    .reload(default_command, style, color, kitty_graphics);
-            }
+            Command::Reload(settings) => self.reload_settings(id, *settings)?,
             Command::Resize { grid, cell_px } => {
                 let requested = Geometry::new(grid, cell_px)?;
                 self.views
@@ -730,54 +702,7 @@ impl Live {
                 pane,
                 input,
                 fallback_paths,
-            } => {
-                // Pointer requests start transfers and need the pane on screen.
-                // Replies of a running transfer follow it across tab changes.
-                // A pane that ended or left the screen declines without a notice.
-                let pointer = matches!(
-                    input,
-                    DndInput::Hover { .. } | DndInput::Drop { .. } | DndInput::Gesture { .. }
-                );
-                let terminal = self
-                    .mux
-                    .terminal(pane)
-                    .filter(|_| !pointer || self.mux.visible_rect_in(location.tab, pane).is_some());
-                let failure = match input {
-                    DndInput::Hover { hover, .. } => Some(DndEvent::DropStatus {
-                        hover,
-                        status: KittyDropStatus::Reject,
-                    }),
-                    DndInput::Drop { transfer, .. } => Some(DndEvent::DropRejected { transfer }),
-                    _ => None,
-                };
-                let is_file_drop =
-                    matches!(input, DndInput::Drop { operations, .. } if operations & 1 != 0);
-                match terminal
-                    .and_then(|terminal| Some((terminal, terminal.kitty_dnd(id, input).ok()?)))
-                {
-                    Some((terminal, KittyDropStatus::Disabled))
-                        if is_file_drop && !fallback_paths.is_empty() =>
-                    {
-                        let program = if terminal.modes().alternate_screen {
-                            None
-                        } else {
-                            self.mux.program(pane)
-                        };
-                        let text = shell_paste_text(&fallback_paths, program);
-                        terminal.clear_selection();
-                        terminal.paste(&text)?;
-                    }
-                    None => {
-                        if let Some(failure) = failure {
-                            self.dnd.push(id, pane, failure);
-                            if let Some(view) = self.views.get(&id) {
-                                view.wake.notify();
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            } => self.drop_input(id, location.tab, pane, input, &fallback_paths)?,
             Command::TakeSize => {
                 self.apply_geometry(self.views[&id].preferred)?;
                 self.size_owner = Some(id);
@@ -880,6 +805,92 @@ impl Live {
             }
         }
         Ok((Reply::Ok, false))
+    }
+
+    fn reload_settings(&mut self, id: u64, settings: crate::session_wire::Reload) -> Result<()> {
+        settings.validate()?;
+        let crate::session_wire::Reload {
+            default_command,
+            style,
+            palette_changed,
+            color,
+            kitty_graphics,
+            filter,
+        } = settings;
+        self.watch_shell_events(id, filter)?;
+        // Attachment IDs increase monotonically. The oldest remaining
+        // local owner controls shared settings, independent of PTY sizing.
+        let owner = self
+            .views
+            .iter()
+            .find(|(_, view)| view.access == Access::Owner);
+        if !matches!(owner, Some((&owner, _)) if owner == id) {
+            return Ok(());
+        }
+        self.mux.for_each(|terminal| {
+            if palette_changed {
+                style.apply_palette(terminal);
+            }
+            style.apply_cursor(terminal);
+        });
+        self.launch
+            .reload(default_command, style, color, kitty_graphics);
+        Ok(())
+    }
+
+    fn drop_input(
+        &mut self,
+        id: u64,
+        tab: TabId,
+        pane: PaneId,
+        input: DndInput,
+        fallback_paths: &[PathBuf],
+    ) -> Result<()> {
+        // Pointer requests start transfers and need the pane on screen.
+        // Replies of a running transfer follow it across tab changes.
+        // A pane that ended or left the screen declines without a notice.
+        let pointer = matches!(
+            input,
+            DndInput::Hover { .. } | DndInput::Drop { .. } | DndInput::Gesture { .. }
+        );
+        let terminal = self
+            .mux
+            .terminal(pane)
+            .filter(|_| !pointer || self.mux.visible_rect_in(tab, pane).is_some());
+        let failure = match input {
+            DndInput::Hover { hover, .. } => Some(DndEvent::DropStatus {
+                hover,
+                status: KittyDropStatus::Reject,
+            }),
+            DndInput::Drop { transfer, .. } => Some(DndEvent::DropRejected { transfer }),
+            _ => None,
+        };
+        let is_file_drop =
+            matches!(input, DndInput::Drop { operations, .. } if operations & 1 != 0);
+        match terminal.and_then(|terminal| Some((terminal, terminal.kitty_dnd(id, input).ok()?))) {
+            Some((terminal, KittyDropStatus::Disabled))
+                if is_file_drop && !fallback_paths.is_empty() =>
+            {
+                let program = if terminal.modes().alternate_screen {
+                    None
+                } else {
+                    self.mux.program(pane)
+                };
+                let text = shell_paste_text(fallback_paths, program);
+                terminal.clear_selection();
+                terminal.paste(&text)?;
+            }
+            None => {
+                if let Some(failure) = failure {
+                    self.dnd.push(id, pane, failure);
+                    if let Some(view) = self.views.get(&id) {
+                        view.wake.notify();
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn apply_input(&mut self, id: u64, pane: PaneId, input: Input) -> Result<(Reply, bool)> {

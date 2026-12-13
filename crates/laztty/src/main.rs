@@ -60,7 +60,6 @@ mod window_state;
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
-    use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
     // Only the authenticated handoff can start a child in the current PTY.
     // It must preserve the shell's environment for that child.
     let mut args = std::env::args().skip(1).peekable();
@@ -118,6 +117,13 @@ fn main() -> std::process::ExitCode {
     if args.next_if(|arg| arg == "test").is_some() {
         return test_command::run(args);
     }
+    launch_window(args)
+}
+
+#[cfg(windows)]
+fn launch_window(args: impl Iterator<Item = String>) -> std::process::ExitCode {
+    use std::process::ExitCode;
+    use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
     let options = match options::Options::parse(args) {
         Ok(Some(options)) => options,
         Ok(None) => {
