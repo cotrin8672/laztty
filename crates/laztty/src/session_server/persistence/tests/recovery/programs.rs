@@ -62,17 +62,59 @@ fn choose(view: &Attachment, revision: u64) -> Result<()> {
 }
 
 #[test]
-fn elevated_ask_refuses_recovery_and_keeps_the_candidate_available() {
+fn elevated_ask_keeps_the_candidate_pending_until_explicit_discard() {
     let (_root, mut h) = isolated();
     h.server.elevated = || Ok(true);
     let store = h.server.store.as_ref().unwrap();
     candidate(store);
     let original = record(store).unwrap();
-    let error = recover(&h, true).err().expect("elevated ask must fail");
-    assert!(error.to_string().contains("non-elevated"), "{error:#}");
-    assert!(h.server.get(NAME).is_err());
+    let mut view = recover(&h, true).unwrap();
+    let revision = pending(&h, &mut view);
     assert_eq!(record(store), Some(original));
-    assert_eq!(list(&h).len(), 1);
+    assert_eq!(view.as_ref().unwrap().session.shell_starts_for_test(), 0);
+    choose(view.as_ref().unwrap(), revision).unwrap();
+    assert!(h.wait(&mut view, ready_pid) > 0);
+    assert!(record(store).is_none());
+    h.ok(&mut view, Request::Close { name: NAME.into() });
+}
+
+#[test]
+fn elevated_or_unknown_ask_allows_new_and_candidate_free_recovery() {
+    type Elevation = fn() -> std::io::Result<bool>;
+    for elevated in [(|| Ok(true)) as Elevation, || {
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    }] {
+        let (_root, mut h) = isolated();
+        h.server.elevated = elevated;
+        let mut launch = fixture();
+        launch.program_resume = true;
+        let mut view = None;
+        let features = RecoveryFeatures {
+            workspace: true,
+            program: true,
+        };
+        h.server
+            .request_with_features(
+                &mut view,
+                Request::Create {
+                    name: NAME.into(),
+                    launch,
+                },
+                std::process::id(),
+                features,
+            )
+            .unwrap();
+        assert!(h.wait(&mut view, ready_pid) > 0);
+        h.ok(&mut view, Request::Close { name: NAME.into() });
+
+        let (_root, mut h) = isolated();
+        h.server.elevated = elevated;
+        seed(h.server.store.as_ref().unwrap(), NAME, PaneKind::Local);
+        let mut view = recover(&h, true).unwrap();
+        assert!(h.wait(&mut view, ready_pid) > 0);
+        assert!(record(h.server.store.as_ref().unwrap()).is_none());
+        h.ok(&mut view, Request::Close { name: NAME.into() });
+    }
 }
 
 #[test]

@@ -20,10 +20,10 @@ pub(super) struct Recovery {
 }
 
 impl Recovery {
-    pub(super) fn new(writer: Option<&mut Writer>, enabled: bool) -> Self {
+    pub(super) fn new(writer: Option<&mut Writer>, keep_candidates: bool) -> Self {
         // The first acknowledged snapshot invalidates all old records in off mode.
         let mut candidates = writer.map(Writer::take_candidates).unwrap_or_default();
-        if !enabled {
+        if !keep_candidates {
             candidates.clear();
         }
         Self {

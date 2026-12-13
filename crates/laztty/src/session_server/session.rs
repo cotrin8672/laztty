@@ -93,11 +93,11 @@ impl Session {
         let clipboard = Clipboard::default();
         let dnd = DndOutbox::default();
         ensure!(
-            !launch.program_resume || resume.enabled(),
-            "program resume requires a non-elevated local session with workspace storage"
+            !launch.program_resume || resume.keep_candidates(),
+            "program resume requires a local session with workspace storage"
         );
         let mut recovery =
-            recovered.then(|| recovery::Recovery::new(writer.as_mut(), resume.enabled()));
+            recovered.then(|| recovery::Recovery::new(writer.as_mut(), resume.keep_candidates()));
         let (launch, argv, geometry) =
             SpawnContext::new(wake, &id, launch, clipboard.clone(), dnd.clone(), resume)?;
         let mux = if let Some(layout) = layout {
