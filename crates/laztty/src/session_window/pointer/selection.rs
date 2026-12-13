@@ -249,15 +249,19 @@ mod tests {
             pixels: mouse_pixels((0, 0), (10, 20)),
             modes: Default::default(),
         };
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        pointer.press = Some((MouseButton::Left, hit));
+        assert!(!pointer.allows_selection(MouseButton::Right, shift));
+        assert!(!pointer.allows_selection(MouseButton::Left, shift));
         pointer.press = Some((MouseButton::Right, hit));
-        assert!(pointer.allows_selection(
-            MouseButton::Left,
-            Modifiers {
-                shift: true,
-                ..Default::default()
-            }
-        ));
+        assert!(!pointer.allows_selection(MouseButton::Left, Modifiers::default()));
+        assert!(!pointer.allows_selection(MouseButton::Right, shift));
+        assert!(pointer.allows_selection(MouseButton::Left, shift));
         pointer.selection = selection;
+        assert!(!pointer.allows_selection(MouseButton::Left, shift));
         for shift in [true, false] {
             let target = pointer.target(|| panic!("skip sidebar"));
             assert_eq!(target, Target::Terminal);

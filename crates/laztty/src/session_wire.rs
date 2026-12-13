@@ -12,6 +12,8 @@ mod clipboard;
 mod codec;
 mod history;
 mod input;
+mod surface_cache;
+pub(crate) use surface_cache::SurfaceCache;
 pub use history::HistoryAction;
 #[cfg(test)]
 mod tests;

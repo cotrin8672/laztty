@@ -380,6 +380,7 @@ impl WindowWorker {
                 _ => bail!("unexpected session window handshake response"),
             }
         }
+        let mut surfaces = wire::SurfaceCache::new(codec == WireCodec::Binary);
         let mut image_cache = (codec == WireCodec::Binary).then(WireImagePixelCache::default);
         loop {
             let WindowReply {
@@ -398,6 +399,7 @@ impl WindowWorker {
             );
             let update = match view {
                 Reply::Snapshot(mut snapshot) => {
+                    surfaces.restore(&mut snapshot.surfaces);
                     if let Some(cache) = &mut image_cache {
                         for pane in &mut snapshot.panes {
                             pane.frame.touch_cached_images(cache)?;

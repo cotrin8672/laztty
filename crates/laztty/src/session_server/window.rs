@@ -56,6 +56,8 @@ impl Server {
         thread::Builder::new()
             .name("session window output".into())
             .spawn(move || {
+                let mut surfaces =
+                    wire::SurfaceCache::new(codec == WireCodec::Binary && access == Access::Owner);
                 let mut confirmed_images =
                     (codec == WireCodec::Binary).then(WireImageMetaCache::default);
                 let mut in_flight_images: Option<(u64, Vec<WireImageSent>)> = None;
@@ -67,7 +69,7 @@ impl Server {
                         cache.touch_or_confirm(&keys);
                     }
                     let idle_deadline = Instant::now() + LONG_POLL_TIMEOUT;
-                    let (reply, next_in_flight) = loop {
+                    let (mut reply, next_in_flight) = loop {
                         let seq = output_wake.as_ref().map_or(0, |w| w.seq());
                         let outcome = session.poll_view(id, after, confirmed_images.as_ref());
                         let Feedback {
@@ -125,6 +127,7 @@ impl Server {
                         }
                     };
                     in_flight_images = next_in_flight;
+                    surfaces.prepare(&mut reply.view, after);
                     let result = if large_views {
                         wire::write_view_with(&mut writer, &reply, codec)
                     } else {
