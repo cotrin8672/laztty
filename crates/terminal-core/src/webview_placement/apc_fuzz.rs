@@ -22,9 +22,9 @@ pub fn check_apc_stream(input: &[u8]) {
     let mut cuts = Vec::new();
     // Each pair selects an operation and a cut within or just after it.
     // A zero cut joins the operation with its neighbors.
-    for pair in input.chunks_exact(2) {
-        let operation = OPERATIONS[usize::from(pair[0]) % OPERATIONS.len()].as_bytes();
-        if let Some(offset) = pair[1].checked_sub(1) {
+    for &[opcode, cut] in input.as_chunks::<2>().0 {
+        let operation = OPERATIONS[usize::from(opcode) % OPERATIONS.len()].as_bytes();
+        if let Some(offset) = cut.checked_sub(1) {
             cuts.push(output.len() + 1 + usize::from(offset) % operation.len());
         }
         output.extend_from_slice(operation);
