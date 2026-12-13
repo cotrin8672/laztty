@@ -640,13 +640,7 @@ impl Live {
                         .changed();
                 }
             }
-            Command::FocusPane(pane) => {
-                let tab = self.mux.tab_for_pane(pane).context("pane has ended")?;
-                if let Some(recovery) = &mut self.recovery {
-                    recovery.select(pane);
-                }
-                self.remember(id, Location { tab, pane })?;
-            }
+            Command::FocusPane(pane) => self.focus_pane(id, pane)?,
             Command::FocusDirection(direction) => {
                 if !self.focus_neighbor(id, location.pane, direction)?
                     && let Some(view) = self.views.get(&id)
@@ -812,6 +806,14 @@ impl Live {
         }
         source.bind(pane_id);
         Ok(Some(pane_id))
+    }
+
+    fn focus_pane(&mut self, id: u64, pane: PaneId) -> Result<()> {
+        let tab = self.mux.tab_for_pane(pane).context("pane has ended")?;
+        if let Some(recovery) = &mut self.recovery {
+            recovery.select(pane);
+        }
+        self.remember(id, Location { tab, pane })
     }
 
     fn focus_neighbor(&mut self, id: u64, source: PaneId, direction: Direction) -> Result<bool> {
