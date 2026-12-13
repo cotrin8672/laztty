@@ -393,6 +393,9 @@ fn pty_probe_child() {
             if line == b"LEAVE_DIR" {
                 std::env::set_current_dir("..").unwrap();
             }
+            if line == b"REPORT_FOCUS" {
+                write!(output, "\x1b[?1004h").unwrap();
+            }
             if line == b"REPORT_KEYS" {
                 // Report all keys, including event types. Return to legacy
                 // input after the next line and print the escapes visibly.

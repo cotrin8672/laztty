@@ -42,6 +42,42 @@ fn snapshot(layout: u64, title: &str) -> Snapshot {
 }
 
 #[test]
+fn running_only_snapshot_omits_dormant_and_accepts_an_older_sender() {
+    let value = serde_json::to_value(snapshot(1, "running")).unwrap();
+    assert!(value.get("dormant").is_none());
+    let decoded: Snapshot = serde_json::from_value(value).unwrap();
+    assert!(decoded.dormant.is_empty());
+    assert_eq!(decoded.panes.len(), 2);
+}
+
+#[test]
+fn dormant_click_excludes_the_divider_and_the_live_terminal() {
+    let mut mixed = snapshot(9, "running");
+    mixed.grid = (7, 2);
+    mixed.panes.pop();
+    mixed.dormant.push(DormantPane {
+        id: 2,
+        rect: [4, 0, 3, 2],
+    });
+    let scene = Scene::decode(mixed, None).unwrap();
+    let body = laztty_render::GridPlacement {
+        origin: (20, 10),
+        viewport: (90, 50),
+    };
+    let hit = |x, y| scene.dormant_at(None, body, (10, 20), (x, y));
+    assert_eq!(hit(49, 10), None);
+    assert_eq!(hit(59, 10), None);
+    assert_eq!(hit(60, 10), Some(2));
+    assert_eq!(hit(89, 49), Some(2));
+    assert_eq!(hit(90, 49), None);
+    assert_eq!(hit(60, 50), None);
+    assert!(scene.suppress_press(2, false, false));
+    assert!(!scene.suppress_press(1, false, false));
+    assert!(!scene.suppress_press(2, true, false));
+    assert!(!scene.suppress_press(2, false, true));
+}
+
+#[test]
 fn waiting_is_display_only_and_can_become_a_terminal_in_a_mixed_scene() {
     let mut waiting = snapshot(8, "before");
     waiting.panes.clear();
@@ -53,6 +89,7 @@ fn waiting_is_display_only_and_can_become_a_terminal_in_a_mixed_scene() {
     let mut scene = Scene::decode(waiting, None).unwrap();
     assert!(scene.panes.is_empty());
     assert!(scene.active_frame().is_none());
+    assert_eq!(scene.active_title(), "Waiting");
     let palette = crate::config::Palette::default();
     let frame = &scene.waiting_frames(&palette)[0].1;
     let text = frame.cells[10..17]
@@ -109,6 +146,7 @@ fn waiting_is_display_only_and_can_become_a_terminal_in_a_mixed_scene() {
     ));
     let live = Scene::decode(snapshot(10, "running"), Some(&mut mixed)).unwrap();
     assert_eq!(live.active_frame().unwrap().title, "running");
+    assert_eq!(live.active_title(), "running");
     assert!(live.dormant.is_empty());
     assert!(live.waiting_frames(&palette).is_empty());
 }

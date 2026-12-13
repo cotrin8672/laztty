@@ -283,6 +283,120 @@ fn split_runs_only_the_new_child_and_its_exit_preserves_the_dormant_parent() {
 }
 
 #[test]
+fn splitting_uses_a_restored_directory_distinct_from_the_recovery_directory() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("sub")).unwrap();
+    let h = Harness::new();
+    let view = restore_in(&h, 0, root.path().to_owned());
+    let session = &view.as_ref().unwrap().session;
+    for (cwd, expected) in [
+        (None, root.path().to_owned()),
+        (Some("sub".into()), root.path().join("sub")),
+    ] {
+        let ControlReply::Created { pane_id, .. } = session
+            .control(Control::Split {
+                pane_id: 0,
+                direction: Direction::Below,
+                cwd,
+                argv: Vec::new(),
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let ControlReply::Panes { panes } = session.control(Control::Panes {}).unwrap() else {
+            panic!()
+        };
+        let pane = panes.iter().find(|p| p.pane_id == pane_id).unwrap();
+        assert_eq!(PathBuf::from(&pane.cwd), expected);
+    }
+    session.close();
+}
+
+#[test]
+fn dormant_selection_reports_focus_out_and_an_orphan_repeat_stays_silent() {
+    let h = Harness::new();
+    let mut view = restore(&h, 0);
+    let layout = h.snapshot(&mut view).layout_revision;
+    h.command(&mut view, Some(layout), Command::Split(Direction::Below));
+    h.wait(&mut view, ready_pid);
+    let mixed = h.snapshot(&mut view);
+    let pane = mixed.active;
+    h.command(
+        &mut view,
+        None,
+        Command::Input {
+            pane,
+            follow_selection: false,
+            input: Input::Focus(true),
+        },
+    );
+    h.enter_line(&mut view, pane, "REPORT_FOCUS");
+    h.wait(&mut view, |s| {
+        screen(s)
+            .iter()
+            .any(|l| l == "ACK[REPORT_FOCUS]")
+            .then_some(())
+    });
+    // While another window still has focus, switching away and back
+    // must not notify the child. Only the last departure reports focus out.
+    let mut other = None;
+    h.ok(&mut other, Request::Attach { name: NAME.into() });
+    assert_eq!(h.snapshot(&mut other).active, pane);
+    h.command(
+        &mut other,
+        None,
+        Command::Input {
+            pane,
+            follow_selection: false,
+            input: Input::Focus(true),
+        },
+    );
+    for target in [0, pane] {
+        h.command(
+            &mut other,
+            Some(mixed.layout_revision),
+            Command::FocusPane(target),
+        );
+    }
+    h.command(
+        &mut other,
+        Some(mixed.layout_revision),
+        Command::FocusPane(0),
+    );
+    h.enter_line(&mut view, pane, "shared");
+    h.wait(&mut view, |s| {
+        let lines = screen(s);
+        let ack = lines.iter().find(|line| line.ends_with("shared]"))?;
+        assert_eq!(ack, "ACK[shared]");
+        Some(())
+    });
+    for target in [0, pane] {
+        h.command(
+            &mut view,
+            Some(mixed.layout_revision),
+            Command::FocusPane(target),
+        );
+    }
+    h.command(
+        &mut view,
+        None,
+        Command::Input {
+            pane,
+            follow_selection: false,
+            input: physical_q(KeyAction::Repeat),
+        },
+    );
+    h.enter_line(&mut view, pane, "done");
+    h.wait(&mut view, |s| {
+        let lines = screen(s);
+        let ack = lines.iter().find(|line| line.ends_with("done]"))?;
+        assert_eq!(ack, "ACK[^[O^[Idone]");
+        Some(())
+    });
+}
+
+#[test]
 fn missing_dormant_directory_only_falls_back_for_implicit_working_directories() {
     let h = Harness::new();
     let root = tempfile::tempdir().unwrap();
@@ -298,6 +412,7 @@ fn missing_dormant_directory_only_falls_back_for_implicit_working_directories() 
         })
     };
     assert!(split(Some(missing.to_string_lossy().into_owned())).is_err());
+    assert!(split(Some(".".into())).is_err());
     let ControlReply::Created { pane_id, .. } = split(None).unwrap() else {
         panic!()
     };

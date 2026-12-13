@@ -204,6 +204,29 @@ impl Scene {
         self.dormant.iter().any(|pane| pane.id == id)
     }
 
+    pub fn active_title(&self) -> &str {
+        self.active_frame()
+            .map_or("Waiting", |frame| frame.title.as_str())
+    }
+
+    pub fn dormant_at(
+        &self,
+        split: Option<&crate::host::split_motion::SplitFrame>,
+        body: laztty_render::GridPlacement,
+        cell: (u32, u32),
+        point: (i32, i32),
+    ) -> Option<u64> {
+        self.dormant.iter().find_map(|placement| {
+            crate::host::split_motion::PanePixels::live_terminal(split, *placement, body, cell)?
+                .contains(point)
+                .then_some(placement.id)
+        })
+    }
+
+    pub fn suppress_press(&self, pane: u64, repeat: bool, selection_pending: bool) -> bool {
+        !repeat && !selection_pending && self.is_dormant(pane)
+    }
+
     pub fn routes_input(&self, pane: u64, follow_selection: bool, input: &Input) -> bool {
         // Focus is logical. A key pressed during a selection change can be
         // held by another terminal, so let the server route its repeat/release.

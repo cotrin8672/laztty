@@ -376,11 +376,7 @@ impl AttachedWindow {
         }
         let body = self.body_grid();
         let cell = self.renderer.cell_size();
-        self.scene.as_ref()?.dormant.iter().find_map(|placement| {
-            PanePixels::live_terminal(split, *placement, body, cell)?
-                .contains(point)
-                .then_some(placement.id)
-        })
+        self.scene.as_ref()?.dormant_at(split, body, cell, point)
     }
 
     fn hit(&self, held_pane: Option<u64>) -> Option<Hit> {

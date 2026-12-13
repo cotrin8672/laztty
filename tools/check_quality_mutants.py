@@ -11,6 +11,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE_FILTERS = {
+    "dormant": ("session_server::tests::dormant::", "session_window::scene::tests::"),
     "scroll": ("fractional_scroll::tests",),
     "apc": ("native::tests::checked_apc",),
     "webview": ("surface::tests",),
@@ -18,6 +19,14 @@ CORE_FILTERS = {
     "geometry": ("surface::tests", "grid::tests"),
 }
 SCOPES = {
+    "dormant": (
+        ("laztty", "crates/laztty/src/session_server/session.rs", ("pane_cwd",),
+         r"delete ! in Live::pane_cwd"),
+        ("laztty", "crates/laztty/src/session_server/input.rs", ("set_focus",),
+         r"delete ! in set_focus"),
+        ("laztty", "crates/laztty/src/session_window/scene.rs", ("dormant_at", "suppress_press"),
+         r"replace Scene::dormant_at .* with Some\(1\)|replace Scene::suppress_press .* with false"),
+    ),
     "scroll": (
         ("laztty-core", "crates/terminal-core/src/fractional_scroll.rs", ("scroll_position",),
          r"replace <= with > in scroll_position"),
@@ -132,8 +141,9 @@ def main():
     for package, *_ in SCOPES[args.scope]:
         if package not in packages:
             packages.append(package)
+    target = "--bin=laztty" if args.scope == "dormant" else "--lib"
     for package in packages:
-        require_tests(["cargo", "test", "--locked", "-p", package, "--lib"], filters)
+        require_tests(["cargo", "test", "--locked", "-p", package, target], filters)
 
     incomplete = []
     for package, source, functions, sample in SCOPES[args.scope]:
@@ -148,7 +158,7 @@ def main():
         else:
             command.extend(["--jobs", "1", "--copy-target=false"])
         command.extend(["--build-timeout", "300", "--timeout", "60", "--output", str(output)])
-        command.append("--cargo-arg=--lib")
+        command.append(f"--cargo-arg={target}")
         command.extend(["--", "--", *filters])
 
         start = time.monotonic()

@@ -166,13 +166,9 @@ impl AttachedWindow {
     /// Send a key using the pane's keyboard protocol. A mapped interrupt
     /// reports Ctrl+C like direct launch and falls back to ETX in legacy input.
     fn send_key(&mut self, key: &KeyPress, pane: u64, interrupt: bool) {
-        if !key.repeat()
-            && !self.client.selection_pending()
-            && self
-                .scene
-                .as_ref()
-                .is_some_and(|scene| scene.is_dormant(pane))
-        {
+        if self.scene.as_ref().is_some_and(|scene| {
+            scene.suppress_press(pane, key.repeat(), self.client.selection_pending())
+        }) {
             self.keys.suppress_character(key);
             return;
         }

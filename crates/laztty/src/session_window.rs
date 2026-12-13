@@ -595,9 +595,7 @@ impl AttachedWindow {
             self.window.set_title(&format!("laztty — {message}"));
         } else if let Some(scene) = self.scene.as_ref()
             && let Some(title) = self.title.update(
-                scene
-                    .active_frame()
-                    .map_or("Waiting", |frame| frame.title.as_str()),
+                scene.active_title(),
                 scene.program_status(),
                 scene.ssh_host(),
             )
