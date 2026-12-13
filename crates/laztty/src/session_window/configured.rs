@@ -178,7 +178,13 @@ impl AttachedWindow {
         if let Ok(hwnd) = hwnd(&self.window) {
             // SAFETY: The HWND is live on this thread. Preserve another app's focus.
             unsafe {
-                if GetActiveWindow() == hwnd && GetFocus() != hwnd {
+                let focused = GetFocus();
+                if GetActiveWindow() == hwnd && focused != hwnd {
+                    // The composition controller owns its own IME context.
+                    // End preedit while that child still has keyboard focus.
+                    if windows_sys::Win32::UI::WindowsAndMessaging::IsChild(hwnd, focused) != 0 {
+                        crate::keyboard::cancel_ime_composition(focused);
+                    }
                     SetFocus(hwnd);
                 }
             }

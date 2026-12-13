@@ -9,12 +9,13 @@ use std::sync::MutexGuard;
 use std::{sync::mpsc, thread};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[derive(Default)]
 pub(super) struct Recovery {
     pub(super) candidates: Candidates,
     pub(super) deciding: BTreeSet<PaneId>,
+    pub(super) preparing: BTreeMap<PaneId, Option<u64>>,
     pub(super) pending: BTreeMap<PaneId, (PaneKind, DormantState)>,
     wake: Option<mpsc::SyncSender<()>>,
 }
@@ -41,7 +42,21 @@ impl Recovery {
         self.pending.insert(pane, (kind, state));
     }
 
+    pub(super) fn state_for_view(&self, pane: PaneId, view: u64) -> DormantState {
+        if self
+            .preparing
+            .get(&pane)
+            .is_some_and(|owner| owner.is_some_and(|id| id != view))
+        {
+            return DormantState::Starting;
+        }
+        self.state(pane)
+    }
+
     pub(super) fn state(&self, pane: PaneId) -> DormantState {
+        if self.preparing.contains_key(&pane) {
+            return DormantState::PreparingShell;
+        }
         self.pending
             .get(&pane)
             .map(|entry| entry.1)
@@ -92,6 +107,7 @@ impl Live {
         self.programs.forget(pane);
         if let Some(recovery) = &mut self.recovery {
             recovery.pending.remove(&pane);
+            recovery.preparing.remove(&pane);
             recovery.deciding.remove(&pane);
             recovery.candidates.remove(&pane);
             if recovery.pending.is_empty() && self.programs.jobs.is_empty() {

@@ -50,6 +50,8 @@ pub const FEATURE_LOCAL_SESSION: &str = "local-session";
 pub const FEATURE_BINARY_WIRE: &str = "binary-wire";
 /// Local owners can list, recover and discard saved workspace generations.
 pub const FEATURE_WORKSPACE_RECOVERY: &str = "workspace-recovery-v1";
+/// Storage failed to open. Only new local sessions can continue without it.
+pub const FEATURE_STORAGE_UNAVAILABLE: &str = "workspace-storage-unavailable-v1";
 /// Local owners can request program resume and explicitly discard a pending candidate.
 pub const FEATURE_PROGRAM_RESUME: &str = "program-resume-v1";
 pub const SHELL_EVENT_QUEUE_CAPACITY: usize = 256;
@@ -512,6 +514,8 @@ pub enum DormantState {
     SshPlaceholder,
     /// No candidate arguments or other launch details travel in a snapshot.
     ResumePending,
+    /// Waiting for the shell needed to resume a job. The pane can still be cancelled.
+    PreparingShell,
 }
 
 impl DormantState {

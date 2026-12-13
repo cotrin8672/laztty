@@ -275,7 +275,7 @@ fn interrupted_save_rejects_close_until_the_deletion_is_confirmed() {
 }
 
 #[test]
-fn stopped_worker_never_acknowledges_a_delete_or_strands_a_dead_session() {
+fn close_after_an_interrupted_writer_commits_the_deletion() {
     let (_root, h) = harness();
     let store = h.server.store.as_ref().unwrap();
     let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
@@ -283,34 +283,99 @@ fn stopped_worker_never_acknowledges_a_delete_or_strands_a_dead_session() {
     let before = store.saved(NAME);
     let session = h.server.get(NAME).unwrap();
     session.panic_next_save(true);
-    let close = || Request::Close { name: NAME.into() };
+    let error = session
+        .control(Control::Split {
+            pane_id: h.snapshot(&mut view).active,
+            direction: Direction::Right,
+            cwd: None,
+            argv: Vec::new(),
+        })
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("without confirmation"));
+    assert_eq!(store.saved(NAME), before);
+    h.ok(&mut view, Request::Close { name: NAME.into() });
+    let deleted = store.saved(NAME);
+    assert!(deleted.layout.is_none());
+    assert_eq!(deleted.saved_generation, before.saved_generation + 1);
+    assert!(store.create(NAME).is_ok());
+}
+
+#[test]
+fn interrupted_writer_retries_deletion_without_false_confirmation() {
+    let (_root, h) = harness();
+    let store = h.server.store.as_ref().unwrap();
+    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    h.wait(&mut view, ready_pid);
+    let before = store.saved(NAME);
+    let session = h.server.get(NAME).unwrap();
+    let blocker = block_commit(store);
+    session.panic_next_save(true);
     assert!(
         h.server
-            .request(&mut view, close(), std::process::id())
-            .is_err()
-    );
-    assert!(
-        h.server
-            .request(&mut view, close(), std::process::id())
+            .request(
+                &mut view,
+                Request::Close { name: NAME.into() },
+                std::process::id()
+            )
             .is_err()
     );
     assert!(h.server.running_names().is_empty());
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while h.server.get(NAME).is_ok() {
-        assert!(
-            h.receive(deadline),
-            "dead writer did not release the session"
-        );
-    }
+    assert_eq!(store.saved(NAME), before);
     let attachment = view.as_ref().unwrap();
     assert!(
         session
             .command(attachment.id, None, None, Command::ClosePane(0))
             .is_err()
     );
+    drop(blocker);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while h.server.get(NAME).is_ok() {
+        assert!(
+            h.receive(deadline),
+            "restarted writer did not confirm deletion"
+        );
+    }
+    assert!(matches!(
+        session.command(attachment.id, None, None, Command::ClosePane(0)),
+        Ok((Reply::Ended, true))
+    ));
+    session.close().unwrap();
+    assert!(store.saved(NAME).layout.is_none());
+    assert!(store.create(NAME).is_ok());
+}
+
+#[test]
+fn persistent_deletion_failure_unregisters_and_preserves_the_last_save() {
+    let (_root, h) = harness();
+    let store = h.server.store.as_ref().unwrap();
+    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    let session = h.server.get(NAME).unwrap();
+    let before = store.saved(NAME);
+    let blocker = block_commit(store);
+    assert!(
+        h.server
+            .request(
+                &mut view,
+                Request::Close { name: NAME.into() },
+                std::process::id()
+            )
+            .is_err()
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while h.server.get(NAME).is_ok() {
+        assert!(h.receive(deadline), "deletion did not exhaust retries");
+    }
+    drop(blocker);
+    assert!(session.save_failures() > 1);
+    assert!(h.server.reserve(NAME.into()).is_ok());
     assert!(session.close().is_err());
     assert_eq!(store.saved(NAME), before);
-    assert!(store.create(NAME).is_err());
+    let error = store.create(NAME).err().unwrap();
+    assert!(
+        error.to_string().contains("recover or discard"),
+        "{error:#}"
+    );
 }
 
 #[test]

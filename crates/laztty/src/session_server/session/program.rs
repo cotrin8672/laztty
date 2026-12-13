@@ -75,6 +75,45 @@ impl Programs {
 }
 
 impl Live {
+    fn approved_program(&mut self, view: u64, layout: Option<u64>, id: u64) -> Result<Plan> {
+        let plan = self
+            .programs
+            .take(view, id)
+            .context("program request expired")?;
+        ensure!(
+            layout == Some(plan.layout) && self.current(Some(view), &plan),
+            "program request expired"
+        );
+        Ok(plan)
+    }
+
+    fn cancel_preparation(&mut self, view: u64, layout: Option<u64>, pane: PaneId) -> Result<()> {
+        let tab = self
+            .views
+            .get(&view)
+            .context("attachment has ended")?
+            .location
+            .tab;
+        ensure!(
+            layout == Some(self.layout_revision)
+                && self.programs.focused.contains(&view)
+                && self.mux.visible_rect_in(tab, pane).is_some(),
+            "program is not visible"
+        );
+        let recovery = self.recovery.as_mut().context("no pending program")?;
+        ensure!(
+            recovery
+                .preparing
+                .get(&pane)
+                .is_some_and(|owner| owner.is_none_or(|id| id == view)),
+            "no matching shell preparation"
+        );
+        // The worker retains the decision slot until it drops the hook. No
+        // record has been consumed and a late hook cannot proceed to claim.
+        recovery.preparing.remove(&pane);
+        Ok(())
+    }
+
     fn lookup(&self, pane: PaneId) -> Option<Lookup> {
         let recovery = self.recovery.as_ref()?;
         if recovery.deciding.contains(&pane) || recovery.state(pane) != DormantState::ResumePending
@@ -109,18 +148,21 @@ impl Live {
     }
 
     fn current(&self, view: Option<u64>, plan: &Plan) -> bool {
-        self.layout_revision == plan.layout
-            && match view {
-                Some(view) => self.selected(view, plan.pane),
-                None => {
-                    self.visible(plan.pane)
-                        && !self
-                            .programs
-                            .offers
-                            .values()
-                            .any(|offer| offer.plan.pane == plan.pane)
-                }
+        // A prompt belongs to the layout it displayed. Automatic recovery
+        // can span the first window resize while waiting for a shell profile.
+        // Pane IDs are not reused and complete_shell applies the latest size.
+        let eligible = match view {
+            Some(view) => self.layout_revision == plan.layout && self.selected(view, plan.pane),
+            None => {
+                self.visible(plan.pane)
+                    && !self
+                        .programs
+                        .offers
+                        .values()
+                        .any(|offer| offer.plan.pane == plan.pane)
             }
+        };
+        eligible
             && self
                 .lookup(plan.pane)
                 .is_some_and(|lookup| lookup.record.record_id == plan.lookup.record.record_id)
@@ -170,6 +212,35 @@ impl Session {
         Some(offer.plan.prompt(offer.id))
     }
 
+    // Consume the offer in pipe order. Shell profiles can take seconds to
+    // start, so the window must remain able to poll and cancel in the meantime.
+    pub(in crate::session_server) fn resume_from_window(
+        self: &std::sync::Arc<Self>,
+        view: u64,
+        layout: Option<u64>,
+        id: u64,
+        failed: impl FnOnce(anyhow::Error) + Send + 'static,
+    ) -> Result<Reply> {
+        let mut guard = self.lock_live();
+        let live = guard.as_mut().context("session has ended")?;
+        ensure!(!self.frozen(), "session is shutting down");
+        let plan = live.approved_program(view, layout, id)?;
+        drop(guard);
+        if plan.lookup.record.owner_kind == OwnerKind::Job {
+            let session = self.clone();
+            std::thread::Builder::new()
+                .name("prepare shell job".into())
+                .spawn(move || {
+                    if let Err(error) = session.start_plan(Some(view), plan) {
+                        failed(error);
+                    }
+                })?;
+        } else {
+            self.start_plan(Some(view), plan)?;
+        }
+        Ok(Reply::Ok)
+    }
+
     pub(super) fn program_command(
         &self,
         mut guard: MutexGuard<'_, Option<Live>>,
@@ -178,19 +249,19 @@ impl Session {
         command: Command,
     ) -> Result<(Reply, bool)> {
         match command {
+            Command::CancelPreparation(pane) => {
+                let live = guard.as_mut().context("session has ended")?;
+                live.cancel_preparation(view, layout, pane)?;
+            }
             Command::UseShell(pane) => self.use_shell(guard, view, layout, pane)?,
             Command::InspectProgram(pane) => self.inspect(guard, view, layout, pane)?,
             Command::DecideProgram { id, action } => {
                 let live = guard.as_mut().context("session has ended")?;
-                let plan = live.programs.take(view, id);
                 if action == ProgramAction::Cancel {
+                    live.programs.take(view, id);
                     return Ok((Reply::Ok, false));
                 }
-                let plan = plan.context("program request expired")?;
-                ensure!(
-                    layout == Some(plan.layout) && live.current(Some(view), &plan),
-                    "program request expired"
-                );
+                let plan = live.approved_program(view, layout, id)?;
                 if action == ProgramAction::Shell {
                     self.use_shell(guard, view, layout, plan.pane)?;
                 } else {
@@ -231,7 +302,7 @@ impl Session {
             pane,
             layout,
             resolved: if self.active_policy.enabled() {
-                lookup.resolve()
+                lookup.for_prompt()
             } else {
                 lookup.disabled()
             },

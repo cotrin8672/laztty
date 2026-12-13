@@ -1,5 +1,6 @@
 mod candidates;
 mod recovery;
+mod retention;
 mod shutdown;
 
 use super::model::{Claim, PaneData};
@@ -458,6 +459,7 @@ fn application_directory_accepts_a_shared_parent_but_rechecks_private_children()
             .contains("no saved workspace")
     );
     std::fs::remove_file(store.pointer(NAME).with_extension("lock")).unwrap();
+    std::fs::remove_file(store.root.join("maintenance.lock")).unwrap();
     std::fs::remove_dir(&store.root).unwrap();
     std::fs::write(&store.root, b"conflict").unwrap();
     assert!(open().is_err());

@@ -266,6 +266,18 @@ pub(super) fn read(dir: &Path) -> Result<Workspace> {
     load(dir, &bytes).map(|(_, state)| state)
 }
 
+// Only the generations referenced by the verified index belong to this removal.
+pub(super) fn committed_files(dir: &Path, expected: &Workspace) -> Result<Vec<PathBuf>> {
+    let path = dir.join(INDEX);
+    let (index, state) = load(dir, &read_bytes(&path, INDEX_LIMIT)?)?;
+    ensure!(&state == expected, "workspace changed before cleanup");
+    let mut files = vec![path, index.current.path(dir)?];
+    if let Some(previous) = index.previous {
+        files.push(previous.path(dir)?);
+    }
+    Ok(files)
+}
+
 pub(super) fn commit(dir: &Path, state: &Workspace) -> Result<()> {
     state.validate()?;
     let path = dir.join(INDEX);

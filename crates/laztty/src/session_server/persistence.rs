@@ -4,6 +4,7 @@ mod disk;
 mod model;
 mod owner;
 mod recovery;
+mod retention;
 #[cfg(test)]
 mod tests;
 mod writer;
@@ -29,6 +30,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 #[cfg(test)]
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
@@ -76,6 +78,29 @@ fn lock(path: &Path) -> Result<File> {
 }
 
 impl Store {
+    // Readers may run together. Maintenance takes this lock for just one
+    // workspace so it cannot make an otherwise recoverable entry look busy.
+    // A timeout fails the operation rather than returning an incomplete list.
+    fn registry_guard(&self, maintenance: bool) -> Result<File> {
+        verify_private_directory(&self.root)?;
+        let guard = open_private_lock(&self.root.join("maintenance.lock"))?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let result = if maintenance {
+                guard.try_lock()
+            } else {
+                guard.try_lock_shared()
+            };
+            match result {
+                Ok(()) => return Ok(guard),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => return Err(error).context("workspace registry busy"),
+            }
+        }
+    }
+
     pub(crate) fn local(build: &str, instance: &str) -> Result<Self> {
         let endpoint = session_pipe::endpoint_name(Scope::Logon)?;
         let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("missing LOCALAPPDATA")?);
@@ -207,11 +232,13 @@ impl Store {
     }
 
     fn reserve(&self, name: &str) -> Result<Lease> {
-        verify_private_directory(&self.root)?;
         let pointer = self.pointer(name);
         // Independent names can start concurrently. Keep this short-lived
         // reservation through the first commit only, including a failed launch.
-        let reservation = lock(&pointer.with_extension("lock"))?;
+        let reservation = {
+            let _reader = self.registry_guard(false)?;
+            lock(&pointer.with_extension("lock"))?
+        };
         if let Some(dir) = self.lookup(name)? {
             let _guard = acquire(&dir)?;
             let prior = self.checked(&dir, name)?;
@@ -254,7 +281,7 @@ impl Store {
     // Require the exact identity seen during enumeration, even if the name
     // has since been reused.
     fn recover(&self, name: &str, id: &str, generation: u64) -> Result<Lease> {
-        let (_registration, mut lease) = self.selected(name, id, generation)?;
+        let (_reader, _registration, mut lease) = self.selected(name, id, generation, false)?;
         // Being allowed to inspect or explicitly discard a saved workspace
         // does not authorize changing its epoch or launching in another build.
         if lease.state.build_id != self.owner.build {

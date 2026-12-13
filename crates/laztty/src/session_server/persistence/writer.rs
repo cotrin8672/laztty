@@ -22,6 +22,9 @@ use std::{
 
 type Layout = MuxSnapshot<()>;
 const COALESCE: Duration = Duration::from_millis(250);
+// Keep a closed session reserved through short outages. Once these retries
+// are spent, retain the last confirmed generation and release the session.
+const DELETE_RETRIES: usize = 4;
 
 struct Save {
     layout: Option<Layout>,
@@ -331,29 +334,130 @@ fn coalesce(mut save: Save, mut receive: impl FnMut(Instant) -> Option<Save>) ->
     save
 }
 
-// A new snapshot or deletion supersedes a failed layout.
-fn next_save(rx: &Receiver<Save>, failed: Option<Save>, delay: Duration) -> Option<(Save, bool)> {
+// A new snapshot or deletion supersedes a failed layout. Only another
+// deletion may supersede a failed deletion. Late writes neither consume
+// retries nor extend the deadline, even under a continuous stream.
+fn next_save(
+    rx: &Receiver<Save>,
+    failed: Option<Save>,
+    delay: Duration,
+    status: &Status,
+) -> Option<(Save, bool)> {
     let Some(failed) = failed else {
         return rx.recv().ok().map(|save| (save, false));
     };
-    match rx.recv_timeout(delay) {
-        Ok(newer) => Some((newer, false)),
-        Err(mpsc::RecvTimeoutError::Timeout) => Some((failed, true)),
-        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+    let deadline = Instant::now() + delay;
+    let mut remaining = delay;
+    loop {
+        match rx.recv_timeout(remaining) {
+            Ok(newer) if failed.layout.is_none() && newer.layout.is_some() => {
+                if let Some(ack) = newer.ack {
+                    ack.finish(Err(anyhow::anyhow!("workspace deletion pending")), status);
+                }
+                remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Some((failed, true));
+                }
+            }
+            Ok(newer) => return Some((newer, false)),
+            Err(mpsc::RecvTimeoutError::Timeout) => return Some((failed, true)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
+enum Phase {
+    Unpublished,
+    Published,
+    Deleting(usize),
+    Shutdown,
+}
+
+impl Phase {
+    fn begin(&mut self, save: &Save) {
+        if matches!(save.ack, Some(Ack::Clean(_))) {
+            *self = Self::Shutdown;
+        } else if save.layout.is_none() && !matches!(self, Self::Deleting(_)) {
+            // An unpublished writer can already own a saved workspace.
+            // A deletion must retire that binding even as its first request.
+            *self = Self::Deleting(DELETE_RETRIES);
+        }
+    }
+
+    fn retry(&mut self, lease: &Lease, save: &Save, error: &anyhow::Error, retrying: bool) -> bool {
+        match self {
+            // Never advance the generation after save_initial fails.
+            Self::Unpublished | Self::Shutdown | Self::Deleting(0) => false,
+            Self::Published => {
+                (!retrying || super::disk::should_retry(error)) && lease.can_retry(save)
+            }
+            Self::Deleting(left) => {
+                *left -= 1;
+                true
+            }
+        }
     }
 }
 
 fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
-    let mut published = false;
-    let mut retry = None;
+    // Keep both the exclusive lease and the queue across an interrupted
+    // worker loop. Restart once, without replaying a claim or clean barrier.
+    let mut phase = Phase::Unpublished;
+    let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        serve(&mut lease, &rx, &status, &mut phase)
+    }))
+    .unwrap_or_else(|panic| {
+        if matches!(phase, Phase::Shutdown) {
+            std::panic::resume_unwind(panic);
+        }
+        tracing::error!("workspace writer interrupted");
+        status.report_pending.store(false, Ordering::Release);
+        status.notify();
+        serve(&mut lease, &rx, &status, &mut phase)
+    });
+    // A disconnected attachment may keep Session alive. Release the lock
+    // before reporting completion so it cannot strand the name.
+    drop(lease);
+    let Some((ack, result)) = finished else {
+        return;
+    };
+    if matches!(phase, Phase::Shutdown) {
+        status.clean.store(result.is_ok(), Ordering::Release);
+    } else {
+        if result.is_ok() {
+            status.deleted.store(true, Ordering::Release);
+        } else {
+            status.stopped.store(true, Ordering::Release);
+        }
+        status.notify();
+    }
+    drop(rx);
+    if let Some(ack) = ack {
+        ack.finish(result, &status);
+    }
+}
+
+fn serve(
+    lease: &mut Lease,
+    rx: &Receiver<Save>,
+    status: &Status,
+    phase: &mut Phase,
+) -> Option<(Option<Ack>, Result<()>)> {
+    // A natural exit has no caller to repeat an interrupted deletion.
+    let mut retry = matches!(phase, Phase::Deleting(_)).then(|| Save {
+        layout: None,
+        candidates: Candidates::new(),
+        ack: None,
+    });
     let mut delay = COALESCE;
-    while let Some((mut save, retrying)) = next_save(&rx, retry.take(), delay) {
+    while let Some((mut save, retrying)) = next_save(rx, retry.take(), delay, status) {
         if !retrying {
             save = coalesce(save, |deadline| {
                 let remaining = deadline.checked_duration_since(Instant::now())?;
                 rx.recv_timeout(remaining).ok()
             });
         }
+        phase.begin(&save);
         #[cfg(test)]
         assert!(
             !status.stop_worker.swap(false, Ordering::AcqRel),
@@ -365,57 +469,50 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
                 !status.panic_in_save.swap(false, Ordering::AcqRel),
                 "injected save panic"
             );
-            lease.save_layout(&save, &status)
+            lease.save_layout(&save, status)
         }))
         .unwrap_or_else(|_| Err(anyhow::anyhow!("workspace save interrupted")));
         // The clean snapshot is a terminal barrier. A late close or output
         // report must never replace it, even when the final write failed.
-        if let Some(Ack::Clean(tx)) = &save.ack {
-            drop(rx);
-            drop(lease);
-            status.clean.store(result.is_ok(), Ordering::Release);
-            let _ = tx.send(result);
-            return;
+        if matches!(phase, Phase::Shutdown) || (result.is_ok() && save.layout.is_none()) {
+            return Some((save.ack, result));
         }
-        if result.is_ok() && lease.state.shutdown_state == ShutdownState::Deleted {
-            // A disconnected attachment may keep Session alive. Release the
-            // lock before reporting success so the name can be reused now.
-            drop(lease);
-            status.deleted.store(true, Ordering::Release);
-            status.notify();
+        let Err(error) = result else {
+            *phase = Phase::Published;
             if let Some(ack) = save.ack {
-                ack.finish(result, &status);
+                ack.finish(Ok(()), status);
             }
-            return;
+            continue;
+        };
+        #[cfg(test)]
+        status.failed.fetch_add(1, Ordering::Release);
+        let reschedule = phase.retry(lease, &save, &error, retrying);
+        if !reschedule && save.layout.is_none() {
+            tracing::error!(workspace = %lease.state.name,
+                "workspace deletion failed; retaining the last confirmed save: {error:#}");
+            return Some((
+                save.ack,
+                Err(error.context("workspace deletion failed; last confirmed save retained")),
+            ));
         }
-        // An unsuccessful save_initial aborts setup. A delayed retry could
-        // otherwise advance the generation after the caller saw a failure.
-        published |= result.is_ok();
-        let reschedule = published
-            && result.as_ref().is_err_and(|error| {
-                save.layout.is_none() || !retrying || super::disk::should_retry(error)
-            })
-            && lease.can_retry(&save);
         delay = if retrying {
             (delay * 2).min(Duration::from_secs(5))
         } else {
             COALESCE
         };
-        if let Err(error) = &result {
-            #[cfg(test)]
-            status.failed.fetch_add(1, Ordering::Release);
-            tracing::error!("workspace save failed: {error:#}");
-        }
+        tracing::error!("workspace save failed: {error:#}");
         if let Some(ack) = save.ack.take() {
             ack.finish(
-                result.context("workspace save unconfirmed; in-memory changes may already apply"),
-                &status,
+                Err(error
+                    .context("workspace save unconfirmed; in-memory changes may already apply")),
+                status,
             );
         }
         if reschedule {
             retry = Some(save);
         }
     }
+    None
 }
 
 impl Lease {
@@ -531,6 +628,7 @@ mod tests {
     #[test]
     fn queued_deletion_supersedes_a_failed_layout_and_disconnect_cancels_retry() {
         let (tx, rx) = mpsc::channel();
+        let status = Status::default();
         let failed = || {
             Some(Save {
                 layout: Some(super::super::tests::layout(())),
@@ -544,12 +642,107 @@ mod tests {
             ack: None,
         })
         .unwrap();
-        let (next, retrying) = next_save(&rx, failed(), Duration::ZERO).unwrap();
+        let (next, retrying) = next_save(&rx, failed(), Duration::ZERO, &status).unwrap();
         assert!(!retrying && next.layout.is_none());
-        let (next, retrying) = next_save(&rx, failed(), Duration::ZERO).unwrap();
+        let (next, retrying) = next_save(&rx, failed(), Duration::ZERO, &status).unwrap();
         assert!(retrying && next.layout.is_some());
         drop(tx);
-        assert!(next_save(&rx, failed(), Duration::ZERO).is_none());
+        assert!(next_save(&rx, failed(), Duration::ZERO, &status).is_none());
+    }
+
+    #[test]
+    fn deletion_retry_rejects_late_layout_decision_report_and_clean_without_losing_its_deadline() {
+        let status = Status::default();
+        status.report_pending.store(true, Ordering::Release);
+        let (tx, rx) = mpsc::channel();
+        let (ack, replies) = mpsc::channel();
+        let deletion = || Save {
+            layout: None,
+            candidates: Candidates::new(),
+            ack: None,
+        };
+        for reply in [
+            Ack::Caller(ack.clone()),
+            Ack::Decision(0, Outcome::Claimed, ack.clone()),
+            Ack::Report,
+            Ack::Clean(ack),
+        ] {
+            tx.send(Save {
+                layout: Some(super::super::tests::layout(())),
+                candidates: Candidates::new(),
+                ack: Some(reply),
+            })
+            .unwrap();
+        }
+        tx.send(deletion()).unwrap();
+        // An expired deadline must win even while late writes are queued.
+        let (retry, retrying) = next_save(&rx, Some(deletion()), Duration::ZERO, &status).unwrap();
+        assert!(retrying && retry.layout.is_none());
+        let (next, retrying) =
+            next_save(&rx, Some(retry), Duration::from_secs(15), &status).unwrap();
+        assert!(!retrying && next.layout.is_none());
+        for _ in 0..3 {
+            let error = replies.try_recv().unwrap().unwrap_err();
+            assert!(error.to_string().contains("deletion pending"));
+        }
+        assert!(!status.report_pending.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn deletion_as_the_first_request_retries_without_an_initial_layout_save() {
+        let root = tempfile::tempdir().unwrap();
+        let store = super::super::Store::isolated(root.path().join("v1")).unwrap();
+        let lease = super::super::tests::start(&store);
+        let before = lease.state.clone();
+        let writer = Writer::start(lease).unwrap();
+        let (tx, rx) = mpsc::channel();
+        writer.notify_on_deletion(Wake::new(
+            crate::session_server::SessionKey {
+                name: before.name.as_str().into(),
+                id: 1,
+            },
+            tx,
+        ));
+        writer.panic_next(false);
+        assert!(writer.save(None, true).unwrap().wait().is_err());
+        rx.recv_timeout(Duration::from_secs(15)).unwrap();
+        assert!(writer.deleted());
+        let deleted = store.saved(&before.name);
+        assert_eq!(deleted.shutdown_state, ShutdownState::Deleted);
+        assert_eq!(deleted.saved_generation, before.saved_generation + 1);
+        assert!(deleted.layout.is_none());
+    }
+
+    #[test]
+    fn second_worker_panic_signals_abandonment_and_retains_the_last_save() {
+        let root = tempfile::tempdir().unwrap();
+        let store = super::super::Store::isolated(root.path().join("v1")).unwrap();
+        let writer = store.create("twice").unwrap();
+        let save = || {
+            writer
+                .save(Some(super::super::tests::layout(())), true)
+                .unwrap()
+                .wait()
+        };
+        save().unwrap();
+        let before = store.saved("twice");
+        let (tx, rx) = mpsc::channel();
+        writer.notify_on_deletion(Wake::new(
+            crate::session_server::SessionKey {
+                name: "twice".into(),
+                id: 1,
+            },
+            tx,
+        ));
+        for stopped in [false, true] {
+            writer.panic_next(true);
+            assert!(save().is_err());
+            let wake = rx.recv_timeout(Duration::from_secs(15)).unwrap();
+            wake.drain(|_| assert_eq!(writer.abandoned(), stopped));
+        }
+        assert!(writer.save(None, true).is_err());
+        assert!(!writer.deleted());
+        assert_eq!(store.saved("twice"), before);
     }
 
     #[test]

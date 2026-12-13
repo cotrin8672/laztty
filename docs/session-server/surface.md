@@ -45,6 +45,8 @@ SSH ではインライン HTML と登録ディレクトリの資産をサーバ�
 uv run --script tools/check_shared_webview_windows.py
 uv run --script tools/check_shared_webview_windows.py --socket
 uv run --script tools/check_shared_webview_windows.py --placement
+uv run --script tools/check_shared_webview_windows.py --blur
+uv run --script tools/check_shared_webview_windows.py --split-blur
 ```
 
 順に、フォームの独立した入力と再接続、登録ディレクトリからの再読込、親子配置の前後関係・入力透過・DOM の継続・連鎖解除を調べる。配布物を検証する場合は `--binary` で展開した `laztty.exe` を指定する。

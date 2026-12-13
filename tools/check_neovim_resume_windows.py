@@ -31,6 +31,27 @@ vim.opt.runtimepath:prepend(vim.env.TEST_PLUGIN)
 vim.o.shadafile = 'NONE'
 vim.o.swapfile = false
 local options = vim.o.sessionoptions
+vim.api.nvim_create_autocmd('OptionSet', { pattern = 'sessionoptions', callback = function()
+  vim.fn.writefile({'sessionoptions changed'}, vim.env.TEST_READY .. '.options')
+end })
+-- Exercise the OSC byte limit independently of Windows path-length limits.
+local cwd = vim.fn.getcwd
+function TestReport(size)
+  if size == 'fail' then
+    -- Fail only the replacement. The subsequent clear uses the real TUI.
+    local api, key = vim.api, 'nvim_ui_send'
+    if not api[key] then api, key = vim.fn, 'chansend' end
+    local send = api[key]
+    api[key] = function(_, packet)
+      api[key] = send
+      if key == 'chansend' then return #packet - 1 end
+      error('test transport failure')
+    end
+    size = 0
+  end
+  vim.fn.getcwd = size == 0 and cwd or function() return 'C:/' .. ('x'):rep(size) end
+  vim.api.nvim_exec_autocmds('FocusLost', {})
+end
 require('laztty.resume').setup()
 vim.api.nvim_create_autocmd('VimEnter', { callback = function()
   local child = vim.system({vim.env.ComSpec, '/d', '/c', 'if defined OSC7577_TOKEN exit 1'}):wait()
@@ -116,7 +137,7 @@ class Editor:
         assert session.is_file() and self.key not in session.read_text(encoding="utf-8")
         return session
 
-    def finish(self, command):
+    def finish(self, command, *, clears=0):
         if command is not None:
             self.process.write(command + "\r")
         else:
@@ -127,14 +148,40 @@ class Editor:
             psutil.Process(pid).kill()
         self.reader.join(timeout=15)
         assert not self.reader.is_alive(), "Neovim did not exit"
-        clears = [f for f in self.frames() if "clear" in f]
-        if self.key and command == ":qa!":
-            assert len(clears) == 1 and clears[0]["clear"] == "1"
-        else:
-            assert not clears
+        assert [f["clear"] for f in self.frames() if "clear" in f] == ["1"] * clears
+        assert not Path(str(self.ready) + ".options").exists(), "unexpected OptionSet"
 
     def close(self):
         self.process.close(force=True)
+
+
+def check_replacements(editor, work):
+    session = editor.report(work)
+
+    def replace(size):
+        count = len(editor.frames())
+        editor.process.write(f":lua TestReport({size!r})\r")
+        frames = wait_for(lambda: editor.frames()[count:], "no response to session update")
+        frame, = frames
+        return frame
+
+    # Base64 grows by four bytes per three input bytes. Keep PID, time,
+    # session path and the sender's BEL terminator in the frame budget.
+    packet = OSC.findall(editor.output)[-1]
+    fixed = len("\x1b]7577;") + len(packet) + 1 - len(editor.frames()[-1]["cwd"])
+    size = 3 * ((8192 - fixed) // 4) - len("C:/")
+    assert decode(replace(size)["cwd"]) == "C:/" + "x" * size
+    assert replace(size + 1)["clear"] == "1"
+    assert Path(decode(replace(0)["cwd"])) == work
+    assert replace("fail")["clear"] == "1"
+    assert Path(decode(replace(0)["cwd"])) == work
+    # Force mksession to fail after the previous candidate was published.
+    obstacle = session.with_name("pending.vim")
+    obstacle.mkdir()
+    assert replace(0)["clear"] == "1"
+    obstacle.rmdir()
+    editor.finish(":qa!", clears=3)
+    assert not session.exists()
 
 
 def check(nvim, home):
@@ -163,6 +210,15 @@ def check(nvim, home):
         blocked.finish(":cq 5")
         assert not blocked.frames()
         storage.unlink()
+        check_replacements(start(first), work)
+        lost = start(first)
+        preserved = lost.report(work)
+        backend = psutil.Process(lost.info()["pid"])
+        lost.process.close()
+        backend.wait(timeout=15)
+        lost.reader.join(timeout=15)
+        assert not lost.reader.is_alive() and preserved.is_file()
+        assert all("clear" not in frame for frame in lost.frames())
         stale = storage / "resume/nvim-2147483646-ABCxyz"
         stale.mkdir(parents=True)
         (stale / "session.vim").write_text("old", encoding="utf-8")
@@ -175,7 +231,7 @@ def check(nvim, home):
         b = start(second)
         two = b.report(work)
         assert one != two and one.is_file()
-        b.finish(":qa!")
+        b.finish(":qa!", clears=1)
         assert not two.exists() and one.is_file()
         a.process.write(":silent edit second.txt\r:silent cd next\r")
         assert a.report(other) == one
@@ -187,10 +243,10 @@ def check(nvim, home):
         assert {first, second} <= set(map(Path, info["buffers"]))
         three = restored.report(other)
         assert three != one
-        restored.finish(":cq 5")
-        assert three.is_file()
+        restored.finish(":cq 5", clears=1)
+        assert not three.exists() and one.is_file()
         print(f"Neovim {info['version']}: ConPTY OSC 7577, isolated instances, child environment, "
-              "failed save, expiry, clear, interrupted exit, cwd and two restored buffers passed")
+              "frame limits, failed save, expiry, quit, cquit, lost TUI, crash and two restored buffers passed")
 
 
 if __name__ == "__main__":

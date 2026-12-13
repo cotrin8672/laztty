@@ -3,10 +3,15 @@ local M = {}
 local uv = vim.uv
 local group
 
+local function has_tui()
+  return vim.iter(vim.api.nvim_list_uis()):any(function(ui) return ui.stdout_tty end)
+end
+
 local function send(key, fields)
   local body = ('pid=%d:time=%d:%s'):format(vim.fn.getpid(), os.time(), fields)
   local mac = vim.fn.sha256(body .. ':' .. key)
   local frame = '\27]7577;' .. body .. ':mac=' .. mac .. '\7'
+  -- OSC 7577 requires at least 2048 bytes. laztty accepts 8192 including BEL.
   if #frame > 8192 then
     return false
   end
@@ -15,7 +20,7 @@ local function send(key, fields)
   end
   -- Neovim 0.11, as in laztty.smart_splits.
   local ok, written = pcall(vim.fn.chansend, vim.v.stderr, frame)
-  return ok and written > 0
+  return ok and written == #frame
 end
 
 local function remove(dir)
@@ -43,18 +48,24 @@ local function collect(root)
   end
 end
 
+local function sessionoptions(value)
+  vim.api.nvim_cmd({
+    cmd = 'set', args = { 'sessionoptions=' .. value }, mods = { noautocmd = true },
+  }, {})
+end
+
 local function save(path, temp)
   local previous, options = vim.v.this_session, vim.o.sessionoptions
   local ok = pcall(function()
     -- Do not capture terminal commands, options, mappings or global variables.
-    vim.cmd('noautocmd set sessionoptions=blank,buffers,curdir,folds,help,tabpages,winsize')
+    sessionoptions('blank,buffers,curdir,folds,help,tabpages,winsize')
     vim.api.nvim_cmd({
       cmd = 'mksession', args = { temp }, bang = true,
       mods = { silent = true, noautocmd = true }, magic = { file = false },
     }, {})
   end)
   vim.v.this_session = previous
-  vim.cmd('noautocmd set sessionoptions=' .. options)
+  sessionoptions(options)
   if ok and uv.fs_rename(temp, path) then
     return true
   end
@@ -70,15 +81,29 @@ function M.setup()
   vim.env.OSC7577_TOKEN = nil
   group = vim.api.nvim_create_augroup('LazttyResume', { clear = true })
   local dir, path, temp, scheduled, quitting, reported
+  local function clear()
+    if reported and has_tui() and send(key, 'clear=1') then
+      reported = false
+    end
+    return not reported
+  end
+
+  local function report()
+    local cwd = vim.fn.getcwd()
+    if not save(path, temp) then
+      return false
+    end
+    local encode = vim.base64.encode
+    return send(key, 'argv=' .. encode('nvim') .. ',' .. encode('-S') .. ','
+      .. encode(path) .. ':cwd=' .. encode(cwd))
+  end
+
   local function update()
     scheduled = false
-    if quitting or vim.v.exiting ~= vim.NIL then
+    if quitting or vim.v.exiting ~= vim.NIL or not has_tui() then
       return
     end
     if not dir then
-      if not vim.iter(vim.api.nvim_list_uis()):any(function(ui) return ui.stdout_tty end) then
-        return
-      end
       local root = vim.fs.joinpath(vim.fn.stdpath('state'), 'laztty', 'resume')
       vim.fn.mkdir(root, 'p', 448)
       collect(root)
@@ -86,11 +111,13 @@ function M.setup()
       path = vim.fs.joinpath(dir, 'session.vim')
       temp = vim.fs.joinpath(dir, 'pending.vim')
     end
-    local cwd = vim.fn.getcwd()
-    if save(path, temp) then
-      local encode = vim.base64.encode
-      reported = send(key, 'argv=' .. encode('nvim') .. ',' .. encode('-S') .. ','
-        .. encode(path) .. ':cwd=' .. encode(cwd)) or reported
+    local ok, sent = pcall(report)
+    if ok and sent then
+      reported = true
+    else
+      -- The old cwd may now point at a different session. Keep reported
+      -- set if the clear also fails, so normal exit can retry it.
+      clear()
     end
   end
 
@@ -111,21 +138,31 @@ function M.setup()
     })
   end
 
-  vim.api.nvim_create_autocmd('ExitPre', {
-    group = group,
-    callback = function()
+  if vim.v.exitreason == nil then
+    -- 0.11 lacks v:exitreason, and :cquit skips ExitPre. Require an explicit
+    -- quit instead of inferring intent from a nonzero status.
+    local function leaving()
       quitting = true
-      -- A failed :quit can return control to the editor.
-      vim.schedule(function() quitting = false end)
-    end,
-  })
+      vim.schedule(function() quitting = false end) -- A failed :quit can return.
+    end
+    vim.api.nvim_create_autocmd('ExitPre', { group = group, callback = leaving })
+    vim.api.nvim_create_autocmd('CmdlineLeave', {
+      group = group, pattern = ':',
+      callback = function()
+        local line = vim.fn.getcmdline()
+        if not vim.v.event.abort and line:find('cq', 1, true) then
+          local ok, cmd = pcall(vim.api.nvim_parse_cmd, line, {})
+          if ok and cmd.cmd == 'cquit' then leaving() end
+        end
+      end,
+    })
+  end
   vim.api.nvim_create_autocmd('VimLeave', {
     group = group,
     callback = function()
-      if quitting and vim.v.dying == 0 and vim.v.exiting == 0 and dir then
-        if not reported or send(key, 'clear=1') then
-          remove(dir)
-        end
+      if dir and (quitting or vim.v.exitreason == 'quit') and vim.v.dying == 0
+        and vim.v.exiting ~= vim.NIL and clear() then
+        remove(dir)
       end
     end,
   })

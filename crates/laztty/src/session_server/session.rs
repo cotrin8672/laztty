@@ -312,6 +312,19 @@ impl Session {
     pub fn webview(&self, id: u64, request: crate::session_wire::PageRequest) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
+        // Clicks on inactive splits send FocusPane first. A delayed focus or
+        // shortcut from the old pane must not regain control after a switch.
+        use crate::{session_wire::PageAction, webview::NativePageEvent};
+        if matches!(
+            request.action,
+            PageAction::Focus(true) | PageAction::Protocol(NativePageEvent::ForwardKey { .. })
+        ) && live
+            .views
+            .get(&id)
+            .is_none_or(|view| view.location.pane != request.pane)
+        {
+            return Ok(());
+        }
         live.launch.surfaces.request(id, request, &live.mux)
     }
 
@@ -723,7 +736,10 @@ impl Live {
                 };
                 return self.apply_input(id, pane, input);
             }
-            Command::InspectProgram(_) | Command::DecideProgram { .. } | Command::UseShell(_) => {
+            Command::InspectProgram(_)
+            | Command::CancelPreparation(_)
+            | Command::DecideProgram { .. }
+            | Command::UseShell(_) => {
                 unreachable!("handled before applying ordinary commands")
             }
             Command::FocusPane(pane) => self.focus_pane(id, pane)?,
@@ -1096,6 +1112,7 @@ impl Live {
         view.select(location);
         if previous != view.location.pane {
             view.input.release_buttons(&self.mux);
+            self.launch.surfaces.release_focus(id, previous);
             self.programs.dismiss(id);
         }
         self.last = view.location;
@@ -1155,7 +1172,7 @@ impl Live {
                     state: self
                         .recovery
                         .as_ref()
-                        .map(|r| r.state(placement.id))
+                        .map(|r| r.state_for_view(placement.id, id))
                         .unwrap_or_default(),
                     rect: [rect.x, rect.y, rect.w, rect.h],
                 });

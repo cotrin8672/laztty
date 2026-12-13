@@ -55,8 +55,55 @@ fn unknown_shells_and_explicit_scripts_keep_direct_launch() {
 #[test]
 fn an_existing_session_client_cannot_claim_its_own_shell_hook() {
     let pid = std::process::id();
-    assert!(resume::job_peer(None, pid));
-    assert!(!resume::job_peer(Some(pid), pid));
+    assert!(resume::job_peer(None, pid).is_some());
+    assert!(resume::job_peer(Some(pid), pid).is_none());
+}
+
+#[test]
+fn cancellation_while_waiting_retires_the_hook() {
+    let id = "cancelled-while-waiting";
+    let pending = PendingHook::register(id.into());
+    let active = std::cell::Cell::new(true);
+    let error = pending
+        .wait(
+            || active.replace(false),
+            || false,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), "shell preparation cancelled");
+    assert!(!lock_or_recover(&PENDING).contains_key(id));
+}
+
+#[test]
+fn early_shell_exit_and_timeout_retire_only_the_failed_hook() {
+    let other = PendingHook::register("other-shell".into());
+    for (id, exited, remaining, reason) in [
+        (
+            "exited",
+            true,
+            Duration::from_secs(2),
+            "shell exited before the hook was ready",
+        ),
+        (
+            "timed-out",
+            false,
+            Duration::ZERO,
+            "shell startup timed out; review the program again",
+        ),
+    ] {
+        let pending = PendingHook::register(id.into());
+        assert!(lock_or_recover(&PENDING).contains_key(id));
+        let error = pending
+            .wait(|| true, || exited, Instant::now() + remaining)
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), reason);
+        let hooks = lock_or_recover(&PENDING);
+        assert!(!hooks.contains_key(id));
+        assert!(hooks.contains_key(&other.id));
+    }
 }
 
 #[test]

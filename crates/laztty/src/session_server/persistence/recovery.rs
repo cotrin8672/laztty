@@ -33,6 +33,18 @@ impl Store {
     }
 
     fn list(&self, include_other_builds: bool) -> Result<Vec<RecoveryEntry>> {
+        let _reader = self.registry_guard(false)?;
+        let mut entries =
+            self.collect_saved(false, |lease| self.entry(lease, include_other_builds))?;
+        entries.sort_unstable_by(|a, b| a.target.name.cmp(&b.target.name));
+        Ok(entries)
+    }
+
+    pub(super) fn collect_saved<T>(
+        &self,
+        maintenance: bool,
+        mut visit: impl FnMut(Lease) -> Result<T>,
+    ) -> Result<Vec<T>> {
         verify_private_directory(&self.root)?;
         let mut entries = Vec::new();
         for item in fs::read_dir(&self.root)? {
@@ -50,17 +62,19 @@ impl Store {
             }
             // A busy, unreadable or foreign workspace must neither hide
             // unrelated entries nor expose unverified names to the client.
-            match self.entry(&pointer, include_other_builds) {
+            let _writer = maintenance.then(|| self.registry_guard(true)).transpose()?;
+            match self
+                .candidate(&pointer, None, maintenance)
+                .and_then(|(_registration, lease)| visit(lease))
+            {
                 Ok(entry) => entries.push(entry),
                 Err(error) => tracing::debug!("skipping unavailable workspace: {error:#}"),
             }
         }
-        entries.sort_unstable_by(|a, b| a.target.name.cmp(&b.target.name));
         Ok(entries)
     }
 
-    fn entry(&self, pointer: &Path, include_other_builds: bool) -> Result<RecoveryEntry> {
-        let (_registration, lease) = self.candidate(pointer, None)?;
+    fn entry(&self, lease: Lease, include_other_builds: bool) -> Result<RecoveryEntry> {
         let saved_at_unix_ms = disk::saved_at_unix_ms(&lease.dir)?;
         let state = lease.state;
         let other = state.build_id != self.owner.build;
@@ -112,15 +126,27 @@ impl Store {
         Ok(builds)
     }
 
-    pub(super) fn selected(&self, name: &str, id: &str, generation: u64) -> Result<(File, Lease)> {
-        verify_private_directory(&self.root)?;
-        self.candidate(&self.pointer(name), Some((name, id, generation)))
+    pub(super) fn selected(
+        &self,
+        name: &str,
+        id: &str,
+        generation: u64,
+        maintenance: bool,
+    ) -> Result<(File, File, Lease)> {
+        let guard = self.registry_guard(maintenance)?;
+        let (registration, lease) = self.candidate(
+            &self.pointer(name),
+            Some((name, id, generation)),
+            maintenance,
+        )?;
+        Ok((guard, registration, lease))
     }
 
     fn candidate(
         &self,
         pointer: &Path,
         expected: Option<(&str, &str, u64)>,
+        include_deleted: bool,
     ) -> Result<(File, Lease)> {
         let registration = lock(&pointer.with_extension("lock"))?;
         let dir = self
@@ -141,7 +167,7 @@ impl Store {
             );
         }
         ensure!(
-            state.shutdown_state != ShutdownState::Deleted,
+            include_deleted || state.shutdown_state != ShutdownState::Deleted,
             "workspace was deleted"
         );
         read_owner(&dir)?.ensure_recoverable(&self.owner, &state)?;
@@ -177,8 +203,8 @@ impl Store {
     }
 
     pub(in crate::session_server) fn discard(&self, target: &RecoveryTarget) -> Result<()> {
-        let (_registration, mut lease) =
-            self.selected(&target.name, &target.id, target.generation)?;
+        let (_reader, _registration, mut lease) =
+            self.selected(&target.name, &target.id, target.generation, false)?;
         let mut deleted = lease.state.clone();
         deleted.shutdown_state = ShutdownState::Deleted;
         deleted.layout = None;

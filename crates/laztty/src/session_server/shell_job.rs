@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Mutex, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 
@@ -42,6 +42,8 @@ struct Job {
 
 pub(super) struct WaitingJob {
     pub(super) path: Option<String>,
+    peer: resume::JobPeer,
+    hook: resume::Hook,
     pipe: Pipe,
     shell: StartedShell,
 }
@@ -104,30 +106,73 @@ fn hook(command: &[String], id: &str) -> Option<Vec<String>> {
     Some(command)
 }
 
-pub(super) fn prepare(shell: &PreparedShell, cwd: &Path) -> Result<Option<WaitingJob>> {
+struct PendingHook {
+    id: String,
+    receive: mpsc::Receiver<Arrival>,
+}
+
+impl PendingHook {
+    fn register(id: String) -> Self {
+        let (send, receive) = mpsc::channel();
+        lock_or_recover(&PENDING).insert(id.clone(), send);
+        Self { id, receive }
+    }
+
+    fn wait(
+        self,
+        active: impl Fn() -> bool,
+        exited: impl Fn() -> bool,
+        deadline: Instant,
+    ) -> Result<Arrival> {
+        loop {
+            ensure!(active(), "shell preparation cancelled");
+            ensure!(!exited(), "shell exited before the hook was ready");
+            let left = deadline.saturating_duration_since(Instant::now());
+            ensure!(
+                !left.is_zero(),
+                "shell startup timed out; review the program again"
+            );
+            match self
+                .receive
+                .recv_timeout(left.min(Duration::from_millis(100)))
+            {
+                Ok(arrival) => return Ok(arrival),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    anyhow::bail!("shell hook unavailable")
+                }
+            }
+        }
+    }
+}
+
+impl Drop for PendingHook {
+    fn drop(&mut self) {
+        lock_or_recover(&PENDING).remove(&self.id);
+    }
+}
+
+pub(super) fn prepare(
+    shell: &PreparedShell,
+    cwd: &Path,
+    active: impl Fn() -> bool,
+) -> Result<Option<WaitingJob>> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).context("generate shell rendezvous")?;
     let id = data_encoding::HEXLOWER.encode(&bytes);
     let Some(command) = hook(shell.command(), &id) else {
         return Ok(None);
     };
-    let (send, receive) = mpsc::channel();
-    lock_or_recover(&PENDING).insert(id.clone(), send);
-    let started = shell.start_hook(command, cwd);
-    let arrival = started.and_then(|shell| {
-        let arrival = receive
-            .recv_timeout(TIMEOUT)
-            .context("shell hook unavailable")?;
-        Ok((shell, arrival))
-    });
-    lock_or_recover(&PENDING).remove(&id);
-    let (shell, arrival) = arrival?;
+    let pending = PendingHook::register(id);
+    let hook = resume::Hook::default();
+    let shell = shell.start_hook(command, cwd, hook.clone())?;
+    let arrival = pending.wait(active, || shell.0.exited(), Instant::now() + TIMEOUT)?;
     let pid = shell.0.root_process_id().context("missing shell process")?;
-    ensure!(
-        !shell.0.exited() && resume::job_peer(Some(pid), arrival.peer),
-        "unexpected shell hook"
-    );
+    ensure!(!shell.0.exited(), "shell exited");
+    let peer = resume::job_peer(Some(pid), arrival.peer).context("unexpected shell hook")?;
     Ok(Some(WaitingJob {
+        peer,
+        hook,
         path: arrival.path,
         pipe: arrival.pipe,
         shell,
@@ -175,6 +220,11 @@ impl WaitingJob {
             image: image.into(),
             cwd: self.shell.3.clone(),
         };
+        // The application may report before the helper acknowledges the launch.
+        ensure!(
+            self.hook.set((self.peer, job.image.clone())).is_ok(),
+            "shell hook already used"
+        );
         exchange(self.pipe, |pipe| {
             wire::write(pipe, &job)?;
             ensure!(wire::read::<bool>(pipe)?, "job could not be started");
@@ -190,7 +240,7 @@ pub(crate) fn run(id: &str) -> Result<()> {
     // SAFETY: This is a live pipe client and server is a writable PID.
     let ok = unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut server) };
     ensure!(
-        ok != 0 && resume::job_peer(None, server),
+        ok != 0 && resume::job_peer(None, server).is_some(),
         "unexpected session server"
     );
     let child = exchange(pipe, |pipe| {

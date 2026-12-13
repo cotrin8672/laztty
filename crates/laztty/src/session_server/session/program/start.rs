@@ -52,7 +52,7 @@ impl Session {
         &self,
         view: Option<u64>,
         plan: &mut Plan,
-    ) -> Result<(PreparedShell, Option<shell_job::WaitingJob>)> {
+    ) -> Result<Option<(PreparedShell, Option<shell_job::WaitingJob>)>> {
         let pane = plan.pane;
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
@@ -66,27 +66,44 @@ impl Session {
             .launch
             .prepare_shell(pane, plan.resolved.cwd.clone(), geometry);
         if plan.lookup.record.owner_kind != OwnerKind::Job {
-            return Ok((shell, None));
+            return Ok(Some((shell, None)));
         }
-        live.recovery
-            .as_mut()
-            .expect("current plan")
-            .deciding
-            .insert(pane);
+        let recovery = live.recovery.as_mut().expect("current plan");
+        recovery.deciding.insert(pane);
+        recovery.preparing.insert(pane, view);
+        live.changed();
         drop(guard);
-        let job = Self::attempt_launch(|| shell_job::prepare(&shell, &plan.resolved.cwd));
+        let job = Self::attempt_launch(|| {
+            shell_job::prepare(&shell, &plan.resolved.cwd, || {
+                !self.frozen()
+                    && self.lock_live().as_ref().is_some_and(|live| {
+                        live.recovery
+                            .as_ref()
+                            .is_some_and(|r| r.preparing.contains_key(&pane))
+                            && match view {
+                                Some(id) => {
+                                    live.selected(id, pane) && live.layout_revision == plan.layout
+                                }
+                                None => live.visible(pane),
+                            }
+                    })
+            })
+        });
         if let Ok(Some(waiting)) = &job {
             plan.lookup.path.clone_from(&waiting.path);
         }
         let unchanged = plan.resolved.unchanged(&plan.lookup);
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
-        ensure!(
-            live.recovery
-                .as_mut()
-                .is_some_and(|r| r.deciding.remove(&pane)),
-            "pane has ended"
-        );
+        let recovery = live.recovery.as_mut().context("pane has ended")?;
+        ensure!(recovery.deciding.remove(&pane), "pane has ended");
+        let active = recovery.preparing.remove(&pane).is_some();
+        live.changed();
+        if !active {
+            // Cancellation is a successful UI action. Keep the saved record
+            // and let the user inspect it again once the worker has stopped.
+            return Ok(None);
+        }
         let job = job?;
         if !unchanged {
             live.programs.forget(pane);
@@ -94,17 +111,19 @@ impl Session {
             live.programs.paths.insert(pane, plan.lookup.path.clone());
             anyhow::bail!("shell profile changed the executable, review again");
         }
-        Ok((shell, job))
+        Ok(Some((shell, job)))
     }
 
     pub(super) fn start_plan(&self, view: Option<u64>, mut plan: Plan) -> Result<()> {
         let pane = plan.pane;
         ensure!(self.active_policy.enabled(), "program resume is disabled");
-        ensure!(
-            plan.resolved.reason.is_none() && plan.resolved.unchanged(&plan.lookup),
-            "program changed, review again"
-        );
-        let (shell, job) = self.prepare_program(view, &mut plan)?;
+        plan.resolved = plan
+            .resolved
+            .pin_for_launch(&plan.lookup)
+            .context("program changed, review again")?;
+        let Some((shell, job)) = self.prepare_program(view, &mut plan)? else {
+            return Ok(());
+        };
         let image = plan
             .resolved
             .image

@@ -166,7 +166,7 @@ fn headless_registration_survives_gui_churn_and_rpc_numbers_are_document_local()
                 &terminal,
                 view,
                 subscriber,
-                false,
+                matches!(action, PageAction::Focus(true)),
                 PageRequest {
                     pane: 1,
                     id: a.id,
@@ -271,6 +271,39 @@ fn headless_registration_survives_gui_churn_and_rpc_numbers_are_document_local()
         PagePush::Focus(true)
     ));
     assert!(replacement.try_recv().is_err());
+    // Switching the other GUI must leave the owner alone. Switching the
+    // owner releases the socket even though its page remains visible.
+    state.release_focus(4, 1);
+    let blurred = |state: &Surfaces| {
+        state.panes[&1]
+            .listener
+            .socket_host()
+            .unwrap()
+            .focus_matches(None)
+    };
+    assert!(!blurred(&state));
+    state.release_focus(2, 1);
+    next(&mut state, &terminal);
+    assert!(blurred(&state));
+    assert_eq!(cli.read()["focused"], false);
+
+    // Leave the pane after the click, before draining its FocusChanged.
+    request(&mut state, 2, 1, PageAction::Focus(true));
+    assert!(!blurred(&state));
+    state.release_focus(2, 1);
+    assert!(blurred(&state));
+    next(&mut state, &terminal);
+    next(&mut state, &terminal);
+    assert_eq!(cli.read()["focused"], true);
+    assert_eq!(cli.read()["focused"], false);
+    assert!(second.try_recv().is_err());
+    cli.send(json!({"op":"focus","instance":instance}));
+    next(&mut state, &terminal);
+    assert_eq!(cli.read()["focused"], true);
+    assert!(matches!(
+        second.recv_timeout(WAIT).unwrap().action,
+        PagePush::Focus(true)
+    ));
     cli.send(json!({"op":"laztty.update","instance":instance,"reqId":"u","interactive":false}));
     next(&mut state, &terminal);
     let replies = [cli.read(), cli.read()];

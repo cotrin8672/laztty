@@ -37,13 +37,14 @@ fn snapshot(layout_revision: u64) -> Reply {
 }
 
 #[test]
-fn program_commands_require_a_negotiated_window_and_only_cancel_survives_a_layout_change() {
+fn program_commands_require_a_negotiated_window_and_only_dismissing_a_prompt_can_omit_layout() {
     let (mut client, mut server) = negotiate(
         Some(Scope::Logon),
         vec![wire::FEATURE_PROGRAM_RESUME.into()],
     );
     for command in [
         Command::InspectProgram(7),
+        Command::CancelPreparation(7),
         Command::DecideProgram {
             id: 13,
             action: ProgramAction::Resume,
@@ -57,20 +58,23 @@ fn program_commands_require_a_negotiated_window_and_only_cancel_survives_a_layou
             action: ProgramAction::Cancel,
         },
     ] {
-        let cancel = matches!(
+        let dismiss = matches!(
             command,
             Command::DecideProgram {
                 action: ProgramAction::Cancel,
                 ..
             }
         );
-        assert_eq!(command.needs_layout(), !cancel);
-        assert_eq!(command.changes_selection(), !cancel);
+        assert_eq!(command.needs_layout(), !dismiss);
+        assert_eq!(
+            command.changes_selection(),
+            !dismiss && !matches!(command, Command::CancelPreparation(_))
+        );
         let mut decision = Request::Command {
             command,
             layout: None,
         };
-        assert_eq!(check_program_resume(&decision, true).is_ok(), cancel);
+        assert_eq!(check_program_resume(&decision, true).is_ok(), dismiss);
         if let Request::Command { layout, .. } = &mut decision {
             *layout = Some(3);
         }

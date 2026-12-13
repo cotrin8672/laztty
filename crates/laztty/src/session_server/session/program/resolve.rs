@@ -13,8 +13,8 @@ use std::{
     sync::Arc,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FileIdInfo, GetBinaryTypeW, GetDriveTypeW,
-    GetFileInformationByHandleEx,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FileIdInfo, GetBinaryTypeW, GetDriveTypeW, GetFileInformationByHandleEx,
 };
 
 #[cfg(test)]
@@ -44,16 +44,22 @@ struct Identity {
     version: Option<(u64, u64)>,
 }
 
+enum OpenFor {
+    Prompt,
+    Launch,
+    Directory,
+}
+
 impl Identity {
-    fn read(path: &Path, directory: bool) -> Option<Self> {
+    fn read(path: &Path, purpose: OpenFor) -> Option<Self> {
+        let directory = matches!(purpose, OpenFor::Directory);
         let file = OpenOptions::new()
-            // Hold the executable against writes and replacement through
-            // CreateProcess. Directories remain usable during a prompt.
             .read(true)
-            .share_mode(if directory {
-                7
-            } else {
-                windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ
+            .share_mode(match purpose {
+                // Allow updaters to rename the original while the user decides.
+                OpenFor::Prompt => FILE_SHARE_READ | FILE_SHARE_DELETE,
+                OpenFor::Launch => FILE_SHARE_READ,
+                OpenFor::Directory => FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             })
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
             .open(path)
@@ -189,13 +195,13 @@ impl ShellImage {
         if !image.file_name()?.to_str()?.eq_ignore_ascii_case(name) {
             return None;
         }
-        let file = Identity::read(&image, false)?;
+        let file = Identity::read(&image, OpenFor::Launch)?;
         Some(Self(image, file))
     }
 
     pub(in crate::session_server) fn matches(&self, actual: &Path) -> bool {
         executable(actual).is_some_and(|image| {
-            image == self.0 && Identity::read(&image, false).as_ref() == Some(&self.1)
+            image == self.0 && Identity::read(&image, OpenFor::Launch).as_ref() == Some(&self.1)
         })
     }
 }
@@ -216,6 +222,14 @@ impl Lookup {
     }
 
     pub fn resolve(&self) -> Resolved {
+        self.resolve_for(OpenFor::Launch)
+    }
+
+    pub fn for_prompt(&self) -> Resolved {
+        self.resolve_for(OpenFor::Prompt)
+    }
+
+    fn resolve_for(&self, purpose: OpenFor) -> Resolved {
         let cwd = self.directory();
         let image = self.image().filter(|path| native(path));
         let files = image
@@ -223,8 +237,8 @@ impl Lookup {
             .zip(cwd.as_deref())
             .and_then(|(path, dir)| {
                 Some(Arc::new((
-                    Identity::read(path, false)?,
-                    Identity::read(dir, true)?,
+                    Identity::read(path, purpose)?,
+                    Identity::read(dir, OpenFor::Directory)?,
                 )))
             });
         let reason = if cwd.is_none() {
@@ -252,11 +266,18 @@ impl Lookup {
 
 impl Resolved {
     pub fn unchanged(&self, lookup: &Lookup) -> bool {
+        self.pin_for_launch(lookup).is_some()
+    }
+
+    /// Acquire the launch handles before comparing with the displayed files.
+    /// Keep them in the plan through the durable claim and process creation.
+    pub fn pin_for_launch(&self, lookup: &Lookup) -> Option<Self> {
+        if self.reason.is_some() || self.files.is_none() {
+            return None;
+        }
         let current = lookup.resolve();
-        self.files.is_some()
-            && self.files == current.files
-            && self.image == current.image
-            && self.cwd == current.cwd
+        (self.files == current.files && self.image == current.image && self.cwd == current.cwd)
+            .then_some(current)
     }
 
     pub fn allowed(&self, lookup: &Lookup, rules: &[ProgramRule]) -> bool {

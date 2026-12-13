@@ -55,9 +55,15 @@ impl AttachedWindow {
         if self
             .surfaces
             .focused
-            .is_some_and(|id| Some(id.0) != self.active_pane())
+            .is_some_and(|id| Some(id.0) != self.active_terminal())
         {
             self.blur_surface();
+        } else if self
+            .surfaces
+            .hover
+            .is_some_and(|id| Some(id.0) != self.active_terminal())
+        {
+            self.surface_leave();
         }
     }
 

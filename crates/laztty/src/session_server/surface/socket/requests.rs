@@ -19,9 +19,19 @@ impl Pane {
                 m.sync_focusable(socket, self.sockets.focused_view);
             }
         }
-        if self.sockets.focused.is_some_and(|(owner, _)| owner == view) {
+        self.release_focus(view);
+    }
+
+    pub(in crate::session_server::surface) fn release_focus(&mut self, view: u64) {
+        // The socket applies a click synchronously. FocusChanged can still
+        // be queued when a subsequent command switches panes or detaches.
+        if self.sockets.focused_view == Some(view) {
             self.sockets.focused = None;
-            let _ = socket.command(WebviewCommand::Focus { mount: None });
+            if let Some(socket) = self.listener.socket_host()
+                && !socket.focus_matches(None)
+            {
+                let _ = socket.command(WebviewCommand::Focus { mount: None });
+            }
         }
     }
 
@@ -88,7 +98,8 @@ impl Pane {
         if !page.bind(socket, mount, subscriber, &request) {
             return Ok(());
         }
-        let focused = self.sockets.focused == Some((view, mount));
+        let focused =
+            self.sockets.focused == Some((view, mount)) && socket.focus_matches(Some(mount));
         let can_input = foreground && page.visible && page.ready && m.interactive;
         let command = match request.action {
             PageAction::Closed => {

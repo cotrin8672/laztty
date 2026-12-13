@@ -142,7 +142,9 @@ impl SessionClient {
                     features.retain(|feature| {
                         !matches!(
                             feature.as_str(),
-                            wire::FEATURE_WORKSPACE_RECOVERY | wire::FEATURE_PROGRAM_RESUME
+                            wire::FEATURE_WORKSPACE_RECOVERY
+                                | wire::FEATURE_PROGRAM_RESUME
+                                | wire::FEATURE_STORAGE_UNAVAILABLE
                         )
                     });
                 }
@@ -160,7 +162,20 @@ impl SessionClient {
         }
     }
 
-    pub(crate) fn exchange(&mut self, request: Request) -> Result<Reply> {
+    pub(crate) fn exchange(&mut self, mut request: Request) -> Result<Reply> {
+        // Only an explicit storage failure permits a downgrade. A missing
+        // feature on an older peer must not silently change recovery policy.
+        if let Request::Create { launch, .. } | Request::CreateAuto { launch } = &mut request
+            && launch.program_resume
+            && self
+                .features
+                .iter()
+                .any(|f| f == wire::FEATURE_STORAGE_UNAVAILABLE)
+        {
+            tracing::warn!("workspace storage unavailable; starting without program resume");
+            launch.program_resume = false;
+            launch.resume_rules.clear();
+        }
         ensure!(
             !matches!(
                 request,
@@ -173,6 +188,13 @@ impl SessionClient {
             request,
             Request::ListRecoverable | Request::Recover { .. } | Request::Discard { .. }
         ) {
+            ensure!(
+                !self
+                    .features
+                    .iter()
+                    .any(|f| f == wire::FEATURE_STORAGE_UNAVAILABLE),
+                "workspace storage unavailable; check the local workspace directory and restart the server"
+            );
             ensure!(
                 self.features
                     .iter()

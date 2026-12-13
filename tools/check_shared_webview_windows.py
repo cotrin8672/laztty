@@ -4,6 +4,7 @@
 # ///
 """Exercise per-window WebView2 pages and Orzma in isolated named sessions.
 Use --socket to test directory assets, or --placement for local RPC and overlays.
+Use --blur or --split-blur to change tabs or split the pane during a drag.
 """
 import argparse
 import ctypes
@@ -233,6 +234,112 @@ def scenario(check, view, desktop):
     check.cli("close", name)
 
 
+def blur_scenario(check, view, desktop, split):
+    name = "blur-" + secrets.token_hex(5)
+    check.profile.write_text("""local act = require('laztty').action
+return {
+  default_prog = { 'cmd.exe', '/d', '/q' },
+  keys = {
+    { key = 'F2', action = act.SplitPane { direction = 'Right' } },
+    { key = 'F4', action = act.SpawnTab },
+    { key = 'F5', action = act.activate_tab(0) },
+  }
+}
+""", encoding="utf-8")
+    (check.cwd / "form.html").write_text("""<!doctype html><meta charset=utf-8>
+<style>
+body{margin:0;background:#1974ad}
+button{display:block;width:160px;height:60px;border:none}
+#drag{background:#ae4425}
+#done{background:#ba56cf}
+</style>
+<button id=drag>Drag</button><button id=done>Submit</button>
+<script>
+const events = [];
+let pointerId;
+drag.onpointerdown = e => {
+  pointerId = e.pointerId;
+  drag.setPointerCapture(e.pointerId);
+  events.push(["down", e.buttons, document.hasFocus()]);
+};
+drag.onpointermove = e => {
+  if (e.buttons === 1 && events.length === 1) {
+    events.push(["drag", e.buttons, document.hasFocus()]);
+    drag.style.background = "#28a285";
+  }
+};
+// WebView2 may release capture before delivering the synthetic up outside
+// the viewport. Observe the whole document and catch an accidental click.
+drag.onclick = () => events.push(["unexpected click"]);
+window.onpointerup = e => {
+  if (e.target === done) return;
+  events.push(["up", e.buttons, document.hasFocus()]);
+  drag.style.background = "#24bdcd";
+};
+window.onblur = () => {
+  events.push(["blur", document.hasFocus(), drag.hasPointerCapture(pointerId)]);
+  document.body.style.background = "#394c80";
+};
+done.onclick = () => window.orzma.emit("submit", {events});
+</script>""", encoding="utf-8")
+    client = check.open("drag", ["session", "new", name, "--config-file", check.profile,
+        "--cwd", check.cwd, "--", sys._base_executable,
+        "-I", "-S", Path(__file__).resolve(), "--fixture", view],
+        check.root, foreground=False, desktop=desktop)
+    x, y = marker(check, client, (174, 68, 37), "before-drag")
+    hwnd = client.hwnd
+
+    def host_focus(label):
+        state = GuiThreadInfo(size=ctypes.sizeof(GuiThreadInfo))
+        assert gui_info(USER.GetWindowThreadProcessId(hwnd, None), ctypes.byref(state))
+        check.record(label, window=hwnd, focus=state.focus)
+        if label == "dragging":
+            assert state.focus and USER.IsChild(hwnd, state.focus), state.focus
+        else:
+            assert state.focus == hwnd, state.focus
+        return state.focus
+    with attached_keyboard(USER.GetWindowThreadProcessId(hwnd, None)):
+        focus(hwnd)
+        USER.SendMessageW(hwnd, 0x86, 1, 0)
+        USER.SendMessageW(hwnd, 0x07, 0, 0)
+        assert USER.PostMessageW(hwnd, 0x200, 0, pack_point(x, y))
+        assert USER.PostMessageW(hwnd, 0x201, 1, pack_point(x, y))
+        assert USER.PostMessageW(hwnd, 0x200, 1, pack_point(x + 16, y))
+        marker(check, client, (40, 162, 133), "dragging")
+        # The local controller receives accelerator keys on its child HWND.
+        child = host_focus("dragging")
+        if split:
+            # The form remains visible in the inactive pane. The submit click
+            # below must also refocus it after the drag has been released.
+            tap(child, 0x71)
+        else:
+            tap(child, 0x73)  # F4: open a terminal tab without releasing the drag.
+
+            def hidden():
+                image = capture_client(hwnd)
+                if not bounds(image, (40, 162, 133)) and not bounds(image, (186, 86, 207)):
+                    image.save(check.output / "hidden.png")
+                    return True
+
+            wait_until(hidden, 10, "old tab hidden")
+            check.record("drag hidden", hwnd=hwnd, start=[x, y], end=[x + 16, y])
+            tap(hwnd, 0x74)  # F5: restore the old tab.
+        # Require the host-generated release and blur before posting WM_LBUTTONUP.
+        marker(check, client, (36, 189, 205), "drag-released")
+        host_focus("released")
+        marker(check, client, (57, 76, 128), "page-blurred")
+        assert USER.PostMessageW(hwnd, 0x202, 0, pack_point(x + 16, y))
+    click(check, client, (186, 86, 207), "submit")
+    assert wait_file(check.cwd / "status") == "0"
+    result = json.loads((check.cwd / "reply").read_bytes())
+    check.record("drag events", **result)
+    assert result["events"] == [
+        ["down", 1, True], ["drag", 1, True], ["up", 0, True], ["blur", False, False]
+    ], result
+    check.detach(client)
+    check.cli("close", name)
+
+
 def socket_scenario(check, desktop):
     name = "socket-" + secrets.token_hex(5)
     check.report["session"] = name
@@ -343,6 +450,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--socket", action="store_true")
     mode.add_argument("--placement", action="store_true")
+    mode.add_argument("--blur", action="store_true")
+    mode.add_argument("--split-blur", action="store_true")
     mode.add_argument("--annotations", type=Path, help="path to the built annotations example")
     parser.add_argument("--out", type=Path, default=ROOT/"target/measurements/shared-webview")
     parser.add_argument("--managed-server", action="store_true",
@@ -363,6 +472,8 @@ def main():
                 check.finish(lambda: annotation_scenario(check, desktop, args.annotations))
             elif args.placement:
                 check.finish(lambda: placement_scenario(check, desktop))
+            elif args.blur or args.split_blur:
+                check.finish(lambda: blur_scenario(check, check.binary.resolve(), desktop, args.split_blur))
             elif args.socket:
                 check.finish(lambda: socket_scenario(check,desktop))
             else:

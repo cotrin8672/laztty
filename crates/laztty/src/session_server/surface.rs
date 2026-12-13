@@ -78,6 +78,12 @@ impl Surfaces {
             .or_insert_with(|| Arc::new(Connection::new(push)));
     }
 
+    pub fn release_focus(&mut self, view: u64, pane: PaneId) {
+        if let Some(pane) = self.panes.get_mut(&pane) {
+            pane.release_focus(view);
+        }
+    }
+
     pub fn detach(&mut self, id: u64) {
         self.epochs.remove(&id);
         self.foreground.retain(|&view| view != id);
