@@ -61,6 +61,52 @@ fn ancestor_hides_newer_descendants_before_independent_branches_compete() {
 }
 
 #[test]
+fn unrelated_processes_cannot_reserve_slots_or_advance_timestamps() {
+    for tail in ["clear=1", "argv=%%%", REPORT] {
+        let mut owners = Owners::default();
+        owners.apply(&report(2, 101, tail), 101, |_| {
+            Err(io::ErrorKind::PermissionDenied.into())
+        });
+        assert!(owners.entries.is_empty());
+        apply(&mut owners, &[1, 2], 20, 100, REPORT);
+        assert_eq!(selected(&owners), Some((2, false)));
+    }
+}
+
+#[test]
+fn another_generation_cannot_mutate_a_pinned_owner() {
+    let mut owners = Owners::default();
+    apply(&mut owners, &[1, 2], 20, 100, REPORT);
+    for tail in ["clear=1", "argv=%%%", "argv=Yg=="] {
+        apply(&mut owners, &[1, 2], 30, 101, tail);
+        assert_eq!(selected(&owners), Some((2, false)));
+        assert_eq!(owners.choice().unwrap().record.argv, ["nvim"]);
+    }
+    // Same-second messages from the original owner remain ordered, including
+    // an identical registration after a clear.
+    apply(&mut owners, &[1, 2], 20, 100, "argv=Yg==");
+    assert_eq!(owners.choice().unwrap().record.argv, ["b"]);
+    apply(&mut owners, &[1, 2], 20, 100, "clear=1");
+    assert!(owners.choice().is_none());
+    apply(&mut owners, &[1, 2], 20, 100, REPORT);
+    assert_eq!(owners.choice().unwrap().record.argv, ["nvim"]);
+}
+
+#[test]
+fn a_pinned_owner_can_be_retired_even_if_it_has_already_exited() {
+    for tail in ["clear=1", "argv=%%%"] {
+        let mut owners = Owners::default();
+        apply(&mut owners, &[1, 2], 20, 100, REPORT);
+        apply(&mut owners, &[1, 3], 30, 100, REPORT);
+        owners.apply(&report(3, 101, tail), 101, |_| {
+            Err(io::ErrorKind::NotFound.into())
+        });
+        apply(&mut owners, &[1, 3], 30, 100, REPORT);
+        assert_eq!(selected(&owners), Some((2, false)));
+    }
+}
+
+#[test]
 fn failed_inspection_invalidates_the_record_and_blocks_older_reports() {
     let mut owners = Owners::default();
     apply(&mut owners, &[1], 10, 100, REPORT);
@@ -101,6 +147,12 @@ fn a_reused_pid_cannot_reuse_the_previous_process_claim() {
     apply(&mut owners, &[1], 10, 100, REPORT);
     let original = owners.choice().unwrap().record;
     apply(&mut owners, &[1], 20, 100, REPORT);
+    assert_eq!(
+        original.record_id,
+        owners.choice().unwrap().record.record_id
+    );
+    apply(&mut owners, &[1], 10, 101, "clear=1");
+    apply(&mut owners, &[1], 20, 102, REPORT);
     let replacement = owners.choice().unwrap().record;
     assert_ne!(original.record_id, replacement.record_id);
 }
@@ -124,7 +176,7 @@ fn stale_tombstones_make_room_without_evicting_active_owners() {
 }
 
 #[test]
-fn child_exit_requires_confirmation_until_two_seconds_after_observation() {
+fn child_exit_requires_confirmation_for_two_seconds_then_allows_pid_reuse() {
     use super::{ExitState, OwnerKind, Relationship};
     let inspector = Inspector::new(process::id()).unwrap();
     let mut child = Command::new("cmd.exe")
@@ -153,6 +205,7 @@ fn child_exit_requires_confirmation_until_two_seconds_after_observation() {
             .unwrap()
             .eq_ignore_ascii_case(std::ffi::OsStr::new("cmd.exe"))
     );
+    let next_created = owners.entries[&pid].live.as_ref().unwrap().identity.created + 1;
     child.kill().unwrap();
     child.wait().unwrap();
     let now = Instant::now();
@@ -163,8 +216,21 @@ fn child_exit_requires_confirmation_until_two_seconds_after_observation() {
     assert_eq!(pending.exit_state, ExitState::ExitPending);
     assert_eq!(running.exit_state, ExitState::Running);
     owners.refresh(now + Duration::from_millis(1999));
+    // Model PID reuse with a distinct birth time and a live process handle.
+    let path = [process::id(), pid];
+    apply(&mut owners, &path, next_created, 101, "argv=Yg==");
     assert_eq!(selected(&owners), Some((pid, true)));
+    assert_eq!(owners.choice().unwrap().record.argv, ["nvim"]);
     owners.refresh(now + Duration::from_secs(2));
     assert_eq!(selected(&owners), None);
     owners.apply(&report(pid, 99, REPORT), 102, |_| unreachable!());
+    apply(&mut owners, &path, next_created, 102, "argv=Yg==");
+    owners.refresh(now + Duration::from_secs(4));
+    assert_eq!(selected(&owners), Some((pid, false)));
+    let replacement = owners.choice().unwrap();
+    assert_eq!(
+        owners.entries[&pid].live.as_ref().unwrap().identity.created,
+        next_created
+    );
+    assert_eq!(replacement.record.argv, ["b"]);
 }
