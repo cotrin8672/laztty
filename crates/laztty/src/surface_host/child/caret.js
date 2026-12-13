@@ -14,8 +14,24 @@
   if (!(el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement)) return null;
   const bounds = el.getBoundingClientRect();
   if (el.selectionEnd === null || el.type === "password") return px(bounds.left, bounds.bottom);
-  // A mirror in the document would fire the application's MutationObserver
-  // and could change its layout. Measure text without attaching any nodes.
+  const offset = el.selectionDirection === "backward" ? el.selectionStart : el.selectionEnd;
+  // Let the control's own layout resolve line breaks, tabs and scrolling.
+  // Release the live range immediately, even when the field has no glyphs.
+  try {
+    if (typeof el.createValueRange === "function") {
+      const range = el.createValueRange(offset, offset);
+      try {
+        const r = range.getBoundingClientRect();
+        if (r.height > 0) return px(r.left, r.bottom);
+      } finally {
+        range.disconnect();
+      }
+    }
+  } catch {
+    // A control can expose the method but reject geometry queries.
+  }
+  // Older runtimes and empty ranges: approximate without attaching a mirror
+  // that would trigger the application's MutationObserver or change layout.
   const context = new OffscreenCanvas(1, 1).getContext("2d");
   if (!context) return px(bounds.left, bounds.bottom);
   const style = getComputedStyle(el);
@@ -25,7 +41,7 @@
   const left = parseFloat(style.paddingLeft);
   const width = Math.max(1, el.clientWidth - left - parseFloat(style.paddingRight));
   const height = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
-  const lines = el.value.slice(0, el.selectionEnd).split("\n");
+  const lines = el.value.slice(0, offset).split("\n");
   const wrap = el instanceof HTMLTextAreaElement && el.wrap !== "off";
   let row = lines.length, x = 0;
   for (const line of lines) {

@@ -121,6 +121,7 @@ impl Document {
         let frame = self.frame.as_ref()?;
         *budget = budget.checked_sub(frame_cost(frame))?;
         Some(Surface {
+            reuse_png: false,
             pane,
             id: self.id,
             instance,

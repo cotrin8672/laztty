@@ -13,8 +13,8 @@ mod codec;
 mod history;
 mod input;
 mod surface_cache;
-pub(crate) use surface_cache::SurfaceCache;
 pub use history::HistoryAction;
+pub(crate) use surface_cache::SurfaceCache;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -410,6 +410,9 @@ pub struct PaneDnd {
 
 #[derive(Serialize, Deserialize)]
 pub struct Surface {
+    /// Only the previous snapshot on this connection may supply this PNG.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reuse_png: bool,
     pub pane: u64,
     pub id: u64,
     /// Socket placement ID, or the pane's inline form anchor when absent.

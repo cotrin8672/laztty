@@ -114,6 +114,7 @@ fn a_page_over_budget_cannot_discard_another_pages_pixels() {
         .unwrap();
     let pages = (1..=2)
         .map(|id| Surface {
+            reuse_png: false,
             pane: id,
             id,
             interactive: true,

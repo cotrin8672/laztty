@@ -239,6 +239,16 @@ fn attached_history_uses_the_real_pane_and_keeps_the_other_window_unchanged() {
     );
     assert!(matches!(send(&mut first, Copy), Reply::CopiedOutput(text) if text == "READY"));
     assert!(matches!(send(&mut other, Copy), Reply::Ok));
+    // Only the first window selected text. The same action in the other
+    // window must deliver one ETX to the child, even with both views attached.
+    assert!(matches!(send(&mut other, CopyOrInterrupt), Reply::Ok));
+    h.enter_line(&mut other, pane, "");
+    h.wait(&mut other, |snapshot| {
+        screen(snapshot)
+            .iter()
+            .any(|line| line == "ACK[<ETX>]")
+            .then_some(())
+    });
     send(&mut first, open());
     assert!(
         bar(h.snapshot(&mut first))
@@ -284,15 +294,5 @@ fn attached_history_uses_the_real_pane_and_keeps_the_other_window_unchanged() {
     assert!(matches!(send(&mut first, Yank), Reply::CopiedOutput(_)));
     send(&mut first, ClearScrollback);
     assert_eq!(h.snapshot(&mut first).panes[0].history_rows, 0);
-    // Only the first window selected text. The same action in the other
-    // window must deliver one ETX to the child, even with both views attached.
-    assert!(matches!(send(&mut other, CopyOrInterrupt), Reply::Ok));
-    h.enter_line(&mut other, pane, "");
-    h.wait(&mut other, |snapshot| {
-        screen(snapshot)
-            .iter()
-            .any(|line| line == "ACK[<ETX>]")
-            .then_some(())
-    });
     h.ok(&mut first, Request::Close { name: NAME.into() });
 }

@@ -4,6 +4,58 @@ use laztty_core::WebviewState;
 use laztty_surface::CellRect;
 
 #[test]
+fn socket_focus_follows_the_requesting_view_until_the_next_focus_change() {
+    let mut sockets = Sockets::default();
+    let mount = MountId::new(42);
+    let mut document = Document::new(23, CellSize { rows: 2, cols: 4 }, true);
+    document.frame = Some(crate::surface_host::Frame {
+        width: 32,
+        height: 32,
+        ..Default::default()
+    });
+    let placement = laztty_core::WebviewPlacement {
+        id: "abcd".repeat(8),
+        row: 0,
+        col: 0,
+        rows: 2,
+        cols: 4,
+    };
+    sockets.mounts.insert(
+        mount,
+        Mounted {
+            document,
+            instance: placement.id.clone(),
+            bridged: true,
+        },
+    );
+    let focused = |sockets: &Sockets, view| {
+        let mut pages = Vec::new();
+        sockets.snapshot(
+            view,
+            1,
+            std::slice::from_ref(&placement),
+            &mut { laztty_core::MAX_FRAME_IMAGE_BYTES },
+            &mut pages,
+        );
+        pages[0].focused
+    };
+    sockets.focused_view = Some(7);
+    sockets.apply_focus(Some(mount), None);
+    assert!(focused(&sockets, 7));
+    assert!(!focused(&sockets, 8));
+    // Replaying an already applied event must not steal another GUI's focus.
+    sockets.focused_view = Some(8);
+    sockets.apply_focus(Some(mount), None);
+    assert!(focused(&sockets, 7));
+    assert!(!focused(&sockets, 8));
+    sockets.apply_focus(None, None);
+    assert_eq!(sockets.mounts[&mount].document.focus_owner, None);
+    sockets.apply_focus(Some(mount), None);
+    assert!(!focused(&sockets, 7));
+    assert!(focused(&sockets, 8));
+}
+
+#[test]
 fn only_registration_owner_can_change_or_remove_terminal_placements() {
     let terminal = TerminalSession::spawn(
         vec!["cmd.exe".into(), "/d".into(), "/q".into()],

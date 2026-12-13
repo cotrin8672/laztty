@@ -30,6 +30,22 @@ struct Mounted {
 }
 
 impl Sockets {
+    fn apply_focus(&mut self, focused: Option<MountId>, host: Option<&crate::surface_host::Host>) {
+        for (key, m) in &mut self.mounts {
+            let active = Some(*key) == focused;
+            if m.document.focused != active {
+                m.document.focused = active;
+                m.document.focus_owner = self.focused_view.filter(|_| active);
+                if let Some(host) = host {
+                    let _ = host.send(HostCommand::Input {
+                        id: m.document.id,
+                        input: super::Input::Focus(active),
+                    });
+                }
+            }
+        }
+    }
+
     pub(super) fn snapshot(
         &self,
         view: u64,
@@ -379,19 +395,7 @@ impl Pane {
             .socket_host()
             .is_some_and(|socket| socket.focus_matches(focused))
         {
-            for (key, m) in &mut self.sockets.mounts {
-                let active = Some(*key) == focused;
-                if m.document.focused != active {
-                    m.document.focused = active;
-                    m.document.focus_owner = self.sockets.focused_view.filter(|_| active);
-                    if let Some(host) = self.host.as_mut() {
-                        let _ = host.send(HostCommand::Input {
-                            id: m.document.id,
-                            input: super::Input::Focus(active),
-                        });
-                    }
-                }
-            }
+            self.sockets.apply_focus(focused, self.host.as_ref());
         }
     }
 

@@ -35,6 +35,11 @@ fn clipped_shared_view_uses_full_origin_and_scales_into_host_pixels() {
 
 #[test]
 fn form_and_socket_project_separate_anchors_and_preserve_alpha() {
+    use super::super::Scene;
+    use crate::{
+        session_frame::WireFrame,
+        session_wire::{PaneFrame, Snapshot, TabSummary},
+    };
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let mut pixels = Vec::new();
     let mut writer = png::Encoder::new(&mut pixels, 1, 1);
@@ -45,6 +50,7 @@ fn form_and_socket_project_separate_anchors_and_preserve_alpha() {
         .write_image_data(&[55, 44, 33, 22])
         .unwrap();
     let wire = |id, instance| crate::session_wire::Surface {
+        reuse_png: false,
         pane: 1,
         id,
         instance,
@@ -60,15 +66,10 @@ fn form_and_socket_project_separate_anchors_and_preserve_alpha() {
     };
     let mut broken = wire(3, None);
     broken.frame.png = "not a PNG".into();
-    let docs = super::super::decode(
-        vec![wire(1, None), broken, wire(2, Some("web".into()))],
-        None,
-    );
+    let instance = "abcd".repeat(8);
     let mut frame = crate::session_frame::test_frame();
-    assert!(docs.iter().all(|doc| doc.accepts_input(true)));
-    assert!(!docs.iter().any(|doc| doc.accepts_input(false)));
     frame.webviews = vec![laztty_core::WebviewPlacement {
-        id: "web".into(),
+        id: instance.clone(),
         row: -1,
         col: 2,
         rows: 2,
@@ -76,7 +77,54 @@ fn form_and_socket_project_separate_anchors_and_preserve_alpha() {
     }];
     frame.inline_anchor = Some(laztty_core::InlineAnchor::Positioned { row: 1, col: 0 });
     frame.images.clear();
-    for doc in docs {
+    let snapshot = Snapshot {
+        revision: 1,
+        layout_revision: 1,
+        grid: (3, 2),
+        active: 1,
+        tab: 0,
+        tabs: 1,
+        labels: vec![TabSummary {
+            directory: String::new(),
+            program: String::new(),
+            program_status: None,
+            progress: None,
+            ssh_host: None,
+        }],
+        panes: vec![PaneFrame {
+            id: 1,
+            rect: [0, 0, 3, 2],
+            frame: WireFrame::from_frame(&frame, &mut { laztty_core::MAX_FRAME_IMAGE_BYTES })
+                .unwrap(),
+            screen_revision: Some(1),
+            history_rows: 0,
+        }],
+        surfaces: vec![wire(1, None), broken, wire(2, Some(instance))],
+        dormant: Vec::new(),
+        scroll_ack: None,
+        shell_events: Vec::new(),
+    };
+    let scene = Scene::decode(snapshot, None).unwrap();
+    let targets = |owner| {
+        scene.surface_targets(
+            owner,
+            None,
+            &Default::default(),
+            (8, 16),
+            laztty_render::GridPlacement {
+                origin: (0, 0),
+                viewport: (24, 32),
+            },
+            0,
+        )
+    };
+    assert!(targets(false).is_empty());
+    let local = targets(true);
+    assert_eq!(
+        local.iter().map(|target| target.id).collect::<Vec<_>>(),
+        [(1, 2), (1, 1)]
+    );
+    for doc in &scene.surfaces {
         doc.append(&mut frame, (8, 16));
     }
     assert_eq!(frame.images.len(), 2);

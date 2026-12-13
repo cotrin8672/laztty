@@ -261,6 +261,11 @@ impl SessionClient {
         let (commands, pending) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
         let (dnd_data, pending_dnd) = mpsc::sync_channel(8);
         let window = Arc::new(WindowWorker {
+            cache_surfaces: self.local_pipe
+                && self
+                    .features
+                    .iter()
+                    .any(|f| f == wire::FEATURE_LOCAL_SESSION),
             program_resume,
             state: Mutex::default(),
             disconnect: lifetime.0.clone(),
@@ -358,6 +363,7 @@ impl WindowState {
 }
 
 struct WindowWorker {
+    cache_surfaces: bool,
     program_resume: bool,
     state: Mutex<WindowState>,
     disconnect: Arc<Disconnect>,
@@ -380,7 +386,8 @@ impl WindowWorker {
                 _ => bail!("unexpected session window handshake response"),
             }
         }
-        let mut surfaces = wire::SurfaceCache::new(codec == WireCodec::Binary);
+        let mut surfaces =
+            wire::SurfaceCache::new(self.cache_surfaces && codec == WireCodec::Binary);
         let mut image_cache = (codec == WireCodec::Binary).then(WireImagePixelCache::default);
         loop {
             let WindowReply {

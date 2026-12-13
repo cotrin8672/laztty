@@ -44,7 +44,8 @@ fn live_document() {
 <script>
 let changed=false;
 addEventListener("load",()=>new MutationObserver(()=>changed=true).observe(document.body,{childList:true}));
-send.onclick=()=>chrome.webview.postMessage({text:editor.value,changed});
+send.onclick=()=>chrome.webview.postMessage({text:editor.value,changed,
+    native:typeof editor.createValueRange==="function",runtime:navigator.userAgent});
 </script>"#).unwrap();
     let (signal, receive) = mpsc::channel();
     let host = Host::spawn(move || {
@@ -74,22 +75,25 @@ send.onclick=()=>chrome.webview.postMessage({text:editor.value,changed});
     host.send(HostCommand::Capture { id, visible: true })
         .unwrap();
     assert!(matches!(next(),HostEvent::Frame{id:19,frame} if !frame.png.is_empty()));
-    let input = |input| host.send(HostCommand::Input { id, input }).unwrap();
-    let click = |y| {
+    let input = |id, input| host.send(HostCommand::Input { id, input }).unwrap();
+    let click = |id, x, y| {
         for kind in [WM_LBUTTONDOWN, WM_LBUTTONUP] {
-            input(Input::Mouse {
-                kind,
-                keys: u32::from(kind == WM_LBUTTONDOWN),
-                data: 0,
-                x: 24,
-                y,
-            });
+            input(
+                id,
+                Input::Mouse {
+                    kind,
+                    keys: u32::from(kind == WM_LBUTTONDOWN),
+                    data: 0,
+                    x,
+                    y,
+                },
+            );
         }
     };
-    input(Input::Focus(true));
-    click(24);
-    input(Input::Preedit("にほん".into()));
-    input(Input::Commit("日本".into()));
+    input(id, Input::Focus(true));
+    click(id, 24, 24);
+    input(id, Input::Preedit("にほん".into()));
+    input(id, Input::Commit("日本".into()));
     host.send(HostCommand::Resize {
         id,
         size: (360, 220),
@@ -102,18 +106,85 @@ send.onclick=()=>chrome.webview.postMessage({text:editor.value,changed});
             _ => panic!("document failed during editing"),
         }
     }
-    click(96);
-    loop {
+    click(id, 24, 96);
+    let native = loop {
         match next() {
             HostEvent::Frame { .. } => continue,
             HostEvent::Submitted { id: 19, value } => {
-                assert_eq!(value, serde_json::json!({"text":"日本","changed":false}));
-                break;
+                assert_eq!(value["text"], "日本");
+                assert_eq!(value["changed"], false);
+                eprintln!("{} createValueRange={}", value["runtime"], value["native"]);
+                break value["native"].as_bool().unwrap();
             }
             _ => panic!("document failed instead of submitting"),
         }
-    }
+    };
     host.send(HostCommand::Close { id }).unwrap();
+    // Closing the last page must leave this same host ready for a fourth
+    // form. 320 physical pixels across, 12 px per Courier New character.
+    for (id, field, x, y) in [
+        (21, "<textarea>hello world</textarea>", 60i32, 48i32),
+        (22, "<textarea>a\tb</textarea>", 60, 24),
+        (23, "<input value='abcd'>", 48, 24),
+        (24, "<input value='abc' class='fallback'>", 36, 24),
+    ] {
+        let path = dir.path().join(format!("caret-{id}.html"));
+        std::fs::write(
+            &path,
+            format!(
+                r#"<!DOCTYPE html><style>
+            body,input,textarea{{margin:0;padding:0;border:0}}
+            input,textarea{{display:block;font:6.25vw/7.5vw 'Courier New';width:9ch;tab-size:4}}
+            input{{height:7.5vw}} textarea{{height:30vw}}
+            </style>{field}<script>
+            const field=document.querySelector('input,textarea');
+            if (field.className==='fallback') field.createValueRange=()=>{{throw Error()}};
+            field.focus();
+            field.setSelectionRange(field.value.length,field.value.length);
+            </script>"#
+            ),
+        )
+        .unwrap();
+        host.send(HostCommand::Form {
+            id,
+            path,
+            size: (320, 220),
+        })
+        .unwrap();
+        loop {
+            match next() {
+                HostEvent::Ready { id: ready } if ready == id => break,
+                HostEvent::Frame { .. } => continue,
+                _ => panic!("host failed to reopen form {id}"),
+            }
+        }
+        input(id, Input::Focus(true));
+        host.send(HostCommand::Capture { id, visible: true })
+            .unwrap();
+        loop {
+            match next() {
+                HostEvent::Frame { id: page, frame } if page == id && frame.caret.is_some() => {
+                    let [left, bottom] = frame.caret.unwrap();
+                    eprintln!("{field} caret at ({left}, {bottom})");
+                    // With only canvas measurements the wrapped word and tab
+                    // have approximate x, but the row and field must be right.
+                    let horizontal = if native || field.starts_with("<input") {
+                        left.abs_diff(x) <= 2
+                    } else {
+                        (1..=108).contains(&left)
+                    };
+                    assert!(
+                        horizontal && bottom.abs_diff(y) <= 5,
+                        "{field} caret at ({left}, {bottom}), expected ({x}, {y})"
+                    );
+                    break;
+                }
+                HostEvent::Frame { .. } => continue,
+                _ => panic!("document failed while measuring {field}"),
+            }
+        }
+        host.send(HostCommand::Close { id }).unwrap();
+    }
     let root = dir.path().join("registered");
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("index.html"),r#"<!doctype html>

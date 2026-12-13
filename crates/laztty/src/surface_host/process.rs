@@ -24,8 +24,8 @@ pub(crate) struct Host {
     events: Receiver<HostEvent>,
 }
 
-/// Only a new document can start a host. Bound repeated failures per pane,
-/// without disabling the pane after a transient WebView2 startup failure.
+/// Count process start attempts, including failed spawns. Closing even the
+/// last document keeps the host alive, so only a missing host uses this budget.
 #[derive(Default)]
 pub(crate) struct Restart(VecDeque<Instant>);
 

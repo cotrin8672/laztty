@@ -45,9 +45,6 @@ pub(super) struct Surfaces {
 }
 
 impl Decoded {
-    fn accepts_input(&self, local_owner: bool) -> bool {
-        local_owner && self.wire.interactive
-    }
     pub fn pane(&self) -> u64 {
         self.wire.pane
     }
@@ -102,18 +99,38 @@ impl AttachedWindow {
         split: Option<&SplitFrame>,
         scroll: &HashMap<u64, u32>,
     ) -> Vec<Target> {
+        scene.surface_targets(
+            self.client.local.is_some(),
+            split,
+            scroll,
+            self.renderer.cell_size(),
+            self.body_grid(),
+            self.renderer.chrome_aperture_top(),
+        )
+    }
+}
+
+impl Scene {
+    fn surface_targets(
+        &self,
+        local_owner: bool,
+        split: Option<&SplitFrame>,
+        scroll: &HashMap<u64, u32>,
+        cell: (u32, u32),
+        body: GridPlacement,
+        overlay_top: u32,
+    ) -> Vec<Target> {
         // Only an authenticated local owner negotiates a LocalSession. Keep
         // the pixels visible to guests without intercepting their PTY input.
-        let local_owner = self.client.local.is_some();
-        let cell = self.renderer.cell_size();
-        let body = self.body_grid();
-        scene
-            .surfaces
+        if !local_owner {
+            return Vec::new();
+        }
+        self.surfaces
             .iter()
-            .filter(|doc| doc.accepts_input(local_owner))
+            .filter(|doc| doc.wire.interactive)
             .filter_map(|doc| {
                 let s = &doc.wire;
-                let pane = scene.pane(s.pane)?;
+                let pane = self.pane(s.pane)?;
                 let pixels = PanePixels::displayed(split, pane.placement, body, cell);
                 let placement = placement(
                     doc.origin(&pane.frame)?,
@@ -125,7 +142,7 @@ impl AttachedWindow {
                     },
                     pixels.clip?,
                     scroll.get(&s.pane).copied().unwrap_or_default(),
-                    self.renderer.chrome_aperture_top(),
+                    overlay_top,
                 )?;
                 Some(Target {
                     id: doc.id(),
