@@ -2,8 +2,9 @@
 //! No process creation or filesystem checks while holding the Live lock.
 use super::{Arc, BTreeMap, DormantState, Live, PaneId, PaneKind, PaneSlot, Result, Session};
 use crate::session_server::launch::{PreparedShell, StartedShell};
-use crate::session_server::persistence::{Candidates, Resume, Writer};
+use crate::session_server::persistence::{Candidates, Writer};
 use anyhow::{Context, ensure};
+use std::collections::BTreeSet;
 use std::sync::MutexGuard;
 use std::{sync::mpsc, thread};
 
@@ -13,6 +14,7 @@ mod tests;
 #[derive(Default)]
 pub(super) struct Recovery {
     candidates: Candidates,
+    deciding: BTreeSet<PaneId>,
     pending: BTreeMap<PaneId, (PaneKind, DormantState)>,
     wake: Option<mpsc::SyncSender<()>>,
 }
@@ -71,6 +73,7 @@ impl Live {
     pub(super) fn forget_pending(&mut self, pane: PaneId) {
         if let Some(recovery) = &mut self.recovery {
             recovery.pending.remove(&pane);
+            recovery.deciding.remove(&pane);
             recovery.candidates.remove(&pane);
             if recovery.pending.is_empty() {
                 self.recovery = None;
@@ -119,8 +122,8 @@ impl Session {
             })
     }
 
-    // Reserve the decision by removing the candidate. Keep the pane pending
-    // until the writer acknowledges it, even if another view focuses it.
+    // Keep the candidate in all ordinary snapshots until the writer confirms
+    // the discard. Concurrent edits cannot publish a speculative removal.
     pub(super) fn use_shell(
         &self,
         mut guard: MutexGuard<'_, Option<Live>>,
@@ -141,25 +144,25 @@ impl Session {
         ensure!(
             live.recovery
                 .as_ref()
-                .is_some_and(|r| r.candidates.contains_key(&pane)),
+                .is_some_and(|r| r.candidates.contains_key(&pane) && !r.deciding.contains(&pane)),
             "no pending program for this pane"
         );
         live.focus_pane(id, pane)?;
-        let candidate = live
-            .recovery
+        let writer = self.writer.as_ref().context("missing workspace writer")?;
+        let layout = live
+            .mux
+            .snapshot((live.last.tab, live.last.pane), |_, _| ());
+        let pending = writer.discard(layout, live.candidates(), pane)?;
+        live.recovery
             .as_mut()
-            .and_then(|r| r.candidates.remove(&pane))
-            .context("program choice is no longer pending")?;
-        let result = self.save_layout(guard, true);
-        self.finish_choice(pane, candidate, result)
+            .expect("pending program")
+            .deciding
+            .insert(pane);
+        drop(guard);
+        self.finish_choice(pane, pending.wait())
     }
 
-    fn finish_choice(
-        &self,
-        pane: PaneId,
-        candidate: Arc<Resume>,
-        result: Result<()>,
-    ) -> Result<()> {
+    fn finish_choice(&self, pane: PaneId, result: Result<()>) -> Result<()> {
         let mut guard = self.lock_live();
         let Some(live) = guard.as_mut() else {
             return result;
@@ -170,10 +173,9 @@ impl Session {
         if recovery.state(pane) != DormantState::ResumePending {
             return result;
         }
-        if result.is_err() {
-            recovery.candidates.insert(pane, candidate);
-            self.enqueue_snapshot(Some(live));
-        } else {
+        recovery.deciding.remove(&pane);
+        if result.is_ok() {
+            recovery.candidates.remove(&pane);
             recovery
                 .pending
                 .insert(pane, (PaneKind::Local, DormantState::Waiting));
@@ -181,6 +183,21 @@ impl Session {
             live.request_visible();
         }
         result
+    }
+
+    #[cfg(test)]
+    pub(in crate::session_server) fn pause_choice(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        self.writer.as_ref().unwrap().pause_choice()
+    }
+
+    #[cfg(test)]
+    pub(in crate::session_server) fn ended_for_test(&self) -> bool {
+        self.lock_live().is_none()
+    }
+
+    #[cfg(test)]
+    pub(in crate::session_server) fn shell_starts_for_test(&self) -> usize {
+        self.shell_starts.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub(crate) fn prepare_recovery(self: &Arc<Self>) -> Result<()> {
@@ -196,6 +213,10 @@ impl Session {
                         else {
                             break;
                         };
+                        #[cfg(test)]
+                        session
+                            .shell_starts
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         session.complete_shell(pane, shell.start());
                     }
                 }

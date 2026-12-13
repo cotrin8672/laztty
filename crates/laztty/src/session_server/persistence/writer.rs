@@ -1,10 +1,14 @@
 //! Exactly one worker owns the lease. The session enqueues complete logical
 //! layouts and candidate sets together in mutation order. The worker retains
 //! other per-pane metadata for surviving pane IDs.
-use super::{Candidates, Lease, model::ShutdownState};
+use super::{
+    Candidates, Lease,
+    model::{Attempt, Outcome, ShutdownState},
+};
 use crate::session_server::Wake;
 use anyhow::{Context, Result, ensure};
 use laztty_session::MuxSnapshot;
+use laztty_session::PaneId;
 use std::{
     collections::BTreeMap,
     sync::mpsc::{self, Receiver, Sender},
@@ -28,12 +32,13 @@ struct Save {
 enum Ack {
     Caller(Sender<Result<()>>),
     Report,
+    Discard(PaneId, Sender<Result<()>>),
 }
 
 impl Ack {
     fn finish(self, result: Result<()>, status: &Status) {
         match self {
-            Self::Caller(tx) => {
+            Self::Caller(tx) | Self::Discard(_, tx) => {
                 let _ = tx.send(result);
             }
             Self::Report => {
@@ -50,6 +55,8 @@ impl Ack {
 struct Status {
     deleted: AtomicBool,
     report_pending: AtomicBool,
+    #[cfg(test)]
+    pause: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     #[cfg(test)]
     failed: std::sync::atomic::AtomicUsize,
     wake: OnceLock<Wake>,
@@ -188,6 +195,29 @@ impl Writer {
         Ok(Pending(completion))
     }
 
+    #[cfg(test)]
+    pub(in crate::session_server) fn pause_choice(&self) -> (Receiver<()>, Sender<()>) {
+        let (entered, ready) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        *self.status.pause.lock().unwrap() = Some((entered, wait));
+        (ready, resume)
+    }
+
+    pub(in crate::session_server) fn discard(
+        &self,
+        layout: Layout,
+        candidates: Candidates,
+        pane: PaneId,
+    ) -> Result<Pending> {
+        let (tx, rx) = mpsc::channel();
+        self.enqueue(Save {
+            layout: Some(layout),
+            candidates,
+            ack: Some(Ack::Discard(pane, tx)),
+        })?;
+        Ok(Pending(Some(rx)))
+    }
+
     fn enqueue(&self, save: Save) -> Result<()> {
         laztty_core::lock_or_recover(&self.tx)
             .as_ref()
@@ -233,7 +263,7 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
                 rx.recv_timeout(remaining).ok()
             });
         }
-        let result = lease.save_layout(save.layout.clone(), &save.candidates);
+        let result = lease.save_layout(&save, &status);
         if result.is_ok() && lease.state.shutdown_state == ShutdownState::Deleted {
             // A disconnected attachment may keep Session alive. Release the
             // lock before reporting success so the name can be reused now.
@@ -277,7 +307,46 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
 }
 
 impl Lease {
-    fn save_layout(&mut self, layout: Option<Layout>, candidates: &Candidates) -> Result<()> {
+    fn save_layout(&mut self, save: &Save, _status: &Status) -> Result<()> {
+        let mut next = self.merge_layout(save.layout.clone(), &save.candidates)?;
+        // A discard is a one-shot operation. On error the acknowledgement is
+        // taken before retry, so a delayed retry only saves the original tree.
+        if let Some(Ack::Discard(pane, _)) = &save.ack {
+            #[cfg(test)]
+            if let Some((entered, wait)) = _status.pause.lock().unwrap().take() {
+                let _ = entered.send(());
+                let _ = wait.recv_timeout(Duration::from_secs(20));
+            }
+            let data = next
+                .layout
+                .as_mut()
+                .and_then(|layout| layout.panes.iter_mut().find(|p| p.id == *pane))
+                .context("missing decision pane")?;
+            let record = data.data.resume.take().context("no pending record")?;
+            let saved = self
+                .state
+                .layout
+                .as_ref()
+                .and_then(|layout| layout.panes.iter().find(|p| p.id == *pane))
+                .and_then(|p| p.data.resume.as_ref());
+            ensure!(
+                saved.is_some_and(|old| old.record_id == record.record_id),
+                "stale program decision"
+            );
+            data.data.last_attempt = Some(Attempt {
+                record_id: record.record_id,
+                run_epoch: next.last_run_epoch,
+                outcome: Outcome::Skipped,
+            });
+        }
+        self.commit(next)
+    }
+
+    fn merge_layout(
+        &self,
+        layout: Option<Layout>,
+        candidates: &Candidates,
+    ) -> Result<super::Workspace> {
         let mut next = self.state.clone();
         next.layout = if let Some(snapshot) = layout {
             let mut previous = BTreeMap::new();
@@ -310,14 +379,23 @@ impl Lease {
                 let mut data = previous.remove(&id).unwrap_or_default();
                 // Absence is authoritative, including after clear, expiry
                 // or restoring with resume disabled.
-                data.resume = candidates.get(&id).map(|resume| (**resume).clone());
+                // An edit queued while confirmation was being written can
+                // still carry the old record. Never resurrect a consumed ID.
+                data.resume = candidates
+                    .get(&id)
+                    .filter(|record| {
+                        data.last_attempt
+                            .as_ref()
+                            .is_none_or(|attempt| attempt.record_id != record.record_id)
+                    })
+                    .map(|resume| (**resume).clone());
                 data
             }))
         } else {
             next.shutdown_state = ShutdownState::Deleted;
             None
         };
-        self.commit(next)
+        Ok(next)
     }
 }
 

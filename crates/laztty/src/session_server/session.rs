@@ -56,6 +56,8 @@ pub(super) struct Session {
     live: Mutex<Option<Live>>,
     writer: Option<Writer>,
     deletion: Mutex<()>,
+    #[cfg(test)]
+    shell_starts: std::sync::atomic::AtomicUsize,
     /// Kept outside `live` so terminal workers never wait for the session lock.
     dnd: DndOutbox,
 }
@@ -129,6 +131,8 @@ impl Session {
             id,
             writer,
             deletion: Mutex::default(),
+            #[cfg(test)]
+            shell_starts: Default::default(),
             live: Mutex::new(Some(Live {
                 mux,
                 recovery,

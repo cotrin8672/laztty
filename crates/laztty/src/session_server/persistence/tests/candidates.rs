@@ -96,6 +96,47 @@ fn candidates_are_replaced_by_pane_id_across_tab_changes_and_closure() {
 }
 
 #[test]
+fn concurrent_layout_cannot_publish_a_failed_discard_or_undo_a_successful_one() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::isolated(root.path().join("v1")).unwrap();
+    let writer = store.create(NAME).unwrap();
+    let old = candidate(1);
+    let snapshot = Candidates::from([(0, old.clone())]);
+    save(&writer, snapshot.clone()).unwrap();
+
+    let blocker = block_index(&store);
+    let pending = writer.discard(layout(()), snapshot.clone(), 0).unwrap();
+    assert!(pending.wait().is_err());
+    drop(blocker);
+    // The retry runs without a compensating edit from the session.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while store.saved(NAME).saved_generation == 1 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let saved = store.saved(NAME).layout.unwrap();
+    assert_eq!(saved.panes[0].data.resume.as_ref(), Some(old.as_ref()));
+    assert!(saved.panes[0].data.last_attempt.is_none());
+
+    let pending = writer.discard(layout(()), snapshot.clone(), 0).unwrap();
+    save(&writer, snapshot.clone()).unwrap();
+    pending.wait().unwrap();
+    let saved = store.saved(NAME).layout.unwrap();
+    assert!(saved.panes[0].data.resume.is_none());
+    assert!(
+        writer
+            .discard(layout(()), snapshot, 0)
+            .unwrap()
+            .wait()
+            .is_err()
+    );
+    let new = candidate(2);
+    save(&writer, Candidates::from([(0, new.clone())])).unwrap();
+    let saved = store.saved(NAME).layout.unwrap();
+    assert_eq!(saved.panes[0].data.resume.as_ref(), Some(new.as_ref()));
+}
+
+#[test]
 fn failed_clear_retries_the_empty_set_without_another_layout_edit() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::isolated(root.path().join("v1")).unwrap();

@@ -12,7 +12,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE_FILTERS = {
-    "program-resume": ("session_server::persistence::tests::recovery::programs::",),
+    "program-resume": ("session_server::persistence::tests::recovery::programs::",
+                       "session_server::persistence::tests::candidates::"),
     "recovery": ("session_server::session::recovery::tests::", "session_server::tests::recovery::",
                  "session_server::persistence::tests::recovery::"),
     "workspace": ("session_server::persistence::",),
@@ -29,6 +30,8 @@ CORE_FILTERS = {
 }
 SCOPES = {
     "program-resume": (
+        ("laztty", "crates/laztty/src/session_server/persistence/writer.rs", ("merge_layout",),
+         r"replace != with == in Lease::merge_layout"),
         ("laztty", "crates/laztty/src/session_server/session/recovery.rs",
          ("candidates", "use_shell", "finish_choice"),
          r"replace Live::candidates .* with Default|replace Session::use_shell .* with Ok|replace != with == in Session::finish_choice"),

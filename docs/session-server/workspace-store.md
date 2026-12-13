@@ -92,6 +92,8 @@ claim(workspace_id, run_epoch, pane_id, pane_epoch, record_id, expected_revision
 
 確定前に落ちれば未実行。確定後に落ちれば spawn 前でも消費済みで、次回は理由を示して通常シェルを提示する。起動成功を必ず一回保証することはできない。失敗・辞退・明示破棄で元の候補を戻さない。新しい PTY が自身のトークンで正当な報告を送ったときだけ新しい候補にする。起動直後の再報告とクラッシュが続く場合も未正常終了時の確認を飛ばさない。
 
+8c-1 前半の「通常シェルで開く」は、対象のペイン ID と候補 ID を確認し、候補の削除と `Skipped` を同じ世代に確定する。成功するまでペインは保留中のまま。保存が失敗したときの再試行はレイアウトだけを保存し、破棄操作は繰り返さない。別の View が変更したレイアウトに古い候補が含まれていても、消費済みの ID を再び候補にしない。
+
 ## 復旧の入口
 
 - [session_cli.rs](../../crates/laztty/src/session_cli.rs) に `session recover --list` と `session recover NAME` を追加。前者の JSON は `name`、`saved_at_unix_ms`、`reason`、`generation` だけで、内部 ID は表示しない。現在は通常経路で Clean を書かず、候補の理由は `unclean shutdown`。同じ Windows ユーザーとビルドの保存だけを対象にし、稼働中、破損、所有者の終了を確認できない記録は除外する。既存の `session list` の JSON と `attach` の稼働中限定の意味を保つ。同名の保存があれば `new` で上書きせず、復旧または明示破棄を案内する。`session recover NAME --discard` は対象 ID と世代を確認して破棄する。

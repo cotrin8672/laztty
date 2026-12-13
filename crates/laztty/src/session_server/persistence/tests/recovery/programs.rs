@@ -12,7 +12,7 @@ fn candidate(store: &Store) {
     mark_departed(store, &lease.dir);
 }
 
-fn record(store: &Store) -> Option<Resume> {
+fn pane_data(store: &Store) -> PaneData {
     store
         .saved(NAME)
         .layout
@@ -22,7 +22,10 @@ fn record(store: &Store) -> Option<Resume> {
         .find(|p| p.id == 0)
         .unwrap()
         .data
-        .resume
+}
+
+fn record(store: &Store) -> Option<Resume> {
+    pane_data(store).resume
 }
 
 fn recover(h: &Harness, ask: bool) -> Result<Option<Attachment>> {
@@ -194,6 +197,58 @@ fn pending_program_survives_focus_and_layout_and_rejects_unrelated_requests() {
 }
 
 #[test]
+fn closing_while_the_choice_is_being_saved_ends_the_session_before_shell_start() {
+    for close_pane in [true, false] {
+        let (_root, h) = isolated();
+        let store = h.server.store.as_ref().unwrap();
+        candidate(store);
+        let mut view = recover(&h, true).unwrap();
+        let session = h.server.get(NAME).unwrap();
+        let other = h.server.attach(session.clone(), true).unwrap();
+        let revision = pending(&h, &mut view);
+        let before = store.saved(NAME);
+        std::thread::scope(|scope| {
+            // Drop the sender before joining the threads if an assertion fails.
+            let (writing, resume) = session.pause_choice();
+            let decision = scope.spawn(|| choose(view.as_ref().unwrap(), revision));
+            writing.recv_timeout(Duration::from_secs(15)).unwrap();
+            let closing = scope.spawn(|| {
+                if close_pane {
+                    let (reply, ended) = session
+                        .command(other.id, Some(revision), None, Command::ClosePane(0))
+                        .unwrap();
+                    assert!(ended && matches!(reply, Reply::Ok));
+                } else {
+                    session.close().unwrap();
+                }
+            });
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !session.ended_for_test() {
+                assert!(
+                    Instant::now() < deadline,
+                    "close did not release the live session"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(store.saved(NAME), before);
+            assert_eq!(session.shell_starts_for_test(), 0);
+            resume.send(()).unwrap();
+            decision.join().unwrap().unwrap();
+            closing.join().unwrap();
+        });
+        assert_eq!(session.shell_starts_for_test(), 0);
+        assert!(matches!(
+            session.poll(other.id, None, None).unwrap(),
+            Reply::Ended
+        ));
+        let saved = store.saved(NAME);
+        assert_eq!(saved.saved_generation, before.saved_generation + 2);
+        assert_eq!(saved.shutdown_state, ShutdownState::Deleted);
+        assert!(saved.layout.is_none());
+    }
+}
+
+#[test]
 fn failed_choice_keeps_candidate_then_two_views_can_start_only_one_shell() {
     let (_root, h) = isolated();
     let store = h.server.store.as_ref().unwrap();
@@ -213,7 +268,7 @@ fn failed_choice_keeps_candidate_then_two_views_can_start_only_one_shell() {
     pending(&h, &mut a);
     pending(&h, &mut b);
     drop(blocker);
-    // Wait for the compensating snapshot, without issuing another save.
+    // Wait for the layout retry, without issuing another discard.
     let deadline = Instant::now() + Duration::from_secs(15);
     while store.saved(NAME).saved_generation == before.saved_generation {
         assert!(
@@ -222,7 +277,8 @@ fn failed_choice_keeps_candidate_then_two_views_can_start_only_one_shell() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(record(store), Some(original));
+    assert_eq!(record(store).as_ref(), Some(&original));
+    assert!(pane_data(store).last_attempt.is_none());
     let revision = pending(&h, &mut a);
     assert_eq!(pending(&h, &mut b), revision);
     let gate = Barrier::new(2);
@@ -240,11 +296,17 @@ fn failed_choice_keeps_candidate_then_two_views_can_start_only_one_shell() {
         1,
         "{outcomes:?}"
     );
-    assert!(record(store).is_none());
     let pid = h.wait(&mut a, ready_pid);
     assert_eq!(h.wait(&mut b, ready_pid), pid);
     assert!(choose(b.as_ref().unwrap(), revision).is_err());
     assert_eq!(h.wait(&mut a, ready_pid), pid);
+    let data = pane_data(store);
+    assert!(data.resume.is_none());
+    let attempt = data.last_attempt.unwrap();
+    assert_eq!(attempt.outcome, model::Outcome::Skipped);
+    assert_eq!(attempt.record_id, original.record_id);
+    assert_eq!(attempt.run_epoch, before.last_run_epoch);
+    assert_eq!(h.server.get(NAME).unwrap().shell_starts_for_test(), 1);
     h.ok(&mut a, Request::Close { name: NAME.into() });
 }
 
