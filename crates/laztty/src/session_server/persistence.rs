@@ -35,7 +35,14 @@ pub(super) use writer::Writer;
 
 pub(super) type Candidates = BTreeMap<PaneId, Arc<Resume>>;
 
+// A test may inspect a live writer's files without holding its workspace lease.
+// Keep the entire read separate from publication and generation cleanup.
+#[cfg(test)]
+type ObservationLock = std::sync::Arc<std::sync::Mutex<()>>;
+
 pub(super) struct Store {
+    #[cfg(test)]
+    observation: ObservationLock,
     root: PathBuf,
     sid: String,
     owner: Owner,
@@ -124,6 +131,8 @@ impl Store {
     fn open(root: PathBuf, owner: Owner) -> Result<Self> {
         ensure_private_directory(&root)?;
         Ok(Self {
+            #[cfg(test)]
+            observation: ObservationLock::default(),
             root,
             owner,
             sid: current_user_sid()?,
@@ -132,9 +141,20 @@ impl Store {
 
     #[cfg(test)]
     pub(super) fn saved(&self, name: &str) -> Workspace {
-        let dir = self.lookup(name).unwrap().unwrap();
-        disk::observe(&dir, || self.checked(&dir, name)).unwrap()
+        self.observe(name, |dir| self.checked(dir, name)).unwrap()
     }
+
+    #[cfg(test)]
+    fn observe(
+        &self,
+        name: &str,
+        read: impl FnOnce(&Path) -> Result<Workspace>,
+    ) -> Result<Workspace> {
+        let _guard = laztty_core::lock_or_recover(&self.observation);
+        let dir = self.lookup(name)?.context("no saved workspace")?;
+        read(&dir)
+    }
+
     #[cfg(test)]
     pub(super) fn index_path(&self, name: &str) -> PathBuf {
         self.lookup(name).unwrap().unwrap().join("index.json")
@@ -206,6 +226,8 @@ impl Store {
         let guard = lock(&dir.join("lease.lock"))?;
         disk::atomic_write(&dir.join("owner.json"), &serde_json::to_vec(&self.owner)?)?;
         Ok(Lease {
+            #[cfg(test)]
+            observation: self.observation.clone(),
             dir,
             _guard: guard,
             publish: Some((pointer, reservation)),
@@ -268,6 +290,8 @@ fn acquire(dir: &Path) -> Result<File> {
 }
 
 struct Lease {
+    #[cfg(test)]
+    observation: ObservationLock,
     dir: PathBuf,
     _guard: File,
     publish: Option<(PathBuf, File)>,
@@ -286,6 +310,8 @@ impl Lease {
             .saved_generation
             .checked_add(1)
             .context("generation exhausted")?;
+        #[cfg(test)]
+        let _observation = laztty_core::lock_or_recover(&self.observation);
         disk::commit(&self.dir, &next)?;
         self.state = next;
         if let Some((pointer, _)) = &self.publish {
