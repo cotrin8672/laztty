@@ -55,6 +55,8 @@ laztty は Windows 向けのネイティブターミナルです。起動シェ�
 
 復旧の対象は通常権限で作成したローカルセッションです。画面履歴や未保存の編集内容は復元できません。対応アプリの再開を有効にする方法は [`program_resume`](config/reference.md#program-resume) を参照してください。保存した配置を復旧せずに削除する場合だけ `laztty session recover work --discard` を実行します。
 
+自動で名前が付いたセッションの復旧候補は、保存日時が新しい10件を残します。11件目以降は、サーバーが停止を初めて確認してから30日以上たつと整理します。長く残したい作業には `laztty session new work` のように自分で名前を付けてください。自分で付けた名前の保存は自動整理の対象外です。
+
 ## 名前付きセッションと外部ツール
 
 - 名前付きセッションのペインは、別のシェルから `laztty session panes work`、`laztty session split work --pane-id 0 --right`、`laztty session new-tab work -- nvim` で調べたり増やしたりできます。オプションと出力は [README の「GUI を閉じても端末を残す」](https://github.com/cotrin8672/laztty/blob/dev/README.md#gui-を閉じても端末を残す) を参照してください。

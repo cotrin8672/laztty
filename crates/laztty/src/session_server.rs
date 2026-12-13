@@ -150,6 +150,9 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
     });
     if scope == Scope::Logon {
         shutdown::listen(&server)?;
+        if server.store.is_some() {
+            start_maintenance(&server);
+        }
     }
     let weak = Arc::downgrade(&server);
     thread::Builder::new()
@@ -164,6 +167,30 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
     session_pipe::listen(scope, &registration, move |mut pipe, access, peer_pid| {
         let _ = server.serve(&mut pipe, scope, access, peer_pid);
     })
+}
+
+// Never hold up pipe registration on a scan of previous installations.
+// A long-lived server also needs to expire workspaces after the grace period.
+fn start_maintenance(server: &Arc<Server>) {
+    let weak = Arc::downgrade(server);
+    let task = thread::Builder::new()
+        .name("workspace maintenance".into())
+        .spawn(move || {
+            loop {
+                let Some(server) = weak.upgrade() else { break };
+                let Some(store) = &server.store else { break };
+                if let Err(error) = store.prune_automatic() {
+                    tracing::warn!("automatic workspace cleanup skipped: {error:#}");
+                } else if let Err(error) = session_pipe::generations::retire_unused() {
+                    tracing::warn!("runtime cleanup skipped: {error:#}");
+                }
+                drop(server);
+                thread::sleep(std::time::Duration::from_hours(24));
+            }
+        });
+    if let Err(error) = task {
+        tracing::warn!("could not start workspace maintenance: {error}");
+    }
 }
 
 impl Server {
@@ -519,6 +546,7 @@ impl Server {
         launch: Launch,
         layout: Option<ValidatedMux<()>>,
     ) -> Result<Attachment> {
+        let automatic = matches!(name, NewName::Automatic);
         self.open_session(
             name,
             launch,
@@ -526,7 +554,13 @@ impl Server {
                 let writer = self
                     .store
                     .as_ref()
-                    .map(|store| store.create(name))
+                    .map(|store| {
+                        if automatic {
+                            store.create_auto(name)
+                        } else {
+                            store.create(name)
+                        }
+                    })
                     .transpose()?;
                 Ok((layout, writer))
             },

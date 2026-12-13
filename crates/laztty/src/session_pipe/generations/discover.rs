@@ -218,6 +218,15 @@ pub(super) fn list(
     Ok(names)
 }
 
+// Ordinary launches need not enumerate or attach to prior generations.
+// Use the same registry and per-runtime locks as discovery during cleanup.
+pub(crate) fn retire_unused() -> Result<()> {
+    if let Some(registry) = Registry::open(&std::env::current_exe()?, Scope::Logon)? {
+        drop(registry.runtimes()?);
+    }
+    Ok(())
+}
+
 impl Registry {
     fn runtimes(&self) -> Result<Vec<Runtime>> {
         let mut runtimes = Vec::new();

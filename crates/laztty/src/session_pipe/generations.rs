@@ -22,7 +22,7 @@ use std::{
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
 
 pub(crate) use discover::{
-    Catalog, Destination, check_instance, check_target, forward_existing, routed,
+    Catalog, Destination, check_instance, check_target, forward_existing, retire_unused, routed,
 };
 
 const MANIFEST: &str = "laztty-runtime.json";
