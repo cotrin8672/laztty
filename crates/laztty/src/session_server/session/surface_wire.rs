@@ -6,7 +6,10 @@ use crate::{
     surface_host::Frame,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use std::{thread, time::Duration};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn owner_reuses_and_guest_receives_the_same_webview_pixels_across_polls() {
@@ -59,9 +62,17 @@ fn owner_reuses_and_guest_receives_the_same_webview_pixels_across_polls() {
             let local = (access == Access::Owner).then_some(Scope::SshShare);
             let (window, ready) = SessionClient::test_window_on_pipe(client, local, name);
             let receive = || {
-                ready.recv_timeout(Duration::from_secs(5)).unwrap();
-                let WindowUpdate::Snapshot(snapshot) = window.take_update().unwrap().unwrap()
-                else {
+                // Notifications may be coalesced into the latest snapshot.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let update = loop {
+                    ready
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .unwrap();
+                    if let Some(update) = window.take_update() {
+                        break update.unwrap();
+                    }
+                };
+                let WindowUpdate::Snapshot(snapshot) = update else {
                     panic!("{access:?} window ended");
                 };
                 let [surface] = snapshot.surfaces.as_slice() else {
@@ -71,7 +82,11 @@ fn owner_reuses_and_guest_receives_the_same_webview_pixels_across_polls() {
                 (snapshot.revision, surface.reuse_png)
             };
             let (first, reused) = receive();
-            assert!(!reused, "{access:?}");
+            // The owner may have consumed an earlier full frame on the
+            // reader thread before the UI picks up its first snapshot.
+            if access == Access::Guest {
+                assert!(!reused);
+            }
             session.lock_live().as_mut().unwrap().changed();
             let (second, reused) = receive();
             assert_ne!(first, second);

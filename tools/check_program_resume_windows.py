@@ -582,7 +582,9 @@ def scenario(check, mode, desktop):
         pending(check, restored, server, directory, record, "after-input")
         decide(check, restored, "cancel")
         pending(check, restored, server, directory, record, "after-cancel")
-        check.record("pending request survived input and default cancellation")
+        decide(check, restored, "cancel", follow_up=True)
+        pending(check, restored, server, directory, record, "after-second-cancel")
+        check.record("pending request survived input and two reviews in the same window")
     elif mode == "off":
         previous = verify_shell(restored, server, "shell-off")
         check.record("off removed the request and opened the default shell", pid=previous.pid)
