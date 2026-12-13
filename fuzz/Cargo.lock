@@ -460,6 +460,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kukaku"
+version = "0.1.55"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "afb713b44660e512d7ce692792a46ee4a44d4fc64b76ec53a9824b886b1d88a7"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "laztty-core"
 version = "0.1.0"
 dependencies = [
@@ -488,6 +497,7 @@ dependencies = [
  "datatest-stable",
  "laztty-core",
  "laztty-geometry",
+ "laztty-session",
  "libfuzzer-sys",
 ]
 
@@ -501,6 +511,17 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "libghostty-vt",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "laztty-session"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "kukaku",
+ "laztty-core",
  "serde",
  "thiserror 2.0.21",
 ]
