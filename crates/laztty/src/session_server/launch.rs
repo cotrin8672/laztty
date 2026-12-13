@@ -2,6 +2,7 @@ use super::{
     NAMED_PANE_ENV, Wake,
     clipboard::Clipboard,
     dnd::DndOutbox,
+    session::ShellImage,
     surface::{Source, Surfaces},
 };
 use crate::{
@@ -136,11 +137,7 @@ impl SpawnContext {
     }
 
     pub(super) fn path(&self) -> Option<&str> {
-        self.launcher
-            .env
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
-            .map(|(_, value)| value.as_str())
+        self.launcher.path()
     }
 
     pub(super) fn resume_policy(&self) -> &super::resume::Policy {
@@ -199,8 +196,13 @@ impl SpawnContext {
         geometry: Geometry,
     ) -> Result<(TerminalSession, PaneProgram, Source)> {
         check_directory(cwd)?;
+        let origin = if argv == self.default_command {
+            Origin::Shell
+        } else {
+            Origin::Command
+        };
         self.launcher
-            .start(pane, argv, ssh_host, cwd, geometry, None)
+            .start(pane, argv, ssh_host, cwd, geometry, origin)
     }
 }
 
@@ -210,9 +212,14 @@ impl PreparedShell {
     }
 
     pub(super) fn start_hook(&self, command: Vec<String>, cwd: &Path) -> Result<StartedShell> {
-        let (terminal, program, source) =
-            self.launcher
-                .start(self.pane, command, None, cwd, self.geometry, None)?;
+        let (terminal, program, source) = self.launcher.start(
+            self.pane,
+            command,
+            None,
+            cwd,
+            self.geometry,
+            Origin::Hook(&self.command),
+        )?;
         Ok((terminal, program, source, cwd.to_owned()))
     }
 
@@ -224,16 +231,28 @@ impl PreparedShell {
     ) -> Result<StartedShell> {
         let (terminal, program, source) = self
             .launcher
-            .start(self.pane, argv, None, cwd, self.geometry, Some(image))
+            .start(
+                self.pane,
+                argv,
+                None,
+                cwd,
+                self.geometry,
+                Origin::Program(image),
+            )
             .map_err(|_| anyhow::anyhow!("saved program could not be started"))?;
         Ok((terminal, program, source, cwd.to_owned()))
     }
 
     pub(super) fn start(self) -> Result<StartedShell> {
         let cwd = shell_directory(self.cwd, self.fallback)?;
-        let (terminal, program, source) =
-            self.launcher
-                .start(self.pane, self.command, None, &cwd, self.geometry, None)?;
+        let (terminal, program, source) = self.launcher.start(
+            self.pane,
+            self.command,
+            None,
+            &cwd,
+            self.geometry,
+            Origin::Shell,
+        )?;
         Ok((terminal, program, source, cwd))
     }
 }
@@ -255,7 +274,21 @@ fn check_directory(cwd: &Path) -> Result<()> {
     Ok(())
 }
 
+enum Origin<'a> {
+    Shell,
+    Hook(&'a [String]),
+    Command,
+    Program(&'a Path),
+}
+
 impl Launcher {
+    fn path(&self) -> Option<&str> {
+        self.env
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+            .map(|(_, value)| value.as_str())
+    }
+
     fn start(
         &self,
         pane: PaneId,
@@ -263,7 +296,7 @@ impl Launcher {
         ssh_host: Option<SshHost>,
         cwd: &Path,
         geometry: Geometry,
-        resume_image: Option<&Path>,
+        origin: Origin<'_>,
     ) -> Result<(TerminalSession, PaneProgram, Source)> {
         let argv = ssh_host.as_ref().map_or(argv, SshHost::command);
         let program = argv.first().context("missing shell executable")?.clone();
@@ -273,6 +306,11 @@ impl Launcher {
             "invalid command argument"
         );
         let pending = self.resume.prepare(ssh_host.is_none(), self.wake.clone());
+        let shell = pending.as_ref().and_then(|_| match origin {
+            Origin::Shell => ShellImage::configured(&argv, self.path()),
+            Origin::Hook(command) => ShellImage::configured(command, self.path()),
+            Origin::Program(_) | Origin::Command => None,
+        });
         let resume = pending.as_ref().map(|item| item.inbox.clone());
         let wake = self.wake.clone();
         let shell_events = self.shell_event_input.clone();
@@ -295,7 +333,10 @@ impl Launcher {
             cwd,
             laztty_core::LauncherEnvironment {
                 entries: &env,
-                resume_image,
+                resume_image: match origin {
+                    Origin::Program(image) => Some(image),
+                    _ => None,
+                },
                 resume_token: pending.as_ref().map(|item| item.inbox.token.as_str()),
             },
             TerminalHooks {
@@ -338,7 +379,7 @@ impl Launcher {
         )
         .context("launch terminal process")?;
         if let Some(pending) = pending {
-            self.resume.bind(pane, pending, &terminal);
+            self.resume.bind(pane, pending, &terminal, shell);
         }
         if let Some(style) = &read_or_recover(&self.defaults).style {
             style.apply(&terminal);

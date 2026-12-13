@@ -2,6 +2,7 @@ use laztty_core::lock_or_recover;
 mod control;
 pub(super) mod history;
 mod program;
+pub(super) use program::ShellImage;
 mod recovery;
 mod save;
 mod shutdown;

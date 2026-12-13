@@ -7,6 +7,7 @@ use super::{Command, DormantState, Live, PaneId, Reply, Session};
 use crate::session_server::persistence::OwnerKind;
 use crate::session_wire::{ProgramAction, ProgramPrompt};
 use anyhow::{Context, Result, ensure};
+pub(in crate::session_server) use resolve::ShellImage;
 use resolve::{Lookup, Resolved};
 use std::{
     collections::{BTreeMap, BTreeSet},

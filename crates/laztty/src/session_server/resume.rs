@@ -101,9 +101,15 @@ impl Policy {
             .collect()
     }
 
-    pub(super) fn bind(&self, id: PaneId, pending: Pending, terminal: &TerminalSession) {
+    pub(super) fn bind(
+        &self,
+        id: PaneId,
+        pending: Pending,
+        terminal: &TerminalSession,
+        shell: Option<super::session::ShellImage>,
+    ) {
         self.register(id, &pending.inbox.observation);
-        pending.bind(terminal);
+        pending.bind(terminal, shell);
     }
 
     fn register(&self, id: PaneId, observation: &Arc<Observation>) {
@@ -297,7 +303,7 @@ impl Pending {
         }
     }
 
-    fn bind(self, terminal: &TerminalSession) {
+    fn bind(self, terminal: &TerminalSession, shell: Option<super::session::ShellImage>) {
         if lock_or_recover(&self.inbox.observation.state).disabled {
             return;
         }
@@ -310,11 +316,12 @@ impl Pending {
             self.inbox.observation.disable();
             return;
         };
+        let owners = Owners::new(shell.is_some_and(|configured| inspector.is_shell(&configured)));
         let observation = self.inbox.observation.clone();
         let result = thread::Builder::new()
             .name("resume owners".into())
             .spawn(move || {
-                monitor(self.rx, inspector, &observation);
+                monitor(self.rx, inspector, &observation, owners);
             });
         if result.is_err() {
             self.inbox.observation.disable();
@@ -322,8 +329,12 @@ impl Pending {
     }
 }
 
-fn monitor(rx: mpsc::Receiver<Report>, inspector: Inspector, output: &Observation) {
-    let mut owners = Owners::default();
+fn monitor(
+    rx: mpsc::Receiver<Report>,
+    inspector: Inspector,
+    output: &Observation,
+    mut owners: Owners,
+) {
     let mut watching = false;
     loop {
         // No timer runs on idle panes. A retained handle identifies one process

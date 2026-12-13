@@ -77,7 +77,7 @@ fn disconnected_inbox_keeps_the_candidate_and_wakes_reaping_at_expiry() {
     policy.register(7, &output);
     let pid = std::process::id();
     let inspector = Inspector::new(pid).unwrap();
-    let worker = thread::spawn(move || monitor(rx, inspector, &output));
+    let worker = thread::spawn(move || monitor(rx, inspector, &output, Default::default()));
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()

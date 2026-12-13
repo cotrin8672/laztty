@@ -48,6 +48,19 @@ fn fixture(root: &Path) -> (Lookup, ProgramRule) {
 }
 
 #[test]
+fn shell_image_requires_a_supported_interactive_command_and_an_explicit_search_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("pwsh.exe");
+    copy_exe(&path);
+    let absolute = path.to_str().unwrap().to_owned();
+    let shell = ShellImage::configured(&[absolute.clone(), "-NoProfile".into()], None).unwrap();
+    assert!(shell.matches(&path));
+    assert!(ShellImage::configured(&[absolute, "-Command".into()], None).is_none());
+    assert!(ShellImage::configured(&["pwsh".into()], Some(";.;relative")).is_none());
+    assert!(ShellImage::configured(&["pwsh".into()], None).is_none());
+}
+
+#[test]
 fn bare_name_uses_only_the_supplied_absolute_path_in_order() {
     let tmp = tempfile::tempdir().unwrap();
     let (mut lookup, rule) = fixture(tmp.path());

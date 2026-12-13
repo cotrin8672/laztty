@@ -46,10 +46,14 @@ pub(super) struct WaitingJob {
     shell: StartedShell,
 }
 
-fn hook(command: &[String], id: &str) -> Option<Vec<String>> {
+pub(super) enum Shell {
+    Pwsh,
+    Nu,
+}
+
+pub(super) fn supported(command: &[String]) -> Option<Shell> {
     let (exe, args) = command.split_first()?;
     let name = Path::new(exe).file_name()?.to_str()?.to_ascii_lowercase();
-    let mut command = command.to_vec();
     let accepts = |flags: &[&str]| {
         args.iter()
             .all(|arg| flags.iter().any(|flag| arg.eq_ignore_ascii_case(flag)))
@@ -58,12 +62,7 @@ fn hook(command: &[String], id: &str) -> Option<Vec<String>> {
     // scripts, commands or unknown startup switches.
     match name.as_str() {
         "pwsh" | "pwsh.exe" if accepts(&["-NoLogo", "-NoProfile", "-NoExit", "-Login", "-l"]) => {
-            if !args.iter().any(|arg| arg.eq_ignore_ascii_case("-NoExit")) {
-                command.push("-NoExit".into());
-            }
-            command.push("-Command".into());
-            // Piping to Out-Null makes PowerShell wait for a Windows GUI binary.
-            command.push(format!("& $env:LAZTTY_EXE __resume-job '{id}' | Out-Null"));
+            Some(Shell::Pwsh)
         }
         "nu" | "nu.exe"
             if accepts(&[
@@ -76,10 +75,31 @@ fn hook(command: &[String], id: &str) -> Option<Vec<String>> {
                 "--no-history",
             ]) =>
         {
+            Some(Shell::Nu)
+        }
+        _ => None,
+    }
+}
+
+fn hook(command: &[String], id: &str) -> Option<Vec<String>> {
+    let shell = supported(command)?;
+    let mut command = command.to_vec();
+    match shell {
+        Shell::Pwsh => {
+            if !command[1..]
+                .iter()
+                .any(|arg| arg.eq_ignore_ascii_case("-NoExit"))
+            {
+                command.push("-NoExit".into());
+            }
+            command.push("-Command".into());
+            // Piping to Out-Null makes PowerShell wait for a Windows GUI binary.
+            command.push(format!("& $env:LAZTTY_EXE __resume-job '{id}' | Out-Null"));
+        }
+        Shell::Nu => {
             command.push("--execute".into());
             command.push(format!("^$env.LAZTTY_EXE __resume-job '{id}'"));
         }
-        _ => return None,
     }
     Some(command)
 }

@@ -148,27 +148,61 @@ impl Lookup {
             files: None,
         }
     }
+}
 
-    fn image(&self) -> Option<PathBuf> {
-        let program = self.record.argv.first()?;
-        let path = Path::new(program);
-        if path.is_absolute() {
-            return executable(path);
-        }
-        if program.is_empty()
-            || program.ends_with(['.', ' '])
-            || program.contains(['/', '\\', ':', '"', '\0'])
-        {
+fn resolve_image(program: &str, search: Option<&str>) -> Option<PathBuf> {
+    let path = Path::new(program);
+    if path.is_absolute() {
+        return executable(path);
+    }
+    if program.is_empty()
+        || program.ends_with(['.', ' '])
+        || program.contains(['/', '\\', ':', '"', '\0'])
+    {
+        return None;
+    }
+    let name = if path.extension().is_none() {
+        path.with_extension("exe")
+    } else {
+        path.to_owned()
+    };
+    std::env::split_paths(search?)
+        .filter(|dir| disk(dir))
+        .find_map(|dir| executable(&dir.join(&name)))
+}
+
+/// Pin the configured executable across spawn. Check the process image once,
+/// while the pane root handle is pinned, never from a subsequent report.
+pub(in crate::session_server) struct ShellImage(PathBuf, Identity);
+
+impl ShellImage {
+    pub(in crate::session_server) fn configured(
+        command: &[String],
+        search: Option<&str>,
+    ) -> Option<Self> {
+        use crate::session_server::shell_job::{self, Shell};
+        let name = match shell_job::supported(command)? {
+            Shell::Nu => "nu.exe",
+            Shell::Pwsh => "pwsh.exe",
+        };
+        let image = resolve_image(&command[0], search)?;
+        if !image.file_name()?.to_str()?.eq_ignore_ascii_case(name) {
             return None;
         }
-        let name = if path.extension().is_none() {
-            path.with_extension("exe")
-        } else {
-            path.to_owned()
-        };
-        std::env::split_paths(self.path.as_ref()?)
-            .filter(|dir| disk(dir))
-            .find_map(|dir| executable(&dir.join(&name)))
+        let file = Identity::read(&image, false)?;
+        Some(Self(image, file))
+    }
+
+    pub(in crate::session_server) fn matches(&self, actual: &Path) -> bool {
+        executable(actual).is_some_and(|image| {
+            image == self.0 && Identity::read(&image, false).as_ref() == Some(&self.1)
+        })
+    }
+}
+
+impl Lookup {
+    fn image(&self) -> Option<PathBuf> {
+        resolve_image(self.record.argv.first()?, self.path.as_deref())
     }
 
     fn directory(&self) -> Option<PathBuf> {

@@ -18,6 +18,7 @@ pub(super) const GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub(super) struct Owners {
+    shell_root: bool,
     entries: BTreeMap<u32, Owner>,
     sequence: u64,
 }
@@ -57,6 +58,7 @@ fn candidate(
     report: Verified,
     identity: &Identity,
     previous: Option<&Live>,
+    shell_root: bool,
 ) -> Option<Arc<Resume>> {
     if let Some(old) = previous
         && old.identity.created == identity.created
@@ -71,6 +73,8 @@ fn candidate(
     getrandom::fill(&mut id).ok()?;
     let (owner_kind, relationship) = if identity.ancestry.len() == 1 {
         (OwnerKind::Root, Relationship::Root)
+    } else if shell_root && identity.ancestry.len() == 2 {
+        (OwnerKind::Job, Relationship::DirectShellChild)
     } else {
         // A process being the root's child does not prove the root is a shell.
         (OwnerKind::Job, Relationship::Other)
@@ -96,6 +100,13 @@ fn candidate(
 }
 
 impl Owners {
+    pub(super) fn new(shell_root: bool) -> Self {
+        Self {
+            shell_root,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn apply(
         &mut self,
         body: &protocol::Authenticated,
@@ -119,7 +130,7 @@ impl Owners {
         let live = record.and_then(|record| {
             let identity = inspect(pid).ok()?;
             let previous = self.entries.get(&pid).and_then(|owner| owner.live.as_ref());
-            let record = candidate(record, &identity, previous)?;
+            let record = candidate(record, &identity, previous, self.shell_root)?;
             self.sequence += 1;
             Some(Live {
                 pid,

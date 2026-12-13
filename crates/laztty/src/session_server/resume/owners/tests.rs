@@ -126,6 +126,25 @@ fn stale_tombstones_make_room_without_evicting_active_owners() {
 }
 
 #[test]
+fn only_the_direct_child_of_a_verified_shell_gets_the_shell_relationship() {
+    use super::Relationship;
+    let relationship = |verified, ancestry: &[u32]| {
+        let mut owners = Owners::new(verified);
+        apply(&mut owners, ancestry, 10, 100, REPORT);
+        owners
+            .choice()
+            .unwrap()
+            .record
+            .verification_summary
+            .relationship
+    };
+    assert_eq!(relationship(true, &[1]), Relationship::Root);
+    assert_eq!(relationship(true, &[1, 2]), Relationship::DirectShellChild);
+    assert_eq!(relationship(true, &[1, 2, 3]), Relationship::Other);
+    assert_eq!(relationship(false, &[1, 2]), Relationship::Other);
+}
+
+#[test]
 fn child_exit_requires_confirmation_until_two_seconds_after_observation() {
     use super::{ExitState, OwnerKind, Relationship};
     let inspector = Inspector::new(process::id()).unwrap();

@@ -33,6 +33,38 @@ fn every_link_must_belong_to_the_same_user_and_predate_its_child() {
 }
 
 #[test]
+fn pane_root_must_match_the_configured_image_even_if_another_has_the_same_name() {
+    use crate::session_server::session::ShellImage;
+    use std::{fs, path::PathBuf};
+
+    // A deterministic, stdin-blocked test process without a dependency on
+    // either supported shell's installation or profile.
+    let root = tempfile::tempdir().unwrap();
+    let shim = root.path().join("shims");
+    fs::create_dir(&shim).unwrap();
+    let image = root.path().join("nu.exe");
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    fs::copy(system.join("System32/cmd.exe"), &image).unwrap();
+    fs::copy(&image, shim.join("nu.exe")).unwrap();
+    let command = ["nu".to_owned(), "--no-config-file".to_owned()];
+    let configured = ShellImage::configured(&command, root.path().to_str()).unwrap();
+    let other = ShellImage::configured(&command, shim.to_str()).unwrap();
+    let mut child = Command::new(&image)
+        .args(["/d", "/q"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let inspector = Inspector::new(child.id()).unwrap();
+    assert!(inspector.is_shell(&configured));
+    assert!(!inspector.is_shell(&other));
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
 fn tracks_the_original_child_and_rejects_an_unrelated_tree() {
     let pid = process::id();
     let mut inspector = Inspector::new(pid).unwrap();
