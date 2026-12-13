@@ -224,14 +224,23 @@ fn until(mut ready: impl FnMut() -> bool) -> Result<()> {
     Ok(())
 }
 
-fn negotiate(target: &IDropTarget, data: &IDataObject, point: POINTL) -> Result<()> {
+fn negotiate(
+    target: &IDropTarget,
+    data: &IDataObject,
+    point: POINTL,
+    protocol: bool,
+) -> Result<()> {
     let mut effect = DROPEFFECT_COPY;
     // SAFETY: The data object, effect, and registered target are live on this STA.
     unsafe { target.DragEnter(data, KEYS, point, &mut effect)? };
+    if !protocol && effect == DROPEFFECT_COPY {
+        return Ok(());
+    }
     ensure!(
         effect == DROPEFFECT_NONE,
         "copy accepted before the client replied"
     );
+    // Even the plain pane's disabled status arrives over the session connection.
     until(|| {
         effect = DROPEFFECT_COPY;
         // SAFETY: `target` is a live `IDropTarget` COM object on this test STA.
@@ -331,7 +340,7 @@ impl NativeDropTest {
         let left_log = || fs::read_to_string(left.join("input")).unwrap_or_default();
         let right_log = || fs::read_to_string(right.join("input")).unwrap_or_default();
 
-        negotiate(&target, &data, left_point)?;
+        negotiate(&target, &data, left_point, true)?;
         let mut effect = DROPEFFECT_COPY;
         // SAFETY: `target` is a live `IDropTarget` COM object on this test STA.
         unsafe { target.DragOver(KEYS, right_point, &mut effect)? };
@@ -341,7 +350,7 @@ impl NativeDropTest {
         unsafe { target.DragLeave()? };
 
         // Release into the inactive pane. Wait for its program to request the URI.
-        negotiate(&target, &data, left_point)?;
+        negotiate(&target, &data, left_point, true)?;
         effect = DROPEFFECT_COPY;
         // SAFETY: `target` and `data` are live COM objects on this test STA.
         unsafe { target.Drop(&data, KEYS, left_point, &mut effect)? };
@@ -358,7 +367,7 @@ impl NativeDropTest {
         ensure!(!right_log().contains("file.txt") && !right_log().contains("t=M:"));
 
         // A client opting out after hover must not silently get a legacy paste.
-        negotiate(&target, &data, left_point)?;
+        negotiate(&target, &data, left_point, true)?;
         dispatch.model.borrow_mut().write_drop_fixture(left_id);
         until(|| {
             dispatch
@@ -371,13 +380,14 @@ impl NativeDropTest {
         // SAFETY: `target` and `data` are live COM objects on this test STA.
         unsafe { target.Drop(&data, KEYS, left_point, &mut effect)? };
         ensure!(effect == DROPEFFECT_NONE);
+        // Wait for a later input on the same PTY before checking for stray pastes.
+        dispatch.model.borrow_mut().write_drop_fixture(left_id);
+        until(|| left_log().matches('!').count() == 2)?;
         ensure!(!left_log().contains("file.txt") && left_log().matches("t=M:").count() == 1);
 
         // A deliberate release on the plain pane retains the existing paste path.
+        negotiate(&target, &data, right_point, false)?;
         effect = DROPEFFECT_COPY;
-        // SAFETY: `target` and `data` are live COM objects on this test STA.
-        unsafe { target.DragEnter(&data, KEYS, right_point, &mut effect)? };
-        ensure!(effect == DROPEFFECT_COPY);
         // SAFETY: `target` and `data` are live COM objects on this test STA.
         unsafe { target.Drop(&data, KEYS, right_point, &mut effect)? };
         ensure!(effect == DROPEFFECT_COPY);
