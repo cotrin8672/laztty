@@ -124,6 +124,8 @@ impl Store {
         Ok((
             registration,
             Lease {
+                #[cfg(test)]
+                observation: self.observation.clone(),
                 dir,
                 _guard: guard,
                 publish: None,

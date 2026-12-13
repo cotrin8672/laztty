@@ -58,39 +58,42 @@ fn failed_index_replacement_keeps_both_generations_until_retry_commits() {
 }
 
 #[test]
-fn live_observer_restarts_on_rotation_but_propagates_stable_damage() {
-    let (_root, dir) = isolated();
-    let mut state = sample();
-    commit(&dir, &state).unwrap();
-    state.saved_generation += 1;
-    commit(&dir, &state).unwrap();
-    let stale = read_bytes(&dir.join(INDEX), INDEX_LIMIT).unwrap();
-    let old = index(&dir).previous.unwrap().path(&dir).unwrap();
-    let mut first = true;
-    let observed = observe(&dir, || {
-        if std::mem::take(&mut first) {
-            state.saved_generation += 1;
-            commit(&dir, &state)?;
-            // Ensure the same interleaving even if cleanup was deferred.
-            if old.exists() {
-                fs::remove_file(&old)?;
-            }
-            return load(&dir, &stale).map(|(_, saved)| saved);
-        }
-        read(&dir)
-    })
-    .unwrap();
-    assert_eq!(observed, state);
-    fs::remove_file(index(&dir).previous.unwrap().path(&dir).unwrap()).unwrap();
-    let mut reads = 0;
-    assert!(
-        observe(&dir, || {
-            reads += 1;
-            read(&dir)
+fn live_observer_excludes_rotation_but_propagates_stable_damage() {
+    use super::super::{Store, tests::start};
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::isolated(root.path().join("v1")).unwrap();
+    let mut lease = start(&store);
+    let name = lease.state.name.clone();
+    lease.commit(lease.state.clone()).unwrap();
+    let previous = |dir: &Path| index(dir).previous.unwrap().path(dir).unwrap();
+    let old = previous(&lease.dir);
+    let saved = store
+        .observe(&name, |dir| {
+            let bytes = read_bytes(&dir.join(INDEX), INDEX_LIMIT)?;
+            // Cleanup during load could remove the previous generation
+            // before open or leave its open handle with zero links.
+            assert!(matches!(
+                lease.observation.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            load(dir, &bytes).map(|(_, state)| state)
         })
-        .is_err()
-    );
-    assert_eq!(reads, 1);
+        .unwrap();
+    assert_eq!(saved, lease.state);
+    lease.commit(saved).unwrap();
+    assert!(!old.exists());
+    assert_eq!(store.saved(&name), lease.state);
+
+    let failure = || {
+        let error = store.observe(&name, read).unwrap_err();
+        error.downcast_ref::<io::Error>().unwrap().kind()
+    };
+    let path = previous(&lease.dir);
+    fs::hard_link(&path, lease.dir.join("alias")).unwrap();
+    assert_eq!(failure(), io::ErrorKind::PermissionDenied);
+    fs::remove_file(path).unwrap();
+    assert_eq!(failure(), io::ErrorKind::NotFound);
 }
 
 #[test]
