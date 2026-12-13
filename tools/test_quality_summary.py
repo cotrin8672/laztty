@@ -101,6 +101,17 @@ class DetailTest(Fixture):
 
 
 class BuildTest(Fixture):
+    def test_successful_job_cannot_silently_carry_an_older_measurement(self):
+        old = self.write("previous.json", {"schema": quality_summary.SCHEMA, "metrics": {
+            "coverage.host": {"sha": "old"}, "coverage.core": {"sha": "old"}}})
+        for job in ("coverage", "host-coverage"):
+            args = argparse.Namespace(
+                sha="new", ref="dev", event="workflow_dispatch", run_url="", previous=old,
+                complexity=self.write("cx.json", {}), core_coverage=None, windows_coverage=None,
+                mutations=None, checks=json.dumps({job: {"result": "success"}}))
+            with self.subTest(job=job), self.assertRaisesRegex(ValueError, f"{job} succeeded"):
+                quality_summary.build(args)
+
     def test_missing_metrics_are_carried_with_their_commit(self):
         core = self.write("core.json", llvm_report([("crates/session/src/a.rs", 9, 10, 1, 1)]))
         outcomes = {"total_mutants": 4, "caught": 3, "missed": 1, "unviable": 0, "timeout": 0}

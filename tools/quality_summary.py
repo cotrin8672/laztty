@@ -97,7 +97,7 @@ def coverage_metrics(core_report, windows_report, windows_unit_report=None):
                 print(f"::warning::Skipping {scope} coverage from {path}: {error}")
     workspace = metrics.get("coverage.workspace")
     if workspace and windows_unit_report and Path(windows_unit_report).is_file():
-        # The Windows coverage job also exports the unit tests alone, before the session E2E tests run.
+        # The historical unit_only field includes workspace integration tests, before both E2E runs.
         try:
             unit = coverage_counts(read_json(windows_unit_report), "workspace")
             workspace["unit_only"] = {
@@ -239,6 +239,11 @@ def build(args):
     measured = {}
     measured.update(coverage_metrics(args.core_coverage, args.windows_coverage,
                                      getattr(args, "windows_unit_coverage", None)))
+    checks = check_results(getattr(args, "checks", None))
+    for job, scopes in (("coverage", ("core",)), ("host-coverage", ("host", "workspace"))):
+        for scope in scopes:
+            if checks.get(job) == "success" and f"coverage.{scope}" not in measured:
+                raise ValueError(f"{job} succeeded but the current {scope} coverage report is missing or invalid")
     measured.update(mutation_metrics(args.mutations))
     measured.update(dependency_metric(getattr(args, "dependency_log", None)))
     measured.update(timings_metric(getattr(args, "timings_log", None)))
@@ -269,7 +274,7 @@ def build(args):
         "metrics": dict(sorted(metrics.items())),
         "complexity_functions": {key: entry["cognitive"] for key, entry in sorted(functions.items())},
         # Job results belong to this run only, so they are never carried over.
-        "checks": check_results(getattr(args, "checks", None)),
+        "checks": checks,
         "changed_coverage": delta,
         "history": read_json(history) if history else {},
     }
