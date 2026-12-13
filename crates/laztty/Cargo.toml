@@ -80,6 +80,7 @@ windows-sys = { workspace = true, features = [
     "Win32_System_DataExchange",
     "Win32_System_IO",
     "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Pipes",
     "Win32_System_Threading",
@@ -93,3 +94,4 @@ windows-sys = { workspace = true, features = [
 ] }
 nucleo-matcher = "0.3.1"
 dunce = "1.0.5"
+uuid = "1.29.3"

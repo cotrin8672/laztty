@@ -1,6 +1,14 @@
 use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
 
+/// The native shell helper must quote arguments identically to ConPTY.
+pub fn resume_command_line(image: &Path, argv: &[String]) -> Result<(Vec<u16>, Vec<u16>)> {
+    let (first, rest) = argv.split_first().context("missing application")?;
+    let mut command = portable_pty::CommandBuilder::new_with_application(image, first)?;
+    command.args(rest);
+    command.cmdline()
+}
+
 /// Resolve against the creator's cwd and PATH. An unresolved bare name passed
 /// to CreateProcess would otherwise fall back to the server's search path.
 pub(super) fn image(program: &str, cwd: &Path, env: &[(String, String)]) -> Result<PathBuf> {

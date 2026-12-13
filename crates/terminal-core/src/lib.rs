@@ -42,6 +42,8 @@ pub use interrupt::process_parents;
 pub use kitty_drop::{
     DndBytes, DndEvent, DndInput, DndKey, KittyDndPort, KittyDropPosition, KittyDropStatus,
 };
+#[cfg(windows)]
+pub use launcher::resume_command_line;
 pub use laztty_ghostty::KittyGraphicsOptions;
 pub use progress::{ProgressState, TerminalProgress};
 pub use search::{HistorySearch, MatchType};
@@ -114,6 +116,9 @@ pub const RESUME_TOKEN_ENV: &str = "OSC7577_TOKEN";
 pub struct LauncherEnvironment<'a> {
     pub entries: &'a [(String, String)],
     pub resume_token: Option<&'a str>,
+    /// An approved absolute Windows executable. Preserve the original argv[0]
+    /// and bypass normal executable discovery when this is set.
+    pub resume_image: Option<&'a std::path::Path>,
 }
 
 pub struct TerminalSession {

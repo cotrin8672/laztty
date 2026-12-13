@@ -230,6 +230,7 @@ impl Launcher {
             cwd,
             laztty_core::LauncherEnvironment {
                 entries: &env,
+                resume_image: None,
                 resume_token: pending.as_ref().map(|item| item.inbox.token.as_str()),
             },
             TerminalHooks {
