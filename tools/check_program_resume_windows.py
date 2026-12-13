@@ -24,8 +24,8 @@ import time
 
 
 PYTHON = Path(sys._base_executable).resolve()
-CASES = ("ask", "off", "allowlist", "allowlist-mismatch", "allowlist-crash",
-         "job-pwsh", "job-nu", "job-nu-path")
+DEFAULT_CASES = ("ask", "off", "allowlist", "allowlist-mismatch", "allowlist-crash",
+                 "job-pwsh", "job-nu", "job-nu-path")
 
 
 def reported_argv():
@@ -142,7 +142,7 @@ def check_decision(client):
         raise RuntimeError(title.value)
 
 
-def saved(directory, present, shutdown=None, start_dir=None, *, decision=None):
+def saved(directory, present, shutdown=None, start_dir=None, *, decision=None, pane_id=None):
     def committed():
         if decision is not None:
             check_decision(decision)
@@ -155,7 +155,7 @@ def saved(directory, present, shutdown=None, start_dir=None, *, decision=None):
         state = json.loads(data)
         if shutdown and state["shutdown_state"] != shutdown:
             return None
-        item, = state["layout"]["panes"]
+        item, = [p for p in state["layout"]["panes"] if pane_id is None or p["id"] == pane_id]
         if start_dir is not None and not Path(item["start_dir"]).samefile(start_dir):
             return None
         if (item["data"]["resume"] is not None) == present:
@@ -199,12 +199,13 @@ def clean_shutdown(check, server, directory):
     check.record("fixture accepted end-session messages and committed Clean")
 
 
-def pending_frame(client):
+def pending_frame(client, *, left_split=False):
     frame = capture_client(client.hwnd)
     w, h = frame.size
     # Three bright lines centered on a dark idle pane. The owner-bound
     # confirmation dialog independently identifies the rendered state.
-    center = frame.crop((w // 4, h // 3, 3 * w // 4, 2 * h // 3))
+    left, right = (w // 8, w // 2) if left_split else (w // 4, 3 * w // 4)
+    center = frame.crop((left, h // 3, right, 2 * h // 3))
     bounds = center.convert("L").point(lambda x: 255 if x > 140 else 0).getbbox()
     if bounds and bounds[3] - bounds[1] > 30:
         return frame
@@ -217,10 +218,10 @@ def focus_private(client):
     USER.SendMessageW(client.hwnd, 0x07, 0, 0)  # WM_SETFOCUS
 
 
-def decide(check, client, action, image=PYTHON):
+def decide(check, client, action, image=PYTHON, *, left_split=False):
     # SendMessage would block the harness in the modal dialog.
     x, y, right, bottom = window_rect(client.hwnd, client=True)
-    dx, dy = (right - x) // 2, (bottom - y) // 2
+    dx, dy = (right - x) // (4 if left_split else 2), (bottom - y) // 2
     # Establish focus after the pending pane is painted, just before the click.
     # The review dialog cancels itself on focus loss.
     focus_private(client)
@@ -277,11 +278,15 @@ def decide(check, client, action, image=PYTHON):
                  active=state.active, focus=state.focus)
 
 
-def pending(check, client, server, directory, record, label):
-    frame = wait_until(lambda: pending_frame(client), 10, label, interval=.1)
+def pending(check, client, server, directory, record, label, *, left_pane=None):
+    frame = wait_until(lambda: pending_frame(client, left_split=left_pane is not None), 10, label, interval=.1)
     frame.save(check.output / f"{label}.png")
-    assert saved(directory, True)["data"]["resume"] == record
-    assert not server.children(recursive=True), "A process started while resume was pending"
+    assert saved(directory, True, pane_id=left_pane)["data"]["resume"] == record
+    children = server.children(recursive=True)
+    if left_pane is None:
+        assert not children, "A process started while resume was pending"
+    else:
+        assert not any(Path(p.exe()).samefile(PYTHON) for p in children), "App started before approval"
     assert not (check.cwd / "unexpected-launch").exists()
     assert not list(check.cwd.glob("resumed-*.json"))
 
@@ -295,13 +300,14 @@ def verify_resumed(check, client, server, directory, item, image):
     proof = json.loads(path.read_bytes())
     process, = shells(server, image, 1)
     assert proof["pid"] == process.pid and proof["pane"] == item["id"]
-    assert proof["argv"] == reported_argv()
+    record = item["data"]["resume"]
+    assert proof["argv"] == record["argv"] == reported_argv()
     assert Path(proof["exe"]).samefile(image) and Path(process.exe()).samefile(image)
-    assert Path(proof["cwd"]).samefile(check.cwd / "復旧 work")
-    consumed = saved(directory, False, start_dir=check.cwd / "復旧 work")
+    assert Path(proof["cwd"]).samefile(check.cwd / "復旧 work") and Path(proof["cwd"]).samefile(record["cwd"])
+    consumed = saved(directory, False, start_dir=check.cwd / "復旧 work", pane_id=item["id"])
     assert consumed["id"] == item["id"]
     attempt = consumed["data"]["last_attempt"]
-    assert attempt["record_id"] == item["data"]["resume"]["record_id"]
+    assert attempt["record_id"] == record["record_id"]
     assert attempt["outcome"] == "Claimed"
     assert not (check.cwd / "unexpected-launch").exists()
     check.record("resumed child matched image, bare argv[0], all arguments and reported cwd",
@@ -444,7 +450,7 @@ def start_managed_server(check, desktop, label):
     check.record("managed server ready on isolated pipe", pid=server.pid, label=label)
 
 
-def initial_report(check, mode, desktop, name, initial):
+def start_report(check, mode, desktop, name, initial):
     start_managed_server(check, desktop, f"new-{mode}")
     client = check.open(f"new-{mode}", [
         "session", "new", name, "--cwd", check.cwd, "--",
@@ -454,7 +460,11 @@ def initial_report(check, mode, desktop, name, initial):
     pid = int(wait_file(check.cwd / "reported"))
     child, = [p for p in server.children(recursive=True) if p.pid == pid]
     assert Path(child.exe()).samefile(sys._base_executable)
-    first = saved(directory, True)
+    return client, directory, server, child, saved(directory, True)
+
+
+def initial_report(check, mode, desktop, name, initial):
+    client, directory, server, child, first = start_report(check, mode, desktop, name, initial)
     (check.cwd / "clear").touch()
     saved(directory, False)
     check.detach(client)
@@ -468,7 +478,7 @@ def initial_report(check, mode, desktop, name, initial):
     assert record["argv"] == reported_argv()
     assert record["cwd_source"] == "Reported" and Path(record["cwd"]).samefile(check.cwd / "復旧 work")
     assert Path(record["verification_summary"]["image"]).samefile(child.exe())
-    check.record("signed report, clear and detached replacement committed", mode=mode, pid=pid)
+    check.record("signed report, clear and detached replacement committed", mode=mode, pid=child.pid)
     if mode in ("allowlist", "allowlist-mismatch"):
         clean_shutdown(check, server, directory)
     if server.is_running():
@@ -476,6 +486,37 @@ def initial_report(check, mode, desktop, name, initial):
     wait_until(lambda: not child.is_running(), 10, "application to exit after server crash")
     assert saved(directory, True)["data"]["resume"] == item["data"]["resume"]
     return directory, item
+
+
+def recover_session(check, desktop, name, directory, label):
+    start_managed_server(check, desktop, label)
+    restored = check.open(label, ["session", "recover", name], check.root,
+                          foreground=False, desktop=desktop)
+    focus_private(restored)
+    recovered, owner = workspace(check, name)
+    assert recovered == directory
+    return restored, owner
+
+
+def mixed(check, desktop, name, shell, initial):
+    from check_workspace_recovery_windows import split_profile
+    from program_resume_mixed import split_and_crash
+
+    split_profile(check, shell, ["/d", "/q"], ask=True)
+    client, directory, server, child, item = start_report(check, "mixed", desktop, name, initial)
+    focus_private(client)
+    layout = split_and_crash(check, client, directory, server, child, item, shell)
+    restored, current = recover_session(check, desktop, name, directory, "recover-mixed")
+    pending(check, restored, current, directory, item["data"]["resume"], "pending", left_pane=item["id"])
+    visible = layout.check_visible(check, restored, current)
+    decide(check, restored, "resume", left_split=True)
+    app = verify_resumed(check, restored, current, directory, item, PYTHON)
+    focus_private(restored)
+    active = layout.check_hidden(check, restored, current, visible)
+    assert app.is_running() and len(list(check.cwd.glob("resumed-*.json"))) == 1
+    check.detach(restored)
+    check.cli("close", name)
+    wait_until(lambda: all(not p.is_running() for p in [app, *active]), 12, "mixed panes to stop")
 
 
 def scenario(check, mode, desktop):
@@ -499,6 +540,9 @@ def scenario(check, mode, desktop):
         fixture = "--fixture"
         initial = [PYTHON, "-I", "-S", str(Path(__file__).resolve()), fixture]
 
+    if mode == "mixed":
+        return mixed(check, desktop, name, shell, initial)
+
     def configure(policy, program):
         profile.write_text(f"""return {{
   default_prog = {{ {", ".join(map(lua, program))} }},
@@ -512,13 +556,7 @@ def scenario(check, mode, desktop):
 
     def recover(policy, label, program):
         configure(policy, program)
-        start_managed_server(check, desktop, label)
-        restored = check.open(label, ["session", "recover", name], check.root,
-                              foreground=False, desktop=desktop)
-        focus_private(restored)
-        recovered, owner = workspace(check, name)
-        assert recovered == directory
-        return restored, owner
+        return recover_session(check, desktop, name, directory, label)
 
     def verify_shell(client, owner, label):
         # Opening a program commits its new directory to the layout. A
@@ -599,15 +637,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/laztty.exe")
     parser.add_argument("--out", type=Path, default=ROOT / "target/measurements/program-resume")
-    parser.add_argument("--case", choices=CASES, action="append", help="run only these scenarios")
+    parser.add_argument("--case", choices=(*DEFAULT_CASES, "mixed"), action="append",
+                        help="run only these scenarios (mixed is opt-in)")
     parser.add_argument("--managed-server", action="store_true",
                         help="start each server inside a runner that forbids job breakaway")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     USER.SetProcessDPIAware()
     admin = elevated()
-    cases = ("ask", "off") if admin else CASES
-    if args.case and not set(args.case).issubset(cases):
+    cases = ("ask", "off") if admin else DEFAULT_CASES
+    if admin and args.case and not set(args.case).issubset(cases):
         parser.error("program execution tests require a non-elevated process")
     # Never switch the input desktop. All HWNDs and focus changes stay on this one.
     with private_desktop() as (desktop, _):

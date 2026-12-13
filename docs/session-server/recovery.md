@@ -35,7 +35,7 @@
 
 ## PR 8 の通し試験
 
-[サーバー試験](../../tools/check_session_server_windows.py)と[プロトコル試験](../../tools/check_session_protocol_windows.py)に加え、[配置の復旧](../../tools/check_workspace_recovery_windows.py)と[アプリ再開](../../tools/check_program_resume_windows.py)を別々に検査する。[実行手順](delivery.md#サーバー停止後の復旧と配布更新)を参照。
+[サーバー試験](../../tools/check_session_server_windows.py)と[プロトコル試験](../../tools/check_session_protocol_windows.py)に加え、[配置の復旧](../../tools/check_workspace_recovery_windows.py)と[アプリ再開](../../tools/check_program_resume_windows.py)の試験を用意した。アプリ再開の `--case mixed` では、同じワークスペースで分割の復旧、再開の承認、非表示タブの遅延起動まで通して検査する。[実行手順](delivery.md#サーバー停止後の復旧と配布更新)を参照。
 
 下表は合格条件。停止時の試験では隔離したサーバーへの終了通知と強制終了を使った。実際の Windows 再起動は未検証。
 

@@ -126,15 +126,14 @@ def retry_failed_shell(check, name, directory, hidden, profile, shell):
     profile.write_text(original, encoding="utf-8")
 
 
-def run(check, name):
-    shell = (Path(os.environ["SystemRoot"]) / "System32/cmd.exe").resolve()
-    default = ["/d", "/q", "/v:off"]
+def split_profile(check, shell, default, *, ask=False):
     profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.lua"
-    profile.parent.mkdir()
+    profile.parent.mkdir(exist_ok=True)
     argv = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in [str(shell), *default])
     profile.write_text(f"""local act = require('laztty').action
 return {{
   default_prog = {{ {argv} }},
+  {'program_resume = { mode = "ask" },' if ask else ''}
   keys = {{
     {{ key = 'F2', action = act.SplitPane {{ direction = 'Right' }} }},
     {{ key = 'F4', action = act.SpawnTab }},
@@ -143,6 +142,13 @@ return {{
   }}
 }}
 """, encoding="utf-8")
+    return profile
+
+
+def run(check, name):
+    shell = (Path(os.environ["SystemRoot"]) / "System32/cmd.exe").resolve()
+    default = ["/d", "/q", "/v:off"]
+    profile = split_profile(check, shell, default)
     new = ["session", "new", name, "--cwd", check.cwd]
     first = check.open("create", [*new, "--", shell, "/d", "/q", "/v:on"], check.root)
     directory, server = workspace(check, name)
