@@ -91,9 +91,10 @@ where
         proxy: event_loop.create_proxy(),
         error: None,
     };
-    event_loop
-        .run_app(&mut app)
-        .context("run winit event loop")?;
+    let result = event_loop.run_app(&mut app);
+    drop(app.state.take());
+    crate::webview::finish_ssh_shutdown();
+    result.context("run winit event loop")?;
     app.error.map_or(Ok(()), Err)
 }
 

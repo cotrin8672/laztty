@@ -10,7 +10,7 @@ use windows::{
 
 use super::{
     FocusEvent, Inbox, Page, Step, allows_local_page,
-    messages::{read_form_submission, read_string},
+    messages::{read_shortcut, read_string},
     protocol::{self, ProtocolPage},
 };
 
@@ -60,8 +60,8 @@ pub(super) fn configure_local_page(
         view.add_FrameNavigationStarting(&navigation, &mut token)?;
         view.add_NewWindowRequested(&popups, &mut token)?;
         view.add_NavigationCompleted(&completion, &mut token)?;
-        let submission = form_submission_handler(Rc::downgrade(inbox), local_origin);
-        view.add_WebMessageReceived(&submission, &mut token)?;
+        let shortcut = shortcut_handler(Rc::downgrade(inbox), local_origin);
+        view.add_WebMessageReceived(&shortcut, &mut token)?;
         view3.SetVirtualHostNameToFolderMapping(
             &HSTRING::from(entry_url.host_str().ok_or(E_POINTER)?),
             &HSTRING::from(page.directory()),
@@ -102,7 +102,7 @@ pub(super) fn configure_focus(
     Ok(())
 }
 
-fn form_submission_handler(
+fn shortcut_handler(
     inbox: Weak<Inbox>,
     origin: Origin,
 ) -> ICoreWebView2WebMessageReceivedEventHandler {
@@ -114,16 +114,8 @@ fn form_submission_handler(
         // SAFETY: `args` is a live COM event-args pointer on this STA.
         let source = read_string(|value| unsafe { args.Source(value) })?;
         if allows_local_page(&source, &origin) {
-            let submission = read_form_submission(&args);
-            if submission.as_ref().is_ok_and(|frame| {
-                protocol::handle_shortcut_message(frame, sender.as_ref(), &inbox)
-            }) {
-                return Ok(());
-            }
-            if let Some(form) = inbox.form.as_ref().filter(|form| !form.received.get()) {
-                form.received.set(true);
-                form.submission.set(Some(submission));
-                (inbox.wake)();
+            if let Ok(frame) = read_shortcut(&args) {
+                protocol::handle_shortcut_message(&frame, sender.as_ref(), &inbox);
             }
         }
         Ok(())

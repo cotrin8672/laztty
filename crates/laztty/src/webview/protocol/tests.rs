@@ -4,13 +4,9 @@ use shortcuts::epoch_millis;
 
 #[test]
 fn local_scheme_is_scoped_to_one_registration() -> Result<()> {
-    let source = Arc::new(AssetSource::Inline(Arc::new(b"only a".to_vec())));
-    let site = Site::Local {
-        handle: "handle-a".into(),
-        assets: source.clone(),
-    };
     let local = Url::parse("orzma://handle-a/index.html")?;
-    assert!(Arc::ptr_eq(&site.assets_for(&local).unwrap(), &source));
+    let site = Site::for_registration(&local, "handle-a", true)?;
+    assert!(site.allows(&local));
     for uri in [
         "orzma://handle-b/index.html",
         "orzma://other@handle-a/index.html",
@@ -20,9 +16,15 @@ fn local_scheme_is_scoped_to_one_registration() -> Result<()> {
     ] {
         let url = Url::parse(uri)?;
         assert!(!site.allows(&url), "{uri}");
-        assert!(site.assets_for(&url).is_none(), "{uri}");
+        assert!(
+            Site::for_registration(&url, "handle-a", true).is_err(),
+            "{uri}"
+        );
     }
-    assert!(Site::Remote.assets_for(&local).is_none());
+    assert!(!Site::Remote.allows(&local));
+    assert!(
+        Site::for_registration(&Url::parse("https://example.com/")?, "handle-a", false).is_ok()
+    );
     Ok(())
 }
 
@@ -58,7 +60,6 @@ fn printable_shortcuts_require_the_controller_nonce_and_current_capture() {
     let inbox = Inbox {
         next: Cell::default(),
         focus_events: RefCell::default(),
-        form: None,
         shortcuts: RefCell::new(Some(Rc::new(move |_, modifiers, _| {
             assert!(modifiers.shift && modifiers.super_key);
             observer.set(observer.get() + 1);
@@ -123,4 +124,44 @@ fn printable_shortcuts_require_the_controller_nonce_and_current_capture() {
         &inbox
     ));
     assert_eq!(calls.get(), 5);
+}
+
+#[test]
+fn transport_scopes_identical_request_ids_and_settles_late_and_missing_replies_once() -> Result<()>
+{
+    let runtime = rquickjs::Runtime::new()?;
+    let context = rquickjs::Context::full(&runtime)?;
+    context.with(|ctx|->rquickjs::Result<()>{
+        ctx.eval::<(),_>(r#"
+            const window=globalThis;
+            window.top=window;
+            const crypto={getRandomValues: () => [7, 8, 9, 10]};
+            const timers=new Map();
+            let serial=0, receive;
+            window.setTimeout=(fn,ms)=>{ if(ms!==30000) throw new Error('unexpected deadline'); timers.set(++serial,fn); return serial; };
+            window.clearTimeout=id=>timers.delete(id);
+            const sent=[], outcomes=[];
+            window.chrome={webview:{
+                addEventListener(name,handler){ receive=handler; },
+                postMessage(request){ sent.push(request); }
+            }};
+        "#)?;
+        ctx.eval::<(),_>(format!("({BRIDGE_TRANSPORT})(function(){{\n{ORZMA_BRIDGE}\n}});"))?;
+        ctx.eval::<(),_>(r#"
+            for (const method of ['load','save']) {
+                window.orzma.call(method,{}).then(v=>outcomes.push(v),e=>outcomes.push(e.message));
+            }
+            const deliver=(reqId,value)=>receive({data:{channel:'orzma',frame:{ok:true,reqId,value}}});
+            deliver('different/o0','wrong page');
+            deliver(sent[0].reqId,'ok');
+            deliver(sent[0].reqId,'duplicate');
+            if (timers.size!==1) throw new Error('resolved timer leaked');
+            timers.get(2)();
+            deliver(sent[1].reqId,'too late');
+        "#)?;
+        ctx.drain_jobs().unwrap();
+        assert_eq!(ctx.eval::<String,_>("JSON.stringify(outcomes)")?,r#"["ok","timeout: outcome unknown"]"#);
+        Ok(())
+    })?;
+    Ok(())
 }

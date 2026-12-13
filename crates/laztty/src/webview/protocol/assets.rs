@@ -2,20 +2,21 @@ mod stream;
 
 use std::{
     cell::RefCell,
-    collections::VecDeque,
-    io,
+    collections::{HashMap, VecDeque},
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
-        mpsc,
     },
     thread,
 };
 
+use super::{Inbox, NativePageEvent, ProtocolPage};
 use cap_std::fs::Dir;
 use laztty_surface::WebviewAsset;
 use percent_encoding::percent_decode_str;
+use url::Url;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Deferral, ICoreWebView2Environment, ICoreWebView2WebResourceRequestedEventArgs,
 };
@@ -37,6 +38,7 @@ struct Asset {
     content_type: String,
     length: u64,
     body: Option<Body>,
+    ssh: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -50,7 +52,7 @@ enum AssetError {
 }
 
 impl AssetError {
-    fn status_code(&self) -> i32 {
+    fn status_code(&self) -> u16 {
         match self {
             Self::Forbidden => 403,
             Self::Missing => 404,
@@ -60,12 +62,46 @@ impl AssetError {
 }
 
 impl AssetSource {
+    /// Called on the server's bounded asset worker pool. Never interpret the
+    /// requested URL as a client path, even for a same-machine attachment.
+    pub(crate) fn read_asset(
+        &self,
+        url: &str,
+        handle: &str,
+    ) -> std::result::Result<(String, Vec<u8>), u16> {
+        let url = Url::parse(url).map_err(|_| 400u16)?;
+        if !super::matches_registration(&url, handle) {
+            return Err(403);
+        }
+        let asset = self.open(url.path(), false).map_err(|e| e.status_code())?;
+        if asset.length > MAX_ASSET_BYTES {
+            return Err(413);
+        }
+        let bytes = match asset.body {
+            Some(Body::Inline(bytes)) => (*bytes).clone(),
+            Some(Body::File(file)) => {
+                let mut bytes = Vec::with_capacity(asset.length as usize);
+                (&*file)
+                    .take(asset.length)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| 500u16)?;
+                if bytes.len() as u64 != asset.length {
+                    return Err(500);
+                }
+                bytes
+            }
+            None => return Err(500),
+        };
+        Ok((asset.content_type, bytes))
+    }
+
     fn open(&self, path: &str, head: bool) -> std::result::Result<Asset, AssetError> {
         let path = relative_path(path)?;
         match self {
             Self::Inline(html) if path == Path::new("index.html") => Ok(Asset {
                 content_type: "text/html; charset=utf-8".into(),
                 length: html.len() as u64,
+                ssh: false,
                 body: (!head).then(|| Body::Inline(html.clone())),
             }),
             Self::Inline(_) => Err(AssetError::Missing),
@@ -88,6 +124,7 @@ impl AssetSource {
                         .first_or_octet_stream()
                         .to_string(),
                     length: metadata.len(),
+                    ssh: false,
                     body: (!head).then(|| Body::File(Arc::new(file.into_std()))),
                 })
             }
@@ -97,104 +134,137 @@ impl AssetSource {
 
 #[derive(Default)]
 pub(super) struct ResourceResponses {
-    pending: RefCell<Vec<PendingResponse>>,
+    pending: RefCell<HashMap<u64, PendingResponse>>,
 }
 
-impl ResourceResponses {
-    pub(super) fn request(
+impl ProtocolPage {
+    pub(super) fn request_asset(
         &self,
         args: ICoreWebView2WebResourceRequestedEventArgs,
         environment: &ICoreWebView2Environment,
         method: &str,
-        asset: Option<(Arc<AssetSource>, String)>,
-        wake: Arc<dyn Fn() + Send + Sync>,
+        url: String,
+        inbox: &Inbox,
     ) -> Result<()> {
+        let reject = |status| respond(&args, environment, status, None);
         let head = match method {
             "GET" => false,
             "HEAD" => true,
-            _ => return respond(&args, environment, (405, "Method Not Allowed"), None),
+            _ => return reject((405, "Method Not Allowed")),
         };
-        let Some((source, path)) = asset else {
-            return respond(&args, environment, (404, "Not Found"), None);
-        };
-        if matches!(&*source, AssetSource::Inline(_)) {
-            return respond_with_asset(&args, environment, source.open(&path, head));
+        if !Url::parse(&url).is_ok_and(|uri| uri.scheme() == "orzma" && self.site.allows(&uri)) {
+            return reject((403, "Forbidden"));
         }
-        let Some((pool, permit)) = self.reserve_work() else {
-            return respond(&args, environment, (503, "Service Unavailable"), None);
-        };
-        // SAFETY: `args` is a live COM event-args pointer on this STA.
+        let bytes = url.len();
+        if self.resources.pending.borrow().len() >= MAX_PAGE_REQUESTS || !self.has_room(bytes) {
+            return reject((503, "Service Unavailable"));
+        }
+        // Each request has one COM deferral owned solely by the UI thread.
+        // Never reuse an ID when a controller for this mount is replaced.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let request = NEXT.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: args is the live event on this STA, before the handler returns.
         let deferral = Deferral(unsafe { args.GetDeferral()? });
-        let (send, receive) = mpsc::channel();
-        let pending = Arc::new(());
-        let request_lifetime = Arc::downgrade(&pending);
-        self.pending.borrow_mut().push(PendingResponse {
-            _lifetime: pending,
-            receive,
-            _deferral: deferral,
-            args,
-            environment: environment.clone(),
-        });
-        pool.spawn(move || {
-            let _permit = permit;
-            // Once a page is gone, skip its requests that are still queued.
-            if request_lifetime.upgrade().is_some() && send.send(source.open(&path, head)).is_ok() {
-                wake();
-            }
-        });
+        self.resources.pending.borrow_mut().insert(
+            request,
+            PendingResponse {
+                head,
+                args,
+                environment: environment.clone(),
+                _deferral: deferral,
+            },
+        );
+        self.post(NativePageEvent::Asset { request, url }, bytes, inbox);
         Ok(())
     }
 
-    fn reserve_work(&self) -> Option<(&'static AssetPool, WorkPermit)> {
-        static POOL: OnceLock<Option<AssetPool>> = OnceLock::new();
-        if self.pending.borrow().len() >= MAX_PAGE_REQUESTS {
-            return None;
+    pub(in crate::webview) fn asset_reply(
+        &self,
+        request: u64,
+        mime: String,
+        bytes: Vec<u8>,
+        status: u16,
+    ) {
+        let pending = self.resources.pending.borrow_mut().remove(&request);
+        let Some(pending) = pending else {
+            return;
+        };
+        let response = remote_asset(status, mime, bytes, pending.head, self.ssh);
+        let result = match response {
+            Ok(asset) => respond(
+                &pending.args,
+                &pending.environment,
+                (200, "OK"),
+                Some(asset),
+            ),
+            Err(status) => respond(&pending.args, &pending.environment, status, None),
+        };
+        if let Err(error) = result {
+            tracing::warn!("respond to WebView2 asset request: {error}");
         }
-        let pool = POOL
-            .get_or_init(|| {
-                AssetPool::new(ASSET_WORKERS)
-                    .map_err(|error| tracing::warn!("start WebView asset workers: {error}"))
-                    .ok()
-            })
-            .as_ref()?;
-        Some((pool, WorkPermit::acquire()?))
     }
 
-    pub(super) fn poll(&self) {
-        let mut pending = self.pending.take();
-        pending.retain(|request| {
-            let result = match request.receive.try_recv() {
-                Ok(asset) => respond_with_asset(&request.args, &request.environment, asset),
-                Err(mpsc::TryRecvError::Empty) => return true,
-                Err(mpsc::TryRecvError::Disconnected) => respond(
-                    &request.args,
-                    &request.environment,
-                    (503, "Service Unavailable"),
-                    None,
-                ),
-            };
-            if let Err(error) = result {
-                tracing::warn!("respond to WebView2 asset request: {error}");
-            }
-            false
-        });
-        let mut current = self.pending.borrow_mut();
-        pending.append(&mut current);
-        *current = pending;
-    }
-
-    pub(super) fn cancel(&self) {
-        drop(self.pending.take());
+    pub(in crate::webview) fn cancel_resources(&self) {
+        let pending = self.resources.pending.take();
+        drop(pending);
     }
 }
 
+fn remote_asset(
+    status: u16,
+    mime: String,
+    bytes: Vec<u8>,
+    head: bool,
+    ssh: bool,
+) -> std::result::Result<Asset, (i32, &'static str)> {
+    if status != 200 {
+        return Err(match status {
+            403 => (403, "Forbidden"),
+            404 => (404, "Not Found"),
+            413 => (413, "Content Too Large"),
+            503 => (503, "Service Unavailable"),
+            _ => (502, "Bad Gateway"),
+        });
+    }
+    if bytes.len() as u64 > MAX_ASSET_BYTES
+        || mime.is_empty()
+        || mime.len() > 256
+        || !mime.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+    {
+        return Err((502, "Bad Gateway"));
+    }
+    Ok(Asset {
+        content_type: mime,
+        length: bytes.len() as u64,
+        body: (!head).then(|| Body::Inline(Arc::new(bytes))),
+        ssh,
+    })
+}
+
 struct PendingResponse {
-    // Cancel queued work and detach the receiver before completing the deferral.
-    _lifetime: Arc<()>,
-    receive: mpsc::Receiver<std::result::Result<Asset, AssetError>>,
+    head: bool,
     _deferral: Deferral,
     args: ICoreWebView2WebResourceRequestedEventArgs,
     environment: ICoreWebView2Environment,
+}
+
+pub(crate) fn queue_asset_work(job: impl FnOnce() + Send + 'static) -> bool {
+    static POOL: OnceLock<Option<AssetPool>> = OnceLock::new();
+    let Some(permit) = WorkPermit::acquire() else {
+        return false;
+    };
+    let Some(pool) = POOL.get_or_init(|| {
+        AssetPool::new(ASSET_WORKERS)
+            .map_err(|error| tracing::warn!("start WebView asset workers: {error}"))
+            .ok()
+    }) else {
+        return false;
+    };
+    pool.spawn(move || {
+        let _permit = permit;
+        job();
+    });
+    true
 }
 
 struct Deferral(ICoreWebView2Deferral);
@@ -325,31 +395,23 @@ impl Drop for WorkPermit {
     }
 }
 
-fn respond_with_asset(
-    args: &ICoreWebView2WebResourceRequestedEventArgs,
-    environment: &ICoreWebView2Environment,
-    asset: std::result::Result<Asset, AssetError>,
-) -> Result<()> {
-    match asset {
-        Ok(asset) => respond(args, environment, (200, "OK"), Some(asset)),
-        Err(error) => {
-            let reason = error.to_string();
-            respond(args, environment, (error.status_code(), &reason), None)
-        }
-    }
-}
-
 fn respond(
     args: &ICoreWebView2WebResourceRequestedEventArgs,
     environment: &ICoreWebView2Environment,
     (status, reason): (i32, &str),
     asset: Option<Asset>,
 ) -> Result<()> {
+    let policy = if asset.as_ref().is_some_and(|a| a.ssh) {
+        "\r\nContent-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; worker-src 'none'; frame-src 'none'\r\nX-DNS-Prefetch-Control: off"
+    } else {
+        ""
+    };
     let (content_type, length, stream) = match asset {
         Some(Asset {
             content_type,
             length,
             body,
+            ..
         }) => (
             content_type,
             length,
@@ -358,7 +420,7 @@ fn respond(
         None => ("text/plain".into(), 0, None),
     };
     let headers = HSTRING::from(format!(
-        "Content-Type: {content_type}\r\nContent-Length: {length}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store"
+        "Content-Type: {content_type}\r\nContent-Length: {length}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store{policy}"
     ));
     // SAFETY: `environment`, `args`, and `stream` are live COM objects on the WebView2 STA.
     unsafe {
@@ -406,7 +468,7 @@ fn relative_path(path: &str) -> std::result::Result<PathBuf, AssetError> {
 mod tests {
     use super::*;
     use cap_std::ambient_authority;
-    use std::io::Write;
+    use std::{io::Write, sync::mpsc};
     use windows::{
         Win32::{
             Foundation::{S_FALSE, S_OK},
@@ -463,6 +525,46 @@ mod tests {
             "text/css"
         );
         Ok(())
+    }
+
+    #[test]
+    fn registered_assets_stay_with_the_server_handle_and_preserve_response_length()
+    -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("style #1.css"), b"a{}")?;
+        let source =
+            AssetSource::Directory(Dir::open_ambient_dir(root.path(), ambient_authority())?);
+        let url = "orzma://demo/style%20%231.css?v=2";
+        assert_eq!(source.read_asset(url, "other"), Err(403));
+        assert_eq!(source.read_asset("file:///style.css", "demo"), Err(403));
+        assert_eq!(source.read_asset("orzma://demo/missing", "demo"), Err(404));
+        let (mime, bytes) = source.read_asset(url, "demo").unwrap();
+        assert_eq!(mime, "text/css");
+        assert_eq!(&bytes, b"a{}");
+        let head = remote_asset(200, mime, bytes, true, true).unwrap();
+        assert_eq!(head.length, 3);
+        assert!(head.body.is_none() && head.ssh);
+        std::fs::write(root.path().join("style #1.css"), b"body{}")?;
+        assert_eq!(source.read_asset(url, "demo").unwrap().1, b"body{}");
+        Ok(())
+    }
+
+    #[test]
+    fn remote_metadata_cannot_add_headers_or_issue_redirects() {
+        for mime in ["", "text/html\r\nSet-Cookie: forged", "text/css\0"] {
+            assert!(matches!(
+                remote_asset(200, mime.into(), vec![], false, true),
+                Err((502, _))
+            ));
+        }
+        assert!(matches!(
+            remote_asset(302, "text/html".into(), vec![], false, true),
+            Err((502, _))
+        ));
+        assert!(matches!(
+            remote_asset(503, String::new(), vec![], false, true),
+            Err((503, _))
+        ));
     }
 
     #[test]
