@@ -11,12 +11,14 @@ cargo-fuzz = true
 
 [features]
 apc-stream = ["dep:laztty-core"]
+session = ["dep:laztty-session"]
 fuzzing = ["dep:libfuzzer-sys"]
 
 [dependencies]
 arbitrary = "1"
 laztty-core = { path = "../crates/terminal-core", optional = true, features = ["apc-fuzzing"] }
 laztty-geometry = { path = "../crates/window-geometry" }
+laztty-session = { path = "../crates/session", optional = true }
 libfuzzer-sys = { version = "0.4", optional = true }
 
 [dev-dependencies]
@@ -41,3 +43,11 @@ test = false
 doc = false
 bench = false
 required-features = ["fuzzing", "apc-stream"]
+
+[[bin]]
+name = "pane_navigation"
+path = "fuzz_targets/pane_navigation.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing", "session"]

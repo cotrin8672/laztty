@@ -274,16 +274,13 @@ pub(crate) fn compose_viewport(
         split,
         viewport.cards,
     );
-    if let Some(split) = split {
-        let default_divider = if viewport.cards {
-            composed.frame.default_fg * 0.28
-        } else {
-            composed.frame.default_fg * 0.66
-        };
+    if let Some(split) = split.filter(|_| !viewport.cards) {
         split_paint.push_dividers(
             split,
             composed.frame.default_bg,
-            viewport.split_color.unwrap_or(default_divider),
+            viewport
+                .split_color
+                .unwrap_or(composed.frame.default_fg * 0.66),
         );
     }
     composed.scrolled = scrolled;
