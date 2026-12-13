@@ -21,6 +21,38 @@ fn fixture() -> Value {
 }
 
 #[test]
+fn unstarted_slots_keep_tab_metadata_and_layout_through_resize_and_reap() {
+    struct Dormant;
+    impl crate::TerminalSlot for Dormant {
+        fn terminal(&self) -> Option<&laztty_core::TerminalSession> {
+            None
+        }
+    }
+
+    let saved: MuxSnapshot<u32> = serde_json::from_value(fixture()).unwrap();
+    let mut mux = Multiplexer::restore(saved.validate().unwrap(), (80, 24), |_, kind, _| {
+        let program = match kind {
+            PaneKind::Local => "shell".into(),
+            PaneKind::SshPlaceholder => PaneProgram::SshPlaceholder,
+        };
+        (Dormant, program)
+    });
+    mux.resize_all((120, 42), (8, 16)).unwrap();
+    mux.drain_inactive();
+    assert!(mux.reap_exited().panes().is_empty());
+    assert_eq!(mux.pane_count(), 3);
+    assert_eq!(mux.active_rect().x, 30);
+    assert!(mux.activate_tab(1));
+    assert!(mux.terminal(2).is_none());
+    assert_eq!(mux.active_rect(), PaneRect::sized(120, 42));
+    assert_eq!(mux.active_directory(), PathBuf::from("C:/third"));
+    let tab = mux.tab_info().find(|tab| tab.active).unwrap();
+    assert_eq!(tab.summary.directory, "C:/third");
+    assert_eq!(tab.summary.program, "shell");
+    assert_eq!(mux.close_tab(tab.id).panes(), &[2]);
+}
+
+#[test]
 fn layout_round_trip_recomputes_cells_without_children_or_launch_details() {
     let mut mux = Multiplexer::new(10, (80, 24), "C:/first".into(), "secret-command".into());
     mux.split(

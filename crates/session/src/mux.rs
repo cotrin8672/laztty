@@ -12,7 +12,7 @@ use layout::{divider_delta, placements};
 use laztty_core::TerminalSession;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
-pub use terminal::{TabInfo, TabSummary};
+pub use terminal::{TabInfo, TabSummary, TerminalSlot};
 
 /// Cardinal direction for splitting, focusing, and resizing panes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
