@@ -33,8 +33,7 @@ def generations(root, archive):
     original = root / "original"
     digest = sha256(archive)
     binaries = extract(archive, original)
-    view = original / "laztty-view.exe"
-    binaries[view.name] = {"path": str(view), "sha256": sha256(view)}
+    assert not (original / "laztty-view.exe").exists()
     hashes = {name: entry["sha256"] for name, entry in binaries.items()}
     if hashes != json.loads((original / RUNTIME_MANIFEST).read_bytes()):
         raise RuntimeError("Runtime manifest does not describe the ZIP binaries")
@@ -134,8 +133,7 @@ class Commands:
             directory, server = workspace(target, name)
             shell, = shells(server, SHELL, 1)
             runtime = loaded_runtime(server.pid, target.binaries, localappdata=self.env["LOCALAPPDATA"])
-            view = target.binary.with_name("laztty-view.exe")
-            assert sha256(view) == target.binaries[view.name]["sha256"]
+            assert not target.binary.with_name("laztty-view.exe").exists()
             print(action, name, "GUI", pid, "server", server.pid, "shell", shell.pid, runtime, flush=True)
             if not USER.PostMessageW(hwnd, 0x0010, 0, 0):
                 raise ctypes.WinError()
