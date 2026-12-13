@@ -740,12 +740,12 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
     let attachment = view.as_ref().unwrap();
     let wake = attachment.session.view_wake(attachment.id).unwrap();
     let session = Arc::clone(&attachment.session);
-    let background = || {
-        let (frame, exited) = session
-            .pane_output_for_test(bg_pane)
-            .expect("background PTY disappeared");
-        (frame_rows(&frame), exited)
+    let diagnostics = || {
+        session.inspect_pane_for_test(bg_pane, |term| {
+            (frame_rows(&term.snapshot()), term.exited())
+        })
     };
+    let mut ack = laztty_core::HistorySearch::new("ACK[BG_ONLY]".into(), Default::default());
     let wake_seq = wake.seq();
 
     // Wait for the child's complete reply without selecting the hidden tab.
@@ -756,11 +756,19 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
         assert!(
             harness.receive(deadline),
             "waiting for ACK[BG_ONLY], last (screen, exited): {:?}",
-            background()
+            diagnostics()
         );
-        if background().0.iter().any(|line| line == "ACK[BG_ONLY]") {
+        // This fixture uses plain output without synchronized rendering or
+        // throttling, so the worker has queued its redraw before answering.
+        // snapshot() would acknowledge a redraw before the server can see it.
+        if session.inspect_pane_for_test(bg_pane, |term| term.search_match_text(&mut ack).is_some())
+        {
             break;
         }
+    }
+    // The ACK may have been published while we were handling an earlier wake.
+    while let Ok(event) = harness.ready.try_recv() {
+        harness.server.output_ready(&event);
     }
 
     assert_eq!(wake.seq(), wake_seq);
@@ -818,7 +826,7 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
             "waiting for background progress wake (75%), last labels: {:?}, \
              expected ACK[PROGRESS], last (screen, exited): {:?}",
             harness.snapshot(&mut view).labels,
-            background()
+            diagnostics()
         );
         if let Reply::Snapshot(snapshot) = harness
             .server
