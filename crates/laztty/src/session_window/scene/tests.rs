@@ -88,6 +88,7 @@ fn unchanged_layout_refreshes_markers_and_only_actionable_states_accept_active_c
         (Waiting, "Waiting", None),
         (Starting, "Starting", None),
         (ResumePending, "Resume pending", Some("Click to review")),
+        (PreparingShell, "Waiting for shell", Some("Click to cancel")),
         (
             Failed,
             "Failed to start shell",
@@ -118,19 +119,22 @@ fn unchanged_layout_refreshes_markers_and_only_actionable_states_accept_active_c
             .collect::<String>();
         assert!(text.contains(title));
         if let Some(action) = action {
-            assert!(text.contains(action) && text.contains("Or close this pane"));
+            assert!(text.contains(action));
+            if state == PreparingShell {
+                assert!(text.contains("20s limit"));
+            } else {
+                assert!(text.contains("Or close this pane"));
+            }
         }
         let body = laztty_render::GridPlacement {
             origin: (0, 0),
             viewport: (360, 100),
         };
         let hit = |scene: &Scene, primary| scene.dormant_at(None, body, (10, 20), (5, 5), primary);
-        let click = || {
-            if state == ResumePending {
-                PaneClick::Inspect(1)
-            } else {
-                PaneClick::Focus(1)
-            }
+        let click = || match state {
+            ResumePending => PaneClick::Inspect(1),
+            PreparingShell => PaneClick::CancelPreparation(1),
+            _ => PaneClick::Focus(1),
         };
         assert_eq!(hit(&scene, true), action.map(|_| click()));
         assert_eq!(scene.reviewing(1, 8), state == ResumePending);
@@ -144,6 +148,40 @@ fn unchanged_layout_refreshes_markers_and_only_actionable_states_accept_active_c
             action.is_none().then_some(PaneClick::Focus(1))
         );
         previous = Some(scene);
+    }
+}
+
+#[test]
+fn shell_preparation_keeps_the_cancel_action_visible_in_compact_panes() {
+    for (w, h, expected) in [
+        (1, 1, "X"),
+        (4, 1, "Stop"),
+        (6, 1, "Cancel"),
+        (6, 2, "Wait\nCancel"),
+        (15, 1, "Click to cancel"),
+        (16, 2, "Waiting\nClick to cancel"),
+        (17, 2, "Waiting for shell\nClick to cancel"),
+        (29, 2, "Waiting for shell (20s limit)\nClick to cancel"),
+        (34, 1, "Waiting for shell  Click to cancel"),
+        (46, 1, "Waiting for shell (20s limit)  Click to cancel"),
+    ] {
+        let frame = waiting_frame(
+            PaneRect::sized(w, h),
+            DormantState::PreparingShell,
+            WAITING_FG,
+            WAITING_BG,
+        );
+        let text = frame
+            .cells
+            .chunks_exact(usize::from(w))
+            .map(|row| {
+                row.iter()
+                    .map(|cell| cell.text.as_str())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(text, expected, "{w}x{h}");
     }
 }
 

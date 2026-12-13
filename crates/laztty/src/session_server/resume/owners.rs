@@ -3,12 +3,14 @@ use super::{
     super::persistence::{
         CwdSource, ExitState, OwnerKind, Relationship, Resume, VerificationSummary,
     },
+    Hook, JobPeer,
     inspector::Identity,
     protocol::{self, Outcome, Verified},
 };
 use std::{
     collections::BTreeMap,
     io,
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -19,6 +21,7 @@ pub(super) const GRACE: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub(super) struct Owners {
     shell_root: bool,
+    hook: Option<Hook>,
     entries: BTreeMap<u32, Owner>,
     sequence: u64,
 }
@@ -58,7 +61,7 @@ fn candidate(
     report: Verified,
     identity: &Identity,
     previous: Option<&Live>,
-    shell_root: bool,
+    owners: &Owners,
 ) -> Option<Arc<Resume>> {
     if let Some(old) = previous
         && old.identity.created == identity.created
@@ -71,9 +74,10 @@ fn candidate(
     }
     let mut id = [0; 16];
     getrandom::fill(&mut id).ok()?;
+    let image = identity.image()?;
     let (owner_kind, relationship) = if identity.ancestry.len() == 1 {
         (OwnerKind::Root, Relationship::Root)
-    } else if shell_root && identity.ancestry.len() == 2 {
+    } else if owners.is_shell_job(identity, &image) {
         (OwnerKind::Job, Relationship::DirectShellChild)
     } else {
         // A process being the root's child does not prove the root is a shell.
@@ -93,17 +97,41 @@ fn candidate(
         reported_at: report.time.checked_mul(1000)?,
         exit_state: ExitState::Running,
         verification_summary: VerificationSummary {
-            image: identity.image()?,
+            image,
             relationship,
         },
     }))
 }
 
 impl Owners {
-    pub(super) fn new(shell_root: bool) -> Self {
+    pub(super) fn new(shell_root: bool, hook: Option<Hook>) -> Self {
         Self {
             shell_root,
+            hook,
             ..Self::default()
+        }
+    }
+
+    fn is_shell_job(&self, identity: &Identity, image: &Path) -> bool {
+        if !self.shell_root {
+            return false;
+        }
+        match identity.ancestry.as_slice() {
+            [_, _] => true,
+            // Only our one-shot helper is transparent. Keep the actual chain
+            // for owner arbitration, and pin the peer against PID reuse.
+            [root, parent, _] => {
+                let Some((JobPeer(peer), approved)) =
+                    self.hook.as_ref().and_then(|hook| hook.get())
+                else {
+                    return false;
+                };
+                peer.ancestry == [*root, *parent]
+                    && peer.created <= identity.created
+                    && !peer.exited()
+                    && approved == image
+            }
+            _ => false,
         }
     }
 
@@ -136,16 +164,18 @@ impl Owners {
             (Some(old), Some(new)) if old.identity.created != new.created => return,
             _ => {}
         }
-        let live = record.zip(identity).and_then(|(record, identity)| {
-            let record = candidate(record, &identity, pinned, self.shell_root)?;
+        let record = record
+            .zip(identity.as_ref())
+            .and_then(|(record, identity)| candidate(record, identity, pinned, self));
+        let live = record.zip(identity).map(|(record, identity)| {
             self.sequence += 1;
-            Some(Live {
+            Live {
                 pid,
                 record,
                 identity,
                 order: self.sequence,
                 exited: None,
-            })
+            }
         });
         self.entries.insert(pid, Owner { accepted, live });
     }

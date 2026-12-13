@@ -522,6 +522,8 @@ pub enum DormantState {
     SshPlaceholder,
     /// No candidate arguments or other launch details travel in a snapshot.
     ResumePending,
+    /// Waiting for the shell needed to resume a job. The pane can still be cancelled.
+    PreparingShell,
 }
 
 impl DormantState {

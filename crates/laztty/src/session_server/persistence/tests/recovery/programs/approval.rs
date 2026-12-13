@@ -87,19 +87,45 @@ fn replacing_executable_or_blocking_publication_requires_a_fresh_decision() {
     let revision = pending(&h, &mut view);
     let a = view.as_ref().unwrap();
     a.session.focus_window(a.id, true, 1, false).unwrap();
+    let cancelled = inspect(a, revision).unwrap();
+    let writable = || std::fs::OpenOptions::new().write(true).open(&path).is_ok();
+    assert!(!writable());
+    a.session
+        .command(
+            a.id,
+            Some(revision),
+            None,
+            Command::DecideProgram {
+                id: cancelled.id,
+                action: ProgramAction::Cancel,
+            },
+        )
+        .unwrap();
+    assert!(writable());
+    assert!(approve(a, &cancelled).is_err());
     let first = inspect(a, revision).unwrap();
     assert!(first.image.is_some());
-    assert!(std::fs::rename(&path, root.path().join("old.exe")).is_err());
-    a.session.focus_window(a.id, false, 2, false).unwrap();
-    assert!(approve(a, &first).is_err());
+    // A rename-based update may proceed while the prompt is displayed.
+    // Even a byte-for-byte replacement is a different file.
     std::fs::rename(&path, root.path().join("old.exe")).unwrap();
     std::fs::copy(&original, &path).unwrap();
-    a.session.focus_window(a.id, true, 3, false).unwrap();
+    let error = approve(a, &first).unwrap_err();
+    assert!(error.to_string().contains("program changed"), "{error:#}");
     assert!(record(store).is_some());
+    assert!(pane_data(store).last_attempt.is_none());
     let next = inspect(a, revision).unwrap();
     let blocker = block_index(store);
-    assert!(approve(a, &next).is_err());
+    std::thread::scope(|scope| {
+        let (writing, resume) = a.session.pause_choice();
+        let claim = scope.spawn(|| approve(a, &next));
+        writing.recv_timeout(Duration::from_secs(15)).unwrap();
+        assert!(std::fs::rename(&path, root.path().join("another.exe")).is_err());
+        assert!(!writable());
+        resume.send(()).unwrap();
+        assert!(claim.join().unwrap().is_err());
+    });
     drop(blocker);
+    assert!(writable());
     assert!(approve(a, &next).is_err());
     assert!(record(store).is_some());
     std::fs::remove_file(&path).unwrap();
@@ -180,16 +206,12 @@ fn another_view_changing_the_layout_expires_an_already_delivered_offer() {
     h.ok(&mut view, Request::Close { name: NAME.into() });
 }
 
-#[test]
-fn unsupported_shell_resumes_a_job_directly_then_opens_one_default_shell() {
-    let (_root, h) = isolated();
-    let store = h.server.store.as_ref().unwrap();
+fn job_candidate(store: &Store, image: PathBuf) {
     let mut lease = start(store);
     let mut state = lease.state.clone();
     let pane = &mut state.layout.as_mut().unwrap().panes[0];
     pane.start_dir = std::env::current_dir().unwrap();
     let record = pane.data.resume.as_mut().unwrap();
-    let image = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/whoami.exe");
     record.argv = vec![image.to_str().unwrap().to_owned()];
     record.owner_kind = OwnerKind::Job;
     record.verification_summary = VerificationSummary {
@@ -198,7 +220,44 @@ fn unsupported_shell_resumes_a_job_directly_then_opens_one_default_shell() {
     };
     lease.commit(state).unwrap();
     mark_departed(store, &lease.dir);
-    drop(lease);
+}
+
+#[test]
+fn window_job_failure_reports_the_replacement_without_consuming_the_candidate() {
+    let (root, h) = isolated();
+    let store = h.server.store.as_ref().unwrap();
+    let image = root.path().join("job.exe");
+    let source = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/whoami.exe");
+    std::fs::copy(&source, &image).unwrap();
+    job_candidate(store, image.clone());
+    let mut view = recover(&h, true).unwrap();
+    let revision = pending(&h, &mut view);
+    let a = view.as_ref().unwrap();
+    a.session.focus_window(a.id, true, 1, false).unwrap();
+    let prompt = inspect(a, revision).unwrap();
+    std::fs::rename(&image, root.path().join("previous.exe")).unwrap();
+    std::fs::copy(&source, &image).unwrap();
+    let (send, failure) = std::sync::mpsc::channel();
+    a.session
+        .resume_from_window(a.id, Some(revision), prompt.id, move |error| {
+            send.send(error).unwrap();
+        })
+        .unwrap();
+    let error = failure.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(error.to_string().contains("program changed"), "{error:#}");
+    assert!(record(store).is_some());
+    assert!(pane_data(store).last_attempt.is_none());
+    assert!(approve(a, &prompt).is_err());
+    assert_ne!(inspect(a, revision).unwrap().id, prompt.id);
+    h.ok(&mut view, Request::Close { name: NAME.into() });
+}
+
+#[test]
+fn unsupported_shell_resumes_a_job_directly_then_opens_one_default_shell() {
+    let (_root, h) = isolated();
+    let store = h.server.store.as_ref().unwrap();
+    let image = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/whoami.exe");
+    job_candidate(store, image);
     let mut view = recover(&h, true).unwrap();
     let revision = pending(&h, &mut view);
     let a = view.as_ref().unwrap();

@@ -147,6 +147,125 @@ fn rechecks_file_and_directory_identity_even_at_the_same_path() {
 }
 
 #[test]
+fn cancel_only_the_visible_preparation_and_keep_the_record_for_retry() {
+    use crate::session_server::{
+        Access,
+        session::{
+            DormantState, PaneKind,
+            recovery::tests::{command, paused},
+        },
+    };
+    use crate::session_wire::Command;
+    let tmp = tempfile::tempdir().unwrap();
+    let (lookup, _) = fixture(tmp.path());
+    let session = paused();
+    for id in [1, 2] {
+        session.attach(id, true, Access::Owner).unwrap();
+        session.focus_window(id, true, 1, false).unwrap();
+    }
+    let layout = {
+        let mut guard = session.lock_live();
+        let live = guard.as_mut().unwrap();
+        let r = live.recovery.as_mut().unwrap();
+        r.candidates.insert(0, lookup.record.clone());
+        r.register(0, PaneKind::Local);
+        r.deciding.insert(0);
+        r.preparing.insert(0, Some(1));
+        assert_eq!(r.state_for_view(0, 1), DormantState::PreparingShell);
+        assert_eq!(r.state_for_view(0, 2), DormantState::Starting);
+        live.layout_revision
+    };
+    let cancel =
+        |id, revision| session.command(id, Some(revision), None, Command::CancelPreparation(0));
+    assert!(cancel(2, layout).is_err());
+    assert!(cancel(1, layout + 1).is_err());
+    session
+        .frozen
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert!(cancel(1, layout).is_err());
+    session
+        .frozen
+        .store(false, std::sync::atomic::Ordering::Release);
+    command(&session, Command::FocusTab(1));
+    let current = || session.lock_live().as_ref().unwrap().layout_revision;
+    assert!(cancel(1, current()).is_err());
+    command(&session, Command::FocusTab(0));
+    cancel(1, current()).unwrap();
+    assert!(cancel(1, current()).is_err());
+    {
+        let mut guard = session.lock_live();
+        let live = guard.as_mut().unwrap();
+        assert!(live.lookup(0).is_none());
+        let r = live.recovery.as_mut().unwrap();
+        assert!(r.preparing.is_empty());
+        assert!(r.deciding.remove(&0));
+        assert_eq!(
+            live.lookup(0).unwrap().record.record_id,
+            lookup.record.record_id
+        );
+    }
+    session.close().unwrap();
+}
+
+#[test]
+fn resizing_while_preparing_a_job_expires_only_the_manual_offer() {
+    use crate::session_server::{
+        Access,
+        session::{
+            PaneKind,
+            program::Plan,
+            recovery::tests::{command, paused},
+        },
+    };
+    use crate::session_wire::Command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut lookup, _) = fixture(tmp.path());
+    let record = Arc::make_mut(&mut lookup.record);
+    record.owner_kind = OwnerKind::Job;
+    record.verification_summary.relationship = Relationship::DirectShellChild;
+    let resolved = lookup.resolve();
+    let session = paused();
+    session.attach(1, true, Access::Owner).unwrap();
+    session.focus_window(1, true, 1, false).unwrap();
+    let plan = {
+        let mut guard = session.lock_live();
+        let live = guard.as_mut().unwrap();
+        let recovery = live.recovery.as_mut().unwrap();
+        recovery.candidates.insert(0, lookup.record.clone());
+        recovery.register(0, PaneKind::Local);
+        Plan {
+            pane: 0,
+            layout: live.layout_revision,
+            resolved,
+            lookup,
+        }
+    };
+    let check = |automatic, manual| {
+        let guard = session.lock_live();
+        let live = guard.as_ref().unwrap();
+        assert_eq!(live.current(None, &plan), automatic);
+        assert_eq!(live.current(Some(1), &plan), manual);
+    };
+    check(true, true);
+    command(
+        &session,
+        Command::Resize {
+            grid: (60, 17),
+            cell_px: (8, 16),
+        },
+    );
+    check(true, false);
+    command(&session, Command::FocusTab(1));
+    check(false, false);
+    command(&session, Command::FocusTab(0));
+    check(true, false);
+    command(&session, Command::ClosePane(0));
+    check(false, false);
+    session.close().unwrap();
+}
+
+#[test]
 fn automatic_resume_requires_matching_evidence_boundary_and_exact_arguments() {
     let tmp = tempfile::tempdir().unwrap();
     let (mut lookup, mut rule) = fixture(tmp.path());

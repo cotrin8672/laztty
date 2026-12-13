@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 // Drive the worker at the boundary between reserving a slot and delivering
 // its result, so close, detach and retry are independent of scheduler timing.
-fn paused() -> Session {
+pub(in crate::session_server::session) fn paused() -> Session {
     let cwd = std::env::current_dir().unwrap();
     let mut mux = Multiplexer::new((), (80, 24), cwd.clone(), "old".into());
     mux.add_tab((), cwd, "other".into());
@@ -47,7 +47,7 @@ fn take(session: &Session) -> Option<(PaneId, PreparedShell)> {
     session.lock_live().as_mut()?.next_shell()
 }
 
-fn command(session: &Session, command: Command) {
+pub(in crate::session_server::session) fn command(session: &Session, command: Command) {
     let revision = session.lock_live().as_ref().unwrap().layout_revision;
     session.command(1, Some(revision), None, command).unwrap();
 }

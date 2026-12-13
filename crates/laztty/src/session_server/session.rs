@@ -752,7 +752,10 @@ impl Live {
                 };
                 return self.apply_input(id, pane, input);
             }
-            Command::InspectProgram(_) | Command::DecideProgram { .. } | Command::UseShell(_) => {
+            Command::InspectProgram(_)
+            | Command::CancelPreparation(_)
+            | Command::DecideProgram { .. }
+            | Command::UseShell(_) => {
                 unreachable!("handled before applying ordinary commands")
             }
             Command::FocusPane(pane) => self.focus_pane(id, pane)?,
@@ -1187,7 +1190,7 @@ impl Live {
                     state: self
                         .recovery
                         .as_ref()
-                        .map(|r| r.state(placement.id))
+                        .map(|r| r.state_for_view(placement.id, id))
                         .unwrap_or_default(),
                     rect: [rect.x, rect.y, rect.w, rect.h],
                 });

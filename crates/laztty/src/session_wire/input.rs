@@ -83,17 +83,22 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         fallback_paths: Vec<PathBuf>,
     },
+    /// Stop waiting for this pane's shell without changing the selected pane.
+    CancelPreparation(u64),
 }
 
 impl Command {
     pub fn is_program_resume(&self) -> bool {
         matches!(
             self,
-            Self::UseShell(_) | Self::InspectProgram(_) | Self::DecideProgram { .. }
+            Self::UseShell(_)
+                | Self::InspectProgram(_)
+                | Self::DecideProgram { .. }
+                | Self::CancelPreparation(_)
         )
     }
 
-    fn targets_program_pane(&self) -> bool {
+    fn selects_program_pane(&self) -> bool {
         // A dismissed prompt must be releasable even after its layout is gone.
         matches!(
             self,
@@ -107,13 +112,14 @@ impl Command {
     }
 
     pub fn needs_layout(&self) -> bool {
-        self.targets_program_pane()
+        self.selects_program_pane()
             || matches!(
                 self,
                 Self::Input {
                     input: Input::Mouse { .. },
                     ..
-                } | Self::CopyOutput { .. }
+                } | Self::CancelPreparation(_)
+                    | Self::CopyOutput { .. }
                     | Self::Surface { .. }
                     | Self::History {
                         action: super::HistoryAction::Select(_),
@@ -135,7 +141,7 @@ impl Command {
 
     /// Whether the command can move the sending view to another pane.
     pub fn changes_selection(&self) -> bool {
-        self.targets_program_pane()
+        self.selects_program_pane()
             || matches!(
                 self,
                 Self::FocusPane(_)

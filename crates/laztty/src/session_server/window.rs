@@ -164,7 +164,7 @@ impl Server {
         access: Access,
         codec: WireCodec,
         polls: &mpsc::SyncSender<Option<u64>>,
-        feedback: &Mutex<Feedback>,
+        feedback: &Arc<Mutex<Feedback>>,
         wake: Option<&ViewWake>,
     ) -> Result<()> {
         // Requests arrive in input order while frame capture, encoding and
@@ -225,6 +225,25 @@ impl Server {
                         .session
                         .answer_clipboard_read(attachment.id, id, text);
                     continue;
+                }
+                Request::Command {
+                    layout,
+                    command:
+                        wire::Command::DecideProgram {
+                            id,
+                            action: wire::ProgramAction::Resume,
+                        },
+                } => {
+                    let feedback = Arc::clone(feedback);
+                    let wake = attachment.session.view_wake(attachment.id);
+                    attachment
+                        .session
+                        .resume_from_window(attachment.id, layout, id, move |error| {
+                            lock_or_recover(&feedback).notice = Some(format!("{error:#}"));
+                            if let Some(wake) = wake {
+                                wake.notify();
+                            }
+                        })
                 }
                 Request::Command { layout, command } => {
                     self.command(attachment, layout, None, command)

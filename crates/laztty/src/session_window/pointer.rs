@@ -28,6 +28,7 @@ use winit::{
 pub(super) enum PaneClick {
     Focus(u64),
     Inspect(u64),
+    CancelPreparation(u64),
 }
 
 impl PaneClick {
@@ -35,6 +36,7 @@ impl PaneClick {
         match self {
             Self::Focus(id) => Command::FocusPane(id),
             Self::Inspect(id) => Command::InspectProgram(id),
+            Self::CancelPreparation(id) => Command::CancelPreparation(id),
         }
     }
 }
@@ -851,6 +853,10 @@ mod tests {
         assert!(matches!(
             PaneClick::Inspect(7).command(),
             Command::InspectProgram(7)
+        ));
+        assert!(matches!(
+            PaneClick::CancelPreparation(7).command(),
+            Command::CancelPreparation(7)
         ));
         assert!(matches!(
             PaneClick::Focus(7).command(),

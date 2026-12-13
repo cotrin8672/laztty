@@ -247,6 +247,7 @@ impl Scene {
             let id = placement.id;
             match state {
                 DormantState::ResumePending => primary.then_some(PaneClick::Inspect(id)),
+                DormantState::PreparingShell => primary.then_some(PaneClick::CancelPreparation(id)),
                 // FocusPane itself requests a local shell for these states.
                 DormantState::Failed | DormantState::SshPlaceholder => {
                     primary.then_some(PaneClick::Focus(id))
@@ -532,6 +533,7 @@ fn marker(state: DormantState) -> &'static [&'static str] {
     match state {
         DormantState::Waiting => &["Waiting"],
         DormantState::Starting => &["Starting"],
+        DormantState::PreparingShell => &["Waiting for shell", "Click to cancel"],
         DormantState::ResumePending => &["Resume pending", "Click to review", "Or close this pane"],
         DormantState::Failed => &[
             "Failed to start shell",
@@ -552,6 +554,19 @@ fn waiting_frame(rect: PaneRect, state: DormantState, fg: Rgb, bg: Rgb) -> Frame
     let rows = usize::from(rect.h);
     let mut cells = vec![crate::cell_row::blank(fg, bg, true); cols * rows];
     let lines: &[&str] = match (state, cols, rows) {
+        (DormantState::PreparingShell, 0..=3, _) => &["X"],
+        (DormantState::PreparingShell, 4..=5, _) => &["Stop"],
+        (DormantState::PreparingShell, 6..=14, 1) => &["Cancel"],
+        (DormantState::PreparingShell, 6..=14, _) => &["Wait", "Cancel"],
+        (DormantState::PreparingShell, 46.., 1) => {
+            &["Waiting for shell (20s limit)  Click to cancel"]
+        }
+        (DormantState::PreparingShell, 34.., 1) => &["Waiting for shell  Click to cancel"],
+        (DormantState::PreparingShell, _, 1) => &["Click to cancel"],
+        (DormantState::PreparingShell, 15..=16, _) => &["Waiting", "Click to cancel"],
+        (DormantState::PreparingShell, 29.., _) => {
+            &["Waiting for shell (20s limit)", "Click to cancel"]
+        }
         (DormantState::ResumePending, 0..=4, _) => &["?"],
         (DormantState::ResumePending, 5..=6, _) => &["Click"],
         (DormantState::ResumePending, 7..=13, _) => &["Pending", "Click"],

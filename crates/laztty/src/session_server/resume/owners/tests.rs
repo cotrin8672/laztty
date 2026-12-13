@@ -181,7 +181,7 @@ fn stale_tombstones_make_room_without_evicting_active_owners() {
 fn only_the_direct_child_of_a_verified_shell_gets_the_shell_relationship() {
     use super::Relationship;
     let relationship = |verified, ancestry: &[u32]| {
-        let mut owners = Owners::new(verified);
+        let mut owners = Owners::new(verified, None);
         apply(&mut owners, ancestry, 10, 100, REPORT);
         owners
             .choice()
@@ -194,6 +194,50 @@ fn only_the_direct_child_of_a_verified_shell_gets_the_shell_relationship() {
     assert_eq!(relationship(true, &[1, 2]), Relationship::DirectShellChild);
     assert_eq!(relationship(true, &[1, 2, 3]), Relationship::Other);
     assert_eq!(relationship(false, &[1, 2]), Relationship::Other);
+}
+
+#[test]
+fn only_the_approved_job_of_the_registered_hook_retains_automatic_resume() {
+    use super::{Hook, JobPeer, OwnerKind, Relationship};
+    let pid = process::id();
+    let inspector = Inspector::new(pid).unwrap();
+    let image = inspector.inspect(pid).unwrap().image().unwrap();
+    let hook = Hook::default();
+    let mut owners = Owners::new(true, Some(hook.clone()));
+    let check = |owners: &mut Owners, path: &[u32], expected| {
+        apply(owners, path, 30, 100, REPORT);
+        let record = owners.choice().unwrap().record;
+        assert_eq!(record.owner_kind, OwnerKind::Job);
+        assert_eq!(record.verification_summary.relationship, expected);
+        assert!(!record.confirm);
+        apply(owners, path, 30, 100, "clear=1");
+    };
+    let register = |hook: &Hook, approved, created| {
+        let mut peer = inspector.inspect(pid).unwrap();
+        peer.ancestry = vec![1, 2];
+        peer.created = created;
+        assert!(hook.set((JobPeer(peer), approved)).is_ok());
+    };
+    check(&mut owners, &[1, 2, 3], Relationship::Other);
+    register(&hook, image.clone(), 20);
+    check(&mut owners, &[1, 2, 3], Relationship::DirectShellChild);
+    check(&mut owners, &[4, 2, 3], Relationship::Other);
+    check(&mut owners, &[1, 4, 3], Relationship::Other);
+    check(&mut owners, &[1, 2, 4, 3], Relationship::Other);
+    check(
+        &mut Owners::new(false, Some(hook)),
+        &[1, 2, 3],
+        Relationship::Other,
+    );
+    for (approved, created) in [(image.with_file_name("other.exe"), 20), (image, 31)] {
+        let hook = Hook::default();
+        register(&hook, approved, created);
+        check(
+            &mut Owners::new(true, Some(hook)),
+            &[1, 2, 3],
+            Relationship::Other,
+        );
+    }
 }
 
 #[test]

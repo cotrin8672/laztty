@@ -2,6 +2,7 @@ use super::{
     NAMED_PANE_ENV, Wake,
     clipboard::Clipboard,
     dnd::DndOutbox,
+    resume::Hook,
     session::ShellImage,
     surface::{Source, Surfaces},
 };
@@ -221,14 +222,19 @@ impl PreparedShell {
         &self.command
     }
 
-    pub(super) fn start_hook(&self, command: Vec<String>, cwd: &Path) -> Result<StartedShell> {
+    pub(super) fn start_hook(
+        &self,
+        command: Vec<String>,
+        cwd: &Path,
+        hook: Hook,
+    ) -> Result<StartedShell> {
         let (terminal, program, source) = self.launcher.start(
             self.pane,
             command,
             None,
             cwd,
             self.geometry,
-            Origin::Hook(&self.command),
+            Origin::Hook(&self.command, hook),
         )?;
         Ok((terminal, program, source, cwd.to_owned()))
     }
@@ -301,7 +307,7 @@ fn check_directory(cwd: &Path) -> Result<()> {
 
 enum Origin<'a> {
     Shell,
-    Hook(&'a [String]),
+    Hook(&'a [String], Hook),
     Command,
     Program(&'a Path),
 }
@@ -331,9 +337,9 @@ impl Launcher {
             "invalid command argument"
         );
         let pending = self.resume.prepare(ssh_host.is_none(), self.wake.clone());
-        let shell = pending.as_ref().and_then(|_| match origin {
+        let shell = pending.as_ref().and_then(|_| match &origin {
             Origin::Shell => ShellImage::configured(&argv, self.path()),
-            Origin::Hook(command) => ShellImage::configured(command, self.path()),
+            Origin::Hook(command, _) => ShellImage::configured(command, self.path()),
             Origin::Program(_) | Origin::Command => None,
         });
         let resume = pending.as_ref().map(|item| item.inbox.clone());
@@ -404,7 +410,11 @@ impl Launcher {
         )
         .context("launch terminal process")?;
         if let Some(pending) = pending {
-            self.resume.bind(pane, pending, &terminal, shell);
+            let hook = match origin {
+                Origin::Hook(_, hook) => Some(hook),
+                _ => None,
+            };
+            self.resume.bind(pane, pending, &terminal, shell, hook);
         }
         if let Some(style) = &read_or_recover(&self.defaults).style {
             style.apply(&terminal);

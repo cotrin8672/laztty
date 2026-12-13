@@ -144,6 +144,10 @@ fn program_details_are_redacted_and_only_the_decision_id_and_action_return() {
             decode(&Command::InspectProgram(7), codec),
             Command::InspectProgram(7)
         ));
+        assert!(matches!(
+            decode(&Command::CancelPreparation(7), codec),
+            Command::CancelPreparation(7)
+        ));
         for action in [
             ProgramAction::Resume,
             ProgramAction::Shell,
@@ -176,6 +180,7 @@ fn waiting_preserves_the_legacy_pane_and_other_states_are_distinct() {
             DormantState::Failed,
             DormantState::SshPlaceholder,
             DormantState::ResumePending,
+            DormantState::PreparingShell,
         ] {
             pane.state = state;
             assert_eq!(decode::<DormantPane>(&pane, codec).state, state);

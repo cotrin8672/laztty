@@ -9,30 +9,34 @@ mod tests;
 use super::{Wake, persistence::Candidates};
 use crate::session_pipe::Scope;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use inspector::Inspector;
 pub(super) use inspector::elevated;
+use inspector::{Identity, Inspector};
+
+pub(super) struct JobPeer(Identity);
+
+/// Shared only by a hook launch and its own PTY monitor.
+pub(super) type Hook = Arc<OnceLock<(JobPeer, PathBuf)>>;
 
 /// Check the executable as well as the Windows logon already checked by the
 /// session pipe. A hook client must be a direct child of this exact shell.
-pub(super) fn job_peer(root: Option<u32>, peer: u32) -> bool {
-    let Ok(identity) = Inspector::new(root.unwrap_or(peer)).and_then(|i| i.inspect(peer)) else {
-        return false;
-    };
+pub(super) fn job_peer(root: Option<u32>, peer: u32) -> Option<JobPeer> {
+    let identity = Inspector::new(root.unwrap_or(peer))
+        .ok()?
+        .inspect(peer)
+        .ok()?;
     if root.is_some_and(|root| identity.ancestry != [root, peer]) {
-        return false;
+        return None;
     }
-    let Some(image) = identity.image() else {
-        return false;
-    };
-    std::env::current_exe().is_ok_and(|exe| exe == image)
+    (std::env::current_exe().ok()? == identity.image()?).then_some(JobPeer(identity))
 }
 use laztty_core::{TerminalSession, lock_or_recover};
 use laztty_session::PaneId;
 use owners::{Choice, Owners};
 use std::{
     collections::BTreeMap,
+    path::PathBuf,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -113,9 +117,10 @@ impl Policy {
         pending: Pending,
         terminal: &TerminalSession,
         shell: Option<super::session::ShellImage>,
+        hook: Option<Hook>,
     ) {
         self.register(id, &pending.inbox.observation);
-        pending.bind(terminal, shell);
+        pending.bind(terminal, shell, hook);
     }
 
     fn register(&self, id: PaneId, observation: &Arc<Observation>) {
@@ -309,7 +314,12 @@ impl Pending {
         }
     }
 
-    fn bind(self, terminal: &TerminalSession, shell: Option<super::session::ShellImage>) {
+    fn bind(
+        self,
+        terminal: &TerminalSession,
+        shell: Option<super::session::ShellImage>,
+        hook: Option<Hook>,
+    ) {
         if lock_or_recover(&self.inbox.observation.state).disabled {
             return;
         }
@@ -322,7 +332,10 @@ impl Pending {
             self.inbox.observation.disable();
             return;
         };
-        let owners = Owners::new(shell.is_some_and(|configured| inspector.is_shell(&configured)));
+        let owners = Owners::new(
+            shell.is_some_and(|configured| inspector.is_shell(&configured)),
+            hook,
+        );
         let observation = self.inbox.observation.clone();
         let result = thread::Builder::new()
             .name("resume owners".into())
