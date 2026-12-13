@@ -213,7 +213,11 @@ fn environment(caller: Vec<(String, String)>) -> Result<Vec<(String, String)>> {
         result.insert(key.to_ascii_uppercase(), (key, value));
     }
     // Inherited Surface credentials belong to the originating pane.
-    for key in PANE_IPC_ENV.into_iter().chain(NAMED_PANE_ENV) {
+    for key in PANE_IPC_ENV
+        .into_iter()
+        .chain(NAMED_PANE_ENV)
+        .chain([laztty_core::RESUME_TOKEN_ENV])
+    {
         result.remove(&key.to_ascii_uppercase());
     }
     Ok(result.into_values().collect())
@@ -234,6 +238,7 @@ mod tests {
             "laztty_session",
             "laztty_session_id",
             "laztty_pane_id",
+            "oSc7577_ToKeN",
         ]
         .into_iter()
         .map(|key| (key.to_owned(), "old pane".to_owned()))

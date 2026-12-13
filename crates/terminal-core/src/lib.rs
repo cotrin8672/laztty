@@ -104,6 +104,16 @@ impl Shared {
 
 type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
 
+/// Set only by the session server for an eligible local PTY.
+pub const RESUME_TOKEN_ENV: &str = "OSC7577_TOKEN";
+
+/// The caller's environment is untrusted. The server-issued value is separate.
+#[derive(Clone, Copy)]
+pub struct LauncherEnvironment<'a> {
+    pub entries: &'a [(String, String)],
+    pub resume_token: Option<&'a str>,
+}
+
 pub struct TerminalSession {
     #[cfg(windows)]
     interrupt: Option<Arc<interrupt::InterruptWatch>>,

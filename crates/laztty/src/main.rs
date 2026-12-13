@@ -59,6 +59,9 @@ mod window_state;
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    // SAFETY: This is Windows startup, before any worker or logging thread.
+    // A GUI started inside a pane must not pass its key to ShellExecuteW.
+    unsafe { std::env::remove_var(laztty_core::RESUME_TOKEN_ENV) };
     logging::init();
     let mut args = std::env::args().skip(1).peekable();
     if args.next_if(|arg| arg == "__session-server").is_some() {

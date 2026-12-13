@@ -71,6 +71,7 @@ impl Drop for Process {
 fn ssh_command(host: &SshDestination) -> Command {
     let mut command = Command::new(SSH_EXECUTABLE);
     command
+        .env_remove(laztty_core::RESUME_TOKEN_ENV)
         .args([
             "-T",
             "-a",
@@ -253,6 +254,11 @@ mod tests {
     fn ssh_invokes_the_fixed_remote_command_without_interactive_features() {
         let destination: SshDestination = "user@example".parse().unwrap();
         let command = ssh_command(&destination);
+        assert!(
+            command.get_envs().any(|(key, value)| {
+                key.eq_ignore_ascii_case("OSC7577_TOKEN") && value.is_none()
+            })
+        );
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(
             &args[args.len() - 3..],

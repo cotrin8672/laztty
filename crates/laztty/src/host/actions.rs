@@ -56,6 +56,7 @@ impl Host {
         child.args(&self.options.window_args).arg("--cwd").arg(cwd);
         for key in PANE_IPC_ENV
             .into_iter()
+            .chain([laztty_core::RESUME_TOKEN_ENV])
             .chain(inherited_named_pane_env().iter().copied())
         {
             child.env_remove(key);
