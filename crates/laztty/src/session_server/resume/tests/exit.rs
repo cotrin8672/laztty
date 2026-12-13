@@ -104,10 +104,7 @@ fn disconnected_inbox_keeps_the_candidate_and_wakes_reaping_at_expiry() {
 // shell is its report. It exits on Enter without emitting a clear.
 pub(super) fn recovered_shell_exit_reaches_disk_before_reaping() {
     use crate::{
-        session_server::{
-            persistence::Store,
-            tests::{Harness, launch_fixture},
-        },
+        session_server::{persistence::Store, tests::Harness},
         session_wire::{Command, Input},
     };
     use laztty_core::{Key, Modifiers};
@@ -118,21 +115,9 @@ pub(super) fn recovered_shell_exit_reaches_disk_before_reaping() {
     let mut h = Harness::new();
     h.server.store = Some(Store::isolated(root.path().join("v1")).unwrap());
     let store = h.server.store.as_ref().unwrap();
-    let mut launch = launch_fixture(vec![
-        std::env::current_exe()
-            .unwrap()
-            .into_os_string()
-            .into_string()
-            .unwrap(),
-        "--exact".into(),
-        "session_server::resume::tests::report_child".into(),
-        "--nocapture".into(),
-    ]);
+    let mut launch = report_launch("nested");
     launch.argv.clear();
     launch.program_resume = true;
-    launch
-        .env
-        .push(("LAZTTY_RESUME_TEST_CHILD".into(), "nested".into()));
     let mux = Multiplexer::new((), launch.grid, launch.cwd.clone().into(), "old".into());
     let pane = mux.active_id();
     let layout = mux

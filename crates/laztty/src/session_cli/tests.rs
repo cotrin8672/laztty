@@ -120,11 +120,17 @@ fn only_explicit_ask_reaches_a_local_logon_launch() {
             panic!("expected new");
         };
         let options = Options::from_window_and_child(window, child, argv, window_args).unwrap();
-        assert_eq!(
-            launch(&options, Scope::Logon).unwrap().program_resume,
-            expected
-        );
-        assert!(!launch(&options, Scope::SshShare).unwrap().program_resume);
+        for (scope, can_persist, enabled) in [
+            (Scope::Logon, true, expected),
+            (Scope::Logon, false, false),
+            (Scope::SshShare, true, false),
+        ] {
+            let request = new_launch(&options, scope, || Ok(can_persist)).unwrap();
+            assert_eq!(
+                request.program_resume, enabled,
+                "{setting} {scope:?} {can_persist}"
+            );
+        }
     }
 }
 
