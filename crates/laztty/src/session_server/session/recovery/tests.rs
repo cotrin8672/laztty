@@ -44,6 +44,37 @@ fn command(session: &Session, command: Command) {
 }
 
 #[test]
+fn panicking_launch_only_fails_its_pane_and_the_worker_can_retry() {
+    let session = paused();
+    session.attach(1, true).unwrap();
+    let (pane, _) = take(&session).unwrap();
+    session.launch_shell(pane, || panic!("injected spawn failure"));
+    assert!(take(&session).is_none());
+    {
+        let guard = session.lock_live();
+        let recovery = guard.as_ref().unwrap().recovery.as_ref().unwrap();
+        assert_eq!(recovery.state(pane), DormantState::Failed);
+        assert_eq!(recovery.state(1), DormantState::Waiting);
+    }
+    for id in [1, pane] {
+        command(&session, Command::FocusPane(id));
+        let (selected, shell) = take(&session).unwrap();
+        assert_eq!(selected, id);
+        session.launch_shell(id, move || shell.start());
+        assert!(
+            session
+                .lock_live()
+                .as_ref()
+                .unwrap()
+                .mux
+                .terminal(id)
+                .is_some()
+        );
+    }
+    session.close().unwrap();
+}
+
+#[test]
 fn retry_requires_explicit_selection_and_never_duplicates_a_pending_launch() {
     let session = paused();
     assert!(take(&session).is_none());
