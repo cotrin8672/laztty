@@ -1,17 +1,38 @@
-use super::{Host, Wake, dropped_files::DropHost, grid_for_client};
+use super::{Host, Wake, dropped_files::DropHost, grid_for_client, modal_overlay::ModalOverlay};
 use crate::gui::{WindowEvent, window_dpi};
 use anyhow::Result;
 use laztty_core::Modifiers;
 use laztty_session::SshHost;
-use std::{sync::atomic::Ordering, time::Instant};
+use std::time::Instant;
 use windows_sys::Win32::{
-    Foundation::POINT,
+    Foundation::{HWND, POINT},
     UI::{
         Input::KeyboardAndMouse::GetCapture,
         WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_SETTINGCHANGE},
     },
 };
-use winit::{event::WindowEvent as WinitEvent, window::CursorIcon};
+use winit::{
+    event::{ElementState, WindowEvent as WinitEvent},
+    window::CursorIcon,
+};
+
+mod output;
+#[cfg(test)]
+mod tests;
+
+use output::OutputWake;
+
+// ReleaseCapture precedes winit's public button-up event. By the time the wake
+// arrives, another gesture may already own capture on the same window.
+fn cancel_lost_capture(window: HWND, capture: HWND, cancel: impl FnOnce()) {
+    if capture != window {
+        cancel();
+    }
+}
+
+fn key_interrupts_wheel(overlay: &ModalOverlay, state: ElementState, synthetic: bool) -> bool {
+    !overlay.is_copy_mode() && !synthetic && state == ElementState::Pressed
+}
 
 impl Host {
     /// The revealed title bar around its buttons drags the window.
@@ -59,42 +80,17 @@ impl Host {
             ),
             WindowEvent::FlushKeyboard => self.flush_keyboard(true)?,
             WindowEvent::Wake(Wake::PointerCancelled) => {
-                // ReleaseCapture precedes winit's public button-up event. A new
-                // gesture may already have captured again before this wake.
                 // SAFETY: `GetCapture` takes no parameters and returns the current capture HWND or null.
-                if unsafe { GetCapture() } != self.hwnd {
+                cancel_lost_capture(self.hwnd, unsafe { GetCapture() }, || {
                     self.webview_capture_lost();
                     self.cancel_pointer();
-                }
+                });
             }
             WindowEvent::Wake(Wake::Exit)
             | WindowEvent::Winit(WinitEvent::CloseRequested | WinitEvent::Destroyed) => {
                 self.exit = true
             }
-            WindowEvent::Wake(Wake::Output) => {
-                self.notifications.queued.store(false, Ordering::Release);
-                self.poll_clipboard();
-                self.poll_shell_events();
-                if self.exit {
-                    return Ok(());
-                }
-                self.session.drain_inactive();
-                self.retire_exited()?;
-                if self.exit {
-                    return Ok(());
-                }
-                self.advance_form_anchor(Instant::now());
-                self.drain_socket_placements();
-                self.update_socket_compositing();
-                self.advance_hidden_socket_webview();
-                if self.overlay.has_active_search_query() {
-                    // Coalesce live history rescans. Output notifications remain
-                    // held until the next snapshot, so input stays responsive.
-                    self.timers.arm_search(Instant::now());
-                } else {
-                    self.invalidate();
-                }
-            }
+            WindowEvent::Wake(Wake::Output) => self.handle_output()?,
             WindowEvent::Wake(Wake::ConfigChanged) => {
                 self.timers.arm_config(Instant::now());
             }
@@ -127,40 +123,13 @@ impl Host {
                 self.taskbar_order_pending = true;
             }
             WindowEvent::Winit(WinitEvent::Occluded(false)) => self.invalidate(),
-            WindowEvent::Winit(WinitEvent::Focused(focused)) => {
-                self.focused = focused;
-                self.taskbar_order_pending = focused;
-                if !focused && self.stacked_under_taskbar.is_some() {
-                    self.sync_taskbar_order();
-                }
-                if !focused {
-                    self.renderer.reset_cursor_animation();
-                    self.flush_keyboard(true)?;
-                    if self.exit {
-                        return Ok(());
-                    }
-                    self.release_kitty_keys()?;
-                    self.shortcuts.borrow_mut().leader_deadline = None;
-                    self.modifiers = Modifiers::default();
-                    self.super_pressed = false;
-                    self.cancel_pointer();
-                    self.keyboard.reset_focus();
-                    crate::keyboard::cancel_ime_composition(self.hwnd);
-                }
-                self.timers.blink.stop();
-                self.invalidate();
-                self.session.focus(focused)?;
-                self.keyboard.clear_surrogate();
-            }
+            WindowEvent::Winit(WinitEvent::Focused(focused)) => self.focus_changed(focused)?,
             WindowEvent::Winit(WinitEvent::KeyboardInput {
                 event,
                 is_synthetic,
                 ..
             }) => {
-                if !self.overlay.is_copy_mode()
-                    && !is_synthetic
-                    && event.state == winit::event::ElementState::Pressed
-                {
+                if key_interrupts_wheel(&self.overlay, event.state, is_synthetic) {
                     self.clear_wheel_animation();
                 }
                 self.keyboard(event, is_synthetic)?;
@@ -204,6 +173,33 @@ impl Host {
             }
             WindowEvent::Winit(_) => (),
         }
+        Ok(())
+    }
+
+    fn focus_changed(&mut self, focused: bool) -> Result<()> {
+        self.focused = focused;
+        self.taskbar_order_pending = focused;
+        if !focused {
+            if self.stacked_under_taskbar.is_some() {
+                self.sync_taskbar_order();
+            }
+            self.renderer.reset_cursor_animation();
+            self.flush_keyboard(true)?;
+            if self.exit {
+                return Ok(());
+            }
+            self.release_kitty_keys()?;
+            self.shortcuts.borrow_mut().leader_deadline = None;
+            self.modifiers = Modifiers::default();
+            self.super_pressed = false;
+            self.cancel_pointer();
+            self.keyboard.reset_focus();
+            crate::keyboard::cancel_ime_composition(self.hwnd);
+        }
+        self.timers.blink.stop();
+        self.invalidate();
+        self.session.focus(focused)?;
+        self.keyboard.clear_surrogate();
         Ok(())
     }
 

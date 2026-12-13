@@ -1,5 +1,6 @@
 use super::{
     Host, inherited_named_pane_env,
+    pointer_capture::PointerCapture,
     win32::{CONFIRM_CLOSE, show_error},
 };
 use crate::{
@@ -8,11 +9,53 @@ use crate::{
     palette::CommandPalette,
 };
 use anyhow::{Context, Result, ensure};
-use laztty_core::Modifiers;
+use laztty_core::{ClipboardData, Modifiers};
 use laztty_surface::PANE_IPC_ENV;
 use std::time::Instant;
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 use winit::window::Fullscreen;
+
+#[cfg(test)]
+mod tests;
+
+fn accepts_action(pointer: &PointerCapture, action: &Action) -> bool {
+    match action {
+        Action::ActivateCopyMode
+        | Action::Search
+        | Action::ActivateCommandPalette
+        | Action::ShowLauncher => !pointer.has_terminal_gesture(),
+        _ => true,
+    }
+}
+
+fn launch_target(action: &Action) -> Option<LaunchTarget<'_>> {
+    match action {
+        Action::SpawnCommandInNewTab(command) | Action::SpawnCommandInNewWindow(command) => {
+            Some(LaunchTarget::Command(command))
+        }
+        Action::SpawnSshInNewTab(entry) | Action::SpawnSshInNewWindow(entry) => {
+            Some(LaunchTarget::Ssh(&entry.host))
+        }
+        _ => None,
+    }
+}
+
+enum Paste {
+    Formats(Vec<ClipboardData>),
+    Text(String),
+}
+
+fn read_paste(
+    events: bool,
+    snapshot: impl FnOnce() -> Option<Vec<ClipboardData>>,
+    text: impl FnOnce() -> Option<String>,
+) -> Option<Paste> {
+    if events && let Some(contents) = snapshot() {
+        // The owner already attempted a read, even if it returned no supported formats.
+        return (!contents.is_empty()).then_some(Paste::Formats(contents));
+    }
+    text().map(Paste::Text)
+}
 
 impl Host {
     pub(super) fn cleanup_displaced_modal(
@@ -74,9 +117,39 @@ impl Host {
         Ok(())
     }
 
+    fn paste_from_clipboard(&mut self) -> Result<()> {
+        let Some(paste) = read_paste(
+            self.session.clipboard_paste_events(),
+            || {
+                self.notifications
+                    .clipboard_owner
+                    .as_ref()
+                    .map(|owner| owner.snapshot())
+            },
+            || get_clipboard(self.hwnd),
+        ) else {
+            return Ok(());
+        };
+        self.clear_selection();
+        match paste {
+            Paste::Formats(contents) => self.session.paste_clipboard(contents),
+            Paste::Text(text) => self.session.paste(&text),
+        }
+    }
+
+    fn report_action_error(&mut self, label: &str, result: Result<()>) {
+        if let Err(error) = result {
+            self.config_error = Some(format!("{label}: {error:#}"));
+            self.invalidate();
+        }
+    }
+
     pub(super) fn perform(&mut self, action: Action) -> Result<()> {
         if !matches!(action, Action::SetCursorColor { .. }) {
             self.cancel_wheel_animation();
+        }
+        if !accepts_action(&self.pointer, &action) {
+            return Ok(());
         }
         match action {
             Action::SetCursorColor { color } => {
@@ -84,21 +157,12 @@ impl Host {
                 self.invalidate();
             }
             Action::SpawnTab | Action::SpawnCommandInNewTab(_) | Action::SpawnSshInNewTab(_) => {
-                let entry = match &action {
-                    Action::SpawnCommandInNewTab(entry) => Some(LaunchTarget::Command(entry)),
-                    Action::SpawnSshInNewTab(entry) => Some(LaunchTarget::Ssh(&entry.host)),
-                    _ => None,
-                };
-                if let Err(error) = self.open_session(entry, None) {
-                    self.config_error = Some(format!("New tab: {error:#}"));
-                    self.invalidate();
-                }
+                let result = self.open_session(launch_target(&action), None);
+                self.report_action_error("New tab", result);
             }
             Action::SplitPane(direction) => {
-                if let Err(error) = self.open_session(None, Some(direction)) {
-                    self.config_error = Some(format!("Split pane: {error:#}"));
-                    self.invalidate();
-                }
+                let result = self.open_session(None, Some(direction));
+                self.report_action_error("Split pane", result);
             }
             Action::ActivatePaneDirection(direction) => {
                 if let Some(id) = self.session.neighbor(direction) {
@@ -138,24 +202,21 @@ impl Host {
                 self.shortcuts.borrow_mut().key_tables.pop();
             }
             Action::ReleaseWebViewFocus => self.restore_terminal_focus(),
-            Action::CloseCurrentTab(confirm) => {
-                if confirm {
-                    // SAFETY: `self.hwnd` is live and `CONFIRM_CLOSE` carries only integer parameters.
-                    unsafe {
-                        PostMessageW(self.hwnd, CONFIRM_CLOSE, 1, 0);
-                    }
-                } else {
-                    self.close_active_tab()?;
+            Action::CloseCurrentTab(true) | Action::CloseCurrentPane(true) => {
+                let tab = matches!(action, Action::CloseCurrentTab(_));
+                // SAFETY: `self.hwnd` is live and `CONFIRM_CLOSE` carries only integer parameters.
+                unsafe {
+                    PostMessageW(self.hwnd, CONFIRM_CLOSE, usize::from(tab), 0);
                 }
             }
+            Action::CloseCurrentTab(false) => self.close_active_tab()?,
+            Action::CloseCurrentPane(false) => self.close_active_pane()?,
             Action::ActivateCopyMode => {
-                if !self.pointer.has_terminal_gesture() {
-                    self.renderer.reset_cursor_animation();
-                    let displaced = self.overlay.enter_copy_mode();
-                    self.cleanup_displaced_modal(displaced);
-                    self.wheel.reset_remainder();
-                    self.session.copy_command(laztty_core::CopyCommand::Start);
-                }
+                self.renderer.reset_cursor_animation();
+                let displaced = self.overlay.enter_copy_mode();
+                self.cleanup_displaced_modal(displaced);
+                self.wheel.reset_remainder();
+                self.session.copy_command(laztty_core::CopyCommand::Start);
             }
             Action::ClearScrollback => {
                 self.session.clear_scrollback();
@@ -163,48 +224,33 @@ impl Host {
                 self.refresh_hover_position();
             }
             Action::Search => {
-                if !self.pointer.has_terminal_gesture() {
-                    // Tear down any active pane modal before starting a new session search so
-                    // `end_search` on a prior search cannot overwrite the new search state.
-                    let displaced = self.overlay.dismiss_pane_modal();
-                    self.cleanup_displaced_modal(displaced);
-                    let displaced = self.overlay.open_search(self.session.begin_search());
-                    self.cleanup_displaced_modal(displaced);
-                    self.wheel.reset_remainder();
-                    self.invalidate();
-                }
+                // Tear down any active pane modal before starting a new session search so
+                // `end_search` on a prior search cannot overwrite the new search state.
+                let displaced = self.overlay.dismiss_pane_modal();
+                self.cleanup_displaced_modal(displaced);
+                let displaced = self.overlay.open_search(self.session.begin_search());
+                self.cleanup_displaced_modal(displaced);
+                self.wheel.reset_remainder();
+                self.invalidate();
             }
             Action::SpawnWindow
             | Action::SpawnCommandInNewWindow(_)
             | Action::SpawnSshInNewWindow(_) => {
-                let command = match &action {
-                    Action::SpawnCommandInNewWindow(command) => {
-                        Some(LaunchTarget::Command(command))
-                    }
-                    Action::SpawnSshInNewWindow(entry) => Some(LaunchTarget::Ssh(&entry.host)),
-                    _ => None,
-                };
-                if let Err(error) = self.spawn_window(command) {
+                if let Err(error) = self.spawn_window(launch_target(&action)) {
                     show_error(&format!("{error:#}"));
                 }
                 self.invalidate();
             }
             Action::ActivateCommandPalette | Action::ShowLauncher => {
-                if !self.pointer.has_terminal_gesture() {
-                    let displaced =
-                        self.overlay
-                            .open_palette(if matches!(action, Action::ShowLauncher) {
-                                CommandPalette::launcher(
-                                    &self.options.keys,
-                                    &self.options.launch_menu,
-                                )
-                            } else {
-                                CommandPalette::new(&self.options.keys)
-                            });
-                    self.cleanup_displaced_modal(displaced);
-                    self.wheel.reset_remainder();
-                    self.invalidate();
-                }
+                let palette = if matches!(action, Action::ShowLauncher) {
+                    CommandPalette::launcher(&self.options.keys, &self.options.launch_menu)
+                } else {
+                    CommandPalette::new(&self.options.keys)
+                };
+                let displaced = self.overlay.open_palette(palette);
+                self.cleanup_displaced_modal(displaced);
+                self.wheel.reset_remainder();
+                self.invalidate();
             }
             Action::CopyTo => {
                 self.copy();
@@ -214,20 +260,7 @@ impl Host {
                     self.interrupt()?;
                 }
             }
-            Action::PasteFrom => {
-                if self.session.clipboard_paste_events()
-                    && let Some(clipboard) = &self.notifications.clipboard_owner
-                {
-                    let contents = clipboard.snapshot();
-                    if !contents.is_empty() {
-                        self.clear_selection();
-                        self.session.paste_clipboard(contents)?;
-                    }
-                } else if let Some(s) = get_clipboard(self.hwnd) {
-                    self.clear_selection();
-                    self.session.paste(&s)?;
-                }
-            }
+            Action::PasteFrom => self.paste_from_clipboard()?,
             Action::SendString(s) => {
                 self.clear_selection();
                 self.session.text(&s)?;
@@ -241,16 +274,6 @@ impl Host {
                     .scroll(-i32::from(pages) * i32::from(self.cells.1));
             }
             Action::ReloadConfiguration => self.reload(true),
-            Action::CloseCurrentPane(confirm) => {
-                if confirm {
-                    // SAFETY: `self.hwnd` is live and `CONFIRM_CLOSE` carries only integer parameters.
-                    unsafe {
-                        PostMessageW(self.hwnd, CONFIRM_CLOSE, 0, 0);
-                    }
-                } else {
-                    self.close_active_pane()?;
-                }
-            }
             Action::MinimizeWindow => self.window.set_minimized(true),
             Action::ToggleMaximizeWindow => {
                 if self.window.fullscreen().is_some() {
@@ -274,10 +297,8 @@ impl Host {
             Action::DecreaseFontSize => self.zoom_by(Some(-1))?,
             Action::ResetFontSize => self.zoom_by(None)?,
             Action::ToggleBackdrop => {
-                if let Err(error) = self.toggle_backdrop() {
-                    self.config_error = Some(format!("Backdrop: {error:#}"));
-                    self.invalidate();
-                }
+                let result = self.toggle_backdrop();
+                self.report_action_error("Backdrop", result);
             }
             Action::DisableDefaultAssignment | Action::KeyCallback(_) => (),
         }
