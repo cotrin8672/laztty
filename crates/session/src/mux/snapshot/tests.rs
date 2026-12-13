@@ -42,6 +42,16 @@ fn unstarted_slots_keep_tab_metadata_and_layout_through_resize_and_reap() {
     });
     mux.resize_all((120, 42), (8, 16)).unwrap();
     mux.drain_inactive();
+    assert!(
+        mux.reap_exited_if(|_| panic!("dormant pane cannot exit"))
+            .panes()
+            .is_empty()
+    );
+    assert!(
+        mux.reap_exited_with(|_, _| panic!("nothing to remove"))
+            .panes()
+            .is_empty()
+    );
     assert!(mux.reap_exited().panes().is_empty());
     assert_eq!(mux.pane_count(), 3);
     assert_eq!(mux.active_rect().x, 30);

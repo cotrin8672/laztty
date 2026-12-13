@@ -581,18 +581,19 @@ impl<S> Multiplexer<S> {
 
     #[cfg(test)]
     fn reap_where(&mut self, exited: impl Fn(&S) -> bool) -> EndOutcome<S> {
-        self.reap_where_with(exited, |_, _| {})
+        self.reap_where_with(exited, |_| true, |_, _| {})
     }
 
     fn reap_where_with(
         &mut self,
         exited: impl Fn(&S) -> bool,
+        ready: impl Fn(PaneId) -> bool,
         before_remove: impl FnOnce(&Self, &[PaneId]),
     ) -> EndOutcome<S> {
         let panes: Vec<_> = self
             .panes
             .iter()
-            .filter_map(|(&id, pane)| exited(&pane.session).then_some(id))
+            .filter_map(|(&id, pane)| (exited(&pane.session) && ready(id)).then_some(id))
             .collect();
         if !panes.is_empty() {
             before_remove(self, &panes);

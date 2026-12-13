@@ -183,17 +183,24 @@ impl<T: TerminalSlot> Multiplexer<T> {
     }
 
     pub fn reap_exited(&mut self) -> EndOutcome<T> {
-        self.reap_exited_with(|_, _| {})
+        self.reap_exited_if(|_| true)
+    }
+
+    /// Consult `ready` only for exited children. Deferred panes stay in the
+    /// layout and are considered again on the next reap.
+    pub fn reap_exited_if(&mut self, ready: impl Fn(PaneId) -> bool) -> EndOutcome<T> {
+        self.reap_where_with(Self::slot_exited, ready, |_, _| {})
     }
 
     pub fn reap_exited_with(
         &mut self,
         before_remove: impl FnOnce(&Self, &[PaneId]),
     ) -> EndOutcome<T> {
-        self.reap_where_with(
-            |slot| slot.terminal().is_some_and(TerminalSession::exited),
-            before_remove,
-        )
+        self.reap_where_with(Self::slot_exited, |_| true, before_remove)
+    }
+
+    fn slot_exited(slot: &T) -> bool {
+        slot.terminal().is_some_and(TerminalSession::exited)
     }
 }
 
