@@ -25,32 +25,15 @@ use winit::{
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum PaneClick {
     Focus(u64),
-    ConfirmShell(u64),
+    Inspect(u64),
 }
 
 impl PaneClick {
-    fn command(self, confirm: impl FnOnce() -> bool) -> Option<Command> {
+    fn command(self) -> Command {
         match self {
-            Self::Focus(id) => Some(Command::FocusPane(id)),
-            Self::ConfirmShell(id) => confirm().then_some(Command::UseShell(id)),
+            Self::Focus(id) => Command::FocusPane(id),
+            Self::Inspect(id) => Command::InspectProgram(id),
         }
-    }
-}
-
-fn confirm_shell(owner: windows_sys::Win32::Foundation::HWND) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, MessageBoxW,
-    };
-    // SAFETY: The owner is the live attached window and both strings are static UTF-16.
-    unsafe {
-        MessageBoxW(
-            owner,
-            windows_sys::w!(
-                "App resume is unavailable in this version.\n\nDiscard the saved resume request and open a local shell instead?\nCancel keeps the request pending."
-            ),
-            windows_sys::w!("laztty - Resume pending"),
-            MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONWARNING,
-        ) == IDOK
     }
 }
 
@@ -309,9 +292,8 @@ impl AttachedWindow {
                 && let Some(point) = self.pointer.position
                 && !self.chrome.covers(point)
                 && let Some(click) = self.focus_target(point, button == MouseButton::Left)
-                && let Some(command) = click.command(|| hwnd(&self.window).is_ok_and(confirm_shell))
             {
-                self.send(command);
+                self.send(click.command());
             }
             return;
         };
@@ -598,15 +580,14 @@ mod tests {
     use crate::session_wire;
 
     #[test]
-    fn pending_shell_requires_confirmation_and_focus_never_prompts() {
-        assert!(PaneClick::ConfirmShell(7).command(|| false).is_none());
+    fn pending_click_requests_only_inspection_and_focus_never_prompts() {
         assert!(matches!(
-            PaneClick::ConfirmShell(7).command(|| true),
-            Some(Command::UseShell(7))
+            PaneClick::Inspect(7).command(),
+            Command::InspectProgram(7)
         ));
         assert!(matches!(
-            PaneClick::Focus(7).command(|| panic!("unexpected prompt")),
-            Some(Command::FocusPane(7))
+            PaneClick::Focus(7).command(),
+            Command::FocusPane(7)
         ));
     }
 

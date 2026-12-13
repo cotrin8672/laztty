@@ -86,11 +86,7 @@ fn unchanged_layout_refreshes_markers_and_only_actionable_states_accept_active_c
     for (state, title, action) in [
         (Waiting, "Waiting", None),
         (Starting, "Starting", None),
-        (
-            ResumePending,
-            "Resume pending",
-            Some("Click for shell options"),
-        ),
+        (ResumePending, "Resume pending", Some("Click to review")),
         (
             Failed,
             "Failed to start shell",
@@ -130,14 +126,17 @@ fn unchanged_layout_refreshes_markers_and_only_actionable_states_accept_active_c
         let hit = |scene: &Scene, primary| scene.dormant_at(None, body, (10, 20), (5, 5), primary);
         let click = || {
             if state == ResumePending {
-                PaneClick::ConfirmShell(1)
+                PaneClick::Inspect(1)
             } else {
                 PaneClick::Focus(1)
             }
         };
         assert_eq!(hit(&scene, true), action.map(|_| click()));
+        assert_eq!(scene.reviewing(1, 8), state == ResumePending);
+        assert!(!scene.reviewing(1, 7));
         assert_eq!(hit(&scene, false), None);
         scene.active = 2;
+        assert!(!scene.reviewing(1, 8));
         assert_eq!(hit(&scene, true), Some(click()));
         assert_eq!(
             hit(&scene, false),

@@ -1,5 +1,6 @@
 mod candidates;
 mod recovery;
+mod shutdown;
 
 use super::model::{Claim, PaneData};
 use super::*;
@@ -42,6 +43,7 @@ fn start(store: &Store) -> Lease {
     next.layout = Some(layout(PaneData {
         resume: Some(Resume {
             record_id: RECORD.into(),
+            confirm: true,
             argv: vec!["editor.exe".into(), "dummy".into()],
             cwd: None,
             cwd_source: CwdSource::Default,
@@ -68,6 +70,24 @@ fn claim(state: &Workspace) -> Claim {
         record_id: RECORD.into(),
         expected_revision: state.saved_generation,
     }
+}
+
+#[test]
+fn runtime_retention_includes_active_and_inactive_workspaces_until_deletion() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::isolated(root.path().join("v1")).unwrap();
+    let lease = start(&store);
+    let build = lease.state.build_id.clone();
+    let dir = lease.dir.clone();
+    assert!(store.saved_builds().unwrap().contains(&build));
+    drop(lease);
+    mark_departed(&store, &dir);
+    assert!(store.saved_builds().unwrap().contains(&build));
+    let target = store.list_recoverable().unwrap().remove(0).target;
+    store.discard(&target).unwrap();
+    assert!(!store.saved_builds().unwrap().contains(&build));
+    disk::atomic_write(&store.pointer(NAME), b"broken").unwrap();
+    assert!(store.saved_builds().is_err());
 }
 
 #[test]

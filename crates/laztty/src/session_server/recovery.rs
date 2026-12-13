@@ -1,4 +1,4 @@
-use super::{Access, Attachment, Command, Reply, Request, Scope, Server, launch::Geometry, wire};
+use super::{Access, Attachment, Reply, Request, Scope, Server, launch::Geometry, wire};
 use anyhow::{Context, Result, ensure};
 
 #[derive(Default, Clone, Copy)]
@@ -29,20 +29,17 @@ impl RecoveryFeatures {
 
     pub(super) fn check(self, request: &Request) -> Result<()> {
         match request {
-            Request::Create { launch, .. } | Request::Recover { launch, .. } => {
+            Request::Create { launch, .. }
+            | Request::CreateAuto { launch }
+            | Request::Recover { launch, .. } => {
                 ensure!(
                     !launch.program_resume || self.program,
                     "program-resume-v1 requires local workspace storage and a compatible client"
                 );
             }
-            Request::Command {
-                command: Command::UseShell(_),
-                ..
-            }
-            | Request::PaneCommand {
-                command: Command::UseShell(_),
-                ..
-            } => {
+            Request::Command { command, .. } | Request::PaneCommand { command, .. }
+                if command.is_program_resume() =>
+            {
                 anyhow::bail!("discarding a program requires a session window")
             }
             _ => {}
@@ -78,7 +75,7 @@ impl Server {
                 );
                 Geometry::new(launch.grid, launch.cell_px)?;
                 *attachment = Some(self.open_session(
-                    target.name.clone(),
+                    super::NewName::Explicit(target.name.clone()),
                     launch,
                     |_| {
                         let (layout, writer) = store.recover_session(&target)?;
@@ -89,7 +86,7 @@ impl Server {
                 Ok(Reply::Ok)
             }
             Request::Discard { target } => {
-                let key = self.reserve(target.name.clone())?;
+                let key = self.reserve(super::NewName::Explicit(target.name.clone()))?;
                 let result = store.discard(&target);
                 self.remove(&key);
                 result?;

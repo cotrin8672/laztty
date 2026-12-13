@@ -4,6 +4,7 @@ use laztty_session::PaneKind;
 fn candidate(id: u64) -> Arc<Resume> {
     Arc::new(Resume {
         record_id: format!("{id:032x}"),
+        confirm: false,
         argv: vec!["editor.exe".into(), String::new(), format!("作業 {id}")],
         cwd: Some("C:/work".into()),
         cwd_source: CwdSource::Reported,

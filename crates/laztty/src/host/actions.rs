@@ -40,6 +40,42 @@ fn launch_target(action: &Action) -> Option<LaunchTarget<'_>> {
     }
 }
 
+pub(crate) fn spawn_window(
+    options: &crate::options::Options,
+    base: std::path::PathBuf,
+    action: &Action,
+) -> Result<()> {
+    let entry = launch_target(action);
+    let cwd = match entry {
+        Some(LaunchTarget::Command(item)) => item
+            .cwd
+            .as_ref()
+            .map_or_else(|| base.clone(), |path| base.join(path)),
+        _ => base,
+    };
+    ensure!(cwd.is_dir(), "Directory not found: {}", cwd.display());
+    let mut child = std::process::Command::new(std::env::current_exe()?);
+    child.args(&options.window_args).arg("--cwd").arg(cwd);
+    for key in PANE_IPC_ENV
+        .into_iter()
+        .chain([laztty_core::RESUME_TOKEN_ENV])
+        .chain(inherited_named_pane_env().iter().copied())
+    {
+        child.env_remove(key);
+    }
+    match entry {
+        Some(LaunchTarget::Command(item)) => {
+            child.arg("--").args(&item.args);
+        }
+        Some(LaunchTarget::Ssh(host)) => {
+            child.arg("--ssh").arg(host.as_str());
+        }
+        None => {}
+    }
+    child.spawn().context("start new terminal window")?;
+    Ok(())
+}
+
 enum Paste {
     Formats(Vec<ClipboardData>),
     Text(String),
@@ -83,38 +119,6 @@ impl Host {
         if self.timers.blink.on_input(Instant::now()) {
             self.invalidate();
         }
-    }
-
-    fn spawn_window(&self, entry: Option<LaunchTarget<'_>>) -> Result<()> {
-        let base = self.session.active_directory();
-        let cwd = match entry {
-            Some(LaunchTarget::Command(item)) => item
-                .cwd
-                .as_ref()
-                .map_or_else(|| base.clone(), |path| base.join(path)),
-            _ => base,
-        };
-        ensure!(cwd.is_dir(), "Directory not found: {}", cwd.display());
-        let mut child = std::process::Command::new(std::env::current_exe()?);
-        child.args(&self.options.window_args).arg("--cwd").arg(cwd);
-        for key in PANE_IPC_ENV
-            .into_iter()
-            .chain([laztty_core::RESUME_TOKEN_ENV])
-            .chain(inherited_named_pane_env().iter().copied())
-        {
-            child.env_remove(key);
-        }
-        match entry {
-            Some(LaunchTarget::Command(item)) => {
-                child.arg("--").args(&item.args);
-            }
-            Some(LaunchTarget::Ssh(host)) => {
-                child.arg("--ssh").arg(host.as_str());
-            }
-            None => {}
-        }
-        child.spawn().context("start new terminal window")?;
-        Ok(())
     }
 
     fn paste_from_clipboard(&mut self) -> Result<()> {
@@ -236,7 +240,9 @@ impl Host {
             Action::SpawnWindow
             | Action::SpawnCommandInNewWindow(_)
             | Action::SpawnSshInNewWindow(_) => {
-                if let Err(error) = self.spawn_window(launch_target(&action)) {
+                if let Err(error) =
+                    spawn_window(&self.options, self.session.active_directory(), &action)
+                {
                     show_error(&format!("{error:#}"));
                 }
                 self.invalidate();

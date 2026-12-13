@@ -62,6 +62,7 @@ impl Server {
                         let dnd = session.take_dnd(id);
                         let clipboard = session.take_clipboard(id);
                         let clipboard_read = session.offer_clipboard_read(id);
+                        let program_prompt = session.take_program_prompt(id);
                         match outcome {
                             Ok(PollOutcome::Snapshot {
                                 snapshot,
@@ -77,6 +78,7 @@ impl Server {
                                     WindowReply {
                                         dnd,
                                         view: Reply::Snapshot(snapshot),
+                                        program_prompt,
                                         clipboard,
                                         copied,
                                         notice,
@@ -90,6 +92,7 @@ impl Server {
                                     WindowReply {
                                         dnd,
                                         view: Reply::Ended,
+                                        program_prompt: None,
                                         clipboard,
                                         copied,
                                         notice,
@@ -103,7 +106,8 @@ impl Server {
                                     || clipboard.is_some()
                                     || copied.is_some()
                                     || notice.is_some()
-                                    || clipboard_read.is_some();
+                                    || clipboard_read.is_some()
+                                    || program_prompt.is_some();
                                 let now = Instant::now();
                                 if has_sideband
                                     || now >= idle_deadline
@@ -113,6 +117,7 @@ impl Server {
                                         WindowReply {
                                             dnd,
                                             view: Reply::Unchanged,
+                                            program_prompt,
                                             clipboard,
                                             copied,
                                             notice,
@@ -135,6 +140,7 @@ impl Server {
                                     WindowReply {
                                         dnd,
                                         view: error_reply(error),
+                                        program_prompt: None,
                                         clipboard,
                                         copied,
                                         notice,

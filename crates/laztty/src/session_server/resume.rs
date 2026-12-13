@@ -11,6 +11,21 @@ use crate::session_pipe::Scope;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use inspector::Inspector;
 pub(super) use inspector::elevated;
+
+/// Check the executable as well as the Windows logon already checked by the
+/// session pipe. A hook client must be a direct child of this exact shell.
+pub(super) fn job_peer(root: Option<u32>, peer: u32) -> bool {
+    let Ok(identity) = Inspector::new(root.unwrap_or(peer)).and_then(|i| i.inspect(peer)) else {
+        return false;
+    };
+    if root.is_some_and(|root| identity.ancestry != [root, peer]) {
+        return false;
+    }
+    let Some(image) = identity.image() else {
+        return false;
+    };
+    std::env::current_exe().is_ok_and(|exe| exe == image)
+}
 use laztty_core::{TerminalSession, lock_or_recover};
 use laztty_session::PaneId;
 use owners::{Choice, Owners};
@@ -80,7 +95,12 @@ impl Policy {
             .filter_map(|(&id, slot)| {
                 let pane = slot.upgrade()?;
                 let state = lock_or_recover(&pane.state);
-                Some((id, state.choice.as_ref()?.record.clone()))
+                let choice = state.choice.as_ref()?;
+                let mut record = choice.record.clone();
+                if choice.confirm {
+                    Arc::make_mut(&mut record).confirm = true;
+                }
+                Some((id, record))
             })
             .collect()
     }

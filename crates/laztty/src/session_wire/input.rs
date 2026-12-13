@@ -1,3 +1,4 @@
+use super::ProgramAction;
 use laztty_core::{
     DndInput, Key, KeyAction, KeyModifiers, Modifiers, MouseEvent, MousePixels, PhysicalKey,
     PhysicalKeyEvent,
@@ -24,6 +25,11 @@ pub enum Command {
     FocusPane(u64),
     /// Discard the pending candidate after confirmation and open a local shell.
     UseShell(u64),
+    InspectProgram(u64),
+    DecideProgram {
+        id: u64,
+        action: ProgramAction,
+    },
     FocusDirection(Direction),
     FocusTab(usize),
     RelativeTab(i32),
@@ -68,44 +74,64 @@ pub enum Command {
 }
 
 impl Command {
-    pub fn needs_layout(&self) -> bool {
+    pub fn is_program_resume(&self) -> bool {
         matches!(
             self,
-            Self::Input {
-                input: Input::Mouse { .. },
-                ..
-            } | Self::CopyOutput { .. }
-                | Self::NewTab
-                | Self::OpenSsh(_)
-                | Self::Split(_)
-                | Self::Open { .. }
-                | Self::Adjust { .. }
-                | Self::AdjustPane { .. }
-                | Self::UseShell(_)
-                | Self::FocusTab(_)
-                | Self::RelativeTab(_)
-                | Self::FocusDirection(_)
-                | Self::CloseTab { .. }
-                | Self::ClosePane(_)
+            Self::UseShell(_) | Self::InspectProgram(_) | Self::DecideProgram { .. }
         )
+    }
+
+    fn targets_program_pane(&self) -> bool {
+        // A dismissed prompt must be releasable even after its layout is gone.
+        matches!(
+            self,
+            Self::UseShell(_)
+                | Self::InspectProgram(_)
+                | Self::DecideProgram {
+                    action: ProgramAction::Resume | ProgramAction::Shell,
+                    ..
+                }
+        )
+    }
+
+    pub fn needs_layout(&self) -> bool {
+        self.targets_program_pane()
+            || matches!(
+                self,
+                Self::Input {
+                    input: Input::Mouse { .. },
+                    ..
+                } | Self::CopyOutput { .. }
+                    | Self::NewTab
+                    | Self::OpenSsh(_)
+                    | Self::Split(_)
+                    | Self::Open { .. }
+                    | Self::Adjust { .. }
+                    | Self::AdjustPane { .. }
+                    | Self::FocusTab(_)
+                    | Self::RelativeTab(_)
+                    | Self::FocusDirection(_)
+                    | Self::CloseTab { .. }
+                    | Self::ClosePane(_)
+            )
     }
 
     /// Whether the command can move the sending view to another pane.
     pub fn changes_selection(&self) -> bool {
-        matches!(
-            self,
-            Self::FocusPane(_)
-                | Self::UseShell(_)
-                | Self::FocusDirection(_)
-                | Self::FocusTab(_)
-                | Self::RelativeTab(_)
-                | Self::NewTab
-                | Self::OpenSsh(_)
-                | Self::Split(_)
-                | Self::Open { .. }
-                | Self::ClosePane(_)
-                | Self::CloseTab { .. }
-        )
+        self.targets_program_pane()
+            || matches!(
+                self,
+                Self::FocusPane(_)
+                    | Self::FocusDirection(_)
+                    | Self::FocusTab(_)
+                    | Self::RelativeTab(_)
+                    | Self::NewTab
+                    | Self::OpenSsh(_)
+                    | Self::Split(_)
+                    | Self::Open { .. }
+                    | Self::ClosePane(_)
+                    | Self::CloseTab { .. }
+            )
     }
 }
 

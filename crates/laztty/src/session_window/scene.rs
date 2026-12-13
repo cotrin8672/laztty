@@ -204,6 +204,17 @@ impl Scene {
         self.dormant.iter().any(|(pane, _)| pane.id == id)
     }
 
+    pub fn reviewing(&self, pane: u64, layout: u64) -> bool {
+        self.layout_revision == layout
+            && self.active == pane
+            && self.dormant.iter().any(|(placement, state)| {
+                placement.id == pane
+                    && placement.rect.w > 0
+                    && placement.rect.h > 0
+                    && *state == DormantState::ResumePending
+            })
+    }
+
     pub fn active_title(&self) -> &str {
         if let Some(frame) = self.active_frame() {
             return &frame.title;
@@ -231,7 +242,7 @@ impl Scene {
             }
             let id = placement.id;
             match state {
-                DormantState::ResumePending => primary.then_some(PaneClick::ConfirmShell(id)),
+                DormantState::ResumePending => primary.then_some(PaneClick::Inspect(id)),
                 // FocusPane itself requests a local shell for these states.
                 DormantState::Failed | DormantState::SshPlaceholder => {
                     primary.then_some(PaneClick::Focus(id))
@@ -345,6 +356,7 @@ impl AttachedWindow {
 
     pub(super) fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
+            self.cancel_program_prompt();
             self.cancel_wheel();
             crate::window_state::reset_minimized_motion(
                 &mut self.chrome,
@@ -459,6 +471,7 @@ impl AttachedWindow {
             self.pointer.present_history(&scene.panes, &scroll_offsets);
             self.retrying_present = false;
             self.wheel_presented(scroll_ack, std::time::Instant::now());
+            self.present_program_prompt();
         } else if !self.retrying_present {
             self.retrying_present = true;
             self.window.request_redraw();
@@ -471,11 +484,7 @@ fn marker(state: DormantState) -> &'static [&'static str] {
     match state {
         DormantState::Waiting => &["Waiting"],
         DormantState::Starting => &["Starting"],
-        DormantState::ResumePending => &[
-            "Resume pending",
-            "Click for shell options",
-            "Or close this pane",
-        ],
+        DormantState::ResumePending => &["Resume pending", "Click to review", "Or close this pane"],
         DormantState::Failed => &[
             "Failed to start shell",
             "Click to retry local shell",

@@ -279,7 +279,7 @@ fn real_pty_reports_reach_only_the_local_receiver() {
         launch,
         Clipboard::default(),
         DndOutbox::default(),
-        policy,
+        Arc::new(policy),
     )
     .unwrap();
     context.watch_shell_events(crate::session_wire::ShellEventFilter {

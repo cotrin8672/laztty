@@ -2,6 +2,7 @@
 mod dnd;
 mod keyboard;
 mod pointer;
+mod program;
 mod scene;
 mod wheel;
 
@@ -78,6 +79,7 @@ pub(crate) struct AttachedWindow {
     wheel: wheel::Wheel,
     zoom: i32,
     clipboard_reads: crate::clipboard::ReadGate<ClipboardReadPrompt>,
+    program_prompt: Option<crate::session_wire::ProgramPrompt>,
 }
 
 impl AttachedWindow {
@@ -155,6 +157,7 @@ impl AttachedWindow {
             wheel: wheel::Wheel::default(),
             zoom: 0,
             clipboard_reads: Default::default(),
+            program_prompt: None,
         };
         if let Some(message) = watch_notice {
             state.show_notice(format!("Session update notifications: {message}"));
@@ -200,6 +203,7 @@ impl AttachedWindow {
                 self.queued.store(false, Ordering::Release);
                 let ended = self.update_from_server()?;
                 if !ended {
+                    self.collect_program_prompt();
                     self.decide_clipboard_reads()?;
                     self.poll_shell_events();
                 }
@@ -387,6 +391,7 @@ impl AttachedWindow {
                     self.show_notice(error.to_string());
                 }
                 if !focused {
+                    self.cancel_program_prompt();
                     self.cancel_wheel();
                     self.renderer.reset_cursor_animation();
                     self.flush_keyboard(true)?;

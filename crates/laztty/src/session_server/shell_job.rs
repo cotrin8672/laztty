@@ -1,0 +1,190 @@
+//! Start a job inside its ordinary interactive shell. Only a short-lived
+//! rendezvous ID enters the shell's source. The server keeps the arguments
+//! until the writer has atomically consumed the approved record.
+mod child;
+#[cfg(test)]
+mod tests;
+
+use super::{
+    Pipe, Scope,
+    launch::{PreparedShell, StartedShell},
+    resume, session_pipe, wire,
+};
+use anyhow::{Context, Result, ensure};
+use laztty_core::lock_or_recover;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    os::windows::io::AsRawHandle,
+    path::{Path, PathBuf},
+    sync::{Mutex, mpsc},
+    thread,
+    time::Duration,
+};
+use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+static PENDING: Mutex<BTreeMap<String, mpsc::Sender<Arrival>>> = Mutex::new(BTreeMap::new());
+
+struct Arrival {
+    peer: u32,
+    path: Option<String>,
+    pipe: Pipe,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Job {
+    argv: Vec<String>,
+    image: PathBuf,
+    cwd: PathBuf,
+}
+
+pub(super) struct WaitingJob {
+    pub(super) path: Option<String>,
+    pipe: Pipe,
+    shell: StartedShell,
+}
+
+fn hook(command: &[String], id: &str) -> Option<Vec<String>> {
+    let (exe, args) = command.split_first()?;
+    let name = Path::new(exe).file_name()?.to_str()?.to_ascii_lowercase();
+    let mut command = command.to_vec();
+    let accepts = |flags: &[&str]| {
+        args.iter()
+            .all(|arg| flags.iter().any(|flag| arg.eq_ignore_ascii_case(flag)))
+    };
+    // Both branches preserve startup files. Do not override user-provided
+    // scripts, commands or unknown startup switches.
+    match name.as_str() {
+        "pwsh" | "pwsh.exe" if accepts(&["-NoLogo", "-NoProfile", "-NoExit", "-Login", "-l"]) => {
+            if !args.iter().any(|arg| arg.eq_ignore_ascii_case("-NoExit")) {
+                command.push("-NoExit".into());
+            }
+            command.push("-Command".into());
+            // Piping to Out-Null makes PowerShell wait for a Windows GUI binary.
+            command.push(format!("& $env:LAZTTY_EXE __resume-job '{id}' | Out-Null"));
+        }
+        "nu" | "nu.exe"
+            if accepts(&[
+                "-i",
+                "--interactive",
+                "-l",
+                "--login",
+                "-n",
+                "--no-config-file",
+                "--no-history",
+            ]) =>
+        {
+            command.push("--execute".into());
+            command.push(format!("^$env.LAZTTY_EXE __resume-job '{id}'"));
+        }
+        _ => return None,
+    }
+    Some(command)
+}
+
+pub(super) fn prepare(shell: &PreparedShell, cwd: &Path) -> Result<Option<WaitingJob>> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).context("generate shell rendezvous")?;
+    let id = data_encoding::HEXLOWER.encode(&bytes);
+    let Some(command) = hook(shell.command(), &id) else {
+        return Ok(None);
+    };
+    let (send, receive) = mpsc::channel();
+    lock_or_recover(&PENDING).insert(id.clone(), send);
+    let started = shell.start_hook(command, cwd);
+    let arrival = started.and_then(|shell| {
+        let arrival = receive
+            .recv_timeout(TIMEOUT)
+            .context("shell hook unavailable")?;
+        Ok((shell, arrival))
+    });
+    lock_or_recover(&PENDING).remove(&id);
+    let (shell, arrival) = arrival?;
+    let pid = shell.0.root_process_id().context("missing shell process")?;
+    ensure!(
+        !shell.0.exited() && resume::job_peer(Some(pid), arrival.peer),
+        "unexpected shell hook"
+    );
+    Ok(Some(WaitingJob {
+        path: arrival.path,
+        pipe: arrival.pipe,
+        shell,
+    }))
+}
+
+pub(super) fn serve(pipe: &mut Pipe, peer: u32, id: String, path: Option<String>) -> Result<()> {
+    let sender = lock_or_recover(&PENDING)
+        .remove(&id)
+        .context("expired shell hook")?;
+    sender
+        .send(Arrival {
+            peer,
+            path,
+            pipe: pipe.clone(),
+        })
+        .map_err(|_| anyhow::anyhow!("expired shell hook"))
+}
+
+// Bound the handoff even if the peer is interrupted after reading the request.
+// An ambiguous result is never retried by launching the application directly.
+fn exchange<T>(mut pipe: Pipe, operation: impl FnOnce(&mut Pipe) -> Result<T>) -> Result<T> {
+    let watchdog = pipe.clone();
+    let (done, wait) = mpsc::channel::<()>();
+    thread::Builder::new()
+        .name("shell handoff timeout".into())
+        .spawn(move || {
+            if matches!(
+                wait.recv_timeout(TIMEOUT),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                watchdog.cancel();
+            }
+        })?;
+    let result = operation(&mut pipe);
+    drop(done);
+    result
+}
+
+impl WaitingJob {
+    pub(super) fn start(self, argv: Vec<String>, image: &Path) -> Result<StartedShell> {
+        ensure!(!self.shell.0.exited(), "shell exited");
+        let job = Job {
+            argv,
+            image: image.into(),
+            cwd: self.shell.3.clone(),
+        };
+        exchange(self.pipe, |pipe| {
+            wire::write(pipe, &job)?;
+            ensure!(wire::read::<bool>(pipe)?, "job could not be started");
+            Ok(())
+        })?;
+        Ok(self.shell)
+    }
+}
+
+pub(crate) fn run(id: &str) -> Result<()> {
+    let pipe = session_pipe::connect(Scope::Logon, false)?;
+    let mut server = 0;
+    // SAFETY: This is a live pipe client and server is a writable PID.
+    let ok = unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut server) };
+    ensure!(
+        ok != 0 && resume::job_peer(None, server),
+        "unexpected session server"
+    );
+    let child = exchange(pipe, |pipe| {
+        wire::write(
+            pipe,
+            &wire::Request::ShellJob {
+                id: id.into(),
+                path: std::env::var("PATH").ok(),
+            },
+        )?;
+        let job: Job = wire::read(pipe)?;
+        let child = child::spawn(job);
+        wire::write(pipe, &child.is_ok())?;
+        child
+    })?;
+    child::wait(child)
+}

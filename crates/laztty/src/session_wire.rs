@@ -33,6 +33,8 @@ pub const VERSION: u32 = 1;
 pub const FEATURE_KITTY_DND: &str = "kitty-dnd";
 /// The server accepts `Command::AdjustPane`.
 pub const FEATURE_ADJUST_PANE: &str = "adjust-pane";
+/// Local owners can address the attached session from another connection.
+pub const FEATURE_LOCAL_SESSION: &str = "local-session";
 /// The peer negotiates binary CBOR framing after the JSON hello handshake.
 pub const FEATURE_BINARY_WIRE: &str = "binary-wire";
 /// Local owners can list, recover and discard saved workspace generations.
@@ -47,6 +49,8 @@ pub struct Launch {
     pub argv: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub program_resume: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resume_rules: Vec<ProgramRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_host: Option<SshHost>,
     pub default_command: Vec<String>,
@@ -59,6 +63,20 @@ pub struct Launch {
     pub kitty_graphics: KittyGraphicsOptions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<LaunchStyle>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramRule {
+    pub image: String,
+    pub cwd_under: String,
+    pub args: Vec<ProgramArgument>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProgramArgument {
+    Literal(String),
+    Uuid,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -111,6 +129,11 @@ pub struct RecoveryEntry {
 
 #[derive(Serialize, Deserialize)]
 pub enum Request {
+    /// First message on a dedicated local hook connection, never a view request.
+    ShellJob {
+        id: String,
+        path: Option<String>,
+    },
     Hello {
         version: u32,
         build: String,
@@ -194,6 +217,10 @@ pub enum Request {
         session_id: Option<String>,
         operation: Control,
     },
+    CreateAuto {
+        launch: Launch,
+    },
+    AttachedSession,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -216,6 +243,11 @@ pub enum Reply {
     Unchanged,
     Ended,
     Error(String),
+    AttachedSession {
+        name: String,
+        id: String,
+        ssh_share: bool,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -264,6 +296,33 @@ pub struct PaneInfo {
     pub rect: [u16; 4],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProgramAction {
+    Resume,
+    Shell,
+    Cancel,
+}
+
+/// Sent only to the requesting local window, never in a shared snapshot.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramPrompt {
+    pub id: u64,
+    pub pane: u64,
+    pub layout: u64,
+    pub image: Option<String>,
+    pub argv: Vec<String>,
+    pub cwd: String,
+    pub source: String,
+    pub reason: Option<String>,
+    pub job: bool,
+}
+
+impl std::fmt::Debug for ProgramPrompt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProgramPrompt").finish_non_exhaustive()
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct WindowReply {
     /// OSC 72 events for drops and drags this window owns, in pane order.
@@ -278,6 +337,8 @@ pub struct WindowReply {
     pub notice: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clipboard_read: Option<ClipboardReadPrompt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_prompt: Option<ProgramPrompt>,
 }
 
 #[derive(Serialize, Deserialize)]

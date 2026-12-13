@@ -37,7 +37,13 @@
 ---@field directory_max_width? integer # サイドバー内の作業フォルダー表示の最大セル幅 (1〜65535、既定は 10)
 
 ---@class (exact) laztty.ProgramResume
----@field mode 'off'|'ask' # ローカル名前付きセッションで再開用の引数を保存するか。既定は 'off'。'ask' でもアプリの再起動は無効
+---@field mode 'off'|'ask'|'allowlist' # 既定は 'off'。自動再開には正常な終了と規則への一致が必要
+---@field rules? laztty.ResumeRule[] # 'allowlist' のときだけ必須
+
+---@class (exact) laztty.ResumeRule
+---@field executable string # 実行ファイルの絶対パス
+---@field cwd_under string # 作業フォルダーの基点の絶対パス
+---@field args (string|{type:'uuid'})[] # 実行ファイルを除いた引数の並び
 
 ---@class (exact) laztty.KittyGraphicsOptions
 ---@field allow_local_media? boolean # ローカルファイル・共有メモリ転送の許可 (既定は false、SSH ペインでは無効)

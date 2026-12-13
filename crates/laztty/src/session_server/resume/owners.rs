@@ -77,6 +77,7 @@ fn candidate(
     };
     Some(Arc::new(Resume {
         record_id: data_encoding::HEXLOWER.encode(&id),
+        confirm: false,
         argv: report.argv,
         cwd_source: if report.cwd.is_some() {
             CwdSource::Reported

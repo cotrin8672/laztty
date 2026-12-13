@@ -53,6 +53,7 @@ impl Geometry {
 
 pub(super) struct SpawnContext {
     launcher: Arc<Launcher>,
+    pub rules: Vec<crate::session_wire::ProgramRule>,
     pub default_command: Vec<String>,
     pub directory: PathBuf,
     pub shell_events: mpsc::Receiver<PaneEvent>,
@@ -62,7 +63,7 @@ pub(super) struct SpawnContext {
 // including changes to the watch filter made while a shell is starting.
 struct Launcher {
     wake: Wake,
-    resume: super::resume::Policy,
+    resume: Arc<super::resume::Policy>,
     clipboard: Clipboard,
     dnd: DndOutbox,
     env: Vec<(String, String)>,
@@ -91,7 +92,7 @@ impl SpawnContext {
         launch: Launch,
         clipboard: Clipboard,
         dnd: DndOutbox,
-        resume: super::resume::Policy,
+        resume: Arc<super::resume::Policy>,
     ) -> Result<(Self, Vec<String>, Geometry)> {
         let geometry = Geometry::new(launch.grid, launch.cell_px)?;
         let mut env = environment(launch.env)?;
@@ -103,6 +104,7 @@ impl SpawnContext {
         let (shell_event_input, shell_events) = mpsc::sync_channel(SHELL_EVENT_QUEUE_CAPACITY);
         Ok((
             Self {
+                rules: launch.resume_rules,
                 launcher: Arc::new(Launcher {
                     wake,
                     resume,
@@ -122,6 +124,14 @@ impl SpawnContext {
             launch.argv,
             geometry,
         ))
+    }
+
+    pub(super) fn path(&self) -> Option<&str> {
+        self.launcher
+            .env
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+            .map(|(_, value)| value.as_str())
     }
 
     pub(super) fn resume_policy(&self) -> &super::resume::Policy {
@@ -165,16 +175,41 @@ impl SpawnContext {
         geometry: Geometry,
     ) -> Result<(TerminalSession, PaneProgram, Source)> {
         check_directory(cwd)?;
-        self.launcher.start(pane, argv, ssh_host, cwd, geometry)
+        self.launcher
+            .start(pane, argv, ssh_host, cwd, geometry, None)
     }
 }
 
 impl PreparedShell {
+    pub(super) fn command(&self) -> &[String] {
+        &self.command
+    }
+
+    pub(super) fn start_hook(&self, command: Vec<String>, cwd: &Path) -> Result<StartedShell> {
+        let (terminal, program, source) =
+            self.launcher
+                .start(self.pane, command, None, cwd, self.geometry, None)?;
+        Ok((terminal, program, source, cwd.to_owned()))
+    }
+
+    pub(super) fn start_program(
+        &self,
+        argv: Vec<String>,
+        image: &Path,
+        cwd: &Path,
+    ) -> Result<StartedShell> {
+        let (terminal, program, source) = self
+            .launcher
+            .start(self.pane, argv, None, cwd, self.geometry, Some(image))
+            .map_err(|_| anyhow::anyhow!("saved program could not be started"))?;
+        Ok((terminal, program, source, cwd.to_owned()))
+    }
+
     pub(super) fn start(self) -> Result<StartedShell> {
         let cwd = shell_directory(self.cwd, self.fallback)?;
         let (terminal, program, source) =
             self.launcher
-                .start(self.pane, self.command, None, &cwd, self.geometry)?;
+                .start(self.pane, self.command, None, &cwd, self.geometry, None)?;
         Ok((terminal, program, source, cwd))
     }
 }
@@ -204,6 +239,7 @@ impl Launcher {
         ssh_host: Option<SshHost>,
         cwd: &Path,
         geometry: Geometry,
+        resume_image: Option<&Path>,
     ) -> Result<(TerminalSession, PaneProgram, Source)> {
         let argv = ssh_host.as_ref().map_or(argv, SshHost::command);
         let program = argv.first().context("missing shell executable")?.clone();
@@ -230,7 +266,7 @@ impl Launcher {
             cwd,
             laztty_core::LauncherEnvironment {
                 entries: &env,
-                resume_image: None,
+                resume_image,
                 resume_token: pending.as_ref().map(|item| item.inbox.token.as_str()),
             },
             TerminalHooks {

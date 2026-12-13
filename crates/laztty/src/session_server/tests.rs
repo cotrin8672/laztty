@@ -14,6 +14,34 @@ const PTY_PROBE: &str = "session_server::tests::pty_probe_child";
 const PTY_PROBE_ENV: &str = "LAZTTY_TEST_SESSION_PTY_PROBE";
 
 #[test]
+fn ordinary_launch_reserves_a_free_name_and_reports_its_identity_to_the_owner() {
+    let h = Harness::new();
+    let occupied = h.server.reserve("session-test-2".into()).unwrap();
+    let mut view = None;
+    let create = Request::CreateAuto { launch: fixture() };
+    assert!(!guest_can_request(&create));
+    assert!(!guest_can_request(&Request::AttachedSession));
+    h.ok(&mut view, create);
+    let Reply::AttachedSession {
+        name,
+        id,
+        ssh_share,
+    } = h
+        .server
+        .request(&mut view, Request::AttachedSession, std::process::id())
+        .unwrap()
+    else {
+        panic!("expected an attached session");
+    };
+    assert_eq!(name, "session-test-3");
+    assert!(!ssh_share);
+    assert_eq!(h.server.get(&name).unwrap().id(), id);
+    assert!(h.server.reserve(name.as_str().into()).is_err());
+    assert!(h.server.reserve(occupied.name.as_ref().into()).is_err());
+    h.ok(&mut view, Request::Close { name });
+}
+
+#[test]
 fn output_wakes_coalesce_and_rearm_before_processing() {
     let harness = Harness::new();
     let key = harness.server.reserve(NAME.into()).unwrap();
@@ -805,6 +833,7 @@ pub(super) fn fixture() -> Launch {
 pub(super) fn launch_fixture(argv: Vec<String>) -> Launch {
     Launch {
         program_resume: false,
+        resume_rules: Vec::new(),
         default_command: argv.clone(),
         kitty_graphics: Default::default(),
         argv,
@@ -836,6 +865,7 @@ impl Harness {
         Self {
             server: Server {
                 elevated: || Ok(false),
+                frozen: Default::default(),
                 scope: crate::session_pipe::Scope::Logon,
                 store: None,
                 build: "test".into(),

@@ -1,0 +1,166 @@
+//! A program description belongs only to the local window that requested it.
+mod dialog;
+
+use super::{AttachedWindow, hwnd};
+use crate::session_wire::{Command, ProgramAction, ProgramPrompt};
+use std::fmt::Write;
+
+impl AttachedWindow {
+    fn can_review(&self, prompt: &ProgramPrompt) -> bool {
+        self.focused
+            && self.window.has_focus()
+            && self.window.is_visible() != Some(false)
+            && self.window.is_minimized() != Some(true)
+            && self.layout_displayed()
+            && self
+                .scene
+                .as_ref()
+                .is_some_and(|s| s.reviewing(prompt.pane, prompt.layout))
+            && self.client.program_prompt_current(prompt)
+    }
+
+    pub(super) fn collect_program_prompt(&mut self) {
+        if let Some(prompt) = self.client.take_program_prompt() {
+            self.cancel_program_prompt();
+            self.program_prompt = Some(prompt);
+        }
+        if let Some(prompt) = &self.program_prompt {
+            if self.can_review(prompt) {
+                // Inspection can select a different pane without changing the layout.
+                // Wait until the new selection has actually been presented.
+                self.window.request_redraw();
+            } else {
+                self.cancel_program_prompt();
+            }
+        }
+    }
+
+    pub(super) fn cancel_program_prompt(&mut self) {
+        if let Some(prompt) = self.program_prompt.take() {
+            self.send(Command::DecideProgram {
+                id: prompt.id,
+                action: ProgramAction::Cancel,
+            });
+        }
+    }
+
+    pub(super) fn present_program_prompt(&mut self) {
+        let Some(prompt) = self.program_prompt.take() else {
+            return;
+        };
+        let action = if self.can_review(&prompt)
+            && let Ok(owner) = hwnd(&self.window)
+        {
+            dialog::ask(owner, &self.client, &prompt)
+        } else {
+            ProgramAction::Cancel
+        };
+        self.send(Command::DecideProgram {
+            id: prompt.id,
+            action,
+        });
+    }
+}
+
+// Use a single quoted field for each value. Escape controls, directionality,
+// invisible characters and lookalikes; retain ordinary Japanese path text.
+fn quote(value: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in value.chars() {
+        match ch {
+            'ぁ'..='ゖ' | 'ァ'..='ヺ' | 'ー' | '一'..='鿿' => out.push(ch),
+            _ => out.extend(ch.escape_default()),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn can_resume(prompt: &ProgramPrompt) -> bool {
+    prompt.reason.is_none()
+        && prompt.image.as_deref().is_some_and(|s| !s.is_empty())
+        && prompt.argv.first().is_some_and(|s| !s.is_empty())
+}
+
+fn details(prompt: &ProgramPrompt) -> String {
+    let mut text = String::new();
+    if !can_resume(prompt) {
+        let reason = prompt.reason.as_deref().unwrap_or("Executable unavailable");
+        let _ = write!(text, "Resume unavailable: {}\r\n", quote(reason));
+    } else {
+        let after = if prompt.job {
+            "a local shell opens"
+        } else {
+            "this pane closes"
+        };
+        let _ = write!(
+            text,
+            "Resume runs the program directly. When it exits, {after}.\r\n"
+        );
+    }
+    text.push_str(
+        "Shell discards this request and opens a local shell. Cancel keeps it pending.\r\n\r\n",
+    );
+    let image = prompt
+        .image
+        .as_deref()
+        .map_or_else(|| "(unresolved)".into(), quote);
+    let program = prompt
+        .image
+        .as_ref()
+        .or_else(|| prompt.argv.first())
+        .and_then(|s| std::path::Path::new(s).file_name())
+        .and_then(|name| name.to_str())
+        .map_or_else(|| "(unknown)".into(), quote);
+    let _ = write!(
+        text,
+        "Program = {program}\r\nExecutable = {image}\r\nWorking directory = {}\r\nSource = {}\r\n\r\n",
+        quote(&prompt.cwd),
+        quote(&prompt.source)
+    );
+    for (index, arg) in prompt.argv.iter().enumerate() {
+        let _ = write!(text, "argv[{index}] = {}\r\n", quote(arg));
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_preserves_argument_boundaries_and_full_text() {
+        let mut prompt = ProgramPrompt {
+            id: 7,
+            pane: 3,
+            layout: 1,
+            image: Some(r"C:\bin\app.exe".into()),
+            argv: vec![
+                "app".into(),
+                String::new(),
+                "\"\\\n\u{202e}\u{200b}日本語".into(),
+                "x".repeat(8192),
+            ],
+            cwd: r"C:\work".into(),
+            source: "report".into(),
+            reason: None,
+            job: true,
+        };
+        let text = details(&prompt);
+        assert!(can_resume(&prompt));
+        assert!(text.contains(r#"Program = "app.exe""#));
+        assert!(text.contains(r#"Executable = "C:\\bin\\app.exe""#));
+        assert!(text.contains("argv[1] = \"\"\r\n"));
+        assert!(text.contains(r#"argv[2] = "\"\\\n\u{202e}\u{200b}日本語""#));
+        assert!(text.ends_with(&format!("argv[3] = \"{}\"\r\n", "x".repeat(8192))));
+        assert!(text.contains("a local shell opens"));
+        prompt.job = false;
+        assert!(details(&prompt).contains("this pane closes"));
+        prompt.reason = Some("missing\npath".into());
+        assert!(!can_resume(&prompt));
+        assert!(details(&prompt).contains(r"missing\npath"));
+        prompt.reason = None;
+        prompt.image = None;
+        assert!(!can_resume(&prompt));
+    }
+}

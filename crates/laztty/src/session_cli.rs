@@ -361,6 +361,14 @@ fn local_scope(ssh_share: bool) -> Scope {
     }
 }
 
+pub(crate) fn open_default(options: Options) -> Result<()> {
+    let scope = Scope::Logon;
+    let request = Request::CreateAuto {
+        launch: launch(&options, scope)?,
+    };
+    open_session_window(Target::Local(scope), request, options, true, false)
+}
+
 fn open_session_window(
     target: Target,
     request: Request,
@@ -451,6 +459,11 @@ fn launch(options: &Options, scope: Scope) -> Result<Launch> {
         ssh_host: options.ssh_host.clone(),
         default_command: options.default_command.clone(),
         program_resume: scope == Scope::Logon && options.program_resume,
+        resume_rules: if scope == Scope::Logon {
+            options.resume_rules.clone()
+        } else {
+            Vec::new()
+        },
         cwd: options
             .cwd
             .to_str()

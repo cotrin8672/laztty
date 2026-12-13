@@ -83,6 +83,14 @@ fn listing_recovery_and_discard_preserve_the_exact_generation() {
                 argv: vec![],
                 program_resume: true,
                 ssh_host: None,
+                resume_rules: vec![ProgramRule {
+                    image: r"C:\apps\editor.exe".into(),
+                    cwd_under: r"C:\work".into(),
+                    args: vec![
+                        ProgramArgument::Literal("--session".into()),
+                        ProgramArgument::Uuid,
+                    ],
+                }],
                 default_command: vec!["pwsh".into(), "-NoLogo".into()],
                 cwd: r"C:\作業".into(),
                 env: vec![],
@@ -98,12 +106,61 @@ fn listing_recovery_and_discard_preserve_the_exact_generation() {
         };
         assert_eq!(target, entry.target);
         assert!(launch.program_resume);
+        assert_eq!(
+            launch.resume_rules[0].args,
+            [
+                ProgramArgument::Literal("--session".into()),
+                ProgramArgument::Uuid
+            ]
+        );
         launch.program_resume = false;
+        launch.resume_rules.clear();
         let legacy = decode::<serde_json::Value>(&launch, codec);
+        assert!(legacy.get("resume_rules").is_none());
         assert!(legacy.get("program_resume").is_none());
         assert!(!decode::<Launch>(&legacy, codec).program_resume);
         assert_eq!(launch.default_command, ["pwsh", "-NoLogo"]);
         assert_eq!(launch.cwd, r"C:\作業");
+    }
+}
+
+#[test]
+fn program_details_are_redacted_and_only_the_decision_id_and_action_return() {
+    let prompt = ProgramPrompt {
+        id: u64::MAX,
+        pane: 7,
+        layout: 3,
+        image: None,
+        argv: vec!["secret".into(), "".into(), "a b".into()],
+        cwd: r"C:\secret".into(),
+        source: "secret".into(),
+        reason: Some("secret".into()),
+        job: false,
+    };
+    assert!(!format!("{prompt:?}").contains("secret"));
+    for codec in [WireCodec::Json, WireCodec::Binary] {
+        assert_eq!(decode::<ProgramPrompt>(&prompt, codec), prompt);
+        assert!(matches!(
+            decode(&Command::InspectProgram(7), codec),
+            Command::InspectProgram(7)
+        ));
+        for action in [
+            ProgramAction::Resume,
+            ProgramAction::Shell,
+            ProgramAction::Cancel,
+        ] {
+            let decision = Command::DecideProgram {
+                id: prompt.id,
+                action,
+            };
+            assert_eq!(
+                decode::<serde_json::Value>(&decision, codec),
+                json!({"DecideProgram":{"id":prompt.id, "action": action}})
+            );
+            assert!(
+                matches!(decode(&decision, codec), Command::DecideProgram { id, action: received } if id == prompt.id && received == action)
+            );
+        }
     }
 }
 

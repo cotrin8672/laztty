@@ -446,7 +446,19 @@ impl AttachedWindow {
             Action::SpawnWindow
             | Action::SpawnCommandInNewWindow(_)
             | Action::SpawnSshInNewWindow(_) => {
-                return self.unsupported("Opening a new window from a shortcut");
+                let base = match (
+                    &self.client.local,
+                    source_pane.or_else(|| self.active_pane()),
+                ) {
+                    (Some(session), Some(pane)) => session.directory(pane),
+                    _ => Ok(self.options.cwd.clone()),
+                };
+                if let Err(error) =
+                    base.and_then(|cwd| crate::host::spawn_window(&self.options, cwd, &action))
+                {
+                    self.show_notice(format!("{error:#}"));
+                }
+                return Ok(());
             }
             Action::ReloadConfiguration => return self.unsupported("Reloading configuration"),
             Action::ReleaseWebViewFocus => return self.unsupported("WebView controls"),

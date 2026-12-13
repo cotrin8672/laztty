@@ -8,6 +8,8 @@ pub(crate) mod persistence;
 mod recovery;
 mod resume;
 mod session;
+pub(crate) mod shell_job;
+mod shutdown;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -68,6 +70,18 @@ impl PaneSlot {
     }
 }
 
+enum NewName {
+    Explicit(String),
+    Automatic,
+}
+
+#[cfg(test)]
+impl From<&str> for NewName {
+    fn from(name: &str) -> Self {
+        Self::Explicit(name.into())
+    }
+}
+
 enum Slot {
     Starting(u64),
     Running(Arc<Session>),
@@ -83,6 +97,7 @@ impl Slot {
 }
 
 struct Server {
+    frozen: std::sync::atomic::AtomicBool,
     elevated: fn() -> std::io::Result<bool>,
     scope: Scope,
     store: Option<persistence::Store>,
@@ -118,6 +133,7 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
     let store = optional_store(scope, || persistence::Store::local(&build, &instance));
     let server = Arc::new(Server {
         elevated: resume::elevated,
+        frozen: Default::default(),
         scope,
         store,
         build,
@@ -127,6 +143,9 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
         next_attachment: AtomicU64::new(1),
         output,
     });
+    if scope == Scope::Logon {
+        shutdown::listen(&server)?;
+    }
     let weak = Arc::downgrade(&server);
     thread::Builder::new()
         .name("session output".into())
@@ -136,7 +155,8 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
                 server.output_ready(&event);
             }
         })?;
-    session_pipe::listen(scope, move |mut pipe, access, peer_pid| {
+    let registration = server.instance.clone();
+    session_pipe::listen(scope, &registration, move |mut pipe, access, peer_pid| {
         let _ = server.serve(&mut pipe, scope, access, peer_pid);
     })
 }
@@ -156,6 +176,11 @@ impl Server {
     fn serve(&self, pipe: &mut Pipe, scope: Scope, access: Access, peer_pid: u32) -> Result<()> {
         let (version, build, access, large_views, binary_wire, recovery, program_resume) =
             match wire::read(pipe)? {
+                Request::ShellJob { id, path }
+                    if scope == Scope::Logon && access == Access::Owner =>
+                {
+                    return shell_job::serve(pipe, peer_pid, id, path);
+                }
                 Request::Hello {
                     version,
                     build,
@@ -202,6 +227,7 @@ impl Server {
             vec![
                 wire::FEATURE_KITTY_DND.into(),
                 wire::FEATURE_ADJUST_PANE.into(),
+                wire::FEATURE_LOCAL_SESSION.into(),
             ]
         };
         let recovery = RecoveryFeatures::negotiate(
@@ -284,7 +310,7 @@ impl Server {
                 );
                 self.recovery_request(attachment, request)
             }
-            Request::Hello { .. } | Request::BridgeHello { .. } => {
+            Request::Hello { .. } | Request::BridgeHello { .. } | Request::ShellJob { .. } => {
                 bail!("session handshake already completed")
             }
             Request::StartWindow => bail!("attach to a session before starting a window"),
@@ -300,7 +326,15 @@ impl Server {
                 Ok(Reply::Sessions(names))
             }
             Request::Create { name, launch } => {
-                *attachment = Some(self.create(name, launch, None)?);
+                *attachment = Some(self.create(NewName::Explicit(name), launch, None)?);
+                Ok(Reply::Ok)
+            }
+            Request::CreateAuto { launch } => {
+                ensure!(
+                    self.scope == Scope::Logon,
+                    "automatic names require a local session"
+                );
+                *attachment = Some(self.create(NewName::Automatic, launch, None)?);
                 Ok(Reply::Ok)
             }
             Request::Attach { name } => {
@@ -311,6 +345,14 @@ impl Server {
                 );
                 *attachment = Some(self.attach(session, recovery.workspace)?);
                 Ok(Reply::Ok)
+            }
+            Request::AttachedSession => {
+                let session = &attachment.as_ref().context("no attached session")?.session;
+                Ok(Reply::AttachedSession {
+                    name: session.key().name.to_string(),
+                    id: session.id().into(),
+                    ssh_share: self.scope == Scope::SshShare,
+                })
             }
             Request::WatchShellEvents(filter) => {
                 let attachment = attachment
@@ -403,26 +445,41 @@ impl Server {
         }
     }
 
-    fn reserve(&self, name: String) -> Result<SessionKey> {
-        ensure!(
-            !name.trim().is_empty() && !name.chars().any(char::is_control),
-            "invalid session name"
-        );
-        let name: Arc<str> = name.into();
+    fn reserve(&self, name: NewName) -> Result<SessionKey> {
+        if let NewName::Explicit(name) = &name {
+            ensure!(
+                !name.trim().is_empty() && !name.chars().any(char::is_control),
+                "invalid session name"
+            );
+        }
         let mut sessions = lock_or_recover(&self.sessions);
-        match sessions.entry(name.clone()) {
-            Entry::Vacant(entry) => {
-                let id = next_id(&self.next_session)?;
+        ensure!(
+            !self.frozen.load(Ordering::Acquire),
+            "server is shutting down"
+        );
+        loop {
+            let id = next_id(&self.next_session)?;
+            // Include the instance so names from a previous run can still be recovered.
+            let candidate: Arc<str> = match &name {
+                NewName::Explicit(name) => name.as_str().into(),
+                NewName::Automatic => format!("session-{}-{id}", self.instance).into(),
+            };
+            if let Entry::Vacant(entry) = sessions.entry(candidate.clone()) {
                 entry.insert(Slot::Starting(id));
-                Ok(SessionKey { name, id })
+                return Ok(SessionKey {
+                    name: candidate,
+                    id,
+                });
             }
-            Entry::Occupied(_) => bail!("session {name:?} already exists"),
+            if let NewName::Explicit(name) = name {
+                bail!("session {name:?} already exists");
+            }
         }
     }
 
     fn create(
         &self,
-        name: String,
+        name: NewName,
         launch: Launch,
         layout: Option<ValidatedMux<()>>,
     ) -> Result<Attachment> {
@@ -443,7 +500,7 @@ impl Server {
 
     fn open_session(
         &self,
-        name: String,
+        name: NewName,
         launch: Launch,
         prepare: impl FnOnce(&str) -> Result<(Option<ValidatedMux<()>>, Option<persistence::Writer>)>,
         recovered: bool,
@@ -473,8 +530,15 @@ impl Server {
                 session.prepare_recovery()?;
             }
             session.save_initial()?;
-            lock_or_recover(&self.sessions)
-                .insert(key.name.clone(), Slot::Running(session.clone()));
+            {
+                let mut sessions = lock_or_recover(&self.sessions);
+                // Once durable, even a session started during a query must be
+                // discoverable on cancellation. A late publication stays dirty.
+                if self.frozen.load(Ordering::Acquire) {
+                    session.freeze();
+                }
+                sessions.insert(key.name.clone(), Slot::Running(session.clone()));
+            }
             if recovered {
                 session.start_visible();
             }

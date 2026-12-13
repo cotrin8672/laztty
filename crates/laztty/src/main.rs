@@ -59,11 +59,19 @@ mod window_state;
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    // Only the authenticated handoff can start a child in the current PTY.
+    // It must preserve the shell's environment for that child.
+    let mut args = std::env::args().skip(1).peekable();
+    if args.next_if(|arg| arg == "__resume-job").is_some() {
+        return match (args.next(), args.next()) {
+            (Some(id), None) if session_server::shell_job::run(&id).is_ok() => ExitCode::SUCCESS,
+            _ => ExitCode::FAILURE,
+        };
+    }
     // SAFETY: This is Windows startup, before any worker or logging thread.
     // A GUI started inside a pane must not pass its key to ShellExecuteW.
     unsafe { std::env::remove_var(laztty_core::RESUME_TOKEN_ENV) };
     logging::init();
-    let mut args = std::env::args().skip(1).peekable();
     if args.next_if(|arg| arg == "__session-server").is_some() {
         let scope = if args.next_if(|arg| arg == "--ssh-share").is_some() {
             session_pipe::Scope::SshShare
@@ -124,7 +132,7 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(windows)]
 fn run_window(options: options::Options) -> std::process::ExitCode {
-    match host::run(options, None) {
+    match session_cli::open_default(options) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             host::show_error(&format!("{error:#}"));

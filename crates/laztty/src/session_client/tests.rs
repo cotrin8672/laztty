@@ -5,6 +5,8 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+mod resume;
+
 fn start_window(client: SessionClient) -> (WindowConnection, mpsc::Receiver<()>) {
     let (wake, ready) = mpsc::channel();
     let window = client
@@ -105,6 +107,7 @@ fn program_resume_requires_its_own_feature_before_create_or_recover_is_written()
         argv: Vec::new(),
         program_resume,
         ssh_host: None,
+        resume_rules: Vec::new(),
         default_command: vec!["pwsh".into()],
         cwd: r"C:\work".into(),
         env: Vec::new(),
@@ -266,6 +269,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
                 copied: None,
                 notice: None,
                 clipboard_read: None,
+                program_prompt: None,
             },
         )
         .unwrap();
@@ -380,6 +384,7 @@ fn coalesced_window_snapshots_keep_bounded_ordered_shell_events() {
                 copied: None,
                 notice: None,
                 clipboard_read: None,
+                program_prompt: None,
             },
         )
         .unwrap();
@@ -551,6 +556,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
         view,
         clipboard: None,
         clipboard_read: None,
+        program_prompt: None,
         copied: None,
         notice: Some("reply".into()),
     };
@@ -682,6 +688,7 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
             copied: None,
             notice: None,
             clipboard_read: None,
+            program_prompt: None,
         },
     )
     .unwrap();
@@ -846,6 +853,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
                 copied: None,
                 notice: None,
                 clipboard_read: None,
+                program_prompt: None,
             },
             WireCodec::Binary,
         )
@@ -897,6 +905,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
                 copied: None,
                 notice: None,
                 clipboard_read: None,
+                program_prompt: None,
             },
             WireCodec::Binary,
         )
@@ -915,6 +924,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
                 copied: None,
                 notice: None,
                 clipboard_read: None,
+                program_prompt: None,
             },
             WireCodec::Binary,
         )

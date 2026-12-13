@@ -108,7 +108,7 @@ flowchart TD
 | `colors`（`split`・`pane_focus_glow`・`compose_cursor` 等） | 起動時および保存時の再読込で即反映 | `new` / `attach` 時の GUI が描画に使用 |
 | `colors`（端末文字/背景/`ansi`/`brights`/カーソル色）・`default_cursor_style` | 起動時および保存時の再読込で反映 | **`session new` 作成時**の値をサーバーが保持 |
 | `default_prog`・`color_output`・`kitty_graphics` | 次に開くタブ・ペインから適用 | **`session new` 作成時**の値をサーバーが保持 |
-| [`program_resume`](reference.md#program-resume) | 対象外 | ローカルの `session new`・`session recover` 時に反映。既定は無効。`ask` で対応アプリが報告した引数を保存 |
+| [`program_resume`](reference.md#program-resume) | 対象外 | ローカルの `session new`・`session recover` 時に反映。既定は無効。`ask` で個別に確認し、`allowlist` で条件付きの自動再開を許可 |
 | `initial_cols`・`initial_rows`・`start_maximized` | ウィンドウ起動時のみ | 初期グリッドは `new` 時、ウィンドウ初期寸法・最大化は `new` / `attach` 起動時 |
 | `launch_menu`・`webview` | 起動時および再読込で反映 | 名前付きセッションの接続ウィンドウでは未使用 |
 

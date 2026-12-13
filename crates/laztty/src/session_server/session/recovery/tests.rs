@@ -59,7 +59,25 @@ fn retry_requires_explicit_selection_and_never_duplicates_a_pending_launch() {
     assert_eq!(pane, 0);
     command(&session, Command::FocusPane(0));
     assert!(take(&session).is_none());
+    // Installation failure after claiming a direct Job must not mark
+    // the retry shell as a Job and launch yet another shell on exit.
+    session
+        .lock_live()
+        .as_mut()
+        .unwrap()
+        .programs
+        .jobs
+        .insert(0);
     session.complete_shell(0, Err(anyhow::anyhow!("failed start")));
+    assert!(
+        session
+            .lock_live()
+            .as_ref()
+            .unwrap()
+            .programs
+            .jobs
+            .is_empty()
+    );
     assert!(take(&session).is_none());
     session.detach(1);
     session.attach(1, true).unwrap();

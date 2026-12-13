@@ -23,6 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod local;
 #[cfg(test)]
 mod tests;
 
@@ -128,6 +129,9 @@ impl SessionClient {
                 && !instance.is_empty()
                 && server_pid != 0 =>
             {
+                if scope == Some(Scope::Logon) {
+                    session_pipe::generations::check_instance(&instance)?;
+                }
                 if features
                     .iter()
                     .any(|feature| feature == wire::FEATURE_BINARY_WIRE)
@@ -160,10 +164,7 @@ impl SessionClient {
         ensure!(
             !matches!(
                 request,
-                Request::Command {
-                    command: Command::UseShell(_),
-                    ..
-                }
+                Request::Command { ref command, .. } if command.is_program_resume()
             ),
             "program resume decisions require a session window"
         );
@@ -239,10 +240,11 @@ impl SessionClient {
     /// Start streaming. Drag and drop events go to `dnd` from the receive
     /// thread, so transfers keep running during a modal native drag.
     pub fn start(
-        self,
+        mut self,
         wake: impl Fn() + Send + Sync + 'static,
         dnd: Option<Arc<DndHub>>,
     ) -> Result<WindowConnection> {
+        let local = self.attached_session()?;
         let dnd = dnd.filter(|_| self.supports_kitty_dnd());
         let adjust_pane = self.supports_adjust_pane();
         let program_resume = self.supports_program_resume();
@@ -257,6 +259,7 @@ impl SessionClient {
         let (commands, pending) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
         let (dnd_data, pending_dnd) = mpsc::sync_channel(8);
         let window = Arc::new(WindowWorker {
+            program_resume,
             state: Mutex::default(),
             disconnect: lifetime.0.clone(),
             wake: Box::new(wake),
@@ -276,12 +279,12 @@ impl SessionClient {
                 sending.finish(sending.write(writer, codec, pending, pending_dnd, window_started))
             })?;
         Ok(WindowConnection {
+            local,
             commands,
             window,
             displayed_layout: Cell::new(None),
             selections: Cell::new(0),
             adjust_pane,
-            program_resume,
             _lifetime: lifetime,
             dnd_data,
         })
@@ -313,10 +316,44 @@ struct WindowState {
     /// a whole write is ready.
     clipboard_parts: ClipboardParts,
     clipboard_read: Option<ClipboardReadPrompt>,
+    program_prompt: Option<wire::ProgramPrompt>,
     clipboard_reply: Option<(u64, Option<String>)>,
 }
 
+impl WindowState {
+    fn record_update(&mut self, update: Option<WindowUpdate>) {
+        // The server captures a view after applying every request
+        // written before its poll. Unchanged confirms the newest view
+        // the window has, whether it is still pending or already taken.
+        let synced = self.polled_selections;
+        if update.is_some() || self.latest.is_some() {
+            self.latest_selections = synced;
+        } else {
+            self.taken_selections = synced;
+        }
+        if let Some(mut update) = update {
+            if let WindowUpdate::Snapshot(snapshot) = &mut update {
+                self.after = Some(snapshot.revision);
+                if let Some(Ok(WindowUpdate::Snapshot(previous))) = &mut self.latest {
+                    // Frames supersede each other. Keep pending OSC occurrences in order.
+                    let mut events = std::mem::take(&mut previous.shell_events);
+                    events.extend(
+                        std::mem::take(&mut snapshot.shell_events)
+                            .into_iter()
+                            .take(SHELL_EVENT_QUEUE_CAPACITY.saturating_sub(events.len())),
+                    );
+                    snapshot.shell_events = events;
+                } else {
+                    snapshot.shell_events.truncate(SHELL_EVENT_QUEUE_CAPACITY);
+                }
+            }
+            self.latest = Some(Ok(update));
+        }
+    }
+}
+
 struct WindowWorker {
+    program_resume: bool,
     state: Mutex<WindowState>,
     disconnect: Arc<Disconnect>,
     wake: Box<dyn Fn() + Send + Sync>,
@@ -345,9 +382,14 @@ impl WindowWorker {
                 view,
                 clipboard,
                 clipboard_read,
+                program_prompt,
                 copied,
                 notice,
             } = wire::read_view_with(&mut reader, codec)?;
+            ensure!(
+                program_prompt.is_none() || self.program_resume,
+                "unexpected program prompt"
+            );
             let update = match view {
                 Reply::Snapshot(mut snapshot) => {
                     if let Some(cache) = &mut image_cache {
@@ -376,38 +418,13 @@ impl WindowWorker {
                 || clipboard.is_some()
                 || copied.is_some()
                 || notice.is_some()
+                || program_prompt.is_some()
                 || clipboard_read.is_some();
             let refresh = {
                 let mut state = lock_or_recover(&self.state);
                 ensure!(state.polling, "unexpected session window poll response");
                 state.polling = false;
-                // The server captures a view after applying every request
-                // written before its poll. Unchanged confirms the newest view
-                // the window has, whether it is still pending or already taken.
-                let synced = state.polled_selections;
-                if update.is_some() || state.latest.is_some() {
-                    state.latest_selections = synced;
-                } else {
-                    state.taken_selections = synced;
-                }
-                if let Some(mut update) = update {
-                    if let WindowUpdate::Snapshot(snapshot) = &mut update {
-                        state.after = Some(snapshot.revision);
-                        if let Some(Ok(WindowUpdate::Snapshot(previous))) = &mut state.latest {
-                            // Frames supersede each other. Keep pending OSC occurrences in order.
-                            let mut events = std::mem::take(&mut previous.shell_events);
-                            events.extend(
-                                std::mem::take(&mut snapshot.shell_events)
-                                    .into_iter()
-                                    .take(SHELL_EVENT_QUEUE_CAPACITY.saturating_sub(events.len())),
-                            );
-                            snapshot.shell_events = events;
-                        } else {
-                            snapshot.shell_events.truncate(SHELL_EVENT_QUEUE_CAPACITY);
-                        }
-                    }
-                    state.latest = Some(Ok(update));
-                }
+                state.record_update(update);
                 if let Some(ClipboardWrite { epoch, text, part }) = clipboard
                     && let Some(text) = state.clipboard_parts.accept(part, text)
                 {
@@ -419,6 +436,9 @@ impl WindowWorker {
                 }
                 if let Some(read) = clipboard_read {
                     state.clipboard_read = Some(read);
+                }
+                if program_prompt.is_some() {
+                    state.program_prompt = program_prompt;
                 }
                 if let Some(copied) = copied {
                     state.copied = Some(copied);
@@ -654,13 +674,13 @@ fn dnd_request(pane: u64, input: DndInput, fallback_paths: Vec<PathBuf>) -> Requ
 }
 
 pub struct WindowConnection {
+    pub(crate) local: Option<local::LocalSession>,
     commands: mpsc::SyncSender<Request>,
     window: Arc<WindowWorker>,
     displayed_layout: Cell<Option<u64>>,
     /// Selection commands queued by this window, in request order.
     selections: Cell<u64>,
     adjust_pane: bool,
-    program_resume: bool,
     _lifetime: ConnectionLifetime,
     dnd_data: mpsc::SyncSender<Request>,
 }
@@ -675,18 +695,19 @@ impl Drop for WindowConnection {
 
 fn check_program_resume(request: &Request, supported: bool) -> Result<()> {
     match request {
-        Request::Create { launch, .. } | Request::Recover { launch, .. }
-            if launch.program_resume => {}
-        Request::Command {
-            command: Command::UseShell(_),
-            layout,
-        } => {
-            ensure!(layout.is_some(), "the session layout is updating");
+        Request::Create { launch, .. }
+        | Request::CreateAuto { launch }
+        | Request::Recover { launch, .. }
+            if launch.program_resume || !launch.resume_rules.is_empty() => {}
+        Request::Command { command, layout } if command.is_program_resume() => {
+            ensure!(
+                !command.needs_layout() || layout.is_some(),
+                "the session layout is updating"
+            );
         }
-        Request::PaneCommand {
-            command: Command::UseShell(_),
-            ..
-        } => bail!("use shell requires a displayed layout"),
+        Request::PaneCommand { command, .. } if command.is_program_resume() => {
+            bail!("program decisions require a session window")
+        }
         _ => return Ok(()),
     }
     ensure!(
@@ -725,6 +746,31 @@ impl WindowConnection {
     /// an undecided one; the server has already released the older query.
     pub fn take_clipboard_read(&self) -> Option<ClipboardReadPrompt> {
         lock_or_recover(&self.window.state).clipboard_read.take()
+    }
+
+    /// Called after presenting the pane. Ordinary frame replacements don't
+    /// consume a prompt and a prompt-only response wakes the window too.
+    pub fn take_program_prompt(&self) -> Option<wire::ProgramPrompt> {
+        lock_or_recover(&self.window.state).program_prompt.take()
+    }
+
+    /// A native dialog may have held up rendering while the reader kept polling.
+    pub fn program_prompt_current(&self, prompt: &wire::ProgramPrompt) -> bool {
+        let state = lock_or_recover(&self.window.state);
+        if !state.focus.0 || self.window.disconnect.closed() || state.program_prompt.is_some() {
+            return false;
+        }
+        match &state.latest {
+            None => self.displayed_layout.get() == Some(prompt.layout),
+            Some(Ok(WindowUpdate::Snapshot(snapshot))) => {
+                snapshot.layout_revision == prompt.layout
+                    && snapshot.active == prompt.pane
+                    && snapshot.dormant.iter().any(|pane| {
+                        pane.id == prompt.pane && pane.state == wire::DormantState::ResumePending
+                    })
+            }
+            _ => false,
+        }
     }
 
     /// Answer an offered query with clipboard text, or deny it with `None`.
@@ -807,7 +853,7 @@ impl WindowConnection {
 
     fn try_send(&self, request: Request) -> Result<()> {
         ensure!(!self.window.disconnect.closed(), "session disconnected");
-        check_program_resume(&request, self.program_resume)?;
+        check_program_resume(&request, self.window.program_resume)?;
         let selects = changes_selection(&request);
         match self.commands.try_send(request) {
             Ok(()) => {

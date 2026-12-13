@@ -1,7 +1,9 @@
 use laztty_core::lock_or_recover;
 mod control;
+mod program;
 mod recovery;
 mod save;
+mod shutdown;
 
 use super::{
     PaneSlot, SessionKey, SessionMux, Wake,
@@ -52,6 +54,10 @@ pub(super) enum PollOutcome {
 
 pub(super) struct Session {
     key: SessionKey,
+    wake: Wake,
+    frozen: std::sync::atomic::AtomicBool,
+    active_policy: Arc<super::resume::Policy>,
+    frozen_records: Mutex<Option<super::persistence::Candidates>>,
     id: String,
     live: Mutex<Option<Live>>,
     writer: Option<Writer>,
@@ -64,6 +70,7 @@ pub(super) struct Session {
 
 struct Live {
     recovery: Option<recovery::Recovery>,
+    programs: program::Programs,
     mux: SessionMux,
     launch: SpawnContext,
     clipboard: Clipboard,
@@ -86,6 +93,8 @@ impl Session {
         recovered: bool,
     ) -> Result<Self> {
         let key = wake.key().clone();
+        let session_wake = wake.clone();
+        let resume = Arc::new(resume);
         if let Some(writer) = &writer {
             writer.notify_on_deletion(wake.clone());
         }
@@ -98,8 +107,14 @@ impl Session {
         );
         let mut recovery =
             recovered.then(|| recovery::Recovery::new(writer.as_mut(), resume.enabled()));
-        let (launch, argv, geometry) =
-            SpawnContext::new(wake, &id, launch, clipboard.clone(), dnd.clone(), resume)?;
+        let (launch, argv, geometry) = SpawnContext::new(
+            wake,
+            &id,
+            launch,
+            clipboard.clone(),
+            dnd.clone(),
+            resume.clone(),
+        )?;
         let mux = if let Some(layout) = layout {
             // Construct the whole layout before starting any visible shell.
             SessionMux::restore(layout, geometry.grid, |pane, kind, ()| {
@@ -128,6 +143,10 @@ impl Session {
         let last = Location::current(&mux);
         Ok(Self {
             key,
+            wake: session_wake,
+            active_policy: resume,
+            frozen_records: Default::default(),
+            frozen: Default::default(),
             id,
             writer,
             deletion: Mutex::default(),
@@ -136,6 +155,7 @@ impl Session {
             live: Mutex::new(Some(Live {
                 mux,
                 recovery,
+                programs: Default::default(),
                 launch,
                 clipboard,
                 dnd: dnd.clone(),
@@ -183,8 +203,13 @@ impl Session {
         panic!("interrupted mutation");
     }
 
+    fn frozen(&self) -> bool {
+        self.frozen.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn control(&self, operation: Control) -> Result<ControlReply> {
         let mut guard = self.lock_live();
+        ensure!(!self.frozen(), "session is shutting down");
         let live = guard.as_mut().context("session has ended")?;
         let reply = live.control(operation)?;
         if matches!(
@@ -234,6 +259,7 @@ impl Session {
         let mut guard = self.lock_live();
         let Some(live) = guard.as_mut() else { return };
         live.clipboard.detach(id);
+        live.programs.detach(id);
         if let Some(view) = live.views.remove(&id) {
             view.wake.close();
             view.input.release(&live.mux, &live.views);
@@ -258,9 +284,10 @@ impl Session {
     }
 
     pub fn focus_window(&self, id: u64, focused: bool, epoch: u64, transfer: bool) -> Result<()> {
-        let guard = self.lock_live();
-        let live = guard.as_ref().context("session has ended")?;
+        let mut guard = self.lock_live();
+        let live = guard.as_mut().context("session has ended")?;
         let view = live.views.get(&id).context("attachment has ended")?;
+        live.programs.focus(id, focused);
         live.clipboard
             .focus(id, view.location.pane, focused.then_some(epoch), transfer);
         view.wake.notify();
@@ -333,6 +360,9 @@ impl Session {
 
     pub fn output_ready(&self) -> bool {
         let mut guard = self.lock_live();
+        if self.frozen() {
+            return false;
+        }
         let Some(live) = guard.as_mut() else {
             return self.can_unregister();
         };
@@ -343,9 +373,12 @@ impl Session {
                 dirty_panes.push(pane_id);
             }
         });
+        live.return_to_shell();
         let previous_tabs = tab_order(&live.mux);
         let policy = live.launch.resume_policy();
-        let outcome = live.mux.reap_exited_if(|pane| policy.can_reap(pane));
+        let outcome = live
+            .mux
+            .reap_exited_if(|pane| !live.programs.jobs.contains(&pane) && policy.can_reap(pane));
         let exited_panes = !outcome.panes().is_empty();
         let ended = live.finish_removal(outcome, &previous_tabs);
         if !exited_panes {
@@ -378,10 +411,10 @@ impl Session {
             ensure!(self.can_unregister(), "session deletion is not confirmed");
             return Ok((Reply::Ended, true));
         };
-        if let Command::UseShell(pane) = command {
-            ensure!(source.is_none(), "a pane cannot discard a saved program");
-            self.use_shell(guard, id, layout, pane)?;
-            return Ok((Reply::Ok, false));
+        ensure!(!self.frozen(), "session is shutting down");
+        if command.is_program_resume() {
+            ensure!(source.is_none(), "a pane cannot decide program recovery");
+            return self.program_command(guard, id, layout, command);
         }
         if let Some(pane) = source {
             if live.focused_view(pane) != Some(id) {
@@ -657,7 +690,9 @@ impl Live {
                         .changed();
                 }
             }
-            Command::UseShell(_) => unreachable!("handled before applying ordinary commands"),
+            Command::InspectProgram(_) | Command::DecideProgram { .. } | Command::UseShell(_) => {
+                unreachable!("handled before applying ordinary commands")
+            }
             Command::FocusPane(pane) => self.focus_pane(id, pane)?,
             Command::FocusDirection(direction) => {
                 if !self.focus_neighbor(id, location.pane, direction)?
@@ -861,6 +896,7 @@ impl Live {
         for &pane in outcome.panes() {
             self.dnd.end_pane(pane);
             self.launch.resume_policy().forget(pane);
+            self.programs.jobs.remove(&pane);
             self.forget_pending(pane);
         }
         if outcome.last_pane().is_some() {
@@ -912,6 +948,7 @@ impl Live {
         view.select(location);
         if previous != view.location.pane {
             view.input.release_buttons(&self.mux);
+            self.programs.dismiss(id);
         }
         self.last = view.location;
         self.clipboard.select(id, view.location.pane);
@@ -931,6 +968,7 @@ impl Live {
         for view in self.views.values_mut() {
             view.input.release_buttons(&self.mux);
         }
+        self.programs.invalidate();
         self.layout_revision = self.layout_revision.wrapping_add(1);
         self.changed();
     }

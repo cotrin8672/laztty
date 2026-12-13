@@ -21,9 +21,26 @@ from tempfile import TemporaryDirectory
 import time
 
 
+PYTHON = Path(sys._base_executable).resolve()
+CASES = ("ask", "off", "allowlist", "allowlist-mismatch", "allowlist-crash", "job-pwsh", "job-nu")
+
+
 def reported_argv():
-    return [sys._base_executable, "-I", "-S", str(Path(__file__).resolve()),
-            "--unexpected-launch", "", "日本語"]
+    return [PYTHON.name, "-I", "-S", str(Path(__file__).resolve()), "--resumed",
+            "", "日本語", 'quoted"value', "with space\\", "73589446-7d94-4ec6-9d01-7963cf9b5413"]
+
+
+def resumed():
+    # Keep one receipt per launch even if a duplicate process exits immediately.
+    root = Path(os.environ["RESUME_TEST_DIRECTORY"])
+    path = root / f"resumed-{os.getpid()}.json"
+    receipt = dict(pid=os.getpid(), cwd=os.getcwd(), exe=sys.executable,
+                   argv=sys.orig_argv, pane=int(os.environ["LAZTTY_PANE_ID"]))
+    path.with_suffix(".part").write_text(json.dumps(receipt), encoding="utf-8")
+    path.with_suffix(".part").replace(path)
+    deadline = time.monotonic() + 120
+    while not (root / "exit-job").exists() and time.monotonic() < deadline:
+        time.sleep(.025)
 
 
 def application():
@@ -51,7 +68,8 @@ def application():
     def encode(value):
         return base64.b64encode(value.encode()).decode("ascii")
 
-    report = "argv=" + ",".join(map(encode, reported_argv())) + ":cwd=" + encode(os.getcwd())
+    target = Path.cwd() / "復旧 work"
+    report = "argv=" + ",".join(map(encode, reported_argv())) + ":cwd=" + encode(str(target))
     emit(report)
     Path("reported").write_text(str(os.getpid()))
     for signal, fields in (("clear", "clear=1"), ("again", report), ("hold", None)):
@@ -73,21 +91,22 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--fixture"]:
         Path("fixture-error").write_text(traceback.format_exc(), encoding="utf-8")
         raise
     sys.exit()
-if __name__ == "__main__" and sys.argv[1:2] == ["--unexpected-launch"]:
-    Path("unexpected-launch").touch()
+if __name__ == "__main__" and sys.argv[1:2] == ["--resumed"]:
+    resumed()
     sys.exit()
 
 from check_kitty_keyboard_windows import private_desktop, attached_keyboard, focus
-from distribution_desktop.window import capture_client
+from distribution_desktop.window import WindowEnum, capture_client, owner, send, window_class
 from check_workspace_recovery_windows import (
-    USER, cleanup_servers, isolated_check, pane, shells, stop_server, workspace,
+    USER, cleanup_servers, fixture_server, isolated_check, pane, shells, stop_server, workspace,
 )
 from win32_harness import (
-    ROOT, close, find_window, key, wait_file, wait_until, window_rect,
+    ROOT, close, command, executable, find_window, key, nushell_executable, wait_file, wait_until,
+    window_rect,
 )
 
 
-def saved(directory, present):
+def saved(directory, present, shutdown=None):
     def committed():
         try:
             current = json.loads((directory / "index.json").read_bytes())["current"]
@@ -95,10 +114,49 @@ def saved(directory, present):
         except (FileNotFoundError, PermissionError):
             return None
         assert hashlib.sha256(data).hexdigest() == current["sha256"]
-        item, = json.loads(data)["layout"]["panes"]
+        state = json.loads(data)
+        if shutdown and state["shutdown_state"] != shutdown:
+            return None
+        item, = state["layout"]["panes"]
         if (item["data"]["resume"] is not None) == present:
             return item
-    return wait_until(committed, 12, f"committed resume presence={present}", interval=.05)
+    return wait_until(committed, 12, f"committed resume presence={present}, shutdown={shutdown}", interval=.05)
+
+
+def clean_shutdown(check, server, directory):
+    # No broadcast or OS logoff. Exercise only the fixture's hidden endpoint.
+    def endpoint():
+        windows = []
+
+        @WindowEnum
+        def visit(hwnd, _):
+            pid = wintypes.DWORD()
+            owner(hwnd, ctypes.byref(pid))
+            if pid.value == server.pid:
+                name = ctypes.create_unicode_buffer(128)
+                window_class(hwnd, name, len(name))
+                if name.value == "LazttySessionShutdown":
+                    windows.append(hwnd)
+            return True
+
+        USER.EnumWindows(visit, 0)
+        if windows:
+            hwnd, = windows
+            return hwnd
+
+    hwnd = wait_until(endpoint, 8, "fixture shutdown window", interval=.05)
+    for message, value in ((0x11, 0), (0x16, 1)):  # WM_QUERYENDSESSION, WM_ENDSESSION
+        pid = wintypes.DWORD()
+        owner(hwnd, ctypes.byref(pid))
+        if pid.value != server.pid or not server.is_running() or not fixture_server(server, check):
+            raise RuntimeError("Unverified fixture shutdown target")
+        result = ctypes.c_size_t()
+        if not send(hwnd, message, value, 0, 2, 10000, ctypes.byref(result)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if message == 0x11:
+            assert result.value
+    saved(directory, True, "Clean")
+    check.record("fixture accepted end-session messages and committed Clean")
 
 
 def pending_frame(client):
@@ -112,8 +170,8 @@ def pending_frame(client):
         return frame
 
 
-def decide(client, discard):
-    # SendMessage would block the harness in the modal MessageBoxW.
+def decide(client, action):
+    # SendMessage would block the harness in the modal dialog.
     x, y, right, bottom = window_rect(client.hwnd, client=True)
     dx, dy = (right - x) // 2, (bottom - y) // 2
     for msg, buttons in ((0x200, 0), (0x201, 1), (0x202, 0)):
@@ -125,9 +183,18 @@ def decide(client, discard):
     USER.GetWindowTextW(dialog, title, len(title))
     if owner != pid or USER.GetWindow(dialog, 4) != client.hwnd or title.value != "laztty - Resume pending":
         raise RuntimeError("Unexpected confirmation window")
+    edit = wait_until(lambda: USER.GetDlgItem(dialog, 1003), 3, "resume details")
+    details = ctypes.create_unicode_buffer(32768)
+    if not send(edit, 0x0D, len(details), ctypes.addressof(details), 2, 3000, None):  # WM_GETTEXT
+        raise ctypes.WinError(ctypes.get_last_error())
+    for index, value in enumerate(reported_argv()):
+        if index == 3:  # The path may contain user-specific escaped Unicode.
+            continue
+        expected = f"argv[{index}] = {json.dumps(value, ensure_ascii=False)}"
+        assert expected in details.value, f"missing argv[{index}] in resume dialog"
     assert USER.SendMessageW(dialog, 0x400, 0, 0) & 0xffff == 2  # DM_GETDEFID, IDCANCEL
-    if discard:
-        button = USER.GetDlgItem(dialog, 1)  # IDOK
+    if action != "cancel":
+        button = USER.GetDlgItem(dialog, {"resume": 1001, "shell": 1002}[action])
         if not button or not USER.PostMessageW(button, 0xF5, 0, 0):  # BM_CLICK
             raise ctypes.WinError()
     else:
@@ -141,6 +208,72 @@ def pending(check, client, server, directory, record, label):
     assert saved(directory, True)["data"]["resume"] == record
     assert not server.children(recursive=True), "A process started while resume was pending"
     assert not (check.cwd / "unexpected-launch").exists()
+    assert not list(check.cwd.glob("resumed-*.json"))
+
+
+def verify_resumed(check, server, directory, item):
+    path, = wait_until(lambda: list(check.cwd.glob("resumed-*.json")), 25, "resumed child receipt")
+    proof = json.loads(path.read_bytes())
+    process, = shells(server, PYTHON, 1)
+    assert proof["pid"] == process.pid and proof["pane"] == item["id"]
+    assert proof["argv"] == reported_argv()
+    assert Path(proof["exe"]).samefile(PYTHON) and Path(process.exe()).samefile(PYTHON)
+    assert Path(proof["cwd"]).samefile(check.cwd / "復旧 work")
+    consumed = saved(directory, False)
+    assert consumed["id"] == item["id"]
+    attempt = consumed["data"]["last_attempt"]
+    assert attempt["record_id"] == item["data"]["resume"]["record_id"]
+    assert attempt["outcome"] == "Claimed"
+    assert not (check.cwd / "unexpected-launch").exists()
+    check.record("resumed child matched image, bare argv[0], all arguments and reported cwd",
+                 pid=process.pid, pane=proof["pane"])
+    return process
+
+
+def job_commands(check, mode):
+    check.env["RESUME_TEST_PYTHON"] = str(PYTHON)
+    check.env["RESUME_TEST_SCRIPT"] = str(Path(__file__).resolve())
+    if mode == "job-pwsh":
+        shell = [executable("pwsh"), "-NoLogo", "-NoProfile"]
+        launch = ["-NoExit", "-Command", "& $env:RESUME_TEST_PYTHON -I -S $env:RESUME_TEST_SCRIPT --fixture"]
+    else:
+        shell = [nushell_executable(), "--no-config-file", "--no-history"]
+        launch = ["-e", "^$env.RESUME_TEST_PYTHON -I -S $env.RESUME_TEST_SCRIPT --fixture"]
+    return shell, [*shell, *launch]
+
+
+def verify_job_return(check, mode, client, process, shell):
+    helper = process.parent()
+    parent = helper.parent()
+    assert Path(helper.exe()).samefile(check.binary) and helper.cmdline()[1] == "__resume-job"
+    assert Path(parent.exe()).samefile(shell[0])
+    (check.cwd / "exit-job").touch()
+    wait_until(lambda: not process.is_running() and not helper.is_running(), 10, "resumed job exit")
+    assert parent.is_running()
+    # A newly spawned fallback shell must not pass this check.
+    prompt = ("$PID | Set-Content -Encoding ascii returned.txt" if mode == "job-pwsh"
+              else "$nu.pid | into string | save returned.txt")
+    command(client.hwnd, prompt)
+    assert int(wait_file(check.cwd / "復旧 work/returned.txt")) == parent.pid
+    check.record("same shell accepted input after resumed job exited", mode=mode, pid=parent.pid)
+    return parent
+
+
+def lua(value):
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def policy_config(mode, cwd):
+    if mode in ("ask", "off"):
+        return f'{{ mode = "{mode}" }}'
+    args = reported_argv()[1:-1]
+    if mode == "allowlist-mismatch":
+        args[5] = "different"
+    literals = ", ".join(map(lua, args))
+    return f"""{{ mode = "allowlist", rules = {{ {{
+    executable = {lua(PYTHON)}, cwd_under = {lua(cwd)},
+    args = {{ {literals}, {{ type = "uuid" }} }},
+  }} }} }}"""
 
 
 def scenario(check, mode, desktop):
@@ -148,18 +281,28 @@ def scenario(check, mode, desktop):
     shell = (Path(os.environ["SystemRoot"]) / "System32/cmd.exe").resolve()
     profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.lua"
     profile.parent.mkdir(exist_ok=True)
+    (check.cwd / "復旧 work").mkdir()
+    check.env["PATH"] = str(PYTHON.parent) + os.pathsep + check.env["PATH"]
+    check.env["RESUME_TEST_DIRECTORY"] = str(check.cwd)
 
-    def configure(policy):
+    default = [shell, "/d", "/q"]
+    job = mode.startswith("job-")
+    if job:
+        job_shell, initial = job_commands(check, mode)
+    else:
+        initial = [PYTHON, "-I", "-S", str(Path(__file__).resolve()), "--fixture"]
+
+    def configure(policy, program):
         profile.write_text(f"""return {{
-  default_prog = {{ {json.dumps(str(shell), ensure_ascii=False)}, "/d", "/q" }},
-  program_resume = {{ mode = "{policy}" }},
+  default_prog = {{ {", ".join(map(lua, program))} }},
+  program_resume = {policy_config(policy, check.cwd)},
 }}
 """, encoding="utf-8")
 
-    configure("ask")
+    configure("ask", default)
     client = check.open(f"new-{mode}", [
         "session", "new", name, "--cwd", check.cwd, "--",
-        sys._base_executable, "-I", "-S", str(Path(__file__).resolve()), "--fixture",
+        *initial,
     ], check.root, foreground=False, desktop=desktop)
     directory, server = workspace(check, name)
     pid = int(wait_file(check.cwd / "reported"))
@@ -175,16 +318,19 @@ def scenario(check, mode, desktop):
     record = item["data"]["resume"]
     assert item["id"] == first["id"]
     assert record["record_id"] != first["data"]["resume"]["record_id"]
-    assert record["owner_kind"] == "Root" and record["argv"] == reported_argv()
-    assert record["cwd_source"] == "Reported" and Path(record["cwd"]).samefile(check.cwd)
+    assert record["owner_kind"] == ("Job" if job else "Root") and record["argv"] == reported_argv()
+    assert record["cwd_source"] == "Reported" and Path(record["cwd"]).samefile(check.cwd / "復旧 work")
     assert Path(record["verification_summary"]["image"]).samefile(child.exe())
     check.record("signed report, clear and detached replacement committed", mode=mode, pid=pid)
-    stop_server(check, server)
+    if mode in ("allowlist", "allowlist-mismatch"):
+        clean_shutdown(check, server, directory)
+    if server.is_running():
+        stop_server(check, server)
     wait_until(lambda: not child.is_running(), 10, "application to exit after server crash")
     assert saved(directory, True)["data"]["resume"] == record
 
-    def recover(policy, label):
-        configure(policy)
+    def recover(policy, label, program):
+        configure(policy, program)
         restored = check.open(label, ["session", "recover", name], check.root,
                               foreground=False, desktop=desktop)
         with attached_keyboard(USER.GetWindowThreadProcessId(restored.hwnd, None)):
@@ -203,47 +349,57 @@ def scenario(check, mode, desktop):
         assert not (check.cwd / "unexpected-launch").exists()
         return process
 
-    restored, server = recover(mode, f"recover-{mode}")
+    restored, server = recover("ask" if job else mode, f"recover-{mode}", job_shell if job else default)
     if mode == "ask":
         pending(check, restored, server, directory, record, "pending")
         key(restored.hwnd, ord("X"))
         key(restored.hwnd, 0x0D)
         assert not find_window(restored.process.pid, "#32770")
         pending(check, restored, server, directory, record, "after-input")
-        decide(restored, discard=False)
+        decide(restored, "cancel")
         pending(check, restored, server, directory, record, "after-cancel")
         check.record("pending request survived input and default cancellation")
-    else:
+    elif mode == "off":
         previous = verify_shell(restored, server, "shell-off")
         check.record("off removed the request and opened the default shell", pid=previous.pid)
+    else:
+        if mode != "allowlist":
+            pending(check, restored, server, directory, record, mode)
+            decide(restored, "resume")
+            check.record("explicit approval required", mode=mode)
+        previous = verify_resumed(check, server, directory, item)
+        if job:
+            previous = verify_job_return(check, mode, restored, previous, job_shell)
 
     # Kill before detaching so a graceful GUI shutdown cannot flush a late update.
     stop_server(check, server)
     close(restored.process, restored.hwnd)
-    if mode == "off":
-        wait_until(lambda: not previous.is_running(), 10, "off shell to exit after server crash")
+    if mode != "ask":
+        wait_until(lambda: not previous.is_running(), 10, "child to exit after server crash")
     saved(directory, mode == "ask")
-    restored, server = recover("ask", f"second-recovery-after-{mode}")
+    restored, server = recover("ask", f"second-recovery-after-{mode}", default)
     if mode == "ask":
         pending(check, restored, server, directory, record, "after-second-crash")
-        decide(restored, discard=True)
+        decide(restored, "shell")
     process = verify_shell(restored, server, f"second-shell-after-{mode}")
     check.record("second ask recovery verified and default shell responsive", mode=mode, pid=process.pid)
     check.detach(restored)
     check.cli("close", name)
     wait_until(lambda: not process.is_running(), 10, "shell to exit")
+    assert len(list(check.cwd.glob("resumed-*.json"))) == int(job or mode.startswith("allowlist"))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/laztty.exe")
     parser.add_argument("--out", type=Path, default=ROOT / "target/measurements/program-resume")
+    parser.add_argument("--case", choices=CASES, action="append", help="run only these scenarios")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     USER.SetProcessDPIAware()
     # Never switch the input desktop. All HWNDs and focus changes stay on this one.
     with private_desktop() as (desktop, _):
-        for mode in ("ask", "off"):
+        for mode in args.case or CASES:
             with TemporaryDirectory(prefix="laztty-resume-") as tmp:
                 check = isolated_check(args.binary, Path(tmp).resolve(), args.out / mode)
                 try:

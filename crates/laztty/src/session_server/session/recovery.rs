@@ -13,9 +13,9 @@ mod tests;
 
 #[derive(Default)]
 pub(super) struct Recovery {
-    candidates: Candidates,
-    deciding: BTreeSet<PaneId>,
-    pending: BTreeMap<PaneId, (PaneKind, DormantState)>,
+    pub(super) candidates: Candidates,
+    pub(super) deciding: BTreeSet<PaneId>,
+    pub(super) pending: BTreeMap<PaneId, (PaneKind, DormantState)>,
     wake: Option<mpsc::SyncSender<()>>,
 }
 
@@ -64,18 +64,37 @@ impl Live {
         // A worker may already have started a child outside the lock. Only
         // publish its reports once that exact slot owns a running terminal.
         candidates.retain(|&pane, _| matches!(self.mux.session(pane), Some(PaneSlot::Running(_))));
+        self.preserve_jobs(&mut candidates);
         if let Some(recovery) = &self.recovery {
             candidates.extend(recovery.candidates.clone());
         }
         candidates
     }
 
+    pub(super) fn preserve_jobs(&self, candidates: &mut Candidates) {
+        use crate::session_server::persistence::OwnerKind;
+        for &id in &self.programs.jobs {
+            if let Some(record) = candidates.get_mut(&id)
+                && record.owner_kind == OwnerKind::Root
+            {
+                // Direct fallback is still a Job on subsequent recoveries.
+                // Its new root relationship cannot authorize auto-resume.
+                let record = Arc::make_mut(record);
+                record.owner_kind = OwnerKind::Job;
+                record.verification_summary.relationship =
+                    crate::session_server::persistence::Relationship::Other;
+                record.confirm = true;
+            }
+        }
+    }
+
     pub(super) fn forget_pending(&mut self, pane: PaneId) {
+        self.programs.forget(pane);
         if let Some(recovery) = &mut self.recovery {
             recovery.pending.remove(&pane);
             recovery.deciding.remove(&pane);
             recovery.candidates.remove(&pane);
-            if recovery.pending.is_empty() {
+            if recovery.pending.is_empty() && self.programs.jobs.is_empty() {
                 self.recovery = None;
             }
         }
@@ -175,6 +194,7 @@ impl Session {
         }
         recovery.deciding.remove(&pane);
         if result.is_ok() {
+            live.programs.forget(pane);
             recovery.candidates.remove(&pane);
             recovery
                 .pending
@@ -208,6 +228,12 @@ impl Session {
             .spawn(move || {
                 while rx.recv().is_ok() {
                     while let Some(session) = weak.upgrade() {
+                        if session.frozen() {
+                            break;
+                        }
+                        if session.try_automatic() {
+                            continue;
+                        }
                         let Some((pane, shell)) =
                             session.lock_live().as_mut().and_then(Live::next_shell)
                         else {
@@ -236,7 +262,7 @@ impl Session {
         }
     }
 
-    fn complete_shell(&self, pane: PaneId, result: Result<StartedShell>) {
+    pub(super) fn complete_shell(&self, pane: PaneId, result: Result<StartedShell>) {
         let mut guard = self.lock_live();
         let Some(live) = guard.as_mut() else {
             return;
@@ -256,6 +282,7 @@ impl Session {
             return;
         };
         let fail = |live: &mut Live, error: anyhow::Error| {
+            live.programs.jobs.remove(&pane);
             tracing::warn!(pane, "cannot start recovery shell: {error:#}");
             if let Some(recovery) = &mut live.recovery {
                 recovery.pending.insert(pane, (kind, DormantState::Failed));

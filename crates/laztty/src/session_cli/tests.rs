@@ -3,6 +3,33 @@ use crate::options::Background;
 use laztty_session::SshHost;
 
 #[test]
+fn ordinary_launch_preserves_the_callers_directory_command_and_window_args() {
+    let options = Options::parse(
+        [
+            "--no-config",
+            "--cwd",
+            ".",
+            "--",
+            "cmd.exe",
+            "/c",
+            "echo a b",
+            "",
+        ]
+        .into_iter()
+        .map(String::from),
+    )
+    .unwrap()
+    .unwrap();
+    let request = launch(&options, Scope::Logon).unwrap();
+    assert_eq!(request.argv, ["cmd.exe", "/c", "echo a b", ""]);
+    assert_eq!(
+        std::path::Path::new(&request.cwd),
+        std::env::current_dir().unwrap()
+    );
+    assert_eq!(options.window_args, ["--no-config"]);
+}
+
+#[test]
 fn launch_filters_private_values_before_unicode_conversion_and_ipc() {
     use std::os::windows::ffi::OsStringExt;
     let env = launch_environment(

@@ -30,6 +30,7 @@ mod wheel;
 mod win32;
 
 pub(crate) use crate::gui::{Wake, WindowEvent};
+pub(crate) use actions::spawn_window;
 pub(crate) use dispatch::WindowDispatch;
 pub use dispatch::run;
 pub use win32::show_error;

@@ -3,7 +3,7 @@
 //! other per-pane metadata for surviving pane IDs.
 use super::{
     Candidates, Lease,
-    model::{Attempt, Outcome, ShutdownState},
+    model::{Claim, Outcome, ShutdownState},
 };
 use crate::session_server::Wake;
 use anyhow::{Context, Result, ensure};
@@ -32,13 +32,14 @@ struct Save {
 enum Ack {
     Caller(Sender<Result<()>>),
     Report,
-    Discard(PaneId, Sender<Result<()>>),
+    Decision(PaneId, Outcome, Sender<Result<()>>),
+    Clean(Sender<Result<()>>),
 }
 
 impl Ack {
     fn finish(self, result: Result<()>, status: &Status) {
         match self {
-            Self::Caller(tx) | Self::Discard(_, tx) => {
+            Self::Caller(tx) | Self::Decision(_, _, tx) | Self::Clean(tx) => {
                 let _ = tx.send(result);
             }
             Self::Report => {
@@ -54,6 +55,7 @@ impl Ack {
 #[derive(Default)]
 struct Status {
     deleted: AtomicBool,
+    clean: AtomicBool,
     report_pending: AtomicBool,
     #[cfg(test)]
     pause: Mutex<Option<(Sender<()>, Receiver<()>)>>,
@@ -63,6 +65,7 @@ struct Status {
 }
 
 pub(in crate::session_server) struct Writer {
+    was_clean: bool,
     recovered: Candidates,
     tx: Mutex<Option<Sender<Save>>>,
     worker: Option<thread::JoinHandle<()>>,
@@ -82,6 +85,13 @@ impl Drop for Writer {
 pub(in crate::session_server) struct Pending(Option<Receiver<Result<()>>>);
 
 impl Pending {
+    pub(in crate::session_server) fn wait_until(self, deadline: Instant) -> Result<()> {
+        self.0
+            .context("missing shutdown confirmation")?
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .context("workspace shutdown not confirmed before deadline")?
+    }
+
     pub(in crate::session_server) fn wait(self) -> Result<()> {
         match self.0 {
             None => Ok(()),
@@ -93,16 +103,17 @@ impl Pending {
 }
 
 impl Writer {
-    pub(super) fn start(mut lease: Lease) -> Result<Self> {
+    pub(super) fn start(lease: Lease) -> Result<Self> {
+        let was_clean = lease.was_clean;
         let recovered = lease
             .state
             .layout
-            .iter_mut()
-            .flat_map(|layout| &mut layout.panes)
+            .iter()
+            .flat_map(|layout| &layout.panes)
             .filter_map(|pane| {
                 pane.data
                     .resume
-                    .take()
+                    .clone()
                     .map(|resume| (pane.id, Arc::new(resume)))
             })
             .collect();
@@ -113,6 +124,7 @@ impl Writer {
             .name("workspace writer".into())
             .spawn(move || run(lease, rx, shared))?;
         Ok(Self {
+            was_clean,
             recovered,
             tx: Mutex::new(Some(tx)),
             worker: Some(worker),
@@ -122,6 +134,10 @@ impl Writer {
 
     pub(in crate::session_server) fn take_candidates(&mut self) -> Candidates {
         std::mem::take(&mut self.recovered)
+    }
+
+    pub(in crate::session_server) fn was_clean(&self) -> bool {
+        self.was_clean
     }
 
     pub(in crate::session_server) fn notify_on_deletion(&self, wake: Wake) {
@@ -209,11 +225,48 @@ impl Writer {
         candidates: Candidates,
         pane: PaneId,
     ) -> Result<Pending> {
+        self.decision(layout, candidates, pane, Outcome::Skipped)
+    }
+
+    pub(in crate::session_server) fn claim(
+        &self,
+        layout: Layout,
+        candidates: Candidates,
+        pane: PaneId,
+    ) -> Result<Pending> {
+        self.decision(layout, candidates, pane, Outcome::Claimed)
+    }
+
+    fn decision(
+        &self,
+        layout: Layout,
+        candidates: Candidates,
+        pane: PaneId,
+        outcome: Outcome,
+    ) -> Result<Pending> {
         let (tx, rx) = mpsc::channel();
         self.enqueue(Save {
             layout: Some(layout),
             candidates,
-            ack: Some(Ack::Discard(pane, tx)),
+            ack: Some(Ack::Decision(pane, outcome, tx)),
+        })?;
+        Ok(Pending(Some(rx)))
+    }
+
+    pub(in crate::session_server) fn clean(&self) -> bool {
+        self.status.clean.load(Ordering::Acquire)
+    }
+
+    pub(in crate::session_server) fn shutdown(
+        &self,
+        layout: Layout,
+        candidates: Candidates,
+    ) -> Result<Pending> {
+        let (tx, rx) = mpsc::channel();
+        self.enqueue(Save {
+            layout: Some(layout),
+            candidates,
+            ack: Some(Ack::Clean(tx)),
         })?;
         Ok(Pending(Some(rx)))
     }
@@ -264,6 +317,15 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
             });
         }
         let result = lease.save_layout(&save, &status);
+        // The clean snapshot is a terminal barrier. A late close or output
+        // report must never replace it, even when the final write failed.
+        if let Some(Ack::Clean(tx)) = &save.ack {
+            drop(rx);
+            drop(lease);
+            status.clean.store(result.is_ok(), Ordering::Release);
+            let _ = tx.send(result);
+            return;
+        }
         if result.is_ok() && lease.state.shutdown_state == ShutdownState::Deleted {
             // A disconnected attachment may keep Session alive. Release the
             // lock before reporting success so the name can be reused now.
@@ -283,7 +345,8 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
         let reschedule = published
             && result
                 .as_ref()
-                .is_err_and(|error| !retrying || super::disk::should_retry(error));
+                .is_err_and(|error| !retrying || super::disk::should_retry(error))
+            && lease.can_retry(&save);
         delay = if retrying {
             (delay * 2).min(Duration::from_secs(5))
         } else {
@@ -307,37 +370,50 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
 }
 
 impl Lease {
+    fn decision(&self, save: &Save, pane: PaneId) -> Result<Claim> {
+        let data = &self
+            .state
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.panes.iter().find(|p| p.id == pane))
+            .context("missing decision pane")?
+            .data;
+        let record = data.resume.as_ref().context("no pending record")?;
+        ensure!(
+            save.candidates.get(&pane).map(Arc::as_ref) == Some(record),
+            "stale program decision"
+        );
+        Ok(Claim {
+            workspace_id: self.state.workspace_id.clone(),
+            run_epoch: self.state.last_run_epoch,
+            pane_id: pane,
+            pane_epoch: data.pane_epoch,
+            record_id: record.record_id.clone(),
+            expected_revision: self.state.saved_generation,
+        })
+    }
+
+    fn can_retry(&self, save: &Save) -> bool {
+        // A stale request must not replace a newer candidate on retry.
+        match &save.ack {
+            Some(Ack::Decision(pane, _, _)) => self.decision(save, *pane).is_ok(),
+            _ => true,
+        }
+    }
+
     fn save_layout(&mut self, save: &Save, _status: &Status) -> Result<()> {
         let mut next = self.merge_layout(save.layout.clone(), &save.candidates)?;
-        // A discard is a one-shot operation. On error the acknowledgement is
+        // A decision is a one-shot operation. On error the acknowledgement is
         // taken before retry, so a delayed retry only saves the original tree.
-        if let Some(Ack::Discard(pane, _)) = &save.ack {
+        if let Some(Ack::Decision(pane, outcome, _)) = &save.ack {
             #[cfg(test)]
             if let Some((entered, wait)) = _status.pause.lock().unwrap().take() {
                 let _ = entered.send(());
                 let _ = wait.recv_timeout(Duration::from_secs(20));
             }
-            let data = next
-                .layout
-                .as_mut()
-                .and_then(|layout| layout.panes.iter_mut().find(|p| p.id == *pane))
-                .context("missing decision pane")?;
-            let record = data.data.resume.take().context("no pending record")?;
-            let saved = self
-                .state
-                .layout
-                .as_ref()
-                .and_then(|layout| layout.panes.iter().find(|p| p.id == *pane))
-                .and_then(|p| p.data.resume.as_ref());
-            ensure!(
-                saved.is_some_and(|old| old.record_id == record.record_id),
-                "stale program decision"
-            );
-            data.data.last_attempt = Some(Attempt {
-                record_id: record.record_id,
-                run_epoch: next.last_run_epoch,
-                outcome: Outcome::Skipped,
-            });
+            next.decide(self.decision(save, *pane)?, *outcome)?;
+        } else if matches!(save.ack, Some(Ack::Clean(_))) {
+            next.shutdown_state = ShutdownState::Clean;
         }
         self.commit(next)
     }
