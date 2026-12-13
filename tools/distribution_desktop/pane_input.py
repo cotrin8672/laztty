@@ -15,7 +15,10 @@ import psutil
 from check_session_protocol_windows import Wire, endpoint
 from . import fixture
 from .bundle import loaded_runtime
-from .window import PrivateWindow, api, bounds, check, child_processes, kernel32, reap
+from .window import (
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, PrivateWindow, api, bounds, check,
+    child_processes, kernel32, pack_point, post, reap,
+)
 
 COLORS = {"left": fixture.GRID, "right": fixture.COLORS["stationary_sibling"]}
 FOCUS_KEYS = {"left": 0x71, "right": 0x72}  # F2 and F3, bound by fixture.prepare.
@@ -169,10 +172,16 @@ class Routing:
         width, height = window.size()
         points = {"left": (width * 2 // 5, height // 2), "right": (width * 4 // 5, height // 2)}
         self.report["click_points"] = points
-        window.wheel(points["right"], 120)
+        # winit coalesces moves to the last reported position. Move within
+        # the pane between wheel and click, even on the private desktop.
+        window.wheel((points["right"][0] - 10, points["right"][1]), 120)
         self.press(window, "left", "F5")
         for pane, key in (("right", "F6"), ("left", "F7")):
-            window.click(points[pane])
+            window.require_owner()
+            # Queue the gesture together. Synchronous sends can allow a
+            # synthetic leave between the move and press on this desktop.
+            for message in (WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP):
+                check(post(window.hwnd, message, int(message == WM_LBUTTONDOWN), pack_point(*points[pane])))
             self.active(window, pane)
             self.press(window, pane, key)
 
