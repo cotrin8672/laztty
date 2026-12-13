@@ -12,7 +12,7 @@ impl Server {
             .as_ref()
             .context("workspace storage unavailable")?;
         match request {
-            Request::ListRecoverable => Ok(Reply::Recoverable(store.list_recoverable()?)),
+            Request::ListRecoverable => Ok(Reply::Recoverable(store.list_saved()?)),
             Request::Recover { target, launch } => {
                 ensure!(
                     launch.argv.is_empty() && launch.ssh_host.is_none(),

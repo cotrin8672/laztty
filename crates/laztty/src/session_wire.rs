@@ -105,6 +105,19 @@ pub struct RecoveryEntry {
     pub reason: String,
 }
 
+/// Never interpolate shell syntax into a suggested command.
+pub(crate) fn command_name(name: &str) -> &str {
+    if !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "._-".contains(c))
+    {
+        name
+    } else {
+        "NAME"
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     Hello {

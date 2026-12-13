@@ -142,15 +142,9 @@ impl Store {
         if let Some(dir) = self.lookup(name)? {
             let _guard = acquire(&dir)?;
             let prior = self.checked(&dir, name)?;
-            ensure!(
-                prior.shutdown_state == ShutdownState::Deleted
-                    || prior.build_id == self.owner.build,
-                "workspace belongs to a different build; use the original laztty executable to recover or discard it"
-            );
-            ensure!(
-                prior.shutdown_state == ShutdownState::Deleted,
-                "a saved workspace already exists; recover or discard it first"
-            );
+            if prior.shutdown_state != ShutdownState::Deleted {
+                return Err(self.conflict(&prior));
+            }
         }
         let mut random = [0; 16];
         getrandom::fill(&mut random).context("generate workspace ID")?;
@@ -185,6 +179,11 @@ impl Store {
     // has since been reused.
     fn recover(&self, name: &str, id: &str, generation: u64) -> Result<Lease> {
         let (_registration, mut lease) = self.selected(name, id, generation)?;
+        // Being allowed to inspect or explicitly discard a saved workspace
+        // does not authorize changing its epoch or launching in another build.
+        if lease.state.build_id != self.owner.build {
+            return Err(self.conflict(&lease.state));
+        }
         // Both locks are held. Publish the epoch before replacing owner data.
         // If the second write fails the prior owner is dead or still marked
         // as an unpublished restore, so the new generation remains eligible.

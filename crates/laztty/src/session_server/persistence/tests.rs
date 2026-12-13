@@ -242,15 +242,15 @@ fn kill_before_and_after_claim_preserves_exactly_the_committed_state() {
         let mut other = Store::isolated(root.path().join("v1")).unwrap();
         other.owner.build = "other".into();
         assert!(other.list_recoverable().unwrap().is_empty());
-        assert!(other.discard(&entry.target).is_err());
-        assert_eq!(
-            other
-                .recover(NAME, id, generation)
-                .err()
-                .unwrap()
-                .to_string(),
-            "workspace belongs to a different build"
-        );
+        assert_eq!(other.list_saved().unwrap()[0].target, entry.target);
+        let error = other
+            .recover(NAME, id, generation)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("workspace belongs to a different build"));
+        assert!(error.contains("laztty session recover"));
+        assert_eq!(store.saved(NAME), saved);
         let owner = dir.join("owner.json");
         let original = std::fs::read(&owner).unwrap();
         disk::atomic_write(&owner, &serde_json::to_vec(&other.owner).unwrap()).unwrap();
@@ -392,14 +392,10 @@ fn neither_clean_nor_damaged_workspaces_are_silently_overwritten() {
     let clean = lease.state.clone();
     assert_eq!(clean.saved_generation, 2);
     drop(lease);
-    assert!(
-        store
-            .reserve(NAME)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("recover or discard")
-    );
+    let error = store.reserve(NAME).err().unwrap().to_string();
+    assert!(error.contains("recover or discard"));
+    assert!(error.contains("laztty session recover NAME --discard"));
+    assert!(!error.contains(NAME));
     assert_eq!(store.saved(NAME), clean);
     let path = store.index_path(NAME);
     std::fs::write(&path, b"corrupt").unwrap();
