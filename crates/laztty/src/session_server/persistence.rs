@@ -80,8 +80,8 @@ impl Store {
 
     #[cfg(test)]
     pub(super) fn saved(&self, name: &str) -> Workspace {
-        self.checked(&self.lookup(name).unwrap().unwrap(), name)
-            .unwrap()
+        let dir = self.lookup(name).unwrap().unwrap();
+        disk::observe(&dir, || self.checked(&dir, name)).unwrap()
     }
     #[cfg(test)]
     pub(super) fn index_path(&self, name: &str) -> PathBuf {

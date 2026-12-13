@@ -253,6 +253,29 @@ fn load(dir: &Path, bytes: &[u8]) -> Result<(Index, Workspace)> {
     Ok((index, current))
 }
 
+// Production readers hold the lease. Tests observing a live writer can
+// lose the old previous generation to cleanup after reading the index.
+// Restart only when a missing file coincides with a new published index.
+#[cfg(test)]
+pub(super) fn observe(
+    dir: &Path,
+    mut read: impl FnMut() -> Result<Workspace>,
+) -> Result<Workspace> {
+    let index = || read_bytes(&dir.join(INDEX), INDEX_LIMIT);
+    let before = index()?;
+    match read() {
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+                && index()? != before =>
+        {
+            read()
+        }
+        result => result,
+    }
+}
+
 pub(super) fn read(dir: &Path) -> Result<Workspace> {
     let bytes = read_bytes(&dir.join(INDEX), INDEX_LIMIT)?;
     load(dir, &bytes).map(|(_, state)| state)
