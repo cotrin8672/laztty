@@ -288,9 +288,15 @@ class Motion:
         pane_input.require_children(owner, children)
         hosts = [child.pid for child in child_processes(owner)
                  if child.name().casefold() == "laztty.exe" and child.cmdline()[1:] == ["__surface-host"]]
-        if len(hosts) != 1:
-            raise RuntimeError(f"Expected one WebView host under server PID {owner}, found {hosts}")
-        self.report.update(children=children, surface_host_pid=hosts[0],
+        if hosts:
+            raise RuntimeError(f"Unexpected server-side WebView hosts: {hosts}")
+        # The fixture's isolated profile must belong to the attached GUI.
+        browsers = [child.pid for child in child_processes(self.window.pid)
+                    if child.name().casefold() == "msedgewebview2.exe"
+                    and not any(arg.startswith("--type=") for arg in child.cmdline())]
+        if len(browsers) != 1:
+            raise RuntimeError(f"Expected one local WebView2 browser for GUI {self.window.pid}, found {browsers}")
+        self.report.update(children=children, webview_gui_pid=self.window.pid, browser_pid=browsers[0],
                            loaded_runtime=loaded_runtime(owner, binaries, localappdata=self.case))
         browser = WebView(self.window, port)
         try:
