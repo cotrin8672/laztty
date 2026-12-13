@@ -44,16 +44,7 @@ fn attach_hint(error: anyhow::Error, name: &str, running: Result<Reply>) -> anyh
     if !running && error.to_string() != format!("session {name:?} already exists") {
         return error;
     }
-    // Do not interpolate arbitrary shell syntax into a suggested command.
-    let arg = if !name.starts_with('-')
-        && name
-            .chars()
-            .all(|c| c.is_alphanumeric() || "._-".contains(c))
-    {
-        name
-    } else {
-        "NAME"
-    };
+    let arg = crate::session_wire::command_name(name);
     let status = if running {
         "session already running"
     } else {

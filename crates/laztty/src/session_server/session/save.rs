@@ -80,6 +80,11 @@ impl Session {
         self.writer.as_ref().unwrap().failures()
     }
 
+    #[cfg(test)]
+    pub(in crate::session_server) fn panic_next_save(&self, stop_worker: bool) {
+        self.writer.as_ref().unwrap().panic_next(stop_worker);
+    }
+
     // Enqueue under the mutation lock so a later save cannot overtake this one.
     pub(super) fn save_layout(
         &self,

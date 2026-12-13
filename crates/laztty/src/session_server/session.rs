@@ -164,6 +164,10 @@ impl Session {
         &self.id
     }
 
+    pub(super) fn is_running(&self) -> bool {
+        self.lock_live().is_some()
+    }
+
     /// Acquire `self.live`, closing the session if a previous holder panicked
     /// mid-mutation (for example inside `Live::apply`) so a half-mutated
     /// multiplexer/view state is never reused.
@@ -375,7 +379,10 @@ impl Session {
     ) -> Result<(Reply, bool)> {
         let mut guard = self.lock_live();
         let Some(live) = guard.as_mut() else {
-            ensure!(self.can_unregister(), "session deletion is not confirmed");
+            ensure!(
+                self.writer.as_ref().is_none_or(Writer::deleted),
+                "session deletion is not confirmed"
+            );
             return Ok((Reply::Ended, true));
         };
         if let Command::UseShell(pane) = command {

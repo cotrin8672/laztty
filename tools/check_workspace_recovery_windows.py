@@ -204,6 +204,7 @@ return {{
 
     conflict = check.cli("new", name, required=False)
     assert conflict.returncode != 0 and "recover or discard" in conflict.stderr, conflict
+    assert f"laztty session recover {name} --discard" in conflict.stderr, conflict
     restored = check.open("recover", ["session", "recover", name], check.root)
     recovered, server = workspace(check, name)
     assert recovered == directory and check.listed(name)

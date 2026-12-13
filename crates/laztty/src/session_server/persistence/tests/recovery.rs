@@ -203,22 +203,19 @@ fn mixed_registry_lists_only_valid_recoverable_workspaces() {
     foreign.sid = store.sid.clone();
     foreign.owner.build = "other-build".into();
     let other_build = seed(&foreign, "other-build", PaneKind::Local);
-    assert!(
-        store
-            .reserve("other-build")
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("use the original laztty executable")
-    );
+    let conflict = store.reserve("other-build").err().unwrap().to_string();
+    assert!(conflict.contains("use the original laztty executable"));
+    assert!(conflict.contains("laztty session recover other-build --discard"));
     let ambiguous = start(store);
     drop(ambiguous);
     let second = seed(store, "another", PaneKind::SshPlaceholder);
+    let listed = list(&h);
+    assert!(listed[1].reason.contains("different build"));
     assert_eq!(
-        list(&h).into_iter().map(|e| e.target).collect::<Vec<_>>(),
-        [second, valid]
+        listed.into_iter().map(|e| e.target).collect::<Vec<_>>(),
+        [second, other_build.clone(), valid]
     );
-    for target in [corrupt, other_sid, other_build.clone()] {
+    for target in [corrupt, other_sid] {
         assert!(
             h.server
                 .recovery_request(&mut None, Request::Discard { target })
@@ -226,12 +223,60 @@ fn mixed_registry_lists_only_valid_recoverable_workspaces() {
         );
     }
     assert_eq!(std::fs::read(damaged).unwrap(), b"broken");
-    // Once the original build explicitly discards the workspace, the name
-    // must be available to a newer build without reusing the old identity.
-    foreign.discard(&other_build).unwrap();
+    // A newer build cannot launch or silently overwrite this workspace.
+    let saved = store.saved(&other_build.name);
+    let error = h
+        .server
+        .recovery_request(
+            &mut None,
+            Request::Recover {
+                target: other_build.clone(),
+                launch: launch(),
+            },
+        )
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("laztty session recover other-build --discard")
+    );
+    assert_eq!(store.saved(&other_build.name), saved);
+    h.ok(
+        &mut None,
+        Request::Discard {
+            target: other_build.clone(),
+        },
+    );
     let fresh = store.reserve(&other_build.name).unwrap();
     assert_ne!(fresh.state.workspace_id, other_build.id);
     assert_eq!(fresh.state.build_id, store.owner.build);
+}
+
+#[test]
+fn different_build_discard_rechecks_owner_and_generation_under_lock() {
+    let (_root, h) = isolated();
+    let store = h.server.store.as_ref().unwrap();
+    let mut foreign = Store::isolated(store.root.clone()).unwrap();
+    foreign.owner.build = "old".into();
+    let target = seed(&foreign, "project", PaneKind::Local);
+    assert_eq!(list(&h)[0].target, target);
+    let before = store.saved("project");
+    let owner = store.root.join(&target.id).join("owner.json");
+    let prior = std::fs::read(&owner).unwrap();
+    // Simulate replacement by a still-live owner after the list was read.
+    disk::atomic_write(&owner, &serde_json::to_vec(&foreign.owner).unwrap()).unwrap();
+    assert!(list(&h).is_empty());
+    assert!(store.discard(&target).is_err());
+    disk::atomic_write(&owner, &prior).unwrap();
+    let stale = RecoveryTarget {
+        generation: target.generation + 1,
+        ..target
+    };
+    assert!(store.discard(&stale).is_err());
+    assert_eq!(store.saved("project"), before);
+    let conflict = store.reserve("project").err().unwrap().to_string();
+    assert!(conflict.contains("laztty session recover project --discard"));
 }
 
 #[test]
