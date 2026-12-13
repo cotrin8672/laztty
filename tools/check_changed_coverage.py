@@ -14,7 +14,7 @@ from quality_complexity import scan_test_regions
 # A single line changes the percentage by more than 20 points below five lines.
 # Keep those diffs visible, but enforce the floor on larger changes per crate.
 MIN_LINES = 5
-CHANGE_FLOORS = {"laztty": FLOORS["host"] // 100, "terminal-render": 54}
+CHANGE_FLOORS = {"laztty": FLOORS["host"] // 100, "terminal-render": 71}
 
 
 def evaluate(report):

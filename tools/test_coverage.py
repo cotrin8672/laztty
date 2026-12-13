@@ -23,7 +23,7 @@ class CoverageGates(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(StringIO()), \
                 patch.dict(os.environ, GITHUB_STEP_SUMMARY=""):
             path = Path(directory) / "summary.json"
-            for scope, minimum in (("core", 85), ("host", 46), ("workspace", 61)):
+            for scope, minimum in (("core", 85), ("host", 61), ("workspace", 71)):
                 with self.subTest(scope=scope), patch("sys.argv", ["check", scope, str(path)]):
                     files = [entry(crate, minimum * 1000, 100000) for crate in gate.EXPECTED[scope]]
                     path.write_text(json.dumps({"data": [{"files": files}]}), encoding="utf-8")
@@ -48,7 +48,7 @@ class CoverageGates(unittest.TestCase):
 
 class ChangedCoverage(unittest.TestCase):
     def test_gate_groups_files_but_does_not_offset_one_crate_against_another(self):
-        for crate, minimum in [("laztty", 46), ("terminal-render", 54), ("session", 80), ("win-ipc", 80)]:
+        for crate, minimum in [("laztty", 61), ("terminal-render", 71), ("session", 80), ("win-ipc", 80)]:
             with self.subTest(crate=crate):
                 path = f"crates/{crate}/src/one.rs"
                 extra = f"crates/{crate}/src/two.rs"
