@@ -33,6 +33,23 @@ pub(super) struct Store {
     owner: Owner,
 }
 
+// A dangling junction must never be mistaken for a vacant storage slot.
+fn directory_exists(path: &Path) -> Result<bool> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+        "unsafe workspace directory: {}",
+        path.display()
+    );
+    Ok(true)
+}
+
 fn lock(path: &Path) -> Result<File> {
     let file = open_private_lock(path)?;
     match file.try_lock() {
@@ -50,18 +67,45 @@ impl Store {
     }
 
     fn under(base: &Path, owner: Owner) -> Result<Self> {
-        ensure!(base.is_absolute(), "invalid LOCALAPPDATA");
-        let parent = base.join("laztty");
-        match create_private_directory(&parent) {
-            Ok(()) => verify_user_directory(&parent)?,
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                verify_user_directory(&parent)?
-            }
-            Err(err) => return Err(err.into()),
-        }
-        let root = parent.join("workspaces");
+        let root = Self::application_root(base)?.join("workspaces");
         ensure_private_directory(&root)?;
         Self::open(root.join("v1"), owner)
+    }
+
+    fn application_root(base: &Path) -> Result<PathBuf> {
+        Self::choose_parent(base, verify_user_directory)
+    }
+
+    fn choose_parent(base: &Path, verify: impl FnOnce(&Path) -> io::Result<()>) -> Result<PathBuf> {
+        ensure!(base.is_absolute(), "invalid LOCALAPPDATA");
+        let parent = base.join("laztty");
+        let private = base.join("laztty-sessions");
+        if let Err(err) = create_private_directory(&parent)
+            && err.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(err.into());
+        }
+        ensure!(directory_exists(&parent)?, "missing workspace parent");
+        // WebView2 may have created the shared directory as administrator.
+        // Never change its owner or ACL, and never silently fork an existing
+        // registry. A private fallback stays selected even after ACL repair.
+        let legacy = directory_exists(&parent.join("workspaces"))?;
+        if directory_exists(&private)? {
+            verify_private_directory(&private)?;
+            ensure!(!legacy, "conflicting workspace storage directories");
+            return Ok(private);
+        }
+        match verify(&parent) {
+            Ok(()) => Ok(parent),
+            Err(err) if !legacy && err.kind() == io::ErrorKind::PermissionDenied => {
+                ensure_private_directory(&private)?;
+                tracing::warn!(
+                    "using private session storage because the shared application directory is unavailable: {err}"
+                );
+                Ok(private)
+            }
+            Err(err) => Err(err).context("cannot verify existing workspace storage parent"),
+        }
     }
 
     #[cfg(test)]

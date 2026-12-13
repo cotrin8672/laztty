@@ -141,6 +141,23 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
 }
 
 impl Server {
+    fn running_names(&self) -> Vec<String> {
+        // Taking a live lock may wait for a PTY. Do not hold the registry
+        // while checking whether each reserved name still accepts views.
+        let sessions: Vec<_> = lock_or_recover(&self.sessions)
+            .values()
+            .filter_map(|slot| match slot {
+                Slot::Running(session) => Some(session.clone()),
+                Slot::Starting(_) => None,
+            })
+            .collect();
+        sessions
+            .into_iter()
+            .filter(|session| session.is_running())
+            .map(|session| session.key().name.to_string())
+            .collect()
+    }
+
     fn output_ready(&self, event: &OutputWake) {
         event.drain(|key| {
             if let Ok(session) = self.get(&key.name)
@@ -246,14 +263,7 @@ impl Server {
             Request::WindowFocus { .. } | Request::ClipboardReply { .. } => {
                 bail!("start a session window before sending focus or clipboard replies")
             }
-            Request::List => {
-                let names = lock_or_recover(&self.sessions)
-                    .iter()
-                    .filter(|(_, slot)| matches!(slot, Slot::Running(_)))
-                    .map(|(name, _)| name.to_string())
-                    .collect();
-                Ok(Reply::Sessions(names))
-            }
+            Request::List => Ok(Reply::Sessions(self.running_names())),
             Request::Create { name, launch } => {
                 *attachment = Some(self.create(name, launch, None)?);
                 Ok(Reply::Ok)
