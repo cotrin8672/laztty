@@ -198,7 +198,7 @@ fn layered_pixels(
 
 #[test]
 #[ignore = "requires a Windows composition device and DX12 readback"]
-fn layered_split_cards_keep_tight_four_dip_gutters_and_dual_outlines() -> Result<()> {
+fn layered_split_cards_keep_tight_two_dip_gutters_and_dual_outlines() -> Result<()> {
     let window = HiddenWindow::new(w!("split pane card readback"))?;
     let dpi = 144;
     // SAFETY: `window` is a live `HiddenWindow` that outlives `renderer`.
@@ -252,7 +252,7 @@ fn layered_split_cards_keep_tight_four_dip_gutters_and_dual_outlines() -> Result
     assert_eq!(
         pixel(&background, width, gutter, middle),
         base,
-        "tight 4 DIP interior gutter reveals the Acrylic backdrop"
+        "tight 2 DIP interior gutter reveals the Acrylic backdrop"
     );
     assert_eq!(pixel(&ink, width, x, y), bgra(EXPLICIT));
     assert_eq!(

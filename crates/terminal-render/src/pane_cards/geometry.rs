@@ -75,9 +75,9 @@ pub(super) fn append_cards(
     };
 
     let margin = CardStyle::margin(card_style.dpi);
-    // Keep interior gaps tight (4 DIP) so split pane cards sit cohesively together
-    // while still revealing the outer Acrylic backdrop between them.
-    let gutter = CardStyle::pixels(4, card_style.dpi);
+    // Keep interior gaps tight (2 DIP) so split pane cards sit cohesively together
+    // while still revealing a thin Acrylic seam between them.
+    let gutter = CardStyle::pixels(2, card_style.dpi);
     let separator = [style.cell_size.0, style.cell_size.1];
     let pane_bounds: Vec<[u32; 4]> = panes.iter().map(|pane| pane.bounds).collect();
     let steady_bounds: Vec<[u32; 4]> = steady.iter().map(|pane| pane.bounds).collect();
@@ -262,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn split_panes_keep_tight_four_dip_gutters_and_distinct_outlines() {
+    fn split_panes_keep_tight_two_dip_gutters_and_distinct_outlines() {
         let rect = |y| [0, y, 4, 1];
         let focus = PaneFocus {
             active: rect(0),
@@ -278,8 +278,8 @@ mod tests {
         assert_eq!(result.len(), 2, "each split pane renders its own card");
         assert_eq!(
             result[1].bounds[1] - result[0].bounds[3],
-            4.,
-            "tight 4 DIP interior gutter between split cards"
+            2.,
+            "tight 2 DIP interior gutter between split cards"
         );
         assert!(result[0].glow[3] > 0., "active card gets focus outline");
         assert!(
