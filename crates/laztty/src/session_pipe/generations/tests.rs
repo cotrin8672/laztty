@@ -1,7 +1,7 @@
 use super::*;
 use crate::session_wire::{self as wire, Reply, Request};
 
-fn fixture() -> (tempfile::TempDir, Registry) {
+pub(super) fn fixture() -> (tempfile::TempDir, Registry) {
     let temp = tempfile::tempdir().unwrap();
     let mut hashes = Digests::new();
     for name in FILES {
@@ -41,7 +41,7 @@ fn package_is_pinned_and_mixed_versions_fail_closed() {
     assert!(hashes(b"{}", &registry.build).is_err());
 }
 
-fn registration(registry: &Registry) -> Registration {
+pub(super) fn registration(registry: &Registry) -> Registration {
     Registration {
         wire: wire::VERSION,
         owner: Owner::current(&registry.build, "instance", "endpoint").unwrap(),

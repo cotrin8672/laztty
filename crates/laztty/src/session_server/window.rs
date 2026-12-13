@@ -19,8 +19,21 @@ const LONG_POLL_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 struct Feedback {
+    link: Option<crate::session_wire::LinkResult>,
     copied: Option<String>,
     notice: Option<String>,
+}
+
+impl WindowReply {
+    fn has_updates(&self) -> bool {
+        !self.dnd.is_empty()
+            || self.link.is_some()
+            || self.clipboard.is_some()
+            || self.copied.is_some()
+            || self.notice.is_some()
+            || self.clipboard_read.is_some()
+            || self.program_prompt.is_some()
+    }
 }
 
 impl Server {
@@ -57,74 +70,44 @@ impl Server {
                     let (reply, next_in_flight) = loop {
                         let seq = output_wake.as_ref().map_or(0, |w| w.seq());
                         let outcome = session.poll_view(id, after, confirmed_images.as_ref());
-                        let Feedback { copied, notice } =
-                            std::mem::take(&mut *lock_or_recover(&updates));
-                        let dnd = session.take_dnd(id);
-                        let clipboard = session.take_clipboard(id);
-                        let clipboard_read = session.offer_clipboard_read(id);
-                        let program_prompt = session.take_program_prompt(id);
+                        let Feedback {
+                            copied,
+                            notice,
+                            link,
+                        } = std::mem::take(&mut *lock_or_recover(&updates));
+                        let mut reply = WindowReply {
+                            link,
+                            dnd: session.take_dnd(id),
+                            view: Reply::Unchanged,
+                            clipboard: session.take_clipboard(id),
+                            clipboard_read: session.offer_clipboard_read(id),
+                            copied,
+                            notice,
+                            program_prompt: None,
+                        };
                         match outcome {
                             Ok(PollOutcome::Snapshot {
                                 snapshot,
                                 sent_assets,
                             }) => {
-                                let next = if !sent_assets.is_empty() && confirmed_images.is_some()
-                                {
-                                    Some((snapshot.revision, sent_assets))
-                                } else {
-                                    None
-                                };
-                                break (
-                                    WindowReply {
-                                        dnd,
-                                        view: Reply::Snapshot(snapshot),
-                                        program_prompt,
-                                        clipboard,
-                                        copied,
-                                        notice,
-                                        clipboard_read,
-                                    },
-                                    next,
-                                );
+                                let next = (!sent_assets.is_empty() && confirmed_images.is_some())
+                                    .then_some((snapshot.revision, sent_assets));
+                                reply.view = Reply::Snapshot(snapshot);
+                                reply.program_prompt = session.take_program_prompt(id);
+                                break (reply, next);
                             }
                             Ok(PollOutcome::Ended) => {
-                                break (
-                                    WindowReply {
-                                        dnd,
-                                        view: Reply::Ended,
-                                        program_prompt: None,
-                                        clipboard,
-                                        copied,
-                                        notice,
-                                        clipboard_read,
-                                    },
-                                    None,
-                                );
+                                reply.view = Reply::Ended;
+                                break (reply, None);
                             }
                             Ok(PollOutcome::Unchanged { image_deadline }) => {
-                                let has_sideband = !dnd.is_empty()
-                                    || clipboard.is_some()
-                                    || copied.is_some()
-                                    || notice.is_some()
-                                    || clipboard_read.is_some()
-                                    || program_prompt.is_some();
+                                reply.program_prompt = session.take_program_prompt(id);
                                 let now = Instant::now();
-                                if has_sideband
+                                if reply.has_updates()
                                     || now >= idle_deadline
                                     || output_wake.as_ref().is_none_or(|w| w.is_closed())
                                 {
-                                    break (
-                                        WindowReply {
-                                            dnd,
-                                            view: Reply::Unchanged,
-                                            program_prompt,
-                                            clipboard,
-                                            copied,
-                                            notice,
-                                            clipboard_read,
-                                        },
-                                        None,
-                                    );
+                                    break (reply, None);
                                 }
                                 let wait_until = image_deadline
                                     .map_or(idle_deadline, |deadline| deadline.min(idle_deadline));
@@ -136,18 +119,8 @@ impl Server {
                                 }
                             }
                             Err(error) => {
-                                break (
-                                    WindowReply {
-                                        dnd,
-                                        view: error_reply(error),
-                                        program_prompt: None,
-                                        clipboard,
-                                        copied,
-                                        notice,
-                                        clipboard_read,
-                                    },
-                                    None,
-                                );
+                                reply.view = error_reply(error);
+                                break (reply, None);
                             }
                         }
                     };
@@ -205,6 +178,15 @@ impl Server {
                 continue;
             }
             let reply = match request {
+                Request::LinkAt(point) => {
+                    let link = attachment.session.link_at(attachment.id, point);
+                    lock_or_recover(feedback).link =
+                        Some(crate::session_wire::LinkResult { point, link });
+                    if let Some(wake) = wake {
+                        wake.notify();
+                    }
+                    continue;
+                }
                 Request::Poll { after } => {
                     polls
                         .try_send(after)

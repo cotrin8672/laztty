@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(test)]
+mod tests;
 use crate::session_wire::{self as wire, RecoveryEntry, RecoveryTarget, Reply, Request};
 use std::{
     process::Command,
@@ -9,10 +11,44 @@ use std::{
 
 /// Recheck the particular owner after starting a compatible client. A name
 /// alone could have been reused while its process was being launched.
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Binding {
     Running(String),
     Saved(RecoveryTarget),
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum Destination<'a> {
+    Running(&'a str),
+    Saved(&'a str),
+}
+
+impl Binding {
+    fn validate(&self, destination: Option<Destination<'_>>) -> Result<()> {
+        match (self, destination) {
+            (Self::Running(_), Some(Destination::Running(_))) => Ok(()),
+            (Self::Saved(target), Some(Destination::Saved(name))) if target.name == name => Ok(()),
+            _ => anyhow::bail!("wrong command for routed session"),
+        }
+    }
+
+    fn check_instance(&self, instance: &str) -> Result<()> {
+        if let Self::Running(expected) = self {
+            ensure!(
+                expected == instance,
+                "the session server changed during attachment"
+            );
+        }
+        Ok(())
+    }
+
+    fn check_target(&self, target: &RecoveryTarget) -> Result<()> {
+        ensure!(
+            matches!(self, Self::Saved(expected) if expected == target),
+            "saved workspace changed during routing"
+        );
+        Ok(())
+    }
 }
 
 struct Route {
@@ -26,6 +62,15 @@ pub(crate) fn routed(binding: &str) -> Result<()> {
     let binding = serde_json::from_str(binding)?;
     let exe = std::env::current_exe()?;
     let registry = Registry::open(&exe, Scope::Logon)?.context("missing compatible runtime")?;
+    install(&ROUTED, &exe, &registry, binding)
+}
+
+fn install(
+    slot: &OnceLock<Route>,
+    exe: &Path,
+    registry: &Registry,
+    binding: Binding,
+) -> Result<()> {
     let dir = registry.root.join(&registry.build);
     verify_private_directory(&dir)?;
     ensure!(
@@ -38,26 +83,33 @@ pub(crate) fn routed(binding: &str) -> Result<()> {
         binding,
         _lease: pin(&dir)?,
     };
-    ROUTED
-        .set(route)
+    slot.set(route)
         .map_err(|_| anyhow::anyhow!("nested session routing"))
 }
 
 pub(crate) fn check_instance(instance: &str) -> Result<()> {
-    if let Some(Binding::Running(expected)) = ROUTED.get().map(|route| &route.binding) {
-        ensure!(
-            expected == instance,
-            "the session server changed during attachment"
-        );
+    if let Some(route) = ROUTED.get() {
+        route.binding.check_instance(instance)?;
     }
     Ok(())
 }
 
 pub(crate) fn check_target(target: &RecoveryTarget) -> Result<()> {
-    if let Some(Binding::Saved(expected)) = ROUTED.get().map(|route| &route.binding) {
-        ensure!(expected == target, "saved workspace changed during routing");
+    if let Some(route) = ROUTED.get() {
+        route.binding.check_target(target)?;
     }
     Ok(())
+}
+
+pub(crate) fn forward_existing(destination: Option<Destination<'_>>) -> Result<bool> {
+    if let Some(route) = ROUTED.get() {
+        route.binding.validate(destination)?;
+        return Ok(false);
+    }
+    let Some(destination) = destination else {
+        return Ok(false);
+    };
+    Catalog::load(matches!(destination, Destination::Saved(_)))?.forward(destination)
 }
 
 struct Runtime {
@@ -100,27 +152,31 @@ impl Runtime {
             entry.owner.endpoint == endpoint.name && entry.owner.build == self.build,
             "unexpected generation endpoint"
         );
-        let mut pipe = endpoint.open()?;
+        let pipe = endpoint.open()?;
         ensure!(
             endpoint.server(&pipe)? == entry.owner.pid,
             "generation process changed"
         );
-        let cancel = pipe.clone();
-        let (done, wait) = mpsc::channel::<()>();
-        thread::Builder::new()
-            .name("generation probe".into())
-            .spawn(move || {
-                if matches!(
-                    wait.recv_timeout(Duration::from_secs(3)),
-                    Err(mpsc::RecvTimeoutError::Timeout)
-                ) {
-                    cancel.cancel();
-                }
-            })?;
-        let result = list(&mut pipe, entry);
-        drop(done);
-        result
+        probe(pipe, entry)
     }
+}
+
+fn probe(mut pipe: crate::session_pipe::Pipe, entry: &Registration) -> Result<Vec<String>> {
+    let cancel = pipe.clone();
+    let (done, wait) = mpsc::channel::<()>();
+    thread::Builder::new()
+        .name("generation probe".into())
+        .spawn(move || {
+            if matches!(
+                wait.recv_timeout(Duration::from_secs(3)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                cancel.cancel();
+            }
+        })?;
+    let result = list(&mut pipe, entry);
+    drop(done);
+    result
 }
 
 pub(super) fn list(
@@ -293,23 +349,31 @@ impl Catalog {
         self.routes.into_iter().flat_map(|(_, _, entries)| entries)
     }
 
-    pub(crate) fn forward(self, name: &str) -> Result<bool> {
+    fn select(self, destination: Destination<'_>) -> Result<Option<(Runtime, Binding)>> {
         let mut matches = self
             .routes
             .into_iter()
             .filter_map(|(runtime, names, entries)| {
-                let binding = if names.iter().any(|n| n == name) {
-                    Binding::Running(runtime.registration.as_ref()?.owner.instance.clone())
-                } else {
-                    Binding::Saved(entries.into_iter().find(|e| e.target.name == name)?.target)
+                let binding = match destination {
+                    Destination::Running(name) if names.iter().any(|n| n == name) => {
+                        Binding::Running(runtime.registration.as_ref()?.owner.instance.clone())
+                    }
+                    Destination::Running(_) => return None,
+                    Destination::Saved(name) => {
+                        Binding::Saved(entries.into_iter().find(|e| e.target.name == name)?.target)
+                    }
                 };
                 Some((runtime, binding))
             });
-        let Some((runtime, binding)) = matches.next() else {
+        let selected = matches.next();
+        ensure!(matches.next().is_none(), "ambiguous session generation");
+        Ok(selected)
+    }
+
+    fn forward(self, destination: Destination<'_>) -> Result<bool> {
+        let Some((runtime, binding)) = self.select(destination)? else {
             return Ok(false);
         };
-        ensure!(matches.next().is_none(), "ambiguous session generation");
-        drop(matches);
         runtime.forward(binding)?;
         Ok(true)
     }

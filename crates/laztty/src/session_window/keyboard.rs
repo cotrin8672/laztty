@@ -446,18 +446,7 @@ impl AttachedWindow {
             Action::SpawnWindow
             | Action::SpawnCommandInNewWindow(_)
             | Action::SpawnSshInNewWindow(_) => {
-                let base = match (
-                    &self.client.local,
-                    source_pane.or_else(|| self.active_pane()),
-                ) {
-                    (Some(session), Some(pane)) => session.directory(pane),
-                    _ => Ok(self.options.cwd.clone()),
-                };
-                if let Err(error) =
-                    base.and_then(|cwd| crate::host::spawn_window(&self.options, cwd, &action))
-                {
-                    self.show_notice(format!("{error:#}"));
-                }
+                self.spawn_window(&action, source_pane);
                 return Ok(());
             }
             Action::ReloadConfiguration => return self.unsupported("Reloading configuration"),
@@ -470,6 +459,21 @@ impl AttachedWindow {
             self.send(command);
         }
         Ok(())
+    }
+
+    fn spawn_window(&mut self, action: &Action, source_pane: Option<u64>) {
+        let base = match (
+            &self.client.local,
+            source_pane.or_else(|| self.active_pane()),
+        ) {
+            (Some(session), Some(pane)) => session.directory(pane),
+            _ => Ok(self.options.cwd.clone()),
+        };
+        if let Err(error) =
+            base.and_then(|cwd| crate::host::spawn_window(&self.options, cwd, action))
+        {
+            self.show_notice(format!("{error:#}"));
+        }
     }
 
     fn confirm_close(&self, label: &str) -> Result<bool> {

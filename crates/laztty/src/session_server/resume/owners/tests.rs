@@ -34,7 +34,9 @@ fn apply(owners: &mut Owners, path: &[u32], created: u64, time: u64, tail: &str)
 }
 
 fn selected(owners: &Owners) -> Option<(u32, bool)> {
-    owners.choice().map(|choice| (choice.pid, choice.confirm))
+    owners
+        .choice()
+        .map(|choice| (choice.pid, choice.record.confirm))
 }
 
 #[test]

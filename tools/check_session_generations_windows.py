@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import time
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
@@ -21,11 +22,11 @@ from check_kitty_keyboard_windows import private_desktop
 from check_session_server_windows import DesktopProcess, USER
 from check_workspace_recovery_windows import cleanup_servers, shells, stop_server, workspace
 from distribution_desktop.bundle import extract, loaded_runtime, sha256, verify_archive
+from package_windows import RUNTIME_MANIFEST, runtime_manifest
 from win32_harness import find_window, wait_until
 
 
 SHELL = (Path(os.environ["SystemRoot"]) / "System32/cmd.exe").resolve()
-MANIFEST = "laztty-runtime.json"
 
 
 def generations(root, archive):
@@ -35,7 +36,7 @@ def generations(root, archive):
     view = original / "laztty-view.exe"
     binaries[view.name] = {"path": str(view), "sha256": sha256(view)}
     hashes = {name: entry["sha256"] for name, entry in binaries.items()}
-    if hashes != json.loads((original / MANIFEST).read_bytes()):
+    if hashes != json.loads((original / RUNTIME_MANIFEST).read_bytes()):
         raise RuntimeError("Runtime manifest does not describe the ZIP binaries")
     verify_archive(archive, None, {"archive": {"sha256": digest}, "binaries": binaries})
     # The pipe namespace includes the image digest, not LOCALAPPDATA.
@@ -51,8 +52,7 @@ def generations(root, archive):
     upgraded = shutil.copytree(original, root / "upgrade")
     with (upgraded / "laztty.exe").open("ab") as stream:
         stream.write(secrets.token_bytes(32))
-    hashes["laztty.exe"] = sha256(upgraded / "laztty.exe")
-    (upgraded / MANIFEST).write_text(json.dumps(hashes), encoding="utf-8")
+    (upgraded / RUNTIME_MANIFEST).write_text(runtime_manifest(upgraded), encoding="utf-8")
 
     def generation(directory):
         entries = {name: {"path": str(directory / name), "sha256": sha256(directory / name)}
@@ -70,7 +70,7 @@ class Commands:
     def __init__(self, root, desktop):
         self.desktop = desktop
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.upper().startswith("LAZTTY_") and k.upper() != "OSC7577_TOKEN"}
+                    if not k.upper().startswith(("LAZTTY_", "ORZMA_")) and k.upper() != "OSC7577_TOKEN"}
         for key in ("LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME"):
             (root / key).mkdir()
             self.env[key] = str(root / key)
@@ -90,18 +90,29 @@ class Commands:
             (cwd / "request.json").write_bytes(b'{"op":"panes"}\n')
             binary = SHELL
             command = ["/d", "/q", "/c", r".\laztty.exe", *command, "<", "request.json"]
+        start = time.monotonic()
         proc = DesktopProcess(self.desktop, binary, command, cwd, self.env, log)
         try:
             yield proc, log
-            if proc.wait(20):
+            if proc.wait(60):
                 raise RuntimeError(f"session {args} failed with {proc.returncode}")
         except Exception:
             print(log.read_text(encoding="utf-8", errors="replace"), flush=True)
+            if proc.poll() is None:
+                for child in psutil.Process(proc.pid).children(recursive=True):
+                    try:
+                        if (Path(child.exe()).is_relative_to(version.root)
+                                and child.cmdline()[1:3] == ["session", "__generation"]):
+                            child.kill()
+                            child.wait(10)
+                    except psutil.NoSuchProcess:
+                        pass
             raise
         finally:
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait(10)
+            print(version.cli.parent.name, args, f"{time.monotonic()-start:.2f}s", flush=True)
 
     def cli(self, version, *args):
         with self.launch(version, args) as (_, log):
@@ -116,7 +127,8 @@ class Commands:
                     raise RuntimeError(f"{action} exited before showing its GUI")
                 return find_window(proc.pid, "LazttyWindow")
 
-            hwnd, pid = wait_until(window, 25, f"{action} window")
+            # A forwarded launch verifies both bundles and may start a server.
+            hwnd, pid = wait_until(window, 60, f"{action} window", interval=.05)
             if version is not target:
                 assert pid != proc.pid and Path(psutil.Process(pid).exe()) == target.binary
             directory, server = workspace(target, name)

@@ -20,13 +20,30 @@ fn ordinary_launch_preserves_the_callers_directory_command_and_window_args() {
     )
     .unwrap()
     .unwrap();
-    let request = launch(&options, Scope::Logon).unwrap();
+    let Request::CreateAuto { launch: request } = ordinary_request(&options, true).unwrap() else {
+        panic!("must request a server-assigned name")
+    };
     assert_eq!(request.argv, ["cmd.exe", "/c", "echo a b", ""]);
     assert_eq!(
         std::path::Path::new(&request.cwd),
         std::env::current_dir().unwrap()
     );
     assert_eq!(options.window_args, ["--no-config"]);
+    let mut options = options;
+    options.program_resume = true;
+    options.resume_rules.push(crate::session_wire::ProgramRule {
+        image: "C:/app.exe".into(),
+        cwd_under: "C:/".into(),
+        args: vec![],
+    });
+    let Request::CreateAuto { launch: elevated } = ordinary_request(&options, false).unwrap()
+    else {
+        panic!("missing ordinary request")
+    };
+    assert!(!elevated.program_resume && elevated.resume_rules.is_empty());
+    assert_eq!(elevated.argv, request.argv);
+    assert_eq!(elevated.cwd, request.cwd);
+    assert_eq!(elevated.env, request.env);
 }
 
 #[test]
@@ -47,6 +64,36 @@ fn launch_filters_private_values_before_unicode_conversion_and_ipc() {
 
 fn parse_args(args: &[&str]) -> std::result::Result<ParsedSession, clap::Error> {
     parse(args.iter().map(|arg| (*arg).to_owned()))
+}
+
+#[test]
+fn generation_routing_excludes_creation_remote_and_ssh_shared_requests() {
+    use generations::Destination::{Running, Saved};
+    for (args, expected) in [
+        (&["new", "work"][..], None),
+        (&["new", "work", "--ssh-share"], None),
+        (&["list"], None),
+        (&["recover", "--list"], None),
+        (&["attach", "work", "--via-ssh", "user@desktop"], None),
+        (&["attach", "work", "--ssh-share"], None),
+        (&["close", "work", "--ssh-share"], None),
+        (&["attach", "work", "--take-size"], Some(Running("work"))),
+        (&["close", "work"], Some(Running("work"))),
+        (&["panes", "work"], Some(Running("work"))),
+        (
+            &["split", "work", "--pane-id", "1", "--left"],
+            Some(Running("work")),
+        ),
+        (&["new-tab", "work"], Some(Running("work"))),
+        (&["control", "work", "--stdio"], Some(Running("work"))),
+        (&["recover", "work"], Some(Saved("work"))),
+        (&["recover", "work", "--discard"], Some(Saved("work"))),
+    ] {
+        let ParsedSession::Command { command, .. } = parse_args(args).unwrap() else {
+            panic!("expected command for {args:?}");
+        };
+        assert_eq!(destination(&command), expected, "{args:?}");
+    }
 }
 
 #[test]

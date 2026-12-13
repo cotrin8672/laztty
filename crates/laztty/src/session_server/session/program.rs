@@ -229,7 +229,11 @@ impl Session {
         let plan = Plan {
             pane,
             layout,
-            resolved: lookup.resolve(),
+            resolved: if self.active_policy.enabled() {
+                lookup.resolve()
+            } else {
+                lookup.disabled()
+            },
             lookup,
         };
         let mut guard = self.lock_live();

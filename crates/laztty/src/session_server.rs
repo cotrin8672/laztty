@@ -109,6 +109,10 @@ struct Server {
     output: mpsc::Sender<Arc<OutputWake>>,
 }
 
+pub(crate) fn ordinary_resume_supported() -> bool {
+    matches!(resume::elevated(), Ok(false))
+}
+
 fn optional_store(
     scope: Scope,
     open: impl FnOnce() -> Result<persistence::Store>,

@@ -96,11 +96,7 @@ impl Policy {
                 let pane = slot.upgrade()?;
                 let state = lock_or_recover(&pane.state);
                 let choice = state.choice.as_ref()?;
-                let mut record = choice.record.clone();
-                if choice.confirm {
-                    Arc::make_mut(&mut record).confirm = true;
-                }
-                Some((id, record))
+                Some((id, choice.record.clone()))
             })
             .collect()
     }

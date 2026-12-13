@@ -16,13 +16,16 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
+import signal
 import sys
 from tempfile import TemporaryDirectory
 import time
 
 
 PYTHON = Path(sys._base_executable).resolve()
-CASES = ("ask", "off", "allowlist", "allowlist-mismatch", "allowlist-crash", "job-pwsh", "job-nu")
+CASES = ("ask", "off", "allowlist", "allowlist-mismatch", "allowlist-crash",
+         "job-pwsh", "job-nu", "job-nu-path")
 
 
 def reported_argv():
@@ -33,6 +36,14 @@ def reported_argv():
 def resumed():
     # Keep one receipt per launch even if a duplicate process exits immediately.
     root = Path(os.environ["RESUME_TEST_DIRECTORY"])
+    interrupts = 0
+
+    def interrupted(signum, frame):
+        nonlocal interrupts
+        interrupts += 1
+        (root / f"interrupt-{interrupts}").write_text(str(os.getpid()))
+
+    signal.signal(signal.SIGINT, interrupted)
     path = root / f"resumed-{os.getpid()}.json"
     receipt = dict(pid=os.getpid(), cwd=os.getcwd(), exe=sys.executable,
                    argv=sys.orig_argv, pane=int(os.environ["LAZTTY_PANE_ID"]))
@@ -95,10 +106,12 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--resumed"]:
     resumed()
     sys.exit()
 
-from check_kitty_keyboard_windows import private_desktop, attached_keyboard, focus
+from check_kitty_keyboard_windows import (
+    VK_CONTROL, VK_LCONTROL, attached_keyboard, focus, hold_modifier, private_desktop, tap,
+)
 from distribution_desktop.window import WindowEnum, capture_client, owner, send, window_class
 from check_workspace_recovery_windows import (
-    USER, cleanup_servers, fixture_server, isolated_check, pane, shells, stop_server, workspace,
+    USER, cleanup_servers, fixture_server, isolated_check, shells, stop_server, workspace,
 )
 from win32_harness import (
     ROOT, close, command, executable, find_window, key, nushell_executable, wait_file, wait_until,
@@ -106,7 +119,7 @@ from win32_harness import (
 )
 
 
-def saved(directory, present, shutdown=None):
+def saved(directory, present, shutdown=None, start_dir=None):
     def committed():
         try:
             current = json.loads((directory / "index.json").read_bytes())["current"]
@@ -118,6 +131,8 @@ def saved(directory, present, shutdown=None):
         if shutdown and state["shutdown_state"] != shutdown:
             return None
         item, = state["layout"]["panes"]
+        if start_dir is not None and not Path(item["start_dir"]).samefile(start_dir):
+            return None
         if (item["data"]["resume"] is not None) == present:
             return item
     return wait_until(committed, 12, f"committed resume presence={present}, shutdown={shutdown}", interval=.05)
@@ -170,10 +185,21 @@ def pending_frame(client):
         return frame
 
 
-def decide(client, action):
+def focus_private(client):
+    with attached_keyboard(USER.GetWindowThreadProcessId(client.hwnd, None)):
+        focus(client.hwnd)
+    USER.SendMessageW(client.hwnd, 0x86, 1, 0)  # WM_NCACTIVATE
+    USER.SendMessageW(client.hwnd, 0x07, 0, 0)  # WM_SETFOCUS
+
+
+def decide(client, action, image=PYTHON):
     # SendMessage would block the harness in the modal dialog.
     x, y, right, bottom = window_rect(client.hwnd, client=True)
     dx, dy = (right - x) // 2, (bottom - y) // 2
+    if image != PYTHON:
+        # A previous modal dialog can clear focus and pointer tracking.
+        focus_private(client)
+        dx += 16
     for msg, buttons in ((0x200, 0), (0x201, 1), (0x202, 0)):
         if not USER.PostMessageW(client.hwnd, msg, buttons, dx | (dy << 16)):
             raise ctypes.WinError()
@@ -187,6 +213,7 @@ def decide(client, action):
     details = ctypes.create_unicode_buffer(32768)
     if not send(edit, 0x0D, len(details), ctypes.addressof(details), 2, 3000, None):  # WM_GETTEXT
         raise ctypes.WinError(ctypes.get_last_error())
+    assert f"Executable = {lua(image)}\r\n" in details.value, "incorrect executable in resume dialog"
     for index, value in enumerate(reported_argv()):
         if index == 3:  # The path may contain user-specific escaped Unicode.
             continue
@@ -211,15 +238,15 @@ def pending(check, client, server, directory, record, label):
     assert not list(check.cwd.glob("resumed-*.json"))
 
 
-def verify_resumed(check, server, directory, item):
+def verify_resumed(check, server, directory, item, image):
     path, = wait_until(lambda: list(check.cwd.glob("resumed-*.json")), 25, "resumed child receipt")
     proof = json.loads(path.read_bytes())
-    process, = shells(server, PYTHON, 1)
+    process, = shells(server, image, 1)
     assert proof["pid"] == process.pid and proof["pane"] == item["id"]
     assert proof["argv"] == reported_argv()
-    assert Path(proof["exe"]).samefile(PYTHON) and Path(process.exe()).samefile(PYTHON)
+    assert Path(proof["exe"]).samefile(image) and Path(process.exe()).samefile(image)
     assert Path(proof["cwd"]).samefile(check.cwd / "復旧 work")
-    consumed = saved(directory, False)
+    consumed = saved(directory, False, start_dir=check.cwd / "復旧 work")
     assert consumed["id"] == item["id"]
     attempt = consumed["data"]["last_attempt"]
     assert attempt["record_id"] == item["data"]["resume"]["record_id"]
@@ -242,11 +269,41 @@ def job_commands(check, mode):
     return shell, [*shell, *launch]
 
 
+def change_shell_path(check):
+    # Use a separate native image, not a shim or a user profile. Keep Python's
+    # standard library in its installation directory.
+    image = check.root / "alternate" / PYTHON.name
+    image.parent.mkdir()
+    shutil.copyfile(PYTHON, image)
+    image.with_suffix("._pth").write_text(
+        "\n".join(str(PYTHON.parent / leaf) for leaf in ("Lib", "DLLs")), encoding="utf-8"
+    )
+    check.env["RESUME_TEST_ALT"] = str(image.parent)
+    config = Path(check.env["XDG_CONFIG_HOME"]) / "nushell"
+    config.mkdir()
+    (config / "env.nu").write_text(
+        "$env.PATH = ($env.PATH | prepend $env.RESUME_TEST_ALT)\n"
+        "'ready' | save -f ($env.RESUME_TEST_DIRECTORY | path join 'profile-loaded')\n"
+    )
+    (config / "config.nu").touch()
+    return image
+
+
 def verify_job_return(check, mode, client, process, shell):
     helper = process.parent()
     parent = helper.parent()
     assert Path(helper.exe()).samefile(check.binary) and helper.cmdline()[1] == "__resume-job"
     assert Path(parent.exe()).samefile(shell[0])
+    with attached_keyboard(USER.GetWindowThreadProcessId(client.hwnd, None)):
+        focus(client.hwnd)
+        for count in (1, 2):
+            with hold_modifier(client.hwnd, VK_CONTROL, VK_LCONTROL):
+                tap(client.hwnd, ord("C"))
+                assert int(wait_file(check.cwd / f"interrupt-{count}")) == process.pid
+            assert process.is_running() and helper.is_running() and parent.is_running()
+            assert process.parent() == helper and helper.parent() == parent
+    check.record("child handled two interrupts with original helper and shell alive",
+                 mode=mode, child=process.pid, helper=helper.pid, shell=parent.pid)
     (check.cwd / "exit-job").touch()
     wait_until(lambda: not process.is_running() and not helper.is_running(), 10, "resumed job exit")
     assert parent.is_running()
@@ -287,8 +344,12 @@ def scenario(check, mode, desktop):
 
     default = [shell, "/d", "/q"]
     job = mode.startswith("job-")
+    image = PYTHON
     if job:
         job_shell, initial = job_commands(check, mode)
+        if mode == "job-nu-path":
+            job_shell.remove("--no-config-file")
+            image = change_shell_path(check)
     else:
         initial = [PYTHON, "-I", "-S", str(Path(__file__).resolve()), "--fixture"]
 
@@ -333,19 +394,20 @@ def scenario(check, mode, desktop):
         configure(policy, program)
         restored = check.open(label, ["session", "recover", name], check.root,
                               foreground=False, desktop=desktop)
-        with attached_keyboard(USER.GetWindowThreadProcessId(restored.hwnd, None)):
-            focus(restored.hwnd)
-        USER.SendMessageW(restored.hwnd, 0x86, 1, 0)  # WM_NCACTIVATE
-        USER.SendMessageW(restored.hwnd, 0x07, 0, 0)  # WM_SETFOCUS
+        focus_private(restored)
         recovered, owner = workspace(check, name)
         assert recovered == directory
         return restored, owner
 
     def verify_shell(client, owner, label):
-        saved(directory, False)
+        # Opening a program commits its new directory to the layout. A
+        # discarded or disabled candidate leaves the original directory intact.
+        cwd = check.cwd if mode in ("ask", "off") else check.cwd / "復旧 work"
+        saved(directory, False, start_dir=cwd)
         process, = shells(owner, shell, 1)
         assert process.cmdline()[1:] == ["/d", "/q"]
-        assert pane(check, client, label) == item["id"]
+        command(client.hwnd, f">{label}.txt echo %LAZTTY_PANE_ID%")
+        assert int(wait_file(cwd / f"{label}.txt")) == item["id"]
         assert not (check.cwd / "unexpected-launch").exists()
         return process
 
@@ -367,7 +429,25 @@ def scenario(check, mode, desktop):
             pending(check, restored, server, directory, record, mode)
             decide(restored, "resume")
             check.record("explicit approval required", mode=mode)
-        previous = verify_resumed(check, server, directory, item)
+        if mode == "job-nu-path":
+            try:
+                wait_file(check.cwd / "profile-loaded", "ready", timeout=22)
+            except RuntimeError:
+                print("Path review diagnostics", [p.name() for p in server.children(recursive=True)],
+                      [p.name for p in check.cwd.iterdir()], flush=True)
+                capture_client(restored.hwnd).save(check.output / "path-failure.png")
+                raise
+            wait_until(lambda: not server.children(recursive=True), 25, "old shell hook to stop")
+            pending(check, restored, server, directory, record, "path-changed")
+            decide(restored, "resume", image)
+            check.record("shell PATH change required review of a different executable")
+        try:
+            previous = verify_resumed(check, server, directory, item, image)
+        except RuntimeError:
+            print("Observed processes", [(p.name(), p.pid) for p in server.children(recursive=True)],
+                  [entry.name for entry in check.cwd.iterdir()], flush=True)
+            capture_client(restored.hwnd).save(check.output / "launch-failure.png")
+            raise
         if job:
             previous = verify_job_return(check, mode, restored, previous, job_shell)
 

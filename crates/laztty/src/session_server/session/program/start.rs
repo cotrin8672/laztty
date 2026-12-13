@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 
 impl Session {
     pub(in crate::session_server::session) fn try_automatic(&self) -> bool {
-        if !self.writer.as_ref().is_some_and(Writer::was_clean) {
+        if !self.active_policy.enabled() || !self.writer.as_ref().is_some_and(Writer::was_clean) {
             return false;
         }
         let mut guard = self.lock_live();
@@ -99,6 +99,7 @@ impl Session {
 
     pub(super) fn start_plan(&self, view: Option<u64>, mut plan: Plan) -> Result<()> {
         let pane = plan.pane;
+        ensure!(self.active_policy.enabled(), "program resume is disabled");
         ensure!(
             plan.resolved.reason.is_none() && plan.resolved.unchanged(&plan.lookup),
             "program changed, review again"
@@ -190,6 +191,7 @@ impl Live {
             };
             self.launch.resume_policy().forget(pane);
             self.dnd.end_pane(pane);
+            self.launch.surfaces.remove(pane);
             self.mux.replace_pane_session(
                 pane,
                 PaneSlot::Dormant,

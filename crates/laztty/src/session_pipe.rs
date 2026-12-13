@@ -35,6 +35,7 @@ use windows_sys::Win32::{
 };
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
+const CHILD_START_TIMEOUT: Duration = Duration::from_secs(20);
 const RETRY_DELAY: Duration = Duration::from_millis(25);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -129,7 +130,7 @@ impl Endpoint {
 
 pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
     let endpoint = Endpoint::current(scope)?;
-    let deadline = Instant::now() + START_TIMEOUT;
+    let mut deadline = Instant::now() + START_TIMEOUT;
     let mut launched = None;
     loop {
         let error = match endpoint.open() {
@@ -150,7 +151,12 @@ pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
             }
             if launched.is_none() {
                 match launch::start(scope) {
-                    Ok(child) => launched = Some(child),
+                    Ok(child) => {
+                        // Staging and hashing precede CreateProcessW. The
+                        // server's own build check starts only after launch.
+                        deadline = Instant::now() + CHILD_START_TIMEOUT;
+                        launched = Some(child);
+                    }
                     Err(error) => {
                         // Another caller can start a server between open and
                         // launch, including when this process is in a job.
@@ -185,14 +191,12 @@ pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
     }
 }
 
-pub(crate) fn listen(
-    scope: Scope,
-    instance: &str,
-    accept: impl Fn(Pipe, Access, u32) + Send + Sync + 'static,
-) -> Result<()> {
-    let endpoint = Endpoint::current(scope)?;
-    let security = endpoint.identity.security(scope)?;
-    let mut pending = match endpoint.create(&security, true) {
+fn first_listener<T>(
+    endpoint: &Endpoint,
+    security: &SecurityDescriptor,
+    register: impl FnOnce() -> Result<T>,
+) -> Result<Option<(Pipe, T)>> {
+    let pending = match endpoint.create(security, true) {
         Ok(pipe) => pipe,
         Err(error) => {
             if win_error(&error, ERROR_ACCESS_DENIED)
@@ -201,13 +205,28 @@ pub(crate) fn listen(
                 endpoint
                     .server(&pipe)
                     .context("authenticate the existing session server")?;
-                return Ok(());
+                return Ok(None);
             }
             return Err(error).context("reserve the first local session pipe instance");
         }
     };
     // A competing launcher must not overwrite the winner's registration.
-    let _registration = generations::register(&endpoint, instance)?;
+    Ok(Some((pending, register()?)))
+}
+
+pub(crate) fn listen(
+    scope: Scope,
+    instance: &str,
+    accept: impl Fn(Pipe, Access, u32) + Send + Sync + 'static,
+) -> Result<()> {
+    let endpoint = Endpoint::current(scope)?;
+    let security = endpoint.identity.security(scope)?;
+    let Some((mut pending, _registration)) = first_listener(&endpoint, &security, || {
+        generations::register(&endpoint, instance)
+    })?
+    else {
+        return Ok(());
+    };
     let accept = Arc::new(accept);
     loop {
         let connected = connected(&pending).context("accept a local session connection")?;

@@ -289,7 +289,7 @@ fn real_pty_reports_reach_only_the_local_receiver() {
     let (terminal, _, source) = context
         .start(0, argv, None, &context.directory, geometry)
         .unwrap();
-    source.bind(0);
+    source.bind(0, &mut Default::default());
     let pane = lock_or_recover(&context.resume_policy().panes)[&0]
         .upgrade()
         .unwrap();
@@ -371,7 +371,7 @@ fn real_pty_reports_reach_only_the_local_receiver() {
         let state = lock_or_recover(&pane.state);
         assert!(!state.disabled && !terminal.exited());
         let Some(choice) = &state.choice else { break };
-        pending_exit |= choice.confirm;
+        pending_exit |= choice.record.confirm;
         drop(state);
         ready
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))

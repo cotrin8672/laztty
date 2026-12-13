@@ -12,7 +12,11 @@ pub(super) fn run(
         bail!("unexpected workspace recovery list response");
     };
     let Some(name) = name else {
-        entries.extend(generations::Catalog::load(true)?.entries());
+        let compatible: Vec<_> = generations::Catalog::load(true)?.entries().collect();
+        // The same saved tree may be visible both to this server and to
+        // its original runtime. Keep the original runtime's recovery status.
+        entries.retain(|entry| !compatible.iter().any(|other| other.target == entry.target));
+        entries.extend(compatible);
         entries.sort_by(|a, b| a.target.name.cmp(&b.target.name));
         attach_cli(STD_OUTPUT_HANDLE);
         println!("{}", listing(&entries));

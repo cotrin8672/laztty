@@ -136,6 +136,19 @@ fn native(path: &Path) -> bool {
 }
 
 impl Lookup {
+    pub fn disabled(&self) -> Resolved {
+        Resolved {
+            cwd: self
+                .record
+                .cwd
+                .clone()
+                .unwrap_or_else(|| self.saved.clone()),
+            image: None,
+            reason: Some("Program resume requires a non-elevated local server.".into()),
+            files: None,
+        }
+    }
+
     fn image(&self) -> Option<PathBuf> {
         let program = self.record.argv.first()?;
         let path = Path::new(program);

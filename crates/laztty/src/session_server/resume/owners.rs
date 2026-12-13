@@ -40,15 +40,15 @@ struct Live {
 pub(super) struct Choice {
     pub(super) pid: u32,
     pub(super) record: Arc<Resume>,
-    pub(super) confirm: bool,
     pub(super) exited: Option<Instant>,
 }
 
 impl Choice {
     pub(super) fn mark_pending(&mut self) {
-        self.confirm = true;
         if self.record.exit_state != ExitState::ExitPending {
-            Arc::make_mut(&mut self.record).exit_state = ExitState::ExitPending;
+            let record = Arc::make_mut(&mut self.record);
+            record.confirm = true;
+            record.exit_state = ExitState::ExitPending;
         }
     }
 }
@@ -175,10 +175,13 @@ impl Owners {
         let selected = other
             .filter(|live| live.order > first.order)
             .unwrap_or(first);
+        let mut record = selected.record.clone();
+        if other.is_some() || selected.exited.is_some() {
+            Arc::make_mut(&mut record).confirm = true;
+        }
         Some(Choice {
-            record: selected.record.clone(),
+            record,
             pid: selected.pid,
-            confirm: other.is_some() || selected.exited.is_some(),
             exited: selected.exited,
         })
     }

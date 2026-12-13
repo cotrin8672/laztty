@@ -27,6 +27,25 @@ pub(crate) fn window_test_pair() -> (Pipe, Pipe) {
 }
 
 #[test]
+fn the_losing_launcher_cannot_replace_the_winners_registration() {
+    let endpoint = endpoint(Scope::Logon);
+    let security = endpoint.identity.security(Scope::Logon).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let record = root.path().join("owner");
+    let attempt = |instance| {
+        first_listener(&endpoint, &security, || {
+            std::fs::write(&record, instance)?;
+            Ok(())
+        })
+        .unwrap()
+    };
+    let (winner, ()) = attempt("winner").unwrap();
+    assert!(attempt("loser").is_none());
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "winner");
+    drop(winner);
+}
+
+#[test]
 fn first_instance_is_exclusive_and_the_authenticated_pipe_is_duplex() {
     for scope in [Scope::Logon, Scope::SshShare] {
         check_duplex(scope);

@@ -234,7 +234,7 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
-fn forward_existing(command: &SessionCommand) -> Result<bool> {
+fn destination(command: &SessionCommand) -> Option<generations::Destination<'_>> {
     let name = match command {
         SessionCommand::Attach { name, target, .. }
             if !target.ssh_share && target.via_ssh.is_none() =>
@@ -252,15 +252,15 @@ fn forward_existing(command: &SessionCommand) -> Result<bool> {
         SessionCommand::Recover {
             name: Some(name), ..
         } => {
-            return generations::Catalog::load(true)?.forward(name);
+            return Some(generations::Destination::Saved(name));
         }
-        _ => return Ok(false),
+        _ => return None,
     };
-    generations::Catalog::load(false)?.forward(name)
+    Some(generations::Destination::Running(name))
 }
 
 fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
-    if forward_existing(&command)? {
+    if generations::forward_existing(destination(&command))? {
         return Ok(());
     }
     match command {
@@ -363,10 +363,17 @@ fn local_scope(ssh_share: bool) -> Scope {
 
 pub(crate) fn open_default(options: Options) -> Result<()> {
     let scope = Scope::Logon;
-    let request = Request::CreateAuto {
-        launch: launch(&options, scope)?,
-    };
+    let request = ordinary_request(&options, crate::session_server::ordinary_resume_supported())?;
     open_session_window(Target::Local(scope), request, options, true, false)
+}
+
+fn ordinary_request(options: &Options, can_resume: bool) -> Result<Request> {
+    let mut launch = launch(options, Scope::Logon)?;
+    if !can_resume {
+        launch.program_resume = false;
+        launch.resume_rules.clear();
+    }
+    Ok(Request::CreateAuto { launch })
 }
 
 fn open_session_window(
