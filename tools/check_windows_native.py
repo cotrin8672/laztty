@@ -1,0 +1,134 @@
+"""Run the Windows-only readback, host and optional external ConPTY checks."""
+import argparse
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from urllib.request import urlopen
+from zipfile import ZipFile
+
+from build_windows import ROOT, stage_conpty
+from check_resume_receiver_windows import TEST as RESUME_RECEIVER_TEST
+
+
+GPU_TESTS = (
+    "pane_cards::tests::single_card_corners_alpha_and_explicit_cells",
+    "pane_cards::tests::layered_split_cards_keep_tight_two_dip_gutters_and_dual_outlines",
+    "pane_cards::tests::material::acrylic_layers_transmit_patterned_backplates_up_to_the_footer",
+    "images::tests::kitty_layers_and_clipped_source_pixels",
+    "images::tests::kitty_texture_cache_reuses_generations_within_limits",
+)
+HOST_TESTS = (
+    RESUME_RECEIVER_TEST,
+    "host::clipboard_test::private_station_unicode_copy_and_repeated_paste",
+    "host::dropped_files::tests::native_ole_routes_drops_to_the_release_pane",
+)
+EXTERNAL_TESTS = (
+    "neovim_receives_alt_letter_and_control_space",
+    "neovim_multiline_paste_preserves_crlf_content_and_indent",
+    "edit_in_neovim",
+    "interrupt_preserves_configured_nushell_through_path_launchers",
+    "nushell_multiline_paste_keeps_the_prompt_and_waits_for_enter",
+    "nushell_typed_and_pasted_symbols",
+    "bat_color_policy_in_child_pty",
+)
+
+# GitHub release assets and their SHA-256 digests, extracted only for this run.
+APPLICATIONS = {
+    "nvim": ("neovim/neovim/releases/download/v0.11.5/nvim-win64.zip",
+             "718e731326e7759cf17bbbb33f38975707a2ac85642614686b818ef5fde38f48"),
+    "nu": ("nushell/nushell/releases/download/0.110.0/nu-0.110.0-x86_64-pc-windows-msvc.zip",
+           "70ad9dbc5e6f82fc5bb1fafe6bc39ddd4e50c8fa1eb5450d5c4a1dc5456161be"),
+    "bat": ("sharkdp/bat/releases/download/v0.26.1/bat-v0.26.1-x86_64-pc-windows-msvc.zip",
+            "0f729b4b6f5f28d395c641eacc2e9ff68d0096b85aa0eec344aa62425144b69b"),
+}
+
+
+def external_environment(directory):
+    env = os.environ.copy()
+    for name, (asset, digest) in APPLICATIONS.items():
+        print(f"Installing {asset}", flush=True)
+        with urlopen(f"https://github.com/{asset}", timeout=60) as response:
+            data = response.read()
+        if sha256(data).hexdigest() != digest:
+            raise RuntimeError(f"SHA-256 mismatch for {asset}")
+        with ZipFile(BytesIO(data)) as archive:
+            archive.extractall(directory / name)
+        executable, = (directory / name).rglob(f"{name}.exe")
+        env["PATH"] = str(executable.parent) + os.pathsep + env["PATH"]
+    env.pop("LAZTTY_TEST_NU_PATH", None)
+    env.pop("LAZTTY_TEST_BAT_COLOR_SCENARIO", None)
+    return env
+
+
+def test_binaries(*args):
+    # Match the CI workspace and feature selections exactly. Asking Cargo for a single
+    # package here can change feature unification and rebuild the entire graphics stack.
+    output = subprocess.check_output([
+        "cargo", "test", "--locked", "--no-run", "--message-format=json-render-diagnostics", *args,
+    ], cwd=ROOT, encoding="utf-8")
+    return [item for item in map(json.loads, output.splitlines())
+            if item.get("executable") and item["profile"]["test"]]
+
+
+def select_binary(binaries, kind, name):
+    matches = [Path(item["executable"]) for item in binaries
+               if item["target"]["name"] == name and kind in item["target"]["kind"]]
+    if len(matches) != 1:
+        raise RuntimeError(f"Expected one {kind} test executable for {name}, got {matches}")
+    return matches[0]
+
+
+def run_tests(binary, names, env=None):
+    result = subprocess.run([
+        binary, "--ignored", "--exact", "--test-threads=1", "--color=never", *names,
+    ], cwd=ROOT, env=env, stdout=subprocess.PIPE, encoding="utf-8", timeout=180)
+    print(result.stdout, flush=True)
+    result.check_returncode()
+    lines = set(result.stdout.splitlines())
+    missing = [name for name in names if f"test {name} ... ok" not in lines]
+    if not names or missing:
+        raise RuntimeError(f"{Path(binary).name} did not run all required tests: {missing}")
+
+
+def host_environment(directory):
+    # The hosted runner's TEMP may contain RUNNER~1. Explorer expands that alias
+    # in CF_HDROP, but the fixture compares the exact URI of its original file.
+    long_path = str(directory.resolve(strict=True))
+    return dict(os.environ, TMP=long_path, TEMP=long_path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--external", action="store_true", help="also test pinned Neovim, Nushell and bat")
+    args = parser.parse_args()
+    gpu = test_binaries("-p", "laztty-render", "-p", "laztty", "--lib", "--features", "laztty-render/gpu-audit")
+    workspace = test_binaries("--workspace")
+    failures = []
+
+    def verify(binary, names, env=None):
+        try:
+            run_tests(binary, names, env)
+        except (subprocess.SubprocessError, RuntimeError) as error:
+            # Run independent groups even if one environment or assertion fails.
+            failures.append(str(error))
+    # Keep the bundled runtime out of Cargo's deps directory and unrelated workspace tests.
+    with TemporaryDirectory(prefix="laztty-native-") as temp:
+        directory = Path(temp)
+        stage_conpty(directory, "x64")
+        host = select_binary(workspace, "bin", "laztty")
+        verify(shutil.copy2(host, directory), HOST_TESTS, host_environment(directory))
+        verify(select_binary(gpu, "lib", "laztty_render"), GPU_TESTS)
+        if args.external:
+            conpty = select_binary(workspace, "test", "conpty")
+            verify(shutil.copy2(conpty, directory), EXTERNAL_TESTS, external_environment(directory))
+    if failures:
+        raise SystemExit("\n".join(failures))
+
+
+if __name__ == "__main__":
+    main()
