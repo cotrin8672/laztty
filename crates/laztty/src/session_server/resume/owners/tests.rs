@@ -63,6 +63,52 @@ fn ancestor_hides_newer_descendants_before_independent_branches_compete() {
 }
 
 #[test]
+fn unrelated_processes_cannot_reserve_slots_or_advance_timestamps() {
+    for tail in ["clear=1", "argv=%%%", REPORT] {
+        let mut owners = Owners::default();
+        owners.apply(&report(2, 101, tail), 101, |_| {
+            Err(io::ErrorKind::PermissionDenied.into())
+        });
+        assert!(owners.entries.is_empty());
+        apply(&mut owners, &[1, 2], 20, 100, REPORT);
+        assert_eq!(selected(&owners), Some((2, false)));
+    }
+}
+
+#[test]
+fn another_generation_cannot_mutate_a_pinned_owner() {
+    let mut owners = Owners::default();
+    apply(&mut owners, &[1, 2], 20, 100, REPORT);
+    for tail in ["clear=1", "argv=%%%", "argv=Yg=="] {
+        apply(&mut owners, &[1, 2], 30, 101, tail);
+        assert_eq!(selected(&owners), Some((2, false)));
+        assert_eq!(owners.choice().unwrap().record.argv, ["nvim"]);
+    }
+    // Same-second messages from the original owner remain ordered, including
+    // an identical registration after a clear.
+    apply(&mut owners, &[1, 2], 20, 100, "argv=Yg==");
+    assert_eq!(owners.choice().unwrap().record.argv, ["b"]);
+    apply(&mut owners, &[1, 2], 20, 100, "clear=1");
+    assert!(owners.choice().is_none());
+    apply(&mut owners, &[1, 2], 20, 100, REPORT);
+    assert_eq!(owners.choice().unwrap().record.argv, ["nvim"]);
+}
+
+#[test]
+fn a_pinned_owner_can_be_retired_even_if_it_has_already_exited() {
+    for tail in ["clear=1", "argv=%%%"] {
+        let mut owners = Owners::default();
+        apply(&mut owners, &[1, 2], 20, 100, REPORT);
+        apply(&mut owners, &[1, 3], 30, 100, REPORT);
+        owners.apply(&report(3, 101, tail), 101, |_| {
+            Err(io::ErrorKind::NotFound.into())
+        });
+        apply(&mut owners, &[1, 3], 30, 100, REPORT);
+        assert_eq!(selected(&owners), Some((2, false)));
+    }
+}
+
+#[test]
 fn failed_inspection_invalidates_the_record_and_blocks_older_reports() {
     let mut owners = Owners::default();
     apply(&mut owners, &[1], 10, 100, REPORT);
