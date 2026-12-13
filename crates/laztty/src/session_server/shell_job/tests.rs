@@ -19,7 +19,7 @@ fn hooks_preserve_interactive_options_and_never_include_job_arguments() {
         [
             "-NoExit",
             "-Command",
-            "& $env:LAZTTY_EXE __resume-job '4e925ea7fd154cab8a83ff0a476f7682' | Out-Null"
+            "[System.Diagnostics.Process]::Start($env:LAZTTY_EXE, '__resume-job 4e925ea7fd154cab8a83ff0a476f7682').WaitForExit()"
         ]
     );
     let launched = hook(&command(&["PWSH", "-NoExit"]), ID).unwrap();

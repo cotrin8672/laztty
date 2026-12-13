@@ -95,8 +95,10 @@ fn hook(command: &[String], id: &str) -> Option<Vec<String>> {
                 command.push("-NoExit".into());
             }
             command.push("-Command".into());
-            // Piping to Out-Null makes PowerShell wait for a Windows GUI binary.
-            command.push(format!("& $env:LAZTTY_EXE __resume-job '{id}' | Out-Null"));
+            // A native pipeline can kill its producer on Ctrl+C, leaving
+            // the application alive behind a new PowerShell prompt. Wait on
+            // the process itself. Only the generated hex ID reaches -Command.
+            command.push(format!("[System.Diagnostics.Process]::Start($env:LAZTTY_EXE, '__resume-job {id}').WaitForExit()"));
         }
         Shell::Nu => {
             command.push("--execute".into());
