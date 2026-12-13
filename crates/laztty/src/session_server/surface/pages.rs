@@ -1,0 +1,229 @@
+//! Per-attachment delivery and bounded RPC/resource work. Only a live page
+//! holds its route strongly. A late file read cannot address a replacement.
+use crate::{
+    session_wire::{PagePush, WindowPush},
+    webview::{AssetSource, queue_asset_work},
+};
+use laztty_surface::{MountId, PageOutcome, SocketHost, WebviewCommand};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::JoinHandle,
+};
+
+pub(super) struct Connection {
+    push: Arc<dyn Fn(WindowPush) -> bool + Send + Sync>,
+    assets: Arc<Semaphore>,
+    calls: Arc<Semaphore>,
+}
+impl Connection {
+    pub(super) fn new(push: Arc<dyn Fn(WindowPush) -> bool + Send + Sync>) -> Self {
+        Self {
+            push,
+            assets: Arc::new(Semaphore::new(32)),
+            calls: Arc::new(Semaphore::new(16)),
+        }
+    }
+}
+
+struct Route {
+    connection: Arc<Connection>,
+    pane: u64,
+    id: u64,
+    generation: u64,
+}
+impl Route {
+    fn send(&self, action: PagePush) {
+        (self.connection.push)(WindowPush {
+            pane: self.pane,
+            id: self.id,
+            generation: self.generation,
+            action,
+        });
+    }
+    fn asset(&self, request: u64, result: Result<(String, Vec<u8>), u16>) {
+        let (status, mime, bytes) = match result {
+            Ok((mime, bytes)) => (200, mime, bytes),
+            Err(status) => (status, String::new(), Vec::new()),
+        };
+        self.send(PagePush::Asset {
+            request,
+            status,
+            mime,
+            bytes,
+        });
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Slot {
+    // Keep the high water mark even after a navigation destroys a page.
+    generation: Option<u64>,
+    route: Option<Arc<Route>>,
+    pub(super) visible: bool,
+    pub(super) ready: bool,
+    calls: HashMap<String, Call>,
+}
+
+struct Call {
+    page_req: String,
+    timeout: JoinHandle<()>,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        self.timeout.abort();
+    }
+}
+
+impl Slot {
+    pub(super) fn bind(
+        &mut self,
+        socket: &SocketHost,
+        mount: MountId,
+        subscriber: &Arc<Connection>,
+        request: &crate::session_wire::PageRequest,
+    ) -> bool {
+        if self
+            .generation
+            .is_some_and(|generation| request.generation <= generation)
+        {
+            return self.generation == Some(request.generation) && self.route.is_some();
+        }
+        self.close(socket, mount);
+        self.generation = Some(request.generation);
+        self.route = Some(Arc::new(Route {
+            connection: subscriber.clone(),
+            pane: request.pane,
+            id: request.id,
+            generation: request.generation,
+        }));
+        true
+    }
+    pub(super) fn close(&mut self, socket: &SocketHost, mount: MountId) {
+        self.route = None;
+        self.ready = false;
+        for (key, _) in self.calls.drain() {
+            let _ = socket.expire_call(mount, &key);
+        }
+    }
+
+    pub(super) fn push(&self, action: PagePush) {
+        if let Some(route) = &self.route {
+            route.send(action);
+        }
+    }
+
+    pub(super) fn asset(
+        &self,
+        source: Option<&Arc<AssetSource>>,
+        handle: &str,
+        request: u64,
+        url: String,
+    ) {
+        let Some(route) = &self.route else { return };
+        let Some(source) = source.cloned() else {
+            return route.asset(request, Err(404));
+        };
+        let Ok(permit) = route.connection.assets.clone().try_acquire_owned() else {
+            return route.asset(request, Err(503));
+        };
+        let pending = Arc::downgrade(route);
+        let handle = handle.to_owned();
+        if !queue_asset_work(move || {
+            let _permit = permit;
+            if pending.strong_count() == 0 {
+                return;
+            }
+            let result = source.read_asset(&url, &handle);
+            if let Some(route) = pending.upgrade() {
+                route.asset(request, result);
+            }
+        }) {
+            route.asset(request, Err(503));
+        }
+    }
+
+    pub(super) fn call(
+        &mut self,
+        socket: &SocketHost,
+        mount: MountId,
+        page_req: String,
+        method: String,
+        params: serde_json::Value,
+    ) {
+        let Some(route) = &self.route else { return };
+        let reject = |reason: &str| {
+            route.send(PagePush::Reply {
+                page_req: page_req.clone(),
+                outcome: Err(reason.into()),
+            })
+        };
+        let Ok(permit) = route.connection.calls.clone().try_acquire_owned() else {
+            return reject("busy");
+        };
+        let Ok(runtime) = laztty_surface::shared_runtime() else {
+            return reject("owner_unavailable");
+        };
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let key = NEXT.fetch_add(1, Ordering::Relaxed).to_string();
+        let command = WebviewCommand::PageCall {
+            mount,
+            page_req: key.clone(),
+            method,
+            params,
+        };
+        if socket.command(command).is_err() {
+            return reject("owner_unavailable");
+        }
+        // Upstream sends a PageReply for both refusal and deadline. Only the
+        // first reply consumes the route. Expiration cannot cancel CLI effects.
+        let host = socket.clone();
+        let relay = key.clone();
+        let timeout = runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            if let Err(error) = host.expire_call(mount, &relay) {
+                tracing::warn!("expire Orzma call: {error:#}");
+            }
+        });
+        self.calls.insert(
+            key,
+            Call {
+                page_req,
+                timeout,
+                _permit: permit,
+            },
+        );
+    }
+
+    pub(super) fn reply(&mut self, key: &str, outcome: &mut Option<PageOutcome>) {
+        if let Some(call) = self.calls.remove(key)
+            && let Some(result) = outcome.take()
+        {
+            self.push(PagePush::Reply {
+                page_req: call.page_req.clone(),
+                outcome: result,
+            });
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        for call in self.calls.values() {
+            self.push(PagePush::Reply {
+                page_req: call.page_req.clone(),
+                outcome: Err("owner_gone".into()),
+            });
+        }
+        self.push(PagePush::Closed);
+    }
+}

@@ -13,7 +13,7 @@ use cells::CellTable;
 use images::FrameImages;
 pub(crate) use images::{WireImageMetaCache, WireImagePixelCache, WireImageSent};
 use laztty_core::{
-    Cell, Cursor, ExtraCursor, Frame, InlineAnchor, MAX_EXTRA_CURSORS, Modes, PrecedingRow, Rgb,
+    Cell, Cursor, ExtraCursor, Frame, MAX_EXTRA_CURSORS, Modes, PrecedingRow, Rgb,
     TerminalProgress, WebviewPlacement,
 };
 use serde::{Deserialize, Serialize};
@@ -65,7 +65,6 @@ pub(crate) struct WireFrame {
     default_fg: Rgb,
     default_bg: Rgb,
     modes: Modes,
-    inline_anchor: Option<InlineAnchor>,
     webviews: BoundedVec<WebviewPlacement, MAX_WEBVIEW_PLACEMENTS>,
     cells: CellTable,
     images: FrameImages,
@@ -194,7 +193,6 @@ impl WireFrame {
             default_fg: frame.default_fg,
             default_bg: frame.default_bg,
             modes: frame.modes,
-            inline_anchor: frame.inline_anchor,
             webviews: BoundedVec(frame.webviews.clone()),
             cells: match previous.filter(|entry| entry.matches(frame)) {
                 Some(entry) => entry.table.clone(),
@@ -381,7 +379,6 @@ impl WireFrame {
             default_fg: self.default_fg,
             default_bg: self.default_bg,
             modes: self.modes,
-            inline_anchor: self.inline_anchor,
             webviews: self.webviews.0,
             images,
             sized_text,
@@ -468,9 +465,8 @@ fn validate_view(
     ensure!(
         webviews.len() <= MAX_WEBVIEW_PLACEMENTS
             && webviews.iter().all(|view| {
-                view.id.len() == 32
-                    && view.id.bytes().all(|b| b.is_ascii_hexdigit())
-                    && view.col < cols
+                laztty_core::InlineTicket::parse(view.id.as_bytes()).is_some()
+                    && view.candidate(cols, rows, scroll_fraction > 0.)
                     && view.cols != 0
                     && view.rows != 0
             }),

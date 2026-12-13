@@ -17,6 +17,60 @@ use std::{
 
 const LONG_POLL_TIMEOUT: Duration = Duration::from_millis(250);
 
+type PushSink = Arc<dyn Fn(wire::WindowPush) -> bool + Send + Sync>;
+
+/// Neither asset I/O nor an idle Poll can hold the page reply lane. All
+/// lanes serialize writes through the same packet-sized critical section.
+fn push_sink(pipe: &Pipe, output: &Arc<Mutex<Pipe>>, codec: WireCodec) -> Result<PushSink> {
+    fn lane(
+        pipe: &Pipe,
+        output: &Arc<Mutex<Pipe>>,
+        codec: WireCodec,
+        kind: wire::Lane,
+    ) -> Result<impl Fn(wire::WindowPush) -> bool + Send + Sync + use<>> {
+        let (tx, rx) = mpsc::sync_channel::<(wire::WindowPush, usize)>(256);
+        let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let used = pending.clone();
+        let writer = output.clone();
+        let cancel = pipe.clone();
+        thread::Builder::new()
+            .name("session page delivery".into())
+            .spawn(move || {
+                for (push, cost) in rx {
+                    let result = wire::write_window(&writer, codec, kind, &push);
+                    used.fetch_sub(cost, std::sync::atomic::Ordering::Relaxed);
+                    if result.is_err() {
+                        cancel.cancel();
+                        break;
+                    }
+                }
+            })?;
+        let overflow = pipe.clone();
+        Ok(move |push: wire::WindowPush| {
+            use std::sync::atomic::Ordering::Relaxed;
+            let cost = push.cost();
+            if pending.fetch_add(cost, Relaxed) + cost <= (96 << 20)
+                && tx.try_send((push, cost)).is_ok()
+            {
+                return true;
+            }
+            pending.fetch_sub(cost, Relaxed);
+            // Never silently drop a reply and leave a page waiting forever.
+            overflow.cancel();
+            false
+        })
+    }
+    let events = lane(pipe, output, codec, wire::Lane::Control)?;
+    let assets = lane(pipe, output, codec, wire::Lane::Asset)?;
+    Ok(Arc::new(move |push| {
+        if push.is_asset() {
+            assets(push)
+        } else {
+            events(push)
+        }
+    }))
+}
+
 #[derive(Default)]
 struct Feedback {
     link: Option<crate::session_wire::LinkResult>,
@@ -36,6 +90,17 @@ impl WindowReply {
     }
 }
 
+fn subscribe(
+    pipe: &Pipe, writer: &Arc<Mutex<Pipe>>, codec: WireCodec, attachment: &Attachment,
+    access: Access, large_views: bool,
+) -> Result<Option<PushSink>> {
+    if !large_views {return Ok(None)}
+    let sink = push_sink(pipe, writer, codec)?;
+    if access == Access::Guest {return Ok(Some(sink))}
+    attachment.session.subscribe_webviews(attachment.id, sink)?;
+    Ok(None)
+}
+
 impl Server {
     pub(super) fn serve_window(
         &self,
@@ -52,7 +117,9 @@ impl Server {
         let id = attachment.id;
         let wake = session.view_wake(id);
         let output_wake = wake.clone();
-        let mut writer = pipe.clone();
+        let writer = Arc::new(Mutex::new(pipe.clone()));
+        let cancel = pipe.clone();
+        let push = subscribe(pipe, &writer, codec, attachment, access, large_views)?;
         thread::Builder::new()
             .name("session window output".into())
             .spawn(move || {
@@ -126,12 +193,14 @@ impl Server {
                     };
                     in_flight_images = next_in_flight;
                     let result = if large_views {
-                        wire::write_view_with(&mut writer, &reply, codec)
+                        wire::write_window(&writer, codec, wire::Lane::View, &reply)
                     } else {
-                        wire::write_legacy_view(&mut writer, reply, |reply| &mut reply.view)
+                        wire::write_legacy_view(&mut *lock_or_recover(&writer), reply, |reply| {
+                            &mut reply.view
+                        })
                     };
                     if result.is_err() {
-                        writer.cancel();
+                        cancel.cancel();
                         break;
                     }
                 }
@@ -145,6 +214,7 @@ impl Server {
             &polls,
             &feedback,
             wake.as_deref(),
+            push,
         );
         pipe.cancel();
         if let Some(wake) = &wake {
@@ -163,6 +233,7 @@ impl Server {
         polls: &mpsc::SyncSender<Option<u64>>,
         feedback: &Mutex<Feedback>,
         wake: Option<&ViewWake>,
+        mut push: Option<PushSink>,
     ) -> Result<()> {
         // Requests arrive in input order while frame capture, encoding and
         // transport writes run on a separate worker. The window asks for one
@@ -178,6 +249,15 @@ impl Server {
                 continue;
             }
             let reply = match request {
+                Request::EnableWebviews => {
+                    let sink = push.take().context("unexpected WebView subscription")?;
+                    attachment.session.subscribe_webviews(attachment.id, sink)?;
+                    continue;
+                }
+                Request::Webview(request) => attachment
+                    .session
+                    .webview(attachment.id, request)
+                    .map(|()| Reply::Ok),
                 Request::LinkAt(point) => {
                     let link = attachment.session.link_at(attachment.id, point);
                     lock_or_recover(feedback).link =

@@ -16,6 +16,10 @@ pub use history::HistoryAction;
 #[cfg(test)]
 mod tests;
 mod view;
+mod webview;
+mod window;
+pub use webview::{PageAction, PagePush, PageRequest, Surface, WindowPush};
+pub(crate) use window::{Lane, WindowReader, write_window};
 
 #[cfg(test)]
 pub use self::clipboard::CLIPBOARD_PART_BYTES;
@@ -30,7 +34,7 @@ pub use self::input::{Command, Input, Physical};
 pub use self::view::{read_view, write_view};
 pub use self::view::{read_view_with, write_legacy_view, write_view_with};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The server accepts `Command::KittyDnd` and sends `WindowReply::dnd`.
 pub const FEATURE_KITTY_DND: &str = "kitty-dnd";
 /// The server accepts `Command::AdjustPane`.
@@ -228,6 +232,8 @@ pub enum Request {
     },
     /// Switch an attached connection to independent window input and view responses.
     StartWindow,
+    EnableWebviews,
+    Webview(PageRequest),
     WindowFocus {
         focused: bool,
         epoch: u64,
@@ -404,18 +410,6 @@ pub struct WindowReply {
 pub struct PaneDnd {
     pub pane: u64,
     pub event: DndEvent,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct Surface {
-    pub pane: u64,
-    pub id: u64,
-    /// Socket placement ID, or the pane's inline form anchor when absent.
-    pub instance: Option<String>,
-    pub size: laztty_surface::CellSize,
-    pub frame: crate::surface_host::Frame,
-    pub focused: bool,
-    pub interactive: bool,
 }
 
 #[derive(Serialize, Deserialize)]

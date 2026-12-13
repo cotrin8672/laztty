@@ -106,13 +106,13 @@ pub(crate) fn frame() -> Frame {
             focus_reporting: true,
             mouse_reporting: true,
         },
-        inline_anchor: Some(InlineAnchor::Positioned { col: 2, row: -3 }),
         webviews: vec![WebviewPlacement {
             id: "0123456789abcdef0123456789abcdef".into(),
             col: 1,
             row: -1,
             cols: 2,
             rows: 2,
+            ..Default::default()
         }],
         sized_text: Vec::new(),
         images: vec![
@@ -138,6 +138,17 @@ fn wire_value() -> Value {
 
 fn decode(value: Value) -> Result<Frame> {
     serde_json::from_value::<WireFrame>(value)?.into_frame()
+}
+
+#[test]
+fn signed_webview_columns_roundtrip_only_if_they_can_intersect() {
+    let mut original = frame();
+    original.webviews[0].col = -1;
+    let decoded = encode(&original).into_frame().unwrap();
+    assert_eq!(decoded.webviews[0].col, -1);
+    let mut outside = wire_value();
+    outside["webviews"][0]["col"] = Value::from(i32::MIN);
+    assert!(decode(outside).is_err());
 }
 
 #[test]

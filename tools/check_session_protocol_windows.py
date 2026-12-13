@@ -31,7 +31,7 @@ from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = Path(__file__).resolve()
-VERSION = 1
+VERSION = 2
 HEADER = struct.Struct("<I")
 MAX_MESSAGE = 64 << 20
 TIMEOUT = 12.0
@@ -206,7 +206,7 @@ class Wire:
         reply = self.exchange(request)
         if isinstance(request, dict) and "Create" in request:
             # Never include launch.env or an echoed request in failure reports.
-            assert reply == "Ok", "session creation failed"
+            assert reply == "Ok", f"session creation failed: {reply}"
             return
         assert reply == "Ok", (request, reply)
 

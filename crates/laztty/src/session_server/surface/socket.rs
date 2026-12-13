@@ -1,86 +1,112 @@
-use super::{Document, HostCommand, Pane, Surface, keys, pixels};
-use crate::webview::{AssetSource, NativePageEvent};
-use laztty_core::{TerminalSession, WebviewChange};
+use super::{Pane, Surface, pages::Slot};
+use crate::{session_wire::PagePush, webview::AssetSource};
+use laztty_core::{Frame, TerminalSession};
 use laztty_session::PaneId;
 use laztty_surface::{
-    CellSize, MountId, MountSpec, ServerEvent, WebviewAsset, WebviewCommand, WebviewEvent,
+    ForwardChord, MountId, MountSpec, Navigation, ServerEvent, WebviewAsset, WebviewCommand,
+    WebviewEvent,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
+mod requests;
 #[cfg(test)]
 mod tests;
 
 #[derive(Default)]
 pub(super) struct Sockets {
     pub(super) focused_view: Option<u64>,
+    focused: Option<(u64, MountId)>,
     registrations: HashMap<String, Registration>,
     instances: HashMap<String, String>,
-    mounts: HashMap<MountId, Mounted>,
+    pub(super) mounts: HashMap<MountId, Mounted>,
 }
 
-struct Registration {
-    owner: u64,
+pub(super) struct Registration {
+    pub(super) owner: u64,
+    pub(super) interactive: bool,
     asset: Option<Arc<AssetSource>>,
 }
 
-struct Mounted {
-    document: Document,
-    instance: String,
-    bridged: bool,
+pub(super) struct Mounted {
+    id: u64,
+    pub(super) instance: String,
+    pub(super) spec: MountSpec,
+    pub(super) interactive: bool,
+    url: Option<String>,
+    keys: Vec<ForwardChord>,
+    pages: HashMap<u64, Slot>,
+    composited: bool,
+    focusable: bool,
+}
+
+impl Mounted {
+    fn sync_focusable(&mut self, socket: &laztty_surface::SocketHost, target: Option<u64>) {
+        let enabled = target
+            .and_then(|id| self.pages.get(&id))
+            .is_some_and(|p| p.ready && p.visible);
+        if enabled != self.focusable {
+            match socket.set_focusable(&self.instance, enabled) {
+                Ok(()) => self.focusable = enabled,
+                Err(error) => tracing::warn!("update Orzma focus: {error:#}"),
+            }
+        }
+    }
 }
 
 impl Sockets {
     pub(super) fn snapshot(
-        &self,
+        &mut self,
         view: u64,
         pane: PaneId,
-        placements: &[laztty_core::WebviewPlacement],
-        budget: &mut usize,
+        frame: Option<&Frame>,
+        cell: (u32, u32),
+        socket: &laztty_surface::SocketHost,
         out: &mut Vec<Surface>,
-    ) -> Vec<u64> {
-        let mut visible = Vec::new();
-        // Preserve terminal stacking order and only copy images for this
-        // attachment's viewport. Hidden pages still run in the host.
-        for placement in placements {
-            if let Some(mount) = self.mounts.values().find(|m| m.instance == placement.id) {
-                visible.push(mount.document.id);
-                out.extend(mount.document.snapshot(
-                    view,
-                    pane,
-                    Some(mount.instance.clone()),
-                    budget,
-                ));
-            }
+    ) {
+        for m in self.mounts.values_mut() {
+            let placement = frame.and_then(|f| f.webviews.iter().find(|p| p.id == m.instance));
+            m.pages.entry(view).or_default().visible = frame
+                .zip(placement)
+                .is_some_and(|(f, p)| p.intersects((f.cols, f.rows), cell, f.scroll_fraction));
+            m.sync_focusable(socket, self.focused_view);
+            out.push(Surface {
+                pane,
+                id: m.id,
+                instance: m.instance.clone(),
+                spec: m.spec.clone(),
+                interactive: placement.map_or(m.interactive, |p| {
+                    m.spec.interactive() && p.interactive.unwrap_or(true)
+                }),
+                url: m.url.clone(),
+                keys: m.keys.clone(),
+            });
         }
-        visible
     }
-    pub(super) fn sizes(&self) -> Vec<(u64, CellSize)> {
-        self.mounts
-            .values()
-            .map(|m| (m.document.id, m.document.size))
-            .collect()
+
+    pub(super) fn has_registrations(&self) -> bool {
+        !self.instances.is_empty()
     }
-    pub(super) fn document_mut(&mut self, id: u64) -> Option<&mut Document> {
-        self.mounts
-            .values_mut()
-            .map(|m| &mut m.document)
-            .find(|doc| doc.id == id)
+
+    pub(super) fn mounted(&self, instance: &str) -> bool {
+        self.mounts.values().any(|m| m.instance == instance)
     }
-    fn mount(&self, id: u64) -> Option<MountId> {
-        self.mounts
-            .iter()
-            .find_map(|(key, m)| (m.document.id == id).then_some(*key))
+
+    pub(super) fn registration(&self, instance: &str) -> Option<&Registration> {
+        self.registrations.get(self.instances.get(instance)?)
     }
+
     fn owns(&self, owner: u64, handle: &str) -> bool {
         self.registrations
             .get(handle)
             .is_some_and(|r| r.owner == owner)
     }
-    fn owns_instance(&self, owner: u64, instance: &str) -> bool {
-        self.instances
-            .get(instance)
-            .is_some_and(|handle| self.owns(owner, handle))
-    }
+
     fn register(
         &mut self,
         terminal: &TerminalSession,
@@ -98,14 +124,76 @@ impl Sockets {
         self.instances.insert(instance, handle);
         Ok(())
     }
+
+    fn unmount(&mut self, mount: MountId) {
+        self.mounts.remove(&mount);
+        if self.focused.is_some_and(|(_, key)| key == mount) {
+            self.focused = None;
+        }
+    }
+
+    fn mount(
+        &mut self,
+        terminal: &TerminalSession,
+        instance: String,
+        mount: MountId,
+        spec: MountSpec,
+    ) {
+        let Some(registration) = self.registration(&instance) else {
+            return;
+        };
+        if self.instances[&instance] != spec.handle().as_str()
+            || registration.interactive != spec.interactive()
+        {
+            return;
+        }
+        if let Some(prior) = self
+            .mounts
+            .iter()
+            .find_map(|(k, m)| (m.instance == instance).then_some(*k))
+        {
+            if prior == mount {
+                return;
+            }
+            self.unmount(prior);
+        }
+        // A recovered job and its replacement shell can share a pane ID.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let interactive =
+            spec.interactive() && terminal.webview_interactive(&instance).unwrap_or(true);
+        self.mounts.insert(
+            mount,
+            Mounted {
+                id: NEXT.fetch_add(1, Ordering::Relaxed),
+                instance,
+                interactive,
+                keys: spec.forward_keys().to_vec(),
+                spec,
+                url: None,
+                pages: HashMap::new(),
+                composited: false,
+                focusable: false,
+            },
+        );
+    }
 }
 
 impl Pane {
-    pub(super) fn socket_state(&mut self, active: bool, visible: bool) {
+    pub(super) fn socket_state(&mut self, focused: Option<u64>, active: bool) {
+        let visible = focused.is_some();
         let previous = self.state.replace((active, visible));
         let Some(socket) = self.listener.socket_host() else {
             return;
         };
+        if self.sockets.focused_view != focused {
+            self.sockets.focused_view = focused;
+            for m in self.sockets.mounts.values_mut() {
+                m.sync_focusable(socket, focused);
+            }
+            if self.sockets.focused.is_some() {
+                let _ = socket.command(WebviewCommand::Focus { mount: None });
+            }
+        }
         if previous.map(|(_, v)| v) != Some(visible) {
             let _ = socket.set_visible(visible);
         }
@@ -113,28 +201,35 @@ impl Pane {
             let _ = socket.set_active(active);
         }
     }
-    pub(super) fn socket_event(&mut self, terminal: &TerminalSession, event: ServerEvent) {
+
+    pub(super) fn socket_event(&mut self, terminal: &TerminalSession, event: ServerEvent) -> bool {
         match event {
             ServerEvent::Registered {
                 owner,
                 handle,
                 instance,
                 directory,
+                interactive,
                 ready,
             } => {
                 if ready.is_closed() {
-                    return;
+                    return false;
                 }
                 if self.sockets.registrations.contains_key(&handle) {
                     ready.complete(Err("internal".into()));
-                    return;
+                    return false;
                 }
                 let result = self.sockets.register(terminal, handle.clone(), instance);
                 if result.is_ok() {
                     let asset = directory.map(|dir| Arc::new(AssetSource::Directory(dir)));
-                    self.sockets
-                        .registrations
-                        .insert(handle, Registration { owner, asset });
+                    self.sockets.registrations.insert(
+                        handle,
+                        Registration {
+                            owner,
+                            asset,
+                            interactive,
+                        },
+                    );
                 }
                 ready.complete(result);
             }
@@ -155,14 +250,48 @@ impl Pane {
             ServerEvent::Mount {
                 owner,
                 instance,
-                rect,
-            } if self.sockets.owns_instance(owner, &instance) => {
-                let _ = terminal.mount_webview(&instance, rect.col, rect.row, rect.cols, rect.rows);
+                size,
+                layout,
+                ready,
+            } => {
+                let accepted = match ready {
+                    Some(ready) => match ready.accept() {
+                        Some(a) => Some(a),
+                        None => return false,
+                    },
+                    None => None,
+                };
+                let result = self.place(terminal, owner, &instance, size, layout);
+                if result.is_ok() {
+                    self.drain_placements(terminal);
+                }
+                if let Some(accepted) = accepted {
+                    accepted.complete(result);
+                }
+            }
+            ServerEvent::Update {
+                owner,
+                instance,
+                update,
+                ready,
+            } => {
+                let Some(accepted) = ready.accept() else {
+                    return false;
+                };
+                let result = self.update(terminal, owner, &instance, update);
+                if result.is_ok() {
+                    self.drain_placements(terminal);
+                }
+                accepted.complete(result);
             }
             ServerEvent::Unmount { owner, instance }
-                if self.sockets.owns_instance(owner, &instance) =>
+                if self
+                    .sockets
+                    .registration(&instance)
+                    .is_some_and(|r| r.owner == owner) =>
             {
                 terminal.unmount_webview(&instance);
+                self.drain_placements(terminal);
             }
             ServerEvent::Unregister { owner, handle } if self.sockets.owns(owner, &handle) => {
                 self.unregister(terminal, &handle)
@@ -171,9 +300,18 @@ impl Pane {
                 for instance in instances {
                     terminal.unmount_webview(&instance);
                 }
+                self.drain_placements(terminal);
             }
-            ServerEvent::Webview(event) => self.web_event(terminal, event),
-            _ => (),
+            ServerEvent::Disconnected { owner } => self.disconnect_socket(terminal, owner),
+            ServerEvent::Webview(event) => return self.web_event(terminal, event),
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn clear_registrations(&mut self, terminal: &TerminalSession) {
+        for instance in self.sockets.instances.keys() {
+            terminal.remove_webview(instance);
         }
     }
 
@@ -195,11 +333,12 @@ impl Pane {
             })
             .collect();
         for mount in stale {
-            self.unmount(mount);
+            self.sockets.unmount(mount);
         }
+        self.drain_placements(terminal);
     }
 
-    pub(super) fn disconnect_socket(&mut self, terminal: &TerminalSession, owner: u64) {
+    fn disconnect_socket(&mut self, terminal: &TerminalSession, owner: u64) {
         let handles: Vec<_> = self
             .sockets
             .registrations
@@ -212,86 +351,7 @@ impl Pane {
         }
     }
 
-    pub(super) fn drain_placements(&self, terminal: &TerminalSession) {
-        if self.sockets.instances.is_empty() {
-            return;
-        }
-        let Some(socket) = self.listener.socket_host() else {
-            return;
-        };
-        for change in terminal.take_webview_changes() {
-            let result = match change {
-                WebviewChange::Mounted {
-                    instance,
-                    rows,
-                    cols,
-                } => socket.placement_mounted(&instance, rows, cols),
-                WebviewChange::Unmounted { instance } => {
-                    socket.placement_unmounted(instance.as_deref())
-                }
-                WebviewChange::Evicted { instances } => socket.placements_evicted(&instances),
-            };
-            if let Err(error) = result {
-                tracing::warn!("surface placement: {error:#}");
-            }
-        }
-    }
-
-    fn unmount(&mut self, mount: MountId) {
-        if let Some(m) = self.sockets.mounts.remove(&mount) {
-            self.close(m.document.id);
-        }
-    }
-
-    fn mount(
-        &mut self,
-        terminal: &TerminalSession,
-        instance: String,
-        mount: MountId,
-        spec: MountSpec,
-    ) {
-        let handle = spec.handle().as_str();
-        if self.sockets.instances.get(&instance).map(String::as_str) != Some(handle) {
-            return;
-        }
-        let asset = self.sockets.registrations[handle].asset.clone();
-        let prior = self
-            .sockets
-            .mounts
-            .iter()
-            .find_map(|(k, m)| (m.instance == instance).then_some(*k));
-        if let Some(prior) = prior {
-            if prior == mount {
-                return;
-            }
-            self.unmount(prior);
-        }
-        let id = Self::next_document();
-        let size = CellSize {
-            rows: spec.size().rows,
-            cols: spec.size().cols,
-        };
-        let document = Document::new(id, size, spec.interactive());
-        self.sockets.mounts.insert(
-            mount,
-            Mounted {
-                document,
-                instance,
-                bridged: spec.bridged(),
-            },
-        );
-        if let Err(error) = self.send(HostCommand::Mount {
-            id,
-            spec,
-            asset,
-            size: pixels(size, self.cell),
-        }) {
-            tracing::warn!("start socket WebView: {error:#}");
-            self.socket_failed(terminal, id);
-        }
-    }
-
-    fn web_event(&mut self, terminal: &TerminalSession, event: WebviewEvent<()>) {
+    fn web_event(&mut self, terminal: &TerminalSession, event: WebviewEvent<()>) -> bool {
         match event {
             WebviewEvent::AssetRegistered { handle, asset } => {
                 if let WebviewAsset::Inline(html) = asset
@@ -310,168 +370,100 @@ impl Pane {
                 instance,
                 spec,
                 ..
-            } => self.mount(terminal, instance.to_string(), mount, spec),
+            } => {
+                self.sockets
+                    .mount(terminal, instance.to_string(), mount, spec);
+                // An update can be queued ahead of the host's Mounted event.
+                // Publish the current input gate even if the first placement
+                // signaled a different value for this same mount.
+                if let Some(m) = self.sockets.mounts.get(&mount)
+                    && let Some(socket) = self.listener.socket_host()
+                    && let Err(error) = socket.set_interactive(&m.instance, m.interactive)
+                {
+                    tracing::warn!("initialize Orzma input: {error:#}");
+                }
+            }
             WebviewEvent::Resized { mount, size } => {
                 if let Some(m) = self.sockets.mounts.get_mut(&mount) {
-                    m.document.size = CellSize {
-                        rows: size.rows,
-                        cols: size.cols,
-                    };
-                    let cmd = HostCommand::Resize {
-                        id: m.document.id,
-                        size: pixels(m.document.size, self.cell),
-                    };
-                    let _ = self.send(cmd);
+                    m.spec = MountSpec::new(m.spec.handle().clone(), m.spec.url(), size)
+                        .with_bridge(m.spec.bridged())
+                        .with_interactive(m.spec.interactive())
+                        .with_preload(m.spec.preload().to_vec())
+                        .with_forward_keys(m.keys.clone());
                 }
             }
             WebviewEvent::Unmounted { mounts } => {
                 for key in mounts {
-                    self.unmount(key);
+                    self.sockets.unmount(key);
                 }
             }
-            WebviewEvent::FocusChanged { focused } => self.focus_changed(focused),
+            WebviewEvent::FocusChanged { focused } => {
+                self.focus_changed(focused);
+                return false;
+            }
             WebviewEvent::ForwardKeysChanged { handle, keys } => {
-                let targets: Vec<_> = self
+                for m in self
                     .sockets
                     .mounts
-                    .iter()
-                    .filter(|(_, m)| self.sockets.instances[&m.instance] == handle.as_str())
-                    .map(|(k, _)| *k)
-                    .collect();
-                for key in targets {
-                    self.action(key, |id| HostCommand::ForwardKeys {
-                        id,
-                        keys: keys.clone(),
-                    });
+                    .values_mut()
+                    .filter(|m| m.spec.handle() == &handle)
+                {
+                    m.keys = keys.clone();
+                    for page in m.pages.values() {
+                        page.push(PagePush::ForwardKeys(keys.clone()));
+                    }
                 }
             }
             WebviewEvent::PageReply {
                 mount,
                 page_req,
                 outcome,
-            } => self.action(mount, |id| HostCommand::Reply {
-                id,
-                page_req,
-                outcome,
-            }),
+            } => {
+                if let Some(m) = self.sockets.mounts.get_mut(&mount) {
+                    let mut result = Some(outcome);
+                    for page in m.pages.values_mut() {
+                        page.reply(&page_req, &mut result);
+                    }
+                }
+                return false;
+            }
             WebviewEvent::PageEvent {
                 mount,
                 event,
                 payload,
-            } => self.action(mount, |id| HostCommand::Event { id, event, payload }),
-            WebviewEvent::Navigate { mount, navigation } => {
-                self.action(mount, |id| HostCommand::Navigate { id, navigation })
-            }
-        }
-    }
-
-    fn action(&mut self, mount: MountId, command: impl FnOnce(u64) -> HostCommand) {
-        if let Some(m) = self.sockets.mounts.get(&mount)
-            && let Err(error) = self.send(command(m.document.id))
-        {
-            tracing::warn!("socket page command: {error:#}");
-        }
-    }
-
-    fn focus_changed(&mut self, focused: Option<MountId>) {
-        if self
-            .listener
-            .socket_host()
-            .is_some_and(|socket| socket.focus_matches(focused))
-        {
-            for (key, m) in &mut self.sockets.mounts {
-                let active = Some(*key) == focused;
-                if m.document.focused != active {
-                    m.document.focused = active;
-                    m.document.focus_owner = self.sockets.focused_view.filter(|_| active);
-                    if let Some(host) = self.host.as_mut() {
-                        let _ = host.send(HostCommand::Input {
-                            id: m.document.id,
-                            input: super::Input::Focus(active),
+            } => {
+                if let Some(m) = self.sockets.mounts.get(&mount).filter(|m| m.spec.bridged()) {
+                    for page in m.pages.values() {
+                        page.push(PagePush::Event {
+                            event: event.clone(),
+                            payload: payload.clone(),
                         });
                     }
                 }
+                return false;
             }
-        }
-    }
-
-    fn socket_command(&self, command: WebviewCommand) {
-        if let Some(socket) = self.listener.socket_host()
-            && let Err(error) = socket.command(command)
-        {
-            tracing::warn!("socket page event: {error:#}");
-        }
-    }
-
-    pub(super) fn socket_focus(&self, id: u64, focused: bool) {
-        if let Some(key) = self.sockets.mount(id) {
-            self.socket_command(WebviewCommand::Focus {
-                mount: focused.then_some(key),
-            });
-        }
-    }
-
-    pub(super) fn socket_ready(&self, id: u64) {
-        if let Some(mount) = self.sockets.mount(id)
-            && self.sockets.mounts[&mount].bridged
-        {
-            self.socket_command(WebviewCommand::Composited { mount });
-        }
-    }
-
-    pub(super) fn socket_failed(&mut self, terminal: &TerminalSession, id: u64) {
-        if let Some(mount) = self.sockets.mount(id) {
-            terminal.unmount_webview(&self.sockets.mounts[&mount].instance);
-            self.unmount(mount);
-        }
-    }
-
-    pub(super) fn socket_exited(&mut self, terminal: &TerminalSession) {
-        for (_, m) in self.sockets.mounts.drain() {
-            terminal.unmount_webview(&m.instance);
-        }
-    }
-
-    pub(super) fn socket_protocol(
-        &self,
-        terminal: &TerminalSession,
-        id: u64,
-        event: NativePageEvent,
-    ) {
-        let Some(mount) = self.sockets.mount(id) else {
-            return;
-        };
-        let command = match event {
-            NativePageEvent::Call {
-                page_req,
-                method,
-                params,
-            } => WebviewCommand::PageCall {
-                mount,
-                page_req,
-                method,
-                params,
-            },
-            NativePageEvent::Emit { event, payload } => WebviewCommand::PageEmit {
-                mount,
-                event,
-                payload,
-            },
-            NativePageEvent::UrlChanged(url) => WebviewCommand::UrlChanged { mount, url },
-            NativePageEvent::ForwardKey {
-                chord,
-                scan,
-                repeats,
-                text,
-            } => {
-                if self.sockets.mounts[&mount].document.focused
-                    && let Err(error) = keys::forward(terminal, &chord, scan, repeats, text)
-                {
-                    tracing::warn!("forward WebView2 key: {error:#}");
+            WebviewEvent::Navigate { mount, navigation } => {
+                let Some(m) = self.sockets.mounts.get_mut(&mount) else {
+                    return false;
+                };
+                if let Navigation::To(url) = &navigation {
+                    m.url = Some(url.clone());
+                    for page in m.pages.values() {
+                        page.push(PagePush::Navigate(navigation.clone()));
+                    }
+                } else {
+                    if let Some(page) = self
+                        .sockets
+                        .focused_view
+                        .and_then(|view| m.pages.get(&view))
+                        .filter(|p| p.visible && p.ready)
+                    {
+                        page.push(PagePush::Navigate(navigation));
+                    }
+                    return false;
                 }
-                return;
             }
-        };
-        self.socket_command(command);
+        }
+        true
     }
 }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::session_server::{SessionKey, Wake};
 use laztty_core::WebviewState;
-use laztty_surface::CellRect;
+use laztty_surface::{CellSize, SurfaceAnchoring, SurfaceMountLayout, SurfaceUpdateSpec};
 
 #[test]
 fn only_registration_owner_can_change_or_remove_terminal_placements() {
@@ -31,18 +31,58 @@ fn only_registration_owner_can_change_or_remove_terminal_placements() {
         Registration {
             owner: 1,
             asset: None,
+            interactive: true,
         },
     );
     let mount = |owner| ServerEvent::Mount {
         owner,
         instance: instance.clone(),
-        rect: CellRect {
-            row: 1,
-            col: 2,
-            cols: 3,
-            rows: 4,
-        },
+        size: CellSize { rows: 4, cols: 3 },
+        layout: SurfaceMountLayout::at(1, 2),
+        ready: None,
     };
+    let other = "bacd".repeat(8);
+    pane.sockets
+        .register(&terminal, "other".into(), other.clone())
+        .unwrap();
+    pane.sockets.registrations.insert(
+        "other".into(),
+        Registration {
+            owner: 2,
+            interactive: false,
+            asset: None,
+        },
+    );
+    let update = SurfaceUpdateSpec {
+        interactive: Some(true),
+        ..Default::default()
+    };
+    assert_eq!(
+        pane.update(&terminal, 2, &other, update),
+        Err("invalid_request".into())
+    );
+    assert_eq!(
+        pane.update(&terminal, 1, &instance, update),
+        Err("not_mounted".into())
+    );
+    let layout = SurfaceMountLayout {
+        anchoring: SurfaceAnchoring::RelativeTo {
+            instance: other,
+            row: 1,
+            col: 1,
+        },
+        ..SurfaceMountLayout::at(1, 1)
+    };
+    assert_eq!(
+        pane.place(
+            &terminal,
+            1,
+            &instance,
+            CellSize { rows: 1, cols: 1 },
+            layout
+        ),
+        Err("not_owner".into())
+    );
     pane.socket_event(&terminal, mount(2));
     assert_eq!(terminal.webview_state(&instance), WebviewState::Unplaced);
     pane.socket_event(&terminal, mount(1));

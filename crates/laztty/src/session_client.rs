@@ -244,6 +244,7 @@ impl SessionClient {
         wake: impl Fn() + Send + Sync + 'static,
         dnd: Option<Arc<DndHub>>,
     ) -> Result<WindowConnection> {
+        let remote = !self.local_pipe;
         let local = self.attached_session()?;
         let dnd = dnd.filter(|_| self.supports_kitty_dnd());
         let adjust_pane = self.supports_adjust_pane();
@@ -281,6 +282,7 @@ impl SessionClient {
                 sending.finish(sending.write(writer, codec, pending, pending_dnd, window_started))
             })?;
         Ok(WindowConnection {
+            remote,
             local,
             commands,
             window,
@@ -302,6 +304,8 @@ pub(crate) enum WindowUpdate {
 
 #[derive(Default)]
 struct WindowState {
+    pushes: std::collections::VecDeque<wire::WindowPush>,
+    push_bytes: usize,
     after: Option<u64>,
     polling: bool,
     refresh_after_poll: bool,
@@ -381,6 +385,7 @@ impl WindowWorker {
             }
         }
         let mut image_cache = (codec == WireCodec::Binary).then(WireImagePixelCache::default);
+        let mut stream = wire::WindowReader::default();
         loop {
             let WindowReply {
                 link,
@@ -391,7 +396,19 @@ impl WindowWorker {
                 program_prompt,
                 copied,
                 notice,
-            } = wire::read_view_with(&mut reader, codec)?;
+            } = stream.read(&mut reader, codec, |push| {
+                let mut state = lock_or_recover(&self.state);
+                let cost = push.cost();
+                ensure!(
+                    state.pushes.len() < 512 && cost <= (128 << 20) - state.push_bytes,
+                    "session page delivery queue overflow"
+                );
+                state.push_bytes += cost;
+                state.pushes.push_back(push);
+                drop(state);
+                (self.wake)();
+                Ok(())
+            })?;
             ensure!(
                 program_prompt.is_none() || self.program_resume,
                 "unexpected program prompt"
@@ -684,6 +701,7 @@ fn dnd_request(pane: u64, input: DndInput, fallback_paths: Vec<PathBuf>) -> Requ
 }
 
 pub struct WindowConnection {
+    remote: bool,
     pub(crate) local: Option<local::LocalSession>,
     commands: mpsc::SyncSender<Request>,
     window: Arc<WindowWorker>,
@@ -738,6 +756,31 @@ fn changes_selection(request: &Request) -> bool {
 }
 
 impl WindowConnection {
+    pub fn is_remote(&self) -> bool {
+        self.remote
+    }
+
+    /// Only an explicit decision in the local window starts SSH page delivery.
+    pub fn enable_webviews(&self) -> Result<()> {
+        ensure!(self.remote, "local WebViews already enabled");
+        self.commands
+            .try_send(Request::EnableWebviews)
+            .map_err(|_| anyhow::anyhow!("cannot enable page delivery"))
+    }
+
+    pub fn webview(&self, request: wire::PageRequest) -> Result<()> {
+        self.commands
+            .try_send(Request::Webview(request))
+            .map_err(|_| anyhow::anyhow!("session page request queue unavailable"))
+    }
+
+    pub fn take_webview(&self) -> Option<wire::WindowPush> {
+        let mut state = lock_or_recover(&self.window.state);
+        let push = state.pushes.pop_front()?;
+        state.push_bytes -= push.cost();
+        Some(push)
+    }
+
     pub fn refresh(&self) {
         // A full queue still reaches the next scheduled poll.
         let _ = self.commands.try_send(Request::Poll { after: None });

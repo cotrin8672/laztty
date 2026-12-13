@@ -271,6 +271,7 @@ impl Session {
         let mut guard = self.lock_live();
         let Some(live) = guard.as_mut() else { return };
         live.clipboard.detach(id);
+        live.launch.surfaces.detach(id);
         live.launch.notify_ready();
         live.programs.detach(id);
         if let Some(view) = live.views.remove(&id) {
@@ -296,10 +297,34 @@ impl Session {
         }
     }
 
+    pub fn subscribe_webviews(
+        &self,
+        id: u64,
+        push: Arc<dyn Fn(crate::session_wire::WindowPush) -> bool + Send + Sync>,
+    ) -> Result<()> {
+        let mut guard = self.lock_live();
+        let live = guard.as_mut().context("session has ended")?;
+        let view = live.views.get_mut(&id).context("attachment has ended")?;
+        live.launch.surfaces.subscribe(id, push);
+        view.changed();
+        live.launch.notify_ready();
+        Ok(())
+    }
+
+    pub fn webview(&self, id: u64, request: crate::session_wire::PageRequest) -> Result<()> {
+        let mut guard = self.lock_live();
+        let live = guard.as_mut().context("session has ended")?;
+        live.launch.surfaces.request(id, request, &live.mux)
+    }
+
     pub fn focus_window(&self, id: u64, focused: bool, epoch: u64, transfer: bool) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         let view = live.views.get(&id).context("attachment has ended")?;
+        if !live.launch.surfaces.focus(id, focused, epoch) {
+            return Ok(());
+        }
+        live.launch.notify_ready();
         live.programs.focus(id, focused);
         live.clipboard
             .focus(id, view.location.pane, focused.then_some(epoch), transfer);
@@ -608,49 +633,10 @@ impl Live {
     }
 
     fn update_surfaces(&mut self, dirty: &mut Vec<PaneId>) {
-        let select =
-            self.launch
-                .surfaces
-                .update(&self.mux, &self.views, self.geometry.cell_px, dirty);
-        for pane in select {
-            let views = self.views.iter().map(|(&id, view)| {
-                (
-                    id,
-                    self.mux.visible_rect_in(view.location.tab, pane).is_some(),
-                    view.input.focused_on(view.location.pane),
-                )
-            });
-            if let Some(id) = super::surface::select_view(views, self.size_owner) {
-                let _ = self.focus_pane(id, pane);
-            }
+        let select = self.launch.surfaces.update(&self.mux, &self.views, dirty);
+        for (id, pane) in select {
+            let _ = self.focus_pane(id, pane);
         }
-    }
-
-    fn surface_input(
-        &mut self,
-        id: u64,
-        tab: TabId,
-        pane: PaneId,
-        surface: u64,
-        input: crate::surface_host::Input,
-    ) -> Result<()> {
-        ensure!(
-            self.mux.visible_rect_in(tab, pane).is_some(),
-            "pane is not visible"
-        );
-        if let Some(terminal) = self.mux.terminal(pane) {
-            let changed = matches!(
-                input,
-                crate::surface_host::Input::Focus(_) | crate::surface_host::Input::Cancel
-            );
-            self.launch
-                .surfaces
-                .input(id, pane, surface, input, terminal)?;
-            if changed {
-                self.changed();
-            }
-        }
-        Ok(())
     }
 
     fn apply(
@@ -665,11 +651,6 @@ impl Live {
             .context("attachment has ended")?
             .location;
         match command {
-            Command::Surface {
-                pane,
-                id: surface,
-                input,
-            } => self.surface_input(id, location.tab, pane, surface, input)?,
             Command::Reload(settings) => {
                 settings.validate()?;
                 let crate::session_wire::Reload {
@@ -1146,8 +1127,6 @@ impl Live {
             MAX_FRAME_CELLS - usize::from(self.geometry.grid.0) * usize::from(self.geometry.grid.1);
         let mut panes = Vec::new();
         let mut dormant = Vec::new();
-        let mut surfaces = Vec::new();
-        let mut surface_budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
         for placement in self.mux.visible_in(tab) {
             let Some(terminal) = self.mux.terminal(placement.id) else {
                 let rect = placement.rect;
@@ -1171,15 +1150,12 @@ impl Live {
             if let Some(preceding) = &frame.preceding {
                 overscan_budget = overscan_budget.saturating_sub(preceding.cells.len());
             }
-            self.launch.surfaces.snapshots(
-                id,
-                placement.id,
-                &frame,
-                &mut surface_budget,
-                &mut surfaces,
-            );
             panes.push((placement, frame, history));
         }
+        let surfaces = self
+            .launch
+            .surfaces
+            .snapshot(id, &mut panes, view.preferred.cell_px);
         let cells: usize = panes.iter().map(|(_, frame, _)| frame.cells.len()).sum();
         ensure!(
             cells <= MAX_FRAME_CELLS,
@@ -1312,18 +1288,6 @@ impl Capture {
                 }
             })?;
         let mut previous = std::mem::take(&mut *cache);
-        let mut budget = panes
-            .iter()
-            .fold(laztty_core::MAX_FRAME_IMAGE_BYTES, |remaining, pane| {
-                remaining.saturating_sub(pane.frame.image_byte_count())
-            });
-        self.surfaces.retain(|surface| {
-            let Some(next) = budget.checked_sub(super::surface::frame_cost(&surface.frame)) else {
-                return false;
-            };
-            budget = next;
-            true
-        });
         let mut remaining = CELL_CACHE_BYTES;
         *cache = panes
             .iter()
