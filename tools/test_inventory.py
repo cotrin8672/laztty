@@ -74,7 +74,7 @@ def inventory(root):
 
 
 def routes():
-    yield "laztty", "surface_host::tests::live_document", "manual (isolated WebView2 desktop)"
+    yield "laztty", "surface_host::tests::live_document", "host coverage (isolated WebView2 desktop)"
     yield "laztty", "surface_host::tests::child_process", "child of live_document"
     yield "laztty", "session_server::tests::dormant::dormant_window_fixture", "manual (desktop fixture)"
     yield "ghostty", "pinned_ghostty_headers_match_the_rust_bindings", "conditional (ABI)"
