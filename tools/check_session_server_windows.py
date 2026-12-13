@@ -92,8 +92,51 @@ def fixture_program(root):
     raise RuntimeError(f"Fixture {name} exceeded its deadline")
 
 
+class DesktopProcess:
+    """Keep the native process handle for the exit status, even after the PID is gone."""
+
+    def __init__(self, desktop, binary, args, cwd, env, log):
+        from distribution_desktop import window
+
+        info = window.ProcessInfo()
+        window.start_on_desktop(info, desktop, binary, [binary, *args], cwd, env, log)
+        window.close_handle(info.thread)
+        self.pid = info.pid
+        self.handle = info.process
+        self.returncode = None
+
+    def wait(self, timeout):
+        from distribution_desktop import window
+
+        if self.returncode is None:
+            status = window.wait_process(self.handle, int(timeout * 1000))
+            if status == window.WAIT_TIMEOUT:
+                raise subprocess.TimeoutExpired("private desktop client", timeout)
+            if status != 0:
+                raise ctypes.WinError()
+            code = wintypes.DWORD()
+            window.check(window.get_exit_code(self.handle, ctypes.byref(code)))
+            self.returncode = code.value
+            window.close_handle(self.handle)
+        return self.returncode
+
+    def poll(self):
+        try:
+            return self.wait(0)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def terminate(self):
+        from distribution_desktop import window
+
+        if self.poll() is None and not window.terminate(self.handle, 1) and self.poll() is None:
+            raise ctypes.WinError()
+
+    kill = terminate
+
+
 class Client(NamedTuple):
-    process: subprocess.Popen
+    process: subprocess.Popen | DesktopProcess
     hwnd: int
 
 
@@ -154,10 +197,14 @@ return {{
         self.report["events"].append(dict(stage=stage, **data))
         print(stage, data, flush=True)
 
-    def open(self, label, args, cwd):
-        with (self.output / f"{label}-stderr.txt").open("wb") as err:
-            process = subprocess.Popen([self.binary, *args], cwd=cwd, env=self.env,
-                                       stdout=subprocess.DEVNULL, stderr=err)
+    def open(self, label, args, cwd, *, foreground=True, desktop=None):
+        log = self.output / f"{label}-stderr.txt"
+        if desktop is None:
+            with log.open("wb") as err:
+                process = subprocess.Popen([self.binary, *args], cwd=cwd, env=self.env,
+                                           stdout=subprocess.DEVNULL, stderr=err)
+        else:
+            process = DesktopProcess(desktop, self.binary, args, cwd, self.env, log)
         self.launches.append(Client(process, 0))
 
         def window():
@@ -169,7 +216,8 @@ return {{
         assert owner == process.pid, (label, owner, process.pid)
         client = Client(process, hwnd)
         self.launches[-1] = client
-        activate(hwnd)
+        if foreground:
+            activate(hwnd)
         geometry = frame_geometry(hwnd)
         # The RESIZE profile exposes native resize grips on all three top targets.
         assert geometry["top hit tests"][1] == 12, (label, geometry)  # HTTOP
@@ -246,7 +294,8 @@ return {{
         except Exception as error:
             self.report["error"] = repr(error)
             for client in reversed(self.launches):
-                if client.hwnd and USER.GetForegroundWindow() == client.hwnd:
+                if (client.hwnd and not isinstance(client.process, DesktopProcess)
+                        and USER.GetForegroundWindow() == client.hwnd):
                     try:
                         capture(client.hwnd).save(self.output / "failure.png")
                     except (OSError, RuntimeError):

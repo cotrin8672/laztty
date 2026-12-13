@@ -240,6 +240,47 @@ def webview2_runner_policy(port):
                 winreg.SetValueEx(key, name, 0, value_type, value)
 
 
+def start_on_desktop(process, desktop_name, binary, launch, case, env, log_path):
+    startup = StartupInfo(ct.sizeof(StartupInfo))
+    startup.desktop = f"{object_name(window_station())}\\{desktop_name}"
+    startup.flags = 0x100  # STARTF_USESTDHANDLES
+    entries = (f"{key}={env[key]}" for key in sorted(env, key=str.upper))
+    environment = ct.create_unicode_buffer("\0".join(entries) + "\0\0")
+    command = ct.create_unicode_buffer(subprocess.list2cmdline(launch))
+    with log_path.open("wb") as log, open(os.devnull, "rb") as null:
+        startup.stdin = msvcrt.get_osfhandle(null.fileno())
+        startup.stdout = startup.stderr = msvcrt.get_osfhandle(log.fileno())
+        os.set_handle_inheritable(startup.stdin, True)
+        os.set_handle_inheritable(startup.stdout, True)
+        # CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
+        check(create_process(str(binary), command, None, None, True, 0x08000400,
+                             environment, str(case), ct.byref(startup), ct.byref(process)))
+
+
+def capture_client(hwnd):
+    rect = wt.RECT()
+    check(client_rect(hwnd, ct.byref(rect)))
+    width, height = rect.right, rect.bottom
+    info = BitmapInfo(ct.sizeof(BitmapInfo), width, -height, 1, 32, 0)
+    memory = ct.c_void_p()
+    dc = check(create_dc(None))
+    try:
+        bitmap = check(create_dib(dc, ct.byref(info), 0, ct.byref(memory), None, 0))
+        try:
+            previous = check(select_object(dc, bitmap))
+            try:
+                # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+                check(print_window(hwnd, dc, 3))
+                return Image.frombytes("RGB", (width, height),
+                                       ct.string_at(memory, width * height * 4), "raw", "BGRX")
+            finally:
+                select_object(dc, previous)
+        finally:
+            delete_object(bitmap)
+    finally:
+        delete_dc(dc)
+
+
 class PrivateWindow:
     def __init__(self, binary, case, log_path, port, *, arguments=()):
         self.process = ProcessInfo()
@@ -247,27 +288,14 @@ class PrivateWindow:
         self.desktop_name = f"laztty_verification_{uuid4().hex}"
         self.desktop = check(create_desktop(self.desktop_name, None, None, 0, DESKTOP_RIGHTS, None))
         try:
-            startup = StartupInfo(ct.sizeof(StartupInfo))
-            startup.desktop = f"{object_name(window_station())}\\{self.desktop_name}"
-            startup.flags = 0x100  # STARTF_USESTDHANDLES
             inherited_ipc = {"ORZMA_SOCK", "ORZMA_TOKEN", "LAZTTY_SURFACE_PIPE", "LAZTTY_SURFACE_TOKEN"}
             env = {key: value for key, value in os.environ.items()
                    if key.upper() not in inherited_ipc and not key.upper().startswith("WEBVIEW2_")}
             env.update(LOCALAPPDATA=str(case), WEBVIEW2_USER_DATA_FOLDER=str(case / "profile"))
             if port is not None:
                 env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = debug_arguments(port)
-            entries = (f"{key}={env[key]}" for key in sorted(env, key=str.upper))
-            environment = ct.create_unicode_buffer("\0".join(entries) + "\0\0")
             launch = [str(binary), *arguments, "--config-file", str(case / "laztty.lua")]
-            command = ct.create_unicode_buffer(subprocess.list2cmdline(launch))
-            with log_path.open("wb") as log, open(os.devnull, "rb") as null:
-                startup.stdin = msvcrt.get_osfhandle(null.fileno())
-                startup.stdout = startup.stderr = msvcrt.get_osfhandle(log.fileno())
-                os.set_handle_inheritable(startup.stdin, True)
-                os.set_handle_inheritable(startup.stdout, True)
-                # CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
-                check(create_process(str(binary), command, None, None, True, 0x08000400,
-                                     environment, str(case), ct.byref(startup), ct.byref(self.process)))
+            start_on_desktop(self.process, self.desktop_name, binary, launch, case, env, log_path)
             self.hwnd = self.until(self.owned_window, "LazttyWindow on the private desktop")
             self.thread_id = check(owner(self.hwnd, None))
         except BaseException:
@@ -384,25 +412,8 @@ class PrivateWindow:
         return check(window_dpi(self.hwnd))
 
     def capture(self):
-        width, height = self.size()
-        info = BitmapInfo(ct.sizeof(BitmapInfo), width, -height, 1, 32, 0)
-        memory = ct.c_void_p()
-        dc = check(create_dc(None))
-        try:
-            bitmap = check(create_dib(dc, ct.byref(info), 0, ct.byref(memory), None, 0))
-            try:
-                previous = check(select_object(dc, bitmap))
-                try:
-                    # PW_CLIENTONLY | PW_RENDERFULLCONTENT
-                    check(print_window(self.hwnd, dc, 3))
-                    return Image.frombytes("RGB", (width, height),
-                                           ct.string_at(memory, width * height * 4), "raw", "BGRX")
-                finally:
-                    select_object(dc, previous)
-            finally:
-                delete_object(bitmap)
-        finally:
-            delete_dc(dc)
+        self.require_owner()
+        return capture_client(self.hwnd)
 
     def close(self):
         status = None
