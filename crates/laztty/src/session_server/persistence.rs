@@ -11,6 +11,7 @@ mod writer;
 use crate::session_pipe::{self, Scope};
 use anyhow::{Context, Result, bail, ensure};
 use data_encoding::HEXLOWER;
+pub(crate) use disk::{atomic_write, read_bytes};
 use laztty_session::PaneId;
 use laztty_win_ipc::security::{
     create_private_directory, current_user_sid, ensure_private_directory, open_private_lock,
@@ -20,7 +21,7 @@ pub(super) use model::{
     CwdSource, ExitState, OwnerKind, Relationship, Resume, VerificationSummary,
 };
 use model::{ShutdownState, Workspace};
-use owner::Owner;
+pub(crate) use owner::Owner;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -35,7 +36,7 @@ pub(super) use writer::Writer;
 
 pub(super) type Candidates = BTreeMap<PaneId, Arc<Resume>>;
 
-pub(super) struct Store {
+pub(crate) struct Store {
     root: PathBuf,
     sid: String,
     owner: Owner,
@@ -51,13 +52,20 @@ fn lock(path: &Path) -> Result<File> {
 }
 
 impl Store {
-    pub(super) fn local(build: &str, instance: &str) -> Result<Self> {
+    pub(crate) fn local(build: &str, instance: &str) -> Result<Self> {
         let endpoint = session_pipe::endpoint_name(Scope::Logon)?;
         let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("missing LOCALAPPDATA")?);
         Self::under(&base, Owner::current(build, instance, &endpoint)?)
     }
 
     fn under(base: &Path, owner: Owner) -> Result<Self> {
+        let parent = Self::application_root(base)?;
+        let root = parent.join("workspaces");
+        ensure_private_directory(&root)?;
+        Self::open(root.join("v1"), owner)
+    }
+
+    pub(crate) fn application_root(base: &Path) -> Result<PathBuf> {
         ensure!(base.is_absolute(), "invalid LOCALAPPDATA");
         let parent = base.join("laztty");
         match create_private_directory(&parent) {
@@ -67,9 +75,7 @@ impl Store {
             }
             Err(err) => return Err(err.into()),
         }
-        let root = parent.join("workspaces");
-        ensure_private_directory(&root)?;
-        Self::open(root.join("v1"), owner)
+        Ok(parent)
     }
 
     #[cfg(test)]
@@ -170,6 +176,7 @@ impl Store {
         Ok(Lease {
             dir,
             _guard: guard,
+            was_clean: false,
             publish: Some((pointer, reservation)),
             state: Workspace {
                 schema_version: model::SCHEMA_VERSION,
@@ -227,6 +234,7 @@ fn acquire(dir: &Path) -> Result<File> {
 struct Lease {
     dir: PathBuf,
     _guard: File,
+    was_clean: bool,
     publish: Option<(PathBuf, File)>,
     state: Workspace,
 }
@@ -252,9 +260,7 @@ impl Lease {
         Ok(())
     }
 
-    // The launch caller arrives in 8c-1. A failed disk commit must never
-    // expose launch data or install the mutated copy as current.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fn claim(&mut self, request: model::Claim) -> Result<model::Resume> {
         let mut next = self.state.clone();
         let candidate = next.claim(request)?;

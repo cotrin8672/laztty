@@ -4,7 +4,7 @@ mod dnd;
 mod input;
 mod launch;
 mod output_wake;
-mod persistence;
+pub(crate) mod persistence;
 mod recovery;
 mod resume;
 mod session;

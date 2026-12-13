@@ -45,8 +45,8 @@ fn server_environment(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<u
     block
 }
 
-pub(super) fn start(scope: Scope) -> Result<OwnedHandle> {
-    let exe = std::env::current_exe().context("resolve the local session server executable")?;
+pub(super) fn start(scope: Scope) -> Result<(OwnedHandle, Option<std::fs::File>)> {
+    let (exe, generation) = super::generations::server_binary(scope)?;
     let cwd = exe
         .parent()
         .context("resolve the session server's executable directory")?;
@@ -105,7 +105,7 @@ pub(super) fn start(scope: Scope) -> Result<OwnedHandle> {
         unsafe { TerminateProcess(process.as_raw_handle(), 1) };
         return Err(error);
     }
-    Ok(process)
+    Ok((process, generation))
 }
 
 fn resume_independent(process: &OwnedHandle, thread: &OwnedHandle) -> Result<()> {

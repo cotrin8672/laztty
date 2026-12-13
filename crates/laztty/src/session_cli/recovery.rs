@@ -8,10 +8,12 @@ pub(super) fn run(
     window_args: Vec<String>,
 ) -> Result<()> {
     let mut client = SessionClient::connect(Scope::Logon, true)?;
-    let Reply::Recoverable(entries) = client.request(Request::ListRecoverable)? else {
+    let Reply::Recoverable(mut entries) = client.request(Request::ListRecoverable)? else {
         bail!("unexpected workspace recovery list response");
     };
     let Some(name) = name else {
+        entries.extend(generations::Catalog::load(true)?.entries());
+        entries.sort_by(|a, b| a.target.name.cmp(&b.target.name));
         attach_cli(STD_OUTPUT_HANDLE);
         println!("{}", listing(&entries));
         return Ok(());
@@ -23,6 +25,7 @@ pub(super) fn run(
             attach_hint(error, &name, client.request(Request::List))
         }
     })?;
+    generations::check_target(&target)?;
     if discard {
         return client.execute(Request::Discard { target });
     }

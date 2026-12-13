@@ -1,6 +1,7 @@
 //! Authenticated local transport for the session server.
 
 mod build;
+pub(crate) mod generations;
 mod identity;
 mod io_pipe;
 mod launch;
@@ -107,13 +108,13 @@ impl Endpoint {
         Ok(Pipe::from_server(runtime, pipe))
     }
 
-    fn server(&self, pipe: &Pipe) -> Result<()> {
+    fn server(&self, pipe: &Pipe) -> Result<u32> {
         let mut pid = 0;
         // SAFETY: `pipe` is a live named pipe handle and `pid` is a valid out-pointer.
         checked(unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) })
             .context("identify the session server")?;
         self.identity.check_peer(pid, self.scope, &self.build)?;
-        Ok(())
+        Ok(pid)
     }
 
     fn client(&self, pipe: &Pipe) -> Result<(Access, u32)> {
@@ -171,7 +172,10 @@ pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
             return Err(error).context("open the local session pipe");
         }
         if Instant::now() >= deadline {
-            if let Some(code) = launched.as_ref().and_then(launch::exit_code) {
+            if let Some(code) = launched
+                .as_ref()
+                .and_then(|(handle, _)| launch::exit_code(handle))
+            {
                 anyhow::bail!(
                     "the local session server exited with code {code} before opening its pipe"
                 );
@@ -183,6 +187,7 @@ pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
 
 pub(crate) fn listen(
     scope: Scope,
+    instance: &str,
     accept: impl Fn(Pipe, Access, u32) + Send + Sync + 'static,
 ) -> Result<()> {
     let endpoint = Endpoint::current(scope)?;
@@ -201,6 +206,8 @@ pub(crate) fn listen(
             return Err(error).context("reserve the first local session pipe instance");
         }
     };
+    // A competing launcher must not overwrite the winner's registration.
+    let _registration = generations::register(&endpoint, instance)?;
     let accept = Arc::new(accept);
     loop {
         let connected = connected(&pending).context("accept a local session connection")?;

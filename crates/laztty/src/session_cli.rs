@@ -3,7 +3,7 @@ use crate::{
     options::{self, ChildArgs, Options, WindowArgs},
     session_bridge,
     session_client::SessionClient,
-    session_pipe::Scope,
+    session_pipe::{Scope, generations},
     session_wire::{Launch, Reply, Request},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -190,6 +190,14 @@ fn parse(args: impl Iterator<Item = String>) -> std::result::Result<ParsedSessio
 }
 
 pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
+    let mut args = args.peekable();
+    if args.next_if(|arg| arg == "__generation").is_some()
+        && args
+            .next()
+            .is_none_or(|binding| generations::routed(&binding).is_err())
+    {
+        return ExitCode::from(2);
+    }
     let (command, window_args) = match parse(args) {
         Ok(ParsedSession::Help(help)) => {
             attach_cli(STD_OUTPUT_HANDLE);
@@ -226,7 +234,35 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
+fn forward_existing(command: &SessionCommand) -> Result<bool> {
+    let name = match command {
+        SessionCommand::Attach { name, target, .. }
+            if !target.ssh_share && target.via_ssh.is_none() =>
+        {
+            name
+        }
+        SessionCommand::Close {
+            name,
+            ssh_share: false,
+        }
+        | SessionCommand::Panes { name }
+        | SessionCommand::Split { name, .. }
+        | SessionCommand::NewTab { name, .. }
+        | SessionCommand::Control { name, .. } => name,
+        SessionCommand::Recover {
+            name: Some(name), ..
+        } => {
+            return generations::Catalog::load(true)?.forward(name);
+        }
+        _ => return Ok(false),
+    };
+    generations::Catalog::load(false)?.forward(name)
+}
+
 fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
+    if forward_existing(&command)? {
+        return Ok(());
+    }
     match command {
         SessionCommand::Recover {
             name,
@@ -236,7 +272,7 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
         } => recovery::run(name, discard, window, window_args),
         SessionCommand::List { target } => {
             let target = target.into_target();
-            let names =
+            let mut names =
                 match target.with_connection(false, |mut client| client.request(Request::List)) {
                     Ok(Reply::Sessions(names)) => names,
                     Ok(_) => bail!("unexpected session list response"),
@@ -250,6 +286,10 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
                     }
                     Err(error) => return Err(error),
                 };
+            if matches!(target, Target::Local(Scope::Logon)) {
+                names.extend(generations::Catalog::load(false)?.names());
+                names.sort_unstable();
+            }
             attach_cli(STD_OUTPUT_HANDLE);
             println!("{}", serde_json::to_string(&names)?);
             Ok(())

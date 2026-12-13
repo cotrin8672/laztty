@@ -1,0 +1,128 @@
+use super::*;
+use crate::session_wire::{self as wire, Reply, Request};
+
+fn fixture() -> (tempfile::TempDir, Registry) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut hashes = Digests::new();
+    for name in FILES {
+        fs::write(temp.path().join(name), name).unwrap();
+        hashes.insert(name.into(), sha256(name.as_bytes()).unwrap());
+    }
+    fs::write(
+        temp.path().join(MANIFEST),
+        serde_json::to_vec(&hashes).unwrap(),
+    )
+    .unwrap();
+    let registry = Registry::lock(
+        temp.path().join("runtimes"),
+        temp.path().into(),
+        hashes[FILES[0]].clone(),
+        "a".repeat(64),
+    )
+    .unwrap();
+    (temp, registry)
+}
+
+#[test]
+fn package_is_pinned_and_mixed_versions_fail_closed() {
+    let (temp, registry) = fixture();
+    let dir = registry.stage().unwrap();
+    assert_eq!(registry.stage().unwrap(), dir);
+    let runtime = dir.join("conpty.dll");
+    fs::write(temp.path().join("conpty.dll"), "update").unwrap();
+    assert_eq!(fs::read_to_string(&runtime).unwrap(), "conpty.dll");
+    fs::remove_file(&runtime).unwrap();
+    assert!(registry.stage().is_err());
+    assert!(!runtime.exists());
+    atomic_write(&runtime, b"mixed").unwrap();
+    assert!(registry.stage().is_err());
+    assert_eq!(fs::read(&runtime).unwrap(), b"mixed");
+    assert!(!valid_hash(&"../".repeat(24)));
+    assert!(hashes(b"{}", &registry.build).is_err());
+}
+
+fn registration(registry: &Registry) -> Registration {
+    Registration {
+        wire: wire::VERSION,
+        owner: Owner::current(&registry.build, "instance", "endpoint").unwrap(),
+    }
+}
+
+#[test]
+fn collection_requires_exclusive_use_dead_owners_and_no_saved_trees() {
+    let (_temp, registry) = fixture();
+    let dir = registry.stage().unwrap();
+    let path = registry.instance_file(&dir);
+    let mut entry = serde_json::to_value(registration(&registry)).unwrap();
+    atomic_write(&path, &serde_json::to_vec(&entry).unwrap()).unwrap();
+    assert!(discover::retire(&dir, || Ok(false)).is_err());
+    entry["owner"]["created"] = serde_json::json!(1);
+    atomic_write(&path, &serde_json::to_vec(&entry).unwrap()).unwrap();
+    let lease = pin(&dir).unwrap();
+    assert!(discover::retire(&dir, || Ok(false)).is_err());
+    drop(lease);
+    assert!(discover::retire(&dir, || Ok(true)).is_err());
+    assert!(discover::retire(&dir, || anyhow::bail!("unknown workspace schema")).is_err());
+    assert!(dir.join(FILES[0]).is_file());
+    discover::retire(&dir, || Ok(false)).unwrap();
+    assert!(!dir.exists());
+}
+
+struct Exchange {
+    replies: io::Cursor<Vec<u8>>,
+    requests: Vec<u8>,
+}
+
+impl io::Read for Exchange {
+    fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+        self.replies.read(data)
+    }
+}
+impl io::Write for Exchange {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.requests.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn discovery_checks_the_hello_before_requesting_names() {
+    let (_temp, registry) = fixture();
+    let entry = registration(&registry);
+    for instance in ["other", "instance"] {
+        let mut replies = Vec::new();
+        wire::write(
+            &mut replies,
+            &Reply::Hello {
+                version: entry.wire,
+                build: registry.build.clone(),
+                instance: instance.into(),
+                server_pid: entry.owner.pid,
+                features: Vec::new(),
+            },
+        )
+        .unwrap();
+        wire::write(&mut replies, &Reply::Sessions(vec!["work".into()])).unwrap();
+        let mut exchange = Exchange {
+            replies: io::Cursor::new(replies),
+            requests: Vec::new(),
+        };
+        let result = discover::list(&mut exchange, &entry);
+        let mut requests = exchange.requests.as_slice();
+        assert!(
+            matches!(wire::read(&mut requests).unwrap(), Request::Hello {
+            version, build, binary_wire: false, ..
+        } if version == entry.wire && build == registry.build)
+        );
+        if instance == "other" {
+            assert!(result.is_err());
+            assert!(requests.is_empty());
+        } else {
+            assert_eq!(result.unwrap(), ["work"]);
+            assert!(matches!(wire::read(&mut requests).unwrap(), Request::List));
+        }
+    }
+}

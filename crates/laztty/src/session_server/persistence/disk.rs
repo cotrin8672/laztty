@@ -70,7 +70,7 @@ fn open_private(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) fn read_bytes(path: &Path, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_bytes(path: &Path, limit: usize) -> Result<Vec<u8>> {
     let file =
         open_private(path).with_context(|| format!("open private file {}", path.display()))?;
     let mut bytes = Vec::new();
@@ -90,7 +90,7 @@ fn write_synced(file: &mut NamedTempFile, bytes: &[u8]) -> io::Result<()> {
     file.as_file().sync_all()
 }
 
-pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().context("missing parent directory")?;
     match open_private(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),

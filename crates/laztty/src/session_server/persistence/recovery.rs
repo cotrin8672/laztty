@@ -12,7 +12,7 @@ use std::{
 };
 
 impl Store {
-    pub(in crate::session_server) fn list_recoverable(&self) -> Result<Vec<RecoveryEntry>> {
+    pub(crate) fn list_recoverable(&self) -> Result<Vec<RecoveryEntry>> {
         verify_private_directory(&self.root)?;
         let mut entries = Vec::new();
         for item in fs::read_dir(&self.root)? {
@@ -59,6 +59,31 @@ impl Store {
         })
     }
 
+    // The launcher may retire binaries only after the last committed tree
+    // has gone. Any ambiguous binding prevents collection.
+    pub(crate) fn saved_builds(&self) -> Result<std::collections::BTreeSet<String>> {
+        let mut builds = std::collections::BTreeSet::new();
+        verify_private_directory(&self.root)?;
+        for item in fs::read_dir(&self.root)? {
+            let pointer = item?.path();
+            if pointer.extension().is_none_or(|ext| ext != "id") {
+                continue;
+            }
+            let dir = self
+                .lookup_pointer(&pointer)?
+                .context("lost workspace binding")?;
+            let state = self.read_owned(&dir)?;
+            ensure!(
+                self.pointer(&state.name) == pointer,
+                "workspace binding changed"
+            );
+            if state.shutdown_state != ShutdownState::Deleted {
+                builds.insert(state.build_id);
+            }
+        }
+        Ok(builds)
+    }
+
     pub(super) fn selected(&self, name: &str, id: &str, generation: u64) -> Result<(File, Lease)> {
         verify_private_directory(&self.root)?;
         self.candidate(&self.pointer(name), Some((name, id, generation)))
@@ -102,6 +127,7 @@ impl Store {
                 dir,
                 _guard: guard,
                 publish: None,
+                was_clean: state.shutdown_state == ShutdownState::Clean,
                 state,
             },
         ))
