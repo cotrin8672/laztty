@@ -7,12 +7,11 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 from zipfile import ZipFile
 
 from build_windows import ROOT, stage_conpty
-from check_resume_receiver_windows import TEST as RESUME_RECEIVER_TEST
+from check_resume_receiver_windows import TEST as RESUME_RECEIVER_TEST, conpty_directory
 
 
 GPU_TESTS = (
@@ -117,8 +116,7 @@ def main():
             # Run independent groups even if one environment or assertion fails.
             failures.append(str(error))
     # Keep the bundled runtime out of Cargo's deps directory and unrelated workspace tests.
-    with TemporaryDirectory(prefix="laztty-native-") as temp:
-        directory = Path(temp)
+    with conpty_directory("laztty-native-") as directory:
         stage_conpty(directory, "x64")
         host = select_binary(workspace, "bin", "laztty")
         verify(shutil.copy2(host, directory), HOST_TESTS, host_environment(directory))

@@ -1,5 +1,6 @@
 """Run the server's OSC 7577 integration test beside the pinned ConPTY runtime."""
 
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import shutil
@@ -10,6 +11,24 @@ import time
 from build_windows import ROOT, VERSION, binary_arch, stage_conpty
 
 TEST = "session_server::resume::tests::real_pty_reports_reach_only_the_local_receiver"
+
+
+@contextmanager
+def conpty_directory(prefix):
+    tmp = TemporaryDirectory(prefix=prefix)
+    try:
+        yield Path(tmp.name)
+    finally:
+        # OpenConsole can hold its image briefly after the PTY closes.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                tmp.cleanup()
+                break
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
 
 
 def main():
@@ -24,9 +43,8 @@ def main():
         if item["reason"] == "compiler-artifact" and item["target"]["name"] == "laztty"
         and item["target"]["kind"] == ["bin"] and item["profile"]["test"] and item["executable"]
     )
-    tmp = TemporaryDirectory(prefix="laztty-receive-")
-    try:
-        exe = Path(tmp.name) / "receiver-test.exe"
+    with conpty_directory("laztty-receive-") as directory:
+        exe = directory / "receiver-test.exe"
         shutil.copyfile(binary, exe)
         stage_conpty(exe.parent, binary_arch(exe.read_bytes()))
         print(f"ConPTY {VERSION}, {binary.name}", flush=True)
@@ -38,17 +56,6 @@ def main():
         result.check_returncode()
         if f"test {TEST} ... ok" not in result.stdout.splitlines():
             raise SystemExit("The bundled ConPTY receiver test did not run")
-    finally:
-        # OpenConsole can hold its image briefly after the PTY closes.
-        deadline = time.monotonic() + 5
-        while True:
-            try:
-                tmp.cleanup()
-                break
-            except PermissionError:
-                if time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.05)
 
 
 if __name__ == "__main__":
