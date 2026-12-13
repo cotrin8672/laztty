@@ -15,6 +15,18 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
+// Mirror terminal-core's private ConfiguredColors defaults for panes without a PTY.
+const WAITING_FG: Rgb = Rgb {
+    r: 0xd8,
+    g: 0xdb,
+    b: 0xe1,
+};
+const WAITING_BG: Rgb = Rgb {
+    r: 0x14,
+    g: 0x16,
+    b: 0x1a,
+};
+
 pub(super) struct Scene {
     pub revision: u64,
     pub layout_revision: u64,
@@ -201,20 +213,18 @@ impl Scene {
             || matches!(input, Input::Physical { event, .. } if event.action != laztty_core::KeyAction::Press)
     }
 
+    fn chrome_foreground(&self, palette: &crate::config::Palette) -> Rgb {
+        palette.foreground.unwrap_or_else(|| {
+            self.active_frame()
+                .map_or(WAITING_FG, |frame| frame.default_fg)
+        })
+    }
+
     fn waiting_frames(&self, palette: &crate::config::Palette) -> &[(PanePlacement, Frame)] {
-        // The window palette is fixed. Match terminal-core's ConfiguredColors
-        // defaults independently of any terminal's dynamic OSC color changes.
+        // The window palette is fixed independently of per-terminal OSC color changes.
         self.waiting.get_or_init(|| {
-            let fg = palette.foreground.unwrap_or(Rgb {
-                r: 0xd8,
-                g: 0xdb,
-                b: 0xe1,
-            });
-            let bg = palette.background.unwrap_or(Rgb {
-                r: 0x14,
-                g: 0x16,
-                b: 0x1a,
-            });
+            let fg = palette.foreground.unwrap_or(WAITING_FG);
+            let bg = palette.background.unwrap_or(WAITING_BG);
             self.dormant
                 .iter()
                 .map(|&p| (p, waiting_frame(p.rect, fg, bg)))
@@ -338,28 +348,11 @@ impl AttachedWindow {
             })
             .collect();
         // Paint the chrome layers and record the current title bar overlay.
-        let foreground = self
-            .options
-            .palette
-            .foreground
-            .or_else(|| {
-                scene
-                    .panes
-                    .iter()
-                    .find(|pane| pane.placement.id == scene.active)
-                    .or_else(|| scene.panes.first())
-                    .map(|pane| pane.frame.default_fg)
-            })
-            .unwrap_or(laztty_core::Rgb {
-                r: 230,
-                g: 232,
-                b: 235,
-            });
         panes.extend_from_slice(scene.waiting_frames(&self.options.palette));
         let chrome_frame = crate::chrome::ChromeFrame {
             tabs: &scene.labels,
             options: self.options.status_line,
-            foreground,
+            foreground: scene.chrome_foreground(&self.options.palette),
             dpi: self.size.2,
             maximized: self.window.is_maximized(),
             title_bar: crate::window_state::title_bar_enabled(&self.window),

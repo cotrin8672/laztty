@@ -60,6 +60,7 @@ fn waiting_is_display_only_and_can_become_a_terminal_in_a_mixed_scene() {
         .map(|cell| cell.text.as_str())
         .collect::<String>();
     assert_eq!(text, "Waiting");
+    assert_eq!(scene.chrome_foreground(&palette), frame.default_fg);
     assert!(frame.cursor.is_none() && frame.input_position.is_none());
     assert_eq!(
         frame.default_bg,
@@ -110,6 +111,27 @@ fn waiting_is_display_only_and_can_become_a_terminal_in_a_mixed_scene() {
     assert_eq!(live.active_frame().unwrap().title, "running");
     assert!(live.dormant.is_empty());
     assert!(live.waiting_frames(&palette).is_empty());
+}
+
+#[test]
+fn waiting_chrome_ignores_color_changes_in_another_terminal() {
+    let mut mixed = snapshot(9, "mixed");
+    let pane = mixed.panes.remove(0);
+    mixed.dormant.push(DormantPane {
+        id: pane.id,
+        rect: pane.rect,
+    });
+    let mut scene = Scene::decode(mixed, None).unwrap();
+    let mut palette = crate::config::Palette::default();
+    let waiting = scene.waiting_frames(&palette)[0].1.default_fg;
+    let changed = Rgb { r: 255, g: 0, b: 0 };
+    assert_ne!(changed, waiting);
+    scene.panes[0].frame.default_fg = changed;
+    assert_eq!(scene.chrome_foreground(&palette), waiting);
+    scene.active = scene.panes[0].placement.id;
+    assert_eq!(scene.chrome_foreground(&palette), changed);
+    palette.foreground = Some(waiting);
+    assert_eq!(scene.chrome_foreground(&palette), waiting);
 }
 
 #[test]
