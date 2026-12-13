@@ -2,7 +2,7 @@
 mod dialog;
 
 use super::{AttachedWindow, hwnd};
-use crate::session_wire::{Command, ProgramAction, ProgramPrompt};
+use crate::session_wire::{Command, Input, ProgramAction, ProgramPrompt};
 use std::fmt::Write;
 use windows_sys::Win32::{
     Foundation::HWND,
@@ -25,7 +25,7 @@ pub(super) struct ReviewFocus {
 
 impl ReviewFocus {
     fn finish(&mut self, action: ProgramAction, owner_focused: bool) -> ProgramAction {
-        self.restored = owner_focused && action != ProgramAction::Cancel;
+        self.restored = owner_focused;
         if self.restored {
             action
         } else {
@@ -33,20 +33,25 @@ impl ReviewFocus {
         }
     }
 
-    fn modal_blur(&mut self, focused: bool, owner_focused: bool) -> bool {
-        std::mem::take(&mut self.restored) && !focused && owner_focused
+    fn update(&mut self, current: &mut bool, focused: bool, owner_focused: bool) -> Option<Input> {
+        if std::mem::take(&mut self.restored) && !focused && owner_focused {
+            return None;
+        }
+        *current = focused;
+        Some(Input::Focus(focused))
     }
 }
 
 impl AttachedWindow {
-    pub(super) fn modal_blur(&mut self, focused: bool) -> bool {
+    pub(super) fn focus_event(&mut self, focused: bool) -> Option<Input> {
         let restored = self.review_focus.restored && hwnd(&self.window).is_ok_and(owns_focus);
-        self.review_focus.modal_blur(focused, restored)
+        self.review_focus
+            .update(&mut self.focused, focused, restored)
     }
 
     fn can_review(&self, prompt: &ProgramPrompt) -> bool {
         self.focused
-            && self.window.has_focus()
+            && hwnd(&self.window).is_ok_and(owns_focus)
             && self.window.is_visible() != Some(false)
             && self.window.is_minimized() != Some(true)
             && self.layout_displayed()
@@ -170,23 +175,47 @@ mod tests {
     #[test]
     fn modal_blur_cannot_expire_a_decision_or_hide_a_real_focus_loss() {
         let mut focus = ReviewFocus::default();
-        for action in [ProgramAction::Resume, ProgramAction::Shell] {
+        for action in [
+            ProgramAction::Resume,
+            ProgramAction::Shell,
+            ProgramAction::Cancel,
+        ] {
+            let mut current = true;
             assert_eq!(focus.finish(action, true), action);
-            assert!(focus.modal_blur(false, true));
-            assert!(!focus.modal_blur(true, true));
-            assert!(!focus.modal_blur(false, true));
+            assert!(focus.update(&mut current, false, true).is_none());
+            assert!(current, "the next review still belongs to this window");
+            assert!(matches!(
+                focus.update(&mut current, false, true),
+                Some(Input::Focus(false))
+            ));
+            assert!(!current, "only one stale event can be ignored");
+
+            assert!(matches!(
+                focus.update(&mut current, true, true),
+                Some(Input::Focus(true))
+            ));
+            assert_eq!(focus.finish(action, true), action);
+            assert!(matches!(
+                focus.update(&mut current, false, false),
+                Some(Input::Focus(false))
+            ));
+            assert!(!current, "a real blur must reach the terminal");
 
             assert_eq!(focus.finish(action, false), ProgramAction::Cancel);
-            assert!(!focus.modal_blur(false, true));
+            assert!(matches!(
+                focus.update(&mut current, false, true),
+                Some(Input::Focus(false))
+            ));
             assert_eq!(focus.finish(action, true), action);
-            assert!(!focus.modal_blur(false, false));
-            assert!(!focus.modal_blur(false, true));
+            assert!(matches!(
+                focus.update(&mut current, true, true),
+                Some(Input::Focus(true))
+            ));
+            assert!(matches!(
+                focus.update(&mut current, false, true),
+                Some(Input::Focus(false))
+            ));
         }
-        assert_eq!(
-            focus.finish(ProgramAction::Cancel, true),
-            ProgramAction::Cancel
-        );
-        assert!(!focus.modal_blur(false, true));
     }
 
     #[test]

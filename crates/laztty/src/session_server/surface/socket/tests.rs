@@ -3,6 +3,37 @@ use crate::session_server::{SessionKey, Wake};
 use laztty_core::WebviewState;
 use laztty_surface::{CellSize, SurfaceAnchoring, SurfaceMountLayout, SurfaceUpdateSpec};
 
+impl crate::session_server::surface::Surfaces {
+    pub(in crate::session_server) fn mount_test_page(
+        &mut self,
+        pane: PaneId,
+        terminal: &TerminalSession,
+    ) {
+        let instance = "abcd".repeat(8);
+        let handle = "wire-test";
+        let sockets = &mut self.panes.get_mut(&pane).unwrap().sockets;
+        sockets
+            .register(terminal, handle.into(), instance.clone())
+            .unwrap();
+        sockets.registrations.insert(
+            handle.into(),
+            Registration {
+                owner: 1,
+                interactive: true,
+                asset: None,
+            },
+        );
+        terminal.mount_webview(&instance, 0, 0, 1, 1).unwrap();
+        let spec = MountSpec::new(
+            handle.into(),
+            "orzma://wire-test/index.html",
+            laztty_surface::PlacementSize { rows: 1, cols: 1 },
+        )
+        .with_interactive(true);
+        sockets.mount(terminal, instance, MountId::new(42), spec);
+    }
+}
+
 #[test]
 fn only_registration_owner_can_change_or_remove_terminal_placements() {
     let terminal = TerminalSession::spawn(

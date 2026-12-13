@@ -219,16 +219,20 @@ def focus_private(client):
     USER.SendMessageW(client.hwnd, 0x07, 0, 0)  # WM_SETFOCUS
 
 
-def decide(check, client, action, image=PYTHON, *, left_split=False):
+def decide(check, client, action, image=PYTHON, *, left_split=False, follow_up=False):
     # SendMessage would block the harness in the modal dialog.
     x, y, right, bottom = window_rect(client.hwnd, client=True)
     dx, dy = (right - x) // (4 if left_split else 2), (bottom - y) // 2
-    # Establish focus after the pending pane is painted, just before the click.
-    # The review dialog cancels itself on focus loss.
-    focus_private(client)
-    if image != PYTHON:
-        # Move from the position used to open the previous dialog.
+    state = GuiThreadInfo(ctypes.sizeof(GuiThreadInfo))
+    if follow_up:
+        # Re-focusing here would hide a delayed owner blur from the first dialog.
+        if not gui_info(USER.GetWindowThreadProcessId(client.hwnd, None), ctypes.byref(state)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        check.record("before follow-up review", parent=client.hwnd, active=state.active, focus=state.focus)
+        assert state.active == state.focus == client.hwnd, "Review did not return focus to its owner"
         dx += 16
+    else:
+        focus_private(client)
     for msg, buttons in ((0x200, 0), (0x201, 1), (0x202, 0)):
         if not USER.PostMessageW(client.hwnd, msg, buttons, dx | (dy << 16)):
             raise ctypes.WinError()
@@ -251,7 +255,6 @@ def decide(check, client, action, image=PYTHON, *, left_split=False):
         assert expected in details.value, f"missing argv[{index}] in resume dialog"
     assert USER.SendMessageW(dialog, 0x400, 0, 0) & 0xffff == 2  # DM_GETDEFID, IDCANCEL
     thread = USER.GetWindowThreadProcessId(dialog, None)
-    state = GuiThreadInfo(ctypes.sizeof(GuiThreadInfo))
     cancel = USER.GetDlgItem(dialog, 2)
     assert cancel
 
@@ -561,7 +564,9 @@ def scenario(check, mode, desktop):
         pending(check, restored, server, directory, record, "after-input")
         decide(check, restored, "cancel")
         pending(check, restored, server, directory, record, "after-cancel")
-        check.record("pending request survived input and default cancellation")
+        decide(check, restored, "cancel", follow_up=True)
+        pending(check, restored, server, directory, record, "after-second-cancel")
+        check.record("pending request survived input and two reviews in the same window")
     elif mode == "off":
         previous = verify_shell(restored, server, "shell-off")
         check.record("off removed the request and opened the default shell", pid=previous.pid)
@@ -585,7 +590,7 @@ def scenario(check, mode, desktop):
                 raise
             wait_until(lambda: not server.children(recursive=True), 25, "old shell hook to stop")
             pending(check, restored, server, directory, record, "path-changed")
-            decide(check, restored, "resume", image)
+            decide(check, restored, "resume", image, follow_up=True)
             check.record("shell PATH change required review of a different executable")
         try:
             previous = verify_resumed(check, restored, server, directory, item, image)

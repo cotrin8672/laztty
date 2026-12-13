@@ -474,13 +474,14 @@ impl AttachedWindow {
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize()?,
             WindowEvent::Focused(focused) => {
-                self.focused = focused;
+                // A stale modal blur must neither revoke a queued decision
+                // nor clear local focus and forward a false focus-out to the PTY.
+                let Some(input) = self.focus_event(focused) else {
+                    return Ok(());
+                };
+                // Moving focus to this window's WebView keeps the attachment active.
                 let handoff = !focused && self.attachment_foreground();
-                // A stale modal blur must not revoke the program decision.
-                // A focus transfer to our WebView stays in this attachment.
-                if !self.modal_blur(focused)
-                    && let Err(error) = self.client.focus(focused || handoff)
-                {
+                if let Err(error) = self.client.focus(focused || handoff) {
                     self.show_notice(error.to_string());
                 }
                 if !focused {
@@ -502,7 +503,7 @@ impl AttachedWindow {
                     self.shortcut.borrow_mut().leader_deadline = None;
                     self.blink.stop();
                 }
-                self.input(Input::Focus(focused));
+                self.input(input);
                 self.window.request_redraw();
             }
             WindowEvent::KeyboardInput {

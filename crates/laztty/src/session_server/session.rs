@@ -6,6 +6,8 @@ pub(super) use program::ShellImage;
 mod recovery;
 mod save;
 mod shutdown;
+#[cfg(test)]
+mod surface_wire;
 
 use super::{
     Access, PaneSlot, SessionKey, SessionMux, Wake,
@@ -358,6 +360,13 @@ impl Session {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         live.apply_scroll(id, layout, scroll)
+    }
+
+    #[cfg(test)]
+    pub(super) fn pane_output_for_test(&self, pane: PaneId) -> Option<(Frame, bool)> {
+        let guard = self.lock_live();
+        let terminal = guard.as_ref()?.mux.terminal(pane)?;
+        Some((terminal.snapshot(), terminal.exited()))
     }
 
     #[cfg(test)]
