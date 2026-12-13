@@ -242,12 +242,16 @@ fn mixed_registry_lists_only_valid_recoverable_workspaces() {
             .contains("laztty session recover other-build --discard")
     );
     assert_eq!(store.saved(&other_build.name), saved);
-    h.ok(
-        &mut None,
-        Request::Discard {
-            target: other_build.clone(),
-        },
-    );
+    let reply = h
+        .server
+        .recovery_request(
+            &mut None,
+            Request::Discard {
+                target: other_build.clone(),
+            },
+        )
+        .unwrap();
+    assert!(matches!(reply, Reply::Ok));
     let fresh = store.reserve(&other_build.name).unwrap();
     assert_ne!(fresh.state.workspace_id, other_build.id);
     assert_eq!(fresh.state.build_id, store.owner.build);
