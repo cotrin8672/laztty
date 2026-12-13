@@ -403,6 +403,14 @@ struct WindowWorker {
 }
 
 impl WindowWorker {
+    fn receive_webview(&self, push: wire::WindowPush) -> Result<()> {
+        let notify = lock_or_recover(&self.state).queue_webview(push)?;
+        if notify {
+            (self.wake)();
+        }
+        Ok(())
+    }
+
     fn read(
         &self,
         mut reader: impl Read,
@@ -429,13 +437,7 @@ impl WindowWorker {
                 program_prompt,
                 copied,
                 notice,
-            } = stream.read(&mut reader, codec, |push| {
-                let notify = lock_or_recover(&self.state).queue_webview(push)?;
-                if notify {
-                    (self.wake)();
-                }
-                Ok(())
-            })?;
+            } = stream.read(&mut reader, codec, |push| self.receive_webview(push))?;
             ensure!(
                 program_prompt.is_none() || self.program_resume,
                 "unexpected program prompt"
