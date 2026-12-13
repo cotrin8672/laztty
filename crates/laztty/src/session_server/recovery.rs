@@ -16,7 +16,11 @@ impl RecoveryFeatures {
         program: bool,
         features: &mut Vec<String>,
     ) -> Self {
-        let workspace = workspace && scope == Scope::Logon && access == Access::Owner && storage;
+        let local = workspace && scope == Scope::Logon && access == Access::Owner;
+        if local && !storage {
+            features.push(wire::FEATURE_STORAGE_UNAVAILABLE.into());
+        }
+        let workspace = local && storage;
         let program = workspace && program;
         if workspace {
             features.push(wire::FEATURE_WORKSPACE_RECOVERY.into());

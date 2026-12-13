@@ -122,9 +122,8 @@ fn workspace_recovery_requires_both_local_logon_and_server_support() {
     }
 }
 
-#[test]
-fn program_resume_requires_its_own_feature_before_create_or_recover_is_written() {
-    let launch = |program_resume| wire::Launch {
+fn resume_launch(program_resume: bool) -> wire::Launch {
+    wire::Launch {
         argv: Vec::new(),
         program_resume,
         ssh_host: None,
@@ -137,7 +136,62 @@ fn program_resume_requires_its_own_feature_before_create_or_recover_is_written()
         color: laztty_core::ColorOutput::Auto,
         kitty_graphics: Default::default(),
         style: None,
+    }
+}
+
+#[test]
+fn unavailable_storage_disables_only_new_local_program_launches() {
+    let launch = || {
+        let mut launch = resume_launch(true);
+        launch.resume_rules.push(wire::ProgramRule {
+            image: "C:/app.exe".into(),
+            cwd_under: "C:/".into(),
+            args: vec![],
+        });
+        launch
     };
+    for scope in [Some(Scope::Logon), Some(Scope::SshShare), None] {
+        let (mut client, mut server) =
+            negotiate(scope, vec![wire::FEATURE_STORAGE_UNAVAILABLE.into()]);
+        assert!(
+            client
+                .execute(Request::Recover {
+                    target: wire::RecoveryTarget {
+                        name: "saved".into(),
+                        id: "id".into(),
+                        generation: 1
+                    },
+                    launch: launch(),
+                })
+                .is_err()
+        );
+        for request in [
+            Request::Create {
+                name: "new".into(),
+                launch: launch(),
+            },
+            Request::CreateAuto { launch: launch() },
+        ] {
+            if scope != Some(Scope::Logon) {
+                assert!(client.execute(request).is_err());
+                continue;
+            }
+            wire::write(&mut server, &Reply::Ok).unwrap();
+            let auto = matches!(request, Request::CreateAuto { .. });
+            client.execute(request).unwrap();
+            let sent = wire::read(&mut server).unwrap();
+            assert_eq!(matches!(sent, Request::CreateAuto { .. }), auto);
+            let (Request::Create { launch, .. } | Request::CreateAuto { launch }) = sent else {
+                panic!("expected a new session");
+            };
+            assert!(!launch.program_resume && launch.resume_rules.is_empty());
+            assert_eq!(launch.default_command, ["pwsh"]);
+        }
+    }
+}
+
+#[test]
+fn program_resume_requires_its_own_feature_before_create_or_recover_is_written() {
     for supported in [false, true] {
         let mut features = vec![wire::FEATURE_WORKSPACE_RECOVERY.into()];
         if supported {
@@ -147,7 +201,7 @@ fn program_resume_requires_its_own_feature_before_create_or_recover_is_written()
         for request in [
             Request::Create {
                 name: "new".into(),
-                launch: launch(true),
+                launch: resume_launch(true),
             },
             Request::Recover {
                 target: wire::RecoveryTarget {
@@ -155,7 +209,7 @@ fn program_resume_requires_its_own_feature_before_create_or_recover_is_written()
                     id: "id".into(),
                     generation: 1,
                 },
-                launch: launch(true),
+                launch: resume_launch(true),
             },
         ] {
             if supported {
@@ -199,7 +253,7 @@ fn program_resume_requires_its_own_feature_before_create_or_recover_is_written()
         client
             .execute(Request::Create {
                 name: "ordinary".into(),
-                launch: launch(false),
+                launch: resume_launch(false),
             })
             .unwrap();
         assert!(
