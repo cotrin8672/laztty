@@ -42,23 +42,24 @@ class QualityPlanTest(unittest.TestCase):
                 with self.subTest(path=path, event=event):
                     self.assertEqual(
                         required_jobs("all", event, [path]),
-                        expected,
+                        [*expected, "complexity"],
                     )
 
     def test_host_changes_run_windows_coverage_and_core_changes_run_both(self):
         self.assertEqual(
             required_jobs("all", "pull_request", ["crates/laztty/src/host.rs"]),
-            ["mutation", "geometry", "host-coverage", "shear"],
+            ["mutation", "geometry", "host-coverage", "shear", "complexity"],
         )
         for path in (
             "tools/build_windows.py",
             "tools/check_session_protocol_windows.py",
+            "tools/check_changed_coverage.py",
             "tools/webview_test_artifacts.py",
         ):
             with self.subTest(path=path):
                 self.assertEqual(
                     required_jobs("all", "pull_request", [path]),
-                    ["mutation", "geometry", "host-coverage"],
+                    ["mutation", "geometry", "host-coverage", "complexity"],
                 )
         for path in (
             "crates/terminal-core/src/lib.rs",
@@ -69,12 +70,13 @@ class QualityPlanTest(unittest.TestCase):
                 expected = ["mutation", "geometry", "coverage", "host-coverage", "shear"]
                 if not path.startswith("crates/window-geometry/"):
                     expected.append("miri")
-                self.assertEqual(required_jobs("all", "pull_request", [path]), expected)
+                self.assertEqual(required_jobs("all", "pull_request", [path]),
+                                 [*expected, "complexity", "extended-mutations"])
 
     def test_native_ghostty_build_changes_run_linux_and_windows_coverage(self):
         self.assertEqual(
             required_jobs("all", "pull_request", [".github/actions/ghostty-vt/action.yml"]),
-            ["mutation", "geometry", "coverage", "host-coverage", "actions"],
+            ["mutation", "geometry", "coverage", "host-coverage", "actions", "complexity", "extended-mutations"],
         )
         self.assertEqual(
             required_jobs("reused", "push", [".github/actions/ghostty-vt/action.yml"]),
@@ -84,13 +86,14 @@ class QualityPlanTest(unittest.TestCase):
     def test_unknown_diff_runs_all_applicable_checks(self):
         self.assertEqual(
             required_jobs("all", "pull_request", None),
-            ["mutation", "geometry", "coverage", "host-coverage", "dependencies", "shear", "miri", "actions", "documentation"],
+            ["mutation", "geometry", "coverage", "host-coverage", "dependencies", "shear", "miri", "actions",
+             "documentation", "complexity", "extended-mutations"],
         )
 
     def test_shear_runs_for_rust_sources_and_cargo_manifests_without_forcing_cargo_deny(self):
         self.assertEqual(
             required_jobs("all", "pull_request", ["crates/composition-probe/src/main.rs"]),
-            ["mutation", "geometry", "host-coverage", "shear"],
+            ["mutation", "geometry", "host-coverage", "shear", "complexity"],
         )
         self.assertIn("shear", required_jobs("all", "pull_request", ["crates/ghostty/build.rs"]))
         self.assertIn("shear", required_jobs("all", "pull_request", ["crates/session/tests/integration.rs"]))
@@ -101,7 +104,7 @@ class QualityPlanTest(unittest.TestCase):
                 self.assertIn("shear", jobs)
         self.assertEqual(
             required_jobs("all", "pull_request", ["deny.toml"]),
-            ["mutation", "geometry", "dependencies"],
+            ["mutation", "geometry", "dependencies", "complexity"],
         )
         for path in ("crates/laztty/README.md", "vendor/orzma-vt-host-0.6.1/src/lib.rs"):
             with self.subTest(path=path):
@@ -117,12 +120,12 @@ class QualityPlanTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(
                     required_jobs("all", "pull_request", [path]),
-                    ["mutation", "geometry", "actions"],
+                    ["mutation", "geometry", "actions", "complexity"],
                 )
         self.assertEqual(required_jobs("actions", "workflow_dispatch", None), ["actions"])
 
     def test_documentation_only_prose_and_pages_publication_use_their_existing_paths(self):
-        self.assertEqual(required_jobs("all", "pull_request", ["README.md"]), ["mutation", "geometry"])
+        self.assertEqual(required_jobs("all", "pull_request", ["README.md"]), ["mutation", "geometry", "complexity"])
         self.assertEqual(required_jobs("all", "push", ["guide/docs/index.md"]), ["mutation", "geometry"])
 
     def test_manual_selection_and_verified_push_reuse(self):
@@ -150,6 +153,14 @@ class QualityPlanTest(unittest.TestCase):
         }
         self.assertEqual(failed_jobs(["documentation"], results), {})
         self.assertEqual(failed_jobs(["documentation", "coverage"], results), {"coverage": "skipped"})
+
+    def test_skipping_the_new_gates_blocks_rust_changes(self):
+        for event in ("pull_request", "merge_group"):
+            jobs = required_jobs("all", event, ["crates/session/src/mux.rs"])
+            results = {job: {"result": "success"} for job in ["source", *jobs]}
+            for job in ("complexity", "extended-mutations"):
+                with self.subTest(event=event, job=job):
+                    self.assertEqual(failed_jobs(jobs, {**results, job: {"result": "skipped"}}), {job: "skipped"})
 
     def test_missing_failed_or_cancelled_documentation_blocks_the_gate(self):
         results = {"source": {"result": "success"}}

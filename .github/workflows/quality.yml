@@ -48,6 +48,7 @@ jobs:
     timeout-minutes: 3
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
+      base: ${{ steps.plan.outputs.base }}
       required: ${{ steps.plan.outputs.required }}
     steps:
       - id: commit
@@ -67,7 +68,12 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - name: Test CI routing and result checks
-        run: python -m unittest discover -s tools -p test_ci_quality_checks.py
+        run: |
+          for pattern in test_ci_quality_checks.py 'test_quality*.py' test_inventory_test.py test_coverage.py; do
+            python -m unittest discover -s tools -p "$pattern"
+          done
+      - name: Inventory ignored Rust tests
+        run: python tools/test_inventory.py >> "$GITHUB_STEP_SUMMARY"
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -108,11 +114,20 @@ jobs:
           plan=(python tools/ci_quality_checks.py plan "$check" "$plan_event")
           if [[ "$before" =~ ^[a-f0-9]{40}$ && "$before" != 0000000000000000000000000000000000000000 ]] &&
              { git cat-file -e "$before^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$before"; }; then
+            printf 'base=%s\n' "$before" >> "$GITHUB_OUTPUT"
             # Include the old path when a file moves out of a checked directory.
             git diff --no-renames --name-only -z "$before" "$SOURCE_SHA" | "${plan[@]}" >> "$GITHUB_OUTPUT"
           else
             "${plan[@]}" --all-paths >> "$GITHUB_OUTPUT"
           fi
+
+  extended-mutations:
+    needs: source
+    if: contains(fromJSON(needs.source.outputs.required || '[]'), 'extended-mutations')
+    uses: ./.github/workflows/extended-mutations.yml
+    with:
+      sha: ${{ needs.source.outputs.sha }}
+      base: ${{ needs.source.outputs.base }}
 
   mutation:
     name: Scroll and APC mutations
@@ -243,6 +258,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 2
           persist-credentials: false
       - uses: ./.github/actions/windows-build
         id: build
@@ -257,6 +273,7 @@ jobs:
         id: report
         shell: pwsh
         env:
+          BASE_SHA: ${{ needs.source.outputs.base }}
           # Coverage comes from the instrumentation counters, not from debug info. Keeping only line
           # tables shrinks the PDBs the linker writes, and backtraces still show file and line.
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -287,6 +304,17 @@ jobs:
           cargo +stable llvm-cov report --locked --object $instrumentedExe --json --summary-only `
             --output-path target/quality/host-coverage/summary.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:BASE_SHA) {
+            git cat-file -e "$($env:BASE_SHA)^{commit}" 2>$null
+            if ($LASTEXITCODE -ne 0) {
+              git fetch --no-tags --depth=1 origin $env:BASE_SHA
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            cargo +stable llvm-cov report --locked --object $instrumentedExe --lcov --output-path "$env:RUNNER_TEMP/coverage.info"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python tools/check_changed_coverage.py "$env:RUNNER_TEMP/coverage.info" --base $env:BASE_SHA --output target/quality/host-coverage/changed.json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           @'
           import json, os
           from pathlib import Path
@@ -318,7 +346,7 @@ jobs:
               ))),
               ("crates/session/src/", lambda n: n.startswith("crates/session/src/")),
           ]
-          lines_out = ["### Windows coverage delta (unit-only vs unit + session E2E)", "", "| Scope | Unit-only | Unit + E2E | Delta |", "| --- | --- | --- | --- |"]
+          lines_out = ["### Windows coverage delta (workspace tests vs tests + session E2E)", "", "| Scope | Workspace tests | Tests + session E2E | Delta |", "| --- | --- | --- | --- |"]
           for label, pred in buckets:
               bc = sum(v[0] for k, v in b_map.items() if pred(k))
               bt = sum(v[1] for k, v in b_map.items() if pred(k))
@@ -544,18 +572,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # Reports coverage, mutation and complexity numbers. It never fails the build on a
-  # regression, and require-checks does not wait for it.
-  summary:
-    name: Quality summary
-    if: ${{ !cancelled() && needs.source.result == 'success' }}
-    # Every other quality job is listed so the page can show their results.
-    needs: [source, mutation, geometry, coverage, host-coverage, documentation, dependencies, shear, miri, actions, timings]
+  complexity:
+    name: Measure and check cognitive complexity
+    needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
     env:
       SOURCE_SHA: ${{ needs.source.outputs.sha }}
       RCA_REV: 50f61cd7b675beda39d006f40ef8d1cd5f53153b
@@ -566,8 +587,6 @@ jobs:
           ref: ${{ needs.source.outputs.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Test the summary scripts
-        run: python3 -m unittest discover -s tools -p test_quality_summary.py
       - name: Restore rust-code-analysis
         id: rca
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -585,12 +604,59 @@ jobs:
         with:
           path: ${{ env.RCA_ROOT }}
           key: ${{ steps.rca.outputs.cache-primary-key }}
+      - name: Compare both trees with the same analyzer
+        env:
+          BASE_SHA: ${{ needs.source.outputs.base }}
+        run: |
+          cli="$RCA_ROOT/bin/rust-code-analysis-cli"
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            [[ -n "$BASE_SHA" ]] || { echo "::error::Missing comparison base"; exit 1; }
+            args=(--compare target/quality/base-complexity.json)
+          fi
+          if [[ -n "$BASE_SHA" ]]; then
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+            python3 tools/quality_complexity.py "$RUNNER_TEMP/base" target/quality/base-complexity.json --cli "$cli"
+          fi
+          python3 tools/quality_complexity.py . target/quality/complexity.json --cli "$cli" "${args[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: complexity-${{ needs.source.outputs.sha }}
+          path: target/quality/*complexity.json
+          if-no-files-found: error
+          retention-days: 14
+
+  # Publishing is independent of the mandatory comparisons.
+  summary:
+    name: Quality summary
+    if: ${{ !cancelled() && needs.source.result == 'success' }}
+    # Every other quality job is listed so the page can show their results.
+    needs: [source, complexity, mutation, geometry, extended-mutations, coverage, host-coverage, documentation, dependencies, shear, miri, actions, timings]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SOURCE_SHA: ${{ needs.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: complexity-${{ needs.source.outputs.sha }}
+          path: target/quality
       - name: Download this run's quality results
         id: results
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: '{rust-coverage,windows-workspace-coverage,core-mutations,geometry-mutations,dependency-policy,ubuntu-core-test-timings}-${{ needs.source.outputs.sha }}'
+          pattern: '{rust-coverage,windows-workspace-coverage,core-mutations,geometry-mutations,extended-mutations,dependency-policy,ubuntu-core-test-timings}-${{ needs.source.outputs.sha }}'
           path: target/quality/inputs
       - name: Find the summary to compare with
         id: stream
@@ -622,17 +688,10 @@ jobs:
             printf 'label=%s\n' "$label"
             printf 'base=%s\n' "$base"
           } >> "$GITHUB_OUTPUT"
-      - name: Measure cognitive complexity
+      - name: Find recent runtime and desktop checks
         env:
-          BASE_SHA: ${{ steps.stream.outputs.base }}
-        run: |
-          cli="$RCA_ROOT/bin/rust-code-analysis-cli"
-          python3 tools/quality_complexity.py . target/quality/summary/complexity.json --cli "$cli"
-          if [[ -n "$BASE_SHA" ]] &&
-             { git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"; }; then
-            git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
-            python3 tools/quality_complexity.py "$RUNNER_TEMP/base" target/quality/base-complexity.json --cli "$cli"
-          fi
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/quality_history.py --repo "$GITHUB_REPOSITORY" --output target/quality/history.json
       - name: Summarize
         env:
           STREAM_REF: ${{ steps.stream.outputs.ref }}
@@ -644,14 +703,14 @@ jobs:
           out=target/quality/summary
           python3 tools/quality_summary.py build --sha "$SOURCE_SHA" --ref "$STREAM_REF" --event "$GITHUB_EVENT_NAME" \
             --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            --complexity "$out/complexity.json" \
+            --complexity target/quality/complexity.json --history target/quality/history.json \
             --core-coverage "$inputs/rust-coverage-$SOURCE_SHA/summary.json" \
             --windows-coverage "$inputs/windows-workspace-coverage-$SOURCE_SHA/summary.json" \
+            --changed-coverage "$inputs/windows-workspace-coverage-$SOURCE_SHA/changed.json" \
             --windows-unit-coverage "$inputs/windows-workspace-coverage-$SOURCE_SHA/unit-only-summary.json" \
             --dependency-log "$inputs/dependency-policy-$SOURCE_SHA" \
             --timings-log "$inputs/ubuntu-core-test-timings-$SOURCE_SHA" --checks "$NEEDS" \
             --mutations "$inputs" --previous target/quality/previous/summary.json --output "$out/summary.json"
-          rm "$out/complexity.json"
           python3 tools/quality_summary.py report "$out/summary.json" --base target/quality/previous/summary.json \
             --base-complexity target/quality/base-complexity.json --base-sha "$BASE_SHA" --base-label "$BASE_LABEL" \
             --output "$out/report.md" > /dev/null
@@ -685,7 +744,7 @@ jobs:
   require-checks:
     name: Require selected quality and documentation checks
     if: always()
-    needs: [source, mutation, geometry, coverage, host-coverage, documentation, dependencies, shear, miri, actions, timings]
+    needs: [source, complexity, mutation, geometry, extended-mutations, coverage, host-coverage, documentation, dependencies, shear, miri, actions, timings]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:

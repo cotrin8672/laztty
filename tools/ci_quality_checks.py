@@ -27,7 +27,7 @@ CORE_COVERAGE = (
 )
 WINDOWS_COVERAGE = (
     rf"{COVERAGE_INPUTS}|^crates/[^/]+/((src|tests)/|.*\.rs$)|^vendor/|{WINDOWS_ACTIONS}|"
-    r"^tools/(build_windows|check_session_protocol_windows|webview_test_artifacts)\.py$"
+    r"^tools/(build_windows|check_session_protocol_windows|webview_test_artifacts|check_changed_coverage)\.py$"
 )
 MIRI_INPUTS = (
     r"^crates/(ghostty|terminal-core)/(src/.*\.rs|build\.rs|Cargo\.toml)$|^Cargo\.(toml|lock)$|"
@@ -92,6 +92,13 @@ def required_jobs(check, event, paths):
         jobs.append("documentation")
     if timing:
         jobs.append("timings")
+    if event in {"pull_request", "merge_group"}:
+        jobs.append("complexity")
+    if matches(
+        rf"{CORE_COVERAGE}|^\.github/workflows/extended-mutations\.yml$|^tools/check_quality_mutants\.py$",
+        coverage_paths,
+    ):
+        jobs.append("extended-mutations")
     return jobs
 
 
