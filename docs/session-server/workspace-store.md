@@ -1,0 +1,96 @@
+# 名前付きワークスペースの保存と復旧
+
+[PR 8 の分割案](recovery.md#pr-8-の分割案)の 8b と 8c 共通の契約。型名、CLI、保存形式は提案。復旧は「保存してある木を開く」と「各葉で起動してよいものを決める」の二段階で進める。
+
+## 論理構造と実行状態
+
+[Server::create](../../crates/laztty/src/session_server.rs) は現在サーバーの instance と採番値から ID を作る。これを永続化すると、古い制御クライアントまで新しいセッションに一致する。次の識別子を分ける。
+
+| 識別子 | 寿命・用途 |
+| --- | --- |
+| workspace_id | 作成時の乱数 128 bit。同じ名前で作り直したときは新規。PR 8 では名前付きセッション一つが一つの論理ワークスペース |
+| TabId、PaneId | workspace 内で永続。削除済み ID を再利用しないよう次の採番値も保存 |
+| saved_generation | workspace 内の確定済み保存ごとに単調増加。古い書き込みや UI 操作を判別 |
+| run_epoch | セッションを作成・復旧するたび更新。現行の `Session::id` と `LAZTTY_SESSION_ID` は実行単位のまま。接続別 ID、layout_revision、入力、画像キャッシュは引き継がない |
+| pane_epoch | 同じ葉で PTY を張り替えるたび更新。出力、終了、監視、確認、非同期起動結果には実行世代とこの値を付ける |
+| record_id | 再開候補一件の永続 ID。変更のない再報告では維持。起動権を消費する単位 |
+
+### 保存形式 v1
+
+`crates/session/src/mux/snapshot.rs` に木の抽出と検証、`crates/laztty/src/session_server/persistence/` にディスク形式と移行を置く。下記は型の略記。保存ファイルと IPC の `Snapshot` は別の型にする。
+
+```text
+WorkspaceV1 { schema_version, workspace_id, name, owner_sid, build_id,
+              saved_generation, last_run_epoch, shutdown_state,
+              next_tab_id, next_pane_id, last_location, tabs[], panes[] }
+TabV1       { id, active_pane, layout: LayoutNode<PaneId> }
+PaneV1      { id, kind: Local | SshPlaceholder, start_dir,
+              observed_dir?, resume?, last_attempt? }
+ResumeV1    { record_id, argv[], cwd?, cwd_source, owner_kind: Root | Job,
+              reported_at, exit_state, verification_summary }
+AttemptV1   { record_id, run_epoch, outcome: Claimed | Failed | Skipped }
+```
+
+- `start_dir` はペイン生成時に実際に渡した絶対ディレクトリ。`observed_dir` は OSC 7 / 9;9 由来の表示候補で、専用の許可がある場合だけ通常シェルの cwd に使う。[現在の directory()](../../crates/session/src/mux/terminal.rs) は両者を混ぜるので保存時に出所を失わない。自動再開するアプリの cwd には使わない。[再開時の cwd 規則](osc7577.md#windows-での起動)を参照。
+- `verification_summary` は受理時の実イメージのパスと、ルート自身・確認できたシェル直下・その他の区分。復旧時の再判定に使う。過去の許可結果は保存しない。PID とハンドル、トークン、MAC、環境一式、起動時の任意コマンド、SSH 接続情報、フォーム、クリップボード、端末モードも保存しない。
+- [Multiplexer](../../crates/session/src/mux.rs) は `snapshot(project)` で確定済みの木を返す。`restore(validated, make_slot)` は全タブを一度に再構築し、起動しない。`kukaku 0.1.55` の serde と `LayoutNode::validate()` を利用し、v1 の fixture を固定する。全タブをまたいだ ID 一意性、葉とペインの全単射、所属する active、存在する last、最大 ID より大きい採番値、加算時の桁あふれを確認。読み取りのバイト数・木の深さ・葉数に予算を設定し、境界をテストする。サイズや形式が予算外なら原本を保持する。
+- 初期選択は [Live::remember](../../crates/laztty/src/session_server/session.rs) が保持する `last` と各タブの active。復旧後は今までどおり接続ごとの View が選択を持つ。グリッドとセル寸法は復旧した GUI から受け、木の比率から再計算する。
+
+### 起動していない葉
+
+通常 Host の `Multiplexer<TerminalSession>` は維持する。サーバーの `Live.mux` だけ `Multiplexer<PaneSlot>` に変え、葉の存在と PTY へのアクセスを分ける。
+
+| PaneSlot | できる操作 | 遷移 |
+| --- | --- | --- |
+| Dormant | タブ一覧、選択、閉じる、レイアウト計算 | 初めていずれかの View に表示されたときに判断 |
+| AwaitingChoice | 識別子付きの確認、通常シェル、閉じる | 検証済みの回答一件で Starting |
+| Starting | 状態表示と閉じる。入力は蓄積しない | 完了時に世代を再照合。閉じた後の完了なら生成済みの子を回収 |
+| Running | 既存の入出力、履歴、タイトル、D&D、クリップボード | 終了理由により葉を除去、またはシェルに一度交代 |
+| ExitPending | 終了表示と明示 close。PTY には送信しない | 第 1 プロセスの終了猶予が満了すれば葉を除去。OS 終了と重なれば保存対象に残す |
+| Failed | 理由と「通常シェルを開く」「閉じる」 | 利用者が選択するまで待機。アプリを再試行しない |
+
+[端末専用 mux 操作](../../crates/session/src/mux/terminal.rs) の resize・反復・終了回収・ラベル取得を、実端末を取り出す射影またはクロージャ付きに一般化する。非稼働の葉に対して `Deref` しない。分割可否・移動・サイズ変更は木で判定し、実 PTY の操作だけ Running に限定する。[control](../../crates/laztty/src/session_server/session/control.rs) の panes・split・focus・resize、[View](../../crates/laztty/src/session_server/view.rs) の選択と capture にも同じ区別を適用。フレームを偽造せず、待機表示は GUI が描く。
+
+## 保存の手順
+
+1. **所有権を取る。** ユーザー専用の `%LOCALAPPDATA%\laztty\workspaces\v1\` に workspace_id 別の領域を置く。人が付けた名前をパスにしない。[create_private_directory](../../crates/win-ipc/src/security.rs) を使い、既存領域も所有 SID・アクセス権を確認する。親ディレクトリ、ロック、一時ファイル、旧世代も対象。確認不能なら保存と再開を止めて理由を返す。
+2. **同時復旧を防ぐ。** 名前と ID の対応を更新する短い排他と、workspace ごとにサーバーが保持する排他ハンドルを分ける。全 build 共通の領域で、所有者の build、PID、生成時刻、instance と endpoint を確認する。[既存のパイプ](../../crates/laztty/src/session_pipe.rs) は build・ログオンに依存する。パイプの不通だけで所有権を奪わない。別ログオンや旧ビルドが生存中なら所在を示し、死活不明なら保留する。PR 8 では別 build への自動移行を行わない。
+3. **変更を直列化する。** Session のロック下では変更に連番を付け、不変の保存データを切り出す。ファイル操作、プロセス生成、応答待ちはロックを解放して行う。workspace ごとの書き手は一つ。古い世代の完了を採用しない。保存対象は GUI 操作、CLI 操作、切断中の出力・子終了のすべて。描画通知を保存トリガーにしない。
+4. **確定する。** 同じ領域に新世代を作成し、書込、`sync_all`、再読込検証の順で処理する。現在と直前の検証済み世代を指す小さな索引だけを同一ボリューム内で原子的に置換。旧索引が参照中のデータは先に消さない。一時的な共有違反だけ期限付きで再試行し、成功後に古い世代を回収する。失敗なら未確定と明示する。電源断時の保証は実測範囲に限る。
+5. **保存を待つ変更を分ける。** レイアウト比率・フォーカス・表示用 cwd の連続変化だけ 250 ms でまとめる。新規候補、更新、clear、reject、終了、明示 close、起動権の消費は直ちに書き手へ送る。重複報告はメモリ上の時刻だけ更新。明示 close は削除確定後に成功を返す。最後の葉と `session close` も削除済みの印を確定してから登録を外す。確定失敗では成功を返さず、再開を保留し再保存する。
+6. **不確かな世代を扱う。** 索引のない孤立ファイル、破損、未対応 schema、旧世代は自動採用しない。理由と読める世代を GUI に出す。旧世代からの救済は確認後に木だけを新規 ID へ複製し、候補を捨てる。削除済みの葉が含まれ得ることを明示する。正常終了の印がない場合も、最後の確定後に未保存の削除があり得るため自動実行を止め、復旧時に確認する。
+
+### 一度だけ起動する条件
+
+`attempted_in_epoch == 今回の世代` だけでは次回起動時に真にならない。書き手は以下を一つの世代として確定する。
+
+```text
+claim(workspace_id, run_epoch, pane_id, pane_epoch, record_id, expected_revision)
+    候補と版が一致し、未消費であることを確認
+    resume を削除し、last_attempt = Claimed(record_id, run_epoch) を保存
+    保存に成功した呼び出しだけに、一度使える起動データを返す
+```
+
+確定前に落ちれば未実行。確定後に落ちれば spawn 前でも消費済みで、次回は理由を示して通常シェルを提示する。起動成功を必ず一回保証することはできない。失敗・辞退・明示破棄で元の候補を戻さない。新しい PTY が自身のトークンで正当な報告を送ったときだけ新しい候補にする。起動直後の再報告とクラッシュが続く場合も未正常終了時の確認を飛ばさない。
+
+## 復旧の入口
+
+- [session_cli.rs](../../crates/laztty/src/session_cli.rs) に `session recover --list` と `session recover NAME` を追加。前者は候補名、保存日時、理由、世代のみ。既存の `session list` の JSON と `attach` の稼働中限定の意味を保つ。同名の保存があれば `new` で上書きせず、復旧または明示破棄を案内する。`session recover NAME --discard` は対象 ID と世代を確認して破棄する。
+- [session_wire.rs](../../crates/laztty/src/session_wire.rs) に `workspace-recovery-v1` の機能交渉、`ListRecoverable`、`Recover { id, generation, launch }`、`Discard`、葉の状態と選択要求を追加。通常の Hello とブリッジを区別し、ローカル所有者限定。旧クライアントには既存の稼働セッションだけを見せ、待機葉の描画が必要な接続には更新案内を返す。JSON と CBOR の往復を検証する。
+- 復旧は通常の `Create` と同様に新サーバー起動可。復旧要求の `Launch` から現在のシェル、環境、cwd、スタイル、寸法、型付きの設定を受ける。保存した任意コマンドを `default_command` に流さない。`Server::reserve` の Starting と workspace 排他の両方を確保し、検証済みの木と初回 View を登録してから可視葉に起動要求を送る。競合した GUI は稼働セッションへの attach を案内する。
+- `Live::remember` と初回 attach で全 View の可視タブの和を求め、Dormant の葉だけ遷移させる。タブを離れても既に動いた子は止めない。未選択のまま再起動しても候補を保持する。旧 View、同名の別セッション、処理済みの回答は破棄。従来の `Wake` は起動完了時にも通知する。
+
+## 終了とシャットダウン
+
+| 起きたこと | 確定すること |
+| --- | --- |
+| GUI の切断・最後の View の終了 | 子も候補も残す。切断中も監視する |
+| ペイン、タブ、セッションの明示 close | 葉と全候補を削除。待機、起動中、終了猶予中でも優先する |
+| 有効な clear・reject | 対象所有者の候補を即時削除。ペインを閉じない |
+| シェル配下の所有者が終了 | 2 秒の単調時計タイマーで終了保留。サーバーが通常稼働を続けたら候補を外し、祖先・兄弟を再評価。保留中に異常停止した場合は確認を必須にする |
+| 第 1 プロセスが自然終了 | 通常は現行の葉の回収を維持。候補ありなら回収前に ExitPending へ移し、2 秒の猶予満了まで木に残す。シェル配下から直起動したアプリの終了は下記の交代処理へ |
+| 終了通知、更新停止 | 確定前の終了保留を含め保存対象を固定し、サーバー都合で落とす子の exit では消さない。正常停止時に最後の保存を待つ |
+
+[現在の session server](../../crates/laztty/src/session_server.rs) はパイプ待受と出力スレッドで稼働する。GUI が一つもない場合にも通知を受ける非表示のトップレベルウィンドウとメッセージループをサーバーに用意する。トレイ UI は不要。[WM_QUERYENDSESSION](https://learn.microsoft.com/en-us/windows/win32/shutdown/wm-queryendsession) では凍結開始だけを通知して即答し、[WM_ENDSESSION](https://learn.microsoft.com/en-us/windows/win32/shutdown/wm-endsession) が真なら期限内に保存、偽なら保留イベントを順に反映し通常運転へ戻す。通知順は仮定しない。強制終了では終了時刻が得られないため、再起動した時刻との差で候補を消さない。
+
+**直起動後の交代。** [Session::output_ready](../../crates/laztty/src/session_server/session.rs) の `reap_exited` より先に、元が Job だった復旧用の第 1 プロセスだけを選別する。古い端末のキー、D&D、クリップボード要求、画像、ビューキャッシュ、監視を解放し、同じ PaneId で pane_epoch を進め通常シェルへ一度だけ交代する。シェルの起動失敗は Failed。元から Root のアプリや通常シェルを終了した場合には交代しない。明示 close と競合した場合も交代しない。
