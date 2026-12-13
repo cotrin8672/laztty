@@ -170,7 +170,7 @@ laztty session attach work --via-ssh desktop-home --take-size
 
 ローカルでは、通常起動と `session attach` のどちらでも履歴検索、選択コピー、コマンドパレット、[ペイン内 WebView](docs/session-server/surface.md) を使えます。
 
-`--via-ssh` でも、接続ごとに実行を許可すると、共有セッション内の Orzma アプリや `laztty view` のフォームを手元の WebView2 で開けます。共有セッションの参加者は同じフォームに回答できます。入力途中の内容はウィンドウごとに独立し、切断すると消えます。SSH 経由ではインライン HTML と登録ディレクトリに対応します。[共有範囲と再接続](docs/session-server/surface.md#ssh-で開く)
+`--via-ssh` でも、接続ごとに実行を許可すると、共有セッション内の Orzma アプリや `laztty view` のフォームを手元の WebView2 で開けます。共有セッションの参加者は同じフォームに回答したり、アプリが公開する RPC をページから呼び出したりできます。セッションの操作を任せられる相手とだけ共有してください。入力途中の内容はウィンドウごとに独立し、切断すると消えます。SSH 経由ではインライン HTML と登録ディレクトリに対応します。[共有範囲と再接続](docs/session-server/surface.md#ssh-で開く)
 
 ## TUI との連携
 
