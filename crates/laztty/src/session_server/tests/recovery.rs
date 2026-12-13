@@ -92,6 +92,43 @@ fn failed_shell_stays_selectable_and_can_be_closed() {
 }
 
 #[test]
+fn ask_requires_the_additional_feature_even_when_storage_is_available() {
+    for (store, workspace, program) in [
+        (true, true, false),
+        (true, false, true),
+        (false, true, true),
+    ] {
+        let mut names = Vec::new();
+        let negotiated = RecoveryFeatures::negotiate(
+            Scope::Logon,
+            Access::Owner,
+            store,
+            workspace,
+            program,
+            &mut names,
+        );
+        assert!(!negotiated.program);
+        assert!(!names.iter().any(|f| f == wire::FEATURE_PROGRAM_RESUME));
+        let mut launch = fixture();
+        launch.program_resume = true;
+        assert!(
+            negotiated
+                .check(&Request::Create {
+                    name: NAME.into(),
+                    launch
+                })
+                .is_err()
+        );
+        let request = Request::PaneCommand {
+            pane_id: 0,
+            command: Command::UseShell(0),
+        };
+        assert!(!guest_can_request(&request));
+        assert!(negotiated.check(&request).is_err());
+    }
+}
+
+#[test]
 fn recovery_requires_owner_logon_and_explicit_capability_on_the_actual_pipe() {
     for (scope, access, bridge, opt_in, allowed) in [
         (Scope::Logon, Access::Owner, false, true, true),
@@ -125,6 +162,7 @@ fn recovery_requires_owner_logon_and_explicit_capability_on_the_actual_pipe() {
                 large_views: true,
                 binary_wire: false,
                 workspace_recovery: opt_in,
+                program_resume: true,
             }
         };
         wire::write(&mut client, &hello).unwrap();
@@ -135,6 +173,10 @@ fn recovery_requires_owner_logon_and_explicit_capability_on_the_actual_pipe() {
             features
                 .iter()
                 .any(|f| f == wire::FEATURE_WORKSPACE_RECOVERY),
+            allowed
+        );
+        assert_eq!(
+            features.iter().any(|f| f == wire::FEATURE_PROGRAM_RESUME),
             allowed
         );
         wire::write(&mut client, &Request::ListRecoverable).unwrap();

@@ -28,6 +28,8 @@ pub(crate) const SHELL_CALLBACK_BUDGET: Duration = Duration::from_millis(4);
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub default_prog: Option<Vec<String>>,
+    #[serde(deserialize_with = "deserialize_program_resume")]
+    pub program_resume: bool,
     pub launch_menu: Vec<LaunchCommand>,
     #[serde(deserialize_with = "deserialize_color_output")]
     pub color_output: Option<laztty_core::ColorOutput>,
@@ -108,6 +110,24 @@ impl CursorStyle {
             Self::BlinkingUnderline => (Underline, true),
             Self::SteadyUnderline => (Underline, false),
         }
+    }
+}
+
+fn deserialize_program_resume<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<bool, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ProgramResume {
+        mode: String,
+    }
+
+    match ProgramResume::deserialize(deserializer)?.mode.as_str() {
+        "ask" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(serde::de::Error::custom(
+            "program_resume.mode expects 'ask' or 'off'",
+        )),
     }
 }
 

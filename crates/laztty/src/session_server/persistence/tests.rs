@@ -1,8 +1,7 @@
+mod candidates;
 mod recovery;
 
-use super::model::{
-    Claim, CwdSource, ExitState, OwnerKind, PaneData, Relationship, Resume, VerificationSummary,
-};
+use super::model::{Claim, PaneData};
 use super::*;
 use laztty_session::{Multiplexer, MuxSnapshot};
 use std::os::windows::fs::OpenOptionsExt;
@@ -438,20 +437,28 @@ fn missing_workspace_directory_is_never_recreated_during_lookup() {
     assert!(!dir.exists());
 }
 
-// Simulate a previous owner whose PID has been reused by this test process.
 fn released_candidate(store: &Store) -> crate::session_wire::RecoveryTarget {
     let lease = start(store);
-    let mut old = serde_json::to_value(&store.owner).unwrap();
-    old["created"] = serde_json::json!(1);
-    disk::atomic_write(
-        &lease.dir.join("owner.json"),
-        &serde_json::to_vec(&old).unwrap(),
-    )
-    .unwrap();
+    mark_departed(store, &lease.dir);
     drop(lease);
     let mut entries = store.list_recoverable().unwrap();
     assert_eq!(entries.len(), 1);
     entries.remove(0).target
+}
+
+fn block_index(store: &Store) -> File {
+    File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(store.index_path(NAME))
+        .unwrap()
+}
+
+// Simulate a previous owner whose PID has been reused by this test process.
+fn mark_departed(store: &Store, dir: &Path) {
+    let mut old = serde_json::to_value(&store.owner).unwrap();
+    old["created"] = serde_json::json!(1);
+    disk::atomic_write(&dir.join("owner.json"), &serde_json::to_vec(&old).unwrap()).unwrap();
 }
 
 #[test]
@@ -466,11 +473,7 @@ fn discard_requires_the_exact_selected_generation_and_identity() {
     assert!(store.list_recoverable().unwrap().is_empty());
     assert!(store.discard(&first).is_err());
     drop(reservation);
-    let blocker = File::options()
-        .read(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .open(store.index_path(NAME))
-        .unwrap();
+    let blocker = block_index(&store);
     assert!(store.discard(&first).is_err());
     drop(blocker);
     assert_eq!(store.list_recoverable().unwrap()[0].target, first);
@@ -520,18 +523,19 @@ fn only_an_unpublished_restore_can_retry_with_a_live_owner() {
     retry.generation += 1;
     assert_eq!(store.list_recoverable().unwrap()[0].target, retry);
     let (_, writer) = store.recover_session(&retry).unwrap();
-    let blocker = File::options()
-        .read(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .open(store.index_path(NAME))
-        .unwrap();
+    let blocker = block_index(&store);
     assert!(writer.save(Some(layout(())), true).unwrap().wait().is_err());
     drop(writer);
     drop(blocker);
     retry.generation += 1;
     assert_eq!(store.list_recoverable().unwrap()[0].target, retry);
-    let (_, writer) = store.recover_session(&retry).unwrap();
-    writer.save(Some(layout(())), true).unwrap().wait().unwrap();
+    let (_, mut writer) = store.recover_session(&retry).unwrap();
+    let candidates = writer.take_candidates();
+    writer
+        .save_with_candidates(Some(layout(())), true, candidates)
+        .unwrap()
+        .wait()
+        .unwrap();
     drop(writer);
     let saved = store.saved(NAME);
     assert_eq!(saved.layout, original.layout);

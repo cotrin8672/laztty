@@ -36,6 +36,9 @@
 ---@field tab_max_width? integer # サイドバーの最大セル幅 (1〜65535、既定は 24)
 ---@field directory_max_width? integer # サイドバー内の作業フォルダー表示の最大セル幅 (1〜65535、既定は 10)
 
+---@class (exact) laztty.ProgramResume
+---@field mode 'off'|'ask' # ローカル名前付きセッションで再開用の引数を保存するか。既定は 'off'。'ask' でもアプリの再起動は無効
+
 ---@class (exact) laztty.KittyGraphicsOptions
 ---@field allow_local_media? boolean # ローカルファイル・共有メモリ転送の許可 (既定は false、SSH ペインでは無効)
 ---@field image_storage_mib? integer # 通常・代替画面ごとの画像保存上限 (1〜256 MiB、既定は 64)
@@ -68,6 +71,7 @@
 
 ---@class (exact) laztty.Config
 ---@field default_prog? string[] # 実行ファイルと引数（ファイル内省略時は %COMSPEC% / cmd.exe）
+---@field program_resume? laztty.ProgramResume # 作成時・復旧時に適用。'off' で復旧すると保存済みの再開候補は失効
 ---@field launch_menu? laztty.LaunchCommand[] # ShowLauncher の起動候補（通常 GUI のみ）
 ---@field color_output? laztty.ColorOutput # 端末出力の色方針（ファイル内省略時は 'auto'）
 ---@field font? string # フォントファミリー（ファイル内省略時は端末の既定フォント）

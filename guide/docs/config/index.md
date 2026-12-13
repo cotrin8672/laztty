@@ -32,7 +32,7 @@ laztty は起動時に `laztty.lua` を読み込みます。キー割り当て�
 
     ---
 
-    最上位 26 項目・色 12 項目の全表と、全 39 アクションのモード対応を一覧できます。
+    最上位 27 項目・色 12 項目の全表と、全 39 アクションのモード対応を一覧できます。
 
     [設定項目リファレンス](reference.md) · [アクション・イベント一覧](actions.md)
 
@@ -84,7 +84,7 @@ CLI の `--no-config` と `--config-file` は後勝ちで優先します。`--co
 | `report_unmodified_auxiliary_buttons` | `false` | `true` |
 | `colors` | 組み込みダーク配色（`ansi`・`brights` 等） | 端末既定（`pane_focus_glow` は `#8edbb4`） |
 
-全 26 項目と色 12 項目の正確な既定値・範囲は [設定項目リファレンス](reference.md) を参照してください。
+全 27 項目と色 12 項目の正確な既定値・範囲は [設定項目リファレンス](reference.md) を参照してください。
 
 ## 通常 GUI と名前付きセッションの設定反映時期
 
@@ -108,6 +108,7 @@ flowchart TD
 | `colors`（`split`・`pane_focus_glow`・`compose_cursor` 等） | 起動時および保存時の再読込で即反映 | `new` / `attach` 時の GUI が描画に使用 |
 | `colors`（端末文字/背景/`ansi`/`brights`/カーソル色）・`default_cursor_style` | 起動時および保存時の再読込で反映 | **`session new` 作成時**の値をサーバーが保持 |
 | `default_prog`・`color_output`・`kitty_graphics` | 次に開くタブ・ペインから適用 | **`session new` 作成時**の値をサーバーが保持 |
+| [`program_resume`](reference.md#program-resume) | 対象外 | ローカルの `session new`・`session recover` 時に反映。既定は無効。`ask` で対応アプリが報告した引数を保存 |
 | `initial_cols`・`initial_rows`・`start_maximized` | ウィンドウ起動時のみ | 初期グリッドは `new` 時、ウィンドウ初期寸法・最大化は `new` / `attach` 起動時 |
 | `launch_menu`・`webview` | 起動時および再読込で反映 | 名前付きセッションの接続ウィンドウでは未使用 |
 

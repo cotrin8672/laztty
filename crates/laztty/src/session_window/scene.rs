@@ -1,4 +1,4 @@
-use super::AttachedWindow;
+use super::{AttachedWindow, pointer::PaneClick};
 use crate::{
     host::compose::{PaintCursor, Viewport, color_frame_selection, compose_viewport},
     session_frame::{
@@ -221,17 +221,25 @@ impl Scene {
         cell: (u32, u32),
         point: (i32, i32),
         primary: bool,
-    ) -> Option<u64> {
+    ) -> Option<PaneClick> {
         self.dormant.iter().find_map(|(placement, state)| {
-            // FocusPane is also the explicit local-shell request. Never trigger
-            // one on a secondary click, even on a currently inactive pane.
-            let actionable = matches!(state, DormantState::Failed | DormantState::SshPlaceholder);
-            if (actionable && !primary) || (!actionable && placement.id == self.active) {
+            let pixels = crate::host::split_motion::PanePixels::live_terminal(
+                split, *placement, body, cell,
+            )?;
+            if !pixels.contains(point) {
                 return None;
             }
-            crate::host::split_motion::PanePixels::live_terminal(split, *placement, body, cell)?
-                .contains(point)
-                .then_some(placement.id)
+            let id = placement.id;
+            match state {
+                DormantState::ResumePending => primary.then_some(PaneClick::ConfirmShell(id)),
+                // FocusPane itself requests a local shell for these states.
+                DormantState::Failed | DormantState::SshPlaceholder => {
+                    primary.then_some(PaneClick::Focus(id))
+                }
+                DormantState::Waiting | DormantState::Starting => {
+                    (id != self.active).then_some(PaneClick::Focus(id))
+                }
+            }
         })
     }
 
@@ -463,6 +471,11 @@ fn marker(state: DormantState) -> &'static [&'static str] {
     match state {
         DormantState::Waiting => &["Waiting"],
         DormantState::Starting => &["Starting"],
+        DormantState::ResumePending => &[
+            "Resume pending",
+            "Click for shell options",
+            "Or close this pane",
+        ],
         DormantState::Failed => &[
             "Failed to start shell",
             "Click to retry local shell",
@@ -481,7 +494,14 @@ fn waiting_frame(rect: PaneRect, state: DormantState, fg: Rgb, bg: Rgb) -> Frame
     let cols = usize::from(rect.w);
     let rows = usize::from(rect.h);
     let mut cells = vec![crate::cell_row::blank(fg, bg, true); cols * rows];
-    let lines = marker(state);
+    let lines: &[&str] = match (state, cols, rows) {
+        (DormantState::ResumePending, 0..=4, _) => &["?"],
+        (DormantState::ResumePending, 5..=6, _) => &["Click"],
+        (DormantState::ResumePending, 7..=13, _) => &["Pending", "Click"],
+        (DormantState::ResumePending, _, 1) => &["Pending: click"],
+        (DormantState::ResumePending, 14..=22, _) => &["Resume pending", "Click for info"],
+        _ => marker(state),
+    };
     let top = rows.saturating_sub(lines.len()).div_ceil(2);
     for (index, line) in lines.iter().take(rows).enumerate() {
         let row = (top + index) * cols;

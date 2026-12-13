@@ -255,7 +255,7 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             Ok(())
         }
         SessionCommand::Close { name, ssh_share } => {
-            let target = local_target(ssh_share);
+            let target = Target::Local(local_scope(ssh_share));
             target.with_connection(false, move |mut client| {
                 client.execute(Request::Close { name })
             })
@@ -268,11 +268,12 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             argv,
         } => {
             let options = Options::from_window_and_child(window, child, argv, window_args)?;
+            let scope = local_scope(ssh_share);
             let request = Request::Create {
                 name,
-                launch: launch(&options)?,
+                launch: launch(&options, scope)?,
             };
-            open_session_window(local_target(ssh_share), request, options, true, false)
+            open_session_window(Target::Local(scope), request, options, true, false)
         }
         SessionCommand::Attach {
             name,
@@ -312,12 +313,12 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
     }
 }
 
-fn local_target(ssh_share: bool) -> Target {
-    Target::Local(if ssh_share {
+fn local_scope(ssh_share: bool) -> Scope {
+    if ssh_share {
         Scope::SshShare
     } else {
         Scope::Logon
-    })
+    }
 }
 
 fn open_session_window(
@@ -403,12 +404,13 @@ fn launch_environment(
     Ok(env)
 }
 
-fn launch(options: &Options) -> Result<Launch> {
+fn launch(options: &Options, scope: Scope) -> Result<Launch> {
     let env = launch_environment(std::env::vars_os())?;
     Ok(Launch {
         argv: options.command.clone(),
         ssh_host: options.ssh_host.clone(),
         default_command: options.default_command.clone(),
+        program_resume: scope == Scope::Logon && options.program_resume,
         cwd: options
             .cwd
             .to_str()

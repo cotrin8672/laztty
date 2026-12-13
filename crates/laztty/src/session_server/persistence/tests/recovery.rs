@@ -1,4 +1,6 @@
 //! Exercise the registry, server reservation and writer together.
+mod programs;
+
 use super::*;
 use crate::{
     session_server::tests::{Harness, fixture, ready_pid},
@@ -38,27 +40,12 @@ fn seed(store: &Store, name: &str, kind: PaneKind) -> RecoveryTarget {
     let mut state = lease.state.clone();
     state.layout = Some(snapshot);
     lease.commit(state).unwrap();
-    // Same PID, different creation time simulates a departed owner.
-    let mut old = serde_json::to_value(&store.owner).unwrap();
-    old["created"] = 1.into();
-    disk::atomic_write(
-        &lease.dir.join("owner.json"),
-        &serde_json::to_vec(&old).unwrap(),
-    )
-    .unwrap();
+    mark_departed(store, &lease.dir);
     RecoveryTarget {
         name: name.into(),
         id: lease.state.workspace_id.clone(),
         generation: lease.state.saved_generation,
     }
-}
-
-fn block_index(store: &Store) -> File {
-    File::options()
-        .read(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .open(store.index_path(NAME))
-        .unwrap()
 }
 
 #[test]

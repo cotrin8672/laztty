@@ -37,12 +37,16 @@ pub const FEATURE_ADJUST_PANE: &str = "adjust-pane";
 pub const FEATURE_BINARY_WIRE: &str = "binary-wire";
 /// Local owners can list, recover and discard saved workspace generations.
 pub const FEATURE_WORKSPACE_RECOVERY: &str = "workspace-recovery-v1";
+/// Local owners can request program resume and explicitly discard a pending candidate.
+pub const FEATURE_PROGRAM_RESUME: &str = "program-resume-v1";
 pub const SHELL_EVENT_QUEUE_CAPACITY: usize = 256;
 pub const SESSION_CHANGED_MESSAGE: u32 = WM_APP + 8;
 
 #[derive(Serialize, Deserialize)]
 pub struct Launch {
     pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub program_resume: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_host: Option<SshHost>,
     pub default_command: Vec<String>,
@@ -116,6 +120,8 @@ pub enum Request {
         binary_wire: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         workspace_recovery: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        program_resume: bool,
     },
     // Force attach-only access for a stdio bridge running in the owner's logon.
     BridgeHello {
@@ -363,6 +369,8 @@ pub enum DormantState {
     Starting,
     Failed,
     SshPlaceholder,
+    /// No candidate arguments or other launch details travel in a snapshot.
+    ResumePending,
 }
 
 impl DormantState {

@@ -114,6 +114,26 @@ fn last_config_choice_wins_and_unknown_options_are_rejected() {
 }
 
 #[test]
+fn program_resume_requires_an_explicit_supported_mode() {
+    assert!(!parse(&[]).unwrap().program_resume);
+    let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+    let path = file.path().to_str().unwrap();
+    for setting in [
+        "{}",
+        "true",
+        "'ask'",
+        "{'ask'}",
+        "{mode='ASK'}",
+        "{mode='allowlist'}",
+        "{mode='ask',extra=true}",
+        "{mode=true}",
+    ] {
+        std::fs::write(path, format!("return {{program_resume={setting}}}")).unwrap();
+        assert!(parse(&["--config-file", path]).is_err(), "{setting}");
+    }
+}
+
+#[test]
 fn parses_kitty_graphics_opt_in_and_checks_the_storage_budget() {
     let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
     let path = file.path().to_str().unwrap();

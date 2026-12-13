@@ -11,21 +11,29 @@ mod writer;
 use crate::session_pipe::{self, Scope};
 use anyhow::{Context, Result, bail, ensure};
 use data_encoding::HEXLOWER;
+use laztty_session::PaneId;
 use laztty_win_ipc::security::{
     create_private_directory, current_user_sid, ensure_private_directory, open_private_lock,
     verify_private_directory, verify_user_directory,
+};
+pub(super) use model::{
+    CwdSource, ExitState, OwnerKind, Relationship, Resume, VerificationSummary,
 };
 use model::{ShutdownState, Workspace};
 use owner::Owner;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{File, TryLockError},
     io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 #[cfg(test)]
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 pub(super) use writer::Writer;
+
+pub(super) type Candidates = BTreeMap<PaneId, Arc<Resume>>;
 
 pub(super) struct Store {
     root: PathBuf,

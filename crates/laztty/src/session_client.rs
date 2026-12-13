@@ -114,6 +114,7 @@ impl SessionClient {
             large_views: true,
             binary_wire: true,
             workspace_recovery: scope == Some(Scope::Logon),
+            program_resume: scope == Some(Scope::Logon),
         })? {
             Reply::Hello {
                 version,
@@ -134,7 +135,12 @@ impl SessionClient {
                     client.codec = WireCodec::Binary;
                 }
                 if scope != Some(Scope::Logon) {
-                    features.retain(|feature| feature != wire::FEATURE_WORKSPACE_RECOVERY);
+                    features.retain(|feature| {
+                        !matches!(
+                            feature.as_str(),
+                            wire::FEATURE_WORKSPACE_RECOVERY | wire::FEATURE_PROGRAM_RESUME
+                        )
+                    });
                 }
                 client.features = features;
                 Ok(client)
@@ -151,6 +157,17 @@ impl SessionClient {
     }
 
     pub(crate) fn exchange(&mut self, request: Request) -> Result<Reply> {
+        ensure!(
+            !matches!(
+                request,
+                Request::Command {
+                    command: Command::UseShell(_),
+                    ..
+                }
+            ),
+            "program resume decisions require a session window"
+        );
+        check_program_resume(&request, self.supports_program_resume())?;
         if matches!(
             request,
             Request::ListRecoverable | Request::Recover { .. } | Request::Discard { .. }
@@ -213,6 +230,12 @@ impl SessionClient {
             .any(|feature| feature == wire::FEATURE_ADJUST_PANE)
     }
 
+    fn supports_program_resume(&self) -> bool {
+        self.features
+            .iter()
+            .any(|feature| feature == wire::FEATURE_PROGRAM_RESUME)
+    }
+
     /// Start streaming. Drag and drop events go to `dnd` from the receive
     /// thread, so transfers keep running during a modal native drag.
     pub fn start(
@@ -222,6 +245,7 @@ impl SessionClient {
     ) -> Result<WindowConnection> {
         let dnd = dnd.filter(|_| self.supports_kitty_dnd());
         let adjust_pane = self.supports_adjust_pane();
+        let program_resume = self.supports_program_resume();
         let Self {
             reader,
             writer,
@@ -257,6 +281,7 @@ impl SessionClient {
             displayed_layout: Cell::new(None),
             selections: Cell::new(0),
             adjust_pane,
+            program_resume,
             _lifetime: lifetime,
             dnd_data,
         })
@@ -635,6 +660,7 @@ pub struct WindowConnection {
     /// Selection commands queued by this window, in request order.
     selections: Cell<u64>,
     adjust_pane: bool,
+    program_resume: bool,
     _lifetime: ConnectionLifetime,
     dnd_data: mpsc::SyncSender<Request>,
 }
@@ -645,6 +671,29 @@ impl Drop for WindowConnection {
             hub.close();
         }
     }
+}
+
+fn check_program_resume(request: &Request, supported: bool) -> Result<()> {
+    match request {
+        Request::Create { launch, .. } | Request::Recover { launch, .. }
+            if launch.program_resume => {}
+        Request::Command {
+            command: Command::UseShell(_),
+            layout,
+        } => {
+            ensure!(layout.is_some(), "the session layout is updating");
+        }
+        Request::PaneCommand {
+            command: Command::UseShell(_),
+            ..
+        } => bail!("use shell requires a displayed layout"),
+        _ => return Ok(()),
+    }
+    ensure!(
+        supported,
+        "program resume requires a compatible local session server with workspace storage"
+    );
+    Ok(())
 }
 
 fn changes_selection(request: &Request) -> bool {
@@ -758,6 +807,7 @@ impl WindowConnection {
 
     fn try_send(&self, request: Request) -> Result<()> {
         ensure!(!self.window.disconnect.closed(), "session disconnected");
+        check_program_resume(&request, self.program_resume)?;
         let selects = changes_selection(&request);
         match self.commands.try_send(request) {
             Ok(()) => {

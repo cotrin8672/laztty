@@ -21,6 +21,7 @@ use anyhow::{Context, Result, bail, ensure};
 use laztty_core::TerminalSession;
 use laztty_session::{Multiplexer, TerminalSlot, ValidatedMux};
 use output_wake::{OutputWake, SessionKey, Wake};
+use recovery::RecoveryFeatures;
 use session::Session;
 
 use std::sync as output_sync;
@@ -82,6 +83,7 @@ impl Slot {
 }
 
 struct Server {
+    elevated: fn() -> std::io::Result<bool>,
     scope: Scope,
     store: Option<persistence::Store>,
     build: String,
@@ -115,6 +117,7 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
     let instance = format!("{}-{started:x}", std::process::id());
     let store = optional_store(scope, || persistence::Store::local(&build, &instance));
     let server = Arc::new(Server {
+        elevated: resume::elevated,
         scope,
         store,
         build,
@@ -151,39 +154,43 @@ impl Server {
     }
 
     fn serve(&self, pipe: &mut Pipe, scope: Scope, access: Access, peer_pid: u32) -> Result<()> {
-        let (version, build, access, large_views, binary_wire, recovery) = match wire::read(pipe)? {
-            Request::Hello {
-                version,
-                build,
-                large_views,
-                binary_wire,
-                workspace_recovery,
-            } => (
-                version,
-                build,
-                access,
-                large_views,
-                binary_wire,
-                workspace_recovery,
-            ),
-            Request::BridgeHello {
-                version,
-                build,
-                large_views,
-                binary_wire,
-            } if scope == Scope::SshShare => (
-                version,
-                build,
-                Access::Guest,
-                large_views,
-                binary_wire,
-                false,
-            ),
-            _ => {
-                wire::write(pipe, &Reply::Error("session handshake required".into()))?;
-                return Ok(());
-            }
-        };
+        let (version, build, access, large_views, binary_wire, recovery, program_resume) =
+            match wire::read(pipe)? {
+                Request::Hello {
+                    version,
+                    build,
+                    large_views,
+                    binary_wire,
+                    workspace_recovery,
+                    program_resume,
+                } => (
+                    version,
+                    build,
+                    access,
+                    large_views,
+                    binary_wire,
+                    workspace_recovery,
+                    program_resume,
+                ),
+                Request::BridgeHello {
+                    version,
+                    build,
+                    large_views,
+                    binary_wire,
+                } if scope == Scope::SshShare => (
+                    version,
+                    build,
+                    Access::Guest,
+                    large_views,
+                    binary_wire,
+                    false,
+                    false,
+                ),
+                _ => {
+                    wire::write(pipe, &Reply::Error("session handshake required".into()))?;
+                    return Ok(());
+                }
+            };
         if version != wire::VERSION || build != self.build {
             wire::write(pipe, &Reply::Error("incompatible session server".into()))?;
             return Ok(());
@@ -197,11 +204,14 @@ impl Server {
                 wire::FEATURE_ADJUST_PANE.into(),
             ]
         };
-        let recovery =
-            recovery && scope == Scope::Logon && access == Access::Owner && self.store.is_some();
-        if recovery {
-            features.push(wire::FEATURE_WORKSPACE_RECOVERY.into());
-        }
+        let recovery = RecoveryFeatures::negotiate(
+            scope,
+            access,
+            self.store.is_some(),
+            recovery,
+            program_resume,
+            &mut features,
+        );
         if binary_wire {
             features.push(wire::FEATURE_BINARY_WIRE.into());
         }
@@ -255,7 +265,7 @@ impl Server {
         request: Request,
         peer_pid: u32,
     ) -> Result<Reply> {
-        self.request_with_features(attachment, request, peer_pid, false)
+        self.request_with_features(attachment, request, peer_pid, RecoveryFeatures::default())
     }
 
     fn request_with_features(
@@ -263,12 +273,13 @@ impl Server {
         attachment: &mut Option<Attachment>,
         request: Request,
         peer_pid: u32,
-        recovery: bool,
+        recovery: RecoveryFeatures,
     ) -> Result<Reply> {
+        recovery.check(&request)?;
         match request {
             Request::ListRecoverable | Request::Recover { .. } | Request::Discard { .. } => {
                 ensure!(
-                    recovery,
+                    recovery.workspace,
                     "workspace-recovery-v1 requires a local owner connection and enabled storage"
                 );
                 self.recovery_request(attachment, request)
@@ -293,7 +304,12 @@ impl Server {
                 Ok(Reply::Ok)
             }
             Request::Attach { name } => {
-                *attachment = Some(self.attach(self.get(&name)?, recovery)?);
+                let session = self.get(&name)?;
+                ensure!(
+                    recovery.program || !session.has_pending_program(),
+                    "update laztty to view saved program choices"
+                );
+                *attachment = Some(self.attach(session, recovery.workspace)?);
                 Ok(Reply::Ok)
             }
             Request::WatchShellEvents(filter) => {
@@ -437,11 +453,17 @@ impl Server {
         let opened = (|| {
             let id = format!("{}-{}", self.instance, key.id);
             let (layout, writer) = prepare(&key.name)?;
+            let policy = resume::Policy::with_elevation(
+                self.scope,
+                launch.program_resume,
+                writer.is_some(),
+                self.elevated,
+            );
             let session = Arc::new(Session::open(
                 wake.clone(),
                 id,
                 launch,
-                self.scope,
+                policy,
                 layout,
                 writer,
                 recovered,

@@ -1,0 +1,283 @@
+use super::*;
+use crate::session_server::{Attachment, RecoveryFeatures};
+use std::sync::Barrier;
+
+fn candidate(store: &Store) {
+    let mut lease = start(store);
+    // Keep startup on the original directory so fallback does not cause
+    // an unrelated write when we verify the decision's generation.
+    let mut state = lease.state.clone();
+    state.layout.as_mut().unwrap().panes[0].start_dir = std::env::current_dir().unwrap();
+    lease.commit(state).unwrap();
+    mark_departed(store, &lease.dir);
+}
+
+fn record(store: &Store) -> Option<Resume> {
+    store
+        .saved(NAME)
+        .layout
+        .unwrap()
+        .panes
+        .into_iter()
+        .find(|p| p.id == 0)
+        .unwrap()
+        .data
+        .resume
+}
+
+fn recover(h: &Harness, ask: bool) -> Result<Option<Attachment>> {
+    let mut view = None;
+    let target = list(h).remove(0).target;
+    let mut shell = launch();
+    shell.program_resume = ask;
+    let reply = h.server.recovery_request(
+        &mut view,
+        Request::Recover {
+            target,
+            launch: shell,
+        },
+    )?;
+    assert!(matches!(reply, Reply::Ok));
+    Ok(view)
+}
+
+fn pending(h: &Harness, view: &mut Option<Attachment>) -> u64 {
+    let snapshot = h.snapshot(view);
+    assert!(snapshot.panes.is_empty());
+    assert_eq!(snapshot.dormant.len(), 1);
+    assert_eq!(snapshot.dormant[0].id, 0);
+    assert_eq!(snapshot.dormant[0].state, DormantState::ResumePending);
+    snapshot.layout_revision
+}
+
+fn choose(view: &Attachment, revision: u64) -> Result<()> {
+    let (reply, ended) =
+        view.session
+            .command(view.id, Some(revision), None, Command::UseShell(0))?;
+    assert!(!ended && matches!(reply, Reply::Ok));
+    Ok(())
+}
+
+#[test]
+fn elevated_ask_refuses_recovery_and_keeps_the_candidate_available() {
+    let (_root, mut h) = isolated();
+    h.server.elevated = || Ok(true);
+    let store = h.server.store.as_ref().unwrap();
+    candidate(store);
+    let original = record(store).unwrap();
+    let error = recover(&h, true).err().expect("elevated ask must fail");
+    assert!(error.to_string().contains("non-elevated"), "{error:#}");
+    assert!(h.server.get(NAME).is_err());
+    assert_eq!(record(store), Some(original));
+    assert_eq!(list(&h).len(), 1);
+}
+
+#[test]
+fn closing_a_pending_pane_or_its_tab_saves_only_the_surviving_shell() {
+    for (open, close) in [
+        (
+            Command::Split(laztty_session::Direction::Right),
+            Command::ClosePane(0),
+        ),
+        (Command::NewTab, Command::CloseTab { pane: 0 }),
+    ] {
+        let (_root, h) = isolated();
+        let store = h.server.store.as_ref().unwrap();
+        candidate(store);
+        let mut view = recover(&h, true).unwrap();
+        let revision = pending(&h, &mut view);
+        h.command(&mut view, Some(revision), open);
+        let pid = h.wait(&mut view, ready_pid);
+        let other = h.snapshot(&mut view);
+        assert_ne!(other.active, 0);
+        assert!(record(store).is_some());
+        h.command(&mut view, Some(other.layout_revision), close);
+        let layout = store.saved(NAME).layout.unwrap();
+        assert_eq!(layout.last_location.1, other.active);
+        assert_eq!(layout.panes.len(), 1);
+        assert_eq!(layout.panes[0].id, other.active);
+        assert!(layout.panes[0].data.resume.is_none());
+        assert!(!h.server.get(NAME).unwrap().has_pending_program());
+        assert_eq!(h.wait(&mut view, ready_pid), pid);
+        h.ok(&mut view, Request::Close { name: NAME.into() });
+    }
+}
+
+#[test]
+fn closing_the_last_pending_pane_commits_deletion() {
+    let (_root, h) = isolated();
+    let store = h.server.store.as_ref().unwrap();
+    candidate(store);
+    let mut view = recover(&h, true).unwrap();
+    let revision = pending(&h, &mut view);
+    assert!(record(store).is_some());
+    h.command(&mut view, Some(revision), Command::ClosePane(0));
+    let saved = store.saved(NAME);
+    assert_eq!(saved.shutdown_state, ShutdownState::Deleted);
+    assert!(saved.layout.is_none());
+    assert!(h.server.get(NAME).is_err());
+    assert!(list(&h).is_empty());
+}
+
+#[test]
+fn pending_program_survives_focus_and_layout_and_rejects_unrelated_requests() {
+    let (_root, h) = isolated();
+    let store = h.server.store.as_ref().unwrap();
+    candidate(store);
+    let original = record(store).unwrap();
+    let mut view = recover(&h, true).unwrap();
+    let revision = pending(&h, &mut view);
+    let old = RecoveryFeatures {
+        workspace: true,
+        program: false,
+    };
+    let err = h
+        .server
+        .request_with_features(
+            &mut None,
+            Request::Attach { name: NAME.into() },
+            std::process::id(),
+            old,
+        )
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("update laztty"));
+    let request = Request::Command {
+        layout: Some(revision),
+        command: Command::UseShell(0),
+    };
+    let err = h
+        .server
+        .request_with_features(
+            &mut view,
+            request,
+            std::process::id(),
+            RecoveryFeatures {
+                workspace: true,
+                program: true,
+            },
+        )
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("session window"));
+    let current = view.as_ref().unwrap();
+    assert!(
+        current
+            .session
+            .command(current.id, Some(revision), Some(0), Command::UseShell(0))
+            .is_err()
+    );
+    h.command(&mut view, Some(revision), Command::FocusPane(0));
+    pending(&h, &mut view);
+    h.command(&mut view, Some(revision), Command::NewTab);
+    h.wait(&mut view, ready_pid);
+    let other = h.snapshot(&mut view);
+    assert_ne!(other.active, 0);
+    assert_ne!(other.layout_revision, revision);
+    let err = choose(view.as_ref().unwrap(), other.layout_revision).unwrap_err();
+    assert!(err.to_string().contains("not visible"), "{err:#}");
+    assert_eq!(record(store).as_ref(), Some(&original));
+    h.command(&mut view, Some(other.layout_revision), Command::FocusTab(0));
+    pending(&h, &mut view);
+    let err = choose(view.as_ref().unwrap(), revision).unwrap_err();
+    assert!(err.to_string().contains("layout has changed"), "{err:#}");
+    // Closing the other tab fences the pending focus save.
+    let revision = pending(&h, &mut view);
+    h.command(
+        &mut view,
+        Some(revision),
+        Command::CloseTab { pane: other.active },
+    );
+    pending(&h, &mut view);
+    assert_eq!(record(store), Some(original));
+    h.ok(&mut view, Request::Close { name: NAME.into() });
+}
+
+#[test]
+fn failed_choice_keeps_candidate_then_two_views_can_start_only_one_shell() {
+    let (_root, h) = isolated();
+    let store = h.server.store.as_ref().unwrap();
+    candidate(store);
+    let original = record(store).unwrap();
+    let mut a = recover(&h, true).unwrap();
+    let mut b = Some(h.server.attach(h.server.get(NAME).unwrap(), true).unwrap());
+    let revision = pending(&h, &mut a);
+    let before = store.saved(NAME);
+    let blocker = block_index(store);
+    let error = choose(a.as_ref().unwrap(), revision).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("save unconfirmed"),
+        "{error:#}"
+    );
+    assert_eq!(store.saved(NAME), before);
+    pending(&h, &mut a);
+    pending(&h, &mut b);
+    drop(blocker);
+    // Wait for the compensating snapshot, without issuing another save.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while store.saved(NAME).saved_generation == before.saved_generation {
+        assert!(
+            Instant::now() < deadline,
+            "candidate was not restored after failed save"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(record(store), Some(original));
+    let revision = pending(&h, &mut a);
+    assert_eq!(pending(&h, &mut b), revision);
+    let gate = Barrier::new(2);
+    let decide = |view: &Attachment| {
+        gate.wait();
+        choose(view, revision)
+    };
+    let outcomes = std::thread::scope(|scope| {
+        let first = scope.spawn(|| decide(a.as_ref().unwrap()));
+        let second = decide(b.as_ref().unwrap());
+        [first.join().unwrap(), second]
+    });
+    assert_eq!(
+        outcomes.iter().filter(|r| r.is_ok()).count(),
+        1,
+        "{outcomes:?}"
+    );
+    assert!(record(store).is_none());
+    let pid = h.wait(&mut a, ready_pid);
+    assert_eq!(h.wait(&mut b, ready_pid), pid);
+    assert!(choose(b.as_ref().unwrap(), revision).is_err());
+    assert_eq!(h.wait(&mut a, ready_pid), pid);
+    h.ok(&mut a, Request::Close { name: NAME.into() });
+}
+
+#[test]
+fn off_recovery_removes_the_candidate_even_after_a_second_unclean_stop() {
+    let (root, h) = isolated();
+    let store = h.server.store.as_ref().unwrap();
+    candidate(store);
+    assert!(record(store).is_some());
+    let mut view = recover(&h, false).unwrap();
+    assert!(record(store).is_none());
+    h.wait(&mut view, ready_pid);
+    let dir = store.lookup(NAME).unwrap().unwrap();
+    let epoch = store.saved(NAME).last_run_epoch;
+    drop(view);
+    drop(h); // No Close request; preserve the latest committed tree.
+    let mut restarted = Harness::new();
+    let store = Store::isolated(root.path().join("v1")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while acquire(&dir).is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "previous server still owns the workspace"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    mark_departed(&store, &dir);
+    restarted.server.store = Some(store);
+    let mut view = recover(&restarted, true).unwrap();
+    restarted.wait(&mut view, ready_pid);
+    let store = restarted.server.store.as_ref().unwrap();
+    assert_eq!(store.saved(NAME).last_run_epoch, epoch + 1);
+    assert!(record(store).is_none());
+    assert!(restarted.snapshot(&mut view).dormant.is_empty());
+    restarted.ok(&mut view, Request::Close { name: NAME.into() });
+}

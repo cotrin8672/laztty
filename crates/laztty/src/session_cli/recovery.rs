@@ -102,7 +102,7 @@ fn recovery_launch(options: &Options) -> Result<Launch> {
     Ok(Launch {
         argv: Vec::new(),
         ssh_host: None,
-        ..launch(options)?
+        ..launch(options, Scope::Logon)?
     })
 }
 
@@ -180,6 +180,17 @@ mod tests {
             ["--font-size=15", &format!("--config-file={path}")]
         );
         let request = recovery_launch(&options).unwrap();
+        assert!(!request.program_resume);
+        std::fs::write(
+            config.path(),
+            "return { program_resume = { mode = 'ask' } }",
+        )
+        .unwrap();
+        assert!(
+            recovery_launch(&parse_window().unwrap())
+                .unwrap()
+                .program_resume
+        );
         assert_eq!(request.default_command, ["pwsh.exe", "-NoLogo"]);
         assert!(request.argv.is_empty() && request.ssh_host.is_none());
         options.default_command.push("bad\0argument".into());

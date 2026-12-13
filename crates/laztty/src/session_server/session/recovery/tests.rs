@@ -27,12 +27,56 @@ fn paused() -> Session {
         Wake::new(key, mpsc::channel().0),
         "test".into(),
         launch,
-        crate::session_pipe::Scope::Logon,
+        crate::session_server::resume::Policy::with_elevation(
+            crate::session_pipe::Scope::Logon,
+            false,
+            false,
+            || Ok(false),
+        ),
         Some(layout),
         None,
         true,
     )
     .unwrap()
+}
+
+#[test]
+fn close_while_the_choice_is_writing_never_restores_or_starts_that_pane() {
+    use crate::session_server::persistence::{
+        CwdSource, ExitState, OwnerKind, Relationship, VerificationSummary,
+    };
+    for result in [Ok(()), Err(anyhow::anyhow!("failed write"))] {
+        let session = paused();
+        session.attach(1, true).unwrap();
+        let candidate = Arc::new(Resume {
+            record_id: "a".repeat(32),
+            argv: vec!["old.exe".into()],
+            cwd: None,
+            cwd_source: CwdSource::Default,
+            owner_kind: OwnerKind::Root,
+            reported_at: 1,
+            exit_state: ExitState::Running,
+            verification_summary: VerificationSummary {
+                image: "C:/old.exe".into(),
+                relationship: Relationship::Root,
+            },
+        });
+        {
+            let mut guard = session.lock_live();
+            let live = guard.as_mut().unwrap();
+            let recovery = live.recovery.as_mut().unwrap();
+            recovery.pending.get_mut(&0).unwrap().1 = DormantState::ResumePending;
+        }
+        assert!(take(&session).is_none());
+        command(&session, Command::ClosePane(0));
+        let success = result.is_ok();
+        assert_eq!(session.finish_choice(0, candidate, result).is_ok(), success);
+        let mut guard = session.lock_live();
+        let live = guard.as_mut().unwrap();
+        assert!(live.candidates().is_empty());
+        assert!(!live.recovery.as_ref().unwrap().pending.contains_key(&0));
+        assert_eq!(live.next_shell().unwrap().0, 1);
+    }
 }
 
 fn take(session: &Session) -> Option<(PaneId, PreparedShell)> {

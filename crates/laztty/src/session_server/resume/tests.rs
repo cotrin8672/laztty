@@ -10,6 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod exit;
+
 pub(super) const KEY: &str = "dummy-token-replace-me";
 
 pub(super) fn signed(pid: u32, time: u64, tail: &str) -> String {
@@ -40,17 +42,25 @@ fn wake() -> (Wake, mpsc::Receiver<Arc<super::super::OutputWake>>) {
 fn only_eligible_local_panes_receive_independent_keys() {
     let (wake, _rx) = wake();
     for policy in [
-        Policy::new(Scope::Logon, false, true),
-        Policy::new(Scope::Logon, true, false),
-        Policy::new(Scope::SshShare, true, true),
+        Policy::with_elevation(Scope::Logon, false, true, || {
+            panic!("excluded before elevation check")
+        }),
+        Policy::with_elevation(Scope::Logon, true, false, || {
+            panic!("excluded before elevation check")
+        }),
+        Policy::with_elevation(Scope::SshShare, true, true, || {
+            panic!("excluded before elevation check")
+        }),
         Policy::with_elevation(Scope::Logon, true, true, || Ok(true)),
         Policy::with_elevation(Scope::Logon, true, true, || {
             Err(std::io::ErrorKind::PermissionDenied.into())
         }),
     ] {
+        assert!(!policy.enabled());
         assert!(policy.prepare(true, wake.clone()).is_none());
     }
     let policy = Policy::with_elevation(Scope::Logon, true, true, || Ok(false));
+    assert!(policy.enabled());
     assert!(policy.prepare(false, wake.clone()).is_none());
     let a = policy.prepare(true, wake.clone()).unwrap();
     let b = policy.prepare(true, wake).unwrap();
@@ -59,6 +69,78 @@ fn only_eligible_local_panes_receive_independent_keys() {
         assert_eq!(token.len(), 32);
         assert_eq!(URL_SAFE_NO_PAD.decode(token).unwrap().len(), 24);
     }
+}
+
+#[test]
+fn persistence_observes_only_changed_choices_and_never_a_replaced_pty() {
+    use super::super::persistence::{CwdSource, ExitState, OwnerKind, Relationship};
+    let policy = Policy::with_elevation(Scope::Logon, true, true, || Ok(false));
+    let (wake, ready) = wake();
+    let pending = policy.prepare(true, wake.clone()).unwrap();
+    let output = &pending.inbox.observation;
+    policy.register(7, output);
+    let pid = std::process::id();
+    let inspector = Inspector::new(pid).unwrap();
+    let mut owners = Owners::default();
+    let mut report = |time, tail| {
+        let body =
+            protocol::authenticate(signed(pid, time, tail).into_bytes(), KEY.as_bytes()).unwrap();
+        owners.apply(&body, time, |pid| inspector.inspect(pid));
+        output.publish(owners.choice(), true);
+    };
+    let drain = || {
+        ready.try_recv().unwrap().drain(|_| {
+            assert!(policy.take_dirty());
+            assert!(!policy.take_dirty());
+            policy.candidates()
+        })
+    };
+    assert!(!policy.take_dirty());
+    wake.ready(); // Candidate changes must survive coalescing with terminal output.
+    report(100, "argv=bnZpbQ==");
+    let original = drain()[&7].clone();
+    assert_eq!(original.owner_kind, OwnerKind::Root);
+    assert_eq!(
+        original.verification_summary.relationship,
+        Relationship::Root
+    );
+    assert!(original.verification_summary.image.is_absolute());
+    assert_eq!(original.reported_at, 100_000);
+    assert_eq!(original.cwd_source, CwdSource::Default);
+    assert_eq!(original.exit_state, ExitState::Running);
+    assert_eq!(
+        HEXLOWER
+            .decode(original.record_id.as_bytes())
+            .unwrap()
+            .len(),
+        16
+    );
+    let json = serde_json::to_string(original.as_ref()).unwrap();
+    assert!(!json.contains(KEY) && !json.contains(&pending.inbox.token));
+    report(101, "argv=bnZpbQ==");
+    assert!(!policy.take_dirty() && ready.try_recv().is_err());
+    assert!(Arc::ptr_eq(&original, &policy.candidates()[&7]));
+    report(102, "argv=bnZpbQ==:cwd=Qzovd29yaw==");
+    let changed = drain()[&7].clone();
+    assert_ne!(changed.record_id, original.record_id);
+    assert_eq!(changed.cwd_source, CwdSource::Reported);
+    assert_eq!(
+        changed.cwd.as_deref(),
+        Some(std::path::Path::new("C:/work"))
+    );
+    report(103, "clear=1");
+    assert!(drain().is_empty());
+    report(103, "argv=bnZpbQ==");
+    assert_ne!(drain()[&7].record_id, original.record_id);
+    report(104, "argv=%%%");
+    assert!(drain().is_empty());
+    report(105, "argv=bnZpbQ==");
+    assert!(drain().contains_key(&7));
+    let next = policy.prepare(true, wake).unwrap();
+    policy.register(7, &next.inbox.observation);
+    assert!(drain().is_empty());
+    report(106, "argv=bnZpbQ==");
+    assert!(!policy.take_dirty() && policy.candidates().is_empty());
 }
 
 #[test]
@@ -80,6 +162,7 @@ fn queue_saturation_disables_only_that_generation_and_signals_once() {
     assert!(rx.try_recv().is_err());
     a.inbox.receive(clear.clone());
     rx.try_recv().unwrap().drain(|_| ());
+    assert!(!policy.take_dirty(), "no record changed before saturation");
     a.inbox.receive(clear);
     assert!(rx.try_recv().is_err());
     assert!(lock_or_recover(&a.inbox.observation.state).disabled);
@@ -89,7 +172,7 @@ fn queue_saturation_disables_only_that_generation_and_signals_once() {
 #[test]
 fn abandoned_launch_never_wakes_the_session() {
     let (wake, rx) = wake();
-    let pending = Pending::new(KEY.into(), wake);
+    let pending = Pending::new(KEY.into(), wake, Arc::default());
     let observation = pending.inbox.observation.clone();
     drop(pending);
     assert!(lock_or_recover(&observation.state).disabled);
@@ -266,9 +349,9 @@ fn real_pty_reports_reach_only_the_local_receiver() {
             (None, None) => {}
             _ => panic!("unexpected candidate presence at {marker}"),
         }
-        if let Some(record) = record {
+        if let Some(choice) = &state.choice {
             assert_eq!(
-                Some(record.pid) != terminal.root_process_id(),
+                Some(choice.pid) != terminal.root_process_id(),
                 marker == "<NESTED>"
             );
         }
@@ -308,4 +391,5 @@ fn real_pty_reports_reach_only_the_local_receiver() {
             .expect("test child did not close the PTY")
             .drain(|_| ());
     }
+    exit::recovered_shell_exit_reaches_disk_before_reaping();
 }

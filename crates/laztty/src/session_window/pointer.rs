@@ -22,6 +22,38 @@ use winit::{
     window::CursorIcon,
 };
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PaneClick {
+    Focus(u64),
+    ConfirmShell(u64),
+}
+
+impl PaneClick {
+    fn command(self, confirm: impl FnOnce() -> bool) -> Option<Command> {
+        match self {
+            Self::Focus(id) => Some(Command::FocusPane(id)),
+            Self::ConfirmShell(id) => confirm().then_some(Command::UseShell(id)),
+        }
+    }
+}
+
+fn confirm_shell(owner: windows_sys::Win32::Foundation::HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, MessageBoxW,
+    };
+    // SAFETY: The owner is the live attached window and both strings are static UTF-16.
+    unsafe {
+        MessageBoxW(
+            owner,
+            windows_sys::w!(
+                "App resume is unavailable in this version.\n\nDiscard the saved resume request and open a local shell instead?\nCancel keeps the request pending."
+            ),
+            windows_sys::w!("laztty - Resume pending"),
+            MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONWARNING,
+        ) == IDOK
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Pointer {
     position: Option<POINT>,
@@ -276,9 +308,10 @@ impl AttachedWindow {
             if self.layout_displayed()
                 && let Some(point) = self.pointer.position
                 && !self.chrome.covers(point)
-                && let Some(id) = self.focus_target(point, button == MouseButton::Left)
+                && let Some(click) = self.focus_target(point, button == MouseButton::Left)
+                && let Some(command) = click.command(|| hwnd(&self.window).is_ok_and(confirm_shell))
             {
-                self.send(Command::FocusPane(id));
+                self.send(command);
             }
             return;
         };
@@ -367,11 +400,11 @@ impl AttachedWindow {
     }
 
     // A waiting pane accepts focus without offering terminal mouse, drop or history targets.
-    fn focus_target(&self, point: POINT, primary: bool) -> Option<u64> {
+    fn focus_target(&self, point: POINT, primary: bool) -> Option<PaneClick> {
         let point = (point.x, point.y);
         let split = self.presented_split.as_ref();
         if let Some(id) = split.and_then(|motion| motion.retained_source_at(point)) {
-            return (Some(id) != self.active_pane()).then_some(id);
+            return (Some(id) != self.active_pane()).then_some(PaneClick::Focus(id));
         }
         let body = self.body_grid();
         let cell = self.renderer.cell_size();
@@ -563,6 +596,19 @@ impl Hit {
 mod tests {
     use super::*;
     use crate::session_wire;
+
+    #[test]
+    fn pending_shell_requires_confirmation_and_focus_never_prompts() {
+        assert!(PaneClick::ConfirmShell(7).command(|| false).is_none());
+        assert!(matches!(
+            PaneClick::ConfirmShell(7).command(|| true),
+            Some(Command::UseShell(7))
+        ));
+        assert!(matches!(
+            PaneClick::Focus(7).command(|| panic!("unexpected prompt")),
+            Some(Command::FocusPane(7))
+        ));
+    }
 
     #[test]
     fn history_copy_uses_the_presented_phase_and_can_address_the_preceding_row() {

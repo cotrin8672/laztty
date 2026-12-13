@@ -1,5 +1,8 @@
 //! All mutations, including observing process exit, run on one pane monitor.
 use super::{
+    super::persistence::{
+        CwdSource, ExitState, OwnerKind, Relationship, Resume, VerificationSummary,
+    },
     inspector::Identity,
     protocol::{self, Outcome, Verified},
 };
@@ -11,7 +14,7 @@ use std::{
 };
 
 pub(super) const MAX_OWNERS: usize = 64;
-const GRACE: Duration = Duration::from_secs(2);
+pub(super) const GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub(super) struct Owners {
@@ -26,26 +29,69 @@ struct Owner {
 }
 
 struct Live {
-    record: Arc<Verified>,
+    pid: u32,
+    record: Arc<Resume>,
     identity: Identity,
     order: u64,
     exited: Option<Instant>,
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Choice {
-    pub(super) record: Arc<Verified>,
-    created: u64,
+    pub(super) pid: u32,
+    pub(super) record: Arc<Resume>,
     pub(super) confirm: bool,
+    pub(super) exited: Option<Instant>,
 }
 
-impl PartialEq for Choice {
-    fn eq(&self, other: &Self) -> bool {
-        self.created == other.created
-            && self.confirm == other.confirm
-            && self.record.pid == other.record.pid
-            && self.record.argv == other.record.argv
-            && self.record.cwd == other.record.cwd
+impl Choice {
+    pub(super) fn mark_pending(&mut self) {
+        self.confirm = true;
+        if self.record.exit_state != ExitState::ExitPending {
+            Arc::make_mut(&mut self.record).exit_state = ExitState::ExitPending;
+        }
     }
+}
+
+fn candidate(
+    report: Verified,
+    identity: &Identity,
+    previous: Option<&Live>,
+) -> Option<Arc<Resume>> {
+    if let Some(old) = previous
+        && old.identity.created == identity.created
+        && old.record.argv == report.argv
+        && old.record.cwd.as_ref().and_then(|path| path.to_str()) == report.cwd.as_deref()
+    {
+        // The owner timestamp barrier still advances, but a retransmission
+        // must not create a new claim or cause a disk write.
+        return Some(old.record.clone());
+    }
+    let mut id = [0; 16];
+    getrandom::fill(&mut id).ok()?;
+    let (owner_kind, relationship) = if identity.ancestry.len() == 1 {
+        (OwnerKind::Root, Relationship::Root)
+    } else {
+        // A process being the root's child does not prove the root is a shell.
+        (OwnerKind::Job, Relationship::Other)
+    };
+    Some(Arc::new(Resume {
+        record_id: data_encoding::HEXLOWER.encode(&id),
+        argv: report.argv,
+        cwd_source: if report.cwd.is_some() {
+            CwdSource::Reported
+        } else {
+            CwdSource::Default
+        },
+        cwd: report.cwd.map(Into::into),
+        owner_kind,
+        reported_at: report.time.checked_mul(1000)?,
+        exit_state: ExitState::Running,
+        verification_summary: VerificationSummary {
+            image: identity.image()?,
+            relationship,
+        },
+    }))
 }
 
 impl Owners {
@@ -71,9 +117,12 @@ impl Owners {
         // A failed lookup must remove the old candidate, never fall back to it.
         let live = record.and_then(|record| {
             let identity = inspect(pid).ok()?;
+            let previous = self.entries.get(&pid).and_then(|owner| owner.live.as_ref());
+            let record = candidate(record, &identity, previous)?;
             self.sequence += 1;
             Some(Live {
-                record: Arc::new(record),
+                pid,
+                record,
                 identity,
                 order: self.sequence,
                 exited: None,
@@ -86,9 +135,15 @@ impl Owners {
         for owner in self.entries.values_mut() {
             if let Some(live) = &mut owner.live
                 && live.identity.exited()
-                && now.duration_since(*live.exited.get_or_insert(now)) >= GRACE
             {
-                owner.live = None;
+                if let Some(exited) = live.exited {
+                    if now.duration_since(exited) >= GRACE {
+                        owner.live = None;
+                    }
+                } else {
+                    live.exited = Some(now);
+                    Arc::make_mut(&mut live.record).exit_state = ExitState::ExitPending;
+                }
             }
         }
     }
@@ -104,7 +159,7 @@ impl Owners {
                     .identity
                     .ancestry
                     .iter()
-                    .take_while(|&&pid| pid != live.record.pid)
+                    .take_while(|&&pid| pid != live.pid)
                     .any(|pid| {
                         self.entries
                             .get(pid)
@@ -121,8 +176,9 @@ impl Owners {
             .unwrap_or(first);
         Some(Choice {
             record: selected.record.clone(),
-            created: selected.identity.created,
+            pid: selected.pid,
             confirm: other.is_some() || selected.exited.is_some(),
+            exited: selected.exited,
         })
     }
 }

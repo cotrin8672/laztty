@@ -29,6 +29,35 @@ fn connected_streams() -> (TcpStream, TcpStream) {
     (peer, server)
 }
 
+fn negotiate(scope: Option<Scope>, features: Vec<String>) -> (SessionClient, TcpStream) {
+    let (peer, mut server) = connected_streams();
+    wire::write(
+        &mut server,
+        &Reply::Hello {
+            version: wire::VERSION,
+            build: "test".into(),
+            instance: "instance".into(),
+            server_pid: 1,
+            features,
+        },
+    )
+    .unwrap();
+    let client =
+        SessionClient::handshake(peer.try_clone().unwrap(), peer, || {}, Some("test"), scope)
+            .unwrap();
+    let Request::Hello {
+        workspace_recovery,
+        program_resume,
+        ..
+    } = wire::read(&mut server).unwrap()
+    else {
+        panic!("expected Hello");
+    };
+    assert_eq!(workspace_recovery, scope == Some(Scope::Logon));
+    assert_eq!(program_resume, scope == Some(Scope::Logon));
+    (client, server)
+}
+
 #[test]
 fn workspace_recovery_requires_both_local_logon_and_server_support() {
     for (scope, offered, allowed) in [
@@ -37,32 +66,16 @@ fn workspace_recovery_requires_both_local_logon_and_server_support() {
         (Some(Scope::SshShare), true, false),
         (None, true, false),
     ] {
-        let (peer, mut server) = connected_streams();
-        wire::write(
-            &mut server,
-            &Reply::Hello {
-                version: wire::VERSION,
-                build: "test".into(),
-                instance: "instance".into(),
-                server_pid: 1,
-                features: if offered {
-                    vec![wire::FEATURE_WORKSPACE_RECOVERY.into()]
-                } else {
-                    Vec::new()
-                },
-            },
-        )
-        .unwrap();
-        let mut client =
-            SessionClient::handshake(peer.try_clone().unwrap(), peer, || {}, Some("test"), scope)
-                .unwrap();
-        let Request::Hello {
-            workspace_recovery, ..
-        } = wire::read(&mut server).unwrap()
-        else {
-            panic!("expected Hello");
+        let features = if offered {
+            vec![
+                wire::FEATURE_WORKSPACE_RECOVERY.into(),
+                wire::FEATURE_PROGRAM_RESUME.into(),
+            ]
+        } else {
+            Vec::new()
         };
-        assert_eq!(workspace_recovery, scope == Some(Scope::Logon));
+        let (mut client, mut server) = negotiate(scope, features);
+        assert_eq!(client.supports_program_resume(), allowed);
         if allowed {
             wire::write(&mut server, &Reply::Recoverable(Vec::new())).unwrap();
             assert!(matches!(
@@ -83,6 +96,91 @@ fn workspace_recovery_requires_both_local_logon_and_server_support() {
             ));
             assert!(matches!(wire::read(&mut server).unwrap(), Request::List));
         }
+    }
+}
+
+#[test]
+fn program_resume_requires_its_own_feature_before_create_or_recover_is_written() {
+    let launch = |program_resume| wire::Launch {
+        argv: Vec::new(),
+        program_resume,
+        ssh_host: None,
+        default_command: vec!["pwsh".into()],
+        cwd: r"C:\work".into(),
+        env: Vec::new(),
+        grid: (80, 24),
+        cell_px: (9, 18),
+        color: laztty_core::ColorOutput::Auto,
+        kitty_graphics: Default::default(),
+        style: None,
+    };
+    for supported in [false, true] {
+        let mut features = vec![wire::FEATURE_WORKSPACE_RECOVERY.into()];
+        if supported {
+            features.push(wire::FEATURE_PROGRAM_RESUME.into());
+        }
+        let (mut client, mut server) = negotiate(Some(Scope::Logon), features);
+        for request in [
+            Request::Create {
+                name: "new".into(),
+                launch: launch(true),
+            },
+            Request::Recover {
+                target: wire::RecoveryTarget {
+                    name: "saved".into(),
+                    id: "id".into(),
+                    generation: 1,
+                },
+                launch: launch(true),
+            },
+        ] {
+            if supported {
+                wire::write(&mut server, &Reply::Ok).unwrap();
+                let expected = serde_json::to_value(&request).unwrap();
+                client.execute(request).unwrap();
+                assert_eq!(
+                    wire::read::<serde_json::Value>(&mut server).unwrap(),
+                    expected
+                );
+            } else {
+                assert!(
+                    client
+                        .execute(request)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("program resume")
+                );
+            }
+        }
+        for layout in [None, Some(3)] {
+            let decision = Request::Command {
+                layout,
+                command: Command::UseShell(7),
+            };
+            assert_eq!(
+                check_program_resume(&decision, supported).is_ok(),
+                layout.is_some() && supported
+            );
+            assert!(client.execute(decision).is_err());
+        }
+        assert!(
+            client
+                .execute(Request::PaneCommand {
+                    pane_id: 7,
+                    command: Command::UseShell(7)
+                })
+                .is_err()
+        );
+        wire::write(&mut server, &Reply::Ok).unwrap();
+        client
+            .execute(Request::Create {
+                name: "ordinary".into(),
+                launch: launch(false),
+            })
+            .unwrap();
+        assert!(
+            matches!(wire::read(&mut server).unwrap(), Request::Create { name, .. } if name == "ordinary")
+        );
     }
 }
 

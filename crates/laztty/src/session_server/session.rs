@@ -78,9 +78,9 @@ impl Session {
         wake: Wake,
         id: String,
         mut launch: Launch,
-        scope: crate::session_pipe::Scope,
+        resume: super::resume::Policy,
         layout: Option<ValidatedMux<()>>,
-        writer: Option<Writer>,
+        mut writer: Option<Writer>,
         recovered: bool,
     ) -> Result<Self> {
         let key = wake.key().clone();
@@ -90,12 +90,14 @@ impl Session {
         let ssh_host = launch.ssh_host.take();
         let clipboard = Clipboard::default();
         let dnd = DndOutbox::default();
-        // App recovery and the confirmation UI are not wired yet. Never accept
-        // activation flags supplied by a launcher.
-        let resume = super::resume::Policy::new(scope, false, false);
+        ensure!(
+            !launch.program_resume || resume.enabled(),
+            "program resume requires a non-elevated local session with workspace storage"
+        );
+        let mut recovery =
+            recovered.then(|| recovery::Recovery::new(writer.as_mut(), resume.enabled()));
         let (launch, argv, geometry) =
             SpawnContext::new(wake, &id, launch, clipboard.clone(), dnd.clone(), resume)?;
-        let mut recovery = recovered.then(recovery::Recovery::default);
         let mux = if let Some(layout) = layout {
             // Construct the whole layout before starting any visible shell.
             SessionMux::restore(layout, geometry.grid, |pane, kind, ()| {
@@ -338,22 +340,24 @@ impl Session {
             }
         });
         let previous_tabs = tab_order(&live.mux);
-        let outcome = live.mux.reap_exited();
+        let policy = live.launch.resume_policy();
+        let outcome = live.mux.reap_exited_if(|pane| policy.can_reap(pane));
         let exited_panes = !outcome.panes().is_empty();
         let ended = live.finish_removal(outcome, &previous_tabs);
         if !exited_panes {
             live.notify_dirty_views(&dirty_panes, &dirty_shell_views);
+            self.save_report(live);
             return false;
         }
         // This output thread serves every session. The writer wakes us again
         // once the final deletion is durable, without blocking other sessions.
         if ended {
             live.wake_all();
-            self.enqueue_exit(None);
+            self.enqueue_snapshot(None);
             *guard = None;
             self.can_unregister()
         } else {
-            self.enqueue_exit(Some(live));
+            self.enqueue_snapshot(Some(live));
             false
         }
     }
@@ -370,6 +374,11 @@ impl Session {
             ensure!(self.can_unregister(), "session deletion is not confirmed");
             return Ok((Reply::Ended, true));
         };
+        if let Command::UseShell(pane) = command {
+            ensure!(source.is_none(), "a pane cannot discard a saved program");
+            self.use_shell(guard, id, layout, pane)?;
+            return Ok((Reply::Ok, false));
+        }
         if let Some(pane) = source {
             if live.focused_view(pane) != Some(id) {
                 return Ok((Reply::Ok, false));
@@ -644,6 +653,7 @@ impl Live {
                         .changed();
                 }
             }
+            Command::UseShell(_) => unreachable!("handled before applying ordinary commands"),
             Command::FocusPane(pane) => self.focus_pane(id, pane)?,
             Command::FocusDirection(direction) => {
                 if !self.focus_neighbor(id, location.pane, direction)?
@@ -846,6 +856,7 @@ impl Live {
     fn finish_removal(&mut self, outcome: EndOutcome<PaneSlot>, previous_tabs: &[TabId]) -> bool {
         for &pane in outcome.panes() {
             self.dnd.end_pane(pane);
+            self.launch.resume_policy().forget(pane);
             self.forget_pending(pane);
         }
         if outcome.last_pane().is_some() {

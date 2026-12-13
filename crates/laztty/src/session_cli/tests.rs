@@ -23,6 +23,38 @@ fn parse_args(args: &[&str]) -> std::result::Result<ParsedSession, clap::Error> 
 }
 
 #[test]
+fn only_explicit_ask_reaches_a_local_logon_launch() {
+    let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+    let path = file.path().to_str().unwrap();
+    for (setting, expected) in [
+        ("", false),
+        ("program_resume={mode='off'}", false),
+        ("program_resume={mode='ask'}", true),
+    ] {
+        std::fs::write(path, format!("return {{ {setting} }}")).unwrap();
+        let ParsedSession::Command {
+            command:
+                SessionCommand::New {
+                    window,
+                    child,
+                    argv,
+                    ..
+                },
+            window_args,
+        } = parse_args(&["new", "work", "--config-file", path]).unwrap()
+        else {
+            panic!("expected new");
+        };
+        let options = Options::from_window_and_child(window, child, argv, window_args).unwrap();
+        assert_eq!(
+            launch(&options, Scope::Logon).unwrap().program_resume,
+            expected
+        );
+        assert!(!launch(&options, Scope::SshShare).unwrap().program_resume);
+    }
+}
+
+#[test]
 fn recovery_requires_one_local_target_and_explicit_discard() {
     for (args, expected) in [
         (&["recover", "--list"][..], (None, true, false)),

@@ -22,6 +22,8 @@ pub enum Command {
         follow_selection: bool,
     },
     FocusPane(u64),
+    /// Discard the pending candidate after confirmation and open a local shell.
+    UseShell(u64),
     FocusDirection(Direction),
     FocusTab(usize),
     RelativeTab(i32),
@@ -79,6 +81,7 @@ impl Command {
                 | Self::Open { .. }
                 | Self::Adjust { .. }
                 | Self::AdjustPane { .. }
+                | Self::UseShell(_)
                 | Self::FocusTab(_)
                 | Self::RelativeTab(_)
                 | Self::FocusDirection(_)
@@ -92,6 +95,7 @@ impl Command {
         matches!(
             self,
             Self::FocusPane(_)
+                | Self::UseShell(_)
                 | Self::FocusDirection(_)
                 | Self::FocusTab(_)
                 | Self::RelativeTab(_)

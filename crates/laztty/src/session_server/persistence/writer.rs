@@ -1,6 +1,7 @@
 //! Exactly one worker owns the lease. The session enqueues complete logical
-//! layouts in mutation order; only the worker merges durable per-pane data.
-use super::{Lease, model::ShutdownState};
+//! layouts and candidate sets together in mutation order. The worker retains
+//! other per-pane metadata for surviving pane IDs.
+use super::{Candidates, Lease, model::ShutdownState};
 use crate::session_server::Wake;
 use anyhow::{Context, Result, ensure};
 use laztty_session::MuxSnapshot;
@@ -20,18 +21,42 @@ const COALESCE: Duration = Duration::from_millis(250);
 
 struct Save {
     layout: Option<Layout>,
-    ack: Option<Sender<Result<()>>>,
+    candidates: Candidates,
+    ack: Option<Ack>,
+}
+
+enum Ack {
+    Caller(Sender<Result<()>>),
+    Report,
+}
+
+impl Ack {
+    fn finish(self, result: Result<()>, status: &Status) {
+        match self {
+            Self::Caller(tx) => {
+                let _ = tx.send(result);
+            }
+            Self::Report => {
+                status.report_pending.store(false, Ordering::Release);
+                if let Some(wake) = status.wake.get() {
+                    wake.ready();
+                }
+            }
+        }
+    }
 }
 
 #[derive(Default)]
 struct Status {
     deleted: AtomicBool,
+    report_pending: AtomicBool,
     #[cfg(test)]
     failed: std::sync::atomic::AtomicUsize,
     wake: OnceLock<Wake>,
 }
 
 pub(in crate::session_server) struct Writer {
+    recovered: Candidates,
     tx: Mutex<Option<Sender<Save>>>,
     worker: Option<thread::JoinHandle<()>>,
     status: Arc<Status>,
@@ -61,7 +86,19 @@ impl Pending {
 }
 
 impl Writer {
-    pub(super) fn start(lease: Lease) -> Result<Self> {
+    pub(super) fn start(mut lease: Lease) -> Result<Self> {
+        let recovered = lease
+            .state
+            .layout
+            .iter_mut()
+            .flat_map(|layout| &mut layout.panes)
+            .filter_map(|pane| {
+                pane.data
+                    .resume
+                    .take()
+                    .map(|resume| (pane.id, Arc::new(resume)))
+            })
+            .collect();
         let (tx, rx) = mpsc::channel();
         let status = Arc::new(Status::default());
         let shared = Arc::clone(&status);
@@ -69,10 +106,15 @@ impl Writer {
             .name("workspace writer".into())
             .spawn(move || run(lease, rx, shared))?;
         Ok(Self {
+            recovered,
             tx: Mutex::new(Some(tx)),
             worker: Some(worker),
             status,
         })
+    }
+
+    pub(in crate::session_server) fn take_candidates(&mut self) -> Candidates {
+        std::mem::take(&mut self.recovered)
     }
 
     pub(in crate::session_server) fn notify_on_deletion(&self, wake: Wake) {
@@ -101,23 +143,57 @@ impl Writer {
         self.status.failed.load(Ordering::Acquire)
     }
 
-    pub(in crate::session_server) fn save(
+    #[cfg(test)]
+    pub(super) fn save(&self, layout: Option<Layout>, urgent: bool) -> Result<Pending> {
+        self.save_with_candidates(layout, urgent, Candidates::new())
+    }
+
+    // Called under Live by the session's output consumer. While one report
+    // is being written, leave the policy dirty. Its acknowledgement wakes
+    // the consumer to snapshot the latest value, including a possible clear.
+    pub(in crate::session_server) fn report_pending(&self) -> bool {
+        self.status.report_pending.load(Ordering::Acquire)
+    }
+
+    pub(in crate::session_server) fn save_report(
+        &self,
+        layout: Layout,
+        candidates: Candidates,
+    ) -> Result<()> {
+        self.status.report_pending.store(true, Ordering::Release);
+        self.enqueue(Save {
+            layout: Some(layout),
+            candidates,
+            ack: Some(Ack::Report),
+        })
+    }
+
+    pub(in crate::session_server) fn save_with_candidates(
         &self,
         layout: Option<Layout>,
         urgent: bool,
+        candidates: Candidates,
     ) -> Result<Pending> {
         let (ack, completion) = if urgent || layout.is_none() {
             let (tx, rx) = mpsc::channel();
-            (Some(tx), Some(rx))
+            (Some(Ack::Caller(tx)), Some(rx))
         } else {
             (None, None)
         };
+        self.enqueue(Save {
+            layout,
+            candidates,
+            ack,
+        })?;
+        Ok(Pending(completion))
+    }
+
+    fn enqueue(&self, save: Save) -> Result<()> {
         laztty_core::lock_or_recover(&self.tx)
             .as_ref()
             .context("abnormal session stop; workspace retained for recovery")?
-            .send(Save { layout, ack })
-            .map_err(|_| anyhow::anyhow!("workspace writer stopped"))?;
-        Ok(Pending(completion))
+            .send(save)
+            .map_err(|_| anyhow::anyhow!("workspace writer stopped"))
     }
 }
 
@@ -157,7 +233,7 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
                 rx.recv_timeout(remaining).ok()
             });
         }
-        let result = lease.save_layout(save.layout.clone());
+        let result = lease.save_layout(save.layout.clone(), &save.candidates);
         if result.is_ok() && lease.state.shutdown_state == ShutdownState::Deleted {
             // A disconnected attachment may keep Session alive. Release the
             // lock before reporting success so the name can be reused now.
@@ -167,7 +243,7 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
                 wake.ready();
             }
             if let Some(ack) = save.ack {
-                let _ = ack.send(result);
+                ack.finish(result, &status);
             }
             return;
         }
@@ -189,8 +265,9 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
             tracing::error!("workspace save failed: {error:#}");
         }
         if let Some(ack) = save.ack.take() {
-            let _ = ack.send(
+            ack.finish(
                 result.context("workspace save unconfirmed; in-memory changes may already apply"),
+                &status,
             );
         }
         if reschedule {
@@ -200,7 +277,7 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
 }
 
 impl Lease {
-    fn save_layout(&mut self, layout: Option<Layout>) -> Result<()> {
+    fn save_layout(&mut self, layout: Option<Layout>, candidates: &Candidates) -> Result<()> {
         let mut next = self.state.clone();
         next.layout = if let Some(snapshot) = layout {
             let mut previous = BTreeMap::new();
@@ -229,7 +306,13 @@ impl Lease {
                     "retired pane ID"
                 );
             }
-            Some(snapshot.map_data(|id, ()| previous.remove(&id).unwrap_or_default()))
+            Some(snapshot.map_data(|id, ()| {
+                let mut data = previous.remove(&id).unwrap_or_default();
+                // Absence is authoritative, including after clear, expiry
+                // or restoring with resume disabled.
+                data.resume = candidates.get(&id).map(|resume| (**resume).clone());
+                data
+            }))
         } else {
             next.shutdown_state = ShutdownState::Deleted;
             None
@@ -248,11 +331,13 @@ mod tests {
         let failed = || {
             Some(Save {
                 layout: Some(super::super::tests::layout(())),
+                candidates: Candidates::new(),
                 ack: None,
             })
         };
         tx.send(Save {
             layout: None,
+            candidates: Candidates::new(),
             ack: None,
         })
         .unwrap();
@@ -265,9 +350,34 @@ mod tests {
     }
 
     #[test]
+    fn report_acknowledgement_reopens_the_queue_and_wakes_on_success_and_failure() {
+        use crate::session_server::SessionKey;
+        let status = Status::default();
+        let (tx, rx) = mpsc::channel();
+        let wake = Wake::new(
+            SessionKey {
+                name: "report".into(),
+                id: 7,
+            },
+            tx,
+        );
+        assert!(status.wake.set(wake).is_ok());
+        for result in [Ok(()), Err(anyhow::anyhow!("injected error"))] {
+            status.report_pending.store(true, Ordering::Release);
+            Ack::Report.finish(result, &status);
+            let ready = rx.try_recv().unwrap();
+            ready.drain(|key| {
+                assert_eq!(key.id, 7);
+                assert!(!status.report_pending.load(Ordering::Acquire));
+            });
+        }
+    }
+
+    #[test]
     fn continuous_changes_keep_one_deadline_and_end_at_the_first_urgent_save() {
         let delayed = || Save {
             layout: None,
+            candidates: Candidates::new(),
             ack: None,
         };
         let (tx, rx) = mpsc::channel();
@@ -276,7 +386,8 @@ mod tests {
             delayed(),
             Save {
                 layout: None,
-                ack: Some(tx),
+                candidates: Candidates::new(),
+                ack: Some(Ack::Caller(tx)),
             },
         ]
         .into_iter();
@@ -285,7 +396,7 @@ mod tests {
             assert_eq!(*first.get_or_insert(deadline), deadline);
             Some(stream.next().expect("must stop at urgent save"))
         });
-        last.ack.unwrap().send(Ok(())).unwrap();
+        last.ack.unwrap().finish(Ok(()), &Status::default());
         rx.recv().unwrap().unwrap();
     }
 
@@ -300,6 +411,7 @@ mod tests {
             layout.next_pane_id = next_pane_id;
             tx.send(Save {
                 layout: Some(layout),
+                candidates: Candidates::new(),
                 ack: None,
             })
             .unwrap();

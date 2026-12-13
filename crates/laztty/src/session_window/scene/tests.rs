@@ -68,8 +68,8 @@ fn dormant_click_excludes_the_divider_and_the_live_terminal() {
     let hit = |x, y| scene.dormant_at(None, body, (10, 20), (x, y), true);
     assert_eq!(hit(49, 10), None);
     assert_eq!(hit(59, 10), None);
-    assert_eq!(hit(60, 10), Some(2));
-    assert_eq!(hit(89, 49), Some(2));
+    assert_eq!(hit(60, 10), Some(PaneClick::Focus(2)));
+    assert_eq!(hit(89, 49), Some(PaneClick::Focus(2)));
     assert_eq!(hit(90, 49), None);
     assert_eq!(hit(60, 50), None);
     assert!(scene.suppress_press(2, false, false));
@@ -86,6 +86,11 @@ fn unchanged_layout_refreshes_markers_and_only_actionable_states_accept_active_c
     for (state, title, action) in [
         (Waiting, "Waiting", None),
         (Starting, "Starting", None),
+        (
+            ResumePending,
+            "Resume pending",
+            Some("Click for shell options"),
+        ),
         (
             Failed,
             "Failed to start shell",
@@ -123,12 +128,43 @@ fn unchanged_layout_refreshes_markers_and_only_actionable_states_accept_active_c
             viewport: (360, 100),
         };
         let hit = |scene: &Scene, primary| scene.dormant_at(None, body, (10, 20), (5, 5), primary);
-        assert_eq!(hit(&scene, true), action.map(|_| 1));
+        let click = || {
+            if state == ResumePending {
+                PaneClick::ConfirmShell(1)
+            } else {
+                PaneClick::Focus(1)
+            }
+        };
+        assert_eq!(hit(&scene, true), action.map(|_| click()));
         assert_eq!(hit(&scene, false), None);
         scene.active = 2;
-        assert_eq!(hit(&scene, true), Some(1));
-        assert_eq!(hit(&scene, false), action.is_none().then_some(1));
+        assert_eq!(hit(&scene, true), Some(click()));
+        assert_eq!(
+            hit(&scene, false),
+            action.is_none().then_some(PaneClick::Focus(1))
+        );
         previous = Some(scene);
+    }
+}
+
+#[test]
+fn pending_marker_fits_small_panes_without_wrapping() {
+    for (w, h, expected) in [
+        (0, 2, ""),
+        (1, 1, "?"),
+        (5, 1, "Click"),
+        (7, 2, "PendingClick"),
+        (14, 1, "Pending: click"),
+    ] {
+        let frame = waiting_frame(
+            PaneRect::sized(w, h),
+            DormantState::ResumePending,
+            WAITING_FG,
+            WAITING_BG,
+        );
+        let text: String = frame.cells.iter().map(|cell| cell.text.as_str()).collect();
+        assert_eq!(text, expected);
+        assert!(frame.cursor.is_none() && frame.input_position.is_none());
     }
 }
 

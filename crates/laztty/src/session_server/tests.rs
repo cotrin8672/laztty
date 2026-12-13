@@ -804,6 +804,7 @@ pub(super) fn fixture() -> Launch {
 
 pub(super) fn launch_fixture(argv: Vec<String>) -> Launch {
     Launch {
+        program_resume: false,
         default_command: argv.clone(),
         kitty_graphics: Default::default(),
         argv,
@@ -834,6 +835,7 @@ impl Harness {
         let (output, ready) = mpsc::channel();
         Self {
             server: Server {
+                elevated: || Ok(false),
                 scope: crate::session_pipe::Scope::Logon,
                 store: None,
                 build: "test".into(),
@@ -912,7 +914,7 @@ impl Harness {
         }
     }
 
-    fn receive(&self, deadline: Instant) -> bool {
+    pub(super) fn receive(&self, deadline: Instant) -> bool {
         if let Ok(wake) = self
             .ready
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))

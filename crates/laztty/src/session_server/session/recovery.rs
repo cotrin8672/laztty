@@ -2,7 +2,9 @@
 //! No process creation or filesystem checks while holding the Live lock.
 use super::{Arc, BTreeMap, DormantState, Live, PaneId, PaneKind, PaneSlot, Result, Session};
 use crate::session_server::launch::{PreparedShell, StartedShell};
-use anyhow::Context;
+use crate::session_server::persistence::{Candidates, Resume, Writer};
+use anyhow::{Context, ensure};
+use std::sync::MutexGuard;
 use std::{sync::mpsc, thread};
 
 #[cfg(test)]
@@ -10,13 +12,27 @@ mod tests;
 
 #[derive(Default)]
 pub(super) struct Recovery {
+    candidates: Candidates,
     pending: BTreeMap<PaneId, (PaneKind, DormantState)>,
     wake: Option<mpsc::SyncSender<()>>,
 }
 
 impl Recovery {
+    pub(super) fn new(writer: Option<&mut Writer>, enabled: bool) -> Self {
+        // The first acknowledged snapshot invalidates all old records in off mode.
+        let mut candidates = writer.map(Writer::take_candidates).unwrap_or_default();
+        if !enabled {
+            candidates.clear();
+        }
+        Self {
+            candidates,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn register(&mut self, pane: PaneId, kind: PaneKind) {
         let state = match kind {
+            PaneKind::Local if self.candidates.contains_key(&pane) => DormantState::ResumePending,
             PaneKind::Local => DormantState::Waiting,
             PaneKind::SshPlaceholder => DormantState::SshPlaceholder,
         };
@@ -41,9 +57,21 @@ impl Recovery {
 }
 
 impl Live {
+    pub(super) fn candidates(&self) -> Candidates {
+        let mut candidates = self.launch.resume_policy().candidates();
+        // A worker may already have started a child outside the lock. Only
+        // publish its reports once that exact slot owns a running terminal.
+        candidates.retain(|&pane, _| matches!(self.mux.session(pane), Some(PaneSlot::Running(_))));
+        if let Some(recovery) = &self.recovery {
+            candidates.extend(recovery.candidates.clone());
+        }
+        candidates
+    }
+
     pub(super) fn forget_pending(&mut self, pane: PaneId) {
         if let Some(recovery) = &mut self.recovery {
             recovery.pending.remove(&pane);
+            recovery.candidates.remove(&pane);
             if recovery.pending.is_empty() {
                 self.recovery = None;
             }
@@ -80,6 +108,81 @@ impl Live {
 }
 
 impl Session {
+    pub(in crate::session_server) fn has_pending_program(&self) -> bool {
+        self.lock_live()
+            .as_ref()
+            .and_then(|live| live.recovery.as_ref())
+            .is_some_and(|r| {
+                r.pending
+                    .values()
+                    .any(|(_, state)| *state == DormantState::ResumePending)
+            })
+    }
+
+    // Reserve the decision by removing the candidate. Keep the pane pending
+    // until the writer acknowledges it, even if another view focuses it.
+    pub(super) fn use_shell(
+        &self,
+        mut guard: MutexGuard<'_, Option<Live>>,
+        id: u64,
+        layout: Option<u64>,
+        pane: PaneId,
+    ) -> Result<()> {
+        let live = guard.as_mut().context("session has ended")?;
+        ensure!(
+            layout == Some(live.layout_revision),
+            "session layout has changed"
+        );
+        let view = live.views.get(&id).context("attachment has ended")?;
+        ensure!(
+            live.mux.tab_for_pane(pane) == Some(view.location.tab),
+            "pane is not visible"
+        );
+        ensure!(
+            live.recovery
+                .as_ref()
+                .is_some_and(|r| r.candidates.contains_key(&pane)),
+            "no pending program for this pane"
+        );
+        live.focus_pane(id, pane)?;
+        let candidate = live
+            .recovery
+            .as_mut()
+            .and_then(|r| r.candidates.remove(&pane))
+            .context("program choice is no longer pending")?;
+        let result = self.save_layout(guard, true);
+        self.finish_choice(pane, candidate, result)
+    }
+
+    fn finish_choice(
+        &self,
+        pane: PaneId,
+        candidate: Arc<Resume>,
+        result: Result<()>,
+    ) -> Result<()> {
+        let mut guard = self.lock_live();
+        let Some(live) = guard.as_mut() else {
+            return result;
+        };
+        let Some(recovery) = live.recovery.as_mut() else {
+            return result;
+        };
+        if recovery.state(pane) != DormantState::ResumePending {
+            return result;
+        }
+        if result.is_err() {
+            recovery.candidates.insert(pane, candidate);
+            self.enqueue_snapshot(Some(live));
+        } else {
+            recovery
+                .pending
+                .insert(pane, (PaneKind::Local, DormantState::Waiting));
+            live.changed();
+            live.request_visible();
+        }
+        result
+    }
+
     pub(crate) fn prepare_recovery(self: &Arc<Self>) -> Result<()> {
         let (tx, rx) = mpsc::sync_channel(1);
         let weak = Arc::downgrade(self);
@@ -172,7 +275,12 @@ impl Session {
         // input targets have not changed.
         live.changed();
         live.launch.notify_ready();
-        if changed && let Err(error) = self.save_layout(guard, true) {
+        // Early output from a newly started shell may have been drained
+        // while its slot was still dormant and excluded from snapshots.
+        let early_report = live.launch.resume_policy().candidates().contains_key(&pane);
+        if (changed || early_report)
+            && let Err(error) = self.save_layout(guard, true)
+        {
             tracing::error!("save restored shell directory: {error:#}");
         }
     }

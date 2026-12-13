@@ -34,9 +34,7 @@ fn apply(owners: &mut Owners, path: &[u32], created: u64, time: u64, tail: &str)
 }
 
 fn selected(owners: &Owners) -> Option<(u32, bool)> {
-    owners
-        .choice()
-        .map(|choice| (choice.record.pid, choice.confirm))
+    owners.choice().map(|choice| (choice.pid, choice.confirm))
 }
 
 #[test]
@@ -98,6 +96,16 @@ fn only_valid_changes_notify_and_clear_prevents_replay() {
 }
 
 #[test]
+fn a_reused_pid_cannot_reuse_the_previous_process_claim() {
+    let mut owners = Owners::default();
+    apply(&mut owners, &[1], 10, 100, REPORT);
+    let original = owners.choice().unwrap().record;
+    apply(&mut owners, &[1], 20, 100, REPORT);
+    let replacement = owners.choice().unwrap().record;
+    assert_ne!(original.record_id, replacement.record_id);
+}
+
+#[test]
 fn stale_tombstones_make_room_without_evicting_active_owners() {
     let mut owners = Owners::default();
     apply(&mut owners, &[1], 10, 100, REPORT);
@@ -117,6 +125,7 @@ fn stale_tombstones_make_room_without_evicting_active_owners() {
 
 #[test]
 fn child_exit_requires_confirmation_until_two_seconds_after_observation() {
+    use super::{ExitState, OwnerKind, Relationship};
     let inspector = Inspector::new(process::id()).unwrap();
     let mut child = Command::new("cmd.exe")
         .args(["/d", "/q"])
@@ -130,11 +139,29 @@ fn child_exit_requires_confirmation_until_two_seconds_after_observation() {
     let mut owners = Owners::default();
     owners.apply(&report(pid, 100, REPORT), 100, |pid| inspector.inspect(pid));
     assert_eq!(selected(&owners), Some((pid, false)));
+    let running = owners.choice().unwrap().record;
+    assert_eq!(running.owner_kind, OwnerKind::Job);
+    assert_eq!(
+        running.verification_summary.relationship,
+        Relationship::Other
+    );
+    assert!(
+        running
+            .verification_summary
+            .image
+            .file_name()
+            .unwrap()
+            .eq_ignore_ascii_case(std::ffi::OsStr::new("cmd.exe"))
+    );
     child.kill().unwrap();
     child.wait().unwrap();
     let now = Instant::now();
     owners.refresh(now);
     assert_eq!(selected(&owners), Some((pid, true)));
+    let pending = owners.choice().unwrap().record;
+    assert_eq!(pending.record_id, running.record_id);
+    assert_eq!(pending.exit_state, ExitState::ExitPending);
+    assert_eq!(running.exit_state, ExitState::Running);
     owners.refresh(now + Duration::from_millis(1999));
     assert_eq!(selected(&owners), Some((pid, true)));
     owners.refresh(now + Duration::from_secs(2));

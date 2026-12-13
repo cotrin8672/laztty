@@ -112,7 +112,8 @@ impl Store {
         target: &RecoveryTarget,
     ) -> Result<(ValidatedMux<()>, Writer)> {
         let lease = self.recover(&target.name, &target.id, target.generation)?;
-        // Only the writer keeps resume data. The layout carries no argv.
+        // The writer hands candidates to the session separately. The layout
+        // supplied to the mux never carries argv.
         let layout = lease
             .state
             .layout

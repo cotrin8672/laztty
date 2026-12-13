@@ -124,7 +124,6 @@ impl SpawnContext {
         ))
     }
 
-    #[cfg(test)]
     pub(super) fn resume_policy(&self) -> &super::resume::Policy {
         &self.launcher.resume
     }
