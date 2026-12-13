@@ -13,6 +13,9 @@ class QualityPlanTest(unittest.TestCase):
             "crates/win-ipc/src/lib.rs", "crates/window-geometry/src/grid.rs",
             "crates/surface-ipc/src/lib.rs", "vendor/ghostty/build.zig", "Cargo.lock",
             "tools/build_windows.py", "tools/package_windows.py",
+            "tools/check_program_resume_windows.py", "tools/check_workspace_recovery_windows.py",
+            "tools/check_session_server_windows.py", "tools/check_kitty_keyboard_windows.py",
+            "tools/win32_harness.py",
             "tools/distribution_desktop/pane_input.py", "tests/fixtures/distribution-desktop/scroll.html",
             ".github/actions/windows-build/action.yml", ".github/workflows/windows.yml",
         ):

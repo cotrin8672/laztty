@@ -43,6 +43,8 @@ DESKTOP_INPUTS = (
     rf"{CARGO_INPUTS}|{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}|{WINDOWS_ACTIONS}|"
     r"^crates/(laztty|session|surface-ipc|terminal-core|terminal-render|win-ipc|window-geometry)/|^vendor/|"
     r"^tests/fixtures/distribution-desktop/|^tools/distribution_desktop/|"
+    r"^tools/(check_program_resume_windows|check_workspace_recovery_windows|check_session_server_windows|"
+    r"check_kitty_keyboard_windows|win32_harness)\.py$|"
     r"^tools/(build_windows|package_windows|check_distribution_desktop|check_session_protocol_windows|ci_quality_checks)\.py$"
 )
 

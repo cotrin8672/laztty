@@ -41,6 +41,7 @@ use std::{
 };
 
 pub(super) struct Policy {
+    keep_candidates: bool,
     eligible: bool,
     dirty: Arc<AtomicBool>,
     panes: Mutex<BTreeMap<PaneId, Weak<Observation>>>,
@@ -53,14 +54,19 @@ impl Policy {
         storage_ready: bool,
         elevated: impl FnOnce() -> std::io::Result<bool>,
     ) -> Self {
+        let keep_candidates = enabled && storage_ready && scope == Scope::Logon;
         Self {
             panes: Mutex::default(),
             dirty: Arc::default(),
-            eligible: enabled
-                && storage_ready
-                && scope == Scope::Logon
-                && matches!(elevated(), Ok(false)),
+            keep_candidates,
+            eligible: keep_candidates && matches!(elevated(), Ok(false)),
         }
+    }
+
+    /// An elevated or unverified process cannot collect reports. The user's
+    /// ask setting still protects existing records from implicit discard.
+    pub(super) fn keep_candidates(&self) -> bool {
+        self.keep_candidates
     }
 
     pub(super) fn enabled(&self) -> bool {

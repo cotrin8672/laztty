@@ -126,11 +126,18 @@ impl Owners {
         if self.entries.len() >= MAX_OWNERS && !self.entries.contains_key(&pid) {
             return;
         }
-        // A failed lookup must remove the old candidate, never fall back to it.
-        let live = record.and_then(|record| {
-            let identity = inspect(pid).ok()?;
-            let previous = self.entries.get(&pid).and_then(|owner| owner.live.as_ref());
-            let record = candidate(record, &identity, previous, self.shell_root)?;
+        // The MAC authenticates the pane, not the process. A failed lookup may
+        // retire a previously pinned owner (even during exit grace), but must
+        // not reserve a timestamp for an unverified PID.
+        let pinned = self.entries.get(&pid).and_then(|owner| owner.live.as_ref());
+        let identity = inspect(pid).ok();
+        match (pinned, &identity) {
+            (None, None) => return,
+            (Some(old), Some(new)) if old.identity.created != new.created => return,
+            _ => {}
+        }
+        let live = record.zip(identity).and_then(|(record, identity)| {
+            let record = candidate(record, &identity, pinned, self.shell_root)?;
             self.sequence += 1;
             Some(Live {
                 pid,

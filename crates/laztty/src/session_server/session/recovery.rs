@@ -20,10 +20,10 @@ pub(super) struct Recovery {
 }
 
 impl Recovery {
-    pub(super) fn new(writer: Option<&mut Writer>, enabled: bool) -> Self {
+    pub(super) fn new(writer: Option<&mut Writer>, keep_candidates: bool) -> Self {
         // The first acknowledged snapshot invalidates all old records in off mode.
         let mut candidates = writer.map(Writer::take_candidates).unwrap_or_default();
-        if !enabled {
+        if !keep_candidates {
             candidates.clear();
         }
         Self {
@@ -243,7 +243,7 @@ impl Session {
                         session
                             .shell_starts
                             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        session.complete_shell(pane, shell.start());
+                        session.launch_shell(pane, move || shell.start());
                     }
                 }
             })?;
@@ -260,6 +260,14 @@ impl Session {
         if let Some(live) = self.lock_live().as_ref() {
             live.request_visible();
         }
+    }
+
+    fn launch_shell(&self, pane: PaneId, start: impl FnOnce() -> Result<StartedShell>) {
+        // Only the launch owns the attempt. There is no live session lock
+        // across this boundary and no partially started shell is reused.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("recovery shell launch panicked")));
+        self.complete_shell(pane, result);
     }
 
     pub(super) fn complete_shell(&self, pane: PaneId, result: Result<StartedShell>) {

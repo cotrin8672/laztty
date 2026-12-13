@@ -111,11 +111,11 @@ impl Session {
         let clipboard = services.clipboard;
         let dnd = DndOutbox::default();
         ensure!(
-            !launch.program_resume || resume.enabled(),
-            "program resume requires a non-elevated local session with workspace storage"
+            !launch.program_resume || resume.keep_candidates(),
+            "program resume requires a local session with workspace storage"
         );
         let mut recovery =
-            recovered.then(|| recovery::Recovery::new(writer.as_mut(), resume.enabled()));
+            recovered.then(|| recovery::Recovery::new(writer.as_mut(), resume.keep_candidates()));
         let (mut launch, argv, geometry) = SpawnContext::new(
             wake,
             &id,
@@ -192,6 +192,10 @@ impl Session {
 
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    pub(super) fn is_running(&self) -> bool {
+        self.lock_live().is_some()
     }
 
     /// Acquire `self.live`, closing the session if a previous holder panicked
@@ -428,7 +432,10 @@ impl Session {
     ) -> Result<(Reply, bool)> {
         let mut guard = self.lock_live();
         let Some(live) = guard.as_mut() else {
-            ensure!(self.can_unregister(), "session deletion is not confirmed");
+            ensure!(
+                self.writer.as_ref().is_none_or(Writer::deleted),
+                "session deletion is not confirmed"
+            );
             return Ok((Reply::Ended, true));
         };
         ensure!(!self.frozen(), "session is shutting down");

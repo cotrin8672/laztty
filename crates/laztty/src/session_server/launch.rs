@@ -65,6 +65,8 @@ pub(super) struct SpawnContext {
 // Only the session drains shell events. Workers share the sending side,
 // including changes to the watch filter made while a shell is starting.
 struct Launcher {
+    #[cfg(test)]
+    panic_next_shell: std::sync::atomic::AtomicBool,
     wake: Wake,
     resume: Arc<super::resume::Policy>,
     clipboard: Clipboard,
@@ -113,6 +115,8 @@ impl SpawnContext {
             Self {
                 rules: launch.resume_rules,
                 launcher: Arc::new(Launcher {
+                    #[cfg(test)]
+                    panic_next_shell: Default::default(),
                     wake,
                     resume,
                     clipboard,
@@ -157,6 +161,12 @@ impl SpawnContext {
             kitty_graphics,
             style: Some(style),
         };
+    }
+    #[cfg(test)]
+    pub(super) fn panic_next_shell(&self) {
+        self.launcher
+            .panic_next_shell
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn watch_shell_events(&self, filter: ShellEventFilter) {
@@ -244,6 +254,14 @@ impl PreparedShell {
     }
 
     pub(super) fn start(self) -> Result<StartedShell> {
+        #[cfg(test)]
+        if self
+            .launcher
+            .panic_next_shell
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            panic!("injected recovery launch failure");
+        }
         let cwd = shell_directory(self.cwd, self.fallback)?;
         let (terminal, program, source) = self.launcher.start(
             self.pane,

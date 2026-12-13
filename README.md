@@ -133,7 +133,7 @@ laztty session new-tab work -- nvim
 
 ### サーバー停止後に作業場所を戻す
 
-通常権限で作ったローカルの名前付きセッションは、同じ Windows ユーザーと同じビルドで復旧できます。別のビルドで保存した名前を使い直す場合は、保存したときの実行ファイルで復旧または破棄してください。GUI を閉じただけなら `laztty session attach work` で実行中のセッションに戻れます。
+通常権限で作ったローカルの名前付きセッションは、同じ Windows ユーザーと同じビルドで復旧できます。GUI を閉じただけなら `laztty session attach work` で実行中のセッションに戻れます。更新後に `recover --list` の理由欄に `different build` と出た場合は、保存時の実行ファイルで復旧してください。保存が不要なら、更新後の実行ファイルでも明示的に破棄できます。
 
 ```powershell
 laztty session recover --list

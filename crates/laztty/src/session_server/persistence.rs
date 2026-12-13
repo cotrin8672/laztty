@@ -42,6 +42,23 @@ pub(crate) struct Store {
     owner: Owner,
 }
 
+// A dangling junction must never be mistaken for a vacant storage slot.
+fn directory_exists(path: &Path) -> Result<bool> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+        "unsafe workspace directory: {}",
+        path.display()
+    );
+    Ok(true)
+}
+
 fn lock(path: &Path) -> Result<File> {
     let file = open_private_lock(path)?;
     match file.try_lock() {
@@ -59,23 +76,45 @@ impl Store {
     }
 
     fn under(base: &Path, owner: Owner) -> Result<Self> {
-        let parent = Self::application_root(base)?;
-        let root = parent.join("workspaces");
+        let root = Self::application_root(base)?.join("workspaces");
         ensure_private_directory(&root)?;
         Self::open(root.join("v1"), owner)
     }
 
     pub(crate) fn application_root(base: &Path) -> Result<PathBuf> {
+        Self::choose_parent(base, verify_user_directory)
+    }
+
+    fn choose_parent(base: &Path, verify: impl FnOnce(&Path) -> io::Result<()>) -> Result<PathBuf> {
         ensure!(base.is_absolute(), "invalid LOCALAPPDATA");
         let parent = base.join("laztty");
-        match create_private_directory(&parent) {
-            Ok(()) => verify_user_directory(&parent)?,
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                verify_user_directory(&parent)?
-            }
-            Err(err) => return Err(err.into()),
+        let private = base.join("laztty-sessions");
+        if let Err(err) = create_private_directory(&parent)
+            && err.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(err.into());
         }
-        Ok(parent)
+        ensure!(directory_exists(&parent)?, "missing workspace parent");
+        // WebView2 may have created the shared directory as administrator.
+        // Never change its owner or ACL, and never silently fork an existing
+        // registry. A private fallback stays selected even after ACL repair.
+        let legacy = directory_exists(&parent.join("workspaces"))?;
+        if directory_exists(&private)? {
+            verify_private_directory(&private)?;
+            ensure!(!legacy, "conflicting workspace storage directories");
+            return Ok(private);
+        }
+        match verify(&parent) {
+            Ok(()) => Ok(parent),
+            Err(err) if !legacy && err.kind() == io::ErrorKind::PermissionDenied => {
+                ensure_private_directory(&private)?;
+                tracing::warn!(
+                    "using private session storage because the shared application directory is unavailable: {err}"
+                );
+                Ok(private)
+            }
+            Err(err) => Err(err).context("cannot verify existing workspace storage parent"),
+        }
     }
 
     #[cfg(test)]
@@ -156,15 +195,9 @@ impl Store {
         if let Some(dir) = self.lookup(name)? {
             let _guard = acquire(&dir)?;
             let prior = self.checked(&dir, name)?;
-            ensure!(
-                prior.shutdown_state == ShutdownState::Deleted
-                    || prior.build_id == self.owner.build,
-                "workspace belongs to a different build; use the original laztty executable to recover or discard it"
-            );
-            ensure!(
-                prior.shutdown_state == ShutdownState::Deleted,
-                "a saved workspace already exists; recover or discard it first"
-            );
+            if prior.shutdown_state != ShutdownState::Deleted {
+                return Err(self.conflict(&prior));
+            }
         }
         let mut random = [0; 16];
         getrandom::fill(&mut random).context("generate workspace ID")?;
@@ -200,6 +233,11 @@ impl Store {
     // has since been reused.
     fn recover(&self, name: &str, id: &str, generation: u64) -> Result<Lease> {
         let (_registration, mut lease) = self.selected(name, id, generation)?;
+        // Being allowed to inspect or explicitly discard a saved workspace
+        // does not authorize changing its epoch or launching in another build.
+        if lease.state.build_id != self.owner.build {
+            return Err(self.conflict(&lease.state));
+        }
         // Both locks are held. Publish the epoch before replacing owner data.
         // If the second write fails the prior owner is dead or still marked
         // as an unpublished restore, so the new generation remains eligible.

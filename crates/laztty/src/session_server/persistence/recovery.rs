@@ -12,7 +12,27 @@ use std::{
 };
 
 impl Store {
+    pub(super) fn conflict(&self, state: &super::Workspace) -> anyhow::Error {
+        let arg = crate::session_wire::command_name(&state.name);
+        let action = if state.build_id == self.owner.build {
+            "A saved workspace already exists. Please recover or discard it first. To recover, run"
+        } else {
+            "This workspace belongs to a different build. To recover, use the original laztty executable and run"
+        };
+        anyhow::anyhow!(
+            "{action} `laztty session recover {arg}`. To permanently discard this workspace, run `laztty session recover {arg} --discard`."
+        )
+    }
+
     pub(crate) fn list_recoverable(&self) -> Result<Vec<RecoveryEntry>> {
+        self.list(false)
+    }
+
+    pub(in crate::session_server) fn list_saved(&self) -> Result<Vec<RecoveryEntry>> {
+        self.list(true)
+    }
+
+    fn list(&self, include_other_builds: bool) -> Result<Vec<RecoveryEntry>> {
         verify_private_directory(&self.root)?;
         let mut entries = Vec::new();
         for item in fs::read_dir(&self.root)? {
@@ -30,7 +50,7 @@ impl Store {
             }
             // A busy, unreadable or foreign workspace must neither hide
             // unrelated entries nor expose unverified names to the client.
-            match self.entry(&pointer) {
+            match self.entry(&pointer, include_other_builds) {
                 Ok(entry) => entries.push(entry),
                 Err(error) => tracing::debug!("skipping unavailable workspace: {error:#}"),
             }
@@ -39,10 +59,15 @@ impl Store {
         Ok(entries)
     }
 
-    fn entry(&self, pointer: &Path) -> Result<RecoveryEntry> {
+    fn entry(&self, pointer: &Path, include_other_builds: bool) -> Result<RecoveryEntry> {
         let (_registration, lease) = self.candidate(pointer, None)?;
         let saved_at_unix_ms = disk::saved_at_unix_ms(&lease.dir)?;
         let state = lease.state;
+        let other = state.build_id != self.owner.build;
+        ensure!(
+            include_other_builds || !other,
+            "workspace belongs to a different build"
+        );
         Ok(RecoveryEntry {
             target: RecoveryTarget {
                 name: state.name,
@@ -51,6 +76,9 @@ impl Store {
             },
             saved_at_unix_ms,
             reason: match state.shutdown_state {
+                _ if other => {
+                    "different build (recover with the original laztty executable or use --discard)"
+                }
                 ShutdownState::Clean => "clean shutdown",
                 ShutdownState::Running => "unclean shutdown",
                 ShutdownState::Deleted => unreachable!("deleted workspace was filtered"),
@@ -115,10 +143,6 @@ impl Store {
         ensure!(
             state.shutdown_state != ShutdownState::Deleted,
             "workspace was deleted"
-        );
-        ensure!(
-            state.build_id == self.owner.build,
-            "workspace belongs to a different build"
         );
         read_owner(&dir)?.ensure_recoverable(&self.owner, &state)?;
         Ok((

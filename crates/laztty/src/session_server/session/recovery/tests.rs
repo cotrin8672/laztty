@@ -53,6 +53,47 @@ fn command(session: &Session, command: Command) {
 }
 
 #[test]
+fn panicking_launch_only_fails_its_pane_and_the_worker_can_retry() {
+    let session = Arc::new(paused());
+    session
+        .lock_live()
+        .as_ref()
+        .unwrap()
+        .launch
+        .panic_next_shell();
+    session.prepare_recovery().unwrap();
+    session.attach(1, true).unwrap();
+    let wake = session.view_wake(1).unwrap();
+    let wait = |ready: fn(&Live) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let seen = wake.seq();
+            if ready(session.lock_live().as_ref().unwrap()) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "workspace launcher stopped making progress"
+            );
+            wake.wait_timeout(seen, deadline.saturating_duration_since(Instant::now()));
+        }
+    };
+    wait(|live| {
+        live.recovery.as_ref().is_some_and(|r| {
+            r.state(0) == DormantState::Failed && r.state(1) == DormantState::Waiting
+        })
+    });
+    // The very same worker must launch the second tab, then accept a retry
+    // of the first. The test never calls the launch or completion helpers.
+    for id in [1, 0] {
+        command(&session, Command::FocusPane(id));
+        wait(|live| live.mux.terminal(live.last.pane).is_some());
+    }
+    assert!(session.lock_live().as_ref().unwrap().recovery.is_none());
+    session.close().unwrap();
+}
+
+#[test]
 fn retry_requires_explicit_selection_and_never_duplicates_a_pending_launch() {
     let session = paused();
     assert!(take(&session).is_none());
