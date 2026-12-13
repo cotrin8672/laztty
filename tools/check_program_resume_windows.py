@@ -94,6 +94,14 @@ def application():
 
 
 # The child uses -I -S and needs neither the GUI dependencies nor the uv environment.
+if __name__ == "__main__" and sys.argv[1:2] == ["--disabled-fixture"]:
+    if "OSC7577_TOKEN" in os.environ:
+        Path("fixture-error").write_text("unexpected program resume capability", encoding="utf-8")
+        sys.exit(1)
+    Path("disabled").write_text(str(os.getpid()), encoding="ascii")
+    time.sleep(120)
+    sys.exit()
+
 if __name__ == "__main__" and sys.argv[1:2] == ["--fixture"]:
     try:
         application()
@@ -109,6 +117,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--resumed"]:
 from check_kitty_keyboard_windows import (
     VK_CONTROL, VK_LCONTROL, attached_keyboard, focus, hold_modifier, private_desktop, tap,
 )
+from check_session_protocol_windows import checked, open_token, token_info, win
 from distribution_desktop.window import WindowEnum, capture_client, owner, send, window_class
 from check_workspace_recovery_windows import (
     USER, cleanup_servers, fixture_server, isolated_check, shells, stop_server, workspace,
@@ -192,13 +201,15 @@ def focus_private(client):
     USER.SendMessageW(client.hwnd, 0x07, 0, 0)  # WM_SETFOCUS
 
 
-def decide(client, action, image=PYTHON):
+def decide(client, action, image=PYTHON, *, admin=False):
     # SendMessage would block the harness in the modal dialog.
     x, y, right, bottom = window_rect(client.hwnd, client=True)
     dx, dy = (right - x) // 2, (bottom - y) // 2
+    # Establish focus after the pending pane is painted, just before the click.
+    # The review dialog cancels itself on focus loss.
+    focus_private(client)
     if image != PYTHON:
-        # A previous modal dialog can clear focus and pointer tracking.
-        focus_private(client)
+        # Move from the position used to open the previous dialog.
         dx += 16
     for msg, buttons in ((0x200, 0), (0x201, 1), (0x202, 0)):
         if not USER.PostMessageW(client.hwnd, msg, buttons, dx | (dy << 16)):
@@ -213,7 +224,13 @@ def decide(client, action, image=PYTHON):
     details = ctypes.create_unicode_buffer(32768)
     if not send(edit, 0x0D, len(details), ctypes.addressof(details), 2, 3000, None):  # WM_GETTEXT
         raise ctypes.WinError(ctypes.get_last_error())
-    assert f"Executable = {lua(image)}\r\n" in details.value, "incorrect executable in resume dialog"
+    if admin:
+        assert not USER.GetDlgItem(dialog, 1001), "Resume must be absent on an elevated server"
+        assert "Resume unavailable" in details.value and "non-elevated local server" in details.value
+        assert "Executable = (unresolved)" in details.value
+    else:
+        assert USER.GetDlgItem(dialog, 1001), "Resume missing on an eligible server"
+        assert f"Executable = {lua(image)}\r\n" in details.value, "incorrect executable in resume dialog"
     for index, value in enumerate(reported_argv()):
         if index == 3:  # The path may contain user-specific escaped Unicode.
             continue
@@ -333,7 +350,85 @@ def policy_config(mode, cwd):
   }} }} }}"""
 
 
-def scenario(check, mode, desktop):
+def elevated():
+    """Use the same TokenElevation query as the server, without changing privileges."""
+    token = wintypes.HANDLE()
+    checked(open_token(win.GetCurrentProcess(), 0x0008, ctypes.byref(token)))
+    try:
+        value, length = wintypes.DWORD(), wintypes.DWORD()
+        checked(token_info(token, 20, ctypes.byref(value), ctypes.sizeof(value), ctypes.byref(length)))
+        assert length.value == ctypes.sizeof(value)
+        return bool(value.value)
+    finally:
+        win.CloseHandle(token.value)
+
+
+def seed_pending(check, directory):
+    """Model a prior non-elevated run in the stopped fixture's private workspace."""
+    index_file = directory / "index.json"
+    index = json.loads(index_file.read_bytes())
+    current = index["current"]
+    generation = directory / "generation-{number}-{suffix}.json".format(**current)
+    raw = generation.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == current["sha256"]
+    state = json.loads(raw)
+    item, = state["layout"]["panes"]
+    assert item["data"]["resume"] is None
+    item["data"]["resume"] = {
+        "record_id": secrets.token_hex(16), "argv": reported_argv(),
+        "cwd": str(check.cwd / "復旧 work"), "cwd_source": "Reported", "owner_kind": "Root",
+        "reported_at": time.time_ns() // 1_000_000, "exit_state": "Running",
+        "verification_summary": {"image": str(PYTHON), "relationship": "Root"},
+    }
+    # Keep every other byte of the canonical workspace JSON and preserve the private ACLs.
+    assert raw.count(b'"resume":null') == 1
+    record = json.dumps(item["data"]["resume"], separators=(",", ":"), ensure_ascii=False)
+    encoded = raw.replace(b'"resume":null', b'"resume":' + record.encode())
+    generation.write_bytes(encoded)
+    current["sha256"] = hashlib.sha256(encoded).hexdigest()
+    index_file.write_text(json.dumps(index, separators=(",", ":")), encoding="utf-8")
+    return item
+
+
+def initial_report(check, mode, desktop, name, initial, admin):
+    client = check.open(f"new-{mode}", [
+        "session", "new", name, "--cwd", check.cwd, "--",
+        *initial,
+    ], check.root, foreground=False, desktop=desktop)
+    directory, server = workspace(check, name)
+    pid = int(wait_file(check.cwd / ("disabled" if admin else "reported")))
+    child, = [p for p in server.children(recursive=True) if p.pid == pid]
+    assert Path(child.exe()).samefile(sys._base_executable)
+    first = saved(directory, not admin)
+    if not admin:
+        (check.cwd / "clear").touch()
+        saved(directory, False)
+    check.detach(client)
+    assert child.is_running()
+    if not admin:
+        (check.cwd / "again").touch()
+        item = saved(directory, True)
+        record = item["data"]["resume"]
+        assert item["id"] == first["id"]
+        assert record["record_id"] != first["data"]["resume"]["record_id"]
+        assert record["owner_kind"] == ("Job" if mode.startswith("job-") else "Root")
+        assert record["argv"] == reported_argv()
+        assert record["cwd_source"] == "Reported" and Path(record["cwd"]).samefile(check.cwd / "復旧 work")
+        assert Path(record["verification_summary"]["image"]).samefile(child.exe())
+        check.record("signed report, clear and detached replacement committed", mode=mode, pid=pid)
+        if mode in ("allowlist", "allowlist-mismatch"):
+            clean_shutdown(check, server, directory)
+    if server.is_running():
+        stop_server(check, server)
+    wait_until(lambda: not child.is_running(), 10, "application to exit after server crash")
+    if admin:
+        item = seed_pending(check, directory)
+        check.record("elevated child received no capability; seeded pending fixture", mode=mode, pid=pid)
+    assert saved(directory, True)["data"]["resume"] == item["data"]["resume"]
+    return directory, item
+
+
+def scenario(check, mode, desktop, admin):
     name = f"resume-{mode}-{secrets.token_hex(6)}"
     shell = (Path(os.environ["SystemRoot"]) / "System32/cmd.exe").resolve()
     profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.lua"
@@ -351,7 +446,8 @@ def scenario(check, mode, desktop):
             job_shell.remove("--no-config-file")
             image = change_shell_path(check)
     else:
-        initial = [PYTHON, "-I", "-S", str(Path(__file__).resolve()), "--fixture"]
+        fixture = "--disabled-fixture" if admin else "--fixture"
+        initial = [PYTHON, "-I", "-S", str(Path(__file__).resolve()), fixture]
 
     def configure(policy, program):
         profile.write_text(f"""return {{
@@ -361,34 +457,8 @@ def scenario(check, mode, desktop):
 """, encoding="utf-8")
 
     configure("ask", default)
-    client = check.open(f"new-{mode}", [
-        "session", "new", name, "--cwd", check.cwd, "--",
-        *initial,
-    ], check.root, foreground=False, desktop=desktop)
-    directory, server = workspace(check, name)
-    pid = int(wait_file(check.cwd / "reported"))
-    child, = [p for p in server.children(recursive=True) if p.pid == pid]
-    assert Path(child.exe()).samefile(sys._base_executable)
-    first = saved(directory, True)
-    (check.cwd / "clear").touch()
-    saved(directory, False)
-    check.detach(client)
-    assert child.is_running()
-    (check.cwd / "again").touch()
-    item = saved(directory, True)
+    directory, item = initial_report(check, mode, desktop, name, initial, admin)
     record = item["data"]["resume"]
-    assert item["id"] == first["id"]
-    assert record["record_id"] != first["data"]["resume"]["record_id"]
-    assert record["owner_kind"] == ("Job" if job else "Root") and record["argv"] == reported_argv()
-    assert record["cwd_source"] == "Reported" and Path(record["cwd"]).samefile(check.cwd / "復旧 work")
-    assert Path(record["verification_summary"]["image"]).samefile(child.exe())
-    check.record("signed report, clear and detached replacement committed", mode=mode, pid=pid)
-    if mode in ("allowlist", "allowlist-mismatch"):
-        clean_shutdown(check, server, directory)
-    if server.is_running():
-        stop_server(check, server)
-    wait_until(lambda: not child.is_running(), 10, "application to exit after server crash")
-    assert saved(directory, True)["data"]["resume"] == record
 
     def recover(policy, label, program):
         configure(policy, program)
@@ -408,6 +478,9 @@ def scenario(check, mode, desktop):
         assert process.cmdline()[1:] == ["/d", "/q"]
         command(client.hwnd, f">{label}.txt echo %LAZTTY_PANE_ID%")
         assert int(wait_file(cwd / f"{label}.txt")) == item["id"]
+        if admin:
+            command(client.hwnd, f"if not defined OSC7577_TOKEN >{label}-policy.txt echo disabled")
+            assert wait_file(cwd / f"{label}-policy.txt") == "disabled"
         assert not (check.cwd / "unexpected-launch").exists()
         return process
 
@@ -418,7 +491,7 @@ def scenario(check, mode, desktop):
         key(restored.hwnd, 0x0D)
         assert not find_window(restored.process.pid, "#32770")
         pending(check, restored, server, directory, record, "after-input")
-        decide(restored, "cancel")
+        decide(restored, "cancel", admin=admin)
         pending(check, restored, server, directory, record, "after-cancel")
         check.record("pending request survived input and default cancellation")
     elif mode == "off":
@@ -460,7 +533,7 @@ def scenario(check, mode, desktop):
     restored, server = recover("ask", f"second-recovery-after-{mode}", default)
     if mode == "ask":
         pending(check, restored, server, directory, record, "after-second-crash")
-        decide(restored, "shell")
+        decide(restored, "shell", admin=admin)
     process = verify_shell(restored, server, f"second-shell-after-{mode}")
     check.record("second ask recovery verified and default shell responsive", mode=mode, pid=process.pid)
     check.detach(restored)
@@ -477,13 +550,19 @@ def main():
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     USER.SetProcessDPIAware()
+    admin = elevated()
+    # Elevated servers cannot start a saved program. Exercise both policies
+    # for previously saved requests without requesting a privilege change.
+    cases = ("ask", "off") if admin else CASES
+    if args.case and not set(args.case).issubset(cases):
+        parser.error("program execution tests require a non-elevated process")
     # Never switch the input desktop. All HWNDs and focus changes stay on this one.
     with private_desktop() as (desktop, _):
-        for mode in args.case or CASES:
+        for mode in args.case or cases:
             with TemporaryDirectory(prefix="laztty-resume-") as tmp:
                 check = isolated_check(args.binary, Path(tmp).resolve(), args.out / mode)
                 try:
-                    check.finish(lambda: scenario(check, mode, desktop))
+                    check.finish(lambda: scenario(check, mode, desktop, admin))
                 except Exception:
                     error = check.cwd / "fixture-error"
                     if error.exists():
