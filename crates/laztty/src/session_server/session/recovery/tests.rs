@@ -45,32 +45,42 @@ fn command(session: &Session, command: Command) {
 
 #[test]
 fn panicking_launch_only_fails_its_pane_and_the_worker_can_retry() {
-    let session = paused();
+    let session = Arc::new(paused());
+    session
+        .lock_live()
+        .as_ref()
+        .unwrap()
+        .launch
+        .panic_next_shell();
+    session.prepare_recovery().unwrap();
     session.attach(1, true).unwrap();
-    let (pane, _) = take(&session).unwrap();
-    session.launch_shell(pane, || panic!("injected spawn failure"));
-    assert!(take(&session).is_none());
-    {
-        let guard = session.lock_live();
-        let recovery = guard.as_ref().unwrap().recovery.as_ref().unwrap();
-        assert_eq!(recovery.state(pane), DormantState::Failed);
-        assert_eq!(recovery.state(1), DormantState::Waiting);
-    }
-    for id in [1, pane] {
+    let wake = session.view_wake(1).unwrap();
+    let wait = |ready: fn(&Live) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let seen = wake.seq();
+            if ready(session.lock_live().as_ref().unwrap()) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "workspace launcher stopped making progress"
+            );
+            wake.wait_timeout(seen, deadline.saturating_duration_since(Instant::now()));
+        }
+    };
+    wait(|live| {
+        live.recovery.as_ref().is_some_and(|r| {
+            r.state(0) == DormantState::Failed && r.state(1) == DormantState::Waiting
+        })
+    });
+    // The very same worker must launch the second tab, then accept a retry
+    // of the first. The test never calls the launch or completion helpers.
+    for id in [1, 0] {
         command(&session, Command::FocusPane(id));
-        let (selected, shell) = take(&session).unwrap();
-        assert_eq!(selected, id);
-        session.launch_shell(id, move || shell.start());
-        assert!(
-            session
-                .lock_live()
-                .as_ref()
-                .unwrap()
-                .mux
-                .terminal(id)
-                .is_some()
-        );
+        wait(|live| live.mux.terminal(live.last.pane).is_some());
     }
+    assert!(session.lock_live().as_ref().unwrap().recovery.is_none());
     session.close().unwrap();
 }
 
