@@ -27,3 +27,22 @@ pub enum HistoryAction {
     },
     Close,
 }
+
+impl HistoryAction {
+    /// Windows reports a repeat count per key, while the wire uses a bounded count.
+    pub fn copy_mode(command: CopyCommand, repeats: usize) -> Self {
+        Self::CopyMode {
+            command,
+            repeats: repeats.try_into().unwrap_or(u16::MAX),
+            target: None,
+        }
+    }
+
+    pub fn jump_target(target: char) -> Self {
+        Self::CopyMode {
+            command: CopyCommand::CancelJump,
+            repeats: 1,
+            target: Some(target),
+        }
+    }
+}

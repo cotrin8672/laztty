@@ -332,7 +332,8 @@ impl AttachedWindow {
             Action::SpawnTab => Command::NewTab,
             Action::SpawnSshInNewTab(entry) => Command::OpenSsh(entry.host),
             Action::SpawnCommandInNewTab(entry) => {
-                let Some(command) = self.tab_command(entry) else {
+                let Ok(command) = tab_command(entry) else {
+                    self.show_notice("The launch directory cannot be sent to the session server");
                     return Ok(());
                 };
                 command
@@ -362,7 +363,10 @@ impl AttachedWindow {
             }
             Action::CloseCurrentPane(confirm) | Action::CloseCurrentTab(confirm) => {
                 let tab = matches!(action, Action::CloseCurrentTab(_));
-                let Some(command) = self.close_command(tab, confirm)? else {
+                let Some(command) = close_command(self.active_pane(), tab, confirm, |label| {
+                    self.confirm_close(label)
+                })?
+                else {
                     return Ok(());
                 };
                 command
@@ -472,43 +476,44 @@ impl AttachedWindow {
         }
         Ok(())
     }
+}
 
-    fn close_command(&self, tab: bool, confirm: bool) -> Result<Option<Command>> {
-        let Some(pane) = self.active_pane() else {
-            return Ok(None);
-        };
-        let (command, label) = if tab {
-            (
-                Command::CloseTab { pane },
-                "Close this tab and end its programs?",
-            )
-        } else {
-            (
-                Command::ClosePane(pane),
-                "Close this pane and end its program?",
-            )
-        };
-        Ok((!confirm || self.confirm_close(label)?).then_some(command))
-    }
+fn close_command(
+    pane: Option<u64>,
+    tab: bool,
+    confirm: bool,
+    ask: impl FnOnce(&str) -> Result<bool>,
+) -> Result<Option<Command>> {
+    let Some(pane) = pane else {
+        return Ok(None);
+    };
+    let (command, label) = if tab {
+        (
+            Command::CloseTab { pane },
+            "Close this tab and end its programs?",
+        )
+    } else {
+        (
+            Command::ClosePane(pane),
+            "Close this pane and end its program?",
+        )
+    };
+    Ok((!confirm || ask(label)?).then_some(command))
+}
 
-    fn tab_command(&mut self, entry: crate::config::LaunchCommand) -> Option<Command> {
-        let cwd = match entry.cwd {
-            Some(path) => match path.into_os_string().into_string() {
-                Ok(path) => Some(path),
-                Err(_) => {
-                    self.show_notice("The launch directory cannot be sent to the session server");
-                    return None;
-                }
-            },
-            None => None,
-        };
-        Some(Command::Open {
-            split: None,
-            argv: entry.args,
-            cwd,
-        })
-    }
+fn tab_command(entry: crate::config::LaunchCommand) -> Result<Command, std::ffi::OsString> {
+    let cwd = entry
+        .cwd
+        .map(|path| path.into_os_string().into_string())
+        .transpose()?;
+    Ok(Command::Open {
+        split: None,
+        argv: entry.args,
+        cwd,
+    })
+}
 
+impl AttachedWindow {
     fn spawn_window(&mut self, action: &Action, source_pane: Option<u64>) {
         let base = match (
             &self.client.local,
@@ -578,3 +583,6 @@ impl AttachedWindow {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

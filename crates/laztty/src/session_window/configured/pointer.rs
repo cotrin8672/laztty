@@ -18,6 +18,12 @@ use winit::{
 };
 
 impl Configured {
+    fn point(&self, point: POINT, obscured: impl FnOnce() -> bool) -> Option<POINT> {
+        let (local, inside) = pointer_in_viewport(self.presented?, point);
+        let captured = self.pane.as_ref()?.buttons != 0;
+        (captured || (inside && !obscured())).then_some(local)
+    }
+
     pub fn leave(&mut self) {
         if std::mem::take(&mut self.hover)
             && let Some(view) = self.view()
@@ -37,11 +43,25 @@ impl Configured {
     }
 }
 
+fn mouse_message(buttons: &mut u32, button: Option<(ElementState, MouseButton)>) -> Option<u32> {
+    let Some((state, button)) = button else {
+        return Some(WM_MOUSEMOVE);
+    };
+    let (mask, down, up) = button_message(button);
+    if state == ElementState::Pressed {
+        *buttons |= mask;
+        Some(down)
+    } else if *buttons & mask != 0 {
+        *buttons &= !mask;
+        Some(up)
+    } else {
+        None
+    }
+}
+
 impl AttachedWindow {
     pub(in crate::session_window) fn configured_point(&self, point: POINT) -> Option<POINT> {
-        let (local, inside) = pointer_in_viewport(self.configured.presented?, point);
-        let captured = self.configured.pane.as_ref()?.buttons != 0;
-        (captured || (inside && !self.chrome.covers(point))).then_some(local)
+        self.configured.point(point, || self.chrome.covers(point))
     }
 
     pub(in crate::session_window) fn configured_pointer(
@@ -91,20 +111,8 @@ impl AttachedWindow {
             return Ok(());
         };
         let Some(view) = &web.view else { return Ok(()) };
-        let message = if let Some((_, button)) = button {
-            let (mask, down, up) = button_message(button);
-            if pressed {
-                web.buttons |= mask;
-                down
-            } else {
-                if web.buttons & mask == 0 {
-                    return Ok(());
-                }
-                web.buttons &= !mask;
-                up
-            }
-        } else {
-            WM_MOUSEMOVE
+        let Some(message) = mouse_message(&mut web.buttons, button) else {
+            return Ok(());
         };
         self.configured.hover = true;
         self.window.set_cursor(CursorIcon::Default);
@@ -150,5 +158,61 @@ impl AttachedWindow {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{host::webview::PaneWebView, webview::Placement};
+    use windows::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN,
+    };
+
+    #[test]
+    fn capture_crosses_clip_and_chrome_until_last_button_or_cancellation() {
+        let mut web = Configured {
+            pane: Some(PaneWebView::new(3)),
+            presented: Some(Placement {
+                bounds: RECT {
+                    left: 20,
+                    top: 10,
+                    right: 100,
+                    bottom: 70,
+                },
+                clip: RECT {
+                    left: 0,
+                    top: 5,
+                    right: 80,
+                    bottom: 60,
+                },
+            }),
+            ..Default::default()
+        };
+        let edge = POINT { x: 20, y: 15 };
+        let outside = POINT { x: 20, y: 14 };
+        assert!(web.point(edge, || false).is_some());
+        assert!(web.point(edge, || true).is_none());
+        assert!(web.point(outside, || false).is_none());
+        let button = |web: &mut Configured, state, button| {
+            mouse_message(
+                &mut web.pane.as_mut().unwrap().buttons,
+                Some((state, button)),
+            )
+        };
+        use ElementState::{Pressed, Released};
+        use MouseButton::{Left, Right};
+        assert_eq!(button(&mut web, Released, Left), None);
+        assert_eq!(button(&mut web, Pressed, Left), Some(WM_LBUTTONDOWN));
+        assert_eq!(button(&mut web, Pressed, Right), Some(WM_RBUTTONDOWN));
+        assert_eq!(button(&mut web, Released, Left), Some(WM_LBUTTONUP));
+        let local = web.point(outside, || true).unwrap();
+        assert_eq!((local.x, local.y), (0, 4));
+        web.hover = true;
+        web.cancel();
+        assert!(!web.hover);
+        assert!(web.point(outside, || false).is_none());
+        assert_eq!(button(&mut web, Released, Right), None);
     }
 }
