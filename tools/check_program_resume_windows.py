@@ -65,6 +65,14 @@ def application():
 
 
 # The child uses -I -S and needs neither the GUI dependencies nor the uv environment.
+if __name__ == "__main__" and sys.argv[1:2] == ["--disabled-fixture"]:
+    if "OSC7577_TOKEN" in os.environ:
+        Path("fixture-error").write_text("unexpected program resume capability", encoding="utf-8")
+        sys.exit(1)
+    Path("disabled").write_text(str(os.getpid()), encoding="ascii")
+    time.sleep(120)
+    sys.exit()
+
 if __name__ == "__main__" and sys.argv[1:2] == ["--fixture"]:
     try:
         application()
@@ -78,12 +86,13 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--unexpected-launch"]:
     sys.exit()
 
 from check_kitty_keyboard_windows import private_desktop, attached_keyboard, focus
+from check_session_protocol_windows import checked, open_token, token_info, win
 from distribution_desktop.window import capture_client
 from check_workspace_recovery_windows import (
     USER, cleanup_servers, isolated_check, pane, shells, stop_server, workspace,
 )
 from win32_harness import (
-    ROOT, close, find_window, key, wait_file, wait_until, window_rect,
+    ROOT, close, command, find_window, key, wait_file, wait_until, window_rect,
 )
 
 
@@ -143,7 +152,82 @@ def pending(check, client, server, directory, record, label):
     assert not (check.cwd / "unexpected-launch").exists()
 
 
-def scenario(check, mode, desktop):
+def elevated():
+    """Use the same TokenElevation query as the server, without changing privileges."""
+    token = wintypes.HANDLE()
+    checked(open_token(win.GetCurrentProcess(), 0x0008, ctypes.byref(token)))
+    try:
+        value, length = wintypes.DWORD(), wintypes.DWORD()
+        checked(token_info(token, 20, ctypes.byref(value), ctypes.sizeof(value), ctypes.byref(length)))
+        assert length.value == ctypes.sizeof(value)
+        return bool(value.value)
+    finally:
+        win.CloseHandle(token.value)
+
+
+def seed_pending(check, directory):
+    """Model a prior non-elevated run in the stopped fixture's private workspace."""
+    index_file = directory / "index.json"
+    index = json.loads(index_file.read_bytes())
+    current = index["current"]
+    generation = directory / "generation-{number}-{suffix}.json".format(**current)
+    raw = generation.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == current["sha256"]
+    state = json.loads(raw)
+    item, = state["layout"]["panes"]
+    assert item["data"]["resume"] is None
+    item["data"]["resume"] = {
+        "record_id": secrets.token_hex(16), "argv": reported_argv(),
+        "cwd": str(check.cwd), "cwd_source": "Reported", "owner_kind": "Root",
+        "reported_at": time.time_ns() // 1_000_000, "exit_state": "Running",
+        "verification_summary": {"image": sys._base_executable, "relationship": "Root"},
+    }
+    # Keep every other byte of the canonical workspace JSON and preserve the private ACLs.
+    assert raw.count(b'"resume":null') == 1
+    record = json.dumps(item["data"]["resume"], separators=(",", ":"), ensure_ascii=False)
+    encoded = raw.replace(b'"resume":null', b'"resume":' + record.encode())
+    generation.write_bytes(encoded)
+    current["sha256"] = hashlib.sha256(encoded).hexdigest()
+    index_file.write_text(json.dumps(index, separators=(",", ":")), encoding="utf-8")
+    return item
+
+
+def initial_report(check, mode, desktop, name, admin):
+    fixture = "--disabled-fixture" if admin else "--fixture"
+    client = check.open(f"new-{mode}", [
+        "session", "new", name, "--cwd", check.cwd, "--",
+        sys._base_executable, "-I", "-S", str(Path(__file__).resolve()), fixture,
+    ], check.root, foreground=False, desktop=desktop)
+    directory, server = workspace(check, name)
+    pid = int(wait_file(check.cwd / ("disabled" if admin else "reported")))
+    child, = [p for p in server.children(recursive=True) if p.pid == pid]
+    assert Path(child.exe()).samefile(sys._base_executable)
+    first = saved(directory, not admin)
+    if not admin:
+        (check.cwd / "clear").touch()
+        saved(directory, False)
+    check.detach(client)
+    assert child.is_running()
+    if not admin:
+        (check.cwd / "again").touch()
+        item = saved(directory, True)
+        record = item["data"]["resume"]
+        assert item["id"] == first["id"]
+        assert record["record_id"] != first["data"]["resume"]["record_id"]
+        assert record["owner_kind"] == "Root" and record["argv"] == reported_argv()
+        assert record["cwd_source"] == "Reported" and Path(record["cwd"]).samefile(check.cwd)
+        assert Path(record["verification_summary"]["image"]).samefile(child.exe())
+        check.record("signed report, clear and detached replacement committed", mode=mode, pid=pid)
+    stop_server(check, server)
+    wait_until(lambda: not child.is_running(), 10, "application to exit after server crash")
+    if admin:
+        item = seed_pending(check, directory)
+        check.record("elevated child received no capability; seeded pending fixture", mode=mode, pid=pid)
+    assert saved(directory, True)["data"]["resume"] == item["data"]["resume"]
+    return directory, item
+
+
+def scenario(check, mode, desktop, admin):
     name = f"resume-{mode}-{secrets.token_hex(6)}"
     shell = (Path(os.environ["SystemRoot"]) / "System32/cmd.exe").resolve()
     profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.lua"
@@ -157,31 +241,8 @@ def scenario(check, mode, desktop):
 """, encoding="utf-8")
 
     configure("ask")
-    client = check.open(f"new-{mode}", [
-        "session", "new", name, "--cwd", check.cwd, "--",
-        sys._base_executable, "-I", "-S", str(Path(__file__).resolve()), "--fixture",
-    ], check.root, foreground=False, desktop=desktop)
-    directory, server = workspace(check, name)
-    pid = int(wait_file(check.cwd / "reported"))
-    child, = [p for p in server.children(recursive=True) if p.pid == pid]
-    assert Path(child.exe()).samefile(sys._base_executable)
-    first = saved(directory, True)
-    (check.cwd / "clear").touch()
-    saved(directory, False)
-    check.detach(client)
-    assert child.is_running()
-    (check.cwd / "again").touch()
-    item = saved(directory, True)
+    directory, item = initial_report(check, mode, desktop, name, admin)
     record = item["data"]["resume"]
-    assert item["id"] == first["id"]
-    assert record["record_id"] != first["data"]["resume"]["record_id"]
-    assert record["owner_kind"] == "Root" and record["argv"] == reported_argv()
-    assert record["cwd_source"] == "Reported" and Path(record["cwd"]).samefile(check.cwd)
-    assert Path(record["verification_summary"]["image"]).samefile(child.exe())
-    check.record("signed report, clear and detached replacement committed", mode=mode, pid=pid)
-    stop_server(check, server)
-    wait_until(lambda: not child.is_running(), 10, "application to exit after server crash")
-    assert saved(directory, True)["data"]["resume"] == record
 
     def recover(policy, label):
         configure(policy)
@@ -200,6 +261,9 @@ def scenario(check, mode, desktop):
         process, = shells(owner, shell, 1)
         assert process.cmdline()[1:] == ["/d", "/q"]
         assert pane(check, client, label) == item["id"]
+        if admin:
+            command(client.hwnd, f"if not defined OSC7577_TOKEN >{label}-policy.txt echo disabled")
+            assert wait_file(check.cwd / f"{label}-policy.txt") == "disabled"
         assert not (check.cwd / "unexpected-launch").exists()
         return process
 
@@ -241,13 +305,14 @@ def main():
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     USER.SetProcessDPIAware()
+    admin = elevated()
     # Never switch the input desktop. All HWNDs and focus changes stay on this one.
     with private_desktop() as (desktop, _):
         for mode in ("ask", "off"):
             with TemporaryDirectory(prefix="laztty-resume-") as tmp:
                 check = isolated_check(args.binary, Path(tmp).resolve(), args.out / mode)
                 try:
-                    check.finish(lambda: scenario(check, mode, desktop))
+                    check.finish(lambda: scenario(check, mode, desktop, admin))
                 except Exception:
                     error = check.cwd / "fixture-error"
                     if error.exists():
