@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from check_line_coverage import is_test_path
+
 
 def git(*args):
     return subprocess.check_output(["git", "-c", "core.quotePath=false", *args], encoding="utf-8")
@@ -25,7 +27,7 @@ def changed_lines(base, head):
             path = line[6:].rstrip("\t")
         elif path and (hunk := re.match(r"@@ -[\d,]+ \+(\d+)(?:,(\d+))? @@", line)):
             start, count = int(hunk[1]), int(hunk[2] or 1)
-            if count:
+            if count and not is_test_path(path):
                 changes.setdefault(path, set()).update(range(start, start + count))
     return changes
 

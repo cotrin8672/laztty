@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 
+from check_line_coverage import is_test_path
 from quality_summary import COMPLEXITY_LIMITS
 
 
@@ -41,12 +42,6 @@ TEST_ATTR = re.compile(r"#\[(?:\w+::)?test\b|#\[rstest")
 def is_cfg_test(line):
     line = line.strip()
     return bool(CFG_TEST.match(line)) and "not(test)" not in line
-
-
-def is_test_path(rel):
-    name = rel.rsplit("/", 1)[-1]
-    return ("/tests/" in rel or "/test_support/" in rel or name in ("tests.rs", "test_support.rs")
-            or name.endswith(("_test.rs", "_tests.rs")))
 
 
 def strip_code(line):

@@ -47,6 +47,12 @@ class CoverageGates(unittest.TestCase):
 
 
 class ChangedCoverage(unittest.TestCase):
+    def test_separate_test_files_do_not_make_the_product_delta_partial(self):
+        diff = "".join(f"diff --git a/{name} b/{name}\n+++ b/{name}\n@@ -0,0 +1 @@\n+line\n"
+                       for name in ["crates/a/src/new.rs", "crates/a/src/new/tests.rs", "crates/a/src/tests/x.rs"])
+        with patch.object(changed, "git", return_value=diff):
+            self.assertEqual(changed.changed_lines("base", "head"), {"crates/a/src/new.rs": {1}})
+
     def test_export_uses_new_line_numbers_and_only_executable_lines(self):
         diff = """diff --git a/old.rs b/crates/laztty/src/new file.rs
 +++ b/crates/laztty/src/new file.rs\t

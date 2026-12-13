@@ -19,6 +19,12 @@ EXPECTED = {
 }
 
 
+def is_test_path(rel):
+    name = rel.rsplit("/", 1)[-1]
+    return ("/tests/" in rel or "/test_support/" in rel or name in ("tests.rs", "test_support.rs")
+            or name.endswith(("_test.rs", "_tests.rs")))
+
+
 def line_counts(report, scope):
     entries = report["data"]
     if len(entries) != 1:

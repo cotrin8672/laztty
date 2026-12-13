@@ -390,8 +390,13 @@ def report(head, base, head_functions, base_functions, title, base_label, comple
         lines += ["", "※ この変更では計測が走らなかった指標です。前回の記録の値をそのまま載せています。"]
 
     if delta := head.get("changed_coverage"):
-        lines += ["", f"### 変更行のカバレッジ（Windows、基準 `{short(delta['base'])}`）",
-                  "", f"変更した実行可能行のうち **{display(delta)}** を通過しました。"]
+        lines += ["", f"### 変更行のカバレッジ（Windows、基準 `{short(delta['base'])}`）", ""]
+        if delta["total"]:
+            lines.append(f"計測できた実行可能行のうち **{display(delta)}** を通過しました。")
+        else:
+            lines.append({"no_changes": "対象の Rust ソースに追加・変更行はありません。",
+                          "no_executable_lines": "変更行に計測対象の実行可能行はありません。"
+                          }.get(delta["status"], "変更行のカバレッジは取得できませんでした。"))
         missing = [row for row in delta["files"] if row["missed"] or row["status"] == "unmeasured"]
         for row in missing[:CHANGED_LIMIT]:
             numbers = ", ".join(row["missed"][:10]) or "未計測"
