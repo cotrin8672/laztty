@@ -14,7 +14,7 @@ import psutil
 
 from build_windows import ROOT, VERSION, binary_arch, stage_conpty
 from check_session_server_windows import Check, USER, submit
-from win32_harness import capture, chord, place_on_screen, wait_until
+from win32_harness import capture, chord, place_on_screen, type_keys, wait_until
 
 TEST = "session_server::tests::dormant::dormant_window_fixture"
 
@@ -78,8 +78,30 @@ def exercise(check):
         frame = wait_until(presented, 15, name, interval=.08)
         frame.save(check.output / f"{name}.png")
         check.record(name, markers=expected)
+        return frame
 
-    markers("two-waiting", (True, False, True))
+    def left_brightness(frame):
+        w, h = frame.size
+        label = frame.crop((int(w * .31), int(h * .39), int(w * .47), int(h * .64)))
+        return label.getextrema()[0][1]
+
+    def click_pane(x, focused):
+        w, h = initial.size
+        point = (h // 2 << 16) | int(w * x)
+        for msg, state in ((0x200, 0), (0x201, 1), (0x202, 0)):
+            assert USER.PostMessageW(client.hwnd, msg, state, point)
+        # The inactive pane is dimmed. Use the initial focused label as a
+        # reference so a failed click cannot pass as silently discarded input.
+        def presented():
+            frame = capture(client.hwnd).convert("RGB")
+            peak = left_brightness(frame)
+            if peak > 140 and (peak >= initial_peak - 5) == focused:
+                return frame
+            return None
+        return wait_until(presented, 10, "pane focus change", interval=.08)
+
+    initial = markers("two-waiting", (True, False, True))
+    initial_peak = left_brightness(initial)
     assert not fixtures()
     chord(client.hwnd, 0x75)  # F6 selects the second tab.
     markers("one-waiting", (False, True, False))
@@ -89,6 +111,12 @@ def exercise(check):
     children = wait_until(fixtures, 10, "new terminal child")
     assert len(children) == 1, children
     check.record("only the new pane started a child", pid=children[0].pid)
+    click_pane(.39, True)
+    type_keys(client.hwnd, "discard")
+    markers("typing-on-waiting", (True, False, False))
+    assert fixtures() == children
+    click_pane(.80, False)
+    # If "discard" leaked to the terminal, its command would be "discardQUIT".
     submit(client, "QUIT")
     wait_until(lambda: not children[0].is_running(), 10, "test child exited")
     markers("after-child-exit", (False, True, False))

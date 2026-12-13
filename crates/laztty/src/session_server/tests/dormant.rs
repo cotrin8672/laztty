@@ -420,7 +420,13 @@ fn dormant_mouse_copy_and_drag_requests_never_require_a_terminal() {
 #[test]
 #[ignore = "run with tools/check_dormant_window_windows.py on an interactive desktop"]
 fn dormant_window_fixture() -> Result<()> {
-    let config = std::env::var("LAZTTY_DORMANT_TEST_CONFIG")?;
+    let Some(config) = std::env::var_os("LAZTTY_DORMANT_TEST_CONFIG") else {
+        eprintln!("run with tools/check_dormant_window_windows.py on an interactive desktop");
+        return Ok(());
+    };
+    let config = config
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("invalid test config path"))?;
     let options = crate::options::Options::parse(["--config-file".into(), config].into_iter())?
         .context("missing window options")?;
     let h = Harness::new();
