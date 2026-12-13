@@ -13,14 +13,16 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import sys
+import time
 from tempfile import TemporaryDirectory
 
 import psutil
 
 from build_windows import VERSION, binary_arch, stage_conpty
 from check_session_server_windows import Check, F2, F4, USER, click_fraction, for_json
-from win32_harness import ROOT, chord, command, wait_file, wait_until
+from win32_harness import ROOT, capture, chord, command, wait_file, wait_until
 
 
 def isolated_check(source, root, output):
@@ -128,6 +130,46 @@ def crash(check, client, directory, server, selected, children):
     check.record("server stopped, recovery available", pid=server.pid, **candidate)
 
 
+def retry_failed_shell(check, name, directory, hidden, profile, shell):
+    # Make the same executable path available only after the window has
+    # rendered the failure. The active pane must accept a second click.
+    missing = check.root / "missing-test-shell.exe"
+    original = profile.read_text(encoding="utf-8")
+    argv = json.dumps(str(shell), ensure_ascii=False)
+    assert original.count(argv) == 1
+    profile.write_text(original.replace(argv, json.dumps(str(missing), ensure_ascii=False)), encoding="utf-8")
+    retry = check.open("retry", ["session", "recover", name], check.root)
+    recovered, server = workspace(check, name)
+    assert recovered == directory
+
+    def failure_marker():
+        frame = capture(retry.hwnd).convert("RGB")
+        w, h = frame.size
+        area = frame.crop((int(.45 * w), int(.35 * h), int(.74 * w), int(.67 * h)))
+        # The three-line failure message spans more rows than "Starting".
+        bounds = area.convert("L").point(lambda x: 255 if x > 140 else 0).getbbox()
+        if bounds and bounds[3] - bounds[1] > 30:
+            return frame
+
+    wait_until(failure_marker, 12, "shell failure message", interval=.1).save(check.output / "failure.png")
+    shutil.copyfile(shell, missing)
+    # Observe the negative condition for a full second after the executable
+    # becomes available. Neither fallback nor automatic retry is allowed.
+    until = time.monotonic() + 1
+    while True:
+        assert not any(Path(p.exe()) in (shell, missing) for p in server.children(recursive=True))
+        if time.monotonic() >= until:
+            break
+        time.sleep(.05)
+    assert failure_marker() is not None
+    click_fraction(retry, .5)
+    children = shells(server, missing, 1)
+    assert pane(check, retry, "retry-after-failure") == hidden
+    check.record("shell launch failure followed by click to retry", pid=children[0].pid, pane=hidden)
+    crash(check, retry, directory, server, 1, children)
+    profile.write_text(original, encoding="utf-8")
+
+
 def run(check, name):
     shell = (Path(os.environ["SystemRoot"]) / "System32/cmd.exe").resolve()
     default = ["/d", "/q", "/v:off"]
@@ -182,6 +224,7 @@ return {{
     check.record("hidden tab started on selection", pids=[p.pid for p in active])
     crash(check, restored, directory, server, 1, active)
 
+    retry_failed_shell(check, name, directory, hidden, profile, shell)
     check.cli("recover", name, "--discard")
     assert json.loads(check.cli("recover", "--list").stdout) == []
     reused = check.open("reuse", new, check.root)
