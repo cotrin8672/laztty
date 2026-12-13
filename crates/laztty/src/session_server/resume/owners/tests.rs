@@ -162,7 +162,7 @@ fn stale_tombstones_make_room_without_evicting_active_owners() {
 }
 
 #[test]
-fn child_exit_requires_confirmation_until_two_seconds_after_observation() {
+fn child_exit_requires_confirmation_for_two_seconds_then_allows_pid_reuse() {
     let inspector = Inspector::new(process::id()).unwrap();
     let mut child = Command::new("cmd.exe")
         .args(["/d", "/q"])
@@ -176,14 +176,25 @@ fn child_exit_requires_confirmation_until_two_seconds_after_observation() {
     let mut owners = Owners::default();
     owners.apply(&report(pid, 100, REPORT), 100, |pid| inspector.inspect(pid));
     assert_eq!(selected(&owners), Some((pid, false)));
+    let next_created = owners.choice().unwrap().created + 1;
     child.kill().unwrap();
     child.wait().unwrap();
     let now = Instant::now();
     owners.refresh(now);
     assert_eq!(selected(&owners), Some((pid, true)));
     owners.refresh(now + Duration::from_millis(1999));
+    // Model PID reuse with a distinct birth time and a live process handle.
+    let path = [process::id(), pid];
+    apply(&mut owners, &path, next_created, 101, "argv=Yg==");
     assert_eq!(selected(&owners), Some((pid, true)));
+    assert_eq!(owners.choice().unwrap().record.argv, ["nvim"]);
     owners.refresh(now + Duration::from_secs(2));
     assert_eq!(selected(&owners), None);
     owners.apply(&report(pid, 99, REPORT), 102, |_| unreachable!());
+    apply(&mut owners, &path, next_created, 102, "argv=Yg==");
+    owners.refresh(now + Duration::from_secs(4));
+    assert_eq!(selected(&owners), Some((pid, false)));
+    let replacement = owners.choice().unwrap();
+    assert_eq!(replacement.created, next_created);
+    assert_eq!(replacement.record.argv, ["b"]);
 }
