@@ -112,6 +112,26 @@ fn replacing_executable_or_blocking_publication_requires_a_fresh_decision() {
 }
 
 #[test]
+fn panic_after_claim_launches_one_fallback_without_replaying_the_program() {
+    let (_root, h) = isolated();
+    let store = h.server.store.as_ref().unwrap();
+    executable_candidate(store, fixture().argv);
+    let mut view = recover(&h, true).unwrap();
+    let revision = pending(&h, &mut view);
+    let a = view.as_ref().unwrap();
+    let session = a.session.clone();
+    session.focus_window(a.id, true, 1, false).unwrap();
+    let offer = inspect(a, revision).unwrap();
+    session.panic_next_launch();
+    assert!(approve(a, &offer).is_err());
+    assert!(approve(a, &offer).is_err());
+    h.wait(&mut view, ready_pid);
+    assert!(record(store).is_none());
+    assert_eq!(session.shell_starts_for_test(), 1);
+    h.ok(&mut view, Request::Close { name: NAME.into() });
+}
+
+#[test]
 fn freeze_during_claim_defers_only_the_fallback_shell_until_cancellation() {
     let (_root, h) = isolated();
     let store = h.server.store.as_ref().unwrap();

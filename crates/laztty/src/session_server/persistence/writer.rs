@@ -394,7 +394,8 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
         let reschedule = published
             && result.as_ref().is_err_and(|error| {
                 save.layout.is_none() || !retrying || super::disk::should_retry(error)
-            }) && lease.can_retry(&save);
+            })
+            && lease.can_retry(&save);
         delay = if retrying {
             (delay * 2).min(Duration::from_secs(5))
         } else {

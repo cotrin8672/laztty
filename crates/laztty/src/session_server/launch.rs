@@ -239,6 +239,8 @@ impl PreparedShell {
         image: &Path,
         cwd: &Path,
     ) -> Result<StartedShell> {
+        #[cfg(test)]
+        self.check_launch();
         let (terminal, program, source) = self
             .launcher
             .start(
@@ -253,8 +255,8 @@ impl PreparedShell {
         Ok((terminal, program, source, cwd.to_owned()))
     }
 
-    pub(super) fn start(self) -> Result<StartedShell> {
-        #[cfg(test)]
+    #[cfg(test)]
+    fn check_launch(&self) {
         if self
             .launcher
             .panic_next_shell
@@ -262,6 +264,11 @@ impl PreparedShell {
         {
             panic!("injected recovery launch failure");
         }
+    }
+
+    pub(super) fn start(self) -> Result<StartedShell> {
+        #[cfg(test)]
+        self.check_launch();
         let cwd = shell_directory(self.cwd, self.fallback)?;
         let (terminal, program, source) = self.launcher.start(
             self.pane,

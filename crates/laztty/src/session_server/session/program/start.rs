@@ -74,7 +74,7 @@ impl Session {
             .deciding
             .insert(pane);
         drop(guard);
-        let job = shell_job::prepare(&shell, &plan.resolved.cwd);
+        let job = Self::attempt_launch(|| shell_job::prepare(&shell, &plan.resolved.cwd));
         if let Ok(Some(waiting)) = &job {
             plan.lookup.path.clone_from(&waiting.path);
         }
@@ -146,10 +146,10 @@ impl Session {
         drop(guard);
         if !self.frozen() && plan.resolved.unchanged(&plan.lookup) {
             let argv = plan.lookup.record.argv.clone();
-            let result = match job {
+            let result = Self::attempt_launch(|| match job {
                 Some(job) => job.start(argv, image),
                 None => shell.start_program(argv, image, &plan.resolved.cwd),
-            };
+            });
             if result.is_ok() {
                 self.complete_shell(pane, result);
                 return Ok(());

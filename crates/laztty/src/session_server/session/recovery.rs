@@ -262,12 +262,20 @@ impl Session {
         }
     }
 
-    fn launch_shell(&self, pane: PaneId, start: impl FnOnce() -> Result<StartedShell>) {
+    #[cfg(test)]
+    pub(in crate::session_server) fn panic_next_launch(&self) {
+        self.lock_live().as_ref().unwrap().launch.panic_next_shell();
+    }
+
+    pub(super) fn attempt_launch<T>(start: impl FnOnce() -> Result<T>) -> Result<T> {
         // Only the launch owns the attempt. There is no live session lock
         // across this boundary and no partially started shell is reused.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start))
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("recovery shell launch panicked")));
-        self.complete_shell(pane, result);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(start))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("recovery launch panicked")))
+    }
+
+    fn launch_shell(&self, pane: PaneId, start: impl FnOnce() -> Result<StartedShell>) {
+        self.complete_shell(pane, Self::attempt_launch(start));
     }
 
     pub(super) fn complete_shell(&self, pane: PaneId, result: Result<StartedShell>) {
