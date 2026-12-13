@@ -69,7 +69,12 @@ fn shared_parent_may_grant_read_only_access_but_private_storage_cannot() {
     rejected(ensure_private_directory(&dir));
     let file = File::create_new(dir.join("state")).unwrap();
     rejected(verify_private_file(&file));
-    assert!(open_private_lock(&dir.join("state")).is_err());
+    drop(file);
+    rejected(open_private_lock(&dir.join("state")).map(drop));
+    // A private parent can mask an omitted file descriptor on a standard
+    // desktop. These files must not inherit even a read-only grant.
+    verify_private_file(&create_private_file(&dir.join("explicit")).unwrap()).unwrap();
+    verify_private_file(&open_private_lock(&dir.join("explicit.lock")).unwrap()).unwrap();
     ensure_private_directory(&dir.join("private")).unwrap();
 }
 
