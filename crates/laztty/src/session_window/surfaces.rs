@@ -91,12 +91,8 @@ impl AttachedWindow {
         if self.window.is_visible() == Some(false) {
             self.window.set_visible(true);
         }
-        if self.confirm_dialog(
-                "Allow this shared SSH session to run HTML and JavaScript in WebView2 on this PC?\n\n\
-                 Only allow a trusted session. This applies to all its shared pages for this attachment. \
-                 Choose No to continue with the terminal only.",
-            )?
-        {
+        self.release_keys();
+        if super::consent::ask(hwnd(&self.window)?) {
             match self.client.enable_webviews() {
                 Ok(()) => self.surfaces.ssh = Some(SshEnvironment::default()),
                 Err(error) => self.show_notice(format!("Enable shared WebViews: {error:#}")),

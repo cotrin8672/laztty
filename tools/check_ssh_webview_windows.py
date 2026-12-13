@@ -144,27 +144,13 @@ def guest(check, desktop, name, label, allow):
         USER.EnumWindows(enum, 0)
         return found[0] if found else None
 
-    # MessageBox creates its HWND before showing it. Do not issue synchronous
-    # cross-thread messages to its controls while it is still initializing.
     prompt = wait_until(lambda: window("#32770"), 30, f"{label} visible execution consent", interval=.2)
+    owner = window("LazttyWindow")
+    assert owner and USER.GetWindow(prompt, 4) == owner, "consent must belong to the attached window"
     text = ctypes.create_unicode_buffer(2048)
-    # The test can only answer the expected question in its own GUI.
     get_item = USER.GetDlgItemTextW
     get_item.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p, ctypes.c_int]
-    get_item(prompt, 0xFFFF, text, len(text))
-    if "shared SSH session" not in text.value:
-        # The standard message box also uses control ID 0xFFFF for the icon.
-        find = USER.FindWindowExW
-        find.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p]
-        find.restype = ctypes.c_void_p
-        send = ctypes.WinDLL("user32").SendMessageW
-        send.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_void_p]
-        send.restype = ctypes.c_ssize_t
-        child = None
-        while child := find(prompt, child, "Static", None):
-            send(child, 0x000D, len(text), ctypes.addressof(text))
-            if "shared SSH session" in text.value:
-                break
+    get_item(prompt, 1001, text, len(text))
     assert "shared SSH session" in text.value and "JavaScript" in text.value, text.value
     assert USER.SendMessageW(prompt, 0x0400, 0, 0) & 0xFFFF == 7, "consent must default to No"
     from distribution_desktop.window import capture_client

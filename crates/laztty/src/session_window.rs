@@ -1,6 +1,8 @@
 //! GUI for an attached session. Only the server owns the terminal processes.
 mod config;
 mod configured;
+mod consent;
+mod dialog;
 mod dnd;
 mod events;
 mod history;
