@@ -35,7 +35,7 @@ pub(super) fn sample() -> Workspace {
     }
 }
 
-fn start(store: &Store) -> Lease {
+pub(super) fn start(store: &Store) -> Lease {
     let mut lease = store.reserve(NAME).unwrap();
     let mut next = lease.state.clone();
     next.layout = Some(layout(PaneData {
