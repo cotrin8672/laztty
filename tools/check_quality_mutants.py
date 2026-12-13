@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 
@@ -59,8 +60,16 @@ SCOPES["geometry"] = SCOPES["webview"] + SCOPES["grid"]
 
 
 def list_mutants(command):
-    result = subprocess.run([*command, "--list", "--json"], cwd=ROOT, check=True,
-                            stdout=subprocess.PIPE, encoding="utf-8")
+    result = subprocess.run([*command, "--list", "--json"], cwd=ROOT,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
+    if result.stderr:
+        print(result.stderr, file=sys.stderr, end="")
+    result.check_returncode()
+    # 27.1.0 exits successfully without a JSON array if only test files changed.
+    # Never accept missing output for a fixed target, a shard, or an unknown reason.
+    if ("--in-diff" in command and "--shard" not in command and not result.stdout.strip()
+            and "No mutants to filter" in result.stderr):
+        return []
     return json.loads(result.stdout)
 
 
