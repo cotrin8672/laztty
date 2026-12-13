@@ -1,4 +1,4 @@
-use super::{AttachedWindow, Id, Target, scale};
+use super::{AttachedWindow, Id, Surfaces, Target, scale};
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -10,7 +10,7 @@ use crate::{
     session_wire::Command,
     surface_host::Input,
 };
-use laztty_core::MouseButton;
+use laztty_core::{KeyModifiers, Modifiers, MouseButton};
 use windows_sys::Win32::{
     Foundation::POINT,
     UI::{
@@ -34,6 +34,176 @@ impl Target {
     }
 }
 
+impl Surfaces {
+    fn target(
+        &self,
+        point: POINT,
+        visible: bool,
+        covered: impl FnOnce() -> bool,
+    ) -> Option<(Target, POINT)> {
+        let captured = self.buttons != 0;
+        if !visible || (!captured && covered()) {
+            return None;
+        }
+        self.targets
+            .iter()
+            .rev()
+            .filter(|t| !captured || Some(t.id) == self.focused)
+            .find_map(|&target| target.point(point, captured).map(|local| (target, local)))
+    }
+
+    fn leave(&mut self) -> Option<(Id, Input)> {
+        Some((
+            self.hover.take()?,
+            Input::Mouse {
+                kind: WM_MOUSELEAVE,
+                keys: 0,
+                data: 0,
+                x: 0,
+                y: 0,
+            },
+        ))
+    }
+
+    fn cancel_drag(&mut self) -> impl Iterator<Item = (Id, Input)> + use<> {
+        let mut buttons = std::mem::take(&mut self.buttons);
+        let focused = self.focused;
+        let releases = [MouseButton::Left, MouseButton::Middle, MouseButton::Right]
+            .into_iter()
+            .filter_map(move |button| {
+                let (mask, _, kind) = button_message(button);
+                if buttons & mask == 0 {
+                    return None;
+                }
+                buttons &= !mask;
+                Some((
+                    focused?,
+                    Input::Mouse {
+                        kind,
+                        keys: buttons,
+                        data: 0,
+                        x: -1,
+                        y: -1,
+                    },
+                ))
+            });
+        releases.chain(self.leave())
+    }
+
+    fn focus(&mut self, next: Option<Id>) -> impl Iterator<Item = (Id, Input)> + use<> {
+        let mut events = [None, None, None];
+        if self.focused != next {
+            if let Some(old) = self.focused {
+                if self.composing {
+                    events[0] = Some((old, Input::Preedit(String::new())));
+                    self.composing = false;
+                }
+                events[1] = Some((old, Input::Focus(false)));
+            }
+            events[2] = next.map(|id| (id, Input::Focus(true)));
+            self.focused = next;
+        }
+        events.into_iter().flatten()
+    }
+
+    fn mouse(
+        &mut self,
+        point: POINT,
+        button: Option<(ElementState, MouseButton)>,
+        mods: Modifiers,
+    ) -> Option<Input> {
+        let kind = if let Some((state, button)) = button {
+            let (mask, down, up) = button_message(button);
+            if state == ElementState::Pressed {
+                self.buttons |= mask;
+                down
+            } else {
+                if self.buttons & mask == 0 {
+                    return None;
+                }
+                self.buttons &= !mask;
+                up
+            }
+        } else {
+            WM_MOUSEMOVE
+        };
+        Some(Input::Mouse {
+            kind,
+            keys: mouse_keys(self.buttons, mods),
+            data: 0,
+            x: point.x,
+            y: point.y,
+        })
+    }
+
+    fn wheel(
+        &self,
+        delta: MouseScrollDelta,
+        point: POINT,
+        mods: Modifiers,
+    ) -> impl Iterator<Item = Input> + use<> {
+        let (x, y) = wheel_deltas(delta);
+        let keys = mouse_keys(self.buttons, mods);
+        [(WM_MOUSEHWHEEL, x), (WM_MOUSEWHEEL, y)]
+            .into_iter()
+            .filter(|&(_, amount)| amount != 0)
+            .map(move |(kind, amount)| Input::Mouse {
+                kind,
+                keys,
+                data: amount as u32,
+                x: point.x,
+                y: point.y,
+            })
+    }
+
+    fn ime(&mut self, event: &Ime) -> Option<Input> {
+        match event {
+            Ime::Enabled => {
+                self.composing = true;
+                None
+            }
+            Ime::Disabled => {
+                self.composing = false;
+                Some(Input::Preedit(String::new()))
+            }
+            Ime::Preedit(text, _) => Some(Input::Preedit(text.clone())),
+            Ime::Commit(text) => Some(Input::Commit(text.clone())),
+        }
+    }
+
+    fn key<'a>(
+        &mut self,
+        id: Id,
+        vk: u16,
+        mods: KeyModifiers,
+        text: Option<&'a str>,
+        repeats: usize,
+    ) -> impl Iterator<Item = Input> + use<'a> {
+        let cancel =
+            !self.composing && vk == 27 && self.targets.iter().any(|t| t.form && t.id == id);
+        if cancel {
+            self.focused = None;
+        }
+        let count = if self.composing || cancel { 0 } else { repeats };
+        let modifiers = u8::from(mods.alt)
+            | u8::from(mods.ctrl) << 1
+            | u8::from(mods.super_key) << 2
+            | u8::from(mods.shift) << 3;
+        let text = text
+            .filter(|s| s.chars().all(|c| !c.is_control() || c == '\r'))
+            .unwrap_or_default();
+        let keys = (0..count).flat_map(move |_| {
+            [true, false].map(|down| Input::Key {
+                down,
+                vk: vk.into(),
+                modifiers,
+                text: text.to_owned(),
+            })
+        });
+        cancel.then_some(Input::Cancel).into_iter().chain(keys)
+    }
+}
+
 impl AttachedWindow {
     fn surface_input(&mut self, (pane, id): Id, input: Input) {
         if self.layout_displayed() {
@@ -44,76 +214,31 @@ impl AttachedWindow {
         &self,
         point: POINT,
     ) -> Option<(Target, POINT)> {
-        if !self.show_surfaces() {
-            return None;
-        }
-        let captured = self.surfaces.buttons != 0;
-        if !captured && (self.chrome.covers(point) || self.configured_point(point).is_some()) {
-            return None;
-        }
-        self.surfaces
-            .targets
-            .iter()
-            .rev()
-            .filter(|t| !captured || Some(t.id) == self.surfaces.focused)
-            .find_map(|&target| target.point(point, captured).map(|local| (target, local)))
+        self.surfaces.target(point, self.show_surfaces(), || {
+            self.chrome.covers(point) || self.configured_point(point).is_some()
+        })
     }
     pub(in crate::session_window) fn surface_leave(&mut self) {
-        if let Some(id) = self.surfaces.hover.take() {
-            self.surface_input(
-                id,
-                Input::Mouse {
-                    kind: WM_MOUSELEAVE,
-                    keys: 0,
-                    data: 0,
-                    x: 0,
-                    y: 0,
-                },
-            );
+        if let Some((id, input)) = self.surfaces.leave() {
+            self.surface_input(id, input);
         }
     }
     pub(in crate::session_window) fn surface_cancel_drag(&mut self) {
-        if let Some(id) = self.surfaces.focused {
-            for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
-                let (mask, _, kind) = button_message(button);
-                if self.surfaces.buttons & mask != 0 {
-                    self.surfaces.buttons &= !mask;
-                    self.surface_input(
-                        id,
-                        Input::Mouse {
-                            kind,
-                            keys: self.surfaces.buttons,
-                            data: 0,
-                            x: -1,
-                            y: -1,
-                        },
-                    );
-                }
-            }
+        for (id, input) in self.surfaces.cancel_drag() {
+            self.surface_input(id, input);
         }
-        self.surfaces.buttons = 0;
-        self.surface_leave();
     }
     fn focus_surface(&mut self, next: Option<Id>) {
-        if self.surfaces.focused == next {
-            return;
-        }
-        if let Some(old) = self.surfaces.focused.take() {
-            if self.surfaces.composing {
-                self.surface_input(old, Input::Preedit(String::new()));
-                self.surfaces.composing = false;
+        for (id, input) in self.surfaces.focus(next) {
+            if matches!(input, Input::Focus(true)) {
+                self.release_keys();
+                self.restore_terminal_focus();
+                if self.active_pane() != Some(id.0) {
+                    self.send(Command::FocusPane(id.0));
+                }
             }
-            self.surface_input(old, Input::Focus(false));
+            self.surface_input(id, input);
         }
-        if let Some(id) = next {
-            self.release_keys();
-            self.restore_terminal_focus();
-            if self.active_pane() != Some(id.0) {
-                self.send(Command::FocusPane(id.0));
-            }
-            self.surface_input(id, Input::Focus(true));
-        }
-        self.surfaces.focused = next;
     }
 
     pub(in crate::session_window) fn surface_pointer(
@@ -135,33 +260,10 @@ impl AttachedWindow {
             self.surface_leave();
             self.surfaces.hover = Some(target.id);
         }
-        let kind = if let Some((_, button)) = button {
-            let (mask, down, up) = button_message(button);
-            if pressed {
-                self.surfaces.buttons |= mask;
-                down
-            } else {
-                if self.surfaces.buttons & mask == 0 {
-                    return true;
-                }
-                self.surfaces.buttons &= !mask;
-                up
-            }
-        } else {
-            WM_MOUSEMOVE
-        };
-        self.window.set_cursor(CursorIcon::Default);
-        let keys = mouse_keys(self.surfaces.buttons, self.keys.mods);
-        self.surface_input(
-            target.id,
-            Input::Mouse {
-                kind,
-                keys,
-                data: 0,
-                x: point.x,
-                y: point.y,
-            },
-        );
+        if let Some(input) = self.surfaces.mouse(point, button, self.keys.mods) {
+            self.window.set_cursor(CursorIcon::Default);
+            self.surface_input(target.id, input);
+        }
         true
     }
     pub(in crate::session_window) fn surface_wheel(
@@ -172,21 +274,8 @@ impl AttachedWindow {
         let Some((target, point)) = self.surface_target(point) else {
             return false;
         };
-        let (x, y) = wheel_deltas(delta);
-        let keys = mouse_keys(self.surfaces.buttons, self.keys.mods);
-        for (kind, amount) in [(WM_MOUSEHWHEEL, x), (WM_MOUSEWHEEL, y)] {
-            if amount != 0 {
-                self.surface_input(
-                    target.id,
-                    Input::Mouse {
-                        kind,
-                        keys,
-                        data: amount as u32,
-                        x: point.x,
-                        y: point.y,
-                    },
-                );
-            }
+        for input in self.surfaces.wheel(delta, point, self.keys.mods) {
+            self.surface_input(target.id, input);
         }
         true
     }
@@ -207,14 +296,8 @@ impl AttachedWindow {
         let Some(id) = self.surface_keyboard() else {
             return false;
         };
-        match event {
-            Ime::Enabled => self.surfaces.composing = true,
-            Ime::Disabled => {
-                self.surfaces.composing = false;
-                self.surface_input(id, Input::Preedit(String::new()));
-            }
-            Ime::Preedit(text, _) => self.surface_input(id, Input::Preedit(text.clone())),
-            Ime::Commit(text) => self.surface_input(id, Input::Commit(text.clone())),
+        if let Some(input) = self.surfaces.ime(event) {
+            self.surface_input(id, input);
         }
         true
     }
@@ -222,40 +305,14 @@ impl AttachedWindow {
         let Some(id) = self.surface_keyboard() else {
             return false;
         };
-        if self.surfaces.composing {
-            return true;
-        }
-        if key.vk == 27
-            && self
-                .surfaces
-                .targets
-                .iter()
-                .any(|target| target.form && target.id == id)
-        {
-            self.surface_input(id, Input::Cancel);
-            self.surfaces.focused = None;
-            return true;
-        }
-        let modifiers = u8::from(key.mods.alt)
-            | u8::from(key.mods.ctrl) << 1
-            | u8::from(key.shortcut_modifiers().super_key) << 2
-            | u8::from(key.mods.shift) << 3;
-        let text = key
-            .text()
-            .filter(|s| s.chars().all(|c| !c.is_control() || c == '\r'))
-            .unwrap_or_default();
-        for _ in 0..key.repeats {
-            for down in [true, false] {
-                self.surface_input(
-                    id,
-                    Input::Key {
-                        down,
-                        vk: key.vk.into(),
-                        modifiers,
-                        text: text.to_owned(),
-                    },
-                );
-            }
+        for input in self.surfaces.key(
+            id,
+            key.vk,
+            key.shortcut_modifiers(),
+            key.text(),
+            key.repeats,
+        ) {
+            self.surface_input(id, input);
         }
         true
     }
