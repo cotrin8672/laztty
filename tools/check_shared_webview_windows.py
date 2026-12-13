@@ -2,12 +2,8 @@
 # requires-python = ">=3.11"
 # dependencies = ["pillow>=11.2", "psutil>=6"]
 # ///
-"""Exercise a live form across two attached windows and a zero-window interval.
-
-Run with uv run --script tools/check_shared_webview_windows.py. Add --socket
-for the Orzma directory registration and transparent overlay, or --probe with
-the test executable reported by cargo test -p laztty --bin laztty --no-run
-to check preedit, commit, resizing and RGBA directly in the host.
+"""Exercise per-window WebView2 pages and Orzma in isolated named sessions.
+Use --socket to test directory assets, or --placement for local RPC and overlays.
 """
 import argparse
 import ctypes
@@ -23,11 +19,86 @@ from tempfile import TemporaryDirectory
 
 def fixture(view):
     with open("reply", "wb") as output, open("stderr", "wb") as errors:
-        proc = subprocess.Popen([view, "--rows", "12", "--cols", "50", "form.html"],
+        proc = subprocess.Popen([view, "view", "--rows", "12", "--cols", "50", "form.html"],
                                 stdout=output, stderr=errors)
         Path("pid").write_text(str(proc.pid))
         Path("status").write_text(str(proc.wait()))
     time.sleep(90)
+
+
+def placement_fixture():
+    from distribution_desktop.fixture import connect_control
+    import os
+    import traceback
+
+    try:
+        with connect_control() as control, control.makefile("rb") as source:
+            control.settimeout(75)
+
+            def send(op, **fields):
+                control.sendall(json.dumps(dict(op=op, **fields)).encode() + b"\n")
+
+            def receive(op=None):
+                for line in source:
+                    msg = json.loads(line)
+                    if msg.get("op") == op:
+                        if not msg.get("ok", True):
+                            raise RuntimeError(msg)
+                        return msg
+                raise EOFError("placement socket closed")
+
+            def mount(color, cols, rows, z, **anchor):
+                html = """<!doctype html><style>body{margin:0;background:#COLOR}</style>
+                <script>
+                let n = 0;
+                window.onclick = async e => {
+                  const color = await window.orzma.call('hit', {x:e.clientX,y:e.clientY,n:++n});
+                  document.body.style.background = color;
+                };
+                </script>""".replace("COLOR", color)
+                send("register", kind="inline", html=html)
+                instance = receive()["instance"]
+                send("laztty.mount", instance=instance, cols=cols, rows=rows,
+                     zindex=z, offset=dict(x=2, y=3), reqId=color, **anchor)
+                assert receive("laztty.mount_result")["reqId"] == color
+                return instance
+
+            send("hello", token=os.environ["ORZMA_TOKEN"])
+            parent = mount("bf5287", 28, 12, 4, viewport=dict(row=2, col=3))
+            child = mount("3176dc", 14, 6, 5, relative_to=dict(instance=parent, row=2, col=2))
+            results = []
+            for i, (target, count, color) in enumerate([
+                (child, 1, "#3ba96e"), (parent, 1, "#af61e4"), (child, 2, "#ce813c")
+            ]):
+                event = receive("call")
+                assert event["instance"] == target and event["method"] == "hit", event
+                assert event["params"]["n"] == count, event
+                results.append(event["params"])
+                if i < 2:
+                    # Do not change the DOM. Exercise both reparenting directions
+                    # and change hit testing independently of page lifetime.
+                    for step in range(2):
+                        req = f"{i}-{step}"
+                        send("laztty.update", instance=child, reqId=req,
+                             zindex=-1 if step == 0 else 5, interactive=bool(i))
+                        assert receive("laztty.update_result")["reqId"] == req
+                        time.sleep(.18)
+                send("reply", reqId=event["reqId"], ok=True, value=color)
+            Path("hits.json").write_text(json.dumps(results))
+            wait_file_local = Path("close-parent")
+            while not wait_file_local.exists():
+                time.sleep(.05)
+            send("unmount", instance=parent)
+            time.sleep(90)
+    except Exception:
+        Path("stderr").write_text(traceback.format_exc())
+        Path("status").write_text("1")
+        raise
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--placement-fixture"]:
+    placement_fixture()
+    sys.exit()
 
 
 if __name__ == "__main__" and sys.argv[1:2] == ["--fixture"]:
@@ -47,9 +118,8 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--socket-fixture"]:
 
 import psutil
 from check_kitty_keyboard_windows import attached_keyboard, focus, private_desktop, tap
-from check_session_server_windows import DesktopProcess
 from check_workspace_recovery_windows import USER, cleanup_servers, isolated_check, workspace
-from distribution_desktop.window import capture_client, client_to_screen, pack_point, bounds
+from distribution_desktop.window import GuiThreadInfo, gui_info, capture_client, client_to_screen, pack_point, bounds
 from win32_harness import ROOT, wait_until, wait_file
 
 PAGE = """<!doctype html><meta charset=utf-8>
@@ -64,13 +134,13 @@ button,textarea{display:block;box-sizing:border-box;margin:4px;width:154px;heigh
 <textarea id=edit></textarea>
 <button id=done>Submit</button>
 <script>
-let counter = 0, initial = null, page = crypto.randomUUID(), wheel = 0;
+let counter = 0, initial = null, page = Math.random().toString(36), wheel = 0;
 document.addEventListener("wheel", e => {
   if (e.deltaY > 0) { wheel++; document.body.style.background = "#394c80"; }
 });
 inc.onclick = () => {initial = page; inc.style.background = "#28a285";inc.innerText = ++counter};
 edit.oninput = () => {edit.style.background = "#24bdcd"};
-done.onclick = () => chrome.webview.postMessage({counter,initial,page,wheel,text:edit.value});
+done.onclick = () => window.orzma.emit("submit", {counter,initial,page,wheel,text:edit.value});
 </script>"""
 
 
@@ -96,13 +166,16 @@ def click(check, client, rgb, label):
         focus(client.hwnd)
         USER.SendMessageW(client.hwnd, 0x86, 1, 0)
         USER.SendMessageW(client.hwnd, 0x07, 0, 0)
-        for kind in (0x200, 0x201, 0x200, 0x202):
-            assert USER.PostMessageW(client.hwnd, kind, int(kind == 0x201), pack_point(*point))
+        # Approach from a different pixel even after a layer change.
+        time.sleep(.2)
+        for kind, dx in ((0x200, -3), (0x200, 0), (0x201, 0), (0x202, 0)):
+            assert USER.PostMessageW(client.hwnd, kind, int(kind == 0x201), pack_point(point[0] + dx, point[1]))
         time.sleep(.2)
 
 
 def scenario(check, view, desktop):
     name = "surface-" + secrets.token_hex(5)
+    check.report["session"] = name
     check.profile.write_text("return { font_size = 12 }", encoding="utf-8")
     (check.cwd / "form.html").write_text(PAGE, encoding="utf-8")
     def launch(label, *args):
@@ -115,30 +188,39 @@ def scenario(check, view, desktop):
     click(check, a, (174, 68, 37), "initial")
     marker(check, a, (40, 162, 133), "first-sees-click")
     b = launch("second", "attach", name, "--config-file", check.profile)
-    x, y = marker(check, b, (40, 162, 133), "second-sees-click")
+    x, y = marker(check, b, (174, 68, 37), "second-fresh-counter")
+    marker(check, a, (40, 162, 133), "first-keeps-counter")
+    click(check, b, (174, 68, 37), "second-focus")
+    marker(check, b, (40, 162, 133), "second-increment")
     screen = wintypes.POINT(x, y)
     assert client_to_screen(b.hwnd, ctypes.byref(screen))
     assert USER.PostMessageW(b.hwnd, 0x200, 0, pack_point(x,y))
     assert USER.PostMessageW(b.hwnd, 0x20A, 0xFF880000, pack_point(screen.x,screen.y))
-    marker(check, a, (57,76,128), "first-sees-wheel")
+    marker(check, b, (57,76,128), "second-sees-wheel")
     click(check, b, (118, 179, 26), "text-control")
-    with attached_keyboard(USER.GetWindowThreadProcessId(b.hwnd, None)):
-        focus(b.hwnd)
-        tap(b.hwnd, ord("7"))
-    marker(check, a, (36, 189, 205), "first-sees-edit")
-    host, = [p for p in server.children() if p.cmdline()[1:] == ["__surface-host"]]
-    check.record("host", pid=host.pid)
+    # MoveFocus transfers native focus to the WebView2 child. Returning
+    # focus to laztty here would make the test type into the PTY.
+    state = GuiThreadInfo(ctypes.sizeof(GuiThreadInfo))
+    assert gui_info(USER.GetWindowThreadProcessId(b.hwnd, None), ctypes.byref(state))
+    assert state.focus and state.focus != b.hwnd and USER.IsChild(b.hwnd, state.focus), state.focus
+    tap(state.focus, ord("7"))
+    marker(check, b, (36, 189, 205), "second-sees-edit")
+    marker(check, a, (118, 179, 26), "first-independent-edit")
+    assert not any(p.cmdline()[1:] == ["__surface-host"] for p in server.children())
     check.detach(a, force=True)
+    marker(check, b, (36, 189, 205), "second-keeps-edit")
     check.detach(b, force=True)
-    assert caller.is_running() and host.is_running()
+    assert caller.is_running()
     c = launch("third", "attach", name, "--config-file", check.profile)
-    marker(check, c, (40, 162, 133), "reattached-counter")
-    marker(check, c, (36, 189, 205), "reattached-text")
+    marker(check, c, (174, 68, 37), "reattached-fresh-counter")
+    marker(check, c, (118, 179, 26), "reattached-fresh-text")
+    click(check, c, (174,68,37), "increment-again")
+    marker(check, c, (40,162,133), "reattached-incremented")
     click(check, c, (186, 86, 207), "submit")
     assert wait_file(check.cwd / "status") == "0"
     result = json.loads((check.cwd / "reply").read_bytes())
-    assert result["counter"] == 1 and result["text"] == "7", result
-    assert result["wheel"] == 1 and result["page"] == result["initial"] and result["page"], result
+    assert result["counter"] == 1 and result["text"] == "", result
+    assert result["wheel"] == 0 and result["page"] == result["initial"] and result["page"], result
     check.record("submitted once", **result)
     check.detach(c)
     check.cli("close", name)
@@ -146,6 +228,7 @@ def scenario(check, view, desktop):
 
 def socket_scenario(check, desktop):
     name = "socket-" + secrets.token_hex(5)
+    check.report["session"] = name
     check.profile.write_text("return { font_size = 12 }", encoding="utf-8")
     (check.cwd / "socket.html").write_text("""<!doctype html><meta charset=utf-8>
         <style>body{margin:0}button{width:160px;height:65px;background:#247dc6;border:none}</style>
@@ -161,18 +244,46 @@ def socket_scenario(check, desktop):
     check.detach(a, force=True)
     b = check.open("socket-reattach", ["session", "attach", name, "--config-file", check.profile],
         check.root, foreground=False, desktop=desktop)
-    marker(check, b, (29,202,144), "socket-retained")
-    check.record("socket directory mount and transparent background retained")
+    marker(check, b, (36,125,198), "socket-recreated")
+    check.record("socket directory mount and transparent background recreated")
     check.detach(b)
+    check.cli("close", name)
+
+
+def placement_scenario(check, desktop):
+    name = "placement-" + secrets.token_hex(5)
+    check.report["session"] = name
+    check.profile.write_text("return { font_size = 12 }", encoding="utf-8")
+    a = check.open("placement", ["session", "new", name, "--config-file", check.profile,
+        "--cwd", check.cwd, "--", sys.executable, Path(__file__).resolve(), "--placement-fixture"],
+        check.root, foreground=False, desktop=desktop)
+    marker(check, a, (191, 82, 135), "viewport")
+    click(check, a, (49, 118, 220), "relative-child")
+    click(check, a, (59, 169, 110), "through-child")
+    marker(check, a, (175, 97, 228), "parent-replied")
+    click(check, a, (59, 169, 110), "child-again")
+    marker(check, a, (206, 129, 60), "child-kept-dom")
+    first, parent, again = json.loads(wait_file(check.cwd / "hits.json"))
+    assert first["x"] == again["x"] and first["y"] == again["y"], (first, again)
+    assert first["x"] < parent["x"] and first["y"] < parent["y"], (first, parent)
+    (check.cwd / "close-parent").touch()
+
+    def absent():
+        image = capture_client(a.hwnd)
+        return not (bounds(image, (175, 97, 228)) or bounds(image, (206, 129, 60)))
+
+    wait_until(absent, 10, "parent and child unmounted")
+    check.record("overlay input, DOM continuity and cascade", hits=[first,parent,again])
+    check.detach(a)
     check.cli("close", name)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path, default=ROOT/"target/debug/laztty.exe")
-    parser.add_argument("--view", type=Path, default=ROOT/"target/debug/laztty-view.exe")
-    parser.add_argument("--probe", type=Path, help="laztty unit test executable for the isolated Host probe")
-    parser.add_argument("--socket", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--socket", action="store_true")
+    mode.add_argument("--placement", action="store_true")
     parser.add_argument("--out", type=Path, default=ROOT/"target/measurements/shared-webview")
     args = parser.parse_args()
     USER.SetProcessDPIAware()
@@ -181,24 +292,19 @@ def main():
         # Keep local and Orzma WebView2 profiles distinct under the fixture's
         # private LOCALAPPDATA. They use different custom scheme registrations.
         check.env.pop("WEBVIEW2_USER_DATA_FOLDER", None)
+        check.env.update(LAZTTY_LOG_FILE=str(check.output.resolve() / "session.log"),
+                         RUST_LOG="laztty::session_window=debug,laztty::webview=debug")
         try:
-            if args.probe:
-                proc = DesktopProcess(desktop,args.probe.resolve(),
-                    ["--ignored","--exact","surface_host::tests::live_document","--nocapture"],
-                    check.root,check.env,check.output / "probe.log")
-                try:
-                    assert proc.wait(35) == 0, (check.output / "probe.log").read_text(errors="replace")
-                    assert "1 passed" in (check.output / "probe.log").read_text(errors="replace")
-                finally:
-                    proc.terminate()
+            if args.placement:
+                check.finish(lambda: placement_scenario(check, desktop))
             elif args.socket:
                 check.finish(lambda: socket_scenario(check,desktop))
             else:
-                check.finish(lambda: scenario(check, args.view.resolve(), desktop))
+                check.finish(lambda: scenario(check, check.binary.resolve(), desktop))
         finally:
             cleanup_servers(check)
             wait_until(lambda: not any(str(check.root) in " ".join(proc.info["cmdline"] or [])
-                       for proc in psutil.process_iter(["cmdline"])), 12, "WebView2 shutdown")
+                       for proc in psutil.process_iter(["cmdline"])), 45, "WebView2 shutdown")
 
 
 if __name__ == "__main__":
