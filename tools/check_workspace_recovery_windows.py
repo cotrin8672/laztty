@@ -20,54 +20,10 @@ from tempfile import TemporaryDirectory
 
 import psutil
 
-from build_windows import VERSION, binary_arch, stage_conpty
-from check_session_server_windows import Check, F2, F4, USER, click_fraction, for_json
+from check_session_server_windows import (
+    F2, F4, USER, cleanup_servers, click_fraction, fixture_server, for_json, isolated_check, stop_server,
+)
 from win32_harness import ROOT, capture, chord, command, wait_file, wait_until
-
-
-def isolated_check(source, root, output):
-    # session_pipe/build.rs hashes the entire image. A plain copy would share
-    # the user's pipe even with a different LOCALAPPDATA and a random name.
-    image = source.read_bytes()
-    binary = root / "laztty.exe"
-    binary.write_bytes(image + secrets.token_bytes(32))
-    stage_conpty(root, binary_arch(image))
-    check = Check(binary, root, output)
-    original = hashlib.sha256(image).hexdigest()
-    if check.report["sha256"] == original:
-        raise RuntimeError("Failed to isolate the fixture's session pipe")
-    check.record("isolated binary", source_sha256=original, conpty=VERSION)
-    for key in list(check.env):
-        if key.upper().startswith("LAZTTY_") or key.upper() == "OSC7577_TOKEN":
-            del check.env[key]
-    for key in ("LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME"):
-        directory = root / key
-        directory.mkdir()
-        check.env[key] = str(directory)
-    return check
-
-
-def fixture_server(process, check):
-    return (Path(process.exe()) == check.binary
-            and process.cmdline()[1:] == ["__session-server"])
-
-
-def stop_server(check, process):
-    if not process.is_running() or not fixture_server(process, check):
-        raise RuntimeError("Refusing to stop an unverified server")
-    process.kill()
-    process.wait(10)
-
-
-def cleanup_servers(check):
-    # A CLI command can auto-start a server before any workspace is published.
-    for process in psutil.process_iter(["exe"]):
-        if process.info["exe"] and Path(process.info["exe"]) == check.binary:
-            try:
-                if fixture_server(process, check):
-                    stop_server(check, process)
-            except psutil.NoSuchProcess:
-                pass
 
 
 def workspace(check, name):
