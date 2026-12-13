@@ -12,6 +12,25 @@ from unittest import mock
 import win32_harness
 
 
+class PaneInputTests(unittest.TestCase):
+    def test_one_initial_cursor_report_can_be_split_before_any_key(self):
+        keys = "\x1b[15~\x1b[17~"
+        for prefix in ("", "\x1b[1;1R"):
+            stream = prefix + keys
+            for end in range(len(stream)):
+                self.assertFalse(win32_harness.pane_keys_complete(stream[:end], keys))
+            self.assertTrue(win32_harness.pane_keys_complete(stream, keys))
+            self.assertTrue(win32_harness.pane_keys_complete(prefix, ""))
+
+    def test_wrong_pane_duplicate_and_delayed_reports_still_fail(self):
+        report, key = "\x1b[1;1R", "\x1b[15~"
+        for actual in (report * 2 + key, key + report, "\x1b[2;1R" + key, key * 2, "\x1b[17~"):
+            with self.assertRaises(ValueError):
+                win32_harness.pane_keys_complete(actual, key)
+        with self.assertRaises(ValueError):
+            win32_harness.pane_keys_complete(report + key, "")
+
+
 class _FakeProc:
     def __init__(self, *, running=True, wait_side_effect=None):
         self._running = running

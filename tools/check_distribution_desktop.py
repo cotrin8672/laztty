@@ -25,7 +25,7 @@ from distribution_desktop import fixture, pane_input
 from distribution_desktop.bundle import RUNTIME, extract, loaded_runtime, sha256, verify_archive
 from distribution_desktop.window import (
     PrivateWindow, bounds, check, child_processes, client_area_animations, enable_client_area_animations,
-    input_desktop_name, private_webviews, reap, set_thread_dpi, webview2_runner_policy,
+    input_desktop_name, reap, set_thread_dpi, webview2_runner_policy,
 )
 
 ENTRY = Path(__file__).resolve()
@@ -133,6 +133,7 @@ class Motion:
         window.until(lambda: bounds(window.capture(), fixture.COLORS["stationary_sibling"]) == sibling,
                      "right pane's stationary ruler")
         window.click(self.point)
+        window.until(lambda: bounds(window.capture(), fixture.GRID) == marker, "left pane active after click")
         cell_height = self.case / "left" / "cell-height"
         temporary = cell_height.with_suffix(".tmp")
         temporary.write_text(str(ch), encoding="ascii")
@@ -281,17 +282,29 @@ class Motion:
                 or any(abs(got - want) > 1 for got, want in zip(received[0]["point"], expected))):
             raise RuntimeError(f"{name}: expected one trusted DOM click at {expected}, received {received}")
 
-    def run(self, port, binaries):
+    def run(self, port, binaries, owner):
         self.seed()
-        self.report["loaded_runtime"] = loaded_runtime(self.window.pid, binaries)
+        children = [json.loads((self.case / pane / "ready").read_bytes()) for pane in ("left", "right")]
+        pane_input.require_children(owner, children)
+        hosts = [child.pid for child in child_processes(owner)
+                 if child.name().casefold() == "laztty.exe" and child.cmdline()[1:] == ["__surface-host"]]
+        if len(hosts) != 1:
+            raise RuntimeError(f"Expected one WebView host under server PID {owner}, found {hosts}")
+        self.report.update(children=children, surface_host_pid=hosts[0],
+                           loaded_runtime=loaded_runtime(owner, binaries, localappdata=self.case))
         browser = WebView(self.window, port)
         try:
             self.report["webview"] = browser.state()
             # Seed history well above the latest position before either evaluated notch.
             starting_offset = 3 * self.cell_height
             self.window.wheel(self.point, 120)
-            self.window.until(lambda: observe(self.window.capture(), self.colors) == self.expected(starting_offset),
-                              "first scrolled position away from the history edge")
+
+            def scrolled():
+                frame = self.window.capture()
+                self.report["initial_scroll_px"] = observe(frame, self.colors)
+                return self.report["initial_scroll_px"] == self.expected(starting_offset)
+
+            self.window.until(scrolled, "first scrolled position away from the history edge")
             moved = self.wheel("up", 120, starting_offset)
             clipped = self.expected(moved)["webview"]
             if clipped[3] != self.pane_y[1] or clipped[3] - clipped[1] >= fixture.VIEW_ROWS * self.cell_height:
@@ -316,18 +329,23 @@ class Motion:
 
 
 def run_motion(args, case, binaries, port, report, output):
-    window = PrivateWindow(Path(binaries["laztty.exe"]["path"]), case, output / "process.log", port)
+    binary = Path(binaries["laztty.exe"]["path"])
+    build = binaries["laztty.exe"]["sha256"]
     try:
-        report.update(private_desktop=window.desktop_name, laztty_pid=window.pid,
-                      hwnd=window.hwnd, dpi=window.dpi())
-        if input_desktop_name() != report["input_desktop_before"]:
-            raise RuntimeError("The Windows input desktop changed before the measurement")
-        Motion(window, case, output, report, acrylic_cards=args.acrylic_cards,
-               sample_retries=3 if args.configure_hosted_runner else 0).run(port, binaries)
+        with pane_input.session_server(binary, case, output, build, "motion", port=port) as (owner, desktop):
+            window = PrivateWindow(binary, case, output / "process.log", port, desktop_name=desktop)
+            try:
+                report.update(private_desktop=desktop, laztty_pid=window.pid, server_pid=owner,
+                              hwnd=window.hwnd, dpi=window.dpi())
+                if input_desktop_name() != report["input_desktop_before"]:
+                    raise RuntimeError("The Windows input desktop changed before the measurement")
+                Motion(window, case, output, report, acrylic_cards=args.acrylic_cards,
+                       sample_retries=3 if args.configure_hosted_runner else 0).run(port, binaries, owner)
+            finally:
+                children = child_processes(window.pid)
+                report["gui_exit"] = window.close()
+                reap(children)
     finally:
-        children = set(child_processes(window.pid)) | private_webviews(case)
-        report["gui_exit"] = window.close()
-        reap(children)
         for name in ("left", "right"):
             error = case / name / "child-error.txt"
             if error.is_file():
