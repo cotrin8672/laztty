@@ -390,6 +390,20 @@ fn pty_probe_child() {
             if line == b"QUIT" {
                 return;
             }
+            if line == b"LEAVE_DIR" {
+                std::env::set_current_dir("..").unwrap();
+            }
+            if line == b"REPORT_KEYS" {
+                // Report all keys, including event types. Return to legacy
+                // input after the next line and print the escapes visibly.
+                write!(output, "\x1b[=11u").unwrap();
+            }
+            if line.starts_with(b"\x1b[") {
+                write!(output, "\x1b[=0u").unwrap();
+                line.iter_mut()
+                    .filter(|b| **b == 0x1b)
+                    .for_each(|b| *b = b'^');
+            }
             if line == b"STYLE" {
                 write!(output, "\x1b[31m§\x1b[0m\r\n").unwrap();
             }

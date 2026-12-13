@@ -222,6 +222,13 @@ fn split_runs_only_the_new_child_and_its_exit_preserves_the_dormant_parent() {
         assert_eq!(ack, "ACK[kept]");
         Some(())
     });
+    h.enter_line(&mut view, 3, "REPORT_KEYS");
+    h.wait(&mut view, |s| {
+        screen(s)
+            .iter()
+            .any(|l| l == "ACK[REPORT_KEYS]")
+            .then_some(())
+    });
     // A lost release can leave the original child holding Q when a
     // second press is routed to the dormant selection.
     for (action, follow_selection) in [
@@ -244,11 +251,20 @@ fn split_runs_only_the_new_child_and_its_exit_preserves_the_dormant_parent() {
         );
     }
     h.command(&mut view, Some(layout), Command::FocusPane(3));
-    h.enter_line(&mut view, 3, "once");
+    h.command(
+        &mut view,
+        None,
+        Command::Input {
+            pane: 3,
+            follow_selection: false,
+            input: Input::Text("once\r".into()),
+        },
+    );
     h.wait(&mut view, |s| {
         let lines = screen(s);
         let ack = lines.iter().find(|line| line.ends_with("once]"))?;
-        assert_eq!(ack, "ACK[qonce]");
+        // Exactly one Q press and its release, with no repeat.
+        assert_eq!(ack, "ACK[^[113u^[113;1:3uonce]");
         Some(())
     });
     h.enter_line(&mut view, 3, "QUIT");
@@ -300,6 +316,44 @@ fn missing_dormant_directory_only_falls_back_for_implicit_working_directories() 
         let pane = panes.iter().find(|p| p.pane_id == id).unwrap();
         assert_eq!(PathBuf::from(&pane.cwd), std::env::current_dir().unwrap());
     }
+}
+
+#[test]
+fn running_panes_keep_the_original_error_when_their_start_directory_disappears() {
+    let h = Harness::new();
+    let mut view = restore(&h, 0);
+    let start = tempfile::tempdir().unwrap();
+    let session = h.server.get(NAME).unwrap();
+    let ControlReply::Created { pane_id, .. } = session
+        .control(Control::Split {
+            pane_id: 0,
+            direction: Direction::Below,
+            cwd: Some(start.path().to_string_lossy().into_owned()),
+            argv: Vec::new(),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let layout = h.snapshot(&mut view).layout_revision;
+    h.command(&mut view, Some(layout), Command::FocusPane(pane_id));
+    h.wait(&mut view, ready_pid);
+    h.enter_line(&mut view, pane_id, "LEAVE_DIR");
+    h.wait(&mut view, |s| {
+        screen(s)
+            .iter()
+            .any(|l| l == "ACK[LEAVE_DIR]")
+            .then_some(())
+    });
+    start.close().unwrap();
+    let result = session.control(Control::Split {
+        pane_id,
+        direction: Direction::Right,
+        cwd: None,
+        argv: Vec::new(),
+    });
+    assert!(matches!(result, Err(err) if err.to_string().starts_with("directory not found:")));
+    assert_eq!(h.snapshot(&mut view).panes.len(), 1);
 }
 
 #[test]
