@@ -216,6 +216,14 @@ fn mixed_registry_lists_only_valid_recoverable_workspaces() {
     foreign.sid = store.sid.clone();
     foreign.owner.build = "other-build".into();
     let other_build = seed(&foreign, "other-build", PaneKind::Local);
+    assert!(
+        store
+            .reserve("other-build")
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("use the original laztty executable")
+    );
     let ambiguous = start(store);
     drop(ambiguous);
     let second = seed(store, "another", PaneKind::SshPlaceholder);
@@ -223,7 +231,7 @@ fn mixed_registry_lists_only_valid_recoverable_workspaces() {
         list(&h).into_iter().map(|e| e.target).collect::<Vec<_>>(),
         [second, valid]
     );
-    for target in [corrupt, other_sid, other_build] {
+    for target in [corrupt, other_sid, other_build.clone()] {
         assert!(
             h.server
                 .recovery_request(&mut None, Request::Discard { target })
@@ -231,6 +239,47 @@ fn mixed_registry_lists_only_valid_recoverable_workspaces() {
         );
     }
     assert_eq!(std::fs::read(damaged).unwrap(), b"broken");
+    // Once the original build explicitly discards the workspace, the name
+    // must be available to a newer build without reusing the old identity.
+    foreign.discard(&other_build).unwrap();
+    let fresh = store.reserve(&other_build.name).unwrap();
+    assert_ne!(fresh.state.workspace_id, other_build.id);
+    assert_eq!(fresh.state.build_id, store.owner.build);
+}
+
+#[test]
+fn invalid_recovery_launch_does_not_advance_the_saved_generation() {
+    let (_root, h) = isolated();
+    let store = h.server.store.as_ref().unwrap();
+    let target = seed(store, NAME, PaneKind::Local);
+    for invalid in [
+        Launch {
+            default_command: vec!["   ".into()],
+            ..launch()
+        },
+        Launch {
+            default_command: vec!["shell".into(), "bad\0arg".into()],
+            ..launch()
+        },
+        Launch {
+            ssh_host: Some("test-host".parse().unwrap()),
+            ..launch()
+        },
+        Launch {
+            grid: (0, 0),
+            ..launch()
+        },
+        fixture(),
+    ] {
+        let mut view = None;
+        let request = Request::Recover {
+            target: target.clone(),
+            launch: invalid,
+        };
+        assert!(h.server.recovery_request(&mut view, request).is_err());
+        assert!(view.is_none());
+        assert_eq!(list(&h)[0].target, target);
+    }
 }
 
 #[test]

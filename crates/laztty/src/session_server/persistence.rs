@@ -143,6 +143,11 @@ impl Store {
             let _guard = acquire(&dir)?;
             let prior = self.checked(&dir, name)?;
             ensure!(
+                prior.shutdown_state == ShutdownState::Deleted
+                    || prior.build_id == self.owner.build,
+                "workspace belongs to a different build; use the original laztty executable to recover or discard it"
+            );
+            ensure!(
                 prior.shutdown_state == ShutdownState::Deleted,
                 "a saved workspace already exists; recover or discard it first"
             );

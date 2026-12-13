@@ -22,7 +22,7 @@ impl Server {
                     launch
                         .default_command
                         .first()
-                        .is_some_and(|exe| !exe.is_empty())
+                        .is_some_and(|exe| !exe.trim().is_empty())
                         && !launch.default_command.iter().any(|arg| arg.contains('\0')),
                     "invalid recovery shell"
                 );
