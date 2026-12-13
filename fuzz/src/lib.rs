@@ -1,5 +1,10 @@
 use laztty_geometry::GridPlacement;
 
+#[cfg(feature = "session")]
+mod pane_navigation;
+#[cfg(feature = "session")]
+pub use pane_navigation::check_pane_navigation;
+
 pub fn check_grid_placement(input: &[u8]) {
     if input.len() > 20 {
         return;

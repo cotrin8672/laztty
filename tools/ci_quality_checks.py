@@ -7,7 +7,8 @@ import re
 import sys
 
 
-CHECKS = {"mutation", "geometry", "coverage", "host-coverage", "dependencies", "shear", "miri", "actions", "timings"}
+CHECKS = {"mutation", "geometry", "extended-mutations", "coverage", "host-coverage", "dependencies",
+          "shear", "miri", "actions", "timings"}
 
 # Builds the libghostty-vt archive that Linux and Windows jobs link.
 NATIVE_GHOSTTY = r"^\.github/actions/ghostty-vt/"
@@ -27,7 +28,9 @@ CORE_COVERAGE = (
 )
 WINDOWS_COVERAGE = (
     rf"{COVERAGE_INPUTS}|^crates/[^/]+/((src|tests)/|.*\.rs$)|^vendor/|{WINDOWS_ACTIONS}|"
-    r"^tools/(build_windows|check_session_protocol_windows|webview_test_artifacts)\.py$"
+    r"^tools/distribution_desktop/|"
+    r"^tools/(build_windows|check_session_protocol_windows|check_coverage_panes|webview_test_artifacts|"
+    r"check_changed_coverage|quality_complexity)\.py$"
 )
 MIRI_INPUTS = (
     r"^crates/(ghostty|terminal-core)/(src/.*\.rs|build\.rs|Cargo\.toml)$|^Cargo\.(toml|lock)$|"
@@ -92,6 +95,15 @@ def required_jobs(check, event, paths):
         jobs.append("documentation")
     if timing:
         jobs.append("timings")
+    if event in {"pull_request", "merge_group"}:
+        jobs.append("complexity")
+        if "host-coverage" in jobs:
+            jobs.append("changed-coverage")
+    if matches(
+        rf"{CORE_COVERAGE}|^\.github/workflows/extended-mutations\.yml$|^tools/check_quality_mutants\.py$",
+        coverage_paths,
+    ):
+        jobs.append("extended-mutations")
     return jobs
 
 
