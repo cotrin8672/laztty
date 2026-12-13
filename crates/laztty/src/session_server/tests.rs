@@ -547,7 +547,11 @@ fn pty_probe_child() {
                 line.clear();
                 continue;
             }
-            let text = std::str::from_utf8(&line).unwrap();
+            let text = if line == b"\x03" {
+                "<ETX>"
+            } else {
+                std::str::from_utf8(&line).unwrap()
+            };
             write!(output, "ACK[{text}]\r\n").unwrap();
             output.flush().unwrap();
             line.clear();
