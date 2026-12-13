@@ -1,6 +1,6 @@
 """Regression tests for the LLVM coverage gates and changed-line report."""
 
-from contextlib import redirect_stdout
+from contextlib import chdir, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -47,6 +47,46 @@ class CoverageGates(unittest.TestCase):
 
 
 class ChangedCoverage(unittest.TestCase):
+    @patch.dict(os.environ, GIT_CONFIG_COUNT="0", GIT_CONFIG_GLOBAL=os.devnull)
+    def test_file_split_excludes_unchanged_lines_but_gates_edits_and_copies(self):
+        with tempfile.TemporaryDirectory() as directory, chdir(directory):
+            changed.git("init", "-q")
+            src = Path("crates/laztty/src")
+            src.mkdir(parents=True)
+            body = "    fn run() {\n" + "".join(f"        step({i});\n" for i in range(10)) + "    }\n"
+            original = src / "lib.rs"
+            split = src / "part.rs"
+            original.write_text("struct Host;\nimpl Host {\n" + body + "}\n")
+
+            def commit():
+                changed.git("add", "crates")
+                changed.git("-c", "user.name=test", "-c", "user.email=test@example.org",
+                            "commit", "--no-gpg-sign", "-qm", "fixture")
+                return changed.git("rev-parse", "HEAD").strip()
+
+            base = commit()
+            old_key = original.as_posix() + "::Host::run"
+            key = split.as_posix() + "::Host::run"
+            old = {old_key: {"line": 3, "end_line": 14}}
+            moved = {key: {"line": 2, "end_line": 13}}
+            coverage = {split.as_posix(): dict.fromkeys(range(3, 13), False)}
+            for copy, edits in [(False, 0), (False, 5), (True, 0)]:
+                with self.subTest(copy=copy, edits=edits):
+                    original.write_text("struct Host;\nmod part;\n" + ("impl Host {\n" + body + "}\n" if copy else ""))
+                    split.write_text("impl Host {\n" + body.replace("step(", "edit(", edits) + "}\n")
+                    head = commit()
+                    changes = changed.changed_lines(base, head)
+                    moves = changed.exclude_moves(changes, base, head, old, {**old, **moved} if copy else moved)
+                    self.assertEqual(moves, {} if copy else {key: {"from": old_key, "lines": 12 - edits}})
+                    report = changed.summarize(changes, {**coverage, original.as_posix(): {100: False}})
+                    self.assertEqual(report["total"], 10 if copy else edits)
+                    self.assertEqual(report["files"][-1]["missed"], ["3-12"] if copy else ["3-7"] if edits else [])
+                    self.assertEqual(bool(changed.evaluate(report)["failures"]), copy or edits == 5)
+
+    def write_measurements(self, directory):
+        for name in ("base-complexity.json", "complexity.json"):
+            (Path(directory) / name).write_text('{"crates/demo/src/lib.rs::run": {"line": 1, "end_line": 3}}')
+
     def test_gate_groups_files_but_does_not_offset_one_crate_against_another(self):
         for crate, minimum in [("laztty", 61), ("terminal-render", 71), ("session", 80), ("win-ipc", 80)]:
             with self.subTest(crate=crate):
@@ -75,12 +115,14 @@ class ChangedCoverage(unittest.TestCase):
     def test_enforced_cli_preserves_failed_report_for_review(self):
         with tempfile.TemporaryDirectory() as directory:
             lcov, output = (Path(directory) / f for f in ("test.info", "out.json"))
+            self.write_measurements(directory)
             lcov.write_text("SF:crates/laztty/src/ui.rs\n" + "".join(
                 f"DA:{i},0\n" for i in range(1, 6)), encoding="utf-8")
             with patch.object(changed, "git", side_effect=["head", "base"]), redirect_stdout(StringIO()), \
                     patch.object(changed, "changed_lines", return_value={"crates/laztty/src/ui.rs": set(range(1, 6))}), \
                     patch.dict(os.environ, GITHUB_STEP_SUMMARY=""), \
-                    patch("sys.argv", ["check", str(lcov), "--base", "base", "--output", str(output), "--enforce"]):
+                    patch("sys.argv", ["check", str(lcov), "--base", "base", "--output", str(output),
+                                       "--complexity-dir", directory, "--enforce"]):
                 with self.assertRaisesRegex(SystemExit, "laztty: 0/5"):
                     changed.main()
             self.assertTrue(json.loads(output.read_text())["gate"]["failures"])
@@ -130,9 +172,11 @@ end_of_record
         with tempfile.TemporaryDirectory() as directory:
             source, output, summary = (Path(directory) / x for x in ("lcov.info", "out.json", "summary.md"))
             source.write_text(lcov, encoding="utf-8")
+            self.write_measurements(directory)
             with patch.object(changed, "git", side_effect=["head", "base", diff]) as git, \
                     patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)), redirect_stdout(StringIO()), \
-                    patch("sys.argv", ["check", str(source), "--base", "base", "--output", str(output)]):
+                    patch("sys.argv", ["check", str(source), "--base", "base", "--output", str(output),
+                                       "--complexity-dir", directory]):
                 changed.main()
             self.assertEqual(git.call_args.args[-4:-1], ("base", "head", "--"))
             report = json.loads(output.read_text(encoding="utf-8"))

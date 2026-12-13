@@ -48,7 +48,7 @@ class QualityPlanTest(unittest.TestCase):
     def test_host_changes_run_windows_coverage_and_core_changes_run_both(self):
         self.assertEqual(
             required_jobs("all", "pull_request", ["crates/laztty/src/host.rs"]),
-            ["mutation", "geometry", "host-coverage", "shear", "complexity"],
+            ["mutation", "geometry", "host-coverage", "shear", "complexity", "changed-coverage"],
         )
         for path in (
             "tools/build_windows.py",
@@ -62,7 +62,7 @@ class QualityPlanTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(
                     required_jobs("all", "pull_request", [path]),
-                    ["mutation", "geometry", "host-coverage", "complexity"],
+                    ["mutation", "geometry", "host-coverage", "complexity", "changed-coverage"],
                 )
         for path in (
             "crates/terminal-core/src/lib.rs",
@@ -74,12 +74,13 @@ class QualityPlanTest(unittest.TestCase):
                 if not path.startswith("crates/window-geometry/"):
                     expected.append("miri")
                 self.assertEqual(required_jobs("all", "pull_request", [path]),
-                                 [*expected, "complexity", "extended-mutations"])
+                                 [*expected, "complexity", "changed-coverage", "extended-mutations"])
 
     def test_native_ghostty_build_changes_run_linux_and_windows_coverage(self):
         self.assertEqual(
             required_jobs("all", "pull_request", [".github/actions/ghostty-vt/action.yml"]),
-            ["mutation", "geometry", "coverage", "host-coverage", "actions", "complexity", "extended-mutations"],
+            ["mutation", "geometry", "coverage", "host-coverage", "actions", "complexity", "changed-coverage",
+             "extended-mutations"],
         )
         self.assertEqual(
             required_jobs("reused", "push", [".github/actions/ghostty-vt/action.yml"]),
@@ -90,13 +91,13 @@ class QualityPlanTest(unittest.TestCase):
         self.assertEqual(
             required_jobs("all", "pull_request", None),
             ["mutation", "geometry", "coverage", "host-coverage", "dependencies", "shear", "miri", "actions",
-             "documentation", "complexity", "extended-mutations"],
+             "documentation", "complexity", "changed-coverage", "extended-mutations"],
         )
 
     def test_shear_runs_for_rust_sources_and_cargo_manifests_without_forcing_cargo_deny(self):
         self.assertEqual(
             required_jobs("all", "pull_request", ["crates/composition-probe/src/main.rs"]),
-            ["mutation", "geometry", "host-coverage", "shear", "complexity"],
+            ["mutation", "geometry", "host-coverage", "shear", "complexity", "changed-coverage"],
         )
         self.assertIn("shear", required_jobs("all", "pull_request", ["crates/ghostty/build.rs"]))
         self.assertIn("shear", required_jobs("all", "pull_request", ["crates/session/tests/integration.rs"]))
@@ -161,7 +162,7 @@ class QualityPlanTest(unittest.TestCase):
         for event in ("pull_request", "merge_group"):
             jobs = required_jobs("all", event, ["crates/session/src/mux.rs"])
             results = {job: {"result": "success"} for job in ["source", *jobs]}
-            for job in ("complexity", "extended-mutations"):
+            for job in ("complexity", "changed-coverage", "extended-mutations"):
                 with self.subTest(event=event, job=job):
                     self.assertEqual(failed_jobs(jobs, {**results, job: {"result": "skipped"}}), {job: "skipped"})
 

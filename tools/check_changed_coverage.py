@@ -1,6 +1,8 @@
 """Report changed executable Rust lines from the Windows workspace LCOV export."""
 
 import argparse
+from difflib import SequenceMatcher
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -8,7 +10,7 @@ import re
 import subprocess
 
 from check_line_coverage import FLOORS, GOAL, is_test_path
-from quality_complexity import scan_test_regions
+from quality_complexity import moved_functions, scan_test_regions
 
 
 # A single line changes the percentage by more than 20 points below five lines.
@@ -76,6 +78,38 @@ def changed_lines(base, head, root=Path(".")):
     return product
 
 
+def exclude_moves(changes, base, head, old, new):
+    """Subtract only identical lines within a matched function, using HEAD coordinates."""
+    @cache
+    def source(commit, path):
+        return git("show", f"{commit}:{path}").split("\n")
+
+    def body(commit, key, entry):
+        lines = source(commit, key.partition("::")[0])
+        start, end = entry["line"], entry["end_line"]
+        if not 1 <= start <= end <= len(lines):
+            raise ValueError(f"Invalid function range for {key} at {commit}")
+        return lines[start - 1:end]
+
+    excluded = {}
+    for key, previous in moved_functions(new, old).items():
+        path = key.partition("::")[0]
+        if path not in changes:
+            continue
+        before = body(base, previous, old[previous])
+        after = body(head, key, new[key])
+        start = new[key]["line"]
+        added = changes[path]
+        count = len(added)
+        for block in SequenceMatcher(None, before, after, autojunk=False).get_matching_blocks():
+            added.difference_update(range(start + block.b, start + block.b + block.size))
+        if count > len(added):
+            excluded[key] = {"from": previous, "lines": count - len(added)}
+        if not added:
+            del changes[path]
+    return excluded
+
+
 def read_lcov(lines):
     files = {}
     current = None
@@ -135,6 +169,8 @@ def display(row):
 def markdown(report):
     lines = ["### Changed Rust lines (Windows workspace)", "",
              f"Changed executable lines covered: **{display(report)}**", ""]
+    for key, move in report.get("moves", {}).items():
+        lines.append(f"- Excluded {move['lines']} unchanged source lines moved from `{move['from']}` to `{key}`")
     if report["files"]:
         lines.extend(["| File | Covered | Missed lines |", "| --- | --- | --- |"])
         for row in report["files"]:
@@ -153,14 +189,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lcov", type=Path)
     parser.add_argument("--base", required=True, help="Base commit of the tested diff")
+    parser.add_argument("--complexity-dir", required=True, type=Path,
+                        help="Directory containing base-complexity.json and complexity.json for this diff")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--enforce", action="store_true", help="require changed-line coverage per crate")
     args = parser.parse_args()
     head = git("rev-parse", "HEAD").strip()
     if args.base.strip("0"):
         base = git("rev-parse", "--verify", "--end-of-options", args.base + "^{commit}").strip()
+        old, new = (json.loads((args.complexity_dir / name).read_text(encoding="utf-8"))
+                    for name in ("base-complexity.json", "complexity.json"))
+        if not old or not new:
+            raise ValueError("Cannot compare empty complexity measurements")
+        changes = changed_lines(base, head)
+        moves = exclude_moves(changes, base, head, old, new)
         with args.lcov.open(encoding="utf-8") as stream:
-            report = summarize(changed_lines(base, head), read_lcov(stream))
+            report = summarize(changes, read_lcov(stream))
+        report["moves"] = moves
     else:
         base = None
         report = {"status": "unavailable", "covered": 0, "total": 0, "files": []}

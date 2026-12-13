@@ -23,7 +23,7 @@ import zipfile
 
 from check_changed_coverage import MIN_LINES, display
 from check_line_coverage import CORE, HOST
-from quality_complexity import COMPLEXITY_LIMITS
+from quality_complexity import COMPLEXITY_LIMITS, moved_functions
 
 
 SCHEMA = 1
@@ -251,6 +251,8 @@ def build(args):
     measured["complexity"] = complexity_metric(functions)
     changed = getattr(args, "changed_coverage", None)
     delta = read_json(changed) if changed and changed.is_file() else None
+    if checks.get("changed-coverage") == "success" and not delta:
+        raise ValueError("changed-coverage succeeded but its report is missing")
     if delta and delta["head"] != args.sha:
         raise ValueError("Changed coverage must refer to the measured commit")
     history = getattr(args, "history", None)
@@ -352,20 +354,23 @@ def metric_rows(head, base):
 
 def complexity_changes(head_functions, base_functions):
     rose, crossed, new_over = [], [], []
+    moves = moved_functions(head_functions, base_functions)
+    fell = 0
     limit = COMPLEXITY_LIMITS[0]
     for key, score in head_functions.items():
-        before = base_functions.get(key)
+        before = base_functions.get(moves.get(key, key))
         if before is None:
             if score > limit:
                 new_over.append((key, score))
             continue
-        if score > before:
+        if score < before:
+            fell += 1
+        elif score > before:
             rose.append((key, before, score))
             if before <= limit < score:
                 crossed.append((key, before, score))
     rose.sort(key=lambda item: (-(item[2] - item[1]), item[0]))
     new_over.sort(key=lambda item: (-item[1], item[0]))
-    fell = sum(1 for key, score in head_functions.items() if key in base_functions and score < base_functions[key])
     return rose, crossed, new_over, fell
 
 
@@ -402,6 +407,9 @@ def report(head, base, head_functions, base_functions, title, base_label, comple
             lines.append({"no_changes": "対象の Rust ソースに追加・変更行はありません。",
                           "no_executable_lines": "変更行に計測対象の実行可能行はありません。"
                           }.get(delta["status"], "変更行のカバレッジは取得できませんでした。"))
+        if moves := delta.get("moves"):
+            count = sum(row["lines"] for row in moves.values())
+            lines.append(f"別ファイルへ移った {len(moves)} 関数のうち、内容が変わらないソース {count} 行を除外しました。")
         if gate := delta.get("gate"):
             for crate, row in gate["crates"].items():
                 policy = f"下限 {row['minimum']}%" if row["required"] else f"{MIN_LINES}行未満は報告のみ"
@@ -415,7 +423,7 @@ def report(head, base, head_functions, base_functions, title, base_label, comple
             path = row["path"].replace("`", "&#96;")
             lines.append(f"- `{path}` の未通過行　{numbers}")
         if len(missing) > CHANGED_LIMIT:
-            lines.append(f"- ほか {len(missing) - CHANGED_LIMIT} ファイル。全件は Windows カバレッジの成果物にあります。")
+            lines.append(f"- ほか {len(missing) - CHANGED_LIMIT} ファイル。全件は変更行カバレッジの成果物にあります。")
 
     if base_functions is not None:
         rose, crossed, new_over, fell = complexity_changes(head_functions, base_functions)

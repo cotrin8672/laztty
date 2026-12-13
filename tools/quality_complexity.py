@@ -5,11 +5,12 @@ Runs rust-code-analysis-cli over crates/ and keeps product code only. Test code 
 left out: files under tests/, tests.rs, *_tests.rs, test_support.rs, files that a
 `#[cfg(test)] mod name;` pulls in, inline `#[cfg(test)]` items, and `#[test]` functions.
 
-Functions are keyed by file and qualified name rather than by line, so moving code
-inside a file keeps its key. Closures count toward the function that holds them.
+Keep file and qualified name for reporting, and match unambiguous moves within a
+crate when comparing trees. Closures count toward the function that holds them.
 """
 
 import argparse
+from collections import defaultdict
 import json
 from pathlib import Path
 import re
@@ -23,14 +24,37 @@ from check_line_coverage import is_test_path
 COMPLEXITY_LIMITS = (15, 25)
 
 
+def moved_functions(functions, base):
+    """Map new keys to old keys only for one-to-one moves, never copies."""
+    def index(tree):
+        groups = defaultdict(list)
+        for key in tree:
+            path, _, name = key.partition(".rs::")
+            crate = re.match(r"^crates/([^/]+)/src/", path)
+            if crate and name:
+                groups[crate[1], name].append(key)
+        return groups
+
+    # Count unchanged functions too. A second impl with the same name makes
+    # the identity ambiguous even if only one of the two changed files.
+    old = index(base)
+    moves = {}
+    for identity, keys in index(functions).items():
+        previous = old.get(identity, [])
+        if len(keys) == len(previous) == 1 and keys[0] != previous[0]:
+            moves[keys[0]] = previous[0]
+    return moves
+
+
 def regressions(functions, base):
-    """A file and qualified name identify a function, as in the PR summary."""
     if not functions or not base:
         raise ValueError("Cannot compare empty complexity measurements")
     limit = COMPLEXITY_LIMITS[-1]
+    moves = moved_functions(functions, base)
     for key, entry in sorted(functions.items()):
         score = entry["cognitive"]
-        before = base[key]["cognitive"] if key in base else None
+        previous = moves.get(key, key)
+        before = base[previous]["cognitive"] if previous in base else None
         if score > limit and (before is None or score > before):
             yield f"{key} (line {entry['line']}): {before if before is not None else 'new'} -> {score}"
 
@@ -142,6 +166,7 @@ def collect(root, rca_dir):
                             "cognitive": int(metrics["cognitive"]["sum"]),
                             "cyclomatic": int(metrics["cyclomatic"]["sum"]),
                             "line": start,
+                            "end_line": child["end_line"],
                         }
                         if key not in functions or entry["cognitive"] > functions[key]["cognitive"]:
                             functions[key] = entry
@@ -169,7 +194,7 @@ def measure(root, cli):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="Checkout to measure")
-    parser.add_argument("output", type=Path, help="JSON file to write {key: {cognitive, cyclomatic, line}}")
+    parser.add_argument("output", type=Path, help="JSON file with scores and inclusive function line ranges")
     parser.add_argument("--cli", default="rust-code-analysis-cli")
     parser.add_argument("--compare", type=Path, help="Fail on new or increased scores above 25 vs this JSON")
     args = parser.parse_args()

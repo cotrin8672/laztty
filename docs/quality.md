@@ -70,7 +70,16 @@ gh workflow run windows.yml --ref dev -f suite=runtime
 
 Rust quality の `Quality summary` ジョブが、行カバレッジ、`cargo-mutants` の捕捉・生存数、認知的複雑度をひとつの表にまとめる。検査結果の合否は別ジョブで判定する。
 
-PR とマージキューでは、ベースと検査対象で同じ解析器を使う。認知的複雑度が 25 を超え、かつ関数が新規か以前より増えた場合は失敗する。ファイルと修飾名で照合するため、別ファイルへの移動や改名は新規扱いになる。15 超は引き続き報告する。ローカルで同じ版の解析器を使い、`python tools/quality_complexity.py ../base base.json` の後に `python tools/quality_complexity.py . head.json --compare base.json` で比較できる。
+PR とマージキューでは、ベースと検査対象で同じ解析器を使う。認知的複雑度が 25 を超え、かつ関数が新規か以前より増えた場合は失敗する。15 超は引き続き報告する。
+
+同じファイル内では修飾名で照合する。別ファイルへの移動も、同じクレートの `src/` 内で型名を含む修飾名が両方の版に各 1 件だけなら移動元と比較する。移動と同時に 40 から 30 に改善した場合は通り、41 に増えた場合は失敗する。元を残したコピー、改名、移動元を特定できない同名関数、別クレートへの移動は新規扱いになる。
+
+ローカルでは同じ版の解析器でベースと検査対象を計測する。次の例では比較対象のコミットを `../base` にチェックアウトしておく。
+
+```sh
+python tools/quality_complexity.py ../base target/quality/base-complexity.json
+python tools/quality_complexity.py . target/quality/complexity.json --compare target/quality/base-complexity.json
+```
 
 Windows の `debug` は[テストの棚卸し](test-inventory.md)に従い、通常ビルドで列挙したテスト名と実行結果を照合する。実行対象と結果の一覧は `windows-test-execution` 成果物に保存する。
 
@@ -78,7 +87,9 @@ Windows のカバレッジ検査では `cargo test --workspace`（統合テス�
 
 PR とマージキューでは、ベースから追加・変更した Rust の実行可能行と LCOV を照合する。複雑度と同じ規則でテスト専用のファイルと領域を除く。クレートごとに判定し、別のクレートの通過行で相殺しない。下限はホストで 61%、描画で 71%（ペイン入力の E2E を含む実績 72.93%）、ほかはプロジェクト目標の 80%。1行で20ポイントを超えて変動する5行未満は報告だけ行う。対象ファイルの計測が欠けた場合は行数にかかわらず失敗する。未通過行は PR と成果物の `changed.json` で確認できる。
 
-ローカルでは計装版の `laztty.exe` と配布用 ConPTY を同じディレクトリに置き、Pillow と psutil を使える Windows 環境で `python tools/check_coverage_panes.py <ディレクトリ> --output target/quality/panes` を実行する。検査対象の HEAD をチェックアウトした状態で `python tools/check_changed_coverage.py coverage.info --base <SHA> --output changed.json --enforce` を実行すると同じ下限を検査できる。
+Windows の LCOV 出力と複雑度の計測を並行して実行し、`Check changed Rust lines` で両方の結果を使う。複雑度と同じ規則で特定した移動元と移動先の関数を行単位で比較し、内容が一致する行だけを変更行から除く。移動時に編集・追加した行は引き続き検査する。除いたソース行数と移動元は `changed-coverage-<SHA>` 成果物の `changed.json` に残す。全体のカバレッジには移動した行も含む。
+
+ローカルでは計装版の `laztty.exe` と配布用 ConPTY を同じディレクトリに置き、Pillow と psutil を使える Windows 環境で `python tools/check_coverage_panes.py <ディレクトリ> --output target/quality/panes` を実行する。上記 2 件の複雑度レポートと検査対象の LCOV 出力を用意し、検査対象の HEAD で `python tools/check_changed_coverage.py coverage.info --base <SHA> --complexity-dir target/quality --output changed.json --enforce` を実行すると同じ下限を検査できる。
 
 - **PR:** `dev` の最新の記録と比べた差を PR コメントに書く。コメントは PR ごとに1件で、push のたびに書き換える。同じ表はジョブの要約にも残る。複雑度は PR の仮マージとその `dev` 側の親を同じ実行で計測し、上がった関数と新しく 15 を超えた関数を挙げる。書き込み権限を持つのは Windows ワークフローの `Post the quality summary` だけで、このジョブはリポジトリのコードを実行しない。フォークからの PR は読み取り専用のトークンになるため、コメントを書かずジョブの要約だけに残す。
 - **`main`:** 統合のたびに [品質サマリーのページ](https://cotrin8672.github.io/laztty/quality/) をガイドと一緒に公開する。カバレッジと下限、複雑度の分布、変異テスト、依存関係、履歴検索の計測結果に加え、直近の Runtime quality の定期・手動実行を分けて ASan、Loom、corpus、fuzz 各検査の結果を表示する。最近の Windows 実行で実際に配布 ZIP を検査した Desktop E2E の結果も今回のジョブと区別して示す。未実行・スキップ・記録の取得失敗は合格扱いにしない。

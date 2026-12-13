@@ -62,6 +62,10 @@ class CoverageTest(Fixture):
         args.sha = "xyz"
         with self.assertRaises(ValueError):
             quality_summary.build(args)
+        args.changed_coverage = None
+        args.checks = json.dumps({"changed-coverage": {"result": "success"}})
+        with self.assertRaisesRegex(ValueError, "changed-coverage"):
+            quality_summary.build(args)
 
     def test_scopes_follow_the_floor_script(self):
         report = llvm_report([
@@ -224,7 +228,7 @@ class ComplexityTest(Fixture):
         (root / "crates/demo/src/tests.rs").write_text("fn other() {}\n", encoding="utf-8")
 
         def space(name, line):
-            return {"kind": "function", "name": name, "start_line": line, "spaces": [],
+            return {"kind": "function", "name": name, "start_line": line, "end_line": line, "spaces": [],
                     "metrics": {"cognitive": {"sum": 1.0}, "cyclomatic": {"sum": 1.0}}}
 
         rca = self.dir / "rca"
@@ -237,6 +241,32 @@ class ComplexityTest(Fixture):
 
 
 class ComplexityGateTest(unittest.TestCase):
+    def test_moved_method_uses_the_same_baseline_in_gate_and_report(self):
+        old = "crates/demo/src/lib.rs::Host::perform"
+        new = "crates/demo/src/actions.rs::Host::perform"
+        for score in (30, 40, 41):
+            with self.subTest(score=score):
+                errors = list(quality_complexity.regressions(
+                    {new: {"cognitive": score, "line": 7}}, {old: {"cognitive": 40}}))
+                self.assertEqual(errors, [f"{new} (line 7): 40 -> 41"] if score == 41 else [])
+                self.assertEqual(quality_summary.complexity_changes({new: score}, {old: 40}),
+                                 ([(new, 40, 41)] if score == 41 else [], [], [], int(score == 30)))
+
+    def test_copy_ambiguous_move_and_different_owner_get_no_allowance(self):
+        old = "crates/demo/src/lib.rs::Host::perform"
+        new = "crates/demo/src/actions.rs::Host::perform"
+        other = "crates/demo/src/other.rs::Host::perform"
+        for before, after in [
+            ([old], [old, new]), ([old, other], [new]), ([old], [new, other]),
+            ([old.replace("demo", "second")], [new]), ([old.replace("Host", "Window")], [new]),
+            ([old.replace("perform", "dispatch")], [new]),
+        ]:
+            with self.subTest(before=before, after=after):
+                errors = list(quality_complexity.regressions(
+                    dict.fromkeys(after, {"cognitive": 30, "line": 1}),
+                    dict.fromkeys(before, {"cognitive": 40})))
+                self.assertIn(f"{new} (line 1): new -> 30", errors)
+
     def test_only_new_or_increased_scores_above_25_fail(self):
         def scores(**values):
             return {key: {"cognitive": score, "line": 7} for key, score in values.items()}

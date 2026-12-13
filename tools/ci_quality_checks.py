@@ -97,6 +97,8 @@ def required_jobs(check, event, paths):
         jobs.append("timings")
     if event in {"pull_request", "merge_group"}:
         jobs.append("complexity")
+        if "host-coverage" in jobs:
+            jobs.append("changed-coverage")
     if matches(
         rf"{CORE_COVERAGE}|^\.github/workflows/extended-mutations\.yml$|^tools/check_quality_mutants\.py$",
         coverage_paths,
