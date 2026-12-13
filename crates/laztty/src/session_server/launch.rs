@@ -114,6 +114,21 @@ impl SpawnContext {
         cwd: &Path,
         geometry: Geometry,
     ) -> Result<(TerminalSession, PaneProgram, Source)> {
+        // No key is issued until owner monitoring, storage and confirmation
+        // are available together. Never use a key supplied by a launcher.
+        self.start_with_receiver(pane, argv, ssh_host, cwd, geometry, None)
+    }
+
+    pub(super) fn start_with_receiver(
+        &self,
+        pane: PaneId,
+        argv: Vec<String>,
+        ssh_host: Option<SshHost>,
+        cwd: &Path,
+        geometry: Geometry,
+        resume: Option<Arc<super::resume::Receiver>>,
+    ) -> Result<(TerminalSession, PaneProgram, Source)> {
+        let resume = resume.filter(|_| ssh_host.is_none());
         ensure!(
             cwd.is_absolute() && cwd.is_dir(),
             "directory not found: {}",
@@ -144,6 +159,11 @@ impl SpawnContext {
             TerminalHooks {
                 notify: move |event| match event {
                     TerminalEvent::Output => wake.ready(),
+                    TerminalEvent::ProgramResume(body) => {
+                        if resume.as_ref().is_some_and(|pane| pane.receive(&body)) {
+                            wake.ready();
+                        }
+                    }
                     TerminalEvent::ClipboardWrite(text) => {
                         clipboard.write(text);
                         wake.ready();

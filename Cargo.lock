@@ -1770,6 +1770,7 @@ dependencies = [
  "ciborium",
  "clap",
  "clipboard-win",
+ "constant_time_eq",
  "data-encoding",
  "dunce",
  "embed-manifest",

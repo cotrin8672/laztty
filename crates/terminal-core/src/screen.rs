@@ -24,6 +24,7 @@ pub(crate) struct Screen {
     pub(crate) clipboard_reads: clipboard::LegacyReads,
     pub(crate) command_running: [bool; 2],
     pub(crate) shell_events: Vec<ShellEvent>,
+    pub(crate) program_resume_reports: Vec<Vec<u8>>,
     pub(crate) program_status: program_status::ProgramStatuses,
     pub(crate) progress: Option<TerminalProgress>,
 }
@@ -48,6 +49,7 @@ impl Screen {
             clipboard_reads: Default::default(),
             command_running: [false; 2],
             shell_events: Vec::new(),
+            program_resume_reports: Vec::new(),
             program_status: Default::default(),
             progress: None,
         })

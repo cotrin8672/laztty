@@ -128,6 +128,9 @@ pub enum TerminalEvent {
         event: DndEvent,
     },
     Shell(ShellEvent),
+    /// Unverified OSC 7577 bytes. Only a local receiver with the pane's
+    /// independent key can authenticate them. Never forward to shell subscribers.
+    ProgramResume(Vec<u8>),
 }
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

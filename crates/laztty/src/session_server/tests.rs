@@ -779,7 +779,7 @@ fn fixture() -> Launch {
     launch
 }
 
-fn launch_fixture(argv: Vec<String>) -> Launch {
+pub(super) fn launch_fixture(argv: Vec<String>) -> Launch {
     Launch {
         default_command: argv.clone(),
         kitty_graphics: Default::default(),

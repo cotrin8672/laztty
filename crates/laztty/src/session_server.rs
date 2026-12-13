@@ -4,6 +4,7 @@ mod dnd;
 mod input;
 mod launch;
 mod output_wake;
+mod resume;
 mod session;
 #[cfg(test)]
 mod tests;

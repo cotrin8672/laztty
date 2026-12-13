@@ -10,6 +10,8 @@ use crate::{
 };
 use vte::{Params, Parser, Perform};
 
+mod resume;
+
 /// The boundary observer does not own or render a VT grid. It only lets the
 /// pane apply host policy before or after the byte that Ghostty interprets.
 #[derive(Default)]
@@ -20,6 +22,7 @@ pub(crate) struct ControlStrings {
     status_request: bool,
     waiting_for_st: Option<WaitingForSt>,
     mc_capture: CsiCapture,
+    resume: resume::Capture,
 }
 
 enum WaitingForSt {
@@ -204,7 +207,7 @@ impl Perform for Receiver<'_> {
 }
 
 impl ControlStrings {
-    pub(crate) fn advance(&mut self, screen: &mut Screen, mut data: &[u8]) -> bool {
+    fn advance_vt(&mut self, screen: &mut Screen, mut data: &[u8]) -> bool {
         let mut changed = false;
         while !data.is_empty() {
             match (self.waiting_for_st.take(), data[0]) {
