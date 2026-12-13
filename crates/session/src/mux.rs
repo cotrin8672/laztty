@@ -1,5 +1,6 @@
 //! Session ownership around kukaku's existing split/remove/focus/layout engine.
 mod layout;
+pub(crate) mod snapshot;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -49,7 +50,8 @@ impl PaneReservation {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct TabId(u64);
 
 impl TabId {
@@ -75,19 +77,21 @@ struct Pane<S> {
 pub enum PaneProgram {
     Local(String),
     Ssh(SshHost),
+    /// A restored SSH leaf has no address and cannot reconnect.
+    SshPlaceholder,
 }
 
 impl PaneProgram {
     fn as_str(&self) -> &str {
         match self {
             Self::Local(program) => program,
-            Self::Ssh(_) => SshHost::EXECUTABLE,
+            Self::Ssh(_) | Self::SshPlaceholder => SshHost::EXECUTABLE,
         }
     }
 
     fn ssh_host(&self) -> Option<&SshHost> {
         match self {
-            Self::Local(_) => None,
+            Self::Local(_) | Self::SshPlaceholder => None,
             Self::Ssh(host) => Some(host),
         }
     }

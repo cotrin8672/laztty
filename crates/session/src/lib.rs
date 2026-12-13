@@ -3,6 +3,7 @@
 mod mux;
 mod ssh;
 
+pub use mux::snapshot::{MuxSnapshot, PaneKind, PaneSnapshot, TabSnapshot, ValidatedMux};
 pub use mux::{
     Direction, EndOutcome, EndReason, FIRST_PANE_ID, Multiplexer, PaneId, PanePlacement,
     PaneProgram, PaneRect, PaneReservation, TabId, TabInfo, TabSummary,

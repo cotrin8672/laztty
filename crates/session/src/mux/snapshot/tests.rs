@@ -1,0 +1,137 @@
+use super::*;
+use crate::Direction;
+use serde_json::{Value, json};
+
+fn fixture() -> Value {
+    json!({
+        "next_tab_id": 3, "next_pane_id": 4, "last_location": [0,1],
+        "tabs": [
+            {"id":0,"active_pane":1,"layout":{
+                "kind":"split","orientation":"vertical","ratio":0.25,
+                "a":{"kind":"leaf","pane":0},"b":{"kind":"leaf","pane":1}
+            }},
+            {"id":1,"active_pane":2,"layout":{"kind":"leaf","pane":2}}
+        ],
+        "panes": [
+            {"id":0,"kind":"Local","start_dir":"C:/first","data":10},
+            {"id":1,"kind":"SshPlaceholder","start_dir":"C:/second","data":20},
+            {"id":2,"kind":"Local","start_dir":"C:/third","data":30}
+        ]
+    })
+}
+
+#[test]
+fn layout_round_trip_recomputes_cells_without_children_or_launch_details() {
+    let mut mux = Multiplexer::new(10, (80, 24), "C:/first".into(), "secret-command".into());
+    mux.split(
+        20,
+        "C:/second".into(),
+        PaneProgram::Ssh("private-host".parse().unwrap()),
+        Direction::Right,
+    );
+    assert!(mux.adjust(0, Direction::Right, -20));
+    mux.add_tab(30, "C:/third".into(), "cmd".into());
+    let retired = mux.add_tab(40, PathBuf::new(), "cmd".into());
+    let _ = mux.close_pane(retired);
+    let last = (mux.tab_at(0).unwrap(), 1);
+    let snapshot = mux.snapshot(last, |_, &value| value);
+    assert_eq!(serde_json::to_value(snapshot).unwrap(), fixture());
+
+    let saved: MuxSnapshot<u32> = serde_json::from_value(fixture()).unwrap();
+    let validated = saved.validate().unwrap();
+    assert_eq!(validated.last_location(), last);
+    let mut restored = Multiplexer::restore(validated, (120, 42), |_, kind, value| {
+        let program = match kind {
+            PaneKind::Local => "shell".into(),
+            PaneKind::SshPlaceholder => PaneProgram::SshPlaceholder,
+        };
+        (value, program)
+    });
+    assert_eq!(restored.active_tab(), 0);
+    assert_eq!(restored.active_id(), 1);
+    assert_eq!(restored.active_rect().x, 30);
+    assert_eq!(restored.pane_rect(0).unwrap().w, 29);
+    assert_eq!(restored.pane_rect(2), Some(PaneRect::sized(120, 42)));
+    assert!(restored.active_ssh_host().is_none());
+    assert_eq!(
+        serde_json::to_value(restored.snapshot(last, |_, &v| v)).unwrap(),
+        fixture()
+    );
+
+    assert_eq!(restored.neighbor(Direction::Left), Some(0));
+    assert!(restored.activate(0));
+    restored.split(50, PathBuf::new(), "nu".into(), Direction::Below);
+    assert_eq!(restored.active_id(), 4);
+    assert_eq!(restored.active_rect().y, 21);
+    assert_eq!(restored.close_pane(4).panes(), &[4]);
+    assert_eq!(restored.active_id(), 0);
+    assert_eq!(restored.add_tab(60, PathBuf::new(), "nu".into()), 5);
+    assert_eq!(restored.active_tab_id().unwrap().get(), 3);
+}
+
+#[test]
+fn reject_inconsistent_identity_selection_and_counters() {
+    for (pointer, bad) in [
+        ("/tabs/1/id", json!(0)),
+        ("/panes/1/id", json!(0)),
+        ("/tabs/1/layout/pane", json!(1)),
+        ("/tabs/0/layout/b/pane", json!(0)),
+        ("/tabs/0/layout/a/pane", json!(3)),
+        ("/tabs/0/active_pane", json!(2)),
+        ("/last_location", json!([1, 0])),
+        ("/last_location", json!([3, 0])),
+        ("/next_tab_id", json!(1)),
+        ("/next_pane_id", json!(2)),
+        ("/next_tab_id", json!(u64::MAX)),
+        ("/next_pane_id", json!(u64::MAX - 1)),
+        ("/tabs", json!([])),
+    ] {
+        let mut input = fixture();
+        *input.pointer_mut(pointer).unwrap() = bad;
+        let snapshot: MuxSnapshot<u32> = serde_json::from_value(input).unwrap();
+        assert!(snapshot.validate().is_err(), "{pointer}");
+    }
+    let mut extra: MuxSnapshot<u32> = serde_json::from_value(fixture()).unwrap();
+    extra.panes.push(PaneSnapshot {
+        id: 3,
+        ..extra.panes[0].clone()
+    });
+    assert!(extra.validate().is_err());
+}
+
+#[test]
+fn workspace_limits_cover_all_tabs_and_unbalanced_trees() {
+    let mut snapshot: MuxSnapshot<u32> = serde_json::from_value(fixture()).unwrap();
+    snapshot.next_pane_id = MAX_PANES as u64 + 1;
+    snapshot.next_tab_id = MAX_PANES as u64 + 1;
+    for id in 3..=MAX_PANES as u64 {
+        snapshot.panes.push(PaneSnapshot {
+            id,
+            ..snapshot.panes[0].clone()
+        });
+        snapshot.tabs.push(TabSnapshot {
+            id: TabId(id),
+            active_pane: id,
+            layout: LayoutNode::leaf(id),
+        });
+        if id == MAX_PANES as u64 - 1 {
+            assert!(snapshot.clone().validate().is_ok());
+        }
+    }
+    assert!(snapshot.clone().validate().is_err());
+    snapshot.panes.pop();
+    snapshot.tabs.pop();
+    for depth in 2..=MAX_DEPTH + 1 {
+        let leaf = snapshot.tabs.pop().unwrap();
+        let root = &mut snapshot.tabs[0].layout;
+        *root = LayoutNode::split(
+            kukaku::SplitOrientation::Horizontal,
+            root.clone(),
+            leaf.layout,
+        );
+        if depth == MAX_DEPTH {
+            assert!(snapshot.clone().validate().is_ok());
+        }
+    }
+    assert!(snapshot.validate().is_err());
+}
