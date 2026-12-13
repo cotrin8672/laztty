@@ -38,6 +38,10 @@ pub(super) struct Identity {
 }
 
 impl Identity {
+    pub(super) fn can_persist(&self) -> bool {
+        self.integrity == "S-1-16-8192"
+    }
+
     pub(super) fn current() -> Result<Self> {
         // SAFETY: `GetCurrentProcess` returns the always-valid current-process pseudo-handle.
         Self::from_process(unsafe { GetCurrentProcess() })
@@ -255,6 +259,22 @@ mod tests {
             user: user.into(),
             logon: Some(logon.into()),
             integrity: integrity.into(),
+        }
+    }
+
+    #[test]
+    fn workspace_storage_is_limited_to_medium_integrity() {
+        for (level, expected) in [
+            (4096, false),
+            (8192, true),
+            (8448, false),
+            (12288, false),
+            (16384, false),
+        ] {
+            assert_eq!(
+                token("user", "logon", &format!("S-1-16-{level}")).can_persist(),
+                expected
+            );
         }
     }
 

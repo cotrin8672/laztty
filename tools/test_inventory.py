@@ -74,6 +74,7 @@ def inventory(root):
 
 
 def routes():
+    yield "laztty", "session_server::tests::dormant::dormant_window_fixture", "manual (desktop fixture)"
     yield "ghostty", "pinned_ghostty_headers_match_the_rust_bindings", "conditional (ABI)"
     for member, tests, route in (
         ("terminal-render", GPU_TESTS, "debug (DX12)"),

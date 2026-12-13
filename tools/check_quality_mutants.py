@@ -12,6 +12,10 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE_FILTERS = {
+    "recovery": ("session_server::session::recovery::tests::", "session_server::tests::recovery::",
+                 "session_server::persistence::tests::recovery::"),
+    "workspace": ("session_server::persistence::",),
+    "dormant": ("session_server::tests::dormant::", "session_window::scene::tests::"),
     "session": ("mux::tests",),
     "cursors": ("tests::multiple_cursors",),
     "control": ("control_strings::tests::reports_current_attributes",),
@@ -23,6 +27,25 @@ CORE_FILTERS = {
     "geometry": ("surface::tests", "grid::tests"),
 }
 SCOPES = {
+    "recovery": (
+        ("laztty", "crates/laztty/src/session_server/session/recovery.rs",
+         ("select", "next_shell", "forget_pending"),
+         r"replace Recovery::select with|replace && with \|\| in Live::next_shell|replace Live::forget_pending with"),
+    ),
+    "workspace": (
+        ("laztty", "crates/laztty/src/session_server/persistence/disk.rs", ("verify_successor",),
+         r"replace verify_successor .* with Ok"),
+        ("laztty", "crates/laztty/src/session_server/persistence/model.rs", ("claim",),
+         r"replace == with != in Workspace::claim"),
+    ),
+    "dormant": (
+        ("laztty", "crates/laztty/src/session_server/session.rs", ("pane_cwd",),
+         r"delete ! in Live::pane_cwd"),
+        ("laztty", "crates/laztty/src/session_server/input.rs", ("set_focus",),
+         r"delete ! in set_focus"),
+        ("laztty", "crates/laztty/src/session_window/scene.rs", ("dormant_at", "suppress_press"),
+         r"replace Scene::dormant_at .* with Some\(1\)|replace Scene::suppress_press .* with false"),
+    ),
     "session": (
         ("laztty-session", "crates/session/src/mux.rs", ("activate",),
          r"replace \|\| with && in .*::activate\b"),
@@ -148,13 +171,17 @@ def require_tests(command, filters):
     print(f"Selected {len(names)} baseline tests", flush=True)
 
 
-def run_mutants(command, output, label, planned, in_place, filters=()):
+def test_target(package):
+    return "--bin=laztty" if package == "laztty" else "--lib"
+
+
+def run_mutants(command, output, label, planned, in_place, filters=(), *, target="--lib"):
     if in_place:
         command.extend(["--in-place", "--cap-lints=false"])
     else:
         command.extend(["--jobs", "1", "--copy-target=false"])
     command.extend(["--build-timeout", "300", "--timeout", "60", "--output", str(output)])
-    command.append("--cargo-arg=--lib")
+    command.append(f"--cargo-arg={target}")
     if filters:
         command.extend(["--", "--", *filters])
 
@@ -235,7 +262,7 @@ def main():
         if package not in packages:
             packages.append(package)
     for package in packages:
-        require_tests(["cargo", "test", "--locked", "-p", package, "--lib"], filters)
+        require_tests(["cargo", "test", "--locked", "-p", package, test_target(package)], filters)
 
     incomplete = []
     for package, source, functions, sample in SCOPES[args.scope]:
@@ -245,7 +272,8 @@ def main():
         output.mkdir(parents=True, exist_ok=True)
         pattern = sample if args.mode == "sample" else r"\b(?:" + "|".join(functions) + r")\b"
         command, planned = prepare_scope(package, source, functions, pattern, output, shard=args.shard)
-        outcomes = run_mutants(command, output, label, planned, args.in_place, filters)
+        outcomes = run_mutants(command, output, label, planned, args.in_place, filters,
+                               target=test_target(package))
         if outcomes["caught"] + outcomes["missed"] == 0:
             raise SystemExit(f"Mutation results for {label} did not test the planned viable scope")
         # A generated change that Rust rejects cannot produce a testable binary.

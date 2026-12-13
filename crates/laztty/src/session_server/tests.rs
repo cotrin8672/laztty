@@ -1,3 +1,6 @@
+mod dormant;
+mod recovery;
+
 use super::*;
 use crate::session_wire::{Command, Input, Physical, Snapshot};
 use laztty_core::{ColorOutput, Key, KeyAction, KeyModifiers, Modifiers, PhysicalKey};
@@ -388,6 +391,23 @@ fn pty_probe_child() {
             if line == b"QUIT" {
                 return;
             }
+            if line == b"LEAVE_DIR" {
+                std::env::set_current_dir("..").unwrap();
+            }
+            if line == b"REPORT_FOCUS" {
+                write!(output, "\x1b[?1004h").unwrap();
+            }
+            if line == b"REPORT_KEYS" {
+                // Report all keys, including event types. Return to legacy
+                // input after the next line and print the escapes visibly.
+                write!(output, "\x1b[=11u").unwrap();
+            }
+            if line.starts_with(b"\x1b[") {
+                write!(output, "\x1b[=0u").unwrap();
+                line.iter_mut()
+                    .filter(|b| **b == 0x1b)
+                    .for_each(|b| *b = b'^');
+            }
             if line == b"STYLE" {
                 write!(output, "\x1b[31m§\x1b[0m\r\n").unwrap();
             }
@@ -532,26 +552,12 @@ fn followed_input_reaches_the_tab_selected_just_before_it() {
         Some(presented.layout_revision),
         Command::FocusTab(0),
     );
-    let key = |action| Input::Physical {
-        event: Physical {
-            key: PhysicalKey::Q.code(),
-            action,
-            modifiers: KeyModifiers::default(),
-            consumed_modifiers: KeyModifiers::default(),
-            unshifted: Some('q'),
-            text: Some("q".into()),
-            composing: false,
-            legacy_interrupt: false,
-        },
-        legacy: None,
-        mods: Modifiers::default(),
-    };
     for (input, follow_selection) in [
-        (key(KeyAction::Press), true),
+        (physical_q(KeyAction::Press), true),
         // The window addresses a held key to its presented pane. The server
         // keeps the repeat and release with the pane that took the press.
-        (key(KeyAction::Repeat), false),
-        (key(KeyAction::Release), false),
+        (physical_q(KeyAction::Repeat), false),
+        (physical_q(KeyAction::Release), false),
         (Input::Text("w".into()), true),
         // Explicitly addressed input keeps its pane.
         (Input::Text("kept".into()), false),
@@ -763,11 +769,28 @@ fn view_wake_long_poll_wakes_on_notify_close_and_sideband() {
     assert!(!session.take_dnd(attach_id).is_empty());
 
     // Session::close wakes waiters immediately with closed=true.
-    session.close();
+    session.close().unwrap();
     assert!(session_wake.is_closed());
 }
 
-fn fixture() -> Launch {
+fn physical_q(action: KeyAction) -> Input {
+    Input::Physical {
+        event: Physical {
+            key: PhysicalKey::Q.code(),
+            action,
+            modifiers: KeyModifiers::default(),
+            consumed_modifiers: KeyModifiers::default(),
+            unshifted: Some('q'),
+            text: Some("q".into()),
+            composing: false,
+            legacy_interrupt: false,
+        },
+        legacy: None,
+        mods: Modifiers::default(),
+    }
+}
+
+pub(super) fn fixture() -> Launch {
     let executable = std::env::current_exe().unwrap().into_os_string();
     let mut launch = launch_fixture(vec![
         executable.into_string().unwrap(),
@@ -799,17 +822,20 @@ pub(super) fn launch_fixture(argv: Vec<String>) -> Launch {
     }
 }
 
-struct Harness {
-    server: Server,
+mod persistence;
+
+pub(super) struct Harness {
+    pub(super) server: Server,
     ready: mpsc::Receiver<Arc<OutputWake>>,
 }
 
 impl Harness {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let (output, ready) = mpsc::channel();
         Self {
             server: Server {
                 scope: crate::session_pipe::Scope::Logon,
+                store: None,
                 build: "test".into(),
                 instance: "test".into(),
                 sessions: Mutex::default(),
@@ -821,7 +847,7 @@ impl Harness {
         }
     }
 
-    fn ok(&self, view: &mut Option<Attachment>, request: Request) {
+    pub(super) fn ok(&self, view: &mut Option<Attachment>, request: Request) {
         assert!(matches!(
             self.server
                 .request(view, request, std::process::id())
@@ -830,11 +856,16 @@ impl Harness {
         ));
     }
 
-    fn command(&self, view: &mut Option<Attachment>, layout: Option<u64>, command: Command) {
+    pub(super) fn command(
+        &self,
+        view: &mut Option<Attachment>,
+        layout: Option<u64>,
+        command: Command,
+    ) {
         self.ok(view, Request::Command { layout, command });
     }
 
-    fn snapshot(&self, view: &mut Option<Attachment>) -> Snapshot {
+    pub(super) fn snapshot(&self, view: &mut Option<Attachment>) -> Snapshot {
         match self
             .server
             .request(view, Request::Poll { after: None }, std::process::id())
@@ -863,7 +894,11 @@ impl Harness {
     }
 
     #[track_caller]
-    fn wait<T>(&self, view: &mut Option<Attachment>, inspect: impl Fn(Snapshot) -> Option<T>) -> T {
+    pub(super) fn wait<T>(
+        &self,
+        view: &mut Option<Attachment>,
+        inspect: impl Fn(Snapshot) -> Option<T>,
+    ) -> T {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             if let Some(result) = inspect(self.snapshot(view)) {
@@ -890,19 +925,31 @@ impl Harness {
     }
 }
 
-fn ready_pid(snapshot: Snapshot) -> Option<u32> {
+pub(super) fn ready_pid(snapshot: Snapshot) -> Option<u32> {
     screen(snapshot)
         .into_iter()
         .find_map(|line| line.strip_prefix("READY=")?.parse().ok())
 }
 
 fn screen(snapshot: Snapshot) -> Vec<String> {
-    let pane = snapshot
+    let Some(pane) = snapshot
         .panes
         .into_iter()
         .find(|pane| pane.id == snapshot.active)
-        .unwrap();
+    else {
+        assert!(
+            snapshot
+                .dormant
+                .iter()
+                .any(|pane| pane.id == snapshot.active)
+        );
+        return Vec::new();
+    };
     let frame = pane.frame.into_frame().unwrap();
+    frame_rows(&frame)
+}
+
+pub(super) fn frame_rows(frame: &laztty_core::Frame) -> Vec<String> {
     frame
         .cells
         .chunks(usize::from(frame.cols))

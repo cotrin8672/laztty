@@ -2,6 +2,8 @@ use super::*;
 use laztty_core::{DndInput, PhysicalKey, TerminalProgress};
 use std::path::PathBuf;
 
+mod recovery;
+
 #[test]
 fn original_v1_handshakes_do_not_enable_large_views() {
     let local =
@@ -13,6 +15,7 @@ fn original_v1_handshakes_do_not_enable_large_views() {
         Request::Hello {
             large_views: false,
             binary_wire: false,
+            workspace_recovery: false,
             ..
         }
     ));
@@ -246,6 +249,7 @@ fn binary_wire_roundtrip_avoids_base64_and_rejects_corrupt_cbor() {
 
     // Flattened ShellEvent inside PaneEvent roundtrips cleanly over CBOR.
     let reply = Reply::Snapshot(Snapshot {
+        dormant: vec![],
         revision: 4,
         layout_revision: 2,
         grid: (80, 24),

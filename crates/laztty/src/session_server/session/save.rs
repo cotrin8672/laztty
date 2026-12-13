@@ -1,0 +1,109 @@
+use super::{Command, Live, Session, lock_or_recover};
+use anyhow::Result;
+use laztty_session::{PaneId, TabId};
+use std::sync::MutexGuard;
+
+// Window dimensions also advance layout_revision, but only divider changes
+// affect the persisted ratios. A close retry must confirm the current tree
+// even if the previous request already removed the leaf in memory.
+pub(super) struct Before {
+    panes: usize,
+    last: (TabId, PaneId),
+    divider_revision: Option<u64>,
+    closing: bool,
+}
+
+impl Before {
+    pub(super) fn command(live: &Live, command: &Command) -> Self {
+        Self {
+            panes: live.mux.pane_count(),
+            last: (live.last.tab, live.last.pane),
+            divider_revision: matches!(
+                command,
+                Command::Adjust { .. } | Command::AdjustPane { .. }
+            )
+            .then_some(live.layout_revision),
+            closing: matches!(command, Command::ClosePane(_) | Command::CloseTab { .. }),
+        }
+    }
+
+    pub(super) fn urgency(self, live: &Live) -> Option<bool> {
+        if self.closing || self.panes != live.mux.pane_count() {
+            Some(true)
+        } else if self.last != (live.last.tab, live.last.pane)
+            || self
+                .divider_revision
+                .is_some_and(|revision| revision != live.layout_revision)
+        {
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
+
+impl Session {
+    pub(super) fn enqueue_exit(&self, live: Option<&Live>) {
+        if let Some(writer) = &self.writer {
+            let layout = live.map(|live| {
+                live.mux
+                    .snapshot((live.last.tab, live.last.pane), |_, _| ())
+            });
+            if let Err(err) = writer.save(layout, true) {
+                tracing::error!(session = %self.id,"queue pane exit: {err:#}");
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::session_server) fn save_failures(&self) -> usize {
+        self.writer.as_ref().unwrap().failures()
+    }
+
+    // Enqueue under the mutation lock so a later save cannot overtake this one.
+    pub(super) fn save_layout(
+        &self,
+        guard: MutexGuard<'_, Option<Live>>,
+        urgent: bool,
+    ) -> Result<()> {
+        let Some(writer) = &self.writer else {
+            return Ok(());
+        };
+        let live = guard.as_ref().expect("saving a live session");
+        let layout = live
+            .mux
+            .snapshot((live.last.tab, live.last.pane), |_, _| ());
+        let pending = writer.save(Some(layout), urgent)?;
+        drop(guard);
+        pending.wait()
+    }
+
+    pub fn close(&self) -> Result<()> {
+        self.finish_close(self.lock_live())
+    }
+
+    pub(super) fn can_unregister(&self) -> bool {
+        self.writer
+            .as_ref()
+            .is_none_or(|writer| writer.deleted() || writer.abandoned())
+    }
+
+    pub(super) fn finish_close(&self, mut guard: MutexGuard<'_, Option<Live>>) -> Result<()> {
+        let ended = guard.take();
+        drop(guard);
+        if let Some(live) = ended {
+            live.wake_all();
+        }
+        let Some(writer) = &self.writer else {
+            return Ok(());
+        };
+        // Concurrent closers share the durable result without holding Live.
+        let _closing = lock_or_recover(&self.deletion);
+        if writer.deleted() {
+            return Ok(());
+        }
+        let result = writer.save(None, true).and_then(|save| save.wait());
+        // A background retry may have committed and closed the queue.
+        if writer.deleted() { Ok(()) } else { result }
+    }
+}

@@ -207,7 +207,7 @@ fn real_pty_reports_reach_only_the_local_receiver() {
         .start(0, argv, None, &context.directory, geometry)
         .unwrap();
     source.bind(0);
-    let pane = lock_or_recover(&context.resume.panes)[&0]
+    let pane = lock_or_recover(&context.resume_policy().panes)[&0]
         .upgrade()
         .unwrap();
     assert!(laztty_core::bundled_conpty_loaded());

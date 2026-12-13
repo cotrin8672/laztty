@@ -71,14 +71,13 @@ impl SessionClient {
         let pipe = session_pipe::connect(scope, start)?;
         let expected = session_pipe::build_id()?;
         let shutdown = pipe.clone();
-        let mut client = Self::from_stream(
+        Self::handshake(
             pipe.clone(),
             pipe,
             move || shutdown.cancel(),
             Some(&expected),
-        )?;
-        client.local_pipe = true;
-        Ok(client)
+            Some(scope),
+        )
     }
 
     pub fn from_stream(
@@ -86,6 +85,16 @@ impl SessionClient {
         writer: impl Write + Send + 'static,
         cancel: impl Fn() + Send + Sync + 'static,
         expected_build: Option<&str>,
+    ) -> Result<Self> {
+        Self::handshake(reader, writer, cancel, expected_build, None)
+    }
+
+    fn handshake(
+        reader: impl Read + Send + 'static,
+        writer: impl Write + Send + 'static,
+        cancel: impl Fn() + Send + Sync + 'static,
+        expected_build: Option<&str>,
+        scope: Option<Scope>,
     ) -> Result<Self> {
         let mut client = Self {
             reader: Box::new(reader),
@@ -95,7 +104,7 @@ impl SessionClient {
                 cancel: Box::new(cancel),
             })),
             window_started: false,
-            local_pipe: false,
+            local_pipe: scope.is_some(),
             features: Vec::new(),
             codec: WireCodec::Json,
         };
@@ -104,13 +113,14 @@ impl SessionClient {
             build: expected_build.unwrap_or_default().into(),
             large_views: true,
             binary_wire: true,
+            workspace_recovery: scope == Some(Scope::Logon),
         })? {
             Reply::Hello {
                 version,
                 build,
                 instance,
                 server_pid,
-                features,
+                mut features,
             } if version == wire::VERSION
                 && expected_build.is_none_or(|expected| build == expected)
                 && !build.is_empty()
@@ -122,6 +132,9 @@ impl SessionClient {
                     .any(|feature| feature == wire::FEATURE_BINARY_WIRE)
                 {
                     client.codec = WireCodec::Binary;
+                }
+                if scope != Some(Scope::Logon) {
+                    features.retain(|feature| feature != wire::FEATURE_WORKSPACE_RECOVERY);
                 }
                 client.features = features;
                 Ok(client)
@@ -138,6 +151,17 @@ impl SessionClient {
     }
 
     pub(crate) fn exchange(&mut self, request: Request) -> Result<Reply> {
+        if matches!(
+            request,
+            Request::ListRecoverable | Request::Recover { .. } | Request::Discard { .. }
+        ) {
+            ensure!(
+                self.features
+                    .iter()
+                    .any(|feature| feature == wire::FEATURE_WORKSPACE_RECOVERY),
+                "workspace recovery requires a compatible local session server"
+            );
+        }
         wire::write_with(&mut self.writer, &request, self.codec)?;
         match request {
             Request::Poll { .. } | Request::Scroll { .. } => {

@@ -84,7 +84,7 @@ impl AttachedWindow {
     pub(crate) fn progress(&self) -> Option<laztty_core::TerminalProgress> {
         self.scene
             .as_ref()
-            .and_then(|scene| scene.active_frame().progress)
+            .and_then(|scene| scene.active_frame()?.progress)
     }
 
     pub(crate) fn leader_deadline(&self) -> Option<Instant> {
@@ -246,7 +246,7 @@ impl AttachedWindow {
     fn decide_clipboard_reads(&mut self) -> Result<()> {
         let answered = self.clipboard_reads.poll();
         let immediate = self.client.take_clipboard_read().and_then(|prompt| {
-            let eligible = self.window.has_focus() && self.active_pane() == Some(prompt.pane);
+            let eligible = self.window.has_focus() && self.active_terminal() == Some(prompt.pane);
             let queued = self.queued.clone();
             let proxy = self.output_proxy.clone();
             self.clipboard_reads
@@ -260,7 +260,7 @@ impl AttachedWindow {
         });
         for (prompt, allowed) in answered.into_iter().chain(immediate) {
             // The dialog may have taken the focus; the pane must still be shown.
-            let text = if allowed && self.active_pane() == Some(prompt.pane) {
+            let text = if allowed && self.active_terminal() == Some(prompt.pane) {
                 crate::clipboard::get(hwnd(&self.window)?)
             } else {
                 None
@@ -307,6 +307,7 @@ impl AttachedWindow {
         self.wheel_scene_changed(&next);
         self.update_split(&next);
         let former = self.active_pane();
+        let former_terminal = self.active_terminal();
         if let Some(previous) = &self.scene {
             for pane in &previous.panes {
                 if !next.contains(pane.placement.id) {
@@ -315,7 +316,7 @@ impl AttachedWindow {
             }
         }
         self.scene = Some(next);
-        if former != self.active_pane() {
+        if former != self.active_pane() || former_terminal != self.active_terminal() {
             self.pointer_focus_changed();
             if let Ok(handle) = hwnd(&self.window) {
                 self.keys.cancel_composition(handle);
@@ -325,8 +326,12 @@ impl AttachedWindow {
             self.shortcut.leader_deadline = None;
             self.blink.stop();
             if self.focused {
-                if let Some(former) =
-                    former.filter(|id| self.scene.as_ref().is_some_and(|scene| scene.contains(*id)))
+                if let Some(former) = former
+                    && Some(former) != self.active_pane()
+                    && self
+                        .scene
+                        .as_ref()
+                        .is_some_and(|scene| scene.placements().any(|pane| pane.id == former))
                 {
                     self.input_at(former, Input::Focus(false));
                 }
@@ -347,7 +352,7 @@ impl AttachedWindow {
             let Some(event) = self.shell_events.pop_front() else {
                 return;
             };
-            if self.active_pane() == Some(event.pane_id) {
+            if self.active_terminal() == Some(event.pane_id) {
                 let result = self
                     .options
                     .shell_handlers
@@ -459,6 +464,11 @@ impl AttachedWindow {
         self.scene.as_ref().map(|scene| scene.active)
     }
 
+    fn active_terminal(&self) -> Option<u64> {
+        let scene = self.scene.as_ref()?;
+        scene.contains(scene.active).then_some(scene.active)
+    }
+
     /// Sends input for the selected pane. After this window changes the tab or
     /// pane, the server resolves the target until a scene shows the change.
     fn input(&mut self, input: Input) {
@@ -473,6 +483,13 @@ impl AttachedWindow {
     }
 
     fn input_to(&mut self, pane: u64, follow_selection: bool, input: Input) {
+        if self
+            .scene
+            .as_ref()
+            .is_some_and(|scene| !scene.routes_input(pane, follow_selection, &input))
+        {
+            return;
+        }
         if matches!(
             input,
             Input::Text(_)
@@ -578,7 +595,7 @@ impl AttachedWindow {
             self.window.set_title(&format!("laztty — {message}"));
         } else if let Some(scene) = self.scene.as_ref()
             && let Some(title) = self.title.update(
-                &scene.active_frame().title,
+                scene.active_title(),
                 scene.program_status(),
                 scene.ssh_host(),
             )

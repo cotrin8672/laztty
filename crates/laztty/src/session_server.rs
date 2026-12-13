@@ -4,6 +4,8 @@ mod dnd;
 mod input;
 mod launch;
 mod output_wake;
+mod persistence;
+mod recovery;
 mod resume;
 mod session;
 #[cfg(test)]
@@ -16,8 +18,11 @@ use crate::{
     session_wire::{self as wire, Command, Launch, Reply, Request, WheelScroll},
 };
 use anyhow::{Context, Result, bail, ensure};
+use laztty_core::TerminalSession;
+use laztty_session::{Multiplexer, TerminalSlot, ValidatedMux};
 use output_wake::{OutputWake, SessionKey, Wake};
 use session::Session;
+
 use std::sync as output_sync;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
@@ -39,6 +44,29 @@ pub(crate) const NAMED_PANE_ENV: [&str; 4] = [
 
 const GUEST_REQUEST_DENIED: &str = "this request requires the session server's Windows logon";
 
+type SessionMux = Multiplexer<PaneSlot>;
+
+/// A restored layout owns a slot even before a PTY exists for it.
+enum PaneSlot {
+    Dormant,
+    Running(Box<TerminalSession>),
+}
+
+impl TerminalSlot for PaneSlot {
+    fn terminal(&self) -> Option<&TerminalSession> {
+        match self {
+            Self::Dormant => None,
+            Self::Running(terminal) => Some(terminal),
+        }
+    }
+}
+
+impl PaneSlot {
+    fn available(&self) -> bool {
+        self.terminal().is_none_or(|terminal| !terminal.exited())
+    }
+}
+
 enum Slot {
     Starting(u64),
     Running(Arc<Session>),
@@ -55,6 +83,7 @@ impl Slot {
 
 struct Server {
     scope: Scope,
+    store: Option<persistence::Store>,
     build: String,
     instance: String,
     sessions: Mutex<BTreeMap<Arc<str>, Slot>>,
@@ -63,14 +92,33 @@ struct Server {
     output: mpsc::Sender<Arc<OutputWake>>,
 }
 
+fn optional_store(
+    scope: Scope,
+    open: impl FnOnce() -> Result<persistence::Store>,
+) -> Option<persistence::Store> {
+    if scope != Scope::Logon {
+        return None;
+    }
+    match open() {
+        Ok(store) => Some(store),
+        Err(err) => {
+            tracing::warn!("workspace storage unavailable: {err:#}");
+            None
+        }
+    }
+}
+
 pub(crate) fn run(scope: Scope) -> Result<()> {
     let build = session_pipe::build_id()?;
     let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let (output, ready) = mpsc::channel();
+    let instance = format!("{}-{started:x}", std::process::id());
+    let store = optional_store(scope, || persistence::Store::local(&build, &instance));
     let server = Arc::new(Server {
         scope,
+        store,
         build,
-        instance: format!("{}-{started:x}", std::process::id()),
+        instance,
         sessions: Mutex::default(),
         next_session: AtomicU64::new(1),
         next_attachment: AtomicU64::new(1),
@@ -103,21 +151,34 @@ impl Server {
     }
 
     fn serve(&self, pipe: &mut Pipe, scope: Scope, access: Access, peer_pid: u32) -> Result<()> {
-        let (version, build, access, large_views, binary_wire) = match wire::read(pipe)? {
+        let (version, build, access, large_views, binary_wire, recovery) = match wire::read(pipe)? {
             Request::Hello {
                 version,
                 build,
                 large_views,
                 binary_wire,
-            } => (version, build, access, large_views, binary_wire),
+                workspace_recovery,
+            } => (
+                version,
+                build,
+                access,
+                large_views,
+                binary_wire,
+                workspace_recovery,
+            ),
             Request::BridgeHello {
                 version,
                 build,
                 large_views,
                 binary_wire,
-            } if scope == Scope::SshShare => {
-                (version, build, Access::Guest, large_views, binary_wire)
-            }
+            } if scope == Scope::SshShare => (
+                version,
+                build,
+                Access::Guest,
+                large_views,
+                binary_wire,
+                false,
+            ),
             _ => {
                 wire::write(pipe, &Reply::Error("session handshake required".into()))?;
                 return Ok(());
@@ -136,6 +197,11 @@ impl Server {
                 wire::FEATURE_ADJUST_PANE.into(),
             ]
         };
+        let recovery =
+            recovery && scope == Scope::Logon && access == Access::Owner && self.store.is_some();
+        if recovery {
+            features.push(wire::FEATURE_WORKSPACE_RECOVERY.into());
+        }
         if binary_wire {
             features.push(wire::FEATURE_BINARY_WIRE.into());
         }
@@ -167,7 +233,7 @@ impl Server {
             let reply = if access == Access::Guest && !guest_can_request(&request) {
                 Reply::Error(GUEST_REQUEST_DENIED.into())
             } else {
-                self.request(&mut attachment, request, peer_pid)
+                self.request_with_features(&mut attachment, request, peer_pid, recovery)
                     .unwrap_or_else(|error| Reply::Error(format!("{error:#}")))
             };
             if matches!(reply, Reply::Snapshot(_)) {
@@ -182,13 +248,31 @@ impl Server {
         }
     }
 
+    #[cfg(test)]
     fn request(
         &self,
         attachment: &mut Option<Attachment>,
         request: Request,
         peer_pid: u32,
     ) -> Result<Reply> {
+        self.request_with_features(attachment, request, peer_pid, false)
+    }
+
+    fn request_with_features(
+        &self,
+        attachment: &mut Option<Attachment>,
+        request: Request,
+        peer_pid: u32,
+        recovery: bool,
+    ) -> Result<Reply> {
         match request {
+            Request::ListRecoverable | Request::Recover { .. } | Request::Discard { .. } => {
+                ensure!(
+                    recovery,
+                    "workspace-recovery-v1 requires a local owner connection and enabled storage"
+                );
+                self.recovery_request(attachment, request)
+            }
             Request::Hello { .. } | Request::BridgeHello { .. } => {
                 bail!("session handshake already completed")
             }
@@ -205,11 +289,11 @@ impl Server {
                 Ok(Reply::Sessions(names))
             }
             Request::Create { name, launch } => {
-                *attachment = Some(self.create(name, launch)?);
+                *attachment = Some(self.create(name, launch, None)?);
                 Ok(Reply::Ok)
             }
             Request::Attach { name } => {
-                *attachment = Some(self.attach(self.get(&name)?)?);
+                *attachment = Some(self.attach(self.get(&name)?, recovery)?);
                 Ok(Reply::Ok)
             }
             Request::WatchShellEvents(filter) => {
@@ -232,7 +316,7 @@ impl Server {
             }
             Request::Close { name } => {
                 let session = self.get(&name)?;
-                session.close();
+                session.close()?;
                 self.remove(session.key());
                 Ok(Reply::Ok)
             }
@@ -320,14 +404,58 @@ impl Server {
         }
     }
 
-    fn create(&self, name: String, launch: Launch) -> Result<Attachment> {
+    fn create(
+        &self,
+        name: String,
+        launch: Launch,
+        layout: Option<ValidatedMux<()>>,
+    ) -> Result<Attachment> {
+        self.open_session(
+            name,
+            launch,
+            |name| {
+                let writer = self
+                    .store
+                    .as_ref()
+                    .map(|store| store.create(name))
+                    .transpose()?;
+                Ok((layout, writer))
+            },
+            false,
+        )
+    }
+
+    fn open_session(
+        &self,
+        name: String,
+        launch: Launch,
+        prepare: impl FnOnce(&str) -> Result<(Option<ValidatedMux<()>>, Option<persistence::Writer>)>,
+        recovered: bool,
+    ) -> Result<Attachment> {
         let key = self.reserve(name)?;
         let wake = Wake::new(key.clone(), self.output.clone());
         let opened = (|| {
             let id = format!("{}-{}", self.instance, key.id);
-            let session = Arc::new(Session::open(wake.clone(), id, launch, self.scope)?);
-            let attachment = self.attach(session.clone())?;
-            lock_or_recover(&self.sessions).insert(key.name.clone(), Slot::Running(session));
+            let (layout, writer) = prepare(&key.name)?;
+            let session = Arc::new(Session::open(
+                wake.clone(),
+                id,
+                launch,
+                self.scope,
+                layout,
+                writer,
+                recovered,
+            )?);
+            let attachment = self.attach(session.clone(), true)?;
+            if recovered {
+                session.prepare_recovery()?;
+            }
+            session.save_initial()?;
+            lock_or_recover(&self.sessions)
+                .insert(key.name.clone(), Slot::Running(session.clone()));
+            if recovered {
+                session.start_visible();
+            }
             // A fast child can notify before its mux has been registered.
             wake.ready();
             Ok(attachment)
@@ -338,9 +466,9 @@ impl Server {
         opened
     }
 
-    fn attach(&self, session: Arc<Session>) -> Result<Attachment> {
+    fn attach(&self, session: Arc<Session>, recovery: bool) -> Result<Attachment> {
         let id = next_id(&self.next_attachment)?;
-        session.attach(id)?;
+        session.attach(id, recovery)?;
         Ok(Attachment { id, session })
     }
 

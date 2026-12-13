@@ -17,6 +17,15 @@ fn endpoint(scope: Scope) -> Endpoint {
     endpoint
 }
 
+pub(crate) fn window_test_pair() -> (Pipe, Pipe) {
+    let endpoint = endpoint(Scope::Logon);
+    let security = endpoint.identity.security(Scope::Logon).unwrap();
+    let server = endpoint.create(&security, true).unwrap();
+    let client = endpoint.open().unwrap();
+    assert!(connected(&server).unwrap());
+    (server, client)
+}
+
 #[test]
 fn first_instance_is_exclusive_and_the_authenticated_pipe_is_duplex() {
     for scope in [Scope::Logon, Scope::SshShare] {

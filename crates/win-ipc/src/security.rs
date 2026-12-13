@@ -1,5 +1,11 @@
 //! Windows token and security descriptor operations shared by local IPC endpoints.
 
+mod storage;
+pub use storage::{
+    create_private_file, ensure_private_directory, open_private_lock, verify_private_directory,
+    verify_private_file, verify_user_directory,
+};
+
 use std::{
     ffi::c_void,
     io,
@@ -116,6 +122,19 @@ impl SidString {
     }
 }
 
+pub fn current_user_sid() -> io::Result<String> {
+    // SAFETY: GetCurrentProcess returns a valid pseudo-handle.
+    let token = unsafe { process_token(GetCurrentProcess()) }?;
+    let user = token_information(&token, TokenUser).map_err(|error| match error {
+        TokenInformationError::Size(error) | TokenInformationError::Read(error) => error,
+    })?;
+    // SAFETY: The usize-aligned TokenUser buffer contains TOKEN_USER and the SID
+    // it references. It remains live until SidString copies the SID.
+    let text = unsafe { SidString::new((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid) }?;
+    text.to_utf8()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
 pub struct SecurityDescriptor(LocalAllocation);
 
 // SAFETY: `ConvertStringSecurityDescriptorToSecurityDescriptorW` returns an immutable
@@ -145,21 +164,7 @@ impl SecurityDescriptor {
     pub fn for_current_user(flags: &str, access: &str) -> io::Result<Self> {
         // A protected DACL granting access to the actual token user works for
         // elevated terminals too, where the default object owner may be a group.
-        // SAFETY: `GetCurrentProcess()` returns a valid pseudo-handle.
-        let token = unsafe { process_token(GetCurrentProcess()) }?;
-        let user = match token_information(&token, TokenUser) {
-            Ok(user) => user,
-            Err(TokenInformationError::Size(error) | TokenInformationError::Read(error)) => {
-                return Err(error);
-            }
-        };
-        // SAFETY: `user` is `usize`-aligned and populated by `GetTokenInformation(TokenUser)`.
-        let sid = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-        // SAFETY: `sid` points into `user`, which remains live through `SidString::new`.
-        let sid_text = unsafe { SidString::new(sid) }?;
-        let sid = sid_text
-            .to_utf8()
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let sid = current_user_sid()?;
         let sddl = format!("D:P(A;{flags};{access};;;{sid})");
         Self::from_sddl(&sddl)
     }
@@ -177,8 +182,12 @@ impl SecurityDescriptor {
 /// Create a directory whose protected DACL grants full file access only to the current token user.
 pub fn create_private_directory(path: &Path) -> io::Result<()> {
     // Child files (such as AF_UNIX sockets) inherit the user-only ACE.
-    let acl = SecurityDescriptor::for_current_user("OICI", "FA")?;
+    let sid = current_user_sid()?;
+    let acl = SecurityDescriptor::from_sddl(&format!("O:{sid}D:P(A;OICI;FA;;;{sid})"))?;
     let path: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    if path[..path.len() - 1].contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     // SAFETY: `path` is null-terminated UTF-16 and `acl` remains alive through `CreateDirectoryW`.
     checked(unsafe { CreateDirectoryW(path.as_ptr(), &acl.attributes()) })
 }

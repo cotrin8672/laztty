@@ -1,6 +1,19 @@
 # 名前付きワークスペースの保存と復旧
 
-[PR 8 の分割案](recovery.md#pr-8-の分割案)の 8b と 8c 共通の契約。型名、CLI、保存形式は提案。復旧は「保存してある木を開く」と「各葉で起動してよいものを決める」の二段階で進める。
+[PR 8 の分割案](recovery.md#pr-8-の分割案)の 8b と 8c 共通の契約。8b-3 までの実装範囲を冒頭に示す。アプリの再開と終了時の選択は後続の設計。復旧は「保存してある木を開く」と「各葉で起動してよいものを決める」の二段階で進める。
+
+## 8b-3 までの実装範囲
+
+[保存処理](../../crates/laztty/src/session_server/persistence.rs)は通常権限のローカル名前付きセッションで有効。SSH 共有と昇格プロセスでは保存しない。保存先を検証できない場合も、理由を記録してサーバー自体は起動する。
+
+- 初回の接続と世代の確定が済んでから、名前の SHA-256 に対応するファイルを公開する。保存先を名前の文字列から直接組み立てない。起動の途中で失敗した場合は、書き手の終了と予約の解放を待つ。
+- 書き手はセッション単位で一つ。変更した順に木全体を渡し、書き手が確定した世代番号を進める。比率とフォーカスは先頭の変更から最大 250 ms まとめる。分割、タブ作成、明示終了、子の終了は直ちに書き手へ渡す。全セッションで共有する出力スレッドでは完了を待たず、削除確定時に書き手から通知を受ける。
+- 保存の失敗時にも画面の操作が既に反映されていることがある。公開済みの木と削除の保存は、次の変更がなければ 250 ms 後に再試行する。共有違反または検査済みファイルの置換時のアクセス拒否が続く場合は間隔を倍にし、最大 5 秒間隔で再試行する。次の変更があればその木を優先する。その他の失敗が再試行後も続く場合はログに記録し、次の変更または明示的な終了で再度保存を試みる。削除が確定するまでは名前を解放しない。起動権の消費や初回の名前公開に対しては自動再試行しない。
+- セッションの変更中にパニックが発生した場合は、そのセッションの書き手への送信を止める。削除の印は付けず、確定済みの世代を復旧用に残す。
+- 索引に載っていない孤立ファイルと、名前を再利用した後の削除済み領域は復旧候補にしない。これらをまとめて回収する処理は未実装。プロセス停止を模擬して復旧を確認する。電源断時の永続性は未検証。
+- 8b-3 は作成時の作業先と論理レイアウトを扱う。OSC からの更新、再開候補の実行、終了時の UI は後続の統合対象。
+
+Windows で `cargo test --locked -p laztty --bin laztty recover`、`cargo test --locked -p laztty --bin laztty persistence` と `cargo test --locked -p laztty-win-ipc security::storage` を実行する。索引置換の前後で子プロセスを終了する試験、起動権の確定前後で強制終了する試験、共有違反を起こして復旧する試験を含む。[変異テストの実行手順](../quality.md)も参照。
 
 ## 論理構造と実行状態
 
@@ -47,9 +60,15 @@ AttemptV1   { record_id, run_epoch, outcome: Claimed | Failed | Skipped }
 | Starting | 状態表示と閉じる。入力は蓄積しない | 完了時に世代を再照合。閉じた後の完了なら生成済みの子を回収 |
 | Running | 既存の入出力、履歴、タイトル、D&D、クリップボード | 終了理由により葉を除去、またはシェルに一度交代 |
 | ExitPending | 終了表示と明示 close。PTY には送信しない | 第 1 プロセスの終了猶予が満了すれば葉を除去。OS 終了と重なれば保存対象に残す |
-| Failed | 理由と「通常シェルを開く」「閉じる」 | 利用者が選択するまで待機。アプリを再試行しない |
+| Failed（8c のアプリ再開時） | 理由と「通常シェルを開く」「閉じる」 | 利用者が選択するまで待機。アプリを再試行しない |
 
-[端末専用 mux 操作](../../crates/session/src/mux/terminal.rs) の resize・反復・終了回収・ラベル取得を、実端末を取り出す射影またはクロージャ付きに一般化する。非稼働の葉に対して `Deref` しない。分割可否・移動・サイズ変更は木で判定し、実 PTY の操作だけ Running に限定する。[control](../../crates/laztty/src/session_server/session/control.rs) の panes・split・focus・resize、[View](../../crates/laztty/src/session_server/view.rs) の選択と capture にも同じ区別を適用。フレームを偽造せず、待機表示は GUI が描く。
+**8b-3 までの動作。** 稼働中のペインと未起動のペインを同じタブに置ける。検証済みの木をサーバー内部から復元すると、全ペインを Dormant で作る。通常の作成要求は従来どおり最初の端末を起動する。復旧時のローカルペインは Waiting で始まり、初めて表示すると Starting に移る。起動に失敗したペインには固定の失敗メッセージと再試行・終了の案内を表示する。詳しい理由はログに残す。左クリックで再試行できる。SSH は SshPlaceholder で待機し、左クリックでローカルシェルを開く。SSH 接続は再実行しない。
+
+- [端末専用 mux 操作](../../crates/session/src/mux/terminal.rs) は `TerminalSlot::terminal` を通して稼働中の端末だけをリサイズし、出力と終了を回収する。待機ペインも分割、移動、サイズ変更、閉じる操作の対象になる。待機ペインから分割した場合は新しい側だけに子プロセスを作る。新しいペインやタブの作業先を指定せず、待機ペインに保存したディレクトリが使えない場合は、復旧要求の作業ディレクトリを使う。明示したパスにはこの代替を適用しない。
+- [サーバー](../../crates/laztty/src/session_server/session.rs) は選択とフォーカスを接続ごとに記録する。キーの長押しは、最初の押下を受け取った端末にだけ送る。再接続直後などで押下記録がなければ、選択中の端末が稼働中でも繰り返し入力を破棄する。待機ペインの通常入力は破棄し、スクロールへは移動なしと返す。ローカルの未起動ペインには実行中のプログラムがないため、一覧の program は空欄にする。待機ペインだけになってもセッションは継続する。
+- [スナップショット](../../crates/laztty/src/session_wire.rs) は稼働中の `panes` と、ID と矩形だけを持つ `dormant` を区別する。待機ペインがなければ `dormant` は送らない。[GUI](../../crates/laztty/src/session_window/scene.rs) が待機表示を描き、履歴、端末モード、カーソル、画像キャッシュを持たせない。公開する復旧経路での旧クライアントの扱いは[復旧の入口](#復旧の入口)に従う。
+
+`cargo test --locked -p laztty --bin laztty session_server::tests::dormant` で、2 接続からの選択と削除、JSON・CBOR の往復、分割後の入力先、実プロセス終了後の再接続を確認できる。同梱 ConPTY と実ウィンドウでの確認は `uv run --script tools/check_dormant_window_windows.py`。通常の起動と同じビルド環境を使う。試験は一時的にフォーカスを移し、スクリーンショットと検査結果を `target/measurements/dormant-window` に出力する。
 
 ## 保存の手順
 
@@ -75,10 +94,11 @@ claim(workspace_id, run_epoch, pane_id, pane_epoch, record_id, expected_revision
 
 ## 復旧の入口
 
-- [session_cli.rs](../../crates/laztty/src/session_cli.rs) に `session recover --list` と `session recover NAME` を追加。前者は候補名、保存日時、理由、世代のみ。既存の `session list` の JSON と `attach` の稼働中限定の意味を保つ。同名の保存があれば `new` で上書きせず、復旧または明示破棄を案内する。`session recover NAME --discard` は対象 ID と世代を確認して破棄する。
-- [session_wire.rs](../../crates/laztty/src/session_wire.rs) に `workspace-recovery-v1` の機能交渉、`ListRecoverable`、`Recover { id, generation, launch }`、`Discard`、葉の状態と選択要求を追加。通常の Hello とブリッジを区別し、ローカル所有者限定。旧クライアントには既存の稼働セッションだけを見せ、待機葉の描画が必要な接続には更新案内を返す。JSON と CBOR の往復を検証する。
+- [session_cli.rs](../../crates/laztty/src/session_cli.rs) に `session recover --list` と `session recover NAME` を追加。前者の JSON は `name`、`saved_at_unix_ms`、`reason`、`generation` だけで、内部 ID は表示しない。現在は通常経路で Clean を書かず、候補の理由は `unclean shutdown`。同じ Windows ユーザーとビルドの保存だけを対象にし、稼働中、破損、所有者の終了を確認できない記録は除外する。既存の `session list` の JSON と `attach` の稼働中限定の意味を保つ。同名の保存があれば `new` で上書きせず、復旧または明示破棄を案内する。`session recover NAME --discard` は対象 ID と世代を確認して破棄する。
+- [session_wire.rs](../../crates/laztty/src/session_wire.rs) に `workspace-recovery-v1` の機能交渉、`ListRecoverable`、`Recover { target, launch }`、`Discard { target }`、待機状態を追加。`target` は名前・ワークスペース ID・保存世代で、操作時に再照合する。明示的な選択には `FocusPane` を使う。通常の Hello とブリッジを区別し、ローカル所有者限定。旧クライアントには既存の稼働セッションだけを見せ、待機葉の描画が必要な接続には更新案内を返す。JSON と CBOR の往復を検証する。
+- 新たな所有者を記録する際は、復旧中の ID・世代・実行世代を `restoring` に残す。排他を再取得でき、初回保存がまだ確定していない場合だけ、同じサーバーから再試行できる。初回保存の確定で世代が進むと、この例外は無効になる。
 - 復旧は通常の `Create` と同様に新サーバー起動可。復旧要求の `Launch` から現在のシェル、環境、cwd、スタイル、寸法、型付きの設定を受ける。保存した任意コマンドを `default_command` に流さない。`Server::reserve` の Starting と workspace 排他の両方を確保し、検証済みの木と初回 View を登録してから可視葉に起動要求を送る。競合した GUI は稼働セッションへの attach を案内する。
-- `Live::remember` と初回 attach で全 View の可視タブの和を求め、Dormant の葉だけ遷移させる。タブを離れても既に動いた子は止めない。未選択のまま再起動しても候補を保持する。旧 View、同名の別セッション、処理済みの回答は破棄。従来の `Wake` は起動完了時にも通知する。
+- `Live::remember` と初回 attach で全 View の可視タブの和を求め、Dormant の葉だけ遷移させる。タブを離れても既に動いた子は止めない。未選択のまま再起動しても候補を保持する。同じ ID を維持して Running へ移るときは、選択中でフォーカスのある View があれば新しい端末へフォーカスを通知する。旧 View、同名の別セッション、処理済みの回答は破棄。従来の `Wake` は起動完了時にも通知する。
 
 ## 終了とシャットダウン
 

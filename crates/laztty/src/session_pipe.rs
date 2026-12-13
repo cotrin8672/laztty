@@ -5,7 +5,7 @@ mod identity;
 mod io_pipe;
 mod launch;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use build::build_id;
 pub(crate) use io_pipe::Pipe;
@@ -46,6 +46,15 @@ pub(crate) enum Scope {
 pub(crate) enum Access {
     Owner,
     Guest,
+}
+
+pub(crate) fn endpoint_name(scope: Scope) -> Result<String> {
+    let endpoint = Endpoint::current(scope)?;
+    anyhow::ensure!(
+        endpoint.identity.can_persist(),
+        "workspace storage requires medium integrity"
+    );
+    Ok(endpoint.name)
 }
 
 struct Endpoint {
