@@ -58,6 +58,42 @@ fn failed_index_replacement_keeps_both_generations_until_retry_commits() {
 }
 
 #[test]
+fn live_observer_restarts_on_rotation_but_propagates_stable_damage() {
+    let (_root, dir) = isolated();
+    let mut state = sample();
+    commit(&dir, &state).unwrap();
+    state.saved_generation += 1;
+    commit(&dir, &state).unwrap();
+    let stale = read_bytes(&dir.join(INDEX), INDEX_LIMIT).unwrap();
+    let old = index(&dir).previous.unwrap().path(&dir).unwrap();
+    let mut first = true;
+    let observed = observe(&dir, || {
+        if std::mem::take(&mut first) {
+            state.saved_generation += 1;
+            commit(&dir, &state)?;
+            // Ensure the same interleaving even if cleanup was deferred.
+            if old.exists() {
+                fs::remove_file(&old)?;
+            }
+            return load(&dir, &stale).map(|(_, saved)| saved);
+        }
+        read(&dir)
+    })
+    .unwrap();
+    assert_eq!(observed, state);
+    fs::remove_file(index(&dir).previous.unwrap().path(&dir).unwrap()).unwrap();
+    let mut reads = 0;
+    assert!(
+        observe(&dir, || {
+            reads += 1;
+            read(&dir)
+        })
+        .is_err()
+    );
+    assert_eq!(reads, 1);
+}
+
+#[test]
 fn damaged_current_never_falls_back_or_allows_reinitialization() {
     let (_root, dir) = isolated();
     let initial = sample();
