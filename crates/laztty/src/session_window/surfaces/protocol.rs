@@ -37,6 +37,9 @@ impl AttachedWindow {
         // Bound work per wake even when notifications arrive continuously.
         for _ in 0..64 {
             let Some(push) = self.client.take_webview() else {
+                if self.client.take_event_gap() {
+                    self.resync_pages();
+                }
                 return;
             };
             let id = (push.pane, push.id);
@@ -46,6 +49,18 @@ impl AttachedWindow {
         }
         if !self.queued.swap(true, std::sync::atomic::Ordering::AcqRel) {
             let _ = self.output_proxy.send_event(super::Wake::Output);
+        }
+    }
+
+    fn resync_pages(&self) {
+        for page in self.surfaces.pages.values() {
+            if page.view.page_ready()
+                && let Err(error) = page
+                    .view
+                    .send_page_event("laztty.resync", &serde_json::Value::Null)
+            {
+                tracing::warn!("request Orzma page resync: {error:#}");
+            }
         }
     }
 

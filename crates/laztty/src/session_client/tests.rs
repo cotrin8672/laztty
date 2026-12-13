@@ -658,7 +658,48 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
 }
 
 #[test]
-fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
+fn stalled_window_coalesces_event_loss_and_preserves_replies() {
+    use wire::{PagePush, WindowPush};
+    let mut state = WindowState::default();
+    let push = |action| WindowPush {
+        pane: 1,
+        id: 2,
+        generation: 3,
+        action,
+    };
+    let event = || {
+        push(PagePush::Event {
+            event: "changed".into(),
+            payload: serde_json::Value::Null,
+        })
+    };
+    for _ in 0..1024 {
+        state.queue_webview(event()).unwrap();
+    }
+    assert_eq!(state.pushes.len(), 256);
+    assert!(!state.take_event_gap());
+    state
+        .queue_webview(push(PagePush::Reply {
+            page_req: "o1".into(),
+            outcome: Ok(serde_json::Value::Null),
+        }))
+        .unwrap();
+    assert!(matches!(
+        state.pushes.back().unwrap().action,
+        PagePush::Reply { .. }
+    ));
+    while let Some(item) = state.pushes.pop_front() {
+        state.push_bytes -= item.cost();
+    }
+    assert_eq!(state.push_bytes, 0);
+    assert!(state.take_event_gap());
+    assert!(!state.take_event_gap());
+    assert!(state.queue_webview(event()).unwrap());
+    assert_eq!(state.pushes.len(), 1);
+}
+
+#[test]
+fn full_input_queue_delivers_latest_focus_and_webview_consent_when_writes_resume() {
     let (peer, mut server) = connected_streams();
     let shutdown = peer.try_clone().unwrap();
     let (resume, paused) = mpsc::sync_channel(1);
@@ -706,6 +747,7 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
         window.send(Command::TakeSize).unwrap_err().to_string(),
         "session input queue is full"
     );
+    window.enable_webviews().unwrap();
     for focused in [true, false, true, true] {
         window.focus(focused).unwrap();
     }
@@ -739,6 +781,10 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
             epoch: 3,
             clipboard_transfer: true,
         }
+    ));
+    assert!(matches!(
+        wire::read(&mut server).unwrap(),
+        Request::EnableWebviews
     ));
     let mut index = 0;
     let mut polled = false;

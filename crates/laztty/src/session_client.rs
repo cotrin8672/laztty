@@ -306,10 +306,12 @@ pub(crate) enum WindowUpdate {
 struct WindowState {
     pushes: std::collections::VecDeque<wire::WindowPush>,
     push_bytes: usize,
+    missed_events: bool,
     after: Option<u64>,
     polling: bool,
     refresh_after_poll: bool,
     focus: (bool, u64),
+    enable_webviews: bool,
     /// Selection commands written before the poll in flight.
     polled_selections: u64,
     /// Selection commands reflected by `latest`.
@@ -330,6 +332,31 @@ struct WindowState {
 }
 
 impl WindowState {
+    fn queue_webview(&mut self, push: wire::WindowPush) -> Result<bool> {
+        let cost = push.cost();
+        // A modal dialog can suspend GUI dispatch indefinitely. Reserve room
+        // for replies, assets and lifecycle operations. After a gap, withhold
+        // deltas until the GUI has drained older updates and can resynchronize.
+        if matches!(push.action, wire::PagePush::Event { .. })
+            && (self.missed_events || self.pushes.len() >= 256 || self.push_bytes + cost > 32 << 20)
+        {
+            let notify = !self.missed_events;
+            self.missed_events = true;
+            return Ok(notify);
+        }
+        ensure!(
+            self.pushes.len() < 512 && cost <= (128 << 20) - self.push_bytes,
+            "session page delivery queue overflow"
+        );
+        self.push_bytes += cost;
+        self.pushes.push_back(push);
+        Ok(true)
+    }
+
+    fn take_event_gap(&mut self) -> bool {
+        self.pushes.is_empty() && std::mem::take(&mut self.missed_events)
+    }
+
     fn record_update(&mut self, update: Option<WindowUpdate>) {
         // The server captures a view after applying every request
         // written before its poll. Unchanged confirms the newest view
@@ -397,16 +424,10 @@ impl WindowWorker {
                 copied,
                 notice,
             } = stream.read(&mut reader, codec, |push| {
-                let mut state = lock_or_recover(&self.state);
-                let cost = push.cost();
-                ensure!(
-                    state.pushes.len() < 512 && cost <= (128 << 20) - state.push_bytes,
-                    "session page delivery queue overflow"
-                );
-                state.push_bytes += cost;
-                state.pushes.push_back(push);
-                drop(state);
-                (self.wake)();
+                let notify = lock_or_recover(&self.state).queue_webview(push)?;
+                if notify {
+                    (self.wake)();
+                }
                 Ok(())
             })?;
             ensure!(
@@ -506,7 +527,7 @@ impl WindowWorker {
             self.write_clipboard_reply(&mut writer, codec)?;
             let now = Instant::now();
             if now >= deadline {
-                self.write_focus(&mut writer, codec, &mut sent_focus_epoch)?;
+                self.write_window_state(&mut writer, codec, &mut sent_focus_epoch)?;
                 let poll = {
                     let mut state = lock_or_recover(&self.state);
                     if state.polling {
@@ -541,7 +562,7 @@ impl WindowWorker {
                     }
                 }
                 Ok(request) => {
-                    self.write_focus(&mut writer, codec, &mut sent_focus_epoch)?;
+                    self.write_window_state(&mut writer, codec, &mut sent_focus_epoch)?;
                     if matches!(
                         request,
                         Request::Scroll { .. } | Request::PaneCommand { .. }
@@ -560,13 +581,16 @@ impl WindowWorker {
         Ok(())
     }
 
-    fn write_focus(
+    fn write_window_state(
         &self,
         writer: &mut impl Write,
         codec: WireCodec,
         sent_epoch: &mut u64,
     ) -> Result<()> {
-        let (focused, epoch) = lock_or_recover(&self.state).focus;
+        let ((focused, epoch), enable_webviews) = {
+            let mut state = lock_or_recover(&self.state);
+            (state.focus, std::mem::take(&mut state.enable_webviews))
+        };
         if epoch != *sent_epoch {
             wire::write_with(
                 writer,
@@ -578,6 +602,9 @@ impl WindowWorker {
                 codec,
             )?;
             *sent_epoch = epoch;
+        }
+        if enable_webviews {
+            wire::write_with(writer, &Request::EnableWebviews, codec)?;
         }
         Ok(())
     }
@@ -763,15 +790,21 @@ impl WindowConnection {
     /// Only an explicit decision in the local window starts SSH page delivery.
     pub fn enable_webviews(&self) -> Result<()> {
         ensure!(self.remote, "local WebViews already enabled");
-        self.commands
-            .try_send(Request::EnableWebviews)
-            .map_err(|_| anyhow::anyhow!("cannot enable page delivery"))
+        ensure!(!self.window.disconnect.closed(), "session disconnected");
+        // Consent is a one-off decision. The next input or poll carries it
+        // even if every slot in the bounded input queue is occupied.
+        lock_or_recover(&self.window.state).enable_webviews = true;
+        Ok(())
     }
 
     pub fn webview(&self, request: wire::PageRequest) -> Result<()> {
         self.commands
             .try_send(Request::Webview(request))
             .map_err(|_| anyhow::anyhow!("session page request queue unavailable"))
+    }
+
+    pub fn take_event_gap(&self) -> bool {
+        lock_or_recover(&self.window.state).take_event_gap()
     }
 
     pub fn take_webview(&self) -> Option<wire::WindowPush> {

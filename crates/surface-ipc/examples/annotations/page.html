@@ -192,7 +192,11 @@ if (role==="card") {
     } else refresh();
   }
   window.orzma.on("annotations_changed",changed);
-  window.addEventListener("pagehide",()=>window.orzma.off("annotations_changed",changed));
+  window.orzma.on("laztty.resync",refresh);
+  window.addEventListener("pagehide",()=>{
+    window.orzma.off("annotations_changed",changed);
+    window.orzma.off("laztty.resync",refresh);
+  });
   window.addEventListener("focus",refresh);
   refresh();
 }
