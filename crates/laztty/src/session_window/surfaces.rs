@@ -81,7 +81,10 @@ impl Surfaces {
 
 impl AttachedWindow {
     pub(super) fn allow_surfaces(&mut self) -> Result<()> {
-        if !self.client.is_remote() || std::mem::replace(&mut self.surfaces.asked, true) {
+        if self.displayed_layout.is_none()
+            || !self.client.is_remote()
+            || std::mem::replace(&mut self.surfaces.asked, true)
+        {
             return Ok(());
         }
         // The owner must be visible before opening its modal consent dialog.

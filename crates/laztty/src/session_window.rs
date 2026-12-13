@@ -252,6 +252,7 @@ impl AttachedWindow {
                 false
             }
             GuiEvent::Wake(Wake::WebView) => {
+                self.allow_surfaces()?;
                 self.poll_configured()?;
                 self.poll_surfaces()?;
                 if !self.focused
