@@ -1,4 +1,4 @@
-use laztty_geometry::{GridPlacement, SurfaceOffset, place_surface};
+use laztty_geometry::{GridPlacement, place_surface, surface::SurfaceOffset};
 
 /// A validated Orzma instance identifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

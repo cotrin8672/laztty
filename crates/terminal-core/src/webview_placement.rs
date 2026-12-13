@@ -236,7 +236,7 @@ impl TerminalSession {
     }
 }
 
-#[cfg(feature = "apc-fuzzing")]
+#[cfg(any(test, feature = "apc-fuzzing"))]
 mod apc_fuzz;
 #[cfg(any(test, feature = "apc-fuzzing"))]
 mod stream_observation;

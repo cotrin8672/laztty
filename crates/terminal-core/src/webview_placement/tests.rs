@@ -91,6 +91,13 @@ proptest! {
     })]
 
     #[test]
+    fn mixed_mounts_removals_and_cursor_moves_survive_pty_splits(
+        operations in proptest::collection::vec(any::<u8>(), 4..=32),
+    ) {
+        apc_fuzz::check_apc_stream(&operations);
+    }
+
+    #[test]
     fn fixture_apc_is_independent_of_pty_read_boundaries(
         offsets in proptest::collection::btree_set(0..128usize, 2..12),
     ) {
