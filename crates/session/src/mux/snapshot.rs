@@ -209,6 +209,8 @@ impl<S> Multiplexer<S> {
             size,
         };
         mux.layout(size);
+        // The last attached view can differ from the tab's saved selection.
+        mux.tabs[active_tab].active = snapshot.last_location.1;
         mux.record_focus(snapshot.last_location.1);
         mux
     }

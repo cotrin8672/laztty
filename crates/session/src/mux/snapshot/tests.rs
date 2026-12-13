@@ -70,6 +70,17 @@ fn layout_round_trip_recomputes_cells_without_children_or_launch_details() {
 }
 
 #[test]
+fn last_location_takes_precedence_over_tab_selection_on_restore() {
+    let mut saved: MuxSnapshot<u32> = serde_json::from_value(fixture()).unwrap();
+    saved.last_location.1 = 0;
+    let mux = Multiplexer::restore(saved.validate().unwrap(), (80, 24), |_, _, value| {
+        (value, PaneProgram::Local("shell".into()))
+    });
+    assert_eq!(mux.active_id(), 0);
+    assert_eq!(mux.tab_active_pane(mux.tab_at(1).unwrap()), Some(2));
+}
+
+#[test]
 fn reject_inconsistent_identity_selection_and_counters() {
     for (pointer, bad) in [
         ("/tabs/1/id", json!(0)),
