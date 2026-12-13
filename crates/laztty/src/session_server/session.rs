@@ -338,10 +338,14 @@ impl Session {
     }
 
     #[cfg(test)]
-    pub(super) fn pane_output_for_test(&self, pane: PaneId) -> Option<(Frame, bool)> {
+    pub(super) fn inspect_pane_for_test<T>(
+        &self,
+        pane: PaneId,
+        inspect: impl FnOnce(&laztty_core::TerminalSession) -> T,
+    ) -> T {
         let guard = self.lock_live();
-        let terminal = guard.as_ref()?.mux.terminal(pane)?;
-        Some((terminal.snapshot(), terminal.exited()))
+        let terminal = guard.as_ref().unwrap().mux.terminal(pane).unwrap();
+        inspect(terminal)
     }
 
     #[cfg(test)]
