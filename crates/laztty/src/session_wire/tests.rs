@@ -5,20 +5,23 @@ use std::path::PathBuf;
 mod recovery;
 
 #[test]
-fn surface_commands_keep_the_pane_and_document_identity_on_both_codecs() {
-    use crate::surface_host::Input as PageInput;
+fn page_commands_keep_the_origin_on_both_codecs() {
+    use crate::webview::NativePageEvent;
     for codec in [WireCodec::Json, WireCodec::Binary] {
-        let message = Command::Surface {
+        let message = Request::Webview(PageRequest {
             pane: 4,
             id: 7,
-            input: PageInput::Commit("日本語".into()),
-        };
-        assert!(message.needs_layout());
+            generation: 8,
+            action: PageAction::Protocol(NativePageEvent::Emit {
+                event: "submit".into(),
+                payload: "日本語".into(),
+            }),
+        });
         let mut bytes = Vec::new();
         write_with(&mut bytes, &message, codec).unwrap();
         assert!(
-            matches!(read_with::<Command>(&mut bytes.as_slice(),codec).unwrap(),
-        Command::Surface{pane:4,id:7,input:PageInput::Commit(text)} if text=="日本語")
+            matches!(read_with::<Request>(&mut bytes.as_slice(),codec).unwrap(),
+          Request::Webview(PageRequest{pane:4,id:7,generation:8,action:PageAction::Protocol(NativePageEvent::Emit{event,payload})}) if event=="submit" && payload=="日本語")
         );
     }
 }

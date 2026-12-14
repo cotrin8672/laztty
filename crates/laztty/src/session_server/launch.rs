@@ -473,6 +473,8 @@ mod tests {
             "laztty_surface_token",
             "orzma_sock",
             "orzma_token",
+            "laztty_orzma_ext",
+            "laztty_orzma_ext_sock",
             "laztty_exe",
             "laztty_session",
             "laztty_session_id",

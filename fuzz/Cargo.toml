@@ -51,3 +51,7 @@ test = false
 doc = false
 bench = false
 required-features = ["fuzzing", "session"]
+
+[patch.crates-io]
+# This standalone workspace needs the same Windows launcher API as laztty.
+portable-pty = { path = "../vendor/portable-pty" }

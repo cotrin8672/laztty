@@ -26,7 +26,7 @@ from distribution_desktop import fixture, pane_input
 from distribution_desktop.bundle import RUNTIME, extract, loaded_runtime, sha256, verify_archive
 from distribution_desktop.window import (
     PrivateWindow, bounds, check, child_processes, client_area_animations, enable_client_area_animations,
-    input_desktop_name, reap, set_thread_dpi, webview2_runner_policy,
+    input_desktop_name, private_webviews, reap, set_thread_dpi, webview2_runner_policy,
 )
 
 ENTRY = Path(__file__).resolve()
@@ -326,9 +326,16 @@ class Motion:
         pane_input.require_children(owner, children)
         hosts = [child.pid for child in child_processes(owner)
                  if child.name().casefold() == "laztty.exe" and child.cmdline()[1:] == ["__surface-host"]]
-        if len(hosts) != 1:
-            raise RuntimeError(f"Expected one WebView host under server PID {owner}, found {hosts}")
-        self.report.update(children=children, surface_host_pid=hosts[0],
+        if hosts:
+            raise RuntimeError(f"Unexpected server-side WebView hosts: {hosts}")
+        # Elevated WebView2 may use a broker outside the GUI process tree.
+        # The exclusive test profile and the DOM checks below identify the browser.
+        browsers = [child.pid for child in private_webviews(self.case)
+                    if child.name().casefold() == "msedgewebview2.exe"
+                    and not any(arg.startswith("--type=") for arg in child.cmdline())]
+        if len(browsers) != 1:
+            raise RuntimeError(f"Expected one local WebView2 browser for GUI {self.window.pid}, found {browsers}")
+        self.report.update(children=children, webview_gui_pid=self.window.pid, browser_pid=browsers[0],
                            loaded_runtime=loaded_runtime(owner, binaries, localappdata=self.case))
         browser = WebView(self.window, port)
         try:

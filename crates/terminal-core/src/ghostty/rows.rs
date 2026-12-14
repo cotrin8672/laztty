@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use super::{GridSpace, PlacementChange, Terminal};
+use super::{GridSpace, InlineTicket, Terminal, placements::AnchorBase};
 use std::ops::RangeInclusive;
 use vte::{Params, Parser, Perform};
 
@@ -50,6 +50,19 @@ struct Margins {
     cols: RangeInclusive<u16>,
 }
 
+struct RowShift {
+    rows: RangeInclusive<u16>,
+    cols: RangeInclusive<u16>,
+    full_width: bool,
+    delta: i32,
+}
+
+struct PinMove {
+    id: InlineTicket,
+    col: u16,
+    destination: Option<u16>,
+}
+
 impl Perform for Margins {
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
         if ignore || !intermediates.is_empty() {
@@ -75,18 +88,58 @@ impl Terminal {
             .expect("CSI boundary includes the final byte");
         self.write(prefix);
         let alternate = self.native.alternate();
-        if !self
-            .anchors
-            .iter()
-            .any(|anchor| anchor.alternate == alternate)
-        {
-            self.write(std::slice::from_ref(final_byte));
-            return;
-        }
-        let Some(Margins { mut rows, cols }) = self.margins() else {
+        let Some(shift) = self.row_shift(command, alternate) else {
             self.write(std::slice::from_ref(final_byte));
             return;
         };
+
+        // Some of Ghostty's in-place row edits keep their grid pins fixed or
+        // clamp erased pins. Map affected anchors from the active points just
+        // before the operation, and rebind in the resulting native grid.
+        let affected = self.affected_pins(shift, alternate);
+        let might_write_selection = self.selection_intersects_active();
+        self.vt_write(std::slice::from_ref(final_byte));
+        self.invalidate_changed_selection(might_write_selection);
+        let mut evicted = Vec::new();
+        for anchor in self
+            .anchors
+            .iter_mut()
+            .filter(|anchor| anchor.alternate == alternate)
+        {
+            let AnchorBase::Pinned {
+                pin,
+                last_row,
+                following,
+                ..
+            } = &mut anchor.base
+            else {
+                continue;
+            };
+            if let Some(movement) = affected.iter().find(|m| m.id == anchor.id) {
+                let point = movement
+                    .destination
+                    .filter(|row| pin.move_active(&mut self.native, movement.col, (*row).into()));
+                let Some(row) = point else {
+                    evicted.push(anchor.id);
+                    continue;
+                };
+                *last_row = row.into();
+            }
+            if alternate {
+                *following = Self::following_pin(pin, &self.native);
+            }
+        }
+        self.evict_anchors(&evicted);
+        self.reconcile();
+    }
+
+    fn row_shift(&self, command: RowCommand, alternate: bool) -> Option<RowShift> {
+        if !self.anchors.iter().any(|anchor| {
+            anchor.alternate == alternate && matches!(anchor.base, AnchorBase::Pinned { .. })
+        }) {
+            return None;
+        }
+        let Margins { mut rows, cols } = self.margins()?;
 
         let (delta, at_cursor) = match command {
             RowCommand::ScrollUp(count) => (-i32::from(count), false),
@@ -105,8 +158,7 @@ impl Terminal {
             && *rows.start() == 0
             && full_width;
         if delta == 0 || moves_into_history {
-            self.write(std::slice::from_ref(final_byte));
-            return;
+            return None;
         }
         if at_cursor {
             let (x, y) = self.native.cursor_position();
@@ -115,63 +167,52 @@ impl Terminal {
                 || (matches!(command, RowCommand::ReverseIndex) && y != *rows.start())
                 || (matches!(command, RowCommand::Index) && y != *rows.end())
             {
-                self.write(std::slice::from_ref(final_byte));
-                return;
+                return None;
             }
             if matches!(command, RowCommand::Insert(_) | RowCommand::Delete(_)) {
                 rows = y..=*rows.end();
             }
         }
 
-        // Some of Ghostty's in-place row edits keep their grid pins fixed or
-        // clamp erased pins. Map affected anchors from the active points just
-        // before the operation, and rebind in the resulting native grid.
-        let affected: Vec<_> = self
-            .anchors
+        Some(RowShift {
+            rows,
+            cols,
+            full_width,
+            delta,
+        })
+    }
+
+    fn affected_pins(&self, shift: RowShift, alternate: bool) -> Vec<PinMove> {
+        let RowShift {
+            rows,
+            cols,
+            full_width,
+            delta,
+        } = shift;
+        self.anchors
             .iter()
             .filter(|anchor| anchor.alternate == alternate)
             .filter_map(|anchor| {
-                let point = anchor.pin.point(GridSpace::Active)?;
+                let AnchorBase::Pinned { pin, column, .. } = &anchor.base else {
+                    return None;
+                };
+                let point = pin.point(GridSpace::Active)?;
+                let column = if alternate { *column } else { point.x };
                 let current_row = u16::try_from(point.y).ok()?;
-                if (full_width || cols.contains(&anchor.column(point.x)))
-                    && rows.contains(&current_row)
-                {
+                if (full_width || cols.contains(&column)) && rows.contains(&current_row) {
                     let destination = u16::try_from(i32::from(current_row) + delta)
                         .ok()
                         .filter(|row| rows.contains(row));
-                    Some((anchor.id, point.x, destination))
+                    Some(PinMove {
+                        id: anchor.id,
+                        col: point.x,
+                        destination,
+                    })
                 } else {
                     None
                 }
             })
-            .collect();
-        let might_write_selection = self.selection_intersects_active();
-        self.vt_write(std::slice::from_ref(final_byte));
-        self.invalidate_changed_selection(might_write_selection);
-        let height = self.native.rows();
-        let mut evicted = Vec::new();
-        self.anchors.retain_mut(|anchor| {
-            if anchor.alternate != alternate {
-                return true;
-            }
-            if let Some(&(_, col, row)) = affected.iter().find(|(id, _, _)| *id == anchor.id) {
-                let point =
-                    row.filter(|row| anchor.pin.move_active(&mut self.native, col, (*row).into()));
-                let Some(row) = point else {
-                    evicted.push(anchor.id);
-                    return false;
-                };
-                anchor.last_row = row.into();
-            }
-            if alternate {
-                anchor.following = anchor.following_pin(&self.native, height);
-            }
-            true
-        });
-        for instance in evicted {
-            self.changed(PlacementChange::Evicted(instance));
-        }
-        self.reconcile();
+            .collect()
     }
 
     fn margins(&self) -> Option<Margins> {

@@ -253,8 +253,12 @@ def start_on_desktop(process, desktop_name, binary, launch, case, env, log_path)
         startup.stdout = startup.stderr = msvcrt.get_osfhandle(log.fileno())
         os.set_handle_inheritable(startup.stdin, True)
         os.set_handle_inheritable(startup.stdout, True)
-        # CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
-        check(create_process(str(binary), command, None, None, True, 0x08000400,
+        # Match session_pipe::launch for the managed server. CREATE_NO_WINDOW
+        # would give the console-subsystem binary a hidden conhost child even
+        # before recovery has started any shell.
+        flags = (subprocess.DETACHED_PROCESS if launch[1:2] == ["__session-server"]
+                 else subprocess.CREATE_NO_WINDOW)
+        check(create_process(str(binary), command, None, None, True, flags | 0x400,  # CREATE_UNICODE_ENVIRONMENT
                              environment, str(case), ct.byref(startup), ct.byref(process)))
 
 

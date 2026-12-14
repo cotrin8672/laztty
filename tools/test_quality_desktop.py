@@ -18,7 +18,12 @@ class DesktopShardsTest(unittest.TestCase):
             self.assertTrue(kwargs["check"])
             tool = command[1]
             if "--case" not in command:
-                calls.append((tool, command[-1] if "--view" in command else None))
+                mode = None
+                if tool == "tools/check_shared_webview_windows.py":
+                    self.assertNotIn("--view", command)
+                    self.assertEqual(command[command.index("--binary") + 1], Path("laztty.exe"))
+                    mode, = (flag for flag in ("--blur", "--split-blur") if flag in command)
+                calls.append((tool, mode))
                 return
             for index, option in enumerate(command):
                 if option == "--case":

@@ -53,25 +53,23 @@ pub(super) fn read_json_text(
     })
 }
 
-pub(super) fn read_form_submission(
-    args: &ICoreWebView2WebMessageReceivedEventArgs,
-) -> Result<Value> {
+pub(super) fn read_shortcut(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Result<Value> {
     read_web_message(args, |wide| {
-        decode_form_submission(wide.context("WebView2 form submitted no JSON")?)
+        decode_shortcut_message(wide.context("WebView2 shortcut submitted no JSON")?)
     })
-    .context("read WebView2 form submission")?
+    .context("read WebView2 shortcut message")?
 }
 
-pub(super) fn decode_form_submission(wide: &[u16]) -> Result<Value> {
+pub(super) fn decode_shortcut_message(wide: &[u16]) -> Result<Value> {
     // UTF-8 is at least as long as UTF-16 measured in code units.
     ensure!(
         wide.len() <= MAX_EVENT,
-        "form JSON exceeds {MAX_EVENT} bytes"
+        "message JSON exceeds {MAX_EVENT} bytes"
     );
-    let json = String::from_utf16(wide).context("form JSON contains invalid Unicode")?;
+    let json = String::from_utf16(wide).context("message JSON contains invalid Unicode")?;
     ensure!(
         json.len() <= MAX_EVENT,
-        "form JSON exceeds {MAX_EVENT} bytes"
+        "message JSON exceeds {MAX_EVENT} bytes"
     );
-    serde_json::from_str(&json).context("invalid form submission JSON")
+    serde_json::from_str(&json).context("invalid shortcut message JSON")
 }

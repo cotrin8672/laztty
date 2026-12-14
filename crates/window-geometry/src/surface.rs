@@ -30,6 +30,13 @@ pub fn pointer_in_viewport(placement: SurfacePlacement, point: PixelPoint) -> (P
     (point, inside)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SurfaceOffset {
+    pub own: (u16, u16),
+    pub inherited: (u16, u16),
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn place_surface(
     (column, row): (i32, i32),
     (cols, rows): (u16, u16),
@@ -38,11 +45,21 @@ pub fn place_surface(
     [pane_left, pane_top, pane_width, pane_height]: [u32; 4],
     displacement: u32,
     overlay_top: u32,
+    offset: SurfaceOffset,
 ) -> Option<SurfacePlacement> {
     let pane_right = i64::from(pane_left) + i64::from(pane_width);
     let pane_bottom = i64::from(pane_top) + i64::from(pane_height);
     let (left, top) = grid.cell_pixel((column, row), cell_size);
-    let top = top.checked_add(i64::from(displacement))?;
+    // Inherit the parent's physical sub-cell shift even when the sum
+    // crosses a cell boundary. Re-clamp each contribution after zoom/DPI.
+    let shift = |own: u16, inherited: u16, dimension: u32| {
+        let cap = i64::from(dimension.saturating_sub(1));
+        i64::from(own).min(cap) + i64::from(inherited).min(cap)
+    };
+    let left = left.checked_add(shift(offset.own.0, offset.inherited.0, cell_size.0))?;
+    let top = top
+        .checked_add(i64::from(displacement))?
+        .checked_add(shift(offset.own.1, offset.inherited.1, cell_size.1))?;
     let right = left.checked_add(i64::from(cols) * i64::from(cell_size.0))?;
     let bottom = top.checked_add(i64::from(rows) * i64::from(cell_size.1))?;
     let clip_left = left.max(i64::from(pane_left));
@@ -82,7 +99,16 @@ mod tests {
     ) -> Option<SurfacePlacement> {
         let grid = body.at_cell((pane[0], pane[1]), cell_size);
         let clip = grid.clip_grid((pane[2], pane[3]), cell_size)?;
-        place_surface(origin, size, cell_size, grid, clip, displacement, 0)
+        place_surface(
+            origin,
+            size,
+            cell_size,
+            grid,
+            clip,
+            displacement,
+            0,
+            SurfaceOffset::default(),
+        )
     }
 
     fn body(viewport: (u32, u32)) -> GridPlacement {
@@ -90,6 +116,61 @@ mod tests {
             origin: (0, 1),
             viewport,
         }
+    }
+
+    #[test]
+    fn inherited_offsets_are_clamped_separately_before_clipping_and_hit_testing() {
+        let place = |cell| {
+            place_surface(
+                (-2, -2),
+                (1, 1),
+                cell,
+                body((40, 50)),
+                [0, 1, 40, 49],
+                1,
+                3,
+                SurfaceOffset {
+                    own: (20, 18),
+                    inherited: (12, 30),
+                },
+            )
+        };
+        let view = place((10, 20)).unwrap();
+        assert_eq!(
+            view.bounds,
+            PixelRect {
+                left: -2,
+                top: -1,
+                right: 8,
+                bottom: 19
+            }
+        );
+        assert_eq!(
+            view.clip,
+            PixelRect {
+                left: 2,
+                top: 4,
+                right: 10,
+                bottom: 20
+            }
+        );
+        assert_eq!(
+            pointer_in_viewport(view, PixelPoint { x: 0, y: 3 }),
+            (PixelPoint { x: 2, y: 4 }, true)
+        );
+        for point in [PixelPoint { x: 0, y: 2 }, PixelPoint { x: 8, y: 3 }] {
+            assert!(!pointer_in_viewport(view, point).1);
+        }
+        assert_eq!(
+            place((5, 9)).unwrap().bounds,
+            PixelRect {
+                left: -2,
+                top: 0,
+                right: 3,
+                bottom: 9
+            }
+        );
+        assert_eq!(place((1, 1)), None);
     }
 
     #[test]
@@ -231,7 +312,17 @@ mod tests {
             viewport: (300, 240),
         };
         let pane_clip = grid.clip_grid((20, 10), cell).unwrap();
-        let base = place_surface((0, 0), (8, 3), cell, grid, pane_clip, 0, 0).unwrap();
+        let base = place_surface(
+            (0, 0),
+            (8, 3),
+            cell,
+            grid,
+            pane_clip,
+            0,
+            0,
+            SurfaceOffset::default(),
+        )
+        .unwrap();
         assert_eq!(
             base.bounds,
             PixelRect {
@@ -252,7 +343,17 @@ mod tests {
         );
 
         for (overlay, expected_clip_top) in [(20, 5), (26, 11)] {
-            let masked = place_surface((0, 0), (8, 3), cell, grid, pane_clip, 0, overlay).unwrap();
+            let masked = place_surface(
+                (0, 0),
+                (8, 3),
+                cell,
+                grid,
+                pane_clip,
+                0,
+                overlay,
+                SurfaceOffset::default(),
+            )
+            .unwrap();
             assert_eq!(masked.bounds, base.bounds);
             assert_eq!(
                 masked.clip,
@@ -283,6 +384,18 @@ mod tests {
             assert_eq!((local.x, local.y, inside), (6, expected_clip_top, true));
         }
 
-        assert!(place_surface((0, 0), (8, 3), cell, grid, pane_clip, 0, 75).is_none());
+        assert!(
+            place_surface(
+                (0, 0),
+                (8, 3),
+                cell,
+                grid,
+                pane_clip,
+                0,
+                75,
+                SurfaceOffset::default()
+            )
+            .is_none()
+        );
     }
 }

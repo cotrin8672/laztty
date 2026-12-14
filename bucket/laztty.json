@@ -10,8 +10,7 @@
     }
   },
   "bin": [
-    "laztty.exe",
-    "laztty-view.exe"
+    "laztty.exe"
   ],
   "shortcuts": [
     [

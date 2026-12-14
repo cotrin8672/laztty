@@ -36,7 +36,7 @@ pub(super) struct Scene {
     pub tab: usize,
     pub tabs: usize,
     pub panes: Vec<Pane>,
-    pub surfaces: Vec<super::surfaces::Decoded>,
+    pub surfaces: Vec<crate::session_wire::Surface>,
     dormant: Vec<(PanePlacement, DormantState)>,
     waiting: OnceCell<Vec<(PanePlacement, Frame)>>,
     labels: Vec<TabLabel>,
@@ -163,7 +163,6 @@ impl Scene {
             "the session's active pane is absent from its visible grid"
         );
         // Move buffers only after the entire snapshot has passed validation.
-        let surfaces = super::surfaces::decode(surfaces, previous.as_deref());
         let mut waiting = OnceCell::new();
         if let Some(previous) = previous.take() {
             if dormant == previous.dormant {
@@ -370,6 +369,7 @@ impl AttachedWindow {
             if let Err(error) = self.configured.place(None) {
                 self.configured_failed(error);
             }
+            self.hide_surfaces();
             self.cancel_program_prompt();
             self.cancel_wheel();
             crate::window_state::reset_minimized_motion(
@@ -407,15 +407,6 @@ impl AttachedWindow {
                     color_frame_selection(&mut frame, &self.options.palette);
                     frame
                 };
-                if self.show_surfaces() {
-                    for doc in scene
-                        .surfaces
-                        .iter()
-                        .filter(|doc| doc.pane() == placement.id)
-                    {
-                        doc.append(&mut frame, self.renderer.cell_size());
-                    }
-                }
                 self.paint_link(pane, &mut frame);
                 (placement, frame)
             })
@@ -457,7 +448,7 @@ impl AttachedWindow {
                 }
             },
         );
-        let targets = if self.show_surfaces() {
+        let mut targets = if self.show_surfaces() {
             self.surface_targets(scene, split.as_ref(), &scroll_offsets)
         } else {
             Vec::new()
@@ -467,6 +458,14 @@ impl AttachedWindow {
             self.configured.cancel();
         }
         if let Err(error) = self.configured.place(next) {
+            self.configured_failed(error);
+            return Ok(());
+        }
+        let configured = self
+            .configured
+            .view()
+            .filter(|view| view.placement().is_some());
+        if let Err(error) = self.surfaces.stage(&mut targets, configured) {
             self.configured_failed(error);
             return Ok(());
         }
@@ -511,15 +510,19 @@ impl AttachedWindow {
         );
         self.software_retry = None;
         if presented {
-            self.surfaces.present(targets, scene.active, &self.window);
             self.configured.presented = self
                 .configured
                 .view()
                 .and_then(crate::webview::WebView::placement);
             let scroll_ack = scene.scroll_ack;
+            // Return from WM_PAINT before entering a modal dialog loop.
+            if self.displayed_layout.is_none() && self.client.is_remote() {
+                let _ = self.output_proxy.send_event(super::Wake::WebView);
+            }
             self.displayed_layout = Some(scene.layout_revision);
             self.pointer.present_history(&scene.panes, &scroll_offsets);
             self.retrying_present = false;
+            self.present_surfaces(targets);
             self.wheel_presented(scroll_ack, std::time::Instant::now());
             self.present_program_prompt();
         } else {
@@ -610,7 +613,6 @@ fn waiting_frame(rect: PaneRect, state: DormantState, fg: Rgb, bg: Rgb) -> Frame
         scroll_offset: 0,
         scroll_fraction: 0.,
         modes: Default::default(),
-        inline_anchor: None,
         webviews: Vec::new(),
         images: Vec::new(),
         sized_text: Vec::new(),

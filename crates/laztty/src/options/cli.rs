@@ -5,6 +5,7 @@ use laztty_session::SshHost;
 use std::path::PathBuf;
 
 const AFTER_HELP: &str = "\
+Run laztty view [--cols N] [--rows N] FILE to open a form in this pane.
 Run laztty test [all|webview|kgp] to try the graphics features.
 Use laztty session --help to create or reconnect to a server-owned terminal.
 Use laztty test --help for more options.

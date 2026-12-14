@@ -1,6 +1,8 @@
 //! GUI for an attached session. Only the server owns the terminal processes.
 mod config;
 mod configured;
+mod consent;
+mod dialog;
 mod dnd;
 mod events;
 mod history;
@@ -43,7 +45,9 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_SETTINGCHANGE};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+};
 use winit::{event::WindowEvent, event_loop::EventLoopProxy, window::Window};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -107,7 +111,23 @@ impl AttachedWindow {
     }
 
     pub(crate) fn webview_focused(&self) -> bool {
-        self.configured.focused()
+        self.configured.focused() || self.surfaces.focused()
+    }
+
+    fn attachment_foreground(&self) -> bool {
+        // Moving focus to the controller sends WM_KILLFOCUS to the terminal
+        // HWND, even though the same top-level window remains foreground.
+        hwnd(&self.window).is_ok_and(|handle| {
+            // SAFETY: Neither query has preconditions. A non-input desktop
+            // can lack a foreground HWND while the thread has an active one.
+            unsafe {
+                events::attachment_active(
+                    handle,
+                    GetForegroundWindow(),
+                    windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow(),
+                )
+            }
+        })
     }
 
     pub(crate) fn leader_deadline(&self) -> Option<Instant> {
@@ -238,7 +258,14 @@ impl AttachedWindow {
                 false
             }
             GuiEvent::Wake(Wake::WebView) => {
+                self.allow_surfaces()?;
                 self.poll_configured()?;
+                self.poll_surfaces()?;
+                if !self.focused
+                    && let Err(error) = self.client.focus(self.attachment_foreground())
+                {
+                    self.show_notice(error.to_string());
+                }
                 false
             }
             GuiEvent::Wake(Wake::PointerCancelled) => {
@@ -249,6 +276,7 @@ impl AttachedWindow {
                 self.queued.store(false, Ordering::Release);
                 let ended = self.update_from_server()?;
                 if !ended {
+                    self.receive_surfaces();
                     self.collect_program_prompt();
                     self.decide_clipboard_reads()?;
                     self.poll_shell_events();
@@ -370,12 +398,13 @@ impl AttachedWindow {
                 }
             }
         }
+        self.sync_surfaces(&next);
         self.scene = Some(next);
         if former.is_none() {
             self.reload_webview_config(true, false);
         }
         if former != self.active_pane() || former_terminal != self.active_terminal() {
-            self.surfaces.pane_changed(self.active_terminal());
+            self.surface_pane_changed();
             self.pointer_focus_changed();
             self.clipboard_reads.cancel();
             self.close_history(history::Transition::PaneSwitch);
@@ -439,6 +468,7 @@ impl AttachedWindow {
             WindowEvent::RedrawRequested => self.paint()?,
             WindowEvent::Occluded(false) => self.window.request_redraw(),
             WindowEvent::Moved(_) => {
+                self.surfaces.parent_moved();
                 if let Some(view) = self.configured.view()
                     && let Err(error) = view.parent_moved()
                 {
@@ -453,7 +483,9 @@ impl AttachedWindow {
                 let Some(input) = self.focus_event(focused) else {
                     return Ok(());
                 };
-                if let Err(error) = self.client.focus(focused) {
+                // Moving focus to this window's WebView keeps the attachment active.
+                let handoff = !focused && self.attachment_foreground();
+                if let Err(error) = self.client.focus(focused || handoff) {
                     self.show_notice(error.to_string());
                 }
                 if !focused {
@@ -465,7 +497,13 @@ impl AttachedWindow {
                     if let Ok(handle) = hwnd(&self.window) {
                         cancel_ime_composition(handle);
                     }
-                    self.release_pointer();
+                    // MoveFocus can take the host's keyboard focus between
+                    // a WebView button down and up, before GotFocus arrives.
+                    // Capture loss and the controller's own LostFocus still
+                    // cancel the drag when it actually leaves the attachment.
+                    if self.surfaces.cancel_pointer_on_host_blur(handoff) {
+                        self.release_pointer();
+                    }
                     self.shortcut.borrow_mut().leader_deadline = None;
                     self.blink.stop();
                 }
@@ -484,6 +522,7 @@ impl AttachedWindow {
             }
             WindowEvent::Ime(event) => self.ime(event)?,
             WindowEvent::ModifiersChanged(modifiers) => self.set_modifiers(modifiers.state()),
+            WindowEvent::CursorEntered { .. } => self.enter_pointer(),
             WindowEvent::CursorMoved { position, .. } => self.move_pointer(position),
             WindowEvent::CursorLeft { .. } => self.leave_pointer(),
             WindowEvent::MouseInput { state, button, .. } => self.mouse_button(state, button),

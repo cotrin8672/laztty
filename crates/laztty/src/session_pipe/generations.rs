@@ -26,12 +26,8 @@ pub(crate) use discover::{
 };
 
 const MANIFEST: &str = "laztty-runtime.json";
-const FILES: [&str; 4] = [
-    "laztty.exe",
-    "laztty-view.exe",
-    "conpty.dll",
-    "OpenConsole.exe",
-];
+const LEGACY_VIEW: &str = "laztty-view.exe";
+const FILES: [&str; 3] = ["laztty.exe", "conpty.dll", "OpenConsole.exe"];
 type Digests = BTreeMap<String, String>;
 
 fn valid_hash(value: &str) -> bool {
@@ -42,9 +38,16 @@ fn valid_hash(value: &str) -> bool {
 }
 
 fn hashes(bytes: &[u8], build: &str) -> Result<Digests> {
+    runtime_hashes(bytes, build, false)
+}
+
+fn runtime_hashes(bytes: &[u8], build: &str, previous: bool) -> Result<Digests> {
     let hashes: Digests = serde_json::from_slice(bytes)?;
+    // A previous generation can still own a live session. Only its original
+    // client can attach to it, and its complete runtime must still be verified.
+    let legacy = previous && hashes.get(LEGACY_VIEW).is_some_and(|hash| valid_hash(hash));
     ensure!(
-        hashes.len() == FILES.len()
+        hashes.len() == FILES.len() + usize::from(legacy)
             && FILES
                 .iter()
                 .all(|name| hashes.get(*name).is_some_and(|v| valid_hash(v)))

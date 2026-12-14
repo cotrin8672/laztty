@@ -1,5 +1,39 @@
 # Windows での検証
 
+## セッション内の Orzma と GUI ごとの WebView2
+
+2026-12-13 のローカル検証。ここで使ったのは Windows x64 の開発用ビルドで、以下の旧版の測定とは別に記録した。試験は専用デスクトップで実施した。共有セッション試験は利用中のセッションに接続しないよう、実行ファイルのコピーに乱数を加えてパイプ名を分けている。
+
+| 操作 | 確認結果 |
+| --- | --- |
+| 同じフォームを 2 GUI で開き、両方を強制終了して再接続 | ウィンドウごとにカウンターと入力欄は独立した。3 枚目で空の入力欄から回答すると、元の CLI は JSON を 1 回出力して正常終了した |
+| 親の上に子を置き、層と入力可否を変更 | 同じ点を押した DOM 座標は子 (63, 57)、親 (83, 98)、子 (63, 57)。子のクリック数は 1 → 2。親の解除で両方消えた |
+| 注釈の線を描いて保存後、GUI を強制終了 | 32 点の線を含む画面を再接続で復元した。線の外接矩形の中心はどちらも (556, 181) px |
+| ローカルで SSH ブリッジを起動 | 実行確認は接続ごとに既定が「いいえ」。同時接続中に 1 GUI を強制終了し、次の接続で終了した GUI の一時領域だけを回収した。許可から資産読込・RPC 応答・画面確認までは 1054、1022、974、683 ms。通常終了後の削除は 1045、1194、847 ms |
+
+スクロール試験の ZIP は SHA-256 `11fef91902713d9303651c6f84a6e2570aaf9be0406c91a0ed7bda1ad8473a1d`、実行ファイルは `8881b526`、同梱 ConPTY は 1.25.261109001。96 DPI、9 × 22 px のセルで、ホイール +120 は 66 → 82 → 121 → 132 px、−120 は 132 → 116 → 79 → 66 px。端数は 11 px。スクロール前の位置はクリックに反応せず、部分表示中、復帰後、端数スクロール後の DOM 座標はいずれも (24, 13) だった。
+
+```powershell
+cargo build --locked -p laztty
+cargo build --locked -p laztty-surface --example annotations
+uv run --script tools/check_shared_webview_windows.py --out target/measurements/form
+uv run --script tools/check_shared_webview_windows.py --socket --out target/measurements/socket
+uv run --script tools/check_shared_webview_windows.py --placement --out target/measurements/placement
+uv run --script tools/check_shared_webview_windows.py --annotations target/debug/examples/annotations.exe --out target/measurements/annotations
+uv run --script tools/check_ssh_webview_windows.py --recovery
+```
+
+最後の試験ではテスト用アダプターから `__session-bridge` を起動する。
+
+別途、同じ PC のループバックで Windows OpenSSH クライアントから一時的な AsyncSSH サーバーを経由し、実際の `__session-bridge` に接続した。試験用に隔離する前の実行ファイルは SHA-256 `b92dc83cb63b56818966936fc627cd2bd2371b2632097889174596f629f63f61`、ConPTY は 1.25.261109001。
+
+- SSH で描いた 32 点の線を保存すると、直接接続した GUI でも線を確認できた。描いた GUI を強制終了し、残る GUI を閉じてから SSH で再接続した。3 画面で線の外接矩形の中心は (556, 181) px だった。
+- フォームの入力欄を SSH 側で編集し、直接接続側の入力欄が変わらないことを確認した。両 GUI を強制終了した後、SSH で再接続すると実行許可が再び表示された。入力欄は空に戻り、回答は 1 回だけ CLI に届いた。
+
+別 PC 間の通信、異なる DPI での同時操作、日本語 IME の実変換は未検証。
+
+## 過去の配布版の検証
+
 2026-12-03 に Windows 11 x64（build 26300）、Ryzen 7 5700X、GeForce RTX 4060、1920×1080・60 Hz のデスクトップで確認した。テストは通常の実行ファイルを別プロセスとして起動する。日本語や記号は表示と保存内容の両方を調べた。
 
 ## ピクセル単位の履歴スクロール

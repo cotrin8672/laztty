@@ -43,7 +43,6 @@ pub(crate) fn frame(cols: u16, rows: u16, text: &str) -> Frame {
         scroll_offset: 0,
         scroll_fraction: 0.,
         preceding: None,
-        inline_anchor: None,
         webviews: Vec::new(),
         sized_text: Vec::new(),
         images: Vec::new(),
@@ -303,6 +302,7 @@ fn split_clips_composed_history_layers_and_hides_the_new_caret_until_visible() {
         row: -1,
         cols: 3,
         rows: 2,
+        ..Default::default()
     });
     retained.images.push(ImagePlacement {
         image: Image {
