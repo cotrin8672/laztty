@@ -16,9 +16,10 @@ examples and their development dependencies. Keep these Windows changes when upd
   Errors omit the command line and working directory. Argument encoding errors
   also omit the offending argument.
 
-To refresh, compare these two files with the published package, check whether
-upstream covers these contracts, then reapply only the missing changes. Run the
-following from the workspace root on Windows.
+To refresh, run `python tools/vendor_crates.py update portable-pty --ref <version>`
+(or `python tools/vendor_crates.py check portable-pty` to verify `vendor/portable-pty/`
+matches the pinned crates.io release plus `vendor/portable-pty.patch`). Check whether
+upstream covers these contracts, then run the following from the workspace root on Windows.
 
 ```powershell
 cargo test --locked -p laztty-core --test resume_launch --test conpty

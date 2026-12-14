@@ -1,0 +1,235 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index c272208..3bfa769 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,11 +1,12 @@
+ [package]
+ name = "libghostty-vt"
+ description = "Safe Rust API for libghostty-vt, the Ghostty terminal emulation library"
+-version.workspace = true
+-edition.workspace = true
+-license.workspace = true
+-repository.workspace = true
+-rust-version.workspace = true
++version = "0.2.1"
++edition = "2024"
++license = "MIT OR Apache-2.0"
++repository = "https://github.com/uzaaft/libghostty-rs"
++rust-version = "1.96"
++publish = false
+ 
+ [features]
+ default = ["kitty-graphics"]
+@@ -20,15 +21,12 @@ tracing = ["dep:tracing"]
+ [dependencies]
+ rustversion = { version = "1.0", optional = true }
+ bitflags = "2.11.0"
+-libghostty-vt-sys.workspace = true
++libghostty-vt-sys = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "89a9fb1ff115026ec3c0c52953f9fe8ba520b96c" }
+ int-enum = "1.2.0"
+ png = { version = "0.18.1", optional = true }
+ log = { version = "0.4.29", optional = true }
+ tracing = { version = "0.1.44", optional = true }
+ 
+-[dev-dependencies]
+-libghostty-vt-sys.workspace = true
+-
+ [package.metadata.docs.rs]
+ all-features = true
+ 
+diff --git a/README.md b/README.md
+index b944640..c3b7829 100644
+--- a/README.md
++++ b/README.md
+@@ -51,3 +51,6 @@ easily digestible code. It is based on the original [Ghostling](https://github.c
+ which is built on the same underlying C API.
+ Other examples are currently work-in-progress — if you have any ideas for
+ examples, feel free to share them with us as an issue or pull request.
++Laztty vendors the safe wrapper from [Uzaaft/libghostty-rs at 89a9fb1](https://github.com/Uzaaft/libghostty-rs/tree/89a9fb1ff115026ec3c0c52953f9fe8ba520b96c).
++The local `text_sizing` module exposes typed access to OSC 66 when the native headers include laztty's patch. The raw `libghostty-vt-sys` dependency uses that same upstream revision.
++
+diff --git a/build.rs b/build.rs
+index ea02892..a82dda6 100644
+--- a/build.rs
++++ b/build.rs
+@@ -5,4 +5,24 @@ fn main() {
+     let url = std::env::var("LIBGHOSTTY_BOOK_URL")
+         .unwrap_or_else(|_| "https://rust.libghostty.com".into());
+     println!("cargo:rustc-env=BOOK_URL={url}");
++
++    println!("cargo:rustc-check-cfg=cfg(ghostty_text_sizing)");
++    println!("cargo:rerun-if-env-changed=DEP_GHOSTTY_VT_INCLUDE");
++    // The Windows pkg-config implementation can resolve the static archive
++    // without returning an include path. CI also exports its verified headers.
++    println!("cargo:rerun-if-env-changed=LAZTTY_GHOSTTY_ABI_INCLUDE");
++    let metadata = std::env::var_os("DEP_GHOSTTY_VT_INCLUDE").unwrap_or_default();
++    let explicit = std::env::var_os("LAZTTY_GHOSTTY_ABI_INCLUDE");
++    let paths = std::env::split_paths(&metadata).chain(explicit.map(std::path::PathBuf::from));
++    if let Some(header) = paths
++        .map(|path| path.join("ghostty/vt/grid_ref.h"))
++        .find(|path| path.is_file())
++    {
++        println!("cargo:rerun-if-changed={}", header.display());
++        if std::fs::read_to_string(&header)
++            .is_ok_and(|header| header.contains("ghostty_grid_ref_sized_text("))
++        {
++            println!("cargo:rustc-cfg=ghostty_text_sizing");
++        }
++    }
+ }
+diff --git a/src/lib.rs b/src/lib.rs
+index 824b9a1..4270080 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -142,6 +142,7 @@ pub mod sgr;
+ pub mod snapshot;
+ pub mod style;
+ pub mod sys;
++pub mod text_sizing;
+ pub mod unicode;
+ 
+ #[doc(inline)]
+diff --git b/src/text_sizing.rs b/src/text_sizing.rs
+new file mode 100644
+index 0000000..8264e93
+--- /dev/null
++++ b/src/text_sizing.rs
+@@ -0,0 +1,138 @@
++//! Typed access to laztty's OSC 66 extension to libghostty-vt.
++
++use crate::{Terminal, grid_ref::GridRef, screen::Row};
++
++/// Whether the linked library exposes the OSC 66 extension.
++pub const AVAILABLE: bool = cfg!(ghostty_text_sizing);
++
++/// Borrowed metadata for an occupied cell of an OSC 66 text block.
++#[derive(Clone, Copy, Debug)]
++pub struct SizedCell<'a> {
++    /// The full text of the block, irrespective of its current clipping.
++    pub text: &'a str,
++    /// The full block size in columns and rows.
++    pub size: [u8; 2],
++    /// This cell's column and row within the block.
++    pub offset: [u8; 2],
++    /// Fractional scale numerator and denominator.
++    pub fraction: [u8; 2],
++    /// Horizontal and vertical alignment as defined by OSC 66.
++    pub align: [u8; 2],
++    /// Occupied columns in the anchor row, or zero on continuation cells.
++    pub text_span: u8,
++}
++
++#[cfg(ghostty_text_sizing)]
++mod native {
++    use super::RawSizedText;
++    use crate::ffi;
++
++    unsafe extern "C" {
++        pub(super) fn ghostty_terminal_set_text_sizing(terminal: ffi::Terminal, enabled: bool);
++        pub(super) fn ghostty_terminal_used_text_sizing(terminal: ffi::Terminal) -> bool;
++        pub(super) fn ghostty_grid_ref_sized_text(
++            reference: *const ffi::GridRef,
++            output: *mut RawSizedText,
++        ) -> ffi::Result::Type;
++        pub(super) fn ghostty_row_has_sized_text(row: ffi::Row) -> bool;
++    }
++}
++
++// Kept public for the comparison against the C header in laztty's ABI test.
++#[doc(hidden)]
++#[repr(C)]
++#[derive(Debug, Clone, Copy)]
++pub struct RawSizedText {
++    pub text: *const u8,
++    pub len: usize,
++    pub cols: u8,
++    pub rows: u8,
++    pub x: u8,
++    pub y: u8,
++    pub numerator: u8,
++    pub denominator: u8,
++    pub valign: u8,
++    pub halign: u8,
++    pub text_span: u8,
++}
++
++impl Terminal<'_> {
++    /// Enable or disable OSC 66 parsing for this terminal.
++    pub fn set_text_sizing(&mut self, enabled: bool) {
++        #[cfg(ghostty_text_sizing)]
++        // SAFETY: The live terminal is exclusively borrowed for this call.
++        unsafe {
++            native::ghostty_terminal_set_text_sizing(self.inner.as_raw(), enabled);
++        }
++        #[cfg(not(ghostty_text_sizing))]
++        let _ = enabled;
++    }
++
++    /// Whether the terminal has stored any OSC 66 text.
++    #[must_use]
++    pub fn used_text_sizing(&self) -> bool {
++        #[cfg(ghostty_text_sizing)]
++        // SAFETY: The live terminal is borrowed and the query does not mutate it.
++        unsafe {
++            native::ghostty_terminal_used_text_sizing(self.inner.as_raw())
++        }
++        #[cfg(not(ghostty_text_sizing))]
++        false
++    }
++}
++
++impl<'terminal> GridRef<'terminal> {
++    /// Return the cell's OSC 66 metadata if the cell belongs to a text block.
++    #[must_use]
++    pub fn sized_text(&self) -> Option<SizedCell<'terminal>> {
++        #[cfg(ghostty_text_sizing)]
++        {
++            let mut raw = std::mem::MaybeUninit::uninit();
++            // SAFETY: The grid reference borrows the terminal. C initializes
++            // every field of the result on success.
++            let raw = unsafe {
++                crate::error::from_result(native::ghostty_grid_ref_sized_text(
++                    &raw const self.inner,
++                    raw.as_mut_ptr(),
++                ))
++                .ok()?;
++                raw.assume_init()
++            };
++            let text = if raw.len == 0 {
++                ""
++            } else {
++                if raw.text.is_null() || raw.len > isize::MAX as usize {
++                    return None;
++                }
++                // SAFETY: The header grants access to len bytes until the next
++                // terminal mutation, which the grid reference's borrow prevents.
++                let bytes = unsafe { std::slice::from_raw_parts(raw.text, raw.len) };
++                std::str::from_utf8(bytes).ok()?
++            };
++            Some(SizedCell {
++                text,
++                size: [raw.cols, raw.rows],
++                offset: [raw.x, raw.y],
++                fraction: [raw.numerator, raw.denominator],
++                align: [raw.halign, raw.valign],
++                text_span: raw.text_span,
++            })
++        }
++        #[cfg(not(ghostty_text_sizing))]
++        None
++    }
++}
++
++impl Row {
++    /// Whether the row contains any occupied OSC 66 cells.
++    #[must_use]
++    pub fn has_sized_text(self) -> bool {
++        #[cfg(ghostty_text_sizing)]
++        // SAFETY: The C function decodes the bits of this row value.
++        unsafe {
++            native::ghostty_row_has_sized_text(self.0)
++        }
++        #[cfg(not(ghostty_text_sizing))]
++        false
++    }
++}
