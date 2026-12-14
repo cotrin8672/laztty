@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, error::ErrorKind};
 use laztty_session::{Direction, SshDestination};
 use laztty_surface::PANE_IPC_ENV;
-use std::process::ExitCode;
+use std::{ffi::OsString, process::ExitCode};
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 
 mod control;
@@ -348,13 +348,16 @@ impl Target {
     }
 }
 
-fn launch(options: &Options) -> Result<Launch> {
+fn launch_environment(
+    vars: impl Iterator<Item = (OsString, OsString)>,
+) -> Result<Vec<(String, String)>> {
     let mut env = Vec::new();
-    for (key, value) in std::env::vars_os() {
+    for (key, value) in vars {
         let key = key
             .into_string()
             .map_err(|_| anyhow::anyhow!("non-Unicode environment key"))?;
         if key.starts_with('=')
+            || key.eq_ignore_ascii_case(laztty_core::RESUME_TOKEN_ENV)
             || PANE_IPC_ENV
                 .iter()
                 .any(|private| key.eq_ignore_ascii_case(private))
@@ -366,6 +369,11 @@ fn launch(options: &Options) -> Result<Launch> {
             .map_err(|_| anyhow::anyhow!("non-Unicode value for {key}"))?;
         env.push((key, value));
     }
+    Ok(env)
+}
+
+fn launch(options: &Options) -> Result<Launch> {
+    let env = launch_environment(std::env::vars_os())?;
     Ok(Launch {
         argv: options.command.clone(),
         ssh_host: options.ssh_host.clone(),

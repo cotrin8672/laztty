@@ -54,6 +54,7 @@ impl Slot {
 }
 
 struct Server {
+    scope: Scope,
     build: String,
     instance: String,
     sessions: Mutex<BTreeMap<Arc<str>, Slot>>,
@@ -67,6 +68,7 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
     let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let (output, ready) = mpsc::channel();
     let server = Arc::new(Server {
+        scope,
         build,
         instance: format!("{}-{started:x}", std::process::id()),
         sessions: Mutex::default(),
@@ -323,7 +325,7 @@ impl Server {
         let wake = Wake::new(key.clone(), self.output.clone());
         let opened = (|| {
             let id = format!("{}-{}", self.instance, key.id);
-            let session = Arc::new(Session::open(wake.clone(), id, launch)?);
+            let session = Arc::new(Session::open(wake.clone(), id, launch, self.scope)?);
             let attachment = self.attach(session.clone())?;
             lock_or_recover(&self.sessions).insert(key.name.clone(), Slot::Running(session));
             // A fast child can notify before its mux has been registered.

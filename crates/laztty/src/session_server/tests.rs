@@ -809,6 +809,7 @@ impl Harness {
         let (output, ready) = mpsc::channel();
         Self {
             server: Server {
+                scope: crate::session_pipe::Scope::Logon,
                 build: "test".into(),
                 instance: "test".into(),
                 sessions: Mutex::default(),
