@@ -1,12 +1,21 @@
 use laztty_core::lock_or_recover;
 mod control;
+pub(super) mod history;
+mod program;
+pub(super) use program::ShellImage;
+mod recovery;
+mod save;
+mod shutdown;
+#[cfg(test)]
+mod surface_wire;
 
 use super::{
-    PaneSlot, SessionKey, SessionMux, Wake,
+    Access, PaneSlot, SessionKey, SessionMux, Wake,
     clipboard::Clipboard,
     dnd::DndOutbox,
     input,
     launch::{Geometry, SpawnContext},
+    persistence::Writer,
     view::{EncodedPaneCells, Location, UpdateWindow, View, ViewWake, fallback_index, tab_order},
 };
 use crate::session_wire::PaneDnd;
@@ -17,9 +26,9 @@ use crate::{
         WireImageMetaCache, WireImageSent,
     },
     session_wire::{
-        ClipboardReadPrompt, ClipboardWrite, Command, Control, ControlReply, DormantPane, Input,
-        Launch, PaneEvent, PaneFrame, Reply, SHELL_EVENT_QUEUE_CAPACITY, ScrollAck,
-        ShellEventFilter, Snapshot, TabSummary, WheelScroll,
+        ClipboardReadPrompt, ClipboardWrite, Command, Control, ControlReply, DormantPane,
+        DormantState, Input, Launch, PaneEvent, PaneFrame, Reply, SHELL_EVENT_QUEUE_CAPACITY,
+        ScrollAck, ShellEventFilter, Snapshot, TabSummary, WheelScroll,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -49,13 +58,23 @@ pub(super) enum PollOutcome {
 
 pub(super) struct Session {
     key: SessionKey,
+    wake: Wake,
+    frozen: std::sync::atomic::AtomicBool,
+    active_policy: Arc<super::resume::Policy>,
+    frozen_records: Mutex<Option<super::persistence::Candidates>>,
     id: String,
     live: Mutex<Option<Live>>,
+    writer: Option<Writer>,
+    deletion: Mutex<()>,
+    #[cfg(test)]
+    shell_starts: std::sync::atomic::AtomicUsize,
     /// Kept outside `live` so terminal workers never wait for the session lock.
     dnd: DndOutbox,
 }
 
 struct Live {
+    recovery: Option<recovery::Recovery>,
+    programs: program::Programs,
     mux: SessionMux,
     launch: SpawnContext,
     clipboard: Clipboard,
@@ -67,23 +86,50 @@ struct Live {
     layout_revision: u64,
 }
 
+pub(super) struct Services {
+    pub resume: super::resume::Policy,
+    pub clipboard: Clipboard,
+}
+
 impl Session {
     pub fn open(
         wake: Wake,
         id: String,
         mut launch: Launch,
+        services: Services,
         layout: Option<ValidatedMux<()>>,
+        mut writer: Option<Writer>,
+        recovered: bool,
     ) -> Result<Self> {
         let key = wake.key().clone();
+        let session_wake = wake.clone();
+        let resume = Arc::new(services.resume);
+        if let Some(writer) = &writer {
+            writer.notify_on_deletion(wake.clone());
+        }
         let ssh_host = launch.ssh_host.take();
-        let clipboard = Clipboard::default();
+        let clipboard = services.clipboard;
         let dnd = DndOutbox::default();
-        let (launch, argv, geometry) =
-            SpawnContext::new(wake, &id, launch, clipboard.clone(), dnd.clone())?;
+        ensure!(
+            !launch.program_resume || resume.keep_candidates(),
+            "program resume requires a local session with workspace storage"
+        );
+        let mut recovery =
+            recovered.then(|| recovery::Recovery::new(writer.as_mut(), resume.keep_candidates()));
+        let (mut launch, argv, geometry) = SpawnContext::new(
+            wake,
+            &id,
+            launch,
+            clipboard.clone(),
+            dnd.clone(),
+            resume.clone(),
+        )?;
         let mux = if let Some(layout) = layout {
-            // Restoring a layout never runs the caller's command. The fresh
-            // session's default shell is used only for newly requested panes.
-            SessionMux::restore(layout, geometry.grid, |_, kind, ()| {
+            // Construct the whole layout before starting any visible shell.
+            SessionMux::restore(layout, geometry.grid, |pane, kind, ()| {
+                if let Some(recovery) = &mut recovery {
+                    recovery.register(pane, kind);
+                }
                 let program = match kind {
                     PaneKind::Local => PaneProgram::Local(String::new()),
                     PaneKind::SshPlaceholder => PaneProgram::SshPlaceholder,
@@ -100,15 +146,25 @@ impl Session {
                 cwd,
                 program,
             );
-            source.bind(mux.active_id());
+            source.bind(mux.active_id(), &mut launch.surfaces);
             mux
         };
         let last = Location::current(&mux);
         Ok(Self {
             key,
+            wake: session_wake,
+            active_policy: resume,
+            frozen_records: Default::default(),
+            frozen: Default::default(),
             id,
+            writer,
+            deletion: Mutex::default(),
+            #[cfg(test)]
+            shell_starts: Default::default(),
             live: Mutex::new(Some(Live {
                 mux,
+                recovery,
+                programs: Default::default(),
                 launch,
                 clipboard,
                 dnd: dnd.clone(),
@@ -122,6 +178,13 @@ impl Session {
         })
     }
 
+    pub(super) fn save_initial(&self) -> Result<()> {
+        if self.writer.is_some() {
+            self.save_layout(self.lock_live(), true)?;
+        }
+        Ok(())
+    }
+
     pub fn key(&self) -> &SessionKey {
         &self.key
     }
@@ -130,18 +193,36 @@ impl Session {
         &self.id
     }
 
+    pub(super) fn is_running(&self) -> bool {
+        self.lock_live().is_some()
+    }
+
     /// Acquire `self.live`, closing the session if a previous holder panicked
     /// mid-mutation (for example inside `Live::apply`) so a half-mutated
     /// multiplexer/view state is never reused.
     fn lock_live(&self) -> MutexGuard<'_, Option<Live>> {
         lock_live_or_close(&self.live, &self.id, |live| {
             live.wake_all();
+            if let Some(writer) = &self.writer {
+                writer.abandon();
+            }
             drop(live);
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn poison_live_for_test(&self) {
+        let _guard = self.lock_live();
+        panic!("interrupted mutation");
+    }
+
+    fn frozen(&self) -> bool {
+        self.frozen.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn control(&self, operation: Control) -> Result<ControlReply> {
         let mut guard = self.lock_live();
+        ensure!(!self.frozen(), "session is shutting down");
         let live = guard.as_mut().context("session has ended")?;
         let reply = live.control(operation)?;
         if matches!(
@@ -157,18 +238,25 @@ impl Session {
             {
                 window.notify();
             }
+            self.save_layout(guard, matches!(reply, ControlReply::Created { .. }))?;
         }
         Ok(reply)
     }
 
-    pub fn attach(&self, id: u64) -> Result<()> {
+    pub fn attach(&self, id: u64, supports_recovery: bool, access: Access) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
-        let mut view = View::new(live.last, live.geometry);
+        ensure!(
+            supports_recovery || live.recovery.is_none(),
+            "update laztty to view a restored workspace"
+        );
+        let mut view = View::new(live.last, live.geometry, access);
         view.tab_summary_digest = tab_labels_digest(&live.mux, &view);
         live.views.insert(id, view);
         live.size_owner.get_or_insert(id);
         self.dnd.attach(id);
+        live.launch.notify_ready();
+        live.request_visible();
         Ok(())
     }
 
@@ -185,7 +273,10 @@ impl Session {
         let mut guard = self.lock_live();
         let Some(live) = guard.as_mut() else { return };
         live.clipboard.detach(id);
+        live.launch.notify_ready();
+        live.programs.detach(id);
         if let Some(view) = live.views.remove(&id) {
+            live.launch.surfaces.release_focus(id, view.location.pane);
             view.wake.close();
             view.input.release(&live.mux, &live.views);
             if !view.shell_event_filter.is_empty() {
@@ -209,9 +300,10 @@ impl Session {
     }
 
     pub fn focus_window(&self, id: u64, focused: bool, epoch: u64, transfer: bool) -> Result<()> {
-        let guard = self.lock_live();
-        let live = guard.as_ref().context("session has ended")?;
+        let mut guard = self.lock_live();
+        let live = guard.as_mut().context("session has ended")?;
         let view = live.views.get(&id).context("attachment has ended")?;
+        live.programs.focus(id, focused);
         live.clipboard
             .focus(id, view.location.pane, focused.then_some(epoch), transfer);
         view.wake.notify();
@@ -247,6 +339,17 @@ impl Session {
     }
 
     #[cfg(test)]
+    pub(super) fn inspect_pane_for_test<T>(
+        &self,
+        pane: PaneId,
+        inspect: impl FnOnce(&laztty_core::TerminalSession) -> T,
+    ) -> T {
+        let guard = self.lock_live();
+        let terminal = guard.as_ref().unwrap().mux.terminal(pane).unwrap();
+        inspect(terminal)
+    }
+
+    #[cfg(test)]
     pub(super) fn push_dnd_for_test(&self, owner: u64, pane: PaneId, event: DndEvent) {
         self.dnd.push(owner, pane, event);
     }
@@ -255,22 +358,28 @@ impl Session {
         self.dnd.take(id)
     }
 
+    pub(super) fn link_at(
+        &self,
+        id: u64,
+        point: crate::session_wire::LinkPoint,
+    ) -> Option<(String, std::ops::RangeInclusive<usize>)> {
+        let guard = self.lock_live();
+        let live = guard.as_ref()?;
+        let tab = live.views.get(&id)?.location.tab;
+        live.mux.visible_rect_in(tab, point.pane)?;
+        live.mux.terminal(point.pane)?.link_from_frame(
+            point.col,
+            point.row,
+            point.offset,
+            point.revision,
+            point.preceding,
+        )
+    }
+
     pub fn watch_shell_events(&self, id: u64, filter: ShellEventFilter) -> Result<()> {
-        ensure!(
-            filter
-                .user_vars
-                .iter()
-                .all(|name| laztty_core::UserVars::valid_name(name)),
-            "invalid user variable name"
-        );
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
-        let view = live.views.get_mut(&id).context("attachment has ended")?;
-        view.shell_events
-            .retain(|event| filter.accepts(&event.event));
-        view.shell_event_filter = filter;
-        live.update_watches();
-        Ok(())
+        live.watch_shell_events(id, filter)
     }
 
     pub fn watch_view(&self, id: u64, hwnd: u64, peer_pid: u32) -> Result<()> {
@@ -282,37 +391,46 @@ impl Session {
         Ok(())
     }
 
-    pub fn close(&self) {
-        let ended = self.lock_live().take();
-        if let Some(live) = &ended {
-            live.wake_all();
-        }
-        drop(ended);
-    }
-
     pub fn output_ready(&self) -> bool {
         let mut guard = self.lock_live();
+        if self.frozen() {
+            return false;
+        }
         let Some(live) = guard.as_mut() else {
-            return true;
+            return self.can_unregister();
         };
         let dirty_shell_views = live.collect_shell_events();
         let mut dirty_panes = Vec::new();
+        live.update_surfaces(&mut dirty_panes);
         live.mux.for_each_pane(|pane_id, terminal| {
             if terminal.take_redraw() {
                 dirty_panes.push(pane_id);
             }
         });
+        live.return_to_shell();
         let previous_tabs = tab_order(&live.mux);
-        let outcome = live.mux.reap_exited();
+        let policy = live.launch.resume_policy();
+        let outcome = live
+            .mux
+            .reap_exited_if(|pane| !live.programs.jobs.contains(&pane) && policy.can_reap(pane));
         let exited_panes = !outcome.panes().is_empty();
         let ended = live.finish_removal(outcome, &previous_tabs);
+        if !exited_panes {
+            live.notify_dirty_views(&dirty_panes, &dirty_shell_views);
+            self.save_report(live);
+            return false;
+        }
+        // This output thread serves every session. The writer wakes us again
+        // once the final deletion is durable, without blocking other sessions.
         if ended {
             live.wake_all();
+            self.enqueue_snapshot(None);
             *guard = None;
-        } else if !exited_panes {
-            live.notify_dirty_views(&dirty_panes, &dirty_shell_views);
+            self.can_unregister()
+        } else {
+            self.enqueue_snapshot(Some(live));
+            false
         }
-        ended
     }
 
     pub fn command(
@@ -324,8 +442,17 @@ impl Session {
     ) -> Result<(Reply, bool)> {
         let mut guard = self.lock_live();
         let Some(live) = guard.as_mut() else {
+            ensure!(
+                self.writer.as_ref().is_none_or(Writer::deleted),
+                "session deletion is not confirmed"
+            );
             return Ok((Reply::Ended, true));
         };
+        ensure!(!self.frozen(), "session is shutting down");
+        if command.is_program_resume() {
+            ensure!(source.is_none(), "a pane cannot decide program recovery");
+            return self.program_command(guard, id, layout, command);
+        }
         if let Some(pane) = source {
             if live.focused_view(pane) != Some(id) {
                 return Ok((Reply::Ok, false));
@@ -336,10 +463,12 @@ impl Session {
                 "session layout has changed"
             );
         }
-        let (reply, ended) = live.apply(id, command)?;
+        let before = save::Before::command(live, &command);
+        let (reply, ended) = live.apply(id, source, command)?;
         if ended {
-            live.wake_all();
-            *guard = None;
+            self.finish_close(guard)?;
+        } else if let Some(urgent) = before.urgency(live) {
+            self.save_layout(guard, urgent)?;
         }
         Ok((reply, ended))
     }
@@ -399,6 +528,16 @@ impl Session {
 }
 
 impl Live {
+    fn watch_shell_events(&mut self, id: u64, filter: ShellEventFilter) -> Result<()> {
+        filter.validate()?;
+        let view = self.views.get_mut(&id).context("attachment has ended")?;
+        view.shell_events
+            .retain(|event| filter.accepts(&event.event));
+        view.shell_event_filter = filter;
+        self.update_watches();
+        Ok(())
+    }
+
     fn update_watches(&self) {
         let mut filter = ShellEventFilter::default();
         for view in self.views.values() {
@@ -482,13 +621,75 @@ impl Live {
         Ok(())
     }
 
-    fn apply(&mut self, id: u64, command: Command) -> Result<(Reply, bool)> {
+    fn update_surfaces(&mut self, dirty: &mut Vec<PaneId>) {
+        let select =
+            self.launch
+                .surfaces
+                .update(&self.mux, &self.views, self.geometry.cell_px, dirty);
+        for pane in select {
+            let views = self.views.iter().map(|(&id, view)| {
+                (
+                    id,
+                    self.mux.visible_rect_in(view.location.tab, pane).is_some(),
+                    view.input.focused_on(view.location.pane),
+                )
+            });
+            if let Some(id) = super::surface::select_view(views, self.size_owner) {
+                let _ = self.focus_pane(id, pane);
+            }
+        }
+    }
+
+    fn surface_input(
+        &mut self,
+        id: u64,
+        location: Location,
+        pane: PaneId,
+        surface: u64,
+        input: crate::surface_host::Input,
+    ) -> Result<()> {
+        // Clicking an inactive split queues FocusPane first. A later request
+        // for focus on the old pane must not reopen its released input stream.
+        if pane != location.pane && matches!(input, crate::surface_host::Input::Focus(true)) {
+            return Ok(());
+        }
+        ensure!(
+            self.mux.visible_rect_in(location.tab, pane).is_some(),
+            "pane is not visible"
+        );
+        if let Some(terminal) = self.mux.terminal(pane) {
+            let changed = matches!(
+                input,
+                crate::surface_host::Input::Focus(_) | crate::surface_host::Input::Cancel
+            );
+            self.launch
+                .surfaces
+                .input(id, pane, surface, input, terminal)?;
+            if changed {
+                self.changed();
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(
+        &mut self,
+        id: u64,
+        source: Option<PaneId>,
+        command: Command,
+    ) -> Result<(Reply, bool)> {
         let location = self
             .views
             .get(&id)
             .context("attachment has ended")?
             .location;
         match command {
+            Command::Surface {
+                pane,
+                id: surface,
+                input,
+            } => self.surface_input(id, location, pane, surface, input)?,
+            Command::Reload(settings) => self.reload_settings(id, *settings)?,
             Command::Resize { grid, cell_px } => {
                 let requested = Geometry::new(grid, cell_px)?;
                 self.views
@@ -499,6 +700,7 @@ impl Live {
                     self.apply_geometry(requested)?;
                 }
             }
+            Command::History { pane, action } => return self.history(id, pane, action),
             Command::CopyOutput {
                 pane,
                 col,
@@ -519,57 +721,21 @@ impl Live {
                 pane,
                 input,
                 fallback_paths,
-            } => {
-                // Pointer requests start transfers and need the pane on screen.
-                // Replies of a running transfer follow it across tab changes.
-                // A pane that ended or left the screen declines without a notice.
-                let pointer = matches!(
-                    input,
-                    DndInput::Hover { .. } | DndInput::Drop { .. } | DndInput::Gesture { .. }
-                );
-                let terminal = self
-                    .mux
-                    .terminal(pane)
-                    .filter(|_| !pointer || self.mux.visible_rect_in(location.tab, pane).is_some());
-                let failure = match input {
-                    DndInput::Hover { hover, .. } => Some(DndEvent::DropStatus {
-                        hover,
-                        status: KittyDropStatus::Reject,
-                    }),
-                    DndInput::Drop { transfer, .. } => Some(DndEvent::DropRejected { transfer }),
-                    _ => None,
-                };
-                let is_file_drop =
-                    matches!(input, DndInput::Drop { operations, .. } if operations & 1 != 0);
-                match terminal
-                    .and_then(|terminal| Some((terminal, terminal.kitty_dnd(id, input).ok()?)))
-                {
-                    Some((terminal, KittyDropStatus::Disabled))
-                        if is_file_drop && !fallback_paths.is_empty() =>
-                    {
-                        let program = if terminal.modes().alternate_screen {
-                            None
-                        } else {
-                            self.mux.program(pane)
-                        };
-                        let text = shell_paste_text(&fallback_paths, program);
-                        terminal.clear_selection();
-                        terminal.paste(&text)?;
-                    }
-                    None => {
-                        if let Some(failure) = failure {
-                            self.dnd.push(id, pane, failure);
-                            if let Some(view) = self.views.get(&id) {
-                                view.wake.notify();
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            } => self.drop_input(id, location.tab, pane, input, &fallback_paths)?,
             Command::TakeSize => {
                 self.apply_geometry(self.views[&id].preferred)?;
                 self.size_owner = Some(id);
+            }
+            Command::PasteClipboard => {
+                let pane = source.unwrap_or(location.pane);
+                if let Some(terminal) = self.mux.terminal(pane)
+                    && self.clipboard.paste(id, pane, terminal)?
+                {
+                    self.views
+                        .get_mut(&id)
+                        .context("attachment has ended")?
+                        .changed();
+                }
             }
             Command::Input {
                 pane,
@@ -584,24 +750,15 @@ impl Live {
                 } else {
                     pane
                 };
-                if input::handle(
-                    &self.mux,
-                    &mut self.views,
-                    id,
-                    pane,
-                    input,
-                    self.geometry.cell_px,
-                )? {
-                    self.views
-                        .get_mut(&id)
-                        .context("attachment has ended")?
-                        .changed();
-                }
+                return self.apply_input(id, pane, input);
             }
-            Command::FocusPane(pane) => {
-                let tab = self.mux.tab_for_pane(pane).context("pane has ended")?;
-                self.remember(id, Location { tab, pane })?;
+            Command::InspectProgram(_)
+            | Command::CancelPreparation(_)
+            | Command::DecideProgram { .. }
+            | Command::UseShell(_) => {
+                unreachable!("handled before applying ordinary commands")
             }
+            Command::FocusPane(pane) => self.focus_pane(id, pane)?,
             Command::FocusDirection(direction) => {
                 if !self.focus_neighbor(id, location.pane, direction)?
                     && let Some(view) = self.views.get(&id)
@@ -668,6 +825,120 @@ impl Live {
                     return Ok((Reply::Ok, self.finish_removal(outcome, &previous_tabs)));
                 }
             }
+        }
+        Ok((Reply::Ok, false))
+    }
+
+    fn reload_settings(&mut self, id: u64, settings: crate::session_wire::Reload) -> Result<()> {
+        settings.validate()?;
+        let crate::session_wire::Reload {
+            default_command,
+            style,
+            palette_changed,
+            color,
+            kitty_graphics,
+            filter,
+        } = settings;
+        self.watch_shell_events(id, filter)?;
+        // Attachment IDs increase monotonically. The oldest remaining
+        // local owner controls shared settings, independent of PTY sizing.
+        let owner = self
+            .views
+            .iter()
+            .find(|(_, view)| view.access == Access::Owner);
+        if !matches!(owner, Some((&owner, _)) if owner == id) {
+            return Ok(());
+        }
+        self.mux.for_each(|terminal| {
+            if palette_changed {
+                style.apply_palette(terminal);
+            }
+            style.apply_cursor(terminal);
+        });
+        self.launch
+            .reload(default_command, style, color, kitty_graphics);
+        Ok(())
+    }
+
+    fn drop_input(
+        &mut self,
+        id: u64,
+        tab: TabId,
+        pane: PaneId,
+        input: DndInput,
+        fallback_paths: &[PathBuf],
+    ) -> Result<()> {
+        // Pointer requests start transfers and need the pane on screen.
+        // Replies of a running transfer follow it across tab changes.
+        // A pane that ended or left the screen declines without a notice.
+        let pointer = matches!(
+            input,
+            DndInput::Hover { .. } | DndInput::Drop { .. } | DndInput::Gesture { .. }
+        );
+        let terminal = self
+            .mux
+            .terminal(pane)
+            .filter(|_| !pointer || self.mux.visible_rect_in(tab, pane).is_some());
+        let failure = match input {
+            DndInput::Hover { hover, .. } => Some(DndEvent::DropStatus {
+                hover,
+                status: KittyDropStatus::Reject,
+            }),
+            DndInput::Drop { transfer, .. } => Some(DndEvent::DropRejected { transfer }),
+            _ => None,
+        };
+        let is_file_drop =
+            matches!(input, DndInput::Drop { operations, .. } if operations & 1 != 0);
+        match terminal.and_then(|terminal| Some((terminal, terminal.kitty_dnd(id, input).ok()?))) {
+            Some((terminal, KittyDropStatus::Disabled))
+                if is_file_drop && !fallback_paths.is_empty() =>
+            {
+                let program = if terminal.modes().alternate_screen {
+                    None
+                } else {
+                    self.mux.program(pane)
+                };
+                let text = shell_paste_text(fallback_paths, program);
+                terminal.clear_selection();
+                terminal.paste(&text)?;
+            }
+            None => {
+                if let Some(failure) = failure {
+                    self.dnd.push(id, pane, failure);
+                    if let Some(view) = self.views.get(&id) {
+                        view.wake.notify();
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn apply_input(&mut self, id: u64, pane: PaneId, input: Input) -> Result<(Reply, bool)> {
+        // Resolve after all earlier mouse requests, even when the window
+        // has not yet received a frame with the updated selection.
+        if matches!(&input, Input::Physical { event, .. }
+                    if event.legacy_interrupt && event.action == laztty_core::KeyAction::Press)
+            && let Some(text) = self
+                .mux
+                .terminal(pane)
+                .and_then(|t| t.attachment_selection(id))
+        {
+            return Ok((Reply::CopiedOutput(text), false));
+        }
+        if input::handle(
+            &self.mux,
+            &mut self.views,
+            id,
+            pane,
+            input,
+            self.geometry.cell_px,
+        )? {
+            self.views
+                .get_mut(&id)
+                .context("attachment has ended")?
+                .changed();
         }
         Ok((Reply::Ok, false))
     }
@@ -765,8 +1036,16 @@ impl Live {
                 .resize_all(self.geometry.grid, self.geometry.cell_px);
             return Err(error);
         }
-        source.bind(pane_id);
+        source.bind(pane_id, &mut self.launch.surfaces);
         Ok(Some(pane_id))
+    }
+
+    fn focus_pane(&mut self, id: u64, pane: PaneId) -> Result<()> {
+        let tab = self.mux.tab_for_pane(pane).context("pane has ended")?;
+        if let Some(recovery) = &mut self.recovery {
+            recovery.select(pane);
+        }
+        self.remember(id, Location { tab, pane })
     }
 
     fn focus_neighbor(&mut self, id: u64, source: PaneId, direction: Direction) -> Result<bool> {
@@ -795,6 +1074,10 @@ impl Live {
     fn finish_removal(&mut self, outcome: EndOutcome<PaneSlot>, previous_tabs: &[TabId]) -> bool {
         for &pane in outcome.panes() {
             self.dnd.end_pane(pane);
+            self.launch.surfaces.remove(pane);
+            self.launch.resume_policy().forget(pane);
+            self.programs.jobs.remove(&pane);
+            self.forget_pending(pane);
         }
         if outcome.last_pane().is_some() {
             return true;
@@ -827,6 +1110,7 @@ impl Live {
                 tracing::warn!("resize surviving session panes: {error:#}");
             }
             self.layout_changed();
+            self.request_visible();
         }
         false
     }
@@ -844,11 +1128,15 @@ impl Live {
         view.select(location);
         if previous != view.location.pane {
             view.input.release_buttons(&self.mux);
+            self.launch.surfaces.release_focus(id, previous);
+            self.programs.dismiss(id);
         }
         self.last = view.location;
+        self.launch.notify_ready();
         self.clipboard.select(id, view.location.pane);
         view.changed();
         input::align_focus(&self.mux, &mut self.views, id);
+        self.request_visible();
         Ok(())
     }
 
@@ -859,9 +1147,11 @@ impl Live {
     }
 
     fn layout_changed(&mut self) {
+        self.launch.notify_ready();
         for view in self.views.values_mut() {
             view.input.release_buttons(&self.mux);
         }
+        self.programs.invalidate();
         self.layout_revision = self.layout_revision.wrapping_add(1);
         self.changed();
     }
@@ -890,20 +1180,38 @@ impl Live {
             MAX_FRAME_CELLS - usize::from(self.geometry.grid.0) * usize::from(self.geometry.grid.1);
         let mut panes = Vec::new();
         let mut dormant = Vec::new();
+        let mut surfaces = Vec::new();
+        let mut surface_budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
         for placement in self.mux.visible_in(tab) {
             let Some(terminal) = self.mux.terminal(placement.id) else {
                 let rect = placement.rect;
                 dormant.push(DormantPane {
                     id: placement.id,
+                    state: self
+                        .recovery
+                        .as_ref()
+                        .map(|r| r.state_for_view(placement.id, id))
+                        .unwrap_or_default(),
                     rect: [rect.x, rect.y, rect.w, rect.h],
                 });
                 continue;
             };
-            let (frame, history) =
-                terminal.frame_for_attachment(id, usize::from(placement.rect.w) <= overscan_budget);
+            let (frame, history) = view.history.frame(
+                terminal,
+                id,
+                placement.id,
+                usize::from(placement.rect.w) <= overscan_budget,
+            );
             if let Some(preceding) = &frame.preceding {
                 overscan_budget = overscan_budget.saturating_sub(preceding.cells.len());
             }
+            self.launch.surfaces.snapshots(
+                id,
+                placement.id,
+                &frame,
+                &mut surface_budget,
+                &mut surfaces,
+            );
             panes.push((placement, frame, history));
         }
         let cells: usize = panes.iter().map(|(_, frame, _)| frame.cells.len()).sum();
@@ -937,6 +1245,7 @@ impl Live {
                 dormant,
                 scroll_ack: view.scroll_ack,
                 shell_events: std::mem::take(&mut view.shell_events),
+                surfaces,
             }),
             None,
         ))
@@ -1011,6 +1320,7 @@ struct Capture {
     dormant: Vec<DormantPane>,
     scroll_ack: Option<ScrollAck>,
     shell_events: Vec<PaneEvent>,
+    surfaces: Vec<crate::session_wire::Surface>,
 }
 
 impl Capture {
@@ -1036,6 +1346,18 @@ impl Capture {
                 }
             })?;
         let mut previous = std::mem::take(&mut *cache);
+        let mut budget = panes
+            .iter()
+            .fold(laztty_core::MAX_FRAME_IMAGE_BYTES, |remaining, pane| {
+                remaining.saturating_sub(pane.frame.image_byte_count())
+            });
+        self.surfaces.retain(|surface| {
+            let Some(next) = budget.checked_sub(surface.frame.snapshot_cost()) else {
+                return false;
+            };
+            budget = next;
+            true
+        });
         let mut remaining = CELL_CACHE_BYTES;
         *cache = panes
             .iter()
@@ -1062,6 +1384,7 @@ impl Capture {
                 dormant: self.dormant,
                 scroll_ack: self.scroll_ack,
                 shell_events: self.shell_events,
+                surfaces: self.surfaces,
             },
             sent_assets,
         ))
@@ -1182,16 +1505,19 @@ mod tests {
             // Exactly a million cells with the visible 3 by 2 terminal.
             dormant: vec![
                 DormantPane {
+                    state: Default::default(),
                     id: 2,
                     rect: [3, 0, 997, 2],
                 },
                 DormantPane {
+                    state: Default::default(),
                     id: 3,
                     rect: [0, 2, 1000, 998],
                 },
             ],
             scroll_ack: None,
             shell_events: Vec::new(),
+            surfaces: Vec::new(),
         };
         let (snapshot, _) = capture.encode(None).unwrap();
         assert_eq!(snapshot.panes[0].frame.cell_count(), 6);

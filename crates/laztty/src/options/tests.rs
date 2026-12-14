@@ -114,6 +114,53 @@ fn last_config_choice_wins_and_unknown_options_are_rejected() {
 }
 
 #[test]
+fn program_resume_requires_an_explicit_supported_mode() {
+    assert!(!parse(&[]).unwrap().program_resume);
+    let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+    let path = file.path().to_str().unwrap();
+    for setting in [
+        "{}",
+        "true",
+        "'ask'",
+        "{'ask'}",
+        "{mode='ASK'}",
+        "{mode='allowlist'}",
+        "{mode='off', rules={}}",
+        "{mode='allowlist',rules={{executable='x.exe',args={},cwd_under='C:/work'}}}",
+        "{mode='allowlist',rules={{executable='C:/x.exe',args={{type='any'}},cwd_under='C:/work'}}}",
+        "{mode='allowlist',rules={{executable='C:/x.exe',args={{type='uuid',extra=true}},cwd_under='C:/work'}}}",
+        "{mode='ask',extra=true}",
+        "{mode=true}",
+    ] {
+        std::fs::write(path, format!("return {{program_resume={setting}}}")).unwrap();
+        assert!(parse(&["--config-file", path]).is_err(), "{setting}");
+    }
+}
+
+#[test]
+fn resume_rules_keep_exact_order_and_literal_empty_arguments() {
+    use crate::session_wire::ProgramArgument::{Literal, Uuid};
+    let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+    std::fs::write(
+        file.path(),
+        r#"return {program_resume = {mode='allowlist', rules = {
+        {executable='C:/Apps/editor.exe', args={'resume', {type='uuid'}, ''}, cwd_under='C:/work'}
+    }}}"#,
+    )
+    .unwrap();
+    let opts = parse(&["--config-file", file.path().to_str().unwrap()]).unwrap();
+    assert!(opts.program_resume);
+    assert_eq!(opts.resume_rules.len(), 1);
+    let rule = &opts.resume_rules[0];
+    assert_eq!(rule.image, "C:/Apps/editor.exe");
+    assert_eq!(
+        rule.args,
+        [Literal("resume".into()), Uuid, Literal(String::new())]
+    );
+    assert_eq!(rule.cwd_under, "C:/work");
+}
+
+#[test]
 fn parses_kitty_graphics_opt_in_and_checks_the_storage_budget() {
     let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
     let path = file.path().to_str().unwrap();

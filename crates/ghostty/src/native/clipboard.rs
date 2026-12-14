@@ -137,7 +137,9 @@ impl Effects {
             }
             _ => return Err(Error::InvalidData),
         };
-        if let Some(backend) = &self.clipboard_backend {
+        if let Some(backend) = &self.clipboard_backend
+            && backend.handles_osc52_writes()
+        {
             let content = ClipboardFormat {
                 mime: "text/plain",
                 bytes: text.as_bytes(),
@@ -270,12 +272,30 @@ mod tests {
             true
         }
 
+        fn handles_osc52_writes(&self) -> bool {
+            false
+        }
+
         fn formats(&self) -> Vec<&'static str> {
             vec!["text/plain"]
         }
 
         fn write(&self, _: &[ClipboardFormat<'_>]) -> Result<(), ClipboardError> {
-            Ok(())
+            Err(ClipboardError::Unsupported)
+        }
+    }
+
+    #[test]
+    fn kitty_backend_can_leave_osc52_copy_and_clear_to_the_window() {
+        let mut terminal = NativeTerminal::new(20, 4).unwrap();
+        terminal.install_clipboard(Arc::new(DummyBackend)).unwrap();
+        for (payload, expected) in [("aGk=", "hi"), ("", "")] {
+            terminal.write(format!("\x1b]52;c;{payload}").as_bytes());
+            terminal
+                .begin_clipboard(ClipboardCommand::LegacyWrite)
+                .unwrap();
+            terminal.write(b"\x07");
+            assert_eq!(terminal.end_clipboard().unwrap().as_deref(), Some(expected));
         }
     }
 

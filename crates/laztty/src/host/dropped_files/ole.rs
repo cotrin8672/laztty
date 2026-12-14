@@ -4,7 +4,7 @@ use crate::{
         medium::{file_paths, format_etc, with_global},
         registered_format,
     },
-    host::{Host, WindowDispatch},
+    host::WindowDispatch,
 };
 use std::{
     cell::Cell,
@@ -141,10 +141,7 @@ impl FileDropTarget {
     ) -> Option<T> {
         let dispatch = self.dispatch.upgrade()?;
         let mut model = dispatch.model.try_borrow_mut().ok()?;
-        let result = match &mut *model {
-            crate::host::Model::Direct(host) => update(&mut **host as &mut Host),
-            crate::host::Model::Attached(window) => update(&mut **window),
-        };
+        let result = update(&mut *model);
         drop(model);
         dispatch.drain();
         match result {

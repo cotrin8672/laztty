@@ -10,6 +10,8 @@ use crate::{
 };
 use vte::{Params, Parser, Perform};
 
+mod resume;
+
 /// The boundary observer does not own or render a VT grid. It only lets the
 /// pane apply host policy before or after the byte that Ghostty interprets.
 #[derive(Default)]
@@ -20,6 +22,7 @@ pub(crate) struct ControlStrings {
     status_request: bool,
     waiting_for_st: Option<WaitingForSt>,
     mc_capture: CsiCapture,
+    resume: resume::Capture,
 }
 
 enum WaitingForSt {
@@ -204,7 +207,7 @@ impl Perform for Receiver<'_> {
 }
 
 impl ControlStrings {
-    pub(crate) fn advance(&mut self, screen: &mut Screen, mut data: &[u8]) -> bool {
+    fn advance_vt(&mut self, screen: &mut Screen, mut data: &[u8]) -> bool {
         let mut changed = false;
         while !data.is_empty() {
             match (self.waiting_for_st.take(), data[0]) {
@@ -244,94 +247,103 @@ impl ControlStrings {
             let boundary = receiver.boundary;
             let (chunk, rest) = data.split_at(n);
             self.mc_capture.advance(chunk);
-            match boundary {
-                Some(Boundary::Rows(command)) => {
-                    let preceding = last_parameter_byte(&chunk[..n - 1]).or(self.preceding);
-                    let command =
-                        command.with_implicit_count(matches!(preceding, Some(b'[' | 0x9b)));
-                    screen.ghostty.write_row_command(chunk, command);
-                }
-                Some(Boundary::Screen {
-                    reset_fraction,
-                    win32,
-                    extra_cursors,
-                }) => {
-                    let (final_byte, prefix) = chunk.split_last().unwrap();
-                    screen.ghostty.write(prefix);
-                    if let Some(enabled) = win32 {
-                        screen.ghostty.set_win32_input(enabled);
-                    }
-                    let was_alternate = screen.ghostty.native().alternate();
-                    let ris = *final_byte == b'c';
-                    screen.collect_native_events();
-                    let alternate = screen.ghostty.native().alternate();
-                    screen
-                        .ghostty
-                        .write_screen_change(std::slice::from_ref(final_byte));
-                    if !alternate && screen.ghostty.native().alternate() {
-                        screen.command_running[1] = false;
-                    }
-                    if reset_fraction {
-                        screen.scroll_fraction = 0.0;
-                    }
-                    match extra_cursors {
-                        ExtraCursorEffect::Reset => screen.multiple_cursors.reset(),
-                        ExtraCursorEffect::ClearOnScreenSwitch
-                            if was_alternate != screen.ghostty.native().alternate() =>
-                        {
-                            screen.multiple_cursors.clear_immediately();
-                        }
-                        ExtraCursorEffect::None | ExtraCursorEffect::ClearOnScreenSwitch => {}
-                    }
-                    if ris {
-                        screen.ghostty.reset_search_capture_after_ris();
-                        screen.ghostty.reset_attached_history();
-                        screen.kitty_drop.reset_transfer();
-                        screen.clipboard_reads.reset();
-                        KittyDrop::discard_unwritten_data(&mut screen.pty_replies);
-                    }
-                }
-                Some(Boundary::EraseDisplay { scrollback }) => {
-                    if scrollback {
-                        screen.ghostty.write_scrollback_erase(chunk);
-                    } else {
-                        screen.ghostty.write(chunk);
-                    }
-                    screen.multiple_cursors.clear_immediately();
-                }
-                Some(Boundary::MultipleCursors) => {
-                    let raw_params = self.mc_capture.take_ready();
-                    screen.ghostty.write(chunk);
-                    // Preserve FIFO ordering with native PTY replies (e.g. DA1).
-                    screen.collect_native_events();
-                    if let Some(raw_params) = raw_params {
-                        let grid = screen.ghostty.native().grid_size();
-                        let primary = screen.ghostty.native().cursor_position();
-                        if let Some(reply) =
-                            screen.multiple_cursors.apply(&raw_params, grid, primary)
-                        {
-                            screen.pty_replies.push(reply);
-                        }
-                    }
-                }
-                Some(Boundary::StatusString) => self.status_reply(screen, chunk),
-                Some(Boundary::Osc(effect)) => {
-                    let (terminator, prefix) = chunk.split_last().unwrap();
-                    screen.ghostty.write(prefix);
-                    match terminator {
-                        0x07 => self.finish_osc(screen, effect, *terminator),
-                        0x1b => self.waiting_for_st = Some(WaitingForSt::Osc(effect)),
-                        _ => screen.ghostty.write(std::slice::from_ref(terminator)),
-                    }
-                }
-                _ => screen.ghostty.write(chunk),
-            }
+            self.dispatch_boundary(screen, chunk, boundary);
             self.preceding = last_parameter_byte(chunk).or(self.preceding);
             screen.observe_render_hold();
             changed |= !held || screen.ghostty.hold_deadline().is_none();
             data = rest;
         }
         changed
+    }
+
+    fn dispatch_boundary(&mut self, screen: &mut Screen, chunk: &[u8], boundary: Option<Boundary>) {
+        match boundary {
+            Some(Boundary::Rows(command)) => {
+                let preceding = last_parameter_byte(&chunk[..chunk.len() - 1]).or(self.preceding);
+                let command = command.with_implicit_count(matches!(preceding, Some(b'[' | 0x9b)));
+                screen.ghostty.write_row_command(chunk, command);
+            }
+            Some(Boundary::Screen {
+                reset_fraction,
+                win32,
+                extra_cursors,
+            }) => Self::screen_change(screen, chunk, reset_fraction, win32, extra_cursors),
+            Some(Boundary::EraseDisplay { scrollback }) => {
+                if scrollback {
+                    screen.ghostty.write_scrollback_erase(chunk);
+                } else {
+                    screen.ghostty.write(chunk);
+                }
+                screen.multiple_cursors.clear_immediately();
+            }
+            Some(Boundary::MultipleCursors) => {
+                let raw_params = self.mc_capture.take_ready();
+                screen.ghostty.write(chunk);
+                // Preserve FIFO ordering with native PTY replies (e.g. DA1).
+                screen.collect_native_events();
+                if let Some(raw_params) = raw_params {
+                    let grid = screen.ghostty.native().grid_size();
+                    let primary = screen.ghostty.native().cursor_position();
+                    if let Some(reply) = screen.multiple_cursors.apply(&raw_params, grid, primary) {
+                        screen.pty_replies.push(reply);
+                    }
+                }
+            }
+            Some(Boundary::StatusString) => self.status_reply(screen, chunk),
+            Some(Boundary::Osc(effect)) => {
+                let (terminator, prefix) = chunk.split_last().unwrap();
+                screen.ghostty.write(prefix);
+                match terminator {
+                    0x07 => self.finish_osc(screen, effect, *terminator),
+                    0x1b => self.waiting_for_st = Some(WaitingForSt::Osc(effect)),
+                    _ => screen.ghostty.write(std::slice::from_ref(terminator)),
+                }
+            }
+            _ => screen.ghostty.write(chunk),
+        }
+    }
+
+    fn screen_change(
+        screen: &mut Screen,
+        chunk: &[u8],
+        reset_fraction: bool,
+        win32: Option<bool>,
+        extra_cursors: ExtraCursorEffect,
+    ) {
+        let (final_byte, prefix) = chunk.split_last().unwrap();
+        screen.ghostty.write(prefix);
+        if let Some(enabled) = win32 {
+            screen.ghostty.set_win32_input(enabled);
+        }
+        let was_alternate = screen.ghostty.native().alternate();
+        let ris = *final_byte == b'c';
+        screen.collect_native_events();
+        let alternate = screen.ghostty.native().alternate();
+        screen
+            .ghostty
+            .write_screen_change(std::slice::from_ref(final_byte));
+        if !alternate && screen.ghostty.native().alternate() {
+            screen.command_running[1] = false;
+        }
+        if reset_fraction {
+            screen.scroll_fraction = 0.0;
+        }
+        match extra_cursors {
+            ExtraCursorEffect::Reset => screen.multiple_cursors.reset(),
+            ExtraCursorEffect::ClearOnScreenSwitch
+                if was_alternate != screen.ghostty.native().alternate() =>
+            {
+                screen.multiple_cursors.clear_immediately();
+            }
+            ExtraCursorEffect::None | ExtraCursorEffect::ClearOnScreenSwitch => {}
+        }
+        if ris {
+            screen.ghostty.reset_search_capture_after_ris();
+            screen.ghostty.reset_attached_history();
+            screen.kitty_drop.reset_transfer();
+            screen.clipboard_reads.reset();
+            KittyDrop::discard_unwritten_data(&mut screen.pty_replies);
+        }
     }
 
     fn status_reply(&mut self, screen: &mut Screen, chunk: &[u8]) {

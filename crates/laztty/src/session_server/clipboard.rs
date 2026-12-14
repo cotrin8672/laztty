@@ -7,7 +7,12 @@ use laztty_session::PaneId;
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone, Default)]
-pub(super) struct Clipboard(Arc<Mutex<State>>);
+pub(super) struct Clipboard(
+    Arc<Mutex<State>>,
+    Option<Arc<crate::clipboard::ClipboardOwner>>,
+);
+
+mod rich;
 
 #[derive(Default)]
 struct State {

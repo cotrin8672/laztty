@@ -1,5 +1,6 @@
 """Install the staged ZIP from a test bucket on an isolated CI runner."""
 import argparse
+import hashlib
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -55,9 +56,13 @@ def main():
                            env=env, check=True, timeout=240)
             installed = scoop_root / "apps" / "laztty" / "current"
             for name in ("conpty.dll", "OpenConsole.exe", "Noto-Emoji-LICENSE.txt", *manifest["bin"],
-                         "integrations/neovim/README.md", "integrations/neovim/lua/laztty/smart_splits.lua"):
+                         "integrations/neovim/README.md", "integrations/neovim/lua/laztty/smart_splits.lua", "integrations/neovim/lua/laztty/resume.lua"):
                 assert (installed / name).is_file(), name
             cli = scoop_root / "shims" / "laztty.exe"
+            runtime = json.loads((installed / "laztty-runtime.json").read_text(encoding="utf-8"))
+            for name in ("laztty.exe", "laztty-view.exe", "conpty.dll", "OpenConsole.exe"):
+                with (installed / name).open("rb") as stream:
+                    assert hashlib.file_digest(stream, "sha256").hexdigest() == runtime[name], name
             result = subprocess.run([str(cli), "--help"], stdout=subprocess.PIPE,
                                     check=True, timeout=30)
             assert b"--help" in result.stdout, result.stdout

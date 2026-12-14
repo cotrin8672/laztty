@@ -18,7 +18,6 @@ pub(super) struct PendingKey {
     pub(super) scan: u8,
     pub(super) raw_scan: u8,
     pub(super) repeats: usize,
-    pub(super) system_text: bool,
     pub(super) mods: Modifiers,
     pub(super) physical_mods: KeyModifiers,
     pub(super) composing: bool,
@@ -34,7 +33,6 @@ pub(crate) struct KeyPress {
     pub mods: Modifiers,
     pub repeats: usize,
     pub(super) repeat: bool,
-    pub system_text: bool,
     pub(super) scan: u32,
     pub(super) original_vk: u16,
     pub(super) raw_scan: u8,
@@ -67,7 +65,6 @@ impl KeyPress {
             vk,
             mods: key.mods,
             repeats: key.repeats,
-            system_text: key.system_text,
             scan,
             original_vk: key.vk,
             raw_scan: key.raw_scan,
@@ -87,10 +84,6 @@ impl KeyPress {
 
     pub fn repeat(&self) -> bool {
         self.repeat
-    }
-
-    pub fn is_system_f4(&self) -> bool {
-        self.event.is_none()
     }
 
     pub fn shortcut_modifiers(&self) -> KeyModifiers {

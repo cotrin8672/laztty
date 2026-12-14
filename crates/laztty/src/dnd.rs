@@ -10,7 +10,7 @@ mod tests;
 
 use anyhow::Result;
 use hmac::{Hmac, KeyInit, Mac};
-use laztty_core::{DndEvent, DndInput, KittyDndPort, KittyDropStatus};
+use laztty_core::{DndEvent, DndInput, KittyDropStatus};
 use sha2::Sha256;
 use std::{
     collections::{HashMap, VecDeque},
@@ -50,31 +50,18 @@ pub(super) fn registered_format(name: &str) -> u16 {
 
 /// Sends drag and drop requests to one pane.
 #[derive(Clone)]
-pub(crate) enum PaneLink {
-    Direct(KittyDndPort),
-    Session {
-        pane: u64,
-        sender: crate::session_client::DndSender,
-    },
+pub(crate) struct PaneLink {
+    pub pane: u64,
+    pub sender: crate::session_client::DndSender,
 }
-
 impl PaneLink {
-    /// A direct pane answers at once. A session pane answers with a later event.
-    pub(crate) fn send(&self, input: DndInput) -> Result<Option<KittyDropStatus>> {
-        match self {
-            Self::Direct(port) => port.send(0, input).map(Some),
-            Self::Session { pane, sender } => sender.send(*pane, input).map(|()| None),
-        }
+    pub(crate) fn send(&self, input: DndInput) -> Result<()> {
+        self.sender.send(self.pane, input)
     }
-
     fn send_data(&self, input: DndInput) -> Result<()> {
-        match self {
-            Self::Direct(port) => port.send(0, input).map(|_| ()),
-            Self::Session { pane, sender } => sender.send_data(*pane, input),
-        }
+        self.sender.send_data(self.pane, input)
     }
 }
-
 struct Reader {
     transfer: u64,
     generation: Option<u64>,
