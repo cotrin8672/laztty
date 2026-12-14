@@ -296,6 +296,9 @@ impl Owner {
         for event in self.screen.shell_events.drain(..) {
             (self.shared.notify)(TerminalEvent::Shell(event));
         }
+        for body in self.screen.program_resume_reports.drain(..) {
+            (self.shared.notify)(TerminalEvent::ProgramResume(body));
+        }
         for (owner, event) in self.screen.kitty_drop.take_events() {
             (self.shared.notify)(TerminalEvent::KittyDnd { owner, event });
         }

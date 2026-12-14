@@ -86,6 +86,7 @@ impl TerminalNotifications {
     fn notify(&self, pane_id: PaneId, event: TerminalEvent) {
         match event {
             TerminalEvent::Output => (),
+            TerminalEvent::ProgramResume(_) => return,
             TerminalEvent::KittyDnd { event, .. } => {
                 // The hub wakes the window only for work on the UI thread.
                 self.dnd.deliver(pane_id, event);

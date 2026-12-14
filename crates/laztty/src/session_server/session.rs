@@ -67,13 +67,21 @@ struct Live {
 }
 
 impl Session {
-    pub fn open(wake: Wake, id: String, mut launch: Launch) -> Result<Self> {
+    pub fn open(
+        wake: Wake,
+        id: String,
+        mut launch: Launch,
+        scope: crate::session_pipe::Scope,
+    ) -> Result<Self> {
         let key = wake.key().clone();
         let ssh_host = launch.ssh_host.take();
         let clipboard = Clipboard::default();
         let dnd = DndOutbox::default();
+        // Storage and the confirmation UI are not wired yet. Never accept
+        // activation flags supplied by a launcher.
+        let resume = super::resume::Policy::new(scope, false, false);
         let (launch, argv, geometry) =
-            SpawnContext::new(wake, &id, launch, clipboard.clone(), dnd.clone())?;
+            SpawnContext::new(wake, &id, launch, clipboard.clone(), dnd.clone(), resume)?;
         let cwd = launch.directory.clone();
         let (terminal, program, source) =
             launch.start(FIRST_PANE_ID, argv, ssh_host, &cwd, geometry)?;

@@ -779,7 +779,7 @@ fn fixture() -> Launch {
     launch
 }
 
-fn launch_fixture(argv: Vec<String>) -> Launch {
+pub(super) fn launch_fixture(argv: Vec<String>) -> Launch {
     Launch {
         default_command: argv.clone(),
         kitty_graphics: Default::default(),
@@ -809,6 +809,7 @@ impl Harness {
         let (output, ready) = mpsc::channel();
         Self {
             server: Server {
+                scope: crate::session_pipe::Scope::Logon,
                 build: "test".into(),
                 instance: "test".into(),
                 sessions: Mutex::default(),

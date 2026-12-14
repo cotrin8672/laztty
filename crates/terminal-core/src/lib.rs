@@ -37,6 +37,8 @@ pub use input::{
     Key, KeyAction, KeyDispatch, KeyModifiers, KittyKeyboardFlags, Modifiers, MouseButton,
     MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent,
 };
+#[cfg(windows)]
+pub use interrupt::process_parents;
 pub use kitty_drop::{
     DndBytes, DndEvent, DndInput, DndKey, KittyDndPort, KittyDropPosition, KittyDropStatus,
 };
@@ -104,6 +106,16 @@ impl Shared {
 
 type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
 
+/// Set only by the session server for an eligible local PTY.
+pub const RESUME_TOKEN_ENV: &str = "OSC7577_TOKEN";
+
+/// The caller's environment is untrusted. The server-issued value is separate.
+#[derive(Clone, Copy)]
+pub struct LauncherEnvironment<'a> {
+    pub entries: &'a [(String, String)],
+    pub resume_token: Option<&'a str>,
+}
+
 pub struct TerminalSession {
     #[cfg(windows)]
     interrupt: Option<Arc<interrupt::InterruptWatch>>,
@@ -128,6 +140,9 @@ pub enum TerminalEvent {
         event: DndEvent,
     },
     Shell(ShellEvent),
+    /// Unverified OSC 7577 bytes. Only a local receiver with the pane's
+    /// independent key can authenticate them. Never forward to shell subscribers.
+    ProgramResume(Vec<u8>),
 }
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

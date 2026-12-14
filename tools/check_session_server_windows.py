@@ -27,6 +27,7 @@ from win32_harness import (
     capture,
     chord,
     close,
+    color_bounds,
     command,
     executable,
     find_window,
@@ -40,6 +41,7 @@ from win32_harness import (
 READY = {"B": (39, 127, 194), "C": (176, 67, 119), "D": (34, 149, 88), "E": (174, 108, 40)}
 HISTORY = (163, 83, 185)
 TAIL = (36, 155, 161)
+BEFORE_RESUME = (185, 146, 61)
 EDITOR = (202, 81, 46)
 F2, F4 = 0x71, 0x73
 USER = ctypes.windll.user32
@@ -72,7 +74,11 @@ def fixture_program(root):
             # Earlier rows are outside the viewport when the final marker is shown.
             past = "".join(f"{paint(HISTORY)} detached B {n:03}\r\n" for n in range(120))
             last = "".join(f"detached B {n:03}\r\n" for n in range(120, 155))
-            output.write(("\x1b[0m\r\n" + past + last + paint(TAIL) + " detached B 155").encode())
+            # Send both OSC terminators while no GUI is attached. The two
+            # blocks must touch after reattach, without consuming a cell.
+            resume = "\x1b]7577;?\x07\x1b]7577;ignored\x1b\\"
+            output.write(("\x1b[0m\r\n" + past + last + paint(BEFORE_RESUME) + resume
+                          + paint(TAIL) + " detached B 155").encode())
             output.flush()
             (root / "B-output-complete").touch()
             wrote_output = True
@@ -355,7 +361,13 @@ def managed(check, name):
     check.hit(second, "C", 2)
     chord(second.hwnd, 0x74)  # F5 selects the first tab
     click_fraction(second, .75)
-    show_color(second, TAIL, "last detached output").save(check.output / "detached-tail.png")
+    tail = show_color(second, TAIL, "last detached output")
+    tail.save(check.output / "detached-tail.png")
+    before, after = color_bounds(tail, BEFORE_RESUME), color_bounds(tail, TAIL)
+    assert before and after and before[1::2] == after[1::2] and before[2] == after[0], (before, after)
+    width = after[2] - after[0]
+    assert before[2] - before[0] == width, (before, after)
+    check.record("OSC 7577 consumed no cells during detach", pane=b.pid, block_width=width)
     scroll_history(second, 10)
     show_color(second, HISTORY, "earlier detached output").save(check.output / "detached-history.png")
     scroll_history(second, -10)
