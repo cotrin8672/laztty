@@ -289,7 +289,8 @@ drag.onpointermove = e => {
 // the viewport. Observe the whole document and catch an accidental click.
 drag.onclick = () => events.push(["unexpected click"]);
 window.onpointerup = e => {
-  if (e.target === done) return;
+  // The later clicks to focus the textarea and submit are separate gestures.
+  if (e.target === edit || e.target === done) return;
   events.push(["up", e.buttons, document.hasFocus()]);
   drag.style.background = "#24bdcd";
 };
