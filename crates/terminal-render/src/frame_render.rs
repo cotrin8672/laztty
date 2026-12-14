@@ -47,7 +47,7 @@ impl Renderer {
         let default_bg = background
             .as_ref()
             .map(|output| output.texture().create_view(&Default::default()));
-        self.render_with_style(
+        let encoder = self.render_with_style(
             frame,
             style,
             focused,
@@ -55,7 +55,7 @@ impl Renderer {
             default_bg.as_ref(),
             overlays,
         )?;
-        if !self.surface.present(output, background)? {
+        if !self.surface.present(output, background, encoder)? {
             return Ok(false);
         }
         if default_bg.is_some() {
@@ -107,7 +107,9 @@ impl Renderer {
         overlays: FrameOverlays<'_>,
     ) -> Result<()> {
         let style = self.background_style(frame, focused);
-        self.render_with_style(frame, style, focused, view, default_bg, overlays)
+        let encoder = self.render_with_style(frame, style, focused, view, default_bg, overlays)?;
+        self.surface.queue.submit([encoder.finish()]);
+        Ok(())
     }
 
     fn render_with_style(
@@ -118,7 +120,7 @@ impl Renderer {
         view: &wgpu::TextureView,
         default_bg: Option<&wgpu::TextureView>,
         overlays: FrameOverlays<'_>,
-    ) -> Result<()> {
+    ) -> Result<wgpu::CommandEncoder> {
         let layered = self.surface.has_background();
         let clear = if layered {
             wgpu::Color::TRANSPARENT
@@ -153,8 +155,7 @@ impl Renderer {
         if style.cards.is_some() {
             self.encode_cards_composite_pass(&mut encoder, view, clear, layered);
         }
-        self.surface.queue.submit([encoder.finish()]);
-        Ok(())
+        Ok(encoder)
     }
 
     fn sync_fading_image_pane(&mut self, fading: Option<u64>) {
