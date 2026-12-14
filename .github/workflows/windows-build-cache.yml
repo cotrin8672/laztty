@@ -93,7 +93,7 @@ jobs:
           build-cache-scope: windows-workspace-llvm-cov-0.9.4-continuous-v1
       - run: rustup component add --toolchain stable llvm-tools-preview
         if: steps.build.outputs.build-cache-hit != 'true'
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         if: steps.build.outputs.build-cache-hit != 'true'
         with:
           tool: cargo-llvm-cov@0.9.4
