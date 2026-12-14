@@ -333,7 +333,7 @@ jobs:
     needs: [distribution, desktop-plan]
     if: needs.desktop-plan.outputs.desktop-required == 'true'
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 26
     outputs:
       passed: ${{ steps.verify.outputs.passed }}
     steps:
@@ -356,6 +356,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Expand-Archive -LiteralPath target/package/laztty-windows-x64.zip -DestinationPath target/resume-bundle
           uv run --python 3.13 --script tools/check_program_resume_windows.py --managed-server --binary target/resume-bundle/laztty.exe --out target/desktop-e2e/program-resume
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run --python 3.13 --script tools/check_session_e2e.py target/resume-bundle/laztty.exe target/desktop-e2e/standard-user
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           'passed=true' >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
