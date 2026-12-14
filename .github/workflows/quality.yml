@@ -284,13 +284,6 @@ jobs:
         run: |
           Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode | Out-String)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
-            try {
-              Add-MpPreference -ExclusionPath @($env:CARGO_TARGET_DIR, $env:RUNNER_TEMP) -ErrorAction Stop
-            } catch {
-              Write-Warning "Skipping Windows Defender exclusion: $_"
-            }
-          }
           cargo +stable llvm-cov clean --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $instrumentedExe = Join-Path $env:CARGO_TARGET_DIR 'debug/laztty.exe'
