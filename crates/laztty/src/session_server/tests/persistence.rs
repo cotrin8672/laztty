@@ -31,10 +31,12 @@ fn block_commit(store: &Store) -> File {
 fn only_create_auto_marks_a_workspace_for_automatic_cleanup() {
     let (_root, h) = harness();
     let store = h.server.store.as_ref().unwrap();
+    // Exercise an immediate close without terminating an instrumented test
+    // executable while it initializes its coverage profile.
+    let shell = || launch_fixture(vec!["cmd.exe".into(), "/d".into(), "/q".into()]);
     let close = |request, automatic| {
         let mut view = None;
         h.ok(&mut view, request);
-        h.wait(&mut view, ready_pid);
         let name = view.as_ref().unwrap().session.key().name.to_string();
         let index = store.index_path(&name);
         let marker = index.with_file_name("automatic.json");
@@ -52,11 +54,11 @@ fn only_create_auto_marks_a_workspace_for_automatic_cleanup() {
     let manual = close(
         Request::Create {
             name: "session-test-1".into(),
-            launch: fixture(),
+            launch: shell(),
         },
         false,
     );
-    let automatic = close(Request::CreateAuto { launch: fixture() }, true);
+    let automatic = close(Request::CreateAuto { launch: shell() }, true);
     assert_eq!(store.prune_automatic().unwrap(), 1);
     assert!(manual.is_file());
     assert!(!automatic.try_exists().unwrap());
