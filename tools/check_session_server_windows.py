@@ -370,6 +370,24 @@ def isolated_check(source, root, output):
     return check
 
 
+def start_managed_server(check, desktop, label):
+    """Hosted runners forbid job breakaway. Keep the real server in the test job."""
+    if not check.report.get("managed_server"):
+        return
+    from check_session_protocol_windows import Wire, endpoint
+
+    server = DesktopProcess(desktop, check.binary, ["__session-server"], check.root,
+                            check.env, check.output / f"{label}-server.txt")
+    check.launches.append(Client(server, 0))
+    build = check.report["sha256"]
+    wire = Wire(endpoint(build), {server.pid})
+    try:
+        wire.handshake(build)
+    finally:
+        wire.close()
+    check.record("managed server ready on isolated pipe", pid=server.pid, label=label)
+
+
 def fixture_server(process, check):
     return (Path(process.exe()) == check.binary
             and process.cmdline()[1:] == ["__session-server"])

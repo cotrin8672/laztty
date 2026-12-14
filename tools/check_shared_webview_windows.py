@@ -48,7 +48,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--socket-fixture"]:
 
 import psutil
 from check_kitty_keyboard_windows import attached_keyboard, focus, private_desktop, tap
-from check_session_server_windows import DesktopProcess
+from check_session_server_windows import DesktopProcess, start_managed_server
 from check_workspace_recovery_windows import USER, cleanup_servers, isolated_check, workspace
 from distribution_desktop.window import capture_client, client_to_screen, pack_point, bounds
 from win32_harness import ROOT, wait_until, wait_file
@@ -274,6 +274,7 @@ def main():
     parser.add_argument("--binary", type=Path, default=ROOT/"target/debug/laztty.exe")
     parser.add_argument("--view", type=Path, default=ROOT/"target/debug/laztty-view.exe")
     parser.add_argument("--probe", type=Path, help="laztty unit test executable for the isolated Host probe")
+    parser.add_argument("--managed-server", action="store_true")
     parser.add_argument("--socket", action="store_true")
     blur = parser.add_mutually_exclusive_group()
     blur.add_argument("--blur", action="store_true")
@@ -287,6 +288,9 @@ def main():
         # private LOCALAPPDATA. They use different custom scheme registrations.
         check.env.pop("WEBVIEW2_USER_DATA_FOLDER", None)
         try:
+            if args.managed_server:
+                check.report["managed_server"] = True
+                start_managed_server(check, desktop, "webview")
             if args.probe:
                 proc = DesktopProcess(desktop,args.probe.resolve(),
                     ["--ignored","--exact","surface_host::tests::live_document","--nocapture"],

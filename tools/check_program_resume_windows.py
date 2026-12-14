@@ -26,6 +26,7 @@ import time
 PYTHON = Path(sys._base_executable).resolve()
 DEFAULT_CASES = ("ask", "off", "allowlist", "allowlist-mismatch", "allowlist-crash",
                  "job-pwsh", "job-nu", "job-nu-path", "job-pwsh-repeat", "job-nu-repeat")
+ALL_CASES = (*DEFAULT_CASES, "storage-unavailable", "mixed", "job-cancel")
 
 
 def reported_argv():
@@ -132,6 +133,7 @@ from check_session_protocol_windows import checked, open_token, token_info, win
 from distribution_desktop.window import (
     GuiThreadInfo, WindowEnum, capture_client, gui_info, owner, send, window_class,
 )
+from check_session_server_windows import start_managed_server
 from check_workspace_recovery_windows import (
     USER, cleanup_servers, fixture_server, isolated_check, shells, stop_server, workspace,
 )
@@ -541,25 +543,6 @@ def volatile_session(check, mode, desktop):
     check.record("live session reattached without reporting or storage", mode=mode, pid=pid)
 
 
-def start_managed_server(check, desktop, label):
-    """Hosted runners forbid job breakaway. Keep the real server in the test job."""
-    if not check.report["managed_server"]:
-        return
-    from check_session_protocol_windows import Wire, endpoint
-    from check_session_server_windows import Client, DesktopProcess
-
-    server = DesktopProcess(desktop, check.binary, ["__session-server"], check.root,
-                            check.env, check.output / f"{label}-server.txt")
-    check.launches.append(Client(server, 0))
-    build = check.report["sha256"]
-    wire = Wire(endpoint(build), {server.pid})
-    try:
-        wire.handshake(build)
-    finally:
-        wire.close()
-    check.record("managed server ready on isolated pipe", pid=server.pid, label=label)
-
-
 def start_report(check, mode, desktop, name, initial):
     start_managed_server(check, desktop, f"new-{mode}")
     client = check.open(f"new-{mode}", [
@@ -643,8 +626,6 @@ def mixed(check, desktop, name, shell, initial):
     from check_workspace_recovery_windows import split_profile
     from program_resume_mixed import split_and_crash
 
-    # A four-cell green bar lets ready_pane wait for this cmd prompt on screen.
-    check.env["PROMPT"] = "$E[48;2;32;240;64m$S$S$S$S$E[0m$G"
     split_profile(check, shell, ["/d", "/q"], ask=True)
     client, directory, server, child, item = start_report(check, "mixed", desktop, name, initial)
     focus_private(client)
@@ -791,7 +772,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/laztty.exe")
     parser.add_argument("--out", type=Path, default=ROOT / "target/measurements/program-resume")
-    parser.add_argument("--case", choices=(*DEFAULT_CASES, "storage-unavailable", "mixed", "job-cancel"),
+    parser.add_argument("--case", choices=ALL_CASES,
                         action="append", help="run only these scenarios (mixed and job-cancel are opt-in)")
     parser.add_argument("--managed-server", action="store_true",
                         help="start each server inside a runner that forbids job breakaway")
