@@ -231,7 +231,7 @@ fn headless_registration_survives_gui_churn_and_rpc_numbers_are_document_local()
             request(&mut state, view, 1, action);
         }
         assert!(
-            matches!(client.recv_timeout(WAIT).unwrap().action,PagePush::Reply{page_req,outcome:Err(reason)} if page_req=="o16" && reason=="busy")
+            matches!(client.recv_timeout(WAIT).unwrap().action,PagePush::Reply{page_req,outcome:Err(reason)} if page_req=="o16" && reason=="overloaded")
         );
         for _ in 0..16 {
             assert_eq!(cli.read()["method"], "pending");

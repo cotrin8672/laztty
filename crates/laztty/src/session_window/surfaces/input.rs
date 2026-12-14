@@ -58,7 +58,8 @@ impl AttachedWindow {
             .is_some_and(|id| Some(id.0) != self.active_terminal())
         {
             self.blur_surface();
-        } else if self
+        }
+        if self
             .surfaces
             .hover
             .is_some_and(|id| Some(id.0) != self.active_terminal())

@@ -199,7 +199,7 @@ impl Slot {
             })
         };
         let Ok(permit) = route.connection.calls.clone().try_acquire_owned() else {
-            return reject("busy");
+            return reject("overloaded");
         };
         let Ok(runtime) = laztty_surface::shared_runtime() else {
             return reject("owner_unavailable");
