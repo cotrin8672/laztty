@@ -49,6 +49,7 @@ fn v1_claim_survives_reopen_and_rejects_replay_across_runs() {
     let mut saved: Workspace = serde_json::from_value(fixture()).unwrap();
     assert_eq!(serde_json::to_value(&saved).unwrap(), fixture());
     let resume = saved.claim(claim()).unwrap();
+    assert!(resume.confirm);
     assert_eq!(resume.argv, ["editor.exe", "", "秘密"]);
     assert!(!format!("{resume:?}").contains("秘密"));
     saved.saved_generation += 1;

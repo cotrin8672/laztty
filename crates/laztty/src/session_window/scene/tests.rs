@@ -35,6 +35,7 @@ fn snapshot(layout: u64, title: &str) -> Snapshot {
             ssh_host: None,
         }],
         panes,
+        surfaces: Vec::new(),
         dormant: Vec::new(),
         scroll_ack: None,
         shell_events: Vec::new(),
@@ -56,6 +57,7 @@ fn dormant_click_excludes_the_divider_and_the_live_terminal() {
     mixed.grid = (7, 2);
     mixed.panes.pop();
     mixed.dormant.push(DormantPane {
+        state: DormantState::Waiting,
         id: 2,
         rect: [4, 0, 3, 2],
     });
@@ -64,11 +66,11 @@ fn dormant_click_excludes_the_divider_and_the_live_terminal() {
         origin: (20, 10),
         viewport: (90, 50),
     };
-    let hit = |x, y| scene.dormant_at(None, body, (10, 20), (x, y));
+    let hit = |x, y| scene.dormant_at(None, body, (10, 20), (x, y), true);
     assert_eq!(hit(49, 10), None);
     assert_eq!(hit(59, 10), None);
-    assert_eq!(hit(60, 10), Some(2));
-    assert_eq!(hit(89, 49), Some(2));
+    assert_eq!(hit(60, 10), Some(PaneClick::Focus(2)));
+    assert_eq!(hit(89, 49), Some(PaneClick::Focus(2)));
     assert_eq!(hit(90, 49), None);
     assert_eq!(hit(60, 50), None);
     assert!(scene.suppress_press(2, false, false));
@@ -78,11 +80,139 @@ fn dormant_click_excludes_the_divider_and_the_live_terminal() {
 }
 
 #[test]
+fn unchanged_layout_refreshes_markers_and_only_actionable_states_accept_active_clicks() {
+    use DormantState::*;
+    let palette = crate::config::Palette::default();
+    let mut previous = None;
+    for (state, title, action) in [
+        (Waiting, "Waiting", None),
+        (Starting, "Starting", None),
+        (ResumePending, "Resume pending", Some("Click to review")),
+        (PreparingShell, "Waiting for shell", Some("Click to cancel")),
+        (
+            Failed,
+            "Failed to start shell",
+            Some("Click to retry local shell"),
+        ),
+        (
+            SshPlaceholder,
+            "SSH not restored",
+            Some("Click for a local shell"),
+        ),
+    ] {
+        let mut next = snapshot(8, "");
+        next.grid = (36, 5);
+        next.panes.remove(0);
+        next.panes[0].rect[0] = 33;
+        next.dormant.push(DormantPane {
+            id: 1,
+            rect: [0, 0, 32, 5],
+            state,
+        });
+        let mut scene = Scene::decode(next, previous.as_mut()).unwrap();
+        assert_eq!(scene.active_title(), title);
+        let frame = &scene.waiting_frames(&palette)[0].1;
+        let text = frame
+            .cells
+            .iter()
+            .map(|cell| cell.text.as_str())
+            .collect::<String>();
+        assert!(text.contains(title));
+        if let Some(action) = action {
+            assert!(text.contains(action));
+            if state == PreparingShell {
+                assert!(text.contains("20s limit"));
+            } else {
+                assert!(text.contains("Or close this pane"));
+            }
+        }
+        let body = laztty_render::GridPlacement {
+            origin: (0, 0),
+            viewport: (360, 100),
+        };
+        let hit = |scene: &Scene, primary| scene.dormant_at(None, body, (10, 20), (5, 5), primary);
+        let click = || match state {
+            ResumePending => PaneClick::Inspect(1),
+            PreparingShell => PaneClick::CancelPreparation(1),
+            _ => PaneClick::Focus(1),
+        };
+        assert_eq!(hit(&scene, true), action.map(|_| click()));
+        assert_eq!(scene.reviewing(1, 8), state == ResumePending);
+        assert!(!scene.reviewing(1, 7));
+        assert_eq!(hit(&scene, false), None);
+        scene.active = 2;
+        assert!(!scene.reviewing(1, 8));
+        assert_eq!(hit(&scene, true), Some(click()));
+        assert_eq!(
+            hit(&scene, false),
+            action.is_none().then_some(PaneClick::Focus(1))
+        );
+        previous = Some(scene);
+    }
+}
+
+#[test]
+fn shell_preparation_keeps_the_cancel_action_visible_in_compact_panes() {
+    for (w, h, expected) in [
+        (1, 1, "X"),
+        (4, 1, "Stop"),
+        (6, 1, "Cancel"),
+        (6, 2, "Wait\nCancel"),
+        (15, 1, "Click to cancel"),
+        (16, 2, "Waiting\nClick to cancel"),
+        (17, 2, "Waiting for shell\nClick to cancel"),
+        (29, 2, "Waiting for shell (20s limit)\nClick to cancel"),
+        (34, 1, "Waiting for shell  Click to cancel"),
+        (46, 1, "Waiting for shell (20s limit)  Click to cancel"),
+    ] {
+        let frame = waiting_frame(
+            PaneRect::sized(w, h),
+            DormantState::PreparingShell,
+            WAITING_FG,
+            WAITING_BG,
+        );
+        let text = frame
+            .cells
+            .chunks_exact(usize::from(w))
+            .map(|row| {
+                row.iter()
+                    .map(|cell| cell.text.as_str())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(text, expected, "{w}x{h}");
+    }
+}
+
+#[test]
+fn pending_marker_fits_small_panes_without_wrapping() {
+    for (w, h, expected) in [
+        (0, 2, ""),
+        (1, 1, "?"),
+        (5, 1, "Click"),
+        (7, 2, "PendingClick"),
+        (14, 1, "Pending: click"),
+    ] {
+        let frame = waiting_frame(
+            PaneRect::sized(w, h),
+            DormantState::ResumePending,
+            WAITING_FG,
+            WAITING_BG,
+        );
+        let text: String = frame.cells.iter().map(|cell| cell.text.as_str()).collect();
+        assert_eq!(text, expected);
+        assert!(frame.cursor.is_none() && frame.input_position.is_none());
+    }
+}
+
+#[test]
 fn waiting_is_display_only_and_can_become_a_terminal_in_a_mixed_scene() {
     let mut waiting = snapshot(8, "before");
     waiting.panes.clear();
     waiting.grid = (9, 3);
     waiting.dormant.push(DormantPane {
+        state: DormantState::Waiting,
         id: 1,
         rect: [0, 0, 9, 3],
     });
@@ -117,6 +247,7 @@ fn waiting_is_display_only_and_can_become_a_terminal_in_a_mixed_scene() {
         let mut mixed = snapshot(9, "mixed");
         let first = mixed.panes.remove(0);
         mixed.dormant.push(DormantPane {
+            state: DormantState::Waiting,
             id: first.id,
             rect: first.rect,
         });
@@ -156,6 +287,7 @@ fn waiting_chrome_ignores_color_changes_in_another_terminal() {
     let mut mixed = snapshot(9, "mixed");
     let pane = mixed.panes.remove(0);
     mixed.dormant.push(DormantPane {
+        state: DormantState::Waiting,
         id: pane.id,
         rect: pane.rect,
     });
@@ -180,7 +312,11 @@ fn tiny_split_keeps_both_running_and_waiting_placements() {
         tiny.grid = (2, 1);
         tiny.panes.truncate(1);
         tiny.panes[0].rect = running;
-        tiny.dormant.push(DormantPane { id: 2, rect });
+        tiny.dormant.push(DormantPane {
+            id: 2,
+            rect,
+            state: DormantState::Waiting,
+        });
         tiny.active = 2;
         let scene = Scene::decode(tiny, None).unwrap();
         assert_eq!(scene.pane(1).unwrap().placement.rect.h, running[3]);
@@ -209,6 +345,7 @@ fn waiting_routes_focus_and_held_keys_but_no_direct_terminal_input() {
     let mut mixed = snapshot(8, "live");
     let pane = mixed.panes.pop().unwrap();
     mixed.dormant.push(DormantPane {
+        state: DormantState::Waiting,
         id: pane.id,
         rect: pane.rect,
     });
@@ -239,12 +376,17 @@ fn invalid_waiting_placements_cannot_consume_cached_terminal_cells() {
     ] {
         let mut invalid = snapshot(8, "invalid");
         invalid.panes.pop();
-        invalid.dormant.push(DormantPane { id, rect });
+        invalid.dormant.push(DormantPane {
+            id,
+            rect,
+            state: DormantState::Waiting,
+        });
         assert!(Scene::decode(invalid, Some(&mut previous)).is_err());
     }
     let mut oversized = snapshot(8, "oversized");
     oversized.grid = (1000, 1000);
     oversized.dormant.push(DormantPane {
+        state: DormantState::Waiting,
         id: 3,
         rect: [0, 0, 1000, 1000],
     });

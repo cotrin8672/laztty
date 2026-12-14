@@ -1,3 +1,4 @@
+use super::ProgramAction;
 use laztty_core::{
     DndInput, Key, KeyAction, KeyModifiers, Modifiers, MouseEvent, MousePixels, PhysicalKey,
     PhysicalKeyEvent,
@@ -8,6 +9,14 @@ use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize)]
 pub enum Command {
+    /// Explicit paste from the local Windows logon, only in a focused view.
+    PasteClipboard,
+    Surface {
+        pane: u64,
+        id: u64,
+        input: crate::surface_host::Input,
+    },
+    Reload(Box<super::Reload>),
     Resize {
         grid: (u16, u16),
         cell_px: (u32, u32),
@@ -22,6 +31,13 @@ pub enum Command {
         follow_selection: bool,
     },
     FocusPane(u64),
+    /// Discard the pending candidate after confirmation and open a local shell.
+    UseShell(u64),
+    InspectProgram(u64),
+    DecideProgram {
+        id: u64,
+        action: ProgramAction,
+    },
     FocusDirection(Direction),
     FocusTab(usize),
     RelativeTab(i32),
@@ -49,6 +65,10 @@ pub enum Command {
         pane: u64,
     },
     TakeSize,
+    History {
+        pane: u64,
+        action: super::HistoryAction,
+    },
     CopyOutput {
         pane: u64,
         col: u16,
@@ -63,45 +83,78 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         fallback_paths: Vec<PathBuf>,
     },
+    /// Stop waiting for this pane's shell without changing the selected pane.
+    CancelPreparation(u64),
 }
 
 impl Command {
-    pub fn needs_layout(&self) -> bool {
+    pub fn is_program_resume(&self) -> bool {
         matches!(
             self,
-            Self::Input {
-                input: Input::Mouse { .. },
-                ..
-            } | Self::CopyOutput { .. }
-                | Self::NewTab
-                | Self::OpenSsh(_)
-                | Self::Split(_)
-                | Self::Open { .. }
-                | Self::Adjust { .. }
-                | Self::AdjustPane { .. }
-                | Self::FocusTab(_)
-                | Self::RelativeTab(_)
-                | Self::FocusDirection(_)
-                | Self::CloseTab { .. }
-                | Self::ClosePane(_)
+            Self::UseShell(_)
+                | Self::InspectProgram(_)
+                | Self::DecideProgram { .. }
+                | Self::CancelPreparation(_)
         )
+    }
+
+    fn selects_program_pane(&self) -> bool {
+        // A dismissed prompt must be releasable even after its layout is gone.
+        matches!(
+            self,
+            Self::UseShell(_)
+                | Self::InspectProgram(_)
+                | Self::DecideProgram {
+                    action: ProgramAction::Resume | ProgramAction::Shell,
+                    ..
+                }
+        )
+    }
+
+    pub fn needs_layout(&self) -> bool {
+        self.selects_program_pane()
+            || matches!(
+                self,
+                Self::Input {
+                    input: Input::Mouse { .. },
+                    ..
+                } | Self::CancelPreparation(_)
+                    | Self::CopyOutput { .. }
+                    | Self::Surface { .. }
+                    | Self::History {
+                        action: super::HistoryAction::Select(_),
+                        ..
+                    }
+                    | Self::NewTab
+                    | Self::OpenSsh(_)
+                    | Self::Split(_)
+                    | Self::Open { .. }
+                    | Self::Adjust { .. }
+                    | Self::AdjustPane { .. }
+                    | Self::FocusTab(_)
+                    | Self::RelativeTab(_)
+                    | Self::FocusDirection(_)
+                    | Self::CloseTab { .. }
+                    | Self::ClosePane(_)
+            )
     }
 
     /// Whether the command can move the sending view to another pane.
     pub fn changes_selection(&self) -> bool {
-        matches!(
-            self,
-            Self::FocusPane(_)
-                | Self::FocusDirection(_)
-                | Self::FocusTab(_)
-                | Self::RelativeTab(_)
-                | Self::NewTab
-                | Self::OpenSsh(_)
-                | Self::Split(_)
-                | Self::Open { .. }
-                | Self::ClosePane(_)
-                | Self::CloseTab { .. }
-        )
+        self.selects_program_pane()
+            || matches!(
+                self,
+                Self::FocusPane(_)
+                    | Self::FocusDirection(_)
+                    | Self::FocusTab(_)
+                    | Self::RelativeTab(_)
+                    | Self::NewTab
+                    | Self::OpenSsh(_)
+                    | Self::Split(_)
+                    | Self::Open { .. }
+                    | Self::ClosePane(_)
+                    | Self::CloseTab { .. }
+            )
     }
 }
 

@@ -15,18 +15,28 @@ use windows_sys::Win32::{
     },
 };
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Owner {
+pub(crate) struct Owner {
     pub build: String,
     pub instance: String,
     pub endpoint: String,
-    pid: u32,
+    pub(crate) pid: u32,
     created: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restoring: Option<RestoreStart>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreStart {
+    id: String,
+    generation: u64,
+    epoch: u64,
 }
 
 impl Owner {
-    pub(super) fn current(build: &str, instance: &str, endpoint: &str) -> Result<Self> {
+    pub(crate) fn current(build: &str, instance: &str, endpoint: &str) -> Result<Self> {
         let pid = process::id();
         let handle = open(pid).context("open current workspace owner")?;
         let owner = Self {
@@ -35,9 +45,50 @@ impl Owner {
             endpoint: endpoint.into(),
             pid,
             created: creation_time(&handle)?,
+            restoring: None,
         };
         owner.validate()?;
         Ok(owner)
+    }
+
+    pub(super) fn restoring(&self, state: &super::Workspace) -> Self {
+        Self {
+            restoring: Some(RestoreStart {
+                id: state.workspace_id.clone(),
+                generation: state.saved_generation,
+                epoch: state.last_run_epoch,
+            }),
+            ..self.clone()
+        }
+    }
+
+    // Each restore alone advances both counters by one, even when updating
+    // owner.json then fails. Session::save_initial advances only generation
+    // before publication; the marker can never match a published session.
+    pub(super) fn ensure_recoverable(
+        mut self,
+        current: &Self,
+        state: &super::Workspace,
+    ) -> Result<()> {
+        ensure!(self.build == state.build_id, "inconsistent workspace owner");
+        if let Some(start) = self.restoring.take() {
+            ensure!(
+                start.id == state.workspace_id
+                    && (1..=state.last_run_epoch).contains(&start.epoch)
+                    && (1..=state.saved_generation).contains(&start.generation),
+                "inconsistent workspace restore marker"
+            );
+            let attempts = state.last_run_epoch - start.epoch;
+            let saves = state.saved_generation - start.generation;
+            ensure!(attempts <= saves, "inconsistent workspace restore counters");
+            if &self == current
+                && attempts == saves
+                && state.shutdown_state == super::ShutdownState::Running
+            {
+                return Ok(());
+            }
+        }
+        self.ensure_exited()
     }
 
     fn validate(&self) -> Result<()> {
@@ -52,7 +103,7 @@ impl Owner {
         Ok(())
     }
 
-    pub(super) fn ensure_exited(&self) -> Result<()> {
+    pub(crate) fn ensure_exited(&self) -> Result<()> {
         self.validate()?;
         let handle = match open(self.pid) {
             Ok(handle) => handle,

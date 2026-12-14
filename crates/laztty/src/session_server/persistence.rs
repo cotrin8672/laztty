@@ -1,9 +1,10 @@
-//! Workspace persistence is internal until users can recover and discard names.
 //! Registry publication and a generation switch are separate atomic operations:
 //! an unpublished first generation is an orphan, never a recovery candidate.
 mod disk;
 mod model;
 mod owner;
+mod recovery;
+mod retention;
 #[cfg(test)]
 mod tests;
 mod writer;
@@ -11,28 +12,38 @@ mod writer;
 use crate::session_pipe::{self, Scope};
 use anyhow::{Context, Result, bail, ensure};
 use data_encoding::HEXLOWER;
+pub(crate) use disk::{atomic_write, read_bytes};
+use laztty_session::PaneId;
 use laztty_win_ipc::security::{
     create_private_directory, current_user_sid, ensure_private_directory, open_private_lock,
     verify_private_directory, verify_user_directory,
 };
+pub(super) use model::{
+    CwdSource, ExitState, OwnerKind, Relationship, Resume, VerificationSummary,
+};
 use model::{ShutdownState, Workspace};
-use owner::Owner;
+pub(crate) use owner::Owner;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{File, TryLockError},
     io,
     path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
 };
 #[cfg(test)]
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 pub(super) use writer::Writer;
+
+pub(super) type Candidates = BTreeMap<PaneId, Arc<Resume>>;
 
 // A test may inspect a live writer's files without holding its workspace lease.
 // Keep the entire read separate from publication and generation cleanup.
 #[cfg(test)]
 type ObservationLock = std::sync::Arc<std::sync::Mutex<()>>;
 
-pub(super) struct Store {
+pub(crate) struct Store {
     #[cfg(test)]
     observation: ObservationLock,
     root: PathBuf,
@@ -67,7 +78,30 @@ fn lock(path: &Path) -> Result<File> {
 }
 
 impl Store {
-    pub(super) fn local(build: &str, instance: &str) -> Result<Self> {
+    // Readers may run together. Maintenance takes this lock for just one
+    // workspace so it cannot make an otherwise recoverable entry look busy.
+    // A timeout fails the operation rather than returning an incomplete list.
+    fn registry_guard(&self, maintenance: bool) -> Result<File> {
+        verify_private_directory(&self.root)?;
+        let guard = open_private_lock(&self.root.join("maintenance.lock"))?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let result = if maintenance {
+                guard.try_lock()
+            } else {
+                guard.try_lock_shared()
+            };
+            match result {
+                Ok(()) => return Ok(guard),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => return Err(error).context("workspace registry busy"),
+            }
+        }
+    }
+
+    pub(crate) fn local(build: &str, instance: &str) -> Result<Self> {
         let endpoint = session_pipe::endpoint_name(Scope::Logon)?;
         let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("missing LOCALAPPDATA")?);
         Self::under(&base, Owner::current(build, instance, &endpoint)?)
@@ -79,7 +113,7 @@ impl Store {
         Self::open(root.join("v1"), owner)
     }
 
-    fn application_root(base: &Path) -> Result<PathBuf> {
+    pub(crate) fn application_root(base: &Path) -> Result<PathBuf> {
         Self::choose_parent(base, verify_user_directory)
     }
 
@@ -160,7 +194,11 @@ impl Store {
     }
 
     fn lookup(&self, name: &str) -> Result<Option<PathBuf>> {
-        let raw = match disk::read_bytes(&self.pointer(name), 32) {
+        self.lookup_pointer(&self.pointer(name))
+    }
+
+    fn lookup_pointer(&self, pointer: &Path) -> Result<Option<PathBuf>> {
+        let raw = match disk::read_bytes(pointer, 32) {
             Ok(raw) => raw,
             Err(err)
                 if err
@@ -179,29 +217,34 @@ impl Store {
     }
 
     fn checked(&self, dir: &Path, name: &str) -> Result<Workspace> {
+        let state = self.read_owned(dir)?;
+        ensure!(state.name == name, "workspace identity mismatch");
+        Ok(state)
+    }
+
+    fn read_owned(&self, dir: &Path) -> Result<Workspace> {
         let state = disk::read(dir)?;
         ensure!(
-            dir == self.root.join(&state.workspace_id)
-                && state.name == name
-                && state.owner_sid == self.sid,
+            dir == self.root.join(&state.workspace_id) && state.owner_sid == self.sid,
             "workspace identity mismatch"
         );
         Ok(state)
     }
 
     fn reserve(&self, name: &str) -> Result<Lease> {
-        verify_private_directory(&self.root)?;
         let pointer = self.pointer(name);
         // Independent names can start concurrently. Keep this short-lived
         // reservation through the first commit only, including a failed launch.
-        let reservation = lock(&pointer.with_extension("lock"))?;
+        let reservation = {
+            let _reader = self.registry_guard(false)?;
+            lock(&pointer.with_extension("lock"))?
+        };
         if let Some(dir) = self.lookup(name)? {
             let _guard = acquire(&dir)?;
             let prior = self.checked(&dir, name)?;
-            ensure!(
-                prior.shutdown_state == ShutdownState::Deleted,
-                "a saved workspace already exists; recover or discard it first"
-            );
+            if prior.shutdown_state != ShutdownState::Deleted {
+                return Err(self.conflict(&prior));
+            }
         }
         let mut random = [0; 16];
         getrandom::fill(&mut random).context("generate workspace ID")?;
@@ -215,6 +258,7 @@ impl Store {
             observation: self.observation.clone(),
             dir,
             _guard: guard,
+            was_clean: false,
             publish: Some((pointer, reservation)),
             state: Workspace {
                 schema_version: model::SCHEMA_VERSION,
@@ -234,52 +278,28 @@ impl Store {
         Writer::start(self.reserve(name)?)
     }
 
-    // The public recovery command is introduced in 8b-3. Require the exact
-    // identity seen during enumeration, even if the name has since been reused.
-    #[cfg_attr(not(test), allow(dead_code))]
+    // Require the exact identity seen during enumeration, even if the name
+    // has since been reused.
     fn recover(&self, name: &str, id: &str, generation: u64) -> Result<Lease> {
-        verify_private_directory(&self.root)?;
-        let _registration = lock(&self.pointer(name).with_extension("lock"))?;
-        let dir = self.lookup(name)?.context("no saved workspace")?;
-        let guard = acquire(&dir)?;
-        let mut state = self.checked(&dir, name)?;
-        ensure!(
-            state.workspace_id == id && state.saved_generation == generation,
-            "stale recovery request"
-        );
-        ensure!(
-            state.shutdown_state != ShutdownState::Deleted,
-            "workspace was deleted"
-        );
-        ensure!(
-            state.build_id == self.owner.build,
-            "workspace belongs to a different build"
-        );
-        let previous = read_owner(&dir)?;
-        ensure!(
-            previous.build == state.build_id,
-            "inconsistent workspace owner"
-        );
-        previous.ensure_exited()?;
+        let (_reader, _registration, mut lease) = self.selected(name, id, generation, false)?;
+        // Being allowed to inspect or explicitly discard a saved workspace
+        // does not authorize changing its epoch or launching in another build.
+        if lease.state.build_id != self.owner.build {
+            return Err(self.conflict(&lease.state));
+        }
         // Both locks are held. Publish the epoch before replacing owner data.
-        // If the second write fails, the old owner is already known dead and
-        // the caller can enumerate again without restarting the server.
-        state.last_run_epoch += 1;
-        state.shutdown_state = ShutdownState::Running;
-        state.saved_generation += 1;
-        #[cfg(test)]
-        let _observation = laztty_core::lock_or_recover(&self.observation);
-        disk::commit(&dir, &state)?;
-        disk::atomic_write(&dir.join("owner.json"), &serde_json::to_vec(&self.owner)?)
-            .context("epoch committed but owner update failed; refresh workspace list")?;
-        Ok(Lease {
-            #[cfg(test)]
-            observation: self.observation.clone(),
-            dir,
-            _guard: guard,
-            publish: None,
-            state,
-        })
+        // If the second write fails the prior owner is dead or still marked
+        // as an unpublished restore, so the new generation remains eligible.
+        let mut next = lease.state.clone();
+        next.last_run_epoch += 1;
+        next.shutdown_state = ShutdownState::Running;
+        lease.commit(next)?;
+        disk::atomic_write(
+            &lease.dir.join("owner.json"),
+            &serde_json::to_vec(&self.owner.restoring(&lease.state))?,
+        )
+        .context("epoch committed but owner update failed; refresh workspace list")?;
+        Ok(lease)
     }
 }
 
@@ -303,6 +323,7 @@ struct Lease {
     observation: ObservationLock,
     dir: PathBuf,
     _guard: File,
+    was_clean: bool,
     publish: Option<(PathBuf, File)>,
     state: Workspace,
 }
@@ -330,9 +351,7 @@ impl Lease {
         Ok(())
     }
 
-    // The launch caller arrives in 8c-1. A failed disk commit must never
-    // expose launch data or install the mutated copy as current.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fn claim(&mut self, request: model::Claim) -> Result<model::Resume> {
         let mut next = self.state.clone();
         let candidate = next.claim(request)?;

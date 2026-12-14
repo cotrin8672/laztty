@@ -57,6 +57,13 @@ impl Default for PaneData {
 #[serde(deny_unknown_fields)]
 pub struct Resume {
     pub record_id: String,
+    // Older records always require confirmation. Omitting true preserves
+    // their exact canonical JSON, including the generation checksum.
+    #[serde(
+        default = "default_confirm",
+        skip_serializing_if = "is_default_confirm"
+    )]
+    pub confirm: bool,
     pub argv: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub cwd_source: CwdSource,
@@ -65,6 +72,14 @@ pub struct Resume {
     pub reported_at: u64,
     pub exit_state: ExitState,
     pub verification_summary: VerificationSummary,
+}
+
+fn default_confirm() -> bool {
+    true
+}
+
+fn is_default_confirm(confirm: &bool) -> bool {
+    *confirm
 }
 
 impl std::fmt::Debug for Resume {
@@ -238,7 +253,12 @@ impl Workspace {
 
     /// Apply to a private copy. The writer advances saved_generation and must
     /// commit the copy before handing the candidate to any launcher.
+    #[cfg(test)]
     pub fn claim(&mut self, expected: Claim) -> Result<Resume> {
+        self.decide(expected, Outcome::Claimed)
+    }
+
+    pub(super) fn decide(&mut self, expected: Claim, outcome: Outcome) -> Result<Resume> {
         self.validate()?;
         ensure!(
             self.shutdown_state == ShutdownState::Running
@@ -266,7 +286,7 @@ impl Workspace {
         data.last_attempt = Some(Attempt {
             record_id: expected.record_id,
             run_epoch: expected.run_epoch,
-            outcome: Outcome::Claimed,
+            outcome,
         });
         Ok(resume)
     }

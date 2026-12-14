@@ -102,6 +102,7 @@ impl Terminal {
     }
 
     pub(super) fn install_selection(&mut self, range: Option<SelectionRange>) {
+        self.track_selection(range);
         self.selection_contents = self.apply_selection(range);
     }
 

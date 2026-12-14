@@ -22,7 +22,7 @@ struct LinkCell {
 
 // Terminal output may contain arbitrary OSC 8 targets. Only web addresses
 // are handed to the desktop URL handler.
-fn web_address(s: &str) -> bool {
+pub fn web_address(s: &str) -> bool {
     let Some((_, rest)) = s.split_once("://") else {
         return false;
     };
@@ -37,15 +37,30 @@ fn web_address(s: &str) -> bool {
 
 impl Screen {
     fn link(&self, col: u16, row: i32, include_preceding: bool) -> Option<Link> {
+        self.link_in_viewport(
+            col,
+            row,
+            include_preceding && self.scroll_fraction > 0.0,
+            self.ghostty.scroll_offset() as u32,
+        )
+    }
+
+    fn link_in_viewport(
+        &self,
+        col: u16,
+        row: i32,
+        include_preceding: bool,
+        offset: u32,
+    ) -> Option<Link> {
         let terminal = &self.ghostty;
         let (cols, rows) = terminal.native().grid_size();
         if col >= cols || row < 0 && !include_preceding {
             return None;
         }
-        let screen_row = i64::from(self.pointer_row(row)?);
+        let screen_row = i64::from(self.row_at_scroll_offset(row, offset, include_preceding)?);
         let width = i64::from(cols);
         let viewport = screen_row - i64::from(row);
-        let preceding = i64::from(include_preceding && self.scroll_fraction > 0.0 && viewport > 0);
+        let preceding = i64::from(include_preceding && viewport > 0);
         let visible = (viewport - preceding) * width..(viewport + i64::from(rows)) * width;
         let end = (i64::from(terminal.native().history_rows()) + i64::from(rows)) * width;
         let index = screen_row * width + i64::from(col);
@@ -94,7 +109,13 @@ impl Screen {
     }
 }
 
-fn underline_link(frame: &mut Frame, cells: RangeInclusive<usize>) {
+pub fn underline_link(frame: &mut Frame, cells: RangeInclusive<usize>) {
+    if cells.is_empty()
+        || *cells.end()
+            >= frame.cells.len() + frame.preceding.as_ref().map_or(0, |row| row.cells.len())
+    {
+        return;
+    }
     let start = *cells.start();
     let end = *cells.end();
     let length = end - start + 1;
@@ -258,6 +279,25 @@ fn find_link(
 }
 
 impl TerminalSession {
+    /// Resolve a pointer against the requesting view, which may be scrolled
+    /// independently from other attachments.
+    pub fn link_from_frame(
+        &self,
+        col: u16,
+        row: i32,
+        offset: u32,
+        revision: u64,
+        preceding: bool,
+    ) -> Option<(String, RangeInclusive<usize>)> {
+        self.worker.query(move |screen| {
+            if screen.revision != revision {
+                return None;
+            }
+            let link = screen.link_in_viewport(col, row, preceding, offset)?;
+            Some((link.target, link.cells))
+        })
+    }
+
     pub fn link_target(&self, col: u16, row: u16) -> Option<String> {
         self.link_target_at(col, i32::from(row))
     }

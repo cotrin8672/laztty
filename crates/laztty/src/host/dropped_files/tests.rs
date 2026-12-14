@@ -35,12 +35,7 @@ use winit::{
     platform::windows::EventLoopBuilderExtWindows,
 };
 
-use crate::{
-    config::{LaunchCommand, LaunchTarget},
-    host::Wake,
-    options::Options,
-};
-use laztty_session::Direction;
+use crate::{host::Wake, options::Options};
 
 const CHILD: &str = "host::dropped_files::tests::console_fixture";
 const KEYS: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(0);
@@ -97,7 +92,7 @@ fn file_drag_state_machine_tracks_gesture_threshold_hover_and_forget() {
 
     let (sender, rx) = crate::session_client::DndSender::for_test();
     let hub = crate::dnd::DndHub::new(|| {});
-    let link = crate::dnd::PaneLink::Session { pane: 7, sender };
+    let link = crate::dnd::PaneLink { pane: 7, sender };
     // Mismatched gesture id does not set pending_drag.
     drag.handle_event(
         &hub,
@@ -162,7 +157,7 @@ fn file_drag_state_machine_tracks_gesture_threshold_hover_and_forget() {
 
     // Live link receives Leave on end_drag, and forget_pane also clears pending gesture.
     let (sender2, rx2) = crate::session_client::DndSender::for_test();
-    let link2 = crate::dnd::PaneLink::Session {
+    let link2 = crate::dnd::PaneLink {
         pane: 7,
         sender: sender2,
     };
@@ -229,14 +224,23 @@ fn until(mut ready: impl FnMut() -> bool) -> Result<()> {
     Ok(())
 }
 
-fn negotiate(target: &IDropTarget, data: &IDataObject, point: POINTL) -> Result<()> {
+fn negotiate(
+    target: &IDropTarget,
+    data: &IDataObject,
+    point: POINTL,
+    protocol: bool,
+) -> Result<()> {
     let mut effect = DROPEFFECT_COPY;
     // SAFETY: The data object, effect, and registered target are live on this STA.
     unsafe { target.DragEnter(data, KEYS, point, &mut effect)? };
+    if !protocol && effect == DROPEFFECT_COPY {
+        return Ok(());
+    }
     ensure!(
         effect == DROPEFFECT_NONE,
         "copy accepted before the client replied"
     );
+    // Even the plain pane's disabled status arrives over the session connection.
     until(|| {
         effect = DROPEFFECT_COPY;
         // SAFETY: `target` is a live `IDropTarget` COM object on this test STA.
@@ -295,31 +299,15 @@ impl NativeDropTest {
             .chain(command.clone()),
         )?
         .context("fixture options")?;
+        let (client, left_id, right_id) =
+            crate::session_server::tests::drop_fixture(command.into(), &left, &right)?;
         let dispatch = crate::host::WindowDispatch::create(
             event_loop,
             options,
-            None,
+            client,
             self.proxy.clone(),
             Default::default(),
         )?;
-        let (left_id, right_id) = {
-            let mut model = dispatch.model.borrow_mut();
-            let crate::host::Model::Direct(host) = &mut *model else {
-                unreachable!()
-            };
-            // Exercise the OLE data object against two settled drop targets.
-            host.animations_enabled = false;
-            let left_id = host.session.active_id();
-            host.open_session(
-                Some(LaunchTarget::Command(&LaunchCommand {
-                    label: None,
-                    args: command.into(),
-                    cwd: Some(right.clone()),
-                })),
-                Some(Direction::Right),
-            )?;
-            (left_id, host.session.active_id())
-        };
         let target = dispatch
             .file_drop_target
             .borrow()
@@ -327,47 +315,32 @@ impl NativeDropTest {
             .context("Windows OLE registration")?
             .target
             .clone();
-        let (left_point, right_point) = {
-            let model = dispatch.model.borrow();
-            let crate::host::Model::Direct(host) = &*model else {
-                unreachable!()
-            };
-            let point = |pane| {
-                let grid = host.pane_grid(pane, host.session.visible_rect(pane).unwrap());
-                let (width, height) = host.renderer.cell_size();
-                let (x, y) = grid.local_pixel((0, 0));
-                let mut point = POINT {
-                    x: (i64::from(width) * 2 - x) as i32,
-                    y: (i64::from(height) - y) as i32,
-                };
-                // SAFETY: Use the native window to convert its pane point to screen pixels.
-                assert_ne!(unsafe { ClientToScreen(host.hwnd, &mut point) }, 0);
-                POINTL {
-                    x: point.x,
-                    y: point.y,
-                }
-            };
-            (point(left_id), point(right_id))
+        let window = crate::gui::hwnd(&dispatch.window)?;
+        let point = |pane| -> Result<POINTL> {
+            let mut output = None;
+            until(|| {
+                output = dispatch
+                    .model
+                    .borrow_mut()
+                    .drop_fixture_point(pane)
+                    .unwrap();
+                output.is_some()
+            })?;
+            let mut point = output.unwrap();
+            // SAFETY: Convert the live attached window's pane point to screen coordinates.
+            assert_ne!(unsafe { ClientToScreen(window, &mut point) }, 0);
+            Ok(POINTL {
+                x: point.x,
+                y: point.y,
+            })
         };
-        let on_screen = |pane, text: &str| {
-            let model = dispatch.model.borrow();
-            let crate::host::Model::Direct(host) = &*model else {
-                unreachable!()
-            };
-            let frame = host.session.session(pane).unwrap().snapshot();
-            frame
-                .cells
-                .iter()
-                .map(|cell| cell.text.as_str())
-                .collect::<String>()
-                .contains(text)
-        };
-        until(|| on_screen(left_id, "DND-READY") && on_screen(right_id, "DND-READY"))?;
+        let left_point = point(left_id)?;
+        let right_point = point(right_id)?;
         let data = shell_data_object(&dropped)?;
         let left_log = || fs::read_to_string(left.join("input")).unwrap_or_default();
         let right_log = || fs::read_to_string(right.join("input")).unwrap_or_default();
 
-        negotiate(&target, &data, left_point)?;
+        negotiate(&target, &data, left_point, true)?;
         let mut effect = DROPEFFECT_COPY;
         // SAFETY: `target` is a live `IDropTarget` COM object on this test STA.
         unsafe { target.DragOver(KEYS, right_point, &mut effect)? };
@@ -377,7 +350,7 @@ impl NativeDropTest {
         unsafe { target.DragLeave()? };
 
         // Release into the inactive pane. Wait for its program to request the URI.
-        negotiate(&target, &data, left_point)?;
+        negotiate(&target, &data, left_point, true)?;
         effect = DROPEFFECT_COPY;
         // SAFETY: `target` and `data` are live COM objects on this test STA.
         unsafe { target.Drop(&data, KEYS, left_point, &mut effect)? };
@@ -394,26 +367,27 @@ impl NativeDropTest {
         ensure!(!right_log().contains("file.txt") && !right_log().contains("t=M:"));
 
         // A client opting out after hover must not silently get a legacy paste.
-        negotiate(&target, &data, left_point)?;
-        {
-            let model = dispatch.model.borrow();
-            let crate::host::Model::Direct(host) = &*model else {
-                unreachable!()
-            };
-            host.session.session(left_id).unwrap().write(b"!")?;
-        }
-        until(|| on_screen(left_id, "DND-CANCELLED"))?;
+        negotiate(&target, &data, left_point, true)?;
+        dispatch.model.borrow_mut().write_drop_fixture(left_id);
+        until(|| {
+            dispatch
+                .model
+                .borrow_mut()
+                .cancel_drop_fixture(left_id)
+                .unwrap()
+        })?;
         effect = DROPEFFECT_COPY;
         // SAFETY: `target` and `data` are live COM objects on this test STA.
         unsafe { target.Drop(&data, KEYS, left_point, &mut effect)? };
         ensure!(effect == DROPEFFECT_NONE);
+        // Wait for a later input on the same PTY before checking for stray pastes.
+        dispatch.model.borrow_mut().write_drop_fixture(left_id);
+        until(|| left_log().matches('!').count() == 2)?;
         ensure!(!left_log().contains("file.txt") && left_log().matches("t=M:").count() == 1);
 
         // A deliberate release on the plain pane retains the existing paste path.
+        negotiate(&target, &data, right_point, false)?;
         effect = DROPEFFECT_COPY;
-        // SAFETY: `target` and `data` are live COM objects on this test STA.
-        unsafe { target.DragEnter(&data, KEYS, right_point, &mut effect)? };
-        ensure!(effect == DROPEFFECT_COPY);
         // SAFETY: `target` and `data` are live COM objects on this test STA.
         unsafe { target.Drop(&data, KEYS, right_point, &mut effect)? };
         ensure!(effect == DROPEFFECT_COPY);

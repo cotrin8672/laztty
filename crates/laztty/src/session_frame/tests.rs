@@ -309,6 +309,7 @@ fn transfers_a_presented_image_over_64_mib_on_the_view_wire() {
     // the pane and text using the original envelope and pixel representation.
     use crate::session_wire::{PaneFrame, Reply, Snapshot, read, write_legacy_view};
     let reply = Reply::Snapshot(Snapshot {
+        surfaces: Vec::new(),
         dormant: vec![],
         revision: 1,
         layout_revision: 1,

@@ -12,6 +12,10 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE_FILTERS = {
+    "program-resume": ("session_server::persistence::tests::recovery::programs::",
+                       "session_server::persistence::tests::candidates::"),
+    "recovery": ("session_server::session::recovery::tests::", "session_server::tests::recovery::",
+                 "session_server::persistence::tests::recovery::"),
     "workspace": ("session_server::persistence::",),
     "dormant": ("session_server::tests::dormant::", "session_window::scene::tests::"),
     "session": ("mux::tests",),
@@ -25,6 +29,18 @@ CORE_FILTERS = {
     "geometry": ("surface::tests", "grid::tests"),
 }
 SCOPES = {
+    "program-resume": (
+        ("laztty", "crates/laztty/src/session_server/persistence/writer.rs", ("merge_layout",),
+         r"replace != with == in Lease::merge_layout"),
+        ("laztty", "crates/laztty/src/session_server/session/recovery.rs",
+         ("candidates", "use_shell", "finish_choice"),
+         r"replace Live::candidates .* with Default|replace Session::use_shell .* with Ok|replace != with == in Session::finish_choice"),
+    ),
+    "recovery": (
+        ("laztty", "crates/laztty/src/session_server/session/recovery.rs",
+         ("select", "next_shell", "forget_pending"),
+         r"replace Recovery::select with|replace && with \|\| in Live::next_shell|replace Live::forget_pending with"),
+    ),
     "workspace": (
         ("laztty", "crates/laztty/src/session_server/persistence/disk.rs", ("verify_successor",),
          r"replace verify_successor .* with Ok"),
@@ -192,6 +208,30 @@ def run_mutants(command, output, label, planned, in_place, filters=(), *, target
     return outcomes
 
 
+def run_program_sample(in_place, filters):
+    # All four sentinels exercise the same binary and tests. Give cargo-mutants
+    # both files so it builds and tests the unmodified binary only once.
+    scope = SCOPES["program-resume"]
+    command = ["cargo", "mutants", "--package", "laztty", "--cargo-arg=--locked"]
+    for _, source, _, pattern in scope:
+        command.extend(["--file", source, "--re", pattern])
+    selected = list_mutants(command)
+    expected = sorted((source, name) for _, source, names, _ in scope for name in names)
+    actual = sorted((m["file"], m["function"]["function_name"].split("::")[-1])
+                    for m in selected if m["function"] is not None)
+    if actual != expected or len(selected) != len(expected):
+        raise SystemExit(f"Unexpected program-resume candidates: expected {expected}, found {actual}")
+
+    label = "laztty-program-resume"
+    output = ROOT / "target" / "quality" / "program-resume-mutation" / label
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "selection.json").write_text(json.dumps(selected, indent=2) + "\n", encoding="utf-8")
+    outcomes = run_mutants(command, output, label, len(selected), in_place, filters,
+                           target=test_target("laztty"))
+    if outcomes["caught"] != len(selected):
+        raise SystemExit(f"{label}: {outcomes['caught']} of {len(selected)} required mutations caught")
+
+
 def explore(args):
     output = ROOT / "target" / "quality" / "exploration"
     output.mkdir(parents=True, exist_ok=True)
@@ -256,6 +296,9 @@ def main():
             packages.append(package)
     for package in packages:
         require_tests(["cargo", "test", "--locked", "-p", package, test_target(package)], filters)
+
+    if args.scope == "program-resume" and args.mode == "sample" and not args.shard:
+        return run_program_sample(args.in_place, filters)
 
     incomplete = []
     for package, source, functions, sample in SCOPES[args.scope]:

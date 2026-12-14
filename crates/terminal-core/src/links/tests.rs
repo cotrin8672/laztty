@@ -8,6 +8,19 @@ fn screen(cols: u16, rows: u16, text: &str) -> Screen {
 }
 
 #[test]
+fn attached_link_hit_uses_the_presented_viewport_and_preceding_row() {
+    let screen = screen(32, 2, "https://example.org/old\r\nsecond\r\nthird");
+    assert!(screen.link_in_viewport(1, 0, false, 0).is_none());
+    assert!(screen.link_in_viewport(1, -1, false, 0).is_none());
+    assert!(screen.link_in_viewport(1, 0, false, 2).is_none());
+    let old = screen.link_in_viewport(1, 0, false, 1).unwrap();
+    let preceding = screen.link_in_viewport(1, -1, true, 0).unwrap();
+    assert_eq!(old.target, "https://example.org/old");
+    assert_eq!(old.target, preceding.target);
+    assert_eq!(old.cells, preceding.cells);
+}
+
+#[test]
 fn native_link_hit_testing_uses_explicit_links_and_wrapped_visible_text() {
     let screen = screen(
         12,
