@@ -46,6 +46,31 @@ fn the_losing_launcher_cannot_replace_the_winners_registration() {
 }
 
 #[test]
+fn a_losing_launcher_waits_while_the_first_client_occupies_the_pipe() {
+    let endpoint = endpoint(Scope::Logon);
+    let security = endpoint.identity.security(Scope::Logon).unwrap();
+    let winner = endpoint.create(&security, true).unwrap();
+    let _client = endpoint.open().unwrap();
+    assert!(connected(&winner).unwrap());
+    assert!(matches!(endpoint.open(), Err(e) if win_error(&e, ERROR_PIPE_BUSY)));
+
+    thread::scope(|scope| {
+        let next = scope.spawn(|| {
+            thread::sleep(RETRY_DELAY * 2);
+            let security = endpoint.identity.security(Scope::Logon).unwrap();
+            endpoint.create(&security, false).unwrap()
+        });
+        let loser = first_listener(&endpoint, &security, || -> Result<()> {
+            panic!("the competing server must not register")
+        });
+        let _next = next.join().unwrap();
+        assert!(loser.unwrap().is_none());
+        // Returning success on BUSY alone would leave the next instance unused.
+        assert!(matches!(endpoint.open(), Err(e) if win_error(&e, ERROR_PIPE_BUSY)));
+    });
+}
+
+#[test]
 fn first_instance_is_exclusive_and_the_authenticated_pipe_is_duplex() {
     for scope in [Scope::Logon, Scope::SshShare] {
         check_duplex(scope);
