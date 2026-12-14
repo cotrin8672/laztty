@@ -19,15 +19,27 @@ use windows::{
 };
 
 pub(crate) enum RenderTarget {
-    Swapchain(wgpu::SurfaceTexture),
+    Swapchain(wgpu::SurfaceTexture, Option<wgpu::Texture>),
     Composition(wgpu::Texture),
 }
 
 impl RenderTarget {
     pub(crate) fn texture(&self) -> &wgpu::Texture {
         match self {
-            Self::Swapchain(frame) => &frame.texture,
+            Self::Swapchain(frame, raster) => raster.as_ref().unwrap_or(&frame.texture),
             Self::Composition(texture) => texture,
+        }
+    }
+
+    fn finish_pair(&self, background: Option<&Self>, encoder: &mut wgpu::CommandEncoder) {
+        for target in background.into_iter().chain(std::iter::once(self)) {
+            if let Self::Swapchain(frame, Some(raster)) = target {
+                encoder.copy_texture_to_texture(
+                    raster.as_image_copy(),
+                    frame.texture.as_image_copy(),
+                    raster.size(),
+                );
+            }
         }
     }
 }
@@ -237,7 +249,7 @@ impl GpuSurface {
         if output.is_err() {
             self.check_device()?;
         }
-        Ok(output?.map(RenderTarget::Swapchain))
+        output
     }
 
     pub fn acquire_background(&mut self) -> Result<Option<RenderTarget>> {
@@ -254,19 +266,20 @@ impl GpuSurface {
         if output.is_err() {
             self.check_device()?;
         }
-        Ok(output?.map(RenderTarget::Swapchain))
+        output
     }
 
-    /// Call after submitting rendering commands for this frame to `queue`.
+    /// Keep WARP clears and tile draws off the composition buffers. Copy only
+    /// the completed raster and include the copy in the same bounded wait.
     pub fn present(
         &mut self,
         frame: RenderTarget,
         background: Option<RenderTarget>,
+        mut encoder: wgpu::CommandEncoder,
     ) -> Result<bool> {
-        // On WARP a composition swapchain can expose partially rasterized
-        // tiles during Present. Finish the submitted frame first. Hardware
-        // queues and the transactional composition path stay asynchronous.
-        let wait = (self.software && matches!(frame, RenderTarget::Swapchain(_)))
+        frame.finish_pair(background.as_ref(), &mut encoder);
+        self.queue.submit([encoder.finish()]);
+        let wait = (self.software && matches!(frame, RenderTarget::Swapchain(..)))
             .then_some(Duration::from_secs(5));
         if !self.poll_device(wait)? {
             // Drop both unpresented textures. The host will poll on a timer.
@@ -288,10 +301,10 @@ impl GpuSurface {
                 self.composition.dirty.set(true);
             }
             (
-                RenderTarget::Swapchain(frame),
-                background @ (None | Some(RenderTarget::Swapchain(_))),
+                RenderTarget::Swapchain(frame, _),
+                background @ (None | Some(RenderTarget::Swapchain(..))),
             ) => {
-                if let Some(RenderTarget::Swapchain(background)) = background {
+                if let Some(RenderTarget::Swapchain(background, _)) = background {
                     self.queue.present(background);
                 }
                 self.queue.present(frame);
@@ -355,6 +368,71 @@ fn warp_completed(device: &wgpu::Device, timeout: Duration) -> Result<bool> {
 }
 
 #[test]
+fn warp_copies_the_complete_foreground_and_background_to_distinct_swapchains() -> Result<()> {
+    use crate::test_support::{HiddenWindow, read_surface_texture};
+
+    fn destination(target: &RenderTarget) -> &wgpu::Texture {
+        let RenderTarget::Swapchain(frame, _) = target else {
+            panic!("expected a DXGI swapchain");
+        };
+        &frame.texture
+    }
+
+    let window = HiddenWindow::new(windows::core::w!("WARP raster copy"))?;
+    let mut surface = GpuSurface::with_adapter(window.0, 79, 53, true)?;
+    assert!(surface.software);
+    // Request readback only here. Keep both buffers acquired until the copies
+    // have been checked, since DXGI owns their contents again after Present.
+    surface.config.usage |= wgpu::TextureUsages::COPY_SRC;
+    surface.foreground.reconfigure = true;
+    surface.background = Some(Swapchain::new(
+        &surface.instance,
+        &surface.composition.root,
+    )?);
+    let foreground = surface.acquire()?.expect("foreground");
+    let background = surface.acquire_background()?.expect("background");
+    let mut encoder = surface.device.create_command_encoder(&Default::default());
+    for (target, color) in [
+        (&foreground, wgpu::Color::RED),
+        (&background, wgpu::Color::GREEN),
+    ] {
+        // Erase the destination last so direct rendering and omitted copies
+        // both leave black pixels, independent of the initial buffer contents.
+        for (texture, clear) in [
+            (target.texture(), color),
+            (destination(target), wgpu::Color::BLACK),
+        ] {
+            let view = texture.create_view(&Default::default());
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        }
+    }
+    foreground.finish_pair(Some(&background), &mut encoder);
+    surface.queue.submit([encoder.finish()]);
+    for (name, target, bgra) in [
+        ("foreground", &foreground, [0, 0, 255, 255]),
+        ("background", &background, [0, 255, 0, 255]),
+    ] {
+        let pixels = read_surface_texture(&surface, destination(target))?;
+        assert_eq!(pixels.len(), 79 * 53);
+        for (index, pixel) in pixels.iter().enumerate() {
+            assert_eq!(*pixel, bgra, "{name} pixel {index}");
+        }
+    }
+    surface.check_device()
+}
+
+#[test]
 fn warp_timeout_defers_present_and_resize_until_the_same_queue_recovers() -> Result<()> {
     use windows::Win32::Graphics::Direct3D12::{D3D12_FENCE_FLAG_NONE, ID3D12Fence};
 
@@ -377,8 +455,14 @@ fn warp_timeout_defers_present_and_resize_until_the_same_queue_recovers() -> Res
         unsafe { fence.Signal(1) }.expect("release the WARP queue");
         result
     });
-    surface.queue.submit([]);
-    assert!(!surface.present(frame, None)?);
+    assert!(
+        frame
+            .texture()
+            .usage()
+            .contains(wgpu::TextureUsages::COPY_SRC)
+    );
+    let encoder = surface.device.create_command_encoder(&Default::default());
+    assert!(!surface.present(frame, None, encoder)?);
     assert!(surface.warp_pending && surface.foreground.needs_paint);
     let start = std::time::Instant::now();
     surface.resize(120, 100)?;
@@ -401,8 +485,8 @@ fn warp_timeout_defers_present_and_resize_until_the_same_queue_recovers() -> Res
         (frame.texture().width(), frame.texture().height()),
         (140, 110)
     );
-    surface.queue.submit([]);
-    assert!(surface.present(frame, None)?);
+    let encoder = surface.device.create_command_encoder(&Default::default());
+    assert!(surface.present(frame, None, encoder)?);
     assert!(!surface.foreground.needs_paint);
     Ok(())
 }

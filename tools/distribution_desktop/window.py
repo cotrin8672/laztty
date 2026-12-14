@@ -406,10 +406,16 @@ class PrivateWindow:
         self.require_owner()
         screen = wt.POINT(*point)
         check(client_to_screen(self.hwnd, ct.byref(screen)))
-        # winit may coalesce a move to a previously reported position.
-        check(post(self.hwnd, WM_MOUSEMOVE, 0, pack_point(point[0] + 1, point[1])))
-        check(post(self.hwnd, WM_MOUSEMOVE, 0, pack_point(*point)))
-        check(post(self.hwnd, WM_MOUSEWHEEL, (delta & 0xFFFF) << 16, pack_point(screen.x, screen.y)))
+        # winit suppresses repeated positions. Keep the first move outside the
+        # client so it cannot arm TrackMouseEvent and queue WM_MOUSELEAVE
+        # between the target move and wheel on the inactive desktop.
+        outside = pack_point(-1, point[1])
+        target = pack_point(*point)
+        location = pack_point(screen.x, screen.y)
+        rotation = (delta & 0xFFFF) << 16
+        check(post(self.hwnd, WM_MOUSEMOVE, 0, outside))
+        check(post(self.hwnd, WM_MOUSEMOVE, 0, target))
+        check(post(self.hwnd, WM_MOUSEWHEEL, rotation, location))
         return (WM_MOUSEMOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL)
 
     def size(self):
