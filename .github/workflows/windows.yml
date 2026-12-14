@@ -392,7 +392,10 @@ jobs:
             }
             $process = Start-Process @launch -PassThru
             $null = $process.Handle
-            if (!$process.WaitForExit(840000)) { throw 'Standard-user session E2E timed out' }
+            if (!$process.WaitForExit(840000)) {
+              $process.Kill($true)
+              throw 'Standard-user session E2E timed out'
+            }
             if ($process.ExitCode -ne 0) { throw "Standard-user session E2E exited $($process.ExitCode)" }
           } finally {
             Remove-LocalUser -SID $user.SID

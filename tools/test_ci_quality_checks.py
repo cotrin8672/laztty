@@ -18,6 +18,7 @@ class QualityPlanTest(unittest.TestCase):
             "tools/win32_harness.py", "tools/check_session_e2e.py", "tools/program_resume_mixed.py",
             "tools/check_shared_webview_windows.py", "tools/check_ordinary_launch_windows.py",
             "tools/check_neovim_resume_windows.py", "tools/check_windows_native.py",
+            "tools/check_resize_windows.py", "tools/check_resume_receiver_windows.py",
             "integrations/neovim/lua/laztty/resume.lua",
             "tools/distribution_desktop/pane_input.py", "tests/fixtures/distribution-desktop/scroll.html",
             ".github/actions/windows-build/action.yml", ".github/workflows/windows.yml",
