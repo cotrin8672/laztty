@@ -9,7 +9,9 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-libghostty-vt = { path = "../../vendor/libghostty-vt-0.2.1", features = ["png", "pkg-config"] }
+# libghostty-vt as pinned at Uzaaft/libghostty-rs plus `vendor/libghostty-vt.patch`
+# (Kitty OSC 66 text sizing bindings). Refreshed with `python tools/vendor_crates.py`.
+libghostty-vt = { path = "../../vendor/libghostty-vt", features = ["png", "pkg-config"] }
 serde.workspace = true
 thiserror.workspace = true
 
