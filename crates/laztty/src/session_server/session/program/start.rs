@@ -67,7 +67,6 @@ impl Session {
         wait: impl FnOnce(&PreparedShell, &mut Plan, &dyn Fn() -> bool) -> Result<Option<J>>,
     ) -> Result<Option<(PreparedShell, Option<J>)>> {
         let pane = plan.pane;
-        let layout = plan.layout;
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         ensure!(
@@ -93,7 +92,7 @@ impl Session {
                         .as_ref()
                         .is_some_and(|r| r.state(pane) == DormantState::PreparingShell)
                         && match view {
-                            Some(id) => live.selected(id, pane) && live.layout_revision == layout,
+                            Some(id) => live.visible_to_owner(id, pane),
                             None => live.visible(pane),
                         }
                 })

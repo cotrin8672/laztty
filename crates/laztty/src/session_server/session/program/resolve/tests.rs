@@ -204,6 +204,21 @@ fn check_cancel_visibility(session: &Session, layout: u64) {
     command(session, Command::FocusTab(0));
 }
 
+fn split_beside_job(session: &Session) -> u64 {
+    command(
+        session,
+        Command::Open {
+            split: Some(laztty_session::Direction::Right),
+            argv: vec!["cmd.exe".into(), "/d".into(), "/q".into()],
+            cwd: None,
+        },
+    );
+    let guard = session.lock_live();
+    let live = guard.as_ref().unwrap();
+    assert_ne!(live.views[&1].location.pane, 0);
+    live.layout_revision
+}
+
 #[test]
 fn cancellation_after_hook_arrival_drops_the_job_and_allows_retry() {
     use std::sync::mpsc;
@@ -215,16 +230,16 @@ fn cancellation_after_hook_arrival_drops_the_job_and_allows_retry() {
     let prepared = session
         .prepare_program(Some(1), &mut plan, |_, plan, active| {
             check_cancel_visibility(&session, plan.layout);
+            let layout = split_beside_job(&session);
+            let cancel =
+                |view| session.command(view, Some(layout), None, Command::CancelPreparation(0));
+            assert!(cancel(2).is_err());
             // The wait has accepted the hook. Cancellation wins the live lock
             // before the worker can hand the ready job to the claim step.
             assert!(active());
-            command(&session, Command::CancelPreparation(0));
+            cancel(1).unwrap();
             assert!(!active());
-            assert!(
-                session
-                    .command(1, Some(plan.layout), None, Command::CancelPreparation(0))
-                    .is_err()
-            );
+            assert!(cancel(1).is_err());
             assert!(session.lock_live().as_ref().unwrap().lookup(0).is_none());
             Ok(Some(hook))
         })
@@ -246,14 +261,55 @@ fn cancellation_after_hook_arrival_drops_the_job_and_allows_retry() {
 }
 
 #[test]
-fn resizing_while_preparing_a_job_expires_only_the_manual_offer() {
+fn approved_job_survives_resize_and_split_in_its_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (session, mut plan) = paused_job(tmp.path());
+    session.attach(2, true, Access::Owner).unwrap();
+    session.focus_window(2, true, 1, false).unwrap();
+
+    let prepared = session
+        .prepare_program(Some(1), &mut plan, |_, _, active| {
+            command(
+                &session,
+                Command::Resize {
+                    grid: (60, 17),
+                    cell_px: (8, 16),
+                },
+            );
+            assert!(active(), "resize interrupted an approved job");
+            split_beside_job(&session);
+            assert!(active(), "split interrupted an approved job");
+            Ok(Some(()))
+        })
+        .unwrap();
+    assert!(matches!(prepared, Some((_, Some(())))));
+    let current = || {
+        session
+            .lock_live()
+            .as_ref()
+            .unwrap()
+            .current(Some(1), &plan)
+    };
+    assert!(current(), "claim rejected the original visible pane");
+    // Another owner still sees this tab, but did not approve the job.
+    command(&session, Command::FocusTab(1));
+    assert!(!current());
+    command(&session, Command::FocusTab(0));
+    assert!(current());
+    session.focus_window(1, false, 2, false).unwrap();
+    assert!(!current());
+    session.close().unwrap();
+}
+
+#[test]
+fn resizing_expires_an_unanswered_offer_but_not_automatic_recovery() {
     let tmp = tempfile::tempdir().unwrap();
     let (session, plan) = paused_job(tmp.path());
     let check = |automatic, manual| {
         let guard = session.lock_live();
         let live = guard.as_ref().unwrap();
         assert_eq!(live.current(None, &plan), automatic);
-        assert_eq!(live.current(Some(1), &plan), manual);
+        assert_eq!(live.current_offer(1, &plan), manual);
     };
     check(true, true);
     command(

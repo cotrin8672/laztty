@@ -320,9 +320,11 @@ def pending(check, client, server, directory, record, label, *, left_pane=None, 
     return data
 
 
-def verify_resumed(check, client, server, directory, item, image):
+def verify_resumed(check, client, server, directory, item, image, *, preparing=None):
     def receipts():
         check_decision(client)
+        if preparing is not None and not preparing.is_running():
+            raise RuntimeError(f"approved shell {preparing.pid} exited after resize before job launch")
         return list(check.cwd.glob("resumed-*.json"))
 
     path, = wait_until(receipts, 25, "resumed child receipt")
@@ -396,10 +398,15 @@ if not ($release | path exists) {
 """, encoding="utf-8")
 
 
-def cancel_preparation(check, client, server, directory, item, shell):
+def blocked_shell(check, server, shell):
     pid = int(wait_file(check.cwd / "profile-started", timeout=6))
     profile, = [p for p in server.children(recursive=True) if p.pid == pid]
     assert Path(profile.exe()).samefile(shell[0])
+    return profile
+
+
+def cancel_preparation(check, client, server, directory, item, shell):
+    profile = blocked_shell(check, server, shell)
     frame = wait_until(lambda: pending_frame(client, lines=2), 5,
                        "two-line shell wait marker", interval=.05)
     frame.save(check.output / "preparing-shell.png")
@@ -424,10 +431,30 @@ def cancel_preparation(check, client, server, directory, item, shell):
     elapsed = time.monotonic() - started
     data = pending(check, client, server, directory, item["data"]["resume"], "after-job-cancel", lines=3)
     assert data["last_attempt"] == item["data"]["last_attempt"]
-    check.record("click cancelled the blocked shell before claim", shell=pid, seconds=elapsed,
+    check.record("click cancelled the blocked shell before claim", shell=profile.pid, seconds=elapsed,
                  click=[dx, dy])
-    (check.cwd / "allow-retry").touch()
+    (check.cwd / "profile-started").unlink()
+
+
+def retry_with_resize(check, client, server, shell, name):
+    def grid():
+        pane, = json.loads(check.cli("panes", name).stdout)
+        return pane["rect"][2:]
+
     decide(check, client, "resume", follow_up=True)
+    profile = blocked_shell(check, server, shell)
+    # Wait for the server to see the GUI resize before releasing the shell.
+    # A resized HWND alone does not guarantee the layout command has arrived.
+    before = grid()
+    left, top, right, bottom = window_rect(client.hwnd)
+    if not USER.SetWindowPos(client.hwnd, None, 0, 0, right - left + 96, bottom - top + 64, 0x16):
+        raise ctypes.WinError()
+    after = wait_until(lambda: (size := grid()) != before and size, 5,
+                       "server grid after resize", interval=.05)
+    check.record("resized during approved shell preparation", shell=profile.pid, before=before, after=after)
+    assert not (check.cwd / "profile-finished").exists()
+    (check.cwd / "allow-retry").touch()
+    return profile
 
 
 def job_parents(check, process, shell):
@@ -743,8 +770,10 @@ def scenario(check, mode, desktop):
             pending(check, restored, server, directory, record, mode)
             decide(check, restored, "resume")
             check.record("explicit approval required", mode=mode)
+        preparing = None
         if mode == "job-cancel":
             cancel_preparation(check, restored, server, directory, item, job_shell)
+            preparing = retry_with_resize(check, restored, server, job_shell, name)
         elif mode == "job-nu-path":
             def profile_loaded():
                 check_decision(restored)
@@ -763,7 +792,7 @@ def scenario(check, mode, desktop):
             decide(check, restored, "resume", image, follow_up=True)
             check.record("shell PATH change required review of a different executable")
         try:
-            previous = verify_resumed(check, restored, server, directory, item, image)
+            previous = verify_resumed(check, restored, server, directory, item, image, preparing=preparing)
         except RuntimeError:
             print("Observed processes", [(p.name(), p.pid) for p in server.children(recursive=True)],
                   [entry.name for entry in check.cwd.iterdir()], flush=True)
@@ -775,6 +804,8 @@ def scenario(check, mode, desktop):
             )
         elif job:
             previous = verify_job_return(check, mode, restored, previous, job_shell, server, name)
+            if preparing is not None:
+                assert previous == preparing, "resize replaced the approved shell"
 
     # Kill before detaching so a graceful GUI shutdown cannot flush a late update.
     stop_server(check, server)
