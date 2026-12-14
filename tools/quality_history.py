@@ -8,6 +8,8 @@ import subprocess
 
 
 DESKTOP_STEP = "Verify scroll, WebView clicks and pane input using the packaged ZIP"
+PREVIOUS_DESKTOP_STEP = "Verify scroll, WebView clicks and pane input on private desktops"
+DESKTOP_REPORTS = "Collect all desktop reports"
 RUNTIME_CHECKS = {
     "address-sanitizer": {
         "ASan": "Test the terminal core and Ghostty wrapper with Rust AddressSanitizer",
@@ -66,14 +68,22 @@ def desktop(actions):
     for run in runs["workflow_runs"]:
         if str(run["id"]) == os.getenv("GITHUB_RUN_ID"):
             continue
-        jobs = api(f"{actions}/runs/{run['id']}/jobs?per_page=100")
-        for job in jobs["jobs"]:
-            if job["name"] != "Desktop E2E":
+        jobs = api(f"{actions}/runs/{run['id']}/jobs?per_page=100")["jobs"]
+        by_name = {job["name"]: job for job in jobs}
+        sharded = "Desktop E2E (session)" in by_name
+        job = by_name.get("Desktop E2E (session)" if sharded else "Desktop E2E", {})
+        step = next((s for s in job.get("steps", []) if s["name"] in (DESKTOP_STEP, PREVIOUS_DESKTOP_STEP)), {})
+        if step.get("conclusion") not in ("success", "failure"):
+            continue
+        if sharded:
+            # Only the report step covers all the runners. The enclosing check
+            # job also includes unrelated Rust and distribution checks.
+            job = by_name.get("check", {})
+            step = next((s for s in job.get("steps", []) if s["name"] == DESKTOP_REPORTS), {})
+            if step.get("conclusion") not in ("success", "failure"):
                 continue
-            for step in job.get("steps", []):
-                if step["name"] == DESKTOP_STEP and step["conclusion"] in ("success", "failure"):
-                    return {"run": run["id"], "job": job["id"], "date": step["completed_at"],
-                            "result": step["conclusion"], "event": run["event"], "branch": run["head_branch"]}
+        return {"run": run["id"], "job": job["id"], "date": step["completed_at"],
+                "result": step["conclusion"], "event": run["event"], "branch": run["head_branch"]}
 
 
 def history(repo):

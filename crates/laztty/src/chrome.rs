@@ -223,13 +223,6 @@ impl WindowChrome {
         self.tab_rows.get(row).map(|&tab| ChromeHit::Tab(tab))
     }
 
-    pub(crate) fn tab_at(&self, point: POINT) -> Option<usize> {
-        match self.hit(point)? {
-            ChromeHit::Tab(tab) => Some(tab),
-            ChromeHit::Button(_) => None,
-        }
-    }
-
     /// The revealed title bar around the buttons drags the window like a caption.
     pub(crate) fn caption_contains(&self, point: POINT) -> bool {
         self.layout

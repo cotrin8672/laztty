@@ -58,6 +58,26 @@ impl<T> ValidatedMux<T> {
 }
 
 impl<T> MuxSnapshot<T> {
+    /// Transform the per-pane payload while keeping the layout and identity counters.
+    pub fn map_data<U>(self, mut project: impl FnMut(PaneId, T) -> U) -> MuxSnapshot<U> {
+        MuxSnapshot {
+            next_tab_id: self.next_tab_id,
+            next_pane_id: self.next_pane_id,
+            last_location: self.last_location,
+            tabs: self.tabs,
+            panes: self
+                .panes
+                .into_iter()
+                .map(|pane| PaneSnapshot {
+                    id: pane.id,
+                    kind: pane.kind,
+                    start_dir: pane.start_dir,
+                    data: project(pane.id, pane.data),
+                })
+                .collect(),
+        }
+    }
+
     /// Validate layout invariants before constructing any slots. The storage
     /// layer bounds input bytes and validates paths and application data.
     pub fn validate(self) -> Result<ValidatedMux<T>> {

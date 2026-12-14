@@ -1,8 +1,15 @@
 //! GUI for an attached session. Only the server owns the terminal processes.
+mod config;
+mod configured;
 mod dnd;
+mod events;
+mod history;
 mod keyboard;
+mod palette;
 mod pointer;
+mod program;
 mod scene;
+mod surfaces;
 mod wheel;
 
 use crate::host::dropped_files::DropHost;
@@ -52,12 +59,21 @@ pub(crate) struct AttachedWindow {
     presented_split: Option<SplitFrame>,
     queued: Arc<AtomicBool>,
     output_proxy: EventLoopProxy<Wake>,
+    // Release WebView controllers before the renderer's composition target.
+    configured: configured::Configured,
+    surfaces: surfaces::Surfaces,
+    config: config::Config,
+    palette: Option<crate::palette::CommandPalette>,
     renderer: Renderer,
-    window: Arc<Window>,
+    pub(crate) window: Arc<Window>,
+    pub(crate) stacked_under_taskbar: Option<windows_sys::Win32::Foundation::HWND>,
+    super_pressed: bool,
     client: WindowConnection,
     options: Options,
     scene: Option<Scene>,
-    shortcut: ShortcutState,
+    history: Option<(u64, history::Mode)>,
+    history_exit: history::ExitKey,
+    shortcut: std::rc::Rc<std::cell::RefCell<ShortcutState>>,
     keys: Keyboard,
     ime_gate: std::rc::Rc<LeaderImeGate>,
     pointer: pointer::Pointer,
@@ -70,25 +86,32 @@ pub(crate) struct AttachedWindow {
     shell_events: VecDeque<PaneEvent>,
     cursor_color: Option<laztty_core::Rgb>,
     blink: Blink,
-    focused: bool,
+    pub(crate) focused: bool,
     size: (u32, u32, u32),
     last_resize: Option<Geometry>,
     displayed_layout: Option<u64>,
     retrying_present: bool,
+    software_retry: Option<Instant>,
     wheel: wheel::Wheel,
     zoom: i32,
     clipboard_reads: crate::clipboard::ReadGate<ClipboardReadPrompt>,
+    program_prompt: Option<crate::session_wire::ProgramPrompt>,
+    review_focus: program::ReviewFocus,
 }
 
 impl AttachedWindow {
     pub(crate) fn progress(&self) -> Option<laztty_core::TerminalProgress> {
         self.scene
             .as_ref()
-            .and_then(|scene| scene.active_frame().progress)
+            .and_then(|scene| scene.active_frame()?.progress)
+    }
+
+    pub(crate) fn webview_focused(&self) -> bool {
+        self.configured.focused()
     }
 
     pub(crate) fn leader_deadline(&self) -> Option<Instant> {
-        self.shortcut.leader_deadline
+        self.shortcut.borrow().leader_deadline
     }
 
     pub(crate) fn create(
@@ -127,14 +150,24 @@ impl AttachedWindow {
             frame_interval: crate::gui::monitor_interval(&window),
             split_transition: None,
             presented_split: None,
+            stacked_under_taskbar: None,
+            super_pressed: false,
             queued,
             output_proxy: proxy.clone(),
             renderer,
             window,
             client,
-            shortcut: ShortcutState::new(options.keys.clone()),
+            configured: Default::default(),
+            surfaces: Default::default(),
+            config: config::Config::watch(&options, proxy),
+            palette: None,
+            shortcut: std::rc::Rc::new(std::cell::RefCell::new(ShortcutState::new(
+                options.keys.clone(),
+            ))),
             options,
             scene: None,
+            history: None,
+            history_exit: Default::default(),
             keys: Keyboard::default(),
             ime_gate,
             pointer: pointer::Pointer::default(),
@@ -152,9 +185,12 @@ impl AttachedWindow {
             last_resize: None,
             displayed_layout: None,
             retrying_present: false,
+            software_retry: None,
             wheel: wheel::Wheel::default(),
             zoom: 0,
             clipboard_reads: Default::default(),
+            program_prompt: None,
+            review_focus: program::ReviewFocus::default(),
         };
         if let Some(message) = watch_notice {
             state.show_notice(format!("Session update notifications: {message}"));
@@ -164,6 +200,7 @@ impl AttachedWindow {
     }
 
     pub(crate) fn dispatch(&mut self, event: GuiEvent) -> Result<(bool, Option<Instant>)> {
+        let taskbar = events::update_taskbar(&event);
         let ended = match event {
             GuiEvent::Message(SESSION_CHANGED_MESSAGE, _, _) => {
                 self.client.refresh();
@@ -192,14 +229,27 @@ impl AttachedWindow {
                 self.flush_keyboard(true)?;
                 false
             }
+            GuiEvent::Wake(Wake::ConfigChanged) => {
+                self.config.arm();
+                false
+            }
+            GuiEvent::Wake(Wake::WebAssetsChanged) => {
+                self.configured.arm();
+                false
+            }
+            GuiEvent::Wake(Wake::WebView) => {
+                self.poll_configured()?;
+                false
+            }
             GuiEvent::Wake(Wake::PointerCancelled) => {
-                self.release_pointer();
+                self.cancel_lost_capture()?;
                 false
             }
             GuiEvent::Wake(Wake::Output) => {
                 self.queued.store(false, Ordering::Release);
                 let ended = self.update_from_server()?;
                 if !ended {
+                    self.collect_program_prompt();
                     self.decide_clipboard_reads()?;
                     self.poll_shell_events();
                 }
@@ -238,6 +288,9 @@ impl AttachedWindow {
             }
             _ => false,
         };
+        if taskbar && !ended {
+            self.sync_taskbar_order();
+        }
         Ok((ended, self.check_timers(Instant::now())))
     }
 
@@ -246,7 +299,7 @@ impl AttachedWindow {
     fn decide_clipboard_reads(&mut self) -> Result<()> {
         let answered = self.clipboard_reads.poll();
         let immediate = self.client.take_clipboard_read().and_then(|prompt| {
-            let eligible = self.window.has_focus() && self.active_pane() == Some(prompt.pane);
+            let eligible = self.window.has_focus() && self.active_terminal() == Some(prompt.pane);
             let queued = self.queued.clone();
             let proxy = self.output_proxy.clone();
             self.clipboard_reads
@@ -260,7 +313,7 @@ impl AttachedWindow {
         });
         for (prompt, allowed) in answered.into_iter().chain(immediate) {
             // The dialog may have taken the focus; the pane must still be shown.
-            let text = if allowed && self.active_pane() == Some(prompt.pane) {
+            let text = if allowed && self.active_terminal() == Some(prompt.pane) {
                 crate::clipboard::get(hwnd(&self.window)?)
             } else {
                 None
@@ -271,6 +324,7 @@ impl AttachedWindow {
     }
 
     fn update_from_server(&mut self) -> Result<bool> {
+        self.receive_link();
         if let Some(text) = self.client.take_clipboard()
             && self.window.has_focus()
         {
@@ -307,26 +361,38 @@ impl AttachedWindow {
         self.wheel_scene_changed(&next);
         self.update_split(&next);
         let former = self.active_pane();
+        let former_terminal = self.active_terminal();
         if let Some(previous) = &self.scene {
             for pane in &previous.panes {
                 if !next.contains(pane.placement.id) {
+                    self.file_drag.forget_pane(pane.placement.id);
                     self.renderer.forget_pane_images(pane.placement.id);
                 }
             }
         }
         self.scene = Some(next);
-        if former != self.active_pane() {
+        if former.is_none() {
+            self.reload_webview_config(true, false);
+        }
+        if former != self.active_pane() || former_terminal != self.active_terminal() {
+            self.surfaces.pane_changed(self.active_terminal());
             self.pointer_focus_changed();
+            self.clipboard_reads.cancel();
+            self.close_history(history::Transition::PaneSwitch);
             if let Ok(handle) = hwnd(&self.window) {
                 self.keys.cancel_composition(handle);
             } else {
                 self.keys.reset_composition();
             }
-            self.shortcut.leader_deadline = None;
+            self.shortcut.borrow_mut().leader_deadline = None;
             self.blink.stop();
             if self.focused {
-                if let Some(former) =
-                    former.filter(|id| self.scene.as_ref().is_some_and(|scene| scene.contains(*id)))
+                if let Some(former) = former
+                    && Some(former) != self.active_pane()
+                    && self
+                        .scene
+                        .as_ref()
+                        .is_some_and(|scene| scene.placements().any(|pane| pane.id == former))
                 {
                     self.input_at(former, Input::Focus(false));
                 }
@@ -347,7 +413,7 @@ impl AttachedWindow {
             let Some(event) = self.shell_events.pop_front() else {
                 return;
             };
-            if self.active_pane() == Some(event.pane_id) {
+            if self.active_terminal() == Some(event.pane_id) {
                 let result = self
                     .options
                     .shell_handlers
@@ -373,15 +439,25 @@ impl AttachedWindow {
             WindowEvent::RedrawRequested => self.paint()?,
             WindowEvent::Occluded(false) => self.window.request_redraw(),
             WindowEvent::Moved(_) => {
+                if let Some(view) = self.configured.view()
+                    && let Err(error) = view.parent_moved()
+                {
+                    self.configured_failed(error);
+                }
                 self.frame_interval = crate::gui::monitor_interval(&self.window)
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize()?,
             WindowEvent::Focused(focused) => {
-                self.focused = focused;
+                // A stale modal blur must neither revoke a queued decision
+                // nor clear local focus and forward a false focus-out to the PTY.
+                let Some(input) = self.focus_event(focused) else {
+                    return Ok(());
+                };
                 if let Err(error) = self.client.focus(focused) {
                     self.show_notice(error.to_string());
                 }
                 if !focused {
+                    self.cancel_program_prompt();
                     self.cancel_wheel();
                     self.renderer.reset_cursor_animation();
                     self.flush_keyboard(true)?;
@@ -390,10 +466,10 @@ impl AttachedWindow {
                         cancel_ime_composition(handle);
                     }
                     self.release_pointer();
-                    self.shortcut.leader_deadline = None;
+                    self.shortcut.borrow_mut().leader_deadline = None;
                     self.blink.stop();
                 }
-                self.input(Input::Focus(focused));
+                self.input(input);
                 self.window.request_redraw();
             }
             WindowEvent::KeyboardInput {
@@ -401,6 +477,9 @@ impl AttachedWindow {
                 is_synthetic,
                 ..
             } => {
+                if events::key_interrupts_wheel(self.copying(), event.state, is_synthetic) {
+                    self.cancel_wheel();
+                }
                 self.keyboard(event, is_synthetic)?;
             }
             WindowEvent::Ime(event) => self.ime(event)?,
@@ -459,6 +538,11 @@ impl AttachedWindow {
         self.scene.as_ref().map(|scene| scene.active)
     }
 
+    fn active_terminal(&self) -> Option<u64> {
+        let scene = self.scene.as_ref()?;
+        scene.contains(scene.active).then_some(scene.active)
+    }
+
     /// Sends input for the selected pane. After this window changes the tab or
     /// pane, the server resolves the target until a scene shows the change.
     fn input(&mut self, input: Input) {
@@ -473,6 +557,13 @@ impl AttachedWindow {
     }
 
     fn input_to(&mut self, pane: u64, follow_selection: bool, input: Input) {
+        if self
+            .scene
+            .as_ref()
+            .is_some_and(|scene| !scene.routes_input(pane, follow_selection, &input))
+        {
+            return;
+        }
         if matches!(
             input,
             Input::Text(_)
@@ -527,6 +618,12 @@ impl AttachedWindow {
     }
 
     fn check_timers(&mut self, now: Instant) -> Option<Instant> {
+        if crate::input_state::take_due(&mut self.config.deadline, now) {
+            self.reload(false);
+        }
+        if crate::input_state::take_due(&mut self.configured.deadline, now) {
+            self.reload_webview_config(false, true);
+        }
         if self
             .notice
             .as_ref()
@@ -539,11 +636,14 @@ impl AttachedWindow {
         }
         let wheel_deadline = self.wheel_timer(now);
         let hwnd = self.hwnd_for_chrome();
+        if crate::input_state::take_due(&mut self.software_retry, now) {
+            self.window.request_redraw();
+        }
         if crate::window_state::tick_common_timers(
             now,
             &mut self.chrome,
             &mut self.blink,
-            &mut self.shortcut.leader_deadline,
+            &mut self.shortcut.borrow_mut().leader_deadline,
             &mut self.split_transition,
             &mut self.renderer,
             || hwnd.and_then(crate::chrome::cursor_in_client),
@@ -555,13 +655,17 @@ impl AttachedWindow {
             self.frame_interval,
             &self.chrome,
             &self.blink,
-            self.shortcut.leader_deadline,
+            self.shortcut.borrow().leader_deadline,
             self.split_transition.as_ref(),
             &self.renderer,
         );
         [
             common,
+            self.config.deadline,
+            self.configured.deadline,
             wheel_deadline,
+            self.software_retry,
+            self.selection_timer(now),
             self.notice.as_ref().map(|(_, deadline)| *deadline),
         ]
         .into_iter()
@@ -578,7 +682,7 @@ impl AttachedWindow {
             self.window.set_title(&format!("laztty — {message}"));
         } else if let Some(scene) = self.scene.as_ref()
             && let Some(title) = self.title.update(
-                &scene.active_frame().title,
+                scene.active_title(),
                 scene.program_status(),
                 scene.ssh_host(),
             )

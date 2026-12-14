@@ -4,20 +4,20 @@ from contextlib import closing, contextmanager
 import ctypes as ct
 from ctypes import wintypes as wt
 import json
-import os
 from pathlib import Path
-import subprocess
 import traceback
 from uuid import uuid4
 
 import psutil
 
-from check_session_protocol_windows import Wire, endpoint
+from check_session_protocol_windows import Wire, endpoint, sessions
+from check_session_server_windows import DesktopProcess
+from win32_harness import pane_keys_complete
 from . import fixture
 from .bundle import loaded_runtime
 from .window import (
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, PrivateWindow, api, bounds, check,
-    child_processes, kernel32, pack_point, post, reap,
+    DESKTOP_RIGHTS, PrivateWindow, api, bounds, check, child_processes, close_desktop, create_desktop,
+    kernel32, private_environment, private_webviews, reap,
 )
 
 COLORS = {"left": fixture.GRID, "right": fixture.COLORS["stationary_sibling"]}
@@ -39,10 +39,7 @@ def child(case):
         count = wt.DWORD()
         with (pane / "input.utf16").open("wb", buffering=0) as capture:
             console.send(f"{fixture.ESC}[?25l{fixture.ESC}[2J" + fixture.mark(0, 0, COLORS[pane.name], 4))
-            state = {"pid": os.getpid(), "parent_pid": os.getppid()}
-            ready = pane / "ready.tmp"
-            ready.write_text(json.dumps(state), encoding="utf-8")
-            ready.rename(pane / "ready")
+            fixture.mark_ready(pane)
             while True:
                 check(read(stdin, units, len(units) // 2, ct.byref(count), None))
                 if not count.value:
@@ -54,8 +51,8 @@ def child(case):
 
 
 @contextmanager
-def gui(binary, case, output, label, *arguments):
-    window = PrivateWindow(binary, case, output / f"{label}.log", None, arguments=arguments)
+def gui(binary, case, output, desktop, label, *arguments):
+    window = PrivateWindow(binary, case, output / f"{label}.log", None, arguments=arguments, desktop_name=desktop)
     try:
         yield window
     finally:
@@ -67,25 +64,30 @@ def gui(binary, case, output, label, *arguments):
 
 
 @contextmanager
-def session_server(binary, case, output, build, name):
-    with (output / "session-server.log").open("wb") as log:
-        server = subprocess.Popen(
-            [binary, "__session-server"], cwd=case, env=os.environ | {"LOCALAPPDATA": str(case)},
-            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+def session_server(binary, case, output, build, label, *, name=None, port=None):
+    # Hosted runners disallow job breakaway. Start the actual ZIP server in
+    # this job, on the same non-input desktop as the clients and surface host.
+    desktop = f"laztty_verification_{uuid4().hex}"
+    handle = check(create_desktop(desktop, None, None, 0, DESKTOP_RIGHTS, None))
     try:
-        # The discovery pipe is keyed by the EXE hash and the Windows logon.
-        # Only use a server we started with the unmodified ZIP executable.
-        with closing(Wire(endpoint(build), {server.pid})) as control:
-            control.handshake(build)
-            yield server.pid
-            control.ok({"Close": {"name": name}})
+        server = DesktopProcess(desktop, binary, ["__session-server"], case,
+                                private_environment(case, port), output / f"{label}-server.log")
+        try:
+            # The pipe is keyed by the EXE hash and logon. Reject any other owner.
+            with closing(Wire(endpoint(build), {server.pid})) as control:
+                control.handshake(build)
+                yield server.pid, desktop
+                running = sessions(control)
+                if len(running) != 1 or (name is not None and running != [name]):
+                    raise RuntimeError(f"Unexpected sessions after {label}: {running}")
+                control.ok({"Close": {"name": running[0]}})
+        finally:
+            children = set(child_processes(server.pid)) | private_webviews(case)
+            server.kill()
+            server.wait(timeout=8)
+            reap(children)
     finally:
-        children = child_processes(server.pid)
-        server.kill()
-        server.wait(timeout=8)
-        reap(children)
+        close_desktop(handle)
 
 
 def require_children(owner, panes):
@@ -150,12 +152,14 @@ class Routing:
 
         def received():
             probe["received"] = {name: self.read(name, "input.utf16").decode("utf-16-le") for name in COLORS}
+            complete = True
             for name, actual in probe["received"].items():
-                if not self.expected[name].startswith(actual):
-                    raise RuntimeError(
-                        f"{key} to {pane}: {name} received {actual!r}; expected {self.expected[name]!r}"
-                    )
-            return probe["received"] == self.expected
+                try:
+                    if not pane_keys_complete(actual, self.expected[name]):
+                        complete = False
+                except ValueError as error:
+                    raise RuntimeError(f"{key} to {pane}: {name} {error}") from error
+            return complete
 
         window.key(vk)
         window.until(received, f"{key} via ConPTY to {pane} only")
@@ -177,11 +181,7 @@ class Routing:
         window.wheel((points["right"][0] - 10, points["right"][1]), 120)
         self.press(window, "left", "F5")
         for pane, key in (("right", "F6"), ("left", "F7")):
-            window.require_owner()
-            # Queue the gesture together. Synchronous sends can allow a
-            # synthetic leave between the move and press on this desktop.
-            for message in (WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP):
-                check(post(window.hwnd, message, int(message == WM_LBUTTONDOWN), pack_point(*points[pane])))
+            window.click(points[pane])
             self.active(window, pane)
             self.press(window, pane, key)
 
@@ -191,14 +191,17 @@ def run(case, entry, binaries, output, report):
     binary = Path(binaries["laztty.exe"]["path"])
     report["direct"] = {}
     direct = Routing(case / "direct", entry, output, report["direct"])
-    with gui(binary, direct.case, output, "direct") as first:
+    build = binaries["laztty.exe"]["sha256"]
+    with (session_server(binary, direct.case, output, build, "direct") as (owner, desktop),
+          gui(binary, direct.case, output, desktop, "direct") as first):
         left = direct.ready(first, "left")
         direct.active(first, "left")
         first.focus_terminal()
         direct.press(first, "left", "F5")
         right = direct.split(first)
-        require_children(first.pid, (left, right))
-        direct.report.update(children=[left, right], loaded_runtime=loaded_runtime(first.pid, binaries))
+        require_children(owner, (left, right))
+        direct.report.update(children=[left, right], server_pid=owner, original_gui=first.pid,
+                             loaded_runtime=loaded_runtime(owner, binaries, localappdata=direct.case))
         direct.switch_and_press(first)
         direct.click_and_press(first)
     print("Direct launch: keys reached only the selected pane", flush=True)
@@ -206,15 +209,15 @@ def run(case, entry, binaries, output, report):
     report["reattached"] = {}
     attached = Routing(case / "session", entry, output, report["reattached"])
     name = f"desktop-{uuid4().hex}"
-    with session_server(binary, attached.case, output, binaries["laztty.exe"]["sha256"], name) as owner:
-        with gui(binary, attached.case, output, "session-new", "session", "new", name) as original:
+    with session_server(binary, attached.case, output, build, "session", name=name) as (owner, desktop):
+        with gui(binary, attached.case, output, desktop, "session-new", "session", "new", name) as original:
             left = attached.ready(original, "left")
             attached.active(original, "left")
             right = attached.split(original)
             require_children(owner, (left, right))
-            attached.report.update(children=[left, right], original_gui=original.pid,
-                                   loaded_runtime=loaded_runtime(owner, binaries))
-        with gui(binary, attached.case, output, "session-attach", "session", "attach", name) as reopened:
+            attached.report.update(children=[left, right], original_gui=original.pid, server_pid=owner,
+                                   loaded_runtime=loaded_runtime(owner, binaries, localappdata=attached.case))
+        with gui(binary, attached.case, output, desktop, "session-attach", "session", "attach", name) as reopened:
             attached.report["reattached_gui"] = reopened.pid
             if reopened.pid == original.pid:
                 raise RuntimeError("Attach must open a new GUI")

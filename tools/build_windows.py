@@ -14,6 +14,7 @@ import subprocess
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 from zipfile import ZipFile
+from package_windows import RUNTIME_MANIFEST, runtime_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "1.25.261109001"
@@ -129,7 +130,7 @@ def main():
         install(dest / name, (ROOT / "tools" / name).read_bytes())
     (dest / "types").mkdir(exist_ok=True)
     install(dest / "types/laztty.lua", (ROOT / "guide/docs/types/laztty.lua").read_bytes())
-    for name in ("integrations/neovim/README.md", "integrations/neovim/lua/laztty/smart_splits.lua"):
+    for name in ("integrations/neovim/README.md", "integrations/neovim/lua/laztty/smart_splits.lua", "integrations/neovim/lua/laztty/resume.lua"):
         path = dest / name
         path.parent.mkdir(parents=True, exist_ok=True)
         install(path, (ROOT / name).read_bytes())
@@ -138,6 +139,7 @@ def main():
         (dest / obsolete).unlink(missing_ok=True)
     for name, data in binaries.items():
         install(dest / name, data)
+    install(dest / RUNTIME_MANIFEST, runtime_manifest(dest).encode("utf-8"))
     print(dest / "laztty.exe")
 
 

@@ -12,7 +12,90 @@ use std::thread;
 
 enum ChildEnvironment<'a> {
     Overrides(&'a [(&'a str, Option<&'a str>)]),
-    Launcher(&'a [(String, String)]),
+    Launcher(crate::LauncherEnvironment<'a>),
+}
+
+impl ChildEnvironment<'_> {
+    fn resume_image(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::Launcher(env) => env.resume_image,
+            Self::Overrides(_) => None,
+        }
+    }
+
+    fn command(&self, program: &str, cwd: &std::path::Path) -> Result<CommandBuilder> {
+        #[cfg(windows)]
+        if let Some(image) = self.resume_image() {
+            ensure!(
+                cwd.is_absolute() && cwd.is_dir(),
+                "unavailable resume directory"
+            );
+            return CommandBuilder::new_with_application(image, program);
+        } else if let Self::Launcher(env) = self {
+            return Ok(CommandBuilder::new(launcher::image(
+                program,
+                cwd,
+                env.entries,
+            )?));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = cwd;
+            ensure!(self.resume_image().is_none(), "resume requires Windows");
+        }
+        Ok(CommandBuilder::new(program))
+    }
+
+    fn apply(self, command: &mut CommandBuilder, color_output: ColorOutput) -> Result<()> {
+        match self {
+            Self::Launcher(environment) => {
+                command.env_clear();
+                for (key, value) in environment.entries {
+                    ensure!(
+                        !key.is_empty() && !key.contains(['=', '\0']) && !value.contains('\0'),
+                        "invalid launcher environment entry"
+                    );
+                    command.env(key, value);
+                }
+            }
+            Self::Overrides(_) => {
+                // portable-pty rebuilds Windows PATH from the registry. Preserve
+                // the PATH supplied by the launcher, including virtual environments.
+                #[cfg(windows)]
+                match std::env::var_os("PATH") {
+                    Some(path) => command.env("Path", path),
+                    None => command.env_remove("Path"),
+                }
+            }
+        }
+        let dumb_launcher = command
+            .get_env("TERM")
+            .is_some_and(|term| term.eq_ignore_ascii_case("dumb"));
+        match color_output {
+            ColorOutput::Always => command.env_remove("NO_COLOR"),
+            ColorOutput::Auto if dumb_launcher => command.env_remove("NO_COLOR"),
+            ColorOutput::Never => command.env("NO_COLOR", "1"),
+            ColorOutput::Auto => (),
+        }
+        command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
+        if let Self::Overrides(overrides) = self {
+            for &(name, value) in overrides {
+                match value {
+                    Some(value) => command.env(name, value),
+                    None => command.env_remove(name),
+                }
+            }
+        }
+        // Never inherit a parent pane's token, including via overrides.
+        command.env_remove(crate::RESUME_TOKEN_ENV);
+        if let Self::Launcher(launcher) = self
+            && let Some(token) = launcher.resume_token
+        {
+            command.env(crate::RESUME_TOKEN_ENV, token);
+        }
+        Ok(())
+    }
 }
 
 impl TerminalSession {
@@ -79,7 +162,7 @@ impl TerminalSession {
         cell_size: (u32, u32),
         color_output: ColorOutput,
         cwd: &std::path::Path,
-        env: &[(String, String)],
+        env: crate::LauncherEnvironment<'_>,
         hooks: TerminalHooks<impl Fn(TerminalEvent) + Send + Sync + 'static>,
     ) -> Result<Self> {
         Self::spawn_child(
@@ -112,55 +195,10 @@ impl TerminalSession {
         let clipboard = hooks.clipboard.filter(|backend| backend.supports_kitty());
         let mut reader = pair.master.try_clone_reader()?;
         let mut output = pair.master.take_writer()?;
-        #[cfg(windows)]
-        let image = match env {
-            ChildEnvironment::Launcher(entries) => launcher::image(program, cwd, entries)?,
-            ChildEnvironment::Overrides(_) => std::path::PathBuf::from(program),
-        };
-        #[cfg(not(windows))]
-        let image = program;
-        let mut command = CommandBuilder::new(image);
+        let mut command = env.command(program, cwd)?;
         command.args(args);
-        match env {
-            ChildEnvironment::Launcher(environment) => {
-                command.env_clear();
-                for (key, value) in environment {
-                    ensure!(
-                        !key.is_empty() && !key.contains(['=', '\0']) && !value.contains('\0'),
-                        "invalid launcher environment entry"
-                    );
-                    command.env(key, value);
-                }
-            }
-            ChildEnvironment::Overrides(_) => {
-                // portable-pty rebuilds Windows PATH from the registry. Preserve
-                // the PATH supplied by the launcher, including virtual environments.
-                #[cfg(windows)]
-                match std::env::var_os("PATH") {
-                    Some(path) => command.env("Path", path),
-                    None => command.env_remove("Path"),
-                }
-            }
-        }
-        let dumb_launcher = command
-            .get_env("TERM")
-            .is_some_and(|term| term.eq_ignore_ascii_case("dumb"));
-        match color_output {
-            ColorOutput::Always => command.env_remove("NO_COLOR"),
-            ColorOutput::Auto if dumb_launcher => command.env_remove("NO_COLOR"),
-            ColorOutput::Never => command.env("NO_COLOR", "1"),
-            ColorOutput::Auto => (),
-        }
-        command.env("TERM", "xterm-256color");
-        command.env("COLORTERM", "truecolor");
-        if let ChildEnvironment::Overrides(overrides) = env {
-            for &(name, value) in overrides {
-                match value {
-                    Some(value) => command.env(name, value),
-                    None => command.env_remove(name),
-                }
-            }
-        }
+        let resuming = env.resume_image().is_some();
+        env.apply(&mut command, color_output)?;
         command.cwd(cwd);
         let (writer, writes) = mpsc::channel::<Vec<u8>>();
         // Keep PTY reads bounded even while input or a redraw takes priority.
@@ -188,10 +226,13 @@ impl TerminalSession {
             input,
             writer.clone(),
         )?;
-        let mut child = pair
-            .slave
-            .spawn_command(command)
-            .with_context(|| format!("launch {program}"))?;
+        let mut child = pair.slave.spawn_command(command).with_context(|| {
+            if resuming {
+                "launch approved application".to_owned()
+            } else {
+                format!("launch {program}")
+            }
+        })?;
         drop(pair.slave);
         let killer = Mutex::new(Some(child.clone_killer()));
         #[cfg(windows)]
@@ -257,5 +298,97 @@ impl TerminalSession {
             writer,
             killer,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{LauncherEnvironment, RESUME_TOKEN_ENV};
+    use std::ffi::OsStr;
+
+    #[test]
+    fn launcher_rejects_invalid_environment_entries() {
+        for (key, value) in [("", "x"), ("a=b", "x"), ("a\0b", "x"), ("a", "x\0y")] {
+            let mut command = CommandBuilder::new("shell");
+            let result = ChildEnvironment::Launcher(LauncherEnvironment {
+                entries: &[(key.into(), value.into())],
+                resume_token: None,
+                resume_image: None,
+            })
+            .apply(&mut command, ColorOutput::Auto);
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "invalid launcher environment entry"
+            );
+        }
+    }
+
+    #[test]
+    fn launcher_applies_color_policy_and_only_accepts_an_issued_token() {
+        let entries = [
+            ("NO_COLOR".into(), "caller".into()),
+            (RESUME_TOKEN_ENV.into(), "untrusted".into()),
+        ];
+        for (color, expected, issued) in [
+            (ColorOutput::Always, None, Some("issued")),
+            (ColorOutput::Never, Some("1"), None),
+            (ColorOutput::Auto, Some("caller"), None),
+        ] {
+            let mut command = CommandBuilder::new("shell");
+            command.env("TERM", "dumb");
+            ChildEnvironment::Launcher(LauncherEnvironment {
+                entries: &entries,
+                resume_token: issued,
+                resume_image: None,
+            })
+            .apply(&mut command, color)
+            .unwrap();
+            assert_eq!(command.get_env("NO_COLOR"), expected.map(OsStr::new));
+            assert_eq!(command.get_env(RESUME_TOKEN_ENV), issued.map(OsStr::new));
+        }
+    }
+
+    #[test]
+    fn overrides_can_remove_color_policy_but_cannot_add_a_resume_token() {
+        let mut command = CommandBuilder::new("shell");
+        ChildEnvironment::Overrides(&[
+            ("NO_COLOR", None),
+            ("TERM", Some("custom")),
+            (RESUME_TOKEN_ENV, Some("untrusted")),
+        ])
+        .apply(&mut command, ColorOutput::Never)
+        .unwrap();
+        assert_eq!(command.get_env("TERM"), Some(OsStr::new("custom")));
+        assert!(command.get_env("NO_COLOR").is_none());
+        assert!(command.get_env(RESUME_TOKEN_ENV).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn missing_path_does_not_restore_the_registry_path() {
+        // Run only this test with PATH removed, leaving sibling tests untouched.
+        const CHILD: &str = "LAZTTY_TEST_MISSING_PATH";
+        if std::env::var_os(CHILD).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "session::spawn::tests::missing_path_does_not_restore_the_registry_path",
+                ])
+                .env(CHILD, "1")
+                .env_remove("PATH")
+                .output()
+                .unwrap();
+            assert!(child.status.success());
+            assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+            return;
+        }
+        assert!(std::env::var_os("PATH").is_none());
+        let mut command = CommandBuilder::new("shell");
+        command.env("Path", "registry");
+        ChildEnvironment::Overrides(&[])
+            .apply(&mut command, ColorOutput::Auto)
+            .unwrap();
+        assert!(command.get_env("Path").is_none());
     }
 }

@@ -29,20 +29,29 @@ def extract(archive, directory):
     return {name: {"path": str(directory / name), "sha256": sha256(directory / name)} for name in RUNTIME}
 
 
-def loaded_runtime(pid, binaries):
+def loaded_runtime(pid, binaries, *, localappdata=None):
     process = psutil.Process(pid)
+    image = Path(process.exe())
+    expected_image = binaries["laztty.exe"]
+    directory = Path(expected_image["path"]).parent
+    if not image.samefile(expected_image["path"]):
+        if localappdata is None:
+            localappdata = process.environ()["LOCALAPPDATA"]
+        directory = Path(localappdata) / "laztty/runtimes" / expected_image["sha256"]
+        if image.parent != directory:
+            raise RuntimeError(f"Unexpected runtime image for PID {pid}: {image}")
     dlls = [Path(item.path) for item in process.memory_maps()
             if Path(item.path).name.casefold() == "conpty.dll"]
     hosts = {child.pid: Path(child.exe()) for child in process.children(recursive=True)
              if child.name().casefold() == "openconsole.exe"}
     if len(dlls) != 1 or not hosts:
         raise RuntimeError(f"PID {pid} must use bundled ConPTY and OpenConsole; found DLLs {dlls}, hosts {hosts}")
-    actual = {"laztty.exe": [Path(process.exe())], "conpty.dll": dlls, "OpenConsole.exe": list(hosts.values())}
+    actual = {"laztty.exe": [image], "conpty.dll": dlls, "OpenConsole.exe": list(hosts.values())}
     for name, paths in actual.items():
         expected = binaries[name]
         for path in set(paths):
-            if not path.samefile(expected["path"]) or sha256(path) != expected["sha256"]:
-                raise RuntimeError(f"Expected {expected['path']} to supply {name}; loaded {path}")
+            if not path.samefile(directory / name) or sha256(path) != expected["sha256"]:
+                raise RuntimeError(f"Expected {directory / name} to supply {name}; loaded {path}")
     return {name: sorted({str(path) for path in paths}) for name, paths in actual.items()} | {
         "open_console_pids": sorted(hosts),
         "conpty_file_version": file_version(dlls[0]),

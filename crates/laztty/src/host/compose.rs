@@ -3,10 +3,8 @@ mod images;
 mod split;
 
 use super::{
-    Host,
     pointer::fraction_pixels,
     split_motion::{PanePixels, SplitFrame},
-    webview::WebViewCells,
 };
 use crate::input_state::Blink;
 use anyhow::Result;
@@ -80,6 +78,30 @@ pub(crate) struct ComposedFrame {
 }
 
 impl ComposedFrame {
+    pub(crate) fn draw_error(&mut self, message: &str) {
+        let frame = &mut self.frame;
+        let start = frame.cells.len().saturating_sub(usize::from(frame.cols));
+        for (cell, c) in frame.cells_mut()[start..]
+            .iter_mut()
+            .zip(message.chars().chain(std::iter::repeat(' ')))
+        {
+            cell.text.clear();
+            cell.text.push(c);
+            cell.fg = laztty_core::Rgb {
+                r: 255,
+                g: 255,
+                b: 255,
+            };
+            cell.bg = laztty_core::Rgb {
+                r: 115,
+                g: 37,
+                b: 46,
+            };
+            cell.default_background = false;
+            cell.wide_spacer = false;
+        }
+    }
+
     pub(crate) fn paint(
         mut self,
         renderer: &mut Renderer,
@@ -287,159 +309,6 @@ pub(crate) fn compose_viewport(
     composed.images = images;
     composed.split = split_paint;
     composed
-}
-
-impl Host {
-    pub(super) fn body_grid(&self, client: (u32, u32)) -> GridPlacement {
-        body_grid(&self.renderer, client)
-    }
-
-    /// Active-pane overlays have already been applied before stitching.
-    fn compose_panes(
-        &self,
-        active: Frame,
-        split: Option<&SplitFrame>,
-    ) -> (ComposedFrame, Vec<WebViewCells>) {
-        let placements = self.session.visible();
-        let active_id = self.session.active_id();
-        let mut active = Some(active);
-        let frames = placements
-            .into_iter()
-            .filter_map(|placement| {
-                let frame = if let Some(source) =
-                    split.and_then(|split| split.source_frame(placement.id))
-                {
-                    if placement.id != active_id {
-                        self.session.session(placement.id)?.acknowledge_redraw();
-                    }
-                    source.clone()
-                } else if placement.id == active_id {
-                    active.take()?
-                } else {
-                    let session = self.session.session(placement.id)?;
-                    let overscan = self.scroll_phase_enabled(placement.id);
-                    let mut frame = if let Some((col, row)) =
-                        self.pointer.hovered_in_pane(placement.id)
-                        && !self.pointer.has_terminal_gesture()
-                    {
-                        session.displayed_frame_at_pointer(col, row, overscan).0
-                    } else {
-                        session.frame_with_overscan(overscan)
-                    };
-                    self.color_frame_selection(&mut frame);
-                    frame
-                };
-                Some((placement, frame))
-            })
-            .collect();
-        let mut webview_cells = Vec::new();
-        let composed = compose_viewport(
-            Viewport {
-                cards: self.renderer.card_inset() != 0,
-                body: self.body_grid((self.size.0, self.size.1)),
-                cell_size: self.renderer.cell_size(),
-                grid: self.grid_cells,
-                active: active_id,
-                split_color: self.options.palette.split,
-            },
-            frames,
-            split,
-            |pane| self.scroll_phase_enabled(pane),
-            |pane, frame, offset| {
-                self.append_webview_cells(
-                    pane,
-                    &frame.webviews,
-                    frame.inline_anchor,
-                    offset,
-                    &mut webview_cells,
-                );
-            },
-        );
-        (composed, webview_cells)
-    }
-
-    pub(super) fn paint_panes(
-        &mut self,
-        mut active: Frame,
-        split: Option<&SplitFrame>,
-    ) -> Result<bool> {
-        let active_id = self.session.active_id();
-        let edge = self.copy_scroll_edge(active_id);
-        if let Some(cursor) = edge {
-            active.cursor = Some(cursor);
-        }
-        let (mut composed, webview_cells) = self.compose_panes(active, split);
-        self.place_webview_in_cells((self.size.0, self.size.1), webview_cells, split);
-        let frame = &mut composed.frame;
-        if let Some(message) = self
-            .config_error
-            .as_ref()
-            .or(self.webviews.error())
-            .or(self.shell_event_error.as_ref())
-        {
-            let start = frame.cells.len().saturating_sub(usize::from(frame.cols));
-            for (cell, c) in frame.cells_mut()[start..]
-                .iter_mut()
-                .zip(message.chars().chain(std::iter::repeat(' ')))
-            {
-                cell.text.clear();
-                cell.text.push(c);
-                cell.fg = laztty_core::Rgb {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                };
-                cell.bg = laztty_core::Rgb {
-                    r: 115,
-                    g: 37,
-                    b: 46,
-                };
-                cell.default_background = false;
-                cell.wide_spacer = false;
-            }
-        }
-        let next_image_frame = composed.images.next_frame;
-        let animate = self.animations_enabled
-            && self.scroll_phase_enabled(active_id)
-            && (!self.overlay.is_copy_mode() || !self.wheel_moves_pane(active_id))
-            && self.split_transition.is_none();
-        let frame_interval = self.frame_interval();
-        let leader = self.focused
-            && self.options.palette.compose_cursor.is_some()
-            && self.shortcuts.borrow().leader_is_active(Instant::now())
-            && !self.webview_focused();
-        let presented = composed.paint(
-            &mut self.renderer,
-            &self.window,
-            &mut self.timers.blink,
-            PaintCursor {
-                animate,
-                copy_mode: self.overlay.is_copy_mode(),
-                pin_copy_cursor: edge.is_some(),
-                frame_interval,
-                focused: self.focused,
-                composing: self.keyboard.composing || leader,
-                blink_rate: self.options.blink_rate,
-                compose_color: self.options.palette.compose_cursor,
-                cursor_color: self.cursor_color,
-            },
-        )?;
-        if presented {
-            self.publish_webview_hits();
-            self.wheel.on_presented();
-        }
-        let now = Instant::now();
-        let interval = self.frame_interval();
-        self.finish_wheel_frame(presented, now);
-        self.timers
-            .set_image(next_image_frame.map(|deadline| deadline.max(now + interval)));
-        self.apply_socket_focus();
-        Ok(presented)
-    }
-
-    pub(super) fn color_frame_selection(&self, frame: &mut Frame) {
-        color_frame_selection(frame, &self.options.palette);
-    }
 }
 
 #[cfg(test)]
