@@ -12,6 +12,13 @@ fn harness() -> (tempfile::TempDir, Harness) {
     (root, h)
 }
 
+fn ready_view(h: &Harness) -> Attachment {
+    // Close can otherwise terminate the instrumented probe during startup.
+    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    h.wait(&mut view, ready_pid);
+    view.unwrap()
+}
+
 fn block_commit(store: &Store) -> File {
     File::options()
         .read(true)
@@ -27,6 +34,7 @@ fn only_create_auto_marks_a_workspace_for_automatic_cleanup() {
     let close = |request, automatic| {
         let mut view = None;
         h.ok(&mut view, request);
+        h.wait(&mut view, ready_pid);
         let name = view.as_ref().unwrap().session.key().name.to_string();
         let index = store.index_path(&name);
         let marker = index.with_file_name("automatic.json");
@@ -58,8 +66,7 @@ fn only_create_auto_marks_a_workspace_for_automatic_cleanup() {
 fn control_split_commits_immediately_and_adjust_persists_without_blocking() {
     let (_root, h) = harness();
     let store = h.server.store.as_ref().unwrap();
-    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
-    h.wait(&mut view, ready_pid);
+    let mut view = Some(ready_view(&h));
     let original = h.snapshot(&mut view).active;
     let session = h.server.get(NAME).unwrap();
     let ControlReply::Created { pane_id, .. } = session
@@ -186,7 +193,7 @@ fn saves_the_logical_layout_not_runtime_data_and_keeps_deletions_after_detach() 
 fn failed_close_never_acknowledges_or_releases_the_name_until_retried() {
     let (_root, h) = harness();
     let store = h.server.store.as_ref().unwrap();
-    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    let mut view = Some(ready_view(&h));
     let before = store.saved(NAME);
     let blocker = block_commit(store);
     let close = || Request::Close { name: NAME.into() };
@@ -212,7 +219,7 @@ fn failed_close_never_acknowledges_or_releases_the_name_until_retried() {
     let removed = store.saved(NAME);
     assert!(removed.layout.is_none());
     assert_eq!(removed.saved_generation, before.saved_generation + 1);
-    let mut new = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    let mut new = Some(ready_view(&h));
     assert_ne!(store.saved(NAME).workspace_id, before.workspace_id);
     // A stale view cannot tombstone the replacement.
     view.unwrap().session.close().unwrap();
@@ -224,8 +231,7 @@ fn failed_close_never_acknowledges_or_releases_the_name_until_retried() {
 fn natural_exit_retries_nonsharing_deletion_and_hides_the_ended_session() {
     let (_root, h) = harness();
     let store = h.server.store.as_ref().unwrap();
-    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
-    h.wait(&mut view, ready_pid);
+    let mut view = Some(ready_view(&h));
     let session = h.server.get(NAME).unwrap();
     let pane = h.snapshot(&mut view).active;
     // Simulate a briefly unavailable index without a sharing violation.
@@ -256,7 +262,7 @@ fn natural_exit_retries_nonsharing_deletion_and_hides_the_ended_session() {
         );
     }
     assert!(store.saved(NAME).layout.is_none());
-    let mut replacement = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    let mut replacement = Some(ready_view(&h));
     h.ok(&mut replacement, Request::Close { name: NAME.into() });
 }
 
@@ -264,8 +270,7 @@ fn natural_exit_retries_nonsharing_deletion_and_hides_the_ended_session() {
 fn natural_exit_retries_an_interrupted_save_and_releases_the_name() {
     let (_root, h) = harness();
     let store = h.server.store.as_ref().unwrap();
-    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
-    h.wait(&mut view, ready_pid);
+    let mut view = Some(ready_view(&h));
     let session = h.server.get(NAME).unwrap();
     let pane = h.snapshot(&mut view).active;
     session.panic_next_save(false);
@@ -276,7 +281,7 @@ fn natural_exit_retries_an_interrupted_save_and_releases_the_name() {
     }
     assert!(session.save_failures() >= 1);
     assert!(store.saved(NAME).layout.is_none());
-    let mut next = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    let mut next = Some(ready_view(&h));
     h.ok(&mut next, Request::Close { name: NAME.into() });
 }
 
@@ -284,7 +289,7 @@ fn natural_exit_retries_an_interrupted_save_and_releases_the_name() {
 fn interrupted_save_rejects_close_until_the_deletion_is_confirmed() {
     let (_root, h) = harness();
     let store = h.server.store.as_ref().unwrap();
-    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    let mut view = Some(ready_view(&h));
     let before = store.saved(NAME);
     let session = h.server.get(NAME).unwrap();
     let blocker = block_commit(store);
@@ -312,8 +317,7 @@ fn interrupted_save_rejects_close_until_the_deletion_is_confirmed() {
 fn close_after_an_interrupted_writer_commits_the_deletion() {
     let (_root, h) = harness();
     let store = h.server.store.as_ref().unwrap();
-    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
-    h.wait(&mut view, ready_pid);
+    let mut view = Some(ready_view(&h));
     let before = store.saved(NAME);
     let session = h.server.get(NAME).unwrap();
     session.panic_next_save(true);
@@ -339,8 +343,7 @@ fn close_after_an_interrupted_writer_commits_the_deletion() {
 fn interrupted_writer_retries_deletion_without_false_confirmation() {
     let (_root, h) = harness();
     let store = h.server.store.as_ref().unwrap();
-    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
-    h.wait(&mut view, ready_pid);
+    let mut view = Some(ready_view(&h));
     let before = store.saved(NAME);
     let session = h.server.get(NAME).unwrap();
     let blocker = block_commit(store);
@@ -383,7 +386,7 @@ fn interrupted_writer_retries_deletion_without_false_confirmation() {
 fn persistent_deletion_failure_unregisters_and_preserves_the_last_save() {
     let (_root, h) = harness();
     let store = h.server.store.as_ref().unwrap();
-    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    let mut view = Some(ready_view(&h));
     let session = h.server.get(NAME).unwrap();
     let before = store.saved(NAME);
     let blocker = block_commit(store);
@@ -416,8 +419,7 @@ fn persistent_deletion_failure_unregisters_and_preserves_the_last_save() {
 fn failed_deletion_after_natural_exit_retries_without_another_command() {
     let (_root, h) = harness();
     let store = h.server.store.as_ref().unwrap();
-    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
-    h.wait(&mut view, ready_pid);
+    let mut view = Some(ready_view(&h));
     let attachment = view.as_ref().unwrap();
     let wake = attachment.session.view_wake(attachment.id).unwrap();
     let pane = h.snapshot(&mut view).active;
@@ -462,7 +464,7 @@ fn failed_first_attachment_releases_the_name_without_publishing() {
     let err = h.server.create(NAME.into(), fixture(), None).err().unwrap();
     assert!(err.to_string().contains("identifier space exhausted"));
     h.server.next_attachment.store(1, Ordering::Relaxed);
-    let view = h.server.create(NAME.into(), fixture(), None).unwrap();
+    let view = ready_view(&h);
     std::thread::scope(|scope| {
         let first = scope.spawn(|| view.session.close());
         view.session.close().unwrap();
@@ -477,7 +479,7 @@ fn failed_first_attachment_releases_the_name_without_publishing() {
 fn failed_structural_save_is_retried_even_without_another_edit() {
     let (_root, h) = harness();
     let store = h.server.store.as_ref().unwrap();
-    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    let mut view = Some(ready_view(&h));
     let pane = h.snapshot(&mut view).active;
     let blocker = block_commit(store);
     let err = h
@@ -528,7 +530,7 @@ fn failed_initial_save_releases_the_unpublished_session() {
         format!("{err:#}").contains("invalid pane directory"),
         "{err:#}"
     );
-    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    let mut view = Some(ready_view(&h));
     h.ok(&mut view, Request::Close { name: NAME.into() });
 }
 
@@ -536,7 +538,7 @@ fn failed_initial_save_releases_the_unpublished_session() {
 fn repeated_close_of_a_removed_pane_still_confirms_the_latest_layout() {
     let (_root, h) = harness();
     let store = h.server.store.as_ref().unwrap();
-    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
+    let mut view = Some(ready_view(&h));
     let before = h.snapshot(&mut view);
     h.command(
         &mut view,
@@ -595,8 +597,7 @@ fn panic_retains_the_last_committed_layout_even_after_a_stale_close() {
 fn control_resize_then_focus_and_partial_child_exit_each_reach_disk_without_followup_edits() {
     let (_root, h) = harness();
     let store = h.server.store.as_ref().unwrap();
-    let mut view = Some(h.server.create(NAME.into(), fixture(), None).unwrap());
-    h.wait(&mut view, ready_pid);
+    let mut view = Some(ready_view(&h));
     let original = h.snapshot(&mut view).active;
     let session = h.server.get(NAME).unwrap();
     let ControlReply::Created { pane_id, .. } = session

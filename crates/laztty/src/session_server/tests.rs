@@ -40,6 +40,7 @@ fn ordinary_launch_reserves_a_free_name_and_reports_its_identity_to_the_owner() 
     assert_eq!(h.server.get(&name).unwrap().id(), id);
     assert!(h.server.reserve(name.as_str().into()).is_err());
     assert!(h.server.reserve(occupied.name.as_ref().into()).is_err());
+    h.wait(&mut view, ready_pid);
     h.ok(&mut view, Request::Close { name });
 }
 
