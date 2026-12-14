@@ -3,6 +3,7 @@ use std::{
     collections::HashMap,
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    path::PathBuf,
 };
 use windows_sys::Win32::{
     Foundation::{FILETIME, WAIT_TIMEOUT},
@@ -13,7 +14,7 @@ use windows_sys::Win32::{
     },
 };
 
-pub(super) fn elevated() -> io::Result<bool> {
+pub(in crate::session_server) fn elevated() -> io::Result<bool> {
     // SAFETY: GetCurrentProcess returns a valid pseudo-handle for this process.
     let token = unsafe { process_token(GetCurrentProcess()) }?;
     let info = token_information(&token, TokenElevation).map_err(io::Error::other)?;
@@ -33,6 +34,11 @@ pub(super) struct Identity {
 }
 
 impl Identity {
+    pub(super) fn image(&self) -> Option<PathBuf> {
+        let path = PathBuf::from(crate::session_pipe::image_path(&self.handle).ok()?);
+        (path.is_absolute() && path.to_str().is_some()).then_some(path)
+    }
+
     pub(super) fn exited(&self) -> bool {
         exited(&self.handle)
     }
@@ -44,6 +50,11 @@ impl Inspector {
             root_pid,
             root: Process::open(root_pid)?,
         })
+    }
+
+    pub(super) fn is_shell(&self, configured: &super::super::session::ShellImage) -> bool {
+        crate::session_pipe::image_path(&self.root.handle)
+            .is_ok_and(|actual| configured.matches(std::path::Path::new(&actual)))
     }
 
     pub(super) fn inspect(&self, pid: u32) -> io::Result<Identity> {

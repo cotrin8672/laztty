@@ -10,7 +10,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
 mod clipboard;
 mod codec;
+mod history;
 mod input;
+mod surface_cache;
+pub use history::HistoryAction;
+pub(crate) use surface_cache::SurfaceCache;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -33,14 +37,28 @@ pub const VERSION: u32 = 1;
 pub const FEATURE_KITTY_DND: &str = "kitty-dnd";
 /// The server accepts `Command::AdjustPane`.
 pub const FEATURE_ADJUST_PANE: &str = "adjust-pane";
+pub const FEATURE_HISTORY: &str = "history-actions-v1";
+pub const FEATURE_LOCAL_PASTE: &str = "local-clipboard-paste-v1";
+/// Local owners can address the attached session from another connection.
+pub const FEATURE_LOCAL_SESSION: &str = "local-session";
 /// The peer negotiates binary CBOR framing after the JSON hello handshake.
 pub const FEATURE_BINARY_WIRE: &str = "binary-wire";
+/// Local owners can list, recover and discard saved workspace generations.
+pub const FEATURE_WORKSPACE_RECOVERY: &str = "workspace-recovery-v1";
+/// Storage failed to open. Only new local sessions can continue without it.
+pub const FEATURE_STORAGE_UNAVAILABLE: &str = "workspace-storage-unavailable-v1";
+/// Local owners can request program resume and explicitly discard a pending candidate.
+pub const FEATURE_PROGRAM_RESUME: &str = "program-resume-v1";
 pub const SHELL_EVENT_QUEUE_CAPACITY: usize = 256;
 pub const SESSION_CHANGED_MESSAGE: u32 = WM_APP + 8;
 
 #[derive(Serialize, Deserialize)]
 pub struct Launch {
     pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub program_resume: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resume_rules: Vec<ProgramRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_host: Option<SshHost>,
     pub default_command: Vec<String>,
@@ -53,6 +71,43 @@ pub struct Launch {
     pub kitty_graphics: KittyGraphicsOptions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<LaunchStyle>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramRule {
+    pub image: String,
+    pub cwd_under: String,
+    pub args: Vec<ProgramArgument>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProgramArgument {
+    Literal(String),
+    Uuid,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Reload {
+    pub default_command: Vec<String>,
+    pub style: LaunchStyle,
+    pub palette_changed: bool,
+    pub color: ColorOutput,
+    pub kitty_graphics: KittyGraphicsOptions,
+    pub filter: ShellEventFilter,
+}
+
+impl Reload {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.default_command
+                .first()
+                .is_some_and(|exe| !exe.is_empty())
+                && self.default_command.iter().all(|arg| !arg.contains('\0')),
+            "invalid default command"
+        );
+        self.filter.validate()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -88,8 +143,41 @@ impl LaunchStyle {
     }
 }
 
+/// Identify the exact generation shown to the caller, even if a name is reused.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecoveryTarget {
+    pub name: String,
+    pub id: String,
+    pub generation: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecoveryEntry {
+    pub target: RecoveryTarget,
+    pub saved_at_unix_ms: u64,
+    pub reason: String,
+}
+
+/// Never interpolate shell syntax into a suggested command.
+pub(crate) fn command_name(name: &str) -> &str {
+    if !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "._-".contains(c))
+    {
+        name
+    } else {
+        "NAME"
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Request {
+    /// First message on a dedicated local hook connection, never a view request.
+    ShellJob {
+        id: String,
+        path: Option<String>,
+    },
     Hello {
         version: u32,
         build: String,
@@ -97,6 +185,10 @@ pub enum Request {
         large_views: bool,
         #[serde(default)]
         binary_wire: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        workspace_recovery: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        program_resume: bool,
     },
     // Force attach-only access for a stdio bridge running in the owner's logon.
     BridgeHello {
@@ -108,6 +200,14 @@ pub enum Request {
         binary_wire: bool,
     },
     List,
+    ListRecoverable,
+    Recover {
+        target: RecoveryTarget,
+        launch: Launch,
+    },
+    Discard {
+        target: RecoveryTarget,
+    },
     Create {
         name: String,
         launch: Launch,
@@ -161,6 +261,11 @@ pub enum Request {
         session_id: Option<String>,
         operation: Control,
     },
+    CreateAuto {
+        launch: Launch,
+    },
+    AttachedSession,
+    LinkAt(LinkPoint),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -175,6 +280,7 @@ pub enum Reply {
         features: Vec<String>,
     },
     Sessions(Vec<String>),
+    Recoverable(Vec<RecoveryEntry>),
     Controlled(ControlReply),
     CopiedOutput(String),
     Ok,
@@ -182,6 +288,11 @@ pub enum Reply {
     Unchanged,
     Ended,
     Error(String),
+    AttachedSession {
+        name: String,
+        id: String,
+        ssh_share: bool,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -230,8 +341,53 @@ pub struct PaneInfo {
     pub rect: [u16; 4],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProgramAction {
+    Resume,
+    Shell,
+    Cancel,
+}
+
+/// Sent only to the requesting local window, never in a shared snapshot.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramPrompt {
+    pub id: u64,
+    pub pane: u64,
+    pub layout: u64,
+    pub image: Option<String>,
+    pub argv: Vec<String>,
+    pub cwd: String,
+    pub source: String,
+    pub reason: Option<String>,
+    pub job: bool,
+}
+
+impl std::fmt::Debug for ProgramPrompt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProgramPrompt").finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkPoint {
+    pub pane: u64,
+    pub col: u16,
+    pub row: i32,
+    pub offset: u32,
+    pub revision: u64,
+    pub preceding: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct LinkResult {
+    pub point: LinkPoint,
+    pub link: Option<(String, std::ops::RangeInclusive<usize>)>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct WindowReply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<LinkResult>,
     /// OSC 72 events for drops and drags this window owns, in pane order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dnd: Vec<PaneDnd>,
@@ -244,6 +400,8 @@ pub struct WindowReply {
     pub notice: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clipboard_read: Option<ClipboardReadPrompt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_prompt: Option<ProgramPrompt>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -253,7 +411,24 @@ pub struct PaneDnd {
 }
 
 #[derive(Serialize, Deserialize)]
+pub struct Surface {
+    /// Only the previous snapshot on this connection may supply this PNG.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reuse_png: bool,
+    pub pane: u64,
+    pub id: u64,
+    /// Socket placement ID, or the pane's inline form anchor when absent.
+    pub instance: Option<String>,
+    pub size: laztty_surface::CellSize,
+    pub frame: crate::surface_host::Frame,
+    pub focused: bool,
+    pub interactive: bool,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surfaces: Vec<Surface>,
     pub revision: u64,
     pub layout_revision: u64,
     pub grid: (u16, u16),
@@ -262,6 +437,9 @@ pub struct Snapshot {
     pub tabs: usize,
     pub labels: Vec<TabSummary>,
     pub panes: Vec<PaneFrame>,
+    /// Non-running placements carry no terminal cells, history, or modes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dormant: Vec<DormantPane>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scroll_ack: Option<ScrollAck>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -284,6 +462,16 @@ pub struct ShellEventFilter {
 }
 
 impl ShellEventFilter {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.user_vars
+                .iter()
+                .all(|name| laztty_core::UserVars::valid_name(name)),
+            "invalid user variable name"
+        );
+        Ok(())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.user_vars.is_empty() && !self.command_finished
     }
@@ -308,6 +496,48 @@ pub struct WheelScroll {
 pub struct ScrollAck {
     pub serial: u64,
     pub moved: bool,
+}
+
+/// The GUI also allocates display cells for waiting panes. Include these
+/// in the same budget on both sides before committing any cached frames.
+pub(crate) fn fits_cell_limit(panes: &[PaneFrame], dormant: &[DormantPane]) -> bool {
+    panes
+        .iter()
+        .map(|pane| pane.frame.cell_count())
+        .chain(
+            dormant
+                .iter()
+                .map(|pane| usize::from(pane.rect[2]) * usize::from(pane.rect[3])),
+        )
+        .try_fold(0usize, usize::checked_add)
+        .is_some_and(|cells| cells <= crate::session_frame::MAX_FRAME_CELLS)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DormantState {
+    #[default]
+    Waiting,
+    Starting,
+    Failed,
+    SshPlaceholder,
+    /// No candidate arguments or other launch details travel in a snapshot.
+    ResumePending,
+    /// Waiting for the shell needed to resume a job. The pane can still be cancelled.
+    PreparingShell,
+}
+
+impl DormantState {
+    fn is_waiting(&self) -> bool {
+        *self == Self::Waiting
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct DormantPane {
+    pub id: u64,
+    pub rect: [u16; 4],
+    #[serde(default, skip_serializing_if = "DormantState::is_waiting")]
+    pub state: DormantState,
 }
 
 #[derive(Serialize, Deserialize)]

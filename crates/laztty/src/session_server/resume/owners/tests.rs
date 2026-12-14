@@ -36,7 +36,7 @@ fn apply(owners: &mut Owners, path: &[u32], created: u64, time: u64, tail: &str)
 fn selected(owners: &Owners) -> Option<(u32, bool)> {
     owners
         .choice()
-        .map(|choice| (choice.record.pid, choice.confirm))
+        .map(|choice| (choice.pid, choice.record.confirm))
 }
 
 #[test]
@@ -144,6 +144,22 @@ fn only_valid_changes_notify_and_clear_prevents_replay() {
 }
 
 #[test]
+fn a_reused_pid_cannot_reuse_the_previous_process_claim() {
+    let mut owners = Owners::default();
+    apply(&mut owners, &[1], 10, 100, REPORT);
+    let original = owners.choice().unwrap().record;
+    apply(&mut owners, &[1], 20, 100, REPORT);
+    assert_eq!(
+        original.record_id,
+        owners.choice().unwrap().record.record_id
+    );
+    apply(&mut owners, &[1], 10, 101, "clear=1");
+    apply(&mut owners, &[1], 20, 102, REPORT);
+    let replacement = owners.choice().unwrap().record;
+    assert_ne!(original.record_id, replacement.record_id);
+}
+
+#[test]
 fn stale_tombstones_make_room_without_evicting_active_owners() {
     let mut owners = Owners::default();
     apply(&mut owners, &[1], 10, 100, REPORT);
@@ -162,7 +178,71 @@ fn stale_tombstones_make_room_without_evicting_active_owners() {
 }
 
 #[test]
+fn only_the_direct_child_of_a_verified_shell_gets_the_shell_relationship() {
+    use super::Relationship;
+    let relationship = |verified, ancestry: &[u32]| {
+        let mut owners = Owners::new(verified, None);
+        apply(&mut owners, ancestry, 10, 100, REPORT);
+        owners
+            .choice()
+            .unwrap()
+            .record
+            .verification_summary
+            .relationship
+    };
+    assert_eq!(relationship(true, &[1]), Relationship::Root);
+    assert_eq!(relationship(true, &[1, 2]), Relationship::DirectShellChild);
+    assert_eq!(relationship(true, &[1, 2, 3]), Relationship::Other);
+    assert_eq!(relationship(false, &[1, 2]), Relationship::Other);
+}
+
+#[test]
+fn only_the_approved_job_of_the_registered_hook_retains_automatic_resume() {
+    use super::{Hook, JobPeer, OwnerKind, Relationship};
+    let pid = process::id();
+    let inspector = Inspector::new(pid).unwrap();
+    let image = inspector.inspect(pid).unwrap().image().unwrap();
+    let hook = Hook::default();
+    let mut owners = Owners::new(true, Some(hook.clone()));
+    let check = |owners: &mut Owners, path: &[u32], expected| {
+        apply(owners, path, 30, 100, REPORT);
+        let record = owners.choice().unwrap().record;
+        assert_eq!(record.owner_kind, OwnerKind::Job);
+        assert_eq!(record.verification_summary.relationship, expected);
+        assert!(!record.confirm);
+        apply(owners, path, 30, 100, "clear=1");
+    };
+    let register = |hook: &Hook, approved, created| {
+        let mut peer = inspector.inspect(pid).unwrap();
+        peer.ancestry = vec![1, 2];
+        peer.created = created;
+        assert!(hook.set((JobPeer(peer), approved)).is_ok());
+    };
+    check(&mut owners, &[1, 2, 3], Relationship::Other);
+    register(&hook, image.clone(), 20);
+    check(&mut owners, &[1, 2, 3], Relationship::DirectShellChild);
+    check(&mut owners, &[4, 2, 3], Relationship::Other);
+    check(&mut owners, &[1, 4, 3], Relationship::Other);
+    check(&mut owners, &[1, 2, 4, 3], Relationship::Other);
+    check(
+        &mut Owners::new(false, Some(hook)),
+        &[1, 2, 3],
+        Relationship::Other,
+    );
+    for (approved, created) in [(image.with_file_name("other.exe"), 20), (image, 31)] {
+        let hook = Hook::default();
+        register(&hook, approved, created);
+        check(
+            &mut Owners::new(true, Some(hook)),
+            &[1, 2, 3],
+            Relationship::Other,
+        );
+    }
+}
+
+#[test]
 fn child_exit_requires_confirmation_for_two_seconds_then_allows_pid_reuse() {
+    use super::{ExitState, OwnerKind, Relationship};
     let inspector = Inspector::new(process::id()).unwrap();
     let mut child = Command::new("cmd.exe")
         .args(["/d", "/q"])
@@ -176,12 +256,30 @@ fn child_exit_requires_confirmation_for_two_seconds_then_allows_pid_reuse() {
     let mut owners = Owners::default();
     owners.apply(&report(pid, 100, REPORT), 100, |pid| inspector.inspect(pid));
     assert_eq!(selected(&owners), Some((pid, false)));
-    let next_created = owners.choice().unwrap().created + 1;
+    let running = owners.choice().unwrap().record;
+    assert_eq!(running.owner_kind, OwnerKind::Job);
+    assert_eq!(
+        running.verification_summary.relationship,
+        Relationship::Other
+    );
+    assert!(
+        running
+            .verification_summary
+            .image
+            .file_name()
+            .unwrap()
+            .eq_ignore_ascii_case(std::ffi::OsStr::new("cmd.exe"))
+    );
+    let next_created = owners.entries[&pid].live.as_ref().unwrap().identity.created + 1;
     child.kill().unwrap();
     child.wait().unwrap();
     let now = Instant::now();
     owners.refresh(now);
     assert_eq!(selected(&owners), Some((pid, true)));
+    let pending = owners.choice().unwrap().record;
+    assert_eq!(pending.record_id, running.record_id);
+    assert_eq!(pending.exit_state, ExitState::ExitPending);
+    assert_eq!(running.exit_state, ExitState::Running);
     owners.refresh(now + Duration::from_millis(1999));
     // Model PID reuse with a distinct birth time and a live process handle.
     let path = [process::id(), pid];
@@ -195,6 +293,9 @@ fn child_exit_requires_confirmation_for_two_seconds_then_allows_pid_reuse() {
     owners.refresh(now + Duration::from_secs(4));
     assert_eq!(selected(&owners), Some((pid, false)));
     let replacement = owners.choice().unwrap();
-    assert_eq!(replacement.created, next_created);
+    assert_eq!(
+        owners.entries[&pid].live.as_ref().unwrap().identity.created,
+        next_created
+    );
     assert_eq!(replacement.record.argv, ["b"]);
 }

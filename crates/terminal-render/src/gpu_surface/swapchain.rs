@@ -1,6 +1,6 @@
 //! DX12 device/adapter initialization and per-visual swapchain configuration.
 
-use super::composition::Composition;
+use super::{RenderTarget, composition::Composition};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -17,6 +17,7 @@ pub(super) type PendingError = Arc<Mutex<Option<(HRESULT, String)>>>;
 
 pub(super) struct Swapchain {
     pub(super) surface: Option<wgpu::Surface<'static>>,
+    warp_raster: Option<wgpu::Texture>,
     visual: IDCompositionVisual,
     pub(super) reconfigure: bool,
     pub(super) needs_paint: bool,
@@ -26,6 +27,7 @@ impl Swapchain {
     pub(super) fn new(instance: &wgpu::Instance, visual: &IDCompositionVisual) -> Result<Self> {
         Ok(Self {
             surface: Some(create_surface(instance, visual)?),
+            warp_raster: None,
             visual: visual.clone(),
             reconfigure: true,
             needs_paint: true,
@@ -42,7 +44,8 @@ impl Swapchain {
         self.reconfigure = true;
         composition.dirty.set(true);
         let surface = self.surface.as_ref().ok_or_else(device_lost)?;
-        configure(surface, device, config)?;
+        self.warp_raster = None;
+        self.warp_raster = configure(surface, device, config)?;
         self.reconfigure = false;
         self.needs_paint = true;
         Ok(())
@@ -54,28 +57,30 @@ impl Swapchain {
         device: &wgpu::Device,
         config: &wgpu::SurfaceConfiguration,
         composition: &Composition,
-    ) -> Result<Option<wgpu::SurfaceTexture>> {
+    ) -> Result<Option<RenderTarget>> {
         if self.reconfigure {
             self.configure(device, config, composition)?;
         }
         for attempt in 0..2 {
             let surface = self.surface.as_ref().ok_or_else(device_lost)?;
-            match surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(frame) => return Ok(Some(frame)),
+            let frame = match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame) => frame,
                 wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                     self.reconfigure = true;
-                    return Ok(Some(frame));
+                    frame
                 }
                 wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                     return Ok(None);
                 }
                 wgpu::CurrentSurfaceTexture::Outdated if attempt == 0 => {
                     self.configure(device, config, composition)?;
+                    continue;
                 }
                 wgpu::CurrentSurfaceTexture::Lost if attempt == 0 => {
                     self.surface.take();
                     self.surface = Some(create_surface(instance, &self.visual)?);
                     self.configure(device, config, composition)?;
+                    continue;
                 }
                 wgpu::CurrentSurfaceTexture::Lost => return Err(device_lost()),
                 wgpu::CurrentSurfaceTexture::Outdated => {
@@ -85,7 +90,11 @@ impl Swapchain {
                 wgpu::CurrentSurfaceTexture::Validation => {
                     return Err(failure("DX12 surface acquisition validation failed"));
                 }
-            }
+            };
+            return Ok(Some(RenderTarget::Swapchain(
+                frame,
+                self.warp_raster.clone(),
+            )));
         }
         Ok(None)
     }
@@ -103,7 +112,12 @@ pub(super) struct Resources {
 }
 
 impl Resources {
-    pub(super) fn new(composition: &Composition, width: u32, height: u32) -> Result<Self> {
+    pub(super) fn new(
+        composition: &Composition,
+        width: u32,
+        height: u32,
+        force_fallback_adapter: bool,
+    ) -> Result<Self> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::DX12;
         let instance = wgpu::Instance::new(descriptor);
@@ -111,6 +125,7 @@ impl Resources {
         let surface = foreground.surface.as_ref().expect("new foreground surface");
         let options = wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter,
             compatible_surface: Some(surface),
             ..Default::default()
         };
@@ -172,8 +187,12 @@ impl Resources {
                 .unwrap_or_else(|error| error.into_inner())
                 .get_or_insert_with(|| (code, format!("wgpu DX12: {error}")));
         }));
+        let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            usage |= wgpu::TextureUsages::COPY_DST;
+        }
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage,
             format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: width.max(1),
@@ -214,11 +233,30 @@ fn configure(
     surface: &wgpu::Surface<'_>,
     device: &wgpu::Device,
     config: &wgpu::SurfaceConfiguration,
-) -> Result<()> {
+) -> Result<Option<wgpu::Texture>> {
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     surface.configure(device, config);
+    let raster = config
+        .usage
+        .contains(wgpu::TextureUsages::COPY_DST)
+        .then(|| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("WARP terminal raster"),
+                size: wgpu::Extent3d {
+                    width: config.width,
+                    height: config.height,
+                    depth_or_array_layers: 1,
+                },
+                format: config.format,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        });
     let errors = [
         pollster::block_on(memory.pop()),
         pollster::block_on(internal.pop()),
@@ -235,7 +273,7 @@ fn configure(
             format!("DX12 swapchain configuration: {error}"),
         ));
     }
-    Ok(())
+    Ok(raster)
 }
 
 pub(super) fn failure(message: impl Into<String>) -> Error {

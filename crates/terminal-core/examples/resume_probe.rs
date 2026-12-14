@@ -119,12 +119,32 @@ mod windows {
             rows: 40,
             ..Default::default()
         })?;
+        let bundled = laztty_core::bundled_conpty_loaded();
         ensure!(
-            laztty_core::bundled_conpty_loaded(),
-            "bundled conpty.dll missing"
+            bundled == env::var_os("LAZTTY_PROBE_SYSTEM").is_none(),
+            "wrong ConPTY runtime"
         );
         let mut reader = pair.master.try_clone_reader()?;
-        let mut command = CommandBuilder::new(NAME);
+        // The inbox console can request the initial cursor position before
+        // CreateProcessW returns. The product's terminal answers this request.
+        let mut writer = pair.master.take_writer()?;
+        let drain = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
+            let mut output = Vec::new();
+            let mut buf = [0; 8192];
+            let mut answered = false;
+            loop {
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    return Ok(output);
+                }
+                output.extend_from_slice(&buf[..n]);
+                if !answered && output.windows(4).any(|s| s == b"\x1b[6n") {
+                    writer.write_all(b"\x1b[1;1R")?;
+                    answered = true;
+                }
+            }
+        });
+        let mut command = CommandBuilder::new_with_application(expected, NAME)?;
         command.args(ARGS);
         command.cwd(cwd);
         command.env("PATH", path);
@@ -134,10 +154,6 @@ mod windows {
             .slave
             .spawn_command(command)
             .map_err(|_| anyhow::anyhow!("probe spawn failed"))?;
-        let drain = std::thread::spawn(move || {
-            let mut output = Vec::new();
-            reader.read_to_end(&mut output).map(|_| output)
-        });
         let code = child.wait()?.exit_code();
         drop(pair);
         let output = drain
@@ -147,8 +163,12 @@ mod windows {
         let matched = frames()
             .filter(|frame| output.windows(frame.len()).any(|s| s == frame.as_bytes()))
             .count();
-        println!("Bundled ConPTY: image and argv[1..] matched, OSC 7577 {matched}/8");
-        ensure!(matched == 8, "OSC transport mismatch");
+        println!("ConPTY: image and argv[1..] matched, OSC 7577 {matched}/8");
+        // The inbox console may consume unrecognized OSC sequences. Report
+        // its transport separately while enforcing argv and image identity.
+        if bundled {
+            ensure!(matched == 8, "OSC transport mismatch");
+        }
         if code == 2 {
             println!("argv[0] changed to the absolute executable path");
         } else {

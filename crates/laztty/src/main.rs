@@ -45,6 +45,8 @@ mod session_wire;
 #[cfg(windows)]
 mod status_line;
 #[cfg(windows)]
+mod surface_host;
+#[cfg(windows)]
 mod test_command;
 #[cfg(windows)]
 mod watch;
@@ -58,12 +60,26 @@ mod window_state;
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
-    use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    // Only the authenticated handoff can start a child in the current PTY.
+    // It must preserve the shell's environment for that child.
+    let mut args = std::env::args().skip(1).peekable();
+    if args.next_if(|arg| arg == "__resume-job").is_some() {
+        return match (args.next(), args.next()) {
+            (Some(id), None) if session_server::shell_job::run(&id).is_ok() => ExitCode::SUCCESS,
+            _ => ExitCode::FAILURE,
+        };
+    }
     // SAFETY: This is Windows startup, before any worker or logging thread.
     // A GUI started inside a pane must not pass its key to ShellExecuteW.
     unsafe { std::env::remove_var(laztty_core::RESUME_TOKEN_ENV) };
+    if args.next_if(|arg| arg == "__surface-host").is_some() {
+        return if args.next().is_none() && surface_host::run().is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     logging::init();
-    let mut args = std::env::args().skip(1).peekable();
     if args.next_if(|arg| arg == "__session-server").is_some() {
         let scope = if args.next_if(|arg| arg == "--ssh-share").is_some() {
             session_pipe::Scope::SshShare
@@ -101,6 +117,13 @@ fn main() -> std::process::ExitCode {
     if args.next_if(|arg| arg == "test").is_some() {
         return test_command::run(args);
     }
+    launch_window(args)
+}
+
+#[cfg(windows)]
+fn launch_window(args: impl Iterator<Item = String>) -> std::process::ExitCode {
+    use std::process::ExitCode;
+    use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
     let options = match options::Options::parse(args) {
         Ok(Some(options)) => options,
         Ok(None) => {
@@ -124,7 +147,7 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(windows)]
 fn run_window(options: options::Options) -> std::process::ExitCode {
-    match host::run(options, None) {
+    match session_cli::open_default(options) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             host::show_error(&format!("{error:#}"));

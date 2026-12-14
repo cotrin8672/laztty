@@ -47,9 +47,10 @@ APPLICATIONS = {
 }
 
 
-def external_environment(directory):
+def external_environment(directory, names=APPLICATIONS):
     env = os.environ.copy()
-    for name, (asset, digest) in APPLICATIONS.items():
+    for name in names:
+        asset, digest = APPLICATIONS[name]
         print(f"Installing {asset}", flush=True)
         with urlopen(f"https://github.com/{asset}", timeout=60) as response:
             data = response.read()

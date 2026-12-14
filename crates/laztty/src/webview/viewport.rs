@@ -60,29 +60,6 @@ impl WebView {
         Ok(())
     }
 
-    pub(crate) fn resize_hidden(&mut self, (width, height): (u32, u32)) -> Result<()> {
-        if self
-            .placement
-            .is_none_or(|placement| !placement.has_visible_area())
-        {
-            self.place(Some(Placement {
-                bounds: RECT {
-                    right: i32::try_from(width)?,
-                    bottom: i32::try_from(height)?,
-                    ..RECT::default()
-                },
-                clip: RECT::default(),
-            }))?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn place_above(&self, sibling: &Self) -> Result<()> {
-        self.overlay
-            .place_above(&sibling.overlay)
-            .context("order the WebView2 visual")
-    }
-
     pub(super) fn apply_placement(
         &self,
         placement: Option<Placement>,

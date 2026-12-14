@@ -10,11 +10,23 @@ Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++
 
 `uv run --script tools/build_windows.py` は PowerShell 7（`pwsh`）で固定版 Ghostty ソースを取得・検証し、Windows の Kitty Graphics 共有メモリ差分を適用する。Release ビルド後、実行ファイルのアーキテクチャに合わせて Microsoft 製の `conpty.dll` と `OpenConsole.exe` をコピーする。初回は公式 NuGet の固定バージョンを取得し、以後は SHA-256 が一致するローカルキャッシュを使う。出力先の exe はスクリプトの最終行で確認できる。別の場所に置く場合はライセンスを含む出力フォルダーごとコピーする。[Microsoft.Windows.Console.ConPTY](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
 
+### 起動中のセッションを保った更新
+
+日常利用向けビルドと配布 ZIP は `laztty-runtime.json` に `laztty.exe`・`laztty-view.exe`・`conpty.dll`・`OpenConsole.exe` の SHA-256 を記録する。通常権限でローカルのセッションサーバーを自動起動するときは、この組を `%LOCALAPPDATA%\laztty\runtimes\<laztty.exe の SHA-256>` に固定する。Scoop の `current` が移っても、稼働中のサーバーは起動時と同じファイルを使い続ける。
+
+ZIP は更新のたびに別のフォルダーに展開し、新しいフォルダーの `laztty.exe` を起動する。新しいセッションはその版で作られる。`session list` と `session recover --list` では以前の版も探し、既存のセッションの接続や復旧には対応する版のクライアントを起動する。切り戻すときは元のフォルダーの exe を起動する。保存形式の自動変換は行わない。
+
+旧版のサーバーが終了し、互換クライアントや保存済みワークスペースからの参照もなくなると、別の版が一覧や接続先を調べる際にその版のコピーを回収する。昇格時、SSH 共有、ランタイム一覧のない Cargo 開発用 exe は、この版別起動の対象外。
+
 ## Windows CI
 
 開発時の検査と配布 ZIP の Scoop インストール試験は並行で実行する。リリースタグでは `check` の成功後に `release` が実行され、そのタグの CI が検証した ZIP とマニフェストを GitHub Release に公開する。配布用 bucket の更新に進む前に、公開ジョブと両方の添付ファイルを確認する。[Windows ワークフロー](../.github/workflows/windows.yml)
 
-Windows の Cargo 取得物は `Cargo.lock` 単位で共有する。`dev` と `main` への push でキャッシュを用意し、開発・配布・Windows カバレッジなどのジョブが復元する。ビルド成果物はジョブの設定、Rust の版、固定したネイティブ依存ごとにキャッシュし、ワークスペースの成果物を除いて保存する。ビルド成果物は `dev` への push と自動マージの後に [Windows ビルドキャッシュ](../.github/workflows/windows-build-cache.yml) が、`main` への push では Windows CI が保存し、PR は保存せずに復元だけ行う。ネイティブ依存の指紋は固定版のソース、パッチ、Zig のビルドオプションから作るため、アクション定義のコメントやピンの更新ではキャッシュが無効にならない。固定版の Zig ZIP と Ghostty パッケージのアーカイブは展開前に毎回 SHA-256 を照合する。[共有キャッシュの準備](../.github/workflows/windows-cargo-sources.yml) · [共通のビルド準備](../.github/actions/windows-build/action.yml)
+Windows の Cargo 取得物は `Cargo.lock` 単位で共有する。ビルド済み依存はジョブの設定、Rust の版、固定したネイティブ依存ごとに分け、保存前にワークスペースの成果物を取り除く。PR とマージキューでは Cargo のキャッシュを復元し、対象のコミットで本体のビルドと検査を行う。Linux の Rust キャッシュも保存先を `dev` と `main` に絞り、PR ごとの重複を避ける。
+
+`dev` への push と自動マージの後は [Windows ビルドキャッシュ](../.github/workflows/windows-build-cache.yml) が、`main` への push では Windows CI がビルド済み依存を保存する。別の作業ブランチに向けた子 PR も既定の `main` にあるキャッシュを参照できる。このため、週 2 回 `main` の取得物とビルド済み依存を確認し、不足分を補う。手動で補充するときは `Windows Cargo sources`、`Windows build cache` の順で対象ブランチを選んで実行する。PR の効果測定では、実行作成から必須の `check` が完了するまでを測り、再実行の有無と各ジョブのキャッシュ復元結果を併記する。
+
+ネイティブ依存の指紋は固定版のソース、パッチ、Zig のビルドオプションから作るため、アクション定義のコメントやピンの更新ではキャッシュが無効にならない。固定版の Zig ZIP と Ghostty パッケージのアーカイブは展開前に毎回 SHA-256 を照合する。[共有キャッシュの準備](../.github/workflows/windows-cargo-sources.yml) · [共通のビルド準備](../.github/actions/windows-build/action.yml)
 
 ### Scoop bucket の更新
 

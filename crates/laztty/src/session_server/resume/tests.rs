@@ -10,6 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod exit;
+
 pub(super) const KEY: &str = "dummy-token-replace-me";
 
 pub(super) fn signed(pid: u32, time: u64, tail: &str) -> String {
@@ -40,17 +42,25 @@ fn wake() -> (Wake, mpsc::Receiver<Arc<super::super::OutputWake>>) {
 fn only_eligible_local_panes_receive_independent_keys() {
     let (wake, _rx) = wake();
     for policy in [
-        Policy::new(Scope::Logon, false, true),
-        Policy::new(Scope::Logon, true, false),
-        Policy::new(Scope::SshShare, true, true),
+        Policy::with_elevation(Scope::Logon, false, true, || {
+            panic!("excluded before elevation check")
+        }),
+        Policy::with_elevation(Scope::Logon, true, false, || {
+            panic!("excluded before elevation check")
+        }),
+        Policy::with_elevation(Scope::SshShare, true, true, || {
+            panic!("excluded before elevation check")
+        }),
         Policy::with_elevation(Scope::Logon, true, true, || Ok(true)),
         Policy::with_elevation(Scope::Logon, true, true, || {
             Err(std::io::ErrorKind::PermissionDenied.into())
         }),
     ] {
+        assert!(!policy.enabled());
         assert!(policy.prepare(true, wake.clone()).is_none());
     }
     let policy = Policy::with_elevation(Scope::Logon, true, true, || Ok(false));
+    assert!(policy.enabled());
     assert!(policy.prepare(false, wake.clone()).is_none());
     let a = policy.prepare(true, wake.clone()).unwrap();
     let b = policy.prepare(true, wake).unwrap();
@@ -59,6 +69,78 @@ fn only_eligible_local_panes_receive_independent_keys() {
         assert_eq!(token.len(), 32);
         assert_eq!(URL_SAFE_NO_PAD.decode(token).unwrap().len(), 24);
     }
+}
+
+#[test]
+fn persistence_observes_only_changed_choices_and_never_a_replaced_pty() {
+    use super::super::persistence::{CwdSource, ExitState, OwnerKind, Relationship};
+    let policy = Policy::with_elevation(Scope::Logon, true, true, || Ok(false));
+    let (wake, ready) = wake();
+    let pending = policy.prepare(true, wake.clone()).unwrap();
+    let output = &pending.inbox.observation;
+    policy.register(7, output);
+    let pid = std::process::id();
+    let inspector = Inspector::new(pid).unwrap();
+    let mut owners = Owners::default();
+    let mut report = |time, tail| {
+        let body =
+            protocol::authenticate(signed(pid, time, tail).into_bytes(), KEY.as_bytes()).unwrap();
+        owners.apply(&body, time, |pid| inspector.inspect(pid));
+        output.publish(owners.choice());
+    };
+    let drain = || {
+        ready.try_recv().unwrap().drain(|_| {
+            assert!(policy.take_dirty());
+            assert!(!policy.take_dirty());
+            policy.candidates()
+        })
+    };
+    assert!(!policy.take_dirty());
+    wake.ready(); // Candidate changes must survive coalescing with terminal output.
+    report(100, "argv=bnZpbQ==");
+    let original = drain()[&7].clone();
+    assert_eq!(original.owner_kind, OwnerKind::Root);
+    assert_eq!(
+        original.verification_summary.relationship,
+        Relationship::Root
+    );
+    assert!(original.verification_summary.image.is_absolute());
+    assert_eq!(original.reported_at, 100_000);
+    assert_eq!(original.cwd_source, CwdSource::Default);
+    assert_eq!(original.exit_state, ExitState::Running);
+    assert_eq!(
+        HEXLOWER
+            .decode(original.record_id.as_bytes())
+            .unwrap()
+            .len(),
+        16
+    );
+    let json = serde_json::to_string(original.as_ref()).unwrap();
+    assert!(!json.contains(KEY) && !json.contains(&pending.inbox.token));
+    report(101, "argv=bnZpbQ==");
+    assert!(!policy.take_dirty() && ready.try_recv().is_err());
+    assert!(Arc::ptr_eq(&original, &policy.candidates()[&7]));
+    report(102, "argv=bnZpbQ==:cwd=Qzovd29yaw==");
+    let changed = drain()[&7].clone();
+    assert_ne!(changed.record_id, original.record_id);
+    assert_eq!(changed.cwd_source, CwdSource::Reported);
+    assert_eq!(
+        changed.cwd.as_deref(),
+        Some(std::path::Path::new("C:/work"))
+    );
+    report(103, "clear=1");
+    assert!(drain().is_empty());
+    report(103, "argv=bnZpbQ==");
+    assert_ne!(drain()[&7].record_id, original.record_id);
+    report(104, "argv=%%%");
+    assert!(drain().is_empty());
+    report(105, "argv=bnZpbQ==");
+    assert!(drain().contains_key(&7));
+    let next = policy.prepare(true, wake).unwrap();
+    policy.register(7, &next.inbox.observation);
+    assert!(drain().is_empty());
+    report(106, "argv=bnZpbQ==");
+    assert!(!policy.take_dirty() && policy.candidates().is_empty());
 }
 
 #[test]
@@ -80,6 +162,7 @@ fn queue_saturation_disables_only_that_generation_and_signals_once() {
     assert!(rx.try_recv().is_err());
     a.inbox.receive(clear.clone());
     rx.try_recv().unwrap().drain(|_| ());
+    assert!(!policy.take_dirty(), "no record changed before saturation");
     a.inbox.receive(clear);
     assert!(rx.try_recv().is_err());
     assert!(lock_or_recover(&a.inbox.observation.state).disabled);
@@ -89,7 +172,7 @@ fn queue_saturation_disables_only_that_generation_and_signals_once() {
 #[test]
 fn abandoned_launch_never_wakes_the_session() {
     let (wake, rx) = wake();
-    let pending = Pending::new(KEY.into(), wake);
+    let pending = Pending::new(KEY.into(), wake, Arc::default());
     let observation = pending.inbox.observation.clone();
     drop(pending);
     assert!(lock_or_recover(&observation.state).disabled);
@@ -171,9 +254,7 @@ fn report_child() {
     assert_ne!(std::io::stdin().read_line(&mut String::new()).unwrap(), 0);
 }
 
-#[test]
-#[ignore = "requires the bundled ConPTY and OpenConsole beside the test executable"]
-fn real_pty_reports_reach_only_the_local_receiver() {
+fn report_launch(mode: &str) -> crate::session_wire::Launch {
     let mut launch = crate::session_server::tests::launch_fixture(vec![
         std::env::current_exe()
             .unwrap()
@@ -186,7 +267,14 @@ fn real_pty_reports_reach_only_the_local_receiver() {
     ]);
     launch
         .env
-        .push(("LAZTTY_RESUME_TEST_CHILD".into(), "1".into()));
+        .push(("LAZTTY_RESUME_TEST_CHILD".into(), mode.into()));
+    launch
+}
+
+#[test]
+#[ignore = "requires the bundled ConPTY and OpenConsole beside the test executable"]
+fn real_pty_reports_reach_only_the_local_receiver() {
+    let mut launch = report_launch("1");
     launch.env.push(("osc7577_token".into(), KEY.into()));
     let (wake, ready) = wake();
     let policy = Policy::with_elevation(Scope::Logon, true, true, || Ok(false));
@@ -196,7 +284,7 @@ fn real_pty_reports_reach_only_the_local_receiver() {
         launch,
         Clipboard::default(),
         DndOutbox::default(),
-        policy,
+        Arc::new(policy),
     )
     .unwrap();
     context.watch_shell_events(crate::session_wire::ShellEventFilter {
@@ -206,15 +294,14 @@ fn real_pty_reports_reach_only_the_local_receiver() {
     let (terminal, _, source) = context
         .start(0, argv, None, &context.directory, geometry)
         .unwrap();
-    source.bind(0);
-    let pane = lock_or_recover(&context.resume.panes)[&0]
-        .upgrade()
-        .unwrap();
+    source.bind(0, &mut Default::default());
+    let policy = context.resume_policy();
+    let pane = lock_or_recover(&policy.panes)[&0].upgrade().unwrap();
     assert!(laztty_core::bundled_conpty_loaded());
     // All reports share one timestamp. Finish within the 60-second freshness window.
     let deadline = Instant::now() + Duration::from_secs(40);
     let first = Some(["nvim", "-S", "x"]);
-    for ((marker, expected), processed) in [
+    for (marker, expected) in [
         ("<FIRST>", first),
         ("<IGNORED>", first),
         ("<UPDATE>", Some(["nvim", "", "日本語"])),
@@ -222,10 +309,7 @@ fn real_pty_reports_reach_only_the_local_receiver() {
         ("<AGAIN>", first),
         ("<CLEAR>", None),
         ("<NESTED>", first),
-    ]
-    .into_iter()
-    .zip([1, 1, 2, 3, 4, 5, 6])
-    {
+    ] {
         loop {
             let text: String = terminal
                 .snapshot()
@@ -234,41 +318,36 @@ fn real_pty_reports_reach_only_the_local_receiver() {
                 .map(|c| c.text.as_str())
                 .collect();
             assert!(!text.contains(":mac="), "resume payload reached the screen");
+            // Rendering and publication can arrive in either order. Every signed
+            // stage changes this sole pane's candidate and blocks until our CR.
             if text.contains(marker) {
-                break;
+                if marker == "<IGNORED>" {
+                    assert!(!policy.take_dirty(), "unsigned input changed the candidate");
+                    break;
+                }
+                if policy.take_dirty() {
+                    break;
+                }
             }
             assert!(!terminal.exited(), "test child exited before {marker}");
             ready
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap_or_else(|_| panic!("missing {marker} in {text:?}"))
+                .unwrap_or_else(|_| {
+                    panic!("missing frame or candidate change at {marker} in {text:?}")
+                })
                 .drain(|_| ());
         }
-        // The frame and monitor advance independently. Unsigned input never
-        // enters the queue and therefore does not advance the monitor.
-        let state = loop {
-            let state = lock_or_recover(&pane.state);
-            assert!(!state.disabled, "monitor disabled at {marker}");
-            if state.processed >= processed {
-                break state;
-            }
-            drop(state);
-            assert!(
-                Instant::now() < deadline,
-                "monitor did not process {marker}"
-            );
-            if let Ok(event) = ready.recv_timeout(Duration::from_millis(10)) {
-                event.drain(|_| ());
-            }
-        };
+        let state = lock_or_recover(&pane.state);
+        assert!(!state.disabled, "monitor disabled at {marker}");
         let record = state.choice.as_ref().map(|c| &c.record);
         match (record, expected) {
             (Some(record), Some(argv)) => assert_eq!(record.argv, argv, "{marker}"),
             (None, None) => {}
             _ => panic!("unexpected candidate presence at {marker}"),
         }
-        if let Some(record) = record {
+        if let Some(choice) = &state.choice {
             assert_eq!(
-                Some(record.pid) != terminal.root_process_id(),
+                Some(choice.pid) != terminal.root_process_id(),
                 marker == "<NESTED>"
             );
         }
@@ -288,7 +367,7 @@ fn real_pty_reports_reach_only_the_local_receiver() {
         let state = lock_or_recover(&pane.state);
         assert!(!state.disabled && !terminal.exited());
         let Some(choice) = &state.choice else { break };
-        pending_exit |= choice.confirm;
+        pending_exit |= choice.record.confirm;
         drop(state);
         ready
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -308,4 +387,6 @@ fn real_pty_reports_reach_only_the_local_receiver() {
             .expect("test child did not close the PTY")
             .drain(|_| ());
     }
+    exit::recovered_shell_exit_reaches_disk_before_reaping();
+    crate::session_server::tests::Harness::check_report_after_restart(report_launch("nested"));
 }

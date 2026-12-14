@@ -12,6 +12,12 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE_FILTERS = {
+    "program-resume": ("session_server::persistence::tests::recovery::programs::",
+                       "session_server::persistence::tests::candidates::"),
+    "recovery": ("session_server::session::recovery::tests::", "session_server::tests::recovery::",
+                 "session_server::persistence::tests::recovery::"),
+    "workspace": ("session_server::persistence::",),
+    "dormant": ("session_server::tests::dormant::", "session_window::scene::tests::"),
     "session": ("mux::tests",),
     "cursors": ("tests::multiple_cursors",),
     "control": ("control_strings::tests::reports_current_attributes",),
@@ -23,6 +29,32 @@ CORE_FILTERS = {
     "geometry": ("surface::tests", "grid::tests"),
 }
 SCOPES = {
+    "program-resume": (
+        ("laztty", "crates/laztty/src/session_server/persistence/writer.rs", ("merge_layout",),
+         r"replace != with == in Lease::merge_layout"),
+        ("laztty", "crates/laztty/src/session_server/session/recovery.rs",
+         ("candidates", "use_shell", "finish_choice"),
+         r"replace Live::candidates .* with Default|replace Session::use_shell .* with Ok|replace != with == in Session::finish_choice"),
+    ),
+    "recovery": (
+        ("laztty", "crates/laztty/src/session_server/session/recovery.rs",
+         ("select", "next_shell", "forget_pending"),
+         r"replace Recovery::select with|replace && with \|\| in Live::next_shell|replace Live::forget_pending with"),
+    ),
+    "workspace": (
+        ("laztty", "crates/laztty/src/session_server/persistence/disk.rs", ("verify_successor",),
+         r"replace verify_successor .* with Ok"),
+        ("laztty", "crates/laztty/src/session_server/persistence/model.rs", ("claim",),
+         r"replace == with != in Workspace::claim"),
+    ),
+    "dormant": (
+        ("laztty", "crates/laztty/src/session_server/session.rs", ("pane_cwd",),
+         r"delete ! in Live::pane_cwd"),
+        ("laztty", "crates/laztty/src/session_server/input.rs", ("set_focus",),
+         r"delete ! in set_focus"),
+        ("laztty", "crates/laztty/src/session_window/scene.rs", ("dormant_at", "suppress_press"),
+         r"replace Scene::dormant_at .* with Some\(1\)|replace Scene::suppress_press .* with false"),
+    ),
     "session": (
         ("laztty-session", "crates/session/src/mux.rs", ("activate",),
          r"replace \|\| with && in .*::activate\b"),
@@ -148,13 +180,17 @@ def require_tests(command, filters):
     print(f"Selected {len(names)} baseline tests", flush=True)
 
 
-def run_mutants(command, output, label, planned, in_place, filters=()):
+def test_target(package):
+    return "--bin=laztty" if package == "laztty" else "--lib"
+
+
+def run_mutants(command, output, label, planned, in_place, filters=(), *, target="--lib"):
     if in_place:
         command.extend(["--in-place", "--cap-lints=false"])
     else:
         command.extend(["--jobs", "1", "--copy-target=false"])
     command.extend(["--build-timeout", "300", "--timeout", "60", "--output", str(output)])
-    command.append("--cargo-arg=--lib")
+    command.append(f"--cargo-arg={target}")
     if filters:
         command.extend(["--", "--", *filters])
 
@@ -170,6 +206,30 @@ def run_mutants(command, output, label, planned, in_place, filters=()):
     if outcomes["total_mutants"] != planned:
         raise SystemExit(f"Mutation results for {label} did not cover all {planned} planned candidates")
     return outcomes
+
+
+def run_program_sample(in_place, filters):
+    # All four sentinels exercise the same binary and tests. Give cargo-mutants
+    # both files so it builds and tests the unmodified binary only once.
+    scope = SCOPES["program-resume"]
+    command = ["cargo", "mutants", "--package", "laztty", "--cargo-arg=--locked"]
+    for _, source, _, pattern in scope:
+        command.extend(["--file", source, "--re", pattern])
+    selected = list_mutants(command)
+    expected = sorted((source, name) for _, source, names, _ in scope for name in names)
+    actual = sorted((m["file"], m["function"]["function_name"].split("::")[-1])
+                    for m in selected if m["function"] is not None)
+    if actual != expected or len(selected) != len(expected):
+        raise SystemExit(f"Unexpected program-resume candidates: expected {expected}, found {actual}")
+
+    label = "laztty-program-resume"
+    output = ROOT / "target" / "quality" / "program-resume-mutation" / label
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "selection.json").write_text(json.dumps(selected, indent=2) + "\n", encoding="utf-8")
+    outcomes = run_mutants(command, output, label, len(selected), in_place, filters,
+                           target=test_target("laztty"))
+    if outcomes["caught"] != len(selected):
+        raise SystemExit(f"{label}: {outcomes['caught']} of {len(selected)} required mutations caught")
 
 
 def explore(args):
@@ -235,7 +295,10 @@ def main():
         if package not in packages:
             packages.append(package)
     for package in packages:
-        require_tests(["cargo", "test", "--locked", "-p", package, "--lib"], filters)
+        require_tests(["cargo", "test", "--locked", "-p", package, test_target(package)], filters)
+
+    if args.scope == "program-resume" and args.mode == "sample" and not args.shard:
+        return run_program_sample(args.in_place, filters)
 
     incomplete = []
     for package, source, functions, sample in SCOPES[args.scope]:
@@ -245,7 +308,8 @@ def main():
         output.mkdir(parents=True, exist_ok=True)
         pattern = sample if args.mode == "sample" else r"\b(?:" + "|".join(functions) + r")\b"
         command, planned = prepare_scope(package, source, functions, pattern, output, shard=args.shard)
-        outcomes = run_mutants(command, output, label, planned, args.in_place, filters)
+        outcomes = run_mutants(command, output, label, planned, args.in_place, filters,
+                               target=test_target(package))
         if outcomes["caught"] + outcomes["missed"] == 0:
             raise SystemExit(f"Mutation results for {label} did not test the planned viable scope")
         # A generated change that Rust rejects cannot produce a testable binary.

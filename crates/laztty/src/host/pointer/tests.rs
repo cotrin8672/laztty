@@ -6,6 +6,15 @@ use laztty_session::{PanePlacement, PaneRect};
 use winit::event::MouseScrollDelta;
 
 #[test]
+fn auto_scroll_counts_partial_cells_beyond_the_visible_pane_and_caps_speed() {
+    let speed = |y| drag_scroll(y, 30, 110, 20);
+    assert_eq!(
+        [-500, 9, 10, 29, 30, 109, 110, 129, 130, 600].map(speed),
+        [20, 2, 1, 1, 0, 0, -1, -1, -2, -20]
+    );
+}
+
+#[test]
 fn split_source_is_focusable_but_its_pre_reflow_cells_are_not_live_input() {
     use super::super::split_motion::{SplitAnimation, tests::fixture_frame};
     let body = GridPlacement {

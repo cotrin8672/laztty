@@ -1,70 +1,150 @@
 //! Per-PTY program resume. Each launch has its own queue and process handles.
-//! No command is persisted, forwarded to a view, or run by this monitor.
+//! The monitor publishes only the selected candidate to the local workspace writer.
 mod inspector;
 mod owners;
 mod protocol;
 #[cfg(test)]
 mod tests;
 
-use super::Wake;
+use super::{Wake, persistence::Candidates};
 use crate::session_pipe::Scope;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use inspector::Inspector;
+pub(super) use inspector::elevated;
+use inspector::{Identity, Inspector};
+
+pub(super) struct JobPeer(Identity);
+
+/// Shared only by a hook launch and its own PTY monitor.
+pub(super) type Hook = Arc<OnceLock<(JobPeer, PathBuf)>>;
+
+/// Check the executable as well as the Windows logon already checked by the
+/// session pipe. A hook client must be a direct child of this exact shell.
+pub(super) fn job_peer(root: Option<u32>, peer: u32) -> Option<JobPeer> {
+    let identity = Inspector::new(root.unwrap_or(peer))
+        .ok()?
+        .inspect(peer)
+        .ok()?;
+    if root.is_some_and(|root| identity.ancestry != [root, peer]) {
+        return None;
+    }
+    (std::env::current_exe().ok()? == identity.image()?).then_some(JobPeer(identity))
+}
 use laztty_core::{TerminalSession, lock_or_recover};
 use laztty_session::PaneId;
 use owners::{Choice, Owners};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, Weak, mpsc},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub(super) struct Policy {
+    keep_candidates: bool,
     eligible: bool,
+    dirty: Arc<AtomicBool>,
     panes: Mutex<BTreeMap<PaneId, Weak<Observation>>>,
 }
 
 impl Policy {
-    pub(super) fn new(scope: Scope, enabled: bool, storage_ready: bool) -> Self {
-        Self::with_elevation(scope, enabled, storage_ready, inspector::elevated)
-    }
-
-    fn with_elevation(
+    pub(super) fn with_elevation(
         scope: Scope,
         enabled: bool,
         storage_ready: bool,
         elevated: impl FnOnce() -> std::io::Result<bool>,
     ) -> Self {
+        let keep_candidates = enabled && storage_ready && scope == Scope::Logon;
         Self {
             panes: Mutex::default(),
-            eligible: enabled
-                && storage_ready
-                && scope == Scope::Logon
-                && matches!(elevated(), Ok(false)),
+            dirty: Arc::default(),
+            keep_candidates,
+            eligible: keep_candidates && matches!(elevated(), Ok(false)),
         }
     }
 
-    pub(super) fn bind(&self, id: PaneId, pending: Pending, terminal: &TerminalSession) {
+    /// An elevated or unverified process cannot collect reports. The user's
+    /// ask setting still protects existing records from implicit discard.
+    pub(super) fn keep_candidates(&self) -> bool {
+        self.keep_candidates
+    }
+
+    pub(super) fn enabled(&self) -> bool {
+        self.eligible
+    }
+
+    pub(super) fn take_dirty(&self) -> bool {
+        self.dirty.swap(false, Ordering::AcqRel)
+    }
+
+    /// Called only after the terminal has published its final output.
+    pub(super) fn can_reap(&self, pane: PaneId) -> bool {
+        let slot = lock_or_recover(&self.panes)
+            .get(&pane)
+            .and_then(Weak::upgrade);
+        slot.is_none_or(|observation| observation.root_exit(Instant::now()).is_none())
+    }
+
+    pub(super) fn forget(&self, pane: PaneId) {
+        if let Some(slot) = lock_or_recover(&self.panes).remove(&pane)
+            && let Some(observation) = slot.upgrade()
+        {
+            observation.disable();
+        }
+    }
+
+    /// Called under the live session lock. All process queries and conversion
+    /// to the persistence schema happen on the monitor thread.
+    pub(super) fn candidates(&self) -> Candidates {
+        lock_or_recover(&self.panes)
+            .iter()
+            .filter_map(|(&id, slot)| {
+                let pane = slot.upgrade()?;
+                let state = lock_or_recover(&pane.state);
+                let choice = state.choice.as_ref()?;
+                Some((id, choice.record.clone()))
+            })
+            .collect()
+    }
+
+    pub(super) fn bind(
+        &self,
+        id: PaneId,
+        pending: Pending,
+        terminal: &TerminalSession,
+        shell: Option<super::session::ShellImage>,
+        hook: Option<Hook>,
+    ) {
+        self.register(id, &pending.inbox.observation);
+        pending.bind(terminal, shell, hook);
+    }
+
+    fn register(&self, id: PaneId, observation: &Arc<Observation>) {
         // A new PTY never shares a queue or an observation with its predecessor.
         let mut panes = lock_or_recover(&self.panes);
         panes.retain(|_, pane| pane.strong_count() != 0);
-        pending.inbox.observation.bind();
-        let slot = Arc::downgrade(&pending.inbox.observation);
+        observation.bind();
+        let slot = Arc::downgrade(observation);
         if let Some(previous) = panes.insert(id, slot).and_then(|old| old.upgrade()) {
             previous.disable();
         }
-        drop(panes);
-        pending.bind(terminal);
     }
 
     pub(super) fn prepare(&self, local: bool, wake: Wake) -> Option<Pending> {
-        if !self.eligible || !local {
+        if !self.enabled() || !local {
             return None;
         }
         let mut bytes = [0u8; 24];
         getrandom::fill(&mut bytes).ok()?;
-        Some(Pending::new(URL_SAFE_NO_PAD.encode(bytes), wake))
+        Some(Pending::new(
+            URL_SAFE_NO_PAD.encode(bytes),
+            wake,
+            self.dirty.clone(),
+        ))
     }
 }
 
@@ -76,17 +156,71 @@ struct Report {
 #[derive(Default)]
 struct Snapshot {
     bound: bool,
-    processed: u64,
     choice: Option<Choice>,
     disabled: bool,
+    reap_at: Option<Instant>,
 }
 
 struct Observation {
     state: Mutex<Snapshot>,
     wake: Wake,
+    dirty: Arc<AtomicBool>,
 }
 
 impl Observation {
+    fn notify(&self) {
+        // A terminal wake may already be queued. Publish the flag first so
+        // draining that wake also observes this candidate change.
+        self.dirty.store(true, Ordering::Release);
+        self.wake.ready();
+    }
+
+    // The pane's deadline also bounds a surviving job. Repeated output wakes
+    // must never restart it or extend a pending owner's earlier deadline.
+    fn root_exit(&self, now: Instant) -> Option<Duration> {
+        let mut state = lock_or_recover(&self.state);
+        let choice = state.choice.as_mut()?;
+        let deadline = choice.exited.unwrap_or(now) + owners::GRACE;
+        choice.mark_pending();
+        if state.reap_at.is_none() {
+            state.reap_at = Some(deadline);
+            self.notify();
+        }
+        let remaining = state.reap_at?.saturating_duration_since(now);
+        if remaining.is_zero() {
+            self.clear(&mut state);
+            return None;
+        }
+        Some(remaining)
+    }
+
+    fn publish(&self, mut choice: Option<Choice>) {
+        let mut state = lock_or_recover(&self.state);
+        if state.disabled {
+            return;
+        }
+        if let Some(deadline) = state.reap_at {
+            if Instant::now() >= deadline || choice.is_none() {
+                self.clear(&mut state);
+                return;
+            }
+            if let Some(next) = &mut choice {
+                if state
+                    .choice
+                    .as_ref()
+                    .is_some_and(|old| old.record.record_id == next.record.record_id)
+                {
+                    return;
+                }
+                next.mark_pending();
+            }
+        }
+        if state.choice != choice {
+            state.choice = choice;
+            self.notify();
+        }
+    }
+
     fn bind(&self) {
         let mut state = lock_or_recover(&self.state);
         state.bound = true;
@@ -97,11 +231,16 @@ impl Observation {
     }
 
     fn disable(&self) {
-        let mut state = lock_or_recover(&self.state);
+        self.clear(&mut lock_or_recover(&self.state));
+    }
+
+    fn clear(&self, state: &mut Snapshot) {
         if !state.disabled {
-            state.choice = None;
+            let changed = state.choice.take().is_some();
             state.disabled = true;
-            if state.bound {
+            if state.bound && changed {
+                self.notify();
+            } else if state.bound {
                 self.wake.ready();
             }
         }
@@ -141,7 +280,10 @@ impl Inbox {
 
 impl Drop for Inbox {
     fn drop(&mut self) {
-        self.observation.disable();
+        // A bound monitor drains any queued clear before it handles EOF.
+        if !lock_or_recover(&self.observation.state).bound {
+            self.observation.disable();
+        }
     }
 }
 
@@ -151,11 +293,12 @@ pub(super) struct Pending {
 }
 
 impl Pending {
-    fn new(token: String, wake: Wake) -> Self {
+    fn new(token: String, wake: Wake, dirty: Arc<AtomicBool>) -> Self {
         let (tx, rx) = mpsc::sync_channel(64);
         let observation = Arc::new(Observation {
             state: Mutex::default(),
             wake,
+            dirty,
         });
         Self {
             rx,
@@ -167,7 +310,12 @@ impl Pending {
         }
     }
 
-    fn bind(self, terminal: &TerminalSession) {
+    fn bind(
+        self,
+        terminal: &TerminalSession,
+        shell: Option<super::session::ShellImage>,
+        hook: Option<Hook>,
+    ) {
         if lock_or_recover(&self.inbox.observation.state).disabled {
             return;
         }
@@ -180,11 +328,15 @@ impl Pending {
             self.inbox.observation.disable();
             return;
         };
+        let owners = Owners::new(
+            shell.is_some_and(|configured| inspector.is_shell(&configured)),
+            hook,
+        );
         let observation = self.inbox.observation.clone();
         let result = thread::Builder::new()
             .name("resume owners".into())
             .spawn(move || {
-                monitor(self.rx, inspector, &observation);
+                monitor(self.rx, inspector, &observation, owners);
             });
         if result.is_err() {
             self.inbox.observation.disable();
@@ -192,8 +344,12 @@ impl Pending {
     }
 }
 
-fn monitor(rx: mpsc::Receiver<Report>, inspector: Inspector, output: &Observation) {
-    let mut owners = Owners::default();
+fn monitor(
+    rx: mpsc::Receiver<Report>,
+    inspector: Inspector,
+    output: &Observation,
+    mut owners: Owners,
+) {
     let mut watching = false;
     loop {
         // No timer runs on idle panes. A retained handle identifies one process
@@ -217,17 +373,14 @@ fn monitor(rx: mpsc::Receiver<Report>, inspector: Inspector, output: &Observatio
         owners.refresh(Instant::now());
         let choice = owners.choice();
         watching = choice.is_some();
-        let mut state = lock_or_recover(&output.state);
-        if state.disabled {
-            break;
-        }
-        if report.is_some() {
-            state.processed += 1;
-        }
-        let changed = state.choice != choice;
-        state.choice = choice;
-        if changed {
-            output.wake.ready();
-        }
+        output.publish(choice);
+    }
+    // The sender may disappear before the mux reaps this PTY. Keep the
+    // observation alive through its deadline even after releasing all handles.
+    drop(owners);
+    drop(inspector);
+    if let Some(remaining) = output.root_exit(Instant::now()) {
+        thread::sleep(remaining);
+        output.disable();
     }
 }

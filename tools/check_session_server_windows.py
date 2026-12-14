@@ -2,10 +2,11 @@
 # requires-python = ">=3.11"
 # dependencies = ["pillow>=11.2", "psutil>=6"]
 # ///
-"""Exercise a named session through real Windows clients and check direct launch as a control."""
+"""Exercise automatically and explicitly named sessions through real Windows clients."""
 
 import argparse
 import ctypes
+from contextlib import nullcontext
 from ctypes import wintypes
 import hashlib
 import json
@@ -20,6 +21,7 @@ from typing import NamedTuple
 
 import psutil
 
+from build_windows import VERSION, binary_arch, stage_conpty
 from check_resize_windows import frame_geometry
 from win32_harness import (
     ROOT,
@@ -33,6 +35,7 @@ from win32_harness import (
     find_window,
     nushell_executable,
     type_keys,
+    type_text,
     wait_file,
     wait_until,
 )
@@ -43,6 +46,7 @@ HISTORY = (163, 83, 185)
 TAIL = (36, 155, 161)
 BEFORE_RESUME = (185, 146, 61)
 EDITOR = (202, 81, 46)
+AFTER_EDITOR = (58, 152, 203)
 F2, F4 = 0x71, 0x73
 USER = ctypes.windll.user32
 
@@ -60,7 +64,7 @@ def fixture_program(root):
     grid = None
     key_count = 0
     wrote_output = False
-    until = time.monotonic() + 180
+    until = time.monotonic() + 240
     while time.monotonic() < until:
         size = tuple(os.get_terminal_size())
         if grid != size:
@@ -92,14 +96,77 @@ def fixture_program(root):
     raise RuntimeError(f"Fixture {name} exceeded its deadline")
 
 
+class DesktopProcess:
+    """Keep the native process handle for the exit status, even after the PID is gone."""
+
+    def __init__(self, desktop, binary, args, cwd, env, log):
+        from distribution_desktop import window
+
+        info = window.ProcessInfo()
+        window.start_on_desktop(info, desktop, binary, [binary, *args], cwd, env, log)
+        window.close_handle(info.thread)
+        self.pid = info.pid
+        self.handle = info.process
+        self.returncode = None
+
+    def wait(self, timeout):
+        from distribution_desktop import window
+
+        if self.returncode is None:
+            status = window.wait_process(self.handle, int(timeout * 1000))
+            if status == window.WAIT_TIMEOUT:
+                raise subprocess.TimeoutExpired("private desktop client", timeout)
+            if status != 0:
+                raise ctypes.WinError()
+            code = wintypes.DWORD()
+            window.check(window.get_exit_code(self.handle, ctypes.byref(code)))
+            self.returncode = code.value
+            window.close_handle(self.handle)
+        return self.returncode
+
+    def poll(self):
+        try:
+            return self.wait(0)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def terminate(self):
+        from distribution_desktop import window
+
+        if self.poll() is None and not window.terminate(self.handle, 1) and self.poll() is None:
+            raise ctypes.WinError()
+
+    kill = terminate
+
+
 class Client(NamedTuple):
-    process: subprocess.Popen
+    process: subprocess.Popen | DesktopProcess
     hwnd: int
+
+    @property
+    def private(self):
+        return isinstance(self.process, DesktopProcess)
+
+    def key(self, vk):
+        if self.private:
+            from check_kitty_keyboard_windows import tap
+            tap(self.hwnd, vk)
+        else:
+            chord(self.hwnd, vk)
+
+    def text(self, text):
+        (type_text if self.private else type_keys)(self.hwnd, text)
+
+    def image(self):
+        if self.private:
+            from distribution_desktop.window import capture_client
+            return capture_client(self.hwnd)
+        return capture(self.hwnd).convert("RGB")
 
 
 def submit(client, text):
-    type_keys(client.hwnd, text)
-    chord(client.hwnd, 0x0D)
+    client.text(text)
+    client.key(0x0D)
 
 
 def for_json(path):
@@ -113,7 +180,7 @@ def for_json(path):
 
 def show_color(client, color, description):
     def rendered():
-        frame = capture(client.hwnd).convert("RGB")
+        frame = client.image()
         colors = frame.getcolors(frame.width * frame.height)
         return frame if any(count >= 20 and pixel == color for count, pixel in colors) else None
     return wait_until(rendered, 8, description)
@@ -127,6 +194,7 @@ class Check:
         self.output.mkdir(parents=True, exist_ok=True)
         self.cwd = root / "日本語 work"
         self.cwd.mkdir()
+        self.desktop = None
         self.launches = []
         self.children = []
         self.report = {
@@ -146,6 +214,8 @@ return {{
     {{ key = 'F4', action = act.SpawnTab }},
     {{ key = 'F5', action = act.activate_tab(0) }},
     {{ key = 'F6', action = act.activate_tab(1) }},
+    {{ key = 'F7', action = act.scroll_by_line(-30) }},
+    {{ key = 'F8', action = act.scroll_by_line(30) }},
   }}
 }}
 """, encoding="utf-8")
@@ -154,10 +224,15 @@ return {{
         self.report["events"].append(dict(stage=stage, **data))
         print(stage, data, flush=True)
 
-    def open(self, label, args, cwd):
-        with (self.output / f"{label}-stderr.txt").open("wb") as err:
-            process = subprocess.Popen([self.binary, *args], cwd=cwd, env=self.env,
-                                       stdout=subprocess.DEVNULL, stderr=err)
+    def open(self, label, args, cwd, *, foreground=True, desktop=None):
+        log = self.output / f"{label}-stderr.txt"
+        desktop = desktop or self.desktop
+        if desktop is None:
+            with log.open("wb") as err:
+                process = subprocess.Popen([self.binary, *args], cwd=cwd, env=self.env,
+                                           stdout=subprocess.DEVNULL, stderr=err)
+        else:
+            process = DesktopProcess(desktop, self.binary, args, cwd, self.env, log)
         self.launches.append(Client(process, 0))
 
         def window():
@@ -165,11 +240,18 @@ return {{
                 raise RuntimeError(f"{label} exited {process.returncode} before showing a window")
             return find_window(process.pid, "LazttyWindow")
 
-        hwnd, owner = wait_until(window, 20, f"{label} HWND")
+        hwnd, owner = wait_until(window, 45, f"{label} HWND")
         assert owner == process.pid, (label, owner, process.pid)
         client = Client(process, hwnd)
         self.launches[-1] = client
-        activate(hwnd)
+        if foreground and client.private:
+            from check_kitty_keyboard_windows import attached_keyboard, focus
+            with attached_keyboard(USER.GetWindowThreadProcessId(hwnd, None)):
+                focus(hwnd)
+                USER.SendMessageW(hwnd, 0x86, 1, 0)  # WM_NCACTIVATE
+                USER.SendMessageW(hwnd, 0x07, 0, 0)  # WM_SETFOCUS
+        elif foreground:
+            activate(hwnd)
         geometry = frame_geometry(hwnd)
         # The RESIZE profile exposes native resize grips on all three top targets.
         assert geometry["top hit tests"][1] == 12, (label, geometry)  # HTTOP
@@ -220,7 +302,7 @@ return {{
         return proof
 
     def hit(self, client, name, count):
-        chord(client.hwnd, ord("X"))
+        client.key(ord("X"))
         assert wait_file(self.root / f"{name}-keys.txt", str(count)) == str(count)
 
     def cleanup(self, name=None):
@@ -246,9 +328,10 @@ return {{
         except Exception as error:
             self.report["error"] = repr(error)
             for client in reversed(self.launches):
-                if client.hwnd and USER.GetForegroundWindow() == client.hwnd:
+                if client.hwnd and USER.IsWindow(client.hwnd) and (
+                        client.private or USER.GetForegroundWindow() == client.hwnd):
                     try:
-                        capture(client.hwnd).save(self.output / "failure.png")
+                        client.image().save(self.output / "failure.png")
                     except (OSError, RuntimeError):
                         pass
                     break
@@ -258,11 +341,74 @@ return {{
             raise
         finally:
             try:
-                self.cleanup(name)
+                self.cleanup(name or self.report.get("session"))
             finally:
                 (self.output / "result.json").write_text(
                     json.dumps(self.report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
                 )
+
+
+def isolated_check(source, root, output):
+    # session_pipe/build.rs hashes the entire image. A plain copy would share
+    # the user's pipe even with a different LOCALAPPDATA and a random name.
+    image = source.read_bytes()
+    binary = root / "laztty.exe"
+    binary.write_bytes(image + secrets.token_bytes(32))
+    stage_conpty(root, binary_arch(image))
+    check = Check(binary, root, output)
+    original = hashlib.sha256(image).hexdigest()
+    if check.report["sha256"] == original:
+        raise RuntimeError("Failed to isolate the fixture's session pipe")
+    check.record("isolated binary", source_sha256=original, conpty=VERSION)
+    for key in list(check.env):
+        if key.upper().startswith("LAZTTY_") or key.upper() == "OSC7577_TOKEN":
+            del check.env[key]
+    for key in ("LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME"):
+        directory = root / key
+        directory.mkdir()
+        check.env[key] = str(directory)
+    return check
+
+
+def start_managed_server(check, desktop, label):
+    """Hosted runners forbid job breakaway. Keep the real server in the test job."""
+    if not check.report.get("managed_server"):
+        return
+    from check_session_protocol_windows import Wire, endpoint
+
+    server = DesktopProcess(desktop, check.binary, ["__session-server"], check.root,
+                            check.env, check.output / f"{label}-server.txt")
+    check.launches.append(Client(server, 0))
+    build = check.report["sha256"]
+    wire = Wire(endpoint(build), {server.pid})
+    try:
+        wire.handshake(build)
+    finally:
+        wire.close()
+    check.record("managed server ready on isolated pipe", pid=server.pid, label=label)
+
+
+def fixture_server(process, check):
+    return (Path(process.exe()) == check.binary
+            and process.cmdline()[1:] == ["__session-server"])
+
+
+def stop_server(check, process):
+    if not process.is_running() or not fixture_server(process, check):
+        raise RuntimeError("Refusing to stop an unverified server")
+    process.kill()
+    process.wait(10)
+
+
+def cleanup_servers(check):
+    # A CLI command can auto-start a server before any workspace is published.
+    for process in psutil.process_iter(["exe"]):
+        if process.info["exe"] and Path(process.info["exe"]) == check.binary:
+            try:
+                if fixture_server(process, check):
+                    stop_server(check, process)
+            except psutil.NoSuchProcess:
+                pass
 
 
 def attach(check, name, label):
@@ -282,13 +428,24 @@ def click_fraction(client, fraction):
     point = x | (y << 16)
     screen = wintypes.POINT(x, y)
     USER.ClientToScreen(client.hwnd, ctypes.byref(screen))
-    USER.SetCursorPos(screen.x, screen.y)
+    if not client.private:
+        USER.SetCursorPos(screen.x, screen.y)
     for message, buttons in ((0x200, 0), (0x201, 1), (0x202, 0)):
-        USER.SendMessageW(client.hwnd, message, buttons, point)
+        if client.private:
+            if not USER.PostMessageW(client.hwnd, message, buttons, point):
+                raise ctypes.WinError()
+        else:
+            USER.SendMessageW(client.hwnd, message, buttons, point)
     time.sleep(.2)  # allow the focus change to round-trip through the session server
 
 
 def scroll_history(client, notches):
+    if client.private:
+        # The isolated desktop cannot own the physical pointer. Exercise the
+        # same history via a bound action without moving the user's mouse.
+        assert abs(notches) == 10
+        client.key(0x76 if notches > 0 else 0x77)
+        return
     rect = wintypes.RECT()
     USER.GetClientRect(client.hwnd, ctypes.byref(rect))
     point = wintypes.POINT(rect.right * 3 // 4, rect.bottom // 2)
@@ -297,7 +454,8 @@ def scroll_history(client, notches):
                       (point.x & 0xffff) | ((point.y & 0xffff) << 16))
 
 
-def managed(check, name):
+def managed(check):
+    name = f"e2e-{secrets.token_hex(6)}"
     value = f"session-state-{name}"
     editor_text = f"unsaved-{name}"
     disk_text = "original on disk"
@@ -333,7 +491,7 @@ def managed(check, name):
     assert check.listed(name)
 
     check.next_pane("B")
-    chord(first.hwnd, F2)
+    first.key(F2)
     b, split = check.child("B")
     assert 0 < split[0] < columns, (split, columns)
     show_color(first, READY["B"], "visible split pane")
@@ -345,7 +503,7 @@ def managed(check, name):
     check.hit(first, "B", 1)
 
     check.next_pane("C")
-    chord(first.hwnd, F4)
+    first.key(F4)
     c, tab_grid = check.child("C")
     assert tab_grid[0] == columns, tab_grid
     show_color(first, READY["C"], "visible second tab")
@@ -359,7 +517,7 @@ def managed(check, name):
     second = attach(check, name, "attach-after-close")
     show_color(second, READY["C"], "restored selected tab")
     check.hit(second, "C", 2)
-    chord(second.hwnd, 0x74)  # F5 selects the first tab
+    second.key(0x74)  # F5 selects the first tab
     click_fraction(second, .75)
     tail = show_color(second, TAIL, "last detached output")
     tail.save(check.output / "detached-tail.png")
@@ -379,7 +537,11 @@ def managed(check, name):
                  shell=shell.pid, split=b.pid, tab=c.pid)
 
     ready = 'call writefile([v:servername, string(getpid())], "editor-ready.txt")'
-    submit(second, f"^'{Path(nvim).as_posix()}' --clean -i NONE -n draft.txt -c '{ready}'")
+    # Only the prompt after Neovim exits may display this color. Waiting for the
+    # process alone can send the next command while Nu still restores input mode.
+    prompt = paint(AFTER_EDITOR).replace("\x1b", r"\e")
+    submit(second, f"^'{Path(nvim).as_posix()}' --clean -i NONE -n draft.txt -c '{ready}'; "
+           f'$env.PROMPT_COMMAND = {{|| "{prompt}" }}')
     server, editor_pid = wait_file(check.cwd / "editor-ready.txt").splitlines()
     editor = psutil.Process(int(editor_pid))
     check.children.append(editor)
@@ -391,15 +553,15 @@ def managed(check, name):
         return json.loads((result.stdout + result.stderr).strip())
 
     edited = [editor.pid, [disk_text + editor_text], 1]
-    type_keys(second.hwnd, f"A{editor_text}")
-    chord(second.hwnd, 0x1B)
+    second.text(f"A{editor_text}")
+    second.key(0x1B)
     wait_until(lambda: editor_state() == edited, 6, "modified editor buffer")
     color = "%02x%02x%02x" % EDITOR
     submit(second, f":set termguicolors | highlight SessionProof guibg=#{color} "
            f"| call matchadd('SessionProof', '{editor_text}')")
     show_color(second, EDITOR, "painted unsaved editor buffer before disconnect")
     assert draft.read_text().strip() == disk_text
-    chord(second.hwnd, 0x75)  # F6 selects the second tab
+    second.key(0x75)  # F6 selects the second tab
     check.hit(second, "C", 3)
     check.detach(second, force=True)
     assert all(p.is_running() for p in (shell, b, c, editor))
@@ -412,7 +574,7 @@ def managed(check, name):
     third = attach(check, name, "attach-after-kill")
     show_color(third, READY["C"], "second tab after forced disconnect")
     check.hit(third, "C", 4)
-    chord(third.hwnd, 0x74)  # F5 selects the first tab
+    third.key(0x74)  # F5 selects the first tab
     show_color(third, EDITOR, "painted unsaved editor buffer after reconnect").save(
         check.output / "reattached-editor.png"
     )
@@ -421,6 +583,7 @@ def managed(check, name):
     submit(third, ":wq")
     assert wait_file(draft, editor_text) == disk_text + editor_text
     editor.wait(8)
+    show_color(third, AFTER_EDITOR, "Nushell prompt after Neovim exited")
     recovered = check.shell(third, "shell-after-kill")
     assert_shell(recovered, original, columns)
     check.record("forced disconnect preserved Neovim and the hidden split disappeared",
@@ -434,21 +597,64 @@ def managed(check, name):
     check.record("explicit close removed the session and reaped its remaining children", name=name)
 
 
-def direct(check):
+def ordinary(check, *, baseline=False):
     check.next_pane("D")
-    client = check.open("direct", ["--config-file", check.profile, "--cwd", check.cwd], check.root)
+    client = check.open("ordinary", ["--config-file", check.profile, "--cwd", check.cwd], check.root)
     primary, full = check.child("D")
-    assert client.process.pid in {p.pid for p in primary.parents()}, (primary.pid, client.process.pid)
-    show_color(client, READY["D"], "direct pane")
+    if baseline:
+        assert client.process.pid in {p.pid for p in primary.parents()}
+    else:
+        name, = json.loads(check.cli("list").stdout)
+        assert name and primary.environ()["LAZTTY_SESSION"] == name
+        check.report.update(session=name, session_started=True)
+        # The first GUI may itself have started the independent server.
+        owner = next(parent for parent in primary.parents() if Path(parent.exe()) == check.binary)
+        assert fixture_server(owner, check) and owner.pid != client.process.pid
+    show_color(client, READY["D"], "initial pane")
     check.next_pane("E")
-    chord(client.hwnd, F2)
+    client.key(F2)
     split, half = check.child("E")
     assert 0 < half[0] < full[0], (half, full)
-    show_color(client, READY["E"], "direct split")
+    show_color(client, READY["E"], "visible split")
     check.hit(client, "E", 1)
     check.detach(client)
-    wait_until(lambda: not primary.is_running() and not split.is_running(), 8, "direct children reaped")
-    check.record("direct launch closed both child processes with the last GUI", full=full, split=half)
+    if baseline:
+        wait_until(lambda: not primary.is_running() and not split.is_running(), 8, "direct children reaped")
+        check.record("pre-server baseline reaped both children on GUI close", full=full, split=half)
+        return
+
+    assert primary.is_running() and split.is_running() and check.listed(name)
+    assert split.environ()["LAZTTY_SESSION"] == name and owner in split.parents()
+    attached = attach(check, name, "reattach")
+    show_color(attached, READY["E"], "reattached split")
+    check.hit(attached, "E", 2)
+    click_fraction(attached, .4)  # focus the left pane before comparing its undimmed color
+    show_color(attached, READY["D"], "reattached first pane")
+    check.hit(attached, "D", 1)
+    assert primary.is_running() and split.is_running()
+    check.detach(attached)
+    check.cli("close", name)
+    wait_until(lambda: not primary.is_running() and not split.is_running(), 8, "ordinary children reaped")
+    assert not check.listed(name)
+    check.report["session_closed"] = True
+    check.record("ordinary launch preserved both panes until explicit close", name=name,
+                 primary=primary.pid, split=split.pid, full=full, half=half)
+
+
+def run(args, desktop):
+    if args.baseline:
+        with tempfile.TemporaryDirectory(prefix="laztty-baseline-e2e-") as folder:
+            check = Check(args.baseline.resolve(), Path(folder), args.out / "baseline")
+            check.desktop = desktop
+            check.finish(lambda: ordinary(check, baseline=True))
+    for label, scenario in (("ordinary", ordinary), ("managed", managed)):
+        with tempfile.TemporaryDirectory(prefix=f"laztty-{label}-e2e-", ignore_cleanup_errors=True) as folder:
+            check = isolated_check(args.binary, Path(folder).resolve(), args.out / label)
+            check.desktop = desktop
+            try:
+                check.finish(lambda: scenario(check))
+            finally:
+                cleanup_servers(check)
 
 
 if __name__ == "__main__":
@@ -456,6 +662,8 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/laztty.exe")
     parser.add_argument("--baseline", type=Path, help="repeat the direct control on a pre-server release")
     parser.add_argument("--out", type=Path, default=ROOT / "target/measurements/session-server")
+    parser.add_argument("--private-desktop", action="store_true",
+                        help="use PrintWindow and posted input on a separate desktop")
     parser.add_argument("--fixture", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.fixture:
@@ -464,17 +672,11 @@ if __name__ == "__main__":
 
     sys.stdout.reconfigure(encoding="utf-8")
     USER.SetProcessDPIAware()
-    previous = USER.GetForegroundWindow()
+    from check_kitty_keyboard_windows import private_desktop
+    previous = None if args.private_desktop else USER.GetForegroundWindow()
     try:
-        for label, binary in [("direct", args.binary), ("baseline", args.baseline)]:
-            if binary:
-                with tempfile.TemporaryDirectory(prefix=f"laztty-{label}-e2e-", ignore_cleanup_errors=True) as folder:
-                    check = Check(binary.resolve(), Path(folder), args.out / label)
-                    check.finish(lambda: direct(check))
-        with tempfile.TemporaryDirectory(prefix="laztty-session-e2e-", ignore_cleanup_errors=True) as folder:
-            name = f"e2e-{secrets.token_hex(6)}"
-            check = Check(args.binary.resolve(), Path(folder), args.out / "managed")
-            check.finish(lambda: managed(check, name), name)
+        with private_desktop() if args.private_desktop else nullcontext((None, None)) as (desktop, _):
+            run(args, desktop)
     finally:
         if previous and USER.IsWindow(previous):
             USER.SetForegroundWindow(previous)

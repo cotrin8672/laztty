@@ -31,6 +31,7 @@ def run_probe(command, **kwargs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--system", action="store_true", help="check argv with the Windows inbox ConPTY and report OSC transport")
     parser.add_argument("--require-argv0", action="store_true", help="fail if ConPTY rewrites argv[0]")
     args = parser.parse_args()
     if os.name != "nt":
@@ -44,9 +45,15 @@ def main():
         for directory in (root / "A", root / "B"):
             directory.mkdir()
             shutil.copyfile(exe, directory / exe.name)
-        stage_conpty(root, binary_arch(exe.read_bytes()))
-        print(f"ConPTY package {VERSION}", flush=True)
         env = os.environ.copy()
+        if args.system:
+            env["LAZTTY_PROBE_SYSTEM"] = "1"
+            env["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32")
+            print("System ConPTY", flush=True)
+        else:
+            env.pop("LAZTTY_PROBE_SYSTEM", None)
+            stage_conpty(root, binary_arch(exe.read_bytes()))
+            print(f"ConPTY package {VERSION}", flush=True)
         env.pop("LAZTTY_PROBE_IMAGE", None)
         env.pop("LAZTTY_PROBE_PTY", None)
         env.pop("OSC7577_TOKEN", None)

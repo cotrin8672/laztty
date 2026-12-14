@@ -1,13 +1,13 @@
 use super::{
-    Host, dropped_files, taskbar,
+    dropped_files, taskbar,
     win32::{NON_RUDE_WINDOW, mark_windowed, window_proc},
 };
+use crate::session_window::AttachedWindow;
 use crate::{
     gui::{EventDispatcher, Wake, WindowEvent, create_gui_window, hwnd, run_event_loop},
     options::Options,
 };
 use anyhow::{Result, ensure};
-use laztty_core::TerminalSession;
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -33,28 +33,14 @@ use winit::{
     window::Window,
 };
 
-pub fn run(options: Options, client: Option<crate::session_client::SessionClient>) -> Result<()> {
+pub fn run(options: Options, client: crate::session_client::SessionClient) -> Result<()> {
     run_event_loop(|event_loop, proxy, ime_gate| {
         WindowDispatch::create(event_loop, options, client, proxy, ime_gate)
     })
 }
 
-pub(super) enum Model {
-    Direct(Box<Host>),
-    Attached(Box<crate::session_window::AttachedWindow>),
-}
-
-impl Model {
-    fn close_dnd(&self) {
-        match self {
-            Self::Direct(host) => host.notifications.dnd.close(),
-            Self::Attached(window) => window.close_dnd(),
-        }
-    }
-}
-
 pub(crate) struct WindowDispatch {
-    pub(super) model: RefCell<Model>,
+    pub(super) model: RefCell<AttachedWindow>,
     outcome: Cell<(bool, Option<Instant>)>,
     pending: RefCell<VecDeque<WindowEvent>>,
     error: RefCell<Option<anyhow::Error>>,
@@ -77,12 +63,7 @@ impl Drop for WindowDispatch {
                 RemoveWindowSubclass(hwnd, Some(window_proc), 0);
             }
         }
-        if let Model::Direct(host) = self.model.get_mut() {
-            host.dnd_hub().close();
-            host.close_forms();
-            drop(host.session_end.take());
-            host.session.for_each(TerminalSession::shutdown);
-        }
+        self.model.get_mut().close_dnd();
     }
 }
 
@@ -96,7 +77,7 @@ impl WindowDispatch {
     pub(crate) fn create(
         event_loop: &ActiveEventLoop,
         mut options: Options,
-        client: Option<crate::session_client::SessionClient>,
+        client: crate::session_client::SessionClient,
         proxy: EventLoopProxy<Wake>,
         ime_gate: Rc<crate::keyboard::LeaderImeGate>,
     ) -> Result<Rc<Self>> {
@@ -106,25 +87,14 @@ impl WindowDispatch {
         let (w, h) = window.inner_size().into();
         let hwnd = hwnd(&window)?;
         ime_gate.bind(hwnd);
-        let model = match client {
-            Some(client) => {
-                Model::Attached(Box::new(crate::session_window::AttachedWindow::create(
-                    window.clone(),
-                    renderer,
-                    options,
-                    client,
-                    &proxy,
-                    Rc::clone(&ime_gate),
-                )?))
-            }
-            None => Model::Direct(Box::new(Host::open(
-                window.clone(),
-                renderer,
-                options,
-                proxy.clone(),
-                Rc::clone(&ime_gate),
-            )?)),
-        };
+        let model = AttachedWindow::create(
+            window.clone(),
+            renderer,
+            options,
+            client,
+            &proxy,
+            Rc::clone(&ime_gate),
+        )?;
         let dispatch = Rc::new(WindowDispatch {
             model: RefCell::new(model),
             outcome: Cell::new((false, None)),
@@ -154,10 +124,6 @@ impl WindowDispatch {
             }
         }
         dispatch.show(maximized, w, h)?;
-        if let Model::Direct(host) = &mut *dispatch.model.borrow_mut() {
-            host.update_socket_panes();
-            host.configure_webview();
-        }
         dispatch.drain();
         Ok(dispatch)
     }
@@ -242,30 +208,16 @@ impl WindowDispatch {
                     WindowEvent::Wake(Wake::Output)
                         | WindowEvent::Winit(WinitEvent::RedrawRequested)
                 );
-            let outcome = match &mut *model {
-                Model::Direct(host) => host
-                    .event(event)
-                    .map(|()| (host.exit, host.next_deadline())),
-                Model::Attached(host) => host.dispatch(event),
-            };
-            match outcome {
+            match model.dispatch(event) {
                 Ok(next) => {
                     self.outcome.set(next);
-                    match &*model {
-                        Model::Direct(host) => self.ime_gate.sync(
-                            host.shortcuts.borrow().leader_deadline,
-                            host.webview_focused(),
-                        ),
-                        Model::Attached(host) => self.ime_gate.sync(host.leader_deadline(), false),
-                    }
+                    self.ime_gate
+                        .sync(model.leader_deadline(), model.webview_focused());
                     if next.0 {
                         model.close_dnd();
                     }
                     if refresh_progress && !next.0 {
-                        let progress = match &*model {
-                            Model::Direct(host) => host.session.progress(),
-                            Model::Attached(host) => host.progress(),
-                        };
+                        let progress = model.progress();
                         self.taskbar.update(progress, button_created);
                     }
                 }
@@ -279,13 +231,7 @@ impl WindowDispatch {
         if self.outcome.get().0 || self.dragging.get() || self.error.borrow().is_some() {
             return None;
         }
-        match &mut *model {
-            Model::Direct(host) => host
-                .file_drag
-                .take_drag()
-                .map(|plan| (plan, host.dnd_hub())),
-            Model::Attached(window) => window.take_drag(),
-        }
+        model.take_drag()
     }
 
     fn fail(&self, error: anyhow::Error) {
