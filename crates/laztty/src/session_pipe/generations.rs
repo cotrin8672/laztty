@@ -154,6 +154,15 @@ impl Registry {
         }
         Ok(dir)
     }
+
+    fn register(&self, entry: &Registration) -> Result<File> {
+        // The launcher's lease prevents retirement, not file replacement.
+        // Recheck the runtime even when this process started in the staged directory.
+        let dir = self.stage()?;
+        let lease = pin(&dir)?;
+        atomic_write(&self.instance_file(&dir), &serde_json::to_vec(entry)?)?;
+        Ok(lease)
+    }
 }
 
 // Keep the generation alive between lookup and CreateProcessW. Independent
@@ -178,12 +187,9 @@ pub(super) fn register(endpoint: &Endpoint, instance: &str) -> Result<Option<Fil
     let Some(registry) = Registry::open(&exe, endpoint.scope)? else {
         return Ok(None);
     };
-    let dir = registry.stage()?;
-    let lease = pin(&dir)?;
     let entry = Registration {
         wire: crate::session_wire::VERSION,
         owner: Owner::current(&endpoint.build, instance, &endpoint.name)?,
     };
-    atomic_write(&registry.instance_file(&dir), &serde_json::to_vec(&entry)?)?;
-    Ok(Some(lease))
+    registry.register(&entry).map(Some)
 }
