@@ -8,6 +8,7 @@ import subprocess
 
 
 DESKTOP_STEP = "Verify scroll, WebView clicks and pane input using the packaged ZIP"
+PREVIOUS_DESKTOP_STEP = "Verify scroll, WebView clicks and pane input on private desktops"
 DESKTOP_REPORTS = "Collect all desktop reports"
 RUNTIME_CHECKS = {
     "address-sanitizer": {
@@ -71,7 +72,7 @@ def desktop(actions):
         by_name = {job["name"]: job for job in jobs}
         sharded = "Desktop E2E (session)" in by_name
         job = by_name.get("Desktop E2E (session)" if sharded else "Desktop E2E", {})
-        step = next((s for s in job.get("steps", []) if s["name"] == DESKTOP_STEP), {})
+        step = next((s for s in job.get("steps", []) if s["name"] in (DESKTOP_STEP, PREVIOUS_DESKTOP_STEP)), {})
         if step.get("conclusion") not in ("success", "failure"):
             continue
         if sharded:

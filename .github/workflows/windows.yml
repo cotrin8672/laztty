@@ -446,6 +446,11 @@ jobs:
     needs: [debug, distribution, quality, runtime, desktop-plan, desktop]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: needs.desktop-plan.outputs.desktop-required == 'true'
+        with:
+          persist-credentials: false
+          sparse-checkout: tools
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.desktop-plan.outputs.desktop-required == 'true'
         with:
@@ -453,21 +458,17 @@ jobs:
           path: desktop-e2e
           merge-multiple: true
       - name: Collect all desktop reports
-        if: needs.desktop-plan.outputs.desktop-required == 'true'
-        shell: bash
+        if: ${{ !cancelled() && needs.desktop-plan.outputs.desktop-required == 'true' }}
+        working-directory: tools
         env:
-          SHARDS: ${{ needs.desktop-plan.outputs.shards }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}
         run: |
-          cd desktop-e2e
-          for shard in $(jq -r '.[]' <<< "$SHARDS"); do
-            test -s "standard-user/$shard.log"
-            cat "standard-user/$shard.log" >> standard-user/run.log
-          done
-          test -s result.json
-          test -s program-resume/ask/result.json
-          test -s program-resume/off/result.json
-          test "$DESKTOP_RESULT" = success
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from check_session_e2e import collect_reports
+          collect_reports(Path('../desktop-e2e'), os.environ['DESKTOP_RESULT'])
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() && needs.desktop-plan.outputs.desktop-required == 'true' }}
         with:

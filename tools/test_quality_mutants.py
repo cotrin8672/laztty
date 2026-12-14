@@ -28,6 +28,9 @@ class MutationDiscovery(unittest.TestCase):
             self.assertEqual(planned, 4)
             self.assertEqual(len(filters), 2)
             self.assertNotIn("--baseline", command)
+            for flag, field in (("--file", 1), ("--re", 3)):
+                values = [value for arg, value in zip(command, command[1:]) if arg == flag]
+                self.assertCountEqual(values, [scope[field] for scope in SCOPES["program-resume"]])
 
             run.return_value = {"caught": 3, "unviable": 1}
             with self.assertRaisesRegex(SystemExit, "3 of 4"):

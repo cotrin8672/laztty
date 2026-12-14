@@ -5,6 +5,7 @@
 """Run the distribution's recovery scenarios as a standard user on private desktops."""
 
 import argparse
+import json
 import re
 from pathlib import Path
 import subprocess
@@ -30,6 +31,26 @@ def program_cases(all_cases, shard):
     if not cases:
         raise ValueError(f"No program recovery cases for {shard}")
     return cases
+
+
+def collect_reports(root, result):
+    logs = root / "standard-user"
+    parts = []
+    for shard in SHARDS:
+        log = logs / f"{shard}.log"
+        data = log.read_bytes()
+        if not data.strip():
+            raise RuntimeError(f"Empty desktop log: {log}")
+        parts.append(data)
+    (logs / "run.log").write_bytes(b"".join(parts))
+    if result != "success":
+        raise RuntimeError(f"Desktop E2E matrix result: {result}")
+    if json.loads((root / "result.json").read_text(encoding="utf-8"))["passed"] is not True:
+        raise RuntimeError("Desktop motion and pane input did not pass")
+    for mode in ("ask", "off"):
+        report = json.loads((root / "program-resume" / mode / "result.json").read_text(encoding="utf-8"))
+        if "error" in report or report.get("managed_server") is not True:
+            raise RuntimeError(f"Invalid elevated recovery result for {mode}")
 
 
 def run_suite(binary, out, env, log, all_cases, shard):
