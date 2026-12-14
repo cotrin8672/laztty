@@ -1,10 +1,13 @@
 name: Windows build cache
 # PR runs can restore caches saved on dev or main, but not ones saved by other PRs.
-# Save each Windows job's dependency build outputs on dev so PRs into dev start warm.
+# A stacked PR may have neither dev nor main as its base. It can still read main.
 # Auto-merged PRs push with GITHUB_TOKEN, so tools/auto_merge_dev_pr.py dispatches this too.
 on:
   push:
     branches: [dev]
+  # Refresh the default-branch fallback between releases. Only compile on a miss.
+  schedule:
+    - cron: '37 16 * * 0,3'
   workflow_dispatch:
 
 permissions:
@@ -18,7 +21,11 @@ jobs:
   # Keep each job's build commands and cache scope in step with the job it warms.
   debug:
     name: Warm windows.yml debug
-    if: github.ref == 'refs/heads/dev'
+    if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'
+    # Keep debug assertions and line numbers. Avoid full PDBs on every mutant rebuild.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: '1'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -49,7 +56,7 @@ jobs:
 
   distribution:
     name: Warm windows.yml distribution
-    if: github.ref == 'refs/heads/dev'
+    if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -71,7 +78,7 @@ jobs:
 
   host-coverage:
     name: Warm quality.yml Windows workspace coverage
-    if: github.ref == 'refs/heads/dev'
+    if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -90,6 +97,8 @@ jobs:
           tool: cargo-llvm-cov@0.9.4
           fallback: none
       - name: Build what the coverage job compiles
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
         if: steps.build.outputs.build-cache-hit != 'true'
         shell: pwsh
         run: |
@@ -98,8 +107,6 @@ jobs:
           cargo +stable llvm-cov clean --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable test --locked --workspace --no-run
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable build --locked -p laztty --bin laztty
       - uses: ./.github/actions/windows-cargo-build-cache
         if: steps.build.outputs.build-cache-hit != 'true'
         with:
