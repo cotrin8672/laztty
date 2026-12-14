@@ -4,18 +4,22 @@ use super::{Arc, BTreeMap, DormantState, Live, PaneId, PaneKind, PaneSlot, Resul
 use crate::session_server::launch::{PreparedShell, StartedShell};
 use crate::session_server::persistence::{Candidates, Writer};
 use anyhow::{Context, ensure};
-use std::collections::BTreeSet;
 use std::sync::MutexGuard;
 use std::{sync::mpsc, thread};
 
 #[cfg(test)]
 pub(super) mod tests;
 
+pub(super) enum Decision {
+    // A claim, discard or cancelled preparation still owns this pane.
+    Reserved,
+    Preparing(Option<u64>),
+}
+
 #[derive(Default)]
 pub(super) struct Recovery {
     pub(super) candidates: Candidates,
-    pub(super) deciding: BTreeSet<PaneId>,
-    pub(super) preparing: BTreeMap<PaneId, Option<u64>>,
+    pub(super) decisions: BTreeMap<PaneId, Decision>,
     pub(super) pending: BTreeMap<PaneId, (PaneKind, DormantState)>,
     wake: Option<mpsc::SyncSender<()>>,
 }
@@ -43,10 +47,8 @@ impl Recovery {
     }
 
     pub(super) fn state_for_view(&self, pane: PaneId, view: u64) -> DormantState {
-        if self
-            .preparing
-            .get(&pane)
-            .is_some_and(|owner| owner.is_some_and(|id| id != view))
+        if let Some(Decision::Preparing(Some(owner))) = self.decisions.get(&pane)
+            && *owner != view
         {
             return DormantState::Starting;
         }
@@ -54,7 +56,7 @@ impl Recovery {
     }
 
     pub(super) fn state(&self, pane: PaneId) -> DormantState {
-        if self.preparing.contains_key(&pane) {
+        if matches!(self.decisions.get(&pane), Some(Decision::Preparing(_))) {
             return DormantState::PreparingShell;
         }
         self.pending
@@ -107,8 +109,7 @@ impl Live {
         self.programs.forget(pane);
         if let Some(recovery) = &mut self.recovery {
             recovery.pending.remove(&pane);
-            recovery.preparing.remove(&pane);
-            recovery.deciding.remove(&pane);
+            recovery.decisions.remove(&pane);
             recovery.candidates.remove(&pane);
             if recovery.pending.is_empty() && self.programs.jobs.is_empty() {
                 self.recovery = None;
@@ -177,9 +178,9 @@ impl Session {
             "pane is not visible"
         );
         ensure!(
-            live.recovery
-                .as_ref()
-                .is_some_and(|r| r.candidates.contains_key(&pane) && !r.deciding.contains(&pane)),
+            live.recovery.as_ref().is_some_and(
+                |r| r.candidates.contains_key(&pane) && !r.decisions.contains_key(&pane)
+            ),
             "no pending program for this pane"
         );
         live.focus_pane(id, pane)?;
@@ -191,8 +192,8 @@ impl Session {
         live.recovery
             .as_mut()
             .expect("pending program")
-            .deciding
-            .insert(pane);
+            .decisions
+            .insert(pane, Decision::Reserved);
         drop(guard);
         self.finish_choice(pane, pending.wait())
     }
@@ -208,7 +209,7 @@ impl Session {
         if recovery.state(pane) != DormantState::ResumePending {
             return result;
         }
-        recovery.deciding.remove(&pane);
+        recovery.decisions.remove(&pane);
         if result.is_ok() {
             live.programs.forget(pane);
             recovery.candidates.remove(&pane);

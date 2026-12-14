@@ -3,7 +3,7 @@
 mod resolve;
 mod start;
 
-use super::{Command, DormantState, Live, PaneId, Reply, Session};
+use super::{Command, DormantState, Live, PaneId, Reply, Session, recovery::Decision};
 use crate::session_server::persistence::OwnerKind;
 use crate::session_wire::{ProgramAction, ProgramPrompt};
 use anyhow::{Context, Result, ensure};
@@ -102,21 +102,19 @@ impl Live {
         );
         let recovery = self.recovery.as_mut().context("no pending program")?;
         ensure!(
-            recovery
-                .preparing
-                .get(&pane)
-                .is_some_and(|owner| owner.is_none_or(|id| id == view)),
+            recovery.state_for_view(pane, view) == DormantState::PreparingShell,
             "no matching shell preparation"
         );
         // The worker retains the decision slot until it drops the hook. No
         // record has been consumed and a late hook cannot proceed to claim.
-        recovery.preparing.remove(&pane);
+        recovery.decisions.insert(pane, Decision::Reserved);
         Ok(())
     }
 
     fn lookup(&self, pane: PaneId) -> Option<Lookup> {
         let recovery = self.recovery.as_ref()?;
-        if recovery.deciding.contains(&pane) || recovery.state(pane) != DormantState::ResumePending
+        if recovery.decisions.contains_key(&pane)
+            || recovery.state(pane) != DormantState::ResumePending
         {
             return None;
         }

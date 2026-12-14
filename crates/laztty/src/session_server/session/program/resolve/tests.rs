@@ -1,5 +1,14 @@
 use super::*;
-use crate::session_server::persistence::VerificationSummary;
+use crate::session_server::{
+    Access,
+    persistence::VerificationSummary,
+    session::{
+        DormantState, PaneKind, Session,
+        program::Plan,
+        recovery::tests::{command, paused},
+    },
+};
+use crate::session_wire::Command;
 use std::fs;
 
 fn copy_exe(path: &Path) {
@@ -146,81 +155,8 @@ fn rechecks_file_and_directory_identity_even_at_the_same_path() {
     assert!(!replaced.unchanged(&lookup));
 }
 
-#[test]
-fn cancel_only_the_visible_preparation_and_keep_the_record_for_retry() {
-    use crate::session_server::{
-        Access,
-        session::{
-            DormantState, PaneKind,
-            recovery::tests::{command, paused},
-        },
-    };
-    use crate::session_wire::Command;
-    let tmp = tempfile::tempdir().unwrap();
-    let (lookup, _) = fixture(tmp.path());
-    let session = paused();
-    for id in [1, 2] {
-        session.attach(id, true, Access::Owner).unwrap();
-        session.focus_window(id, true, 1, false).unwrap();
-    }
-    let layout = {
-        let mut guard = session.lock_live();
-        let live = guard.as_mut().unwrap();
-        let r = live.recovery.as_mut().unwrap();
-        r.candidates.insert(0, lookup.record.clone());
-        r.register(0, PaneKind::Local);
-        r.deciding.insert(0);
-        r.preparing.insert(0, Some(1));
-        assert_eq!(r.state_for_view(0, 1), DormantState::PreparingShell);
-        assert_eq!(r.state_for_view(0, 2), DormantState::Starting);
-        live.layout_revision
-    };
-    let cancel =
-        |id, revision| session.command(id, Some(revision), None, Command::CancelPreparation(0));
-    assert!(cancel(2, layout).is_err());
-    assert!(cancel(1, layout + 1).is_err());
-    session
-        .frozen
-        .store(true, std::sync::atomic::Ordering::Release);
-    assert!(cancel(1, layout).is_err());
-    session
-        .frozen
-        .store(false, std::sync::atomic::Ordering::Release);
-    command(&session, Command::FocusTab(1));
-    let current = || session.lock_live().as_ref().unwrap().layout_revision;
-    assert!(cancel(1, current()).is_err());
-    command(&session, Command::FocusTab(0));
-    cancel(1, current()).unwrap();
-    assert!(cancel(1, current()).is_err());
-    {
-        let mut guard = session.lock_live();
-        let live = guard.as_mut().unwrap();
-        assert!(live.lookup(0).is_none());
-        let r = live.recovery.as_mut().unwrap();
-        assert!(r.preparing.is_empty());
-        assert!(r.deciding.remove(&0));
-        assert_eq!(
-            live.lookup(0).unwrap().record.record_id,
-            lookup.record.record_id
-        );
-    }
-    session.close().unwrap();
-}
-
-#[test]
-fn resizing_while_preparing_a_job_expires_only_the_manual_offer() {
-    use crate::session_server::{
-        Access,
-        session::{
-            PaneKind,
-            program::Plan,
-            recovery::tests::{command, paused},
-        },
-    };
-    use crate::session_wire::Command;
-
-    let tmp = tempfile::tempdir().unwrap();
-    let (mut lookup, _) = fixture(tmp.path());
+fn paused_job(root: &Path) -> (Session, Plan) {
+    let (mut lookup, _) = fixture(root);
     let record = Arc::make_mut(&mut lookup.record);
     record.owner_kind = OwnerKind::Job;
     record.verification_summary.relationship = Relationship::DirectShellChild;
@@ -241,6 +177,78 @@ fn resizing_while_preparing_a_job_expires_only_the_manual_offer() {
             lookup,
         }
     };
+    (session, plan)
+}
+
+fn check_cancel_visibility(session: &Session, layout: u64) {
+    {
+        let guard = session.lock_live();
+        let r = guard.as_ref().unwrap().recovery.as_ref().unwrap();
+        assert_eq!(r.state_for_view(0, 1), DormantState::PreparingShell);
+        assert_eq!(r.state_for_view(0, 2), DormantState::Starting);
+    }
+    let cancel =
+        |id, revision| session.command(id, Some(revision), None, Command::CancelPreparation(0));
+    assert!(cancel(2, layout).is_err());
+    assert!(cancel(1, layout + 1).is_err());
+    session
+        .frozen
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert!(cancel(1, layout).is_err());
+    session
+        .frozen
+        .store(false, std::sync::atomic::Ordering::Release);
+    command(session, Command::FocusTab(1));
+    let current = || session.lock_live().as_ref().unwrap().layout_revision;
+    assert!(cancel(1, current()).is_err());
+    command(session, Command::FocusTab(0));
+}
+
+#[test]
+fn cancellation_after_hook_arrival_drops_the_job_and_allows_retry() {
+    use std::sync::mpsc;
+    let tmp = tempfile::tempdir().unwrap();
+    let (session, mut plan) = paused_job(tmp.path());
+    session.attach(2, true, Access::Owner).unwrap();
+    session.focus_window(2, true, 1, false).unwrap();
+    let (hook, peer) = mpsc::channel::<()>();
+    let prepared = session
+        .prepare_program(Some(1), &mut plan, |_, plan, active| {
+            check_cancel_visibility(&session, plan.layout);
+            // The wait has accepted the hook. Cancellation wins the live lock
+            // before the worker can hand the ready job to the claim step.
+            assert!(active());
+            command(&session, Command::CancelPreparation(0));
+            assert!(!active());
+            assert!(
+                session
+                    .command(1, Some(plan.layout), None, Command::CancelPreparation(0))
+                    .is_err()
+            );
+            assert!(session.lock_live().as_ref().unwrap().lookup(0).is_none());
+            Ok(Some(hook))
+        })
+        .unwrap();
+    assert!(prepared.is_none());
+    assert_eq!(peer.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    {
+        let guard = session.lock_live();
+        let live = guard.as_ref().unwrap();
+        assert!(live.mux.terminal(0).is_none());
+        assert_eq!(
+            live.lookup(0).unwrap().record.record_id,
+            plan.lookup.record.record_id
+        );
+    }
+    command(&session, Command::InspectProgram(0));
+    assert!(session.take_program_prompt(1).unwrap().job);
+    session.close().unwrap();
+}
+
+#[test]
+fn resizing_while_preparing_a_job_expires_only_the_manual_offer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (session, plan) = paused_job(tmp.path());
     let check = |automatic, manual| {
         let guard = session.lock_live();
         let live = guard.as_ref().unwrap();
