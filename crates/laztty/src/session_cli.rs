@@ -266,7 +266,8 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             "workspace storage requires medium integrity. Run session recover without elevation."
         );
     }
-    if generations::forward_existing(destination(&command))? {
+    if generations::forward_existing(destination(&command), || Target::Local(Scope::Logon).list())?
+    {
         return Ok(());
     }
     match command {
@@ -278,23 +279,9 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
         } => recovery::run(name, discard, window, window_args),
         SessionCommand::List { target } => {
             let target = target.into_target();
-            let mut names =
-                match target.with_connection(false, |mut client| client.request(Request::List)) {
-                    Ok(Reply::Sessions(names)) => names,
-                    Ok(_) => bail!("unexpected session list response"),
-                    Err(error)
-                        if matches!(target, Target::Local(_))
-                            && error
-                                .downcast_ref::<std::io::Error>()
-                                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
-                    {
-                        Vec::new()
-                    }
-                    Err(error) => return Err(error),
-                };
+            let mut names = target.list()?;
             if matches!(target, Target::Local(Scope::Logon)) {
-                names.extend(generations::Catalog::load(false)?.names());
-                names.sort_unstable();
+                generations::Catalog::load(false).merge_names(&mut names);
             }
             attach_cli(STD_OUTPUT_HANDLE);
             println!("{}", serde_json::to_string(&names)?);
@@ -425,6 +412,24 @@ enum Target {
 }
 
 impl Target {
+    fn list(&self) -> Result<Vec<String>> {
+        self.list_response(self.with_connection(false, |mut client| client.request(Request::List)))
+    }
+
+    fn list_response(&self, response: Result<Reply>) -> Result<Vec<String>> {
+        match response {
+            Ok(Reply::Sessions(names)) => Ok(names),
+            Ok(_) => bail!("unexpected session list response"),
+            Err(error)
+                if matches!(self, Target::Local(_))
+                    && error.is::<crate::session_pipe::ServerNotRunning>() =>
+            {
+                Ok(Vec::new())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn with_connection<T: Send + 'static>(
         &self,
         start: bool,

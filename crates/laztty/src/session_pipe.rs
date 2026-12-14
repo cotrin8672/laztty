@@ -45,6 +45,14 @@ pub(crate) enum Scope {
     SshShare,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ServerNotRunning {
+    #[error("the local session server is not running")]
+    Logon,
+    #[error("no SSH-shared session server for this laztty build and Windows user/integrity level")]
+    SshShare,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Access {
     Owner,
@@ -149,8 +157,8 @@ pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
         if win_error(&error, ERROR_FILE_NOT_FOUND) {
             if !start {
                 return Err(error).context(match scope {
-                    Scope::Logon => "the local session server is not running",
-                    Scope::SshShare => "no SSH-shared session server for this laztty build and Windows user/integrity level",
+                    Scope::Logon => ServerNotRunning::Logon,
+                    Scope::SshShare => ServerNotRunning::SshShare,
                 });
             }
             if launched.is_none() {

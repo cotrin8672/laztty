@@ -5,6 +5,7 @@
 """Exercise a ZIP upgrade and rollback through public session commands on a private desktop."""
 
 import argparse
+from _winapi import CloseHandle, CreateFile, GENERIC_READ, OPEN_EXISTING
 from contextlib import contextmanager
 import ctypes
 import json
@@ -71,6 +72,9 @@ class Commands:
         self.desktop = desktop
         self.env = {k: v for k, v in os.environ.items()
                     if not k.upper().startswith(("LAZTTY_", "ORZMA_")) and k.upper() != "OSC7577_TOKEN"}
+        # DesktopProcess combines stdout and stderr. Keep generation warnings
+        # separate so we still validate the entire CLI JSON response.
+        self.env["LAZTTY_LOG_FILE"] = str(root / "generations.log")
         for key in ("LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME"):
             (root / key).mkdir()
             self.env[key] = str(root / key)
@@ -120,7 +124,7 @@ class Commands:
         raw = log.read_bytes()
         return json.loads(raw) if raw.strip() else None
 
-    def gui(self, version, target, action, name):
+    def gui(self, version, target, action, name, *, volatile=False):
         with self.launch(version, (action, name)) as (proc, _):
             def window():
                 if proc.poll() is not None:
@@ -131,7 +135,14 @@ class Commands:
             hwnd, pid = wait_until(window, 60, f"{action} window", interval=.05)
             if version is not target:
                 assert pid != proc.pid and Path(psutil.Process(pid).exe()) == target.binary
-            directory, server = workspace(target, name)
+            else:
+                assert pid == proc.pid, "a different build intercepted a local window"
+            if volatile:
+                registration, = target.binary.parent.glob("server-*.json")
+                server = psutil.Process(json.loads(registration.read_bytes())["owner"]["pid"])
+                directory = None
+            else:
+                directory, server = workspace(target, name)
             shell, = shells(server, SHELL, 1)
             runtime = loaded_runtime(server.pid, target.binaries, localappdata=self.env["LOCALAPPDATA"])
             view = target.binary.with_name("laztty-view.exe")
@@ -145,9 +156,29 @@ class Commands:
 
 def scenario(commands, a, b):
     old, new = (f"generation-{secrets.token_hex(6)}" for _ in range(2))
+    # A live but non-persistent session reserves no on-disk name. When
+    # storage returns, a second build can legitimately have the same name.
+    assert commands.cli(a, "list") == []  # Let laztty create its private registry.
+    blocker = a.root / "LOCALAPPDATA/laztty/workspaces/v1"
+    blocker.parent.mkdir()
+    blocker.touch()
+    _, volatile, transient = commands.gui(a, a, "new", new, volatile=True)
+    blocker.unlink()
+    blocker.parent.rmdir()
+    assert commands.cli(b, "list") == [new]
+    current = commands.gui(b, b, "new", new)
+    _, second, other = current
+    assert commands.gui(b, b, "attach", new) == current
+    for version in (a, b):
+        pane, = commands.cli(version, "panes", new)
+        assert Path(pane["cwd"]).samefile(version.cli.parent)
+        assert commands.cli(version, "list") == [new]
+    commands.cli(a, "close", new)
+    wait_until(lambda: not transient.is_running(), 10, "volatile shell exit")
+    assert other.is_running()
+    stop_server(a, volatile)
+
     directory, first, shell = commands.gui(a, a, "new", old)
-    assert commands.cli(b, "list") == [old]
-    _, second, other = commands.gui(b, b, "new", new)
     assert first != second and shell != other
     for version in (a, b):
         assert sorted(commands.cli(version, "list")) == sorted([old, new])
@@ -158,6 +189,17 @@ def scenario(commands, a, b):
     wait_until(lambda: (directory / "index.json").exists(), 10, "committed workspace")
     stop_server(a, first)
     wait_until(lambda: not shell.is_running(), 10, "old shell exit")
+    # Deny access to the runtime registry without changing the saved workspace.
+    # Local commands should still work while compatible clients are unavailable.
+    lock = b.binary.parent.parent / "registry.lock"
+    handle = CreateFile(str(lock), GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0)
+    try:
+        assert commands.cli(b, "list") == [new]
+        assert commands.gui(b, b, "attach", new) == current
+        saved, = commands.cli(b, "recover", "--list")
+        assert saved["name"] == old and saved["reason"].startswith("different build")
+    finally:
+        CloseHandle(handle)
     candidate, = commands.cli(b, "recover", "--list")
     assert candidate["name"] == old and candidate["reason"] == "unclean shutdown"
     restored, restarted, replacement = commands.gui(b, a, "recover", old)

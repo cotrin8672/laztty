@@ -67,6 +67,26 @@ fn parse_args(args: &[&str]) -> std::result::Result<ParsedSession, clap::Error> 
 }
 
 #[test]
+fn only_an_absent_local_pipe_counts_as_an_empty_current_list() {
+    let local = Target::Local(Scope::Logon);
+    let missing = || std::io::Error::from(std::io::ErrorKind::NotFound);
+    let absent = Err(missing()).context(crate::session_pipe::ServerNotRunning::Logon);
+    assert!(local.list_response(absent).unwrap().is_empty());
+    assert!(
+        local
+            .list_response(Err(missing()).context("failed to verify server"))
+            .is_err()
+    );
+    assert!(local.list_response(Ok(Reply::Ok)).is_err());
+    assert_eq!(
+        local
+            .list_response(Ok(Reply::Sessions(vec!["local".into()])))
+            .unwrap(),
+        ["local"]
+    );
+}
+
+#[test]
 fn generation_routing_excludes_creation_remote_and_ssh_shared_requests() {
     use generations::Destination::{Running, Saved};
     for (args, expected) in [

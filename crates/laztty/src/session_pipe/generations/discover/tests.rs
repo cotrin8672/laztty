@@ -11,6 +11,19 @@ fn target() -> RecoveryTarget {
 }
 
 #[test]
+fn current_server_has_first_choice_only_for_running_sessions() {
+    let running = Destination::Running("work");
+    let current = || Ok(vec!["work".into()]);
+    let unavailable = || anyhow::bail!("unreachable");
+    assert!(!running.needs_lookup(false, unavailable).unwrap());
+    assert!(!running.needs_lookup(true, current).unwrap());
+    assert!(running.needs_lookup(true, || Ok(Vec::new())).unwrap());
+    assert!(running.needs_lookup(true, unavailable).is_err());
+    let saved = Destination::Saved("work");
+    assert!(saved.needs_lookup(true, unavailable).unwrap());
+}
+
+#[test]
 fn overlapping_names_are_selected_only_for_the_requested_operation() {
     let (_root, registry) = fixture();
     let dir = registry.stage().unwrap();
@@ -37,6 +50,9 @@ fn overlapping_names_are_selected_only_for_the_requested_operation() {
     };
     let live = Destination::Running("work");
     let recovery = Destination::Saved("work");
+    let mut names = vec!["work".into(), "other".into()];
+    mixed().merge_names(&mut names);
+    assert_eq!(names, ["other", "work"]);
     assert_eq!(
         mixed().select(live).unwrap().unwrap().1,
         Binding::Running("instance".into())

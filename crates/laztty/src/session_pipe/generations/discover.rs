@@ -101,7 +101,10 @@ pub(crate) fn check_target(target: &RecoveryTarget) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn forward_existing(destination: Option<Destination<'_>>) -> Result<bool> {
+pub(crate) fn forward_existing(
+    destination: Option<Destination<'_>>,
+    current: impl FnOnce() -> Result<Vec<String>>,
+) -> Result<bool> {
     if let Some(route) = ROUTED.get() {
         route.binding.validate(destination)?;
         return Ok(false);
@@ -109,7 +112,27 @@ pub(crate) fn forward_existing(destination: Option<Destination<'_>>) -> Result<b
     let Some(destination) = destination else {
         return Ok(false);
     };
-    Catalog::load(matches!(destination, Destination::Saved(_)))?.forward(destination)
+    let others = other_runtimes();
+    let registered = others.iter().any(|runtime| runtime.registration.is_some());
+    if !destination.needs_lookup(registered, current)? {
+        return Ok(false);
+    }
+    Catalog::scan(others, matches!(destination, Destination::Saved(_))).forward(destination)
+}
+
+impl Destination<'_> {
+    fn needs_lookup(
+        self,
+        registered: bool,
+        current: impl FnOnce() -> Result<Vec<String>>,
+    ) -> Result<bool> {
+        let Self::Running(name) = self else {
+            return Ok(true);
+        };
+        // A volatile session may share its name with another build. Only
+        // look elsewhere if the invoking build confirms it has no match.
+        Ok(registered && !current()?.iter().any(|n| n == name))
+    }
 }
 
 struct Runtime {
@@ -221,13 +244,17 @@ pub(super) fn list(
 // Ordinary launches need not enumerate or attach to prior generations.
 // Use the same registry and per-runtime locks as discovery during cleanup.
 pub(crate) fn retire_unused() -> Result<()> {
-    if let Some(registry) = Registry::open(&std::env::current_exe()?, Scope::Logon)? {
-        drop(registry.runtimes()?);
-    }
-    Ok(())
+    Registry::discover().map(drop)
 }
 
 impl Registry {
+    fn discover() -> Result<Vec<Runtime>> {
+        let Some(registry) = Self::open(&std::env::current_exe()?, Scope::Logon)? else {
+            return Ok(Vec::new());
+        };
+        registry.runtimes()
+    }
+
     fn runtimes(&self) -> Result<Vec<Runtime>> {
         let mut runtimes = Vec::new();
         for item in fs::read_dir(&self.root)? {
@@ -316,42 +343,44 @@ pub(super) fn retire(dir: &Path, retained: impl FnOnce() -> Result<bool>) -> Res
     Ok(())
 }
 
-#[derive(Default)]
 pub(crate) struct Catalog {
     routes: Vec<(Runtime, Vec<String>, Vec<RecoveryEntry>)>,
 }
 
+fn other_runtimes() -> Vec<Runtime> {
+    Registry::discover().unwrap_or_else(|error| {
+        tracing::warn!("other session generations unavailable: {error:#}");
+        Vec::new()
+    })
+}
+
 impl Catalog {
-    pub(crate) fn load(saved: bool) -> Result<Self> {
-        if ROUTED.get().is_some() {
-            return Ok(Self::default());
-        }
-        let Some(registry) = Registry::open(&std::env::current_exe()?, Scope::Logon)? else {
-            return Ok(Self::default());
-        };
-        let runtimes = registry.runtimes()?;
-        drop(registry);
-        let mut routes = Vec::new();
-        for runtime in runtimes {
-            let (names, entries) = if saved {
-                (
-                    Vec::new(),
-                    Store::local(&runtime.build, "inventory")?.list_recoverable()?,
-                )
-            } else {
-                let names = runtime.running().unwrap_or_else(|err| {
-                    tracing::warn!("generation probe failed: {err:#}");
-                    Vec::new()
-                });
-                (names, Vec::new())
-            };
-            routes.push((runtime, names, entries));
-        }
-        Ok(Self { routes })
+    pub(crate) fn load(saved: bool) -> Self {
+        Self::scan(other_runtimes(), saved)
     }
 
-    pub(crate) fn names(self) -> impl Iterator<Item = String> {
-        self.routes.into_iter().flat_map(|(_, names, _)| names)
+    fn scan(runtimes: Vec<Runtime>, saved: bool) -> Self {
+        let mut routes = Vec::new();
+        for runtime in runtimes {
+            let items = if saved {
+                Store::local(&runtime.build, "inventory")
+                    .and_then(|store| store.list_recoverable())
+                    .map(|entries| (Vec::new(), entries))
+            } else {
+                runtime.running().map(|names| (names, Vec::new()))
+            };
+            match items {
+                Ok((names, entries)) => routes.push((runtime, names, entries)),
+                Err(error) => tracing::warn!("generation {} unavailable: {error:#}", runtime.build),
+            }
+        }
+        Self { routes }
+    }
+
+    pub(crate) fn merge_names(self, current: &mut Vec<String>) {
+        current.extend(self.routes.into_iter().flat_map(|(_, names, _)| names));
+        current.sort_unstable();
+        current.dedup();
     }
 
     pub(crate) fn entries(self) -> impl Iterator<Item = RecoveryEntry> {
