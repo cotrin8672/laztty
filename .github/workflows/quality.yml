@@ -256,6 +256,8 @@ jobs:
     needs: source
     runs-on: windows-latest
     timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -276,9 +278,6 @@ jobs:
         shell: pwsh
         env:
           BASE_SHA: ${{ needs.source.outputs.base }}
-          # Coverage comes from the instrumentation counters, not from debug info. Keeping only line
-          # tables shrinks the PDBs the linker writes, and backtraces still show file and line.
-          CARGO_PROFILE_DEV_DEBUG: line-tables-only
           # Re-executed test helpers can be killed during profile initialization. Share the
           # parent's continuous counters by binary signature instead of writing a header per PID.
           LLVM_PROFILE_FILE_NAME: laztty-%m.profraw
