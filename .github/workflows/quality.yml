@@ -258,6 +258,9 @@ jobs:
     timeout-minutes: 35
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # Re-executed test helpers can be killed during profile initialization. Share the
+      # parent's continuous counters by binary signature instead of writing a header per PID.
+      LLVM_PROFILE_FILE_NAME: laztty-%m.profraw
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -273,16 +276,11 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.9.4
           fallback: none
-      - name: Generate Windows workspace coverage reports
-        id: report
+      - name: Prepare Windows coverage instrumentation
         shell: pwsh
-        env:
-          BASE_SHA: ${{ needs.source.outputs.base }}
-          # Re-executed test helpers can be killed during profile initialization. Share the
-          # parent's continuous counters by binary signature instead of writing a header per PID.
-          LLVM_PROFILE_FILE_NAME: laztty-%m.profraw
         run: |
-          Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode | Out-String)
+          Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode |
+            Tee-Object -FilePath "$env:RUNNER_TEMP/coverage-env.ps1" | Out-String)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
             try {
@@ -295,45 +293,82 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $instrumentedExe = Join-Path $env:CARGO_TARGET_DIR 'debug/laztty.exe'
           if (Test-Path -LiteralPath $instrumentedExe) { Remove-Item -LiteralPath $instrumentedExe }
-          $continuousProfile = $env:LLVM_PROFILE_FILE
-          # Library unit tests (especially laztty-core hot loops) never kill their own process.
-          # Keep the continuous-mode RUSTFLAGS to reuse the build cache, but avoid %c memory-mapped
-          # NTFS writes during non-laztty unit tests.
-          $env:LLVM_PROFILE_FILE = Join-Path (Split-Path -Parent $continuousProfile) 'laztty-unit-%p-%m.profraw'
-          cargo +stable test --locked --workspace --exclude laztty
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:LLVM_PROFILE_FILE = $continuousProfile
-          cargo +stable test --locked -p laztty
+          "COVERAGE_EXE=$instrumentedExe" >> $env:GITHUB_ENV
+          "COVERAGE_STAGE=$env:RUNNER_TEMP/host-coverage-e2e" >> $env:GITHUB_ENV
+      - name: Build instrumented workspace tests
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          # Match windows-build-cache.yml so Cargo resolves the same dependency features.
+          cargo +stable test --locked --workspace --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Integration tests already build the normal binary with the workspace test dependencies.
-          if (!(Test-Path -LiteralPath $instrumentedExe -PathType Leaf)) { throw 'Missing instrumented laztty.exe' }
+          if (!(Test-Path -LiteralPath $env:COVERAGE_EXE -PathType Leaf)) { throw 'Missing instrumented laztty.exe' }
+      - name: Run instrumented workspace tests
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          cargo +stable test --locked --workspace
+      - name: Report workspace coverage before E2E
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
           New-Item -ItemType Directory -Force -Path target/quality/host-coverage | Out-Null
           cargo +stable llvm-cov report --locked --json --summary-only `
             --output-path target/quality/host-coverage/unit-only-summary.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $stage = Join-Path $env:RUNNER_TEMP 'host-coverage-e2e'
-          $e2eOut = Join-Path $env:RUNNER_TEMP 'host-coverage-e2e-out'
-          python tools/build_windows.py --conpty-only --binary $instrumentedExe --output-dir $stage
+      - name: Stage instrumented Windows binary and E2E dependencies
+        shell: pwsh
+        run: |
+          python tools/build_windows.py --conpty-only --binary $env:COVERAGE_EXE --output-dir $env:COVERAGE_STAGE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install psutil==7.2.2 "pillow>=11.2"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/check_session_protocol_windows.py --binary (Join-Path $stage 'laztty.exe') --out $e2eOut
+      - name: Measure session protocol coverage
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          $e2eOut = Join-Path $env:RUNNER_TEMP 'host-coverage-e2e-out'
+          python tools/check_session_protocol_windows.py --binary (Join-Path $env:COVERAGE_STAGE 'laztty.exe') --out $e2eOut
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/check_coverage_panes.py $stage --output target/quality/host-coverage/panes
+      - name: Measure pane input coverage
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          python tools/check_coverage_panes.py $env:COVERAGE_STAGE --output target/quality/host-coverage/panes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/check_shared_webview_windows.py --managed-server --binary $instrumentedExe --out target/quality/host-coverage/webview
+      - name: Measure shared WebView coverage
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          python tools/check_shared_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --out target/quality/host-coverage/webview
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/check_shared_webview_windows.py --managed-server --binary $instrumentedExe --placement --out target/quality/host-coverage/placement
+      - name: Measure WebView placement coverage
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          python tools/check_shared_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --placement --out target/quality/host-coverage/placement
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/check_ssh_webview_windows.py --managed-server --binary $instrumentedExe --recovery --out target/quality/host-coverage/ssh-webview
+      - name: Measure SSH WebView recovery coverage
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          python tools/check_ssh_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --recovery --out target/quality/host-coverage/ssh-webview
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable llvm-cov report --locked --object $instrumentedExe --html --output-dir target/quality/host-coverage
+      - name: Generate Windows workspace coverage reports
+        id: report
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ needs.source.outputs.base }}
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          cargo +stable llvm-cov report --locked --object $env:COVERAGE_EXE --html --output-dir target/quality/host-coverage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable llvm-cov report --locked --object $instrumentedExe --json --summary-only `
+          cargo +stable llvm-cov report --locked --object $env:COVERAGE_EXE --json --summary-only `
             --output-path target/quality/host-coverage/summary.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:BASE_SHA) {
-            cargo +stable llvm-cov report --locked --object $instrumentedExe --lcov --output-path target/quality/host-coverage/coverage.info
+            cargo +stable llvm-cov report --locked --object $env:COVERAGE_EXE --lcov --output-path target/quality/host-coverage/coverage.info
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } elseif ($env:GITHUB_EVENT_NAME -in 'pull_request', 'merge_group') {
             throw 'Missing base SHA for changed-line coverage'
