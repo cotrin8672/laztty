@@ -106,6 +106,7 @@ jobs:
     timeout-minutes: 3
     outputs:
       desktop-required: ${{ steps.plan.outputs.desktop_required }}
+      shards: ${{ steps.plan.outputs.shards }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -128,6 +129,8 @@ jobs:
           else
             "${plan[@]}" --all-paths | grep '^desktop_required=' >> "$GITHUB_OUTPUT"
           fi
+          cd tools
+          python -c 'import json, check_session_e2e as e2e; print("shards=" + json.dumps(e2e.SHARDS))' >> "$GITHUB_OUTPUT"
 
   runtime:
     if: |
@@ -140,6 +143,10 @@ jobs:
 
   debug:
     if: github.event_name != 'workflow_dispatch' || inputs.suite == 'windows'
+    # Keep debug assertions and line numbers. Avoid full PDBs on every mutant rebuild.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: '1'
     runs-on: windows-latest
     outputs:
       abi-required: ${{ steps.ghostty_abi.outputs.changed }}
@@ -329,13 +336,17 @@ jobs:
           save: 'true'
 
   desktop:
-    name: Desktop E2E
+    name: Desktop E2E (${{ matrix.shard }})
     needs: [distribution, desktop-plan]
     if: needs.desktop-plan.outputs.desktop-required == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.desktop-plan.outputs.shards) }}
     runs-on: windows-latest
     timeout-minutes: 26
-    outputs:
-      passed: ${{ steps.motion.outcome == 'success' && steps.recovery.outcome == 'success' }}
+    env:
+      SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -348,19 +359,28 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install the Python script runner
+        id: install
         run: python -m pip install uv==0.12.19
-      - name: Verify scroll, WebView clicks and pane input on private desktops
+      - name: Verify scroll, WebView clicks and pane input using the packaged ZIP
+        if: matrix.shard == 'session'
         id: motion
         run: |
           uv run --python 3.13 --script tools/check_distribution_desktop.py target/package/laztty-windows-x64.zip --manifest target/package/laztty.json --output target/desktop-e2e --configure-hosted-runner
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify program recovery on private desktops
         id: recovery
-        if: ${{ !cancelled() && steps.motion.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          Expand-Archive -LiteralPath target/package/laztty-windows-x64.zip -DestinationPath target/resume-bundle
-          uv run --python 3.13 --script tools/check_program_resume_windows.py --managed-server --binary target/resume-bundle/laztty.exe --out target/desktop-e2e/program-resume
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archive = 'target/package/laztty-windows-x64.zip'
+          $manifest = Get-Content -Raw target/package/laztty.json | ConvertFrom-Json
+          if ((Get-FileHash $archive).Hash -ne $manifest.architecture.'64bit'.hash) { throw 'ZIP hash mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath target/resume-bundle
+          New-Item -ItemType Directory -Force target/desktop-e2e | Out-Null
+          # The second program shard has the shortest standard-user cases.
+          if ($env:SHARD -eq 'resume-2') {
+            uv run --python 3.13 --script tools/check_program_resume_windows.py --managed-server --binary target/resume-bundle/laztty.exe --out target/desktop-e2e/program-resume
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           # Hosted Windows runs elevated even with runas /trustlevel. Exercise
           # recovery under a disposable standard account on this VM.
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a hosted runner' }
@@ -387,7 +407,7 @@ jobs:
             }
             $launch = @{
               FilePath = $python
-              ArgumentList = '-X utf8 tools/check_session_e2e.py resume-bundle/laztty.exe results/standard-user'
+              ArgumentList = "-X utf8 tools/check_session_e2e.py resume-bundle/laztty.exe results/standard-user --shard $env:SHARD"
               Credential = $credential
               LoadUserProfile = $true
               WorkingDirectory = $dir
@@ -407,21 +427,55 @@ jobs:
             if (Test-Path "$dir\stderr.txt") { Get-Content "$dir\stderr.txt" }
             if (Test-Path "$dir\results\standard-user") {
               Copy-Item -Recurse "$dir\results\standard-user" target/desktop-e2e/
-              Get-Content target/desktop-e2e/standard-user/run.log
+              Rename-Item target/desktop-e2e/standard-user/run.log "$env:SHARD.log"
+              Get-Content "target/desktop-e2e/standard-user/$env:SHARD.log"
             }
           }
+      - name: Require the checks assigned to this runner
+        if: ${{ !cancelled() && (steps.recovery.outcome != 'success' || (matrix.shard == 'session' && steps.motion.outcome != 'success')) }}
+        run: throw "Desktop E2E did not complete for $env:SHARD"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: windows-desktop-e2e
+          name: windows-desktop-e2e-${{ matrix.shard }}
           path: target/desktop-e2e/
+          if-no-files-found: error
 
   check:
     if: ${{ always() && github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows') }}
     needs: [debug, distribution, quality, runtime, desktop-plan, desktop]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.desktop-plan.outputs.desktop-required == 'true'
+        with:
+          pattern: windows-desktop-e2e-*
+          path: desktop-e2e
+          merge-multiple: true
+      - name: Collect all desktop reports
+        if: needs.desktop-plan.outputs.desktop-required == 'true'
+        shell: bash
+        env:
+          SHARDS: ${{ needs.desktop-plan.outputs.shards }}
+          DESKTOP_RESULT: ${{ needs.desktop.result }}
+        run: |
+          cd desktop-e2e
+          for shard in $(jq -r '.[]' <<< "$SHARDS"); do
+            test -s "standard-user/$shard.log"
+            cat "standard-user/$shard.log" >> standard-user/run.log
+          done
+          test -s result.json
+          test -s program-resume/ask/result.json
+          test -s program-resume/off/result.json
+          test "$DESKTOP_RESULT" = success
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && needs.desktop-plan.outputs.desktop-required == 'true' }}
+        with:
+          name: windows-desktop-e2e
+          path: desktop-e2e/
+          if-no-files-found: error
       - name: Require Windows tests, distribution, and applicable quality checks
+        if: always()
         shell: bash
         env:
           DEBUG_RESULT: ${{ needs.debug.result }}
@@ -434,7 +488,6 @@ jobs:
           ABI_RESULT: ${{ needs.debug.outputs.abi-result }}
           DESKTOP_REQUIRED: ${{ needs.desktop-plan.outputs.desktop-required }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}
-          DESKTOP_PASSED: ${{ needs.desktop.outputs.passed }}
           REQUIRE_INTEGRATION_CHECKS: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         run: |
           printf 'Windows debug: %s\nWindows distribution: %s\n' "$DEBUG_RESULT" "$DISTRIBUTION_RESULT"
@@ -452,11 +505,10 @@ jobs:
             test "$QUALITY_PASSED" = true
             test "$RUNTIME_RESULT" = success
             test "$CORPUS_PASSED" = true
-            printf 'Desktop E2E: required=%s, result=%s (%s)\n' "$DESKTOP_REQUIRED" "$DESKTOP_RESULT" "$DESKTOP_PASSED"
+            printf 'Desktop E2E: required=%s, result=%s\n' "$DESKTOP_REQUIRED" "$DESKTOP_RESULT"
             case "$DESKTOP_REQUIRED" in
               true)
                 test "$DESKTOP_RESULT" = success
-                test "$DESKTOP_PASSED" = true
                 ;;
               false) ;;
               *) echo '::error::Missing desktop E2E check decision.'; exit 1 ;;

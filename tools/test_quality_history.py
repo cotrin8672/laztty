@@ -8,6 +8,20 @@ import quality_history as history
 
 
 class QualityHistory(unittest.TestCase):
+    def test_desktop_history_requires_shard_reports_even_if_motion_passed(self):
+        runs = {"workflow_runs": [{"id": 35, "event": "pull_request", "head_branch": "topic"}]}
+        motion = {"name": "Desktop E2E (session)", "id": 41, "steps": [
+            {"name": history.DESKTOP_STEP, "conclusion": "success", "completed_at": "earlier"}]}
+        for result in ("success", "failure", "skipped"):
+            gate = {"name": "check", "id": 42, "conclusion": "failure", "steps": [
+                {"name": history.DESKTOP_REPORTS, "conclusion": result, "completed_at": "later"}]}
+            with self.subTest(result=result), patch.object(history, "api", side_effect=[runs, {"jobs": [motion, gate]}]):
+                entry = history.desktop("actions")
+                if result == "skipped":
+                    self.assertIsNone(entry)
+                else:
+                    self.assertEqual((entry["result"], entry["job"], entry["date"]), (result, 42, "later"))
+
     def test_scheduled_dev_and_actual_pr_step_are_independent_of_trigger_results(self):
         scheduled = {"workflow_runs": [{"id": 15, "head_sha": "main-trigger", "head_branch": "main",
                                         "updated_at": "2026-12-10T01:00:00Z", "conclusion": "failure"}]}
