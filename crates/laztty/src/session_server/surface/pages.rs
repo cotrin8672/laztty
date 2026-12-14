@@ -298,6 +298,91 @@ fn an_inflight_asset_delays_only_further_reads_on_its_attachment() {
     ));
 }
 
+#[cfg(test)]
+#[test]
+fn asset_limit_is_shared_across_all_pages_on_one_attachment() {
+    use std::sync::mpsc;
+    let (tx, rx) = mpsc::channel();
+    let connection = Arc::new(Connection::new(Arc::new(move |push, permit| {
+        tx.send((push, permit)).is_ok()
+    })));
+    let (other_tx, other_rx) = mpsc::channel();
+    let other_connection = Arc::new(Connection::new(Arc::new(move |push, permit| {
+        other_tx.send((push, permit)).is_ok()
+    })));
+    let make_slot = |conn: &Arc<Connection>, pane: u64, id: u64| Slot {
+        route: Some(Arc::new(Route {
+            connection: conn.clone(),
+            pane,
+            id,
+            generation: 1,
+        })),
+        generation: Some(1),
+        visible: true,
+        ready: true,
+        calls: HashMap::new(),
+    };
+    let slot_a = make_slot(&connection, 1, 1);
+    let slot_b = make_slot(&connection, 2, 2);
+    let other_slot = make_slot(&other_connection, 1, 1);
+    let source = Arc::new(AssetSource::Inline(Arc::new(b"ok".to_vec())));
+    let url = || "orzma://demo/index.html".to_owned();
+
+    // Hold the single transfer permit so subsequent reads queue across pages
+    // while consuming all per-attachment asset permits.
+    slot_a.asset(Some(&source), "demo", 0, url());
+    let (first, held) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(
+        first.action,
+        PagePush::Asset {
+            request: 0,
+            status: 200,
+            ..
+        }
+    ));
+    for i in 1..=ASSET_REQUESTS as u64 {
+        let slot = if i % 2 == 0 { &slot_a } else { &slot_b };
+        slot.asset(Some(&source), "demo", i, url());
+    }
+    assert_eq!(connection.assets.available_permits(), 0);
+
+    // The next request on either page of the same attachment must get 503.
+    slot_b.asset(Some(&source), "demo", 999, url());
+    let (overflow, permit) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(permit.is_none());
+    assert!(matches!(
+        overflow.action,
+        PagePush::Asset {
+            request: 999,
+            status: 503,
+            ..
+        }
+    ));
+
+    // A separate GUI attachment still has its own independent asset quota.
+    other_slot.asset(Some(&source), "demo", 1, url());
+    let (other, _) = other_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(
+        other.action,
+        PagePush::Asset {
+            request: 1,
+            status: 200,
+            ..
+        }
+    ));
+
+    // Releasing the held transfer drains all queued requests and restores the quota.
+    drop(held);
+    let mut completed = 0;
+    while completed < ASSET_REQUESTS {
+        let (push, transfer) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(push.action, PagePush::Asset { status: 200, .. }));
+        drop(transfer);
+        completed += 1;
+    }
+    assert_eq!(connection.assets.available_permits(), ASSET_REQUESTS);
+}
+
 impl Drop for Slot {
     fn drop(&mut self) {
         for call in self.calls.values() {

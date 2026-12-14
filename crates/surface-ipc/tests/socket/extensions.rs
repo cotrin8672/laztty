@@ -284,7 +284,7 @@ fn upstream_call_expiration_releases_slots_and_rejects_late_replies() {
     }
     call("overflow".into());
     assert!(
-        matches!(fixture.webview(),WebviewEvent::PageReply{outcome:Err(error),..} if error=="busy")
+        matches!(fixture.webview(),WebviewEvent::PageReply{outcome:Err(error),..} if error=="overloaded")
     );
     for n in 0..32 {
         host.expire_call(mount, &n.to_string()).unwrap();

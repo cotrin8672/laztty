@@ -81,3 +81,27 @@ fn host_focus_loss_between_down_and_up_preserves_the_webview_release() {
     surfaces.buttons = 0;
     assert!(surfaces.cancel_pointer_on_host_blur(false));
 }
+
+#[test]
+fn pane_change_clears_hover_on_previous_pane_even_when_focused() {
+    // Hover only on pane 1: switching to pane 2 clears hover without blurring.
+    let mut surfaces = Surfaces {
+        hover: Some((1, 7)),
+        ..Default::default()
+    };
+    assert_eq!(surfaces.pane_changed(Some(1)), (false, false));
+    assert_eq!(surfaces.pane_changed(Some(2)), (false, true));
+    assert_eq!(surfaces.pane_changed(None), (false, true));
+
+    // Focused and hovered on pane 1: switching to pane 2 must request both blur and leave.
+    surfaces.focused = Some((1, 7));
+    surfaces.hover = Some((1, 8));
+    assert_eq!(surfaces.pane_changed(Some(1)), (false, false));
+    assert_eq!(surfaces.pane_changed(Some(2)), (true, true));
+
+    // Focused on pane 1, hovered on pane 2: switching to pane 2 blurs pane 1 and keeps pane 2 hover.
+    surfaces.hover = Some((2, 9));
+    assert_eq!(surfaces.pane_changed(Some(2)), (true, false));
+    // Switching to pane 3 clears both.
+    assert_eq!(surfaces.pane_changed(Some(3)), (true, true));
+}

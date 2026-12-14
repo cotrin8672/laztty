@@ -61,13 +61,17 @@ fn overlapping_names_are_selected_only_for_the_requested_operation() {
         mixed().select(recovery).unwrap().unwrap().1,
         Binding::Saved(target())
     );
-    assert!(!mixed().forward(Destination::Running("unknown")).unwrap());
+    assert!(
+        !mixed()
+            .forward(Destination::Running("unknown"), false)
+            .unwrap()
+    );
     for (destination, duplicated) in [
         (live, vec![running(), running()]),
         (recovery, vec![saved(), saved()]),
     ] {
         let err = Catalog { routes: duplicated }
-            .forward(destination)
+            .forward(destination, false)
             .unwrap_err();
         assert!(
             err.to_string().contains("ambiguous session generation"),

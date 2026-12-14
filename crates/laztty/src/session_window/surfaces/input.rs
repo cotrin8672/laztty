@@ -24,6 +24,13 @@ use winit::{
 mod tests;
 
 impl Surfaces {
+    fn pane_changed(&self, active_pane: Option<u64>) -> (bool, bool) {
+        (
+            self.focused.is_some_and(|id| Some(id.0) != active_pane),
+            self.hover.is_some_and(|id| Some(id.0) != active_pane),
+        )
+    }
+
     fn hit(&self, point: POINT) -> Option<(Target, POINT)> {
         let captured = self.buttons != 0;
         self.targets
@@ -52,18 +59,11 @@ impl AttachedWindow {
     }
 
     pub(in crate::session_window) fn surface_pane_changed(&mut self) {
-        if self
-            .surfaces
-            .focused
-            .is_some_and(|id| Some(id.0) != self.active_terminal())
-        {
+        let (blur, leave) = self.surfaces.pane_changed(self.active_terminal());
+        if blur {
             self.blur_surface();
         }
-        if self
-            .surfaces
-            .hover
-            .is_some_and(|id| Some(id.0) != self.active_terminal())
-        {
+        if leave {
             self.surface_leave();
         }
     }

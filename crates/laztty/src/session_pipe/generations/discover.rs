@@ -3,7 +3,7 @@ use super::*;
 mod tests;
 use crate::session_wire::{self as wire, RecoveryEntry, RecoveryTarget, Reply, Request};
 use std::{
-    process::Command,
+    process::{Command, Stdio},
     sync::{OnceLock, mpsc},
     thread,
     time::Duration,
@@ -103,6 +103,7 @@ pub(crate) fn check_target(target: &RecoveryTarget) -> Result<()> {
 
 pub(crate) fn forward_existing(
     destination: Option<Destination<'_>>,
+    detached: bool,
     current: impl FnOnce() -> Result<Vec<String>>,
 ) -> Result<bool> {
     if let Some(route) = ROUTED.get() {
@@ -117,7 +118,8 @@ pub(crate) fn forward_existing(
     if !destination.needs_lookup(registered, current)? {
         return Ok(false);
     }
-    Catalog::scan(others, matches!(destination, Destination::Saved(_))).forward(destination)
+    Catalog::scan(others, matches!(destination, Destination::Saved(_)))
+        .forward(destination, detached)
 }
 
 impl Destination<'_> {
@@ -143,7 +145,7 @@ struct Runtime {
 }
 
 impl Runtime {
-    fn forward(&self, binding: Binding) -> Result<()> {
+    fn forward(&self, binding: Binding, detached: bool) -> Result<()> {
         verify_private_directory(&self.dir)?;
         let manifest = runtime_hashes(
             &read_bytes(&self.dir.join(MANIFEST), 4096)?,
@@ -155,10 +157,23 @@ impl Runtime {
             .chain(manifest.contains_key(LEGACY_VIEW).then_some(LEGACY_VIEW))
             .map(|name| checked_file(&self.dir.join(name), &manifest[name]))
             .collect::<Result<Vec<_>>>()?;
-        let status = Command::new(self.dir.join(FILES[0]))
+        let mut command = Command::new(self.dir.join(FILES[0]));
+        command
             .args(["session", "__generation"])
             .arg(serde_json::to_string(&binding)?)
-            .args(std::env::args_os().skip(2))
+            .args(std::env::args_os().skip(2));
+        if detached {
+            // Do not let the forwarded generation inherit the launcher's
+            // startup-notification pipe or block the detached handoff.
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .context("start the matching laztty client")?;
+            return Ok(());
+        }
+        let status = command
             .status()
             .context("start the matching laztty client")?;
         ensure!(
@@ -413,11 +428,11 @@ impl Catalog {
         Ok(selected)
     }
 
-    fn forward(self, destination: Destination<'_>) -> Result<bool> {
+    fn forward(self, destination: Destination<'_>, detached: bool) -> Result<bool> {
         let Some((runtime, binding)) = self.select(destination)? else {
             return Ok(false);
         };
-        runtime.forward(binding)?;
+        runtime.forward(binding, detached)?;
         Ok(true)
     }
 }

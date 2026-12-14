@@ -376,7 +376,7 @@ impl SocketHost {
                     (self.emit)(ServerEvent::Webview(WebviewEvent::PageReply {
                         mount: *mount,
                         page_req: page_req.clone(),
-                        outcome: Err("busy".into()),
+                        outcome: Err("overloaded".into()),
                     }));
                     return Ok(());
                 }

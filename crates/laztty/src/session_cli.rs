@@ -263,6 +263,29 @@ fn destination(command: &SessionCommand) -> Option<generations::Destination<'_>>
     Some(generations::Destination::Running(name))
 }
 
+fn route_before_dispatch(
+    command: &SessionCommand,
+    pending: bool,
+    detach: impl FnOnce() -> Option<Result<()>>,
+    forward: impl FnOnce(Option<generations::Destination<'_>>, bool) -> Result<bool>,
+    notify_forwarded: impl FnOnce(),
+) -> Result<bool> {
+    if opens_window(command)
+        && !pending
+        && let Some(result) = detach()
+    {
+        result?;
+        return Ok(true);
+    }
+    if forward(destination(command), pending)? {
+        if pending {
+            notify_forwarded();
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
     if matches!(command, SessionCommand::Recover { .. }) {
         ensure!(
@@ -270,15 +293,18 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             "workspace storage requires medium integrity. Run session recover without elevation."
         );
     }
-    if generations::forward_existing(destination(&command), || Target::Local(Scope::Logon).list())?
-    {
+    if route_before_dispatch(
+        &command,
+        launch::pending(),
+        || crate::interactive_window_command().map(launch::start),
+        |dest, detached| {
+            generations::forward_existing(dest, detached, || Target::Local(Scope::Logon).list())
+        },
+        || {
+            launch::notify(Ok(()));
+        },
+    )? {
         return Ok(());
-    }
-    if opens_window(&command)
-        && !launch::pending()
-        && let Some(child) = crate::interactive_window_command()
-    {
-        return launch::start(child);
     }
     match command {
         SessionCommand::Recover {
