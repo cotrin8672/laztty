@@ -284,11 +284,26 @@ jobs:
         run: |
           Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode | Out-String)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
+            try {
+              Add-MpPreference -ExclusionPath @($env:CARGO_TARGET_DIR, $env:RUNNER_TEMP) -ErrorAction Stop
+            } catch {
+              Write-Warning "Skipping Windows Defender exclusion: $_"
+            }
+          }
           cargo +stable llvm-cov clean --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $instrumentedExe = Join-Path $env:CARGO_TARGET_DIR 'debug/laztty.exe'
           if (Test-Path -LiteralPath $instrumentedExe) { Remove-Item -LiteralPath $instrumentedExe }
-          cargo +stable test --locked --workspace
+          $continuousProfile = $env:LLVM_PROFILE_FILE
+          # Library unit tests (especially laztty-core hot loops) never kill their own process.
+          # Keep the continuous-mode RUSTFLAGS to reuse the build cache, but avoid %c memory-mapped
+          # NTFS writes during non-laztty unit tests.
+          $env:LLVM_PROFILE_FILE = Join-Path (Split-Path -Parent $continuousProfile) 'laztty-unit-%p-%m.profraw'
+          cargo +stable test --locked --workspace --exclude laztty
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:LLVM_PROFILE_FILE = $continuousProfile
+          cargo +stable test --locked -p laztty
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Integration tests already build the normal binary with the workspace test dependencies.
           if (!(Test-Path -LiteralPath $instrumentedExe -PathType Leaf)) { throw 'Missing instrumented laztty.exe' }
