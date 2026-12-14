@@ -91,6 +91,7 @@ pub(crate) struct AttachedWindow {
     last_resize: Option<Geometry>,
     displayed_layout: Option<u64>,
     retrying_present: bool,
+    software_retry: Option<Instant>,
     wheel: wheel::Wheel,
     zoom: i32,
     clipboard_reads: crate::clipboard::ReadGate<ClipboardReadPrompt>,
@@ -184,6 +185,7 @@ impl AttachedWindow {
             last_resize: None,
             displayed_layout: None,
             retrying_present: false,
+            software_retry: None,
             wheel: wheel::Wheel::default(),
             zoom: 0,
             clipboard_reads: Default::default(),
@@ -634,6 +636,9 @@ impl AttachedWindow {
         }
         let wheel_deadline = self.wheel_timer(now);
         let hwnd = self.hwnd_for_chrome();
+        if crate::input_state::take_due(&mut self.software_retry, now) {
+            self.window.request_redraw();
+        }
         if crate::window_state::tick_common_timers(
             now,
             &mut self.chrome,
@@ -659,6 +664,7 @@ impl AttachedWindow {
             self.config.deadline,
             self.configured.deadline,
             wheel_deadline,
+            self.software_retry,
             self.selection_timer(now),
             self.notice.as_ref().map(|(_, deadline)| *deadline),
         ]

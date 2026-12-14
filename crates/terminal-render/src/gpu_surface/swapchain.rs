@@ -103,7 +103,12 @@ pub(super) struct Resources {
 }
 
 impl Resources {
-    pub(super) fn new(composition: &Composition, width: u32, height: u32) -> Result<Self> {
+    pub(super) fn new(
+        composition: &Composition,
+        width: u32,
+        height: u32,
+        force_fallback_adapter: bool,
+    ) -> Result<Self> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::DX12;
         let instance = wgpu::Instance::new(descriptor);
@@ -111,6 +116,7 @@ impl Resources {
         let surface = foreground.surface.as_ref().expect("new foreground surface");
         let options = wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter,
             compatible_surface: Some(surface),
             ..Default::default()
         };

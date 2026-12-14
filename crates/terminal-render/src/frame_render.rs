@@ -55,7 +55,9 @@ impl Renderer {
             default_bg.as_ref(),
             overlays,
         )?;
-        self.surface.present(output, background)?;
+        if !self.surface.present(output, background)? {
+            return Ok(false);
+        }
         if default_bg.is_some() {
             self.background
                 .remember(style, self.pane_focus.as_ref(), splitting);

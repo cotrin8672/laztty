@@ -1864,6 +1864,7 @@ dependencies = [
  "pollster",
  "qwertty-term-sprite",
  "rune",
+ "rune-gpu",
  "unicode-general-category",
  "unicode-width",
  "wgpu",

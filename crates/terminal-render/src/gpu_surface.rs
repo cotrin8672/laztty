@@ -11,6 +11,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Duration;
 use swapchain::{PendingError, Resources, Swapchain, device_lost, failure};
 use windows::{
     Win32::Foundation::HWND,
@@ -40,6 +41,7 @@ pub(crate) struct GpuSurface {
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
     software: bool,
+    pub(super) warp_pending: bool,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub format: wgpu::TextureFormat,
@@ -53,14 +55,24 @@ pub(crate) struct GpuSurface {
 impl GpuSurface {
     /// The host keeps `hwnd` alive on its owning thread until this object drops.
     pub fn new(hwnd: HWND, width: u32, height: u32) -> Result<Self> {
+        Self::with_adapter(hwnd, width, height, false)
+    }
+
+    fn with_adapter(
+        hwnd: HWND,
+        width: u32,
+        height: u32,
+        force_fallback_adapter: bool,
+    ) -> Result<Self> {
         let composition = Composition::new(hwnd)?;
-        let resources = Resources::new(&composition, width, height)?;
+        let resources = Resources::new(&composition, width, height, force_fallback_adapter)?;
         Ok(Self {
             foreground: resources.foreground,
             background: None,
             raster: None,
             raster_incomplete: false,
             instance: resources.instance,
+            warp_pending: false,
             software: resources.adapter.get_info().device_type == wgpu::DeviceType::Cpu,
             adapter: resources.adapter,
             device: resources.device,
@@ -127,6 +139,12 @@ impl GpuSurface {
             if let Some(background) = &mut self.background {
                 background.reconfigure = true;
             }
+            if self.warp_pending {
+                // Surface::configure waits for an idle device. Apply only the
+                // latest size on the first acquisition after the queue drains.
+                self.foreground.reconfigure = true;
+                return Ok(());
+            }
             if self.composition.transactional.get() {
                 return Ok(());
             }
@@ -149,13 +167,19 @@ impl GpuSurface {
         if let Some(background) = &mut self.background {
             background.surface.take();
         }
-        let resources = Resources::new(&self.composition, self.config.width, self.config.height)?;
+        let resources = Resources::new(
+            &self.composition,
+            self.config.width,
+            self.config.height,
+            false,
+        )?;
         if self.background.is_some() {
             self.background = Some(Swapchain::new(&resources.instance, &self.composition.root)?);
         }
         self.foreground = resources.foreground;
         self.instance = resources.instance;
         self.software = resources.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        self.warp_pending = false;
         self.adapter = resources.adapter;
         self.device = resources.device;
         self.queue = resources.queue;
@@ -171,7 +195,15 @@ impl GpuSurface {
         if self.suspended {
             return Ok(None);
         }
-        self.check_device()?;
+        // Never queue more work or repeat a blocking wait while WARP is behind.
+        if self.warp_pending {
+            if !self.poll_device(Some(Duration::ZERO))? {
+                return Ok(None);
+            }
+            self.warp_pending = false;
+        } else {
+            self.check_device()?;
+        }
         if self.composition.transactional.get() {
             let layered = self.background.is_some();
             if self
@@ -226,19 +258,21 @@ impl GpuSurface {
     }
 
     /// Call after submitting rendering commands for this frame to `queue`.
-    pub fn present(&mut self, frame: RenderTarget, background: Option<RenderTarget>) -> Result<()> {
+    pub fn present(
+        &mut self,
+        frame: RenderTarget,
+        background: Option<RenderTarget>,
+    ) -> Result<bool> {
         // On WARP a composition swapchain can expose partially rasterized
         // tiles during Present. Finish the submitted frame first. Hardware
         // queues and the transactional composition path stay asynchronous.
-        let poll = if self.software && matches!(frame, RenderTarget::Swapchain(_)) {
-            wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(5)),
-            }
-        } else {
-            wgpu::PollType::Poll
-        };
-        self.poll_device(poll)?;
+        let wait = (self.software && matches!(frame, RenderTarget::Swapchain(_)))
+            .then_some(Duration::from_secs(5));
+        if !self.poll_device(wait)? {
+            // Drop both unpresented textures. The host will poll on a timer.
+            self.warp_pending = true;
+            return Ok(false);
+        }
         let paint_background = background.is_some();
         match (frame, background) {
             (RenderTarget::Composition(_), None | Some(RenderTarget::Composition(_))) => {
@@ -270,18 +304,25 @@ impl GpuSurface {
             chain.reconfigure = false;
         }
         self.foreground.needs_paint = false;
-        Ok(())
+        Ok(true)
     }
 
     fn check_device(&self) -> Result<()> {
-        self.poll_device(wgpu::PollType::Poll)
+        self.poll_device(None).map(drop)
     }
 
-    fn poll_device(&self, poll: wgpu::PollType) -> Result<()> {
+    fn poll_device(&self, wait: Option<Duration>) -> Result<bool> {
         if self.lost.load(Ordering::Acquire) {
             return Err(device_lost());
         }
-        self.device.poll(poll).map_err(|_| device_lost())?;
+        let completed = if let Some(timeout) = wait {
+            warp_completed(&self.device, timeout)?
+        } else {
+            self.device
+                .poll(wgpu::PollType::Poll)
+                .map_err(|_| device_lost())?;
+            true
+        };
         if self.lost.load(Ordering::Acquire) {
             return Err(device_lost());
         }
@@ -293,6 +334,75 @@ impl GpuSurface {
         {
             return Err(Error::new(code, message));
         }
-        Ok(())
+        Ok(completed)
     }
+}
+
+fn warp_completed(device: &wgpu::Device, timeout: Duration) -> Result<bool> {
+    use rune_gpu::health::{self, PollFailed};
+    // Rune also checks for DX12 removal, which can stall a fence before
+    // wgpu delivers the device-lost callback.
+    let poll = wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(timeout),
+    };
+    match health::poll(device, poll) {
+        Ok(_) => Ok(true),
+        Err(PollFailed::Wait(wgpu::PollError::Timeout)) => Ok(false),
+        Err(PollFailed::Lost) => Err(device_lost()),
+        Err(PollFailed::Wait(error)) => Err(failure(format!("wgpu DX12 poll: {error}"))),
+    }
+}
+
+#[test]
+fn warp_timeout_defers_present_and_resize_until_the_same_queue_recovers() -> Result<()> {
+    use windows::Win32::Graphics::Direct3D12::{D3D12_FENCE_FLAG_NONE, ID3D12Fence};
+
+    let window = crate::test_support::HiddenWindow::new(windows::core::w!("Deferred WARP resize"))?;
+    let mut surface = GpuSurface::with_adapter(window.0, 160, 160, true)?;
+    assert!(surface.software);
+    let frame = surface.acquire()?.expect("initial swapchain texture");
+    // SAFETY: Both the fence and queue belong to this live DX12 test device.
+    let fence = unsafe {
+        let dx12 = surface.device.as_hal::<wgpu::hal::api::Dx12>().unwrap();
+        let fence: ID3D12Fence = dx12.raw_device().CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
+        dx12.raw_queue().Wait(&fence, 1)?;
+        fence
+    };
+    // Release on panic or a blocking configure regression as well as on success.
+    let (release, gate) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let result = gate.recv_timeout(Duration::from_secs(20));
+        // SAFETY: The worker owns the fence and is its only signaler.
+        unsafe { fence.Signal(1) }.expect("release the WARP queue");
+        result
+    });
+    surface.queue.submit([]);
+    assert!(!surface.present(frame, None)?);
+    assert!(surface.warp_pending && surface.foreground.needs_paint);
+    let start = std::time::Instant::now();
+    surface.resize(120, 100)?;
+    surface.resize(140, 110)?;
+    assert!(surface.foreground.reconfigure);
+    for _ in 0..3 {
+        assert!(surface.acquire()?.is_none());
+    }
+
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "waited again on the blocked WARP queue"
+    );
+    release.send(()).unwrap();
+    worker.join().unwrap().expect("unexpected blocking wait");
+    assert!(warp_completed(&surface.device, Duration::from_secs(5))?);
+    let frame = surface.acquire()?.expect("resized swapchain texture");
+    assert!(!surface.warp_pending && !surface.foreground.reconfigure);
+    assert_eq!(
+        (frame.texture().width(), frame.texture().height()),
+        (140, 110)
+    );
+    surface.queue.submit([]);
+    assert!(surface.present(frame, None)?);
+    assert!(!surface.foreground.needs_paint);
+    Ok(())
 }
