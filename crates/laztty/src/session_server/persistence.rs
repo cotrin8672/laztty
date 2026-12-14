@@ -4,6 +4,7 @@ mod disk;
 mod model;
 mod owner;
 mod recovery;
+mod retention;
 #[cfg(test)]
 mod tests;
 mod writer;
@@ -11,28 +12,38 @@ mod writer;
 use crate::session_pipe::{self, Scope};
 use anyhow::{Context, Result, bail, ensure};
 use data_encoding::HEXLOWER;
+pub(crate) use disk::{atomic_write, read_bytes};
+use laztty_session::PaneId;
 use laztty_win_ipc::security::{
     create_private_directory, current_user_sid, ensure_private_directory, open_private_lock,
     verify_private_directory, verify_user_directory,
 };
+pub(super) use model::{
+    CwdSource, ExitState, OwnerKind, Relationship, Resume, VerificationSummary,
+};
 use model::{ShutdownState, Workspace};
-use owner::Owner;
+pub(crate) use owner::Owner;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{File, TryLockError},
     io,
     path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
 };
 #[cfg(test)]
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 pub(super) use writer::Writer;
+
+pub(super) type Candidates = BTreeMap<PaneId, Arc<Resume>>;
 
 // A test may inspect a live writer's files without holding its workspace lease.
 // Keep the entire read separate from publication and generation cleanup.
 #[cfg(test)]
 type ObservationLock = std::sync::Arc<std::sync::Mutex<()>>;
 
-pub(super) struct Store {
+pub(crate) struct Store {
     #[cfg(test)]
     observation: ObservationLock,
     root: PathBuf,
@@ -67,7 +78,30 @@ fn lock(path: &Path) -> Result<File> {
 }
 
 impl Store {
-    pub(super) fn local(build: &str, instance: &str) -> Result<Self> {
+    // Readers may run together. Maintenance takes this lock for just one
+    // workspace so it cannot make an otherwise recoverable entry look busy.
+    // A timeout fails the operation rather than returning an incomplete list.
+    fn registry_guard(&self, maintenance: bool) -> Result<File> {
+        verify_private_directory(&self.root)?;
+        let guard = open_private_lock(&self.root.join("maintenance.lock"))?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let result = if maintenance {
+                guard.try_lock()
+            } else {
+                guard.try_lock_shared()
+            };
+            match result {
+                Ok(()) => return Ok(guard),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => return Err(error).context("workspace registry busy"),
+            }
+        }
+    }
+
+    pub(crate) fn local(build: &str, instance: &str) -> Result<Self> {
         let endpoint = session_pipe::endpoint_name(Scope::Logon)?;
         let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("missing LOCALAPPDATA")?);
         Self::under(&base, Owner::current(build, instance, &endpoint)?)
@@ -79,7 +113,7 @@ impl Store {
         Self::open(root.join("v1"), owner)
     }
 
-    fn application_root(base: &Path) -> Result<PathBuf> {
+    pub(crate) fn application_root(base: &Path) -> Result<PathBuf> {
         Self::choose_parent(base, verify_user_directory)
     }
 
@@ -198,11 +232,13 @@ impl Store {
     }
 
     fn reserve(&self, name: &str) -> Result<Lease> {
-        verify_private_directory(&self.root)?;
         let pointer = self.pointer(name);
         // Independent names can start concurrently. Keep this short-lived
         // reservation through the first commit only, including a failed launch.
-        let reservation = lock(&pointer.with_extension("lock"))?;
+        let reservation = {
+            let _reader = self.registry_guard(false)?;
+            lock(&pointer.with_extension("lock"))?
+        };
         if let Some(dir) = self.lookup(name)? {
             let _guard = acquire(&dir)?;
             let prior = self.checked(&dir, name)?;
@@ -222,6 +258,7 @@ impl Store {
             observation: self.observation.clone(),
             dir,
             _guard: guard,
+            was_clean: false,
             publish: Some((pointer, reservation)),
             state: Workspace {
                 schema_version: model::SCHEMA_VERSION,
@@ -244,7 +281,7 @@ impl Store {
     // Require the exact identity seen during enumeration, even if the name
     // has since been reused.
     fn recover(&self, name: &str, id: &str, generation: u64) -> Result<Lease> {
-        let (_registration, mut lease) = self.selected(name, id, generation)?;
+        let (_reader, _registration, mut lease) = self.selected(name, id, generation, false)?;
         // Being allowed to inspect or explicitly discard a saved workspace
         // does not authorize changing its epoch or launching in another build.
         if lease.state.build_id != self.owner.build {
@@ -286,6 +323,7 @@ struct Lease {
     observation: ObservationLock,
     dir: PathBuf,
     _guard: File,
+    was_clean: bool,
     publish: Option<(PathBuf, File)>,
     state: Workspace,
 }
@@ -313,9 +351,7 @@ impl Lease {
         Ok(())
     }
 
-    // The launch caller arrives in 8c-1. A failed disk commit must never
-    // expose launch data or install the mutated copy as current.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fn claim(&mut self, request: model::Claim) -> Result<model::Resume> {
         let mut next = self.state.clone();
         let candidate = next.claim(request)?;

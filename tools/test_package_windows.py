@@ -5,6 +5,7 @@ from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+from zipfile import ZipFile
 
 import package_windows
 
@@ -44,6 +45,7 @@ class PackageWindowsTests(unittest.TestCase):
             source = Path(tmp) / "dist"
             output = Path(tmp) / "out"
             populate_distribution(source)
+            (source / "laztty-runtime.json").write_text("stale", encoding="utf-8")
 
             archive, manifest_path = package_windows.package_release(
                 source,
@@ -53,6 +55,12 @@ class PackageWindowsTests(unittest.TestCase):
             )
 
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            with ZipFile(archive) as package:
+                self.assertEqual(package.namelist().count("laztty-runtime.json"), 1)
+                runtime = json.loads(package.read("laztty-runtime.json"))
+                self.assertEqual(set(runtime), {"laztty.exe", "laztty-view.exe", "OpenConsole.exe", "conpty.dll"})
+                for name, expected in runtime.items():
+                    self.assertEqual(hashlib.sha256(package.read(name)).hexdigest(), expected)
             rendered = json.loads(manifest_path.read_text(encoding="utf-8"))
             canonical = json.loads(package_windows.DEFAULT_MANIFEST.read_text(encoding="utf-8"))
 

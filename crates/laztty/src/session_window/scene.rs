@@ -1,4 +1,4 @@
-use super::AttachedWindow;
+use super::{AttachedWindow, pointer::PaneClick};
 use crate::{
     host::compose::{PaintCursor, Viewport, color_frame_selection, compose_viewport},
     session_frame::{
@@ -36,6 +36,7 @@ pub(super) struct Scene {
     pub tab: usize,
     pub tabs: usize,
     pub panes: Vec<Pane>,
+    pub surfaces: Vec<super::surfaces::Decoded>,
     dormant: Vec<(PanePlacement, DormantState)>,
     waiting: OnceCell<Vec<(PanePlacement, Frame)>>,
     labels: Vec<TabLabel>,
@@ -52,6 +53,7 @@ pub(super) struct Pane {
 impl Scene {
     pub fn decode(snapshot: Snapshot, previous: Option<&mut Self>) -> Result<Self> {
         let Snapshot {
+            surfaces,
             revision,
             layout_revision,
             grid,
@@ -161,6 +163,7 @@ impl Scene {
             "the session's active pane is absent from its visible grid"
         );
         // Move buffers only after the entire snapshot has passed validation.
+        let surfaces = super::surfaces::decode(surfaces, previous.as_deref());
         let mut waiting = OnceCell::new();
         if let Some(previous) = previous.take() {
             if dormant == previous.dormant {
@@ -178,6 +181,7 @@ impl Scene {
             }
         }
         Ok(Self {
+            surfaces,
             revision,
             layout_revision,
             scroll_ack,
@@ -204,6 +208,17 @@ impl Scene {
         self.dormant.iter().any(|(pane, _)| pane.id == id)
     }
 
+    pub fn reviewing(&self, pane: u64, layout: u64) -> bool {
+        self.layout_revision == layout
+            && self.active == pane
+            && self.dormant.iter().any(|(placement, state)| {
+                placement.id == pane
+                    && placement.rect.w > 0
+                    && placement.rect.h > 0
+                    && *state == DormantState::ResumePending
+            })
+    }
+
     pub fn active_title(&self) -> &str {
         if let Some(frame) = self.active_frame() {
             return &frame.title;
@@ -221,17 +236,26 @@ impl Scene {
         cell: (u32, u32),
         point: (i32, i32),
         primary: bool,
-    ) -> Option<u64> {
+    ) -> Option<PaneClick> {
         self.dormant.iter().find_map(|(placement, state)| {
-            // FocusPane is also the explicit local-shell request. Never trigger
-            // one on a secondary click, even on a currently inactive pane.
-            let actionable = matches!(state, DormantState::Failed | DormantState::SshPlaceholder);
-            if (actionable && !primary) || (!actionable && placement.id == self.active) {
+            let pixels = crate::host::split_motion::PanePixels::live_terminal(
+                split, *placement, body, cell,
+            )?;
+            if !pixels.contains(point) {
                 return None;
             }
-            crate::host::split_motion::PanePixels::live_terminal(split, *placement, body, cell)?
-                .contains(point)
-                .then_some(placement.id)
+            let id = placement.id;
+            match state {
+                DormantState::ResumePending => primary.then_some(PaneClick::Inspect(id)),
+                DormantState::PreparingShell => primary.then_some(PaneClick::CancelPreparation(id)),
+                // FocusPane itself requests a local shell for these states.
+                DormantState::Failed | DormantState::SshPlaceholder => {
+                    primary.then_some(PaneClick::Focus(id))
+                }
+                DormantState::Waiting | DormantState::Starting => {
+                    (id != self.active).then_some(PaneClick::Focus(id))
+                }
+            }
         })
     }
 
@@ -255,8 +279,11 @@ impl Scene {
         })
     }
 
+    pub(super) fn clear_waiting(&mut self) {
+        self.waiting.take();
+    }
+
     fn waiting_frames(&self, palette: &crate::config::Palette) -> &[(PanePlacement, Frame)] {
-        // The window palette is fixed independently of per-terminal OSC color changes.
         self.waiting.get_or_init(|| {
             let fg = palette.foreground.unwrap_or(WAITING_FG);
             let bg = palette.background.unwrap_or(WAITING_BG);
@@ -337,6 +364,13 @@ impl AttachedWindow {
 
     pub(super) fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
+            self.restore_terminal_focus();
+            self.configured.cancel();
+            self.configured.presented = None;
+            if let Err(error) = self.configured.place(None) {
+                self.configured_failed(error);
+            }
+            self.cancel_program_prompt();
             self.cancel_wheel();
             crate::window_state::reset_minimized_motion(
                 &mut self.chrome,
@@ -346,6 +380,9 @@ impl AttachedWindow {
                 &mut self.renderer,
             );
             return Ok(());
+        }
+        if self.configured.focused() && self.configured_placement(None).is_none() {
+            self.restore_terminal_focus();
         }
         self.refresh_title();
         let Some(scene) = &self.scene else {
@@ -370,20 +407,22 @@ impl AttachedWindow {
                     color_frame_selection(&mut frame, &self.options.palette);
                     frame
                 };
-                if scene.active == placement.id
-                    && self
-                        .keys
-                        .composition_pane
-                        .is_none_or(|id| id == placement.id)
-                    && let Some(preedit) = &self.keys.preedit
-                {
-                    preedit.paint(&mut frame, self.options.palette.compose_cursor);
+                if self.show_surfaces() {
+                    for doc in scene
+                        .surfaces
+                        .iter()
+                        .filter(|doc| doc.pane() == placement.id)
+                    {
+                        doc.append(&mut frame, self.renderer.cell_size());
+                    }
                 }
+                self.paint_link(pane, &mut frame);
                 (placement, frame)
             })
             .collect();
         // Paint the chrome layers and record the current title bar overlay.
         panes.extend_from_slice(scene.waiting_frames(&self.options.palette));
+        self.draw_input_overlay(scene.active, &mut panes);
         let chrome_frame = crate::chrome::ChromeFrame {
             tabs: &scene.labels,
             options: self.options.status_line,
@@ -400,7 +439,7 @@ impl AttachedWindow {
             std::time::Instant::now(),
         );
         let mut scroll_offsets = HashMap::new();
-        let composite = compose_viewport(
+        let mut composite = compose_viewport(
             Viewport {
                 cards: self.renderer.card_inset() != 0,
                 body: self.body_grid(),
@@ -418,16 +457,41 @@ impl AttachedWindow {
                 }
             },
         );
+        let targets = if self.show_surfaces() {
+            self.surface_targets(scene, split.as_ref(), &scroll_offsets)
+        } else {
+            Vec::new()
+        };
+        let next = self.configured_placement(split.as_ref());
+        if next.is_none() {
+            self.configured.cancel();
+        }
+        if let Err(error) = self.configured.place(next) {
+            self.configured_failed(error);
+            return Ok(());
+        }
+        if let Some(message) = self
+            .config
+            .error
+            .as_ref()
+            .or(self.configured.error.as_ref())
+        {
+            composite.draw_error(message);
+        }
         let leader = self.focused
             && self.options.palette.compose_cursor.is_some()
-            && self.shortcut.leader_is_active(std::time::Instant::now());
+            && self
+                .shortcut
+                .borrow()
+                .leader_is_active(std::time::Instant::now());
+        let copying = self.copying();
         let presented = composite.paint(
             &mut self.renderer,
             &self.window,
             &mut self.blink,
             PaintCursor {
                 animate: self.animations_enabled && self.split_transition.is_none(),
-                copy_mode: false,
+                copy_mode: copying,
                 pin_copy_cursor: false,
                 frame_interval: self.frame_interval,
                 focused: self.focused,
@@ -445,17 +509,32 @@ impl AttachedWindow {
             self.frame_interval,
             presented,
         );
+        self.software_retry = None;
         if presented {
+            self.surfaces.present(targets, scene.active, &self.window);
+            self.configured.presented = self
+                .configured
+                .view()
+                .and_then(crate::webview::WebView::placement);
             let scroll_ack = scene.scroll_ack;
             self.displayed_layout = Some(scene.layout_revision);
             self.pointer.present_history(&scene.panes, &scroll_offsets);
             self.retrying_present = false;
             self.wheel_presented(scroll_ack, std::time::Instant::now());
+            self.present_program_prompt();
+        } else {
+            self.schedule_present_retry();
+        }
+        Ok(())
+    }
+
+    fn schedule_present_retry(&mut self) {
+        if self.renderer.waiting_for_software_frame() {
+            self.software_retry = Some(std::time::Instant::now() + self.frame_interval);
         } else if !self.retrying_present {
             self.retrying_present = true;
             self.window.request_redraw();
         }
-        Ok(())
     }
 }
 
@@ -463,6 +542,8 @@ fn marker(state: DormantState) -> &'static [&'static str] {
     match state {
         DormantState::Waiting => &["Waiting"],
         DormantState::Starting => &["Starting"],
+        DormantState::PreparingShell => &["Waiting for shell", "Click to cancel"],
+        DormantState::ResumePending => &["Resume pending", "Click to review", "Or close this pane"],
         DormantState::Failed => &[
             "Failed to start shell",
             "Click to retry local shell",
@@ -481,7 +562,27 @@ fn waiting_frame(rect: PaneRect, state: DormantState, fg: Rgb, bg: Rgb) -> Frame
     let cols = usize::from(rect.w);
     let rows = usize::from(rect.h);
     let mut cells = vec![crate::cell_row::blank(fg, bg, true); cols * rows];
-    let lines = marker(state);
+    let lines: &[&str] = match (state, cols, rows) {
+        (DormantState::PreparingShell, 0..=3, _) => &["X"],
+        (DormantState::PreparingShell, 4..=5, _) => &["Stop"],
+        (DormantState::PreparingShell, 6..=14, 1) => &["Cancel"],
+        (DormantState::PreparingShell, 6..=14, _) => &["Wait", "Cancel"],
+        (DormantState::PreparingShell, 46.., 1) => {
+            &["Waiting for shell (20s limit)  Click to cancel"]
+        }
+        (DormantState::PreparingShell, 34.., 1) => &["Waiting for shell  Click to cancel"],
+        (DormantState::PreparingShell, _, 1) => &["Click to cancel"],
+        (DormantState::PreparingShell, 15..=16, _) => &["Waiting", "Click to cancel"],
+        (DormantState::PreparingShell, 29.., _) => {
+            &["Waiting for shell (20s limit)", "Click to cancel"]
+        }
+        (DormantState::ResumePending, 0..=4, _) => &["?"],
+        (DormantState::ResumePending, 5..=6, _) => &["Click"],
+        (DormantState::ResumePending, 7..=13, _) => &["Pending", "Click"],
+        (DormantState::ResumePending, _, 1) => &["Pending: click"],
+        (DormantState::ResumePending, 14..=22, _) => &["Resume pending", "Click for info"],
+        _ => marker(state),
+    };
     let top = rows.saturating_sub(lines.len()).div_ceil(2);
     for (index, line) in lines.iter().take(rows).enumerate() {
         let row = (top + index) * cols;

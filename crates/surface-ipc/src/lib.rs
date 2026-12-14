@@ -18,6 +18,8 @@ pub use control::{
     WebviewCommand, WebviewEvent,
 };
 #[cfg(windows)]
+pub use orzma_vt::prelude::PlacementSize;
+#[cfg(windows)]
 pub use server::{AnchorReady, Responder, ServerEvent, SurfaceServer};
 
 pub const PIPE_ENV: &str = "LAZTTY_SURFACE_PIPE";

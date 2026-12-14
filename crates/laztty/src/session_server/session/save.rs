@@ -1,4 +1,5 @@
 use super::{Command, Live, Session, lock_or_recover};
+use crate::session_server::persistence::Candidates;
 use anyhow::Result;
 use laztty_session::{PaneId, TabId};
 use std::sync::MutexGuard;
@@ -43,14 +44,33 @@ impl Before {
 }
 
 impl Session {
-    pub(super) fn enqueue_exit(&self, live: Option<&Live>) {
+    pub(super) fn save_report(&self, live: &Live) {
+        let Some(writer) = &self.writer else { return };
+        if writer.report_pending() || !live.launch.resume_policy().take_dirty() {
+            return;
+        }
+        let layout = live
+            .mux
+            .snapshot((live.last.tab, live.last.pane), |_, _| ());
+        if let Err(err) = writer.save_report(layout, live.candidates()) {
+            tracing::error!(session = %self.id, "queue program update: {err:#}");
+        }
+    }
+
+    pub(super) fn enqueue_snapshot(&self, live: Option<&Live>) {
         if let Some(writer) = &self.writer {
             let layout = live.map(|live| {
                 live.mux
                     .snapshot((live.last.tab, live.last.pane), |_, _| ())
             });
-            if let Err(err) = writer.save(layout, true) {
-                tracing::error!(session = %self.id,"queue pane exit: {err:#}");
+            let candidates = live
+                .map(|live| {
+                    live.launch.resume_policy().take_dirty();
+                    live.candidates()
+                })
+                .unwrap_or_default();
+            if let Err(err) = writer.save_with_candidates(layout, true, candidates) {
+                tracing::error!(session = %self.id,"queue workspace update: {err:#}");
             }
         }
     }
@@ -78,13 +98,18 @@ impl Session {
         let layout = live
             .mux
             .snapshot((live.last.tab, live.last.pane), |_, _| ());
-        let pending = writer.save(Some(layout), urgent)?;
+        if urgent {
+            live.launch.resume_policy().take_dirty();
+        }
+        let pending = writer.save_with_candidates(Some(layout), urgent, live.candidates())?;
         drop(guard);
         pending.wait()
     }
 
     pub fn close(&self) -> Result<()> {
-        self.finish_close(self.lock_live())
+        let guard = self.lock_live();
+        anyhow::ensure!(!self.frozen(), "session is shutting down");
+        self.finish_close(guard)
     }
 
     pub(super) fn can_unregister(&self) -> bool {
@@ -107,7 +132,9 @@ impl Session {
         if writer.deleted() {
             return Ok(());
         }
-        let result = writer.save(None, true).and_then(|save| save.wait());
+        let result = writer
+            .save_with_candidates(None, true, Candidates::new())
+            .and_then(|save| save.wait());
         // A background retry may have committed and closed the queue.
         if writer.deleted() { Ok(()) } else { result }
     }

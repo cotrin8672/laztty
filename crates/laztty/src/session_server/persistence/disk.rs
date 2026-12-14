@@ -70,7 +70,7 @@ fn open_private(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) fn read_bytes(path: &Path, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_bytes(path: &Path, limit: usize) -> Result<Vec<u8>> {
     let file =
         open_private(path).with_context(|| format!("open private file {}", path.display()))?;
     let mut bytes = Vec::new();
@@ -90,7 +90,7 @@ fn write_synced(file: &mut NamedTempFile, bytes: &[u8]) -> io::Result<()> {
     file.as_file().sync_all()
 }
 
-pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().context("missing parent directory")?;
     match open_private(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
@@ -264,6 +264,18 @@ pub(super) fn saved_at_unix_ms(dir: &Path) -> Result<u64> {
 pub(super) fn read(dir: &Path) -> Result<Workspace> {
     let bytes = read_bytes(&dir.join(INDEX), INDEX_LIMIT)?;
     load(dir, &bytes).map(|(_, state)| state)
+}
+
+// Only the generations referenced by the verified index belong to this removal.
+pub(super) fn committed_files(dir: &Path, expected: &Workspace) -> Result<Vec<PathBuf>> {
+    let path = dir.join(INDEX);
+    let (index, state) = load(dir, &read_bytes(&path, INDEX_LIMIT)?)?;
+    ensure!(&state == expected, "workspace changed before cleanup");
+    let mut files = vec![path, index.current.path(dir)?];
+    if let Some(previous) = index.previous {
+        files.push(previous.path(dir)?);
+    }
+    Ok(files)
 }
 
 pub(super) fn commit(dir: &Path, state: &Workspace) -> Result<()> {

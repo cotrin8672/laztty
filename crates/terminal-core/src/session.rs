@@ -38,6 +38,11 @@ impl TerminalSession {
     }
 
     #[cfg(windows)]
+    pub fn root_process_id(&self) -> Option<u32> {
+        self.interrupt.as_ref().map(|watch| watch.root)
+    }
+
+    #[cfg(windows)]
     pub fn running_program(&self, candidates: &[&str]) -> Option<String> {
         self.interrupt.as_ref()?.running_program(candidates)
     }

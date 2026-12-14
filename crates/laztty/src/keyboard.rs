@@ -9,11 +9,11 @@ mod tests;
 use self::ime::preedit;
 pub(crate) use self::ime::{LeaderImeGate, Preedit, cancel_ime_composition};
 use self::physical::filter_alt_graph;
-pub(crate) use self::physical::{is_modifier, key_modifiers};
+pub(crate) use self::physical::key_modifiers;
 pub(crate) use self::press::{HeldKey, KeyPress, append_text, uses_ime_commit};
 use self::press::{PendingKey, should_wait_for_text};
 pub(crate) use self::shortcuts::{
-    KeyRoute, ShortcutDecision, ShortcutState, finish_shortcut_step, prepare_shortcut_step,
+    KeyRoute, ShortcutDecision, ShortcutState, prepare_shortcut_step,
 };
 use laztty_core::{KeyModifiers, Modifiers, PhysicalKeyEvent};
 use laztty_session::PaneId;
@@ -162,7 +162,6 @@ impl Keyboard {
                         },
                         repeats,
                         repeat: lp & (1 << 30) != 0,
-                        system_text: false,
                         scan: u32::from(scan),
                         original_vk: vk,
                         raw_scan,
@@ -178,7 +177,6 @@ impl Keyboard {
                     scan,
                     raw_scan,
                     repeats,
-                    system_text: false,
                     mods,
                     physical_mods,
                     composing: self.composing || vk == VK_PROCESSKEY,
@@ -192,7 +190,7 @@ impl Keyboard {
                 let scan = (lp >> 16) as u8;
                 let unit = wp as u16;
                 let alt = message == WM_SYSCHAR;
-                if self.annotate_character(scan, unit, lp as u16 as usize, alt)
+                if self.annotate_character(scan, unit, lp as u16 as usize)
                     || self.suppressed_scans[usize::from(scan)]
                     || (ignore_composing_text && self.composing)
                 {
@@ -224,7 +222,7 @@ impl Keyboard {
         }
     }
 
-    fn annotate_character(&mut self, scan: u8, unit: u16, repeats: usize, alt: bool) -> bool {
+    fn annotate_character(&mut self, scan: u8, unit: u16, repeats: usize) -> bool {
         let same_scan =
             |item: &Pending| matches!(item, Pending::Key(key) if scan != 0 && key.scan == scan);
         let index = self
@@ -250,7 +248,6 @@ impl Keyboard {
         {
             key.units.push(unit);
             key.repeats = key.repeats.max(repeats);
-            key.system_text |= alt;
             return true;
         }
         false
@@ -305,7 +302,6 @@ impl Keyboard {
                 scan,
                 raw_scan: scan,
                 repeats: 1,
-                system_text: mods.alt,
                 mods,
                 physical_mods: key_modifiers(),
                 composing: self.composing || vk == VK_PROCESSKEY,

@@ -8,10 +8,16 @@ pub(super) fn run(
     window_args: Vec<String>,
 ) -> Result<()> {
     let mut client = SessionClient::connect(Scope::Logon, true)?;
-    let Reply::Recoverable(entries) = client.request(Request::ListRecoverable)? else {
+    let Reply::Recoverable(mut entries) = client.request(Request::ListRecoverable)? else {
         bail!("unexpected workspace recovery list response");
     };
     let Some(name) = name else {
+        let compatible: Vec<_> = generations::Catalog::load(true).entries().collect();
+        // The same saved tree may be visible both to this server and to
+        // its original runtime. Keep the original runtime's recovery status.
+        entries.retain(|entry| !compatible.iter().any(|other| other.target == entry.target));
+        entries.extend(compatible);
+        entries.sort_by(|a, b| a.target.name.cmp(&b.target.name));
         attach_cli(STD_OUTPUT_HANDLE);
         println!("{}", listing(&entries));
         return Ok(());
@@ -23,6 +29,7 @@ pub(super) fn run(
             attach_hint(error, &name, client.request(Request::List))
         }
     })?;
+    generations::check_target(&target)?;
     if discard {
         return client.execute(Request::Discard { target });
     }
@@ -34,7 +41,7 @@ pub(super) fn run(
     };
     attach_window(&mut client, request, options.shell_handlers.filter())
         .map_err(|error| attach_hint(error, &name, client.request(Request::List)))?;
-    host::run(options, Some(client))
+    host::run(options, client)
 }
 
 fn attach_hint(error: anyhow::Error, name: &str, running: Result<Reply>) -> anyhow::Error {
@@ -93,7 +100,7 @@ fn recovery_launch(options: &Options) -> Result<Launch> {
     Ok(Launch {
         argv: Vec::new(),
         ssh_host: None,
-        ..launch(options)?
+        ..launch(options, Scope::Logon)?
     })
 }
 
@@ -171,6 +178,17 @@ mod tests {
             ["--font-size=15", &format!("--config-file={path}")]
         );
         let request = recovery_launch(&options).unwrap();
+        assert!(!request.program_resume);
+        std::fs::write(
+            config.path(),
+            "return { program_resume = { mode = 'ask' } }",
+        )
+        .unwrap();
+        assert!(
+            recovery_launch(&parse_window().unwrap())
+                .unwrap()
+                .program_resume
+        );
         assert_eq!(request.default_command, ["pwsh.exe", "-NoLogo"]);
         assert!(request.argv.is_empty() && request.ssh_host.is_none());
         options.default_command.push("bad\0argument".into());

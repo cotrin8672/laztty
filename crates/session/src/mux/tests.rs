@@ -240,6 +240,7 @@ fn simultaneous_exits_preserve_surviving_pane_identity_and_metadata() {
     let before = mux.visible();
     let outcome = mux.reap_where_with(
         |exited| *exited,
+        |_| true,
         |mux, panes| {
             assert_eq!(panes, &[hidden, hidden_split, foreground]);
             assert_eq!(mux.visible(), before);
@@ -256,6 +257,29 @@ fn simultaneous_exits_preserve_surviving_pane_identity_and_metadata() {
     assert_eq!(mux.active_rect(), PaneRect::sized(80, 24));
     assert_eq!(mux.panes[&survivor].directory, directory);
     assert_eq!(mux.active_program(), "cmd");
+}
+
+#[test]
+fn deferred_exit_keeps_its_slot_until_the_next_reap() {
+    let mut mux = Multiplexer::new(true, (80, 24), PathBuf::new(), "nu".into());
+    let expired = mux.active_id();
+    let running = mux.add_tab(false, PathBuf::new(), "cmd".into());
+    mux.split(true, PathBuf::new(), "nu".into(), Direction::Right);
+    let deferred = mux.active_id();
+    let before = mux.visible();
+    let outcome = mux.reap_where_with(
+        |exited| *exited,
+        |id| {
+            assert_ne!(id, running);
+            id != deferred
+        },
+        |_, panes| assert_eq!(panes, &[expired]),
+    );
+    assert_eq!(outcome.panes(), &[expired]);
+    assert_eq!(mux.visible(), before);
+    assert_eq!(mux.active_id(), deferred);
+    assert_eq!(mux.reap_where(|exited| *exited).panes(), &[deferred]);
+    assert_eq!(mux.active_id(), running);
 }
 
 #[test]

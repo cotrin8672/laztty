@@ -17,6 +17,7 @@ mod selection;
 #[cfg(test)]
 mod tests;
 mod viewport;
+pub use viewport::{SelectionGesture, SelectionHit};
 
 pub(crate) use history::TextHistory;
 pub(crate) use hold::SYNCHRONIZED_OUTPUT_MODE;

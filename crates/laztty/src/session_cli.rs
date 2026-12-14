@@ -3,14 +3,14 @@ use crate::{
     options::{self, ChildArgs, Options, WindowArgs},
     session_bridge,
     session_client::SessionClient,
-    session_pipe::Scope,
+    session_pipe::{Scope, generations},
     session_wire::{Launch, Reply, Request},
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, error::ErrorKind};
 use laztty_session::{Direction, SshDestination};
 use laztty_surface::PANE_IPC_ENV;
-use std::process::ExitCode;
+use std::{ffi::OsString, process::ExitCode};
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 
 mod control;
@@ -190,6 +190,14 @@ fn parse(args: impl Iterator<Item = String>) -> std::result::Result<ParsedSessio
 }
 
 pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
+    let mut args = args.peekable();
+    if args.next_if(|arg| arg == "__generation").is_some()
+        && args
+            .next()
+            .is_none_or(|binding| generations::routed(&binding).is_err())
+    {
+        return ExitCode::from(2);
+    }
     let (command, window_args) = match parse(args) {
         Ok(ParsedSession::Help(help)) => {
             attach_cli(STD_OUTPUT_HANDLE);
@@ -226,7 +234,42 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
+fn destination(command: &SessionCommand) -> Option<generations::Destination<'_>> {
+    let name = match command {
+        SessionCommand::Attach { name, target, .. }
+            if !target.ssh_share && target.via_ssh.is_none() =>
+        {
+            name
+        }
+        SessionCommand::Close {
+            name,
+            ssh_share: false,
+        }
+        | SessionCommand::Panes { name }
+        | SessionCommand::Split { name, .. }
+        | SessionCommand::NewTab { name, .. }
+        | SessionCommand::Control { name, .. } => name,
+        SessionCommand::Recover {
+            name: Some(name), ..
+        } => {
+            return Some(generations::Destination::Saved(name));
+        }
+        _ => return None,
+    };
+    Some(generations::Destination::Running(name))
+}
+
 fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
+    if matches!(command, SessionCommand::Recover { .. }) {
+        ensure!(
+            crate::session_pipe::can_persist()?,
+            "workspace storage requires medium integrity. Run session recover without elevation."
+        );
+    }
+    if generations::forward_existing(destination(&command), || Target::Local(Scope::Logon).list())?
+    {
+        return Ok(());
+    }
     match command {
         SessionCommand::Recover {
             name,
@@ -236,26 +279,16 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
         } => recovery::run(name, discard, window, window_args),
         SessionCommand::List { target } => {
             let target = target.into_target();
-            let names =
-                match target.with_connection(false, |mut client| client.request(Request::List)) {
-                    Ok(Reply::Sessions(names)) => names,
-                    Ok(_) => bail!("unexpected session list response"),
-                    Err(error)
-                        if matches!(target, Target::Local(_))
-                            && error
-                                .downcast_ref::<std::io::Error>()
-                                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
-                    {
-                        Vec::new()
-                    }
-                    Err(error) => return Err(error),
-                };
+            let mut names = target.list()?;
+            if matches!(target, Target::Local(Scope::Logon)) {
+                generations::Catalog::load(false).merge_names(&mut names);
+            }
             attach_cli(STD_OUTPUT_HANDLE);
             println!("{}", serde_json::to_string(&names)?);
             Ok(())
         }
         SessionCommand::Close { name, ssh_share } => {
-            let target = local_target(ssh_share);
+            let target = Target::Local(local_scope(ssh_share));
             target.with_connection(false, move |mut client| {
                 client.execute(Request::Close { name })
             })
@@ -268,11 +301,12 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             argv,
         } => {
             let options = Options::from_window_and_child(window, child, argv, window_args)?;
+            let scope = local_scope(ssh_share);
             let request = Request::Create {
                 name,
-                launch: launch(&options)?,
+                launch: new_launch(&options, scope, crate::session_pipe::can_persist)?,
             };
-            open_session_window(local_target(ssh_share), request, options, true, false)
+            open_session_window(Target::Local(scope), request, options, true, false)
         }
         SessionCommand::Attach {
             name,
@@ -312,12 +346,26 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
     }
 }
 
-fn local_target(ssh_share: bool) -> Target {
-    Target::Local(if ssh_share {
+fn local_scope(ssh_share: bool) -> Scope {
+    if ssh_share {
         Scope::SshShare
     } else {
         Scope::Logon
-    })
+    }
+}
+
+pub(crate) fn open_default(options: Options) -> Result<()> {
+    let scope = Scope::Logon;
+    let request = ordinary_request(
+        &options,
+        crate::session_server::ordinary_resume_supported() && crate::session_pipe::can_persist()?,
+    )?;
+    open_session_window(Target::Local(scope), request, options, true, false)
+}
+
+fn ordinary_request(options: &Options, can_resume: bool) -> Result<Request> {
+    let launch = new_launch(options, Scope::Logon, || Ok(can_resume))?;
+    Ok(Request::CreateAuto { launch })
 }
 
 fn open_session_window(
@@ -342,7 +390,7 @@ fn open_session_window(
         }
         Ok(client)
     })?;
-    host::run(options, Some(client))
+    host::run(options, client)
 }
 
 fn attach_window(
@@ -364,6 +412,24 @@ enum Target {
 }
 
 impl Target {
+    fn list(&self) -> Result<Vec<String>> {
+        self.list_response(self.with_connection(false, |mut client| client.request(Request::List)))
+    }
+
+    fn list_response(&self, response: Result<Reply>) -> Result<Vec<String>> {
+        match response {
+            Ok(Reply::Sessions(names)) => Ok(names),
+            Ok(_) => bail!("unexpected session list response"),
+            Err(error)
+                if matches!(self, Target::Local(_))
+                    && error.is::<crate::session_pipe::ServerNotRunning>() =>
+            {
+                Ok(Vec::new())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn with_connection<T: Send + 'static>(
         &self,
         start: bool,
@@ -379,13 +445,16 @@ impl Target {
     }
 }
 
-fn launch(options: &Options) -> Result<Launch> {
+fn launch_environment(
+    vars: impl Iterator<Item = (OsString, OsString)>,
+) -> Result<Vec<(String, String)>> {
     let mut env = Vec::new();
-    for (key, value) in std::env::vars_os() {
+    for (key, value) in vars {
         let key = key
             .into_string()
             .map_err(|_| anyhow::anyhow!("non-Unicode environment key"))?;
         if key.starts_with('=')
+            || key.eq_ignore_ascii_case(laztty_core::RESUME_TOKEN_ENV)
             || PANE_IPC_ENV
                 .iter()
                 .any(|private| key.eq_ignore_ascii_case(private))
@@ -397,10 +466,36 @@ fn launch(options: &Options) -> Result<Launch> {
             .map_err(|_| anyhow::anyhow!("non-Unicode value for {key}"))?;
         env.push((key, value));
     }
+    Ok(env)
+}
+
+fn new_launch(
+    options: &Options,
+    scope: Scope,
+    can_persist: impl FnOnce() -> Result<bool>,
+) -> Result<Launch> {
+    let mut launch = launch(options, scope)?;
+    // Only a new session can safely fall back to off. Recovery in off mode
+    // would discard saved candidates. Keep server compatibility checks intact.
+    if launch.program_resume && !can_persist()? {
+        launch.program_resume = false;
+        launch.resume_rules.clear();
+    }
+    Ok(launch)
+}
+
+fn launch(options: &Options, scope: Scope) -> Result<Launch> {
+    let env = launch_environment(std::env::vars_os())?;
     Ok(Launch {
         argv: options.command.clone(),
         ssh_host: options.ssh_host.clone(),
         default_command: options.default_command.clone(),
+        program_resume: scope == Scope::Logon && options.program_resume,
+        resume_rules: if scope == Scope::Logon {
+            options.resume_rules.clone()
+        } else {
+            Vec::new()
+        },
         cwd: options
             .cwd
             .to_str()

@@ -67,6 +67,18 @@ def wait_until(fn, seconds, description, interval=0.004):
     raise RuntimeError(f"Timed out waiting for {description}")
 
 
+def pane_keys_complete(actual, expected):
+    """Compare all input, including partial reads of the startup cursor reply."""
+    # ConPTY can deliver its initial home-position report to the first reader.
+    # It may occur once, before any keys. Keep all raw input in the test report.
+    candidates = (expected, "\x1b[1;1R" + expected)
+    if actual in candidates:
+        return True
+    if any(candidate.startswith(actual) for candidate in candidates):
+        return False
+    raise ValueError(f"received {actual!r}; expected {expected!r}")
+
+
 def wait_file(path, expected=None, timeout=10):
     path = Path(path)
 
