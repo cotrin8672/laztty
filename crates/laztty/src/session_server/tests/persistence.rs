@@ -21,6 +21,40 @@ fn block_commit(store: &Store) -> File {
 }
 
 #[test]
+fn only_create_auto_marks_a_workspace_for_automatic_cleanup() {
+    let (_root, h) = harness();
+    let store = h.server.store.as_ref().unwrap();
+    let close = |request, automatic| {
+        let mut view = None;
+        h.ok(&mut view, request);
+        let name = view.as_ref().unwrap().session.key().name.to_string();
+        let index = store.index_path(&name);
+        let marker = index.with_file_name("automatic.json");
+        assert_eq!(marker.try_exists().unwrap(), automatic, "{name}");
+        h.ok(&mut view, Request::Close { name });
+
+        // Simulate a previous owner whose PID has since been reused.
+        let path = index.with_file_name("owner.json");
+        let mut owner: serde_json::Value =
+            serde_json::from_reader(File::open(&path).unwrap()).unwrap();
+        owner["created"] = serde_json::json!(1);
+        std::fs::write(path, serde_json::to_vec(&owner).unwrap()).unwrap();
+        index
+    };
+    let manual = close(
+        Request::Create {
+            name: "session-test-1".into(),
+            launch: fixture(),
+        },
+        false,
+    );
+    let automatic = close(Request::CreateAuto { launch: fixture() }, true);
+    assert_eq!(store.prune_automatic().unwrap(), 1);
+    assert!(manual.is_file());
+    assert!(!automatic.try_exists().unwrap());
+}
+
+#[test]
 fn control_split_commits_immediately_and_adjust_persists_without_blocking() {
     let (_root, h) = harness();
     let store = h.server.store.as_ref().unwrap();
