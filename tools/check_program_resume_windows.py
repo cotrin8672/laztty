@@ -438,7 +438,27 @@ def job_parents(check, process, shell):
     return helper, parent
 
 
-def verify_job_return(check, mode, client, process, shell):
+def wait_for_powershell_prompt(check, server, name):
+    # The helper can exit before PowerShell is ready to read its first key.
+    # Sending "$PID" in that interval can leave "PID" on the command line.
+    from check_session_protocol_windows import Wire, endpoint, frame_lines
+
+    build = check.report["sha256"]
+    wire = Wire(endpoint(build), {server.pid})
+    try:
+        wire.handshake(build)
+        wire.ok({"Attach": {"name": name}})
+
+        def prompt():
+            pane, = wire.snapshot()["panes"]
+            return "".join(frame_lines(pane)).endswith("work>")
+
+        wait_until(prompt, 10, "PowerShell prompt after job exit", interval=.05)
+    finally:
+        wire.close()
+
+
+def verify_job_return(check, mode, client, process, shell, server, name):
     import psutil
 
     helper, parent = job_parents(check, process, shell)
@@ -470,8 +490,14 @@ def verify_job_return(check, mode, client, process, shell):
     # A newly spawned fallback shell must not pass this check.
     prompt = ("$PID | Set-Content -Encoding ascii returned.txt" if mode == "job-pwsh"
               else "$nu.pid | into string | save returned.txt")
-    command(client.hwnd, prompt)
-    assert int(wait_file(check.cwd / "復旧 work/returned.txt")) == parent.pid
+    try:
+        if mode == "job-pwsh":
+            wait_for_powershell_prompt(check, server, name)
+        command(client.hwnd, prompt)
+        assert int(wait_file(check.cwd / "復旧 work/returned.txt")) == parent.pid
+    except (RuntimeError, AssertionError):
+        capture_client(client.hwnd).save(check.output / "failed-return.png")
+        raise
     check.record("same shell accepted input after resumed job exited", mode=mode, pid=parent.pid)
     return parent
 
@@ -748,7 +774,7 @@ def scenario(check, mode, desktop):
                 check, restored, server, directory, previous, item, job_shell, recover
             )
         elif job:
-            previous = verify_job_return(check, mode, restored, previous, job_shell)
+            previous = verify_job_return(check, mode, restored, previous, job_shell, server, name)
 
     # Kill before detaching so a graceful GUI shutdown cannot flush a late update.
     stop_server(check, server)
