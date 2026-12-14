@@ -198,6 +198,12 @@ impl AttachedWindow {
             self.surface_input(id, input);
         }
     }
+    pub(in crate::session_window) fn release_surface_focus(&mut self) {
+        if self.surfaces.focused.is_some() {
+            self.surface_cancel_drag();
+            self.focus_surface(None);
+        }
+    }
     fn focus_surface(&mut self, next: Option<Id>) {
         for (id, input) in self.surfaces.focus(next) {
             if matches!(input, Input::Focus(true)) {
@@ -250,7 +256,7 @@ impl AttachedWindow {
         true
     }
 
-    fn surface_keyboard(&self) -> Option<Id> {
+    pub(in crate::session_window) fn surface_keyboard(&self) -> Option<Id> {
         self.surfaces
             .focused
             .filter(|_| self.show_surfaces() && !self.configured.focused())

@@ -8,7 +8,8 @@ Run with uv run --script tools/check_shared_webview_windows.py. Add --socket
 for the Orzma directory registration and transparent overlay, --blur to leave
 a dragged WebView by switching tabs, --split-blur to split it instead, or --probe with
 the test executable reported by cargo test -p laztty --bin laztty --no-run
-to check preedit, commit, resizing and RGBA directly in the host.
+to check preedit, commit, resizing and RGBA directly in the host. Both blur modes
+also check Ctrl+V in a textarea and in the terminal after ReleaseWebViewFocus.
 """
 import argparse
 import ctypes
@@ -27,6 +28,8 @@ def fixture(view):
         proc = subprocess.Popen([view, "--rows", "12", "--cols", "50", "form.html"],
                                 stdout=output, stderr=errors)
         Path("pid").write_text(str(proc.pid))
+        if "--read-keys" in sys.argv:
+            Path("terminal").write_text(input(), encoding="utf-8")
         Path("status").write_text(str(proc.wait()))
     time.sleep(90)
 
@@ -47,11 +50,13 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--socket-fixture"]:
     sys.exit()
 
 import psutil
-from check_kitty_keyboard_windows import attached_keyboard, focus, private_desktop, tap
+from check_kitty_keyboard_windows import (
+    VK_CONTROL, VK_LCONTROL, attached_keyboard, focus, hold_modifier, private_desktop, tap,
+)
 from check_session_server_windows import DesktopProcess, start_managed_server
 from check_workspace_recovery_windows import USER, cleanup_servers, isolated_check, workspace
 from distribution_desktop.window import capture_client, client_to_screen, pack_point, bounds
-from win32_harness import ROOT, wait_until, wait_file
+from win32_harness import ROOT, pane_keys_complete, wait_until, wait_file
 
 PAGE = """<!doctype html><meta charset=utf-8>
 <style>
@@ -156,6 +161,9 @@ return {
     { key = 'F2', action = act.SplitPane { direction = 'Right' } },
     { key = 'F4', action = act.SpawnTab },
     { key = 'F5', action = act.activate_tab(0) },
+    { key = 'F6', action = act.ReleaseWebViewFocus },
+    { key = '7', mods = 'CTRL', action = act.SendString('after-') },
+    { key = 'v', mods = 'CTRL', action = function() return act.SendString('mapped\\r') end },
   }
 }
 """, encoding="utf-8")
@@ -165,10 +173,20 @@ body{margin:0;background:#1974ad}
 button{display:block;width:160px;height:60px;border:none}
 #drag{background:#ae4425}
 #done{background:#ba56cf}
+#edit{background:#76b31a;width:150px;height:36px}
 </style>
 <button id=drag>Drag</button><button id=done>Submit</button>
+<textarea id=edit></textarea>
 <script>
 const events = [];
+edit.onkeydown = e => {
+  e.preventDefault();
+  if (e.ctrlKey && e.key.toLowerCase() === "v") {
+    events.push(["Ctrl+V", document.hasFocus()]);
+    document.body.style.background = "#1974ad";
+    edit.style.background = "#2676bc";
+  }
+};
 drag.onpointerdown = e => {
   drag.setPointerCapture(e.pointerId);
   events.push(["down", e.buttons, document.hasFocus()]);
@@ -191,7 +209,7 @@ done.onclick = () => chrome.webview.postMessage({events});
 </script>""", encoding="utf-8")
     client = check.open("drag", ["session", "new", name, "--config-file", check.profile,
         "--cwd", check.cwd, "--", sys._base_executable,
-        "-I", "-S", Path(__file__).resolve(), "--fixture", view],
+        "-I", "-S", Path(__file__).resolve(), "--fixture", view, "--read-keys"],
         check.root, foreground=False, desktop=desktop)
     x, y = marker(check, client, (174, 68, 37), "before-drag")
     _, server = workspace(check, name)
@@ -235,12 +253,31 @@ done.onclick = () => chrome.webview.postMessage({events});
         host_focus("released")
         marker(check, client, (57, 76, 128), "page-blurred")
         assert USER.PostMessageW(hwnd, 0x202, 0, pack_point(x + 16, y))
+    # Use a Lua callback and cancel the DOM default so neither side accesses the clipboard.
+    click(check, client, (118, 179, 26), "edit")
+    terminal = check.cwd / "terminal"
+    with attached_keyboard(USER.GetWindowThreadProcessId(hwnd, None)):
+        focus(hwnd)
+        with hold_modifier(hwnd, VK_CONTROL, VK_LCONTROL):
+            tap(hwnd, ord("V"))
+            wait_until(lambda: terminal.exists() or bounds(capture_client(hwnd), (38, 118, 188)),
+                       10, "Ctrl+V in the focused textarea")
+            assert not terminal.exists(), f"Ctrl+V leaked to the terminal: {wait_file(terminal)!r}"
+        tap(hwnd, 0x75)  # F6: return input to the terminal with the form still visible.
+        marker(check, client, (57, 76, 128), "focus-released")
+        with hold_modifier(hwnd, VK_CONTROL, VK_LCONTROL):
+            tap(hwnd, ord("7"))  # Prefix distinguishes this line from an earlier leaked callback.
+            tap(hwnd, ord("V"))
+            received = wait_file(terminal, "mapped")
+            check.record("terminal after release", received=received)
+            assert pane_keys_complete(received, "after-mapped"), received
     click(check, client, (186, 86, 207), "submit")
     assert wait_file(check.cwd / "status") == "0"
     result = json.loads((check.cwd / "reply").read_bytes())
     check.record("drag events", **result)
     assert result["events"] == [
-        ["down", 1, True], ["drag", 1, True], ["up", 0, True], ["blur", False]
+        ["down", 1, True], ["drag", 1, True], ["up", 0, True], ["blur", False],
+        ["Ctrl+V", True], ["blur", False],
     ], result
     check.detach(client)
     check.cli("close", name)

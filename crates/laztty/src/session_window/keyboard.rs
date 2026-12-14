@@ -242,7 +242,7 @@ impl AttachedWindow {
             vk,
             mods,
             repeat,
-            false,
+            self.surface_keyboard().is_some(),
             Instant::now(),
             |index| {
                 let (Some(handlers), Some(vars)) = (handlers, vars) else {
@@ -464,6 +464,7 @@ impl AttachedWindow {
                 return Ok(());
             }
             Action::ReleaseWebViewFocus => {
+                self.release_surface_focus();
                 self.restore_terminal_focus();
                 return Ok(());
             }
