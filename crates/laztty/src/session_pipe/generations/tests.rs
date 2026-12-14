@@ -24,6 +24,28 @@ pub(super) fn fixture() -> (tempfile::TempDir, Registry) {
 }
 
 #[test]
+fn only_previous_generations_may_include_the_old_view_binary() {
+    let (temp, registry) = fixture();
+    let mut files = hashes(
+        &fs::read(temp.path().join(MANIFEST)).unwrap(),
+        &registry.build,
+    )
+    .unwrap();
+    files.insert(LEGACY_VIEW.into(), "a".repeat(64));
+    let bytes = serde_json::to_vec(&files).unwrap();
+    assert!(hashes(&bytes, &registry.build).is_err());
+    assert_eq!(
+        runtime_hashes(&bytes, &registry.build, true).unwrap(),
+        files
+    );
+    files.insert(LEGACY_VIEW.into(), "invalid".into());
+    assert!(runtime_hashes(&serde_json::to_vec(&files).unwrap(), &registry.build, true).is_err());
+    files.remove(LEGACY_VIEW);
+    files.insert("unknown.exe".into(), "b".repeat(64));
+    assert!(runtime_hashes(&serde_json::to_vec(&files).unwrap(), &registry.build, true).is_err());
+}
+
+#[test]
 fn package_is_pinned_and_mixed_versions_fail_closed() {
     let (temp, registry) = fixture();
     let dir = registry.stage().unwrap();

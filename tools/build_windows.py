@@ -21,7 +21,6 @@ VERSION = "1.25.261109001"
 PACKAGE = "microsoft.windows.console.conpty"
 DIGEST = "3d77f535df848e44225c2a8912ac844fecb23f3057732b639f3034b587496f09"
 URL = f"https://api.nuget.org/v3-flatcontainer/{PACKAGE}/{VERSION}/{PACKAGE}.{VERSION}.nupkg"
-EXECUTABLES = ("laztty-view.exe", "laztty.exe")
 
 
 def install(path, data):
@@ -35,7 +34,7 @@ def install(path, data):
         try:
             os.replace(tmp, path)
         except PermissionError:
-            if path.name not in EXECUTABLES or not path.is_file():
+            if path.name != "laztty.exe" or not path.is_file():
                 raise
             # Windows can rename a running executable while its image stays mapped.
             previous = tmp.with_suffix(".previous.exe")
@@ -109,18 +108,21 @@ def main():
         ], cwd=ROOT, encoding="utf-8"))
         build_env.update(GHOSTTY_SOURCE_DIR=ghostty["source"], GHOSTTY_ZIG_SYSTEM_DIR=ghostty["deps"])
     build = subprocess.run(["cargo", "build", "--locked", "--release", "-p", "laztty",
-                            "-p", "laztty-surface",
-                            "--message-format=json-render-diagnostics"], cwd=ROOT, env=build_env,
+                            "--bin", "laztty", "--message-format=json-render-diagnostics"], cwd=ROOT, env=build_env,
                            stdout=subprocess.PIPE, encoding="utf-8", check=True)
     artifacts = [json.loads(line) for line in build.stdout.splitlines()]
     paths = [Path(artifact["executable"]) for artifact in artifacts if artifact.get("executable")]
-    executable_paths = {path.name: path for path in paths}
-    missing = ", ".join(name for name in EXECUTABLES if name not in executable_paths)
-    if missing:
-        raise RuntimeError(f"Cargo build did not produce {missing}")
-    binaries = {name: executable_paths[name].read_bytes() for name in EXECUTABLES}
-    arch = binary_arch(binaries["laztty.exe"])
+    executable = next((path for path in paths if path.name == "laztty.exe"), None)
+    if executable is None:
+        raise RuntimeError("Cargo build did not produce laztty.exe")
+    binary = executable.read_bytes()
+    arch = binary_arch(binary)
     dest = args.output_dir.resolve() if args.output_dir else ROOT / "target" / f"windows-{arch}" / "daily"
+    stage_distribution(binary, arch, dest)
+    print(dest / "laztty.exe")
+
+
+def stage_distribution(binary, arch, dest):
     stage_conpty(dest, arch)
     install(dest / "ConPTY-LICENSE.txt", (ROOT / "tools" / "ConPTY-LICENSE.txt").read_bytes())
     install(dest / "Ghostty-VT-LICENSE.txt", (ROOT / "tools" / "Ghostty-VT-LICENSE.txt").read_bytes())
@@ -134,13 +136,11 @@ def main():
         path = dest / name
         path.parent.mkdir(parents=True, exist_ok=True)
         install(path, (ROOT / name).read_bytes())
-    for obsolete in ("laztty.d.ts", "Rquickjs-LICENSE.txt", "QuickJS-NG-LICENSE.txt", "SWC-LICENSE.txt",
+    for obsolete in ("laztty-view.exe", "laztty.d.ts", "Rquickjs-LICENSE.txt", "QuickJS-NG-LICENSE.txt", "SWC-LICENSE.txt",
                      "Sugarloaf-LICENSE.txt", "CascadiaCode-LICENSE.txt", "FreeType-LICENSE.txt"):
         (dest / obsolete).unlink(missing_ok=True)
-    for name, data in binaries.items():
-        install(dest / name, data)
+    install(dest / "laztty.exe", binary)
     install(dest / RUNTIME_MANIFEST, runtime_manifest(dest).encode("utf-8"))
-    print(dest / "laztty.exe")
 
 
 if __name__ == "__main__":

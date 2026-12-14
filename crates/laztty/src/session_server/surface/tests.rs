@@ -1,170 +1,105 @@
 use super::*;
-use crate::session_server::SessionKey;
-use laztty_surface::{PIPE_ENV, PipeReply, PipeRequest, TOKEN_ENV};
-use std::{
-    fs::{File, OpenOptions},
-    io::{BufRead, BufReader, Write},
-    path::Path,
-    time::{Duration, Instant},
+use crate::{
+    session_server::{SessionKey, guest_can_request},
+    session_wire::{Command, LinkPoint, PageAction, PagePush, Request, WindowPush},
+    webview::NativePageEvent,
 };
+use laztty_session::PaneRect;
+use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    time::Duration,
+};
+use uds_windows::UnixStream;
+
+const WAIT: Duration = Duration::from_secs(5);
 
 #[test]
-fn guest_commands_cannot_send_web_input_read_links_or_paste_desktop_contents() {
-    use crate::{
-        session_server::guest_can_request,
-        session_wire::{Command, LinkPoint, Request},
-    };
-    for pane_request in [true, false] {
-        for command in [
-            Command::PasteClipboard,
-            Command::Surface {
-                pane: 2,
-                id: 4,
-                input: Input::Focus(true),
-            },
-        ] {
-            let request = if pane_request {
-                Request::PaneCommand {
-                    pane_id: 2,
-                    command,
-                }
-            } else {
-                Request::Command {
-                    layout: Some(1),
-                    command,
-                }
-            };
-            assert!(!guest_can_request(&request));
-        }
-    }
+fn guest_webview_opt_in_does_not_grant_desktop_access() {
+    assert!(guest_can_request(&Request::EnableWebviews));
+    assert!(!guest_can_request(&Request::Command {
+        layout: Some(1),
+        command: Command::PasteClipboard
+    }));
+    assert!(!guest_can_request(&Request::PaneCommand {
+        pane_id: 2,
+        command: Command::PasteClipboard
+    }));
     assert!(!guest_can_request(&Request::LinkAt(LinkPoint {
         pane: 2,
         col: 0,
         row: 0,
         offset: 0,
         revision: 1,
-        preceding: false
+        preceding: false,
     })));
 }
 
 #[test]
-fn select_pane_never_switches_another_windows_tab() {
-    let views = [(1, false, true), (2, true, false), (3, true, true)];
-    assert_eq!(select_view(views, Some(1)), Some(3));
-    assert_eq!(select_view(views[..2].iter().copied(), Some(1)), None);
-    assert_eq!(select_view(views[..2].iter().copied(), Some(2)), Some(2));
+fn last_foreground_subscriber_wins_until_blur_or_detach() {
+    let mut s = Surfaces::default();
+    s.subscribe(1, Arc::new(|_, _| true));
+    s.focus(1, true, 1);
+    s.focus(2, true, 3);
+    assert_eq!(s.target(), Some(1));
+    s.subscribe(2, Arc::new(|_, _| true));
+    assert!(!s.focus(2, false, 2));
+    assert_eq!(s.target(), Some(2));
+    s.focus(1, false, 2);
+    assert_eq!(s.target(), Some(2));
+    s.focus(1, true, 3);
+    assert_eq!(s.target(), Some(1));
+    s.detach(1);
+    assert_eq!(s.target(), Some(2));
+    s.focus(2, false, 4);
+    assert_eq!(s.target(), None);
 }
 
-fn read(client: &mut BufReader<File>) -> PipeReply {
-    let mut line = String::new();
-    client.read_line(&mut line).unwrap();
-    serde_json::from_str(&line).unwrap()
-}
-
-#[test]
-fn only_the_selecting_window_receives_the_document_focus() {
-    let mut page = Document::new(23, CellSize { rows: 2, cols: 4 }, true);
-    page.frame = Some(Frame {
-        width: 32,
-        height: 32,
-        ..Frame::default()
-    });
-    assert!(page.focus_from(7, true));
-    let mut budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
-    let a = page.snapshot(7, 1, None, &mut budget).unwrap();
-    let b = page.snapshot(8, 1, None, &mut budget).unwrap();
-    assert!(a.focused);
-    assert!(!b.focused);
-    assert_eq!(a.id, b.id);
-    assert!(page.focus_from(8, true));
-    assert!(!page.focus_from(7, false));
-    assert!(!page.snapshot(7, 1, None, &mut budget).unwrap().focused);
-    assert!(page.snapshot(8, 1, None, &mut budget).unwrap().focused);
-    assert!(page.focus_from(8, false));
-    assert!(!page.snapshot(8, 1, None, &mut budget).unwrap().focused);
-}
-
-#[test]
-fn large_surfaces_share_a_budget_and_leave_room_for_smaller_pages() {
-    let mut page = Document::new(
-        1,
-        CellSize {
-            rows: 200,
-            cols: 400,
-        },
-        true,
-    );
-    page.frame = Some(Frame {
-        width: 3600,
-        height: 3800,
-        ..Frame::default()
-    });
-    let mut budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
-    for pane in 1..=4 {
-        assert!(page.snapshot(7, pane, None, &mut budget).is_some());
+struct Client(BufReader<UnixStream>);
+impl Client {
+    fn send(&mut self, request: Value) {
+        writeln!(self.0.get_mut(), "{request}").unwrap();
     }
-    assert!(page.snapshot(7, 5, None, &mut budget).is_none());
-    page.frame = Some(Frame {
-        width: 80,
-        height: 80,
-        ..Frame::default()
-    });
-    assert!(page.snapshot(7, 6, None, &mut budget).is_some());
-    page.frame = Some(Frame {
-        width: 1,
-        height: 1,
-        png: "extended".into(),
-        ..Frame::default()
-    });
-    assert!(page.snapshot(7, 7, None, &mut 5).is_none());
+    fn read(&mut self) -> Value {
+        let mut line = String::new();
+        self.0.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
 }
 
-pub(super) fn request(
-    pane: &mut Pane,
+fn next(state: &mut Surfaces, terminal: &TerminalSession) {
+    let pane = state.panes.get_mut(&1).unwrap();
+    let event = pane.events.recv_timeout(WAIT).unwrap();
+    pane.socket_event(terminal, event);
+}
+
+fn subscribe(
+    state: &mut Surfaces,
+    id: u64,
     terminal: &TerminalSession,
-    path: &Path,
-) -> (BufReader<File>, u64) {
-    let env: BTreeMap<_, _> = pane.listener.child_env().into_iter().collect();
-    let pipe = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&env[PIPE_ENV])
-        .unwrap();
-    let mut client = BufReader::new(pipe);
-    let hello = PipeRequest::hello(env[TOKEN_ENV].clone());
-    writeln!(
-        client.get_mut(),
-        "{}",
-        serde_json::to_string(&hello).unwrap()
-    )
-    .unwrap();
-    read(&mut client).into_ack().unwrap();
-    let open = PipeRequest::open(path.to_path_buf(), CellSize { cols: 16, rows: 3 });
-    writeln!(
-        client.get_mut(),
-        "{}",
-        serde_json::to_string(&open).unwrap()
-    )
-    .unwrap();
-    let until = Instant::now() + Duration::from_secs(5);
-    while pane.form.is_none() {
-        assert!(Instant::now() < until);
-        pane.poll(terminal, (8, 16), &mut Vec::new(), 1);
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    let ticket = read(&mut client).into_ticket().unwrap();
-    assert_eq!(
-        terminal.inline_anchor(&ticket),
-        laztty_core::InlineAnchor::Pending
-    );
-    (client, pane.form.as_ref().unwrap().document.id)
+) -> (Surface, mpsc::Receiver<WindowPush>) {
+    let (tx, rx) = mpsc::channel();
+    state.subscribe(id, Arc::new(move |push, _| tx.send(push).is_ok()));
+    let (frame, history) = terminal.frame_with_history(false);
+    let pane = PanePlacement {
+        id: 1,
+        rect: PaneRect {
+            x: 0,
+            y: 0,
+            w: 80,
+            h: 24,
+        },
+    };
+    let mut snapshot = [(pane, frame, history)];
+    let pages = state.snapshot(id, &mut snapshot, (8, 16));
+    assert_eq!(pages.len(), 1);
+    assert_eq!(snapshot[0].1.webviews[0].id, pages[0].instance);
+    (pages.into_iter().next().unwrap(), rx)
 }
 
 #[test]
-fn caller_observes_exactly_one_result_even_when_frames_or_submissions_arrive_late() {
-    let tmp = tempfile::tempdir().unwrap();
-    let page = tmp.path().join("fixture.html");
-    std::fs::write(&page, "<input>").unwrap();
+fn headless_registration_survives_gui_churn_and_rpc_numbers_are_document_local() {
     let terminal = TerminalSession::spawn(
         vec!["cmd.exe".into(), "/d".into(), "/q".into()],
         80,
@@ -172,61 +107,234 @@ fn caller_observes_exactly_one_result_even_when_frames_or_submissions_arrive_lat
         || {},
     )
     .unwrap();
-    let (tx, _rx) = mpsc::channel();
+    let (tx, _) = mpsc::channel();
     let wake = Wake::new(
         SessionKey {
-            name: "form-test".into(),
+            name: "session-orzma".into(),
             id: 1,
         },
         tx,
     );
-    let mut panes = Surfaces::default();
+    let mut state = Surfaces::default();
     let mut env = Vec::new();
-    Source::new(clipboard::Clipboard::default().source(), &wake, &mut env).bind(1, &mut panes);
-    let pane = panes.0.get_mut(&1).unwrap();
-    let (mut client, first) = request(pane, &terminal, &page);
-    // Inject the host boundary, leaving this unit test independent of a desktop.
-    pane.host_event(
-        &terminal,
-        HostEvent::Frame {
-            id: first,
-            frame: Frame::default(),
+    let source = Source::new(clipboard::Clipboard::default().source(), &wake, &mut env);
+    let env: BTreeMap<_, _> = env.into_iter().collect();
+    let socket = UnixStream::connect(&env[ORZMA_SOCK_ENV]).unwrap();
+    socket.set_read_timeout(Some(WAIT)).unwrap();
+    socket.set_write_timeout(Some(WAIT)).unwrap();
+    let mut cli = Client(BufReader::new(socket));
+    cli.send(json!({"op":"hello","token":env[ORZMA_TOKEN_ENV]}));
+    cli.send(json!({"op":"register","kind":"inline","html":"<input>"}));
+    source.bind(1, &mut state);
+    next(&mut state, &terminal); // Registered
+    let registered = cli.read();
+    let instance = registered["instance"].as_str().unwrap();
+    next(&mut state, &terminal); // AssetRegistered
+    cli.send(
+        json!({"op":"laztty.mount","instance":instance,"reqId":"m","rows":3,"cols":7,
+        "viewport":{"row":1,"col":2},"offset":{"x":6,"y":4},"zindex":10}),
+    );
+    next(&mut state, &terminal);
+    assert_eq!(cli.read()["ok"], true);
+    next(&mut state, &terminal); // Mounted
+    let (frame, history) = terminal.frame_with_history(false);
+    assert!(frame.webviews[0].viewport_fixed);
+    assert_eq!(frame.webviews[0].offset_x, 6);
+    let pane = PanePlacement {
+        id: 1,
+        rect: PaneRect {
+            x: 0,
+            y: 0,
+            w: 80,
+            h: 24,
+        },
+    };
+    let mut denied = [(pane, frame, history)];
+    assert!(state.snapshot(3, &mut denied, (8, 16)).is_empty());
+    assert!(denied[0].1.webviews.is_empty());
+
+    let (a, first) = subscribe(&mut state, 1, &terminal);
+    let (b, second) = subscribe(&mut state, 2, &terminal);
+    assert_eq!(a.id, b.id);
+    let request = |state: &mut Surfaces, view: u64, generation: u64, action: PageAction| {
+        let subscriber = &state.subscribers[&view];
+        state
+            .panes
+            .get_mut(&1)
+            .unwrap()
+            .request(
+                &terminal,
+                view,
+                subscriber,
+                matches!(action, PageAction::Focus(true)),
+                PageRequest {
+                    pane: 1,
+                    id: a.id,
+                    generation,
+                    action,
+                },
+            )
+            .unwrap();
+    };
+    request(
+        &mut state,
+        1,
+        1,
+        PageAction::Asset {
+            request: 11,
+            url: a.spec.url().to_owned(),
         },
     );
-    let mut frame = Vec::new();
-    let mut terminal_frame = crate::session_frame::test_frame();
-    terminal_frame.inline_anchor = Some(laztty_core::InlineAnchor::Positioned { row: 0, col: 0 });
-    panes.snapshots(
-        7,
+    assert!(
+        matches!(first.recv_timeout(WAIT).unwrap().action,PagePush::Asset{request:11,status:200,bytes,..} if bytes==b"<input>")
+    );
+    request(
+        &mut state,
+        2,
         1,
-        &terminal_frame,
-        &mut { laztty_core::MAX_FRAME_IMAGE_BYTES },
-        &mut frame,
+        PageAction::Asset {
+            request: 1,
+            url: "orzma://another/index.html".into(),
+        },
     );
-    assert_eq!(frame[0].id, first);
-    let pane = panes.0.get_mut(&1).unwrap();
-    let submit = |id| HostEvent::Submitted {
-        id,
-        value: serde_json::json!({"answer":42}),
+    assert!(
+        matches!(second.recv_timeout(WAIT).unwrap().action,PagePush::Asset{status:403|404,bytes,..} if bytes.is_empty())
+    );
+    request(&mut state, 1, 1, PageAction::Ready);
+    request(&mut state, 2, 1, PageAction::Ready);
+    assert_eq!(cli.read()["active"], true);
+    let call = || {
+        PageAction::Protocol(NativePageEvent::Call {
+            page_req: "o0".into(),
+            method: "load".into(),
+            params: Value::Null,
+        })
     };
-    pane.host_event(&terminal, submit(first));
+    request(&mut state, 1, 1, call());
+    request(&mut state, 2, 1, call());
+    let old = cli.read();
+    let live = cli.read();
+    assert_ne!(old["reqId"], live["reqId"]);
+    state.detach(1);
+    next(&mut state, &terminal); // expired earlier relay
+    assert!(first.try_recv().is_err());
+    // Keep GUI B's call pending through more unanswered calls than the
+    // upstream mount quota. Every detach has to reclaim its own calls alone.
+    for view in 5..8 {
+        let (_, client) = subscribe(&mut state, view, &terminal);
+        for i in 0..17 {
+            let action = PageAction::Protocol(NativePageEvent::Call {
+                page_req: format!("o{i}"),
+                method: "pending".into(),
+                params: Value::Null,
+            });
+            request(&mut state, view, 1, action);
+        }
+        assert!(
+            matches!(client.recv_timeout(WAIT).unwrap().action,PagePush::Reply{page_req,outcome:Err(reason)} if page_req=="o16" && reason=="overloaded")
+        );
+        for _ in 0..16 {
+            assert_eq!(cli.read()["method"], "pending");
+        }
+        state.detach(view);
+        for _ in 0..16 {
+            next(&mut state, &terminal);
+        }
+        assert!(client.try_recv().is_err());
+    }
+    let (_, replacement) = subscribe(&mut state, 4, &terminal);
+    request(&mut state, 4, 1, call());
+    let new = cli.read();
+    for (item, value) in [(&old, 1), (&new, 4), (&live, 2)] {
+        cli.send(json!({"op":"reply","reqId":item["reqId"],"ok":true,"value":value}));
+    }
+    next(&mut state, &terminal);
+    next(&mut state, &terminal);
+    for (receiver, value) in [(&replacement, 4), (&second, 2)] {
+        let push = receiver.recv_timeout(WAIT).unwrap();
+        assert!(
+            matches!(push.action,PagePush::Reply{page_req,outcome:Ok(v)} if page_req=="o0" && v==value)
+        );
+        assert!(receiver.try_recv().is_err());
+    }
+    request(&mut state, 4, 1, PageAction::Closed);
+    request(&mut state, 4, 1, call()); // stale generation must not reach CLI
+    request(&mut state, 4, 2, PageAction::Ready);
+    // CLI focus is routed to the last foreground projection only. Turning
+    // input off clears focus and subsequent CLI focus must be ignored.
+    state.panes.get_mut(&1).unwrap().socket_state(Some(2), true);
+    cli.send(json!({"op":"focus","instance":instance}));
+    next(&mut state, &terminal);
+    assert_eq!(cli.read()["focused"], true);
+    assert!(matches!(
+        second.recv_timeout(WAIT).unwrap().action,
+        PagePush::Focus(true)
+    ));
+    assert!(replacement.try_recv().is_err());
+    // Switching the other GUI must leave the owner alone. Switching the
+    // owner releases the socket even though its page remains visible.
+    state.release_focus(4, 1);
+    let blurred = |state: &Surfaces| {
+        state.panes[&1]
+            .listener
+            .socket_host()
+            .unwrap()
+            .focus_matches(None)
+    };
+    assert!(!blurred(&state));
+    state.release_focus(2, 1);
+    next(&mut state, &terminal);
+    assert!(blurred(&state));
+    assert_eq!(cli.read()["focused"], false);
+
+    // Leave the pane after the click, before draining its FocusChanged.
+    request(&mut state, 2, 1, PageAction::Focus(true));
+    assert!(!blurred(&state));
+    state.release_focus(2, 1);
+    assert!(blurred(&state));
+    next(&mut state, &terminal);
+    next(&mut state, &terminal);
+    assert_eq!(cli.read()["focused"], true);
+    assert_eq!(cli.read()["focused"], false);
+    assert!(second.try_recv().is_err());
+    cli.send(json!({"op":"focus","instance":instance}));
+    next(&mut state, &terminal);
+    assert_eq!(cli.read()["focused"], true);
+    assert!(matches!(
+        second.recv_timeout(WAIT).unwrap().action,
+        PagePush::Focus(true)
+    ));
+    cli.send(json!({"op":"laztty.update","instance":instance,"reqId":"u","interactive":false}));
+    next(&mut state, &terminal);
+    let replies = [cli.read(), cli.read()];
+    assert!(replies.iter().any(|v| v["reqId"] == "u" && v["ok"] == true));
+    assert!(replies.iter().any(|v| v["focused"] == false));
+    next(&mut state, &terminal);
+    assert!(matches!(
+        second.recv_timeout(WAIT).unwrap().action,
+        PagePush::Focus(false)
+    ));
+    cli.send(json!({"op":"focus","instance":instance}));
+    assert_eq!(terminal.webview_interactive(instance), Some(false));
+    cli.send(json!({"op":"emit","handle":registered["handle"],"event":"changed","payload":7}));
+    next(&mut state, &terminal);
+    for (receiver, generation) in [(&replacement, 2), (&second, 1)] {
+        let push = receiver.recv_timeout(WAIT).unwrap();
+        assert_eq!(push.generation, generation);
+        assert!(
+            matches!(push.action,PagePush::Event{event,payload} if event=="changed" && payload==7)
+        );
+    }
+    drop(cli);
+    while state.panes[&1].sockets.has_registrations() {
+        next(&mut state, &terminal);
+    }
+    assert!(matches!(
+        second.recv_timeout(WAIT).unwrap().action,
+        PagePush::Closed
+    ));
     assert_eq!(
-        read(&mut client).into_event().unwrap(),
-        serde_json::json!({"answer":42})
+        terminal.webview_state(instance),
+        laztty_core::WebviewState::Unregistered
     );
-    drop(client);
-    let (mut next, second) = request(pane, &terminal, &page);
-    assert_ne!(first, second);
-    pane.host_event(&terminal, submit(first));
-    pane.host_event(&terminal, HostEvent::Failed { id: first });
-    assert_eq!(pane.form.as_ref().unwrap().document.id, second);
-    assert!(pane.document_mut(second).unwrap().focus_from(7, true));
-    panes.input(8, 1, second, Input::Cancel, &terminal).unwrap();
-    assert!(panes.0[&1].form.is_some());
-    panes.input(7, 1, second, Input::Cancel, &terminal).unwrap();
-    assert!(matches!(read(&mut next),PipeReply::Error{error} if error.contains("cancelled")));
-    let pane = panes.0.get_mut(&1).unwrap();
-    let (mut last, _) = request(pane, &terminal, &page);
-    pane.host_event(&terminal, HostEvent::Exited);
-    assert!(matches!(read(&mut last),PipeReply::Error{error} if error.contains("exited")));
 }

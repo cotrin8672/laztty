@@ -6,10 +6,11 @@ mod shortcuts;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+#[cfg(test)]
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use laztty_surface::{ForwardChord, MountSpec, Navigation, PageOutcome};
+use laztty_surface::{ForwardChord, Navigation, PageOutcome};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
@@ -28,7 +29,7 @@ use self::{
     },
 };
 use super::{Inbox, Step, configure_page_settings};
-pub(crate) use assets::AssetSource;
+pub(crate) use assets::{AssetSource, queue_asset_work};
 pub(super) use frames::KeyboardFrames;
 pub(super) use shortcuts::{
     accelerator_handler, handle_shortcut_message, printable_script, update_shortcut_capture,
@@ -44,7 +45,7 @@ fn top_frame_preload(scripts: &[String]) -> String {
     format!("if (window === window.top) {{\n{}\n}}", scripts.join("\n"))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind")]
 pub(crate) enum NativePageEvent {
     #[serde(rename = "orzma.call")]
@@ -64,6 +65,8 @@ pub(crate) enum NativePageEvent {
     #[serde(skip)]
     UrlChanged(String),
     #[serde(skip)]
+    Asset { request: u64, url: String },
+    #[serde(skip)]
     ForwardKey {
         chord: ForwardChord,
         scan: u8,
@@ -73,37 +76,42 @@ pub(crate) enum NativePageEvent {
 }
 
 enum Site {
-    Local {
-        handle: String,
-        assets: Arc<AssetSource>,
-    },
+    Registered(String),
     Remote,
 }
 
+fn matches_registration(url: &Url, handle: &str) -> bool {
+    url.scheme() == "orzma"
+        && url.host_str() == Some(handle)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+}
+
 impl Site {
-    fn allows(&self, url: &Url) -> bool {
-        match self {
-            Self::Local { handle, .. } => {
-                url.scheme() == "orzma"
-                    && url.host_str() == Some(handle)
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.port().is_none()
-            }
-            Self::Remote => matches!(url.scheme(), "http" | "https") && url.host_str().is_some(),
+    fn for_registration(url: &Url, handle: &str, ssh: bool) -> Result<Self> {
+        if matches_registration(url, handle) {
+            return Ok(Self::Registered(handle.to_owned()));
         }
+        ensure!(
+            !ssh,
+            "SSH WebViews require registered inline HTML or a directory. URL pages cannot be isolated from services on this PC."
+        );
+        ensure!(Self::Remote.allows(url), "invalid Orzma page URL");
+        Ok(Self::Remote)
     }
 
-    fn assets_for(&self, url: &Url) -> Option<Arc<AssetSource>> {
+    fn allows(&self, url: &Url) -> bool {
         match self {
-            Self::Local { assets, .. } if self.allows(url) => Some(assets.clone()),
-            _ => None,
+            Self::Registered(handle) => matches_registration(url, handle),
+            Self::Remote => matches!(url.scheme(), "http" | "https") && url.host_str().is_some(),
         }
     }
 }
 
 pub(super) struct ProtocolPage {
     site: Site,
+    ssh: bool,
     url: Url,
     bridged: bool,
     preload: Vec<String>,
@@ -120,23 +128,20 @@ pub(super) struct ProtocolPage {
 }
 
 impl ProtocolPage {
-    pub(super) fn new(spec: &MountSpec, asset: Option<Arc<AssetSource>>) -> Result<Self> {
-        let url = Url::parse(spec.url()).context("parse the Orzma page URL")?;
-        let site = if url.scheme() == "orzma" {
-            let handle = spec.handle().as_str().to_owned();
-            let asset = asset.context("Orzma asset registration is unavailable")?;
-            Site::Local {
-                handle,
-                assets: asset,
-            }
-        } else {
-            Site::Remote
+    pub(super) fn new(surface: &crate::session_wire::Surface, ssh: bool) -> Result<Self> {
+        let spec = &surface.spec;
+        let registered = Url::parse(spec.url()).context("parse the Orzma page URL")?;
+        let site = Site::for_registration(&registered, spec.handle().as_str(), ssh)?;
+        let url = match surface.url.as_deref() {
+            None => registered,
+            Some(latest) => Url::parse(latest).context("parse the latest Orzma page URL")?,
         };
         ensure!(site.allows(&url), "invalid Orzma page URL");
         let mut keys = ForwardKeys::default();
-        keys.replace(spec.forward_keys());
+        keys.replace(&surface.keys);
         Ok(Self {
             site,
+            ssh,
             url,
             bridged: spec.bridged(),
             preload: spec.preload().to_vec(),
@@ -179,12 +184,13 @@ impl ProtocolPage {
         unsafe { view.Navigate(&HSTRING::from(self.url.as_str())) }
     }
 
-    pub(super) fn environment_options() -> ICoreWebView2EnvironmentOptions {
+    pub(super) fn environment_options(ssh: bool) -> ICoreWebView2EnvironmentOptions {
         let scheme = wv::CoreWebView2CustomSchemeRegistration::new("orzma".into());
         let options = wv::CoreWebView2EnvironmentOptions::default();
         // SAFETY: `scheme` and `options` are uniquely owned COM objects configured before handing to WebView2.
         unsafe {
             // These options are private until they are passed to WebView2.
+            options.set_exclusive_user_data_folder_access(ssh);
             scheme.set_treat_as_secure(true);
             scheme.set_has_authority_component(true);
             options.set_scheme_registrations(vec![Some(scheme.into())]);
@@ -227,6 +233,9 @@ impl ProtocolPage {
         let mut token = 0;
         // The protected keyboard callback also runs on pages without the Orzma bridge.
         configure_page_settings(view, true)?;
+        if self.ssh {
+            super::ssh::restrict(view)?;
+        }
         // SAFETY: `view` and all event handlers are live COM objects on this STA.
         unsafe {
             view.add_NavigationStarting(&navigation, &mut token)?;
@@ -240,7 +249,7 @@ impl ProtocolPage {
             }
             view.add_NavigationCompleted(&completion, &mut token)?;
             view.add_WebResourceRequested(&resource, &mut token)?;
-            let scheme = HSTRING::from("orzma://*");
+            let scheme = HSTRING::from(if self.ssh { "*" } else { "orzma://*" });
             if let Ok(view22) = view.cast::<ICoreWebView2_22>() {
                 view22.AddWebResourceRequestedFilterWithRequestSourceKinds(
                     &scheme,
@@ -248,6 +257,9 @@ impl ProtocolPage {
                     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
                 )?;
             } else {
+                if self.ssh {
+                    return Err(windows::Win32::Foundation::E_NOINTERFACE.into());
+                }
                 view.AddWebResourceRequestedFilter(&scheme, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
             }
             view.add_WebMessageReceived(&self.message_handler(Rc::downgrade(inbox)), &mut token)?;
@@ -256,14 +268,6 @@ impl ProtocolPage {
             }
         }
         Ok(())
-    }
-
-    pub(super) fn poll_resources(&self) {
-        self.resources.poll();
-    }
-
-    pub(super) fn cancel_resources(&self) {
-        self.resources.cancel();
     }
 
     pub(super) fn discard_input(&self) {

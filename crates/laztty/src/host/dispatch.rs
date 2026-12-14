@@ -124,6 +124,7 @@ impl WindowDispatch {
             }
         }
         dispatch.show(maximized, w, h)?;
+        crate::session_cli::launch::notify(Ok(()));
         dispatch.drain();
         Ok(dispatch)
     }

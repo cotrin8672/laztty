@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Size, WebviewChange, WebviewState, inline_anchors::InlineTicket};
+use crate::{InlineTicket, Size, WebviewChange, WebviewState};
 
 const INSTANCE: &[u8] = b"0123456789abcdef0123456789abcdef";
 const MOUNT: &[u8] = b"\x1b_Omount;n=0123456789abcdef0123456789abcdef,r=1,c=2\x1b\\";

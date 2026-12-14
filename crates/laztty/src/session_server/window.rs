@@ -17,6 +17,10 @@ use std::{
 
 const LONG_POLL_TIMEOUT: Duration = Duration::from_millis(250);
 
+mod delivery;
+pub(super) use delivery::PushSink;
+use delivery::push_sink;
+
 #[derive(Default)]
 struct Feedback {
     link: Option<crate::session_wire::LinkResult>,
@@ -36,6 +40,25 @@ impl WindowReply {
     }
 }
 
+fn subscribe(
+    pipe: &Pipe,
+    writer: &Arc<Mutex<Pipe>>,
+    codec: WireCodec,
+    attachment: &Attachment,
+    access: Access,
+    large_views: bool,
+) -> Result<Option<PushSink>> {
+    if !large_views {
+        return Ok(None);
+    }
+    let sink = push_sink(pipe, writer, codec)?;
+    if access == Access::Guest {
+        return Ok(Some(sink));
+    }
+    attachment.session.subscribe_webviews(attachment.id, sink)?;
+    Ok(None)
+}
+
 impl Server {
     pub(super) fn serve_window(
         &self,
@@ -52,12 +75,12 @@ impl Server {
         let id = attachment.id;
         let wake = session.view_wake(id);
         let output_wake = wake.clone();
-        let mut writer = pipe.clone();
+        let writer = Arc::new(Mutex::new(pipe.clone()));
+        let cancel = pipe.clone();
+        let push = subscribe(pipe, &writer, codec, attachment, access, large_views)?;
         thread::Builder::new()
             .name("session window output".into())
             .spawn(move || {
-                let mut surfaces =
-                    wire::SurfaceCache::new(codec == WireCodec::Binary && access == Access::Owner);
                 let mut confirmed_images =
                     (codec == WireCodec::Binary).then(WireImageMetaCache::default);
                 let mut in_flight_images: Option<(u64, Vec<WireImageSent>)> = None;
@@ -69,7 +92,7 @@ impl Server {
                         cache.touch_or_confirm(&keys);
                     }
                     let idle_deadline = Instant::now() + LONG_POLL_TIMEOUT;
-                    let (mut reply, next_in_flight) = loop {
+                    let (reply, next_in_flight) = loop {
                         let seq = output_wake.as_ref().map_or(0, |w| w.seq());
                         let outcome = session.poll_view(id, after, confirmed_images.as_ref());
                         let Feedback {
@@ -127,14 +150,15 @@ impl Server {
                         }
                     };
                     in_flight_images = next_in_flight;
-                    surfaces.prepare(&mut reply.view, after);
                     let result = if large_views {
-                        wire::write_view_with(&mut writer, &reply, codec)
+                        wire::write_window(&writer, codec, wire::Lane::View, &reply)
                     } else {
-                        wire::write_legacy_view(&mut writer, reply, |reply| &mut reply.view)
+                        wire::write_legacy_view(&mut *lock_or_recover(&writer), reply, |reply| {
+                            &mut reply.view
+                        })
                     };
                     if result.is_err() {
-                        writer.cancel();
+                        cancel.cancel();
                         break;
                     }
                 }
@@ -148,6 +172,7 @@ impl Server {
             &polls,
             &feedback,
             wake.as_deref(),
+            push,
         );
         pipe.cancel();
         if let Some(wake) = &wake {
@@ -166,6 +191,7 @@ impl Server {
         polls: &mpsc::SyncSender<Option<u64>>,
         feedback: &Arc<Mutex<Feedback>>,
         wake: Option<&ViewWake>,
+        mut push: Option<PushSink>,
     ) -> Result<()> {
         // Requests arrive in input order while frame capture, encoding and
         // transport writes run on a separate worker. The window asks for one
@@ -181,6 +207,15 @@ impl Server {
                 continue;
             }
             let reply = match request {
+                Request::EnableWebviews => {
+                    let sink = push.take().context("unexpected WebView subscription")?;
+                    attachment.session.subscribe_webviews(attachment.id, sink)?;
+                    continue;
+                }
+                Request::Webview(request) => attachment
+                    .session
+                    .webview(attachment.id, request)
+                    .map(|()| Reply::Ok),
                 Request::LinkAt(point) => {
                     let link = attachment.session.link_at(attachment.id, point);
                     lock_or_recover(feedback).link =

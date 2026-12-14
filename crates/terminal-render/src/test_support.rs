@@ -68,7 +68,6 @@ pub(crate) fn fixture_frame() -> Frame {
         default_fg,
         default_bg,
         modes: Modes::default(),
-        inline_anchor: None,
         webviews: Vec::new(),
         sized_text: Vec::new(),
         images: Vec::new(),

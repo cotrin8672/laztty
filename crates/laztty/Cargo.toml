@@ -33,7 +33,6 @@ getrandom = "0.4"
 mime_guess = { version = "2.0", default-features = false }
 mlua = { version = "0.12", features = ["lua54", "vendored", "serde", "error-send"] }
 percent-encoding.workspace = true
-png = "0.18"
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
@@ -46,6 +45,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
+uds_windows = "1.2"
 url.workspace = true
 laztty-core.workspace = true
 laztty-geometry.workspace = true

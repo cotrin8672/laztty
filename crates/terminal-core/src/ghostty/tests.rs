@@ -6,7 +6,7 @@ const MOUNT: &[u8] = b"\x1b_Omount;n=0123456789abcdef0123456789abcdef,r=3,c=4\x1
 const UNMOUNT: &[u8] = b"\x1b_Ounmount;n=0123456789abcdef0123456789abcdef\x1b\\";
 
 impl Terminal {
-    fn visible_origin(&self) -> Option<(u16, i32)> {
+    fn visible_origin(&self) -> Option<(i32, i32)> {
         self.placements()
             .first()
             .map(|anchor| (anchor.col, anchor.row))
@@ -380,6 +380,42 @@ fn lifecycle_overflow_preserves_epoch_breaks_for_published_pages_only() {
                 rows: 2,
                 cols: 3
             },
+        ]
+    );
+}
+
+#[test]
+fn compaction_does_not_split_child_eviction_from_unmount_all() {
+    use crate::{AnchorKind, RelativeTo, SurfaceLayout};
+    let (mut terminal, root) = terminal(10, 5);
+    let child = instance(2);
+    assert!(terminal.register(child));
+    let size = Extent::new(1, 1).unwrap();
+    terminal.mount(root, 0, 0, size).unwrap();
+    terminal
+        .mount_with(
+            child,
+            AnchorKind::Relative(RelativeTo {
+                parent: root,
+                col: 0,
+                row: 0,
+            }),
+            size,
+            SurfaceLayout::default(),
+        )
+        .unwrap();
+    terminal.take_changes();
+    for _ in 1..MAX_PENDING_CHANGES {
+        terminal.mount(root, 0, 0, size).unwrap();
+    }
+    assert!(terminal.unmount(None));
+    assert_eq!(
+        terminal.take_changes(),
+        [
+            WebviewChange::Evicted {
+                instances: vec![child.as_str().to_owned()]
+            },
+            WebviewChange::Unmounted { instance: None },
         ]
     );
 }

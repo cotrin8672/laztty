@@ -7,14 +7,6 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[features]
-default = ["demo"]
-demo = []
-
-[[bin]]
-name = "laztty-view"
-path = "src/bin/laztty-view/main.rs"
-
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true
@@ -22,7 +14,6 @@ serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 cap-std.workspace = true
-clap.workspace = true
 crossbeam-channel.workspace = true
 data-encoding.workspace = true
 getrandom = "0.4"
@@ -40,4 +31,5 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
+clap.workspace = true
 tempfile.workspace = true

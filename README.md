@@ -40,16 +40,19 @@ WebView のデモでは HTML フォームに入力し、**Verify** で入力値�
 laztty 内のシェルで、このリポジトリのルートから実行します。コマンドの出力位置に 36 列 × 8 行の HTML フォームが開きます。
 
 ```powershell
-laztty-view --cols 36 --rows 8 .\examples\webview-form.html
+$answer = laztty view --cols 36 --rows 8 .\examples\webview-form.html | ConvertFrom-Json
+$answer.text
 ```
 
-「日本語テキスト」に `日本` と入力して「送信」を押すと、フォームが閉じ、`laztty-view` が標準出力に UTF-8 の JSON を 1 行書きます。フォーカスは同じペインのシェルに戻ります。
+「日本語テキスト」に `日本` と入力して「送信」を押すと、フォームが閉じ、同じペインのシェルにフォーカスが戻ります。`$answer.text` の値は `日本` です。`laztty view` は最初の回答だけを UTF-8 の JSON 1 行で標準出力へ返します。
 
 ```json
 {"text":"日本"}
 ```
 
 開いているフォームは出力行と一緒にスクロールし、履歴を戻すと同じ行に再表示されます。HTML の相対パスはシェルの作業フォルダーが基準です。[フォームのソース](examples/webview-form.html) · [WebView の仕様](docs/protocol.md#laztty-view-のフォーム往復)
+
+旧版のスクリプトでは `laztty-view` を `laztty view` に変更してください。HTML では `window.chrome.webview.postMessage(value)` を `window.orzma.emit("submit", value)` に置き換えます。既定のサイズは 40 列 × 8 行で、1〜400 列、1〜200 行を指定できます。
 
 ### APC とソケットで HTML を配置する
 
@@ -167,6 +170,8 @@ laztty session attach work --via-ssh desktop-home --take-size
 
 ローカルでは、通常起動と `session attach` のどちらでも履歴検索、選択コピー、コマンドパレット、[ペイン内 WebView](docs/session-server/surface.md) を使えます。
 
+`--via-ssh` でも、接続ごとに実行を許可すると、共有セッション内の Orzma アプリや `laztty view` のフォームを手元の WebView2 で開けます。共有セッションの参加者は同じフォームに回答したり、アプリが公開する RPC をページから呼び出したりできます。セッションの操作を任せられる相手とだけ共有してください。入力途中の内容はウィンドウごとに独立し、切断すると消えます。SSH 経由ではインライン HTML と登録ディレクトリに対応します。[共有範囲と再接続](docs/session-server/surface.md#ssh-で開く)
+
 ## TUI との連携
 
 ### 対応 TUI とのドラッグ＆ドロップ（OSC 72）
@@ -216,7 +221,7 @@ uv run --script tools/build_windows.py
 .\target\windows-x64\daily\laztty.exe -- powershell.exe
 ```
 
-配布フォルダーには `laztty-view.exe`、`conpty.dll`、`OpenConsole.exe`、LuaLS の型定義 `types/laztty.lua` が入ります。Windows 標準の ConPTY を使って直接起動する場合は `cargo run --locked --release --bin laztty -- powershell.exe` を実行します。
+配布フォルダーには `laztty.exe`、`conpty.dll`、`OpenConsole.exe`、LuaLS の型定義 `types/laztty.lua` が入ります。Windows 標準の ConPTY を使って直接起動する場合は `cargo run --locked --release --bin laztty -- powershell.exe` を実行します。
 
 Night Blue のグリフを再生成するには `uv run --script tools/generate_night_blue_font.py` を実行します。アプリアイコンと背景なしの SVG から内蔵カラーフォントを生成します。
 

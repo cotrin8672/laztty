@@ -31,7 +31,7 @@ from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = Path(__file__).resolve()
-VERSION = 1
+VERSION = 2
 HEADER = struct.Struct("<I")
 MAX_MESSAGE = 64 << 20
 TIMEOUT = 12.0
@@ -100,15 +100,18 @@ def read_sid(token, kind, logon_group=False):
         local_free(ct.cast(text, ct.c_void_p))
 
 
-def endpoint(build: str) -> str:
+def endpoint(build: str, *, ssh_share=False) -> str:
     token = wt.HANDLE()
     checked(open_token(win.GetCurrentProcess(), 0x0008, ct.byref(token)))  # TOKEN_QUERY
     try:
         identity = [read_sid(token, 1), read_sid(token, 28, logon_group=True), read_sid(token, 25)]
     finally:
         win.CloseHandle(token.value)
+    if ssh_share:
+        identity.pop(1)  # Shared sessions span logons of the same user.
     scope = hashlib.sha256("\0".join(identity).encode("utf-8")).hexdigest()
-    return rf"\\.\pipe\laztty-session-{build}-{scope}"
+    prefix = "laztty-session-ssh" if ssh_share else "laztty-session"
+    return rf"\\.\pipe\{prefix}-{build}-{scope}"
 
 
 def complete_io(overlapped, error, deadline: float) -> int:
@@ -206,7 +209,7 @@ class Wire:
         reply = self.exchange(request)
         if isinstance(request, dict) and "Create" in request:
             # Never include launch.env or an echoed request in failure reports.
-            assert reply == "Ok", "session creation failed"
+            assert reply == "Ok", f"session creation failed: {reply}"
             return
         assert reply == "Ok", (request, reply)
 
@@ -1011,6 +1014,11 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     working = output / f"isolated-{secrets.token_hex(6)}"
     working.mkdir()
+    # The image hash isolates the pipe, but the persisted name "main" is
+    # shared between builds. Give this run's server and CLIs their own store.
+    local = working / "LOCALAPPDATA"
+    local.mkdir()
+    os.environ["LOCALAPPDATA"] = str(local)
     report = {"binary": str(options.binary.resolve()), "working": str(working)}
     try:
         run_checks(options.binary.resolve(), working, report)

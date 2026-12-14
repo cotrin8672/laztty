@@ -1,100 +1,37 @@
 use super::*;
 use crate::session_server::{SessionKey, Wake};
 use laztty_core::WebviewState;
-use laztty_surface::CellRect;
+use laztty_surface::{CellSize, SurfaceAnchoring, SurfaceMountLayout, SurfaceUpdateSpec};
 
 impl crate::session_server::surface::Surfaces {
-    pub(in crate::session_server) fn mount_test_frame(
+    pub(in crate::session_server) fn mount_test_page(
         &mut self,
         pane: PaneId,
         terminal: &TerminalSession,
-        frame: crate::surface_host::Frame,
     ) {
         let instance = "abcd".repeat(8);
-        assert!(terminal.register_webview(&instance));
-        terminal.mount_webview(&instance, 0, 0, 1, 1).unwrap();
-        let mut document = Document::new(23, CellSize { rows: 1, cols: 1 }, true);
-        document.frame = Some(frame);
-        self.0.get_mut(&pane).unwrap().sockets.mounts.insert(
-            MountId::new(42),
-            Mounted {
-                document,
-                instance,
-                bridged: true,
+        let handle = "wire-test";
+        let sockets = &mut self.panes.get_mut(&pane).unwrap().sockets;
+        sockets
+            .register(terminal, handle.into(), instance.clone())
+            .unwrap();
+        sockets.registrations.insert(
+            handle.into(),
+            Registration {
+                owner: 1,
+                interactive: true,
+                asset: None,
             },
         );
+        terminal.mount_webview(&instance, 0, 0, 1, 1).unwrap();
+        let spec = MountSpec::new(
+            handle.into(),
+            "orzma://wire-test/index.html",
+            laztty_surface::PlacementSize { rows: 1, cols: 1 },
+        )
+        .with_interactive(true);
+        sockets.mount(terminal, instance, MountId::new(42), spec);
     }
-}
-
-#[test]
-fn socket_focus_follows_the_requesting_view_until_the_next_focus_change() {
-    let mut sockets = Sockets::default();
-    let mount = MountId::new(42);
-    let mut document = Document::new(23, CellSize { rows: 2, cols: 4 }, true);
-    document.frame = Some(crate::surface_host::Frame {
-        width: 32,
-        height: 32,
-        ..Default::default()
-    });
-    let placement = laztty_core::WebviewPlacement {
-        id: "abcd".repeat(8),
-        row: 0,
-        col: 0,
-        rows: 2,
-        cols: 4,
-    };
-    sockets.mounts.insert(
-        mount,
-        Mounted {
-            document,
-            instance: placement.id.clone(),
-            bridged: true,
-        },
-    );
-    let focused = |sockets: &Sockets, view| {
-        let mut pages = Vec::new();
-        sockets.snapshot(
-            view,
-            1,
-            std::slice::from_ref(&placement),
-            &mut { laztty_core::MAX_FRAME_IMAGE_BYTES },
-            &mut pages,
-        );
-        pages[0].focused
-    };
-    sockets.focused_view = Some(7);
-    sockets.apply_focus(Some(mount), None);
-    assert!(focused(&sockets, 7));
-    assert!(!focused(&sockets, 8));
-    // Replaying an already applied event must not steal another GUI's focus.
-    sockets.focused_view = Some(8);
-    sockets.apply_focus(Some(mount), None);
-    assert!(focused(&sockets, 7));
-    assert!(!focused(&sockets, 8));
-    sockets.apply_focus(None, None);
-    assert_eq!(sockets.mounts[&mount].document.focus_owner, None);
-    sockets.apply_focus(Some(mount), None);
-    assert!(!focused(&sockets, 7));
-    assert!(focused(&sockets, 8));
-
-    // A view leaving a pane releases only documents it owns. This path also
-    // runs when an external socket focus notification has not caught up yet.
-    let (tx, _rx) = std::sync::mpsc::channel();
-    let wake = Wake::new(
-        SessionKey {
-            name: "socket-blur".into(),
-            id: 1,
-        },
-        tx,
-    );
-    let mut pane = Pane::listen(wake).unwrap();
-    pane.sockets = sockets;
-    let mut surfaces = crate::session_server::surface::Surfaces::default();
-    surfaces.0.insert(1, pane);
-    surfaces.release_focus(7, 1);
-    assert!(focused(&surfaces.0[&1].sockets, 8));
-    surfaces.release_focus(8, 1);
-    assert!(!focused(&surfaces.0[&1].sockets, 8));
 }
 
 #[test]
@@ -125,18 +62,58 @@ fn only_registration_owner_can_change_or_remove_terminal_placements() {
         Registration {
             owner: 1,
             asset: None,
+            interactive: true,
         },
     );
     let mount = |owner| ServerEvent::Mount {
         owner,
         instance: instance.clone(),
-        rect: CellRect {
-            row: 1,
-            col: 2,
-            cols: 3,
-            rows: 4,
-        },
+        size: CellSize { rows: 4, cols: 3 },
+        layout: SurfaceMountLayout::at(1, 2),
+        ready: None,
     };
+    let other = "bacd".repeat(8);
+    pane.sockets
+        .register(&terminal, "other".into(), other.clone())
+        .unwrap();
+    pane.sockets.registrations.insert(
+        "other".into(),
+        Registration {
+            owner: 2,
+            interactive: false,
+            asset: None,
+        },
+    );
+    let update = SurfaceUpdateSpec {
+        interactive: Some(true),
+        ..Default::default()
+    };
+    assert_eq!(
+        pane.update(&terminal, 2, &other, update),
+        Err("invalid_request".into())
+    );
+    assert_eq!(
+        pane.update(&terminal, 1, &instance, update),
+        Err("not_mounted".into())
+    );
+    let layout = SurfaceMountLayout {
+        anchoring: SurfaceAnchoring::RelativeTo {
+            instance: other,
+            row: 1,
+            col: 1,
+        },
+        ..SurfaceMountLayout::at(1, 1)
+    };
+    assert_eq!(
+        pane.place(
+            &terminal,
+            1,
+            &instance,
+            CellSize { rows: 1, cols: 1 },
+            layout
+        ),
+        Err("not_owner".into())
+    );
     pane.socket_event(&terminal, mount(2));
     assert_eq!(terminal.webview_state(&instance), WebviewState::Unplaced);
     pane.socket_event(&terminal, mount(1));

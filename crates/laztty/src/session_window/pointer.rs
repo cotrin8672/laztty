@@ -47,6 +47,7 @@ pub(super) struct Pointer {
     clicks: crate::input_state::Clicks,
     selection: Option<selection::Selection>,
     position: Option<POINT>,
+    last_position: Option<POINT>,
     press: Option<(MouseButton, Hit)>,
     wheel: Option<(Option<u64>, WheelMode, f64)>,
     presented_history: HashMap<u64, HistoryViewport>,
@@ -276,10 +277,18 @@ impl AttachedWindow {
         }
     }
 
+    pub(super) fn enter_pointer(&mut self) {
+        // winit 0.30.13 suppresses CursorMoved when WM_MOUSEMOVE is at the
+        // same pixel as before WM_MOUSELEAVE, even across a re-entry.
+        self.pointer.position = self.pointer.last_position;
+    }
+
     pub(super) fn leave_pointer(&mut self) {
         self.surface_leave();
         self.configured.leave();
-        self.pointer.position = None;
+        if let Some(previous) = self.pointer.position.take() {
+            self.pointer.last_position = Some(previous);
+        }
         self.clear_link();
         self.chrome_pointer(None);
     }

@@ -14,6 +14,7 @@ use std::{ffi::OsString, process::ExitCode};
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 
 mod control;
+pub(crate) mod launch;
 mod recovery;
 #[cfg(test)]
 mod tests;
@@ -222,6 +223,9 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     match execute(command, window_args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            if launch::notify(Err(format!("{error:#}"))) {
+                return ExitCode::FAILURE;
+            }
             let message = format!("laztty session: {error:#}");
             if attach_cli(STD_ERROR_HANDLE) {
                 // Direct CLI stderr output expected by users and session E2E tests.
@@ -259,6 +263,29 @@ fn destination(command: &SessionCommand) -> Option<generations::Destination<'_>>
     Some(generations::Destination::Running(name))
 }
 
+fn route_before_dispatch(
+    command: &SessionCommand,
+    pending: bool,
+    detach: impl FnOnce() -> Option<Result<()>>,
+    forward: impl FnOnce(Option<generations::Destination<'_>>, bool) -> Result<bool>,
+    notify_forwarded: impl FnOnce(),
+) -> Result<bool> {
+    if opens_window(command)
+        && !pending
+        && let Some(result) = detach()
+    {
+        result?;
+        return Ok(true);
+    }
+    if forward(destination(command), pending)? {
+        if pending {
+            notify_forwarded();
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
     if matches!(command, SessionCommand::Recover { .. }) {
         ensure!(
@@ -266,8 +293,17 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             "workspace storage requires medium integrity. Run session recover without elevation."
         );
     }
-    if generations::forward_existing(destination(&command), || Target::Local(Scope::Logon).list())?
-    {
+    if route_before_dispatch(
+        &command,
+        launch::pending(),
+        || crate::interactive_window_command().map(launch::start),
+        |dest, detached| {
+            generations::forward_existing(dest, detached, || Target::Local(Scope::Logon).list())
+        },
+        || {
+            launch::notify(Ok(()));
+        },
+    )? {
         return Ok(());
     }
     match command {
@@ -344,6 +380,19 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             name, session_id, ..
         } => control::run_stdio(name, session_id),
     }
+}
+
+fn opens_window(command: &SessionCommand) -> bool {
+    matches!(
+        command,
+        SessionCommand::New { .. }
+            | SessionCommand::Attach { .. }
+            | SessionCommand::Recover {
+                name: Some(_),
+                discard: false,
+                ..
+            }
+    )
 }
 
 fn local_scope(ssh_share: bool) -> Scope {

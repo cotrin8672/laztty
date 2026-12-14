@@ -40,8 +40,10 @@ class MixedLayout(NamedTuple):
         client.key(0x75)  # F6, reveal the other tab
         active = shells(server, self.shell, 2)
         other, = set(active) - {visible}
-        assert ready_pane(check, client, "revealed") == self.hidden
+        # The process can exist while the selected pane is still dormant.
+        # Wait for the server to publish the selection before typing.
         assert shape(layout_at(self.directory, 1, self.hidden)) == self.tabs
+        assert ready_pane(check, client, "revealed") == self.hidden
         client.key(0x74)  # F5
         assert shape(layout_at(self.directory, 0, self.left)) == self.tabs
         assert set(shells(server, self.shell, 2)) == set(active)

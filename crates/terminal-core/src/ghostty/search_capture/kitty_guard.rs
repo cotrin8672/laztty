@@ -67,10 +67,9 @@ impl KittyApcPrefix {
 mod tests {
     use super::*;
     use crate::{
-        Screen, Size,
+        InlineTicket, Screen, Size,
         control_strings::ControlStrings,
         ghostty::{Terminal, search_capture::SearchCapture},
-        inline_anchors::InlineTicket,
     };
 
     const HISTORY: &[u8] = b"A\r\nB\r\nC\r\nD\r\nE\r\nF\r\n";

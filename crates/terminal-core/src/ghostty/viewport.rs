@@ -1,4 +1,4 @@
-use super::{GridSpace, Pin, Terminal, hold::HeldFrame};
+use super::{GridSpace, Pin, Terminal};
 use crate::{Frame, FrameHistory, Screen, Scroll, TerminalSession};
 use anyhow::Result;
 use std::{collections::BTreeMap, sync::atomic::Ordering};
@@ -113,12 +113,14 @@ impl TerminalSession {
 
 impl Screen {
     fn attachment_frame(&mut self, attachment: u64, include_preceding: bool) -> Frame {
-        if let Some(frame) = self.ghostty.attached_viewports.held.get(&attachment) {
+        if let Some(held) = &self.ghostty.hold
+            && let Some(frame) = self.ghostty.attached_viewports.held.get(&attachment)
+        {
             let mut frame = frame.clone();
             if !include_preceding {
                 frame.omit_preceding();
             }
-            HeldFrame::filter_placements(&mut frame, &self.ghostty.registrations);
+            frame.webviews.retain(|view| held.contains(view));
             return frame;
         }
         self.with_attachment_viewport(attachment, |screen| {

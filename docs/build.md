@@ -10,9 +10,13 @@ Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++
 
 `uv run --script tools/build_windows.py` は PowerShell 7（`pwsh`）で固定版 Ghostty ソースを取得・検証し、Windows の Kitty Graphics 共有メモリ差分を適用する。Release ビルド後、実行ファイルのアーキテクチャに合わせて Microsoft 製の `conpty.dll` と `OpenConsole.exe` をコピーする。初回は公式 NuGet の固定バージョンを取得し、以後は SHA-256 が一致するローカルキャッシュを使う。出力先の exe はスクリプトの最終行で確認できる。別の場所に置く場合はライセンスを含む出力フォルダーごとコピーする。[Microsoft.Windows.Console.ConPTY](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
 
+フォームとデモの起動には同じ実行ファイルの `laztty view` と `laztty test` を使う。PowerShell が回答まで待機し、終了コードとリダイレクトした標準出力を取得できるように、コンソール形式でビルドする。対話シェルから通常のウィンドウを開く場合は別プロセスで起動してプロンプトを返す。名前付きの `session new`、`session attach`、`session recover` でウィンドウを開く場合は、表示開始を待って終了コード 0 を返す。起動に失敗した場合は標準エラーに理由を出力し、非ゼロで終了する。Windows 11 24H2 以降では [consoleAllocationPolicy](https://learn.microsoft.com/en-us/windows/console/console-allocation-policy) により、エクスプローラーからの起動時にコンソールを作らない。それ以前の Windows では起動時にコンソールが一瞬表示されることがある。
+
+`cargo test --locked -p laztty --test view_command` は PowerShell 7 とテスト用の Orzma ソケットを使い、直接実行、変数代入、パイプ、ファイル出力での回答と終了コードを調べる。実画面の配置確認には配布用の ConPTY が必要になる。
+
 ### 起動中のセッションを保った更新
 
-日常利用向けビルドと配布 ZIP は `laztty-runtime.json` に `laztty.exe`・`laztty-view.exe`・`conpty.dll`・`OpenConsole.exe` の SHA-256 を記録する。通常権限でローカルのセッションサーバーを自動起動するときは、この組を `%LOCALAPPDATA%\laztty\runtimes\<laztty.exe の SHA-256>` に固定する。Scoop の `current` が移っても、稼働中のサーバーは起動時と同じファイルを使い続ける。
+日常利用向けビルドと配布 ZIP は `laztty-runtime.json` に `laztty.exe`・`conpty.dll`・`OpenConsole.exe` の SHA-256 を記録する。通常権限でローカルのセッションサーバーを自動起動するときは、この組を `%LOCALAPPDATA%\laztty\runtimes\<laztty.exe の SHA-256>` に固定する。Scoop の `current` が移っても、稼働中のサーバーは起動時と同じファイルを使い続ける。
 
 ZIP は更新のたびに別のフォルダーに展開し、新しいフォルダーの `laztty.exe` を起動する。新しいセッションはその版で作られる。`session list` と `session recover --list` では以前の版も探し、既存のセッションの接続や復旧には対応する版のクライアントを起動する。切り戻すときは元のフォルダーの exe を起動する。保存形式の自動変換は行わない。
 
