@@ -346,7 +346,7 @@ jobs:
           path: target/package
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: '3.15'
+          python-version: '3.13'
       - name: Install the Python script runner
         run: python -m pip install uv==0.12.19
       - name: Verify scroll, WebView clicks, pane input and program recovery on private desktops
@@ -357,8 +357,51 @@ jobs:
           Expand-Archive -LiteralPath target/package/laztty-windows-x64.zip -DestinationPath target/resume-bundle
           uv run --python 3.13 --script tools/check_program_resume_windows.py --managed-server --binary target/resume-bundle/laztty.exe --out target/desktop-e2e/program-resume
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv run --python 3.13 --script tools/check_session_e2e.py target/resume-bundle/laztty.exe target/desktop-e2e/standard-user
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Hosted Windows runs elevated even with runas /trustlevel. Exercise
+          # recovery under a disposable standard account on this VM.
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a hosted runner' }
+          $dir = 'C:\laztty-e2e'
+          New-Item -ItemType Directory $dir, "$dir\results" | Out-Null
+          Copy-Item -Recurse tools, integrations, target/resume-bundle $dir
+          python -m venv "$dir\venv"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $python = "$dir\venv\Scripts\python.exe"
+          uv pip install --python $python -r tools/check_session_e2e.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $name = 'laztty-e2e'
+          $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
+          $user = New-LocalUser -Name $name -Password $password
+          try {
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
+            $credential = [pscredential]::new(".\$name", $password)
+            $profileDir = "$dir\home"
+            New-Item -ItemType Directory $profileDir | Out-Null
+            foreach ($path in "$dir\results", $profileDir) {
+              icacls $path /grant "*$($user.SID):(OI)(CI)M"
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            }
+            $launch = @{
+              FilePath = $python
+              ArgumentList = '-X utf8 tools/check_session_e2e.py resume-bundle/laztty.exe results/standard-user'
+              Credential = $credential
+              LoadUserProfile = $true
+              WorkingDirectory = $dir
+              Environment = @{ TEMP=$profileDir; TMP=$profileDir; USERPROFILE=$profileDir; LOCALAPPDATA=$profileDir; APPDATA=$profileDir }
+              WindowStyle = 'Hidden'
+              RedirectStandardError = "$dir\stderr.txt"
+            }
+            $process = Start-Process @launch -PassThru
+            $null = $process.Handle
+            if (!$process.WaitForExit(840000)) { throw 'Standard-user session E2E timed out' }
+            if ($process.ExitCode -ne 0) { throw "Standard-user session E2E exited $($process.ExitCode)" }
+          } finally {
+            Remove-LocalUser -SID $user.SID
+            if (Test-Path "$dir\stderr.txt") { Get-Content "$dir\stderr.txt" }
+            if (Test-Path "$dir\results\standard-user") {
+              Copy-Item -Recurse "$dir\results\standard-user" target/desktop-e2e/
+              Get-Content target/desktop-e2e/standard-user/run.log
+            }
+          }
           'passed=true' >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

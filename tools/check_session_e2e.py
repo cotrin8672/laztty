@@ -36,35 +36,13 @@ def run_suite(binary, out, env, log):
     run("neovim_resume")
 
 
-def standard_user(binary, out):
-    # Match PowerShell's own Start-UnelevatedProcess. runas returns before its
-    # child, so wait for the child's explicit result in this fresh directory.
-    cmd = subprocess.list2cmdline([sys.executable, str(Path(__file__).resolve()),
-                                  str(binary), str(out), "--child"])
-    subprocess.run(["runas.exe", "/trustlevel:0x20000", cmd], check=True)
-    start = time.monotonic()
-    while not (out / "finished").exists():
-        limit = 14 * 60 if (out / "run.log").exists() else 45
-        if time.monotonic() - start >= limit:
-            raise TimeoutError(f"No E2E completion marker in {out}")
-        time.sleep(1)
-    print((out / "run.log").read_text(encoding="utf-8", errors="replace"))
-    if (out / "finished").read_text() != "passed":
-        raise RuntimeError("Standard-user session E2E failed")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     binary, out = args.binary.resolve(strict=True), args.out.resolve()
-    if not args.child:
-        out.mkdir(parents=True)
-        if elevated():
-            return standard_user(binary, out)
-    result = "failed"
+    out.mkdir(parents=True)
     with (out / "run.log").open("x", encoding="utf-8") as log:
         try:
             if elevated():
@@ -80,16 +58,10 @@ def main():
                 env = external_environment(Path(directory), ("nvim", "nu"))
                 env["PYTHONUTF8"] = "1"
                 run_suite(binary, out, env, log)
-            result = "passed"
         except Exception:
             traceback.print_exc(file=log)
-    if args.child:
-        (out / "status.tmp").write_text(result)
-        (out / "status.tmp").rename(out / "finished")
-    else:
-        print((out / "run.log").read_text(encoding="utf-8", errors="replace"))
-    if result != "passed":
-        raise SystemExit(1)
+            raise
+    print((out / "run.log").read_text(encoding="utf-8", errors="replace"))
 
 
 if __name__ == "__main__":
