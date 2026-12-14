@@ -366,7 +366,8 @@ jobs:
           python -m venv "$dir\venv"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $python = "$dir\venv\Scripts\python.exe"
-          uv pip install --python $python -r tools/check_session_e2e.py
+          # Hard links retain the private ACL of the runner administrator’s uv cache.
+          uv pip install --link-mode copy --python $python -r tools/check_session_e2e.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $name = 'laztty-e2e'
           $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
