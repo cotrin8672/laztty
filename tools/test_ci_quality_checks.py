@@ -2,6 +2,7 @@
 
 import unittest
 
+from tool_imports import tool_imports
 from ci_quality_checks import desktop_required, failed_jobs, required_jobs
 
 
@@ -12,16 +13,35 @@ class QualityPlanTest(unittest.TestCase):
             "crates/terminal-core/src/lib.rs", "crates/terminal-render/src/lib.rs",
             "crates/win-ipc/src/lib.rs", "crates/window-geometry/src/grid.rs",
             "crates/surface-ipc/src/lib.rs", "vendor/ghostty/build.zig", "Cargo.lock",
-            "tools/build_windows.py", "tools/package_windows.py",
-            "tools/check_program_resume_windows.py", "tools/check_workspace_recovery_windows.py",
-            "tools/check_session_server_windows.py", "tools/check_kitty_keyboard_windows.py",
-            "tools/win32_harness.py",
+            "tools/package_windows.py",
+            "integrations/neovim/lua/laztty/resume.lua",
             "tools/distribution_desktop/pane_input.py", "tests/fixtures/distribution-desktop/scroll.html",
             ".github/actions/windows-build/action.yml", ".github/workflows/windows.yml",
         ):
             for event in ("pull_request", "merge_group"):
                 with self.subTest(path=path, event=event):
                     self.assertTrue(desktop_required(event, [path]))
+
+    def test_desktop_runs_for_its_scripts_and_imports(self):
+        # Start at the scripts launched as processes. Function-local imports
+        # can belong to unrelated scenarios in the same tool.
+        modules, imports = tool_imports(top_level_only=True)
+        pending = {
+            "check_distribution_desktop", "check_session_e2e", "check_program_resume_windows",
+            "check_workspace_recovery_windows", "check_ordinary_launch_windows",
+            "check_shared_webview_windows", "check_neovim_resume_windows",
+            "program_resume_mixed",  # imported only in the mixed scenario
+        }
+        pending.update(m for m in modules if m.startswith("distribution_desktop."))
+        seen = set()
+        while pending:
+            module = pending.pop()
+            seen.add(module)
+            path = "tools/" + module.replace(".", "/") + ".py"
+            for event in ("pull_request", "merge_group"):
+                with self.subTest(path=path, event=event):
+                    self.assertTrue(desktop_required(event, [path]))
+            pending.update((imports[module] & modules) - seen)
 
     def test_desktop_skips_docs_and_non_distribution_changes(self):
         for path in ("README.md", "guide/zensical.toml", "crates/laztty/README.md",

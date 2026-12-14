@@ -5,6 +5,25 @@ use std::path::PathBuf;
 mod recovery;
 
 #[test]
+fn surface_commands_keep_the_pane_and_document_identity_on_both_codecs() {
+    use crate::surface_host::Input as PageInput;
+    for codec in [WireCodec::Json, WireCodec::Binary] {
+        let message = Command::Surface {
+            pane: 4,
+            id: 7,
+            input: PageInput::Commit("日本語".into()),
+        };
+        assert!(message.needs_layout());
+        let mut bytes = Vec::new();
+        write_with(&mut bytes, &message, codec).unwrap();
+        assert!(
+            matches!(read_with::<Command>(&mut bytes.as_slice(),codec).unwrap(),
+        Command::Surface{pane:4,id:7,input:PageInput::Commit(text)} if text=="日本語")
+        );
+    }
+}
+
+#[test]
 fn original_v1_handshakes_do_not_enable_large_views() {
     let local =
         serde_json::from_str::<Request>(r#"{"Hello":{"version":1,"build":"abc"}}"#).unwrap();
@@ -249,6 +268,7 @@ fn binary_wire_roundtrip_avoids_base64_and_rejects_corrupt_cbor() {
 
     // Flattened ShellEvent inside PaneEvent roundtrips cleanly over CBOR.
     let reply = Reply::Snapshot(Snapshot {
+        surfaces: Vec::new(),
         dormant: vec![],
         revision: 4,
         layout_revision: 2,

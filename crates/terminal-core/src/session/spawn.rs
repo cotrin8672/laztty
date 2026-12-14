@@ -16,6 +16,36 @@ enum ChildEnvironment<'a> {
 }
 
 impl ChildEnvironment<'_> {
+    fn resume_image(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::Launcher(env) => env.resume_image,
+            Self::Overrides(_) => None,
+        }
+    }
+
+    fn command(&self, program: &str, cwd: &std::path::Path) -> Result<CommandBuilder> {
+        #[cfg(windows)]
+        if let Some(image) = self.resume_image() {
+            ensure!(
+                cwd.is_absolute() && cwd.is_dir(),
+                "unavailable resume directory"
+            );
+            return CommandBuilder::new_with_application(image, program);
+        } else if let Self::Launcher(env) = self {
+            return Ok(CommandBuilder::new(launcher::image(
+                program,
+                cwd,
+                env.entries,
+            )?));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = cwd;
+            ensure!(self.resume_image().is_none(), "resume requires Windows");
+        }
+        Ok(CommandBuilder::new(program))
+    }
+
     fn apply(self, command: &mut CommandBuilder, color_output: ColorOutput) -> Result<()> {
         match self {
             Self::Launcher(environment) => {
@@ -165,15 +195,9 @@ impl TerminalSession {
         let clipboard = hooks.clipboard.filter(|backend| backend.supports_kitty());
         let mut reader = pair.master.try_clone_reader()?;
         let mut output = pair.master.take_writer()?;
-        #[cfg(windows)]
-        let image = match env {
-            ChildEnvironment::Launcher(entries) => launcher::image(program, cwd, entries.entries)?,
-            ChildEnvironment::Overrides(_) => std::path::PathBuf::from(program),
-        };
-        #[cfg(not(windows))]
-        let image = program;
-        let mut command = CommandBuilder::new(image);
+        let mut command = env.command(program, cwd)?;
         command.args(args);
+        let resuming = env.resume_image().is_some();
         env.apply(&mut command, color_output)?;
         command.cwd(cwd);
         let (writer, writes) = mpsc::channel::<Vec<u8>>();
@@ -202,10 +226,13 @@ impl TerminalSession {
             input,
             writer.clone(),
         )?;
-        let mut child = pair
-            .slave
-            .spawn_command(command)
-            .with_context(|| format!("launch {program}"))?;
+        let mut child = pair.slave.spawn_command(command).with_context(|| {
+            if resuming {
+                "launch approved application".to_owned()
+            } else {
+                format!("launch {program}")
+            }
+        })?;
         drop(pair.slave);
         let killer = Mutex::new(Some(child.clone_killer()));
         #[cfg(windows)]
@@ -287,6 +314,7 @@ mod tests {
             let result = ChildEnvironment::Launcher(LauncherEnvironment {
                 entries: &[(key.into(), value.into())],
                 resume_token: None,
+                resume_image: None,
             })
             .apply(&mut command, ColorOutput::Auto);
             assert_eq!(
@@ -312,6 +340,7 @@ mod tests {
             ChildEnvironment::Launcher(LauncherEnvironment {
                 entries: &entries,
                 resume_token: issued,
+                resume_image: None,
             })
             .apply(&mut command, color)
             .unwrap();

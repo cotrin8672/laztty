@@ -15,7 +15,7 @@ fn with_job() -> (Policy, Pending, Owners) {
         identity.ancestry.insert(0, pid + 1);
         Ok(identity)
     });
-    output.publish(owners.choice(), true);
+    output.publish(owners.choice());
     assert!(policy.take_dirty());
     assert_eq!(policy.candidates()[&7].owner_kind, OwnerKind::Job);
     (policy, pending, owners)
@@ -31,7 +31,7 @@ fn a_live_job_cannot_extend_the_root_exit_deadline() {
     assert!(policy.take_dirty());
     let pending_exit = policy.candidates()[&7].clone();
     assert_eq!(pending_exit.exit_state, ExitState::ExitPending);
-    output.publish(owners.choice(), false);
+    output.publish(owners.choice());
     assert!(!policy.take_dirty());
     assert!(Arc::ptr_eq(&pending_exit, &policy.candidates()[&7]));
     assert_eq!(
@@ -52,7 +52,7 @@ fn clear_close_and_overflow_override_the_exit_grace() {
         assert!(!policy.can_reap(7));
         assert!(policy.take_dirty());
         match action {
-            "clear" => output.publish(None, true),
+            "clear" => output.publish(None),
             "close" => policy.forget(7),
             _ => {
                 let clear = signed_by(&pending.inbox.token, 1, 100, "clear=1").into_bytes();
@@ -62,7 +62,7 @@ fn clear_close_and_overflow_override_the_exit_grace() {
             }
         }
         assert!(policy.take_dirty(), "{action}");
-        output.publish(owners.choice(), false);
+        output.publish(owners.choice());
         assert!(policy.candidates().is_empty(), "{action}");
         assert!(policy.can_reap(7));
     }
@@ -77,7 +77,7 @@ fn disconnected_inbox_keeps_the_candidate_and_wakes_reaping_at_expiry() {
     policy.register(7, &output);
     let pid = std::process::id();
     let inspector = Inspector::new(pid).unwrap();
-    let worker = thread::spawn(move || monitor(rx, inspector, &output));
+    let worker = thread::spawn(move || monitor(rx, inspector, &output, Default::default()));
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()

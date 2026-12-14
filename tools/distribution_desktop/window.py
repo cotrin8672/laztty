@@ -97,6 +97,7 @@ create_dc = api(gdi32, "CreateCompatibleDC", wt.HDC, wt.HDC)
 delete_dc = api(gdi32, "DeleteDC", wt.BOOL, wt.HDC)
 create_dib = api(gdi32, "CreateDIBSection", wt.HANDLE, wt.HDC, ct.POINTER(BitmapInfo), wt.UINT,
                  ct.POINTER(ct.c_void_p), wt.HANDLE, wt.DWORD)
+gdi_flush = api(gdi32, "GdiFlush", wt.BOOL)
 select_object = api(gdi32, "SelectObject", wt.HANDLE, wt.HDC, wt.HANDLE)
 delete_object = api(gdi32, "DeleteObject", wt.BOOL, wt.HANDLE)
 
@@ -271,6 +272,9 @@ def capture_client(hwnd):
             try:
                 # PW_CLIENTONLY | PW_RENDERFULLCONTENT
                 check(print_window(hwnd, dc, 3))
+                # CreateDIBSection requires synchronization before reading the
+                # shared bitmap bits directly, even after PrintWindow returns.
+                check(gdi_flush())
                 return Image.frombytes("RGB", (width, height),
                                        ct.string_at(memory, width * height * 4), "raw", "BGRX")
             finally:
@@ -281,19 +285,25 @@ def capture_client(hwnd):
         delete_dc(dc)
 
 
+def private_environment(case, port):
+    inherited_ipc = {"ORZMA_SOCK", "ORZMA_TOKEN", "LAZTTY_SURFACE_PIPE", "LAZTTY_SURFACE_TOKEN"}
+    env = {key: value for key, value in os.environ.items()
+           if key.upper() not in inherited_ipc and not key.upper().startswith("WEBVIEW2_")}
+    env.update(LOCALAPPDATA=str(case), WEBVIEW2_USER_DATA_FOLDER=str(case / "profile"))
+    if port is not None:
+        env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = debug_arguments(port)
+    return env
+
+
 class PrivateWindow:
-    def __init__(self, binary, case, log_path, port, *, arguments=()):
+    def __init__(self, binary, case, log_path, port, *, arguments=(), desktop_name=None):
         self.process = ProcessInfo()
         self.hwnd = None
-        self.desktop_name = f"laztty_verification_{uuid4().hex}"
+        # CreateDesktopW opens another handle when the server already owns this desktop.
+        self.desktop_name = desktop_name or f"laztty_verification_{uuid4().hex}"
         self.desktop = check(create_desktop(self.desktop_name, None, None, 0, DESKTOP_RIGHTS, None))
         try:
-            inherited_ipc = {"ORZMA_SOCK", "ORZMA_TOKEN", "LAZTTY_SURFACE_PIPE", "LAZTTY_SURFACE_TOKEN"}
-            env = {key: value for key, value in os.environ.items()
-                   if key.upper() not in inherited_ipc and not key.upper().startswith("WEBVIEW2_")}
-            env.update(LOCALAPPDATA=str(case), WEBVIEW2_USER_DATA_FOLDER=str(case / "profile"))
-            if port is not None:
-                env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = debug_arguments(port)
+            env = private_environment(case, port)
             launch = [str(binary), *arguments, "--config-file", str(case / "laztty.lua")]
             start_on_desktop(self.process, self.desktop_name, binary, launch, case, env, log_path)
             self.hwnd = self.until(self.owned_window, "LazttyWindow on the private desktop")
@@ -377,21 +387,36 @@ class PrivateWindow:
 
     def click(self, point):
         messages = (WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP)
+        self.require_owner()
+        # Queue a complete gesture. Synchronous sends on the private desktop
+        # can interleave a synthetic pointer leave before the press.
         for message in messages:
-            self.message(message, int(message == WM_LBUTTONDOWN), pack_point(*point))
+            check(post(self.hwnd, message, int(message == WM_LBUTTONDOWN), pack_point(*point)))
         return messages
 
     def key(self, vk):
+        self.require_owner()
         scan = check(map_key(vk, 0))
-        self.message(0x0100, vk, 1 | (scan << 16))
-        self.message(0x0101, vk, 1 | (scan << 16) | (3 << 30))
+        # Queue keys with the other input. A synchronous send can overtake
+        # pending focus changes on the newly attached window.
+        check(post(self.hwnd, 0x0100, vk, 1 | (scan << 16)))
+        check(post(self.hwnd, 0x0101, vk, 1 | (scan << 16) | (3 << 30)))
 
     def wheel(self, point, delta):
-        self.message(WM_MOUSEMOVE, 0, pack_point(*point))
+        self.require_owner()
         screen = wt.POINT(*point)
         check(client_to_screen(self.hwnd, ct.byref(screen)))
-        self.message(WM_MOUSEWHEEL, (delta & 0xFFFF) << 16, pack_point(screen.x, screen.y))
-        return (WM_MOUSEMOVE, WM_MOUSEWHEEL)
+        # winit suppresses repeated positions. Keep the first move outside the
+        # client so it cannot arm TrackMouseEvent and queue WM_MOUSELEAVE
+        # between the target move and wheel on the inactive desktop.
+        outside = pack_point(-1, point[1])
+        target = pack_point(*point)
+        location = pack_point(screen.x, screen.y)
+        rotation = (delta & 0xFFFF) << 16
+        check(post(self.hwnd, WM_MOUSEMOVE, 0, outside))
+        check(post(self.hwnd, WM_MOUSEMOVE, 0, target))
+        check(post(self.hwnd, WM_MOUSEWHEEL, rotation, location))
+        return (WM_MOUSEMOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL)
 
     def size(self):
         self.require_owner()

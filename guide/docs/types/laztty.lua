@@ -37,7 +37,13 @@
 ---@field directory_max_width? integer # サイドバー内の作業フォルダー表示の最大セル幅 (1〜65535、既定は 10)
 
 ---@class (exact) laztty.ProgramResume
----@field mode 'off'|'ask' # ローカル名前付きセッションで再開用の引数を保存するか。既定は 'off'。'ask' でもアプリの再起動は無効
+---@field mode 'off'|'ask'|'allowlist' # 既定は 'off'。自動再開には正常な終了と規則への一致が必要
+---@field rules? laztty.ResumeRule[] # 'allowlist' のときだけ必須
+
+---@class (exact) laztty.ResumeRule
+---@field executable string # 実行ファイルの絶対パス
+---@field cwd_under string # 作業フォルダーの基点の絶対パス
+---@field args (string|{type:'uuid'})[] # 実行ファイルを除いた引数の並び
 
 ---@class (exact) laztty.KittyGraphicsOptions
 ---@field allow_local_media? boolean # ローカルファイル・共有メモリ転送の許可 (既定は false、SSH ペインでは無効)
@@ -72,7 +78,7 @@
 ---@class (exact) laztty.Config
 ---@field default_prog? string[] # 実行ファイルと引数（ファイル内省略時は %COMSPEC% / cmd.exe）
 ---@field program_resume? laztty.ProgramResume # 作成時・復旧時に適用。'off' で復旧すると保存済みの再開候補は失効
----@field launch_menu? laztty.LaunchCommand[] # ShowLauncher の起動候補（通常 GUI のみ）
+---@field launch_menu? laztty.LaunchCommand[] # ShowLauncher の起動候補
 ---@field color_output? laztty.ColorOutput # 端末出力の色方針（ファイル内省略時は 'auto'）
 ---@field font? string # フォントファミリー（ファイル内省略時は端末の既定フォント）
 ---@field font_size? number # ポイント (0 < pt <= 256、ファイル内省略時は 12)
@@ -91,7 +97,7 @@
 ---@field start_maximized? boolean # 最大化して起動するか（ファイル内省略時は false）
 ---@field show_status_line? boolean # 互換用（下部ステータスバー廃止に伴い現在の描画では未使用）
 ---@field status_line? laztty.StatusLineOptions # サイドバーとホバータイトルバーの配色・最大幅
----@field webview? laztty.WebViewConfig # ローカル HTML の固定セル配置（通常 GUI のみ）
+---@field webview? laztty.WebViewConfig # ローカル HTML の固定セル配置
 ---@field initial_cols? integer # 初期列数 (2〜32767、ファイル内省略時は 100)
 ---@field initial_rows? integer # 初期行数 (1〜32767、ファイル内省略時は 30)
 ---@field default_cursor_style? laztty.CursorStyle # カーソルの初期形状（既定は 'BlinkingBlock'）
@@ -99,30 +105,30 @@
 ---@field kitty_graphics? laztty.KittyGraphicsOptions # Kitty Graphics のローカル転送許可と保存上限
 
 ---@class (exact) laztty.Actions
----@field show_launcher fun(): laztty.Action # ランチャーを開く（名前付きセッションは未対応）
----@field ShowLauncher laztty.UnitAction # ランチャーを開く（名前付きセッションは未対応）
+---@field show_launcher fun(): laztty.Action # ランチャーを開く
+---@field ShowLauncher laztty.UnitAction # ランチャーを開く
 ---@field spawn_tab fun(): laztty.Action # 既定シェルで新しいタブを開く
 ---@field SpawnTab laztty.UnitAction # 既定シェルで新しいタブを開く
 ---@field spawn_command_in_new_tab fun(command: laztty.LaunchCommand): laztty.Action # 指定コマンドで新しいタブを開く
 ---@field SpawnCommandInNewTab fun(command: laztty.LaunchCommand): laztty.Action # 指定コマンドで新しいタブを開く
 ---@field spawn_ssh_in_new_tab fun(profile: laztty.SshLaunch): laztty.Action # SSH プロファイルで新しいタブを開く
 ---@field SpawnSshInNewTab fun(profile: laztty.SshLaunch): laztty.Action # SSH プロファイルで新しいタブを開く
----@field spawn_window fun(): laztty.Action # 既定シェルで新しいウィンドウを開く（名前付きセッションは未対応）
----@field SpawnWindow laztty.UnitAction # 既定シェルで新しいウィンドウを開く（名前付きセッションは未対応）
----@field spawn_command_in_new_window fun(command: laztty.LaunchCommand): laztty.Action # 指定コマンドで新しいウィンドウを開く（名前付きセッションは未対応）
----@field SpawnCommandInNewWindow fun(command: laztty.LaunchCommand): laztty.Action # 指定コマンドで新しいウィンドウを開く（名前付きセッションは未対応）
----@field spawn_ssh_in_new_window fun(profile: laztty.SshLaunch): laztty.Action # SSH プロファイルで新しいウィンドウを開く（名前付きセッションは未対応）
----@field SpawnSshInNewWindow fun(profile: laztty.SshLaunch): laztty.Action # SSH プロファイルで新しいウィンドウを開く（名前付きセッションは未対応）
----@field search fun(source: 'CurrentSelectionOrEmptyString'): laztty.Action # 履歴検索を開く（名前付きセッションは未対応）
----@field Search fun(source: 'CurrentSelectionOrEmptyString'): laztty.Action # 履歴検索を開く（名前付きセッションは未対応）
----@field clear_scrollback fun(target: 'ScrollbackOnly'): laztty.Action # スクロール履歴を消去する（名前付きセッションは未対応）
----@field ClearScrollback fun(target: 'ScrollbackOnly'): laztty.Action # スクロール履歴を消去する（名前付きセッションは未対応）
----@field activate_command_palette fun(): laztty.Action # コマンドパレットを開く（名前付きセッションは未対応）
----@field ActivateCommandPalette laztty.UnitAction # コマンドパレットを開く（名前付きセッションは未対応）
----@field activate_copy_mode fun(): laztty.Action # コピーモードを開始する（名前付きセッションは未対応）
----@field ActivateCopyMode laztty.UnitAction # コピーモードを開始する（名前付きセッションは未対応）
----@field copy_to fun(target: 'Clipboard'): laztty.Action # 選択範囲をコピーする（名前付きセッションは未対応）
----@field CopyTo fun(target: 'Clipboard'): laztty.Action # 選択範囲をコピーする（名前付きセッションは未対応）
+---@field spawn_window fun(): laztty.Action # 既定シェルで新しいウィンドウを開く
+---@field SpawnWindow laztty.UnitAction # 既定シェルで新しいウィンドウを開く
+---@field spawn_command_in_new_window fun(command: laztty.LaunchCommand): laztty.Action # 指定コマンドで新しいウィンドウを開く
+---@field SpawnCommandInNewWindow fun(command: laztty.LaunchCommand): laztty.Action # 指定コマンドで新しいウィンドウを開く
+---@field spawn_ssh_in_new_window fun(profile: laztty.SshLaunch): laztty.Action # SSH プロファイルで新しいウィンドウを開く
+---@field SpawnSshInNewWindow fun(profile: laztty.SshLaunch): laztty.Action # SSH プロファイルで新しいウィンドウを開く
+---@field search fun(source: 'CurrentSelectionOrEmptyString'): laztty.Action # 履歴検索を開く
+---@field Search fun(source: 'CurrentSelectionOrEmptyString'): laztty.Action # 履歴検索を開く
+---@field clear_scrollback fun(target: 'ScrollbackOnly'): laztty.Action # スクロール履歴を消去する
+---@field ClearScrollback fun(target: 'ScrollbackOnly'): laztty.Action # スクロール履歴を消去する
+---@field activate_command_palette fun(): laztty.Action # コマンドパレットを開く
+---@field ActivateCommandPalette laztty.UnitAction # コマンドパレットを開く
+---@field activate_copy_mode fun(): laztty.Action # コピーモードを開始する
+---@field ActivateCopyMode laztty.UnitAction # コピーモードを開始する
+---@field copy_to fun(target: 'Clipboard'): laztty.Action # 選択範囲をコピーする
+---@field CopyTo fun(target: 'Clipboard'): laztty.Action # 選択範囲をコピーする
 ---@field paste_from fun(target: 'Clipboard'): laztty.Action # クリップボードから貼り付ける
 ---@field PasteFrom fun(target: 'Clipboard'): laztty.Action # クリップボードから貼り付ける
 ---@field scroll_by_prompt fun(prompts: integer): laztty.Action # プロンプト単位で移動 (-32768〜32767、負数で上)
@@ -151,20 +157,20 @@
 ---@field ActivateKeyTable fun(options: {name: string, one_shot?: boolean}): laztty.Action # キーテーブルを有効化する（one_shot 省略時は true）
 ---@field pop_key_table fun(): laztty.Action # 有効なキーテーブルを 1 段解除する
 ---@field PopKeyTable laztty.UnitAction # 有効なキーテーブルを 1 段解除する
----@field release_webview_focus fun(): laztty.Action # WebView から端末へフォーカスを戻す（名前付きセッションは未対応）
----@field ReleaseWebViewFocus laztty.UnitAction # WebView から端末へフォーカスを戻す（名前付きセッションは未対応）
+---@field release_webview_focus fun(): laztty.Action # WebView から端末へフォーカスを戻す
+---@field ReleaseWebViewFocus laztty.UnitAction # WebView から端末へフォーカスを戻す
 ---@field close_current_pane fun(options: {confirm: boolean}): laztty.Action # 現在のペインを閉じる
 ---@field CloseCurrentPane fun(options: {confirm: boolean}): laztty.Action # 現在のペインを閉じる
----@field reload_configuration fun(): laztty.Action # 設定ファイルを強制再読み込みする（名前付きセッションは未対応）
----@field ReloadConfiguration laztty.UnitAction # 設定ファイルを強制再読み込みする（名前付きセッションは未対応）
+---@field reload_configuration fun(): laztty.Action # 設定ファイルを強制再読み込みする
+---@field ReloadConfiguration laztty.UnitAction # 設定ファイルを強制再読み込みする
 ---@field disable_default_assignment fun(): laztty.Action # 同じキーの先行割り当てを取り除く互換アクション
 ---@field DisableDefaultAssignment laztty.UnitAction # 同じキーの先行割り当てを取り除く互換アクション
 ---@field minimize_window fun(): laztty.Action # ウィンドウを最小化する
 ---@field MinimizeWindow laztty.UnitAction # ウィンドウを最小化する
 ---@field toggle_maximize_window fun(): laztty.Action # ウィンドウの最大化を切り替える
 ---@field ToggleMaximizeWindow laztty.UnitAction # ウィンドウの最大化を切り替える
----@field copy_or_interrupt fun(): laztty.Action # 通常 GUI は選択コピーまたは割り込み、名前付きセッションは常に割り込み
----@field CopyOrInterrupt laztty.UnitAction # 通常 GUI は選択コピーまたは割り込み、名前付きセッションは常に割り込み
+---@field copy_or_interrupt fun(): laztty.Action # 選択範囲があればコピー、なければ割り込み
+---@field CopyOrInterrupt laztty.UnitAction # 選択範囲があればコピー、なければ割り込み
 ---@field increase_font_size fun(): laztty.Action # フォントサイズを 1 段階拡大する
 ---@field IncreaseFontSize laztty.UnitAction # フォントサイズを 1 段階拡大する
 ---@field decrease_font_size fun(): laztty.Action # フォントサイズを 1 段階縮小する

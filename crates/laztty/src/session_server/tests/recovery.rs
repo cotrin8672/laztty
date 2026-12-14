@@ -107,6 +107,10 @@ fn ask_requires_the_additional_feature_even_when_storage_is_available() {
             program,
             &mut names,
         );
+        assert_eq!(
+            names.iter().any(|f| f == wire::FEATURE_STORAGE_UNAVAILABLE),
+            !store && workspace
+        );
         assert!(!negotiated.program);
         assert!(!names.iter().any(|f| f == wire::FEATURE_PROGRAM_RESUME));
         let mut launch = fixture();

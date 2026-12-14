@@ -5,6 +5,29 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+mod resume;
+
+impl SessionClient {
+    pub(crate) fn test_window_on_pipe(
+        pipe: session_pipe::Pipe,
+        scope: Option<Scope>,
+        name: &str,
+    ) -> (WindowConnection, mpsc::Receiver<()>) {
+        let mut client = Self::handshake(
+            pipe.clone(),
+            pipe.clone(),
+            move || pipe.cancel(),
+            Some("test"),
+            scope,
+        )
+        .unwrap();
+        client
+            .execute(Request::Attach { name: name.into() })
+            .unwrap();
+        start_window(client)
+    }
+}
+
 fn start_window(client: SessionClient) -> (WindowConnection, mpsc::Receiver<()>) {
     let (wake, ready) = mpsc::channel();
     let window = client
@@ -99,12 +122,12 @@ fn workspace_recovery_requires_both_local_logon_and_server_support() {
     }
 }
 
-#[test]
-fn program_resume_requires_its_own_feature_before_create_or_recover_is_written() {
-    let launch = |program_resume| wire::Launch {
+fn resume_launch(program_resume: bool) -> wire::Launch {
+    wire::Launch {
         argv: Vec::new(),
         program_resume,
         ssh_host: None,
+        resume_rules: Vec::new(),
         default_command: vec!["pwsh".into()],
         cwd: r"C:\work".into(),
         env: Vec::new(),
@@ -113,7 +136,62 @@ fn program_resume_requires_its_own_feature_before_create_or_recover_is_written()
         color: laztty_core::ColorOutput::Auto,
         kitty_graphics: Default::default(),
         style: None,
+    }
+}
+
+#[test]
+fn unavailable_storage_disables_only_new_local_program_launches() {
+    let launch = || {
+        let mut launch = resume_launch(true);
+        launch.resume_rules.push(wire::ProgramRule {
+            image: "C:/app.exe".into(),
+            cwd_under: "C:/".into(),
+            args: vec![],
+        });
+        launch
     };
+    for scope in [Some(Scope::Logon), Some(Scope::SshShare), None] {
+        let (mut client, mut server) =
+            negotiate(scope, vec![wire::FEATURE_STORAGE_UNAVAILABLE.into()]);
+        assert!(
+            client
+                .execute(Request::Recover {
+                    target: wire::RecoveryTarget {
+                        name: "saved".into(),
+                        id: "id".into(),
+                        generation: 1
+                    },
+                    launch: launch(),
+                })
+                .is_err()
+        );
+        for request in [
+            Request::Create {
+                name: "new".into(),
+                launch: launch(),
+            },
+            Request::CreateAuto { launch: launch() },
+        ] {
+            if scope != Some(Scope::Logon) {
+                assert!(client.execute(request).is_err());
+                continue;
+            }
+            wire::write(&mut server, &Reply::Ok).unwrap();
+            let auto = matches!(request, Request::CreateAuto { .. });
+            client.execute(request).unwrap();
+            let sent = wire::read(&mut server).unwrap();
+            assert_eq!(matches!(sent, Request::CreateAuto { .. }), auto);
+            let (Request::Create { launch, .. } | Request::CreateAuto { launch }) = sent else {
+                panic!("expected a new session");
+            };
+            assert!(!launch.program_resume && launch.resume_rules.is_empty());
+            assert_eq!(launch.default_command, ["pwsh"]);
+        }
+    }
+}
+
+#[test]
+fn program_resume_requires_its_own_feature_before_create_or_recover_is_written() {
     for supported in [false, true] {
         let mut features = vec![wire::FEATURE_WORKSPACE_RECOVERY.into()];
         if supported {
@@ -123,7 +201,7 @@ fn program_resume_requires_its_own_feature_before_create_or_recover_is_written()
         for request in [
             Request::Create {
                 name: "new".into(),
-                launch: launch(true),
+                launch: resume_launch(true),
             },
             Request::Recover {
                 target: wire::RecoveryTarget {
@@ -131,7 +209,7 @@ fn program_resume_requires_its_own_feature_before_create_or_recover_is_written()
                     id: "id".into(),
                     generation: 1,
                 },
-                launch: launch(true),
+                launch: resume_launch(true),
             },
         ] {
             if supported {
@@ -175,7 +253,7 @@ fn program_resume_requires_its_own_feature_before_create_or_recover_is_written()
         client
             .execute(Request::Create {
                 name: "ordinary".into(),
-                launch: launch(false),
+                launch: resume_launch(false),
             })
             .unwrap();
         assert!(
@@ -256,6 +334,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
         wire::write(
             &mut server,
             &WindowReply {
+                link: None,
                 dnd: Vec::new(),
                 view: Reply::Unchanged,
                 clipboard: Some(ClipboardWrite {
@@ -266,6 +345,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
                 copied: None,
                 notice: None,
                 clipboard_read: None,
+                program_prompt: None,
             },
         )
         .unwrap();
@@ -354,6 +434,7 @@ fn coalesced_window_snapshots_keep_bounded_ordered_shell_events() {
             Request::Poll { after } if after == expected_after
         ));
         let snapshot = Snapshot {
+            surfaces: Vec::new(),
             dormant: vec![],
             revision,
             layout_revision: revision,
@@ -374,12 +455,14 @@ fn coalesced_window_snapshots_keep_bounded_ordered_shell_events() {
         wire::write(
             &mut server,
             &WindowReply {
+                link: None,
                 dnd: Vec::new(),
                 view: Reply::Snapshot(snapshot),
                 clipboard: None,
                 copied: None,
                 notice: None,
                 clipboard_read: None,
+                program_prompt: None,
             },
         )
         .unwrap();
@@ -534,6 +617,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
     };
     let (window, ready) = start_window(client);
     let snapshot = |revision| Snapshot {
+        surfaces: Vec::new(),
         dormant: vec![],
         revision,
         layout_revision: 1,
@@ -547,10 +631,12 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
         shell_events: Vec::new(),
     };
     let reply = |view| WindowReply {
+        link: None,
         dnd: Vec::new(),
         view,
         clipboard: None,
         clipboard_read: None,
+        program_prompt: None,
         copied: None,
         notice: Some("reply".into()),
     };
@@ -672,6 +758,7 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
     wire::write(
         &mut server,
         &WindowReply {
+            link: None,
             dnd: Vec::new(),
             view: Reply::Unchanged,
             clipboard: Some(ClipboardWrite {
@@ -682,6 +769,7 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
             copied: None,
             notice: None,
             clipboard_read: None,
+            program_prompt: None,
         },
     )
     .unwrap();
@@ -819,6 +907,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         .unwrap();
         assert_eq!(wf1.image_byte_count(), 32 * 32 * 4);
         let snap1 = Snapshot {
+            surfaces: Vec::new(),
             dormant: vec![],
             revision: 10,
             layout_revision: 1,
@@ -840,12 +929,14 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         wire::write_view_with(
             &mut server,
             &WindowReply {
+                link: None,
                 dnd: Vec::new(),
                 view: Reply::Snapshot(snap1),
                 clipboard: None,
                 copied: None,
                 notice: None,
                 clipboard_read: None,
+                program_prompt: None,
             },
             WireCodec::Binary,
         )
@@ -870,6 +961,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         .unwrap();
         assert_eq!(wf2.image_byte_count(), 0);
         let snap2 = Snapshot {
+            surfaces: Vec::new(),
             dormant: vec![],
             revision: 11,
             layout_revision: 1,
@@ -891,12 +983,14 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         wire::write_view_with(
             &mut server,
             &WindowReply {
+                link: None,
                 dnd: Vec::new(),
                 view: Reply::Snapshot(snap2),
                 clipboard: None,
                 copied: None,
                 notice: None,
                 clipboard_read: None,
+                program_prompt: None,
             },
             WireCodec::Binary,
         )
@@ -909,12 +1003,14 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         wire::write_view_with(
             &mut server,
             &WindowReply {
+                link: None,
                 dnd: Vec::new(),
                 view: Reply::Ended,
                 clipboard: None,
                 copied: None,
                 notice: None,
                 clipboard_read: None,
+                program_prompt: None,
             },
             WireCodec::Binary,
         )

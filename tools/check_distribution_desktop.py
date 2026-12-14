@@ -19,13 +19,14 @@ from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 from uuid import uuid4
 
+from PIL import ImageChops
 from websocket import create_connection
 
 from distribution_desktop import fixture, pane_input
 from distribution_desktop.bundle import RUNTIME, extract, loaded_runtime, sha256, verify_archive
 from distribution_desktop.window import (
     PrivateWindow, bounds, check, child_processes, client_area_animations, enable_client_area_animations,
-    input_desktop_name, private_webviews, reap, set_thread_dpi, webview2_runner_policy,
+    input_desktop_name, reap, set_thread_dpi, webview2_runner_policy,
 )
 
 ENTRY = Path(__file__).resolve()
@@ -133,6 +134,7 @@ class Motion:
         window.until(lambda: bounds(window.capture(), fixture.COLORS["stationary_sibling"]) == sibling,
                      "right pane's stationary ruler")
         window.click(self.point)
+        window.until(lambda: bounds(window.capture(), fixture.GRID) == marker, "left pane active after click")
         cell_height = self.case / "left" / "cell-height"
         temporary = cell_height.with_suffix(".tmp")
         temporary.write_text(str(ch), encoding="ascii")
@@ -166,10 +168,44 @@ class Motion:
         finally:
             if hasattr(self, "live_frame"):
                 self.live_frame.save(self.output / "live.png")
+        self.stationary = (sibling[0] - cw, inset, width, height - inset)
+        self.reference = self.live_frame.crop(self.stationary)
+        self.report["stationary_region_px"] = self.stationary
 
     def expected(self, offset):
         return {name: rect if name == "stationary_sibling" else translated(rect, offset, self.pane_y)
                 for name, rect in self.baseline.items()}
+
+    def inspect_frame(self, frame):
+        # Partial readbacks can leave the same color bounds even when the
+        # divider and parts of the stationary pane are missing inside them.
+        changed = ImageChops.difference(self.reference, frame.crop(self.stationary)).getbbox()
+        return observe(frame, self.colors), changed
+
+    def wait_for_start(self, name, offset):
+        # A posted click may still be updating the scene. Require consecutive
+        # complete frames before dispatching input. Once sent, check every frame.
+        expected = self.expected(offset)
+        state = {"expected_px": expected, "captures": 0, "consecutive": 0}
+        self.report.setdefault("wheel_start", {})[name] = state
+
+        def settled():
+            frame = self.window.capture()
+            actual, changed = self.inspect_frame(frame)
+            state.update(captures=state["captures"] + 1, bounds_px=actual, stationary_difference_px=changed)
+            if actual != expected or changed:
+                state["consecutive"] = 0
+                if "first_mismatch" not in state:
+                    path = self.output / f"{name}-waiting.png"
+                    frame.save(path)
+                    state["first_mismatch"] = {"screenshot": path.name, "bounds_px": actual,
+                                               "stationary_difference_px": changed}
+                return None
+            state["consecutive"] += 1
+            return frame if state["consecutive"] >= 2 else None
+
+        before = self.window.until(settled, f"{name}: two complete frames at {offset}px")
+        before.save(self.output / f"{name}-before.png")
 
     def wheel(self, name, delta, offset, *, animated=True):
         observed_intermediates = set()
@@ -193,10 +229,7 @@ class Motion:
     def measure_wheel(self, name, delta, offset, *, animated):
         window = self.window
         target = offset + int(self.cell_height * 3 * delta / 120 + (0.5 if delta > 0 else -0.5))
-        before = window.capture()
-        before.save(self.output / f"{name}-before.png")
-        if observe(before, self.colors) != self.expected(offset):
-            raise RuntimeError(f"{name}: layers are not at the expected starting offset {offset}px")
+        self.wait_for_start(name, offset)
         started = time.perf_counter()
         messages = window.wheel(self.point, delta)
         returned = time.perf_counter()
@@ -212,8 +245,8 @@ class Motion:
 
         screenshots = {}
         for index, (begin, end, frame) in enumerate(frames):
-            actual = observe(frame, self.colors)
-            key = tuple(actual.values())
+            actual, changed = self.inspect_frame(frame)
+            key = (tuple(actual.values()), changed)
             if key not in screenshots:
                 screenshots[key] = f"{name}-{index:03}.png"
                 frame.save(self.output / screenshots[key])
@@ -221,10 +254,16 @@ class Motion:
             moved = ruler[1] - self.baseline["cell_bg"][1] if ruler else None
             event["samples"].append({"capture_start_ms": round((begin - started) * 1000, 3),
                                      "capture_end_ms": round((end - started) * 1000, 3),
-                                     "bounds_px": actual, "offset_px": moved, "screenshot": screenshots[key]})
+                                     "bounds_px": actual, "offset_px": moved, "screenshot": screenshots[key],
+                                     "stationary_difference_px": changed})
 
         offsets = [offset]
         for sample in event["samples"]:
+            if changed := sample["stationary_difference_px"]:
+                raise RuntimeError(
+                    f"{name} {sample['screenshot']}: divider or stationary pane changed at {changed} "
+                    f"relative to {self.stationary}"
+                )
             moved = sample["offset_px"]
             if moved is None:
                 raise RuntimeError(f"{name}: cell background disappeared in {sample['screenshot']}")
@@ -281,17 +320,23 @@ class Motion:
                 or any(abs(got - want) > 1 for got, want in zip(received[0]["point"], expected))):
             raise RuntimeError(f"{name}: expected one trusted DOM click at {expected}, received {received}")
 
-    def run(self, port, binaries):
+    def run(self, port, binaries, owner):
         self.seed()
-        self.report["loaded_runtime"] = loaded_runtime(self.window.pid, binaries)
+        children = [json.loads((self.case / pane / "ready").read_bytes()) for pane in ("left", "right")]
+        pane_input.require_children(owner, children)
+        hosts = [child.pid for child in child_processes(owner)
+                 if child.name().casefold() == "laztty.exe" and child.cmdline()[1:] == ["__surface-host"]]
+        if len(hosts) != 1:
+            raise RuntimeError(f"Expected one WebView host under server PID {owner}, found {hosts}")
+        self.report.update(children=children, surface_host_pid=hosts[0],
+                           loaded_runtime=loaded_runtime(owner, binaries, localappdata=self.case))
         browser = WebView(self.window, port)
         try:
             self.report["webview"] = browser.state()
             # Seed history well above the latest position before either evaluated notch.
             starting_offset = 3 * self.cell_height
+            self.wait_for_start("seed", 0)
             self.window.wheel(self.point, 120)
-            self.window.until(lambda: observe(self.window.capture(), self.colors) == self.expected(starting_offset),
-                              "first scrolled position away from the history edge")
             moved = self.wheel("up", 120, starting_offset)
             clipped = self.expected(moved)["webview"]
             if clipped[3] != self.pane_y[1] or clipped[3] - clipped[1] >= fixture.VIEW_ROWS * self.cell_height:
@@ -316,18 +361,23 @@ class Motion:
 
 
 def run_motion(args, case, binaries, port, report, output):
-    window = PrivateWindow(Path(binaries["laztty.exe"]["path"]), case, output / "process.log", port)
+    binary = Path(binaries["laztty.exe"]["path"])
+    build = binaries["laztty.exe"]["sha256"]
     try:
-        report.update(private_desktop=window.desktop_name, laztty_pid=window.pid,
-                      hwnd=window.hwnd, dpi=window.dpi())
-        if input_desktop_name() != report["input_desktop_before"]:
-            raise RuntimeError("The Windows input desktop changed before the measurement")
-        Motion(window, case, output, report, acrylic_cards=args.acrylic_cards,
-               sample_retries=3 if args.configure_hosted_runner else 0).run(port, binaries)
+        with pane_input.session_server(binary, case, output, build, "motion", port=port) as (owner, desktop):
+            window = PrivateWindow(binary, case, output / "process.log", port, desktop_name=desktop)
+            try:
+                report.update(private_desktop=desktop, laztty_pid=window.pid, server_pid=owner,
+                              hwnd=window.hwnd, dpi=window.dpi())
+                if input_desktop_name() != report["input_desktop_before"]:
+                    raise RuntimeError("The Windows input desktop changed before the measurement")
+                Motion(window, case, output, report, acrylic_cards=args.acrylic_cards,
+                       sample_retries=3 if args.configure_hosted_runner else 0).run(port, binaries, owner)
+            finally:
+                children = child_processes(window.pid)
+                report["gui_exit"] = window.close()
+                reap(children)
     finally:
-        children = set(child_processes(window.pid)) | private_webviews(case)
-        report["gui_exit"] = window.close()
-        reap(children)
         for name in ("left", "right"):
             error = case / name / "child-error.txt"
             if error.is_file():

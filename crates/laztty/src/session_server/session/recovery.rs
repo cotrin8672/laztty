@@ -4,18 +4,23 @@ use super::{Arc, BTreeMap, DormantState, Live, PaneId, PaneKind, PaneSlot, Resul
 use crate::session_server::launch::{PreparedShell, StartedShell};
 use crate::session_server::persistence::{Candidates, Writer};
 use anyhow::{Context, ensure};
-use std::collections::BTreeSet;
 use std::sync::MutexGuard;
 use std::{sync::mpsc, thread};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
+
+pub(super) enum Decision {
+    // A claim, discard or cancelled preparation still owns this pane.
+    Reserved,
+    Preparing(Option<u64>),
+}
 
 #[derive(Default)]
 pub(super) struct Recovery {
-    candidates: Candidates,
-    deciding: BTreeSet<PaneId>,
-    pending: BTreeMap<PaneId, (PaneKind, DormantState)>,
+    pub(super) candidates: Candidates,
+    pub(super) decisions: BTreeMap<PaneId, Decision>,
+    pub(super) pending: BTreeMap<PaneId, (PaneKind, DormantState)>,
     wake: Option<mpsc::SyncSender<()>>,
 }
 
@@ -41,7 +46,19 @@ impl Recovery {
         self.pending.insert(pane, (kind, state));
     }
 
+    pub(super) fn state_for_view(&self, pane: PaneId, view: u64) -> DormantState {
+        if let Some(Decision::Preparing(Some(owner))) = self.decisions.get(&pane)
+            && *owner != view
+        {
+            return DormantState::Starting;
+        }
+        self.state(pane)
+    }
+
     pub(super) fn state(&self, pane: PaneId) -> DormantState {
+        if matches!(self.decisions.get(&pane), Some(Decision::Preparing(_))) {
+            return DormantState::PreparingShell;
+        }
         self.pending
             .get(&pane)
             .map(|entry| entry.1)
@@ -64,18 +81,37 @@ impl Live {
         // A worker may already have started a child outside the lock. Only
         // publish its reports once that exact slot owns a running terminal.
         candidates.retain(|&pane, _| matches!(self.mux.session(pane), Some(PaneSlot::Running(_))));
+        self.preserve_jobs(&mut candidates);
         if let Some(recovery) = &self.recovery {
             candidates.extend(recovery.candidates.clone());
         }
         candidates
     }
 
+    pub(super) fn preserve_jobs(&self, candidates: &mut Candidates) {
+        use crate::session_server::persistence::OwnerKind;
+        for &id in &self.programs.jobs {
+            if let Some(record) = candidates.get_mut(&id)
+                && record.owner_kind == OwnerKind::Root
+            {
+                // Direct fallback is still a Job on subsequent recoveries.
+                // Its new root relationship cannot authorize auto-resume.
+                let record = Arc::make_mut(record);
+                record.owner_kind = OwnerKind::Job;
+                record.verification_summary.relationship =
+                    crate::session_server::persistence::Relationship::Other;
+                record.confirm = true;
+            }
+        }
+    }
+
     pub(super) fn forget_pending(&mut self, pane: PaneId) {
+        self.programs.forget(pane);
         if let Some(recovery) = &mut self.recovery {
             recovery.pending.remove(&pane);
-            recovery.deciding.remove(&pane);
+            recovery.decisions.remove(&pane);
             recovery.candidates.remove(&pane);
-            if recovery.pending.is_empty() {
+            if recovery.pending.is_empty() && self.programs.jobs.is_empty() {
                 self.recovery = None;
             }
         }
@@ -142,9 +178,9 @@ impl Session {
             "pane is not visible"
         );
         ensure!(
-            live.recovery
-                .as_ref()
-                .is_some_and(|r| r.candidates.contains_key(&pane) && !r.deciding.contains(&pane)),
+            live.recovery.as_ref().is_some_and(
+                |r| r.candidates.contains_key(&pane) && !r.decisions.contains_key(&pane)
+            ),
             "no pending program for this pane"
         );
         live.focus_pane(id, pane)?;
@@ -156,8 +192,8 @@ impl Session {
         live.recovery
             .as_mut()
             .expect("pending program")
-            .deciding
-            .insert(pane);
+            .decisions
+            .insert(pane, Decision::Reserved);
         drop(guard);
         self.finish_choice(pane, pending.wait())
     }
@@ -173,8 +209,9 @@ impl Session {
         if recovery.state(pane) != DormantState::ResumePending {
             return result;
         }
-        recovery.deciding.remove(&pane);
+        recovery.decisions.remove(&pane);
         if result.is_ok() {
+            live.programs.forget(pane);
             recovery.candidates.remove(&pane);
             recovery
                 .pending
@@ -208,6 +245,12 @@ impl Session {
             .spawn(move || {
                 while rx.recv().is_ok() {
                     while let Some(session) = weak.upgrade() {
+                        if session.frozen() {
+                            break;
+                        }
+                        if session.try_automatic() {
+                            continue;
+                        }
                         let Some((pane, shell)) =
                             session.lock_live().as_mut().and_then(Live::next_shell)
                         else {
@@ -236,15 +279,23 @@ impl Session {
         }
     }
 
-    fn launch_shell(&self, pane: PaneId, start: impl FnOnce() -> Result<StartedShell>) {
-        // Only the launch owns the attempt. There is no live session lock
-        // across this boundary and no partially started shell is reused.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start))
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("recovery shell launch panicked")));
-        self.complete_shell(pane, result);
+    #[cfg(test)]
+    pub(in crate::session_server) fn panic_next_launch(&self) {
+        self.lock_live().as_ref().unwrap().launch.panic_next_shell();
     }
 
-    fn complete_shell(&self, pane: PaneId, result: Result<StartedShell>) {
+    pub(super) fn attempt_launch<T>(start: impl FnOnce() -> Result<T>) -> Result<T> {
+        // Only the launch owns the attempt. There is no live session lock
+        // across this boundary and no partially started shell is reused.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(start))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("recovery launch panicked")))
+    }
+
+    fn launch_shell(&self, pane: PaneId, start: impl FnOnce() -> Result<StartedShell>) {
+        self.complete_shell(pane, Self::attempt_launch(start));
+    }
+
+    pub(super) fn complete_shell(&self, pane: PaneId, result: Result<StartedShell>) {
         let mut guard = self.lock_live();
         let Some(live) = guard.as_mut() else {
             return;
@@ -264,6 +315,7 @@ impl Session {
             return;
         };
         let fail = |live: &mut Live, error: anyhow::Error| {
+            live.programs.jobs.remove(&pane);
             tracing::warn!(pane, "cannot start recovery shell: {error:#}");
             if let Some(recovery) = &mut live.recovery {
                 recovery.pending.insert(pane, (kind, DormantState::Failed));
@@ -298,7 +350,7 @@ impl Session {
             program,
         );
         debug_assert!(matches!(previous, Some(PaneSlot::Dormant)));
-        source.bind(pane);
+        source.bind(pane, &mut live.launch.surfaces);
         live.forget_pending(pane);
         // The same slot is now interactive. Its bounds and the other panes'
         // input targets have not changed.

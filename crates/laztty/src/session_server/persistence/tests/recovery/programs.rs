@@ -1,4 +1,5 @@
 use super::*;
+mod approval;
 use crate::session_server::{Attachment, RecoveryFeatures};
 use std::sync::Barrier;
 
@@ -59,6 +60,54 @@ fn choose(view: &Attachment, revision: u64) -> Result<()> {
             .command(view.id, Some(revision), None, Command::UseShell(0))?;
     assert!(!ended && matches!(reply, Reply::Ok));
     Ok(())
+}
+
+#[test]
+fn cancelling_shutdown_reopens_the_same_pending_choice_and_allows_close() {
+    let (_root, h) = isolated();
+    let store = h.server.store.as_ref().unwrap();
+    candidate(store);
+    let mut view = recover(&h, true).unwrap();
+    let revision = pending(&h, &mut view);
+    let before = store.saved(NAME);
+    let session = h.server.get(NAME).unwrap();
+    session.freeze();
+    session.freeze();
+    assert!(session.close().is_err());
+    assert!(choose(view.as_ref().unwrap(), revision).is_err());
+    assert!(!session.output_ready());
+    assert_eq!(store.saved(NAME), before);
+    session.thaw();
+    session.thaw();
+    assert_eq!(pending(&h, &mut view), revision);
+    h.command(&mut view, Some(revision), Command::ClosePane(0));
+    assert_eq!(store.saved(NAME).shutdown_state, ShutdownState::Deleted);
+    session
+        .shutdown(Instant::now() + Duration::from_secs(15))
+        .unwrap();
+    assert_eq!(store.saved(NAME).shutdown_state, ShutdownState::Deleted);
+}
+
+#[test]
+fn shutdown_without_query_preserves_the_choice_and_rejects_late_close() {
+    let (_root, h) = isolated();
+    let store = h.server.store.as_ref().unwrap();
+    candidate(store);
+    let mut view = recover(&h, true).unwrap();
+    let revision = pending(&h, &mut view);
+    let before = store.saved(NAME);
+    let session = h.server.get(NAME).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    session.shutdown(deadline).unwrap();
+    session.shutdown(deadline).unwrap();
+    session.thaw(); // A late cancellation cannot reopen a sealed writer.
+    assert!(session.close().is_err());
+    assert!(choose(view.as_ref().unwrap(), revision).is_err());
+    assert_eq!(session.shell_starts_for_test(), 0);
+    let saved = store.saved(NAME);
+    assert_eq!(saved.shutdown_state, ShutdownState::Clean);
+    assert_eq!(saved.saved_generation, before.saved_generation + 1);
+    assert_eq!(saved.layout, before.layout);
 }
 
 #[test]

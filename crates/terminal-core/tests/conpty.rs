@@ -159,7 +159,7 @@ fn server_launch_uses_the_creators_path_and_environment() {
             (8, 16),
             ColorOutput::Auto,
             root.path(),
-            laztty_core::LauncherEnvironment { entries: &env, resume_token: None },
+            laztty_core::LauncherEnvironment { entries: &env, resume_token: None, resume_image: None },
             TerminalHooks {
                 notify: move |_| {
                     let _ = tx.send(());

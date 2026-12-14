@@ -15,6 +15,7 @@ mod kitty_drop;
 #[cfg(windows)]
 mod launcher;
 mod links;
+pub use links::{underline_link, web_address};
 mod multiple_cursors;
 pub use multiple_cursors::{ExtraCursor, MAX_EXTRA_CURSORS};
 mod program_status;
@@ -32,6 +33,7 @@ mod worker;
 pub use clipboard::{ClipboardBackend, ClipboardData, ClipboardError, ClipboardFormat};
 pub use copy_mode::{CopyCommand, CopyMotion};
 pub use frame::*;
+pub use ghostty::{SelectionGesture, SelectionHit};
 pub use inline_anchors::InlineAnchor;
 pub use input::{
     Key, KeyAction, KeyDispatch, KeyModifiers, KittyKeyboardFlags, Modifiers, MouseButton,
@@ -42,6 +44,8 @@ pub use interrupt::process_parents;
 pub use kitty_drop::{
     DndBytes, DndEvent, DndInput, DndKey, KittyDndPort, KittyDropPosition, KittyDropStatus,
 };
+#[cfg(windows)]
+pub use launcher::resume_command_line;
 pub use laztty_ghostty::KittyGraphicsOptions;
 pub use progress::{ProgressState, TerminalProgress};
 pub use search::{HistorySearch, MatchType};
@@ -114,6 +118,9 @@ pub const RESUME_TOKEN_ENV: &str = "OSC7577_TOKEN";
 pub struct LauncherEnvironment<'a> {
     pub entries: &'a [(String, String)],
     pub resume_token: Option<&'a str>,
+    /// An approved absolute Windows executable. Preserve the original argv[0]
+    /// and bypass normal executable discovery when this is set.
+    pub resume_image: Option<&'a std::path::Path>,
 }
 
 pub struct TerminalSession {

@@ -1,7 +1,10 @@
 use super::{
     NAMED_PANE_ENV, Wake,
-    clipboard::{Clipboard, Source},
+    clipboard::Clipboard,
     dnd::DndOutbox,
+    resume::Hook,
+    session::ShellImage,
+    surface::{Source, Surfaces},
 };
 use crate::{
     session_frame::MAX_FRAME_CELLS,
@@ -53,9 +56,11 @@ impl Geometry {
 
 pub(super) struct SpawnContext {
     launcher: Arc<Launcher>,
+    pub rules: Vec<crate::session_wire::ProgramRule>,
     pub default_command: Vec<String>,
     pub directory: PathBuf,
     pub shell_events: mpsc::Receiver<PaneEvent>,
+    pub surfaces: Surfaces,
 }
 
 // Only the session drains shell events. Workers share the sending side,
@@ -64,15 +69,19 @@ struct Launcher {
     #[cfg(test)]
     panic_next_shell: std::sync::atomic::AtomicBool,
     wake: Wake,
-    resume: super::resume::Policy,
+    resume: Arc<super::resume::Policy>,
     clipboard: Clipboard,
     dnd: DndOutbox,
     env: Vec<(String, String)>,
+    defaults: RwLock<Defaults>,
+    shell_event_filter: Arc<RwLock<ShellEventFilter>>,
+    shell_event_input: mpsc::SyncSender<PaneEvent>,
+}
+
+struct Defaults {
     color: ColorOutput,
     kitty_graphics: KittyGraphicsOptions,
     style: Option<LaunchStyle>,
-    shell_event_filter: Arc<RwLock<ShellEventFilter>>,
-    shell_event_input: mpsc::SyncSender<PaneEvent>,
 }
 
 pub(super) type StartedShell = (TerminalSession, PaneProgram, Source, PathBuf);
@@ -93,7 +102,7 @@ impl SpawnContext {
         launch: Launch,
         clipboard: Clipboard,
         dnd: DndOutbox,
-        resume: super::resume::Policy,
+        resume: Arc<super::resume::Policy>,
     ) -> Result<(Self, Vec<String>, Geometry)> {
         let geometry = Geometry::new(launch.grid, launch.cell_px)?;
         let mut env = environment(launch.env)?;
@@ -105,6 +114,7 @@ impl SpawnContext {
         let (shell_event_input, shell_events) = mpsc::sync_channel(SHELL_EVENT_QUEUE_CAPACITY);
         Ok((
             Self {
+                rules: launch.resume_rules,
                 launcher: Arc::new(Launcher {
                     #[cfg(test)]
                     panic_next_shell: Default::default(),
@@ -113,23 +123,45 @@ impl SpawnContext {
                     clipboard,
                     dnd,
                     env,
-                    color: launch.color,
-                    kitty_graphics: launch.kitty_graphics,
-                    style: launch.style,
+                    defaults: RwLock::new(Defaults {
+                        color: launch.color,
+                        kitty_graphics: launch.kitty_graphics,
+                        style: launch.style,
+                    }),
                     shell_event_filter: Arc::default(),
                     shell_event_input,
                 }),
                 default_command: launch.default_command,
                 directory: PathBuf::from(launch.cwd),
                 shell_events,
+                surfaces: Surfaces::default(),
             },
             launch.argv,
             geometry,
         ))
     }
 
+    pub(super) fn path(&self) -> Option<&str> {
+        self.launcher.path()
+    }
+
     pub(super) fn resume_policy(&self) -> &super::resume::Policy {
         &self.launcher.resume
+    }
+
+    pub(super) fn reload(
+        &mut self,
+        command: Vec<String>,
+        style: LaunchStyle,
+        color: ColorOutput,
+        kitty_graphics: KittyGraphicsOptions,
+    ) {
+        self.default_command = command;
+        *write_or_recover(&self.launcher.defaults) = Defaults {
+            color,
+            kitty_graphics,
+            style: Some(style),
+        };
     }
     #[cfg(test)]
     pub(super) fn panic_next_shell(&self) {
@@ -175,13 +207,62 @@ impl SpawnContext {
         geometry: Geometry,
     ) -> Result<(TerminalSession, PaneProgram, Source)> {
         check_directory(cwd)?;
-        self.launcher.start(pane, argv, ssh_host, cwd, geometry)
+        let origin = if argv == self.default_command {
+            Origin::Shell
+        } else {
+            Origin::Command
+        };
+        self.launcher
+            .start(pane, argv, ssh_host, cwd, geometry, origin)
     }
 }
 
 impl PreparedShell {
-    pub(super) fn start(self) -> Result<StartedShell> {
+    pub(super) fn command(&self) -> &[String] {
+        &self.command
+    }
+
+    pub(super) fn start_hook(
+        &self,
+        command: Vec<String>,
+        cwd: &Path,
+        hook: Hook,
+    ) -> Result<StartedShell> {
+        let (terminal, program, source) = self.launcher.start(
+            self.pane,
+            command,
+            None,
+            cwd,
+            self.geometry,
+            Origin::Hook(&self.command, hook),
+        )?;
+        Ok((terminal, program, source, cwd.to_owned()))
+    }
+
+    pub(super) fn start_program(
+        &self,
+        argv: Vec<String>,
+        image: &Path,
+        cwd: &Path,
+    ) -> Result<StartedShell> {
         #[cfg(test)]
+        self.check_launch();
+        let (terminal, program, source) = self
+            .launcher
+            .start(
+                self.pane,
+                argv,
+                None,
+                cwd,
+                self.geometry,
+                Origin::Program(image),
+            )
+            .map_err(|_| anyhow::anyhow!("saved program could not be started"))?;
+        Ok((terminal, program, source, cwd.to_owned()))
+    }
+
+    #[cfg(test)]
+    fn check_launch(&self) {
         if self
             .launcher
             .panic_next_shell
@@ -189,10 +270,20 @@ impl PreparedShell {
         {
             panic!("injected recovery launch failure");
         }
+    }
+
+    pub(super) fn start(self) -> Result<StartedShell> {
+        #[cfg(test)]
+        self.check_launch();
         let cwd = shell_directory(self.cwd, self.fallback)?;
-        let (terminal, program, source) =
-            self.launcher
-                .start(self.pane, self.command, None, &cwd, self.geometry)?;
+        let (terminal, program, source) = self.launcher.start(
+            self.pane,
+            self.command,
+            None,
+            &cwd,
+            self.geometry,
+            Origin::Shell,
+        )?;
         Ok((terminal, program, source, cwd))
     }
 }
@@ -214,7 +305,21 @@ fn check_directory(cwd: &Path) -> Result<()> {
     Ok(())
 }
 
+enum Origin<'a> {
+    Shell,
+    Hook(&'a [String], Hook),
+    Command,
+    Program(&'a Path),
+}
+
 impl Launcher {
+    fn path(&self) -> Option<&str> {
+        self.env
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+            .map(|(_, value)| value.as_str())
+    }
+
     fn start(
         &self,
         pane: PaneId,
@@ -222,6 +327,7 @@ impl Launcher {
         ssh_host: Option<SshHost>,
         cwd: &Path,
         geometry: Geometry,
+        origin: Origin<'_>,
     ) -> Result<(TerminalSession, PaneProgram, Source)> {
         let argv = ssh_host.as_ref().map_or(argv, SshHost::command);
         let program = argv.first().context("missing shell executable")?.clone();
@@ -231,23 +337,37 @@ impl Launcher {
             "invalid command argument"
         );
         let pending = self.resume.prepare(ssh_host.is_none(), self.wake.clone());
+        let shell = pending.as_ref().and_then(|_| match &origin {
+            Origin::Shell => ShellImage::configured(&argv, self.path()),
+            Origin::Hook(command, _) => ShellImage::configured(command, self.path()),
+            Origin::Program(_) | Origin::Command => None,
+        });
         let resume = pending.as_ref().map(|item| item.inbox.clone());
         let wake = self.wake.clone();
         let shell_events = self.shell_event_input.clone();
         let shell_event_filter = self.shell_event_filter.clone();
         let mut env = self.env.clone();
         env.push(("LAZTTY_PANE_ID".into(), pane.to_string()));
-        let source = self.clipboard.source();
-        let clipboard = source.clone();
+        let source = Source::new(self.clipboard.source(), &wake, &mut env);
+        let clipboard = source.clipboard.clone();
+        let backend = clipboard.backend();
         let dnd = self.dnd.clone();
+        let (color, kitty_graphics) = {
+            let defaults = read_or_recover(&self.defaults);
+            (defaults.color, defaults.kitty_graphics)
+        };
         let terminal = TerminalSession::spawn_from_launcher(
             argv,
             geometry.grid,
             geometry.cell_px,
-            self.color,
+            color,
             cwd,
             laztty_core::LauncherEnvironment {
                 entries: &env,
+                resume_image: match origin {
+                    Origin::Program(image) => Some(image),
+                    _ => None,
+                },
                 resume_token: pending.as_ref().map(|item| item.inbox.token.as_str()),
             },
             TerminalHooks {
@@ -284,15 +404,19 @@ impl Launcher {
                         wake.ready();
                     }
                 },
-                clipboard: None,
-                kitty_graphics: self.kitty_graphics.for_local_pty(ssh_host.is_none()),
+                clipboard: backend,
+                kitty_graphics: kitty_graphics.for_local_pty(ssh_host.is_none()),
             },
         )
         .context("launch terminal process")?;
         if let Some(pending) = pending {
-            self.resume.bind(pane, pending, &terminal);
+            let hook = match origin {
+                Origin::Hook(_, hook) => Some(hook),
+                _ => None,
+            };
+            self.resume.bind(pane, pending, &terminal, shell, hook);
         }
-        if let Some(style) = &self.style {
+        if let Some(style) = &read_or_recover(&self.defaults).style {
             style.apply(&terminal);
         }
         let program = ssh_host.map_or(PaneProgram::Local(program), PaneProgram::Ssh);

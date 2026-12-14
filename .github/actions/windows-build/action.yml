@@ -48,7 +48,13 @@ runs:
         # libghostty-vt-sys bundles the static archive into its rlib.
         $toolPrefix = "windows-cargo-build-v3-$env:RUNNER_ARCH-$env:BUILD_SCOPE-$rustRevision-$env:GHOSTTY_BUILD-"
         $buildPrefix = "$toolPrefix$env:CARGO_LOCK-"
-        "key=$buildPrefix$env:CARGO_MANIFESTS" >> $env:GITHUB_OUTPUT
+        # A profile change needs a new exact key. Cargo can still reuse compatible
+        # dependencies from a prefix hit and rebuild the ones whose settings changed.
+        $key = "$buildPrefix$env:CARGO_MANIFESTS"
+        if ($env:CARGO_PROFILE_DEV_DEBUG) {
+          $key += "-$env:CARGO_PROFILE_DEV_DEBUG-$env:CARGO_INCREMENTAL"
+        }
+        "key=$key" >> $env:GITHUB_OUTPUT
         # PRs and merge queue runs can restore unchanged dependency .rlibs from earlier lockfiles,
         # while branch pushes keep exact lockfile matching so default-branch caches never accumulate stale deps.
         $restore = if ($env:PARTIAL_LOCK -eq 'true') { "$buildPrefix`n$toolPrefix" } else { $buildPrefix }

@@ -44,7 +44,10 @@ DESKTOP_INPUTS = (
     r"^crates/(laztty|session|surface-ipc|terminal-core|terminal-render|win-ipc|window-geometry)/|^vendor/|"
     r"^tests/fixtures/distribution-desktop/|^tools/distribution_desktop/|"
     r"^tools/(check_program_resume_windows|check_workspace_recovery_windows|check_session_server_windows|"
-    r"check_kitty_keyboard_windows|win32_harness)\.py$|"
+    r"check_kitty_keyboard_windows|win32_harness|check_shared_webview_windows|check_windows_native|"
+    r"check_resize_windows|check_resume_receiver_windows|"
+    r"check_ordinary_launch_windows|check_neovim_resume_windows|check_session_e2e|program_resume_mixed)\.py$|"
+    r"^integrations/neovim/|"
     r"^tools/(build_windows|package_windows|check_distribution_desktop|check_session_protocol_windows|ci_quality_checks)\.py$"
 )
 

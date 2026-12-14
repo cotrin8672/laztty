@@ -2,7 +2,7 @@
 
 ## 実装を分ける PR と依存順
 
-PR 1–9 は `dev` を統合先とする。PR 8 は[一つの親 PR と機能別の子 PR](recovery.md#親-pr-と子-pr-の進め方)で進める。表の順序は依存順を示す。複数接続、フォーム継続、SSH、復元、配布更新までを既定化の合格条件に含める。
+PR 1–9 は `dev` を統合先とする。PR 8 は[一つの親 PR と機能別の子 PR](recovery.md#親-pr-と子-pr-の進め方)で進める。表の順序は依存順を示す。PR 1–8 の Host に関する記述は各段階での移行作業を指し、[現在の起動経路](#名前付きセッションの実装と検証)は PR 9 で統一した。複数接続、フォーム継続、SSH、復元、配布更新までを既定化の合格条件に含める。
 
 | PR | 変更する入口と成果 | 完了判定 |
 | --- | --- | --- |
@@ -22,19 +22,31 @@ PR 1 では `laztty-session` に mux、ペインとタブの ID、終了理由�
 
 ## 名前付きセッションの実装と検証
 
-`session new NAME` で開始すると、独立サーバーがセッション名、タブ、分割木、ペイン ID、子プロセス、各 ConPTY と Ghostty の画面・履歴を保持する。GUI はパイプ経由で入力と mux 操作を送り、サーバーから取得した画面を描画する。ウィンドウを閉じると接続を解放する。ペインの明示終了と子の自然終了はサーバーが処理する。起動元の環境と cwd はセッション作成時に渡す。
+通常起動の `laztty`、`laztty -- PROGRAM ARG...`、`laztty --ssh HOST`、新規ウィンドウの各アクションは、[同じ入口](../../crates/laztty/src/session_cli.rs)から独立サーバーに `CreateAuto` を送る。必要ならサーバーを自動起動する。起動コマンド・作業フォルダー・環境は作成元から渡す。接続に失敗した場合はエラーを表示する。GUI が直接 mux・PTY を所有する起動経路は撤去した。
 
-通常起動と名前付きセッションは同じ winit イベントループ、Win32 ウィンドウ、入力キュー、Renderer を使う。通常起動は同一プロセスの mux からフレームを取り、名前付きセッションは IPC のスナップショットを検査してフレームに戻す。以降のペイン合成、画像のクリップ、カーソル、IME 候補位置、画面への描画は共通である。名前付きセッションの GUI 側には接続ごとの選択、レイアウト世代の照合、操作の送信が残る。
+[サーバー](../../crates/laztty/src/session_server.rs)はインスタンス識別子と連番から `session-<instance>-<id>` 形式の名前を作る。セッションの準備を始める前に、起動中のものも含めて同名がないことを確認して予約する。重複した場合、自動名は次の番号を試し、`laztty session new NAME` で指定した名前はエラーにする。ペインからは環境変数 `LAZTTY_SESSION`、別のシェルからは `laztty session list` で名前を確認できる。
 
-各 GUI は表示タブ、アクティブペイン、履歴位置を選べる。端末サイズを決める GUI が切断すると次の接続へ権利が移る。`session attach NAME --take-size` でも引き継げる。通常のパイプは実行ファイルのハッシュ、Windows ユーザー、ログオン、整合性レベルで決まる。SSH で接続するセッションは `--ssh-share` で作成する。全セッションが終わってもサーバーは待機する。[共有パイプと SSH の接続条件](protocol.md#接続状態と配送)
+### 実行中のセッションへの接続
+
+サーバーがタブ・分割木・ペイン ID・子プロセス・ConPTY・Ghostty の画面と履歴を保持する。ウィンドウを閉じても子プロセスは動き続け、`laztty session attach NAME` で同じ端末に戻れる。全ペインの自然終了、最後のペインの明示終了、`laztty session close NAME` でセッションが終了し、保存した配置も削除する。全セッションが終了してもサーバーは待機する。
+
+[接続ウィンドウ](../../crates/laztty/src/session_window.rs)は IPC で入力と mux 操作を送り、検査済みのスナップショットからペインと画像を合成して描画する。表示タブ、アクティブペイン、履歴位置、検索と選択は接続ごとに管理する。最初の GUI が端末サイズを決め、切断すると次の接続に権利が移る。`laztty session attach NAME --take-size` でも引き継げる。[共有する設定](../../guide/docs/config/index.md#reload)を更新できるのは、接続中のローカル所有者のうち最初に接続したウィンドウである。切断時は次のローカル所有者に引き継ぐ。サイズ決定権の移譲とは独立し、ゲストは対象外とする。通常のパイプは実行ファイルのハッシュ、Windows ユーザー、ログオン、整合性レベルで決まる。SSH 経由の接続には `--ssh-share` で作成したセッションを使う。[共有パイプと SSH の接続条件](protocol.md#接続状態と配送)
+
+### サーバー停止後の復旧と配布更新
+
+通常権限のローカルセッションは自動名でも[ワークスペースの保存](workspace-store.md)対象になる。Windows 再起動やサーバー異常終了後は `laztty session recover --list` で候補を調べ、`laztty session recover NAME` で復旧を開始する。引数なし起動では毎回新しいセッションを作る。復旧時は保存したタブ・分割・作業フォルダーで、表示されるペインから新しいシェルを起動する。履歴やプロセスのメモリは復元しない。対応アプリの再開は[OSC 7577 と復旧時の設定](osc7577.md)に従い、既定では無効。`laztty session recover NAME --discard` は保存済みの配置を開かずに削除する。
+
+通常権限で配布版のローカルサーバーを起動すると、[世代別の配置処理](../../crates/laztty/src/session_pipe/generations.rs)が `laztty-runtime.json` に従い、`laztty.exe`、`laztty-view.exe`、`conpty.dll`、`OpenConsole.exe` を検証して保持する。新規作成は起動した配布版で行い、稼働中のセッションへの操作と保存済みの配置の復旧・破棄は対象世代の実行ファイルへ引き継ぐ。ローカルの一覧には検出した他世代の項目も含める。マニフェストのない開発用ビルドにはこの配布機構を適用しない。
 
 | Windows で再実行する試験 | 確認する結果 |
 | --- | --- |
-| `uv run --script tools/check_session_server_windows.py --binary <配布版の exe> --baseline <変更前の exe>` | 新旧の直接起動で子の終了を比較。名前付きセッションで通常切断と GUI 強制終了を実行し、同じシェル PID・変数、切断中の出力と履歴、Neovim の未保存バッファと描画、非表示ペインの自然終了、明示終了を確認する |
+| `uv run --script tools/check_session_server_windows.py --binary <配布版の exe> --private-desktop` | 隔離デスクトップで自動名と指定名のセッションを起動し、分割後の再接続、切断中の出力と履歴、GUI 強制終了後の Neovim の未保存バッファと描画、非表示ペインの自然終了、明示終了を確認する。隔離時は `PrintWindow` で描画を取得し、履歴はキー割り当てで上下に 30 行動かす。通常のデスクトップで実キー入力とホイールを使う場合は `--private-desktop` を外す。旧単体版の終了動作も比較する場合だけ `--baseline <サーバー導入前の exe>` を追加する |
+| `uv run --script tools/check_ordinary_launch_windows.py --binary <配布版の exe>` | 通常起動とコマンド指定の別名、作業フォルダー、環境、GUI を閉じた後の PID 継続と再接続を確認する |
+| `uv run --script tools/check_session_generations_windows.py --zip <配布 ZIP>` | ZIP 更新、旧世代への再接続、切り戻し、復旧と不要になった世代の回収を確認する |
+| `uv run --script tools/check_shared_webview_windows.py --binary <配布版の exe> --view <同梱の laztty-view.exe>` | 同じフォームを複数の接続から操作し、すべてのウィンドウを閉じた後も再接続で状態が続くことを確認する |
+| `uv run --script tools/check_program_resume_windows.py --binary <配布版の exe>` | OSC 7577 の再開候補と復旧時の確認・キャンセル・通常シェルへの切替を検査する |
 | `uv run --script tools/check_workspace_recovery_windows.py --binary <配布版の exe>` | 通常権限の実ウィンドウで専用サーバーを強制終了し、保存した名前の保護、分割の復旧、非表示タブの遅延起動、明示破棄と同名再作成を確認する |
 | `uv run --script tools/check_session_protocol_windows.py --binary <配布版の exe>` | 隔離用の exe コピーを使い、同時起動、複数接続、ビューごとの履歴位置、OSC の進捗・終了結果・クリップボード、寸法権移譲と実 PTY 寸法、古いレイアウトの拒否、サーバー異常終了を検査する |
-
-通常起動の Host は同一プロセスの mux を使う。名前付きセッションの GUI は入力を画面応答と並行して送り、接続中に受け取った OSC 52 をフォーカス先で反映する。検索、範囲選択からのコピー、Surface・WebView の接続、描画の差分転送は引き続き計画に含まれる。
 
 ## 合否を決める試験
 

@@ -9,15 +9,34 @@ mod tests;
 use super::{Wake, persistence::Candidates};
 use crate::session_pipe::Scope;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use inspector::Inspector;
 pub(super) use inspector::elevated;
+use inspector::{Identity, Inspector};
+
+pub(super) struct JobPeer(Identity);
+
+/// Shared only by a hook launch and its own PTY monitor.
+pub(super) type Hook = Arc<OnceLock<(JobPeer, PathBuf)>>;
+
+/// Check the executable as well as the Windows logon already checked by the
+/// session pipe. A hook client must be a direct child of this exact shell.
+pub(super) fn job_peer(root: Option<u32>, peer: u32) -> Option<JobPeer> {
+    let identity = Inspector::new(root.unwrap_or(peer))
+        .ok()?
+        .inspect(peer)
+        .ok()?;
+    if root.is_some_and(|root| identity.ancestry != [root, peer]) {
+        return None;
+    }
+    (std::env::current_exe().ok()? == identity.image()?).then_some(JobPeer(identity))
+}
 use laztty_core::{TerminalSession, lock_or_recover};
 use laztty_session::PaneId;
 use owners::{Choice, Owners};
 use std::{
     collections::BTreeMap,
+    path::PathBuf,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -86,14 +105,22 @@ impl Policy {
             .filter_map(|(&id, slot)| {
                 let pane = slot.upgrade()?;
                 let state = lock_or_recover(&pane.state);
-                Some((id, state.choice.as_ref()?.record.clone()))
+                let choice = state.choice.as_ref()?;
+                Some((id, choice.record.clone()))
             })
             .collect()
     }
 
-    pub(super) fn bind(&self, id: PaneId, pending: Pending, terminal: &TerminalSession) {
+    pub(super) fn bind(
+        &self,
+        id: PaneId,
+        pending: Pending,
+        terminal: &TerminalSession,
+        shell: Option<super::session::ShellImage>,
+        hook: Option<Hook>,
+    ) {
         self.register(id, &pending.inbox.observation);
-        pending.bind(terminal);
+        pending.bind(terminal, shell, hook);
     }
 
     fn register(&self, id: PaneId, observation: &Arc<Observation>) {
@@ -129,7 +156,6 @@ struct Report {
 #[derive(Default)]
 struct Snapshot {
     bound: bool,
-    processed: u64,
     choice: Option<Choice>,
     disabled: bool,
     reap_at: Option<Instant>,
@@ -168,13 +194,10 @@ impl Observation {
         Some(remaining)
     }
 
-    fn publish(&self, mut choice: Option<Choice>, processed: bool) {
+    fn publish(&self, mut choice: Option<Choice>) {
         let mut state = lock_or_recover(&self.state);
         if state.disabled {
             return;
-        }
-        if processed {
-            state.processed += 1;
         }
         if let Some(deadline) = state.reap_at {
             if Instant::now() >= deadline || choice.is_none() {
@@ -287,7 +310,12 @@ impl Pending {
         }
     }
 
-    fn bind(self, terminal: &TerminalSession) {
+    fn bind(
+        self,
+        terminal: &TerminalSession,
+        shell: Option<super::session::ShellImage>,
+        hook: Option<Hook>,
+    ) {
         if lock_or_recover(&self.inbox.observation.state).disabled {
             return;
         }
@@ -300,11 +328,15 @@ impl Pending {
             self.inbox.observation.disable();
             return;
         };
+        let owners = Owners::new(
+            shell.is_some_and(|configured| inspector.is_shell(&configured)),
+            hook,
+        );
         let observation = self.inbox.observation.clone();
         let result = thread::Builder::new()
             .name("resume owners".into())
             .spawn(move || {
-                monitor(self.rx, inspector, &observation);
+                monitor(self.rx, inspector, &observation, owners);
             });
         if result.is_err() {
             self.inbox.observation.disable();
@@ -312,8 +344,12 @@ impl Pending {
     }
 }
 
-fn monitor(rx: mpsc::Receiver<Report>, inspector: Inspector, output: &Observation) {
-    let mut owners = Owners::default();
+fn monitor(
+    rx: mpsc::Receiver<Report>,
+    inspector: Inspector,
+    output: &Observation,
+    mut owners: Owners,
+) {
     let mut watching = false;
     loop {
         // No timer runs on idle panes. A retained handle identifies one process
@@ -337,7 +373,7 @@ fn monitor(rx: mpsc::Receiver<Report>, inspector: Inspector, output: &Observatio
         owners.refresh(Instant::now());
         let choice = owners.choice();
         watching = choice.is_some();
-        output.publish(choice, report.is_some());
+        output.publish(choice);
     }
     // The sender may disappear before the mux reaps this PTY. Keep the
     // observation alive through its deadline even after releasing all handles.

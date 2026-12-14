@@ -17,11 +17,11 @@ use windows_sys::Win32::{
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Owner {
+pub(crate) struct Owner {
     pub build: String,
     pub instance: String,
     pub endpoint: String,
-    pid: u32,
+    pub(crate) pid: u32,
     created: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     restoring: Option<RestoreStart>,
@@ -36,7 +36,7 @@ struct RestoreStart {
 }
 
 impl Owner {
-    pub(super) fn current(build: &str, instance: &str, endpoint: &str) -> Result<Self> {
+    pub(crate) fn current(build: &str, instance: &str, endpoint: &str) -> Result<Self> {
         let pid = process::id();
         let handle = open(pid).context("open current workspace owner")?;
         let owner = Self {
@@ -103,7 +103,7 @@ impl Owner {
         Ok(())
     }
 
-    pub(super) fn ensure_exited(&self) -> Result<()> {
+    pub(crate) fn ensure_exited(&self) -> Result<()> {
         self.validate()?;
         let handle = match open(self.pid) {
             Ok(handle) => handle,

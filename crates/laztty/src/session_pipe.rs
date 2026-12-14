@@ -1,6 +1,7 @@
 //! Authenticated local transport for the session server.
 
 mod build;
+pub(crate) mod generations;
 mod identity;
 mod io_pipe;
 mod launch;
@@ -34,12 +35,21 @@ use windows_sys::Win32::{
 };
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
+const CHILD_START_TIMEOUT: Duration = Duration::from_secs(20);
 const RETRY_DELAY: Duration = Duration::from_millis(25);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Scope {
     #[default]
     Logon,
+    SshShare,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ServerNotRunning {
+    #[error("the local session server is not running")]
+    Logon,
+    #[error("no SSH-shared session server for this laztty build and Windows user/integrity level")]
     SshShare,
 }
 
@@ -111,13 +121,13 @@ impl Endpoint {
         Ok(Pipe::from_server(runtime, pipe))
     }
 
-    fn server(&self, pipe: &Pipe) -> Result<()> {
+    fn server(&self, pipe: &Pipe) -> Result<u32> {
         let mut pid = 0;
         // SAFETY: `pipe` is a live named pipe handle and `pid` is a valid out-pointer.
         checked(unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) })
             .context("identify the session server")?;
         self.identity.check_peer(pid, self.scope, &self.build)?;
-        Ok(())
+        Ok(pid)
     }
 
     fn client(&self, pipe: &Pipe) -> Result<(Access, u32)> {
@@ -131,8 +141,12 @@ impl Endpoint {
 }
 
 pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
-    let endpoint = Endpoint::current(scope)?;
-    let deadline = Instant::now() + START_TIMEOUT;
+    connect_endpoint(&Endpoint::current(scope)?, start)
+}
+
+fn connect_endpoint(endpoint: &Endpoint, start: bool) -> Result<Pipe> {
+    let scope = endpoint.scope;
+    let mut deadline = Instant::now() + START_TIMEOUT;
     let mut launched = None;
     loop {
         let error = match endpoint.open() {
@@ -147,13 +161,18 @@ pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
         if win_error(&error, ERROR_FILE_NOT_FOUND) {
             if !start {
                 return Err(error).context(match scope {
-                    Scope::Logon => "the local session server is not running",
-                    Scope::SshShare => "no SSH-shared session server for this laztty build and Windows user/integrity level",
+                    Scope::Logon => ServerNotRunning::Logon,
+                    Scope::SshShare => ServerNotRunning::SshShare,
                 });
             }
             if launched.is_none() {
                 match launch::start(scope) {
-                    Ok(child) => launched = Some(child),
+                    Ok(child) => {
+                        // Staging and hashing precede CreateProcessW. The
+                        // server's own build check starts only after launch.
+                        deadline = Instant::now() + CHILD_START_TIMEOUT;
+                        launched = Some(child);
+                    }
                     Err(error) => {
                         // Another caller can start a server between open and
                         // launch, including when this process is in a job.
@@ -175,7 +194,10 @@ pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
             return Err(error).context("open the local session pipe");
         }
         if Instant::now() >= deadline {
-            if let Some(code) = launched.as_ref().and_then(launch::exit_code) {
+            if let Some(code) = launched
+                .as_ref()
+                .and_then(|(handle, _)| launch::exit_code(handle))
+            {
                 anyhow::bail!(
                     "the local session server exited with code {code} before opening its pipe"
                 );
@@ -185,25 +207,39 @@ pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
     }
 }
 
+fn first_listener<T>(
+    endpoint: &Endpoint,
+    security: &SecurityDescriptor,
+    register: impl FnOnce() -> Result<T>,
+) -> Result<Option<(Pipe, T)>> {
+    let pending = match endpoint.create(security, true) {
+        Ok(pipe) => pipe,
+        Err(error) => {
+            if win_error(&error, ERROR_ACCESS_DENIED) {
+                // A client can occupy the winner's first instance before it
+                // creates the next. Wait for it without launching another server.
+                connect_endpoint(endpoint, false).context("confirm the existing session server")?;
+                return Ok(None);
+            }
+            return Err(error).context("reserve the first local session pipe instance");
+        }
+    };
+    // A competing launcher must not overwrite the winner's registration.
+    Ok(Some((pending, register()?)))
+}
+
 pub(crate) fn listen(
     scope: Scope,
+    instance: &str,
     accept: impl Fn(Pipe, Access, u32) + Send + Sync + 'static,
 ) -> Result<()> {
     let endpoint = Endpoint::current(scope)?;
     let security = endpoint.identity.security(scope)?;
-    let mut pending = match endpoint.create(&security, true) {
-        Ok(pipe) => pipe,
-        Err(error) => {
-            if win_error(&error, ERROR_ACCESS_DENIED)
-                && let Ok(pipe) = endpoint.open()
-            {
-                endpoint
-                    .server(&pipe)
-                    .context("authenticate the existing session server")?;
-                return Ok(());
-            }
-            return Err(error).context("reserve the first local session pipe instance");
-        }
+    let Some((mut pending, _registration)) = first_listener(&endpoint, &security, || {
+        generations::register(&endpoint, instance)
+    })?
+    else {
+        return Ok(());
     };
     let accept = Arc::new(accept);
     loop {

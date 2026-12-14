@@ -86,7 +86,7 @@ fn persistence_observes_only_changed_choices_and_never_a_replaced_pty() {
         let body =
             protocol::authenticate(signed(pid, time, tail).into_bytes(), KEY.as_bytes()).unwrap();
         owners.apply(&body, time, |pid| inspector.inspect(pid));
-        output.publish(owners.choice(), true);
+        output.publish(owners.choice());
     };
     let drain = || {
         ready.try_recv().unwrap().drain(|_| {
@@ -284,7 +284,7 @@ fn real_pty_reports_reach_only_the_local_receiver() {
         launch,
         Clipboard::default(),
         DndOutbox::default(),
-        policy,
+        Arc::new(policy),
     )
     .unwrap();
     context.watch_shell_events(crate::session_wire::ShellEventFilter {
@@ -294,15 +294,14 @@ fn real_pty_reports_reach_only_the_local_receiver() {
     let (terminal, _, source) = context
         .start(0, argv, None, &context.directory, geometry)
         .unwrap();
-    source.bind(0);
-    let pane = lock_or_recover(&context.resume_policy().panes)[&0]
-        .upgrade()
-        .unwrap();
+    source.bind(0, &mut Default::default());
+    let policy = context.resume_policy();
+    let pane = lock_or_recover(&policy.panes)[&0].upgrade().unwrap();
     assert!(laztty_core::bundled_conpty_loaded());
     // All reports share one timestamp. Finish within the 60-second freshness window.
     let deadline = Instant::now() + Duration::from_secs(40);
     let first = Some(["nvim", "-S", "x"]);
-    for ((marker, expected), processed) in [
+    for (marker, expected) in [
         ("<FIRST>", first),
         ("<IGNORED>", first),
         ("<UPDATE>", Some(["nvim", "", "日本語"])),
@@ -310,10 +309,7 @@ fn real_pty_reports_reach_only_the_local_receiver() {
         ("<AGAIN>", first),
         ("<CLEAR>", None),
         ("<NESTED>", first),
-    ]
-    .into_iter()
-    .zip([1, 1, 2, 3, 4, 5, 6])
-    {
+    ] {
         loop {
             let text: String = terminal
                 .snapshot()
@@ -322,32 +318,27 @@ fn real_pty_reports_reach_only_the_local_receiver() {
                 .map(|c| c.text.as_str())
                 .collect();
             assert!(!text.contains(":mac="), "resume payload reached the screen");
+            // Rendering and publication can arrive in either order. Every signed
+            // stage changes this sole pane's candidate and blocks until our CR.
             if text.contains(marker) {
-                break;
+                if marker == "<IGNORED>" {
+                    assert!(!policy.take_dirty(), "unsigned input changed the candidate");
+                    break;
+                }
+                if policy.take_dirty() {
+                    break;
+                }
             }
             assert!(!terminal.exited(), "test child exited before {marker}");
             ready
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap_or_else(|_| panic!("missing {marker} in {text:?}"))
+                .unwrap_or_else(|_| {
+                    panic!("missing frame or candidate change at {marker} in {text:?}")
+                })
                 .drain(|_| ());
         }
-        // The frame and monitor advance independently. Unsigned input never
-        // enters the queue and therefore does not advance the monitor.
-        let state = loop {
-            let state = lock_or_recover(&pane.state);
-            assert!(!state.disabled, "monitor disabled at {marker}");
-            if state.processed >= processed {
-                break state;
-            }
-            drop(state);
-            assert!(
-                Instant::now() < deadline,
-                "monitor did not process {marker}"
-            );
-            if let Ok(event) = ready.recv_timeout(Duration::from_millis(10)) {
-                event.drain(|_| ());
-            }
-        };
+        let state = lock_or_recover(&pane.state);
+        assert!(!state.disabled, "monitor disabled at {marker}");
         let record = state.choice.as_ref().map(|c| &c.record);
         match (record, expected) {
             (Some(record), Some(argv)) => assert_eq!(record.argv, argv, "{marker}"),
@@ -376,7 +367,7 @@ fn real_pty_reports_reach_only_the_local_receiver() {
         let state = lock_or_recover(&pane.state);
         assert!(!state.disabled && !terminal.exited());
         let Some(choice) = &state.choice else { break };
-        pending_exit |= choice.confirm;
+        pending_exit |= choice.record.confirm;
         drop(state);
         ready
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))

@@ -31,11 +31,8 @@ pub(crate) enum Wake {
     ConfigChanged,
     WebAssetsChanged,
     WebView,
-    FormRequest,
     Exit,
     PointerCancelled,
-    ClosePane,
-    CloseTab,
     KittyDnd,
 }
 

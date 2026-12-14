@@ -107,7 +107,9 @@ impl Session {
     }
 
     pub fn close(&self) -> Result<()> {
-        self.finish_close(self.lock_live())
+        let guard = self.lock_live();
+        anyhow::ensure!(!self.frozen(), "session is shutting down");
+        self.finish_close(guard)
     }
 
     pub(super) fn can_unregister(&self) -> bool {

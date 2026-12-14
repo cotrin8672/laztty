@@ -52,6 +52,11 @@ impl Inspector {
         })
     }
 
+    pub(super) fn is_shell(&self, configured: &super::super::session::ShellImage) -> bool {
+        crate::session_pipe::image_path(&self.root.handle)
+            .is_ok_and(|actual| configured.matches(std::path::Path::new(&actual)))
+    }
+
     pub(super) fn inspect(&self, pid: u32) -> io::Result<Identity> {
         // Pin the reported process before taking the snapshot. The original
         // pane root is already pinned for the lifetime of the inspector.
