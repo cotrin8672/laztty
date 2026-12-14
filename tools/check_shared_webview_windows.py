@@ -23,6 +23,13 @@ def fixture(view):
     failed = subprocess.run([view, "session", "attach", "missing-" + secrets.token_hex(6)],
                             stderr=subprocess.PIPE, timeout=30)
     Path("launch.json").write_text(json.dumps([failed.returncode, failed.stderr.decode(errors="replace")]))
+    # The PTY can start before the first GUI. Start the form's initial
+    # composition deadline only when the test can interact with the window.
+    deadline = time.monotonic() + 45
+    while not Path("window-ready").exists():
+        if time.monotonic() > deadline:
+            raise TimeoutError("first window did not open")
+        time.sleep(.02)
     with open("reply", "wb") as output, open("stderr", "wb") as errors:
         proc = subprocess.Popen([view, "view", "--rows", "12", "--cols", "50", "form.html"],
                                 stdout=output, stderr=errors)
@@ -148,6 +155,7 @@ document.addEventListener("wheel", e => {
   if (e.deltaY > 0) { wheel++; document.body.style.background = "#394c80"; }
 });
 inc.onclick = () => {initial = page; inc.style.background = "#28a285";inc.innerText = ++counter};
+edit.onfocus = () => {edit.style.background = "#6654ac"};
 edit.oninput = () => {edit.style.background = "#24bdcd"};
 done.onclick = () => window.orzma.emit("submit", {counter,initial,page,wheel,text:edit.value});
 </script>"""
@@ -191,14 +199,16 @@ def scenario(check, view, desktop):
         return check.open(label, ["session", *args], check.root, foreground=False, desktop=desktop)
     a = launch("first", "new", name, "--config-file", check.profile, "--cwd", check.cwd, "--", sys._base_executable,
                "-I", "-S", Path(__file__).resolve(), "--fixture", view)
+    (check.cwd / "window-ready").touch()
     status, diagnostic = json.loads(wait_file(check.cwd / "launch.json"))
     assert status == 1 and "is unavailable" in diagnostic, (status, diagnostic)
+    # marker reports the form's stderr if it exited before the first frame.
+    click(check, a, (174, 68, 37), "initial")
+    marker(check, a, (40, 162, 133), "first-sees-click")
     caller = psutil.Process(int(wait_file(check.cwd / "pid")))
     # Elevated sessions intentionally do not write a persistent workspace.
     server, = (parent for parent in caller.parents() if fixture_server(parent, check))
     check.record("caller", pid=caller.pid)
-    click(check, a, (174, 68, 37), "initial")
-    marker(check, a, (40, 162, 133), "first-sees-click")
     b = launch("second", "attach", name, "--config-file", check.profile)
     x, y = marker(check, b, (174, 68, 37), "second-fresh-counter")
     marker(check, a, (40, 162, 133), "first-keeps-counter")
@@ -210,6 +220,7 @@ def scenario(check, view, desktop):
     assert USER.PostMessageW(b.hwnd, 0x20A, 0xFF880000, pack_point(screen.x,screen.y))
     marker(check, b, (57,76,128), "second-sees-wheel")
     click(check, b, (118, 179, 26), "text-control")
+    marker(check, b, (102, 84, 172), "textarea-focused")
     # MoveFocus transfers native focus to the WebView2 child. Returning
     # focus to laztty here would make the test type into the PTY.
     state = GuiThreadInfo(ctypes.sizeof(GuiThreadInfo))
@@ -266,6 +277,7 @@ button{display:block;width:160px;height:60px;border:none}
 <script>
 const events = [];
 let pointerId;
+edit.onfocus = () => {edit.style.background = "#6654ac"};
 edit.onkeydown = e => {
   e.preventDefault();
   if (e.ctrlKey && e.key.toLowerCase() === "v") {
@@ -304,6 +316,7 @@ done.onclick = () => window.orzma.emit("submit", {events});
         "--cwd", check.cwd, "--", sys._base_executable,
         "-I", "-S", Path(__file__).resolve(), "--fixture", view, "--read-keys"],
         check.root, foreground=False, desktop=desktop)
+    (check.cwd / "window-ready").touch()
     x, y = marker(check, client, (174, 68, 37), "before-drag")
     hwnd = client.hwnd
 
@@ -349,6 +362,7 @@ done.onclick = () => window.orzma.emit("submit", {events});
         assert USER.PostMessageW(hwnd, 0x202, 0, pack_point(x + 16, y))
     # Use a Lua callback and cancel the DOM default so neither side accesses the clipboard.
     click(check, client, (118, 179, 26), "edit")
+    marker(check, client, (102, 84, 172), "textarea-focused")
     terminal = check.cwd / "terminal"
     with attached_keyboard(USER.GetWindowThreadProcessId(hwnd, None)):
         child = host_focus("editing")
