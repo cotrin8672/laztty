@@ -372,7 +372,7 @@ def isolated_check(source, root, output):
 
 def start_managed_server(check, desktop, label, *, ssh_share=False):
     """Hosted runners forbid job breakaway. Keep the real server in the test job."""
-    if not check.report["managed_server"]:
+    if not check.report.get("managed_server"):
         return
     from check_session_protocol_windows import Wire, endpoint
 

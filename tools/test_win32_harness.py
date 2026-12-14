@@ -1,7 +1,5 @@
 """Unit tests for the shared Win32 test harness (no live GUI required)."""
 
-import ast
-import collections
 import ctypes
 from pathlib import Path
 import subprocess
@@ -10,6 +8,7 @@ import unittest
 from unittest import mock
 
 import win32_harness
+from tool_imports import tool_imports
 
 
 class PaneInputTests(unittest.TestCase):
@@ -251,34 +250,7 @@ class Win32HarnessTests(unittest.TestCase):
             self.assertEqual(win32_harness.window_rect(5, client=True), (15, 35, 395, 315))
 
     def test_tools_module_graph_has_no_circular_imports(self):
-        tools_dir = Path(__file__).resolve().parent
-        py_files = sorted(tools_dir.rglob("*.py"))
-        mod_names = {
-            p: ".".join(p.relative_to(tools_dir).with_suffix("").parts) for p in py_files
-        }
-        all_mods = set(mod_names.values())
-        top_mods = {m.split(".")[0] for m in all_mods}
-        graph = collections.defaultdict(set)
-
-        for path in py_files:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            mod = mod_names[path]
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        base = alias.name.split(".")[0]
-                        if base in top_mods or alias.name.startswith("tools."):
-                            graph[mod].add(alias.name.removeprefix("tools."))
-                elif isinstance(node, ast.ImportFrom):
-                    target_mod = node.module or ""
-                    if node.level > 0:
-                        pkg = mod.rsplit(".", 1)[0] if "." in mod else ""
-                        target = f"{pkg}.{target_mod}" if pkg and target_mod else (pkg or target_mod)
-                        graph[mod].add(target)
-                    else:
-                        base = target_mod.split(".")[0]
-                        if base in top_mods or target_mod.startswith("tools"):
-                            graph[mod].add(target_mod.removeprefix("tools."))
+        all_mods, graph = tool_imports()
 
         # win32_harness must stay a pure leaf module with no sibling tool imports.
         self.assertEqual(graph.get("win32_harness", set()), set())

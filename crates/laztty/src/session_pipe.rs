@@ -45,6 +45,14 @@ pub(crate) enum Scope {
     SshShare,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ServerNotRunning {
+    #[error("the local session server is not running")]
+    Logon,
+    #[error("no SSH-shared session server for this laztty build and Windows user/integrity level")]
+    SshShare,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Access {
     Owner,
@@ -133,7 +141,11 @@ impl Endpoint {
 }
 
 pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
-    let endpoint = Endpoint::current(scope)?;
+    connect_endpoint(&Endpoint::current(scope)?, start)
+}
+
+fn connect_endpoint(endpoint: &Endpoint, start: bool) -> Result<Pipe> {
+    let scope = endpoint.scope;
     let mut deadline = Instant::now() + START_TIMEOUT;
     let mut launched = None;
     loop {
@@ -149,8 +161,8 @@ pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
         if win_error(&error, ERROR_FILE_NOT_FOUND) {
             if !start {
                 return Err(error).context(match scope {
-                    Scope::Logon => "the local session server is not running",
-                    Scope::SshShare => "no SSH-shared session server for this laztty build and Windows user/integrity level",
+                    Scope::Logon => ServerNotRunning::Logon,
+                    Scope::SshShare => ServerNotRunning::SshShare,
                 });
             }
             if launched.is_none() {
@@ -203,12 +215,10 @@ fn first_listener<T>(
     let pending = match endpoint.create(security, true) {
         Ok(pipe) => pipe,
         Err(error) => {
-            if win_error(&error, ERROR_ACCESS_DENIED)
-                && let Ok(pipe) = endpoint.open()
-            {
-                endpoint
-                    .server(&pipe)
-                    .context("authenticate the existing session server")?;
+            if win_error(&error, ERROR_ACCESS_DENIED) {
+                // A client can occupy the winner's first instance before it
+                // creates the next. Wait for it without launching another server.
+                connect_endpoint(endpoint, false).context("confirm the existing session server")?;
                 return Ok(None);
             }
             return Err(error).context("reserve the first local session pipe instance");

@@ -26,6 +26,7 @@ import time
 PYTHON = Path(sys._base_executable).resolve()
 DEFAULT_CASES = ("ask", "off", "allowlist", "allowlist-mismatch", "allowlist-crash",
                  "job-pwsh", "job-nu", "job-nu-path", "job-pwsh-repeat", "job-nu-repeat")
+ALL_CASES = (*DEFAULT_CASES, "storage-unavailable", "mixed", "job-cancel")
 
 
 def reported_argv():
@@ -128,11 +129,11 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--resumed"]:
 from check_kitty_keyboard_windows import (
     VK_CONTROL, VK_LCONTROL, attached_keyboard, focus, hold_modifier, private_desktop, tap,
 )
-from check_session_server_windows import start_managed_server
 from check_session_protocol_windows import checked, open_token, token_info, win
 from distribution_desktop.window import (
     GuiThreadInfo, WindowEnum, capture_client, gui_info, owner, send, window_class,
 )
+from check_session_server_windows import start_managed_server
 from check_workspace_recovery_windows import (
     USER, cleanup_servers, fixture_server, isolated_check, shells, stop_server, workspace,
 )
@@ -319,9 +320,11 @@ def pending(check, client, server, directory, record, label, *, left_pane=None, 
     return data
 
 
-def verify_resumed(check, client, server, directory, item, image):
+def verify_resumed(check, client, server, directory, item, image, *, preparing=None):
     def receipts():
         check_decision(client)
+        if preparing is not None and not preparing.is_running():
+            raise RuntimeError(f"approved shell {preparing.pid} exited after resize before job launch")
         return list(check.cwd.glob("resumed-*.json"))
 
     path, = wait_until(receipts, 25, "resumed child receipt")
@@ -395,10 +398,15 @@ if not ($release | path exists) {
 """, encoding="utf-8")
 
 
-def cancel_preparation(check, client, server, directory, item, shell):
+def blocked_shell(check, server, shell):
     pid = int(wait_file(check.cwd / "profile-started", timeout=6))
     profile, = [p for p in server.children(recursive=True) if p.pid == pid]
     assert Path(profile.exe()).samefile(shell[0])
+    return profile
+
+
+def cancel_preparation(check, client, server, directory, item, shell):
+    profile = blocked_shell(check, server, shell)
     frame = wait_until(lambda: pending_frame(client, lines=2), 5,
                        "two-line shell wait marker", interval=.05)
     frame.save(check.output / "preparing-shell.png")
@@ -423,10 +431,30 @@ def cancel_preparation(check, client, server, directory, item, shell):
     elapsed = time.monotonic() - started
     data = pending(check, client, server, directory, item["data"]["resume"], "after-job-cancel", lines=3)
     assert data["last_attempt"] == item["data"]["last_attempt"]
-    check.record("click cancelled the blocked shell before claim", shell=pid, seconds=elapsed,
+    check.record("click cancelled the blocked shell before claim", shell=profile.pid, seconds=elapsed,
                  click=[dx, dy])
-    (check.cwd / "allow-retry").touch()
+    (check.cwd / "profile-started").unlink()
+
+
+def retry_with_resize(check, client, server, shell, name):
+    def grid():
+        pane, = json.loads(check.cli("panes", name).stdout)
+        return pane["rect"][2:]
+
     decide(check, client, "resume", follow_up=True)
+    profile = blocked_shell(check, server, shell)
+    # Wait for the server to see the GUI resize before releasing the shell.
+    # A resized HWND alone does not guarantee the layout command has arrived.
+    before = grid()
+    left, top, right, bottom = window_rect(client.hwnd)
+    if not USER.SetWindowPos(client.hwnd, None, 0, 0, right - left + 96, bottom - top + 64, 0x16):
+        raise ctypes.WinError()
+    after = wait_until(lambda: (size := grid()) != before and size, 5,
+                       "server grid after resize", interval=.05)
+    check.record("resized during approved shell preparation", shell=profile.pid, before=before, after=after)
+    assert not (check.cwd / "profile-finished").exists()
+    (check.cwd / "allow-retry").touch()
+    return profile
 
 
 def job_parents(check, process, shell):
@@ -437,7 +465,27 @@ def job_parents(check, process, shell):
     return helper, parent
 
 
-def verify_job_return(check, mode, client, process, shell):
+def wait_for_powershell_prompt(check, server, name):
+    # The helper can exit before PowerShell is ready to read its first key.
+    # Sending "$PID" in that interval can leave "PID" on the command line.
+    from check_session_protocol_windows import Wire, endpoint, frame_lines
+
+    build = check.report["sha256"]
+    wire = Wire(endpoint(build), {server.pid})
+    try:
+        wire.handshake(build)
+        wire.ok({"Attach": {"name": name}})
+
+        def prompt():
+            pane, = wire.snapshot()["panes"]
+            return "".join(frame_lines(pane)).endswith("work>")
+
+        wait_until(prompt, 10, "PowerShell prompt after job exit", interval=.05)
+    finally:
+        wire.close()
+
+
+def verify_job_return(check, mode, client, process, shell, server, name):
     import psutil
 
     helper, parent = job_parents(check, process, shell)
@@ -469,8 +517,14 @@ def verify_job_return(check, mode, client, process, shell):
     # A newly spawned fallback shell must not pass this check.
     prompt = ("$PID | Set-Content -Encoding ascii returned.txt" if mode == "job-pwsh"
               else "$nu.pid | into string | save returned.txt")
-    command(client.hwnd, prompt)
-    assert int(wait_file(check.cwd / "復旧 work/returned.txt")) == parent.pid
+    try:
+        if mode == "job-pwsh":
+            wait_for_powershell_prompt(check, server, name)
+        command(client.hwnd, prompt)
+        assert int(wait_file(check.cwd / "復旧 work/returned.txt")) == parent.pid
+    except (RuntimeError, AssertionError):
+        capture_client(client.hwnd).save(check.output / "failed-return.png")
+        raise
     check.record("same shell accepted input after resumed job exited", mode=mode, pid=parent.pid)
     return parent
 
@@ -625,8 +679,6 @@ def mixed(check, desktop, name, shell, initial):
     from check_workspace_recovery_windows import split_profile
     from program_resume_mixed import split_and_crash
 
-    # A four-cell green bar lets ready_pane wait for this cmd prompt on screen.
-    check.env["PROMPT"] = "$E[48;2;32;240;64m$S$S$S$S$E[0m$G"
     split_profile(check, shell, ["/d", "/q"], ask=True)
     client, directory, server, child, item = start_report(check, "mixed", desktop, name, initial)
     focus_private(client)
@@ -718,8 +770,10 @@ def scenario(check, mode, desktop):
             pending(check, restored, server, directory, record, mode)
             decide(check, restored, "resume")
             check.record("explicit approval required", mode=mode)
+        preparing = None
         if mode == "job-cancel":
             cancel_preparation(check, restored, server, directory, item, job_shell)
+            preparing = retry_with_resize(check, restored, server, job_shell, name)
         elif mode == "job-nu-path":
             def profile_loaded():
                 check_decision(restored)
@@ -738,7 +792,7 @@ def scenario(check, mode, desktop):
             decide(check, restored, "resume", image, follow_up=True)
             check.record("shell PATH change required review of a different executable")
         try:
-            previous = verify_resumed(check, restored, server, directory, item, image)
+            previous = verify_resumed(check, restored, server, directory, item, image, preparing=preparing)
         except RuntimeError:
             print("Observed processes", [(p.name(), p.pid) for p in server.children(recursive=True)],
                   [entry.name for entry in check.cwd.iterdir()], flush=True)
@@ -749,7 +803,9 @@ def scenario(check, mode, desktop):
                 check, restored, server, directory, previous, item, job_shell, recover
             )
         elif job:
-            previous = verify_job_return(check, mode, restored, previous, job_shell)
+            previous = verify_job_return(check, mode, restored, previous, job_shell, server, name)
+            if preparing is not None:
+                assert previous == preparing, "resize replaced the approved shell"
 
     # Kill before detaching so a graceful GUI shutdown cannot flush a late update.
     stop_server(check, server)
@@ -773,7 +829,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/laztty.exe")
     parser.add_argument("--out", type=Path, default=ROOT / "target/measurements/program-resume")
-    parser.add_argument("--case", choices=(*DEFAULT_CASES, "storage-unavailable", "mixed", "job-cancel"),
+    parser.add_argument("--case", choices=ALL_CASES,
                         action="append", help="run only these scenarios (mixed and job-cancel are opt-in)")
     parser.add_argument("--managed-server", action="store_true",
                         help="start each server inside a runner that forbids job breakaway")

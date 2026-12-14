@@ -1,4 +1,4 @@
-use super::{Live, Plan, Session};
+use super::{Decision, Live, Plan, Session};
 use crate::session_server::{
     PaneSlot,
     persistence::{OwnerKind, Writer},
@@ -48,11 +48,24 @@ impl Session {
         true
     }
 
-    fn prepare_program(
+    fn wait_for_hook(
+        shell: &PreparedShell,
+        plan: &mut Plan,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Option<shell_job::WaitingJob>> {
+        let job = Self::attempt_launch(|| shell_job::prepare(shell, &plan.resolved.cwd, active))?;
+        if let Some(waiting) = &job {
+            plan.lookup.path.clone_from(&waiting.path);
+        }
+        Ok(job)
+    }
+
+    pub(super) fn prepare_program<J>(
         &self,
         view: Option<u64>,
         plan: &mut Plan,
-    ) -> Result<Option<(PreparedShell, Option<shell_job::WaitingJob>)>> {
+        wait: impl FnOnce(&PreparedShell, &mut Plan, &dyn Fn() -> bool) -> Result<Option<J>>,
+    ) -> Result<Option<(PreparedShell, Option<J>)>> {
         let pane = plan.pane;
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
@@ -69,37 +82,28 @@ impl Session {
             return Ok(Some((shell, None)));
         }
         let recovery = live.recovery.as_mut().expect("current plan");
-        recovery.deciding.insert(pane);
-        recovery.preparing.insert(pane, view);
+        recovery.decisions.insert(pane, Decision::Preparing(view));
         live.changed();
         drop(guard);
-        let job = Self::attempt_launch(|| {
-            shell_job::prepare(&shell, &plan.resolved.cwd, || {
-                !self.frozen()
-                    && self.lock_live().as_ref().is_some_and(|live| {
-                        live.recovery
-                            .as_ref()
-                            .is_some_and(|r| r.preparing.contains_key(&pane))
-                            && match view {
-                                Some(id) => {
-                                    live.selected(id, pane) && live.layout_revision == plan.layout
-                                }
-                                None => live.visible(pane),
-                            }
-                    })
-            })
+        let job = wait(&shell, plan, &|| {
+            !self.frozen()
+                && self.lock_live().as_ref().is_some_and(|live| {
+                    live.recovery
+                        .as_ref()
+                        .is_some_and(|r| r.state(pane) == DormantState::PreparingShell)
+                        && match view {
+                            Some(id) => live.visible_to_owner(id, pane),
+                            None => live.visible(pane),
+                        }
+                })
         });
-        if let Ok(Some(waiting)) = &job {
-            plan.lookup.path.clone_from(&waiting.path);
-        }
         let unchanged = plan.resolved.unchanged(&plan.lookup);
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         let recovery = live.recovery.as_mut().context("pane has ended")?;
-        ensure!(recovery.deciding.remove(&pane), "pane has ended");
-        let active = recovery.preparing.remove(&pane).is_some();
+        let decision = recovery.decisions.remove(&pane).context("pane has ended")?;
         live.changed();
-        if !active {
+        if matches!(decision, Decision::Reserved) {
             // Cancellation is a successful UI action. Keep the saved record
             // and let the user inspect it again once the worker has stopped.
             return Ok(None);
@@ -121,7 +125,7 @@ impl Session {
             .resolved
             .pin_for_launch(&plan.lookup)
             .context("program changed, review again")?;
-        let Some((shell, job)) = self.prepare_program(view, &mut plan)? else {
+        let Some((shell, job)) = self.prepare_program(view, &mut plan, Self::wait_for_hook)? else {
             return Ok(());
         };
         let image = plan
@@ -143,14 +147,14 @@ impl Session {
         live.recovery
             .as_mut()
             .expect("current plan")
-            .deciding
-            .insert(pane);
+            .decisions
+            .insert(pane, Decision::Reserved);
         drop(guard);
         let result = pending.wait();
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         let recovery = live.recovery.as_mut().context("pane has ended")?;
-        ensure!(recovery.deciding.remove(&pane), "pane has ended");
+        recovery.decisions.remove(&pane).context("pane has ended")?;
         result?;
         // From this point forward this exact record can never be retried.
         recovery.candidates.remove(&pane);

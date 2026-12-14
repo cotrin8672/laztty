@@ -71,6 +71,26 @@ pub(super) fn registration(registry: &Registry) -> Registration {
 }
 
 #[test]
+fn staged_server_rechecks_files_before_publishing_registration() {
+    let (_temp, launcher) = fixture();
+    let dir = launcher.stage().unwrap();
+    let _lease = pin(&dir).unwrap();
+    let entry = registration(&launcher);
+    let root = launcher.root.clone();
+    let login = launcher.login.clone();
+    drop(launcher);
+
+    atomic_write(&dir.join("conpty.dll"), b"CONPTY.dll").unwrap();
+    let server = Registry::lock(root, dir.clone(), entry.owner.build.clone(), login).unwrap();
+    let error = server.register(&entry).unwrap_err();
+    assert!(
+        error.to_string().contains("runtime hash mismatch"),
+        "{error:#}"
+    );
+    assert!(!server.instance_file(&dir).exists());
+}
+
+#[test]
 fn collection_requires_exclusive_use_dead_owners_and_no_saved_trees() {
     let (_temp, registry) = fixture();
     let dir = registry.stage().unwrap();

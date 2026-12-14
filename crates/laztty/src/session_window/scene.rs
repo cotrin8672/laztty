@@ -508,6 +508,7 @@ impl AttachedWindow {
             self.frame_interval,
             presented,
         );
+        self.software_retry = None;
         if presented {
             self.configured.presented = self
                 .configured
@@ -524,11 +525,19 @@ impl AttachedWindow {
             self.present_surfaces(targets);
             self.wheel_presented(scroll_ack, std::time::Instant::now());
             self.present_program_prompt();
+        } else {
+            self.schedule_present_retry();
+        }
+        Ok(())
+    }
+
+    fn schedule_present_retry(&mut self) {
+        if self.renderer.waiting_for_software_frame() {
+            self.software_retry = Some(std::time::Instant::now() + self.frame_interval);
         } else if !self.retrying_present {
             self.retrying_present = true;
             self.window.request_redraw();
         }
-        Ok(())
     }
 }
 

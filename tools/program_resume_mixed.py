@@ -1,10 +1,9 @@
 """Two-tab layout checks for check_program_resume_windows.py --case mixed."""
 
-import time
 from pathlib import Path
 from typing import NamedTuple
 
-from check_workspace_recovery_windows import F2, F4, pane, saved_layout, shells, stop_server
+from check_workspace_recovery_windows import F2, F4, ready_pane, saved_layout, shells, stop_server
 from win32_harness import close, wait_until
 
 
@@ -18,26 +17,6 @@ def layout_at(directory, tab, active):
 
 def shape(layout):
     return [(tab["id"], tab["layout"]) for tab in layout["tabs"]]
-
-
-def ready_pane(check, client, label, *, split=False):
-    # Discovering cmd.exe can precede installation of its PTY in the restored pane.
-    # Wait for its green prompt in the right split or the left half of the new tab.
-    start = time.monotonic()
-
-    def prompt():
-        frame = client.image()
-        w, h = frame.size
-        left, right = (w // 2, w) if split else (0, w // 2)
-        crop = frame.crop((left, 0, right, h // 2))
-        return any(
-            count > 80 and g > 150 and r < 100 and b < 100
-            for count, (r, g, b) in crop.getcolors(crop.width * crop.height)
-        )
-
-    wait_until(prompt, 10, f"{label} cmd prompt", interval=.05)
-    check.record("cmd prompt visible", label=label, elapsed_ms=round((time.monotonic() - start) * 1000))
-    return pane(check, client, label)
 
 
 class MixedLayout(NamedTuple):

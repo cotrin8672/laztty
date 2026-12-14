@@ -7,23 +7,33 @@ fn command(parts: &[&str]) -> Vec<String> {
 #[test]
 fn hooks_preserve_interactive_options_and_never_include_job_arguments() {
     const ID: &str = "4e925ea7fd154cab8a83ff0a476f7682";
-    let pwsh = command(&[
-        r"C:\Program Files\PowerShell\7\pwsh.exe",
-        "-NoLogo",
-        "-NoProfile",
-    ]);
-    let launched = hook(&pwsh, ID).unwrap();
-    assert_eq!(&launched[..pwsh.len()], &pwsh);
-    assert_eq!(
-        &launched[pwsh.len()..],
-        [
-            "-NoExit",
-            "-Command",
-            "[System.Diagnostics.Process]::Start($env:LAZTTY_EXE, '__resume-job 4e925ea7fd154cab8a83ff0a476f7682').WaitForExit()"
-        ]
-    );
-    let launched = hook(&command(&["PWSH", "-NoExit"]), ID).unwrap();
-    assert_eq!(launched[2], "-Command");
+    for (pwsh, id, flags) in [
+        (
+            command(&[
+                r"C:\Program Files\PowerShell\7\pwsh.exe",
+                "-NoLogo",
+                "-NoProfile",
+            ]),
+            ID,
+            ["-NoExit", "-Command"].as_slice(),
+        ),
+        (
+            command(&["PWSH", "-NoExit"]),
+            "00001111222233334444555566667777",
+            &["-Command"],
+        ),
+    ] {
+        let launched = hook(&pwsh, id).unwrap();
+        let (source, options) = launched.split_last().unwrap();
+        assert_eq!(&options[..pwsh.len()], &pwsh);
+        assert_eq!(&options[pwsh.len()..], flags);
+        // Wait on the child itself. A native pipeline can exit early on Ctrl+C.
+        let args = source
+            .strip_prefix("[System.Diagnostics.Process]::Start($env:LAZTTY_EXE, '")
+            .and_then(|s| s.strip_suffix("').WaitForExit()"))
+            .expect("expected a direct process wait");
+        assert_eq!(args, format!("__resume-job {id}"));
+    }
 
     let nu = command(&["nu.exe", "--no-history", "--login"]);
     let launched = hook(&nu, ID).unwrap();

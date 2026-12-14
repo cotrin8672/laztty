@@ -11,6 +11,7 @@ use laztty_session::MuxSnapshot;
 use laztty_session::PaneId;
 use std::{
     collections::BTreeMap,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     sync::mpsc::{self, Receiver, Sender},
     sync::{
         Arc, Mutex, OnceLock,
@@ -45,12 +46,7 @@ impl Ack {
             Self::Caller(tx) | Self::Decision(_, _, tx) | Self::Clean(tx) => {
                 let _ = tx.send(result);
             }
-            Self::Report => {
-                status.report_pending.store(false, Ordering::Release);
-                if let Some(wake) = status.wake.get() {
-                    wake.ready();
-                }
-            }
+            Self::Report => status.finish_report(),
         }
     }
 }
@@ -60,22 +56,41 @@ struct Status {
     deleted: AtomicBool,
     clean: AtomicBool,
     report_pending: AtomicBool,
+    stopped: AtomicBool,
+    wake: OnceLock<Wake>,
     #[cfg(test)]
     pause: Mutex<Option<(Sender<()>, Receiver<()>)>>,
-    stopped: AtomicBool,
     #[cfg(test)]
     panic_in_save: AtomicBool,
     #[cfg(test)]
     stop_worker: AtomicBool,
     #[cfg(test)]
     failed: std::sync::atomic::AtomicUsize,
-    wake: OnceLock<Wake>,
 }
 
 impl Status {
+    fn finish_report(&self) {
+        self.report_pending.store(false, Ordering::Release);
+        self.notify();
+    }
+
     fn notify(&self) {
         if let Some(wake) = self.wake.get() {
             wake.ready();
+        }
+    }
+
+    #[cfg(test)]
+    fn before_save(&self, save: &Save) {
+        assert!(
+            !self.panic_in_save.swap(false, Ordering::AcqRel),
+            "injected save panic"
+        );
+        if matches!(save.ack, Some(Ack::Decision(..)))
+            && let Some((entered, wait)) = self.pause.lock().unwrap().take()
+        {
+            let _ = entered.send(());
+            let _ = wait.recv_timeout(Duration::from_secs(20));
         }
     }
 }
@@ -139,10 +154,8 @@ impl Writer {
         let worker = thread::Builder::new()
             .name("workspace writer".into())
             .spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(lease, rx, shared.clone());
-                }));
-                if result.is_err() {
+                // A terminal panic releases the lease and queue before waking the server.
+                if catch_unwind(AssertUnwindSafe(|| run(lease, rx, &shared))).is_err() {
                     shared.stopped.store(true, Ordering::Release);
                     tracing::error!(
                         "workspace writer stopped unexpectedly; retaining the last confirmed save"
@@ -399,22 +412,21 @@ impl Phase {
     }
 }
 
-fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
+fn run(mut lease: Lease, rx: Receiver<Save>, status: &Status) {
     // Keep both the exclusive lease and the queue across an interrupted
     // worker loop. Restart once, without replaying a claim or clean barrier.
     let mut phase = Phase::Unpublished;
-    let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        serve(&mut lease, &rx, &status, &mut phase)
-    }))
-    .unwrap_or_else(|panic| {
-        if matches!(phase, Phase::Shutdown) {
-            std::panic::resume_unwind(panic);
+    let finished = match catch_unwind(AssertUnwindSafe(|| {
+        serve(&mut lease, &rx, status, &mut phase)
+    })) {
+        Ok(finished) => finished,
+        Err(panic) if matches!(phase, Phase::Shutdown) => resume_unwind(panic),
+        Err(_) => {
+            tracing::error!("workspace writer interrupted");
+            status.finish_report();
+            serve(&mut lease, &rx, status, &mut phase)
         }
-        tracing::error!("workspace writer interrupted");
-        status.report_pending.store(false, Ordering::Release);
-        status.notify();
-        serve(&mut lease, &rx, &status, &mut phase)
-    });
+    };
     // A disconnected attachment may keep Session alive. Release the lock
     // before reporting completion so it cannot strand the name.
     drop(lease);
@@ -433,7 +445,7 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: Arc<Status>) {
     }
     drop(rx);
     if let Some(ack) = ack {
-        ack.finish(result, &status);
+        ack.finish(result, status);
     }
 }
 
@@ -463,13 +475,10 @@ fn serve(
             !status.stop_worker.swap(false, Ordering::AcqRel),
             "injected writer exit"
         );
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = catch_unwind(AssertUnwindSafe(|| {
             #[cfg(test)]
-            assert!(
-                !status.panic_in_save.swap(false, Ordering::AcqRel),
-                "injected save panic"
-            );
-            lease.save_layout(&save, status)
+            status.before_save(&save);
+            lease.save_layout(&save)
         }))
         .unwrap_or_else(|_| Err(anyhow::anyhow!("workspace save interrupted")));
         // The clean snapshot is a terminal barrier. A late close or output
@@ -547,16 +556,11 @@ impl Lease {
         }
     }
 
-    fn save_layout(&mut self, save: &Save, _status: &Status) -> Result<()> {
+    fn save_layout(&mut self, save: &Save) -> Result<()> {
         let mut next = self.merge_layout(save.layout.clone(), &save.candidates)?;
         // A decision is a one-shot operation. On error the acknowledgement is
         // taken before retry, so a delayed retry only saves the original tree.
         if let Some(Ack::Decision(pane, outcome, _)) = &save.ack {
-            #[cfg(test)]
-            if let Some((entered, wait)) = _status.pause.lock().unwrap().take() {
-                let _ = entered.send(());
-                let _ = wait.recv_timeout(Duration::from_secs(20));
-            }
             next.decide(self.decision(save, *pane)?, *outcome)?;
         } else if matches!(save.ack, Some(Ack::Clean(_))) {
             next.shutdown_state = ShutdownState::Clean;
@@ -813,7 +817,7 @@ mod tests {
             .unwrap();
         }
         drop(tx);
-        run(lease, rx, Arc::default());
+        run(lease, rx, &Status::default());
         let saved = store.saved("batch");
         assert_eq!(saved.saved_generation, 1);
         assert_eq!(saved.layout.unwrap().next_pane_id, 3);

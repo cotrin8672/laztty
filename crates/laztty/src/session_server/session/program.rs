@@ -3,7 +3,7 @@
 mod resolve;
 mod start;
 
-use super::{Command, DormantState, Live, PaneId, Reply, Session};
+use super::{Command, DormantState, Live, PaneId, Reply, Session, recovery::Decision};
 use crate::session_server::persistence::OwnerKind;
 use crate::session_wire::{ProgramAction, ProgramPrompt};
 use anyhow::{Context, Result, ensure};
@@ -81,42 +81,32 @@ impl Live {
             .take(view, id)
             .context("program request expired")?;
         ensure!(
-            layout == Some(plan.layout) && self.current(Some(view), &plan),
+            layout == Some(plan.layout) && self.current_offer(view, &plan),
             "program request expired"
         );
         Ok(plan)
     }
 
     fn cancel_preparation(&mut self, view: u64, layout: Option<u64>, pane: PaneId) -> Result<()> {
-        let tab = self
-            .views
-            .get(&view)
-            .context("attachment has ended")?
-            .location
-            .tab;
         ensure!(
-            layout == Some(self.layout_revision)
-                && self.programs.focused.contains(&view)
-                && self.mux.visible_rect_in(tab, pane).is_some(),
+            layout == Some(self.layout_revision) && self.visible_to_owner(view, pane),
             "program is not visible"
         );
         let recovery = self.recovery.as_mut().context("no pending program")?;
         ensure!(
-            recovery
-                .preparing
-                .get(&pane)
-                .is_some_and(|owner| owner.is_none_or(|id| id == view)),
+            recovery.state_for_view(pane, view) == DormantState::PreparingShell,
             "no matching shell preparation"
         );
         // The worker retains the decision slot until it drops the hook. No
         // record has been consumed and a late hook cannot proceed to claim.
-        recovery.preparing.remove(&pane);
+        recovery.decisions.insert(pane, Decision::Reserved);
         Ok(())
     }
 
     fn lookup(&self, pane: PaneId) -> Option<Lookup> {
         let recovery = self.recovery.as_ref()?;
-        if recovery.deciding.contains(&pane) || recovery.state(pane) != DormantState::ResumePending
+        if recovery.decisions.contains_key(&pane)
+            || recovery.state(pane) != DormantState::ResumePending
         {
             return None;
         }
@@ -133,12 +123,12 @@ impl Live {
         })
     }
 
-    fn selected(&self, view: u64, pane: PaneId) -> bool {
+    fn visible_to_owner(&self, view: u64, pane: PaneId) -> bool {
         self.programs.focused.contains(&view)
             && self
                 .views
                 .get(&view)
-                .is_some_and(|v| v.location.pane == pane)
+                .is_some_and(|v| self.mux.visible_rect_in(v.location.tab, pane).is_some())
     }
 
     fn visible(&self, pane: PaneId) -> bool {
@@ -147,12 +137,29 @@ impl Live {
             .is_some_and(|tab| self.views.values().any(|v| v.location.tab == tab))
     }
 
+    fn same_candidate(&self, plan: &Plan) -> bool {
+        self.lookup(plan.pane)
+            .is_some_and(|lookup| lookup.record.record_id == plan.lookup.record.record_id)
+    }
+
+    fn current_offer(&self, view: u64, plan: &Plan) -> bool {
+        self.layout_revision == plan.layout
+            && self.programs.focused.contains(&view)
+            && self
+                .views
+                .get(&view)
+                .is_some_and(|v| v.location.pane == plan.pane)
+            && self.same_candidate(plan)
+    }
+
     fn current(&self, view: Option<u64>, plan: &Plan) -> bool {
-        // A prompt belongs to the layout it displayed. Automatic recovery
-        // can span the first window resize while waiting for a shell profile.
-        // Pane IDs are not reused and complete_shell applies the latest size.
+        // After approval, a shell job belongs to its original pane, even if
+        // a split selects a neighbour. complete_shell applies the latest size.
         let eligible = match view {
-            Some(view) => self.layout_revision == plan.layout && self.selected(view, plan.pane),
+            Some(view) if plan.lookup.record.owner_kind == OwnerKind::Job => {
+                self.visible_to_owner(view, plan.pane)
+            }
+            Some(view) => return self.current_offer(view, plan),
             None => {
                 self.visible(plan.pane)
                     && !self
@@ -162,10 +169,7 @@ impl Live {
                         .any(|offer| offer.plan.pane == plan.pane)
             }
         };
-        eligible
-            && self
-                .lookup(plan.pane)
-                .is_some_and(|lookup| lookup.record.record_id == plan.lookup.record.record_id)
+        eligible && self.same_candidate(plan)
     }
 }
 
@@ -204,7 +208,7 @@ impl Session {
         let mut guard = self.lock_live();
         let live = guard.as_mut()?;
         let offer = live.programs.offers.get(&view)?;
-        if offer.sent || self.frozen() || !live.current(Some(view), &offer.plan) {
+        if offer.sent || self.frozen() || !live.current_offer(view, &offer.plan) {
             return None;
         }
         let offer = live.programs.offers.get_mut(&view)?;
@@ -311,7 +315,7 @@ impl Session {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         ensure!(
-            !self.frozen() && live.current(Some(view), &plan),
+            !self.frozen() && live.current_offer(view, &plan),
             "program request expired"
         );
         let id = live

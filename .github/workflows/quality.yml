@@ -149,6 +149,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # rust-cache ignores `key` when `shared-key` is set.
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
           shared-key: scroll-mutation-v1-ghostty-${{ steps.ghostty.outputs.fingerprint }}
           cache-bin: 'false'
           cache-workspace-crates: 'false'
@@ -223,6 +224,7 @@ jobs:
           fallback: none
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
           shared-key: linux-core-coverage-ghostty-${{ steps.ghostty.outputs.fingerprint }}
           cache-bin: 'false'
           workspaces: . -> target/llvm-cov-target
@@ -254,6 +256,8 @@ jobs:
     needs: source
     runs-on: windows-latest
     timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -274,25 +278,26 @@ jobs:
         shell: pwsh
         env:
           BASE_SHA: ${{ needs.source.outputs.base }}
-          # Coverage comes from the instrumentation counters, not from debug info. Keeping only line
-          # tables shrinks the PDBs the linker writes, and backtraces still show file and line.
-          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+          # Re-executed test helpers can be killed during profile initialization. Share the
+          # parent's continuous counters by binary signature instead of writing a header per PID.
+          LLVM_PROFILE_FILE_NAME: laztty-%m.profraw
         run: |
           Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode | Out-String)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable llvm-cov clean --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $instrumentedExe = Join-Path $env:CARGO_TARGET_DIR 'debug/laztty.exe'
+          if (Test-Path -LiteralPath $instrumentedExe) { Remove-Item -LiteralPath $instrumentedExe }
           cargo +stable test --locked --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Integration tests already build the normal binary with the workspace test dependencies.
+          if (!(Test-Path -LiteralPath $instrumentedExe -PathType Leaf)) { throw 'Missing instrumented laztty.exe' }
           New-Item -ItemType Directory -Force -Path target/quality/host-coverage | Out-Null
           cargo +stable llvm-cov report --locked --json --summary-only `
             --output-path target/quality/host-coverage/unit-only-summary.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable build --locked -p laztty --bin laztty
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $stage = Join-Path $env:RUNNER_TEMP 'host-coverage-e2e'
           $e2eOut = Join-Path $env:RUNNER_TEMP 'host-coverage-e2e-out'
-          $instrumentedExe = Join-Path $env:CARGO_TARGET_DIR 'debug/laztty.exe'
           python tools/build_windows.py --conpty-only --binary $instrumentedExe --output-dir $stage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install psutil==7.2.2 "pillow>=11.2"
@@ -419,6 +424,7 @@ jobs:
           fallback: none
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
           shared-key: linux-cargo-deny-sources
           cache-bin: 'false'
           cache-targets: 'false'
@@ -453,6 +459,7 @@ jobs:
           fallback: none
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
           shared-key: linux-cargo-deny-sources
           cache-bin: 'false'
           cache-targets: 'false'
@@ -475,6 +482,7 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component miri --component rust-src
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
           shared-key: linux-miri
           cache-bin: 'false'
           workspaces: . -> target/miri
@@ -556,6 +564,7 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
           shared-key: linux-test-timing-sources
           cache-bin: 'false'
           cache-targets: 'false'

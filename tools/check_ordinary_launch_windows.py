@@ -4,26 +4,25 @@
 # ///
 """Prove that ordinary launches are independently named, detachable sessions."""
 
-import argparse
 import json
 import os
 from pathlib import Path
 import secrets
-from tempfile import TemporaryDirectory
 
-from check_kitty_keyboard_windows import private_desktop
-from check_workspace_recovery_windows import cleanup_servers, isolated_check, shells, workspace
-from win32_harness import ROOT, wait_file, wait_until
+from check_session_server_windows import start_managed_server
+from check_workspace_recovery_windows import run_private, shells, workspace
+from win32_harness import wait_file, wait_until
 
 
-def scenario(check, desktop):
+def scenario(check):
     cmd = (Path(os.environ["SystemRoot"]) / "System32/cmd.exe").resolve()
     profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.lua"
     profile.parent.mkdir(exist_ok=True)
     profile.write_text("return {default_prog={" + json.dumps(str(cmd)) + ",'/d','/q'}}")
+    start_managed_server(check, check.desktop, "ordinary")
     sentinel = secrets.token_hex(16)
     check.env["LAZTTY_TEST_MARKER"] = sentinel
-    first = check.open("ordinary", [], check.cwd, desktop=desktop, foreground=False)
+    first = check.open("ordinary", [], check.cwd, foreground=False)
     name, = json.loads(check.cli("list").stdout)
     assert name
     _, server = workspace(check, name)
@@ -37,7 +36,7 @@ def scenario(check, desktop):
     folder.mkdir()
     other = check.open("ordinary-command", ["--cwd", folder, "--", cmd, "/d", "/q",
                        "/k", "echo %LAZTTY_TEST_MARKER%>launched.txt"],
-                       check.root, desktop=desktop, foreground=False)
+                       check.root, foreground=False)
     wait_file(folder / "launched.txt", sentinel)
     names = json.loads(check.cli("list").stdout)
     assert len(names) == 2 and name in names
@@ -48,7 +47,7 @@ def scenario(check, desktop):
     assert child.environ()["LAZTTY_SESSION"] == second
     check.detach(other)
     attached = check.open("reattach", ["session", "attach", name], check.root,
-                          desktop=desktop, foreground=False)
+                          foreground=False)
     assert original.is_running() and child.is_running()
     check.detach(attached)
     check.cli("close", name)
@@ -61,18 +60,5 @@ def scenario(check, desktop):
                  original=original.pid, command=child.pid, server=server.pid)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/laztty.exe")
-    parser.add_argument("--out", type=Path, default=ROOT / "target/measurements/ordinary-launch")
-    args = parser.parse_args()
-    with private_desktop() as (desktop, _), TemporaryDirectory(prefix="laztty-ordinary-") as tmp:
-        check = isolated_check(args.binary, Path(tmp).resolve(), args.out)
-        try:
-            check.finish(lambda: scenario(check, desktop))
-        finally:
-            cleanup_servers(check)
-
-
 if __name__ == "__main__":
-    main()
+    run_private(__doc__, "ordinary-launch", scenario)

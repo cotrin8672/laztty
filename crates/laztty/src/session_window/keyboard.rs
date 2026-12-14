@@ -242,7 +242,7 @@ impl AttachedWindow {
             vk,
             mods,
             repeat,
-            false,
+            self.webview_focused(),
             Instant::now(),
             |index| {
                 let (Some(handlers), Some(vars)) = (handlers, vars) else {

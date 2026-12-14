@@ -157,14 +157,6 @@ mod tests {
     }
 
     #[test]
-    fn split_escape_preserves_an_ordinary_cursor_query() {
-        let (_, mut screen) = setup();
-        screen.write_output(b"\x1b");
-        screen.write_output(b"[6n");
-        assert_eq!(screen.take_replies(), [b"\x1b[1;1R".to_vec()]);
-    }
-
-    #[test]
     fn reports_exact_bytes_only_after_the_full_terminator() {
         let raw = b"a;\x00\n\x7f\xff;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;";
         for end in [b"\x07".as_slice(), b"\x1b\\"] {
@@ -201,14 +193,28 @@ mod tests {
     }
 
     #[test]
-    fn repeated_escape_starts_a_fresh_command() {
-        let stream = b"\x1b\x1b]7577;ok\x07\x1b\x1b[6n";
-        for split in 0..=stream.len() {
-            let (mut controls, mut screen) = setup();
-            controls.advance(&mut screen, &stream[..split]);
-            controls.advance(&mut screen, &stream[split..]);
-            assert_eq!(screen.program_resume_reports, [b"ok"], "split {split}");
-            assert_eq!(screen.take_replies(), [b"\x1b[1;1R".to_vec()]);
+    fn single_and_repeated_escapes_preserve_cursor_queries_across_reads() {
+        for (stream, reports) in [
+            (b"\x1b[6n".as_slice(), vec![]),
+            (b"\x1b\x1b]7577;ok\x07\x1b\x1b[6n", vec![b"ok".as_slice()]),
+        ] {
+            for split in 0..=stream.len() {
+                let (_, mut screen) = setup();
+                screen.write_output(&stream[..split]);
+                if split < stream.len() {
+                    assert!(screen.take_replies().is_empty(), "{stream:?} split {split}");
+                }
+                screen.write_output(&stream[split..]);
+                assert_eq!(
+                    screen.program_resume_reports, reports,
+                    "{stream:?} split {split}"
+                );
+                assert_eq!(
+                    screen.take_replies(),
+                    [b"\x1b[1;1R".to_vec()],
+                    "{stream:?} split {split}"
+                );
+            }
         }
     }
 
