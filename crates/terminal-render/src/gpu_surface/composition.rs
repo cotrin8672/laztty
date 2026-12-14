@@ -70,6 +70,23 @@ impl Composition {
     }
 }
 
+/// Composition target for a standalone WebView host without a terminal swap chain.
+pub struct WebViewRoot(Composition);
+
+impl WebViewRoot {
+    pub fn new(hwnd: HWND) -> Result<Self> {
+        Composition::new(hwnd).map(Self)
+    }
+
+    pub fn overlay(&self) -> Result<CompositionOverlay> {
+        self.0.add_overlay(&self.0.overlay)
+    }
+
+    pub fn commit(&self) -> Result<()> {
+        self.0.commit()
+    }
+}
+
 /// A child visual in one of the WebView layers in the window's composition tree.
 pub struct CompositionOverlay {
     parent: IDCompositionVisual,
@@ -108,4 +125,35 @@ impl Drop for CompositionOverlay {
             let _ = self.parent.RemoveVisual(&self.visual);
         }
     }
+}
+
+#[test]
+fn standalone_webview_root_commits_page_order_and_removal() -> Result<()> {
+    use crate::test_support::HiddenWindow;
+    use windows::core::w;
+
+    let window = HiddenWindow::new(w!("standalone WebView host"))?;
+    let root = WebViewRoot::new(window.0)?;
+    let first = root.overlay()?;
+    assert_eq!(first.parent, root.0.overlay);
+    root.commit()?;
+    assert!(!root.0.dirty.get());
+
+    let second = root.overlay()?;
+    assert_ne!(first.visual(), second.visual());
+    assert!(root.0.dirty.get());
+    root.commit()?;
+    assert!(!root.0.dirty.get());
+
+    first.place_above(&second)?;
+    assert!(root.0.dirty.get());
+    root.commit()?;
+    assert!(!root.0.dirty.get());
+
+    drop(first);
+    assert!(root.0.dirty.get());
+    root.commit()?;
+    assert!(!root.0.dirty.get());
+    assert!(!window.is_visible());
+    Ok(())
 }

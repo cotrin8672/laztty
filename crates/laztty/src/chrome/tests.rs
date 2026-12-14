@@ -357,7 +357,10 @@ fn buttons_caption_and_sidebar_rows_follow_the_painted_offset() {
         None,
         "row without a tab"
     );
-    assert_eq!(open.tab_at(at(14, top + stride)), Some(4));
+    assert!(matches!(
+        open.hit(at(14, top + stride)),
+        Some(ChromeHit::Tab(4))
+    ));
     // Rows past the cards' bottom are clipped for input too.
     let mut low = chrome(26);
     low.layout = Some(Layout {

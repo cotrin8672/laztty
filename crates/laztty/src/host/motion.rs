@@ -27,43 +27,6 @@ pub(crate) struct SplitTransition {
     pub(crate) deadline: Option<Instant>,
 }
 
-impl super::Host {
-    pub(super) fn frame_interval(&self) -> Duration {
-        Duration::from_secs_f64(1. / f64::from(self.refresh_rate))
-    }
-
-    pub(super) fn update_refresh_rate(&mut self, force: bool) {
-        let monitor = self.window.current_monitor();
-        if !force && self.monitor == monitor {
-            return;
-        }
-        let hz = crate::gui::refresh_rate(monitor.as_ref());
-        self.monitor = monitor;
-        self.refresh_rate = hz;
-        self.session
-            .for_each(|session| session.set_output_refresh_rate(hz));
-    }
-
-    pub(super) fn present_panes(&mut self, frame: Frame) -> anyhow::Result<()> {
-        self.check_split_layout();
-        let split = self
-            .split_transition
-            .as_ref()
-            .and_then(|motion| motion.sample(Instant::now()));
-        let presented = self.paint_panes(frame, split.as_ref())?;
-        let interval = self.frame_interval();
-        SplitTransition::after_paint(
-            &mut self.split_transition,
-            &mut self.presented_split,
-            split,
-            Instant::now(),
-            interval,
-            presented,
-        );
-        Ok(())
-    }
-}
-
 impl SplitTransition {
     pub(crate) fn after_paint(
         transition: &mut Option<Self>,

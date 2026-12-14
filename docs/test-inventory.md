@@ -16,10 +16,11 @@ Windows で `python tools/check_test_execution.py` を実行すると、`cargo +
 
 | 実行先 | 実行条件と確認内容 |
 | --- | --- |
-| debug | [Windows 用スクリプト](../tools/check_windows_native.py) が DX12 のカード・画像と、Win32 のクリップボード・OLE ドロップを実行する。 |
+| debug | [Windows 用スクリプト](../tools/check_windows_native.py) が DX12 のカード・画像と、Win32 のクリップボード・OLE ドロップ、同梱 ConPTY での OSC 7577 受信を検査する。 |
 | conditional (ABI) | Ghostty、端末コア、依存関係、関連するビルド・CI 変更時などに Clang でヘッダーとバインディングを照合する。 |
 | conditional (--external) | 端末コア、Cargo の依存関係、関連するビルド・CI 変更時などに、固定版の Neovim、Nushell、bat で ConPTY を検証する。比較元のない手動・定期実行も両方の条件付き検査を含む。 |
 | child of … | 指定の親テストが専用の引数や環境で起動する子プロセス。単独で実行しない。 |
+| manual (desktop fixture) | `tools/check_dormant_window_windows.py` が対話デスクトップで起動する待機ペインの試験用サーバー。単独では実行しない。 |
 | manual | CI で実行しない描画検査。必要な Windows デスクトップ、DX12 デバイス、フォントを用意して個別に実行する。 |
 
 [Windows のビルド環境](build.md)を準備し、次のコマンドで通常の追加検査と外部アプリ検査を再現できる。

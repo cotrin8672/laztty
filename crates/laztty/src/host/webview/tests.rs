@@ -118,7 +118,6 @@ fn moving_split_reveals_only_visible_dom_pixels_without_resizing_the_view() {
     .unwrap();
     let cells = WebViewCells {
         owner: 2,
-        target: WebViewTarget::Configured,
         origin: (0, -1),
         displacement: 7,
         size: CellSize { cols: 8, rows: 3 },
@@ -290,7 +289,6 @@ fn top_overlay_clips_webview_display_and_hits_without_changing_bounds() {
     };
     let cells = WebViewCells {
         owner: 1,
-        target: WebViewTarget::Configured,
         origin: (0, 0),
         displacement: 0,
         size,

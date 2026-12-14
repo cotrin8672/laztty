@@ -32,7 +32,7 @@ laztty は起動時に `laztty.lua` を読み込みます。キー割り当て�
 
     ---
 
-    最上位 26 項目・色 12 項目の全表と、全 39 アクションのモード対応を一覧できます。
+    最上位 27 項目・色 12 項目の全表と、全 39 アクションのモード対応を一覧できます。
 
     [設定項目リファレンス](reference.md) · [アクション・イベント一覧](actions.md)
 
@@ -84,38 +84,28 @@ CLI の `--no-config` と `--config-file` は後勝ちで優先します。`--co
 | `report_unmodified_auxiliary_buttons` | `false` | `true` |
 | `colors` | 組み込みダーク配色（`ansi`・`brights` 等） | 端末既定（`pane_focus_glow` は `#8edbb4`） |
 
-全 26 項目と色 12 項目の正確な既定値・範囲は [設定項目リファレンス](reference.md) を参照してください。
+全 27 項目と色 12 項目の正確な既定値・範囲は [設定項目リファレンス](reference.md) を参照してください。
 
-## 通常 GUI と名前付きセッションの設定反映時期
+## 設定の反映時期 { #reload }
 
-通常 GUI は設定ファイルの保存で自動的に再読み込みします。名前付きセッション（`laztty session new` / `attach`）では、端末と起動設定をセッションサーバーが保持し、GUI 側の設定は接続時に読み込みます。
+`laztty` で開いたウィンドウも、`session new`・`session attach`・`session recover` で開いたウィンドウも、起動時と設定ファイルの保存時に設定を読み込みます。複数のウィンドウで同じ端末を使う場合、見た目やキー割り当てはウィンドウごとに変えられます。
 
-```mermaid
-flowchart TD
-    Mode{"起動モード"} -->|"通常 GUI"| G1["起動時に読込"]
-    G1 --> G2["保存で自動再読込"]
-    G2 --> G3["即反映・新規から"]
+**セッションで共有する設定**は、現在接続しているローカルのウィンドウのうち、最初に接続したものから更新できます。そのウィンドウを閉じると、残ったローカル接続のうち最も古いものが引き継ぎます。すべて閉じた場合は、次に `session attach` で開いたローカルのウィンドウで設定を再読み込みすると更新できます。SSH 経由の接続には引き継がれません。
 
-    Mode -->|"名前付き"| S1["作成: サーバー保持"]
-    S1 --> S2["接続: GUI が読込"]
-    S2 --> S3["再接続で GUI 更新"]
-```
+| 設定 | 反映される範囲とタイミング |
+| --- | --- |
+| フォント・背景効果・枠・サイドバー・点滅間隔・分割線・選択色 | 各ウィンドウの起動時と再読み込み時 |
+| `keys`・`key_tables`・`leader`・イベント・`clipboard_read`・`launch_menu`・`webview` | 各ウィンドウの起動時と再読み込み時 |
+| 端末の文字色・背景色・ANSI 色・カーソル色・`default_cursor_style` | セッションで共有。再読み込みで既存の端末にも反映 |
+| `default_prog`・`color_output`・`kitty_graphics` | セッションで共有。再読み込み後に作るペインから適用 |
+| [`program_resume`](reference.md#program-resume) | 通常権限のローカルセッションを作成・復旧するときのみ。既定は無効 |
+| `initial_cols`・`initial_rows`・`start_maximized` | ウィンドウの起動時のみ |
 
-| 設定グループ | 通常 GUI（起動後・保存時再読込） | 名前付きセッション（作成時・接続時） |
-| --- | --- | --- |
-| フォント・背景・枠・サイドバー（`status_line`）・点滅間隔 | 起動時および保存時の再読込で即反映 | `new` / `attach` 時の GUI が適用（保存時再読込なし） |
-| `keys`・`key_tables`・`leader`・イベント・`clipboard_read` | 起動時および保存時の再読込で即反映 | `new` / `attach` 時の GUI が適用（再接続で更新） |
-| `colors`（`split`・`pane_focus_glow`・`compose_cursor` 等） | 起動時および保存時の再読込で即反映 | `new` / `attach` 時の GUI が描画に使用 |
-| `colors`（端末文字/背景/`ansi`/`brights`/カーソル色）・`default_cursor_style` | 起動時および保存時の再読込で反映 | **`session new` 作成時**の値をサーバーが保持 |
-| `default_prog`・`color_output`・`kitty_graphics` | 次に開くタブ・ペインから適用 | **`session new` 作成時**の値をサーバーが保持 |
-| `initial_cols`・`initial_rows`・`start_maximized` | ウィンドウ起動時のみ | 初期グリッドは `new` 時、ウィンドウ初期寸法・最大化は `new` / `attach` 起動時 |
-| `launch_menu`・`webview` | 起動時および再読込で反映 | 名前付きセッションの接続ウィンドウでは未使用 |
-
-通常 GUI で保存時に設定エラーがある場合は画面下端に表示され、修正するまで直前の設定で操作を続けられます。名前付きセッションで未対応の 11 アクションは [アクション・イベント一覧](actions.md) で確認できます。
+再読み込みで設定エラーがあれば画面下端に表示し、修正するまで直前の設定を使います。ファイルを監視できない場合も起動できます。[キーに割り当てた `ReloadConfiguration`](keys.md) で手動で読み直せます。
 
 ## クリップボードの読み取り
 
-ペインのプログラムは OSC 52 でクリップボードへ書き込めます。読み取り要求は、そのペインを選択してフォーカスしているウィンドウだけが受け付け、`clipboard_read` で扱いを決めます。名前付きセッションでも、要求したペインを表示している GUI の設定に従います。
+ペインのプログラムは OSC 52 でクリップボードへ書き込めます。読み取り要求は、そのペインを選択してフォーカスしているウィンドウだけが受け付け、`clipboard_read` で扱いを決めます。
 
 ```lua
 config.clipboard_read = 'ask' -- 既定。要求ごとにダイアログで確認する
@@ -156,4 +146,4 @@ config.kitty_graphics = {
 
 `allow_local_media` の既定値は `false` です。有効にすると、ローカル PTY のペインからローカルファイルと共有メモリを読み込めます。`--ssh` や SSH 起動アクションで開いたペインには直接転送が適用され、ローカル転送は無効のままになります。ローカルシェルの中から `ssh` を起動すると、その出力もローカルペインの設定で処理されます。
 
-`image_storage_mib` は通常画面と代替画面それぞれの画像保存上限です。1〜256 MiB の整数を指定でき、既定値は `64` です。通常 GUI では次に作成するペインから適用され、名前付きセッションでは作成時の設定をサーバーが保持します。[各転送媒体の仕様](https://github.com/cotrin8672/laztty/blob/dev/docs/kitty-graphics.md) · [項目仕様を見る](reference.md#graphics-webview)
+`image_storage_mib` は通常画面と代替画面それぞれの画像保存上限です。1〜256 MiB の整数を指定でき、既定値は `64` です。[共有設定を更新できるウィンドウ](#reload)で再読み込みすると、次に作るペインから適用されます。[各転送媒体の仕様](https://github.com/cotrin8672/laztty/blob/dev/docs/kitty-graphics.md) · [項目仕様を見る](reference.md#graphics-webview)

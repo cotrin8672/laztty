@@ -1,5 +1,6 @@
 //! Session ownership around kukaku's existing split/remove/focus/layout engine.
 mod layout;
+pub(crate) mod snapshot;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -11,7 +12,7 @@ use layout::{divider_delta, placements};
 use laztty_core::TerminalSession;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
-pub use terminal::{TabInfo, TabSummary};
+pub use terminal::{TabInfo, TabSummary, TerminalSlot};
 
 /// Cardinal direction for splitting, focusing, and resizing panes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -49,7 +50,8 @@ impl PaneReservation {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct TabId(u64);
 
 impl TabId {
@@ -75,19 +77,21 @@ struct Pane<S> {
 pub enum PaneProgram {
     Local(String),
     Ssh(SshHost),
+    /// A restored SSH leaf has no address and cannot reconnect.
+    SshPlaceholder,
 }
 
 impl PaneProgram {
     fn as_str(&self) -> &str {
         match self {
             Self::Local(program) => program,
-            Self::Ssh(_) => SshHost::EXECUTABLE,
+            Self::Ssh(_) | Self::SshPlaceholder => SshHost::EXECUTABLE,
         }
     }
 
     fn ssh_host(&self) -> Option<&SshHost> {
         match self {
-            Self::Local(_) => None,
+            Self::Local(_) | Self::SshPlaceholder => None,
             Self::Ssh(host) => Some(host),
         }
     }
@@ -288,6 +292,20 @@ impl<S> Multiplexer<S> {
         self.panes.get(&id).map(|pane| &pane.session)
     }
 
+    /// Install a started child without moving focus or recreating a closed pane.
+    pub fn replace_pane_session(
+        &mut self,
+        id: PaneId,
+        session: S,
+        directory: PathBuf,
+        program: PaneProgram,
+    ) -> Option<S> {
+        let pane = self.panes.get_mut(&id)?;
+        pane.directory = directory;
+        pane.program = program;
+        Some(std::mem::replace(&mut pane.session, session))
+    }
+
     pub fn active_program(&self) -> &str {
         self.panes[&self.active_id()].program.as_str()
     }
@@ -308,6 +326,7 @@ impl<S> Multiplexer<S> {
         self.panes[&self.active_id()].rect
     }
 
+    /// Current grid placement, including panes on inactive tabs.
     pub fn pane_rect(&self, id: PaneId) -> Option<PaneRect> {
         self.panes.get(&id).map(|pane| pane.rect)
     }
@@ -562,18 +581,19 @@ impl<S> Multiplexer<S> {
 
     #[cfg(test)]
     fn reap_where(&mut self, exited: impl Fn(&S) -> bool) -> EndOutcome<S> {
-        self.reap_where_with(exited, |_, _| {})
+        self.reap_where_with(exited, |_| true, |_, _| {})
     }
 
     fn reap_where_with(
         &mut self,
         exited: impl Fn(&S) -> bool,
+        ready: impl Fn(PaneId) -> bool,
         before_remove: impl FnOnce(&Self, &[PaneId]),
     ) -> EndOutcome<S> {
         let panes: Vec<_> = self
             .panes
             .iter()
-            .filter_map(|(&id, pane)| exited(&pane.session).then_some(id))
+            .filter_map(|(&id, pane)| (exited(&pane.session) && ready(id)).then_some(id))
             .collect();
         if !panes.is_empty() {
             before_remove(self, &panes);

@@ -117,6 +117,13 @@ def claim_pane(case):
     raise RuntimeError("The fixture launched more than two ConPTY children")
 
 
+def mark_ready(pane):
+    state = {"pid": os.getpid(), "parent_pid": os.getppid()}
+    ready = pane / "ready.tmp"
+    ready.write_text(json.dumps(state), encoding="utf-8")
+    ready.rename(pane / "ready")
+
+
 def child(case, *, history_lines=None):
     pane = claim_pane(case)
     control = None
@@ -124,7 +131,7 @@ def child(case, *, history_lines=None):
         console = Console()
         color = GRID if pane.name == "left" else COLORS["stationary_sibling"]
         console.send(f"{ESC}[?25l{ESC}[2J" + mark(0, 0, color, 4))
-        (pane / "ready").touch()
+        mark_ready(pane)
         if pane.name == "left":
             dimensions = pane / "cell-height"
             deadline = time.monotonic() + 30

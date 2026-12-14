@@ -29,7 +29,7 @@ mod trial;
 
 pub use chrome_shapes::ChromeShape;
 pub use cursor_animation::CursorAnimation;
-pub use gpu_surface::CompositionOverlay;
+pub use gpu_surface::{CompositionOverlay, WebViewRoot};
 pub use images::PaneImage;
 pub use layers::{
     ChromeCells, ChromeLayer, ChromePlacement, DEFAULT_PANE_FOCUS_GLOW, PaneBackground, PaneFade,

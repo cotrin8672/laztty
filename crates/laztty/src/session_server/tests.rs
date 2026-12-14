@@ -1,3 +1,7 @@
+mod dormant;
+mod history;
+mod recovery;
+
 use super::*;
 use crate::session_wire::{Command, Input, Physical, Snapshot};
 use laztty_core::{ColorOutput, Key, KeyAction, KeyModifiers, Modifiers, PhysicalKey};
@@ -9,6 +13,36 @@ const SSH_PROBE: &str = "ssh_profile_probe_child";
 const SSH_PROBE_ENV: &str = "LAZTTY_TEST_SSH_PROFILE_PROBE";
 const PTY_PROBE: &str = "session_server::tests::pty_probe_child";
 const PTY_PROBE_ENV: &str = "LAZTTY_TEST_SESSION_PTY_PROBE";
+const ROUTING_TRACE: &str = "LAZTTY_TEST_ROUTING_TRACE";
+
+#[test]
+fn ordinary_launch_reserves_a_free_name_and_reports_its_identity_to_the_owner() {
+    let h = Harness::new();
+    let occupied = h.server.reserve("session-test-2".into()).unwrap();
+    let mut view = None;
+    let create = Request::CreateAuto { launch: fixture() };
+    assert!(!guest_can_request(&create));
+    assert!(!guest_can_request(&Request::AttachedSession));
+    h.ok(&mut view, create);
+    let Reply::AttachedSession {
+        name,
+        id,
+        ssh_share,
+    } = h
+        .server
+        .request(&mut view, Request::AttachedSession, std::process::id())
+        .unwrap()
+    else {
+        panic!("expected an attached session");
+    };
+    assert_eq!(name, "session-test-3");
+    assert!(!ssh_share);
+    assert_eq!(h.server.get(&name).unwrap().id(), id);
+    assert!(h.server.reserve(name.as_str().into()).is_err());
+    assert!(h.server.reserve(occupied.name.as_ref().into()).is_err());
+    h.wait(&mut view, ready_pid);
+    h.ok(&mut view, Request::Close { name });
+}
 
 #[test]
 fn output_wakes_coalesce_and_rearm_before_processing() {
@@ -236,7 +270,18 @@ fn configured_style_matches_direct_and_named_sessions() {
     let mut first = None;
     harness.ok(&mut first, wire::read(&mut request.as_slice()).unwrap());
     let original = harness.wait(&mut first, ready_pid);
-    drop(first);
+    // A guest can own the PTY size after detach but never the shared settings.
+    let mut guest = None;
+    harness
+        .server
+        .request_as(
+            &mut guest,
+            Request::Attach { name: NAME.into() },
+            std::process::id(),
+            RecoveryFeatures::default(),
+            Access::Guest,
+        )
+        .unwrap();
     let mut next = None;
     harness.ok(&mut next, Request::Attach { name: NAME.into() });
     assert_eq!(harness.wait(&mut next, ready_pid), original);
@@ -265,7 +310,91 @@ fn configured_style_matches_direct_and_named_sessions() {
     harness.command(&mut next, Some(layout), Command::NewTab);
     assert_ne!(harness.wait(&mut next, ready_pid), original);
     check_style(check_view(&mut next));
-    harness.ok(&mut next, Request::Close { name: NAME.into() });
+    // A live reload affects both the running pane and subsequent launches.
+    let foreground = rgb(31, 47, 59);
+    let reload = |change_palette: bool| {
+        let mut style = options.launch_style();
+        style.foreground = Some(foreground);
+        Command::Reload(Box::new(wire::Reload {
+            default_command: fixture().argv,
+            style,
+            palette_changed: change_palette,
+            color: options.color_output,
+            kitty_graphics: options.kitty_graphics,
+            filter: Default::default(),
+        }))
+    };
+    assert!(!guest_can_request(&Request::Command {
+        layout: None,
+        command: reload(true)
+    }));
+    let Command::Reload(mut invalid) = reload(true) else {
+        unreachable!()
+    };
+    invalid.default_command.clear();
+    assert!(
+        harness
+            .server
+            .request(
+                &mut first,
+                Request::Command {
+                    layout: None,
+                    command: Command::Reload(invalid)
+                },
+                std::process::id()
+            )
+            .is_err()
+    );
+    harness.command(&mut first, None, reload(false));
+    // A second GUI can change its own hooks but cannot override PTY defaults.
+    harness.command(&mut next, None, reload(true));
+    let unchanged = harness
+        .snapshot(&mut next)
+        .panes
+        .remove(0)
+        .frame
+        .into_frame()
+        .unwrap();
+    assert_eq!(unchanged.default_fg, rgb(0x13, 0x2f, 0x47));
+    drop(first);
+    harness.command(&mut next, None, reload(true));
+    let wait_for_color = |view: &mut Option<Attachment>| {
+        harness.wait(view, |snapshot| {
+            let frame = snapshot
+                .panes
+                .into_iter()
+                .next()?
+                .frame
+                .into_frame()
+                .unwrap();
+            (frame.default_fg == foreground).then_some(())
+        });
+    };
+    wait_for_color(&mut next);
+    let layout = harness.snapshot(&mut next).layout_revision;
+    harness.command(&mut next, Some(layout), Command::NewTab);
+    wait_for_color(&mut next);
+    drop(next);
+    // A later local attachment inherits control even if only guests remained.
+    let mut returning = None;
+    harness.ok(&mut returning, Request::Attach { name: NAME.into() });
+    let Command::Reload(mut reset) = reload(true) else {
+        unreachable!()
+    };
+    reset.style = options.launch_style();
+    harness.command(&mut returning, None, Command::Reload(reset));
+    harness.wait(&mut returning, |snapshot| {
+        let frame = snapshot
+            .panes
+            .into_iter()
+            .next()?
+            .frame
+            .into_frame()
+            .unwrap();
+        (frame.default_fg == rgb(0x13, 0x2f, 0x47)).then_some(())
+    });
+    drop(guest);
+    harness.ok(&mut returning, Request::Close { name: NAME.into() });
 }
 
 #[test]
@@ -369,6 +498,14 @@ fn pty_probe_child() {
         "{}",
         std::io::Error::last_os_error()
     );
+    // Only the two synthetic routing probes request this trace. Preserve
+    // partial input even if Enter never arrives and no ACK can be emitted.
+    let mut trace = std::env::var_os(ROUTING_TRACE).map(|dir| {
+        std::fs::File::create_new(
+            std::path::PathBuf::from(dir).join(std::process::id().to_string()),
+        )
+        .unwrap()
+    });
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     write!(output, "\r\nREADY={}\r\n", std::process::id()).unwrap();
@@ -380,6 +517,9 @@ fn pty_probe_child() {
         if len == 0 {
             return;
         }
+        if let Some(file) = trace.as_mut() {
+            file.write_all(&bytes[..len]).unwrap();
+        }
         for &byte in &bytes[..len] {
             if !matches!(byte, b'\r' | b'\n') {
                 line.push(byte);
@@ -387,6 +527,23 @@ fn pty_probe_child() {
             }
             if line == b"QUIT" {
                 return;
+            }
+            if line == b"LEAVE_DIR" {
+                std::env::set_current_dir("..").unwrap();
+            }
+            if line == b"REPORT_FOCUS" {
+                write!(output, "\x1b[?1004h").unwrap();
+            }
+            if line == b"REPORT_KEYS" {
+                // Report all keys, including event types. Return to legacy
+                // input after the next line and print the escapes visibly.
+                write!(output, "\x1b[=11u").unwrap();
+            }
+            if line.starts_with(b"\x1b[") {
+                write!(output, "\x1b[=0u").unwrap();
+                line.iter_mut()
+                    .filter(|b| **b == 0x1b)
+                    .for_each(|b| *b = b'^');
             }
             if line == b"STYLE" {
                 write!(output, "\x1b[31m§\x1b[0m\r\n").unwrap();
@@ -403,7 +560,11 @@ fn pty_probe_child() {
                 line.clear();
                 continue;
             }
-            let text = std::str::from_utf8(&line).unwrap();
+            let text = if line == b"\x03" {
+                "<ETX>"
+            } else {
+                std::str::from_utf8(&line).unwrap()
+            };
             write!(output, "ACK[{text}]\r\n").unwrap();
             output.flush().unwrap();
             line.clear();
@@ -508,20 +669,25 @@ fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
 
 #[test]
 fn followed_input_reaches_the_tab_selected_just_before_it() {
+    let trace = tempfile::tempdir().unwrap();
+    let mut launch = fixture();
+    launch
+        .env
+        .push((ROUTING_TRACE.into(), trace.path().to_str().unwrap().into()));
     let harness = Harness::new();
     let mut view = None;
     harness.ok(
         &mut view,
         Request::Create {
             name: NAME.into(),
-            launch: fixture(),
+            launch,
         },
     );
-    harness.wait(&mut view, ready_pid);
+    let pid_a = harness.wait(&mut view, ready_pid);
     let initial = harness.snapshot(&mut view);
     let a = initial.active;
     harness.command(&mut view, Some(initial.layout_revision), Command::NewTab);
-    harness.wait(&mut view, ready_pid);
+    let pid_b = harness.wait(&mut view, ready_pid);
     let presented = harness.snapshot(&mut view);
     let b = presented.active;
     assert_ne!(a, b);
@@ -532,26 +698,12 @@ fn followed_input_reaches_the_tab_selected_just_before_it() {
         Some(presented.layout_revision),
         Command::FocusTab(0),
     );
-    let key = |action| Input::Physical {
-        event: Physical {
-            key: PhysicalKey::Q.code(),
-            action,
-            modifiers: KeyModifiers::default(),
-            consumed_modifiers: KeyModifiers::default(),
-            unshifted: Some('q'),
-            text: Some("q".into()),
-            composing: false,
-            legacy_interrupt: false,
-        },
-        legacy: None,
-        mods: Modifiers::default(),
-    };
     for (input, follow_selection) in [
-        (key(KeyAction::Press), true),
+        (physical_q(KeyAction::Press), true),
         // The window addresses a held key to its presented pane. The server
         // keeps the repeat and release with the pane that took the press.
-        (key(KeyAction::Repeat), false),
-        (key(KeyAction::Release), false),
+        (physical_q(KeyAction::Repeat), false),
+        (physical_q(KeyAction::Release), false),
         (Input::Text("w".into()), true),
         // Explicitly addressed input keeps its pane.
         (Input::Text("kept".into()), false),
@@ -567,19 +719,33 @@ fn followed_input_reaches_the_tab_selected_just_before_it() {
             },
         );
     }
-    harness.wait(&mut view, |snapshot| {
-        let active = snapshot.active;
-        (active == a && screen(snapshot).iter().any(|line| line == "ACK[qqw]")).then_some(())
-    });
+    let wait_ack = |view: &mut Option<Attachment>, pane, expected: &str| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let snapshot = harness.snapshot(view);
+            let active = snapshot.active;
+            if active == pane && screen(snapshot).iter().any(|line| line == expected) {
+                return;
+            }
+            if !harness.receive(deadline) {
+                let session = &view.as_ref().unwrap().session;
+                let evidence = [(a, pid_a), (b, pid_b)].map(|(id, pid)| {
+                    let input = std::fs::read(trace.path().join(pid.to_string()));
+                    session.inspect_pane_for_test(id, |term| {
+                        (id, pid, input, term.exited(), frame_rows(&term.snapshot()))
+                    })
+                });
+                panic!(
+                    "waiting for {expected} on pane {pane}, active {active}, (pane, pid, input bytes, exited, screen): {evidence:?}"
+                );
+            }
+        }
+    };
+    wait_ack(&mut view, a, "ACK[qqw]");
     let layout = harness.snapshot(&mut view).layout_revision;
     harness.command(&mut view, Some(layout), Command::FocusTab(1));
     harness.enter_line(&mut view, b, "B");
-    harness.wait(&mut view, |snapshot| {
-        screen(snapshot)
-            .iter()
-            .any(|line| line == "ACK[keptB]")
-            .then_some(())
-    });
+    wait_ack(&mut view, b, "ACK[keptB]");
     harness.ok(&mut view, Request::Close { name: NAME.into() });
 }
 
@@ -605,14 +771,37 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
     let fg_rev = fg_snap.revision;
     let attachment = view.as_ref().unwrap();
     let wake = attachment.session.view_wake(attachment.id).unwrap();
+    let session = Arc::clone(&attachment.session);
+    let diagnostics = || {
+        session.inspect_pane_for_test(bg_pane, |term| {
+            (frame_rows(&term.snapshot()), term.exited())
+        })
+    };
+    let mut ack = laztty_core::HistorySearch::new("ACK[BG_ONLY]".into(), Default::default());
     let wake_seq = wake.seq();
 
-    // Write only to the background tab; output wakes server but foreground tab is unaffected.
+    // Wait for the child's complete reply without selecting the hidden tab.
+    // An unrelated or partial write can wake the server before the ACK.
     harness.enter_line(&mut view, bg_pane, "BG_ONLY");
     let deadline = Instant::now() + Duration::from_secs(5);
-    assert!(harness.receive(deadline), "expected background PTY wake");
-    // Drain any split write/echo coalescing wakes without changing foreground state.
-    while harness.receive(Instant::now() + Duration::from_millis(50)) {}
+    loop {
+        assert!(
+            harness.receive(deadline),
+            "waiting for ACK[BG_ONLY], last (screen, exited): {:?}",
+            diagnostics()
+        );
+        // This fixture uses plain output without synchronized rendering or
+        // throttling, so the worker has queued its redraw before answering.
+        // snapshot() would acknowledge a redraw before the server can see it.
+        if session.inspect_pane_for_test(bg_pane, |term| term.search_match_text(&mut ack).is_some())
+        {
+            break;
+        }
+    }
+    // The ACK may have been published while we were handling an earlier wake.
+    while let Ok(event) = harness.ready.try_recv() {
+        harness.server.output_ready(&event);
+    }
 
     assert_eq!(wake.seq(), wake_seq);
     assert!(matches!(
@@ -666,8 +855,10 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
     let fg_updated = loop {
         assert!(
             harness.receive(deadline),
-            "waiting for background progress wake, last labels: {:?}",
-            harness.snapshot(&mut view).labels
+            "waiting for background progress wake (75%), last labels: {:?}, \
+             expected ACK[PROGRESS], last (screen, exited): {:?}",
+            harness.snapshot(&mut view).labels,
+            diagnostics()
         );
         if let Reply::Snapshot(snapshot) = harness
             .server
@@ -763,11 +954,28 @@ fn view_wake_long_poll_wakes_on_notify_close_and_sideband() {
     assert!(!session.take_dnd(attach_id).is_empty());
 
     // Session::close wakes waiters immediately with closed=true.
-    session.close();
+    session.close().unwrap();
     assert!(session_wake.is_closed());
 }
 
-fn fixture() -> Launch {
+fn physical_q(action: KeyAction) -> Input {
+    Input::Physical {
+        event: Physical {
+            key: PhysicalKey::Q.code(),
+            action,
+            modifiers: KeyModifiers::default(),
+            consumed_modifiers: KeyModifiers::default(),
+            unshifted: Some('q'),
+            text: Some("q".into()),
+            composing: false,
+            legacy_interrupt: false,
+        },
+        legacy: None,
+        mods: Modifiers::default(),
+    }
+}
+
+pub(super) fn fixture() -> Launch {
     let executable = std::env::current_exe().unwrap().into_os_string();
     let mut launch = launch_fixture(vec![
         executable.into_string().unwrap(),
@@ -779,8 +987,10 @@ fn fixture() -> Launch {
     launch
 }
 
-fn launch_fixture(argv: Vec<String>) -> Launch {
+pub(super) fn launch_fixture(argv: Vec<String>) -> Launch {
     Launch {
+        program_resume: false,
+        resume_rules: Vec::new(),
         default_command: argv.clone(),
         kitty_graphics: Default::default(),
         argv,
@@ -799,16 +1009,22 @@ fn launch_fixture(argv: Vec<String>) -> Launch {
     }
 }
 
-struct Harness {
-    server: Server,
+mod persistence;
+
+pub(super) struct Harness {
+    pub(super) server: Server,
     ready: mpsc::Receiver<Arc<OutputWake>>,
 }
 
 impl Harness {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let (output, ready) = mpsc::channel();
         Self {
             server: Server {
+                elevated: || Ok(false),
+                frozen: Default::default(),
+                scope: crate::session_pipe::Scope::Logon,
+                store: None,
                 build: "test".into(),
                 instance: "test".into(),
                 sessions: Mutex::default(),
@@ -820,7 +1036,7 @@ impl Harness {
         }
     }
 
-    fn ok(&self, view: &mut Option<Attachment>, request: Request) {
+    pub(super) fn ok(&self, view: &mut Option<Attachment>, request: Request) {
         assert!(matches!(
             self.server
                 .request(view, request, std::process::id())
@@ -829,11 +1045,16 @@ impl Harness {
         ));
     }
 
-    fn command(&self, view: &mut Option<Attachment>, layout: Option<u64>, command: Command) {
+    pub(super) fn command(
+        &self,
+        view: &mut Option<Attachment>,
+        layout: Option<u64>,
+        command: Command,
+    ) {
         self.ok(view, Request::Command { layout, command });
     }
 
-    fn snapshot(&self, view: &mut Option<Attachment>) -> Snapshot {
+    pub(super) fn snapshot(&self, view: &mut Option<Attachment>) -> Snapshot {
         match self
             .server
             .request(view, Request::Poll { after: None }, std::process::id())
@@ -862,7 +1083,11 @@ impl Harness {
     }
 
     #[track_caller]
-    fn wait<T>(&self, view: &mut Option<Attachment>, inspect: impl Fn(Snapshot) -> Option<T>) -> T {
+    pub(super) fn wait<T>(
+        &self,
+        view: &mut Option<Attachment>,
+        inspect: impl Fn(Snapshot) -> Option<T>,
+    ) -> T {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             if let Some(result) = inspect(self.snapshot(view)) {
@@ -876,7 +1101,7 @@ impl Harness {
         }
     }
 
-    fn receive(&self, deadline: Instant) -> bool {
+    pub(super) fn receive(&self, deadline: Instant) -> bool {
         if let Ok(wake) = self
             .ready
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -889,19 +1114,31 @@ impl Harness {
     }
 }
 
-fn ready_pid(snapshot: Snapshot) -> Option<u32> {
+pub(super) fn ready_pid(snapshot: Snapshot) -> Option<u32> {
     screen(snapshot)
         .into_iter()
         .find_map(|line| line.strip_prefix("READY=")?.parse().ok())
 }
 
 fn screen(snapshot: Snapshot) -> Vec<String> {
-    let pane = snapshot
+    let Some(pane) = snapshot
         .panes
         .into_iter()
         .find(|pane| pane.id == snapshot.active)
-        .unwrap();
+    else {
+        assert!(
+            snapshot
+                .dormant
+                .iter()
+                .any(|pane| pane.id == snapshot.active)
+        );
+        return Vec::new();
+    };
     let frame = pane.frame.into_frame().unwrap();
+    frame_rows(&frame)
+}
+
+pub(super) fn frame_rows(frame: &laztty_core::Frame) -> Vec<String> {
     frame
         .cells
         .chunks(usize::from(frame.cols))
@@ -920,4 +1157,66 @@ fn screen(snapshot: Snapshot) -> Vec<String> {
                 .to_string()
         })
         .collect()
+}
+
+/// A private one-shot window transport. The last connection owns the test server.
+pub(crate) fn window_client() -> Result<crate::session_client::SessionClient> {
+    let h = Harness::new();
+    let (mut server_pipe, pipe) = session_pipe::tests::window_test_pair();
+    let server = Arc::new(h.server);
+    let output = Arc::downgrade(&server);
+    thread::spawn(move || {
+        for wake in h.ready {
+            let Some(server) = output.upgrade() else {
+                break;
+            };
+            server.output_ready(&wake);
+        }
+    });
+    thread::spawn(move || {
+        let _ = server.serve(
+            &mut server_pipe,
+            Scope::Logon,
+            Access::Owner,
+            std::process::id(),
+        );
+        if let Ok(session) = server.get(NAME) {
+            let _ = session.close();
+        }
+    });
+    crate::session_client::SessionClient::from_stream(
+        pipe.clone(),
+        pipe.clone(),
+        move || pipe.cancel(),
+        Some("test"),
+    )
+}
+
+pub(crate) fn drop_fixture(
+    command: Vec<String>,
+    left: &std::path::Path,
+    right: &std::path::Path,
+) -> Result<(crate::session_client::SessionClient, u64, u64)> {
+    let mut client = window_client()?;
+    let mut launch = launch_fixture(command.clone());
+    launch.cwd = left.to_string_lossy().into_owned();
+    client.execute(Request::Create {
+        name: NAME.into(),
+        launch,
+    })?;
+    let Reply::Snapshot(before) = client.request(Request::Poll { after: None })? else {
+        bail!("initial pane missing")
+    };
+    client.execute(Request::Command {
+        layout: Some(before.layout_revision),
+        command: Command::Open {
+            split: Some(laztty_session::Direction::Right),
+            argv: command,
+            cwd: Some(right.to_string_lossy().into_owned()),
+        },
+    })?;
+    let Reply::Snapshot(after) = client.request(Request::Poll { after: None })? else {
+        bail!("split pane missing")
+    };
+    Ok((client, before.active, after.active))
 }
