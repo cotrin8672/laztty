@@ -156,7 +156,6 @@ struct Report {
 #[derive(Default)]
 struct Snapshot {
     bound: bool,
-    processed: u64,
     choice: Option<Choice>,
     disabled: bool,
     reap_at: Option<Instant>,
@@ -195,13 +194,10 @@ impl Observation {
         Some(remaining)
     }
 
-    fn publish(&self, mut choice: Option<Choice>, processed: bool) {
+    fn publish(&self, mut choice: Option<Choice>) {
         let mut state = lock_or_recover(&self.state);
         if state.disabled {
             return;
-        }
-        if processed {
-            state.processed += 1;
         }
         if let Some(deadline) = state.reap_at {
             if Instant::now() >= deadline || choice.is_none() {
@@ -377,7 +373,7 @@ fn monitor(
         owners.refresh(Instant::now());
         let choice = owners.choice();
         watching = choice.is_some();
-        output.publish(choice, report.is_some());
+        output.publish(choice);
     }
     // The sender may disappear before the mux reaps this PTY. Keep the
     // observation alive through its deadline even after releasing all handles.
