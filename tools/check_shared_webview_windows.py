@@ -177,7 +177,7 @@ def marker(check, client, rgb, label):
         raise
 
 
-def click(check, client, rgb, label):
+def click(check, client, rgb, label, *, expected=None):
     point = marker(check, client, rgb, label)
     with attached_keyboard(USER.GetWindowThreadProcessId(client.hwnd, None)):
         focus(client.hwnd)
@@ -187,7 +187,12 @@ def click(check, client, rgb, label):
         time.sleep(.2)
         for kind, dx in ((0x200, -3), (0x200, 0), (0x201, 0), (0x202, 0)):
             assert USER.PostMessageW(client.hwnd, kind, int(kind == 0x201), pack_point(point[0] + dx, point[1]))
-        time.sleep(.2)
+        # Detaching the input queues mid-gesture can cancel capture before
+        # the queued button-up. Keep them attached until the page responds.
+        if expected:
+            marker(check, client, *expected)
+        else:
+            time.sleep(.2)
 
 
 def scenario(check, view, desktop):
@@ -203,8 +208,8 @@ def scenario(check, view, desktop):
     status, diagnostic = json.loads(wait_file(check.cwd / "launch.json"))
     assert status == 1 and "is unavailable" in diagnostic, (status, diagnostic)
     # marker reports the form's stderr if it exited before the first frame.
-    click(check, a, (174, 68, 37), "initial")
-    marker(check, a, (40, 162, 133), "first-sees-click")
+    click(check, a, (174, 68, 37), "initial",
+          expected=((40, 162, 133), "first-sees-click"))
     caller = psutil.Process(int(wait_file(check.cwd / "pid")))
     # Elevated sessions intentionally do not write a persistent workspace.
     server, = (parent for parent in caller.parents() if fixture_server(parent, check))
@@ -212,15 +217,15 @@ def scenario(check, view, desktop):
     b = launch("second", "attach", name, "--config-file", check.profile)
     x, y = marker(check, b, (174, 68, 37), "second-fresh-counter")
     marker(check, a, (40, 162, 133), "first-keeps-counter")
-    click(check, b, (174, 68, 37), "second-focus")
-    marker(check, b, (40, 162, 133), "second-increment")
+    click(check, b, (174, 68, 37), "second-focus",
+          expected=((40, 162, 133), "second-increment"))
     screen = wintypes.POINT(x, y)
     assert client_to_screen(b.hwnd, ctypes.byref(screen))
     assert USER.PostMessageW(b.hwnd, 0x200, 0, pack_point(x,y))
     assert USER.PostMessageW(b.hwnd, 0x20A, 0xFF880000, pack_point(screen.x,screen.y))
     marker(check, b, (57,76,128), "second-sees-wheel")
-    click(check, b, (118, 179, 26), "text-control")
-    marker(check, b, (102, 84, 172), "textarea-focused")
+    click(check, b, (118, 179, 26), "text-control",
+          expected=((102, 84, 172), "textarea-focused"))
     # MoveFocus transfers native focus to the WebView2 child. Returning
     # focus to laztty here would make the test type into the PTY.
     state = GuiThreadInfo(ctypes.sizeof(GuiThreadInfo))
@@ -237,8 +242,8 @@ def scenario(check, view, desktop):
     c = launch("third", "attach", name, "--config-file", check.profile)
     marker(check, c, (174, 68, 37), "reattached-fresh-counter")
     marker(check, c, (118, 179, 26), "reattached-fresh-text")
-    click(check, c, (174,68,37), "increment-again")
-    marker(check, c, (40,162,133), "reattached-incremented")
+    click(check, c, (174,68,37), "increment-again",
+          expected=((40,162,133), "reattached-incremented"))
     click(check, c, (186, 86, 207), "submit")
     assert wait_file(check.cwd / "status") == "0"
     result = json.loads((check.cwd / "reply").read_bytes())
@@ -361,8 +366,8 @@ done.onclick = () => window.orzma.emit("submit", {events});
         marker(check, client, (57, 76, 128), "page-blurred")
         assert USER.PostMessageW(hwnd, 0x202, 0, pack_point(x + 16, y))
     # Use a Lua callback and cancel the DOM default so neither side accesses the clipboard.
-    click(check, client, (118, 179, 26), "edit")
-    marker(check, client, (102, 84, 172), "textarea-focused")
+    click(check, client, (118, 179, 26), "edit",
+          expected=((102, 84, 172), "textarea-focused"))
     terminal = check.cwd / "terminal"
     with attached_keyboard(USER.GetWindowThreadProcessId(hwnd, None)):
         child = host_focus("editing")
@@ -404,8 +409,8 @@ def socket_scenario(check, desktop):
     x, y = marker(check, a, (36,125,198), "directory-asset")
     bgx, bgy = marker(check, a, (204,113,17), "transparent")
     assert x - 80 <= bgx <= x + 80 and y < bgy < y + 160
-    click(check, a, (36,125,198), "socket-click")
-    marker(check, a, (29,202,144), "socket-changed")
+    click(check, a, (36,125,198), "socket-click",
+          expected=((29,202,144), "socket-changed"))
     check.detach(a, force=True)
     b = check.open("socket-reattach", ["session", "attach", name, "--config-file", check.profile],
         check.root, foreground=False, desktop=desktop)
@@ -423,11 +428,11 @@ def placement_scenario(check, desktop):
         "--cwd", check.cwd, "--", sys.executable, Path(__file__).resolve(), "--placement-fixture"],
         check.root, foreground=False, desktop=desktop)
     marker(check, a, (191, 82, 135), "viewport")
-    click(check, a, (49, 118, 220), "relative-child")
-    click(check, a, (59, 169, 110), "through-child")
-    marker(check, a, (175, 97, 228), "parent-replied")
-    click(check, a, (59, 169, 110), "child-again")
-    marker(check, a, (206, 129, 60), "child-kept-dom")
+    click(check, a, (49, 118, 220), "relative-child", expected=((59, 169, 110), "child-replied"))
+    click(check, a, (59, 169, 110), "through-child",
+          expected=((175, 97, 228), "parent-replied"))
+    click(check, a, (59, 169, 110), "child-again",
+          expected=((206, 129, 60), "child-kept-dom"))
     first, parent, again = json.loads(wait_file(check.cwd / "hits.json"))
     assert first["x"] == again["x"] and first["y"] == again["y"], (first, again)
     assert first["x"] < parent["x"] and first["y"] < parent["y"], (first, parent)

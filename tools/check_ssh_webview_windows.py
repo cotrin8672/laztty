@@ -192,8 +192,7 @@ def scenario(check, desktop, recovery):
                        check.root, foreground=False, desktop=desktop)
 
     def verify_click(client, label):
-        click(check, client, LOADED, label)
-        marker(check, client, CLICKED, label + "-click")
+        click(check, client, LOADED, label, expected=(CLICKED, label + "-click"))
         hit = json.loads((check.cwd / "click.json").read_text())
         assert hit["id"] == (check.cwd / "acks").read_text().splitlines()[-1], hit
         assert hit["x"] > 0 and hit["y"] > 0, hit
