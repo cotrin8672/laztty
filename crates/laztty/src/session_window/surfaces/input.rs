@@ -1,220 +1,139 @@
-use super::{AttachedWindow, Id, Surfaces, Target, scale};
-#[cfg(test)]
-mod tests;
+use super::{AttachedWindow, Id, PageAction, Surfaces, Target};
 use crate::{
     host::webview::{
         input::{button_message, mouse_keys, wheel_deltas},
         placement::pointer_in_viewport,
     },
-    keyboard::KeyPress,
     session_wire::Command,
-    surface_host::Input,
 };
-use laztty_core::{KeyModifiers, Modifiers, MouseButton};
+use anyhow::Result;
+use laztty_core::MouseButton;
 use windows_sys::Win32::{
     Foundation::POINT,
-    UI::WindowsAndMessaging::{WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL},
+    UI::{
+        Controls::WM_MOUSELEAVE,
+        WindowsAndMessaging::{WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL},
+    },
 };
 use winit::{
-    event::{ElementState, Ime, MouseScrollDelta},
+    event::{ElementState, MouseScrollDelta},
     window::CursorIcon,
 };
 
-impl Target {
-    fn point(self, point: POINT, captured: bool) -> Option<POINT> {
-        let (local, inside) = pointer_in_viewport(self.placement, point);
-        let rect = self.placement.bounds;
-        (captured || inside).then(|| POINT {
-            x: scale(local.x, self.size.0 as i32, rect.right - rect.left),
-            y: scale(local.y, self.size.1 as i32, rect.bottom - rect.top),
-        })
-    }
-}
+#[cfg(test)]
+mod tests;
 
 impl Surfaces {
-    fn target(
-        &self,
-        point: POINT,
-        visible: bool,
-        covered: impl FnOnce() -> bool,
-    ) -> Option<(Target, POINT)> {
+    fn pane_changed(&self, active_pane: Option<u64>) -> (bool, bool) {
+        (
+            self.focused.is_some_and(|id| Some(id.0) != active_pane),
+            self.hover.is_some_and(|id| Some(id.0) != active_pane),
+        )
+    }
+
+    fn hit(&self, point: POINT) -> Option<(Target, POINT)> {
         let captured = self.buttons != 0;
-        if !visible || (!captured && covered()) {
-            return None;
-        }
         self.targets
             .iter()
             .rev()
-            .filter(|t| !captured || Some(t.id) == self.focused)
-            .find_map(|&target| target.point(point, captured).map(|local| (target, local)))
-    }
-
-    fn leave(&mut self) -> Option<(Id, Input)> {
-        Some((self.hover.take()?, Input::leave()))
-    }
-
-    fn cancel_drag(&mut self) -> impl Iterator<Item = (Id, Input)> + use<> {
-        let focused = self.focused;
-        let releases = Input::release_buttons(std::mem::take(&mut self.buttons))
-            .filter_map(move |input| Some((focused?, input)));
-        releases.chain(self.leave())
-    }
-
-    fn focus(&mut self, next: Option<Id>) -> impl Iterator<Item = (Id, Input)> + use<> {
-        let mut events = [None, None, None];
-        if self.focused != next {
-            if let Some(old) = self.focused {
-                if self.composing {
-                    events[0] = Some((old, Input::Preedit(String::new())));
-                    self.composing = false;
-                }
-                events[1] = Some((old, Input::Focus(false)));
-            }
-            events[2] = next.map(|id| (id, Input::Focus(true)));
-            self.focused = next;
-        }
-        events.into_iter().flatten()
-    }
-
-    fn mouse(
-        &mut self,
-        point: POINT,
-        button: Option<(ElementState, MouseButton)>,
-        mods: Modifiers,
-    ) -> Option<Input> {
-        let kind = if let Some((state, button)) = button {
-            let (mask, down, up) = button_message(button);
-            if state == ElementState::Pressed {
-                self.buttons |= mask;
-                down
-            } else {
-                if self.buttons & mask == 0 {
-                    return None;
-                }
-                self.buttons &= !mask;
-                up
-            }
-        } else {
-            WM_MOUSEMOVE
-        };
-        Some(Input::Mouse {
-            kind,
-            keys: mouse_keys(self.buttons, mods),
-            data: 0,
-            x: point.x,
-            y: point.y,
-        })
-    }
-
-    fn wheel(
-        &self,
-        delta: MouseScrollDelta,
-        point: POINT,
-        mods: Modifiers,
-    ) -> impl Iterator<Item = Input> + use<> {
-        let (x, y) = wheel_deltas(delta);
-        let keys = mouse_keys(self.buttons, mods);
-        [(WM_MOUSEHWHEEL, x), (WM_MOUSEWHEEL, y)]
-            .into_iter()
-            .filter(|&(_, amount)| amount != 0)
-            .map(move |(kind, amount)| Input::Mouse {
-                kind,
-                keys,
-                data: amount as u32,
-                x: point.x,
-                y: point.y,
+            .filter(|t| t.interactive && (!captured || Some(t.id) == self.focused))
+            .find_map(|&target| {
+                let (local, inside) = pointer_in_viewport(target.placement, point);
+                (captured || inside).then_some((target, local))
             })
-    }
-
-    fn ime(&mut self, event: &Ime) -> Option<Input> {
-        match event {
-            Ime::Enabled => {
-                self.composing = true;
-                None
-            }
-            Ime::Disabled => {
-                self.composing = false;
-                Some(Input::Preedit(String::new()))
-            }
-            Ime::Preedit(text, _) => Some(Input::Preedit(text.clone())),
-            Ime::Commit(text) => Some(Input::Commit(text.clone())),
-        }
-    }
-
-    fn key<'a>(
-        &mut self,
-        id: Id,
-        vk: u16,
-        mods: KeyModifiers,
-        text: Option<&'a str>,
-        repeats: usize,
-    ) -> impl Iterator<Item = Input> + use<'a> {
-        let cancel =
-            !self.composing && vk == 27 && self.targets.iter().any(|t| t.form && t.id == id);
-        if cancel {
-            self.focused = None;
-        }
-        let count = if self.composing || cancel { 0 } else { repeats };
-        let modifiers = u8::from(mods.alt)
-            | u8::from(mods.ctrl) << 1
-            | u8::from(mods.super_key) << 2
-            | u8::from(mods.shift) << 3;
-        let text = text
-            .filter(|s| s.chars().all(|c| !c.is_control() || c == '\r'))
-            .unwrap_or_default();
-        let keys = (0..count).flat_map(move |_| {
-            [true, false].map(|down| Input::Key {
-                down,
-                vk: vk.into(),
-                modifiers,
-                text: text.to_owned(),
-            })
-        });
-        cancel.then_some(Input::Cancel).into_iter().chain(keys)
     }
 }
 
 impl AttachedWindow {
-    fn surface_input(&mut self, (pane, id): Id, input: Input) {
-        if self.layout_displayed() {
-            self.send(Command::Surface { pane, id, input });
-        }
-    }
     pub(in crate::session_window) fn surface_target(
         &self,
         point: POINT,
     ) -> Option<(Target, POINT)> {
-        self.surfaces.target(point, self.show_surfaces(), || {
-            self.chrome.covers(point) || self.configured_point(point).is_some()
-        })
+        if !self.show_surfaces()
+            || (self.surfaces.buttons == 0
+                && (self.chrome.covers(point) || self.configured_point(point).is_some()))
+        {
+            return None;
+        }
+        self.surfaces.hit(point)
     }
+
+    pub(in crate::session_window) fn surface_pane_changed(&mut self) {
+        let (blur, leave) = self.surfaces.pane_changed(self.active_terminal());
+        if blur {
+            self.blur_surface();
+        }
+        if leave {
+            self.surface_leave();
+        }
+    }
+
     pub(in crate::session_window) fn surface_leave(&mut self) {
-        if let Some((id, input)) = self.surfaces.leave() {
-            self.surface_input(id, input);
+        if let Some(id) = self.surfaces.hover.take()
+            && let Some(page) = self.surfaces.pages.get(&id)
+            && let Err(error) = page.view.mouse(WM_MOUSELEAVE, 0, 0, 0, 0)
+        {
+            tracing::warn!("leave Orzma WebView2: {error:#}");
         }
     }
+
     pub(in crate::session_window) fn surface_cancel_drag(&mut self) {
-        for (id, input) in self.surfaces.cancel_drag() {
-            self.surface_input(id, input);
-        }
-    }
-    pub(in crate::session_window) fn release_surface_focus(&mut self) {
-        if self.surfaces.focused.is_some() {
-            self.surface_cancel_drag();
-            self.focus_surface(None);
-        }
-    }
-    fn focus_surface(&mut self, next: Option<Id>) {
-        for (id, input) in self.surfaces.focus(next) {
-            if matches!(input, Input::Focus(true)) {
-                self.release_keys();
-                self.restore_terminal_focus();
-                if self.active_pane() != Some(id.0) {
-                    self.send(Command::FocusPane(id.0));
+        let mut buttons = std::mem::take(&mut self.surfaces.buttons);
+        if let Some(id) = self.surfaces.focused
+            && let Some(page) = self.surfaces.pages.get(&id)
+        {
+            for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+                let (mask, _, kind) = button_message(button);
+                if buttons & mask != 0 {
+                    buttons &= !mask;
+                    let _ = page.view.mouse(kind, buttons, 0, -1, -1);
                 }
             }
-            self.surface_input(id, input);
         }
+        self.surface_leave();
+    }
+
+    pub(in crate::session_window) fn blur_surface(&mut self) {
+        if self.surfaces.focused.is_none() {
+            return;
+        }
+        self.surface_cancel_drag();
+        if let Some(id) = self.surfaces.focused.take()
+            && let Some(page) = self.surfaces.pages.get(&id)
+        {
+            page.view.set_input_focus(false);
+            let _ = page.send(&self.client, id, PageAction::Focus(false));
+            self.shortcut.borrow_mut().leader_deadline = None;
+            if page.view.has_native_focus() {
+                self.focus_terminal_hwnd();
+            }
+        }
+    }
+
+    pub(super) fn focus_surface(&mut self, id: Id) -> Result<()> {
+        if self.surfaces.focused == Some(id)
+            && (self.surfaces.focused() || self.surfaces.captured())
+        {
+            return Ok(());
+        }
+        if !self.show_surfaces() || !self.surfaces.accepts(id) {
+            return Ok(());
+        }
+        self.release_keys();
+        self.restore_terminal_focus();
+        if self.active_pane() != Some(id.0) {
+            self.send(Command::FocusPane(id.0));
+        }
+        let page = &self.surfaces.pages[&id];
+        page.view
+            .set_modal_shortcuts(&self.shortcut.borrow().printable_shortcuts());
+        page.view.focus()?;
+        page.view.set_input_focus(true);
+        self.surfaces.focused = Some(id);
+        if let Err(error) = page.send(&self.client, id, PageAction::Focus(true)) {
+            tracing::warn!("notify Orzma focus: {error:#}");
+        }
+        Ok(())
     }
 
     pub(in crate::session_window) fn surface_pointer(
@@ -223,25 +142,48 @@ impl AttachedWindow {
         button: Option<(ElementState, MouseButton)>,
     ) -> bool {
         let pressed = matches!(button, Some((ElementState::Pressed, _)));
-        let hit = self.surface_target(point);
-        if pressed {
-            self.focus_surface(hit.map(|(target, _)| target.id));
-        }
-        let Some((target, point)) = hit else {
+        let Some((target, point)) = self.surface_target(point) else {
+            if pressed {
+                self.blur_surface();
+            }
             self.surface_leave();
             return false;
         };
+        if pressed && let Err(error) = self.focus_surface(target.id) {
+            self.surface_failed(target.id, error);
+            return true;
+        }
         if self.surfaces.hover != Some(target.id) {
             self.configured.leave();
             self.surface_leave();
             self.surfaces.hover = Some(target.id);
         }
-        if let Some(input) = self.surfaces.mouse(point, button, self.keys.mods) {
-            self.window.set_cursor(CursorIcon::Default);
-            self.surface_input(target.id, input);
+        let kind = if let Some((_, button)) = button {
+            let (mask, down, up) = button_message(button);
+            if pressed {
+                self.surfaces.buttons |= mask;
+                down
+            } else {
+                if self.surfaces.buttons & mask == 0 {
+                    return true;
+                }
+                self.surfaces.buttons &= !mask;
+                up
+            }
+        } else {
+            WM_MOUSEMOVE
+        };
+        self.window.set_cursor(CursorIcon::Default);
+        let keys = mouse_keys(self.surfaces.buttons, self.keys.mods);
+        if let Err(error) = self.surfaces.pages[&target.id]
+            .view
+            .mouse(kind, keys, 0, point.x, point.y)
+        {
+            self.surface_failed(target.id, error);
         }
         true
     }
+
     pub(in crate::session_window) fn surface_wheel(
         &mut self,
         delta: MouseScrollDelta,
@@ -250,45 +192,21 @@ impl AttachedWindow {
         let Some((target, point)) = self.surface_target(point) else {
             return false;
         };
-        for input in self.surfaces.wheel(delta, point, self.keys.mods) {
-            self.surface_input(target.id, input);
-        }
-        true
-    }
-
-    pub(in crate::session_window) fn surface_keyboard(&self) -> Option<Id> {
-        self.surfaces
-            .focused
-            .filter(|_| self.show_surfaces() && !self.configured.focused())
-    }
-    pub(in crate::session_window) fn surface_text(&mut self, text: &str) -> bool {
-        let Some(id) = self.surface_keyboard() else {
-            return false;
-        };
-        self.surface_input(id, Input::Commit(text.to_owned()));
-        true
-    }
-    pub(in crate::session_window) fn surface_ime(&mut self, event: &Ime) -> bool {
-        let Some(id) = self.surface_keyboard() else {
-            return false;
-        };
-        if let Some(input) = self.surfaces.ime(event) {
-            self.surface_input(id, input);
-        }
-        true
-    }
-    pub(in crate::session_window) fn surface_key(&mut self, key: &KeyPress) -> bool {
-        let Some(id) = self.surface_keyboard() else {
-            return false;
-        };
-        for input in self.surfaces.key(
-            id,
-            key.vk,
-            key.shortcut_modifiers(),
-            key.text(),
-            key.repeats,
-        ) {
-            self.surface_input(id, input);
+        let (x, y) = wheel_deltas(delta);
+        let keys = mouse_keys(self.surfaces.buttons, self.keys.mods);
+        for (kind, amount) in [(WM_MOUSEHWHEEL, x), (WM_MOUSEWHEEL, y)] {
+            if amount != 0
+                && let Err(error) = self.surfaces.pages[&target.id].view.mouse(
+                    kind,
+                    keys,
+                    amount as u32,
+                    point.x,
+                    point.y,
+                )
+            {
+                self.surface_failed(target.id, error);
+                break;
+            }
         }
         true
     }

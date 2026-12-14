@@ -1,23 +1,6 @@
 use anyhow::{Context, Result};
-use data_encoding::HEXLOWER;
-use laztty_win_ipc::{
-    pipe::create_server,
-    security::{SecurityDescriptor, create_private_directory},
-};
+use laztty_win_ipc::security::create_private_directory;
 use std::path::Path;
-use tokio::net::windows::named_pipe::NamedPipeServer;
-
-pub(super) fn credentials() -> Result<(String, String)> {
-    let random = random_bytes::<48>()?;
-    Ok((
-        format!("{}{}", crate::PIPE_PREFIX, HEXLOWER.encode(&random[..16])),
-        HEXLOWER.encode(&random[16..]),
-    ))
-}
-
-pub(super) fn anchor_ticket() -> Result<String> {
-    Ok(HEXLOWER.encode(&random_bytes::<16>()?))
-}
 
 pub(super) fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     let mut random = [0u8; N];
@@ -25,28 +8,15 @@ pub(super) fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     Ok(random)
 }
 
-pub(super) struct UserOnly(SecurityDescriptor);
-
-impl UserOnly {
-    pub fn new() -> Result<Self> {
-        Ok(Self(SecurityDescriptor::for_current_user("", "GA")?))
-    }
-
-    pub fn create_socket_directory(path: &Path) -> Result<()> {
-        create_private_directory(path)?;
-        Ok(())
-    }
-
-    pub fn listen(&self, path: &str, first: bool) -> Result<NamedPipeServer> {
-        create_server(path, &self.0, first, Some(super::server::MAX_CLIENTS + 1))
-            .context("create local surface pipe")
-    }
+pub(super) fn create_socket_directory(path: &Path) -> Result<()> {
+    create_private_directory(path)?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use laztty_win_ipc::security::checked;
+    use laztty_win_ipc::security::{SecurityDescriptor, checked};
     use std::{ffi::c_void, mem, os::windows::ffi::OsStrExt, ptr};
     use windows_sys::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetFileSecurityW,
@@ -86,7 +56,7 @@ mod tests {
         let socket = super::super::socket::Endpoint::bind(std::sync::Arc::new(|_| {})).unwrap();
         let env = socket.child_env();
         let path = Path::new(&env[0].1);
-        let acl = UserOnly::new().unwrap();
+        let acl = SecurityDescriptor::for_current_user("", "GA").unwrap();
 
         for path in [path, path.parent().unwrap()] {
             let path: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -113,7 +83,7 @@ mod tests {
                 .unwrap();
                 assert_single_user_ace(
                     descriptor_dacl(descriptor),
-                    descriptor_dacl(acl.0.attributes().lpSecurityDescriptor),
+                    descriptor_dacl(acl.attributes().lpSecurityDescriptor),
                 );
             }
         }

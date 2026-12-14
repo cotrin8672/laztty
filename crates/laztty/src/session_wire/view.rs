@@ -7,7 +7,7 @@ const CHUNK_BYTES: usize = 64 << 10;
 const VIEW_LIMIT: usize = LIMIT + (laztty_core::MAX_FRAME_IMAGE_BYTES * 4).div_ceil(3);
 const BINARY_VIEW_LIMIT: usize = LIMIT + laztty_core::MAX_FRAME_IMAGE_BYTES;
 
-fn view_limit(codec: WireCodec) -> usize {
+pub(super) fn view_limit(codec: WireCodec) -> usize {
     match codec {
         WireCodec::Json => VIEW_LIMIT,
         WireCodec::Binary => BINARY_VIEW_LIMIT,

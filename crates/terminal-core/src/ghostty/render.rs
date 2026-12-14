@@ -551,7 +551,6 @@ impl Terminal {
                 default_fg,
                 default_bg,
                 modes,
-                inline_anchor: self.inline_anchor_for_frame(),
                 webviews: self.placements_with_overscan(preceding),
                 images: snapshot.images(),
                 sized_text: self.collect_sized_text(&viewport.sized_rows, scroll_offset),

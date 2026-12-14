@@ -11,11 +11,6 @@ use std::path::PathBuf;
 pub enum Command {
     /// Explicit paste from the local Windows logon, only in a focused view.
     PasteClipboard,
-    Surface {
-        pane: u64,
-        id: u64,
-        input: crate::surface_host::Input,
-    },
     Reload(Box<super::Reload>),
     Resize {
         grid: (u16, u16),
@@ -120,7 +115,6 @@ impl Command {
                     ..
                 } | Self::CancelPreparation(_)
                     | Self::CopyOutput { .. }
-                    | Self::Surface { .. }
                     | Self::History {
                         action: super::HistoryAction::Select(_),
                         ..

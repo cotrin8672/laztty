@@ -40,7 +40,7 @@ pub(super) fn read_body_with<T: DeserializeOwned>(
     decode_slice(&body, codec)
 }
 
-fn decode_slice<T: DeserializeOwned>(body: &[u8], codec: WireCodec) -> Result<T> {
+pub(super) fn decode_slice<T: DeserializeOwned>(body: &[u8], codec: WireCodec) -> Result<T> {
     match codec {
         WireCodec::Json => Ok(serde_json::from_slice(body)?),
         WireCodec::Binary => {

@@ -94,6 +94,9 @@ impl AttachedWindow {
         let action = if self.can_review(&prompt)
             && let Ok(owner) = hwnd(&self.window)
         {
+            // Key-up may go to the dialog. The subsequent stale blur must not
+            // have to release these keys or change the PTY focus.
+            self.release_keys();
             let action = dialog::ask(owner, &self.client, &prompt);
             self.review_focus.finish(action, owns_focus(owner))
         } else {

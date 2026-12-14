@@ -74,8 +74,7 @@ def run_suite(binary, out, env, log, all_cases, shard):
     run("workspace_recovery", *common, "--out", out / "workspace")
     run("ordinary_launch", *common, "--out", out / "ordinary")
     for mode in ("blur", "split-blur"):
-        run("shared_webview", *common, "--view", binary.with_name("laztty-view.exe"),
-            "--out", out / mode, "--" + mode)
+        run("shared_webview", *common, "--out", out / mode, "--" + mode)
     run("neovim_resume")
 
 

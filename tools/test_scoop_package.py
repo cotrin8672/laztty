@@ -49,7 +49,9 @@ def main():
             env = dict(os.environ, SCOOP=str(scoop_root),
                        SCOOP_GLOBAL=str(scoop_root / "global"), SCOOP_CACHE=str(scoop_root / "cache"),
                        XDG_CONFIG_HOME=str(scoop_root / "config"))
-            scoop = ["pwsh", "-NoProfile", "-File", str(script)]
+            # SCOOP alone does not isolate the user's PATH or Start menu.
+            launcher = Path(__file__).with_name("run_isolated_scoop.ps1")
+            scoop = ["pwsh", "-NoProfile", "-File", str(launcher), str(script)]
             subprocess.run([*scoop, "bucket", "add", "laztty", repo.as_uri()],
                            env=env, check=True, timeout=60)
             subprocess.run([*scoop, "install", "--no-update-scoop", "laztty/laztty"],
@@ -58,14 +60,19 @@ def main():
             for name in ("conpty.dll", "OpenConsole.exe", "Noto-Emoji-LICENSE.txt", *manifest["bin"],
                          "integrations/neovim/README.md", "integrations/neovim/lua/laztty/smart_splits.lua", "integrations/neovim/lua/laztty/resume.lua"):
                 assert (installed / name).is_file(), name
+            assert (scoop_root / "start-menu" / "laztty.lnk").is_file()
             cli = scoop_root / "shims" / "laztty.exe"
             runtime = json.loads((installed / "laztty-runtime.json").read_text(encoding="utf-8"))
-            for name in ("laztty.exe", "laztty-view.exe", "conpty.dll", "OpenConsole.exe"):
+            assert not (installed / "laztty-view.exe").exists()
+            assert not cli.with_name("laztty-view.exe").exists()
+            for name in ("laztty.exe", "conpty.dll", "OpenConsole.exe"):
                 with (installed / name).open("rb") as stream:
                     assert hashlib.file_digest(stream, "sha256").hexdigest() == runtime[name], name
-            result = subprocess.run([str(cli), "--help"], stdout=subprocess.PIPE,
-                                    check=True, timeout=30)
-            assert b"--help" in result.stdout, result.stdout
+            for command in ([], ["test"], ["view"]):
+                result = subprocess.run([str(cli), *command, "--help"], stdout=subprocess.PIPE,
+                                        check=True, timeout=30)
+                assert b"--help" in result.stdout, result.stdout
+                assert " ".join(["laztty", *command]).encode() in result.stdout, result.stdout
         finally:
             server.shutdown()
             thread.join()

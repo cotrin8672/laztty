@@ -117,6 +117,95 @@ fn generation_routing_excludes_creation_remote_and_ssh_shared_requests() {
 }
 
 #[test]
+fn interactive_window_detach_runs_before_generation_forwarding() {
+    use generations::Destination::{Running, Saved};
+    use std::cell::RefCell;
+
+    // Interactive attach/recover must detach before checking other generations,
+    // so forwarding neither runs twice nor blocks the calling console.
+    for args in [&["attach", "work"][..], &["recover", "work"][..]] {
+        let ParsedSession::Command { command, .. } = parse_args(args).unwrap() else {
+            panic!("expected command for {args:?}");
+        };
+        let events = RefCell::new(Vec::new());
+        let handled = route_before_dispatch(
+            &command,
+            false,
+            || {
+                events.borrow_mut().push("detach");
+                Some(Ok(()))
+            },
+            |_, _| {
+                events.borrow_mut().push("forward");
+                Ok(true)
+            },
+            || events.borrow_mut().push("notify"),
+        )
+        .unwrap();
+        assert!(handled);
+        assert_eq!(*events.borrow(), ["detach"], "{args:?}");
+    }
+
+    // Inside the detached child (`pending = true`), forwarding runs once in
+    // detached mode and notifies the waiting launcher on handoff.
+    for (args, expected) in [
+        (&["attach", "work"][..], Some(Running("work"))),
+        (&["recover", "work"][..], Some(Saved("work"))),
+    ] {
+        let ParsedSession::Command { command, .. } = parse_args(args).unwrap() else {
+            panic!("expected command for {args:?}");
+        };
+        let events = RefCell::new(Vec::new());
+        let handled = route_before_dispatch(
+            &command,
+            true,
+            || {
+                events.borrow_mut().push("detach");
+                Some(Ok(()))
+            },
+            |dest, detached| {
+                assert_eq!(dest, expected);
+                assert!(detached);
+                events.borrow_mut().push("forward");
+                Ok(true)
+            },
+            || events.borrow_mut().push("notify"),
+        )
+        .unwrap();
+        assert!(handled);
+        assert_eq!(*events.borrow(), ["forward", "notify"], "{args:?}");
+    }
+
+    // Non-window commands bypass detach and forward synchronously.
+    for args in [
+        &["close", "work"][..],
+        &["recover", "work", "--discard"][..],
+    ] {
+        let ParsedSession::Command { command, .. } = parse_args(args).unwrap() else {
+            panic!("expected command for {args:?}");
+        };
+        let events = RefCell::new(Vec::new());
+        let handled = route_before_dispatch(
+            &command,
+            false,
+            || {
+                events.borrow_mut().push("detach");
+                Some(Ok(()))
+            },
+            |_, detached| {
+                assert!(!detached);
+                events.borrow_mut().push("forward");
+                Ok(true)
+            },
+            || events.borrow_mut().push("notify"),
+        )
+        .unwrap();
+        assert!(handled);
+        assert_eq!(*events.borrow(), ["forward"], "{args:?}");
+    }
+}
+
+#[test]
 fn only_explicit_ask_reaches_a_local_logon_launch() {
     let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
     let path = file.path().to_str().unwrap();

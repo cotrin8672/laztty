@@ -12,12 +12,17 @@ mod clipboard;
 mod codec;
 mod history;
 mod input;
-mod surface_cache;
 pub use history::HistoryAction;
-pub(crate) use surface_cache::SurfaceCache;
 #[cfg(test)]
 mod tests;
 mod view;
+mod webview;
+mod window;
+// Limit page requests across the whole attachment, including all mounts.
+pub(crate) const ASSET_REQUESTS: usize = 32;
+pub(crate) const PAGE_CALLS: usize = 16;
+pub use webview::{PageAction, PagePush, PageRequest, Surface, WindowPush};
+pub(crate) use window::{Lane, WindowReader, write_window};
 
 #[cfg(test)]
 pub use self::clipboard::CLIPBOARD_PART_BYTES;
@@ -32,7 +37,7 @@ pub use self::input::{Command, Input, Physical};
 pub use self::view::{read_view, write_view};
 pub use self::view::{read_view_with, write_legacy_view, write_view_with};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The server accepts `Command::KittyDnd` and sends `WindowReply::dnd`.
 pub const FEATURE_KITTY_DND: &str = "kitty-dnd";
 /// The server accepts `Command::AdjustPane`.
@@ -232,6 +237,8 @@ pub enum Request {
     },
     /// Switch an attached connection to independent window input and view responses.
     StartWindow,
+    EnableWebviews,
+    Webview(PageRequest),
     WindowFocus {
         focused: bool,
         epoch: u64,
@@ -408,21 +415,6 @@ pub struct WindowReply {
 pub struct PaneDnd {
     pub pane: u64,
     pub event: DndEvent,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct Surface {
-    /// Only the previous snapshot on this connection may supply this PNG.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub reuse_png: bool,
-    pub pane: u64,
-    pub id: u64,
-    /// Socket placement ID, or the pane's inline form anchor when absent.
-    pub instance: Option<String>,
-    pub size: laztty_surface::CellSize,
-    pub frame: crate::surface_host::Frame,
-    pub focused: bool,
-    pub interactive: bool,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -7,6 +7,15 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 mod resume;
 
+fn write_reply(server: &mut TcpStream, reply: &impl serde::Serialize) -> Result<()> {
+    wire::write_window(
+        &Mutex::new(server),
+        WireCodec::Json,
+        wire::Lane::View,
+        reply,
+    )
+}
+
 impl SessionClient {
     pub(crate) fn test_window_on_pipe(
         pipe: session_pipe::Pipe,
@@ -331,7 +340,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
                 command: Command::NewTab
             }
         ));
-        wire::write(
+        write_reply(
             &mut server,
             &WindowReply {
                 link: None,
@@ -452,7 +461,7 @@ fn coalesced_window_snapshots_keep_bounded_ordered_shell_events() {
                 })
                 .collect(),
         };
-        wire::write(
+        write_reply(
             &mut server,
             &WindowReply {
                 link: None,
@@ -533,7 +542,7 @@ fn large_clipboard_writes_and_read_replies_travel_in_ordered_parts() {
             "clipboard": clipboard,
             "clipboard_read": clipboard_read,
         });
-        wire::write(&mut server, &message).unwrap();
+        write_reply(&mut server, &message).unwrap();
         ready.recv_timeout(TIMEOUT).unwrap();
     };
     let text = "日本語".repeat(wire::CLIPBOARD_PART_BYTES / 4);
@@ -656,7 +665,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
         }
     ));
     // This view was requested before the switch.
-    wire::write(&mut server, &reply(Reply::Snapshot(snapshot(1)))).unwrap();
+    write_reply(&mut server, &reply(Reply::Snapshot(snapshot(1)))).unwrap();
     ready.recv_timeout(TIMEOUT).unwrap();
     assert!(window.take_update().unwrap().is_ok());
     assert!(window.selection_pending());
@@ -666,7 +675,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
         wire::read(&mut server).unwrap(),
         Request::Poll { after: Some(1) }
     ));
-    wire::write(&mut server, &reply(Reply::Snapshot(snapshot(2)))).unwrap();
+    write_reply(&mut server, &reply(Reply::Snapshot(snapshot(2)))).unwrap();
     ready.recv_timeout(TIMEOUT).unwrap();
     assert!(window.selection_pending());
     assert!(window.take_update().unwrap().is_ok());
@@ -689,21 +698,99 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
             ..
         }
     ));
-    wire::write(&mut server, &reply(Reply::Unchanged)).unwrap();
+    write_reply(&mut server, &reply(Reply::Unchanged)).unwrap();
     ready.recv_timeout(TIMEOUT).unwrap();
     assert!(window.selection_pending());
     assert!(matches!(
         wire::read(&mut server).unwrap(),
         Request::Poll { after: Some(2) }
     ));
-    wire::write(&mut server, &reply(Reply::Unchanged)).unwrap();
+    write_reply(&mut server, &reply(Reply::Unchanged)).unwrap();
     ready.recv_timeout(TIMEOUT).unwrap();
     assert!(window.take_update().is_none());
     assert!(!window.selection_pending());
 }
 
 #[test]
-fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
+fn stalled_gui_limits_assets_without_losing_the_session_or_resync() {
+    use wire::{PagePush, WindowPush};
+    let mut state = WindowState {
+        push_bytes: 96 << 20,
+        ..Default::default()
+    };
+    let push = |action| WindowPush {
+        pane: 1,
+        id: 2,
+        generation: 3,
+        action,
+    };
+    state
+        .queue_webview(push(PagePush::Asset {
+            request: 7,
+            status: 200,
+            mime: "image/png".into(),
+            bytes: vec![1, 2],
+        }))
+        .unwrap();
+    assert!(state.queue_webview(push(PagePush::Resync)).unwrap());
+    assert!(!state.take_event_gap());
+    assert!(matches!(state.pushes.pop_front().unwrap().action,
+        PagePush::Asset{request:7,status:503,bytes,..} if bytes.is_empty()));
+    assert!(state.take_event_gap());
+    assert!(!state.take_event_gap());
+}
+
+#[test]
+fn stalled_window_coalesces_event_loss_and_preserves_replies() {
+    use wire::{PagePush, WindowPush};
+    let mut state = WindowState::default();
+    let push = |action| WindowPush {
+        pane: 1,
+        id: 2,
+        generation: 3,
+        action,
+    };
+    let event = || {
+        push(PagePush::Event {
+            event: "changed".into(),
+            payload: serde_json::Value::Null,
+        })
+    };
+    for _ in 0..1024 {
+        state.queue_webview(event()).unwrap();
+    }
+    assert_eq!(state.pushes.len(), 256);
+    assert!(!state.take_event_gap());
+    state
+        .queue_webview(push(PagePush::Reply {
+            page_req: "o1".into(),
+            outcome: Ok(serde_json::Value::Null),
+        }))
+        .unwrap();
+    assert!(matches!(
+        state.pushes.back().unwrap().action,
+        PagePush::Reply { .. }
+    ));
+    assert!(!state.needs_page_drain());
+    for _ in 0..128 {
+        state
+            .queue_webview(push(PagePush::Navigate(laztty_surface::Navigation::Back)))
+            .unwrap();
+    }
+    assert!(state.needs_page_drain());
+    while let Some(item) = state.pushes.pop_front() {
+        state.push_bytes -= item.cost();
+    }
+    assert_eq!(state.push_bytes, 0);
+    assert!(!state.needs_page_drain());
+    assert!(state.take_event_gap());
+    assert!(!state.take_event_gap());
+    assert!(state.queue_webview(event()).unwrap());
+    assert_eq!(state.pushes.len(), 1);
+}
+
+#[test]
+fn full_input_queue_delivers_latest_focus_and_webview_consent_when_writes_resume() {
     let (peer, mut server) = connected_streams();
     let shutdown = peer.try_clone().unwrap();
     let (resume, paused) = mpsc::sync_channel(1);
@@ -751,11 +838,12 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
         window.send(Command::TakeSize).unwrap_err().to_string(),
         "session input queue is full"
     );
+    window.enable_webviews().unwrap();
     for focused in [true, false, true, true] {
         window.focus(focused).unwrap();
     }
 
-    wire::write(
+    write_reply(
         &mut server,
         &WindowReply {
             link: None,
@@ -784,6 +872,10 @@ fn full_input_queue_delivers_the_latest_focus_when_writes_resume() {
             epoch: 3,
             clipboard_transfer: true,
         }
+    ));
+    assert!(matches!(
+        wire::read(&mut server).unwrap(),
+        Request::EnableWebviews
     ));
     let mut index = 0;
     let mut polled = false;
@@ -926,8 +1018,10 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
             scroll_ack: None,
             shell_events: Vec::new(),
         };
-        wire::write_view_with(
-            &mut server,
+        wire::write_window(
+            &Mutex::new(&mut server),
+            WireCodec::Binary,
+            wire::Lane::View,
             &WindowReply {
                 link: None,
                 dnd: Vec::new(),
@@ -938,7 +1032,6 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
                 clipboard_read: None,
                 program_prompt: None,
             },
-            WireCodec::Binary,
         )
         .unwrap();
 
@@ -980,8 +1073,10 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
             scroll_ack: None,
             shell_events: Vec::new(),
         };
-        wire::write_view_with(
-            &mut server,
+        wire::write_window(
+            &Mutex::new(&mut server),
+            WireCodec::Binary,
+            wire::Lane::View,
             &WindowReply {
                 link: None,
                 dnd: Vec::new(),
@@ -992,7 +1087,6 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
                 clipboard_read: None,
                 program_prompt: None,
             },
-            WireCodec::Binary,
         )
         .unwrap();
 
@@ -1000,8 +1094,10 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
             wire::read_with(&mut server, WireCodec::Binary).unwrap(),
             Request::Poll { after: Some(11) }
         ));
-        wire::write_view_with(
-            &mut server,
+        wire::write_window(
+            &Mutex::new(&mut server),
+            WireCodec::Binary,
+            wire::Lane::View,
             &WindowReply {
                 link: None,
                 dnd: Vec::new(),
@@ -1012,7 +1108,6 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
                 clipboard_read: None,
                 program_prompt: None,
             },
-            WireCodec::Binary,
         )
         .unwrap();
     });

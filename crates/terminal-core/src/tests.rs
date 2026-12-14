@@ -119,9 +119,8 @@ fn verify_repaint_deadline(registered: bool) {
         move || {
             let mut screen = Screen::new(Size::new(8, 2).unwrap()).unwrap();
             if registered {
-                let id = inline_anchors::InlineTicket::parse(b"0123456789abcdef0123456789abcdef")
-                    .unwrap();
-                assert!(screen.ghostty.register_inline(id));
+                let id = InlineTicket::parse(b"0123456789abcdef0123456789abcdef").unwrap();
+                assert!(screen.ghostty.register(id));
             }
             screen
         },

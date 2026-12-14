@@ -379,6 +379,9 @@ impl Server {
                 bail!("session handshake already completed")
             }
             Request::StartWindow => bail!("attach to a session before starting a window"),
+            Request::EnableWebviews | Request::Webview(_) => {
+                bail!("start a session window before using WebViews")
+            }
             Request::LinkAt(_) => bail!("start a session window before querying a link"),
             Request::WindowFocus { .. } | Request::ClipboardReply { .. } => {
                 bail!("start a session window before sending focus or clipboard replies")
@@ -657,6 +660,8 @@ fn guest_can_request(request: &Request) -> bool {
         | Request::Attach { .. }
         | Request::WatchShellEvents(_)
         | Request::StartWindow
+        | Request::EnableWebviews
+        | Request::Webview(_)
         | Request::WindowFocus { .. }
         // Clipboard text from the window is input the window could also paste.
         | Request::ClipboardReply { .. }

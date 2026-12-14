@@ -300,12 +300,8 @@ jobs:
         run: |
           . "$env:RUNNER_TEMP/coverage-env.ps1"
           # Match windows-build-cache.yml so Cargo resolves the same dependency features.
-          $probe = @(cargo +stable test --locked --workspace --no-run --message-format=json |
-            ForEach-Object { ConvertFrom-Json -InputObject $_ } |
-            Where-Object { $_.executable -and $_.profile.test -and $_.target.name -eq 'laztty' } |
-            ForEach-Object { $_.executable })
-          if ($LASTEXITCODE -ne 0 -or $probe.Count -ne 1) { throw 'Expected one instrumented laztty test executable' }
-          "COVERAGE_PROBE=$($probe[0])" >> $env:GITHUB_ENV
+          cargo +stable test --locked --workspace --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Integration tests already build the normal binary with the workspace test dependencies.
           if (!(Test-Path -LiteralPath $env:COVERAGE_EXE -PathType Leaf)) { throw 'Missing instrumented laztty.exe' }
       - name: Run instrumented workspace tests
@@ -345,7 +341,19 @@ jobs:
         shell: pwsh
         run: |
           . "$env:RUNNER_TEMP/coverage-env.ps1"
-          python tools/check_shared_webview_windows.py --binary $env:COVERAGE_EXE --probe $env:COVERAGE_PROBE --out target/quality/host-coverage/webview
+          python tools/check_shared_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --out target/quality/host-coverage/webview
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Measure WebView placement coverage
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          python tools/check_shared_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --placement --out target/quality/host-coverage/placement
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Measure SSH WebView recovery coverage
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          python tools/check_ssh_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --recovery --out target/quality/host-coverage/ssh-webview
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Generate Windows workspace coverage reports
         id: report

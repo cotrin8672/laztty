@@ -37,7 +37,7 @@ impl WebViewCells {
     }
 }
 
-fn to_rect(rect: PixelRect) -> RECT {
+pub(crate) fn to_rect(rect: PixelRect) -> RECT {
     RECT {
         left: rect.left,
         top: rect.top,
@@ -97,6 +97,7 @@ pub(crate) fn placement(
         pane_clip,
         displacement,
         overlay_top,
+        Default::default(),
     )?;
     Some(Placement {
         bounds: to_rect(placed.bounds),
