@@ -335,7 +335,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 26
     outputs:
-      passed: ${{ steps.verify.outputs.passed }}
+      passed: ${{ steps.motion.outcome == 'success' && steps.recovery.outcome == 'success' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -349,11 +349,15 @@ jobs:
           python-version: '3.13'
       - name: Install the Python script runner
         run: python -m pip install uv==0.12.19
-      - name: Verify scroll, WebView clicks, pane input and program recovery on private desktops
-        id: verify
+      - name: Verify scroll, WebView clicks and pane input on private desktops
+        id: motion
         run: |
           uv run --python 3.13 --script tools/check_distribution_desktop.py target/package/laztty-windows-x64.zip --manifest target/package/laztty.json --output target/desktop-e2e --configure-hosted-runner
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify program recovery on private desktops
+        id: recovery
+        if: ${{ !cancelled() && steps.motion.outcome != 'skipped' }}
+        run: |
           Expand-Archive -LiteralPath target/package/laztty-windows-x64.zip -DestinationPath target/resume-bundle
           uv run --python 3.13 --script tools/check_program_resume_windows.py --managed-server --binary target/resume-bundle/laztty.exe --out target/desktop-e2e/program-resume
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -406,7 +410,6 @@ jobs:
               Get-Content target/desktop-e2e/standard-user/run.log
             }
           }
-          'passed=true' >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
