@@ -6,6 +6,7 @@ use super::{
 use std::{
     fs::{File, OpenOptions},
     io,
+    mem::size_of,
     os::windows::{
         ffi::OsStrExt,
         fs::OpenOptionsExt,
@@ -19,8 +20,9 @@ use windows_sys::Win32::{
     Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER,
         Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
-        CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, GetAce, INHERIT_ONLY_ACE, INHERITED_ACE,
-        OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
+        CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorControl,
+        INHERIT_ONLY_ACE, INHERITED_ACE, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
+        SE_DACL_PROTECTED,
     },
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ALL_ACCESS,
@@ -160,6 +162,12 @@ fn verify_access(file: &File, kind: Kind, user: &str) -> io::Result<()> {
     if owner.is_null() || dacl.is_null() {
         return Err(denied("workspace storage requires an owner and DACL"));
     }
+    let (mut control, mut revision) = (0, 0);
+    // SAFETY: descriptor is the live LocalFree allocation returned by GetSecurityInfo.
+    checked(unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) })?;
+    if kind == Kind::PrivateDirectory && control & SE_DACL_PROTECTED == 0 {
+        return Err(denied("private storage requires a protected DACL"));
+    }
     // SAFETY: owner points into the live descriptor.
     let owner = unsafe { SidString::new(owner) }?
         .to_utf8()
@@ -188,6 +196,9 @@ fn verify_access(file: &File, kind: Kind, user: &str) -> io::Result<()> {
         if ty != ACCESS_ALLOWED_ACE_TYPE {
             return Err(denied("unsupported workspace access control entry"));
         }
+        if usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>() {
+            return Err(denied("truncated workspace access control entry"));
+        }
         let ace = raw.cast::<ACCESS_ALLOWED_ACE>();
         // SAFETY: GetSecurityInfo returned a Windows allow ACE. Its variable-length
         // SID begins at SidStart and is owned by the still-live descriptor.
@@ -213,6 +224,9 @@ fn verify_grant(kind: Kind, user: &str, sid: &str, mask: u32, flags: u32) -> io:
             return Err(denied("another principal can modify the workspace parent"));
         }
     } else {
+        if kind == Kind::PrivateDirectory && flags & INHERITED_ACE != 0 {
+            return Err(denied("private storage ACE cannot be inherited"));
+        }
         let inherit = if kind == Kind::PrivateDirectory {
             OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
         } else {

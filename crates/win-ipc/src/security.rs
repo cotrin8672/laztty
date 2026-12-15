@@ -17,6 +17,7 @@ use std::{
     path::Path,
     ptr, slice,
     string::FromUtf16Error,
+    sync::OnceLock,
 };
 use windows_sys::Win32::{
     Foundation::{HANDLE, LocalFree},
@@ -123,16 +124,37 @@ impl SidString {
 }
 
 pub fn current_user_sid() -> io::Result<String> {
+    static SID: OnceLock<String> = OnceLock::new();
+    if let Some(sid) = SID.get() {
+        return Ok(sid.clone());
+    }
     // SAFETY: GetCurrentProcess returns a valid pseudo-handle.
     let token = unsafe { process_token(GetCurrentProcess()) }?;
     let user = token_information(&token, TokenUser).map_err(|error| match error {
         TokenInformationError::Size(error) | TokenInformationError::Read(error) => error,
     })?;
-    // SAFETY: The usize-aligned TokenUser buffer contains TOKEN_USER and the SID
-    // it references. It remains live until SidString copies the SID.
-    let text = unsafe { SidString::new((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid) }?;
-    text.to_utf8()
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    if user.len().saturating_mul(size_of::<usize>()) < size_of::<TOKEN_USER>() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "token user buffer is too small",
+        ));
+    }
+    // SAFETY: The buffer is large enough for TOKEN_USER and remains live until
+    // SidString copies the SID it references.
+    let user = unsafe { &*user.as_ptr().cast::<TOKEN_USER>() };
+    if user.User.Sid.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "token user has no SID",
+        ));
+    }
+    // SAFETY: The SID pointer points into the live token information buffer.
+    let text = unsafe { SidString::new(user.User.Sid) }?;
+    let sid = text
+        .to_utf8()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let _ = SID.set(sid.clone());
+    Ok(sid)
 }
 
 pub struct SecurityDescriptor(LocalAllocation);

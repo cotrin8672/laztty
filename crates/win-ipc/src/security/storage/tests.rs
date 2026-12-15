@@ -5,7 +5,13 @@ use std::{
     process::Command,
 };
 use windows_sys::Win32::{
-    Foundation::ERROR_PRIVILEGE_NOT_HELD, Storage::FileSystem::CreateDirectoryW,
+    Foundation::ERROR_PRIVILEGE_NOT_HELD,
+    Security::{
+        Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW},
+        DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
+    },
+    Storage::FileSystem::CreateDirectoryW,
     System::Threading::CREATE_NO_WINDOW,
 };
 
@@ -16,6 +22,41 @@ fn directory_with_acl(path: &Path, extra: &str) {
     let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: wide is terminated, and acl outlives the CreateDirectoryW call.
     checked(unsafe { CreateDirectoryW(wide.as_ptr(), &acl.attributes()) }).unwrap();
+}
+
+fn directory_with_unprotected_acl(path: &Path) {
+    let sid = current_user_sid().unwrap();
+    let acl = SecurityDescriptor::from_sddl(&format!("O:{sid}D:(A;OICI;FA;;;{sid})")).unwrap();
+    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: wide is terminated, and acl outlives the CreateDirectoryW call.
+    checked(unsafe { CreateDirectoryW(wide.as_ptr(), &acl.attributes()) }).unwrap();
+    let (mut present, mut defaulted, mut dacl) = (0, 0, ptr::null_mut());
+    // SAFETY: acl is a valid self-relative security descriptor.
+    checked(unsafe {
+        GetSecurityDescriptorDacl(
+            acl.attributes().lpSecurityDescriptor,
+            &mut present,
+            &mut dacl,
+            &mut defaulted,
+        )
+    })
+    .unwrap();
+    assert_ne!(present, 0);
+    // Windows protects an explicitly supplied DACL on create; clear the bit to
+    // exercise an unprotected DACL with the same single-user ACE.
+    // SAFETY: wide is terminated and dacl points into the live acl descriptor.
+    let status = unsafe {
+        SetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            dacl,
+            ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, 0);
 }
 
 fn rejected(result: io::Result<()>) {
@@ -56,6 +97,15 @@ fn creates_one_level_and_checks_inherited_files_and_link_counts() {
     rejected(ensure_private_directory(&path));
     fs::hard_link(&path, dir.join("alias")).unwrap();
     rejected(verify_private_file(&file));
+}
+
+#[test]
+fn unprotected_private_directory_dacl_is_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("unprotected");
+    directory_with_unprotected_acl(&dir);
+    rejected(verify_private_directory(&dir));
+    rejected(ensure_private_directory(&dir));
 }
 
 #[test]

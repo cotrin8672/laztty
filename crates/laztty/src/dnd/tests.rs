@@ -196,3 +196,20 @@ fn machine_id_reads_windows_machine_guid() {
     assert_eq!(digest.len(), 64);
     assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
 }
+
+#[test]
+fn drop_after_state_poison_still_marks_readers_dead() {
+    let hub = DndHub::new(|| {});
+    let (jobs, _) = mpsc::channel();
+    let alive = Arc::new(AtomicBool::new(true));
+    hub.start_reader(3, 1, jobs, alive.clone());
+    let poisoned = hub.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.state.lock().expect("fresh lock");
+        panic!("poison hub state");
+    })
+    .join();
+    assert!(hub.state.is_poisoned());
+    drop(hub);
+    assert!(!alive.load(Ordering::Acquire));
+}

@@ -453,11 +453,62 @@ fn place_pane_at_and_split_pane_do_not_clobber_active_selection() {
             "nu".into(),
             Some((missing, Direction::Right)),
         ),
-        None
+        Err(PlacePaneError::SplitTargetMissing(missing))
     );
     assert_eq!(mux.pane_count(), 3);
     assert_eq!(mux.tab_count(), 2);
     assert_eq!(mux.active_id(), pane0);
+}
+
+#[test]
+fn empty_multiplexer_safe_queries_do_not_panic() {
+    struct NoTerminal;
+    impl TerminalSlot for NoTerminal {
+        fn terminal(&self) -> Option<&laztty_core::TerminalSession> {
+            None
+        }
+    }
+    let mut mux = Multiplexer::new(NoTerminal, (81, 25), PathBuf::new(), "nu".into());
+    let only = mux.active_id();
+    drop(mux.close_pane(only));
+    assert_eq!(mux.try_active_id(), None);
+    assert_eq!(mux.active_tab_id(), None);
+    assert_eq!(mux.try_relative_tab(1), None);
+    assert_eq!(mux.active_ssh_host(), None);
+    assert_eq!(mux.split_size(Direction::Right), None);
+    assert_eq!(mux.neighbor(Direction::Right), None);
+    assert!(!mux.adjust_active_split(Direction::Right, 1));
+    mux.drain_inactive();
+}
+
+#[test]
+fn place_pane_rejects_foreign_and_duplicate_reservations() {
+    let mut mux = mux();
+    let mut foreign_source = Multiplexer::new((), (81, 25), PathBuf::new(), "nu".into());
+    let foreign = foreign_source.reserve_pane();
+    assert_eq!(
+        mux.place_pane_at(foreign, (), PathBuf::new(), "nu".into(), None),
+        Err(PlacePaneError::InvalidReservation(1))
+    );
+    assert_eq!(mux.pane_count(), 1);
+
+    let existing = mux
+        .split_pane(
+            mux.active_id(),
+            (),
+            PathBuf::new(),
+            "nu".into(),
+            Direction::Right,
+        )
+        .unwrap();
+    let mut duplicate_source = Multiplexer::new((), (81, 25), PathBuf::new(), "nu".into());
+    let duplicate = duplicate_source.reserve_pane();
+    assert_eq!(duplicate.id(), existing);
+    assert_eq!(
+        mux.place_pane_at(duplicate, (), PathBuf::new(), "nu".into(), None),
+        Err(PlacePaneError::InvalidReservation(existing))
+    );
+    assert_eq!(mux.pane_count(), 2);
 }
 
 #[test]
