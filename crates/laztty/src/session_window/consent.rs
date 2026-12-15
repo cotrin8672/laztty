@@ -5,9 +5,10 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, S_OK, WPARAM},
     UI::Controls::{
         TASKDIALOGCONFIG, TDCBF_NO_BUTTON, TDCBF_YES_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
-        TDF_POSITION_RELATIVE_TO_WINDOW, TDN_CREATED, TaskDialogIndirect,
+        TDF_CALLBACK_TIMER, TDF_POSITION_RELATIVE_TO_WINDOW, TDN_CREATED, TDN_TIMER,
+        TaskDialogIndirect,
     },
-    UI::WindowsAndMessaging::{IDNO, IDYES, SW_SHOW, ShowWindow},
+    UI::WindowsAndMessaging::{IDNO, IDYES, IsWindowVisible, SW_SHOW, ShowWindow},
 };
 
 const TITLE: &str = "laztty - SSH WebView";
@@ -18,12 +19,20 @@ fn approved(hr: i32, button: i32) -> bool {
 }
 
 unsafe extern "system" fn created(hwnd: HWND, msg: u32, _: WPARAM, _: LPARAM, _: isize) -> i32 {
+    // Windows can leave or put the DirectUI task dialog back into a hidden
+    // state during its modal loop. Show it on creation and recheck on timers,
+    // matching Chromium's task dialog workaround.
     if u32::try_from(TDN_CREATED) == Ok(msg) {
-        // Windows can leave the DirectUI task dialog hidden in its modal loop
-        // without ever showing it. Show the live dialog before returning.
         // SAFETY: `hwnd` is the live task dialog passed to the callback.
         unsafe {
             ShowWindow(hwnd, SW_SHOW);
+        }
+    } else if u32::try_from(TDN_TIMER) == Ok(msg) {
+        // SAFETY: `hwnd` is the live task dialog passed to the callback.
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                ShowWindow(hwnd, SW_SHOW);
+            }
         }
     }
     S_OK
@@ -37,7 +46,9 @@ pub(super) fn ask(owner: HWND) -> bool {
     let mut config: TASKDIALOGCONFIG = unsafe { mem::zeroed() };
     config.cbSize = mem::size_of::<TASKDIALOGCONFIG>() as u32;
     config.hwndParent = owner;
-    config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION
+        | TDF_POSITION_RELATIVE_TO_WINDOW
+        | TDF_CALLBACK_TIMER;
     config.pfCallback = Some(created);
     config.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
     config.pszWindowTitle = title.as_ptr();
