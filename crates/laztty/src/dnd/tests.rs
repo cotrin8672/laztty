@@ -97,6 +97,28 @@ fn replaced_drop_never_reads_the_new_native_payload_for_an_old_generation() {
 }
 
 #[test]
+fn rejecting_current_drop_releases_its_reader() {
+    let hub = DndHub::new(|| {});
+    let (jobs, _) = mpsc::channel();
+    let alive = Arc::new(AtomicBool::new(true));
+    hub.start_reader(3, 12, jobs, alive.clone());
+    hub.deliver(3, DndEvent::DropRejected { transfer: 12 });
+    assert!(!alive.load(Ordering::Acquire));
+}
+
+#[test]
+fn stop_reader_releases_only_a_matching_transfer() {
+    let hub = DndHub::new(|| {});
+    let (jobs, _) = mpsc::channel();
+    let alive = Arc::new(AtomicBool::new(true));
+    hub.start_reader(3, 12, jobs, alive.clone());
+    hub.stop_reader(3, 11);
+    assert!(alive.load(Ordering::Acquire));
+    hub.stop_reader(3, 12);
+    assert!(!alive.load(Ordering::Acquire));
+}
+
+#[test]
 fn status_for_a_previous_drag_does_not_authorize_a_new_hover() {
     let hub = DndHub::new(|| {});
     hub.deliver(
@@ -195,4 +217,21 @@ fn machine_id_reads_windows_machine_guid() {
     let digest = id.strip_prefix("1:").expect("machine id prefix");
     assert_eq!(digest.len(), 64);
     assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+}
+
+#[test]
+fn drop_after_state_poison_still_marks_readers_dead() {
+    let hub = DndHub::new(|| {});
+    let (jobs, _) = mpsc::channel();
+    let alive = Arc::new(AtomicBool::new(true));
+    hub.start_reader(3, 1, jobs, alive.clone());
+    let poisoned = hub.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.state.lock().expect("fresh lock");
+        panic!("poison hub state");
+    })
+    .join();
+    assert!(hub.state.is_poisoned());
+    drop(hub);
+    assert!(!alive.load(Ordering::Acquire));
 }

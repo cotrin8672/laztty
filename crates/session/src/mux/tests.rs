@@ -1,8 +1,33 @@
 mod model;
 
 use super::*;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+
 fn mux() -> Multiplexer<()> {
     Multiplexer::new((), (81, 25), PathBuf::from("C:/first"), "nu".into())
+}
+
+#[derive(Clone, Default)]
+struct RecordingSlot {
+    calls: Arc<Mutex<Vec<(u16, u16)>>>,
+    fail: Arc<AtomicBool>,
+}
+
+impl TerminalSlot for RecordingSlot {
+    fn terminal(&self) -> Option<&laztty_core::TerminalSession> {
+        None
+    }
+
+    fn resize_terminal(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
+        self.calls.lock().unwrap().push((cols, rows));
+        if self.fail.swap(false, Ordering::SeqCst) {
+            anyhow::bail!("resize failed");
+        }
+        Ok(())
+    }
 }
 
 #[test]
@@ -16,6 +41,37 @@ fn keyboard_moves_nearest_divider_in_both_directions() {
     assert_eq!(mux.active_rect().w, original.w - 1);
     assert!(mux.adjust_active_split(Direction::Left, 1));
     assert_eq!(mux.active_rect(), original);
+}
+
+#[test]
+fn failed_resize_all_restores_layout_and_rolls_back_terminals() {
+    let slot = RecordingSlot {
+        fail: Arc::new(AtomicBool::new(true)),
+        ..RecordingSlot::default()
+    };
+    let mut mux = Multiplexer::new(slot.clone(), (81, 25), PathBuf::new(), "nu".into());
+    let before = mux.active_rect();
+    assert!(mux.resize_all((120, 42), (8, 16)).is_err());
+    assert_eq!(mux.active_rect(), before);
+    assert_eq!(*slot.calls.lock().unwrap(), vec![(120, 42), (81, 25)]);
+}
+
+#[test]
+fn failed_divider_resize_restores_layout_and_rolls_back_terminals() {
+    let slot = RecordingSlot::default();
+    let mut mux = Multiplexer::new(slot.clone(), (80, 25), PathBuf::new(), "nu".into());
+    mux.split(slot.clone(), PathBuf::new(), "nu".into(), Direction::Right);
+    let before = mux.visible();
+    slot.fail.store(true, Ordering::SeqCst);
+    assert!(
+        mux.adjust_pane_and_resize(mux.active_id(), Direction::Left, 1)
+            .is_err()
+    );
+    assert_eq!(mux.visible(), before);
+    assert_eq!(
+        *slot.calls.lock().unwrap(),
+        vec![(38, 25), (39, 25), (40, 25)]
+    );
 }
 
 #[test]
@@ -453,11 +509,62 @@ fn place_pane_at_and_split_pane_do_not_clobber_active_selection() {
             "nu".into(),
             Some((missing, Direction::Right)),
         ),
-        None
+        Err(PlacePaneError::SplitTargetMissing(missing))
     );
     assert_eq!(mux.pane_count(), 3);
     assert_eq!(mux.tab_count(), 2);
     assert_eq!(mux.active_id(), pane0);
+}
+
+#[test]
+fn empty_multiplexer_safe_queries_do_not_panic() {
+    struct NoTerminal;
+    impl TerminalSlot for NoTerminal {
+        fn terminal(&self) -> Option<&laztty_core::TerminalSession> {
+            None
+        }
+    }
+    let mut mux = Multiplexer::new(NoTerminal, (81, 25), PathBuf::new(), "nu".into());
+    let only = mux.active_id();
+    drop(mux.close_pane(only));
+    assert_eq!(mux.try_active_id(), None);
+    assert_eq!(mux.active_tab_id(), None);
+    assert_eq!(mux.try_relative_tab(1), None);
+    assert_eq!(mux.active_ssh_host(), None);
+    assert_eq!(mux.split_size(Direction::Right), None);
+    assert_eq!(mux.neighbor(Direction::Right), None);
+    assert!(!mux.adjust_active_split(Direction::Right, 1));
+    mux.drain_inactive();
+}
+
+#[test]
+fn place_pane_rejects_foreign_and_duplicate_reservations() {
+    let mut mux = mux();
+    let mut foreign_source = Multiplexer::new((), (81, 25), PathBuf::new(), "nu".into());
+    let foreign = foreign_source.reserve_pane();
+    assert_eq!(
+        mux.place_pane_at(foreign, (), PathBuf::new(), "nu".into(), None),
+        Err(PlacePaneError::InvalidReservation(1))
+    );
+    assert_eq!(mux.pane_count(), 1);
+
+    let existing = mux
+        .split_pane(
+            mux.active_id(),
+            (),
+            PathBuf::new(),
+            "nu".into(),
+            Direction::Right,
+        )
+        .unwrap();
+    let mut duplicate_source = Multiplexer::new((), (81, 25), PathBuf::new(), "nu".into());
+    let duplicate = duplicate_source.reserve_pane();
+    assert_eq!(duplicate.id(), existing);
+    assert_eq!(
+        mux.place_pane_at(duplicate, (), PathBuf::new(), "nu".into(), None),
+        Err(PlacePaneError::InvalidReservation(existing))
+    );
+    assert_eq!(mux.pane_count(), 2);
 }
 
 #[test]
