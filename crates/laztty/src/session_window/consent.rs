@@ -2,12 +2,12 @@
 //! keeps the terminal usable with remote pages disabled.
 use std::{mem, ptr};
 use windows_sys::Win32::{
-    Foundation::{HWND, S_OK},
+    Foundation::{HWND, LPARAM, S_OK, WPARAM},
     UI::Controls::{
         TASKDIALOGCONFIG, TDCBF_NO_BUTTON, TDCBF_YES_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
-        TDF_POSITION_RELATIVE_TO_WINDOW, TaskDialogIndirect,
+        TDF_POSITION_RELATIVE_TO_WINDOW, TDN_CREATED, TaskDialogIndirect,
     },
-    UI::WindowsAndMessaging::{IDNO, IDYES},
+    UI::WindowsAndMessaging::{IDNO, IDYES, SW_SHOW, ShowWindow},
 };
 
 const TITLE: &str = "laztty - SSH WebView";
@@ -15,6 +15,18 @@ const MESSAGE: &str = "Allow this shared SSH session to run HTML and JavaScript 
 
 fn approved(hr: i32, button: i32) -> bool {
     hr == S_OK && button == IDYES
+}
+
+unsafe extern "system" fn created(hwnd: HWND, msg: u32, _: WPARAM, _: LPARAM, _: isize) -> i32 {
+    if u32::try_from(TDN_CREATED) == Ok(msg) {
+        // Windows can leave the DirectUI task dialog hidden in its modal loop
+        // without ever showing it. Show the live dialog before returning.
+        // SAFETY: `hwnd` is the live task dialog passed to the callback.
+        unsafe {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+    }
+    S_OK
 }
 
 pub(super) fn ask(owner: HWND) -> bool {
@@ -26,6 +38,7 @@ pub(super) fn ask(owner: HWND) -> bool {
     config.cbSize = mem::size_of::<TASKDIALOGCONFIG>() as u32;
     config.hwndParent = owner;
     config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    config.pfCallback = Some(created);
     config.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
     config.pszWindowTitle = title.as_ptr();
     config.pszContent = message.as_ptr();
