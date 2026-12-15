@@ -110,10 +110,13 @@ class Routing:
     def read(self, pane, name):
         folder = self.case / pane
         error = folder / "child-error.txt"
-        if error.is_file():
-            raise RuntimeError(error.read_text(encoding="utf-8"))
-        path = folder / name
-        return path.read_bytes() if path.is_file() else b""
+        try:
+            if error.is_file():
+                raise RuntimeError(error.read_text(encoding="utf-8"))
+            path = folder / name
+            return path.read_bytes() if path.is_file() else b""
+        except (FileNotFoundError, PermissionError):
+            return b""
 
     def ready(self, window, pane):
         return json.loads(window.until(lambda: self.read(pane, "ready"), f"{pane} input fixture"))
