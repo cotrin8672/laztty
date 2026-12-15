@@ -1,17 +1,11 @@
 use super::{AttachedWindow, Configured};
 use crate::host::webview::{
-    input::{button_message, mouse_keys, wheel_deltas},
+    input::{mouse_keys, mouse_message, wheel_events},
     placement::pointer_in_viewport,
 };
 use anyhow::Result;
 use laztty_core::MouseButton;
-use windows_sys::Win32::{
-    Foundation::POINT,
-    UI::{
-        Controls::WM_MOUSELEAVE,
-        WindowsAndMessaging::{WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL},
-    },
-};
+use windows_sys::Win32::{Foundation::POINT, UI::Controls::WM_MOUSELEAVE};
 use winit::{
     event::{ElementState, MouseScrollDelta},
     window::CursorIcon,
@@ -40,22 +34,6 @@ impl Configured {
             tracing::warn!("cancel WebView2 input: {error:#}");
         }
         self.leave();
-    }
-}
-
-fn mouse_message(buttons: &mut u32, button: Option<(ElementState, MouseButton)>) -> Option<u32> {
-    let Some((state, button)) = button else {
-        return Some(WM_MOUSEMOVE);
-    };
-    let (mask, down, up) = button_message(button);
-    if state == ElementState::Pressed {
-        *buttons |= mask;
-        Some(down)
-    } else if *buttons & mask != 0 {
-        *buttons &= !mask;
-        Some(up)
-    } else {
-        None
     }
 }
 
@@ -142,17 +120,9 @@ impl AttachedWindow {
         let Some(view) = &web.view else {
             return false;
         };
-        let (x, y) = wheel_deltas(delta);
-        for (message, amount) in [(WM_MOUSEHWHEEL, x), (WM_MOUSEWHEEL, y)] {
-            if amount != 0
-                && let Err(error) = view.mouse(
-                    message,
-                    mouse_keys(web.buttons, self.keys.mods),
-                    amount as u32,
-                    point.x,
-                    point.y,
-                )
-            {
+        let keys = mouse_keys(web.buttons, self.keys.mods);
+        for (message, amount) in wheel_events(delta) {
+            if let Err(error) = view.mouse(message, keys, amount, point.x, point.y) {
                 self.configured_failed(error);
                 break;
             }

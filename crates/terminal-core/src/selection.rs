@@ -71,11 +71,6 @@ impl Screen {
 }
 
 impl TerminalSession {
-    pub fn command_output_at(&self, col: u16, row: i32) -> Option<String> {
-        self.worker
-            .query(move |screen| screen.ghostty.command_output(col, screen.pointer_row(row)?))
-    }
-
     /// Resolve the hit in the displayed viewport even if a wheel step has moved it.
     /// The revision is required because output and reflow can change row identity.
     pub fn command_output_from_frame(
@@ -130,10 +125,6 @@ impl TerminalSession {
     pub fn clear_selection(&self) {
         self.worker
             .update(true, |screen| ((), screen.ghostty.clear_selection()));
-    }
-
-    pub fn selection_text(&self) -> Option<String> {
-        self.worker.query(|screen| screen.selected_text())
     }
 }
 

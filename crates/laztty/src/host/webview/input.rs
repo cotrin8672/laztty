@@ -7,10 +7,10 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_SHIFT as SHIFT_MASK,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    WHEEL_DELTA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDOWN,
-    WM_RBUTTONUP,
+    WHEEL_DELTA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
-use winit::event::MouseScrollDelta;
+use winit::event::{ElementState, MouseScrollDelta};
 pub(crate) fn mouse_keys(buttons: u32, modifiers: Modifiers) -> u32 {
     buttons
         | (u32::from(modifiers.shift) * SHIFT_MASK.0 as u32)
@@ -29,10 +29,36 @@ pub(crate) fn wheel_deltas(delta: MouseScrollDelta) -> (i32, i32) {
     ((-x).round() as i32, y.round() as i32)
 }
 
+pub(crate) fn wheel_events(delta: MouseScrollDelta) -> impl Iterator<Item = (u32, u32)> {
+    let (x, y) = wheel_deltas(delta);
+    [(WM_MOUSEHWHEEL, x as u32), (WM_MOUSEWHEEL, y as u32)]
+        .into_iter()
+        .filter(|&(_, amount)| amount != 0)
+}
+
 pub(crate) fn button_message(button: MouseButton) -> (u32, u32, u32) {
     match button {
         MouseButton::Left => (LEFT_MASK.0 as u32, WM_LBUTTONDOWN, WM_LBUTTONUP),
         MouseButton::Middle => (MIDDLE_MASK.0 as u32, WM_MBUTTONDOWN, WM_MBUTTONUP),
         MouseButton::Right => (RIGHT_MASK.0 as u32, WM_RBUTTONDOWN, WM_RBUTTONUP),
+    }
+}
+
+pub(crate) fn mouse_message(
+    buttons: &mut u32,
+    button: Option<(ElementState, MouseButton)>,
+) -> Option<u32> {
+    let Some((state, button)) = button else {
+        return Some(WM_MOUSEMOVE);
+    };
+    let (mask, down, up) = button_message(button);
+    if state == ElementState::Pressed {
+        *buttons |= mask;
+        Some(down)
+    } else if *buttons & mask != 0 {
+        *buttons &= !mask;
+        Some(up)
+    } else {
+        None
     }
 }

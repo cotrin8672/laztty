@@ -1,6 +1,6 @@
 use super::{AttachedWindow, Wake, dpi, hwnd};
 use crate::{
-    gui::{scaled_font_size, set_acrylic},
+    gui::{apply_render_options, scaled_font_size, set_acrylic},
     keyboard::ShortcutState,
     options::{Background, Options},
     session_wire::{Command, Reload},
@@ -137,12 +137,7 @@ impl AttachedWindow {
         if self.options.resize_only != new.resize_only {
             self.window.set_decorations(!new.resize_only);
         }
-        self.renderer.set_pane_cards(acrylic);
-        self.renderer
-            .set_sidebar_columns(new.status_line.tab_max_width.get());
-        self.renderer
-            .set_pane_focus_glow(new.palette.pane_focus_glow());
-        self.renderer.set_synthetic_bold(new.synthetic_bold);
+        apply_render_options(&mut self.renderer, &new);
         self.zoom = zoom;
         let webview_changed = self.options.webview != new.webview;
         if palette_changed && let Some(scene) = &mut self.scene {

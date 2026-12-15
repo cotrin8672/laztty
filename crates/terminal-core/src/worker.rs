@@ -2,7 +2,6 @@ use crate::{Frame, FrameHistory, Modes, Screen, Shared, TerminalEvent};
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender, after, never, select_biased, unbounded};
 use std::{
-    ops::RangeInclusive,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
         atomic::Ordering, mpsc,
@@ -85,17 +84,11 @@ pub(super) struct Display {
     pub modes: Modes,
     pub scroll_limit: usize,
     pub program_status: Option<String>,
-    pub hover: Option<((u16, i32), RangeInclusive<usize>)>,
 }
 
 impl Display {
-    fn capture(screen: &mut Screen, pointer: Option<(u16, i32)>) -> Self {
+    fn capture(screen: &mut Screen) -> Self {
         let frame = screen.frame_for_display(true);
-        let hover = pointer.and_then(|(col, row)| {
-            screen
-                .link_cells(&frame, col, row)
-                .map(|cells| ((col, row), cells))
-        });
         Self {
             frame,
             history: screen.frame_history(),
@@ -103,7 +96,6 @@ impl Display {
             modes: screen.ghostty.native().modes(),
             scroll_limit: screen.ghostty.max_scroll_offset(),
             program_status: screen.program_status.summary(),
-            hover,
         }
     }
 }
@@ -143,6 +135,7 @@ impl Worker {
         })
     }
 
+    #[cfg(test)]
     pub fn schedule_update(&self, f: impl FnOnce(&mut Screen) -> bool + Send + 'static) {
         let _ = self.0.send(Box::new(move |owner| {
             if f(&mut owner.screen) {
@@ -150,31 +143,6 @@ impl Worker {
             }
         }));
     }
-
-    pub fn schedule_redraw(
-        &self,
-        f: impl FnOnce(&mut Screen) -> bool + Send + 'static,
-    ) -> mpsc::Receiver<()> {
-        let (done, receiver) = mpsc::channel();
-        let _ = self.0.send(Box::new(move |owner| {
-            if f(&mut owner.screen) {
-                owner.publish(false);
-            }
-            let _ = done.send(());
-            owner.shared.dirty();
-        }));
-        receiver
-    }
-
-    pub fn update_hover(&self, shared: &Shared, position: Option<(u16, i32)>) {
-        let mut pointer = lock_or_recover(&shared.pointer);
-        if *pointer != position {
-            *pointer = position;
-            drop(pointer);
-            self.schedule_update(|_| true);
-        }
-    }
-
     /// Native transfers can outlive the pane that started them.
     pub fn try_query<T: Send + 'static>(
         &self,
@@ -217,11 +185,10 @@ pub(super) fn start(
                     return;
                 }
             };
-            let display = Display::capture(&mut screen, None);
+            let display = Display::capture(&mut screen);
             let next_image = display.frame.next_image_frame;
             let shared = Arc::new(Shared {
                 display: Mutex::new(Arc::new(display)),
-                pointer: Mutex::new(None),
                 notify,
                 pending: Default::default(),
                 output_interval_ns: Default::default(),
@@ -258,8 +225,7 @@ struct Owner {
 impl Owner {
     fn publish(&mut self, notify: bool) {
         self.next_repaint = Instant::now() + self.interval();
-        let pointer = *lock_or_recover(&self.shared.pointer);
-        let display = Display::capture(&mut self.screen, pointer);
+        let display = Display::capture(&mut self.screen);
         self.next_image = display.frame.next_image_frame;
         // The consumer takes an Arc and releases this lock before copying or drawing.
         let previous = {
@@ -473,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn hover_and_publish_recover_from_poisoned_shared_mutexes() {
+    fn publish_recovers_from_poisoned_display() {
         let (_out_tx, out_rx) = unbounded::<Vec<u8>>();
         let (reply_tx, _reply_rx) = mpsc::channel::<Vec<u8>>();
         let (worker, shared) = start(
@@ -484,15 +450,6 @@ mod tests {
         )
         .unwrap();
 
-        let shared_for_pointer = shared.clone();
-        let _ = thread::spawn(move || {
-            let mut guard = shared_for_pointer.pointer.lock().unwrap();
-            *guard = Some((1, 2));
-            panic!("poison pointer");
-        })
-        .join();
-        assert!(shared.pointer.is_poisoned());
-
         let shared_for_display = shared.clone();
         let _ = thread::spawn(move || {
             let _guard = shared_for_display.display.lock().unwrap();
@@ -501,7 +458,6 @@ mod tests {
         .join();
         assert!(shared.display.is_poisoned());
 
-        worker.update_hover(&shared, Some((3, 1)));
         let revision = worker
             .try_update(false, |screen| {
                 screen.revision = screen.revision.wrapping_add(1);
@@ -509,6 +465,5 @@ mod tests {
             })
             .unwrap();
         assert_eq!(lock_or_recover(&shared.display).revision, revision);
-        assert_eq!(*lock_or_recover(&shared.pointer), Some((3, 1)));
     }
 }

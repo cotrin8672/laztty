@@ -59,10 +59,6 @@ impl<T: TerminalSlot> Multiplexer<T> {
         Ok(())
     }
 
-    pub fn adjust_and_resize(&mut self, direction: Direction, cells: i32) -> Result<bool> {
-        self.adjust_pane_and_resize(self.active_id(), direction, cells)
-    }
-
     /// Move the divider on the axis nearest `pane` toward `direction`.
     pub fn adjust_pane_and_resize(
         &mut self,

@@ -702,7 +702,7 @@ fn two_phase_image_cache_protects_oldest_cached_asset_across_panes_and_bounds_lr
         &make_frame(0).images[0].image.rgba[..]
     );
 
-    // Verify touching a static cached image 2,000 times compacts `order` instead of leaking.
+    // Verify touching a static cached image 2,000 times keeps id=0 newer than id=2.
     for _ in 0..2_000 {
         let mut b = laztty_core::MAX_FRAME_IMAGE_BYTES;
         let mut loop_sent = Vec::new();
@@ -713,15 +713,46 @@ fn two_phase_image_cache_protects_oldest_cached_asset_across_panes_and_bounds_lr
         w.commit_uncached_images(&mut pixels).unwrap();
         meta.touch_or_confirm(&loop_sent);
     }
-    assert!(
-        meta.queue_len() <= pixels.len() * 2 + 16,
-        "server LRU queue grew unboundedly: {}",
-        meta.queue_len()
+
+    let cached_wire = |id: u32, meta: &WireImageMetaCache| {
+        let mut budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
+        let mut sent = Vec::new();
+        WireFrame::encode_with_cache(&make_frame(id), &mut budget, None, Some(meta), &mut sent)
+            .unwrap()
+    };
+    let mut cached_id2 = cached_wire(2, &meta);
+    assert_eq!(cached_id2.image_byte_count(), 0);
+
+    let f_newest = make_frame(1000);
+    let mut budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
+    let mut inserted_sent = Vec::new();
+    let mut inserted = WireFrame::encode_with_cache(
+        &f_newest,
+        &mut budget,
+        None,
+        Some(&meta),
+        &mut inserted_sent,
+    )
+    .unwrap();
+    inserted.resolve_image_cache(&mut pixels).unwrap();
+    meta.touch_or_confirm(&inserted_sent);
+    assert_eq!(pixels.len(), 512);
+
+    let mut survivor_id0 = cached_wire(0, &meta);
+    assert_eq!(
+        survivor_id0.image_byte_count(),
+        0,
+        "id=0 must survive eviction on the server"
     );
+    assert_eq!(
+        cached_wire(2, &meta).image_byte_count(),
+        4,
+        "id=2 must be evicted on the server"
+    );
+    survivor_id0.resolve_image_cache(&mut pixels).unwrap();
     assert!(
-        pixels.queue_len() <= pixels.len() * 2 + 16,
-        "client LRU queue grew unboundedly: {}",
-        pixels.queue_len()
+        cached_id2.resolve_image_cache(&mut pixels).is_err(),
+        "id=2 must be evicted on the client"
     );
 }
 

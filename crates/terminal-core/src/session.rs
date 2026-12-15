@@ -87,11 +87,6 @@ impl TerminalSession {
             .unwrap_or_else(|_| self.latest_display().modes)
     }
 
-    /// Modes from the completed display, for pointer feedback while painting.
-    pub fn display_modes(&self) -> Modes {
-        self.latest_display().modes
-    }
-
     pub fn exited(&self) -> bool {
         self.shared.ended.load(Ordering::Acquire)
     }

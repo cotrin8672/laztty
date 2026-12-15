@@ -1,20 +1,14 @@
 use super::{AttachedWindow, Id, PageAction, Surfaces, Target};
 use crate::{
     host::webview::{
-        input::{button_message, mouse_keys, wheel_deltas},
+        input::{button_message, mouse_keys, mouse_message, wheel_events},
         placement::pointer_in_viewport,
     },
     session_wire::Command,
 };
 use anyhow::Result;
 use laztty_core::MouseButton;
-use windows_sys::Win32::{
-    Foundation::POINT,
-    UI::{
-        Controls::WM_MOUSELEAVE,
-        WindowsAndMessaging::{WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL},
-    },
-};
+use windows_sys::Win32::{Foundation::POINT, UI::Controls::WM_MOUSELEAVE};
 use winit::{
     event::{ElementState, MouseScrollDelta},
     window::CursorIcon,
@@ -158,20 +152,8 @@ impl AttachedWindow {
             self.surface_leave();
             self.surfaces.hover = Some(target.id);
         }
-        let kind = if let Some((_, button)) = button {
-            let (mask, down, up) = button_message(button);
-            if pressed {
-                self.surfaces.buttons |= mask;
-                down
-            } else {
-                if self.surfaces.buttons & mask == 0 {
-                    return true;
-                }
-                self.surfaces.buttons &= !mask;
-                up
-            }
-        } else {
-            WM_MOUSEMOVE
+        let Some(kind) = mouse_message(&mut self.surfaces.buttons, button) else {
+            return true;
         };
         self.window.set_cursor(CursorIcon::Default);
         let keys = mouse_keys(self.surfaces.buttons, self.keys.mods);
@@ -192,17 +174,11 @@ impl AttachedWindow {
         let Some((target, point)) = self.surface_target(point) else {
             return false;
         };
-        let (x, y) = wheel_deltas(delta);
         let keys = mouse_keys(self.surfaces.buttons, self.keys.mods);
-        for (kind, amount) in [(WM_MOUSEHWHEEL, x), (WM_MOUSEWHEEL, y)] {
-            if amount != 0
-                && let Err(error) = self.surfaces.pages[&target.id].view.mouse(
-                    kind,
-                    keys,
-                    amount as u32,
-                    point.x,
-                    point.y,
-                )
+        for (kind, amount) in wheel_events(delta) {
+            if let Err(error) = self.surfaces.pages[&target.id]
+                .view
+                .mouse(kind, keys, amount, point.x, point.y)
             {
                 self.surface_failed(target.id, error);
                 break;

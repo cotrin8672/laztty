@@ -1655,6 +1655,7 @@ dependencies = [
  "laztty-surface",
  "laztty-win-ipc",
  "loom",
+ "lru",
  "mime_guess",
  "mlua",
  "notify",
@@ -1922,6 +1923,12 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
 ]
+
+[[package]]
+name = "lru"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
 
 [[package]]
 name = "lua-src"

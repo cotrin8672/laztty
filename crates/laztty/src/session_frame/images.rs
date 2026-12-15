@@ -2,14 +2,16 @@ use super::bounds::{BoundedText, BoundedVec};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, display::Base64Display, engine::general_purpose::STANDARD_NO_PAD};
 use laztty_core::{Image, ImageLayer, ImagePlacement, MAX_FRAME_IMAGE_BYTES};
+use lru::LruCache;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{Error, SeqAccess, Visitor},
     ser::SerializeSeq,
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     fmt,
+    num::NonZeroUsize,
     sync::Arc,
 };
 
@@ -35,58 +37,34 @@ pub(crate) struct WireImageSent {
     pub cached: bool,
 }
 
-#[derive(Default)]
 struct CachedEntry<V> {
     width: u32,
     height: u32,
     bytes: usize,
-    seq: u64,
     value: V,
 }
 
 struct BoundedImageCache<V> {
-    entries: HashMap<(u32, u64), CachedEntry<V>>,
-    order: VecDeque<((u32, u64), u64)>,
+    entries: LruCache<(u32, u64), CachedEntry<V>>,
     total_bytes: usize,
-    next_seq: u64,
 }
 
 impl<V> Default for BoundedImageCache<V> {
     fn default() -> Self {
         Self {
-            entries: HashMap::new(),
-            order: VecDeque::new(),
+            entries: LruCache::new(NonZeroUsize::new(MAX_WIRE_IMAGE_CACHE_COUNT).unwrap()),
             total_bytes: 0,
-            next_seq: 0,
         }
     }
 }
 
 impl<V> BoundedImageCache<V> {
-    fn touch_seq(&mut self) -> u64 {
-        self.next_seq = self.next_seq.wrapping_add(1);
-        self.next_seq
-    }
-
-    fn compact_if_needed(&mut self) {
-        if self.order.len() > self.entries.len().saturating_mul(2).saturating_add(16) {
-            let entries = &self.entries;
-            self.order
-                .retain(|&(key, seq)| entries.get(&key).is_some_and(|entry| entry.seq == seq));
-        }
-    }
-
     fn get_and_touch(&mut self, id: u32, generation: u64, width: u32, height: u32) -> Option<&V> {
         let key = (id, generation);
-        let entry = self.entries.get(&key)?;
+        let entry = self.entries.peek(&key)?;
         if entry.width != width || entry.height != height {
             return None;
         }
-        let seq = self.touch_seq();
-        let entry = self.entries.get_mut(&key).unwrap();
-        entry.seq = seq;
-        self.order.push_back((key, seq));
-        self.compact_if_needed();
         self.entries.get(&key).map(|entry| &entry.value)
     }
 
@@ -95,36 +73,24 @@ impl<V> BoundedImageCache<V> {
             return;
         }
         let map_key = (key.id, key.generation);
-        if let Some(old) = self.entries.remove(&map_key) {
-            self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
-        }
-        while self.entries.len() >= MAX_WIRE_IMAGE_CACHE_COUNT
-            || self.total_bytes.saturating_add(key.bytes) > MAX_FRAME_IMAGE_BYTES
-        {
-            let Some((evict_key, seq)) = self.order.pop_front() else {
-                break;
-            };
-            if let Some(entry) = self.entries.get(&evict_key)
-                && entry.seq == seq
-            {
-                let evicted = self.entries.remove(&evict_key).unwrap();
-                self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
-            }
-        }
-        let seq = self.touch_seq();
-        self.total_bytes = self.total_bytes.saturating_add(key.bytes);
-        self.entries.insert(
+        if let Some((_, old)) = self.entries.push(
             map_key,
             CachedEntry {
                 width: key.width,
                 height: key.height,
                 bytes: key.bytes,
-                seq,
                 value,
             },
-        );
-        self.order.push_back((map_key, seq));
-        self.compact_if_needed();
+        ) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(key.bytes);
+        while self.total_bytes > MAX_FRAME_IMAGE_BYTES {
+            let Some((_, evicted)) = self.entries.pop_lru() else {
+                break;
+            };
+            self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
+        }
     }
 }
 
@@ -144,7 +110,7 @@ impl WireImageMetaCache {
     ) -> bool {
         self.inner
             .entries
-            .get(&(id, generation))
+            .peek(&(id, generation))
             .is_some_and(|e| e.width == width && e.height == height && e.bytes == bytes)
     }
 
@@ -160,7 +126,7 @@ impl WireImageMetaCache {
                 || self
                     .inner
                     .entries
-                    .get(&(key.id, key.generation))
+                    .peek(&(key.id, key.generation))
                     .is_some_and(|e| e.bytes != key.bytes)
             {
                 self.inner.insert(key, ());
@@ -169,11 +135,6 @@ impl WireImageMetaCache {
         for item in sent.iter().filter(|item| !item.cached) {
             self.inner.insert(item.key, ());
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn queue_len(&self) -> usize {
-        self.inner.order.len()
     }
 }
 
@@ -186,11 +147,6 @@ impl WireImagePixelCache {
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.inner.entries.len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn queue_len(&self) -> usize {
-        self.inner.order.len()
     }
 }
 

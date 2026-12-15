@@ -36,6 +36,7 @@ pub fn web_address(s: &str) -> bool {
 }
 
 impl Screen {
+    #[cfg(test)]
     fn link(&self, col: u16, row: i32, include_preceding: bool) -> Option<Link> {
         self.link_in_viewport(
             col,
@@ -87,6 +88,7 @@ impl Screen {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn link_cells(
         &self,
         frame: &Frame,
@@ -100,6 +102,7 @@ impl Screen {
             .map(|link| link.cells)
     }
 
+    #[cfg(test)]
     fn decorate_link(&self, frame: &mut Frame, col: u16, row: i32) -> bool {
         let Some(cells) = self.link_cells(frame, col, row) else {
             return false;
@@ -296,79 +299,6 @@ impl TerminalSession {
             let link = screen.link_in_viewport(col, row, preceding, offset)?;
             Some((link.target, link.cells))
         })
-    }
-
-    pub fn link_target(&self, col: u16, row: u16) -> Option<String> {
-        self.link_target_at(col, i32::from(row))
-    }
-
-    pub fn link_target_at(&self, col: u16, row: i32) -> Option<String> {
-        self.worker
-            .query(move |screen| screen.link(col, row, true).map(|link| link.target))
-    }
-
-    pub fn snapshot_at_pointer(&self, col: u16, row: u16) -> (Frame, bool) {
-        self.snapshot_at_pointer_with_overscan(col, i32::from(row), false)
-    }
-
-    pub fn snapshot_at_pointer_with_overscan(
-        &self,
-        col: u16,
-        row: i32,
-        include_preceding: bool,
-    ) -> (Frame, bool) {
-        self.acknowledge_redraw();
-        self.worker
-            .try_query(move |screen| {
-                let mut frame = screen.frame_for_display(include_preceding);
-                let is_link = screen.decorate_link(&mut frame, col, row);
-                (frame, is_link)
-            })
-            .unwrap_or_else(|_| {
-                let mut frame = self.latest_display().frame.clone();
-                if !include_preceding {
-                    frame.omit_preceding();
-                }
-                (frame, false)
-            })
-    }
-
-    /// Decorate the most recent completed frame. A changed pointer is resolved
-    /// on the terminal thread and schedules a redraw when ready.
-    pub fn displayed_frame_at_pointer(
-        &self,
-        col: u16,
-        row: i32,
-        include_preceding: bool,
-    ) -> (Frame, bool) {
-        self.acknowledge_redraw();
-        self.worker.update_hover(&self.shared, Some((col, row)));
-        let display = self.latest_display();
-        let mut frame = display.frame.clone();
-        let mut is_link = false;
-        if (include_preceding || row >= 0)
-            && let Some((position, cells)) = &display.hover
-            && *position == (col, row)
-        {
-            underline_link(&mut frame, cells.clone());
-            is_link = true;
-        }
-        if !include_preceding {
-            frame.omit_preceding();
-        }
-        (frame, is_link)
-    }
-
-    pub fn displayed_pointer_is_link(&self, col: u16, row: i32) -> bool {
-        self.worker.update_hover(&self.shared, Some((col, row)));
-        self.latest_display()
-            .hover
-            .as_ref()
-            .is_some_and(|(position, _)| *position == (col, row))
-    }
-
-    pub fn clear_displayed_pointer(&self) {
-        self.worker.update_hover(&self.shared, None);
     }
 }
 

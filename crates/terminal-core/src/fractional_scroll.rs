@@ -38,23 +38,6 @@ impl TerminalSession {
         })
     }
 
-    /// Apply an animation step on the terminal thread. The receiver becomes
-    /// ready after the updated viewport can be painted.
-    pub fn schedule_history_scroll(
-        &self,
-        rows: f64,
-        shift: bool,
-        copy_mode: bool,
-    ) -> std::sync::mpsc::Receiver<()> {
-        self.worker.schedule_redraw(move |screen| {
-            if copy_mode {
-                screen.scroll_precise(rows)
-            } else {
-                screen.scroll_history(rows, shift)
-            }
-        })
-    }
-
     pub fn scroll_fraction(&self) -> f64 {
         self.latest_display().frame.scroll_fraction
     }

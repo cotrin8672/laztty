@@ -4,13 +4,13 @@ use laztty_win_ipc::security::{checked, win_error};
 use serde::{Deserialize, Serialize};
 use std::{
     io,
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::io::{AsRawHandle, OwnedHandle},
     process,
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_INVALID_PARAMETER, FILETIME, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        GetProcessTimes, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
         WaitForSingleObject,
     },
 };
@@ -141,14 +141,7 @@ impl Owner {
 }
 
 fn open(pid: u32) -> io::Result<OwnedHandle> {
-    let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
-    // SAFETY: All arguments are values and a null return is checked before adoption.
-    let raw = unsafe { OpenProcess(access, 0, pid) };
-    if raw.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: OpenProcess returned a valid handle with unique ownership.
-    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+    crate::host::win32::open_process(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, pid)
 }
 
 fn creation_time(handle: &OwnedHandle) -> io::Result<u64> {
