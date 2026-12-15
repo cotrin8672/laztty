@@ -650,7 +650,9 @@ mod tests {
     -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("big.bin");
-        let payload: Vec<u8> = (0..40_000).map(|i| (i % 251) as u8).collect();
+        let payload: Vec<u8> = (0..40_000)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
         std::fs::write(&path, &payload)?;
 
         let assets =

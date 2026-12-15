@@ -105,8 +105,8 @@ unsafe extern "system" fn procedure(window: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 let edit = i32::from(DETAILS);
                 if SetWindowTextW(window, windows_sys::w!("laztty - Resume pending")) != 0
                     && SetDlgItemTextW(window, edit, review.text.as_ptr()) != 0
-                    && GetWindowTextLengthW(GetDlgItem(window, edit)) as usize
-                        == review.text.len() - 1
+                    && usize::try_from(GetWindowTextLengthW(GetDlgItem(window, edit))).ok()
+                        == Some(review.text.len() - 1)
                     && SetTimer(window, 1, 200, None) != 0
                 {
                     return 1; // Cancel is the first tab stop and default button.

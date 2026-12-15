@@ -209,7 +209,7 @@ fn clamp_sidebar_columns(cols: i32, total_cols: u32) -> u16 {
     let widest = total_cols
         .saturating_sub(SIDEBAR_MIN_TERMINAL_COLS)
         .max(SIDEBAR_MIN_COLS);
-    cols.clamp(SIDEBAR_MIN_COLS as i32, widest as i32) as u16
+    u16::try_from(cols.clamp(SIDEBAR_MIN_COLS as i32, widest as i32)).unwrap_or(u16::MAX)
 }
 
 #[cfg(test)]

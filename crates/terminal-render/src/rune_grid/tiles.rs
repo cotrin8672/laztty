@@ -271,6 +271,7 @@ fn record_mask_page(q: &GlyphQuad, pages: &mut Option<Vec<(u16, u32)>>) {
     }
     if let Some(pages) = pages.as_mut() {
         let page = q.atlas_page() as u16;
+        #[expect(clippy::cast_sign_loss, reason = "atlas texel count is non-negative")]
         let texels = (q.rect[2] * if q.lcd { 3.0 } else { 1.0 } * q.rect[3]) as u32;
         if let Some(entry) = pages.iter_mut().find(|entry| entry.0 == page) {
             entry.1 += texels;
@@ -351,16 +352,30 @@ pub(super) fn append_sized(
                 let Ok(row_index) = usize::try_from(row) else {
                     continue;
                 };
-                let mut col = x;
+                let Ok(row_cell) = u16::try_from(row) else {
+                    continue;
+                };
+                let mut col = x.max(0);
                 let end = x + i32::from(w);
                 while col < end {
-                    let index = row_index * cols + col as usize;
+                    let Ok(col_index) = usize::try_from(col) else {
+                        break;
+                    };
+                    let index = row_index * cols + col_index;
                     let Some(cell) = cells.get(index) else { break };
                     let start = col;
                     col += 1;
-                    while col < end && cells.get(row_index * cols + col as usize) == Some(cell) {
+                    while col < end
+                        && usize::try_from(col)
+                            .ok()
+                            .and_then(|col| cells.get(row_index * cols + col))
+                            == Some(cell)
+                    {
                         col += 1;
                     }
+                    let Ok(start_cell) = u16::try_from(start) else {
+                        break;
+                    };
                     let mut style = font.cell_style(
                         &block.text,
                         cell.bold,
@@ -388,7 +403,7 @@ pub(super) fn append_sized(
                         col as f32 * cw,
                         (row + 1) as f32 * ch,
                     ];
-                    let active = rows::active(cursors, start as u16, row as u16, index);
+                    let active = rows::active(cursors, start_cell, row_cell, index);
                     let original = rows::color(cell.fg, true).premul_srgb(1.0);
                     let fill = if active {
                         original

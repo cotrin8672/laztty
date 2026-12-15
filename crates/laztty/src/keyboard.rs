@@ -131,7 +131,7 @@ impl Keyboard {
             lp,
             physical_mods,
         } = input;
-        let repeats = (lp as u16 as usize).max(1);
+        let repeats = (lp.cast_unsigned() as u16 as usize).max(1);
         match message {
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let vk = wp as u16;
@@ -141,7 +141,7 @@ impl Keyboard {
                         key.active = false;
                     }
                 }
-                let raw_scan = (lp >> 16) as u8;
+                let raw_scan = (lp >> 16).cast_unsigned() as u8;
                 let scan = if raw_scan == 0 {
                     // SAFETY: `MapVirtualKeyW` takes only value arguments.
                     (unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) }) as u8
@@ -187,10 +187,10 @@ impl Keyboard {
                 }));
             }
             WM_CHAR | WM_SYSCHAR => {
-                let scan = (lp >> 16) as u8;
+                let scan = (lp >> 16).cast_unsigned() as u8;
                 let unit = wp as u16;
                 let alt = message == WM_SYSCHAR;
-                if self.annotate_character(scan, unit, lp as u16 as usize)
+                if self.annotate_character(scan, unit, lp.cast_unsigned() as u16 as usize)
                     || self.suppressed_scans[usize::from(scan)]
                     || (ignore_composing_text && self.composing)
                 {

@@ -4,7 +4,7 @@ use crate::{
     rune_grid::GridPane,
     test_support::{cell_with_colors, warp_device},
 };
-use laztty_core::{Cell, Cursor, CursorShape, Rgb};
+use laztty_core::{Cell, Cursor, CursorShape, Rgb, SizedText, SizedTextClip};
 use std::rc::Rc;
 
 fn test_device() -> (wgpu::Device, wgpu::Queue) {
@@ -217,6 +217,47 @@ fn cached_prepare_matches_cold_grid_and_preserves_unaffected_rows() {
         "unfocused_after_scroll",
         &cells,
         make_cursors(Some((2, 1)), false),
+    );
+}
+
+#[test]
+fn sized_text_skips_negative_columns_and_draws_visible_cells() {
+    let (device, queue) = test_device();
+    let mut grid = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut font = RuneFont::new(96, Some("Consolas"), 11., true).unwrap();
+    let (cw, ch) = font.cell_size();
+    let (cols, rows) = (4u16, 1u16);
+    let cells = vec![cell(""); usize::from(cols) * usize::from(rows)];
+    let placement = GridPlacement {
+        viewport: (u32::from(cols) * cw, ch),
+        origin: (0, 0),
+    };
+    let block = SizedText {
+        origin: [-1, 0],
+        size: [3, 1],
+        fraction: [0, 0],
+        align: [0, 0],
+        text: "ABC".into(),
+        clips: vec![SizedTextClip {
+            offset: [0, 0],
+            size: [3, 1],
+        }],
+    };
+    grid.prepare(
+        &mut font,
+        &cells,
+        cols,
+        rows,
+        placement,
+        GridCursors {
+            sized_text: std::slice::from_ref(&block),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !grid.frame_text.is_empty(),
+        "negative origin must skip only the offscreen column, not the visible cells"
     );
 }
 

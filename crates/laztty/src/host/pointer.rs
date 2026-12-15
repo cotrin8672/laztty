@@ -23,8 +23,8 @@ pub(crate) fn mouse_pixels(
     (cell_width, cell_height): (u32, u32),
 ) -> MousePixels {
     MousePixels {
-        x: x.max(0) as u32,
-        y: y.max(0) as u32,
+        x: u32::try_from(x.max(0)).unwrap_or(u32::MAX),
+        y: u32::try_from(y.max(0)).unwrap_or(u32::MAX),
         cell_width,
         cell_height,
     }
@@ -42,9 +42,11 @@ pub(crate) fn drag_scroll(y: i64, pane_top: i64, pane_end: i64, ch: i64) -> i32 
 }
 
 pub(super) fn fraction_pixels(fraction: f64, cell_height: u32) -> u32 {
-    (fraction * f64::from(cell_height))
+    #[expect(clippy::cast_sign_loss, reason = "clamped to non-negative cell pixels")]
+    let pixels = (fraction * f64::from(cell_height))
         .round()
-        .clamp(0., f64::from(cell_height.saturating_sub(1))) as u32
+        .clamp(0., f64::from(cell_height.saturating_sub(1))) as u32;
+    pixels
 }
 
 pub(crate) fn shifted_row(y: i64, cell_height: u32, displacement: u32) -> i32 {
