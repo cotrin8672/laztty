@@ -154,8 +154,6 @@ Ghostty 単独版 `df0fe8db` でも同じ手順を実行し、APC と AF_UNIX �
 
 端末出力で文字と背景色を書き換えると、同じ DOM と入力値のまま手前のセルが再描画された。既定背景の空白に戻すと HTML が再び全域に現れた。明示背景の上からクリックしても WebView が領域内の座標で受信した。フォーカスを取得した後は同じ座標のホイールも WebView が受信した。
 
-WebView2 Runtime からホストへのメッセージ送信を単独で調べる場合は、`cargo run --locked -p composition-probe` で非表示 HWND に接続する。プロファイルは `%LOCALAPPDATA%\laztty\composition-probe` に作成される。
-
 ### メモリと再配置時間
 
 同じ配布版を 64 × 20 セルの専用ウィンドウで 2 回起動した。同一ペインに 14 × 5 セルの静的 HTML を 0・1・4 枚マウントし、プロセスツリーの private commit を 10 回ずつ採取した。プロセスツリーには端末、ConPTY、WebView2、検証用プロセスが含まれる。表は MiB 単位の中央値。
