@@ -17,6 +17,7 @@ use std::{
     path::Path,
     ptr, slice,
     string::FromUtf16Error,
+    sync::OnceLock,
 };
 use windows_sys::Win32::{
     Foundation::{HANDLE, LocalFree},
@@ -123,15 +124,43 @@ impl SidString {
 }
 
 pub fn current_user_sid() -> io::Result<String> {
+    static SID: OnceLock<String> = OnceLock::new();
+    if let Some(sid) = SID.get() {
+        return Ok(sid.clone());
+    }
     // SAFETY: GetCurrentProcess returns a valid pseudo-handle.
     let token = unsafe { process_token(GetCurrentProcess()) }?;
     let user = token_information(&token, TokenUser).map_err(|error| match error {
         TokenInformationError::Size(error) | TokenInformationError::Read(error) => error,
     })?;
-    // SAFETY: The usize-aligned TokenUser buffer contains TOKEN_USER and the SID
-    // it references. It remains live until SidString copies the SID.
-    let text = unsafe { SidString::new((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid) }?;
-    text.to_utf8()
+    let sid = sid_from_token_buffer(&user)?;
+    let _ = SID.set(sid.clone());
+    Ok(sid)
+}
+
+fn sid_from_token_buffer(user: &[usize]) -> io::Result<String> {
+    if user.len().saturating_mul(size_of::<usize>()) < size_of::<TOKEN_USER>() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "token user buffer is too small",
+        ));
+    }
+    // SAFETY: The buffer is large enough for TOKEN_USER and remains live until
+    // SidString copies the SID it references.
+    let user = unsafe { &*user.as_ptr().cast::<TOKEN_USER>() };
+    if user.User.Sid.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "token user has no SID",
+        ));
+    }
+    // SAFETY: The SID pointer points into the live token information buffer.
+    let text = unsafe { SidString::new(user.User.Sid) }?;
+    sid_to_utf8(&text)
+}
+
+fn sid_to_utf8(sid: &SidString) -> io::Result<String> {
+    sid.to_utf8()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
@@ -222,7 +251,8 @@ mod tests {
         ACCESS_ALLOWED_ACE, ACL,
         Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT},
         DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetFileSecurityW,
-        GetSecurityDescriptorControl, GetSecurityDescriptorDacl, SE_DACL_PROTECTED,
+        GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
+        SE_DACL_PROTECTED,
     };
 
     unsafe fn descriptor_dacl(descriptor: *mut c_void) -> *mut ACL {
@@ -328,6 +358,45 @@ mod tests {
                 descriptor_dacl(acl.attributes().lpSecurityDescriptor),
             );
         }
+    }
+
+    #[test]
+    fn token_buffer_validation_rejects_short_and_missing_sid() {
+        let error = sid_from_token_buffer(&[]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "token user buffer is too small");
+
+        let empty = vec![0usize; size_of::<TOKEN_USER>().div_ceil(size_of::<usize>())];
+        let error = sid_from_token_buffer(&empty).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "token user has no SID");
+        assert_eq!(current_user_sid().unwrap(), current_user_sid().unwrap());
+    }
+
+    #[test]
+    fn invalid_sid_utf16_is_reported_as_invalid_data() {
+        let descriptor = SecurityDescriptor::from_sddl("O:S-1-5-18").unwrap();
+        let mut owner = ptr::null_mut();
+        let mut defaulted = 0;
+        // SAFETY: descriptor is a valid self-relative security descriptor.
+        let ok = unsafe {
+            GetSecurityDescriptorOwner(
+                descriptor.attributes().lpSecurityDescriptor,
+                &mut owner,
+                &mut defaulted,
+            )
+        };
+        assert_ne!(ok, 0);
+        assert!(!owner.is_null());
+        // SAFETY: owner points into the live descriptor.
+        let sid = unsafe { SidString::new(owner) }.unwrap();
+        // Replace the leading 'S' with an unpaired surrogate while keeping the
+        // allocation null-terminated and owned by `sid`.
+        // SAFETY: ConvertSidToStringSidW returned a writable UTF-16 allocation.
+        unsafe { *sid.0.0.cast::<u16>() = 0xD800 };
+        assert!(sid.to_utf8().is_err());
+        let error = sid_to_utf8(&sid).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

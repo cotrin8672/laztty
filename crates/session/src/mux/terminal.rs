@@ -3,7 +3,7 @@ use crate::SshHost;
 use anyhow::Result;
 use laztty_core::{TerminalProgress, TerminalSession};
 use serde::{Deserialize, Serialize};
-use std::{ops::Deref, path::PathBuf};
+use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabSummary {
@@ -31,6 +31,11 @@ impl From<TabInfo> for TabSummary {
 /// A restored pane can participate in layout before its child starts.
 pub trait TerminalSlot {
     fn terminal(&self) -> Option<&TerminalSession>;
+
+    fn resize_terminal(&self, cols: u16, rows: u16) -> Result<()> {
+        self.terminal()
+            .map_or(Ok(()), |terminal| terminal.resize(cols, rows))
+    }
 }
 
 impl TerminalSlot for TerminalSession {
@@ -45,18 +50,31 @@ impl<T: TerminalSlot> Multiplexer<T> {
     }
 
     pub fn resize_all(&mut self, size: (u16, u16), cell_size: (u32, u32)) -> Result<()> {
+        let previous = self.size;
         self.for_each(|session| session.set_cell_size(cell_size.0, cell_size.1));
         self.layout(size);
-        self.resize_terminals()
+        if let Err(error) = self.resize_terminals() {
+            self.layout(previous);
+            self.rollback_resize_terminals();
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn resize_terminals(&self) -> Result<()> {
         for pane in self.panes.values() {
-            if let Some(session) = pane.session.terminal() {
-                session.resize(pane.rect.w.max(2), pane.rect.h.max(1))?;
-            }
+            pane.session
+                .resize_terminal(pane.rect.w.max(2), pane.rect.h.max(1))?;
         }
         Ok(())
+    }
+
+    fn rollback_resize_terminals(&self) {
+        for pane in self.panes.values() {
+            let _ = pane
+                .session
+                .resize_terminal(pane.rect.w.max(2), pane.rect.h.max(1));
+        }
     }
 
     /// Move the divider on the axis nearest `pane` toward `direction`.
@@ -95,7 +113,7 @@ impl<T: TerminalSlot> Multiplexer<T> {
         if let Err(error) = self.resize_terminals() {
             self.tabs[tab_index].layout = before;
             self.layout(self.size);
-            let _ = self.resize_terminals();
+            self.rollback_resize_terminals();
             return Err(error);
         }
         Ok(true)
@@ -148,6 +166,7 @@ impl<T: TerminalSlot> Multiplexer<T> {
         })
     }
 
+    #[track_caller]
     pub fn active_directory(&self) -> PathBuf {
         self.directory(self.active_id())
             .expect("active pane exists")
@@ -170,7 +189,9 @@ impl<T: TerminalSlot> Multiplexer<T> {
     /// Clear inactive sessions' dirty notifications too: otherwise their first
     /// output would keep later output/exit notifications coalesced indefinitely.
     pub fn drain_inactive(&self) {
-        let active = self.active_id();
+        let Some(active) = self.try_active_id() else {
+            return;
+        };
         self.for_each_pane(|id, session| {
             if id != active {
                 session.acknowledge_redraw();
@@ -197,12 +218,5 @@ impl<T: TerminalSlot> Multiplexer<T> {
 
     fn slot_exited(slot: &T) -> bool {
         slot.terminal().is_some_and(TerminalSession::exited)
-    }
-}
-
-impl Deref for Multiplexer {
-    type Target = TerminalSession;
-    fn deref(&self) -> &Self::Target {
-        &self.panes[&self.active_id()].session
     }
 }
