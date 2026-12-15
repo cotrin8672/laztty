@@ -4,6 +4,7 @@ use super::{
     current_user_sid,
 };
 use std::{
+    ffi::c_void,
     fs::{File, OpenOptions},
     io,
     mem::size_of,
@@ -184,21 +185,9 @@ fn verify_access(file: &File, kind: Kind, user: &str) -> io::Result<()> {
         let mut raw = ptr::null_mut();
         // SAFETY: index is below AceCount, and raw receives an ACE within dacl.
         checked(unsafe { GetAce(dacl, index.into(), &mut raw) })?;
-        // SAFETY: Each returned ACE begins with an ACE_HEADER.
-        let header = unsafe { *raw.cast::<ACE_HEADER>() };
-        let ty = u32::from(header.AceType);
-        let flags = u32::from(header.AceFlags);
-        if kind == Kind::SharedParent
-            && (ty == ACCESS_DENIED_ACE_TYPE || flags & INHERIT_ONLY_ACE != 0)
-        {
+        let Some(flags) = checked_ace(kind, raw)? else {
             continue;
-        }
-        if ty != ACCESS_ALLOWED_ACE_TYPE {
-            return Err(denied("unsupported workspace access control entry"));
-        }
-        if usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>() {
-            return Err(denied("truncated workspace access control entry"));
-        }
+        };
         let ace = raw.cast::<ACCESS_ALLOWED_ACE>();
         // SAFETY: GetSecurityInfo returned a Windows allow ACE. Its variable-length
         // SID begins at SidStart and is owned by the still-live descriptor.
@@ -212,6 +201,24 @@ fn verify_access(file: &File, kind: Kind, user: &str) -> io::Result<()> {
         verify_grant(kind, user, &sid, mask, flags)?;
     }
     Ok(())
+}
+
+fn checked_ace(kind: Kind, raw: *mut c_void) -> io::Result<Option<u32>> {
+    // SAFETY: Each ACE returned by GetAce begins with an ACE_HEADER.
+    let header = unsafe { *raw.cast::<ACE_HEADER>() };
+    let ty = u32::from(header.AceType);
+    let flags = u32::from(header.AceFlags);
+    if kind == Kind::SharedParent && (ty == ACCESS_DENIED_ACE_TYPE || flags & INHERIT_ONLY_ACE != 0)
+    {
+        return Ok(None);
+    }
+    if ty != ACCESS_ALLOWED_ACE_TYPE {
+        return Err(denied("unsupported workspace access control entry"));
+    }
+    if usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>() {
+        return Err(denied("truncated workspace access control entry"));
+    }
+    Ok(Some(flags))
 }
 
 fn verify_grant(kind: Kind, user: &str, sid: &str, mask: u32, flags: u32) -> io::Result<()> {

@@ -31,6 +31,11 @@ impl From<TabInfo> for TabSummary {
 /// A restored pane can participate in layout before its child starts.
 pub trait TerminalSlot {
     fn terminal(&self) -> Option<&TerminalSession>;
+
+    fn resize_terminal(&self, cols: u16, rows: u16) -> Result<()> {
+        self.terminal()
+            .map_or(Ok(()), |terminal| terminal.resize(cols, rows))
+    }
 }
 
 impl TerminalSlot for TerminalSession {
@@ -58,18 +63,17 @@ impl<T: TerminalSlot> Multiplexer<T> {
 
     fn resize_terminals(&self) -> Result<()> {
         for pane in self.panes.values() {
-            if let Some(session) = pane.session.terminal() {
-                session.resize(pane.rect.w.max(2), pane.rect.h.max(1))?;
-            }
+            pane.session
+                .resize_terminal(pane.rect.w.max(2), pane.rect.h.max(1))?;
         }
         Ok(())
     }
 
     fn rollback_resize_terminals(&self) {
         for pane in self.panes.values() {
-            if let Some(session) = pane.session.terminal() {
-                let _ = session.resize(pane.rect.w.max(2), pane.rect.h.max(1));
-            }
+            let _ = pane
+                .session
+                .resize_terminal(pane.rect.w.max(2), pane.rect.h.max(1));
         }
     }
 

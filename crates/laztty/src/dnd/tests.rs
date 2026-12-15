@@ -97,6 +97,28 @@ fn replaced_drop_never_reads_the_new_native_payload_for_an_old_generation() {
 }
 
 #[test]
+fn rejecting_current_drop_releases_its_reader() {
+    let hub = DndHub::new(|| {});
+    let (jobs, _) = mpsc::channel();
+    let alive = Arc::new(AtomicBool::new(true));
+    hub.start_reader(3, 12, jobs, alive.clone());
+    hub.deliver(3, DndEvent::DropRejected { transfer: 12 });
+    assert!(!alive.load(Ordering::Acquire));
+}
+
+#[test]
+fn stop_reader_releases_only_a_matching_transfer() {
+    let hub = DndHub::new(|| {});
+    let (jobs, _) = mpsc::channel();
+    let alive = Arc::new(AtomicBool::new(true));
+    hub.start_reader(3, 12, jobs, alive.clone());
+    hub.stop_reader(3, 11);
+    assert!(alive.load(Ordering::Acquire));
+    hub.stop_reader(3, 12);
+    assert!(!alive.load(Ordering::Acquire));
+}
+
+#[test]
 fn status_for_a_previous_drag_does_not_authorize_a_new_hover() {
     let hub = DndHub::new(|| {});
     hub.deliver(

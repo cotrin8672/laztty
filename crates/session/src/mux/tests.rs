@@ -1,8 +1,33 @@
 mod model;
 
 use super::*;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+
 fn mux() -> Multiplexer<()> {
     Multiplexer::new((), (81, 25), PathBuf::from("C:/first"), "nu".into())
+}
+
+#[derive(Clone, Default)]
+struct RecordingSlot {
+    calls: Arc<Mutex<Vec<(u16, u16)>>>,
+    fail: Arc<AtomicBool>,
+}
+
+impl TerminalSlot for RecordingSlot {
+    fn terminal(&self) -> Option<&laztty_core::TerminalSession> {
+        None
+    }
+
+    fn resize_terminal(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
+        self.calls.lock().unwrap().push((cols, rows));
+        if self.fail.swap(false, Ordering::SeqCst) {
+            anyhow::bail!("resize failed");
+        }
+        Ok(())
+    }
 }
 
 #[test]
@@ -16,6 +41,37 @@ fn keyboard_moves_nearest_divider_in_both_directions() {
     assert_eq!(mux.active_rect().w, original.w - 1);
     assert!(mux.adjust_active_split(Direction::Left, 1));
     assert_eq!(mux.active_rect(), original);
+}
+
+#[test]
+fn failed_resize_all_restores_layout_and_rolls_back_terminals() {
+    let slot = RecordingSlot {
+        fail: Arc::new(AtomicBool::new(true)),
+        ..RecordingSlot::default()
+    };
+    let mut mux = Multiplexer::new(slot.clone(), (81, 25), PathBuf::new(), "nu".into());
+    let before = mux.active_rect();
+    assert!(mux.resize_all((120, 42), (8, 16)).is_err());
+    assert_eq!(mux.active_rect(), before);
+    assert_eq!(*slot.calls.lock().unwrap(), vec![(120, 42), (81, 25)]);
+}
+
+#[test]
+fn failed_divider_resize_restores_layout_and_rolls_back_terminals() {
+    let slot = RecordingSlot::default();
+    let mut mux = Multiplexer::new(slot.clone(), (80, 25), PathBuf::new(), "nu".into());
+    mux.split(slot.clone(), PathBuf::new(), "nu".into(), Direction::Right);
+    let before = mux.visible();
+    slot.fail.store(true, Ordering::SeqCst);
+    assert!(
+        mux.adjust_pane_and_resize(mux.active_id(), Direction::Left, 1)
+            .is_err()
+    );
+    assert_eq!(mux.visible(), before);
+    assert_eq!(
+        *slot.calls.lock().unwrap(),
+        vec![(38, 25), (39, 25), (40, 25)]
+    );
 }
 
 #[test]

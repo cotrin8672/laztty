@@ -195,6 +195,75 @@ fn reparse_points_are_rejected_even_when_the_target_is_private() {
 }
 
 #[test]
+fn malformed_ace_headers_are_rejected_before_reading_the_rest() {
+    fn checked(kind: Kind, ace_type: u8, flags: u8, size: u16) -> io::Result<Option<u32>> {
+        let mut header = ACE_HEADER {
+            AceType: ace_type,
+            AceFlags: flags,
+            AceSize: size,
+        };
+        checked_ace(kind, (&mut header as *mut ACE_HEADER).cast())
+    }
+
+    assert_eq!(
+        checked(
+            Kind::PrivateDirectory,
+            ACCESS_ALLOWED_ACE_TYPE as u8,
+            0,
+            size_of::<ACCESS_ALLOWED_ACE>() as u16,
+        )
+        .unwrap(),
+        Some(0)
+    );
+    assert_eq!(
+        checked(
+            Kind::PrivateDirectory,
+            ACCESS_ALLOWED_ACE_TYPE as u8,
+            0,
+            size_of::<ACE_HEADER>() as u16,
+        )
+        .unwrap_err()
+        .to_string(),
+        "truncated workspace access control entry"
+    );
+    assert_eq!(
+        checked(
+            Kind::PrivateDirectory,
+            ACCESS_DENIED_ACE_TYPE as u8,
+            0,
+            size_of::<ACCESS_ALLOWED_ACE>() as u16,
+        )
+        .unwrap_err()
+        .to_string(),
+        "unsupported workspace access control entry"
+    );
+    assert_eq!(
+        checked(
+            Kind::SharedParent,
+            ACCESS_ALLOWED_ACE_TYPE as u8,
+            INHERIT_ONLY_ACE as u8,
+            size_of::<ACCESS_ALLOWED_ACE>() as u16,
+        )
+        .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn private_storage_rejects_inherited_aces() {
+    let sid = current_user_sid().unwrap();
+    let error = verify_grant(
+        Kind::PrivateDirectory,
+        &sid,
+        &sid,
+        FILE_ALL_ACCESS,
+        OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE | INHERITED_ACE,
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "private storage ACE cannot be inherited");
+}
+
+#[test]
 fn embedded_nul_does_not_create_a_truncated_directory() {
     let tmp = tempfile::tempdir().unwrap();
     let err = create_private_directory(&tmp.path().join("before\0after")).unwrap_err();
