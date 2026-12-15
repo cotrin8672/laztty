@@ -62,7 +62,9 @@ impl WebView {
             env::var_os(ORZMA_SOCK_ENV).context("no Orzma socket; run inside a laztty pane")?;
         let token = env::var(ORZMA_TOKEN_ENV).context("missing pane's Orzma token")?;
         let stream = UnixStream::connect(path).context("connect to the pane's Orzma socket")?;
-        stream.set_read_timeout(Some(Duration::from_secs(8)))?;
+        // The first compositing push waits for WebView2 startup and the GUI's
+        // first projected frame, which can exceed 8s on loaded runners.
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
         stream.set_write_timeout(Some(Duration::from_secs(3)))?;
         let mut socket = BufReader::new(stream);
         send(socket.get_mut(), json!({"op":"hello", "token":token}))?;
