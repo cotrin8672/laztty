@@ -4,7 +4,7 @@ use super::{
     chrome_shapes::ShapePipeline,
     images::ImageRenderer,
     pane_cards::{CardStyle, PaneCards},
-    rune_grid::{GridCursor, GridCursors, GridPane, RuneGrid},
+    rune_grid::{GridCursors, GridPane, RuneGrid},
 };
 use laztty_core::{Frame, ImageLayer};
 use windows::core::Result;
@@ -205,13 +205,6 @@ impl Renderer {
         focused: bool,
         overlays: &FrameOverlays<'_>,
     ) -> Result<()> {
-        let cursor = frame.cursor.as_ref().map(|cursor| GridCursor {
-            cursor: *cursor,
-            foreground: frame.cursor_fg,
-            background: frame.cursor_bg,
-            border: frame.cursor_border,
-            focused,
-        });
         self.body.prepare(
             &mut self.glyphs,
             &frame.cells,
@@ -219,16 +212,11 @@ impl Renderer {
             frame.rows,
             placement,
             GridCursors {
-                active: cursor,
                 active_position: overlays.cursor_position,
-                extra: &frame.extra_cursors,
                 extra_positions: overlays.extra_positions,
-                extra_focused: focused,
                 inactive: overlays.inactive,
-                caret: frame.input_position,
-                selection: &frame.selection,
-                sized_text: &frame.sized_text,
                 pane: self.pane_focus.as_ref().map(|focus| GridPane { focus }),
+                ..GridCursors::from_frame(frame, focused)
             },
         )
     }
@@ -309,21 +297,9 @@ impl Renderer {
                 frame.rows,
                 placement,
                 GridCursors {
-                    active: frame.cursor.map(|cursor| GridCursor {
-                        cursor,
-                        foreground: frame.cursor_fg,
-                        background: frame.cursor_bg,
-                        border: frame.cursor_border,
-                        focused: active && focused,
-                    }),
                     active_position: cursor_position,
-                    extra: &frame.extra_cursors,
-                    extra_focused: active && focused,
-                    caret: frame.input_position,
-                    selection: &frame.selection,
-                    sized_text: &frame.sized_text,
                     pane: Some(GridPane { focus: &focus }),
-                    ..GridCursors::default()
+                    ..GridCursors::from_frame(frame, active && focused)
                 },
             )?;
             clips.push(clip);
