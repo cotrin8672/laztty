@@ -11,7 +11,7 @@ use std::{
     io,
     os::windows::{
         ffi::OsStringExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        io::{AsRawHandle, OwnedHandle},
     },
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
@@ -25,8 +25,7 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
     System::Threading::{
-        GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        QueryFullProcessImageNameW,
+        GetCurrentProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     },
 };
 
@@ -70,13 +69,8 @@ impl Identity {
     }
 
     pub(super) fn check_peer(&self, pid: u32, scope: Scope, build: &str) -> Result<Access> {
-        // SAFETY: `OpenProcess` takes only value arguments and its null return is checked below.
-        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if process.is_null() {
-            return Err(io::Error::last_os_error()).context("open the session pipe peer process");
-        }
-        // SAFETY: `process` was verified non-null and is uniquely owned from `OpenProcess`.
-        let process = unsafe { OwnedHandle::from_raw_handle(process) };
+        let process = crate::host::win32::open_process(PROCESS_QUERY_LIMITED_INFORMATION, pid)
+            .context("open the session pipe peer process")?;
         let peer = Self::from_process(process.as_raw_handle())?;
         let access = self.access_to(&peer, scope)?;
         if scope == Scope::SshShare {

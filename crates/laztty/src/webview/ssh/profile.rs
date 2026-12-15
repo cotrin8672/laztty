@@ -4,14 +4,17 @@ use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
     path::{Path, PathBuf},
     time::Duration,
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
+    Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
     Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
-    System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    System::Threading::{PROCESS_SYNCHRONIZE, WaitForSingleObject},
 };
 
 const PREFIX: &str = "attach-";
@@ -192,21 +195,16 @@ fn recover_profile(root: &Path, name: &str) -> Result<Profile> {
 }
 
 fn exited(pid: u32) -> io::Result<bool> {
-    // SAFETY: only query process liveness. A reused PID is treated as busy.
-    unsafe {
-        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
-        if process.is_null() {
-            let error = io::Error::last_os_error();
-            return if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
-                Ok(true)
-            } else {
-                Err(error)
-            };
+    // A reused PID is treated as busy.
+    let process = match crate::host::win32::open_process(PROCESS_SYNCHRONIZE, pid) {
+        Ok(process) => process,
+        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {
+            return Ok(true);
         }
-        let stopped = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
-        CloseHandle(process);
-        Ok(stopped)
-    }
+        Err(error) => return Err(error),
+    };
+    // SAFETY: The owned handle has SYNCHRONIZE access and stays live for the wait.
+    Ok(unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_OBJECT_0 })
 }
 
 #[cfg(test)]

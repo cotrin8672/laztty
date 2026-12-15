@@ -2,15 +2,15 @@ use laztty_win_ipc::security::{SidString, checked, process_token, token_informat
 use std::{
     collections::HashMap,
     io,
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::io::{AsRawHandle, OwnedHandle},
     path::PathBuf,
 };
 use windows_sys::Win32::{
     Foundation::{FILETIME, WAIT_TIMEOUT},
     Security::{TOKEN_ELEVATION, TOKEN_USER, TokenElevation, TokenUser},
     System::Threading::{
-        GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        GetCurrentProcess, GetProcessTimes, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        WaitForSingleObject,
     },
 };
 
@@ -133,13 +133,8 @@ struct Process {
 impl Process {
     fn open(pid: u32) -> io::Result<Self> {
         let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
-        // SAFETY: Value arguments only. OpenProcess returns null on failure.
-        let raw = unsafe { OpenProcess(rights, 0, pid) };
-        if raw.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: The successful call returned a uniquely owned handle.
-        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let handle = crate::host::win32::open_process(rights, pid)?;
+        let raw = handle.as_raw_handle();
         let [mut created, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
         // SAFETY: The process is open for queries and the four outputs are distinct and writable.
         checked(unsafe { GetProcessTimes(raw, &mut created, &mut exit, &mut kernel, &mut user) })?;
