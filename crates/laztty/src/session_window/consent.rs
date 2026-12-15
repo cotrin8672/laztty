@@ -46,9 +46,8 @@ pub(super) fn ask(owner: HWND) -> bool {
     let mut config: TASKDIALOGCONFIG = unsafe { mem::zeroed() };
     config.cbSize = mem::size_of::<TASKDIALOGCONFIG>() as u32;
     config.hwndParent = owner;
-    config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION
-        | TDF_POSITION_RELATIVE_TO_WINDOW
-        | TDF_CALLBACK_TIMER;
+    config.dwFlags =
+        TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW | TDF_CALLBACK_TIMER;
     config.pfCallback = Some(created);
     config.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
     config.pszWindowTitle = title.as_ptr();
