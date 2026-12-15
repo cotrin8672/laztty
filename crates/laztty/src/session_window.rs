@@ -268,6 +268,14 @@ impl AttachedWindow {
                 false
             }
             GuiEvent::Wake(Wake::PointerCancelled) => {
+                // winit releases capture inside a button-up before dispatching
+                // the release, and can leave that event buffered behind a
+                // RedrawRequested. Check capture only after buffered input has
+                // drained so a normal release clears held buttons first.
+                let _ = self.output_proxy.send_event(Wake::PointerCancelCheck);
+                false
+            }
+            GuiEvent::Wake(Wake::PointerCancelCheck) => {
                 self.cancel_lost_capture()?;
                 false
             }
