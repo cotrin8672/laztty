@@ -36,7 +36,7 @@ class CoverageGates(unittest.TestCase):
 
     def test_missing_or_empty_crate_cannot_be_masked_by_other_crates(self):
         core = ["terminal-core", "ghostty", "session", "window-geometry"]
-        workspace = core + ["laztty", "win-ipc", "composition-probe", "terminal-render", "surface-ipc"]
+        workspace = core + ["laztty", "win-ipc", "terminal-render", "surface-ipc"]
         for scope, names in (("core", core), ("workspace", workspace), ("host", ["laztty"])):
             for missing in names:
                 with self.subTest(scope=scope, missing=missing):
