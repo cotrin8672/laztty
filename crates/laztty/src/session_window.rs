@@ -2,7 +2,6 @@
 mod config;
 mod configured;
 mod consent;
-mod dialog;
 mod dnd;
 mod events;
 mod history;
