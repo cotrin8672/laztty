@@ -1,5 +1,7 @@
 //! Line-delimited framing and constant-time token comparison for local IPC streams.
 
+use subtle::ConstantTimeEq;
+
 #[cfg(windows)]
 use std::{io, time::Duration};
 #[cfg(windows)]
@@ -10,12 +12,7 @@ use tokio::{
 
 /// Constant-time comparison for equal-length authentication tokens.
 pub fn constant_time_eq(supplied: &str, expected: &str) -> bool {
-    supplied.len() == expected.len()
-        && supplied
-            .bytes()
-            .zip(expected.bytes())
-            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
-            == 0
+    bool::from(supplied.as_bytes().ct_eq(expected.as_bytes()))
 }
 
 /// Read a single newline-terminated frame up to `limit` bytes (excluding the trailing `\n`).

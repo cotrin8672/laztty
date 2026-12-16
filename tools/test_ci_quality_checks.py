@@ -45,7 +45,7 @@ class QualityPlanTest(unittest.TestCase):
 
     def test_desktop_skips_docs_and_non_distribution_changes(self):
         for path in ("README.md", "guide/zensical.toml", "crates/laztty/README.md",
-                     "crates/composition-probe/src/main.rs", "docs/quality.md"):
+                     "crates/ghostty/src/native.rs", "docs/quality.md"):
             with self.subTest(path=path):
                 self.assertFalse(desktop_required("pull_request", [path]))
         self.assertFalse(desktop_required("pull_request", []))
@@ -119,7 +119,7 @@ class QualityPlanTest(unittest.TestCase):
 
     def test_shear_runs_for_rust_sources_and_cargo_manifests_without_forcing_cargo_deny(self):
         self.assertEqual(
-            required_jobs("all", "pull_request", ["crates/composition-probe/src/main.rs"]),
+            required_jobs("all", "pull_request", ["crates/surface-ipc/src/lib.rs"]),
             ["mutation", "geometry", "host-coverage", "shear", "complexity", "changed-coverage"],
         )
         self.assertIn("shear", required_jobs("all", "pull_request", ["crates/ghostty/build.rs"]))
