@@ -17,6 +17,10 @@ const BODY: GridPlacement = GridPlacement {
 };
 const CELL: (u32, u32) = (9, 16);
 
+fn clip(xywh: [u32; 4]) -> Option<ExtentRect> {
+    Some(ExtentRect::from_xywh(xywh))
+}
+
 fn horizontal() -> SplitAnimation {
     let before = [pane(1, 2, 1, 10, 6)];
     let after = [pane(1, 2, 1, 4, 6), pane(2, 7, 1, 5, 6)];
@@ -31,7 +35,7 @@ fn horizontal() -> SplitAnimation {
 fn one_subpixel_divider_partitions_the_parent() {
     let animation = horizontal();
     let start = animation.sample(0.);
-    assert_eq!(start.pane(1).unwrap().clip, Some([25, 19, 90, 96]));
+    assert_eq!(start.pane(1).unwrap().clip, clip([25, 19, 90, 96]));
     assert_eq!(start.pane(2).unwrap().clip, None);
     assert_eq!(start.dividers().count(), 0);
     assert_eq!(start.source_frame(1).unwrap().cols, 10);
@@ -41,26 +45,26 @@ fn one_subpixel_divider_partitions_the_parent() {
         halfway.pane(1).unwrap(),
         PanePixels {
             origin: (25, 19),
-            clip: Some([25, 19, 63, 96])
+            clip: clip([25, 19, 63, 96])
         }
     );
     assert_eq!(
         halfway.pane(2).unwrap(),
         PanePixels {
             origin: (92, 19),
-            clip: Some([92, 19, 23, 96])
+            clip: clip([92, 19, 23, 96])
         }
     );
     let divider = halfway.dividers().next().unwrap();
-    assert_eq!(divider.pixels.clip, Some([88, 19, 4, 96]));
+    assert_eq!(divider.pixels.clip, clip([88, 19, 4, 96]));
     assert!(!halfway.pane(1).unwrap().contains((88, 30)));
     assert!(!halfway.pane(2).unwrap().contains((91, 30)));
     assert!(halfway.contains((91, 30)));
     assert!(!halfway.contains((115, 30)));
 
     let end = animation.sample(1.);
-    assert_eq!(end.pane(1).unwrap().clip, Some([25, 19, 36, 96]));
-    assert_eq!(end.pane(2).unwrap().clip, Some([70, 19, 45, 96]));
+    assert_eq!(end.pane(1).unwrap().clip, clip([25, 19, 36, 96]));
+    assert_eq!(end.pane(2).unwrap().clip, clip([70, 19, 45, 96]));
 }
 
 #[test]
@@ -90,12 +94,12 @@ fn nested_split_retargets_from_last_presented_rectangles() {
 
     let halfway = nested.sample(0.5);
     assert_eq!(halfway.pane(2).unwrap().origin, (81, 43));
-    assert_eq!(halfway.pane(3).unwrap().clip, Some([81, 19, 34, 16]));
+    assert_eq!(halfway.pane(3).unwrap().clip, clip([81, 19, 34, 16]));
     let joined = halfway
         .dividers()
         .find(|divider| !divider.vertical)
         .unwrap();
-    assert_eq!(joined.pixels.clip.unwrap()[0], 81);
+    assert_eq!(joined.pixels.clip.unwrap().x, 81);
     assert_eq!(joined.stroke_clip[0], 77);
     let end = nested.sample(1.);
     for pane in after {
@@ -209,13 +213,13 @@ fn opening_card_grows_perpendicularly_from_its_split_edge() {
             })
             .unwrap();
         let start = animation.sample(0.);
-        assert_eq!(start.pane(1).unwrap().clip, Some([25, 19, 90, 96]));
+        assert_eq!(start.pane(1).unwrap().clip, clip([25, 19, 90, 96]));
         assert_eq!(start.pane(2).unwrap().clip, None);
 
         let middle = animation.sample(0.5);
-        assert_eq!(middle.pane(1).unwrap().clip, Some(retained));
-        assert_eq!(middle.pane(2).unwrap().clip, Some(opening));
-        assert_eq!(middle.dividers().next().unwrap().pixels.clip, Some(gutter));
+        assert_eq!(middle.pane(1).unwrap().clip, clip(retained));
+        assert_eq!(middle.pane(2).unwrap().clip, clip(opening));
+        assert_eq!(middle.dividers().next().unwrap().pixels.clip, clip(gutter));
 
         let end = animation.sample(1.);
         for pane in after {
@@ -250,8 +254,8 @@ fn nesting_an_opening_card_preserves_the_displayed_growth() {
     assert_eq!(start.pane(3).unwrap().clip, None);
 
     let middle = animation.sample(0.5);
-    assert_eq!(middle.pane(3).unwrap().clip, Some([29, 31, 19, 16]));
-    assert_eq!(middle.pane(2).unwrap().clip, Some([25, 55, 27, 48]));
+    assert_eq!(middle.pane(3).unwrap().clip, clip([29, 31, 19, 16]));
+    assert_eq!(middle.pane(2).unwrap().clip, clip([25, 55, 27, 48]));
 }
 
 #[test]
@@ -305,11 +309,11 @@ fn closing_recently_opened_card_retargets_the_presented_ink() {
     assert_eq!(start.retained_source_at((30, 50)), None);
     assert!(start.contains((30, 50)));
     let midway = closing.sample(0.5);
-    let [_, _, width, height] = midway.pane(2).unwrap().clip.unwrap();
+    let ExtentRect { width, height, .. } = midway.pane(2).unwrap().clip.unwrap();
     assert!(width < 18 && height < 48);
     assert_eq!(midway.retiring_pane().unwrap().2, 0.5);
     let end = closing.sample(1.);
-    assert_eq!(end.pane(1).unwrap().clip, Some([25, 19, 90, 96]));
+    assert_eq!(end.pane(1).unwrap().clip, clip([25, 19, 90, 96]));
     assert_eq!(end.pane(2).unwrap().clip, None);
 }
 
@@ -329,7 +333,7 @@ fn closing_a_leaf_gives_its_space_to_a_whole_sibling_subtree() {
     })
     .unwrap();
     let midway = closing.sample(0.5);
-    assert!(midway.pane(2).unwrap().clip.unwrap()[2] > 4 * CELL.0);
+    assert!(midway.pane(2).unwrap().clip.unwrap().width > 4 * CELL.0);
     assert_eq!(
         midway.pane(2).unwrap().origin.0,
         midway.pane(3).unwrap().origin.0
@@ -357,9 +361,9 @@ fn classic_close_moves_then_erases_the_divider() {
     let mid = close.sample(0.5);
     assert_eq!(
         first.dividers().next().unwrap().pixels.clip,
-        Some([61, 19, 9, 96])
+        clip([61, 19, 9, 96])
     );
-    let [x, _, width, _] = mid.dividers().next().unwrap().pixels.clip.unwrap();
+    let ExtentRect { x, width, .. } = mid.dividers().next().unwrap().pixels.clip.unwrap();
     assert!(x > 61 && width < 9);
     assert!(close.sample(1.).dividers().next().is_none());
 }

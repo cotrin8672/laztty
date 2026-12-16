@@ -95,7 +95,7 @@ impl BackgroundRects {
                 let placement = style.placement.at_cell((x, y), style.cell_size);
                 if let Some(clip) = placement.clip_grid((cols, rows), style.cell_size) {
                     append(
-                        clip,
+                        clip.as_array(),
                         premultiplied(pane.color, style.opacity, pane.rect == focus.active),
                     );
                 }

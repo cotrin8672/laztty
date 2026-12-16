@@ -1,4 +1,4 @@
-use crate::GridPlacement;
+use crate::{ExtentRect, GridPlacement};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PixelPoint {
@@ -42,13 +42,13 @@ pub fn place_surface(
     (cols, rows): (u16, u16),
     cell_size: (u32, u32),
     grid: GridPlacement,
-    [pane_left, pane_top, pane_width, pane_height]: [u32; 4],
+    pane: ExtentRect,
     displacement: u32,
     overlay_top: u32,
     offset: SurfaceOffset,
 ) -> Option<SurfacePlacement> {
-    let pane_right = i64::from(pane_left) + i64::from(pane_width);
-    let pane_bottom = i64::from(pane_top) + i64::from(pane_height);
+    let pane_right = i64::from(pane.x) + i64::from(pane.width);
+    let pane_bottom = i64::from(pane.y) + i64::from(pane.height);
     let (left, top) = grid.cell_pixel((column, row), cell_size);
     // Inherit the parent's physical sub-cell shift even when the sum
     // crosses a cell boundary. Re-clamp each contribution after zoom/DPI.
@@ -62,8 +62,8 @@ pub fn place_surface(
         .checked_add(shift(offset.own.1, offset.inherited.1, cell_size.1))?;
     let right = left.checked_add(i64::from(cols) * i64::from(cell_size.0))?;
     let bottom = top.checked_add(i64::from(rows) * i64::from(cell_size.1))?;
-    let clip_left = left.max(i64::from(pane_left));
-    let clip_top = top.max(i64::from(pane_top)).max(i64::from(overlay_top));
+    let clip_left = left.max(i64::from(pane.x));
+    let clip_top = top.max(i64::from(pane.y)).max(i64::from(overlay_top));
     let clip_right = right.min(pane_right);
     let clip_bottom = bottom.min(pane_bottom);
     if clip_right <= clip_left || clip_bottom <= clip_top {
@@ -126,7 +126,7 @@ mod tests {
                 (1, 1),
                 cell,
                 body((40, 50)),
-                [0, 1, 40, 49],
+                ExtentRect::from_xywh([0, 1, 40, 49]),
                 1,
                 3,
                 SurfaceOffset {
