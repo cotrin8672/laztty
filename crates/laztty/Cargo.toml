@@ -18,7 +18,7 @@ loom = "0.7.2"
 # Runs the JavaScript shipped to WebView2 in protocol tests.
 rquickjs = "0.15"
 proptest.workspace = true
-windows-sys = { workspace = true, features = ["Win32_UI_Shell_Common"] }
+windows = { workspace = true, features = ["Win32_System_Console", "Win32_UI_Shell_Common"] }
 
 [target.'cfg(windows)'.dependencies]
 anyhow.workspace = true
@@ -66,7 +66,9 @@ windows = { workspace = true, features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_SystemServices",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core.workspace = true
 windows-registry.workspace = true

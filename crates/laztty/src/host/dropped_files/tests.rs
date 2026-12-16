@@ -3,31 +3,30 @@ use std::{
     io::Write,
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
-    ptr::{from_ref, null_mut},
     thread,
     time::{Duration, Instant},
 };
 
+use super::POINT;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use windows::Win32::{
-    Foundation::POINTL,
-    System::{
-        Com::IDataObject,
-        Ole::{DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget},
-        SystemServices::MODIFIERKEYS_FLAGS,
+use windows::{
+    Win32::{
+        Foundation::{E_FAIL, HANDLE, POINTL},
+        Graphics::Gdi::ClientToScreen,
+        System::{
+            Com::IDataObject,
+            Console::{
+                ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT,
+                ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetStdHandle, ReadConsoleW, STD_INPUT_HANDLE,
+                STD_OUTPUT_HANDLE, SetConsoleMode, WriteConsoleW,
+            },
+            Ole::{DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget},
+            SystemServices::MODIFIERKEYS_FLAGS,
+        },
+        UI::Shell::{ILCreateFromPathW, ILFindLastID, ILFree, SHCreateDataObject},
     },
-};
-use windows_core::{HRESULT, Interface};
-use windows_sys::Win32::{
-    Foundation::{HANDLE, POINT},
-    Graphics::Gdi::ClientToScreen,
-    System::Console::{
-        ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
-        GetStdHandle, ReadConsoleW, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode,
-        WriteConsoleW,
-    },
-    UI::Shell::{ILCreateFromPathW, ILFindLastID, ILFree, SHCreateDataObject},
+    core::PCWSTR,
 };
 use winit::{
     application::ApplicationHandler,
@@ -190,28 +189,19 @@ fn shell_data_object(path: &Path) -> Result<IDataObject> {
     };
     let parent = wide(path.parent().context("file must have a parent")?);
     let path = wide(path);
-    let mut object = null_mut();
     // SAFETY: Both PIDLs remain live until SHCreateDataObject has copied them.
     unsafe {
-        let parent = ILCreateFromPathW(parent.as_ptr());
-        let path = ILCreateFromPathW(path.as_ptr());
+        let parent = ILCreateFromPathW(PCWSTR(parent.as_ptr()));
+        let path = ILCreateFromPathW(PCWSTR(path.as_ptr()));
         let status = if parent.is_null() || path.is_null() {
-            windows::Win32::Foundation::E_FAIL
+            Err(windows::core::Error::from(E_FAIL))
         } else {
             let child = ILFindLastID(path).cast_const();
-            HRESULT(SHCreateDataObject(
-                parent,
-                1,
-                &child,
-                null_mut(),
-                from_ref(&IDataObject::IID).cast(),
-                &mut object,
-            ))
+            SHCreateDataObject(Some(parent), Some(&[child]), None::<&IDataObject>)
         };
-        ILFree(path);
-        ILFree(parent);
-        status.ok()?;
-        Ok(IDataObject::from_raw(object))
+        ILFree(Some(path.cast_const()));
+        ILFree(Some(parent.cast_const()));
+        Ok(status?)
     }
 }
 
@@ -315,7 +305,7 @@ impl NativeDropTest {
             .context("Windows OLE registration")?
             .target
             .clone();
-        let window = crate::gui::hwnd(&dispatch.window)?;
+        let window = windows::Win32::Foundation::HWND(crate::gui::hwnd(&dispatch.window)?);
         let point = |pane| -> Result<POINTL> {
             let mut output = None;
             until(|| {
@@ -326,9 +316,10 @@ impl NativeDropTest {
                     .unwrap();
                 output.is_some()
             })?;
-            let mut point = output.unwrap();
+            let raw = output.unwrap();
+            let mut point = windows::Win32::Foundation::POINT { x: raw.x, y: raw.y };
             // SAFETY: Convert the live attached window's pane point to screen coordinates.
-            assert_ne!(unsafe { ClientToScreen(window, &mut point) }, 0);
+            assert!(unsafe { ClientToScreen(window, &mut point) }.as_bool());
             Ok(POINTL {
                 x: point.x,
                 y: point.y,
@@ -416,20 +407,8 @@ fn native_ole_routes_drops_to_the_release_pane() -> Result<()> {
 fn console_write(output: HANDLE, text: &str) {
     let text = text.encode_utf16().collect::<Vec<_>>();
     let mut written = 0;
-    // SAFETY: Pass the live Console handle and temporary UTF-16 buffer.
-    assert_ne!(
-        // SAFETY: `output` is a valid console handle and `text` holds the specified UTF-16 slice.
-        unsafe {
-            WriteConsoleW(
-                output,
-                text.as_ptr(),
-                text.len() as u32,
-                &mut written,
-                null_mut(),
-            )
-        },
-        0
-    );
+    // SAFETY: `output` is a valid console handle and `text` holds the specified UTF-16 slice.
+    assert!(unsafe { WriteConsoleW(output, &text, Some(&mut written), None) }.is_ok());
     assert_eq!(written as usize, text.len());
 }
 
@@ -444,15 +423,13 @@ fn console_fixture() -> Result<()> {
     let mut log = File::create("input")?;
     // SAFETY: The fixture only changes the console modes of its own PTY child.
     let (input, output) = unsafe {
-        let input = GetStdHandle(STD_INPUT_HANDLE);
-        let output = GetStdHandle(STD_OUTPUT_HANDLE);
-        ensure!(SetConsoleMode(input, ENABLE_VIRTUAL_TERMINAL_INPUT) != 0);
-        ensure!(
-            SetConsoleMode(
-                output,
-                ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING
-            ) != 0
-        );
+        let input = GetStdHandle(STD_INPUT_HANDLE)?;
+        let output = GetStdHandle(STD_OUTPUT_HANDLE)?;
+        SetConsoleMode(input, ENABLE_VIRTUAL_TERMINAL_INPUT)?;
+        SetConsoleMode(
+            output,
+            ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+        )?;
         (input, output)
     };
     if left {
@@ -470,9 +447,10 @@ fn console_fixture() -> Result<()> {
                 input_buffer.as_mut_ptr().cast(),
                 input_buffer.len() as u32,
                 &mut read,
-                null_mut(),
+                None,
             )
-        } == 0
+        }
+        .is_err()
             || read == 0
         {
             return Ok(());

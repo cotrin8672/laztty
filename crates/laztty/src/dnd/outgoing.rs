@@ -20,6 +20,7 @@ use windows::Win32::{
         Com::IDataObject,
         Ole::{DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE, DoDragDrop, IDropSource},
     },
+    UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
 };
 
 use virtual_files::parse_uris;
@@ -45,11 +46,7 @@ pub(crate) struct DragPlan {
 pub(crate) fn run(plan: DragPlan, hub: &DndHub) {
     let generation = plan.generation;
     // SAFETY: Reads the asynchronous state of the primary button.
-    let held = unsafe {
-        windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(
-            windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON.into(),
-        )
-    } < 0;
+    let held = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
     if !held {
         let _ = plan.link.send(DndInput::Started {
             generation,

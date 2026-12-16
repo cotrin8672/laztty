@@ -63,6 +63,7 @@ fn to_surface_placement(placement: Placement) -> SurfacePlacement {
     }
 }
 
+/// Boundary for windows-sys callers that keep their raw pointer type.
 pub(crate) fn pointer_in_viewport(placement: Placement, point: POINT) -> (POINT, bool) {
     let (point, inside) = laztty_geometry::pointer_in_viewport(
         to_surface_placement(placement),

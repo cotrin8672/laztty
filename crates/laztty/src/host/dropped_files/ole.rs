@@ -25,6 +25,7 @@ use windows::Win32::{
     },
 };
 use windows_core::{Ref, Result, implement};
+// Boundary shared with the windows-sys drop host implementation in `session_window`.
 use windows_sys::Win32::Foundation::POINT;
 
 /// A window that accepts native drops on its panes.
