@@ -162,7 +162,7 @@ done.onclick = () => window.orzma.emit("submit", {counter,initial,page,wheel,tex
 </script>"""
 
 
-def marker(check, client, rgb, label):
+def marker(check, client, rgb, label, *, seconds=18):
     def read():
         if (check.cwd / "status").exists():
             raise RuntimeError((check.cwd / "stderr").read_text(errors="replace"))
@@ -172,7 +172,7 @@ def marker(check, client, rgb, label):
             image.save(check.output / f"{label}.png")
             return (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
     try:
-        return wait_until(read, 18, label)
+        return wait_until(read, seconds, label)
     except Exception:
         capture_client(client.hwnd).save(check.output / "failure.png")
         raise
