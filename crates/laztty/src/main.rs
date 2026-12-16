@@ -3,6 +3,8 @@ mod cell_row;
 #[cfg(windows)]
 mod chrome;
 #[cfg(windows)]
+mod clipboard;
+#[cfg(windows)]
 mod config;
 #[cfg(windows)]
 mod dnd;
@@ -52,8 +54,6 @@ mod watch;
 mod webview;
 #[cfg(windows)]
 mod wheel_curve;
-#[cfg(windows)]
-mod win_clipboard;
 #[cfg(windows)]
 mod window_state;
 

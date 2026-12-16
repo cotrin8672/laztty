@@ -1,7 +1,6 @@
 use super::{AttachedWindow, hwnd};
 use crate::{
-    config::Action, keyboard::KeyPress, palette::CommandPalette,
-    win_clipboard::get as get_clipboard,
+    clipboard::get as get_clipboard, config::Action, keyboard::KeyPress, palette::CommandPalette,
 };
 use anyhow::Result;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{

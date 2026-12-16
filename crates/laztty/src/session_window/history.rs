@@ -100,7 +100,7 @@ impl AttachedWindow {
                 key.vk,
                 key.shortcut_modifiers(),
                 key.repeats,
-                || hwnd(&self.window).ok().and_then(crate::win_clipboard::get),
+                || hwnd(&self.window).ok().and_then(crate::clipboard::get),
             ),
             Mode::Copy { jump } => copy_key(key.vk, key.mods, key.repeats, jump),
         };

@@ -1,5 +1,5 @@
 use super::{Clipboard, Source, owner::ClipboardOwner};
-use crate::{session_pipe::Scope, win_clipboard::get};
+use crate::{clipboard::get, session_pipe::Scope};
 use anyhow::{Result, ensure};
 use laztty_core::{
     ClipboardBackend, ClipboardData, ClipboardError, ClipboardFormat, TerminalSession,

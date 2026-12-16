@@ -1,6 +1,7 @@
 use super::dpi;
 use super::{AttachedWindow, hwnd};
 use crate::{
+    clipboard::get as get_clipboard,
     config::{Action, Shortcut},
     keyboard::{
         HeldKey, KeyPress, KeyRoute, KeyboardEvent, NativeInput, ShortcutDecision,
@@ -8,7 +9,6 @@ use crate::{
     },
     session_wire::{Command, Input, Physical},
     terminal_input::append_text,
-    win_clipboard::get as get_clipboard,
 };
 use anyhow::{Result, ensure};
 use laztty_core::{Key, KeyAction, KeyModifiers, Modifiers};
