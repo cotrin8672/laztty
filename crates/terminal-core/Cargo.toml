@@ -21,6 +21,7 @@ portable-pty = "0.9"
 percent-encoding.workspace = true
 regex = "1"
 serde.workspace = true
+smol_str.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 unicode-segmentation.workspace = true

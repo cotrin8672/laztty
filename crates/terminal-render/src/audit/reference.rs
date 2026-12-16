@@ -164,7 +164,7 @@ impl Reference {
                     // ink to decide whether the native shape fits its cells.
                     rows[row] =
                         std::mem::replace(&mut rows[row], GridRow::new("", Vec::new(), style))
-                            .cell(col as u16, span, cell.text.clone(), style, color);
+                            .cell(col as u16, span, cell.text.as_str(), style, color);
                     strokes.extend(stroke);
                 }
                 (contained, missing)

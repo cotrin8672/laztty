@@ -1,12 +1,13 @@
 use super::*;
 use laztty_core::{
-    Cell, CursorShape, Image, ImageLayer, ImagePlacement, ProgressState, Underline, UnderlineStyle,
+    Cell, CursorShape, Image, ImageLayer, ImagePlacement, ProgressState, SmolStr, Underline,
+    UnderlineStyle,
 };
 use serde_json::{Value, json};
 
 pub(crate) fn frame() -> Frame {
     let blank = Cell {
-        text: String::new(),
+        text: SmolStr::default(),
         fg: Rgb {
             r: 230,
             g: 212,
@@ -781,7 +782,7 @@ proptest::proptest! {
         use laztty_core::{PrecedingRow, TerminalProgress};
 
         let cell_a = Cell {
-            text: text_a,
+            text: text_a.into(),
             fg: Rgb { r, g, b },
             bg: Rgb { r: 255 - r, g: 255 - g, b: 255 - b },
             default_background: false,
@@ -796,7 +797,7 @@ proptest::proptest! {
             wide_spacer: false,
         };
         let cell_b = Cell {
-            text: text_b,
+            text: text_b.into(),
             fg: Rgb { r: 250, g: 240, b: 230 },
             bg: Rgb { r: 1, g: 2, b: 3 },
             default_background: true,
@@ -886,6 +887,48 @@ proptest::proptest! {
             &original.images[0].image.rgba[..]
         );
     }
+}
+
+#[test]
+fn heap_cell_text_roundtrips_and_storage_counts_only_heap_text() {
+    let long = "e\u{301}".repeat(12);
+    assert!(long.len() > 23);
+    let mut original = frame();
+    let template = original.cells[2].clone();
+    original.cells = std::sync::Arc::new(vec![
+        Cell {
+            text: SmolStr::new(&long),
+            ..template.clone()
+        };
+        6
+    ]);
+    original.preceding = None;
+    original.images.clear();
+    original.next_image_frame = None;
+
+    let inline = vec![template; 1];
+    assert_eq!(
+        cell_storage(&inline),
+        inline.capacity() * std::mem::size_of::<Cell>()
+    );
+    let heap = vec![
+        Cell {
+            text: SmolStr::new(&long),
+            ..original.cells[0].clone()
+        };
+        1
+    ];
+    assert_eq!(
+        cell_storage(&heap),
+        heap.capacity() * std::mem::size_of::<Cell>() + long.len()
+    );
+
+    let wire = encode(&original);
+    assert_eq!(wire.text_byte_count(), long.len() * 6);
+    let json = serde_json::to_value(&wire).unwrap();
+    assert_eq!(json["cells"]["dictionary"][0][0], long.as_str());
+    let decoded = wire.into_frame().unwrap();
+    assert_eq!(decoded.cells, original.cells);
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! Shared test fixtures, offscreen DX12 helpers, and GPU readback harness.
-use laztty_core::{Cell, Frame, Modes, Rgb};
+use laztty_core::{Cell, Frame, Modes, Rgb, SmolStr};
 use std::{error::Error, sync::Arc};
 
 #[cfg(feature = "gpu-audit")]
@@ -11,7 +11,7 @@ use windows::{
 
 pub(crate) fn cell_with_colors(text: &str, fg: Rgb, bg: Rgb) -> Cell {
     Cell {
-        text: text.into(),
+        text: SmolStr::new(text),
         fg,
         bg,
         default_background: true,
@@ -104,7 +104,7 @@ pub(crate) fn warp_device() -> (wgpu::Device, wgpu::Queue) {
 pub(crate) fn blank_frame(cols: u16, rows: u16) -> Frame {
     let mut frame = fixture_frame();
     let mut blank = frame.cells[0].clone();
-    blank.text.clear();
+    blank.text = SmolStr::default();
     blank.wide = false;
     blank.wide_spacer = false;
     frame.cols = cols;

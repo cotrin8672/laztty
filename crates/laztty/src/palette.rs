@@ -1,6 +1,6 @@
 use crate::cell_row::{blank, write_text};
 use crate::config::{Action, KeyMap, LaunchCommand};
-use laztty_core::{Cell, Cursor, CursorShape, Frame, Rgb};
+use laztty_core::{Cell, Cursor, CursorShape, Frame, Rgb, SmolStr};
 use laztty_session::Direction;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -296,7 +296,7 @@ impl CommandPalette {
             };
             let start = (top + line) * cols + left;
             if left > 0 && cells[start].wide_spacer {
-                cells[start - 1].text.clear();
+                cells[start - 1].text = SmolStr::default();
                 cells[start - 1].wide = false;
             }
             let cells = &mut cells[start..start + width];
