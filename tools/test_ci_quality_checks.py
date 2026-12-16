@@ -47,6 +47,22 @@ class QualityPlanTest(unittest.TestCase):
                     self.assertTrue(desktop_required(event, [path]))
             pending.update((imports[module] & modules) - seen)
 
+    def test_instrumented_windows_probes_and_their_imports_run_host_coverage(self):
+        modules, imports = tool_imports()
+        pending = {
+            "check_session_protocol_windows", "check_coverage_panes",
+            "check_shared_webview_windows", "check_ssh_webview_windows",
+        }
+        seen = set()
+        while pending:
+            module = pending.pop()
+            seen.add(module)
+            path = "tools/" + module.replace(".", "/") + ".py"
+            for event in ("pull_request", "merge_group"):
+                with self.subTest(path=path, event=event):
+                    self.assertIn("host-coverage", required_jobs("all", event, [path]))
+            pending.update((imports[module] & modules) - seen)
+
     def test_desktop_skips_docs_and_non_distribution_changes(self):
         for path in ("README.md", "guide/zensical.toml", "crates/laztty/README.md",
                      "crates/ghostty/src/native.rs", "docs/quality.md"):

@@ -93,7 +93,7 @@ def application():
     emit(report)
     Path("reported").write_text(str(os.getpid()))
     if "--first-paint-marker" in sys.argv:
-        print("\x1b[48;2;32;240;64m    \x1b[0m", flush=True)
+        print("\x1b[48;2;240;32;240m    \x1b[0m", flush=True)
     for signal, fields in (("clear", "clear=1"), ("again", report), ("hold", None)):
         deadline = time.monotonic() + 120
         while not Path(signal).exists():
@@ -132,6 +132,7 @@ from check_kitty_keyboard_windows import (
     VK_CONTROL, VK_LCONTROL, attached_keyboard, focus, hold_modifier, private_desktop, tap,
 )
 from check_session_protocol_windows import checked, open_token, token_info, win
+from distribution_desktop.recovery import CMD_PROMPT, ready_pane, wait_first_paint
 from distribution_desktop.window import (
     GuiThreadInfo, WindowEnum, capture_client, gui_info, owner, send, window_class,
 )
@@ -231,23 +232,6 @@ def pending_frame(client, *, left_split=False, lines=None):
     bounds = marker.getbbox()
     if bounds and bounds[3] - bounds[1] > 30:
         return frame
-
-
-def wait_first_paint(check, client):
-    start = time.monotonic()
-
-    def painted():
-        frame = client.image()
-        w, h = frame.size
-        crop = frame.crop((0, 0, w // 2, h // 2))
-        return any(
-            count > 80 and g > 150 and r < 100 and b < 100
-            for count, (r, g, b) in crop.getcolors(crop.width * crop.height)
-        )
-
-    wait_until(painted, 10, "first attached paint marker", interval=.05)
-    check.record("initial pane paint marker visible",
-                 elapsed_ms=round((time.monotonic() - start) * 1000))
 
 
 def focus_private(client):
@@ -758,6 +742,8 @@ def scenario(check, mode, desktop):
 
     def recover(policy, label, program):
         configure(policy, program)
+        if program == default:
+            check.env["PROMPT"] = CMD_PROMPT
         return recover_session(check, desktop, name, directory, label)
 
     def verify_shell(client, owner, label):
@@ -767,8 +753,8 @@ def scenario(check, mode, desktop):
         saved(directory, False, start_dir=cwd, decision=client)
         process, = shells(owner, shell, 1)
         assert process.cmdline()[1:] == ["/d", "/q"]
-        command(client.hwnd, f">{label}.txt echo %LAZTTY_PANE_ID%")
-        assert int(wait_file(cwd / f"{label}.txt")) == item["id"]
+        pane = ready_pane(check, client, label, cwd=cwd)
+        assert pane == item["id"]
         assert not (check.cwd / "unexpected-launch").exists()
         return process
 
