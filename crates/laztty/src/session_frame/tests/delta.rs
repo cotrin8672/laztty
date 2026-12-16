@@ -1,6 +1,8 @@
 use super::*;
 use crate::session_wire::{PaneFrame, Snapshot};
 
+mod sequences;
+
 fn grid(cols: u16, rows: u16) -> Frame {
     let mut f = frame();
     f.cols = cols;

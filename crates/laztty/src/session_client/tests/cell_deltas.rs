@@ -1,5 +1,7 @@
 use super::*;
-use crate::session_frame::{CELL_CACHE_BYTES, EncodedCells, WireFrame, test_frame};
+use crate::session_frame::{
+    CELL_CACHE_BYTES, EncodedCells, WireFrame, WireImageMetaCache, WireImageSent, test_frame,
+};
 use crate::session_wire::PaneFrame;
 use laztty_core::Frame;
 
@@ -7,19 +9,22 @@ fn reply(
     frame: &Frame,
     revision: u64,
     base: Option<(&EncodedCells, u64)>,
+    images: &WireImageMetaCache,
     event: Option<&str>,
-) -> WindowReply {
+) -> (WindowReply, Vec<WireImageSent>) {
+    let mut sent = Vec::new();
+    let mut remaining_images = laztty_core::MAX_FRAME_IMAGE_BYTES;
     let mut wire = WireFrame::encode_for_view(
         frame,
-        &mut 0,
+        &mut remaining_images,
         base.map(|(cells, _)| cells),
-        None,
-        &mut Vec::new(),
+        Some(images),
+        &mut sent,
         base.map(|(_, rev)| rev),
     )
     .unwrap();
     wire.cache_cells = true;
-    WindowReply {
+    let reply = WindowReply {
         link: None,
         dnd: vec![],
         view: Reply::Snapshot(Snapshot {
@@ -56,11 +61,59 @@ fn reply(
         notice: None,
         clipboard_read: None,
         program_prompt: None,
+    };
+    (reply, sent)
+}
+
+fn pane(reply: &WindowReply) -> &WireFrame {
+    let Reply::Snapshot(snapshot) = &reply.view else {
+        panic!("expected a snapshot fixture");
+    };
+    &snapshot.panes[0].frame
+}
+
+fn cell_base(reply: &WindowReply, frame: &Frame) -> EncodedCells {
+    let mut budget = CELL_CACHE_BYTES;
+    pane(reply)
+        .cache_encoded_cells(frame.clone(), None, &mut budget)
+        .unwrap()
+}
+
+fn base_revision(reply: &WindowReply) -> Option<u64> {
+    serde_json::to_value(pane(reply)).unwrap()["cell_delta"]["base"].as_u64()
+}
+
+fn assert_update(window: &WindowConnection, revision: u64, expected: &Frame, events: &[&str]) {
+    let WindowUpdate::Snapshot(mut snapshot) = window.take_update().unwrap().unwrap() else {
+        panic!("expected a snapshot at revision {revision}");
+    };
+    assert_eq!(snapshot.revision, revision);
+    let values: Vec<_> = snapshot
+        .shell_events
+        .into_iter()
+        .map(|event| {
+            assert_eq!(event.pane_id, 7);
+            let ShellEvent::UserVarSet { value, .. } = event.event else {
+                panic!("unexpected shell event");
+            };
+            value
+        })
+        .collect();
+    assert_eq!(values, events);
+
+    let got = snapshot.panes.remove(0).frame.into_frame().unwrap();
+    assert_eq!(got.cells, expected.cells);
+    assert_eq!(got.images.len(), expected.images.len());
+    for (got, expected) in got.images.iter().zip(&expected.images) {
+        assert_eq!(got.image.id, expected.image.id);
+        assert_eq!(got.image.generation, expected.image.generation);
+        assert_eq!(got.image.rgba, expected.image.rgba);
+        assert_eq!(got.offset, expected.offset);
     }
 }
 
 #[test]
-fn current_client_recovers_full_cells_without_losing_events_or_advancing_the_display() {
+fn current_client_recovers_full_cells_with_already_received_images() {
     let (client, mut server) = negotiate(
         None,
         vec![
@@ -90,17 +143,11 @@ fn current_client_recovers_full_cells_without_losing_events_or_advancing_the_dis
     ));
 
     let mut old = test_frame();
-    old.images.clear();
     old.next_image_frame = None;
-    let initial = reply(&old, 10, None, Some("old"));
-    let Reply::Snapshot(snapshot) = &initial.view else {
-        unreachable!()
-    };
-    let mut budget = CELL_CACHE_BYTES;
-    let base = snapshot.panes[0]
-        .frame
-        .cache_encoded_cells(old.clone(), None, &mut budget)
-        .unwrap();
+    let mut images = WireImageMetaCache::default();
+    let (initial, sent) = reply(&old, 10, None, &images, Some("old"));
+    assert!(!sent.is_empty() && sent.iter().all(|image| !image.cached));
+    let base = cell_base(&initial, &old);
     // This command is written after the initial poll and before the poll
     // that will get a patch it cannot apply.
     window
@@ -124,16 +171,21 @@ fn current_client_recovers_full_cells_without_losing_events_or_advancing_the_dis
             resync: false
         }
     ));
+    images.touch_or_confirm(&sent);
+
     let mut new = old;
     new.cells_mut()[3].text = "修正".into();
-    let mut bad = reply(&new, 11, Some((&base, 10)), Some("resync"));
-    let Reply::Snapshot(snapshot) = &mut bad.view else {
-        unreachable!()
-    };
-    let mut frame = serde_json::to_value(&snapshot.panes[0].frame).unwrap();
-    frame["cell_delta"]["shift"] = serde_json::json!(2);
-    snapshot.panes[0].frame = serde_json::from_value(frame).unwrap();
-    write(&mut server, bad);
+    for placement in &mut new.images {
+        placement.image.generation += 1;
+        placement.image.rgba = Arc::from([10, 20, 30, 255, 40, 50, 60, 128]);
+    }
+
+    // The image generation is new, but the cell delta refers to a stale base.
+    let (stale, sent) = reply(&new, 11, Some((&base, 9)), &images, Some("resync"));
+    assert_eq!(base_revision(&stale), Some(9));
+    assert!(!sent.is_empty() && sent.iter().all(|image| !image.cached));
+    assert!(pane(&stale).image_byte_count() > 0);
+    write(&mut server, stale);
     assert!(matches!(
         read(&mut server),
         Request::PollCells {
@@ -153,15 +205,14 @@ fn current_client_recovers_full_cells_without_losing_events_or_advancing_the_dis
     }
     assert!(window.selection_pending());
 
-    let full = reply(&new, 11, None, Some("new"));
-    let Reply::Snapshot(snapshot) = &full.view else {
-        unreachable!()
-    };
-    let mut budget = CELL_CACHE_BYTES;
-    let base = snapshot.panes[0]
-        .frame
-        .cache_encoded_cells(new.clone(), None, &mut budget)
-        .unwrap();
+    // The failed cell update still acknowledged receipt of the new pixels.
+    // Recover with full cells and image references only, at the same revision.
+    images.touch_or_confirm(&sent);
+    let (full, cached) = reply(&new, 11, None, &images, Some("new"));
+    assert_eq!(base_revision(&full), None);
+    assert!(!cached.is_empty() && cached.iter().all(|image| image.cached));
+    assert_eq!(pane(&full).image_byte_count(), 0);
+    let base = cell_base(&full, &new);
     write(&mut server, full);
     ready.recv_timeout(TIMEOUT).unwrap();
     assert!(window.selection_pending());
@@ -172,33 +223,26 @@ fn current_client_recovers_full_cells_without_losing_events_or_advancing_the_dis
             resync: false
         }
     ));
-    new.cells_mut()[4].text = "!".into();
-    write(
-        &mut server,
-        reply(&new, 12, Some((&base, 11)), Some("delta")),
-    );
-    ready.recv_timeout(TIMEOUT).unwrap();
-
-    let WindowUpdate::Snapshot(mut snapshot) = window.take_update().unwrap().unwrap() else {
-        panic!("expected recovered snapshot");
-    };
-    assert_eq!(snapshot.revision, 12);
+    assert_update(&window, 11, &new, &["old", "resync", "new"]);
     assert!(!window.selection_pending());
-    let events: Vec<_> = snapshot
-        .shell_events
-        .into_iter()
-        .map(|event| {
-            let ShellEvent::UserVarSet { value, .. } = event.event else {
-                panic!("unexpected event")
-            };
-            value
-        })
-        .collect();
-    assert_eq!(events, ["old", "resync", "new", "delta"]);
-    assert_eq!(
-        snapshot.panes.remove(0).frame.into_frame().unwrap().cells,
-        new.cells
-    );
+
+    images.touch_or_confirm(&cached);
+    new.cells_mut()[4].text = "!".into();
+    new.images[0].offset = [8, 9];
+    let (delta, cached) = reply(&new, 12, Some((&base, 11)), &images, Some("delta"));
+    assert_eq!(base_revision(&delta), Some(11));
+    assert!(!cached.is_empty() && cached.iter().all(|image| image.cached));
+    assert_eq!(pane(&delta).image_byte_count(), 0);
+    write(&mut server, delta);
+    ready.recv_timeout(TIMEOUT).unwrap();
+    assert_update(&window, 12, &new, &["delta"]);
+    assert!(matches!(
+        read(&mut server),
+        Request::PollCells {
+            after: Some(12),
+            resync: false
+        }
+    ));
 }
 
 #[test]
@@ -206,16 +250,10 @@ fn unchanged_reply_cannot_confirm_an_unrecovered_view() {
     let mut f = test_frame();
     f.images.clear();
     f.next_image_frame = None;
-    let full = reply(&f, 1, None, None);
-    let Reply::Snapshot(snapshot) = full.view else {
-        unreachable!()
-    };
-    let mut budget = CELL_CACHE_BYTES;
-    let base = snapshot.panes[0]
-        .frame
-        .cache_encoded_cells(f.clone(), None, &mut budget)
-        .unwrap();
-    let patch = reply(&f, 2, Some((&base, 1)), None);
+    let images = WireImageMetaCache::default();
+    let (full, _) = reply(&f, 1, None, &images, None);
+    let base = cell_base(&full, &f);
+    let (patch, _) = reply(&f, 2, Some((&base, 1)), &images, None);
     let mut receiver = WindowReceiver::new(WireCodec::Binary, true);
     assert_eq!(receiver.resolve(patch.view).unwrap().resync, Some(2));
     assert!(receiver.resolve(Reply::Unchanged).is_err());
