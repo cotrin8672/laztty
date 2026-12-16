@@ -1,10 +1,7 @@
 use super::dispatch::WindowDispatch;
 use crate::gui::{Wake, WindowEvent, window_dpi};
 use anyhow::{Result, ensure};
-use std::{
-    os::windows::io::{FromRawHandle, OwnedHandle},
-    ptr::{null, null_mut},
-};
+use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::{
@@ -19,16 +16,6 @@ pub(super) const NON_RUDE_WINDOW: *const u16 = windows_sys::w!("NonRudeHWND");
 
 pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
-}
-
-pub(crate) fn open_process(access: u32, pid: u32) -> std::io::Result<OwnedHandle> {
-    // SAFETY: `OpenProcess` takes only value arguments and its null return is checked below.
-    let raw = unsafe { windows_sys::Win32::System::Threading::OpenProcess(access, 0, pid) };
-    if raw.is_null() {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: `raw` is non-null and uniquely owned from `OpenProcess`.
-    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
 pub fn show_error(text: &str) {
