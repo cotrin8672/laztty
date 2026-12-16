@@ -43,33 +43,12 @@ impl CellDelta {
         let limit = (depth / 4).clamp(1, MAX_PATCH_ROWS);
         let old = &previous.viewport;
         let new = &frame.cells;
-        let equal_grid = Arc::ptr_eq(old, new);
         let mut rows = Vec::new();
         for shift in [0i8, 1, -1] {
-            if shift != 0
-                && (depth < 2
-                    || if shift > 0 {
-                        new[..cols] != old[cols..2 * cols]
-                    } else {
-                        new[cols..2 * cols] != old[..cols]
-                    })
-            {
+            if !has_shift_anchor(old, new, (cols, depth), shift) {
                 continue;
             }
-            rows.clear();
-            if !(equal_grid && shift == 0) {
-                for (i, row) in new.chunks_exact(cols).enumerate() {
-                    if let Some(from) = source_row(i, depth, shift)
-                        && row == row_at(old, cols, from)
-                    {
-                        continue;
-                    }
-                    rows.push(i as u16);
-                    if rows.len() > limit {
-                        break;
-                    }
-                }
-            }
+            collect_viewport_changes(&mut rows, old, new, (cols, depth), shift, limit);
             if preceding != old_preceding {
                 rows.push(frame.rows);
             }
@@ -189,6 +168,38 @@ impl CellDelta {
     fn exposed_row_is_replaced(&self, rows: u16) -> bool {
         let exposed = if self.shift == 1 { rows - 1 } else { 0 };
         self.rows.0.binary_search(&exposed).is_ok()
+    }
+}
+
+fn has_shift_anchor(old: &[Cell], new: &[Cell], (cols, depth): (usize, usize), shift: i8) -> bool {
+    match shift {
+        0 => true,
+        1 if depth >= 2 => row_at(new, cols, 0) == row_at(old, cols, 1),
+        -1 if depth >= 2 => row_at(new, cols, 1) == row_at(old, cols, 0),
+        _ => false,
+    }
+}
+
+fn collect_viewport_changes(
+    rows: &mut Vec<u16>,
+    old: &[Cell],
+    new: &[Cell],
+    (cols, depth): (usize, usize),
+    shift: i8,
+    limit: usize,
+) {
+    rows.clear();
+    if shift == 0 && std::ptr::eq(old, new) {
+        return;
+    }
+    for (i, row) in new.chunks_exact(cols).enumerate() {
+        if source_row(i, depth, shift).is_some_and(|from| row == row_at(old, cols, from)) {
+            continue;
+        }
+        rows.push(i as u16);
+        if rows.len() > limit {
+            break;
+        }
     }
 }
 
