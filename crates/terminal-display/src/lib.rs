@@ -1,23 +1,26 @@
-use libghostty_vt::color::Rgb as NativeRgb;
+//! Terminal snapshots shared by capture, transport and rendering.
+//! No native terminal state, PTY, GPU or platform handles cross this boundary.
+#![forbid(unsafe_code)]
+
+mod frame;
+mod user_vars;
+mod webview;
+
+pub use frame::{
+    Cell, Cursor, ExtraCursor, Frame, MAX_EXTRA_CURSORS, MAX_FRAME_IMAGE_BYTES, PrecedingRow,
+    SizedText, SizedTextClip, Underline,
+};
 use serde::{Deserialize, Serialize};
+pub use smol_str::SmolStr;
 use std::{ops::Mul, sync::Arc};
+pub use user_vars::UserVars;
+pub use webview::{InlineTicket, WebviewPlacement};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Rgb {
     pub r: u8,
     pub g: u8,
     pub b: u8,
-}
-
-impl Rgb {
-    pub(crate) fn native(self) -> NativeRgb {
-        let Self { r, g, b } = self;
-        NativeRgb { r, g, b }
-    }
-
-    pub(crate) fn from_native(NativeRgb { r, g, b }: NativeRgb) -> Self {
-        Self { r, g, b }
-    }
 }
 
 impl Mul<f32> for Rgb {
@@ -111,3 +114,6 @@ pub struct TerminalProgress {
     /// Percentage from 0 to 100, when known and determinate.
     pub percent: Option<u8>,
 }
+
+#[cfg(test)]
+mod tests;

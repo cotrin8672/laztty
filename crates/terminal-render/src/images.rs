@@ -1,4 +1,4 @@
-use laztty_core::{Image, ImageLayer, ImagePlacement};
+use laztty_display::{Image, ImageLayer, ImagePlacement};
 use lru::LruCache;
 use rune::{Cx, El, Env, ImageFilter, Pixels, PixelsWrap, Runtime, el, image::pixels::max_side};
 
@@ -16,7 +16,7 @@ pub struct PaneImage {
 }
 
 // Bound source storage as well as the number of tiny textures and placements.
-const TEXTURE_BYTES: usize = laztty_core::MAX_FRAME_IMAGE_BYTES;
+const TEXTURE_BYTES: usize = laztty_display::MAX_FRAME_IMAGE_BYTES;
 const TEXTURE_COUNT: usize = 512;
 const PLACEMENT_COUNT: usize = 16_384;
 

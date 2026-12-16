@@ -1,0 +1,18 @@
+[package]
+name = "laztty-display"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+laztty-geometry.workspace = true
+serde.workspace = true
+smol_str.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

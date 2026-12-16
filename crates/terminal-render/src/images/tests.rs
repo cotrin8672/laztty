@@ -5,7 +5,7 @@ use crate::{
     test_support::{HiddenWindow, bgra, blank_frame, pixel},
 };
 #[cfg(feature = "gpu-audit")]
-use laztty_core::{Frame, Rgb};
+use laztty_display::{Frame, Rgb};
 use std::sync::Arc;
 #[cfg(feature = "gpu-audit")]
 use windows::core::{Result, w};
