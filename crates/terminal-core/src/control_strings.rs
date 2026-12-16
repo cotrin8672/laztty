@@ -11,6 +11,8 @@ use crate::{
 use vte::{Params, Parser, Perform};
 
 mod resume;
+#[cfg(feature = "resume-fuzzing")]
+pub use resume::check_resume_stream;
 
 /// The boundary observer does not own or render a VT grid. It only lets the
 /// pane apply host policy before or after the byte that Ghostty interprets.
