@@ -137,6 +137,7 @@ from check_kitty_keyboard_windows import (
 from check_session_server_windows import start_managed_server, USER, cleanup_servers, fixture_server, isolated_check
 from distribution_desktop.window import GuiThreadInfo, gui_info, capture_client, client_to_screen, pack_point, bounds
 from e2e_retry import retry_timeout
+from webview_bootstrap_trace import verify_bootstrap
 from win32_harness import ROOT, ProbeTimeout, pane_keys_complete, wait_until, wait_file
 
 PAGE = """<!doctype html><meta charset=utf-8>
@@ -506,6 +507,8 @@ def main():
     parser.add_argument("--binary", type=Path, default=ROOT/"target/debug/laztty.exe")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--socket", action="store_true")
+    mode.add_argument("--trace-bootstrap", action="store_true",
+                      help="require and report first WebView startup milestones")
     mode.add_argument("--placement", action="store_true")
     mode.add_argument("--blur", action="store_true")
     mode.add_argument("--split-blur", action="store_true")
@@ -523,8 +526,11 @@ def main():
             # Keep local and Orzma WebView2 profiles distinct under the fixture's
             # private LOCALAPPDATA. They use different custom scheme registrations.
             check.env.pop("WEBVIEW2_USER_DATA_FOLDER", None)
-            check.env.update(LAZTTY_LOG_FILE=str(check.output.resolve() / "session.log"),
-                             RUST_LOG="laztty::session_window=debug,laztty::webview=debug")
+            log = check.output.resolve() / "session.log"
+            log_filter = "laztty::session_window=debug,laztty::webview=debug"
+            if args.trace_bootstrap:
+                log_filter += ",laztty::session_server::surface=warn,laztty::webview_bootstrap=debug"
+            check.env.update(LAZTTY_LOG_FILE=str(log), RUST_LOG=log_filter)
             check.report["managed_server"] = args.managed_server
             primary = None
             try:
@@ -538,7 +544,13 @@ def main():
                 elif args.socket:
                     check.finish(lambda: socket_scenario(check,desktop))
                 else:
-                    check.finish(lambda: scenario(check, check.binary.resolve(), desktop))
+                    def run():
+                        scenario(check, check.binary.resolve(), desktop)
+
+                    if args.trace_bootstrap:
+                        check.finish(lambda: verify_bootstrap(run, log, check.record))
+                    else:
+                        check.finish(run)
             except BaseException as error:
                 primary = error
                 raise

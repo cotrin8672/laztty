@@ -299,6 +299,7 @@ impl Server {
         }
         if binary_wire {
             features.push(wire::FEATURE_BINARY_WIRE.into());
+            features.push(wire::FEATURE_CELL_DELTAS.into());
         }
         wire::write(
             pipe,
@@ -385,6 +386,9 @@ impl Server {
                 bail!("session handshake already completed")
             }
             Request::StartWindow => bail!("attach to a session before starting a window"),
+            Request::PollCells { .. } => {
+                bail!("start a session window before requesting cell deltas")
+            }
             Request::EnableWebviews | Request::Webview(_) => {
                 bail!("start a session window before using WebViews")
             }
@@ -672,6 +676,7 @@ fn guest_can_request(request: &Request) -> bool {
         // Clipboard text from the window is input the window could also paste.
         | Request::ClipboardReply { .. }
         | Request::Poll { .. }
+        | Request::PollCells { .. }
         | Request::Scroll { .. } => true,
         Request::Command {
             command: Command::Open { argv, cwd, .. },

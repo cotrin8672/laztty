@@ -161,6 +161,7 @@ impl AttachedWindow {
                 requests: protocol::Requests::default(),
             },
         );
+        crate::logging::webview_bootstrap(&surface.instance, "gui_controller_requested");
         Ok(())
     }
 

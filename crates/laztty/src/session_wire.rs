@@ -48,6 +48,8 @@ pub const FEATURE_LOCAL_PASTE: &str = "local-clipboard-paste-v1";
 pub const FEATURE_LOCAL_SESSION: &str = "local-session";
 /// The peer negotiates binary CBOR framing after the JSON hello handshake.
 pub const FEATURE_BINARY_WIRE: &str = "binary-wire";
+/// The window may request row differences with PollCells instead of Poll.
+pub const FEATURE_CELL_DELTAS: &str = "cell-deltas-v1";
 /// Local owners can list, recover and discard saved workspace generations.
 pub const FEATURE_WORKSPACE_RECOVERY: &str = "workspace-recovery-v1";
 /// Storage failed to open. Only new local sessions can continue without it.
@@ -229,6 +231,13 @@ pub enum Request {
     },
     Poll {
         after: Option<u64>,
+    },
+    /// Window clients process each received view before acknowledging it here.
+    /// Resync still acknowledges image-cache receipt, but requests full cells.
+    PollCells {
+        after: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resync: bool,
     },
     Scroll {
         after: Option<u64>,

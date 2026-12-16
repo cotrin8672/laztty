@@ -326,7 +326,8 @@ jobs:
           RUST_TEST_THREADS: '4'
         run: |
           . "$env:RUNNER_TEMP/coverage-env.ps1"
-          cargo +stable test --locked --workspace
+          python tools/quality_coverage_trace.py --out target/quality/host-coverage/coverage-tests.jsonl -- `
+            cargo +stable test --locked --workspace
       - name: Report workspace coverage before E2E
         shell: pwsh
         run: |
@@ -359,7 +360,7 @@ jobs:
         shell: pwsh
         run: |
           . "$env:RUNNER_TEMP/coverage-env.ps1"
-          python tools/check_shared_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --out target/quality/host-coverage/webview
+          python tools/check_shared_webview_windows.py --managed-server --trace-bootstrap --binary $env:COVERAGE_EXE --out target/quality/host-coverage/webview
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Measure WebView placement coverage
         shell: pwsh
