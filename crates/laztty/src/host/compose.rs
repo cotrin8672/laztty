@@ -12,6 +12,7 @@ pub(crate) use grid::color_frame_selection;
 use grid::{compose_frames, scroll_pane, viewport_cursor_position};
 use images::ComposedImages;
 use laztty_core::{Cursor, Frame, Rgb, SmolStr};
+use laztty_geometry::ExtentRect;
 use laztty_render::{
     CursorAnimation, GridPlacement, PaintRequest, PaneFocus, PositionedBackground, Renderer,
     ScrolledPane,
@@ -123,7 +124,11 @@ impl ComposedFrame {
             let pane = &mut self.split.panes[active];
             caret_grid.origin = pane.origin;
             let caret = pane.frame.input_position;
-            (&mut pane.frame, caret, Some(pane.clip))
+            (
+                &mut pane.frame,
+                caret,
+                Some(ExtentRect::from_xywh(pane.clip)),
+            )
         } else {
             caret_grid.origin.1 += active.as_ref().map_or(0, |pane| pane.offset as i32);
             let caret = self.frame.input_position;
@@ -256,7 +261,7 @@ pub(crate) fn compose_viewport(
         if let Some(opacity) = fade {
             split_paint.fading = geometry.clip.map(|clip| laztty_render::PaneFade {
                 pane: placement.id,
-                clip,
+                clip: clip.as_array(),
                 opacity,
             });
         }
@@ -278,7 +283,7 @@ pub(crate) fn compose_viewport(
                 && let Some(clip) = geometry.clip
             {
                 split_paint.backgrounds.push(PositionedBackground {
-                    clip,
+                    clip: clip.as_array(),
                     color: frame.default_bg,
                     active,
                 });

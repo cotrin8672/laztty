@@ -1,4 +1,5 @@
 use laztty_core::Frame;
+use laztty_geometry::ExtentRect;
 use laztty_render::GridPlacement;
 use laztty_session::{PaneId, PanePlacement, PaneRect};
 use std::sync::Arc;
@@ -11,7 +12,7 @@ pub(crate) mod tests;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PanePixels {
     pub origin: (i32, i32),
-    pub clip: Option<[u32; 4]>,
+    pub clip: Option<ExtentRect>,
 }
 
 impl PanePixels {
@@ -50,9 +51,10 @@ impl PanePixels {
     }
 
     pub(crate) fn contains(self, (x, y): (i32, i32)) -> bool {
-        self.clip.is_some_and(|[left, top, width, height]| {
-            (i64::from(left)..i64::from(left) + i64::from(width)).contains(&i64::from(x))
-                && (i64::from(top)..i64::from(top) + i64::from(height)).contains(&i64::from(y))
+        self.clip.is_some_and(|clip| {
+            let (left, top) = (i64::from(clip.x), i64::from(clip.y));
+            (left..left + i64::from(clip.width)).contains(&i64::from(x))
+                && (top..top + i64::from(clip.height)).contains(&i64::from(y))
         })
     }
 }
@@ -88,12 +90,12 @@ impl PixelRect {
         let bottom = self.end[1].min(i64::from(viewport.1));
         let clip = (right > left && bottom > top)
             .then(|| {
-                Some([
-                    u32::try_from(left).ok()?,
-                    u32::try_from(top).ok()?,
-                    u32::try_from(right - left).ok()?,
-                    u32::try_from(bottom - top).ok()?,
-                ])
+                Some(ExtentRect {
+                    x: u32::try_from(left).ok()?,
+                    y: u32::try_from(top).ok()?,
+                    width: u32::try_from(right - left).ok()?,
+                    height: u32::try_from(bottom - top).ok()?,
+                })
             })
             .flatten();
         PanePixels {
@@ -389,7 +391,7 @@ impl SplitFrame {
             }
             Some(DividerPixels {
                 pixels,
-                stroke_clip: stroke.pixels(self.body.viewport).clip?,
+                stroke_clip: stroke.pixels(self.body.viewport).clip?.as_array(),
                 vertical: axis == 0,
             })
         })

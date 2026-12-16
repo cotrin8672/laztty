@@ -259,7 +259,7 @@ impl Renderer {
             .filter_map(|pane| {
                 let [x, y, cols, rows] = pane.rect;
                 let base = style.placement.at_cell((x, y), (cw, ch));
-                let clip = base.clip_grid((cols, rows), (cw, ch))?;
+                let clip = base.clip_grid((cols, rows), (cw, ch))?.as_array();
                 let placement = pane.placement(style.placement, (cw, ch));
                 let cursor = if pane.active {
                     pane.cursor_position.or(overlays.cursor_position)
