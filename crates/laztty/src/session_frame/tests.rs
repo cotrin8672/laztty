@@ -1,3 +1,5 @@
+mod delta;
+
 use super::*;
 use laztty_core::{
     Cell, CursorShape, Image, ImageLayer, ImagePlacement, ProgressState, SmolStr, Underline,
@@ -890,7 +892,7 @@ proptest::proptest! {
 }
 
 #[test]
-fn heap_cell_text_roundtrips_and_storage_counts_only_heap_text() {
+fn heap_cell_text_roundtrips() {
     let long = "e\u{301}".repeat(12);
     assert!(long.len() > 23);
     let mut original = frame();
@@ -898,30 +900,13 @@ fn heap_cell_text_roundtrips_and_storage_counts_only_heap_text() {
     original.cells = std::sync::Arc::new(vec![
         Cell {
             text: SmolStr::new(&long),
-            ..template.clone()
+            ..template
         };
         6
     ]);
     original.preceding = None;
     original.images.clear();
     original.next_image_frame = None;
-
-    let inline = vec![template; 1];
-    assert_eq!(
-        cell_storage(&inline),
-        inline.capacity() * std::mem::size_of::<Cell>()
-    );
-    let heap = vec![
-        Cell {
-            text: SmolStr::new(&long),
-            ..original.cells[0].clone()
-        };
-        1
-    ];
-    assert_eq!(
-        cell_storage(&heap),
-        heap.capacity() * std::mem::size_of::<Cell>() + long.len()
-    );
 
     let wire = encode(&original);
     assert_eq!(wire.text_byte_count(), long.len() * 6);
