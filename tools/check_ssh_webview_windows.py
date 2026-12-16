@@ -27,7 +27,7 @@ from check_session_server_windows import start_managed_server, USER, Client, Des
 from check_shared_webview_windows import click, marker
 from distribution_desktop.fixture import Console, connect_control, cup, mark
 from distribution_desktop.window import private_webviews
-from win32_harness import ROOT, wait_until
+from win32_harness import ROOT, key, wait_until
 
 # rustc emits this executable only in the private fixture directory.
 SHIM = r"""
@@ -111,6 +111,37 @@ def fixture():
         raise
 
 
+def consent_texts(desktop, hwnd, root):
+    script = (
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
+        "Add-Type -AssemblyName UIAutomationClient;"
+        "Add-Type -AssemblyName UIAutomationTypes;"
+        f"$root=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{int(hwnd)});"
+        "$names=@($root.FindAll([System.Windows.Automation.TreeScope]::Descendants,"
+        "[System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name });"
+        "ConvertTo-Json -InputObject $names -Compress"
+    )
+    log = root / f"consent-uia-{secrets.token_hex(4)}.log"
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    process = DesktopProcess(
+        desktop, str(powershell),
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        root, dict(os.environ), log,
+    )
+    try:
+        status = process.wait(15)
+        raw = log.read_text(encoding="utf-8-sig", errors="replace")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(5)
+        log.unlink(missing_ok=True)
+    if status != 0:
+        raise RuntimeError(f"UI Automation helper failed: {raw!r}")
+    names = json.loads(raw)
+    return names if isinstance(names, list) else [names]
+
+
 def count_acks(check):
     path = check.cwd / "acks"
     if not path.exists():
@@ -147,12 +178,10 @@ def guest(check, desktop, name, label, allow):
     prompt = wait_until(lambda: window("#32770"), 30, f"{label} visible execution consent", interval=.2)
     owner = window("LazttyWindow")
     assert owner and USER.GetWindow(prompt, 4) == owner, "consent must belong to the attached window"
-    text = ctypes.create_unicode_buffer(2048)
-    get_item = USER.GetDlgItemTextW
-    get_item.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p, ctypes.c_int]
-    get_item(prompt, 1001, text, len(text))
-    assert "shared SSH session" in text.value and "JavaScript" in text.value, text.value
-    assert USER.SendMessageW(prompt, 0x0400, 0, 0) & 0xFFFF == 7, "consent must default to No"
+    texts = wait_until(lambda: consent_texts(desktop, prompt, check.root) or None, 8,
+                       f"{label} consent UI Automation contents", interval=.2)
+    text = "\n".join(texts)
+    assert "shared SSH session" in text and "JavaScript" in text, (text, texts)
     from distribution_desktop.window import capture_client
     def painted():
         image = capture_client(prompt)
@@ -161,7 +190,11 @@ def guest(check, desktop, name, label, allow):
     wait_until(painted, 8, "consent paint", interval=.05).save(check.output / f"{label}-prompt.png")
     assert list(check.root.glob("bridge-*")), "test-local SSH adapter was not executed"
     started = time.monotonic()
-    assert USER.PostMessageW(prompt, 0x0111, 6 if allow else 7, 0)
+    if allow:
+        assert USER.PostMessageW(prompt, 0x0466, 6, 0)  # TDM_CLICK_BUTTON, IDYES
+    else:
+        # Accept the default button with Enter; it must be No.
+        key(prompt, 0x0D)
     wait_until(lambda: not USER.IsWindow(prompt), 8, "consent dialog dismissed")
     client = Client(proc, wait_until(lambda: window("LazttyWindow"), 15, label))
     check.launches[-1] = client
