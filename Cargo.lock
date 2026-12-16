@@ -1730,6 +1730,7 @@ dependencies = [
  "image",
  "laztty-core",
  "laztty-geometry",
+ "lru",
  "pollster",
  "qwertty-term-sprite",
  "rune",

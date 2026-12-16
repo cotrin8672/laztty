@@ -98,6 +98,7 @@ impl CachedStyle {
 }
 
 const STYLE_CACHE_CAP: usize = 8;
+const KITTY_PLACEHOLDER: char = '\u{10EEEE}';
 
 #[derive(Default)]
 struct RowStyleCache {
@@ -317,7 +318,7 @@ fn adjust_row_selection(
 }
 
 fn codepoint_text(cp: u32) -> SmolStr {
-    if cp == 0 || cp == b' ' as u32 || cp == 0x10EEEE {
+    if cp == 0 || cp == b' ' as u32 || cp == KITTY_PLACEHOLDER as u32 {
         SmolStr::default()
     } else {
         match char::from_u32(cp) {
@@ -332,47 +333,24 @@ fn codepoint_text(cp: u32) -> SmolStr {
 
 fn display_cell(cell: &RenderCell<'_>, colors: &RenderColors, text_buffer: &mut String) -> Cell {
     let width = cell.raw().map_or(CellWidth::Narrow, |raw| raw.width());
-    let (style, mut fg) = match cell.style() {
-        Some(style) => (style, style.foreground_color(colors)),
-        None => (Default::default(), cell.foreground(colors.foreground())),
+    let style = match cell.style() {
+        Some(style) => CachedStyle::resolve(&style, colors),
+        None => CachedStyle::unstyled(cell.foreground(colors.foreground())),
     };
-    let inverse = style.inverse();
-    let visible = !style.invisible();
-    let bg = cell.background();
-    let bg_set = bg.is_some();
-    let mut bg = bg.unwrap_or_else(|| colors.background());
-    if style.faint() {
-        fg = fg * 0.66;
-    }
-    if inverse {
-        std::mem::swap(&mut fg, &mut bg);
-    }
-    Cell {
-        text: if visible {
-            cell_text(cell, text_buffer)
-        } else {
-            SmolStr::default()
-        },
-        fg,
-        bg,
-        default_background: !inverse && !bg_set,
-        bold: style.bold(),
-        italic: style.italic(),
-        underline: style
-            .underline()
-            .filter(|_| visible)
-            .map(|style_kind| Underline {
-                style: style_kind,
-                color: style.underline_color(colors),
-            }),
-        strikeout: visible && style.strikethrough(),
-        wide: width == CellWidth::Wide,
-        wide_spacer: matches!(width, CellWidth::SpacerTail | CellWidth::SpacerHead),
-    }
+    let text = if style.visible {
+        cell_text(cell, text_buffer)
+    } else {
+        SmolStr::default()
+    };
+    style.into_cell(cell.background(), width, text, colors.background())
 }
 
 fn cell_text(cell: &RenderCell<'_>, text: &mut String) -> SmolStr {
-    if cell.graphemes(text).is_none() || text == " " || text == "\0" || text.starts_with('􎻮') {
+    if cell.graphemes(text).is_none()
+        || text == " "
+        || text == "\0"
+        || text.starts_with(KITTY_PLACEHOLDER)
+    {
         SmolStr::default()
     } else {
         SmolStr::new(text.as_str())
