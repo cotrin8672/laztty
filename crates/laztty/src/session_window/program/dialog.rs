@@ -1,21 +1,81 @@
-use super::super::dialog::{Header, Item, button, header};
 use super::{ProgramAction, ProgramPrompt, can_resume, details};
 use crate::session_client::WindowConnection;
 use std::ptr;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::WindowsAndMessaging::{
-        DLGITEMTEMPLATE, DialogBoxIndirectParamW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY,
-        EndDialog, GWLP_USERDATA, GetDlgItem, GetWindowLongPtrW, GetWindowTextLengthW, IDCANCEL,
+        BS_DEFPUSHBUTTON, DLGITEMTEMPLATE, DLGTEMPLATE, DS_CENTER, DS_MODALFRAME, DS_SETFONT,
+        DialogBoxIndirectParamW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, EndDialog,
+        GWLP_USERDATA, GetDlgItem, GetWindowLongPtrW, GetWindowTextLengthW, IDCANCEL,
         SetDlgItemTextW, SetTimer, SetWindowLongPtrW, SetWindowTextW, WA_INACTIVE, WM_ACTIVATE,
-        WM_CLOSE, WM_COMMAND, WM_INITDIALOG, WM_TIMER, WS_BORDER, WS_CHILD, WS_TABSTOP, WS_VISIBLE,
-        WS_VSCROLL,
+        WM_CLOSE, WM_COMMAND, WM_INITDIALOG, WM_TIMER, WS_BORDER, WS_CAPTION, WS_CHILD, WS_SYSMENU,
+        WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
     },
 };
 
 const RESUME: u16 = 1001;
 const SHELL: u16 = 1002;
 const DETAILS: u16 = 1003;
+
+#[repr(C, align(4))]
+struct Header {
+    native: DLGTEMPLATE,
+    menu_class_title: [u16; 3],
+    points: u16,
+    font: [u16; 9],
+}
+
+fn header(cdit: u16, cx: i16, cy: i16) -> Header {
+    Header {
+        native: DLGTEMPLATE {
+            style: WS_CAPTION | WS_SYSMENU | (DS_CENTER | DS_MODALFRAME | DS_SETFONT) as u32,
+            cdit,
+            cx,
+            cy,
+            ..Default::default()
+        },
+        menu_class_title: [0; 3],
+        points: 9,
+        font: wide("Segoe UI"),
+    }
+}
+
+// Standard Win32 in-memory dialog templates align every item on a DWORD.
+#[repr(C, align(4))]
+struct Item<const N: usize> {
+    header: DLGITEMTEMPLATE,
+    class: [u16; 2],
+    text: [u16; N],
+    extra_bytes: u16,
+}
+
+fn wide<const N: usize>(s: &str) -> [u16; N] {
+    let mut value = [0; N];
+    for (slot, unit) in value[..N - 1].iter_mut().zip(s.encode_utf16()) {
+        *slot = unit;
+    }
+    value
+}
+
+fn button<const N: usize>(id: u16, x: i16, y: i16, text: &str, default: bool) -> Item<N> {
+    Item {
+        header: DLGITEMTEMPLATE {
+            style: WS_CHILD
+                | WS_VISIBLE
+                | WS_TABSTOP
+                | if default { BS_DEFPUSHBUTTON as u32 } else { 0 },
+            x,
+            y,
+            cx: 60,
+            cy: 16,
+            id,
+            ..Default::default()
+        },
+        class: [0xffff, 0x80],
+        text: wide(text),
+        extra_bytes: 0,
+    }
+}
 
 #[repr(C, align(4))]
 struct Template {

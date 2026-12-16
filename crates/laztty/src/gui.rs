@@ -33,6 +33,7 @@ pub(crate) enum Wake {
     WebView,
     Exit,
     PointerCancelled,
+    PointerCancelCheck,
     KittyDnd,
 }
 
