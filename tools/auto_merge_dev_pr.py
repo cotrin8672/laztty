@@ -20,6 +20,17 @@ MANUAL_REVIEW_PREFIXES = (".github/workflows/", ".github/actions/")
 MANUAL_REVIEW_FILES = {
     ".github/renovate.json",
     "tools/ci_quality_checks.py",
+    "tools/check_line_coverage.py",
+    "tools/check_changed_coverage.py",
+    "tools/quality_complexity.py",
+    "tools/quality_summary.py",
+    "tools/check_quality_mutants.py",
+    "tools/test_inventory.py",
+    "tools/check_windows_native.py",
+    "tools/e2e_retry.py",
+    "tools/check_test_execution.py",
+    "tools/check_coverage_panes.py",
+    "tools/distribution_desktop/pane_input.py",
     "tools/verified_pr_quality.py",
     "tools/auto_merge_dev_pr.py",
 }

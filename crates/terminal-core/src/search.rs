@@ -49,6 +49,21 @@ pub struct HistorySearch {
 }
 
 impl HistorySearch {
+    pub fn new(query: String, kind: MatchType) -> Self {
+        let mut search = Self {
+            query: String::new(),
+            kind,
+            pattern: None,
+            revision: None,
+            history: None,
+            matches: Vec::new(),
+            current: 0,
+            reveal: true,
+        };
+        search.set_query(query, kind);
+        search
+    }
+
     pub fn query(&self) -> &str {
         &self.query
     }
@@ -115,7 +130,8 @@ impl HistorySearch {
             .enumerate()
             .map(move |(i, (a, b))| {
                 (
-                    (a.max(top) - top) as usize..=(b.min(end - 1) - top) as usize,
+                    usize::try_from(a.max(top) - top).unwrap_or(0)
+                        ..=usize::try_from(b.min(end - 1) - top).unwrap_or(0),
                     first + i == self.current,
                 )
             })
@@ -257,18 +273,7 @@ impl TerminalSession {
             };
             (initial, changed)
         });
-        let mut search = HistorySearch {
-            query: String::new(),
-            kind: MatchType::default(),
-            pattern: None,
-            revision: None,
-            history: None,
-            matches: Vec::new(),
-            current: 0,
-            reveal: true,
-        };
-        search.set_query(query, kind);
-        search
+        HistorySearch::new(query, kind)
     }
 
     pub fn search_step(&self, search: &mut HistorySearch, newer: bool, page: bool) {
@@ -307,8 +312,7 @@ impl TerminalSession {
         search.reveal = true;
     }
 
-    pub fn search_snapshot(&self, search: &mut HistorySearch) -> Frame {
-        self.acknowledge_redraw();
+    fn reveal_search(&self, search: &mut HistorySearch, attachment: Option<u64>) {
         if search.revision != Some(self.latest_display().revision) {
             self.refresh_search(search);
         }
@@ -317,9 +321,9 @@ impl TerminalSession {
         {
             let hit = search.matches.get(search.current).copied();
             let query_empty = search.query.is_empty();
-            let revealed = self.worker.update(false, move |screen| {
+            let reveal = move |screen: &mut Screen| {
                 if screen.revision != revision {
-                    return (false, false);
+                    return false;
                 }
                 let (cols, rows, history, offset) = screen.search_viewport();
                 let dest = match hit.as_ref() {
@@ -338,10 +342,41 @@ impl TerminalSession {
                 };
                 screen.scroll_fraction = 0.0;
                 screen.ghostty.scroll(Scroll::Delta(dest - offset));
-                (true, true)
-            });
+                true
+            };
+            let revealed = if let Some(id) = attachment {
+                self.worker.query(move |screen| {
+                    screen.with_attachment_viewport(id, |screen| {
+                        reveal(screen) && screen.save_attachment_position(id)
+                    })
+                })
+            } else {
+                self.worker.update(false, move |screen| {
+                    let changed = reveal(screen);
+                    (changed, changed)
+                })
+            };
             search.reveal = !revealed;
         }
+    }
+
+    pub fn attachment_search_frame(
+        &self,
+        attachment: u64,
+        search: &mut HistorySearch,
+    ) -> (Frame, crate::FrameHistory) {
+        self.reveal_search(search, Some(attachment));
+        let (frame, history) = self.frame_for_attachment(attachment, false);
+        if search.revision != history.screen_revision {
+            search.matches.clear();
+            search.revision = None;
+        }
+        (frame, history)
+    }
+
+    pub fn search_snapshot(&self, search: &mut HistorySearch) -> Frame {
+        self.acknowledge_redraw();
+        self.reveal_search(search, None);
         let display = self.latest_display();
         if search.revision != Some(display.revision) {
             search.matches.clear();

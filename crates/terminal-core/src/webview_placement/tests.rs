@@ -1,3 +1,5 @@
+mod extended;
+
 use super::stream_observation::{COLS, INSTANCE, OTHER, Observation, observe};
 use super::*;
 use proptest::prelude::*;
@@ -48,13 +50,14 @@ fn orzma_apc_conformance() {
     }
 }
 
-fn placement(id: &str, col: u16, row: i32, cols: u16, rows: u16) -> WebviewPlacement {
+fn placement(id: &str, col: i32, row: i32, cols: u16, rows: u16) -> WebviewPlacement {
     WebviewPlacement {
         id: id.to_owned(),
         col,
         row,
         cols,
         rows,
+        ..Default::default()
     }
 }
 
@@ -86,6 +89,13 @@ proptest! {
         }
         config
     })]
+
+    #[test]
+    fn mixed_mounts_removals_and_cursor_moves_survive_pty_splits(
+        operations in proptest::collection::vec(any::<u8>(), 4..=32),
+    ) {
+        apc_fuzz::check_apc_stream(&operations);
+    }
 
     #[test]
     fn fixture_apc_is_independent_of_pty_read_boundaries(

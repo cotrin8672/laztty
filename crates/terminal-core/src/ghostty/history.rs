@@ -81,8 +81,8 @@ impl TextHistory {
             let index = (y - i64::from(self.scrollback)) * cols;
             for cell in row
                 .cells()
-                .skip((first - index).max(0) as usize)
-                .take((last - first.max(index) + 1) as usize)
+                .skip(usize::try_from((first - index).max(0)).unwrap_or(0))
+                .take(usize::try_from(last - first.max(index) + 1).unwrap_or(0))
                 .filter(|cell| !cell.spacer())
             {
                 cell.append_to(&mut text);

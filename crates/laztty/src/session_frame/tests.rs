@@ -1,12 +1,13 @@
 use super::*;
 use laztty_core::{
-    Cell, CursorShape, Image, ImageLayer, ImagePlacement, ProgressState, Underline, UnderlineStyle,
+    Cell, CursorShape, Image, ImageLayer, ImagePlacement, ProgressState, SmolStr, Underline,
+    UnderlineStyle,
 };
 use serde_json::{Value, json};
 
 pub(crate) fn frame() -> Frame {
     let blank = Cell {
-        text: String::new(),
+        text: SmolStr::default(),
         fg: Rgb {
             r: 230,
             g: 212,
@@ -106,13 +107,13 @@ pub(crate) fn frame() -> Frame {
             focus_reporting: true,
             mouse_reporting: true,
         },
-        inline_anchor: Some(InlineAnchor::Positioned { col: 2, row: -3 }),
         webviews: vec![WebviewPlacement {
             id: "0123456789abcdef0123456789abcdef".into(),
             col: 1,
             row: -1,
             cols: 2,
             rows: 2,
+            ..Default::default()
         }],
         sized_text: Vec::new(),
         images: vec![
@@ -138,6 +139,17 @@ fn wire_value() -> Value {
 
 fn decode(value: Value) -> Result<Frame> {
     serde_json::from_value::<WireFrame>(value)?.into_frame()
+}
+
+#[test]
+fn signed_webview_columns_roundtrip_only_if_they_can_intersect() {
+    let mut original = frame();
+    original.webviews[0].col = -1;
+    let decoded = encode(&original).into_frame().unwrap();
+    assert_eq!(decoded.webviews[0].col, -1);
+    let mut outside = wire_value();
+    outside["webviews"][0]["col"] = Value::from(i32::MIN);
+    assert!(decode(outside).is_err());
 }
 
 #[test]
@@ -309,6 +321,8 @@ fn transfers_a_presented_image_over_64_mib_on_the_view_wire() {
     // the pane and text using the original envelope and pixel representation.
     use crate::session_wire::{PaneFrame, Reply, Snapshot, read, write_legacy_view};
     let reply = Reply::Snapshot(Snapshot {
+        surfaces: Vec::new(),
+        dormant: vec![],
         revision: 1,
         layout_revision: 1,
         grid: (frame.cols, frame.rows),
@@ -689,7 +703,7 @@ fn two_phase_image_cache_protects_oldest_cached_asset_across_panes_and_bounds_lr
         &make_frame(0).images[0].image.rgba[..]
     );
 
-    // Verify touching a static cached image 2,000 times compacts `order` instead of leaking.
+    // Verify touching a static cached image 2,000 times keeps id=0 newer than id=2.
     for _ in 0..2_000 {
         let mut b = laztty_core::MAX_FRAME_IMAGE_BYTES;
         let mut loop_sent = Vec::new();
@@ -700,15 +714,46 @@ fn two_phase_image_cache_protects_oldest_cached_asset_across_panes_and_bounds_lr
         w.commit_uncached_images(&mut pixels).unwrap();
         meta.touch_or_confirm(&loop_sent);
     }
-    assert!(
-        meta.queue_len() <= pixels.len() * 2 + 16,
-        "server LRU queue grew unboundedly: {}",
-        meta.queue_len()
+
+    let cached_wire = |id: u32, meta: &WireImageMetaCache| {
+        let mut budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
+        let mut sent = Vec::new();
+        WireFrame::encode_with_cache(&make_frame(id), &mut budget, None, Some(meta), &mut sent)
+            .unwrap()
+    };
+    let mut cached_id2 = cached_wire(2, &meta);
+    assert_eq!(cached_id2.image_byte_count(), 0);
+
+    let f_newest = make_frame(1000);
+    let mut budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
+    let mut inserted_sent = Vec::new();
+    let mut inserted = WireFrame::encode_with_cache(
+        &f_newest,
+        &mut budget,
+        None,
+        Some(&meta),
+        &mut inserted_sent,
+    )
+    .unwrap();
+    inserted.resolve_image_cache(&mut pixels).unwrap();
+    meta.touch_or_confirm(&inserted_sent);
+    assert_eq!(pixels.len(), 512);
+
+    let mut survivor_id0 = cached_wire(0, &meta);
+    assert_eq!(
+        survivor_id0.image_byte_count(),
+        0,
+        "id=0 must survive eviction on the server"
     );
+    assert_eq!(
+        cached_wire(2, &meta).image_byte_count(),
+        4,
+        "id=2 must be evicted on the server"
+    );
+    survivor_id0.resolve_image_cache(&mut pixels).unwrap();
     assert!(
-        pixels.queue_len() <= pixels.len() * 2 + 16,
-        "client LRU queue grew unboundedly: {}",
-        pixels.queue_len()
+        cached_id2.resolve_image_cache(&mut pixels).is_err(),
+        "id=2 must be evicted on the client"
     );
 }
 
@@ -737,7 +782,7 @@ proptest::proptest! {
         use laztty_core::{PrecedingRow, TerminalProgress};
 
         let cell_a = Cell {
-            text: text_a,
+            text: text_a.into(),
             fg: Rgb { r, g, b },
             bg: Rgb { r: 255 - r, g: 255 - g, b: 255 - b },
             default_background: false,
@@ -752,7 +797,7 @@ proptest::proptest! {
             wide_spacer: false,
         };
         let cell_b = Cell {
-            text: text_b,
+            text: text_b.into(),
             fg: Rgb { r: 250, g: 240, b: 230 },
             bg: Rgb { r: 1, g: 2, b: 3 },
             default_background: true,
@@ -842,6 +887,48 @@ proptest::proptest! {
             &original.images[0].image.rgba[..]
         );
     }
+}
+
+#[test]
+fn heap_cell_text_roundtrips_and_storage_counts_only_heap_text() {
+    let long = "e\u{301}".repeat(12);
+    assert!(long.len() > 23);
+    let mut original = frame();
+    let template = original.cells[2].clone();
+    original.cells = std::sync::Arc::new(vec![
+        Cell {
+            text: SmolStr::new(&long),
+            ..template.clone()
+        };
+        6
+    ]);
+    original.preceding = None;
+    original.images.clear();
+    original.next_image_frame = None;
+
+    let inline = vec![template; 1];
+    assert_eq!(
+        cell_storage(&inline),
+        inline.capacity() * std::mem::size_of::<Cell>()
+    );
+    let heap = vec![
+        Cell {
+            text: SmolStr::new(&long),
+            ..original.cells[0].clone()
+        };
+        1
+    ];
+    assert_eq!(
+        cell_storage(&heap),
+        heap.capacity() * std::mem::size_of::<Cell>() + long.len()
+    );
+
+    let wire = encode(&original);
+    assert_eq!(wire.text_byte_count(), long.len() * 6);
+    let json = serde_json::to_value(&wire).unwrap();
+    assert_eq!(json["cells"]["dictionary"][0][0], long.as_str());
+    let decoded = wire.into_frame().unwrap();
+    assert_eq!(decoded.cells, original.cells);
 }
 
 #[test]

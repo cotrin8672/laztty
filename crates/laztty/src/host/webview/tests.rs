@@ -28,6 +28,7 @@ fn clipped_pane_grid_has_positive_area_in_window_coordinates() {
             viewport: (7, 5),
         }
         .clip_grid((3, 2), (2, 2))
+        .map(laztty_geometry::ExtentRect::as_array)
     };
     assert_eq!(clip((-6, 0)), None);
     assert_eq!(clip((0, -4)), None);
@@ -66,9 +67,9 @@ fn hit_test_matches_visible_pixels_for_small_grids() {
                         (col, row),
                         size,
                         pane,
-                        (cw as u32, ch as u32),
+                        (u32::try_from(cw).unwrap(), u32::try_from(ch).unwrap()),
                         body,
-                        offset as u32,
+                        u32::try_from(offset).unwrap(),
                     );
                     let mut visible = false;
                     for y in -1..=9 {
@@ -118,7 +119,6 @@ fn moving_split_reveals_only_visible_dom_pixels_without_resizing_the_view() {
     .unwrap();
     let cells = WebViewCells {
         owner: 2,
-        target: WebViewTarget::Configured,
         origin: (0, -1),
         displacement: 7,
         size: CellSize { cols: 8, rows: 3 },
@@ -290,7 +290,6 @@ fn top_overlay_clips_webview_display_and_hits_without_changing_bounds() {
     };
     let cells = WebViewCells {
         owner: 1,
-        target: WebViewTarget::Configured,
         origin: (0, 0),
         displacement: 0,
         size,

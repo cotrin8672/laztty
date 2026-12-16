@@ -21,11 +21,14 @@ import subprocess
 import sys
 import zipfile
 
+from check_changed_coverage import MIN_LINES, display
+from check_line_coverage import CORE, HOST
+from quality_complexity import COMPLEXITY_LIMITS, moved_functions
+
 
 SCHEMA = 1
 ARTIFACT = "quality-summary"
 COMMENT_MARKER = "<!-- laztty-quality-summary -->"
-COMPLEXITY_LIMITS = (15, 25)
 WORST_COUNT = 30
 SURVIVOR_LIMIT = 50
 # Upper bounds of the cognitive complexity bands shown per crate; the last band is open.
@@ -34,8 +37,8 @@ CHANGED_LIMIT = 20
 
 # Same package scopes as tools/check_line_coverage.py.
 COVERAGE_SCOPES = {
-    "core": {"ghostty", "session", "terminal-core", "window-geometry"},
-    "host": {"laztty"},
+    "core": CORE,
+    "host": HOST,
     "workspace": None,
 }
 COVERAGE_LABELS = {
@@ -94,7 +97,7 @@ def coverage_metrics(core_report, windows_report, windows_unit_report=None):
                 print(f"::warning::Skipping {scope} coverage from {path}: {error}")
     workspace = metrics.get("coverage.workspace")
     if workspace and windows_unit_report and Path(windows_unit_report).is_file():
-        # The Windows coverage job also exports the unit tests alone, before the session E2E tests run.
+        # The historical unit_only field includes workspace integration tests, before both E2E runs.
         try:
             unit = coverage_counts(read_json(windows_unit_report), "workspace")
             workspace["unit_only"] = {
@@ -236,11 +239,23 @@ def build(args):
     measured = {}
     measured.update(coverage_metrics(args.core_coverage, args.windows_coverage,
                                      getattr(args, "windows_unit_coverage", None)))
+    checks = check_results(getattr(args, "checks", None))
+    for job, scopes in (("coverage", ("core",)), ("host-coverage", ("host", "workspace"))):
+        for scope in scopes:
+            if checks.get(job) == "success" and f"coverage.{scope}" not in measured:
+                raise ValueError(f"{job} succeeded but the current {scope} coverage report is missing or invalid")
     measured.update(mutation_metrics(args.mutations))
     measured.update(dependency_metric(getattr(args, "dependency_log", None)))
     measured.update(timings_metric(getattr(args, "timings_log", None)))
     functions = read_json(args.complexity)
     measured["complexity"] = complexity_metric(functions)
+    changed = getattr(args, "changed_coverage", None)
+    delta = read_json(changed) if changed and changed.is_file() else None
+    if checks.get("changed-coverage") == "success" and not delta:
+        raise ValueError("changed-coverage succeeded but its report is missing")
+    if delta and delta["head"] != args.sha:
+        raise ValueError("Changed coverage must refer to the measured commit")
+    history = getattr(args, "history", None)
 
     metrics = {}
     for key, value in measured.items():
@@ -261,7 +276,9 @@ def build(args):
         "metrics": dict(sorted(metrics.items())),
         "complexity_functions": {key: entry["cognitive"] for key, entry in sorted(functions.items())},
         # Job results belong to this run only, so they are never carried over.
-        "checks": check_results(getattr(args, "checks", None)),
+        "checks": checks,
+        "changed_coverage": delta,
+        "history": read_json(history) if history else {},
     }
 
 
@@ -337,20 +354,23 @@ def metric_rows(head, base):
 
 def complexity_changes(head_functions, base_functions):
     rose, crossed, new_over = [], [], []
+    moves = moved_functions(head_functions, base_functions)
+    fell = 0
     limit = COMPLEXITY_LIMITS[0]
     for key, score in head_functions.items():
-        before = base_functions.get(key)
+        before = base_functions.get(moves.get(key, key))
         if before is None:
             if score > limit:
                 new_over.append((key, score))
             continue
-        if score > before:
+        if score < before:
+            fell += 1
+        elif score > before:
             rose.append((key, before, score))
             if before <= limit < score:
                 crossed.append((key, before, score))
     rose.sort(key=lambda item: (-(item[2] - item[1]), item[0]))
     new_over.sort(key=lambda item: (-item[1], item[0]))
-    fell = sum(1 for key, score in head_functions.items() if key in base_functions and score < base_functions[key])
     return rose, crossed, new_over, fell
 
 
@@ -379,6 +399,32 @@ def report(head, base, head_functions, base_functions, title, base_label, comple
     if carried_any:
         lines += ["", "※ この変更では計測が走らなかった指標です。前回の記録の値をそのまま載せています。"]
 
+    if delta := head.get("changed_coverage"):
+        lines += ["", f"### 変更行のカバレッジ（Windows、基準 `{short(delta['base'])}`）", ""]
+        if delta["total"]:
+            lines.append(f"計測できた実行可能行のうち **{display(delta)}** を通過しました。")
+        else:
+            lines.append({"no_changes": "対象の Rust ソースに追加・変更行はありません。",
+                          "no_executable_lines": "変更行に計測対象の実行可能行はありません。"
+                          }.get(delta["status"], "変更行のカバレッジは取得できませんでした。"))
+        if moves := delta.get("moves"):
+            count = sum(row["lines"] for row in moves.values())
+            lines.append(f"別ファイルへ移った {len(moves)} 関数のうち、内容が変わらないソース {count} 行を除外しました。")
+        if gate := delta.get("gate"):
+            for crate, row in gate["crates"].items():
+                policy = f"下限 {row['minimum']}%" if row["required"] else f"{MIN_LINES}行未満は報告のみ"
+                lines.append(f"- `{crate}` {row['covered']}/{row['total']}行（{policy}）")
+            lines.extend(f"- **不合格** {reason}" for reason in gate["failures"])
+        missing = [row for row in delta["files"] if row["missed"] or row["status"] == "unmeasured"]
+        for row in missing[:CHANGED_LIMIT]:
+            numbers = ", ".join(row["missed"][:10]) or "未計測"
+            if len(row["missed"]) > 10:
+                numbers += " …"
+            path = row["path"].replace("`", "&#96;")
+            lines.append(f"- `{path}` の未通過行　{numbers}")
+        if len(missing) > CHANGED_LIMIT:
+            lines.append(f"- ほか {len(missing) - CHANGED_LIMIT} ファイル。全件は変更行カバレッジの成果物にあります。")
+
     if base_functions is not None:
         rose, crossed, new_over, fell = complexity_changes(head_functions, base_functions)
         limit = COMPLEXITY_LIMITS[0]
@@ -397,7 +443,8 @@ def report(head, base, head_functions, base_functions, title, base_label, comple
             if len(entries) > CHANGED_LIMIT:
                 lines.append(f"| ほか {len(entries) - CHANGED_LIMIT} 個 | | |")
         lines.append("")
-        lines.append(f"⚠️ は新しく {limit} を超えた関数です。この表は報告だけで、CI を失敗させません。")
+        lines.append(f"⚠️ は新しく {limit} を超えた関数です。PR とマージキューでは、"
+                     f"新規または増加した値が {COMPLEXITY_LIMITS[-1]} を超えると検査が失敗します。")
 
     if head.get("run_url"):
         lines += ["", f"[計測した実行]({head['run_url']})"]
@@ -487,9 +534,11 @@ def main():
     build_parser.add_argument("--complexity", type=Path, required=True)
     build_parser.add_argument("--core-coverage", type=Path)
     build_parser.add_argument("--windows-coverage", type=Path)
+    build_parser.add_argument("--changed-coverage", type=Path)
+    build_parser.add_argument("--history", type=Path)
     build_parser.add_argument("--mutations", type=Path)
     build_parser.add_argument("--windows-unit-coverage", type=Path,
-                              help="llvm-cov summary of the Windows unit tests alone")
+                              help="Windows workspace tests before the session E2E run")
     build_parser.add_argument("--dependency-log", type=Path, help="cargo-deny log, or the artifact directory")
     build_parser.add_argument("--timings-log", type=Path, help="Timings log, or the artifact directory")
     build_parser.add_argument("--checks", help="JSON of the summary job's needs context")

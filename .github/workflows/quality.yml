@@ -10,7 +10,7 @@ on:
         description: Check to run
         type: choice
         default: all
-        options: [all, mutation, geometry, coverage, host-coverage, dependencies, shear, miri, actions, timings]
+        options: [all, mutation, geometry, kani, extended-mutations, coverage, host-coverage, dependencies, shear, miri, actions, timings]
       reuse_verified_merge:
         description: Reuse verified PR quality checks for a dev merge commit
         type: boolean
@@ -48,6 +48,7 @@ jobs:
     timeout-minutes: 3
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
+      base: ${{ steps.plan.outputs.base }}
       required: ${{ steps.plan.outputs.required }}
     steps:
       - id: commit
@@ -67,7 +68,12 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - name: Test CI routing and result checks
-        run: python -m unittest discover -s tools -p test_ci_quality_checks.py
+        run: |
+          for pattern in test_ci_quality_checks.py 'test_quality*.py' test_inventory_test.py test_check_test_execution.py test_coverage.py test_e2e_retry.py; do
+            python -m unittest discover -s tools -p "$pattern"
+          done
+      - name: Inventory ignored Rust tests
+        run: python tools/test_inventory.py >> "$GITHUB_STEP_SUMMARY"
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -108,11 +114,35 @@ jobs:
           plan=(python tools/ci_quality_checks.py plan "$check" "$plan_event")
           if [[ "$before" =~ ^[a-f0-9]{40}$ && "$before" != 0000000000000000000000000000000000000000 ]] &&
              { git cat-file -e "$before^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$before"; }; then
+            printf 'base=%s\n' "$before" >> "$GITHUB_OUTPUT"
             # Include the old path when a file moves out of a checked directory.
             git diff --no-renames --name-only -z "$before" "$SOURCE_SHA" | "${plan[@]}" >> "$GITHUB_OUTPUT"
           else
             "${plan[@]}" --all-paths >> "$GITHUB_OUTPUT"
           fi
+
+  extended-mutations:
+    needs: source
+    if: contains(fromJSON(needs.source.outputs.required || '[]'), 'extended-mutations')
+    uses: ./.github/workflows/extended-mutations.yml
+    with:
+      sha: ${{ needs.source.outputs.sha }}
+      base: ${{ needs.source.outputs.base }}
+
+  kani:
+    name: Prove window geometry
+    needs: source
+    if: contains(fromJSON(needs.source.outputs.required || '[]'), 'kani')
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - run: cargo install --locked --version 0.68.0 kani-verifier
+      - run: cargo kani setup
+      - run: cargo metadata --locked --format-version 1 > /dev/null && cargo kani -p laztty-geometry
 
   mutation:
     name: Scroll and APC mutations
@@ -134,10 +164,11 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # rust-cache ignores `key` when `shared-key` is set.
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
           shared-key: scroll-mutation-v1-ghostty-${{ steps.ghostty.outputs.fingerprint }}
           cache-bin: 'false'
           cache-workspace-crates: 'false'
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
@@ -170,7 +201,7 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
@@ -202,12 +233,13 @@ jobs:
         with:
           save-downloads: 'true'
       - run: rustup component add --toolchain stable llvm-tools-preview
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-llvm-cov@0.9.4
           fallback: none
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
           shared-key: linux-core-coverage-ghostty-${{ steps.ghostty.outputs.fingerprint }}
           cache-bin: 'false'
           workspaces: . -> target/llvm-cov-target
@@ -239,54 +271,126 @@ jobs:
     needs: source
     runs-on: windows-latest
     timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      LAZTTY_E2E_TIMEOUT_SCALE: '2.0'
+      # Keep continuous mode: re-executed test helpers can be killed while a raw
+      # profile header is incomplete. Use a single merge-pool specifier.
+      LLVM_PROFILE_FILE_NAME: laztty-%8m.profraw
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 2
           persist-credentials: false
       - uses: ./.github/actions/windows-build
         id: build
         with:
           build-cache-scope: windows-workspace-llvm-cov-0.9.4-continuous-v1
       - run: rustup component add --toolchain stable llvm-tools-preview
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-llvm-cov@0.9.4
           fallback: none
-      - name: Generate Windows workspace coverage reports
-        id: report
+      - name: Prepare Windows coverage instrumentation
         shell: pwsh
-        env:
-          # Coverage comes from the instrumentation counters, not from debug info. Keeping only line
-          # tables shrinks the PDBs the linker writes, and backtraces still show file and line.
-          CARGO_PROFILE_DEV_DEBUG: line-tables-only
         run: |
-          Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode | Out-String)
+          Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode |
+            Tee-Object -FilePath "$env:RUNNER_TEMP/coverage-env.ps1" | Out-String)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
+            try {
+              Add-MpPreference -ExclusionPath @($env:CARGO_TARGET_DIR, $env:RUNNER_TEMP) -ErrorAction Stop
+            } catch {
+              Write-Warning "Skipping Windows Defender exclusion: $_"
+            }
+          }
           cargo +stable llvm-cov clean --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable test --locked --workspace
+          $instrumentedExe = Join-Path $env:CARGO_TARGET_DIR 'debug/laztty.exe'
+          if (Test-Path -LiteralPath $instrumentedExe) { Remove-Item -LiteralPath $instrumentedExe }
+          "COVERAGE_EXE=$instrumentedExe" >> $env:GITHUB_ENV
+          "COVERAGE_STAGE=$env:RUNNER_TEMP/host-coverage-e2e" >> $env:GITHUB_ENV
+      - name: Build instrumented workspace tests
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          # Match windows-build-cache.yml so Cargo resolves the same dependency features.
+          cargo +stable test --locked --workspace --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Integration tests already build the normal binary with the workspace test dependencies.
+          if (!(Test-Path -LiteralPath $env:COVERAGE_EXE -PathType Leaf)) { throw 'Missing instrumented laztty.exe' }
+      - name: Run instrumented workspace tests
+        shell: pwsh
+        env:
+          RUST_TEST_THREADS: '4'
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          cargo +stable test --locked --workspace
+      - name: Report workspace coverage before E2E
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
           New-Item -ItemType Directory -Force -Path target/quality/host-coverage | Out-Null
           cargo +stable llvm-cov report --locked --json --summary-only `
             --output-path target/quality/host-coverage/unit-only-summary.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable build --locked -p laztty --bin laztty
+      - name: Stage instrumented Windows binary and E2E dependencies
+        shell: pwsh
+        run: |
+          python tools/build_windows.py --conpty-only --binary $env:COVERAGE_EXE --output-dir $env:COVERAGE_STAGE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $stage = Join-Path $env:RUNNER_TEMP 'host-coverage-e2e'
+          python -m pip install psutil==7.2.2 "pillow>=11.2"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Measure session protocol coverage
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
           $e2eOut = Join-Path $env:RUNNER_TEMP 'host-coverage-e2e-out'
-          $instrumentedExe = Join-Path $env:CARGO_TARGET_DIR 'debug/laztty.exe'
-          python tools/build_windows.py --conpty-only --binary $instrumentedExe --output-dir $stage
+          python tools/check_session_protocol_windows.py --binary (Join-Path $env:COVERAGE_STAGE 'laztty.exe') --out $e2eOut
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pip install psutil==7.2.2
+      - name: Measure pane input coverage
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          python tools/check_coverage_panes.py $env:COVERAGE_STAGE --output target/quality/host-coverage/panes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/check_session_protocol_windows.py --binary (Join-Path $stage 'laztty.exe') --out $e2eOut
+      - name: Measure shared WebView coverage
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          python tools/check_shared_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --out target/quality/host-coverage/webview
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable llvm-cov report --locked --object $instrumentedExe --html --output-dir target/quality/host-coverage
+      - name: Measure WebView placement coverage
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          python tools/check_shared_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --placement --out target/quality/host-coverage/placement
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable llvm-cov report --locked --object $instrumentedExe --json --summary-only `
+      - name: Measure SSH WebView recovery coverage
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          python tools/check_ssh_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --recovery --out target/quality/host-coverage/ssh-webview
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Generate Windows workspace coverage reports
+        id: report
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ needs.source.outputs.base }}
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          cargo +stable llvm-cov report --locked --object $env:COVERAGE_EXE --html --output-dir target/quality/host-coverage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable llvm-cov report --locked --object $env:COVERAGE_EXE --json --summary-only `
             --output-path target/quality/host-coverage/summary.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:BASE_SHA) {
+            cargo +stable llvm-cov report --locked --object $env:COVERAGE_EXE --lcov --output-path target/quality/host-coverage/coverage.info
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } elseif ($env:GITHUB_EVENT_NAME -in 'pull_request', 'merge_group') {
+            throw 'Missing base SHA for changed-line coverage'
+          }
           @'
           import json, os
           from pathlib import Path
@@ -318,7 +422,7 @@ jobs:
               ))),
               ("crates/session/src/", lambda n: n.startswith("crates/session/src/")),
           ]
-          lines_out = ["### Windows coverage delta (unit-only vs unit + session E2E)", "", "| Scope | Unit-only | Unit + E2E | Delta |", "| --- | --- | --- | --- |"]
+          lines_out = ["### Windows coverage delta (session and pane input E2E)", "", "| Scope | Workspace tests | Tests + E2E | Delta |", "| --- | --- | --- | --- |"]
           for label, pred in buckets:
               bc = sum(v[0] for k, v in b_map.items() if pred(k))
               bt = sum(v[1] for k, v in b_map.items() if pred(k))
@@ -382,12 +486,13 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-deny@0.22.3
           fallback: none
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
           shared-key: linux-cargo-deny-sources
           cache-bin: 'false'
           cache-targets: 'false'
@@ -416,12 +521,13 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-shear@1.14.1
           fallback: none
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
           shared-key: linux-cargo-deny-sources
           cache-bin: 'false'
           cache-targets: 'false'
@@ -444,6 +550,7 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component miri --component rust-src
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
           shared-key: linux-miri
           cache-bin: 'false'
           workspaces: . -> target/miri
@@ -498,7 +605,7 @@ jobs:
           printf '%s  %s\n' '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' "$archive" | sha256sum -c -
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           chmod +x "$RUNNER_TEMP/actionlint"
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: zizmor@1.33.1
           fallback: none
@@ -525,6 +632,7 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
           shared-key: linux-test-timing-sources
           cache-bin: 'false'
           cache-targets: 'false'
@@ -544,18 +652,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # Reports coverage, mutation and complexity numbers. It never fails the build on a
-  # regression, and require-checks does not wait for it.
-  summary:
-    name: Quality summary
-    if: ${{ !cancelled() && needs.source.result == 'success' }}
-    # Every other quality job is listed so the page can show their results.
-    needs: [source, mutation, geometry, coverage, host-coverage, documentation, dependencies, shear, miri, actions, timings]
+  complexity:
+    name: Measure and check cognitive complexity
+    needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
     env:
       SOURCE_SHA: ${{ needs.source.outputs.sha }}
       RCA_REV: 50f61cd7b675beda39d006f40ef8d1cd5f53153b
@@ -566,8 +667,6 @@ jobs:
           ref: ${{ needs.source.outputs.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Test the summary scripts
-        run: python3 -m unittest discover -s tools -p test_quality_summary.py
       - name: Restore rust-code-analysis
         id: rca
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -585,12 +684,112 @@ jobs:
         with:
           path: ${{ env.RCA_ROOT }}
           key: ${{ steps.rca.outputs.cache-primary-key }}
-      - name: Download this run's quality results
-        id: results
-        continue-on-error: true
+      - name: Compare both trees with the same analyzer
+        env:
+          BASE_SHA: ${{ needs.source.outputs.base }}
+        run: |
+          cli="$RCA_ROOT/bin/rust-code-analysis-cli"
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            [[ -n "$BASE_SHA" ]] || { echo "::error::Missing comparison base"; exit 1; }
+            args=(--compare target/quality/base-complexity.json)
+          fi
+          if [[ -n "$BASE_SHA" ]]; then
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+            python3 tools/quality_complexity.py "$RUNNER_TEMP/base" target/quality/base-complexity.json --cli "$cli"
+          fi
+          python3 tools/quality_complexity.py . target/quality/complexity.json --cli "$cli" "${args[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: complexity-${{ needs.source.outputs.sha }}
+          path: target/quality/*complexity.json
+          if-no-files-found: error
+          retention-days: 14
+
+  # Keep Windows instrumentation and Rust analysis parallel. Only their comparison needs both.
+  changed-coverage:
+    name: Check changed Rust lines
+    needs: [source, complexity, host-coverage]
+    if: >-
+      !cancelled() && needs.source.result == 'success' &&
+      needs.complexity.result == 'success' && needs.host-coverage.result == 'success' &&
+      needs.source.outputs.base != '' &&
+      contains(fromJSON(needs.source.outputs.required || '[]'), 'host-coverage')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      BASE_SHA: ${{ needs.source.outputs.base }}
+      SOURCE_SHA: ${{ needs.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Download complexity report
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: '{rust-coverage,windows-workspace-coverage,core-mutations,geometry-mutations,dependency-policy,ubuntu-core-test-timings}-${{ needs.source.outputs.sha }}'
+          name: complexity-${{ needs.source.outputs.sha }}
+          path: target/quality/inputs/complexity-${{ needs.source.outputs.sha }}
+      - name: Download Windows coverage report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-workspace-coverage-${{ needs.source.outputs.sha }}
+          path: target/quality/inputs/windows-workspace-coverage-${{ needs.source.outputs.sha }}
+      - name: Compare executable lines after matching moved functions
+        run: |
+          inputs=target/quality/inputs
+          complexity="$inputs/complexity-$SOURCE_SHA"
+          coverage="$inputs/windows-workspace-coverage-$SOURCE_SHA"
+          for file in "$complexity/base-complexity.json" "$complexity/complexity.json"; do
+            [[ -s "$file" ]] || { echo "::error::complexity succeeded but did not export $file"; exit 1; }
+          done
+          [[ -s "$coverage/coverage.info" ]] ||
+            { echo "::error::host-coverage succeeded but did not export $coverage/coverage.info"; exit 1; }
+          git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            args=(--enforce)
+          fi
+          python3 tools/check_changed_coverage.py "$coverage/coverage.info" \
+            --base "$BASE_SHA" --complexity-dir "$complexity" \
+            --output target/quality/changed.json "${args[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && hashFiles('target/quality/changed.json') != '' }}
+        with:
+          name: changed-coverage-${{ needs.source.outputs.sha }}
+          path: target/quality/changed.json
+          if-no-files-found: error
+          retention-days: 14
+
+  # Publishing is independent of the mandatory comparisons.
+  summary:
+    name: Quality summary
+    if: ${{ !cancelled() && needs.source.result == 'success' }}
+    # Every other quality job is listed so the page can show their results.
+    needs: [source, complexity, mutation, geometry, kani, extended-mutations, coverage, host-coverage, changed-coverage, documentation, dependencies, shear, miri, actions, timings]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SOURCE_SHA: ${{ needs.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      # download-artifact puts a single match directly in path, even with
+      # merge-multiple: false. Include complexity so every optional report
+      # always has its own directory, including single-check manual runs.
+      - name: Download this run's quality results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{complexity,rust-coverage,windows-workspace-coverage,changed-coverage,core-mutations,geometry-mutations,extended-mutations,dependency-policy,ubuntu-core-test-timings}-${{ needs.source.outputs.sha }}'
           path: target/quality/inputs
       - name: Find the summary to compare with
         id: stream
@@ -622,17 +821,10 @@ jobs:
             printf 'label=%s\n' "$label"
             printf 'base=%s\n' "$base"
           } >> "$GITHUB_OUTPUT"
-      - name: Measure cognitive complexity
+      - name: Find recent runtime and desktop checks
         env:
-          BASE_SHA: ${{ steps.stream.outputs.base }}
-        run: |
-          cli="$RCA_ROOT/bin/rust-code-analysis-cli"
-          python3 tools/quality_complexity.py . target/quality/summary/complexity.json --cli "$cli"
-          if [[ -n "$BASE_SHA" ]] &&
-             { git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"; }; then
-            git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
-            python3 tools/quality_complexity.py "$RUNNER_TEMP/base" target/quality/base-complexity.json --cli "$cli"
-          fi
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/quality_history.py --repo "$GITHUB_REPOSITORY" --output target/quality/history.json
       - name: Summarize
         env:
           STREAM_REF: ${{ steps.stream.outputs.ref }}
@@ -642,18 +834,22 @@ jobs:
         run: |
           inputs=target/quality/inputs
           out=target/quality/summary
+          complexity="$inputs/complexity-$SOURCE_SHA"
+          if [[ -f "$inputs/complexity.json" ]]; then
+            complexity="$inputs"
+          fi
           python3 tools/quality_summary.py build --sha "$SOURCE_SHA" --ref "$STREAM_REF" --event "$GITHUB_EVENT_NAME" \
             --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            --complexity "$out/complexity.json" \
+            --complexity "$complexity/complexity.json" --history target/quality/history.json \
             --core-coverage "$inputs/rust-coverage-$SOURCE_SHA/summary.json" \
             --windows-coverage "$inputs/windows-workspace-coverage-$SOURCE_SHA/summary.json" \
+            --changed-coverage "$inputs/changed-coverage-$SOURCE_SHA/changed.json" \
             --windows-unit-coverage "$inputs/windows-workspace-coverage-$SOURCE_SHA/unit-only-summary.json" \
             --dependency-log "$inputs/dependency-policy-$SOURCE_SHA" \
             --timings-log "$inputs/ubuntu-core-test-timings-$SOURCE_SHA" --checks "$NEEDS" \
             --mutations "$inputs" --previous target/quality/previous/summary.json --output "$out/summary.json"
-          rm "$out/complexity.json"
           python3 tools/quality_summary.py report "$out/summary.json" --base target/quality/previous/summary.json \
-            --base-complexity target/quality/base-complexity.json --base-sha "$BASE_SHA" --base-label "$BASE_LABEL" \
+            --base-complexity "$complexity/base-complexity.json" --base-sha "$BASE_SHA" --base-label "$BASE_LABEL" \
             --output "$out/report.md" > /dev/null
           cat "$out/report.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Render the Pages preview
@@ -685,7 +881,7 @@ jobs:
   require-checks:
     name: Require selected quality and documentation checks
     if: always()
-    needs: [source, mutation, geometry, coverage, host-coverage, documentation, dependencies, shear, miri, actions, timings]
+    needs: [source, complexity, mutation, geometry, kani, extended-mutations, coverage, host-coverage, changed-coverage, documentation, dependencies, shear, miri, actions, timings]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:

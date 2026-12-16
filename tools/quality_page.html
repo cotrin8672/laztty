@@ -112,6 +112,7 @@ h3 { font-size: 15px; font-weight: 600; margin: 0 0 12px; }
 .chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr)); gap: 10px; }
 .chip { background: var(--soft); border-radius: 8px; padding: 12px 14px; display: grid; gap: 4px; }
 .chip span:first-child { font-size: 14px; }
+#history { grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); align-items: start; }
 
 table { border-collapse: collapse; width: 100%; font-size: 14px; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -188,8 +189,11 @@ footer.band { color: var(--muted); font-size: 13px; }
 </div></section>
 
 <section class="band" id="checks"><div class="wrap">
-  <h2>CI の検査</h2>
+  <h2>今回の CI 検査</h2>
   <div class="chips" id="jobs"></div>
+  <h3 style="margin-top:36px">別の実行で確認した結果</h3>
+  <p>集計時点で完了した最新の Runtime quality を定期・手動に分けて表示します。定期検査の対象は dev です。PR での保存済み入力の再生は含みません。Desktop E2E は直近10件の完了済み Windows 実行から、配布 ZIP を実際に検証した最新の結果を示します。</p>
+  <div class="chips" id="history"></div>
   <div class="charts" style="margin-top:36px">
     <div class="chart"><h3>依存関係 (cargo-deny)</h3><div class="chips" id="deny"></div></div>
     <div class="chart" id="timing-box"><h3>履歴検索のテスト時間</h3><div class="rows" id="timings"></div></div>
@@ -273,7 +277,8 @@ function figures() {
   const unit = M["coverage.workspace"]?.unit_only;
   if (unit) {
     const p = pct(unit.lines_covered, unit.lines_total);
-    fig("単体テストだけのカバレッジ", `${esc(f1(p))}<small>%</small>`, chip(covKind(p), `E2E が +${num(M["coverage.workspace"].lines_covered - unit.lines_covered)} 行`));
+    const extra = M["coverage.workspace"].lines_covered - unit.lines_covered;
+    fig("cargo test --workspace のカバレッジ", `${esc(f1(p))}<small>%</small>`, chip(covKind(p), `E2E 追加後 ${extra >= 0 ? "+" : ""}${num(extra)} 行`));
   }
   const c = M.complexity;
   if (c) {
@@ -311,7 +316,7 @@ function coverageCharts() {
   }));
   $("crate-pct").innerHTML = [...crates].sort((a, b) => a.p - b.p).map(({ name, c, p }) => {
     const extra = [linux[name] && `Linux ${f1(pct(linux[name].lines_covered, linux[name].lines_total))}%`,
-      unit[name] && `単体テストだけ ${f1(pct(unit[name][0], unit[name][1]))}%`].filter(Boolean).join("、");
+      unit[name] && `cargo test --workspace のみ ${f1(pct(unit[name][0], unit[name][1]))}%`].filter(Boolean).join("、");
     return bar(esc(name), [[p, KIND_COLOR[covKind(p)]]], 100, `${f1(p)}%`,
       `${name}: ${num(c.lines_covered)} / ${num(c.lines_total)} 行${extra ? `、${extra}` : ""}`, GOAL);
   }).join("");
@@ -385,6 +390,7 @@ function mutationCharts() {
 }
 
 const JOBS = {
+  complexity: "認知的複雑度", "extended-mutations": "セッション・カーソル・制御列・検索の変異テスト",
   coverage: "Linux のカバレッジ", "host-coverage": "Windows のカバレッジ", mutation: "スクロールと APC の変異テスト",
   geometry: "ジオメトリの変異テスト", documentation: "ガイドのビルド", dependencies: "依存クレートの方針",
   shear: "使われていない依存", miri: "Miri (Ghostty コールバック)", actions: "GitHub Actions の lint",
@@ -393,7 +399,39 @@ const JOBS = {
 const RESULTS = { success: ["good", "成功"], failure: ["bad", "失敗"], cancelled: ["bad", "取り消し"], skipped: ["skip", "変更なしで省略"] };
 const DENY = { advisories: "脆弱性", licenses: "ライセンス", bans: "禁止クレート", sources: "取得元" };
 
+function historyStatus(result) {
+  if (!result) return chip("warn", "取得不能");
+  if (result === "skipped") return chip("skip", "スキップ");
+  if (result === "timed_out") return chip("bad", "時間切れ");
+  return chip(...(RESULTS[result] || ["warn", result]));
+}
+
+function historyCard(key, label) {
+  const entry = S.history?.[key];
+  const title = `<div class="chip"><span>${label}</span>`;
+  if (!entry) return title + historyStatus(null) + "</div>";
+  if (entry.result === "no_runs") return title + chip("skip", "未実行（履歴なし）") + "</div>";
+  if (entry.result === "no_completed_runs") return title + chip("skip", "完了した実行なし") + "</div>";
+  const date = new Date(entry.date).toLocaleString("ja-JP", { dateStyle: "medium", timeStyle: "short" });
+  const url = `https://github.com/${DATA.repo}/actions/runs/${entry.run}`;
+  const link = (id, text) => `<a href="${esc(id ? url + "/job/" + id : url)}">${esc(text)}</a>`;
+  const scope = [entry.event, entry.branch, short(entry.sha)].filter(Boolean).join(" · ");
+  let body = title + historyStatus(entry.result) + `<span style="overflow-wrap:anywhere">${esc(scope)}</span>${link(entry.job, date)}`;
+  if (key !== "desktop") {
+    if (!entry.jobs) body += "<span>ジョブの詳細を取得できませんでした</span>";
+    for (const [name, job] of Object.entries(entry.jobs || {})) {
+      body += `<div style="margin-top:10px">${job.id ? link(job.id, name) : esc(name)} ${historyStatus(job.result)}</div>`;
+      for (const [step, result] of Object.entries(job.steps)) {
+        body += `<div style="font-size:14px">${esc(step)} ${historyStatus(result)}</div>`;
+      }
+    }
+  }
+  return body + "</div>";
+}
+
 function checks() {
+  $("history").innerHTML = historyCard("runtime", "Runtime quality 定期検査")
+    + historyCard("manual", "Runtime quality 手動検査") + historyCard("desktop", "Desktop E2E 配布 ZIP 検証");
   const jobs = Object.entries(S.checks || {}).filter(([n]) => n !== "source");
   $("jobs").innerHTML = jobs.length ? jobs.map(([name, result]) => {
     const [kind, word] = RESULTS[result] || ["skip", result];

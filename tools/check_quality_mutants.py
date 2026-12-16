@@ -6,11 +6,22 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE_FILTERS = {
+    "program-resume": ("session_server::persistence::tests::recovery::programs::",
+                       "session_server::persistence::tests::candidates::"),
+    "recovery": ("session_server::session::recovery::tests::", "session_server::tests::recovery::",
+                 "session_server::persistence::tests::recovery::"),
+    "workspace": ("session_server::persistence::",),
+    "dormant": ("session_server::tests::dormant::", "session_window::scene::tests::"),
+    "session": ("mux::tests",),
+    "cursors": ("tests::multiple_cursors",),
+    "control": ("control_strings::tests::reports_current_attributes",),
+    "search": ("search::regression",),
     "scroll": ("fractional_scroll::tests",),
     "apc": ("native::tests::checked_apc",),
     "webview": ("surface::tests",),
@@ -18,6 +29,48 @@ CORE_FILTERS = {
     "geometry": ("surface::tests", "grid::tests"),
 }
 SCOPES = {
+    "program-resume": (
+        ("laztty", "crates/laztty/src/session_server/persistence/writer.rs", ("merge_layout",),
+         r"replace != with == in Lease::merge_layout"),
+        ("laztty", "crates/laztty/src/session_server/session/recovery.rs",
+         ("candidates", "use_shell", "finish_choice"),
+         r"replace Live::candidates .* with Default|replace Session::use_shell .* with Ok|replace != with == in Session::finish_choice"),
+    ),
+    "recovery": (
+        ("laztty", "crates/laztty/src/session_server/session/recovery.rs",
+         ("select", "next_shell", "forget_pending"),
+         r"replace Recovery::select with|replace && with \|\| in Live::next_shell|replace Live::forget_pending with"),
+    ),
+    "workspace": (
+        ("laztty", "crates/laztty/src/session_server/persistence/disk.rs", ("verify_successor",),
+         r"replace verify_successor .* with Ok"),
+        ("laztty", "crates/laztty/src/session_server/persistence/model.rs", ("claim",),
+         r"replace == with != in Workspace::claim"),
+    ),
+    "dormant": (
+        ("laztty", "crates/laztty/src/session_server/session.rs", ("pane_cwd",),
+         r"delete ! in Live::pane_cwd"),
+        ("laztty", "crates/laztty/src/session_server/input.rs", ("set_focus",),
+         r"delete ! in set_focus"),
+        ("laztty", "crates/laztty/src/session_window/scene.rs", ("dormant_at", "suppress_press"),
+         r"replace Scene::dormant_at .* with Some\(1\)|replace Scene::suppress_press .* with false"),
+    ),
+    "session": (
+        ("laztty-session", "crates/session/src/mux.rs", ("activate",),
+         r"replace \|\| with && in .*::activate\b"),
+    ),
+    "cursors": (
+        ("laztty-core", "crates/terminal-core/src/multiple_cursors.rs", ("clear_immediately", "reset"),
+         r"replace MultipleCursors::(?:clear_immediately|reset)\b"),
+    ),
+    "control": (
+        ("laztty-core", "crates/terminal-core/src/control_strings.rs", ("unhook",),
+         r"replace .*::unhook\b"),
+    ),
+    "search": (
+        ("laztty-core", "crates/terminal-core/src/search.rs", ("count",),
+         r"replace HistorySearch::count -> usize with 0"),
+    ),
     "scroll": (
         ("laztty-core", "crates/terminal-core/src/fractional_scroll.rs", ("scroll_position",),
          r"replace <= with > in scroll_position"),
@@ -39,8 +92,16 @@ SCOPES["geometry"] = SCOPES["webview"] + SCOPES["grid"]
 
 
 def list_mutants(command):
-    result = subprocess.run([*command, "--list", "--json"], cwd=ROOT, check=True,
-                            stdout=subprocess.PIPE, encoding="utf-8")
+    result = subprocess.run([*command, "--list", "--json"], cwd=ROOT,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
+    if result.stderr:
+        print(result.stderr, file=sys.stderr, end="")
+    result.check_returncode()
+    # 27.1.0 exits successfully without a JSON array if only test files changed.
+    # Never accept missing output for a fixed target, a shard, or an unknown reason.
+    if ("--in-diff" in command and "--shard" not in command and not result.stdout.strip()
+            and "No mutants to filter" in result.stderr):
+        return []
     return json.loads(result.stdout)
 
 
@@ -119,13 +180,114 @@ def require_tests(command, filters):
     print(f"Selected {len(names)} baseline tests", flush=True)
 
 
+def test_target(package):
+    return "--bin=laztty" if package == "laztty" else "--lib"
+
+
+def run_mutants(command, output, label, planned, in_place, filters=(), *, target="--lib"):
+    if in_place:
+        command.extend(["--in-place", "--cap-lints=false"])
+    else:
+        command.extend(["--jobs", "1", "--copy-target=false"])
+    command.extend(["--build-timeout", "300", "--timeout", "60", "--output", str(output)])
+    command.append(f"--cargo-arg={target}")
+    if filters:
+        command.extend(["--", "--", *filters])
+
+    start = time.monotonic()
+    result = subprocess.run(command, cwd=ROOT, check=False)
+    elapsed = time.monotonic() - start
+    if (output / "mutants.out" / "outcomes.json").is_file():
+        outcomes = describe_outcome(label, output, elapsed)
+    elif result.returncode in (0, 2):
+        raise SystemExit(f"Missing mutation outcomes for {label}")
+    if result.returncode not in (0, 2):
+        raise SystemExit(result.returncode)
+    if outcomes["total_mutants"] != planned:
+        raise SystemExit(f"Mutation results for {label} did not cover all {planned} planned candidates")
+    return outcomes
+
+
+def run_program_sample(in_place, filters):
+    # All four sentinels exercise the same binary and tests. Give cargo-mutants
+    # both files so it builds and tests the unmodified binary only once.
+    scope = SCOPES["program-resume"]
+    command = ["cargo", "mutants", "--package", "laztty", "--cargo-arg=--locked"]
+    for _, source, _, pattern in scope:
+        command.extend(["--file", source, "--re", pattern])
+    selected = list_mutants(command)
+    expected = sorted((source, name) for _, source, names, _ in scope for name in names)
+    actual = sorted((m["file"], m["function"]["function_name"].split("::")[-1])
+                    for m in selected if m["function"] is not None)
+    if actual != expected or len(selected) != len(expected):
+        raise SystemExit(f"Unexpected program-resume candidates: expected {expected}, found {actual}")
+
+    label = "laztty-program-resume"
+    output = ROOT / "target" / "quality" / "program-resume-mutation" / label
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "selection.json").write_text(json.dumps(selected, indent=2) + "\n", encoding="utf-8")
+    outcomes = run_mutants(command, output, label, len(selected), in_place, filters,
+                           target=test_target("laztty"))
+    if outcomes["caught"] != len(selected):
+        raise SystemExit(f"{label}: {outcomes['caught']} of {len(selected)} required mutations caught")
+
+
+def explore(args):
+    output = ROOT / "target" / "quality" / "exploration"
+    output.mkdir(parents=True, exist_ok=True)
+    command = ["cargo", "mutants", "--cargo-arg=--locked"]
+    if args.scope == "diff":
+        paths = ["crates/" + crate + "/src/*.rs"
+                 for crate in ("terminal-core", "session", "ghostty", "window-geometry")]
+        diff = output / "changed.diff"
+        with diff.open("wb") as stream:
+            subprocess.run(["git", "diff", "--no-renames", "--no-color", "--no-ext-diff",
+                            args.base, "HEAD", "--", *paths], cwd=ROOT, check=True, stdout=stream)
+        command.extend(["--in-diff", str(diff)])
+        for package in ("laztty-core", "laztty-session", "laztty-ghostty", "laztty-geometry"):
+            command.extend(["--package", package])
+    else:
+        for scope in ("session", "cursors", "control", "search"):
+            package, source, *_ = SCOPES[scope][0]
+            command.extend(["--file", source])
+        command.extend(["--package", "laztty-core", "--package", "laztty-session"])
+
+    candidates = [] if args.scope == "diff" and not diff.stat().st_size else list_mutants(command)
+    selected = candidates
+    if len(candidates) > args.limit:
+        shards = (len(candidates) + args.limit - 1) // args.limit
+        # Rotate the sample across scheduled runs, keeping PR selections reproducible.
+        index = int(os.environ.get("GITHUB_RUN_NUMBER", 0)) % shards if args.scope == "explore" else 0
+        command.extend(["--shard", f"{index}/{shards}", "--sharding", "round-robin"])
+        selected = list_mutants(command)
+        if not 0 < len(selected) <= args.limit:
+            raise SystemExit("Unexpected mutation shard size")
+    (output / "selection.json").write_text(json.dumps(selected, indent=2) + "\n", encoding="utf-8")
+    message = f"{args.scope}: selected {len(selected)} of {len(candidates)} mutation candidates."
+    print(message, flush=True)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary).open("a", encoding="utf-8") as stream:
+            stream.write(message + "\n\n")
+    if selected:
+        # Survivors are reported for review. Build, baseline and timeout errors still fail.
+        run_mutants(command, output, args.scope, len(selected), args.in_place)
+    elif args.scope == "explore":
+        raise SystemExit("No mutation candidates in exploration files")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scope", choices=SCOPES)
+    parser.add_argument("scope", choices=[*SCOPES, "diff", "explore"])
+    parser.add_argument("--base", default="HEAD^1", help="Compare this revision to HEAD in diff mode")
+    parser.add_argument("--limit", type=int, default=6, help="Maximum candidates for diff or explore")
     parser.add_argument("--mode", choices=("sample", "full"), default="full")
     parser.add_argument("--shard", help="Run a cargo-mutants shard as zero-based INDEX/COUNT")
     parser.add_argument("--in-place", action="store_true", help="Reuse builds in a disposable checkout")
     args = parser.parse_args()
+    if args.scope in ("diff", "explore"):
+        if args.limit < 1 or args.shard or args.mode != "full":
+            parser.error("diff and explore require a positive --limit and manage their own sharding")
+        return explore(args)
 
     filters = CORE_FILTERS[args.scope]
     packages = []
@@ -133,7 +295,10 @@ def main():
         if package not in packages:
             packages.append(package)
     for package in packages:
-        require_tests(["cargo", "test", "--locked", "-p", package, "--lib"], filters)
+        require_tests(["cargo", "test", "--locked", "-p", package, test_target(package)], filters)
+
+    if args.scope == "program-resume" and args.mode == "sample" and not args.shard:
+        return run_program_sample(args.in_place, filters)
 
     incomplete = []
     for package, source, functions, sample in SCOPES[args.scope]:
@@ -143,24 +308,9 @@ def main():
         output.mkdir(parents=True, exist_ok=True)
         pattern = sample if args.mode == "sample" else r"\b(?:" + "|".join(functions) + r")\b"
         command, planned = prepare_scope(package, source, functions, pattern, output, shard=args.shard)
-        if args.in_place:
-            command.extend(["--in-place", "--cap-lints=false"])
-        else:
-            command.extend(["--jobs", "1", "--copy-target=false"])
-        command.extend(["--build-timeout", "300", "--timeout", "60", "--output", str(output)])
-        command.append("--cargo-arg=--lib")
-        command.extend(["--", "--", *filters])
-
-        start = time.monotonic()
-        result = subprocess.run(command, cwd=ROOT, check=False)
-        elapsed = time.monotonic() - start
-        if (output / "mutants.out" / "outcomes.json").is_file():
-            outcomes = describe_outcome(label, output, elapsed)
-        elif result.returncode in (0, 2):
-            raise SystemExit(f"Missing mutation outcomes for {label}")
-        if result.returncode not in (0, 2):
-            return result.returncode
-        if outcomes["total_mutants"] != planned or outcomes["caught"] + outcomes["missed"] == 0:
+        outcomes = run_mutants(command, output, label, planned, args.in_place, filters,
+                               target=test_target(package))
+        if outcomes["caught"] + outcomes["missed"] == 0:
             raise SystemExit(f"Mutation results for {label} did not test the planned viable scope")
         # A generated change that Rust rejects cannot produce a testable binary.
         # The small hand-picked sample also checks that its sentinels still compile.

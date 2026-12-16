@@ -15,6 +15,8 @@ import winreg
 from PIL import Image, ImageChops
 import psutil
 
+from win32_harness import ProbeTimeout, timeout_scale
+
 
 def api(dll, name, result, *params):
     function = getattr(dll, name)
@@ -97,6 +99,7 @@ create_dc = api(gdi32, "CreateCompatibleDC", wt.HDC, wt.HDC)
 delete_dc = api(gdi32, "DeleteDC", wt.BOOL, wt.HDC)
 create_dib = api(gdi32, "CreateDIBSection", wt.HANDLE, wt.HDC, ct.POINTER(BitmapInfo), wt.UINT,
                  ct.POINTER(ct.c_void_p), wt.HANDLE, wt.DWORD)
+gdi_flush = api(gdi32, "GdiFlush", wt.BOOL)
 select_object = api(gdi32, "SelectObject", wt.HANDLE, wt.HDC, wt.HANDLE)
 delete_object = api(gdi32, "DeleteObject", wt.BOOL, wt.HANDLE)
 
@@ -240,34 +243,75 @@ def webview2_runner_policy(port):
                 winreg.SetValueEx(key, name, 0, value_type, value)
 
 
+def start_on_desktop(process, desktop_name, binary, launch, case, env, log_path):
+    startup = StartupInfo(ct.sizeof(StartupInfo))
+    startup.desktop = f"{object_name(window_station())}\\{desktop_name}"
+    startup.flags = 0x100  # STARTF_USESTDHANDLES
+    entries = (f"{key}={env[key]}" for key in sorted(env, key=str.upper))
+    environment = ct.create_unicode_buffer("\0".join(entries) + "\0\0")
+    command = ct.create_unicode_buffer(subprocess.list2cmdline(launch))
+    with log_path.open("wb") as log, open(os.devnull, "rb") as null:
+        startup.stdin = msvcrt.get_osfhandle(null.fileno())
+        startup.stdout = startup.stderr = msvcrt.get_osfhandle(log.fileno())
+        os.set_handle_inheritable(startup.stdin, True)
+        os.set_handle_inheritable(startup.stdout, True)
+        # Match session_pipe::launch for the managed server. CREATE_NO_WINDOW
+        # would give the console-subsystem binary a hidden conhost child even
+        # before recovery has started any shell.
+        flags = (subprocess.DETACHED_PROCESS if launch[1:2] == ["__session-server"]
+                 else subprocess.CREATE_NO_WINDOW)
+        check(create_process(str(binary), command, None, None, True, flags | 0x400,  # CREATE_UNICODE_ENVIRONMENT
+                             environment, str(case), ct.byref(startup), ct.byref(process)))
+
+
+def capture_client(hwnd):
+    rect = wt.RECT()
+    check(client_rect(hwnd, ct.byref(rect)))
+    width, height = rect.right, rect.bottom
+    info = BitmapInfo(ct.sizeof(BitmapInfo), width, -height, 1, 32, 0)
+    memory = ct.c_void_p()
+    dc = check(create_dc(None))
+    try:
+        bitmap = check(create_dib(dc, ct.byref(info), 0, ct.byref(memory), None, 0))
+        try:
+            previous = check(select_object(dc, bitmap))
+            try:
+                # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+                check(print_window(hwnd, dc, 3))
+                # CreateDIBSection requires synchronization before reading the
+                # shared bitmap bits directly, even after PrintWindow returns.
+                check(gdi_flush())
+                return Image.frombytes("RGB", (width, height),
+                                       ct.string_at(memory, width * height * 4), "raw", "BGRX")
+            finally:
+                select_object(dc, previous)
+        finally:
+            delete_object(bitmap)
+    finally:
+        delete_dc(dc)
+
+
+def private_environment(case, port):
+    inherited_ipc = {"ORZMA_SOCK", "ORZMA_TOKEN", "LAZTTY_SURFACE_PIPE", "LAZTTY_SURFACE_TOKEN"}
+    env = {key: value for key, value in os.environ.items()
+           if key.upper() not in inherited_ipc and not key.upper().startswith("WEBVIEW2_")}
+    env.update(LOCALAPPDATA=str(case), WEBVIEW2_USER_DATA_FOLDER=str(case / "profile"))
+    if port is not None:
+        env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = debug_arguments(port)
+    return env
+
+
 class PrivateWindow:
-    def __init__(self, binary, case, log_path, port, *, arguments=()):
+    def __init__(self, binary, case, log_path, port, *, arguments=(), desktop_name=None):
         self.process = ProcessInfo()
         self.hwnd = None
-        self.desktop_name = f"laztty_verification_{uuid4().hex}"
+        # CreateDesktopW opens another handle when the server already owns this desktop.
+        self.desktop_name = desktop_name or f"laztty_verification_{uuid4().hex}"
         self.desktop = check(create_desktop(self.desktop_name, None, None, 0, DESKTOP_RIGHTS, None))
         try:
-            startup = StartupInfo(ct.sizeof(StartupInfo))
-            startup.desktop = f"{object_name(window_station())}\\{self.desktop_name}"
-            startup.flags = 0x100  # STARTF_USESTDHANDLES
-            inherited_ipc = {"ORZMA_SOCK", "ORZMA_TOKEN", "LAZTTY_SURFACE_PIPE", "LAZTTY_SURFACE_TOKEN"}
-            env = {key: value for key, value in os.environ.items()
-                   if key.upper() not in inherited_ipc and not key.upper().startswith("WEBVIEW2_")}
-            env.update(LOCALAPPDATA=str(case), WEBVIEW2_USER_DATA_FOLDER=str(case / "profile"))
-            if port is not None:
-                env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = debug_arguments(port)
-            entries = (f"{key}={env[key]}" for key in sorted(env, key=str.upper))
-            environment = ct.create_unicode_buffer("\0".join(entries) + "\0\0")
+            env = private_environment(case, port)
             launch = [str(binary), *arguments, "--config-file", str(case / "laztty.lua")]
-            command = ct.create_unicode_buffer(subprocess.list2cmdline(launch))
-            with log_path.open("wb") as log, open(os.devnull, "rb") as null:
-                startup.stdin = msvcrt.get_osfhandle(null.fileno())
-                startup.stdout = startup.stderr = msvcrt.get_osfhandle(log.fileno())
-                os.set_handle_inheritable(startup.stdin, True)
-                os.set_handle_inheritable(startup.stdout, True)
-                # CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
-                check(create_process(str(binary), command, None, None, True, 0x08000400,
-                                     environment, str(case), ct.byref(startup), ct.byref(self.process)))
+            start_on_desktop(self.process, self.desktop_name, binary, launch, case, env, log_path)
             self.hwnd = self.until(self.owned_window, "LazttyWindow on the private desktop")
             self.thread_id = check(owner(self.hwnd, None))
         except BaseException:
@@ -298,7 +342,7 @@ class PrivateWindow:
         return windows[0] if len(windows) == 1 else None
 
     def until(self, predicate, description, timeout=12):
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + timeout * timeout_scale()
         while time.monotonic() < deadline:
             if wait_process(self.process.process, 0) != WAIT_TIMEOUT:
                 raise RuntimeError(f"Laztty exited before {description}")
@@ -306,7 +350,7 @@ class PrivateWindow:
             if result:
                 return result
             time.sleep(0.02)
-        raise RuntimeError(f"Timed out waiting for {description}")
+        raise ProbeTimeout(f"Timed out waiting for {description}")
 
     def require_owner(self):
         if self.owned_window() != self.hwnd:
@@ -349,21 +393,36 @@ class PrivateWindow:
 
     def click(self, point):
         messages = (WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP)
+        self.require_owner()
+        # Queue a complete gesture. Synchronous sends on the private desktop
+        # can interleave a synthetic pointer leave before the press.
         for message in messages:
-            self.message(message, int(message == WM_LBUTTONDOWN), pack_point(*point))
+            check(post(self.hwnd, message, int(message == WM_LBUTTONDOWN), pack_point(*point)))
         return messages
 
     def key(self, vk):
+        self.require_owner()
         scan = check(map_key(vk, 0))
-        self.message(0x0100, vk, 1 | (scan << 16))
-        self.message(0x0101, vk, 1 | (scan << 16) | (3 << 30))
+        # Queue keys with the other input. A synchronous send can overtake
+        # pending focus changes on the newly attached window.
+        check(post(self.hwnd, 0x0100, vk, 1 | (scan << 16)))
+        check(post(self.hwnd, 0x0101, vk, 1 | (scan << 16) | (3 << 30)))
 
     def wheel(self, point, delta):
-        self.message(WM_MOUSEMOVE, 0, pack_point(*point))
+        self.require_owner()
         screen = wt.POINT(*point)
         check(client_to_screen(self.hwnd, ct.byref(screen)))
-        self.message(WM_MOUSEWHEEL, (delta & 0xFFFF) << 16, pack_point(screen.x, screen.y))
-        return (WM_MOUSEMOVE, WM_MOUSEWHEEL)
+        # winit suppresses repeated positions. Keep the first move outside the
+        # client so it cannot arm TrackMouseEvent and queue WM_MOUSELEAVE
+        # between the target move and wheel on the inactive desktop.
+        outside = pack_point(-1, point[1])
+        target = pack_point(*point)
+        location = pack_point(screen.x, screen.y)
+        rotation = (delta & 0xFFFF) << 16
+        check(post(self.hwnd, WM_MOUSEMOVE, 0, outside))
+        check(post(self.hwnd, WM_MOUSEMOVE, 0, target))
+        check(post(self.hwnd, WM_MOUSEWHEEL, rotation, location))
+        return (WM_MOUSEMOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL)
 
     def size(self):
         self.require_owner()
@@ -384,25 +443,8 @@ class PrivateWindow:
         return check(window_dpi(self.hwnd))
 
     def capture(self):
-        width, height = self.size()
-        info = BitmapInfo(ct.sizeof(BitmapInfo), width, -height, 1, 32, 0)
-        memory = ct.c_void_p()
-        dc = check(create_dc(None))
-        try:
-            bitmap = check(create_dib(dc, ct.byref(info), 0, ct.byref(memory), None, 0))
-            try:
-                previous = check(select_object(dc, bitmap))
-                try:
-                    # PW_CLIENTONLY | PW_RENDERFULLCONTENT
-                    check(print_window(self.hwnd, dc, 3))
-                    return Image.frombytes("RGB", (width, height),
-                                           ct.string_at(memory, width * height * 4), "raw", "BGRX")
-                finally:
-                    select_object(dc, previous)
-            finally:
-                delete_object(bitmap)
-        finally:
-            delete_dc(dc)
+        self.require_owner()
+        return capture_client(self.hwnd)
 
     def close(self):
         status = None

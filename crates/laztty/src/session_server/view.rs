@@ -1,9 +1,9 @@
-use super::{input::InputState, launch::Geometry};
+use super::{Access, SessionMux, input::InputState, launch::Geometry};
 use crate::session_frame::EncodedCells;
 use crate::session_wire::{PaneEvent, SESSION_CHANGED_MESSAGE, ScrollAck, ShellEventFilter};
 use anyhow::{Result, ensure};
 use laztty_core::lock_or_recover;
-use laztty_session::{Multiplexer, PaneId, TabId};
+use laztty_session::{PaneId, TabId};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -57,7 +57,7 @@ pub(super) struct Location {
 }
 
 impl Location {
-    pub fn current(mux: &Multiplexer) -> Self {
+    pub fn current(mux: &SessionMux) -> Self {
         Self {
             tab: mux.active_tab_id().expect("live mux has an active tab"),
             pane: mux.active_id(),
@@ -68,6 +68,8 @@ impl Location {
 pub(super) type EncodedPaneCells = Arc<Mutex<BTreeMap<PaneId, EncodedCells>>>;
 
 pub(super) struct View {
+    pub access: Access,
+    pub history: super::session::history::History,
     pub location: Location,
     pub encoded_cells: EncodedPaneCells,
     pub preferred: Geometry,
@@ -84,12 +86,14 @@ pub(super) struct View {
 }
 
 impl View {
-    pub fn new(location: Location, preferred: Geometry) -> Self {
+    pub fn new(location: Location, preferred: Geometry, access: Access) -> Self {
         Self {
+            access,
             location,
             encoded_cells: EncodedPaneCells::default(),
             preferred,
             input: InputState::default(),
+            history: Default::default(),
             image_deadline: None,
             scroll_ack: None,
             shell_event_filter: ShellEventFilter::default(),
@@ -112,7 +116,7 @@ impl View {
         self.chosen.insert(location.tab, location.pane);
     }
 
-    pub fn pane_for(&self, mux: &Multiplexer, index: usize, tab: TabId) -> PaneId {
+    pub fn pane_for(&self, mux: &SessionMux, index: usize, tab: TabId) -> PaneId {
         self.chosen
             .get(&tab)
             .copied()
@@ -120,7 +124,7 @@ impl View {
             .unwrap_or_else(|| mux.visible_in(index)[0].id)
     }
 
-    pub fn repair(&mut self, mux: &Multiplexer, previous_tabs: &[TabId]) {
+    pub fn repair(&mut self, mux: &SessionMux, previous_tabs: &[TabId]) {
         self.chosen.retain(|_, pane| mux.session(*pane).is_some());
         self.input.prune(mux);
         if mux.session(self.location.pane).is_none() {
@@ -169,7 +173,7 @@ impl UpdateWindow {
 }
 
 pub(super) fn fallback_index(
-    mux: &Multiplexer,
+    mux: &SessionMux,
     location: Location,
     previous_tabs: &[TabId],
 ) -> usize {
@@ -182,7 +186,7 @@ pub(super) fn fallback_index(
     })
 }
 
-pub(super) fn tab_order(mux: &Multiplexer) -> Vec<TabId> {
+pub(super) fn tab_order(mux: &SessionMux) -> Vec<TabId> {
     (0..mux.tab_count())
         .filter_map(|index| mux.tab_at(index))
         .collect()

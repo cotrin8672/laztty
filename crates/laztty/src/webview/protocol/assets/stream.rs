@@ -49,100 +49,93 @@ struct AssetStream {
 }
 
 impl AssetStream {
+    fn read_with(
+        &self,
+        requested: usize,
+        read: impl FnOnce(u64, usize) -> io::Result<usize>,
+    ) -> io::Result<usize> {
+        let mut position = self
+            .position
+            .lock()
+            .map_err(|_| io::Error::other("asset stream lock poisoned"))?;
+        // The response's length is fixed at open, including if a file grows.
+        let count = self.length.saturating_sub(*position).min(requested as u64) as usize;
+        if count == 0 {
+            return Ok(0);
+        }
+        let actual = read(*position, count)?;
+        *position += actual as u64;
+        Ok(actual)
+    }
+
+    fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.read_with(buffer.len(), |position, count| match &self.body {
+            Body::Inline(bytes) => {
+                let slice = inline_slice(bytes, position, count)?;
+                buffer[..count].copy_from_slice(slice);
+                Ok(count)
+            }
+            Body::File(file) => read_file(file, position, &mut buffer[..count]),
+        })
+    }
+
     /// # Safety
     ///
     /// `destination` must be valid for writes of at least `count` bytes, and
     /// must not overlap any internal buffer.
     unsafe fn read_into(&self, destination: *mut u8, count: usize) -> io::Result<usize> {
-        let mut position = self
-            .position
-            .lock()
-            .map_err(|_| io::Error::other("asset stream lock poisoned"))?;
-        let count = self.length.saturating_sub(*position).min(count as u64) as usize;
-        if count == 0 {
-            return Ok(0);
-        }
-        let actual = match &self.body {
+        self.read_with(count, |position, count| match &self.body {
             Body::Inline(bytes) => {
-                let start = usize::try_from(*position).unwrap_or(bytes.len());
-                let slice = start
-                    .checked_add(count)
-                    .and_then(|end| bytes.get(start..end))
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "inline bounds"))?;
+                let slice = inline_slice(bytes, position, count)?;
                 // SAFETY: caller guarantees `destination` is valid for `count` bytes.
                 unsafe {
                     ptr::copy_nonoverlapping(slice.as_ptr(), destination, count);
                 }
-                count
+                Ok(count)
             }
             Body::File(file) => {
                 let mut scratch = [0u8; 16 * 1024];
                 let mut written = 0;
                 while written < count {
                     let want = (count - written).min(scratch.len());
-                    match file.seek_read(&mut scratch[..want], *position + written as u64) {
-                        Ok(0) => break,
-                        Ok(size) => {
-                            // SAFETY: `destination.add(written)` has `count - written >= size` bytes writable.
-                            unsafe {
-                                ptr::copy_nonoverlapping(
-                                    scratch.as_ptr(),
-                                    destination.add(written),
-                                    size,
-                                );
-                            }
-                            written += size;
-                        }
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
-                        Err(error) => return Err(error),
+                    let size = read_file(file, position + written as u64, &mut scratch[..want])?;
+                    if size == 0 {
+                        break;
+                    }
+                    // SAFETY: `destination.add(written)` has `count - written >= size` bytes writable.
+                    unsafe {
+                        ptr::copy_nonoverlapping(scratch.as_ptr(), destination.add(written), size);
+                    }
+                    written += size;
+                    if size < want {
+                        break;
                     }
                 }
-                written
+                Ok(written)
             }
-        };
-        *position += actual as u64;
-        Ok(actual)
+        })
     }
+}
 
-    fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
-        let mut position = self
-            .position
-            .lock()
-            .map_err(|_| io::Error::other("asset stream lock poisoned"))?;
-        // The response's length is fixed at open, including if a file grows.
-        let count = self
-            .length
-            .saturating_sub(*position)
-            .min(buffer.len() as u64) as usize;
-        if count == 0 {
-            return Ok(0);
+fn inline_slice(bytes: &[u8], position: u64, count: usize) -> io::Result<&[u8]> {
+    let start = usize::try_from(position).unwrap_or(bytes.len());
+    start
+        .checked_add(count)
+        .and_then(|end| bytes.get(start..end))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "inline bounds"))
+}
+
+fn read_file(file: &File, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+    let mut read = 0;
+    while read < buffer.len() {
+        match file.seek_read(&mut buffer[read..], offset + read as u64) {
+            Ok(0) => break,
+            Ok(size) => read += size,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
+            Err(error) => return Err(error),
         }
-        let count = match &self.body {
-            Body::Inline(bytes) => {
-                let start = usize::try_from(*position).unwrap_or(bytes.len());
-                let slice = start
-                    .checked_add(count)
-                    .and_then(|end| bytes.get(start..end))
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "inline bounds"))?;
-                buffer[..count].copy_from_slice(slice);
-                count
-            }
-            Body::File(file) => {
-                let mut read = 0;
-                while read < count {
-                    match file.seek_read(&mut buffer[read..count], *position + read as u64) {
-                        Ok(0) => break,
-                        Ok(size) => read += size,
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
-                        Err(error) => return Err(error),
-                    }
-                }
-                read
-            }
-        };
-        *position += count as u64;
-        Ok(count)
     }
+    Ok(read)
 }
 
 impl ISequentialStream_Impl for AssetStream_Impl {

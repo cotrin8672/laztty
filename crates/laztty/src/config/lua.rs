@@ -254,7 +254,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
             for pair in items.pairs::<Value, Value>() {
                 let (index, _) = pair?;
                 ensure!(
-                    matches!(index, Value::Integer(i) if i >= 1 && i as usize <= length),
+                    matches!(index, Value::Integer(i) if i >= 1 && usize::try_from(i).is_ok_and(|i| i <= length)),
                     "{field} must be a list"
                 );
                 count += 1;

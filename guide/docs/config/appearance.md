@@ -61,7 +61,7 @@ config.colors = {
 - `selection_fg` / `selection_bg`: 選択範囲と履歴検索の一致強調の文字色・背景色。
 - `compose_cursor`: Leader キー待機中および IME 変換中のカーソル色。
 
-名前付きセッションでは、端末色（`foreground`・`background`・`ansi`・`brights`・`cursor_*`）は `session new` 作成時の値が保持され、`pane_focus_glow`・`split`・`compose_cursor` 等は接続する GUI 側の設定を使います。全 12 項目の表は [設定項目リファレンス（`colors`）](reference.md#colors-fields) を参照してください。
+端末色（`foreground`・`background`・`ansi`・`brights`・`cursor_*`）はセッションで共有し、[共有設定を更新できるウィンドウ](index.md#reload)で再読み込みすると更新されます。`pane_focus_glow`・`split`・`compose_cursor` などは各ウィンドウの設定を使います。全 12 項目の表は [設定項目リファレンス（`colors`）](reference.md#colors-fields) を参照してください。
 
 ## ウィンドウ枠・ズーム・サイドバー
 

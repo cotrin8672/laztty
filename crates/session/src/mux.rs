@@ -1,5 +1,6 @@
 //! Session ownership around kukaku's existing split/remove/focus/layout engine.
 mod layout;
+pub(crate) mod snapshot;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -11,7 +12,7 @@ use layout::{divider_delta, placements};
 use laztty_core::TerminalSession;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
-pub use terminal::{TabInfo, TabSummary};
+pub use terminal::{TabInfo, TabSummary, TerminalSlot};
 
 /// Cardinal direction for splitting, focusing, and resizing panes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -40,6 +41,14 @@ impl From<Direction> for kukaku::Direction {
 pub type PaneId = u64;
 pub const FIRST_PANE_ID: PaneId = 0;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PlacePaneError {
+    #[error("pane reservation {0} is invalid")]
+    InvalidReservation(PaneId),
+    #[error("split target pane {0} does not exist")]
+    SplitTargetMissing(PaneId),
+}
+
 /// A pane identifier claimed before starting its child process.
 pub struct PaneReservation(PaneId);
 
@@ -49,7 +58,8 @@ impl PaneReservation {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct TabId(u64);
 
 impl TabId {
@@ -75,19 +85,21 @@ struct Pane<S> {
 pub enum PaneProgram {
     Local(String),
     Ssh(SshHost),
+    /// A restored SSH leaf has no address and cannot reconnect.
+    SshPlaceholder,
 }
 
 impl PaneProgram {
     fn as_str(&self) -> &str {
         match self {
             Self::Local(program) => program,
-            Self::Ssh(_) => SshHost::EXECUTABLE,
+            Self::Ssh(_) | Self::SshPlaceholder => SshHost::EXECUTABLE,
         }
     }
 
     fn ssh_host(&self) -> Option<&SshHost> {
         match self {
-            Self::Local(_) => None,
+            Self::Local(_) | Self::SshPlaceholder => None,
             Self::Ssh(host) => Some(host),
         }
     }
@@ -177,8 +189,8 @@ impl<S> Multiplexer<S> {
     /// Places a reserved pane in a new tab or by splitting a specific pane
     /// without changing the multiplexer's active tab or active pane.
     ///
-    /// Returns `None` without inserting the pane if `split` targets a pane
-    /// that no longer exists.
+    /// Returns an error without inserting the pane if the reservation is
+    /// invalid or `split` targets a pane that no longer exists.
     pub fn place_pane_at(
         &mut self,
         pane: PaneReservation,
@@ -186,15 +198,18 @@ impl<S> Multiplexer<S> {
         directory: PathBuf,
         program: PaneProgram,
         split: Option<(PaneId, Direction)>,
-    ) -> Option<PaneId> {
+    ) -> Result<PaneId, PlacePaneError> {
         let id = pane.id();
-        assert!(id < self.next_pane_id && !self.panes.contains_key(&id));
+        if id >= self.next_pane_id || self.panes.contains_key(&id) {
+            return Err(PlacePaneError::InvalidReservation(id));
+        }
         let target_tab = match split {
             Some((target, direction)) => {
                 let index = self
                     .tabs
                     .iter()
-                    .position(|tab| tab.layout.contains_pane(target))?;
+                    .position(|tab| tab.layout.contains_pane(target))
+                    .ok_or(PlacePaneError::SplitTargetMissing(target))?;
                 Some((index, target, direction))
             }
             None => None,
@@ -223,7 +238,7 @@ impl<S> Multiplexer<S> {
             });
         }
         self.layout(self.size);
-        Some(id)
+        Ok(id)
     }
 
     pub fn place_pane(
@@ -237,13 +252,18 @@ impl<S> Multiplexer<S> {
         let target = split.map(|direction| (self.active_id(), direction));
         let id = self
             .place_pane_at(pane, session, directory, program, target)
-            .expect("active pane exists");
+            .expect("reserved pane and active pane exist");
         self.activate(id);
         id
     }
 
+    pub fn try_active_id(&self) -> Option<PaneId> {
+        self.tabs.get(self.active_tab).map(|tab| tab.active)
+    }
+
+    #[track_caller]
     pub fn active_id(&self) -> PaneId {
-        self.tabs[self.active_tab].active
+        self.try_active_id().expect("multiplexer is empty")
     }
 
     pub fn active_tab(&self) -> usize {
@@ -288,6 +308,21 @@ impl<S> Multiplexer<S> {
         self.panes.get(&id).map(|pane| &pane.session)
     }
 
+    /// Install a started child without moving focus or recreating a closed pane.
+    pub fn replace_pane_session(
+        &mut self,
+        id: PaneId,
+        session: S,
+        directory: PathBuf,
+        program: PaneProgram,
+    ) -> Option<S> {
+        let pane = self.panes.get_mut(&id)?;
+        pane.directory = directory;
+        pane.program = program;
+        Some(std::mem::replace(&mut pane.session, session))
+    }
+
+    #[track_caller]
     pub fn active_program(&self) -> &str {
         self.panes[&self.active_id()].program.as_str()
     }
@@ -297,17 +332,19 @@ impl<S> Multiplexer<S> {
     }
 
     pub fn active_ssh_host(&self) -> Option<&SshHost> {
-        self.ssh_host(self.active_id())
+        self.ssh_host(self.try_active_id()?)
     }
 
     pub fn ssh_host(&self, id: PaneId) -> Option<&SshHost> {
         self.panes.get(&id)?.program.ssh_host()
     }
 
+    #[track_caller]
     pub fn active_rect(&self) -> PaneRect {
         self.panes[&self.active_id()].rect
     }
 
+    /// Current grid placement, including panes on inactive tabs.
     pub fn pane_rect(&self, id: PaneId) -> Option<PaneRect> {
         self.panes.get(&id).map(|pane| pane.rect)
     }
@@ -362,9 +399,13 @@ impl<S> Multiplexer<S> {
         true
     }
 
-    pub fn relative_tab(&self, delta: i32) -> usize {
+    pub fn try_relative_tab(&self, delta: i32) -> Option<usize> {
         self.relative_tab_from(self.active_tab, delta)
-            .expect("active tab exists")
+    }
+
+    #[track_caller]
+    pub fn relative_tab(&self, delta: i32) -> usize {
+        self.try_relative_tab(delta).expect("multiplexer is empty")
     }
 
     pub fn relative_tab_from(&self, index: usize, delta: i32) -> Option<usize> {
@@ -388,7 +429,7 @@ impl<S> Multiplexer<S> {
     }
 
     pub fn split_size(&self, direction: Direction) -> Option<(u16, u16)> {
-        self.split_size_for(self.active_id(), direction)
+        self.split_size_for(self.try_active_id()?, direction)
     }
 
     pub fn split_size_for(&self, id: PaneId, direction: Direction) -> Option<(u16, u16)> {
@@ -434,10 +475,11 @@ impl<S> Multiplexer<S> {
         self.tab_for_pane(target)?;
         let pane = self.reserve_pane();
         self.place_pane_at(pane, session, directory, program, Some((target, direction)))
+            .ok()
     }
 
     pub fn neighbor(&self, direction: Direction) -> Option<PaneId> {
-        self.neighbor_of(self.active_id(), direction)
+        self.neighbor_of(self.try_active_id()?, direction)
     }
 
     pub fn neighbor_of(&self, target: PaneId, direction: Direction) -> Option<PaneId> {
@@ -507,7 +549,10 @@ impl<S> Multiplexer<S> {
     }
 
     pub fn adjust_active_split(&mut self, direction: Direction, cells: i32) -> bool {
-        self.adjust_split(self.active_id(), direction, cells)
+        let Some(id) = self.try_active_id() else {
+            return false;
+        };
+        self.adjust_split(id, direction, cells)
     }
 
     fn resize_divider(
@@ -562,18 +607,19 @@ impl<S> Multiplexer<S> {
 
     #[cfg(test)]
     fn reap_where(&mut self, exited: impl Fn(&S) -> bool) -> EndOutcome<S> {
-        self.reap_where_with(exited, |_, _| {})
+        self.reap_where_with(exited, |_| true, |_, _| {})
     }
 
     fn reap_where_with(
         &mut self,
         exited: impl Fn(&S) -> bool,
+        ready: impl Fn(PaneId) -> bool,
         before_remove: impl FnOnce(&Self, &[PaneId]),
     ) -> EndOutcome<S> {
         let panes: Vec<_> = self
             .panes
             .iter()
-            .filter_map(|(&id, pane)| exited(&pane.session).then_some(id))
+            .filter_map(|(&id, pane)| (exited(&pane.session) && ready(id)).then_some(id))
             .collect();
         if !panes.is_empty() {
             before_remove(self, &panes);

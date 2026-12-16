@@ -9,7 +9,10 @@ use std::{
     sync::Mutex,
 };
 use windows_sys::Win32::{
-    Foundation::{INVALID_HANDLE_VALUE, STATUS_CONTROL_C_EXIT, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{
+        ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE, STATUS_CONTROL_C_EXIT, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
+    },
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -23,13 +26,23 @@ use windows_sys::Win32::{
     },
 };
 
+/// Snapshot parent PIDs for tracing a pane's process tree. IDs can be reused,
+/// so callers must check creation times before relying on a relationship.
+pub fn process_parents() -> std::io::Result<HashMap<u32, u32>> {
+    let mut parents = HashMap::new();
+    InterruptWatch::visit_processes(|entry| {
+        parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+    })?;
+    Ok(parents)
+}
+
 struct Descendant {
     process: Option<OwnedHandle>,
     children: Vec<Descendant>,
 }
 
 pub(crate) struct InterruptWatch {
-    root: u32,
+    pub(crate) root: u32,
     stop: OwnedHandle,
     family: Mutex<Vec<Descendant>>,
 }
@@ -60,12 +73,12 @@ impl InterruptWatch {
     }
 
     #[allow(unsafe_code)]
-    fn visit_processes(mut visit: impl FnMut(&PROCESSENTRY32W)) -> bool {
+    fn visit_processes(mut visit: impl FnMut(&PROCESSENTRY32W)) -> std::io::Result<()> {
         // SAFETY: `CreateToolhelp32Snapshot` takes only value arguments; `TH32CS_SNAPPROCESS` with
         // pid 0 captures a system-wide snapshot and `INVALID_HANDLE_VALUE` is checked immediately.
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snapshot == INVALID_HANDLE_VALUE {
-            return false;
+            return Err(std::io::Error::last_os_error());
         }
         // SAFETY: `snapshot` was returned by `CreateToolhelp32Snapshot` above and verified not to
         // be `INVALID_HANDLE_VALUE`, transferring unique ownership to `OwnedHandle`.
@@ -83,7 +96,12 @@ impl InterruptWatch {
             // valid writable `PROCESSENTRY32W` out-pointer with `dwSize` set.
             ok = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
         }
-        true
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+            Ok(())
+        } else {
+            Err(error)
+        }
     }
 
     pub fn running_program(&self, candidates: &[&str]) -> Option<String> {
@@ -104,7 +122,8 @@ impl InterruptWatch {
             }) {
                 matches.push((entry.th32ProcessID, *candidate));
             }
-        });
+        })
+        .ok()?;
         matches.into_iter().find_map(|(mut pid, name)| {
             // A snapshot may contain stale parent IDs. Bound traversal even if a PID was reused.
             for _ in 0..parents.len() {
@@ -124,12 +143,14 @@ impl InterruptWatch {
     /// still exist. Open handles identify this family even if PIDs get reused.
     pub fn prepare(&self) {
         let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-        if !Self::visit_processes(|entry| {
+        if Self::visit_processes(|entry| {
             children
                 .entry(entry.th32ParentProcessID)
                 .or_default()
                 .push(entry.th32ProcessID);
-        }) {
+        })
+        .is_err()
+        {
             return;
         }
         #[allow(unsafe_code)]
@@ -163,7 +184,7 @@ impl InterruptWatch {
     }
 
     pub fn wait_after_exit(&self, status: u32) {
-        if status != STATUS_CONTROL_C_EXIT as u32 {
+        if status != STATUS_CONTROL_C_EXIT.cast_unsigned() {
             return;
         }
         let family = mem::take(&mut *crate::worker::lock_or_recover(&self.family));
@@ -195,7 +216,7 @@ impl InterruptWatch {
                 // `PROCESS_QUERY_LIMITED_INFORMATION` and `&mut code` is a valid writable `u32`
                 // out-pointer.
                 if unsafe { GetExitCodeProcess(handle, &mut code) } == 0
-                    || code != STATUS_CONTROL_C_EXIT as u32
+                    || code != STATUS_CONTROL_C_EXIT.cast_unsigned()
                 {
                     // An interactive shell exited normally. Its background
                     // tasks must not hold the terminal window open.

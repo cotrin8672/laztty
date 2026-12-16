@@ -1,13 +1,19 @@
-use super::{GridSpace, Pin, Terminal, hold::HeldFrame};
+use super::{GridSpace, Pin, Terminal};
 use crate::{Frame, FrameHistory, Screen, Scroll, TerminalSession};
 use anyhow::Result;
 use std::{collections::BTreeMap, sync::atomic::Ordering};
 
+mod interaction;
 #[cfg(test)]
 mod tests;
+pub use interaction::{SelectionGesture, SelectionHit};
 
 #[derive(Default)]
 pub(super) struct AttachedViewports {
+    frames: BTreeMap<u64, std::collections::VecDeque<interaction::PresentedRows>>,
+    interactions: BTreeMap<u64, interaction::Interaction>,
+    tracking: bool,
+    selection: Option<interaction::PinnedSelection>,
     history: BTreeMap<u64, HistoryViewport>,
     held: BTreeMap<u64, Frame>,
 }
@@ -71,8 +77,10 @@ impl TerminalSession {
     pub fn forget_attachment_viewport(&self, attachment: u64) {
         self.worker.query(move |screen| {
             let viewports = &mut screen.ghostty.attached_viewports;
+            viewports.frames.remove(&attachment);
             viewports.history.remove(&attachment);
             viewports.held.remove(&attachment);
+            viewports.interactions.remove(&attachment);
         });
     }
 
@@ -83,25 +91,21 @@ impl TerminalSession {
         attachment: u64,
         input: impl FnOnce() -> Result<T>,
     ) -> Result<(T, bool)> {
-        let browsing_primary = self.worker.try_query(move |screen| {
-            !screen.ghostty.native.alternate()
-                && screen
-                    .ghostty
-                    .attached_viewports
-                    .history
-                    .contains_key(&attachment)
+        let browsing = self.worker.try_query(move |screen| {
+            let views = &screen.ghostty.attached_viewports;
+            views.interactions.contains_key(&attachment)
+                || (!screen.ghostty.native.alternate() && views.history.contains_key(&attachment))
         })?;
         let before = self.shared.input_revision.load(Ordering::Acquire);
         let result = input()?;
-        let changed = browsing_primary
+        let changed = browsing
             && self.shared.input_revision.load(Ordering::Acquire) != before
             && self.worker.try_query(move |screen| {
-                screen
-                    .ghostty
-                    .attached_viewports
-                    .history
-                    .remove(&attachment)
-                    .is_some()
+                let views = &mut screen.ghostty.attached_viewports;
+                let selected = views.interactions.remove(&attachment).is_some();
+                let scrolled = !screen.ghostty.native.alternate()
+                    && views.history.remove(&attachment).is_some();
+                selected || scrolled
             })?;
         Ok((result, changed))
     }
@@ -109,15 +113,18 @@ impl TerminalSession {
 
 impl Screen {
     fn attachment_frame(&mut self, attachment: u64, include_preceding: bool) -> Frame {
-        if let Some(frame) = self.ghostty.attached_viewports.held.get(&attachment) {
+        if let Some(held) = &self.ghostty.hold
+            && let Some(frame) = self.ghostty.attached_viewports.held.get(&attachment)
+        {
             let mut frame = frame.clone();
             if !include_preceding {
                 frame.omit_preceding();
             }
-            HeldFrame::filter_placements(&mut frame, &self.ghostty.registrations);
+            frame.webviews.retain(|view| held.contains(view));
             return frame;
         }
         self.with_attachment_viewport(attachment, |screen| {
+            screen.remember_presented_rows(attachment);
             screen.frame_for_display(include_preceding)
         })
     }
@@ -159,7 +166,7 @@ impl Screen {
         })
     }
 
-    fn save_attachment_position(&mut self, attachment: u64) -> bool {
+    pub(crate) fn save_attachment_position(&mut self, attachment: u64) -> bool {
         let offset = self.ghostty.scroll_offset();
         let fraction = self.scroll_fraction;
         if offset == 0 && fraction == 0. {
@@ -176,7 +183,7 @@ impl Screen {
         true
     }
 
-    fn with_attachment_viewport<R>(
+    pub(crate) fn with_attachment_viewport<R>(
         &mut self,
         attachment: u64,
         operation: impl FnOnce(&mut Self) -> R,
@@ -193,7 +200,9 @@ impl Screen {
             self.ghostty.scroll_to_row(row, max);
         }
         self.scroll_fraction = fraction;
+        self.ghostty.enter_interaction(attachment, self.revision);
         let result = operation(self);
+        self.ghostty.leave_interaction(attachment, self.revision);
         if self.ghostty.scroll_offset() != max - saved_row {
             self.ghostty.scroll_to_row(saved_row, max);
         }
@@ -240,6 +249,7 @@ impl Terminal {
     }
 
     pub(crate) fn reset_attached_history(&mut self) {
+        self.attached_viewports.frames.clear();
         self.attached_viewports.history.clear();
     }
 
@@ -248,6 +258,7 @@ impl Terminal {
     }
 
     pub(super) fn reconcile_attached_viewports_after_resize(&mut self) {
+        self.attached_viewports.frames.clear();
         if self.attached_viewports.history.is_empty() {
             return;
         }

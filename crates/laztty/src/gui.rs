@@ -5,12 +5,12 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use laztty_render::Renderer;
 use std::{marker::PhantomData, path::PathBuf, rc::Rc, time::Instant};
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, POINT, WPARAM},
     Graphics::Dwm::{
         DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DwmSetWindowAttribute,
     },
+    System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
     UI::WindowsAndMessaging::{DispatchMessageW, MSG},
 };
 use winit::{
@@ -31,11 +31,9 @@ pub(crate) enum Wake {
     ConfigChanged,
     WebAssetsChanged,
     WebView,
-    FormRequest,
     Exit,
     PointerCancelled,
-    ClosePane,
-    CloseTab,
+    PointerCancelCheck,
     KittyDnd,
 }
 
@@ -68,6 +66,8 @@ where
     let ime_gate = Rc::new(LeaderImeGate::default());
     let hook_gate = Rc::clone(&ime_gate);
     let event_loop = EventLoop::<Wake>::with_user_event()
+        // Libtest runs the dedicated window fixture on a worker thread.
+        .with_any_thread(cfg!(test))
         .with_msg_hook(move |msg| {
             // Skip TranslateMessage while awaiting the key after <leader> so an
             // active IME never captures it as composition text or candidates.
@@ -92,9 +92,10 @@ where
         proxy: event_loop.create_proxy(),
         error: None,
     };
-    event_loop
-        .run_app(&mut app)
-        .context("run winit event loop")?;
+    let result = event_loop.run_app(&mut app);
+    drop(app.state.take());
+    crate::webview::finish_ssh_shutdown();
+    result.context("run winit event loop")?;
     app.error.map_or(Ok(()), Err)
 }
 
@@ -108,9 +109,15 @@ pub(crate) fn hwnd(window: &Window) -> Result<HWND> {
 pub(crate) struct ComApartment(PhantomData<Rc<()>>);
 
 impl ComApartment {
-    pub(crate) fn new() -> windows::core::Result<Self> {
+    pub(crate) fn new() -> windows_core::Result<Self> {
         // SAFETY: Initializes COM STA once on the GUI event-loop thread; paired with `Drop`.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+        unsafe {
+            windows_core::HRESULT(CoInitializeEx(
+                std::ptr::null(),
+                COINIT_APARTMENTTHREADED.cast_unsigned(),
+            ))
+            .ok()?
+        };
         Ok(Self(PhantomData))
     }
 }
@@ -123,7 +130,9 @@ impl Drop for ComApartment {
 }
 
 pub(crate) fn window_dpi(window: &Window) -> u32 {
-    (window.scale_factor() * 96.).round() as u32
+    #[expect(clippy::cast_sign_loss, reason = "scale factor is non-negative")]
+    let dpi = (window.scale_factor() * 96.).round() as u32;
+    dpi
 }
 
 pub(crate) fn refresh_rate(monitor: Option<&winit::monitor::MonitorHandle>) -> u32 {
@@ -209,10 +218,7 @@ pub(crate) fn create_gui_window(
             options.font_size,
         )?
     };
-    renderer.set_pane_cards(options.background == Background::Acrylic);
-    renderer.set_pane_focus_glow(options.palette.pane_focus_glow());
-    renderer.set_synthetic_bold(options.synthetic_bold);
-    renderer.set_sidebar_columns(options.status_line.tab_max_width.get());
+    apply_render_options(&mut renderer, options);
     let (cw, _) = renderer.cell_size();
     let (cols, rows) = options.initial_grid;
     let terminal_width = cw * u32::from(cols) + 2 * renderer.card_inset();
@@ -223,6 +229,13 @@ pub(crate) fn create_gui_window(
     let (w, h) = window.inner_size().into();
     renderer.resize(w, h, dpi)?;
     Ok((renderer, window))
+}
+
+pub(crate) fn apply_render_options(renderer: &mut Renderer, options: &Options) {
+    renderer.set_pane_cards(options.background == Background::Acrylic);
+    renderer.set_pane_focus_glow(options.palette.pane_focus_glow());
+    renderer.set_synthetic_bold(options.synthetic_bold);
+    renderer.set_sidebar_columns(options.status_line.tab_max_width.get());
 }
 
 pub(crate) fn zoom_font(

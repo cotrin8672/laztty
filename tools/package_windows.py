@@ -21,9 +21,18 @@ REQUIRED_FILES = (
     "Qwertty-Term-Sprite-LICENSE.txt",
     "Noto-Emoji-LICENSE.txt",
     "integrations/neovim/README.md",
-    "integrations/neovim/lua/laztty/smart_splits.lua",
+    "integrations/neovim/lua/laztty/smart_splits.lua", "integrations/neovim/lua/laztty/resume.lua",
 )
 X64_BINARIES = ("laztty.exe", "OpenConsole.exe", "conpty.dll")
+RUNTIME_MANIFEST = "laztty-runtime.json"
+
+
+def runtime_manifest(source: Path) -> str:
+    hashes = {}
+    for name in X64_BINARIES:
+        with (source / name).open("rb") as stream:
+            hashes[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return json.dumps(hashes, sort_keys=True) + "\n"
 
 
 def render_manifest(template: dict, *, version: str, download_base: str, archive_name: str, digest: str) -> dict:
@@ -62,8 +71,11 @@ def package_release(
     archive = output / "laztty-windows-x64.zip"
     with ZipFile(archive, "w", compression=ZIP_DEFLATED) as package:
         for path in sorted(source.rglob("*")):
-            if path.is_file():
+            if path.is_file() and path.relative_to(source).as_posix().lower() not in (
+                RUNTIME_MANIFEST, "laztty-view.exe",
+            ):
                 package.write(path, path.relative_to(source))
+        package.writestr(RUNTIME_MANIFEST, runtime_manifest(source))
     with archive.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
 

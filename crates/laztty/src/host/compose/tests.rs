@@ -43,7 +43,6 @@ pub(crate) fn frame(cols: u16, rows: u16, text: &str) -> Frame {
         scroll_offset: 0,
         scroll_fraction: 0.,
         preceding: None,
-        inline_anchor: None,
         webviews: Vec::new(),
         sized_text: Vec::new(),
         images: Vec::new(),
@@ -84,7 +83,10 @@ fn split_waits_for_first_presentation_and_retries_missed_final_frame() {
     let now = Instant::now();
     let later = now + Duration::from_secs(1);
     let first = motion.as_ref().unwrap().sample(later).unwrap();
-    assert_eq!(first.pane(1).unwrap().clip, Some([0, 0, 90, 40]));
+    assert_eq!(
+        first.pane(1).unwrap().clip,
+        Some(ExtentRect::from_xywh([0, 0, 90, 40]))
+    );
     SplitTransition::after_paint(
         &mut motion,
         &mut displayed,
@@ -303,6 +305,7 @@ fn split_clips_composed_history_layers_and_hides_the_new_caret_until_visible() {
         row: -1,
         cols: 3,
         rows: 2,
+        ..Default::default()
     });
     retained.images.push(ImagePlacement {
         image: Image {

@@ -1,4 +1,5 @@
 use laztty_core::Cell;
+use lru::LruCache;
 use rune::{
     Family, Runtime, TextStyle,
     text::{LineHeightMode, RichLayoutOptions, TextSystem, ascii_metrics, ink, lend},
@@ -9,7 +10,7 @@ use windows::{
 };
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 
 mod bounds;
@@ -63,7 +64,7 @@ pub(crate) struct RuneFont {
     synthetic_bold: bool,
     /// `fit` depends only on this font's fixed metrics, the cell text and the
     /// requested style, so its results stay valid across frames.
-    fits: RefCell<HashMap<FitKey, (TextStyle, Option<CellFit>)>>,
+    fits: RefCell<LruCache<FitKey, (TextStyle, Option<CellFit>)>>,
 }
 
 type FitKey = (String, u16, bool, bool);
@@ -170,9 +171,14 @@ impl RuneFont {
             .map_or(height * 0.5, |([_, top, _, bottom], _)| {
                 (top + bottom) * 0.5
             });
+        #[expect(
+            clippy::cast_sign_loss,
+            reason = "cell width and height are clamped to at least 1"
+        )]
+        let cell = (width as u32, height as u32);
         Ok(Self {
             dpi,
-            cell: (width as u32, height as u32),
+            cell,
             mono,
             symbols,
             regular,
@@ -180,7 +186,9 @@ impl RuneFont {
             fixed_pitch,
             bounds: RefCell::new(bounds),
             synthetic_bold,
-            fits: RefCell::new(HashMap::new()),
+            fits: RefCell::new(LruCache::new(
+                NonZeroUsize::new(FIT_CACHE_CAP).expect("fit cache cap is nonzero"),
+            )),
         })
     }
 
@@ -265,7 +273,7 @@ impl RuneFont {
         let key = (text.to_owned(), columns, bold, style.italic);
         let cached = self
             .fits
-            .borrow()
+            .borrow_mut()
             .get(&key)
             .filter(|(cached, _)| *cached == style)
             .map(|(_, fit)| fit.clone());
@@ -278,11 +286,7 @@ impl RuneFont {
     }
 
     fn memoize(&self, key: FitKey, style: TextStyle, fit: Option<CellFit>) {
-        let mut fits = self.fits.borrow_mut();
-        if fits.len() >= FIT_CACHE_CAP && !fits.contains_key(&key) {
-            fits.clear();
-        }
-        fits.insert(key, (style, fit));
+        self.fits.borrow_mut().put(key, (style, fit));
     }
 
     fn fit_uncached(
@@ -494,8 +498,13 @@ mod tests {
                 Some(dummy.clone()),
             );
         }
-        assert!(font.fits.borrow().len() <= FIT_CACHE_CAP);
-        assert_eq!(font.fits.borrow().len(), 16);
+        assert_eq!(font.fits.borrow().len(), FIT_CACHE_CAP);
+        let fits = font.fits.borrow();
+        assert!(!fits.contains(&("glyph0".to_owned(), 1, false, false)));
+        assert!(!fits.contains(&("glyph15".to_owned(), 1, false, false)));
+        assert!(fits.contains(&("glyph16".to_owned(), 1, false, false)));
+        assert!(fits.contains(&(format!("glyph{}", FIT_CACHE_CAP + 15), 1, false, false)));
+        drop(fits);
         Ok(())
     }
 

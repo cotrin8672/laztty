@@ -64,11 +64,6 @@ impl Renderer {
         self.sidebar_cols = cols;
     }
 
-    /// Sidebar width in cells as configured or last resized.
-    pub fn sidebar_columns(&self) -> u16 {
-        self.sidebar_cols
-    }
-
     /// Widen or narrow the displayed sidebar by `delta` columns.
     pub fn adjust_sidebar(&mut self, delta: i32, client_width: u32) -> bool {
         let shown = match self.sidebar_columns_for(client_width) {
@@ -164,14 +159,6 @@ impl Renderer {
         self.chrome[layer as usize].placement = placement;
     }
 
-    /// Columns the footer row paints, through the final partial column.
-    pub fn footer_columns(&self) -> u16 {
-        self.size
-            .0
-            .div_ceil(self.cell_size().0.max(1))
-            .min(u32::from(u16::MAX)) as u16
-    }
-
     pub fn set_fullscreen_layout(&mut self, fullscreen: bool) {
         self.fullscreen_layout = fullscreen;
     }
@@ -222,7 +209,7 @@ fn clamp_sidebar_columns(cols: i32, total_cols: u32) -> u16 {
     let widest = total_cols
         .saturating_sub(SIDEBAR_MIN_TERMINAL_COLS)
         .max(SIDEBAR_MIN_COLS);
-    cols.clamp(SIDEBAR_MIN_COLS as i32, widest as i32) as u16
+    u16::try_from(cols.clamp(SIDEBAR_MIN_COLS as i32, widest as i32)).unwrap_or(u16::MAX)
 }
 
 #[cfg(test)]

@@ -96,7 +96,7 @@ pub(super) fn preedit(text: String, cursor: Option<(usize, usize)>, hwnd: HWND) 
         if !imc.is_null() {
             let native = ImmGetCompositionStringW(imc, GCS_CURSORPOS, null_mut(), 0);
             if native >= 0 {
-                caret = native as usize;
+                caret = usize::try_from(native).unwrap_or(0);
             }
             ImmReleaseContext(hwnd, imc);
         }

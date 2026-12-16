@@ -1,9 +1,9 @@
 use super::*;
 use laztty_surface::MAX_EVENT;
-use messages::decode_form_submission;
+use messages::decode_shortcut_message;
 
 #[test]
-fn form_message_origin_matches_local_navigation() {
+fn shortcut_message_origin_matches_local_navigation() {
     let origin = Url::parse("https://page.laztty.invalid/form.html")
         .unwrap()
         .origin();
@@ -22,23 +22,23 @@ fn form_message_origin_matches_local_navigation() {
 }
 
 #[test]
-fn form_submission_decodes_japanese_json() {
+fn shortcut_message_decodes_japanese_json() {
     let json: Vec<u16> = r#"{"message":"日本語🗾"}"#.encode_utf16().collect();
     assert_eq!(
-        decode_form_submission(&json).unwrap(),
+        decode_shortcut_message(&json).unwrap(),
         serde_json::json!({"message": "日本語🗾"})
     );
 }
 
 #[test]
-fn form_submission_rejects_invalid_json_and_oversized_utf8() {
+fn shortcut_message_rejects_invalid_json_and_oversized_utf8() {
     let invalid: Vec<u16> = "not JSON".encode_utf16().collect();
-    assert!(decode_form_submission(&invalid).is_err());
+    assert!(decode_shortcut_message(&invalid).is_err());
 
     let oversized = format!("\"{}\"", "字".repeat(MAX_EVENT / 3 + 1));
     let oversized: Vec<u16> = oversized.encode_utf16().collect();
     assert!(oversized.len() < MAX_EVENT);
-    assert!(decode_form_submission(&oversized).is_err());
+    assert!(decode_shortcut_message(&oversized).is_err());
 }
 
 #[test]

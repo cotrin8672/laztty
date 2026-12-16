@@ -17,10 +17,46 @@ use std::{
 
 const LONG_POLL_TIMEOUT: Duration = Duration::from_millis(250);
 
+mod delivery;
+pub(super) use delivery::PushSink;
+use delivery::push_sink;
+
 #[derive(Default)]
 struct Feedback {
+    link: Option<crate::session_wire::LinkResult>,
     copied: Option<String>,
     notice: Option<String>,
+}
+
+impl WindowReply {
+    fn has_updates(&self) -> bool {
+        !self.dnd.is_empty()
+            || self.link.is_some()
+            || self.clipboard.is_some()
+            || self.copied.is_some()
+            || self.notice.is_some()
+            || self.clipboard_read.is_some()
+            || self.program_prompt.is_some()
+    }
+}
+
+fn subscribe(
+    pipe: &Pipe,
+    writer: &Arc<Mutex<Pipe>>,
+    codec: WireCodec,
+    attachment: &Attachment,
+    access: Access,
+    large_views: bool,
+) -> Result<Option<PushSink>> {
+    if !large_views {
+        return Ok(None);
+    }
+    let sink = push_sink(pipe, writer, codec)?;
+    if access == Access::Guest {
+        return Ok(Some(sink));
+    }
+    attachment.session.subscribe_webviews(attachment.id, sink)?;
+    Ok(None)
 }
 
 impl Server {
@@ -39,7 +75,9 @@ impl Server {
         let id = attachment.id;
         let wake = session.view_wake(id);
         let output_wake = wake.clone();
-        let mut writer = pipe.clone();
+        let writer = Arc::new(Mutex::new(pipe.clone()));
+        let cancel = pipe.clone();
+        let push = subscribe(pipe, &writer, codec, attachment, access, large_views)?;
         thread::Builder::new()
             .name("session window output".into())
             .spawn(move || {
@@ -57,69 +95,44 @@ impl Server {
                     let (reply, next_in_flight) = loop {
                         let seq = output_wake.as_ref().map_or(0, |w| w.seq());
                         let outcome = session.poll_view(id, after, confirmed_images.as_ref());
-                        let Feedback { copied, notice } =
-                            std::mem::take(&mut *lock_or_recover(&updates));
-                        let dnd = session.take_dnd(id);
-                        let clipboard = session.take_clipboard(id);
-                        let clipboard_read = session.offer_clipboard_read(id);
+                        let Feedback {
+                            copied,
+                            notice,
+                            link,
+                        } = std::mem::take(&mut *lock_or_recover(&updates));
+                        let mut reply = WindowReply {
+                            link,
+                            dnd: session.take_dnd(id),
+                            view: Reply::Unchanged,
+                            clipboard: session.take_clipboard(id),
+                            clipboard_read: session.offer_clipboard_read(id),
+                            copied,
+                            notice,
+                            program_prompt: None,
+                        };
                         match outcome {
                             Ok(PollOutcome::Snapshot {
                                 snapshot,
                                 sent_assets,
                             }) => {
-                                let next = if !sent_assets.is_empty() && confirmed_images.is_some()
-                                {
-                                    Some((snapshot.revision, sent_assets))
-                                } else {
-                                    None
-                                };
-                                break (
-                                    WindowReply {
-                                        dnd,
-                                        view: Reply::Snapshot(snapshot),
-                                        clipboard,
-                                        copied,
-                                        notice,
-                                        clipboard_read,
-                                    },
-                                    next,
-                                );
+                                let next = (!sent_assets.is_empty() && confirmed_images.is_some())
+                                    .then_some((snapshot.revision, sent_assets));
+                                reply.view = Reply::Snapshot(snapshot);
+                                reply.program_prompt = session.take_program_prompt(id);
+                                break (reply, next);
                             }
                             Ok(PollOutcome::Ended) => {
-                                break (
-                                    WindowReply {
-                                        dnd,
-                                        view: Reply::Ended,
-                                        clipboard,
-                                        copied,
-                                        notice,
-                                        clipboard_read,
-                                    },
-                                    None,
-                                );
+                                reply.view = Reply::Ended;
+                                break (reply, None);
                             }
                             Ok(PollOutcome::Unchanged { image_deadline }) => {
-                                let has_sideband = !dnd.is_empty()
-                                    || clipboard.is_some()
-                                    || copied.is_some()
-                                    || notice.is_some()
-                                    || clipboard_read.is_some();
+                                reply.program_prompt = session.take_program_prompt(id);
                                 let now = Instant::now();
-                                if has_sideband
+                                if reply.has_updates()
                                     || now >= idle_deadline
                                     || output_wake.as_ref().is_none_or(|w| w.is_closed())
                                 {
-                                    break (
-                                        WindowReply {
-                                            dnd,
-                                            view: Reply::Unchanged,
-                                            clipboard,
-                                            copied,
-                                            notice,
-                                            clipboard_read,
-                                        },
-                                        None,
-                                    );
+                                    break (reply, None);
                                 }
                                 let wait_until = image_deadline
                                     .map_or(idle_deadline, |deadline| deadline.min(idle_deadline));
@@ -131,28 +144,21 @@ impl Server {
                                 }
                             }
                             Err(error) => {
-                                break (
-                                    WindowReply {
-                                        dnd,
-                                        view: error_reply(error),
-                                        clipboard,
-                                        copied,
-                                        notice,
-                                        clipboard_read,
-                                    },
-                                    None,
-                                );
+                                reply.view = error_reply(error);
+                                break (reply, None);
                             }
                         }
                     };
                     in_flight_images = next_in_flight;
                     let result = if large_views {
-                        wire::write_view_with(&mut writer, &reply, codec)
+                        wire::write_window(&writer, codec, wire::Lane::View, &reply)
                     } else {
-                        wire::write_legacy_view(&mut writer, reply, |reply| &mut reply.view)
+                        wire::write_legacy_view(&mut *lock_or_recover(&writer), reply, |reply| {
+                            &mut reply.view
+                        })
                     };
                     if result.is_err() {
-                        writer.cancel();
+                        cancel.cancel();
                         break;
                     }
                 }
@@ -166,6 +172,7 @@ impl Server {
             &polls,
             &feedback,
             wake.as_deref(),
+            push,
         );
         pipe.cancel();
         if let Some(wake) = &wake {
@@ -182,8 +189,9 @@ impl Server {
         access: Access,
         codec: WireCodec,
         polls: &mpsc::SyncSender<Option<u64>>,
-        feedback: &Mutex<Feedback>,
+        feedback: &Arc<Mutex<Feedback>>,
         wake: Option<&ViewWake>,
+        mut push: Option<PushSink>,
     ) -> Result<()> {
         // Requests arrive in input order while frame capture, encoding and
         // transport writes run on a separate worker. The window asks for one
@@ -199,6 +207,24 @@ impl Server {
                 continue;
             }
             let reply = match request {
+                Request::EnableWebviews => {
+                    let sink = push.take().context("unexpected WebView subscription")?;
+                    attachment.session.subscribe_webviews(attachment.id, sink)?;
+                    continue;
+                }
+                Request::Webview(request) => attachment
+                    .session
+                    .webview(attachment.id, request)
+                    .map(|()| Reply::Ok),
+                Request::LinkAt(point) => {
+                    let link = attachment.session.link_at(attachment.id, point);
+                    lock_or_recover(feedback).link =
+                        Some(crate::session_wire::LinkResult { point, link });
+                    if let Some(wake) = wake {
+                        wake.notify();
+                    }
+                    continue;
+                }
                 Request::Poll { after } => {
                     polls
                         .try_send(after)
@@ -234,6 +260,25 @@ impl Server {
                         .session
                         .answer_clipboard_read(attachment.id, id, text);
                     continue;
+                }
+                Request::Command {
+                    layout,
+                    command:
+                        wire::Command::DecideProgram {
+                            id,
+                            action: wire::ProgramAction::Resume,
+                        },
+                } => {
+                    let feedback = Arc::clone(feedback);
+                    let wake = attachment.session.view_wake(attachment.id);
+                    attachment
+                        .session
+                        .resume_from_window(attachment.id, layout, id, move |error| {
+                            lock_or_recover(&feedback).notice = Some(format!("{error:#}"));
+                            if let Some(wake) = wake {
+                                wake.notify();
+                            }
+                        })
                 }
                 Request::Command { layout, command } => {
                     self.command(attachment, layout, None, command)

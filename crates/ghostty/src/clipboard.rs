@@ -26,6 +26,11 @@ pub enum ClipboardError {
 pub trait ClipboardBackend: Send + Sync {
     /// Called after the PTY is opened so the host can check its transport.
     fn supports_kitty(&self) -> bool;
+    /// Return false to deliver OSC 52 writes as terminal events, while
+    /// still handling Kitty's synchronous multi-format requests here.
+    fn handles_osc52_writes(&self) -> bool {
+        true
+    }
     fn formats(&self) -> Vec<&'static str>;
     fn write(&self, contents: &[ClipboardFormat<'_>]) -> Result<(), ClipboardError>;
 }

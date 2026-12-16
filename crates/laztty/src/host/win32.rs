@@ -1,10 +1,10 @@
-use super::{
-    Host,
-    dispatch::{Model, WindowDispatch},
-};
+use super::dispatch::WindowDispatch;
 use crate::gui::{Wake, WindowEvent, window_dpi};
 use anyhow::{Result, ensure};
-use std::ptr::{null, null_mut};
+use std::{
+    os::windows::io::{FromRawHandle, OwnedHandle},
+    ptr::{null, null_mut},
+};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::{
@@ -15,11 +15,20 @@ use windows_sys::Win32::{
 };
 use winit::window::Fullscreen;
 
-pub(super) const CONFIRM_CLOSE: u32 = WM_APP + 7;
 pub(super) const NON_RUDE_WINDOW: *const u16 = windows_sys::w!("NonRudeHWND");
 
 pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
+}
+
+pub(crate) fn open_process(access: u32, pid: u32) -> std::io::Result<OwnedHandle> {
+    // SAFETY: `OpenProcess` takes only value arguments and its null return is checked below.
+    let raw = unsafe { windows_sys::Win32::System::Threading::OpenProcess(access, 0, pid) };
+    if raw.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is non-null and uniquely owned from `OpenProcess`.
+    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
 pub fn show_error(text: &str) {
@@ -130,14 +139,9 @@ pub(super) unsafe extern "system" fn window_proc(
                     | WS_SYSMENU
                     | WS_MINIMIZEBOX
                     | WS_MAXIMIZEBOX;
-                if AdjustWindowRectExForDpi(
-                    &mut frame,
-                    style,
-                    0,
-                    0,
-                    (dispatch.window.scale_factor() * 96.).round() as u32,
-                ) != 0
-                {
+                #[expect(clippy::cast_sign_loss, reason = "scale factor is non-negative")]
+                let dpi = (dispatch.window.scale_factor() * 96.).round() as u32;
+                if AdjustWindowRectExForDpi(&mut frame, style, 0, 0, dpi) != 0 {
                     let rect = &mut *(lp as *mut RECT);
                     rect.left -= frame.left;
                     rect.right -= frame.right;
@@ -177,12 +181,7 @@ pub(super) unsafe extern "system" fn window_proc(
                             } as isize;
                         }
                     }
-                    let (maximize, caption) = match &*model {
-                        Model::Direct(host) => (host.maximize_hit(point), host.caption_hit(point)),
-                        Model::Attached(host) => {
-                            (host.maximize_hit(point), host.caption_hit(point))
-                        }
-                    };
+                    let (maximize, caption) = (model.maximize_hit(point), model.caption_hit(point));
                     if maximize {
                         return HTMAXBUTTON as isize;
                     }
@@ -240,22 +239,6 @@ pub(super) unsafe extern "system" fn window_proc(
             WM_CAPTURECHANGED if lp as HWND != hwnd => {
                 let _ = dispatch.proxy.send_event(Wake::PointerCancelled);
             }
-            CONFIRM_CLOSE if IsWindowEnabled(hwnd) != 0 => {
-                if MessageBoxW(
-                    hwnd,
-                    wide("Close this terminal?").as_ptr(),
-                    wide("laztty").as_ptr(),
-                    MB_YESNO | MB_ICONQUESTION,
-                ) == IDYES
-                {
-                    let _ = dispatch.proxy.send_event(if wp == 1 {
-                        Wake::CloseTab
-                    } else {
-                        Wake::ClosePane
-                    });
-                }
-                return 0;
-            }
             _ => (),
         }
         // Keep winit's key bookkeeping, capture, and leave tracking synchronized.
@@ -263,7 +246,7 @@ pub(super) unsafe extern "system" fn window_proc(
     }
 }
 
-pub(super) fn open_web_link(hwnd: HWND, url: &str) {
+pub(crate) fn open_web_link(hwnd: HWND, url: &str) {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     // SAFETY: `hwnd` is live and all UTF-16 string pointers remain valid through `ShellExecuteW`.
     unsafe {
@@ -286,42 +269,47 @@ pub(super) fn open_web_link(hwnd: HWND, url: &str) {
     }
 }
 
-impl Host {
-    pub(super) fn set_fullscreen(&self, fullscreen: Option<Fullscreen>) -> Result<()> {
+impl crate::session_window::AttachedWindow {
+    pub(crate) fn set_fullscreen(&self, fullscreen: Option<Fullscreen>) -> Result<()> {
+        let hwnd = crate::gui::hwnd(&self.window)?;
         if fullscreen.is_some() {
-            // SAFETY: `self.hwnd` is live and `NON_RUDE_WINDOW` is a static UTF-16 string.
-            unsafe { RemovePropW(self.hwnd, NON_RUDE_WINDOW) };
+            // SAFETY: `hwnd` is live and `NON_RUDE_WINDOW` is a static UTF-16 string.
+            unsafe { RemovePropW(hwnd, NON_RUDE_WINDOW) };
         } else {
-            mark_windowed(self.hwnd)?;
+            mark_windowed(hwnd)?;
         }
         self.window.set_fullscreen(fullscreen);
         Ok(())
     }
 
-    pub(super) fn sync_taskbar_order(&mut self) {
+    pub(crate) fn sync_taskbar_order(&mut self) {
+        let Ok(hwnd) = crate::gui::hwnd(&self.window) else {
+            return;
+        };
         const STACK_ONLY: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-        // SAFETY: `self.hwnd` is live and any returned taskbar HWND is passed only to `SetWindowPos`.
+        // SAFETY: `hwnd` is live and any returned taskbar HWND is passed only to `SetWindowPos`.
         unsafe {
             let foreground = GetForegroundWindow();
             let taskbar = if self.focused
-                && foreground == self.hwnd
-                && IsZoomed(self.hwnd) != 0
-                && IsIconic(self.hwnd) == 0
+                && foreground == hwnd
+                && IsZoomed(hwnd) != 0
+                && IsIconic(hwnd) == 0
                 && self.window.fullscreen().is_none()
             {
-                auto_hide_taskbar(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST))
-                    .filter(|&hwnd| GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0)
+                auto_hide_taskbar(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)).filter(
+                    |&hwnd| GetWindowLongW(hwnd, GWL_EXSTYLE).cast_unsigned() & WS_EX_TOPMOST != 0,
+                )
             } else {
                 None
             };
 
             if self.stacked_under_taskbar.is_some() && self.stacked_under_taskbar != taskbar {
                 // Return to ordinary stacking as soon as focus or maximize is lost.
-                let ordinary = foreground != self.hwnd
+                let ordinary = foreground != hwnd
                     && !foreground.is_null()
-                    && GetWindowLongW(foreground, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0;
+                    && GetWindowLongW(foreground, GWL_EXSTYLE).cast_unsigned() & WS_EX_TOPMOST == 0;
                 let after = if ordinary { foreground } else { HWND_NOTOPMOST };
-                if SetWindowPos(self.hwnd, after, 0, 0, 0, 0, STACK_ONLY) != 0 {
+                if SetWindowPos(hwnd, after, 0, 0, 0, 0, STACK_ONLY) != 0 {
                     self.stacked_under_taskbar = None;
                 }
             }
@@ -330,8 +318,8 @@ impl Host {
                 // but below this one after a monitor or focus change.
                 let mut above = GetWindow(taskbar, GW_HWNDPREV);
                 while !above.is_null() {
-                    if above == self.hwnd {
-                        if SetWindowPos(self.hwnd, taskbar, 0, 0, 0, 0, STACK_ONLY) != 0 {
+                    if above == hwnd {
+                        if SetWindowPos(hwnd, taskbar, 0, 0, 0, 0, STACK_ONLY) != 0 {
                             self.stacked_under_taskbar = Some(taskbar);
                         }
                         break;

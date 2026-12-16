@@ -3,6 +3,7 @@ pub use laztty_ghostty::{
     CursorShape, Image, ImageLayer, ImagePlacement, Modes, Rgb, UnderlineStyle,
 };
 use serde::{Deserialize, Serialize};
+use smol_str::SmolStr;
 use std::ops::RangeInclusive;
 use std::{sync::Arc, time::Instant};
 
@@ -74,9 +75,7 @@ pub struct Frame {
     pub default_fg: Rgb,
     pub default_bg: Rgb,
     pub modes: Modes,
-    /// Placement projected against the same grid and scroll offset as `cells`.
-    pub inline_anchor: Option<crate::InlineAnchor>,
-    /// Visible Orzma placements, back to front, projected against the same viewport as `cells`.
+    /// Candidate Orzma placements, back to front, projected against the same viewport as `cells`.
     pub webviews: Vec<crate::WebviewPlacement>,
     /// Image placements in back-to-front order within each image layer.
     pub images: Vec<ImagePlacement>,
@@ -108,7 +107,7 @@ impl Frame {
         let removed = self.preceding.take().is_some();
         self.scroll_fraction = 0.;
         self.webviews
-            .retain(|view| view.row + i32::from(view.rows) > 0);
+            .retain(|view| view.candidate(self.cols, self.rows, false));
         for block in &mut self.sized_text {
             block.clip_to([0, 0, i32::from(self.cols), i32::from(self.rows)]);
         }
@@ -158,10 +157,10 @@ impl SizedText {
 
     pub fn spans(&self, cols: u16, rows: u16) -> impl Iterator<Item = RangeInclusive<usize>> + '_ {
         self.rectangles().flat_map(move |[x, y, right, bottom]| {
-            let x = x.max(0) as usize;
-            let right = right.max(0).min(i32::from(cols)) as usize;
+            let x = usize::try_from(x.max(0)).unwrap_or(0);
+            let right = usize::try_from(right.max(0).min(i32::from(cols))).unwrap_or(0);
             (y.max(0)..bottom.min(i32::from(rows))).filter_map(move |row| {
-                let base = row as usize * usize::from(cols);
+                let base = usize::try_from(row).unwrap_or(0) * usize::from(cols);
                 (x < right).then(|| base + x..=base + right - 1)
             })
         })
@@ -179,8 +178,18 @@ impl SizedText {
             if left >= right || top >= bottom {
                 return false;
             }
-            clip.offset = [(left - self.origin[0]) as u8, (top - self.origin[1]) as u8];
-            clip.size = [(right - left) as u8, (bottom - top) as u8];
+            let (Ok(offset_x), Ok(offset_y)) = (
+                u8::try_from(left - self.origin[0]),
+                u8::try_from(top - self.origin[1]),
+            ) else {
+                return false;
+            };
+            let (Ok(width), Ok(height)) = (u8::try_from(right - left), u8::try_from(bottom - top))
+            else {
+                return false;
+            };
+            clip.offset = [offset_x, offset_y];
+            clip.size = [width, height];
             true
         });
     }
@@ -189,7 +198,7 @@ impl SizedText {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Cell {
     /// UTF-8 glyph and combining marks. An empty string occupies a blank cell.
-    pub text: String,
+    pub text: SmolStr,
     pub fg: Rgb,
     pub bg: Rgb,
     pub default_background: bool,
@@ -272,7 +281,7 @@ impl Frame {
         // Avoid drawing the left half of an underlying wide glyph over the overlay.
         if start > 0 && cells[row + start].wide_spacer {
             cells[row + start - 1].wide = false;
-            cells[row + start - 1].text.clear();
+            cells[row + start - 1].text = SmolStr::default();
         }
         let mut col = start;
         let mut target_col = None;
@@ -281,6 +290,7 @@ impl Frame {
             if col + width > cols {
                 break;
             }
+            let mut text = SmolStr::new(glyph);
             let end = units + glyph.encode_utf16().count();
             let selected = target
                 .as_ref()
@@ -290,10 +300,7 @@ impl Frame {
             }
             for offset in 0..width {
                 let cell = &mut cells[row + col + offset];
-                cell.text.clear();
-                if offset == 0 {
-                    cell.text.push_str(glyph);
-                }
+                cell.text = std::mem::take(&mut text);
                 cell.wide = width == 2 && offset == 0;
                 cell.wide_spacer = offset != 0;
                 cell.fg = self.cursor_fg;
@@ -407,7 +414,7 @@ impl Screen {
                 let default_bg = self.configured_colors.background();
                 let cursor_bg = self.configured_colors.cursor.unwrap_or(default_fg);
                 let blank = Cell {
-                    text: String::new(),
+                    text: SmolStr::default(),
                     fg: default_fg,
                     bg: default_bg,
                     default_background: true,
@@ -439,7 +446,6 @@ impl Screen {
                     default_fg,
                     default_bg,
                     modes: self.ghostty.native().modes(),
-                    inline_anchor: None,
                     webviews: Vec::new(),
                     images: Vec::new(),
                     sized_text: Vec::new(),

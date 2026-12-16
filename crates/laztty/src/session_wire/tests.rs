@@ -2,6 +2,30 @@ use super::*;
 use laztty_core::{DndInput, PhysicalKey, TerminalProgress};
 use std::path::PathBuf;
 
+mod recovery;
+
+#[test]
+fn page_commands_keep_the_origin_on_both_codecs() {
+    use crate::webview::NativePageEvent;
+    for codec in [WireCodec::Json, WireCodec::Binary] {
+        let message = Request::Webview(PageRequest {
+            pane: 4,
+            id: 7,
+            generation: 8,
+            action: PageAction::Protocol(NativePageEvent::Emit {
+                event: "submit".into(),
+                payload: "日本語".into(),
+            }),
+        });
+        let mut bytes = Vec::new();
+        write_with(&mut bytes, &message, codec).unwrap();
+        assert!(
+            matches!(read_with::<Request>(&mut bytes.as_slice(),codec).unwrap(),
+          Request::Webview(PageRequest{pane:4,id:7,generation:8,action:PageAction::Protocol(NativePageEvent::Emit{event,payload})}) if event=="submit" && payload=="日本語")
+        );
+    }
+}
+
 #[test]
 fn original_v1_handshakes_do_not_enable_large_views() {
     let local =
@@ -13,6 +37,7 @@ fn original_v1_handshakes_do_not_enable_large_views() {
         Request::Hello {
             large_views: false,
             binary_wire: false,
+            workspace_recovery: false,
             ..
         }
     ));
@@ -246,6 +271,8 @@ fn binary_wire_roundtrip_avoids_base64_and_rejects_corrupt_cbor() {
 
     // Flattened ShellEvent inside PaneEvent roundtrips cleanly over CBOR.
     let reply = Reply::Snapshot(Snapshot {
+        surfaces: Vec::new(),
+        dormant: vec![],
         revision: 4,
         layout_revision: 2,
         grid: (80, 24),

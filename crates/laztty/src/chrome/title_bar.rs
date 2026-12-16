@@ -51,6 +51,7 @@ pub(super) fn button_shapes(key: ButtonsKey) -> Vec<ChromeShape> {
     let half = size * 0.5;
     let stroke = scale.max(1.);
     // Centre odd-width strokes on a pixel so they stay crisp.
+    #[expect(clippy::cast_sign_loss, reason = "stroke width is non-negative")]
     let snap = |v: f32| v.floor() + 0.5 * (stroke.round() as u32 % 2) as f32;
     let mut shapes = Vec::with_capacity(BUTTONS.len() * 3);
     for (index, button) in BUTTONS.into_iter().enumerate() {

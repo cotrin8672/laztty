@@ -1,18 +1,40 @@
 //! DirectComposition visual tree and overlay layers for the terminal HWND.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 use windows::{
     Win32::{Foundation::HWND, Graphics::DirectComposition::*},
     core::Result,
 };
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum WebViewLayer {
+    Inline,
+    Overlay,
+}
+
+struct WebViewLayers {
+    inline: IDCompositionVisual,
+    overlay: IDCompositionVisual,
+}
+
+impl WebViewLayers {
+    fn parent(&self, layer: WebViewLayer) -> &IDCompositionVisual {
+        match layer {
+            WebViewLayer::Inline => &self.inline,
+            WebViewLayer::Overlay => &self.overlay,
+        }
+    }
+}
+
 pub(super) struct Composition {
     pub(super) device: IDCompositionDevice,
     _target: IDCompositionTarget,
     pub(super) root: IDCompositionVisual,
-    pub(super) inline: IDCompositionVisual,
+    layers: Rc<WebViewLayers>,
     pub(super) foreground: IDCompositionVisual,
-    pub(super) overlay: IDCompositionVisual,
     pub(super) dirty: Rc<Cell<bool>>,
     pub(super) transactional: Cell<bool>,
 }
@@ -28,7 +50,7 @@ impl Composition {
             let foreground = device.CreateVisual()?;
             let overlay = device.CreateVisual()?;
             // Root content is always below its children. Put socket WebViews
-            // below the terminal foreground and legacy overlays above it.
+            // below the terminal foreground and front layers above it.
             root.AddVisual(&inline, true, None)?;
             root.AddVisual(&foreground, true, &inline)?;
             root.AddVisual(&overlay, true, &foreground)?;
@@ -37,9 +59,8 @@ impl Composition {
                 device,
                 _target: target,
                 root,
-                inline,
+                layers: Rc::new(WebViewLayers { inline, overlay }),
                 foreground,
-                overlay,
                 dirty: Rc::new(Cell::new(true)),
                 transactional: Cell::new(false),
             })
@@ -55,7 +76,8 @@ impl Composition {
         Ok(())
     }
 
-    pub(super) fn add_overlay(&self, parent: &IDCompositionVisual) -> Result<CompositionOverlay> {
+    pub(super) fn add_overlay(&self, layer: WebViewLayer) -> Result<CompositionOverlay> {
+        let parent = self.layers.parent(layer);
         // SAFETY: `self.device` is a live `IDCompositionDevice`.
         let visual = unsafe { self.device.CreateVisual()? };
         // SAFETY: `parent` and `visual` belong to `self.device`.
@@ -63,7 +85,8 @@ impl Composition {
         self.dirty.set(true);
         self.transactional.set(true);
         Ok(CompositionOverlay {
-            parent: parent.clone(),
+            parent: RefCell::new(parent.clone()),
+            layers: self.layers.clone(),
             visual,
             dirty: Rc::clone(&self.dirty),
         })
@@ -72,7 +95,8 @@ impl Composition {
 
 /// A child visual in one of the WebView layers in the window's composition tree.
 pub struct CompositionOverlay {
-    parent: IDCompositionVisual,
+    parent: RefCell<IDCompositionVisual>,
+    layers: Rc<WebViewLayers>,
     visual: IDCompositionVisual,
     dirty: Rc<Cell<bool>>,
 }
@@ -82,13 +106,41 @@ impl CompositionOverlay {
         &self.visual
     }
 
+    /// Move the same visual and controller between parents in one commit.
+    pub fn set_layer(&self, layer: WebViewLayer) -> Result<()> {
+        let next = self.layers.parent(layer);
+        let mut parent = self.parent.borrow_mut();
+        if *parent == *next {
+            return Ok(());
+        }
+        self.reparent(&parent, next, None)?;
+        *parent = next.clone();
+        Ok(())
+    }
+
     pub fn place_above(&self, sibling: &Self) -> Result<()> {
-        if self.parent == sibling.parent {
+        let parent = self.parent.borrow();
+        if *parent != *sibling.parent.borrow() || self.visual == sibling.visual {
+            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+        }
+        self.reparent(&parent, &parent, Some(&sibling.visual))
+    }
+
+    fn reparent(
+        &self,
+        current: &IDCompositionVisual,
+        next: &IDCompositionVisual,
+        sibling: Option<&IDCompositionVisual>,
+    ) -> Result<()> {
+        // SAFETY: All visuals are live on this UI thread and share a device.
+        unsafe {
+            current.RemoveVisual(&self.visual)?;
             self.mark_changed();
-            // SAFETY: `self.visual` and `sibling.visual` are live children of `self.parent`.
-            unsafe {
-                self.parent.RemoveVisual(&self.visual)?;
-                self.parent.AddVisual(&self.visual, true, &sibling.visual)?;
+            if let Err(error) = next.AddVisual(&self.visual, true, sibling) {
+                // Restore membership when possible. On either failure the host
+                // retires the affected controller and removes its input target.
+                current.AddVisual(&self.visual, true, None)?;
+                return Err(error);
             }
         }
         Ok(())
@@ -105,7 +157,45 @@ impl Drop for CompositionOverlay {
         self.mark_changed();
         // SAFETY: `self.parent` and `self.visual` are live COM objects; removing once on drop is valid.
         unsafe {
-            let _ = self.parent.RemoveVisual(&self.visual);
+            let _ = self.parent.get_mut().RemoveVisual(&self.visual);
         }
     }
+}
+
+#[test]
+fn webview_layers_commits_page_order_and_removal() -> Result<()> {
+    use crate::test_support::HiddenWindow;
+    use windows::core::w;
+
+    let window = HiddenWindow::new(w!("WebView layers"))?;
+    let root = Composition::new(window.0)?;
+    let first = root.add_overlay(WebViewLayer::Inline)?;
+    assert_eq!(*first.parent.borrow(), root.layers.inline);
+    root.commit()?;
+    assert!(!root.dirty.get());
+
+    let second = root.add_overlay(WebViewLayer::Overlay)?;
+    assert_ne!(first.visual(), second.visual());
+    assert!(root.dirty.get());
+    root.commit()?;
+    assert!(!root.dirty.get());
+
+    assert!(first.place_above(&second).is_err());
+    assert!(!root.dirty.get());
+    let visual = first.visual().clone();
+    first.set_layer(WebViewLayer::Overlay)?;
+    assert_eq!(first.visual(), &visual);
+    assert_eq!(*first.parent.borrow(), root.layers.overlay);
+    root.commit()?;
+    first.place_above(&second)?;
+    assert!(root.dirty.get());
+    root.commit()?;
+    assert!(!root.dirty.get());
+
+    drop(first);
+    assert!(root.dirty.get());
+    root.commit()?;
+    assert!(!root.dirty.get());
+    assert!(!window.is_visible());
+    Ok(())
 }

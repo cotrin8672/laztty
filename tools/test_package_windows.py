@@ -5,6 +5,7 @@ from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+from zipfile import ZipFile
 
 import package_windows
 
@@ -25,7 +26,6 @@ def populate_distribution(root: Path) -> None:
             write_fake_x64_pe(path)
         else:
             path.write_text(f"fixture: {name}\n", encoding="utf-8")
-    write_fake_x64_pe(root / "laztty-view.exe")
 
 
 class PackageWindowsTests(unittest.TestCase):
@@ -37,13 +37,15 @@ class PackageWindowsTests(unittest.TestCase):
             "https://github.com/cotrin8672/laztty/releases/download/v$version/laztty-windows-x64.zip",
         )
         self.assertIn("laztty.exe", manifest["bin"])
-        self.assertIn("laztty-view.exe", manifest["bin"])
+        self.assertNotIn("laztty-view.exe", manifest["bin"])
 
     def test_package_release_renders_from_canonical_manifest(self):
         with TemporaryDirectory() as tmp:
             source = Path(tmp) / "dist"
             output = Path(tmp) / "out"
             populate_distribution(source)
+            write_fake_x64_pe(source / "laztty-view.exe")  # A stale build must never ship.
+            (source / "laztty-runtime.json").write_text("stale", encoding="utf-8")
 
             archive, manifest_path = package_windows.package_release(
                 source,
@@ -53,6 +55,13 @@ class PackageWindowsTests(unittest.TestCase):
             )
 
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            with ZipFile(archive) as package:
+                self.assertNotIn("laztty-view.exe", package.namelist())
+                self.assertEqual(package.namelist().count("laztty-runtime.json"), 1)
+                runtime = json.loads(package.read("laztty-runtime.json"))
+                self.assertEqual(set(runtime), {"laztty.exe", "OpenConsole.exe", "conpty.dll"})
+                for name, expected in runtime.items():
+                    self.assertEqual(hashlib.sha256(package.read(name)).hexdigest(), expected)
             rendered = json.loads(manifest_path.read_text(encoding="utf-8"))
             canonical = json.loads(package_windows.DEFAULT_MANIFEST.read_text(encoding="utf-8"))
 
@@ -70,9 +79,9 @@ class PackageWindowsTests(unittest.TestCase):
             source = Path(tmp) / "dist"
             output = Path(tmp) / "out"
             populate_distribution(source)
-            (source / "laztty-view.exe").unlink()
+            (source / "laztty.exe").unlink()
 
-            with self.assertRaisesRegex(ValueError, "missing distribution file laztty-view.exe"):
+            with self.assertRaisesRegex(ValueError, "missing distribution file laztty.exe"):
                 package_windows.package_release(
                     source,
                     output,

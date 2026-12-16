@@ -1,0 +1,75 @@
+name: Extended mutations
+on:
+  workflow_call:
+    inputs:
+      sha:
+        type: string
+        required: true
+      base:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  mutations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      PROPTEST_RNG_SEED: '8672'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.sha }}
+          # A push or merge group can span several commits.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/ghostty-vt
+        id: ghostty
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: extended-mutation-v1-ghostty-${{ steps.ghostty.outputs.fingerprint }}
+          cache-bin: 'false'
+          cache-workspace-crates: 'false'
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') }}
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      - name: Check session activation, cursor clearing and reset, control string boundaries and search counts
+        env:
+          CARGO_INCREMENTAL: '1'
+        run: |
+          for scope in session cursors control search; do
+            python tools/check_quality_mutants.py "$scope" --in-place
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: extended-mutations-${{ inputs.sha }}
+          path: target/quality/*-mutation/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Report changed lines or explore additional functions
+        env:
+          BASE: ${{ inputs.base }}
+          CARGO_INCREMENTAL: '1'
+        run: |
+          if [[ -n "$BASE" ]]; then
+            [[ "$BASE" =~ ^[a-f0-9]{40}$ ]]
+            python tools/check_quality_mutants.py diff --base "$BASE" --limit 6 --in-place
+          elif [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            python tools/check_quality_mutants.py explore --limit 30 --in-place
+          else
+            echo "::warning::Missing comparison base for changed-line mutations"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: changed-lines-${{ inputs.sha }}
+          path: target/quality/exploration/
+          if-no-files-found: ignore
+          retention-days: 14

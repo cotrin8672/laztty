@@ -7,7 +7,6 @@ mod directory;
 mod fractional_scroll;
 mod frame;
 mod ghostty;
-mod inline_anchors;
 mod input;
 #[cfg(windows)]
 mod interrupt;
@@ -15,6 +14,7 @@ mod kitty_drop;
 #[cfg(windows)]
 mod launcher;
 mod links;
+pub use links::{underline_link, web_address};
 mod multiple_cursors;
 pub use multiple_cursors::{ExtraCursor, MAX_EXTRA_CURSORS};
 mod program_status;
@@ -32,23 +32,31 @@ mod worker;
 pub use clipboard::{ClipboardBackend, ClipboardData, ClipboardError, ClipboardFormat};
 pub use copy_mode::{CopyCommand, CopyMotion};
 pub use frame::*;
-pub use inline_anchors::InlineAnchor;
+pub use ghostty::{SelectionGesture, SelectionHit};
 pub use input::{
     Key, KeyAction, KeyDispatch, KeyModifiers, KittyKeyboardFlags, Modifiers, MouseButton,
     MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent,
 };
+#[cfg(windows)]
+pub use interrupt::process_parents;
 pub use kitty_drop::{
     DndBytes, DndEvent, DndInput, DndKey, KittyDndPort, KittyDropPosition, KittyDropStatus,
 };
+#[cfg(windows)]
+pub use launcher::resume_command_line;
 pub use laztty_ghostty::KittyGraphicsOptions;
 pub use progress::{ProgressState, TerminalProgress};
 pub use search::{HistorySearch, MatchType};
 pub use selection::SelectionKind;
+pub use smol_str::SmolStr;
 pub use user_vars::UserVars;
 #[cfg(feature = "apc-fuzzing")]
 #[doc(hidden)]
 pub use webview_placement::check_apc_stream;
-pub use webview_placement::{WebviewChange, WebviewPlacement, WebviewState};
+pub use webview_placement::{
+    AnchorKind, InlineTicket, RelativeTo, SurfaceLayout, SurfaceUpdate, WebviewChange,
+    WebviewError, WebviewPlacement, WebviewState,
+};
 pub use worker::{ClipboardReadRequest, lock_or_recover, read_or_recover, write_or_recover};
 
 pub(crate) use laztty_ghostty::Scroll;
@@ -86,7 +94,6 @@ impl Size {
 
 struct Shared {
     display: Mutex<Arc<worker::Display>>,
-    pointer: Mutex<Option<(u16, i32)>>,
     notify: Box<dyn Fn(TerminalEvent) + Send + Sync>,
     pending: AtomicBool,
     output_interval_ns: AtomicU32,
@@ -103,6 +110,19 @@ impl Shared {
 }
 
 type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
+
+/// Set only by the session server for an eligible local PTY.
+pub const RESUME_TOKEN_ENV: &str = "OSC7577_TOKEN";
+
+/// The caller's environment is untrusted. The server-issued value is separate.
+#[derive(Clone, Copy)]
+pub struct LauncherEnvironment<'a> {
+    pub entries: &'a [(String, String)],
+    pub resume_token: Option<&'a str>,
+    /// An approved absolute Windows executable. Preserve the original argv[0]
+    /// and bypass normal executable discovery when this is set.
+    pub resume_image: Option<&'a std::path::Path>,
+}
 
 pub struct TerminalSession {
     #[cfg(windows)]
@@ -128,6 +148,9 @@ pub enum TerminalEvent {
         event: DndEvent,
     },
     Shell(ShellEvent),
+    /// Unverified OSC 7577 bytes. Only a local receiver with the pane's
+    /// independent key can authenticate them. Never forward to shell subscribers.
+    ProgramResume(Vec<u8>),
 }
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

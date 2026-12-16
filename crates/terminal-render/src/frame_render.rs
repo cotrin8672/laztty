@@ -4,9 +4,9 @@ use super::{
     chrome_shapes::ShapePipeline,
     images::ImageRenderer,
     pane_cards::{CardStyle, PaneCards},
-    rune_grid::{GridCursor, GridCursors, GridPane, RuneGrid},
+    rune_grid::{GridCursors, GridPane, RuneGrid},
 };
-use laztty_core::{Frame, ImageLayer};
+use laztty_core::{Frame, ImageLayer, SmolStr};
 use windows::core::Result;
 
 struct CellsPassContext<'a> {
@@ -47,7 +47,7 @@ impl Renderer {
         let default_bg = background
             .as_ref()
             .map(|output| output.texture().create_view(&Default::default()));
-        self.render_with_style(
+        let encoder = self.render_with_style(
             frame,
             style,
             focused,
@@ -55,7 +55,9 @@ impl Renderer {
             default_bg.as_ref(),
             overlays,
         )?;
-        self.surface.present(output, background)?;
+        if !self.surface.present(output, background, encoder)? {
+            return Ok(false);
+        }
         if default_bg.is_some() {
             self.background
                 .remember(style, self.pane_focus.as_ref(), splitting);
@@ -105,7 +107,9 @@ impl Renderer {
         overlays: FrameOverlays<'_>,
     ) -> Result<()> {
         let style = self.background_style(frame, focused);
-        self.render_with_style(frame, style, focused, view, default_bg, overlays)
+        let encoder = self.render_with_style(frame, style, focused, view, default_bg, overlays)?;
+        self.surface.queue.submit([encoder.finish()]);
+        Ok(())
     }
 
     fn render_with_style(
@@ -116,7 +120,7 @@ impl Renderer {
         view: &wgpu::TextureView,
         default_bg: Option<&wgpu::TextureView>,
         overlays: FrameOverlays<'_>,
-    ) -> Result<()> {
+    ) -> Result<wgpu::CommandEncoder> {
         let layered = self.surface.has_background();
         let clear = if layered {
             wgpu::Color::TRANSPARENT
@@ -151,8 +155,7 @@ impl Renderer {
         if style.cards.is_some() {
             self.encode_cards_composite_pass(&mut encoder, view, clear, layered);
         }
-        self.surface.queue.submit([encoder.finish()]);
-        Ok(())
+        Ok(encoder)
     }
 
     fn sync_fading_image_pane(&mut self, fading: Option<u64>) {
@@ -202,13 +205,6 @@ impl Renderer {
         focused: bool,
         overlays: &FrameOverlays<'_>,
     ) -> Result<()> {
-        let cursor = frame.cursor.as_ref().map(|cursor| GridCursor {
-            cursor: *cursor,
-            foreground: frame.cursor_fg,
-            background: frame.cursor_bg,
-            border: frame.cursor_border,
-            focused,
-        });
         self.body.prepare(
             &mut self.glyphs,
             &frame.cells,
@@ -216,16 +212,11 @@ impl Renderer {
             frame.rows,
             placement,
             GridCursors {
-                active: cursor,
                 active_position: overlays.cursor_position,
-                extra: &frame.extra_cursors,
                 extra_positions: overlays.extra_positions,
-                extra_focused: focused,
                 inactive: overlays.inactive,
-                caret: frame.input_position,
-                selection: &frame.selection,
-                sized_text: &frame.sized_text,
                 pane: self.pane_focus.as_ref().map(|focus| GridPane { focus }),
+                ..GridCursors::from_frame(frame, focused)
             },
         )
     }
@@ -268,7 +259,7 @@ impl Renderer {
             .filter_map(|pane| {
                 let [x, y, cols, rows] = pane.rect;
                 let base = style.placement.at_cell((x, y), (cw, ch));
-                let clip = base.clip_grid((cols, rows), (cw, ch))?;
+                let clip = base.clip_grid((cols, rows), (cw, ch))?.as_array();
                 let placement = pane.placement(style.placement, (cw, ch));
                 let cursor = if pane.active {
                     pane.cursor_position.or(overlays.cursor_position)
@@ -306,21 +297,9 @@ impl Renderer {
                 frame.rows,
                 placement,
                 GridCursors {
-                    active: frame.cursor.map(|cursor| GridCursor {
-                        cursor,
-                        foreground: frame.cursor_fg,
-                        background: frame.cursor_bg,
-                        border: frame.cursor_border,
-                        focused: active && focused,
-                    }),
                     active_position: cursor_position,
-                    extra: &frame.extra_cursors,
-                    extra_focused: active && focused,
-                    caret: frame.input_position,
-                    selection: &frame.selection,
-                    sized_text: &frame.sized_text,
                     pane: Some(GridPane { focus: &focus }),
-                    ..GridCursors::default()
+                    ..GridCursors::from_frame(frame, active && focused)
                 },
             )?;
             clips.push(clip);
@@ -346,7 +325,7 @@ impl Renderer {
         let original_len = row.len();
         if let Some(last) = row.last().filter(|_| original_len < usize::from(cols)) {
             let mut fill = last.clone();
-            fill.text.clear();
+            fill.text = SmolStr::default();
             fill.underline = None;
             fill.strikeout = false;
             fill.wide = false;

@@ -3,6 +3,8 @@
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
+import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -57,14 +59,41 @@ class Input(ctypes.Structure):
     _fields_ = [("kind", wintypes.DWORD), ("payload", Payload)]
 
 
+class ProbeTimeout(RuntimeError):
+    """A readiness probe did not succeed before its deadline."""
+
+
+def timeout_scale():
+    raw = os.environ.get("LAZTTY_E2E_TIMEOUT_SCALE", "1")
+    try:
+        scale = float(raw)
+    except ValueError:
+        raise ValueError(f"LAZTTY_E2E_TIMEOUT_SCALE must be a number >= 1, got {raw!r}") from None
+    if not math.isfinite(scale) or scale < 1:
+        raise ValueError(f"LAZTTY_E2E_TIMEOUT_SCALE must be a finite number >= 1, got {raw!r}")
+    return scale
+
+
 def wait_until(fn, seconds, description, interval=0.004):
-    end = time.monotonic() + seconds
+    end = time.monotonic() + seconds * timeout_scale()
     while time.monotonic() < end:
         value = fn()
         if value:
             return value
         time.sleep(interval)
-    raise RuntimeError(f"Timed out waiting for {description}")
+    raise ProbeTimeout(f"Timed out waiting for {description}")
+
+
+def pane_keys_complete(actual, expected):
+    """Compare all input, including partial reads of the startup cursor reply."""
+    # ConPTY can deliver its initial home-position report to the first reader.
+    # It may occur once, before any keys. Keep all raw input in the test report.
+    candidates = (expected, "\x1b[1;1R" + expected)
+    if actual in candidates:
+        return True
+    if any(candidate.startswith(actual) for candidate in candidates):
+        return False
+    raise ValueError(f"received {actual!r}; expected {expected!r}")
 
 
 def wait_file(path, expected=None, timeout=10):

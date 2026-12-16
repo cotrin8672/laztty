@@ -113,9 +113,9 @@ pub(super) fn key_chords(name: &str, mods: &str) -> Result<Vec<Chord>> {
         let actual = unsafe { VkKeyScanW(u16::from(key.as_bytes()[0])) };
         if actual != -1 {
             // VkKeyScan flags are shift/control/alt in bits 8/9/10.
-            let flags = (actual >> 8) as u8;
+            let flags = (actual >> 8).cast_unsigned() as u8;
             let modifiers = (flags & 1) | ((flags & 2) << 1) | ((flags & 4) >> 1);
-            chords.push(((actual as u16) & 255, mask | modifiers));
+            chords.push((actual.cast_unsigned() & 255, mask | modifiers));
         }
     }
     Ok(chords)
@@ -319,7 +319,10 @@ impl KeyMap {
                 name.len() as i32,
             )
         };
-        if len <= 0 {
+        let Ok(len) = usize::try_from(len) else {
+            return None;
+        };
+        if len == 0 {
             return None;
         }
         let mut label = String::new();
@@ -335,7 +338,7 @@ impl KeyMap {
                 label.push_str(prefix);
             }
         }
-        label.push_str(&String::from_utf16_lossy(&name[..len as usize]));
+        label.push_str(&String::from_utf16_lossy(&name[..len]));
         Some(label)
     }
 }

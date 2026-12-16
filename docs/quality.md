@@ -17,17 +17,37 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 | VT セル・カーソル | `cargo test --locked -p laztty-core --lib common_vt_recordings` | 共通 VT の文字とカーソルが保存した期待値に一致する。fixture を変えたら独立エミュレータでも `uv run tools/check_vt_reference.py` を実行する |
 | 通知の集約・再通知 | `cargo test --locked -p laztty --test output_wake_loom` | 子の終了と drain が競合しても、今回または次回の通知で終了を観測できる |
 | クリップ矩形 | `cargo test --locked --manifest-path fuzz/Cargo.toml --test corpus` | 保存した入力を製品の座標計算へ通し、矩形の内外・変換の性質を検算する |
+| ペイン移動 | `cargo test --locked --manifest-path fuzz/Cargo.toml --features session --test corpus replays_pane_navigation_corpus` | 分割・リサイズ・フォーカス・終了後、各ペインの上下左右の移動先がセルを埋めた参照モデルに合う |
+| ポインターの転送先 | `cargo test --locked -p laztty --bin laztty host::pointer::input::routing` | ドラッグ中や WebView が重なる場合の優先順位を守り、非アクティブペインのホイールでフォーカスを奪わない |
 | APC の操作列 | `cargo test --locked --manifest-path fuzz/Cargo.toml --target-dir target --features apc-stream --test corpus replays_apc_stream_corpus` | 保存した操作列を一括入力と分割入力で再生し、セル、配置、カーソル、返信を照合する。作業中の Cargo 出力を再利用できる |
 
 生成テストが失敗したら縮小後の入力と seed を記録し、重要な反例は小さい固定テストや corpus としてコミットする。VT の比較範囲は同じ端末サイズでの上書き・折り返し・スクロール領域の可視文字とカーソル。Orzma の配置や、エンジン固有の履歴長には laztty の仕様上の期待値を使う。
 
 ## テストが誤りを検出できるか
 
+コア側の Rust コード、依存関係、関連する検査設定の変更時は [追加の変異検査](../.github/workflows/extended-mutations.yml) が `activate`、`clear_immediately`、`reset`、`unhook`、`count` を検査する。固定範囲ではビルド可能な変異の生存を許さない。各対象は `python tools/check_quality_mutants.py session` の最後の引数を `cursors`、`control`、`search` に替えて再現できる。
+
+同じジョブで `python tools/check_quality_mutants.py diff --base <SHA> --limit 6` を実行し、コア・Ghostty・セッション・幾何計算の変更行に重なる変異を最大 6 件調べる。週次・手動の全検査では `explore --limit 30` で追加対象のファイルを広く調べる。探索範囲の生存は警告とし、固定範囲の集計には混ぜない。選択結果とログは `changed-lines-<SHA>` 成果物を参照する。
+
 `cargo-mutants` はまず変更していない状態でテストを通し、実装に変異を1件ずつ入れて同じテストを繰り返す。例えば `cargo mutants --list -p laztty-core -f crates/terminal-core/src/fractional_scroll.rs --re '\bscroll_position\b'` で対象を列挙できる。ローカルでテストしたい1件を選ぶか、下記の CI でまとめて実行する。
 
 結果は `caught`、`missed`、`timeout`、`unviable` ごとに読む。生き残った変異は、利用者から区別できる入力があれば回帰テストにする。等価なら成立する条件を記録する。ビルドやテストのタイムアウトにはログと無変異時の所要時間を使う。別 crate の変異をホストのテストで調べる場合、同じ SHA の無変異ホストでも対象テストを実行する。[cargo-mutants の判定](https://mutants.rs/using-results.html)
 
 ## CI の使い分け
+
+`window-geometry` または `quality.yml` の変更では Linux の `Prove window geometry` が必須になる。
+Linux で `cargo install --locked --version 0.68.0 kani-verifier`、`cargo kani setup`、
+`cargo kani -p laztty-geometry` の順に実行すると同じ証明を再生できる。整数座標のクリップ、
+ヒットテスト、飽和、固定個数のペインの余白を対象とし、浮動小数点の半径とスクロール曲線は
+`cargo test --locked -p laztty-geometry` のプロパティテストで検査する。
+
+### Windows の実行環境を使う検査
+
+ソース上で `#[ignore]` を指定したテストは `python tools/test_inventory.py` で列挙する。CI の計画時に未分類・重複・消えた宣言があれば失敗する。実行結果は各ジョブで確認する。[実行区分と手動検証](test-inventory.md)
+
+Windows のビルド環境で `python tools/check_windows_native.py` を実行すると、ペインの輪郭と透過、画像のクリップとキャッシュを DX12 の描画結果から検査し、実際のクリップボードと OLE ドロップも確認する。`--external` は固定した Neovim、Nushell、bat を一時ディレクトリに展開し、ConPTY への入力・貼り付け・割り込み・配色を追加検査する。対象テストの名前を一件ずつ照合し、対象ゼロや一部の未実行も失敗とする。
+
+### ジョブの選択
 
 各 PR の Windows `check` はワークスペースの fmt・Clippy・通常テスト・履歴 workload と、配布 ZIP の Scoop インストールを確認する。Rust 品質ワークフローは差分から必要なジョブを選び、選んだジョブがすべて成功したことを `check` に返す。ガイドやそのビルド設定が変わる PR では、Pages 公開時と同じ Zensical ビルドを実行する。変更に必要なジョブがスキップされたときも検査は失敗する。広い探索や計装ビルドは別ジョブで実行する。
 
@@ -37,6 +57,7 @@ Windows のホスト・端末・セッション・描画・WebView、配布ビ�
 gh workflow run windows.yml --ref dev -f suite=windows
 gh workflow run windows.yml --ref dev -f suite=quality
 gh workflow run windows.yml --ref dev -f suite=quality -f quality_check=mutation
+gh workflow run windows.yml --ref dev -f suite=quality -f quality_check=extended-mutations
 gh workflow run windows.yml --ref dev -f suite=quality -f quality_check=host-coverage
 gh workflow run windows.yml --ref dev -f suite=runtime
 ```
@@ -45,18 +66,52 @@ gh workflow run windows.yml --ref dev -f suite=runtime
 - すべての PR とマージキュー、`main` への統合で、端数スクロール・APC の入力進捗を Ubuntu 1 台、`laztty-geometry` の WebView 配置・ポインター判定・グリッドのクリップを Ubuntu 1 台で並列検査する。各ジョブは無変異の単体テストを実行し、続いて割り当てられた変異をすべて検査する。対象は `scroll_position`、`ApcWrite::checked`、`place_surface`、`pointer_in_viewport`、`clip_grid`。全ジョブの成功が必要で、ビルド可能な対象変異が生き残るとチェックが失敗する。変異ごとの差分と実行ログは各ジョブの成果物に残る。
 - `dev` への push では、マージされた PR の Windows ワークフローが成功し、検査した仮マージと実マージの両親・Git ツリーが一致した場合、PR の Rust quality の結果を再利用する（`Cargo.toml`・`Cargo.lock`・`.cargo/config(.toml)`・ツールチェーン・`.github/actions/ghostty-vt/` を変更した場合のみ、`dev` キャッシュ更新のため `coverage` と `host-coverage` を実行する）。ベースの変更や前の結果を確認できない場合は通常の検査を実行する。採用した run は Resolve source commit のサマリーに表示する。品質ハーネス変更時の Ubuntu 時間計測は push 固有のため別途実行する。
 - 編集中は `uv run tools/check_quality_mutants.py scroll --mode sample` で代表的な変異を試せる。描画領域をまとめて調べるには `geometry`、対象を選ぶには `webview` または `grid` を指定する。`cargo-mutants 27.1.0` が必要で、`--in-place` は CI の使い捨てチェックアウトで使う。ローカルでも全候補を実行するには `--mode full` を指定する。
+- Windows のワークスペース保存は同じビルド環境で `uv run tools/check_quality_mutants.py workspace --mode sample` を使う。世代間の整合性検証を省く変更、ペイン ID と再開候補 ID の比較をそれぞれ反転する変更の計 3 件をローカルで検査する。使い捨ての作業ツリーで `--in-place` を指定する場合、ビルド先も他の作業ツリーと分けて、変異を含んだバイナリを通常の検証で再利用しないようにする。
+- Windows の復旧処理は `uv run tools/check_quality_mutants.py recovery` で、可視タブの判定、起動の再試行、閉じたペインの除外を検査する。`--mode sample` で代表的な 3 件に絞れる。実ウィンドウの確認には `uv run --script tools/check_workspace_recovery_windows.py` を使う。
+- Windows の `debug` ジョブで `python tools/check_quality_mutants.py program-resume --mode sample --in-place` を実行する。候補が保存されない、破棄に応答しても処理しない、保存結果を別の状態に適用する、破棄済みの候補を復活させる、の 4 件を対象とする。2 ファイルの候補を照合し、正常版を 1 回検証してから 4 件すべての検出を要求する。手元で実行する場合は `--in-place` を外す。
+- 通常起動の検査は `uv run --script tools/check_ordinary_launch_windows.py`。作業ディレクトリと環境の異なる 2 つの自動命名セッションで、GUI の強制終了後に同じ子プロセスへ接続できることを確認する。
+- 共有 WebView の検査では計装した実行ファイルを使い、隔離デスクトップで `uv run --script tools/check_shared_webview_windows.py` と同じコマンドに `--placement` を付けたものを実行する。再接続後に新しいフォームから一度だけ送信できること、層の変更とクリック先、親を外したときの子の消去を確認する。`uv run --script tools/check_ssh_webview_windows.py --recovery` はテスト用 SSH アダプターで実際のブリッジに接続し、許可・拒否と接続単位の分離、異常終了時の回収を確認する。
+- `--blur` と `--split-blur` ではドラッグを解除し、WebView の入力欄で Ctrl+V を受け取る。F6 の `ReleaseWebViewFocus` で端末に戻した後、同じキーで Lua の割り当てが動くことを確認する。
+- Desktop E2E の CI は GitHub ホストの Windows ランナー専用。標準ユーザーを一時的に作成するため、自己ホストのランナーではアカウント作成前に復旧試験が失敗し、必須の `check` も通らない。手元の通常権限での検証には以下のスクリプトを使う。
+- Desktop E2E では `uv run --script tools/check_program_resume_windows.py --binary <展開したlaztty.exe>` を実行する。CI では `--managed-server` で同じジョブ内にサーバーを起動し、PID とビルドを照合する。管理者権限のランナーでは `ask` と `off` の両方で実子に報告用の環境変数が渡らず、GUI 再接続後も同じ子に入力でき、保存データが作られず復旧を明示的に拒否することを確認する。通常権限の Windows では署名付き報告、削除、再登録、停止後の復旧、保留、キャンセル、明示的な破棄、シェルの応答まで実行する。実際に通った経路は `program-resume/*/result.json` に残る。管理者権限での成功は通常権限での復旧試験の代わりにはならない。
+- 通常権限の試験は同じ ZIP を使って 4 台で並列に実行する。1 台でスクロールとペイン入力、ワークスペース、通常起動、共有 WebView、Neovim を検証し、残り 3 台でプログラム復旧の全ケースを分担する。管理者の検査も別途実行する。`check` では全ジョブの成否と結果ファイルを確認し、`windows-desktop-e2e` にまとめる。手元で再現するには `uv run --python 3.13 --script tools/check_session_e2e.py <展開したlaztty.exe> target/session-e2e` を使う。出力先には毎回新しいパスを指定する。手元では通常権限の端末から起動する。CI は GitHub ホストランナー内に試験用の標準ユーザーを作り、実行後に削除する。サーバーと同じ非昇格の判定を通らなければ失敗する。PowerShell と Nushell での再開とシェルへの復帰、再開の取り消し、混在レイアウト、通常起動、ワークスペース復旧、WebView のフォーカス移動を検査する。CI はサーバーを先に起動するため、GUI からのサーバー起動は手元で `--managed-server` なしで確認する。最後に配布 exe とは別に Neovim プラグイン単体を ConPTY で検査する。CI のログは `standard-user/run.log` に残る。
+- 通常権限で `uv run --script tools/check_program_resume_windows.py --binary <展開したlaztty.exe> --case mixed` を実行すると、アプリと通常シェルが混在する 2 タブ・3 ペインをまとめて検査できる。サーバーを強制終了して復旧し、表示中のシェルにはすぐ入力でき、隣のアプリは承認後、非表示タブのシェルはタブ選択後にそれぞれ一度だけ起動することを確認する。分割、ペイン ID、作業ディレクトリと空文字・日本語を含む引数を照合する。
+- Windows の待機ペインでは、[通常ビルド](build.md)と同じ Ghostty 環境を準備し、`uv run tools/check_quality_mutants.py dormant --mode sample` を実行する。保存した作業先の有無、フォーカス通知、クリック先と文字入力の抑止を変える 5 件が対象。実際の子プロセスを使うため、対象は `laztty` のバイナリテスト。これはローカルの追加検査で、Ubuntu の既存の必須検査とは分ける。実ウィンドウでの確認は `uv run --script tools/check_dormant_window_windows.py` を使う。
 - [Runtime quality](../.github/workflows/runtime-quality.yml) は Loom、固定 corpus と時間・回数を制限した fuzz 探索、Rust 側を計装した ASan を扱う。ネイティブ版の実呼び出し・描画・ConPTY に関わる変更には Windows 検証も実行する。Miri が通った範囲は、そのテストで実行された Rust コードに限る。
-- 端末コアや Ghostty ラッパーの Rust コード・依存を変更した PR では、Miri が laztty の APC と出力上限を実行し、同じ固定版の libghostty-rs の割り当てとクリップボードなどのコールバックを検査する。Ghostty の ABI に関係する変更では、Windows の `debug` が同じビルド環境で固定版 C ヘッダーとの照合も実行する。各 PR、マージキュー、`main` への統合では、保存済みの描画領域と APC の corpus が両方とも再生できたことを必須 `check` で確認する。
+- 端末コアや Ghostty ラッパーの Rust コード・依存を変更した PR では、Miri が laztty の APC と出力上限を実行し、同じ固定版の libghostty-rs の割り当てとクリップボードなどのコールバックを検査する。Ghostty の ABI に関係する変更では、Windows の `debug` が同じビルド環境で固定版 C ヘッダーとの照合も実行する。各 PR、マージキュー、`main` への統合では、保存済みの描画領域、APC、ペイン移動の corpus をすべて再生できたことを必須 `check` で確認する。
 - GitHub の `schedule` は workflow 定義が既定ブランチの `main` に入った時点で有効になる。調べた対象は実行の SHA と成果物で確認する。
 
 同じリポジトリのブランチから `cotrin8672` が開いた `dev` 宛ての PR は、Ready にすると自動マージの対象になる。PR の現在のコミットが最新の `dev` に対する必須 `check` を通過したら、ワークフローがマージする。CI やマージ条件を変更する PR は、差分を確認して手動で取り込む。
 
 ### 品質サマリー
 
-Rust quality の最後の `Quality summary` ジョブが、行カバレッジ、`cargo-mutants` の捕捉・生存数、認知的複雑度をひとつの表にまとめる。報告だけのジョブで、数値が悪化しても CI は失敗せず、`check` もこのジョブを待たない。
+Rust quality の `Quality summary` ジョブが、行カバレッジ、`cargo-mutants` の捕捉・生存数、認知的複雑度をひとつの表にまとめる。検査結果の合否は別ジョブで判定する。
+
+PR とマージキューでは、ベースと検査対象で同じ解析器を使う。認知的複雑度が 25 を超え、かつ関数が新規か以前より増えた場合は失敗する。15 超は引き続き報告する。
+
+同じファイル内では修飾名で照合する。別ファイルへの移動も、同じクレートの `src/` 内で型名を含む修飾名が両方の版に各 1 件だけなら移動元と比較する。移動と同時に 40 から 30 に改善した場合は通り、41 に増えた場合は失敗する。元を残したコピー、改名、移動元を特定できない同名関数、別クレートへの移動は新規扱いになる。
+
+ローカルでは同じ版の解析器でベースと検査対象を計測する。次の例では比較対象のコミットを `../base` にチェックアウトしておく。
+
+```sh
+python tools/quality_complexity.py ../base target/quality/base-complexity.json
+python tools/quality_complexity.py . target/quality/complexity.json --compare target/quality/base-complexity.json
+```
+
+Windows の `debug` は[テストの棚卸し](test-inventory.md)に従い、通常ビルドで列挙したテスト名と実行結果を照合する。実行対象と結果の一覧は `windows-test-execution` 成果物に保存する。
+
+Windows のカバレッジ検査では `cargo test --workspace`（統合テストを含む）が生成した通常の実行ファイルを使い、同じ計装でセッションとペイン入力の E2E を実行する。直接起動時とセッション再接続後に、右ペインへのホイールで左のキー入力先が変わらないこと、クリックで入力先が左右に切り替わることを、画面の表示と両方の ConPTY の受信内容で確認する。配布 ZIP の Desktop E2E でも同じ操作を行う。配布版の実行は計装の対象外。 短時間で終了する子プロセスが初期化途中の計測ファイルを残さないように、LLVM の連続記録では同じバイナリのカウンターを共有する（`%m`）。破損した記録があれば結合に失敗する。配布 ZIP は引き続き独立したリリースビルドで検証する。
+
+PR とマージキューでは、ベースから追加・変更した Rust の実行可能行と LCOV を照合する。複雑度と同じ規則でテスト専用のファイルと領域を除く。クレートごとに判定し、別のクレートの通過行で相殺しない。下限はホストで 61%、描画で 71%（ペイン入力の E2E を含む実績 72.93%）、ほかはプロジェクト目標の 80%。1行で20ポイントを超えて変動する5行未満は報告だけ行う。未通過行は PR と成果物の `changed.json` で確認できる。
+
+計測漏れは行数にかかわらず失敗とする。ただし LLVM は、別ファイルを指す `mod name;` と `use`（再エクスポートを含む）だけのファイルを LCOV に出力しないことがある。同一クレートの製品コードに計測行があり、ファイル全体がこれらの宣言だけと確認できた場合は「実行可能行なし」と報告する。通過行には数えない。関数、インラインモジュール、マクロ呼び出しや判別できない構文を含むファイルはこの扱いにしない。
+
+Windows の LCOV 出力と複雑度の計測を並行して実行し、`Check changed Rust lines` で両方の結果を使う。複雑度と同じ規則で特定した移動元と移動先の関数を行単位で比較し、内容が一致する行だけを変更行から除く。移動時に編集・追加した行は引き続き検査する。除いたソース行数と移動元は `changed-coverage-<SHA>` 成果物の `changed.json` に残す。全体のカバレッジには移動した行も含む。
+
+ローカルでは計装版の `laztty.exe` と配布用 ConPTY を同じディレクトリに置き、Pillow と psutil を使える Windows 環境で `python tools/check_coverage_panes.py <ディレクトリ> --output target/quality/panes` を実行する。上記 2 件の複雑度レポートと検査対象の LCOV 出力を用意し、検査対象の HEAD で `python tools/check_changed_coverage.py coverage.info --base <SHA> --complexity-dir target/quality --output changed.json --enforce` を実行すると同じ下限を検査できる。
 
 - **PR:** `dev` の最新の記録と比べた差を PR コメントに書く。コメントは PR ごとに1件で、push のたびに書き換える。同じ表はジョブの要約にも残る。複雑度は PR の仮マージとその `dev` 側の親を同じ実行で計測し、上がった関数と新しく 15 を超えた関数を挙げる。書き込み権限を持つのは Windows ワークフローの `Post the quality summary` だけで、このジョブはリポジトリのコードを実行しない。フォークからの PR は読み取り専用のトークンになるため、コメントを書かずジョブの要約だけに残す。
-- **`main`:** 統合のたびに [品質サマリーのページ](https://cotrin8672.github.io/laztty/quality/) をガイドと一緒に公開する。ページは最新の記録だけを統計として載せる。文章は置かず、状態の色が付いた主要な数字と、クレートごとの行カバレッジ、テストを通らない行の多いクレートとファイル、複雑度の分布と 15 を超える関数のクレート別の数、複雑な関数の表、変異テストの範囲ごとの結果をグラフで示す。ほかに、同じ実行の品質ジョブの結果、Windows の単体テストだけのカバレッジ、カバレッジの下限、cargo-deny の結果、履歴検索のテスト時間など、CI がすでに出している値も載せる。新しい計測は足さない。推移は残さない。
+- **`main`:** 統合のたびに [品質サマリーのページ](https://cotrin8672.github.io/laztty/quality/) をガイドと一緒に公開する。カバレッジと下限、複雑度の分布、変異テスト、依存関係、履歴検索の計測結果に加え、直近の Runtime quality の定期・手動実行を分けて ASan、Loom、corpus、fuzz 各検査の結果を表示する。最近の Windows 実行で実際に配布 ZIP を検査した Desktop E2E の結果も今回のジョブと区別して示す。未実行・スキップ・記録の取得失敗は合格扱いにしない。
 - **計測しなかった指標:** 差分から選ばれなかったカバレッジや変異のジョブは、前回の記録の値を引き継ぎ、計測したコミットを添えて表示する。`dev` への push では、マージした PR の記録を先に引き継ぐ。記録は `quality-summary` 成果物として 90 日保存する。
 - **複雑度:** [rust-code-analysis](https://github.com/mozilla/rust-code-analysis) の固定コミットを CI でビルドし、`crates/` のテスト以外の関数を数える。ビルド結果は `dev` と `main` でキャッシュする。ローカルでは `python tools/quality_complexity.py . out.json --cli path/to/rust-code-analysis-cli` で同じ集計ができる。
 - **プレビュー:** 各実行の `quality-page-preview` 成果物に、その実行の値で作ったページが入る。
@@ -77,9 +132,7 @@ Zig と同梱 ConPTY は、それぞれバージョンと公式配布物の SHA-
 
 Windows のワークスペース、Windows ホスト、Linux のコア・Ghostty ラッパー・セッションはそれぞれ **80%以上** を目指す。分母は各ターゲットで LLVM が計測した `crates/*/src` 配下の実行可能行、分子はそのうち1回以上実行した行。ワークスペース全体は行数を合算し、ホストは `crates/laztty/src` を個別に集計する。異なる OS の結果は別々に読む。
 
-Linux のコア・セッション・幾何計算（`laztty-core`、`laztty-ghostty`、`laztty-session`、`laztty-geometry`）は既に 80% 以上に到達しているため、80%を必須にする。Windows ホストは 4,891 / 14,216 行（34.40%）から開始する。目標に達するまで現在の下限を守り、テストで確認できる経路を増やしたら、再計測して下限を引き上げる。優先するのは変更した機能の正常系、失敗後の状態、境界値。HTML で未実行行を探し、テストにはユーザーに影響する誤りを検出できる期待値を置く。[コア・セッションの初期値](https://github.com/cotrin8672/laztty/actions/runs/48018802317) · [ホストの初期値](https://github.com/cotrin8672/laztty/actions/runs/48015729405)
-
-Windows ワークスペース全体の初回（当時6クレート構成）は 15,464 / 30,426 行（50.82%）だった（現行ワークスペースは `composition-probe` や `surface-ipc` を含む8クレート構成）。下限を50.8%に設定し、ホストは別に34.40%を維持する。80%を目指す際には、コアだけで全体を押し上げず、ホストの未実行経路も HTML で確認する。[ワークスペース全体の初期値](https://github.com/cotrin8672/laztty/actions/runs/48022675293/job/147327493186)
+必須の下限は Linux のコア・Ghostty・セッション・幾何計算の合計が 85%、Windows ホストが 61%、Windows ワークスペースが 71%。[ペイン入力の E2E を含む Windows の基準値](https://github.com/cotrin8672/laztty/actions/runs/49096057224/job/151023237313) はそれぞれ 62.59%、72.80%。対象のクレートが一つでも欠ければ失敗する。確認できる経路を増やしたら、複数の実測で安定性を確認して下限を引き上げる。変更した機能の正常系、失敗後の状態、境界値を優先し、ユーザーに影響する誤りを検出できる期待値を置く。
 
 Rust の関連ファイルを変更した PR・統合および週次・手動の CI は、対象別のカバレッジをジョブの要約に表示し、HTML と JSON を成果物として保存する。ローカルでも `uv run tools/check_line_coverage.py host path/to/summary.json` の `host` を `core`、`workspace` に切り替えて同じ計測範囲と基準を適用できる。
 

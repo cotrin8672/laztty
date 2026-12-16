@@ -10,13 +10,13 @@ mod tests;
 
 use anyhow::Result;
 use hmac::{Hmac, KeyInit, Mac};
-use laztty_core::{DndEvent, DndInput, KittyDndPort, KittyDropStatus};
+use laztty_core::{DndEvent, DndInput, KittyDropStatus};
 use sha2::Sha256;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, VecDeque, hash_map::Entry},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -50,31 +50,18 @@ pub(super) fn registered_format(name: &str) -> u16 {
 
 /// Sends drag and drop requests to one pane.
 #[derive(Clone)]
-pub(crate) enum PaneLink {
-    Direct(KittyDndPort),
-    Session {
-        pane: u64,
-        sender: crate::session_client::DndSender,
-    },
+pub(crate) struct PaneLink {
+    pub pane: u64,
+    pub sender: crate::session_client::DndSender,
 }
-
 impl PaneLink {
-    /// A direct pane answers at once. A session pane answers with a later event.
-    pub(crate) fn send(&self, input: DndInput) -> Result<Option<KittyDropStatus>> {
-        match self {
-            Self::Direct(port) => port.send(0, input).map(Some),
-            Self::Session { pane, sender } => sender.send(*pane, input).map(|()| None),
-        }
+    pub(crate) fn send(&self, input: DndInput) -> Result<()> {
+        self.sender.send(self.pane, input)
     }
-
     fn send_data(&self, input: DndInput) -> Result<()> {
-        match self {
-            Self::Direct(port) => port.send(0, input).map(|_| ()),
-            Self::Session { pane, sender } => sender.send_data(*pane, input),
-        }
+        self.sender.send_data(self.pane, input)
     }
 }
-
 struct Reader {
     transfer: u64,
     generation: Option<u64>,
@@ -236,17 +223,10 @@ impl DndHub {
                 return;
             }
             DndEvent::DropRejected { transfer } => {
-                if state
-                    .readers
-                    .get(&pane)
-                    .is_some_and(|reader| reader.transfer == *transfer)
+                if let Entry::Occupied(entry) = state.readers.entry(pane)
+                    && entry.get().transfer == *transfer
                 {
-                    state
-                        .readers
-                        .remove(&pane)
-                        .unwrap()
-                        .alive
-                        .store(false, Ordering::Release);
+                    entry.remove().alive.store(false, Ordering::Release);
                 }
                 return;
             }
@@ -259,13 +239,10 @@ impl DndHub {
                 }
             }
             DndEvent::DropFinished { generation, .. } => {
-                if state
-                    .readers
-                    .get(&pane)
-                    .is_some_and(|reader| reader.generation == Some(*generation))
+                if let Entry::Occupied(entry) = state.readers.entry(pane)
+                    && entry.get().generation == Some(*generation)
                 {
-                    let reader = state.readers.remove(&pane).unwrap();
-                    reader.alive.store(false, Ordering::Release);
+                    entry.remove().alive.store(false, Ordering::Release);
                 }
                 return;
             }
@@ -362,13 +339,10 @@ impl DndHub {
     /// The pane declined the drop: its prepared transfer has nothing to serve.
     pub(crate) fn stop_reader(&self, pane: u64, transfer: u64) {
         let mut state = lock_or_recover(&self.state);
-        if state
-            .readers
-            .get(&pane)
-            .is_some_and(|reader| reader.transfer == transfer)
-            && let Some(reader) = state.readers.remove(&pane)
+        if let Entry::Occupied(entry) = state.readers.entry(pane)
+            && entry.get().transfer == transfer
         {
-            reader.alive.store(false, Ordering::Release);
+            entry.remove().alive.store(false, Ordering::Release);
         }
     }
 
@@ -425,7 +399,13 @@ impl DndHub {
 
 impl Drop for DndHub {
     fn drop(&mut self) {
-        for reader in self.state.get_mut().unwrap().readers.values() {
+        for reader in self
+            .state
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .readers
+            .values()
+        {
             reader.alive.store(false, Ordering::Release);
         }
     }

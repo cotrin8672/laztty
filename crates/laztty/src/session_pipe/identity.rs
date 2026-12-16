@@ -11,7 +11,7 @@ use std::{
     io,
     os::windows::{
         ffi::OsStringExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        io::{AsRawHandle, OwnedHandle},
     },
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
@@ -25,8 +25,7 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
     System::Threading::{
-        GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        QueryFullProcessImageNameW,
+        GetCurrentProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     },
 };
 
@@ -38,6 +37,10 @@ pub(super) struct Identity {
 }
 
 impl Identity {
+    pub(super) fn can_persist(&self) -> bool {
+        self.integrity == "S-1-16-8192"
+    }
+
     pub(super) fn current() -> Result<Self> {
         // SAFETY: `GetCurrentProcess` returns the always-valid current-process pseudo-handle.
         Self::from_process(unsafe { GetCurrentProcess() })
@@ -66,13 +69,8 @@ impl Identity {
     }
 
     pub(super) fn check_peer(&self, pid: u32, scope: Scope, build: &str) -> Result<Access> {
-        // SAFETY: `OpenProcess` takes only value arguments and its null return is checked below.
-        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if process.is_null() {
-            return Err(io::Error::last_os_error()).context("open the session pipe peer process");
-        }
-        // SAFETY: `process` was verified non-null and is uniquely owned from `OpenProcess`.
-        let process = unsafe { OwnedHandle::from_raw_handle(process) };
+        let process = crate::host::win32::open_process(PROCESS_QUERY_LIMITED_INFORMATION, pid)
+            .context("open the session pipe peer process")?;
         let peer = Self::from_process(process.as_raw_handle())?;
         let access = self.access_to(&peer, scope)?;
         if scope == Scope::SshShare {
@@ -216,7 +214,7 @@ fn sha256_cache() -> &'static ExeDigestCache {
     CACHE.get_or_init(Mutex::default)
 }
 
-fn image_path(process: &OwnedHandle) -> Result<OsString> {
+pub(crate) fn image_path(process: &OwnedHandle) -> Result<OsString> {
     // Win32 extended-length paths have a maximum of 32,767 UTF-16 code units.
     let mut path = vec![0; 32_768];
     let mut length = path.len() as u32;
@@ -255,6 +253,22 @@ mod tests {
             user: user.into(),
             logon: Some(logon.into()),
             integrity: integrity.into(),
+        }
+    }
+
+    #[test]
+    fn workspace_storage_is_limited_to_medium_integrity() {
+        for (level, expected) in [
+            (4096, false),
+            (8192, true),
+            (8448, false),
+            (12288, false),
+            (16384, false),
+        ] {
+            assert_eq!(
+                token("user", "logon", &format!("S-1-16-{level}")).can_persist(),
+                expected
+            );
         }
     }
 

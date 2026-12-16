@@ -4,7 +4,12 @@ use crate::{
     rune_grid::GridPane,
     test_support::{cell_with_colors, warp_device},
 };
-use laztty_core::{Cell, Cursor, CursorShape, Rgb};
+use bytemuck::Zeroable;
+use laztty_core::{
+    Cell, Cursor, CursorShape, ExtraCursor, Rgb, SizedText, SizedTextClip, Underline,
+    UnderlineStyle,
+};
+use rune::render::Instance;
 use std::rc::Rc;
 
 fn test_device() -> (wgpu::Device, wgpu::Queue) {
@@ -221,6 +226,93 @@ fn cached_prepare_matches_cold_grid_and_preserves_unaffected_rows() {
 }
 
 #[test]
+fn sized_text_skips_negative_columns_and_draws_visible_cells() {
+    let (device, queue) = test_device();
+    let mut grid = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut font = RuneFont::new(96, Some("Consolas"), 11., true).unwrap();
+    let (cw, ch) = font.cell_size();
+    let (cols, rows) = (4u16, 1u16);
+    let cells = vec![cell(""); usize::from(cols) * usize::from(rows)];
+    let placement = GridPlacement {
+        viewport: (u32::from(cols) * cw, ch),
+        origin: (0, 0),
+    };
+    let block = SizedText {
+        origin: [-1, 0],
+        size: [3, 1],
+        fraction: [0, 0],
+        align: [0, 0],
+        text: "ABC".into(),
+        clips: vec![SizedTextClip {
+            offset: [0, 0],
+            size: [3, 1],
+        }],
+    };
+    grid.prepare(
+        &mut font,
+        &cells,
+        cols,
+        rows,
+        placement,
+        GridCursors {
+            sized_text: std::slice::from_ref(&block),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !grid.frame_text.is_empty(),
+        "negative origin must skip only the offscreen column, not the visible cells"
+    );
+}
+
+#[test]
+fn sized_text_right_overflow_does_not_read_the_next_row() {
+    let (device, queue) = test_device();
+    let mut grid = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut font = RuneFont::new(96, Some("Consolas"), 11., true).unwrap();
+    let (cw, ch) = font.cell_size();
+    let (cols, rows) = (4u16, 2u16);
+    // Equal cells expose a run that accidentally continues into the next row.
+    let cells = vec![cell(""); usize::from(cols) * usize::from(rows)];
+    let placement = GridPlacement {
+        viewport: (4 * cw, 2 * ch),
+        origin: (0, 0),
+    };
+    let block = SizedText {
+        origin: [3, 0],
+        size: [3, 1],
+        fraction: [0, 0],
+        align: [0, 0],
+        text: "ABC".into(),
+        clips: vec![SizedTextClip {
+            offset: [0, 0],
+            size: [3, 1],
+        }],
+    };
+    grid.prepare(
+        &mut font,
+        &cells,
+        cols,
+        rows,
+        placement,
+        GridCursors {
+            sized_text: std::slice::from_ref(&block),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!grid.frame_text.is_empty(), "the last cell must still draw");
+    for glyph in &grid.frame_text {
+        assert_eq!(
+            glyph.clip,
+            [(3 * cw) as f32, 0., (4 * cw) as f32, ch as f32],
+            "the text clip must stay inside the last cell of the first row"
+        );
+    }
+}
+
+#[test]
 fn cached_tiles_invalidate_on_atlas_eviction() {
     let (device, queue) = test_device();
     let mut cached = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
@@ -380,5 +472,335 @@ fn cached_tiles_invalidate_on_atlas_eviction() {
         bytemuck::cast_slice::<_, u8>(&cached.frame_text),
         bytemuck::cast_slice::<_, u8>(&nocache.frame_text),
         "post-eviction steady frame_text must match uncached"
+    );
+}
+
+#[test]
+fn block_cursor_inversions_preserve_draw_and_source_order() {
+    fn solid(rect: [f32; 4], fill: [f32; 4], clip: [f32; 4]) -> Instance {
+        Instance {
+            rect,
+            fill,
+            params: [0., 0., 0., 1.],
+            clip,
+            ..Instance::zeroed()
+        }
+    }
+    fn overlap(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+        [
+            a[0].max(b[0]),
+            a[1].max(b[1]),
+            a[2].min(b[2]),
+            a[3].min(b[3]),
+        ]
+    }
+    fn outline(list: &mut Vec<Instance>, [x, y, w, h]: [f32; 4], fill: [f32; 4], clip: [f32; 4]) {
+        for edge in [
+            [x, y, w, 1.],
+            [x, y + h - 1., w, 1.],
+            [x, y, 1., h],
+            [x + w - 1., y, 1., h],
+        ] {
+            list.push(solid(edge, fill, clip));
+        }
+    }
+
+    let blank = cell(" ");
+    let fg = Rgb {
+        r: 190,
+        g: 160,
+        b: 130,
+    };
+    let mut decorated = cell(" ");
+    decorated.fg = fg;
+    decorated.underline = Some(Underline {
+        style: UnderlineStyle::Single,
+        color: None,
+    });
+    decorated.strikeout = true;
+    let mut wide = cell(" ");
+    wide.wide = true;
+    let cells = [blank, decorated, wide, cell(" ")];
+    let clip = [0., 0., 44., 26.];
+    let ink = |rgb| rows::color(rgb, true).premul_srgb(1.);
+
+    let underline = solid([12., 22., 10., 1.], ink(fg), clip);
+    let strikeout = solid([12., 13., 10., 1.], ink(fg), clip);
+    let g0 = Instance {
+        rect: [15., 6., 12., 8.],
+        clip: [10., 4., 30., 16.],
+        fill: [0.1, 0.2, 0.3, 0.5],
+        radii: [2., 0., 0., 0.],
+        params: [7., 8., 9., 1.],
+        ..Instance::zeroed()
+    };
+    let g1 = Instance {
+        rect: [4., 5., 6., 6.],
+        clip,
+        fill: [0.4, 0.3, 0.2, 0.25],
+        params: [1., 2., 3., 4.],
+        ..Instance::zeroed()
+    };
+    let outside = Instance {
+        rect: [100., 100., 5., 5.],
+        clip,
+        fill: [1., 1., 1., 1.],
+        ..Instance::zeroed()
+    };
+    let glyphs = [g0, g1, outside];
+
+    let inactive_border = Rgb {
+        r: 11,
+        g: 22,
+        b: 33,
+    };
+    let inactive = [(
+        Cursor {
+            col: 3,
+            row: 0,
+            shape: CursorShape::Block,
+            blinking: false,
+        },
+        inactive_border,
+    )];
+    let (fg_a, bg_a, border_a) = (
+        Rgb { r: 1, g: 2, b: 3 },
+        Rgb { r: 4, g: 5, b: 6 },
+        Rgb { r: 7, g: 8, b: 9 },
+    );
+    let border_b = Rgb {
+        r: 10,
+        g: 20,
+        b: 30,
+    };
+    let (fg_c, bg_c) = (
+        Rgb {
+            r: 40,
+            g: 50,
+            b: 60,
+        },
+        Rgb {
+            r: 70,
+            g: 80,
+            b: 90,
+        },
+    );
+    let (fg_d, bg_d, border_d) = (
+        Rgb {
+            r: 101,
+            g: 102,
+            b: 103,
+        },
+        Rgb {
+            r: 104,
+            g: 105,
+            b: 106,
+        },
+        Rgb {
+            r: 107,
+            g: 108,
+            b: 109,
+        },
+    );
+    let extras = [
+        ExtraCursor {
+            col: 1,
+            row: 0,
+            shape: CursorShape::Block,
+            blinking: false,
+            fg: fg_a,
+            bg: bg_a,
+            border: border_a,
+        },
+        ExtraCursor {
+            col: 0,
+            row: 0,
+            shape: CursorShape::Beam,
+            blinking: false,
+            fg: fg_a,
+            bg: bg_a,
+            border: border_b,
+        },
+        ExtraCursor {
+            col: 2,
+            row: 0,
+            shape: CursorShape::Block,
+            blinking: false,
+            fg: fg_c,
+            bg: bg_c,
+            border: bg_c,
+        },
+    ];
+    let focus = PaneFocus {
+        active: [0, 0, 2, 1],
+        dividers: Vec::new(),
+        backgrounds: Vec::new(),
+    };
+    let cursors = GridCursors {
+        active: Some(GridCursor {
+            cursor: Cursor {
+                col: 0,
+                row: 0,
+                shape: CursorShape::Block,
+                blinking: false,
+            },
+            foreground: fg_d,
+            background: bg_d,
+            border: border_d,
+            focused: true,
+        }),
+        active_position: Some([4.5, 5.25]),
+        extra: &extras,
+        extra_positions: &[],
+        extra_focused: true,
+        inactive: &inactive,
+        pane: Some(GridPane { focus: &focus }),
+        ..Default::default()
+    };
+    let placement = GridPlacement {
+        viewport: (44, 26),
+        origin: (2, 3),
+    };
+    let mut overlays = super::overlays::Overlays::default();
+    overlays.prepare(&glyphs, &cells, (4, 1), placement, (10, 20), cursors);
+
+    let inverted = |source: Instance, cursor_clip: [f32; 4], fg: Rgb| {
+        let mut selected = source;
+        selected.clip = overlap(source.clip, cursor_clip);
+        selected.fill = rows::color(fg, true).premul_srgb(source.fill[3]);
+        selected
+    };
+    let a_clip = [12., 3., 22., 23.];
+    let c_clip = [22., 3., 42., 23.];
+    let d_scope = [2., 3., 22., 23.];
+    let d_clip = [4.5, 5.25, 14.5, 23.];
+    let mut expected = Vec::new();
+    expected.push(strikeout);
+    outline(
+        &mut expected,
+        [32., 3., 10., 20.],
+        ink(inactive_border),
+        clip,
+    );
+    expected.push(solid([12., 3., 10., 20.], ink(bg_a), clip));
+    expected.push(inverted(underline, a_clip, fg_a));
+    expected.push(inverted(g0, a_clip, fg_a));
+    expected.push(inverted(strikeout, a_clip, fg_a));
+    outline(&mut expected, [12., 3., 10., 20.], ink(border_a), clip);
+    expected.push(solid([2., 3., 2., 20.], ink(border_b), clip));
+    expected.push(solid([22., 3., 20., 20.], ink(bg_c), clip));
+    expected.push(inverted(g0, c_clip, fg_c));
+    expected.push(solid([4.5, 5.25, 10., 20.], ink(bg_d), d_scope));
+    expected.push(inverted(underline, d_clip, fg_d));
+    expected.push(inverted(g1, d_clip, fg_d));
+    expected.push(inverted(strikeout, d_clip, fg_d));
+    outline(&mut expected, [4.5, 5.25, 10., 20.], ink(border_d), d_scope);
+
+    assert!(overlays.backgrounds.is_empty());
+    assert_eq!(overlays.underlines.len(), 1);
+    assert_eq!(
+        bytemuck::cast_slice::<_, u8>(&overlays.underlines),
+        bytemuck::cast_slice::<_, u8>(std::slice::from_ref(&underline))
+    );
+    assert_eq!(overlays.top.len(), expected.len());
+    assert_eq!(
+        bytemuck::cast_slice::<_, u8>(&overlays.top),
+        bytemuck::cast_slice::<_, u8>(&expected),
+        "top overlays must keep decorations, cursor bases, per-cursor inversions and borders in order"
+    );
+}
+
+#[test]
+fn block_cursor_bounds_use_sized_text_union_and_fall_back_to_wide_cells() {
+    let mut wide = cell(" ");
+    wide.wide = true;
+    let cells = [cell(" "), wide, cell(" "), cell(" "), cell(" "), cell(" ")];
+    let block = SizedText {
+        origin: [0, 0],
+        size: [4, 2],
+        fraction: [0, 0],
+        align: [0, 0],
+        text: "A".into(),
+        clips: vec![
+            SizedTextClip {
+                offset: [0, 0],
+                size: [1, 1],
+            },
+            SizedTextClip {
+                offset: [2, 1],
+                size: [2, 1],
+            },
+        ],
+    };
+    let sized = [block];
+    let clip = [0., 0., 60., 50.];
+    let ink = |rgb| super::rows::color(rgb, true).premul_srgb(1.);
+    let bg = cell(" ").bg;
+    let border = Rgb {
+        r: 12,
+        g: 34,
+        b: 56,
+    };
+    let placement = GridPlacement {
+        viewport: (60, 50),
+        origin: (1, 2),
+    };
+    let inactive = [(
+        Cursor {
+            col: 1,
+            row: 0,
+            shape: CursorShape::Beam,
+            blinking: false,
+        },
+        border,
+    )];
+    let active = GridCursor {
+        cursor: Cursor {
+            col: 0,
+            row: 0,
+            shape: CursorShape::Block,
+            blinking: false,
+        },
+        foreground: border,
+        background: bg,
+        border: bg,
+        focused: true,
+    };
+    let cursors = GridCursors {
+        active: Some(active),
+        inactive: &inactive,
+        sized_text: &sized,
+        ..Default::default()
+    };
+    let mut overlays = super::overlays::Overlays::default();
+    overlays.prepare(&[], &cells, (5, 2), placement, (10, 20), cursors);
+
+    let mut expected = Vec::new();
+    for edge in [
+        [11., 2., 20., 1.],
+        [11., 21., 20., 1.],
+        [11., 2., 1., 20.],
+        [30., 2., 1., 20.],
+    ] {
+        expected.push(Instance {
+            rect: edge,
+            fill: ink(border),
+            params: [0., 0., 0., 1.],
+            clip,
+            ..Instance::zeroed()
+        });
+    }
+    expected.push(Instance {
+        rect: [1., 2., 40., 40.],
+        fill: ink(bg),
+        params: [0., 0., 0., 1.],
+        clip,
+        ..Instance::zeroed()
+    });
+    assert_eq!(overlays.top.len(), expected.len());
+    assert_eq!(
+        bytemuck::cast_slice::<_, u8>(&overlays.top),
+        bytemuck::cast_slice::<_, u8>(&expected),
+        "sized text bounds use the union of all clips while other cells fall back to wide cells"
     );
 }

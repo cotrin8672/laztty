@@ -460,18 +460,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "kukaku"
+version = "0.1.55"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "afb713b44660e512d7ce692792a46ee4a44d4fc64b76ec53a9824b886b1d88a7"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "laztty-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
  "crossbeam-channel",
+ "laztty-geometry",
  "laztty-ghostty",
  "linkify",
  "percent-encoding",
  "portable-pty",
  "regex",
  "serde",
+ "smol_str",
+ "thiserror 2.0.21",
  "tracing",
  "unicode-segmentation",
  "unicode-width",
@@ -488,6 +500,7 @@ dependencies = [
  "datatest-stable",
  "laztty-core",
  "laztty-geometry",
+ "laztty-session",
  "libfuzzer-sys",
 ]
 
@@ -501,6 +514,17 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "libghostty-vt",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "laztty-session"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "kukaku",
+ "laztty-core",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -656,8 +680,6 @@ dependencies = [
 [[package]]
 name = "portable-pty"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4a596a2b3d2752d94f51fac2d4a96737b8705dddd311a32b9af47211f08671e"
 dependencies = [
  "anyhow",
  "bitflags 1.3.2",
@@ -830,6 +852,15 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+
+[[package]]
+name = "smol_str"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "stable_deref_trait"

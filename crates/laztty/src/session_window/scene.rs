@@ -1,16 +1,31 @@
-use super::AttachedWindow;
+use super::{AttachedWindow, pointer::PaneClick};
 use crate::{
     host::compose::{PaintCursor, Viewport, color_frame_selection, compose_viewport},
     session_frame::{
         CELL_CACHE_BYTES, DecodedCells, MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, validate_progress,
     },
-    session_wire::{ScrollAck, Snapshot},
+    session_wire::{DormantState, Input, ScrollAck, Snapshot},
     status_line::TabLabel,
 };
 use anyhow::{Result, ensure};
-use laztty_core::Frame;
+use laztty_core::{Frame, Rgb};
 use laztty_session::{PanePlacement, PaneRect};
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+};
+
+// Mirror terminal-core's private ConfiguredColors defaults for panes without a PTY.
+const WAITING_FG: Rgb = Rgb {
+    r: 0xd8,
+    g: 0xdb,
+    b: 0xe1,
+};
+const WAITING_BG: Rgb = Rgb {
+    r: 0x14,
+    g: 0x16,
+    b: 0x1a,
+};
 
 pub(super) struct Scene {
     pub revision: u64,
@@ -21,6 +36,9 @@ pub(super) struct Scene {
     pub tab: usize,
     pub tabs: usize,
     pub panes: Vec<Pane>,
+    pub surfaces: Vec<crate::session_wire::Surface>,
+    dormant: Vec<(PanePlacement, DormantState)>,
+    waiting: OnceCell<Vec<(PanePlacement, Frame)>>,
     labels: Vec<TabLabel>,
 }
 
@@ -35,6 +53,7 @@ pub(super) struct Pane {
 impl Scene {
     pub fn decode(snapshot: Snapshot, previous: Option<&mut Self>) -> Result<Self> {
         let Snapshot {
+            surfaces,
             revision,
             layout_revision,
             grid,
@@ -42,6 +61,7 @@ impl Scene {
             tab,
             tabs,
             panes,
+            dormant,
             labels,
             scroll_ack,
             ..
@@ -57,11 +77,7 @@ impl Scene {
             "invalid session tab list"
         );
         ensure!(
-            panes
-                .iter()
-                .try_fold(0usize, |cells, pane| cells
-                    .checked_add(pane.frame.cell_count()))
-                .is_some_and(|cells| cells <= MAX_FRAME_CELLS),
+            crate::session_wire::fits_cell_limit(&panes, &dormant),
             "session frame exceeds the cell limit"
         );
         ensure!(
@@ -96,7 +112,23 @@ impl Scene {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut ids = HashSet::with_capacity(panes.len());
+        let mut ids = HashSet::with_capacity(panes.len() + dormant.len());
+        let mut placement = |id, [x, y, w, h]: [u16; 4]| -> Result<PanePlacement> {
+            ensure!(ids.insert(id), "duplicate pane in the session layout");
+            ensure!(
+                x.checked_add(w).is_some_and(|end| end <= grid.0)
+                    && y.checked_add(h).is_some_and(|end| end <= grid.1),
+                "pane extends beyond the session grid"
+            );
+            Ok(PanePlacement {
+                id,
+                rect: PaneRect { x, y, w, h },
+            })
+        };
+        let dormant = dormant
+            .into_iter()
+            .map(|pane| Ok((placement(pane.id, pane.rect)?, pane.state)))
+            .collect::<Result<Vec<_>>>()?;
         // A layout change may still need the old frames for the split animation.
         let mut previous =
             previous.filter(|scene| scene.layout_revision == layout_revision && scene.tab == tab);
@@ -106,13 +138,7 @@ impl Scene {
             .into_iter()
             .enumerate()
             .map(|(index, pane)| {
-                let [x, y, w, h] = pane.rect;
-                ensure!(ids.insert(pane.id), "duplicate pane in the session layout");
-                ensure!(
-                    x.checked_add(w).is_some_and(|end| end <= grid.0)
-                        && y.checked_add(h).is_some_and(|end| end <= grid.1),
-                    "pane extends beyond the session grid"
-                );
+                let placement = placement(pane.id, pane.rect)?;
                 let cached = previous
                     .as_ref()
                     .and_then(|scene| scene.panes.get(index))
@@ -124,10 +150,7 @@ impl Scene {
                     reused.push(index);
                 }
                 Ok(Pane {
-                    placement: PanePlacement {
-                        id: pane.id,
-                        rect: PaneRect { x, y, w, h },
-                    },
+                    placement,
                     frame,
                     decoded_cells,
                     history_rows: pane.history_rows,
@@ -140,7 +163,11 @@ impl Scene {
             "the session's active pane is absent from its visible grid"
         );
         // Move buffers only after the entire snapshot has passed validation.
+        let mut waiting = OnceCell::new();
         if let Some(previous) = previous.take() {
+            if dormant == previous.dormant {
+                waiting = std::mem::take(&mut previous.waiting);
+            }
             for index in reused {
                 let prior = &mut previous.panes[index].frame;
                 let frame = &mut panes[index].frame;
@@ -153,6 +180,7 @@ impl Scene {
             }
         }
         Ok(Self {
+            surfaces,
             revision,
             layout_revision,
             scroll_ack,
@@ -161,6 +189,8 @@ impl Scene {
             tab,
             tabs,
             panes,
+            dormant,
+            waiting,
             labels,
         })
     }
@@ -173,6 +203,96 @@ impl Scene {
         self.pane(id).is_some()
     }
 
+    pub fn is_dormant(&self, id: u64) -> bool {
+        self.dormant.iter().any(|(pane, _)| pane.id == id)
+    }
+
+    pub fn reviewing(&self, pane: u64, layout: u64) -> bool {
+        self.layout_revision == layout
+            && self.active == pane
+            && self.dormant.iter().any(|(placement, state)| {
+                placement.id == pane
+                    && placement.rect.w > 0
+                    && placement.rect.h > 0
+                    && *state == DormantState::ResumePending
+            })
+    }
+
+    pub fn active_title(&self) -> &str {
+        if let Some(frame) = self.active_frame() {
+            return &frame.title;
+        }
+        self.dormant
+            .iter()
+            .find(|(pane, _)| pane.id == self.active)
+            .map_or("Waiting", |(_, state)| marker(*state)[0])
+    }
+
+    pub fn dormant_at(
+        &self,
+        split: Option<&crate::host::split_motion::SplitFrame>,
+        body: laztty_render::GridPlacement,
+        cell: (u32, u32),
+        point: (i32, i32),
+        primary: bool,
+    ) -> Option<PaneClick> {
+        self.dormant.iter().find_map(|(placement, state)| {
+            let pixels = crate::host::split_motion::PanePixels::live_terminal(
+                split, *placement, body, cell,
+            )?;
+            if !pixels.contains(point) {
+                return None;
+            }
+            let id = placement.id;
+            match state {
+                DormantState::ResumePending => primary.then_some(PaneClick::Inspect(id)),
+                DormantState::PreparingShell => primary.then_some(PaneClick::CancelPreparation(id)),
+                // FocusPane itself requests a local shell for these states.
+                DormantState::Failed | DormantState::SshPlaceholder => {
+                    primary.then_some(PaneClick::Focus(id))
+                }
+                DormantState::Waiting | DormantState::Starting => {
+                    (id != self.active).then_some(PaneClick::Focus(id))
+                }
+            }
+        })
+    }
+
+    pub fn suppress_press(&self, pane: u64, repeat: bool, selection_pending: bool) -> bool {
+        !repeat && !selection_pending && self.is_dormant(pane)
+    }
+
+    pub fn routes_input(&self, pane: u64, follow_selection: bool, input: &Input) -> bool {
+        // Focus is logical. A key pressed during a selection change can be
+        // held by another terminal, so let the server route its repeat/release.
+        follow_selection
+            || !self.is_dormant(pane)
+            || matches!(input, Input::Focus(_))
+            || matches!(input, Input::Physical { event, .. } if event.action != laztty_core::KeyAction::Press)
+    }
+
+    fn chrome_foreground(&self, palette: &crate::config::Palette) -> Rgb {
+        palette.foreground.unwrap_or_else(|| {
+            self.active_frame()
+                .map_or(WAITING_FG, |frame| frame.default_fg)
+        })
+    }
+
+    pub(super) fn clear_waiting(&mut self) {
+        self.waiting.take();
+    }
+
+    fn waiting_frames(&self, palette: &crate::config::Palette) -> &[(PanePlacement, Frame)] {
+        self.waiting.get_or_init(|| {
+            let fg = palette.foreground.unwrap_or(WAITING_FG);
+            let bg = palette.background.unwrap_or(WAITING_BG);
+            self.dormant
+                .iter()
+                .map(|&(p, state)| (p, waiting_frame(p.rect, state, fg, bg)))
+                .collect()
+        })
+    }
+
     pub fn program_status(&self) -> Option<&str> {
         self.labels[self.tab].program_status.as_deref()
     }
@@ -181,8 +301,15 @@ impl Scene {
         self.labels[self.tab].ssh_host.as_deref()
     }
 
-    pub fn active_frame(&self) -> &Frame {
-        &self.pane(self.active).expect("validated active pane").frame
+    pub fn active_frame(&self) -> Option<&Frame> {
+        self.pane(self.active).map(|pane| &pane.frame)
+    }
+
+    pub fn placements(&self) -> impl Iterator<Item = PanePlacement> + '_ {
+        self.panes
+            .iter()
+            .map(|pane| pane.placement)
+            .chain(self.dormant.iter().map(|&(placement, _)| placement))
     }
 }
 
@@ -199,8 +326,8 @@ impl AttachedWindow {
         self.cancel_dnd_gesture();
         let previous = self.scene.as_ref().unwrap();
         let body = self.body_grid();
-        let cell = self.renderer.cell_size();
-        let after = next.panes.iter().map(|p| p.placement).collect::<Vec<_>>();
+        let cell = self.visual.renderer.cell_size();
+        let after = next.placements().collect::<Vec<_>>();
         if self
             .split_transition
             .as_ref()
@@ -214,18 +341,14 @@ impl AttachedWindow {
             && next.tab == previous.tab
             && next.grid == previous.grid
         {
-            let before = previous
-                .panes
-                .iter()
-                .map(|p| p.placement)
-                .collect::<Vec<_>>();
+            let before = previous.placements().collect::<Vec<_>>();
             self.split_transition = super::SplitTransition::new(
                 &before,
                 after,
                 body,
                 cell,
                 self.presented_split.as_ref(),
-                self.renderer.card_inset() != 0,
+                self.visual.renderer.card_inset() != 0,
                 |id| {
                     let mut frame = previous.pane(id)?.frame.clone();
                     color_frame_selection(&mut frame, &self.options.palette);
@@ -240,15 +363,26 @@ impl AttachedWindow {
 
     pub(super) fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
+            self.restore_terminal_focus();
+            self.visual.configured.cancel();
+            self.visual.configured.presented = None;
+            if let Err(error) = self.visual.configured.place(None) {
+                self.configured_failed(error);
+            }
+            self.hide_surfaces();
+            self.cancel_program_prompt();
             self.cancel_wheel();
             crate::window_state::reset_minimized_motion(
                 &mut self.chrome,
                 &mut self.blink,
                 &mut self.split_transition,
                 &mut self.presented_split,
-                &mut self.renderer,
+                &mut self.visual.renderer,
             );
             return Ok(());
+        }
+        if self.visual.configured.focused() && self.configured_placement(None).is_none() {
+            self.restore_terminal_focus();
         }
         self.refresh_title();
         let Some(scene) = &self.scene else {
@@ -258,7 +392,7 @@ impl AttachedWindow {
             .split_transition
             .as_ref()
             .and_then(|motion| motion.sample(std::time::Instant::now()));
-        let panes = scene
+        let mut panes: Vec<_> = scene
             .panes
             .iter()
             .map(|pane| {
@@ -273,57 +407,34 @@ impl AttachedWindow {
                     color_frame_selection(&mut frame, &self.options.palette);
                     frame
                 };
-                if scene.active == placement.id
-                    && self
-                        .keys
-                        .composition_pane
-                        .is_none_or(|id| id == placement.id)
-                    && let Some(preedit) = &self.keys.preedit
-                {
-                    preedit.paint(&mut frame, self.options.palette.compose_cursor);
-                }
+                self.paint_link(pane, &mut frame);
                 (placement, frame)
             })
             .collect();
         // Paint the chrome layers and record the current title bar overlay.
-        let foreground = self
-            .options
-            .palette
-            .foreground
-            .or_else(|| {
-                scene
-                    .panes
-                    .iter()
-                    .find(|pane| pane.placement.id == scene.active)
-                    .or_else(|| scene.panes.first())
-                    .map(|pane| pane.frame.default_fg)
-            })
-            .unwrap_or(laztty_core::Rgb {
-                r: 230,
-                g: 232,
-                b: 235,
-            });
+        panes.extend_from_slice(scene.waiting_frames(&self.options.palette));
+        self.draw_input_overlay(scene.active, &mut panes);
         let chrome_frame = crate::chrome::ChromeFrame {
             tabs: &scene.labels,
             options: self.options.status_line,
-            foreground,
+            foreground: scene.chrome_foreground(&self.options.palette),
             dpi: self.size.2,
             maximized: self.window.is_maximized(),
             title_bar: crate::window_state::title_bar_enabled(&self.window),
             animate: self.animations_enabled,
         };
         self.chrome.paint(
-            &mut self.renderer,
+            &mut self.visual.renderer,
             (self.size.0, self.size.1),
             chrome_frame,
             std::time::Instant::now(),
         );
         let mut scroll_offsets = HashMap::new();
-        let composite = compose_viewport(
+        let mut composite = compose_viewport(
             Viewport {
-                cards: self.renderer.card_inset() != 0,
+                cards: self.visual.renderer.card_inset() != 0,
                 body: self.body_grid(),
-                cell_size: self.renderer.cell_size(),
+                cell_size: self.visual.renderer.cell_size(),
                 grid: scene.grid,
                 active: scene.active,
                 split_color: self.options.palette.split,
@@ -337,16 +448,50 @@ impl AttachedWindow {
                 }
             },
         );
+        let mut targets = if self.show_surfaces() {
+            self.surface_targets(scene, split.as_ref(), &scroll_offsets)
+        } else {
+            Vec::new()
+        };
+        let next = self.configured_placement(split.as_ref());
+        if next.is_none() {
+            self.visual.configured.cancel();
+        }
+        if let Err(error) = self.visual.configured.place(next) {
+            self.configured_failed(error);
+            return Ok(());
+        }
+        let configured = self
+            .visual
+            .configured
+            .view()
+            .filter(|view| view.placement().is_some());
+        if let Err(error) = self.visual.surfaces.stage(&mut targets, configured) {
+            self.configured_failed(error);
+            return Ok(());
+        }
+        if let Some(message) = self
+            .config
+            .error
+            .as_ref()
+            .or(self.visual.configured.error.as_ref())
+        {
+            composite.draw_error(message);
+        }
         let leader = self.focused
             && self.options.palette.compose_cursor.is_some()
-            && self.shortcut.leader_is_active(std::time::Instant::now());
+            && self
+                .shortcut
+                .borrow()
+                .leader_is_active(std::time::Instant::now());
+        let copying = self.copying();
         let presented = composite.paint(
-            &mut self.renderer,
+            &mut self.visual.renderer,
             &self.window,
             &mut self.blink,
             PaintCursor {
                 animate: self.animations_enabled && self.split_transition.is_none(),
-                copy_mode: false,
+                copy_mode: copying,
                 pin_copy_cursor: false,
                 frame_interval: self.frame_interval,
                 focused: self.focused,
@@ -364,17 +509,116 @@ impl AttachedWindow {
             self.frame_interval,
             presented,
         );
+        self.software_retry = None;
         if presented {
+            self.visual.configured.presented = self
+                .visual
+                .configured
+                .view()
+                .and_then(crate::webview::WebView::placement);
             let scroll_ack = scene.scroll_ack;
+            // Return from WM_PAINT before entering a modal dialog loop.
+            if self.displayed_layout.is_none() && self.client.is_remote() {
+                let _ = self.output_proxy.send_event(super::Wake::WebView);
+            }
             self.displayed_layout = Some(scene.layout_revision);
             self.pointer.present_history(&scene.panes, &scroll_offsets);
             self.retrying_present = false;
+            self.present_surfaces(targets);
             self.wheel_presented(scroll_ack, std::time::Instant::now());
+            self.present_program_prompt();
+        } else {
+            self.schedule_present_retry();
+        }
+        Ok(())
+    }
+
+    fn schedule_present_retry(&mut self) {
+        if self.visual.renderer.waiting_for_software_frame() {
+            self.software_retry = Some(std::time::Instant::now() + self.frame_interval);
         } else if !self.retrying_present {
             self.retrying_present = true;
             self.window.request_redraw();
         }
-        Ok(())
+    }
+}
+
+fn marker(state: DormantState) -> &'static [&'static str] {
+    match state {
+        DormantState::Waiting => &["Waiting"],
+        DormantState::Starting => &["Starting"],
+        DormantState::PreparingShell => &["Waiting for shell", "Click to cancel"],
+        DormantState::ResumePending => &["Resume pending", "Click to review", "Or close this pane"],
+        DormantState::Failed => &[
+            "Failed to start shell",
+            "Click to retry local shell",
+            "Or close this pane",
+        ],
+        DormantState::SshPlaceholder => &[
+            "SSH not restored",
+            "Click for a local shell",
+            "Or close this pane",
+        ],
+    }
+}
+
+// A display-only layer. It never enters the decoded terminal cache or terminal hit testing.
+fn waiting_frame(rect: PaneRect, state: DormantState, fg: Rgb, bg: Rgb) -> Frame {
+    let cols = usize::from(rect.w);
+    let rows = usize::from(rect.h);
+    let mut cells = vec![crate::cell_row::blank(fg, bg, true); cols * rows];
+    let lines: &[&str] = match (state, cols, rows) {
+        (DormantState::PreparingShell, 0..=3, _) => &["X"],
+        (DormantState::PreparingShell, 4..=5, _) => &["Stop"],
+        (DormantState::PreparingShell, 6..=14, 1) => &["Cancel"],
+        (DormantState::PreparingShell, 6..=14, _) => &["Wait", "Cancel"],
+        (DormantState::PreparingShell, 46.., 1) => {
+            &["Waiting for shell (20s limit)  Click to cancel"]
+        }
+        (DormantState::PreparingShell, 34.., 1) => &["Waiting for shell  Click to cancel"],
+        (DormantState::PreparingShell, _, 1) => &["Click to cancel"],
+        (DormantState::PreparingShell, 15..=16, _) => &["Waiting", "Click to cancel"],
+        (DormantState::PreparingShell, 29.., _) => {
+            &["Waiting for shell (20s limit)", "Click to cancel"]
+        }
+        (DormantState::ResumePending, 0..=4, _) => &["?"],
+        (DormantState::ResumePending, 5..=6, _) => &["Click"],
+        (DormantState::ResumePending, 7..=13, _) => &["Pending", "Click"],
+        (DormantState::ResumePending, _, 1) => &["Pending: click"],
+        (DormantState::ResumePending, 14..=22, _) => &["Resume pending", "Click for info"],
+        _ => marker(state),
+    };
+    let top = rows.saturating_sub(lines.len()).div_ceil(2);
+    for (index, line) in lines.iter().take(rows).enumerate() {
+        let row = (top + index) * cols;
+        let start = row + cols.saturating_sub(line.len()) / 2;
+        crate::cell_row::write_text(&mut cells[start..row + cols], line, |_| {});
+    }
+    Frame {
+        cols: rect.w,
+        rows: rect.h,
+        cells: cells.into(),
+        default_fg: fg,
+        default_bg: bg,
+        cursor_fg: bg,
+        cursor_bg: fg,
+        cursor_border: fg,
+        cursor: None,
+        extra_cursors: Vec::new(),
+        input_position: None,
+        selection: Vec::new(),
+        preceding: None,
+        title: String::new(),
+        user_vars: Default::default(),
+        directory: None,
+        progress: None,
+        scroll_offset: 0,
+        scroll_fraction: 0.,
+        modes: Default::default(),
+        webviews: Vec::new(),
+        images: Vec::new(),
+        sized_text: Vec::new(),
+        next_image_frame: None,
     }
 }
 

@@ -31,7 +31,7 @@ from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = Path(__file__).resolve()
-VERSION = 1
+VERSION = 2
 HEADER = struct.Struct("<I")
 MAX_MESSAGE = 64 << 20
 TIMEOUT = 12.0
@@ -100,15 +100,18 @@ def read_sid(token, kind, logon_group=False):
         local_free(ct.cast(text, ct.c_void_p))
 
 
-def endpoint(build: str) -> str:
+def endpoint(build: str, *, ssh_share=False) -> str:
     token = wt.HANDLE()
     checked(open_token(win.GetCurrentProcess(), 0x0008, ct.byref(token)))  # TOKEN_QUERY
     try:
         identity = [read_sid(token, 1), read_sid(token, 28, logon_group=True), read_sid(token, 25)]
     finally:
         win.CloseHandle(token.value)
+    if ssh_share:
+        identity.pop(1)  # Shared sessions span logons of the same user.
     scope = hashlib.sha256("\0".join(identity).encode("utf-8")).hexdigest()
-    return rf"\\.\pipe\laztty-session-{build}-{scope}"
+    prefix = "laztty-session-ssh" if ssh_share else "laztty-session"
+    return rf"\\.\pipe\{prefix}-{build}-{scope}"
 
 
 def complete_io(overlapped, error, deadline: float) -> int:
@@ -204,6 +207,10 @@ class Wire:
 
     def ok(self, request):
         reply = self.exchange(request)
+        if isinstance(request, dict) and "Create" in request:
+            # Never include launch.env or an echoed request in failure reports.
+            assert reply == "Ok", f"session creation failed: {reply}"
+            return
         assert reply == "Ok", (request, reply)
 
     def command(self, command, *, layout=None, expected_error=None):
@@ -334,6 +341,11 @@ def fixture(label: str, folder: Path):
     threading.Thread(target=exit_gate, daemon=True).start()
     pid = os.getpid()
     tag = base64.b64encode(label.encode()).decode()
+    if label == "A":
+        # Windows os.environ normalizes keys to uppercase. Only emit flags.
+        present = "OSC7577_TOKEN" in os.environ
+        control = os.environ.get("OSC7577_TOKEN_EXTRA") == "control"
+        print(f"WENV token={int(present)} control={int(control)} !")
     print(f"\x1b]1337;SetUserVar=fixture={tag}\x07"
           "\x1b]133;A\x07> \x1b]133;B\x07fixture\r\n"
           "\x1b]133;C\x07semantic-output\r\n"
@@ -344,6 +356,13 @@ def fixture(label: str, folder: Path):
         parts = line.strip().split()
         if parts == ["text-sizing"]:
             text_sizing_probe()
+            continue
+        if parts == ["resume-frames"]:
+            # The marker cannot be produced by input echo. An OSC body or
+            # terminator leaking to cells breaks this contiguous line.
+            print("\r\nW7577<\x1b]7577;?\x07"
+                  "\x1b]7577;pid=1:time=1:argv=d2lyZS1vbmx5:mac=" + "0" * 64 + "\x1b\\"
+                  "\x1b]7577;" + "x" * 8193 + "\x07>READY !", flush=True)
             continue
         if parts == ["repeat-shell-events"]:
             sequence = "\x1b]1337;SetUserVar=repeat=c2FtZQ==\x07"
@@ -471,6 +490,8 @@ def launch(folder, label):
     argv = fixture_argv(label, folder)
     required = {"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE"}
     env = [[key, value] for key, value in os.environ.items() if key.upper() in required]
+    if label == "A":
+        env.extend([["Osc7577_ToKeN", "Aa" + secrets.token_hex(15)], ["OSC7577_TOKEN_EXTRA", "control"]])
     return {"argv": argv, "default_command": argv, "cwd": str(folder), "env": env,
             "grid": START_GRID, "cell_px": CELL_PX, "color": "Auto"}
 
@@ -769,6 +790,8 @@ def run_checks(binary: Path, working: Path, report: dict):
 
             a, a_pid = ready(first, "A")
             a_process = remember_child(stack, a_pid)
+            assert contains_line(first.last, a, "WENV token=0 control=1 !"), "unexpected ConPTY environment"
+            record("local ConPTY child excludes the wire resume token and keeps a similarly named variable")
             report["loaded_bundle"] = verify_loaded_bundle(server.pid, bundle)
             _, n_pid = ready(retiring, "N")
             n_process = remember_child(stack, n_pid)
@@ -811,6 +834,16 @@ def run_checks(binary: Path, working: Path, report: dict):
                                           "attached client received the sized-text frame")
                 assert sized_pane(attached) == sized_pane(sized)
             record("OSC 66 width, scale and partial sizing through bundled ConPTY and attach")
+
+            write_line(first, a, "resume-frames")
+            for client in (first, second, third):
+                snap = snapshot_until(client, lambda s: contains_line(s, a, "W7577<>READY !"),
+                                      "OSC 7577 followed by visible text")
+                for item in snap["panes"]:
+                    text = "".join(frame_lines(item))
+                    assert "d2lyZS1vbmx5" not in text and ":mac=" not in text, "OSC 7577 in cells"
+                assert "d2lyZS1vbmx5" not in json.dumps(snap), "OSC 7577 in snapshot metadata"
+            record("OSC 7577 BEL, ST and overlong output stay out of three attached views")
 
             write_line(first, a, "history")
             bottom_marker = f"WVIEWPORT A {a_pid} !"
@@ -981,6 +1014,11 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     working = output / f"isolated-{secrets.token_hex(6)}"
     working.mkdir()
+    # The image hash isolates the pipe, but the persisted name "main" is
+    # shared between builds. Give this run's server and CLIs their own store.
+    local = working / "LOCALAPPDATA"
+    local.mkdir()
+    os.environ["LOCALAPPDATA"] = str(local)
     report = {"binary": str(options.binary.resolve()), "working": str(working)}
     try:
         run_checks(options.binary.resolve(), working, report)

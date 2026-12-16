@@ -38,6 +38,11 @@ impl TerminalSession {
     }
 
     #[cfg(windows)]
+    pub fn root_process_id(&self) -> Option<u32> {
+        self.interrupt.as_ref().map(|watch| watch.root)
+    }
+
+    #[cfg(windows)]
     pub fn running_program(&self, candidates: &[&str]) -> Option<String> {
         self.interrupt.as_ref()?.running_program(candidates)
     }
@@ -80,11 +85,6 @@ impl TerminalSession {
         self.worker
             .try_query(|screen| screen.ghostty.native().modes())
             .unwrap_or_else(|_| self.latest_display().modes)
-    }
-
-    /// Modes from the completed display, for pointer feedback while painting.
-    pub fn display_modes(&self) -> Modes {
-        self.latest_display().modes
     }
 
     pub fn exited(&self) -> bool {
