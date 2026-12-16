@@ -1,3 +1,5 @@
+mod delta;
+
 use super::*;
 use laztty_core::{
     Cell, CursorShape, Image, ImageLayer, ImagePlacement, ProgressState, SmolStr, Underline,

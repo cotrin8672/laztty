@@ -1,6 +1,6 @@
 use crate::{
     dnd::DndHub,
-    session_frame::WireImagePixelCache,
+    session_frame::{ReceivedCells, WireImagePixelCache},
     session_pipe::{self, Scope},
     session_wire::{
         self as wire, ClipboardParts, ClipboardReadPrompt, ClipboardWrite, Command, Reply, Request,
@@ -273,6 +273,11 @@ impl SessionClient {
         let history = self.features.iter().any(|f| f == wire::FEATURE_HISTORY);
         let local_paste = self.features.iter().any(|f| f == wire::FEATURE_LOCAL_PASTE);
         let program_resume = self.supports_program_resume();
+        let cell_deltas = self.codec == WireCodec::Binary
+            && self
+                .features
+                .iter()
+                .any(|feature| feature == wire::FEATURE_CELL_DELTAS);
         let Self {
             reader,
             writer,
@@ -285,6 +290,7 @@ impl SessionClient {
         let (dnd_data, pending_dnd) = mpsc::sync_channel(8);
         let window = Arc::new(WindowWorker {
             program_resume,
+            cell_deltas,
             state: Mutex::default(),
             disconnect: lifetime.0.clone(),
             wake: Box::new(wake),
@@ -330,6 +336,7 @@ struct WindowState {
     push_bytes: usize,
     missed_events: bool,
     after: Option<u64>,
+    resync_cells: bool,
     polling: bool,
     refresh_after_poll: bool,
     focus: (bool, u64),
@@ -421,11 +428,7 @@ impl WindowState {
                 if let Some(Ok(WindowUpdate::Snapshot(previous))) = &mut self.latest {
                     // Frames supersede each other. Keep pending OSC occurrences in order.
                     let mut events = std::mem::take(&mut previous.shell_events);
-                    events.extend(
-                        std::mem::take(&mut snapshot.shell_events)
-                            .into_iter()
-                            .take(SHELL_EVENT_QUEUE_CAPACITY.saturating_sub(events.len())),
-                    );
+                    append_shell_events(&mut events, snapshot);
                     snapshot.shell_events = events;
                 } else {
                     snapshot.shell_events.truncate(SHELL_EVENT_QUEUE_CAPACITY);
@@ -436,8 +439,18 @@ impl WindowState {
     }
 }
 
+fn append_shell_events(events: &mut Vec<wire::PaneEvent>, snapshot: &mut Snapshot) {
+    let remaining = SHELL_EVENT_QUEUE_CAPACITY.saturating_sub(events.len());
+    events.extend(
+        std::mem::take(&mut snapshot.shell_events)
+            .into_iter()
+            .take(remaining),
+    );
+}
+
 struct WindowWorker {
     program_resume: bool,
+    cell_deltas: bool,
     state: Mutex<WindowState>,
     disconnect: Arc<Disconnect>,
     wake: Box<dyn Fn() + Send + Sync>,
@@ -468,6 +481,8 @@ impl WindowWorker {
             }
         }
         let mut image_cache = (codec == WireCodec::Binary).then(WireImagePixelCache::default);
+        let mut received_cells = self.cell_deltas.then(ReceivedCells::default);
+        let mut deferred_shell_events = Vec::new();
         let mut stream = wire::WindowReader::default();
         loop {
             let WindowReply {
@@ -484,6 +499,7 @@ impl WindowWorker {
                 program_prompt.is_none() || self.program_resume,
                 "unexpected program prompt"
             );
+            let mut resync = None;
             let update = match view {
                 Reply::Snapshot(mut snapshot) => {
                     if let Some(cache) = &mut image_cache {
@@ -494,7 +510,23 @@ impl WindowWorker {
                             pane.frame.commit_uncached_images(cache)?;
                         }
                     }
-                    Some(WindowUpdate::Snapshot(snapshot))
+                    let applied = match &mut received_cells {
+                        Some(cells) => cells.apply(&mut snapshot)?,
+                        None => true,
+                    };
+                    if applied {
+                        if !deferred_shell_events.is_empty() {
+                            append_shell_events(&mut deferred_shell_events, &mut snapshot);
+                            snapshot.shell_events = std::mem::take(&mut deferred_shell_events);
+                        }
+                        Some(WindowUpdate::Snapshot(snapshot))
+                    } else {
+                        // The server already drained these occurrences. Keep
+                        // their order across a full-cell resynchronization.
+                        append_shell_events(&mut deferred_shell_events, &mut snapshot);
+                        resync = Some(snapshot.revision);
+                        None
+                    }
                 }
                 Reply::Unchanged => None,
                 Reply::Ended => Some(WindowUpdate::Ended),
@@ -519,7 +551,15 @@ impl WindowWorker {
                 let mut state = lock_or_recover(&self.state);
                 ensure!(state.polling, "unexpected session window poll response");
                 state.polling = false;
-                state.record_update(update);
+                if let Some(revision) = resync {
+                    // The image cache still received this revision, but
+                    // we cannot use its cells as the next base.
+                    state.after = Some(revision);
+                    state.resync_cells = true;
+                    state.refresh_after_poll = true;
+                } else {
+                    state.record_update(update);
+                }
                 if let Some(ClipboardWrite { epoch, text, part }) = clipboard
                     && let Some(text) = state.clipboard_parts.accept(part, text)
                 {
@@ -585,7 +625,14 @@ impl WindowWorker {
                     } else {
                         state.polling = true;
                         state.polled_selections = written_selections;
-                        Some(Request::Poll { after: state.after })
+                        Some(if self.cell_deltas {
+                            Request::PollCells {
+                                after: state.after,
+                                resync: std::mem::take(&mut state.resync_cells),
+                            }
+                        } else {
+                            Request::Poll { after: state.after }
+                        })
                     }
                 };
                 if let Some(poll) = poll {

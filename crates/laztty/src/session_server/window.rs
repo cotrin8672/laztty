@@ -7,7 +7,7 @@ use crate::{
     session_pipe::{Access, Pipe},
     session_wire::{self as wire, ClipboardParts, Reply, Request, WindowReply, WireCodec},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use laztty_core::lock_or_recover;
 use std::{
     sync::{Arc, Mutex, mpsc},
@@ -16,6 +16,12 @@ use std::{
 };
 
 const LONG_POLL_TIMEOUT: Duration = Duration::from_millis(250);
+
+struct ViewPoll {
+    after: Option<u64>,
+    cell_deltas: bool,
+    resync: bool,
+}
 
 mod delivery;
 pub(super) use delivery::PushSink;
@@ -84,7 +90,12 @@ impl Server {
                 let mut confirmed_images =
                     (codec == WireCodec::Binary).then(WireImageMetaCache::default);
                 let mut in_flight_images: Option<(u64, Vec<WireImageSent>)> = None;
-                for after in pending {
+                for ViewPoll {
+                    after,
+                    cell_deltas,
+                    resync,
+                } in pending
+                {
                     if let Some((sent_rev, keys)) = in_flight_images.take()
                         && after == Some(sent_rev)
                         && let Some(cache) = &mut confirmed_images
@@ -94,7 +105,12 @@ impl Server {
                     let idle_deadline = Instant::now() + LONG_POLL_TIMEOUT;
                     let (reply, next_in_flight) = loop {
                         let seq = output_wake.as_ref().map_or(0, |w| w.seq());
-                        let outcome = session.poll_view(id, after, confirmed_images.as_ref());
+                        let outcome = session.poll_view(
+                            id,
+                            if resync { None } else { after },
+                            confirmed_images.as_ref(),
+                            cell_deltas,
+                        );
                         let Feedback {
                             copied,
                             notice,
@@ -188,7 +204,7 @@ impl Server {
         attachment: &Attachment,
         access: Access,
         codec: WireCodec,
-        polls: &mpsc::SyncSender<Option<u64>>,
+        polls: &mpsc::SyncSender<ViewPoll>,
         feedback: &Arc<Mutex<Feedback>>,
         wake: Option<&ViewWake>,
         mut push: Option<PushSink>,
@@ -227,7 +243,25 @@ impl Server {
                 }
                 Request::Poll { after } => {
                     polls
-                        .try_send(after)
+                        .try_send(ViewPoll {
+                            after,
+                            cell_deltas: false,
+                            resync: false,
+                        })
+                        .context("session window poll queue is full")?;
+                    continue;
+                }
+                Request::PollCells { after, resync } => {
+                    ensure!(
+                        codec == WireCodec::Binary,
+                        "cell deltas require binary window framing"
+                    );
+                    polls
+                        .try_send(ViewPoll {
+                            after,
+                            cell_deltas: true,
+                            resync,
+                        })
                         .context("session window poll queue is full")?;
                     continue;
                 }
