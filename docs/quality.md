@@ -35,6 +35,12 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 
 ## CI の使い分け
 
+`window-geometry` または `quality.yml` の変更では Linux の `Prove window geometry` が必須になる。
+Linux で `cargo install --locked --version 0.68.0 kani-verifier`、`cargo kani setup`、
+`cargo kani -p laztty-geometry` の順に実行すると同じ証明を再生できる。整数座標のクリップ、
+ヒットテスト、飽和、固定個数のペインの余白を対象とし、浮動小数点の半径とスクロール曲線は
+`cargo test --locked -p laztty-geometry` のプロパティテストで検査する。
+
 ### Windows の実行環境を使う検査
 
 ソース上で `#[ignore]` を指定したテストは `python tools/test_inventory.py` で列挙する。CI の計画時に未分類・重複・消えた宣言があれば失敗する。実行結果は各ジョブで確認する。[実行区分と手動検証](test-inventory.md)

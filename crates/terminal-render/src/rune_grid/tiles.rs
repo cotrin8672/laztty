@@ -327,6 +327,8 @@ pub(super) fn append_sized(
 ) {
     let scene = &runtime.state;
     let cols = usize::from(scene.cols);
+    let grid_cols = scene.cols;
+    let rows = u16::try_from(cells.len().checked_div(cols).unwrap_or(0)).unwrap_or(u16::MAX);
     runtime.text.set_emit(Emit::Atlas);
     for block in cursors.sized_text {
         let [ox, oy] = block.origin;
@@ -339,37 +341,29 @@ pub(super) fn append_sized(
         };
         let scale = f32::from(height) * fraction;
         for clip in &block.clips {
-            let x = ox + i32::from(clip.offset[0]);
-            let y = oy + i32::from(clip.offset[1]);
-            let [w, h] = clip.size;
-            for row in y..y + i32::from(h) {
-                let Ok(row_index) = usize::try_from(row) else {
-                    continue;
-                };
-                let Ok(row_cell) = u16::try_from(row) else {
-                    continue;
-                };
-                let mut col = x.max(0);
-                let end = x + i32::from(w);
+            let span = |axis: usize, origin, limit| {
+                laztty_geometry::clip_cell_span(
+                    origin,
+                    clip.offset[axis].into(),
+                    clip.size[axis].into(),
+                    limit,
+                )
+                .unwrap_or_default()
+            };
+            let columns = span(0, ox, grid_cols);
+            for row in span(1, oy, rows) {
+                let row_index = usize::from(row);
+                let mut col = columns.start;
+                let end = columns.end;
                 while col < end {
-                    let Ok(col_index) = usize::try_from(col) else {
-                        break;
-                    };
-                    let index = row_index * cols + col_index;
+                    let index = row_index * cols + usize::from(col);
                     let Some(cell) = cells.get(index) else { break };
                     let start = col;
                     col += 1;
-                    while col < end
-                        && usize::try_from(col)
-                            .ok()
-                            .and_then(|col| cells.get(row_index * cols + col))
-                            == Some(cell)
+                    while col < end && cells.get(row_index * cols + usize::from(col)) == Some(cell)
                     {
                         col += 1;
                     }
-                    let Ok(start_cell) = u16::try_from(start) else {
-                        break;
-                    };
                     append_sized_run(
                         output,
                         runtime,
@@ -381,8 +375,6 @@ pub(super) fn append_sized(
                             row,
                             start,
                             end: col,
-                            start_cell,
-                            row_cell,
                             index,
                             scale,
                         },
@@ -406,11 +398,9 @@ fn align_sized(space: f32, mode: u8) -> f32 {
 struct SizedRun<'a> {
     block: &'a SizedText,
     cell: &'a Cell,
-    row: i32,
-    start: i32,
-    end: i32,
-    start_cell: u16,
-    row_cell: u16,
+    row: u16,
+    start: u16,
+    end: u16,
     index: usize,
     scale: f32,
 }
@@ -431,8 +421,6 @@ fn append_sized_run(
         row,
         start,
         end,
-        start_cell,
-        row_cell,
         index,
         scale,
     } = run;
@@ -460,12 +448,12 @@ fn append_sized_run(
         oy as f32 * ch + align_sized(ch * (f32::from(height) - scale), block.align[1]),
     ];
     let clip = [
-        start as f32 * cw,
-        row as f32 * ch,
-        end as f32 * cw,
-        (row + 1) as f32 * ch,
+        f32::from(start) * cw,
+        f32::from(row) * ch,
+        f32::from(end) * cw,
+        f32::from(row + 1) * ch,
     ];
-    let active = rows::active(cursors, start_cell, row_cell, index);
+    let active = rows::active(cursors, start, row, index);
     let original = rows::color(cell.fg, true).premul_srgb(1.0);
     let fill = if active {
         original

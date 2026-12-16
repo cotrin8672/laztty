@@ -6,7 +6,7 @@ pub fn facing_padding(
     gutter: u32,
     separator: [u32; 2],
 ) -> [u32; 4] {
-    let mut nearest = [u32::MAX; 4];
+    let mut nearest = [None::<u32>; 4];
     for &other in neighbors {
         for axis in 0..2 {
             let cross = 1 - axis;
@@ -14,36 +14,44 @@ pub fn facing_padding(
                 continue;
             }
             if let Some(gap) = bounds[axis].checked_sub(other[axis + 2]) {
-                nearest[axis] = nearest[axis].min(gap);
+                nearest[axis] = Some(nearest[axis].unwrap_or(gap).min(gap));
             }
             if let Some(gap) = other[axis].checked_sub(bounds[axis + 2]) {
-                nearest[axis + 2] = nearest[axis + 2].min(gap);
+                nearest[axis + 2] = Some(nearest[axis + 2].unwrap_or(gap).min(gap));
             }
         }
     }
     std::array::from_fn(|edge| {
-        if nearest[edge] <= separator[edge % 2] {
-            let available = nearest[edge].saturating_sub(gutter);
+        if let Some(gap) = nearest[edge].filter(|&gap| gap <= separator[edge % 2]) {
+            let available = gap.saturating_sub(gutter);
             // Give one side the remainder so odd separator sizes retain the same gutter.
-            (available + u32::from(edge < 2)) / 2
+            if edge < 2 {
+                available.div_ceil(2)
+            } else {
+                available / 2
+            }
         } else {
             margin
         }
     })
 }
 
-/// Clamp a pane card's padding so diagonally facing padded cards do not touch.
+/// Clamp a pane card's padding to keep diagonally facing cards apart.
+/// The cards may still meet at a single corner.
 pub fn separated_padding(index: usize, panes: &[[u32; 4]], padding: &[[u32; 4]]) -> [u32; 4] {
-    let bounds = panes[index];
-    let own = padding[index];
+    let (Some(&bounds), Some(&own)) = (panes.get(index), padding.get(index)) else {
+        return [0; 4];
+    };
     let mut safe = own;
     for (&other, pad) in panes.iter().zip(padding) {
         for axis in 0..2 {
             let cross = 1 - axis;
             let end = cross + 2;
-            // The facing edges of diagonal panes may still meet once padded.
-            if bounds[end].saturating_add(own[end]) <= other[cross].saturating_sub(pad[cross])
-                || other[end].saturating_add(pad[end]) <= bounds[cross].saturating_sub(own[cross])
+            // Compare the full padding against the gap without clipping either edge.
+            if u64::from(bounds[end]) + u64::from(own[end]) + u64::from(pad[cross])
+                <= u64::from(other[cross])
+                || u64::from(other[end]) + u64::from(pad[end]) + u64::from(own[cross])
+                    <= u64::from(bounds[cross])
             {
                 continue;
             }
@@ -60,9 +68,16 @@ pub fn separated_padding(index: usize, panes: &[[u32; 4]], padding: &[[u32; 4]])
 
 /// Largest corner radius that keeps logical pane corners inside the rounded card.
 pub fn corner_safe_radius(outer: [f32; 4], content: [f32; 4]) -> f32 {
-    let x_pad = (content[0] - outer[0]).min(outer[2] - content[2]);
-    let y_pad = (content[1] - outer[1]).min(outer[3] - content[3]);
-    x_pad + y_pad + (2. * x_pad * y_pad).sqrt()
+    if !outer.into_iter().chain(content).all(f32::is_finite) {
+        return 0.;
+    }
+    let pad = |a, b| {
+        (f64::from(content[a]) - f64::from(outer[a]))
+            .min(f64::from(outer[b]) - f64::from(content[b]))
+            .max(0.)
+    };
+    let (x, y) = (pad(0usize, 2usize), pad(1, 3));
+    (x + y + (2. * x * y).sqrt()).min(f64::from(f32::MAX)) as f32
 }
 
 #[cfg(test)]

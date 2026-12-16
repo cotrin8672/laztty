@@ -262,6 +262,52 @@ fn sized_text_skips_negative_columns_and_draws_visible_cells() {
 }
 
 #[test]
+fn sized_text_right_overflow_does_not_read_the_next_row() {
+    let (device, queue) = test_device();
+    let mut grid = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut font = RuneFont::new(96, Some("Consolas"), 11., true).unwrap();
+    let (cw, ch) = font.cell_size();
+    let (cols, rows) = (4u16, 2u16);
+    // Equal cells expose a run that accidentally continues into the next row.
+    let cells = vec![cell(""); usize::from(cols) * usize::from(rows)];
+    let placement = GridPlacement {
+        viewport: (4 * cw, 2 * ch),
+        origin: (0, 0),
+    };
+    let block = SizedText {
+        origin: [3, 0],
+        size: [3, 1],
+        fraction: [0, 0],
+        align: [0, 0],
+        text: "ABC".into(),
+        clips: vec![SizedTextClip {
+            offset: [0, 0],
+            size: [3, 1],
+        }],
+    };
+    grid.prepare(
+        &mut font,
+        &cells,
+        cols,
+        rows,
+        placement,
+        GridCursors {
+            sized_text: std::slice::from_ref(&block),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!grid.frame_text.is_empty(), "the last cell must still draw");
+    for glyph in &grid.frame_text {
+        assert_eq!(
+            glyph.clip,
+            [(3 * cw) as f32, 0., (4 * cw) as f32, ch as f32],
+            "the text clip must stay inside the last cell of the first row"
+        );
+    }
+}
+
+#[test]
 fn cached_tiles_invalidate_on_atlas_eviction() {
     let (device, queue) = test_device();
     let mut cached = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
