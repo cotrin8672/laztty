@@ -1,3 +1,5 @@
+use crate::ExtentRect;
+
 /// Pixel origin of a terminal grid and the right/bottom limits of its viewport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GridPlacement {
@@ -33,7 +35,7 @@ impl GridPlacement {
         )
     }
 
-    pub fn clip_grid(self, (cols, rows): (u16, u16), cell_size: (u32, u32)) -> Option<[u32; 4]> {
+    pub fn clip_grid(self, (cols, rows): (u16, u16), cell_size: (u32, u32)) -> Option<ExtentRect> {
         let (x, y) = self.origin;
         let left = i64::from(x).max(0);
         let top = i64::from(y).max(0);
@@ -43,12 +45,12 @@ impl GridPlacement {
         if right <= left || bottom <= top {
             return None;
         }
-        Some([
-            u32::try_from(left).ok()?,
-            u32::try_from(top).ok()?,
-            u32::try_from(right - left).ok()?,
-            u32::try_from(bottom - top).ok()?,
-        ])
+        Some(ExtentRect {
+            x: u32::try_from(left).ok()?,
+            y: u32::try_from(top).ok()?,
+            width: u32::try_from(right - left).ok()?,
+            height: u32::try_from(bottom - top).ok()?,
+        })
     }
 }
 
@@ -64,6 +66,7 @@ mod tests {
                 viewport: (7, 5),
             }
             .clip_grid((3, 2), (2, 2))
+            .map(ExtentRect::as_array)
         };
         assert_eq!(clip((-6, 0)), None);
         assert_eq!(clip((0, -4)), None);

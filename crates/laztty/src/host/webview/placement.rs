@@ -1,7 +1,7 @@
 use super::WebViewCells;
 use crate::host::split_motion::{PanePixels, SplitFrame};
 use crate::webview::Placement;
-use laztty_geometry::{PixelPoint, PixelRect, SurfacePlacement, place_surface};
+use laztty_geometry::{ExtentRect, PixelPoint, PixelRect, SurfacePlacement, place_surface};
 use laztty_render::GridPlacement;
 use laztty_session::{PanePlacement, PaneRect};
 use laztty_surface::CellSize;
@@ -86,7 +86,7 @@ pub(crate) fn placement(
     size: CellSize,
     cell_size: (u32, u32),
     grid: GridPlacement,
-    pane_clip: [u32; 4],
+    pane_clip: ExtentRect,
     displacement: u32,
     overlay_top: u32,
 ) -> Option<Placement> {
