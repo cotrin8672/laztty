@@ -32,7 +32,7 @@ WINDOWS_COVERAGE = (
     r"^tools/(build_windows|check_session_protocol_windows|check_coverage_panes|webview_test_artifacts|"
     r"check_ssh_webview_windows|check_shared_webview_windows|check_session_server_windows|"
     r"check_kitty_keyboard_windows|check_resize_windows|win32_harness|package_windows|"
-    r"check_changed_coverage|quality_complexity|e2e_retry)\.py$"
+    r"check_changed_coverage|quality_complexity|e2e_retry|webview_bootstrap_trace)\.py$"
 )
 MIRI_INPUTS = (
     r"^crates/(ghostty|terminal-core)/(src/.*\.rs|build\.rs|Cargo\.toml)$|^Cargo\.(toml|lock)$|"
@@ -48,7 +48,8 @@ DESKTOP_INPUTS = (
     r"^tools/(check_program_resume_windows|check_workspace_recovery_windows|check_session_server_windows|"
     r"check_kitty_keyboard_windows|win32_harness|check_shared_webview_windows|check_windows_native|"
     r"check_resize_windows|check_resume_receiver_windows|"
-    r"check_ordinary_launch_windows|check_neovim_resume_windows|check_session_e2e|program_resume_mixed|e2e_retry)\.py$|"
+    r"check_ordinary_launch_windows|check_neovim_resume_windows|check_session_e2e|program_resume_mixed|"
+    r"e2e_retry|webview_bootstrap_trace)\.py$|"
     r"^integrations/neovim/|"
     r"^tools/(build_windows|package_windows|check_distribution_desktop|check_session_protocol_windows|ci_quality_checks)\.py$"
 )

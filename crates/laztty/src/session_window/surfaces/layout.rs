@@ -199,7 +199,17 @@ impl AttachedWindow {
             let page = self.visual.surfaces.pages.get_mut(&target.id).unwrap();
             if !page.projected {
                 match page.send(&self.client, target.id, PageAction::Ready) {
-                    Ok(()) => page.projected = true,
+                    Ok(()) => {
+                        page.projected = true;
+                        if tracing::enabled!(
+                            target: crate::logging::WEBVIEW_BOOTSTRAP_TARGET,
+                            tracing::Level::DEBUG
+                        ) && let Some(surface) = self.scene.as_ref().and_then(|scene| {
+                            scene.surfaces.iter().find(|s| (s.pane, s.id) == target.id)
+                        }) {
+                            crate::logging::webview_bootstrap(&surface.instance, "gui_ready_sent");
+                        }
+                    }
                     Err(error) => {
                         tracing::warn!("project Orzma WebView2: {error:#}");
                         self.window.request_redraw();
