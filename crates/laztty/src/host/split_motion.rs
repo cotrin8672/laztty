@@ -86,19 +86,22 @@ impl PixelRect {
         let [left, top] = self.start.map(|v| v.max(0));
         let right = self.end[0].min(i64::from(viewport.0));
         let bottom = self.end[1].min(i64::from(viewport.1));
+        let clip = (right > left && bottom > top)
+            .then(|| {
+                Some([
+                    u32::try_from(left).ok()?,
+                    u32::try_from(top).ok()?,
+                    u32::try_from(right - left).ok()?,
+                    u32::try_from(bottom - top).ok()?,
+                ])
+            })
+            .flatten();
         PanePixels {
             origin: (
                 i32::try_from(self.start[0]).unwrap_or(i32::MAX),
                 i32::try_from(self.start[1]).unwrap_or(i32::MAX),
             ),
-            clip: (right > left && bottom > top).then(|| {
-                [
-                    left as u32,
-                    top as u32,
-                    (right - left) as u32,
-                    (bottom - top) as u32,
-                ]
-            }),
+            clip,
         }
     }
 }
@@ -353,7 +356,10 @@ impl SplitFrame {
             let mut pixels = divider.from.pixels(self.body.viewport);
             pixels.clip?;
             let cell = [self.cell.0, self.cell.1];
-            let extent = |axis| (divider.from.end[axis] - divider.from.start[axis]) as u32;
+            let extent = |axis: usize| -> u32 {
+                u32::try_from(divider.from.end[axis].abs_diff(divider.from.start[axis]))
+                    .unwrap_or(0)
+            };
             let axis = divider.axis;
             let offset = (i64::from(extent(axis)) - i64::from(cell[axis])) / 2;
             let mut origin = [pixels.origin.0, pixels.origin.1];

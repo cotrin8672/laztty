@@ -40,14 +40,15 @@ impl GridPlacement {
         let (right, bottom) = self.cell_pixel((cols.into(), rows.into()), cell_size);
         let right = right.min(i64::from(self.viewport.0));
         let bottom = bottom.min(i64::from(self.viewport.1));
-        (right > left && bottom > top).then(|| {
-            [
-                left as u32,
-                top as u32,
-                (right - left) as u32,
-                (bottom - top) as u32,
-            ]
-        })
+        if right <= left || bottom <= top {
+            return None;
+        }
+        Some([
+            u32::try_from(left).ok()?,
+            u32::try_from(top).ok()?,
+            u32::try_from(right - left).ok()?,
+            u32::try_from(bottom - top).ok()?,
+        ])
     }
 }
 

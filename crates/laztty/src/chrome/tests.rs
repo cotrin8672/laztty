@@ -364,7 +364,7 @@ fn buttons_caption_and_sidebar_rows_follow_the_painted_offset() {
     // Rows past the cards' bottom are clipped for input too.
     let mut low = chrome(26);
     low.layout = Some(Layout {
-        bottom: (top + stride + 5) as u32,
+        bottom: u32::try_from(top + stride + 5).unwrap(),
         ..layout(26)
     });
     assert_eq!(low.hit(at(14, top + stride + 4)), Some(ChromeHit::Tab(4)));

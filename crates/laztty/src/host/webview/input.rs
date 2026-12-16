@@ -31,9 +31,12 @@ pub(crate) fn wheel_deltas(delta: MouseScrollDelta) -> (i32, i32) {
 
 pub(crate) fn wheel_events(delta: MouseScrollDelta) -> impl Iterator<Item = (u32, u32)> {
     let (x, y) = wheel_deltas(delta);
-    [(WM_MOUSEHWHEEL, x as u32), (WM_MOUSEWHEEL, y as u32)]
-        .into_iter()
-        .filter(|&(_, amount)| amount != 0)
+    [
+        (WM_MOUSEHWHEEL, x.cast_unsigned()),
+        (WM_MOUSEWHEEL, y.cast_unsigned()),
+    ]
+    .into_iter()
+    .filter(|&(_, amount)| amount != 0)
 }
 
 pub(crate) fn button_message(button: MouseButton) -> (u32, u32, u32) {
@@ -60,5 +63,20 @@ pub(crate) fn mouse_message(
         Some(up)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negative_scroll_delta_preserves_twos_complement() {
+        let events: Vec<_> = wheel_events(MouseScrollDelta::LineDelta(1.0, -1.0)).collect();
+        let negative = (-i32::try_from(WHEEL_DELTA).unwrap()).cast_unsigned();
+        assert_eq!(
+            events,
+            vec![(WM_MOUSEHWHEEL, negative), (WM_MOUSEWHEEL, negative)]
+        );
     }
 }

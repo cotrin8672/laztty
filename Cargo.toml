@@ -57,6 +57,7 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
+cast_sign_loss = "warn"
 mem_forget = "warn"
 disallowed_methods = "warn"
 

@@ -195,8 +195,8 @@ fn divider_stroke(divider: &PositionedDivider, cell_size: (u32, u32)) -> Option<
     if end <= start {
         return None;
     }
-    clip[axis] = start as u32;
-    clip[axis + 2] = (end - start) as u32;
+    clip[axis] = u32::try_from(start).ok()?;
+    clip[axis + 2] = u32::try_from(end - start).ok()?;
     Some(clip)
 }
 

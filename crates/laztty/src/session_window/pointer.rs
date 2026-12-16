@@ -604,12 +604,7 @@ impl AttachedWindow {
                     self.body_grid(),
                     cell,
                 );
-                let x = point.x.checked_sub(pixels.origin.0)?;
-                let y = point.y.checked_sub(pixels.origin.1)?;
-                Some((
-                    u16::try_from(x as u32 / cell.0).ok()?,
-                    u16::try_from(y as u32 / cell.1).ok()?,
-                ))
+                palette_cell(point, pixels.origin, cell)
             })
             .unwrap_or((u16::MAX, u16::MAX));
         let Some(palette) = self.palette.as_mut() else {
@@ -672,10 +667,8 @@ impl AttachedWindow {
         let body = self.body_grid();
         let point = (x, y);
         if held_pane.is_none()
-            && (point.0 < 0
-                || point.1 < 0
-                || point.0 as u32 >= body.viewport.0
-                || point.1 as u32 >= body.viewport.1)
+            && !(u32::try_from(point.0).is_ok_and(|x| x < body.viewport.0)
+                && u32::try_from(point.1).is_ok_and(|y| y < body.viewport.1))
         {
             return None;
         }
@@ -829,6 +822,15 @@ impl AttachedWindow {
     }
 }
 
+fn palette_cell(point: POINT, origin: (i32, i32), cell: (u32, u32)) -> Option<(u16, u16)> {
+    let x = u32::try_from(point.x.checked_sub(origin.0)?).ok()?;
+    let y = u32::try_from(point.y.checked_sub(origin.1)?).ok()?;
+    Some((
+        u16::try_from(x / cell.0).ok()?,
+        u16::try_from(y / cell.1).ok()?,
+    ))
+}
+
 impl Hit {
     fn drop_position(self) -> KittyDropPosition {
         KittyDropPosition {
@@ -844,6 +846,18 @@ impl Hit {
 mod tests {
     use super::*;
     use crate::session_wire;
+
+    #[test]
+    fn palette_click_rejects_points_before_pane_origin() {
+        assert_eq!(
+            palette_cell(POINT { x: 9, y: 20 }, (10, 20), (10, 20)),
+            None
+        );
+        assert_eq!(
+            palette_cell(POINT { x: 10, y: 20 }, (10, 20), (10, 20)),
+            Some((0, 0))
+        );
+    }
 
     #[test]
     fn modal_wheel_keeps_partial_steps_only_for_the_same_target_and_mode() {
@@ -900,7 +914,7 @@ mod tests {
             let hit = Hit {
                 pane,
                 col: 0,
-                row: (y / 20) as u16,
+                row: u16::try_from(y / 20).unwrap(),
                 pixels: mouse_pixels((0, y), (10, 20)),
                 modes: Modes::default(),
             };

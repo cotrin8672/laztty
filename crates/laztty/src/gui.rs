@@ -124,7 +124,9 @@ impl Drop for ComApartment {
 }
 
 pub(crate) fn window_dpi(window: &Window) -> u32 {
-    (window.scale_factor() * 96.).round() as u32
+    #[expect(clippy::cast_sign_loss, reason = "scale factor is non-negative")]
+    let dpi = (window.scale_factor() * 96.).round() as u32;
+    dpi
 }
 
 pub(crate) fn refresh_rate(monitor: Option<&winit::monitor::MonitorHandle>) -> u32 {

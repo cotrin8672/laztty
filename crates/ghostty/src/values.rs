@@ -24,6 +24,10 @@ impl Mul<f32> for Rgb {
     type Output = Self;
 
     fn mul(self, scale: f32) -> Self {
+        #[expect(
+            clippy::cast_sign_loss,
+            reason = "channel result is clamped to 0..=255"
+        )]
         let channel = |value| (f32::from(value) * scale).clamp(0.0, 255.0) as u8;
         Self {
             r: channel(self.r),

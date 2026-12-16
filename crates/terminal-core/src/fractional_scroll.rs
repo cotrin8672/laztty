@@ -102,6 +102,10 @@ fn scroll_position(offset: usize, max: usize, fraction: f64, delta: f64) -> (usi
         change
     };
     let clamped = (offset as f64 + change).clamp(0., max as f64);
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "clamped is between zero and max, a valid usize"
+    )]
     let whole = clamped.floor() as usize;
     (whole, clamped - whole as f64)
 }

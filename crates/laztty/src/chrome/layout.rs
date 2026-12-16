@@ -151,7 +151,7 @@ impl SidebarLayout {
         {
             return None;
         }
-        let rel_y = (point.y - self.y) as u32;
+        let rel_y = u32::try_from(point.y - self.y).unwrap_or(0);
         let stride = self.stride().max(1);
         let row = (rel_y / stride) as usize;
         let in_row = rel_y % stride;
@@ -208,7 +208,8 @@ impl Layout {
         let icon_gap = dips(ICON_GAP_DIP, dpi);
         let dot_reserve = dips(STATUS_DOT_DIP + STATUS_DOT_GAP_DIP, dpi);
         let stride = pill_height + gap;
-        let available = (bottom as i32 - sidebar_top).max(0) as u32;
+        let available =
+            u32::try_from((i64::from(bottom) - i64::from(sidebar_top)).max(0)).unwrap_or(0);
         let rows = (available + gap) / stride.max(1);
         let text_x = pad_x + icon_width + icon_gap;
         let title_cols = width.saturating_sub(text_x + pad_x + dot_reserve) / cell.0.max(1);
@@ -252,17 +253,15 @@ impl Layout {
     pub(super) fn in_bar(&self, point: POINT) -> bool {
         self.offset > 0
             && point.x >= self.bar_x as i32
-            && (point.x as u32) < self.client.0
-            && point.y >= 0
-            && (point.y as u32) < self.offset
+            && u32::try_from(point.x).is_ok_and(|x| x < self.client.0)
+            && u32::try_from(point.y).is_ok_and(|y| y < self.offset)
     }
 
     pub(super) fn covers(&self, point: POINT) -> bool {
         self.aperture_top > 0
             && point.x >= self.bar_x as i32
-            && (point.x as u32) < self.client.0
-            && point.y >= 0
-            && (point.y as u32) < self.aperture_top
+            && u32::try_from(point.x).is_ok_and(|x| x < self.client.0)
+            && u32::try_from(point.y).is_ok_and(|y| y < self.aperture_top)
     }
 
     /// Buttons accept input only once fully revealed, never while sliding
@@ -273,9 +272,11 @@ impl Layout {
         }
         let x = point.x - self.buttons_x;
         let width = self.button_width.max(1) as i32;
-        (x >= 0)
-            .then(|| BUTTONS.get((x / width) as usize).copied())
-            .flatten()
+        if x < 0 {
+            return None;
+        }
+        let index = usize::try_from(x / width).ok()?;
+        BUTTONS.get(index).copied()
     }
 
     pub(super) fn sidebar_row(&self, point: POINT) -> Option<usize> {
@@ -286,6 +287,7 @@ impl Layout {
     }
 
     pub(super) fn in_zone(&self, point: POINT, zone: u32) -> bool {
-        point.x >= 0 && (point.x as u32) < self.client.0 && point.y >= 0 && (point.y as u32) < zone
+        u32::try_from(point.x).is_ok_and(|x| x < self.client.0)
+            && u32::try_from(point.y).is_ok_and(|y| y < zone)
     }
 }

@@ -124,7 +124,10 @@ impl Renderer {
         let mut client = RECT::default();
         // SAFETY: Caller guarantees `hwnd` is a valid live window handle; `client` is a valid out-pointer.
         unsafe { GetClientRect(hwnd, &mut client)? };
-        let size = (client.right.max(1) as u32, client.bottom.max(1) as u32);
+        let size = (
+            u32::try_from(client.right.max(1)).unwrap_or(u32::MAX),
+            u32::try_from(client.bottom.max(1)).unwrap_or(u32::MAX),
+        );
         let surface = GpuSurface::new(hwnd, size.0, size.1)?;
         let glyphs = RuneFont::new(dpi, font_family, font_points, false)?;
         let body = Box::new(RuneGrid::new(

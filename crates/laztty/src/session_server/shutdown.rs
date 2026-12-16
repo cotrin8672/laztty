@@ -122,7 +122,7 @@ unsafe extern "system" fn window_proc(
         WM_QUERYENDSESSION | WM_ENDSESSION => {
             // Restart Manager can leave a process alive after CLOSEAPP.
             // Never seal a running workspace for an application-only update.
-            if lparam as u32 & ENDSESSION_CLOSEAPP != 0 {
+            if lparam.cast_unsigned() as u32 & ENDSESSION_CLOSEAPP != 0 {
                 return isize::from(message == WM_QUERYENDSESSION);
             }
             if let Some(server) = OWNER.with(|owner| owner.get().and_then(Weak::upgrade)) {

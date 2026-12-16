@@ -170,9 +170,14 @@ impl RuneFont {
             .map_or(height * 0.5, |([_, top, _, bottom], _)| {
                 (top + bottom) * 0.5
             });
+        #[expect(
+            clippy::cast_sign_loss,
+            reason = "cell width and height are clamped to at least 1"
+        )]
+        let cell = (width as u32, height as u32);
         Ok(Self {
             dpi,
-            cell: (width as u32, height as u32),
+            cell,
             mono,
             symbols,
             regular,

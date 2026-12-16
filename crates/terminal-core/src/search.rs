@@ -130,7 +130,8 @@ impl HistorySearch {
             .enumerate()
             .map(move |(i, (a, b))| {
                 (
-                    (a.max(top) - top) as usize..=(b.min(end - 1) - top) as usize,
+                    usize::try_from(a.max(top) - top).unwrap_or(0)
+                        ..=usize::try_from(b.min(end - 1) - top).unwrap_or(0),
                     first + i == self.current,
                 )
             })

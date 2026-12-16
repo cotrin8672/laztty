@@ -26,7 +26,9 @@ impl Screen {
         let top = self.ghostty.native().history_rows().checked_sub(offset)?;
         match row {
             -1 if preceding => top.checked_sub(1),
-            row if (0..i32::from(rows)).contains(&row) => top.checked_add(row as u32),
+            row if (0..i32::from(rows)).contains(&row) => {
+                u32::try_from(row).ok().and_then(|row| top.checked_add(row))
+            }
             _ => None,
         }
     }

@@ -73,7 +73,7 @@ impl Screen {
             |i| {
                 let cell = terminal.native().text_cell(
                     i.rem_euclid(width) as u16,
-                    i.div_euclid(width) as u32,
+                    u32::try_from(i.div_euclid(width)).ok()?,
                     true,
                 )?;
                 Some(LinkCell {
@@ -84,7 +84,7 @@ impl Screen {
                     hidden: cell.hidden,
                 })
             },
-            |row| terminal.native().row_wrap(row as u32),
+            |row| u32::try_from(row).is_ok_and(|row| terminal.native().row_wrap(row)),
         )
     }
 
@@ -193,7 +193,8 @@ fn find_link(
                     self.entries.push_back((self.fetch)(i));
                 }
             }
-            self.entries[(index - self.start) as usize].as_ref()
+            let offset = usize::try_from(index - self.start).ok()?;
+            self.entries.get(offset)?.as_ref()
         }
     }
 
@@ -260,9 +261,9 @@ fn find_link(
         let mut finder = LinkFinder::new();
         finder.kinds(&[LinkKind::Url]);
         let found = finder.links(&text).find(|link| {
-            let pos = (lead - a) as usize;
-            offsets
-                .get(pos)
+            usize::try_from(lead - a)
+                .ok()
+                .and_then(|pos| offsets.get(pos))
                 .is_some_and(|&p| p > link.start() && p <= link.end())
         })?;
         let start = offsets.partition_point(|&p| p <= found.start());
@@ -274,11 +275,9 @@ fn find_link(
         }
         found.as_str().to_owned()
     };
-    Some(Link {
-        target,
-        cells: (a - visible.start).max(0) as usize
-            ..=(b.min(visible.end - 1) - visible.start) as usize,
-    })
+    let cells = usize::try_from((a - visible.start).max(0)).ok()?
+        ..=usize::try_from(b.min(visible.end - 1) - visible.start).ok()?;
+    Some(Link { target, cells })
 }
 
 impl TerminalSession {

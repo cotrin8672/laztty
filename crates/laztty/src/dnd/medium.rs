@@ -18,7 +18,7 @@ pub(crate) fn format_etc(cf: u16, tymed: i32) -> FORMATETC {
         cfFormat: cf,
         dwAspect: DVASPECT_CONTENT.0,
         lindex: -1,
-        tymed: tymed as u32,
+        tymed: tymed.cast_unsigned(),
         ..Default::default()
     }
 }

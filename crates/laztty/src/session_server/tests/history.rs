@@ -159,7 +159,7 @@ fn window_link_queries_follow_the_visible_frame_and_shared_windows_cannot_paste(
             );
             let result = link.link.unwrap();
             assert_eq!(result.point, point);
-            let start = point.row as usize * usize::from(initial.grid.0) + 4;
+            let start = usize::try_from(point.row).unwrap() * usize::from(initial.grid.0) + 4;
             assert_eq!(
                 result.link,
                 Some((url.into(), start..=start + url.len() - 1))

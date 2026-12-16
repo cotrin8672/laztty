@@ -250,7 +250,7 @@ impl Source {
                     self.state = State::Idle;
                     return self.error("EFBIG");
                 };
-                let operations = (meta.op & 3) as u8;
+                let operations = u8::try_from(meta.op & 3).unwrap_or(0);
                 if operations == 0 {
                     self.state = State::Idle;
                     return self.error("EINVAL");
