@@ -1,4 +1,4 @@
-use crate::*;
+use crate::{surface::SurfaceOffset, *};
 
 fn grid() -> GridPlacement {
     GridPlacement {
