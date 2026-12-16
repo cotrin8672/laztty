@@ -5,12 +5,12 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use laztty_render::Renderer;
 use std::{marker::PhantomData, path::PathBuf, rc::Rc, time::Instant};
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, POINT, WPARAM},
     Graphics::Dwm::{
         DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DwmSetWindowAttribute,
     },
+    System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
     UI::WindowsAndMessaging::{DispatchMessageW, MSG},
 };
 use winit::{
@@ -109,9 +109,15 @@ pub(crate) fn hwnd(window: &Window) -> Result<HWND> {
 pub(crate) struct ComApartment(PhantomData<Rc<()>>);
 
 impl ComApartment {
-    pub(crate) fn new() -> windows::core::Result<Self> {
+    pub(crate) fn new() -> windows_core::Result<Self> {
         // SAFETY: Initializes COM STA once on the GUI event-loop thread; paired with `Drop`.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+        unsafe {
+            windows_core::HRESULT(CoInitializeEx(
+                std::ptr::null(),
+                COINIT_APARTMENTTHREADED.cast_unsigned(),
+            ))
+            .ok()?
+        };
         Ok(Self(PhantomData))
     }
 }
