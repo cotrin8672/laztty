@@ -1,7 +1,7 @@
 use super::{SessionMux, view::View};
 use crate::{
-    keyboard::append_text,
     session_wire::{Input, Physical},
+    terminal_input::append_text,
 };
 use anyhow::{Context, Result, ensure};
 use laztty_core::{

@@ -1,5 +1,5 @@
 use super::win32::wide;
-use crate::clipboard::{get as get_clipboard, set as set_clipboard};
+use crate::win_clipboard::{get as get_clipboard, set as set_clipboard};
 use laztty_core::TerminalSession;
 use std::{
     io::{self, BufRead, Write},

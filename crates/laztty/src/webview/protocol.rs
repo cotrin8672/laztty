@@ -9,9 +9,9 @@ use std::rc::Rc;
 #[cfg(test)]
 use std::sync::Arc;
 
+use crate::session_wire::NativePageEvent;
 use anyhow::{Context, Result, ensure};
 use laztty_surface::{ForwardChord, Navigation, PageOutcome};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
@@ -29,7 +29,7 @@ use self::{
     },
 };
 use super::{Inbox, Step, configure_page_settings};
-pub(crate) use assets::{AssetSource, queue_asset_work};
+use crate::page_asset::matches_registration;
 pub(super) use frames::KeyboardFrames;
 pub(super) use shortcuts::{
     accelerator_handler, handle_shortcut_message, printable_script, update_shortcut_capture,
@@ -45,47 +45,9 @@ fn top_frame_preload(scripts: &[String]) -> String {
     format!("if (window === window.top) {{\n{}\n}}", scripts.join("\n"))
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(tag = "kind")]
-pub(crate) enum NativePageEvent {
-    #[serde(rename = "orzma.call")]
-    Call {
-        #[serde(rename = "reqId")]
-        page_req: String,
-        method: String,
-        #[serde(default)]
-        params: Value,
-    },
-    #[serde(rename = "orzma.emit")]
-    Emit {
-        event: String,
-        #[serde(default)]
-        payload: Value,
-    },
-    #[serde(skip)]
-    UrlChanged(String),
-    #[serde(skip)]
-    Asset { request: u64, url: String },
-    #[serde(skip)]
-    ForwardKey {
-        chord: ForwardChord,
-        scan: u8,
-        repeats: u16,
-        text: Option<char>,
-    },
-}
-
 enum Site {
     Registered(String),
     Remote,
-}
-
-fn matches_registration(url: &Url, handle: &str) -> bool {
-    url.scheme() == "orzma"
-        && url.host_str() == Some(handle)
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port().is_none()
 }
 
 impl Site {

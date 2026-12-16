@@ -3,8 +3,6 @@ mod cell_row;
 #[cfg(windows)]
 mod chrome;
 #[cfg(windows)]
-mod clipboard;
-#[cfg(windows)]
 mod config;
 #[cfg(windows)]
 mod dnd;
@@ -21,9 +19,9 @@ mod logging;
 #[cfg(windows)]
 mod options;
 #[cfg(windows)]
-mod palette;
+mod page_asset;
 #[cfg(windows)]
-mod search;
+mod palette;
 #[cfg(windows)]
 mod session_bridge;
 #[cfg(windows)]
@@ -43,6 +41,8 @@ mod session_wire;
 #[cfg(windows)]
 mod status_line;
 #[cfg(windows)]
+mod terminal_input;
+#[cfg(windows)]
 mod test_command;
 #[cfg(windows)]
 mod view_cli;
@@ -52,6 +52,8 @@ mod watch;
 mod webview;
 #[cfg(windows)]
 mod wheel_curve;
+#[cfg(windows)]
+mod win_clipboard;
 #[cfg(windows)]
 mod window_state;
 

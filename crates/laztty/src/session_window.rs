@@ -1,4 +1,5 @@
 //! GUI for an attached session. Only the server owns the terminal processes.
+mod clipboard;
 mod config;
 mod configured;
 mod consent;
@@ -106,7 +107,7 @@ pub(crate) struct AttachedWindow {
     software_retry: Option<Instant>,
     wheel: wheel::Wheel,
     zoom: i32,
-    clipboard_reads: crate::clipboard::ReadGate<ClipboardReadPrompt>,
+    clipboard_reads: clipboard::ReadGate<ClipboardReadPrompt>,
     program_prompt: Option<crate::session_wire::ProgramPrompt>,
     review_focus: program::ReviewFocus,
 }
@@ -348,7 +349,7 @@ impl AttachedWindow {
             let proxy = self.output_proxy.clone();
             self.clipboard_reads
                 .offer(self.options.clipboard_read, eligible, prompt, || {
-                    crate::clipboard::ask_read(move || {
+                    clipboard::ask(move || {
                         if !queued.swap(true, Ordering::AcqRel) {
                             let _ = proxy.send_event(Wake::Output);
                         }
@@ -358,7 +359,7 @@ impl AttachedWindow {
         for (prompt, allowed) in answered.into_iter().chain(immediate) {
             // The dialog may have taken the focus; the pane must still be shown.
             let text = if allowed && self.active_terminal() == Some(prompt.pane) {
-                crate::clipboard::get(hwnd(&self.window)?)
+                crate::win_clipboard::get(hwnd(&self.window)?)
             } else {
                 None
             };
@@ -372,10 +373,10 @@ impl AttachedWindow {
         if let Some(text) = self.client.take_clipboard()
             && self.window.has_focus()
         {
-            crate::clipboard::write_from_terminal(hwnd(&self.window)?, &text);
+            crate::win_clipboard::write_from_terminal(hwnd(&self.window)?, &text);
         }
         if let Some(text) = self.client.take_copied_output() {
-            crate::clipboard::set(hwnd(&self.window)?, &text);
+            crate::win_clipboard::set(hwnd(&self.window)?, &text);
         }
         if let Some(message) = self.client.take_notice() {
             self.show_notice(message);

@@ -17,6 +17,7 @@ pub use history::HistoryAction;
 mod tests;
 mod view;
 mod webview;
+pub(crate) use webview::NativePageEvent;
 mod window;
 // Limit page requests across the whole attachment, including all mounts.
 pub(crate) const ASSET_REQUESTS: usize = 32;
