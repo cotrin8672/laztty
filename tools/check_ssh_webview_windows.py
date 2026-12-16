@@ -27,6 +27,7 @@ from check_session_server_windows import start_managed_server, USER, Client, Des
 from check_shared_webview_windows import click, marker
 from distribution_desktop.fixture import Console, connect_control, cup, mark
 from distribution_desktop.window import private_webviews
+from ssh_webview_evidence import NAMES_PREFIX, UIA_PREFIX, probe_consent, verify_click
 from win32_harness import ROOT, key, wait_until
 
 # rustc emits this executable only in the private fixture directory.
@@ -53,10 +54,22 @@ SCRIPT = """
     const answer = await window.orzma.call('roundtrip', {id, prior});
     if (answer !== id) throw new Error('misdelivered reply');
     const events = [];
+    let clicked = false, settle;
     for (const kind of ['mouseover','mousedown','mouseleave','mouseup','mousemove','pointercancel']) {
-        window.addEventListener(kind, e => events.push([kind, e.clientX, e.clientY]));
+        window.addEventListener(kind, e => {
+            events.push([kind, e.clientX, e.clientY]);
+            if (events.length > 32) events.shift();
+            clearTimeout(settle);
+            // Report an incomplete gesture only after input settles. Do not
+            // interleave extra RPCs with a normal press/release.
+            if (!clicked) settle = setTimeout(() => {
+                if (!clicked) window.orzma.call('pointerTrace', {id, events}).catch(() => {});
+            }, 300);
+        });
     }
     window.onclick = async e => {
+        clicked = true;
+        clearTimeout(settle);
         const color = await window.orzma.call('clicked',{id, x:e.clientX, y:e.clientY, events});
         document.documentElement.style.background = color;
     };
@@ -96,6 +109,10 @@ def fixture():
                 params = event["params"]
                 ident = params["id"]
                 assert params.get("prior") is None, params
+                if event["method"] == "pointerTrace":
+                    Path("pointer.json").write_text(json.dumps(params))
+                    send(op="reply", reqId=event["reqId"], ok=True, value=ident)
+                    continue
                 if event["method"] == "clicked":
                     # The reply can make the click marker visible immediately.
                     # Publish its evidence first, never the preceding guest's.
@@ -113,45 +130,46 @@ def fixture():
         raise
 
 
-def consent_texts(desktop, hwnd, root):
+def consent_texts(check, desktop, hwnd, label):
     script = (
         "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
-        "Add-Type -AssemblyName UIAutomationClient;"
-        "Add-Type -AssemblyName UIAutomationTypes;"
+        "$ErrorActionPreference='Stop';"
+        f"function Write-LazttyUiaStage($name) {{ [Console]::WriteLine('{UIA_PREFIX}'+$name); [Console]::Out.Flush() }};"
+        "Write-LazttyUiaStage 'script_started';"
+        "Add-Type -AssemblyName UIAutomationClient; Write-LazttyUiaStage 'client_loaded';"
+        "Add-Type -AssemblyName UIAutomationTypes; Write-LazttyUiaStage 'types_loaded';"
         f"$root=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{int(hwnd)});"
-        "$names=@($root.FindAll([System.Windows.Automation.TreeScope]::Descendants,"
-        "[System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name });"
-        "ConvertTo-Json -InputObject $names -Compress"
+        "Write-LazttyUiaStage 'element_resolved';"
+        "$children=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,"
+        "[System.Windows.Automation.Condition]::TrueCondition); Write-LazttyUiaStage 'descendants_found';"
+        "$names=@($children | ForEach-Object { $_.Current.Name }); Write-LazttyUiaStage 'names_read';"
+        f"[Console]::WriteLine('{NAMES_PREFIX}'+(ConvertTo-Json -InputObject $names -Compress));"
+        "Write-LazttyUiaStage 'names_written'"
     )
-    log = root / f"consent-uia-{secrets.token_hex(4)}.log"
+    log = check.root / f"consent-uia-{secrets.token_hex(4)}.log"
     powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    process = DesktopProcess(
-        desktop, str(powershell),
-        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-        root, dict(os.environ), log,
+    return probe_consent(
+        lambda: DesktopProcess(
+            desktop, str(powershell),
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+            check.root, dict(os.environ), log,
+        ),
+        log, lambda stage, **data: check.record(stage, label=label, **data),
     )
-    try:
-        status = process.wait(15)
-        raw = log.read_text(encoding="utf-8-sig", errors="replace")
-    finally:
-        if process.poll() is None:
-            process.terminate()
-            process.wait(5)
-        log.unlink(missing_ok=True)
-    if status != 0:
-        raise RuntimeError(f"UI Automation helper failed: {raw!r}")
-    names = json.loads(raw)
-    return names if isinstance(names, list) else [names]
 
 
-def count_acks(check):
+def ack_ids(check):
     path = check.cwd / "acks"
     if not path.exists():
-        return 0
+        return []
     # The fixture appends one newline-terminated ID per page.
     ids = path.read_text(encoding="utf-8").split("\n")[:-1]
     assert all(ids) and len(ids) == len(set(ids)), ids
-    return len(ids)
+    return ids
+
+
+def count_acks(check):
+    return len(ack_ids(check))
 
 
 def wait_ack(check, client, label, expected, seconds):
@@ -195,7 +213,8 @@ def guest(check, desktop, name, label, allow):
     prompt = wait_until(lambda: window("#32770"), 30, f"{label} visible execution consent", interval=.2)
     owner = window("LazttyWindow")
     assert owner and USER.GetWindow(prompt, 4) == owner, "consent must belong to the attached window"
-    texts = wait_until(lambda: consent_texts(desktop, prompt, check.root) or None, 8,
+    check.record("consent dialog visible", label=label, pid=proc.pid)
+    texts = wait_until(lambda: consent_texts(check, desktop, prompt, label) or None, 8,
                        f"{label} consent UI Automation contents", interval=.2)
     text = "\n".join(texts)
     assert "shared SSH session" in text and "JavaScript" in text, (text, texts)
@@ -232,7 +251,7 @@ def scenario(check, desktop, recovery):
         return {p for p in base.glob("attach-*") if (p / "profile").is_dir()}
 
     check.env.pop("WEBVIEW2_USER_DATA_FOLDER", None)
-    check.env["RUST_LOG"] = "warn,laztty::session_window=debug"
+    check.env["RUST_LOG"] = "warn,laztty::session_window=debug,laztty::webview_input=debug"
     check.env["LAZTTY_LOG_FILE"] = str(check.output / "window.log")
     check.env["PATH"] = str(check.root) + os.pathsep + check.env["PATH"]
     start_managed_server(check, desktop, "webview", ssh_share=True)
@@ -241,15 +260,17 @@ def scenario(check, desktop, recovery):
                        sys.executable, Path(__file__).resolve(), "--fixture"],
                        check.root, foreground=False, desktop=desktop)
 
-    def verify_click(client, label):
-        click(check, client, LOADED, label, expected=(CLICKED, label + "-click"))
-        hit = json.loads((check.cwd / "click.json").read_text())
-        assert hit["id"] == (check.cwd / "acks").read_text().splitlines()[-1], hit
-        assert hit["x"] > 0 and hit["y"] > 0, hit
-        check.record("directory click", label=label, **hit)
+    def click_guest(client, label):
+        ids = ack_ids(check)
+        check.record("directory click started", label=label, pid=client.process.pid)
+        verify_click(
+            lambda: click(check, client, LOADED, label, expected=(CLICKED, label + "-click")),
+            check.cwd, ids[-1], lambda stage, **data: check.record(stage, label=label, **data),
+        )
+        assert ack_ids(check) == ids, f"{label}: unexpected page ACK during click"
 
     wait_ack(check, owner, "direct", 1, 25)
-    verify_click(owner, "direct")
+    click_guest(owner, "direct")
     assert not profiles()
     denied, _ = guest(check, desktop, name, "denied", False)
     assert not base.exists(), "denial created an SSH UDF"
@@ -281,7 +302,7 @@ def scenario(check, desktop, recovery):
         check.record("directory script and RPC", label=label, browser_pids=pids,
                      profile=token.name, milliseconds=round(elapsed * 1000),
                      bytes=total)
-        verify_click(allowed, label)
+        click_guest(allowed, label)
         return allowed, token, pids
 
     def retire(allowed, token, label):
