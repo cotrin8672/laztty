@@ -102,6 +102,8 @@ pub(crate) struct MultipleCursors {
     text_color: ColorSpec,
     cursor_color: ColorSpec,
     pending_clear: Option<PendingClear>,
+    #[cfg(test)]
+    test_clear_time: Option<Instant>,
 }
 
 pub(crate) struct ResolveContext<'a> {
@@ -245,10 +247,12 @@ impl MultipleCursors {
             return;
         }
         let previous = std::mem::take(&mut self.cursors);
-        self.pending_clear.get_or_insert_with(|| PendingClear {
-            held: previous,
-            deadline: Instant::now() + CLEAR_BATCH_DELAY,
-        });
+        if self.pending_clear.is_none() {
+            self.pending_clear = Some(PendingClear {
+                held: previous,
+                deadline: self.clear_time(Instant::now) + CLEAR_BATCH_DELAY,
+            });
+        }
     }
 
     /// Clear extra cursors immediately without batching (e.g. ED 2/3/22, alt-screen switch).
@@ -279,8 +283,40 @@ impl MultipleCursors {
         }
     }
 
+    fn clear_time(&self, wall_clock: impl FnOnce() -> Instant) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = self.test_clear_time {
+            return now;
+        }
+        wall_clock()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_clear_time(&mut self, now: Option<Instant>) {
+        self.test_clear_time = now;
+    }
+
+    pub(crate) fn clear_is_held(&self) -> bool {
+        self.pending_clear.is_some()
+    }
+
     pub(crate) fn clear_deadline(&self) -> Option<Instant> {
         self.pending_clear.as_ref().map(|pending| pending.deadline)
+    }
+
+    pub(crate) fn clear_wakeup(&self) -> Option<Instant> {
+        // Manual time only advances with a worker command, not an OS timer.
+        #[cfg(test)]
+        if self.test_clear_time.is_some() {
+            return None;
+        }
+        self.clear_deadline()
+    }
+
+    pub(crate) fn expire_pending_clear(&mut self, now: Instant) -> bool {
+        self.clear_deadline()
+            .is_some_and(|at| at <= self.clear_time(|| now))
+            && self.commit_pending_clear()
     }
 
     pub(crate) fn commit_pending_clear(&mut self) -> bool {
@@ -296,7 +332,7 @@ impl MultipleCursors {
             && let Some(pending) = self
                 .pending_clear
                 .as_ref()
-                .filter(|pending| pending.deadline > Instant::now())
+                .filter(|pending| pending.deadline > self.clear_time(Instant::now))
         {
             &pending.held
         } else {

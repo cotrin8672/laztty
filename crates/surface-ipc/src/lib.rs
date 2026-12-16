@@ -1,4 +1,8 @@
 //! Authenticated IPC for local panes and their inline surfaces.
+#![forbid(unsafe_code)]
+#![warn(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+#![cfg_attr(not(test), warn(clippy::indexing_slicing, clippy::unwrap_used))]
+
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -7,6 +11,7 @@ mod control;
 #[cfg(windows)]
 mod ext;
 #[cfg(any(windows, test))]
+#[warn(clippy::arithmetic_side_effects)]
 mod framing;
 #[cfg(windows)]
 mod placement_ready;

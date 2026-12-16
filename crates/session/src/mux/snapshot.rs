@@ -1,5 +1,8 @@
 //! Logical layout only. The caller projects its own durable pane data and
 //! supplies fresh slots at restore time. No runtime session needs serde.
+#![warn(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+#![cfg_attr(not(test), warn(clippy::unwrap_used))]
+
 use super::{Multiplexer, Pane, PaneId, PaneProgram, PaneRect, Tab, TabId};
 use anyhow::{Result, ensure};
 use kukaku::LayoutNode;

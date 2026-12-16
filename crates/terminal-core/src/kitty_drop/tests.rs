@@ -822,3 +822,15 @@ fn wire_bytes_round_trip_as_base64_text() {
     };
     assert_eq!(data.0, [0, 255, 7]);
 }
+
+mod codec_properties;
+mod source_sequences;
+mod target_sequences;
+
+fn cases(default: u32) -> proptest::test_runner::Config {
+    let mut config = proptest::test_runner::Config::default();
+    if std::env::var_os("PROPTEST_CASES").is_none() {
+        config.cases = default;
+    }
+    config
+}
