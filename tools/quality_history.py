@@ -10,15 +10,21 @@ import subprocess
 DESKTOP_STEP = "Verify scroll, WebView clicks and pane input using the packaged ZIP"
 PREVIOUS_DESKTOP_STEP = "Verify scroll, WebView clicks and pane input on private desktops"
 DESKTOP_REPORTS = "Collect all desktop reports"
+RUNTIME_CORPUS_STEP = "Replay geometry, APC, OSC 7577 and pane navigation corpora"
+PREVIOUS_RUNTIME_CORPUS_STEPS = (
+    "Replay geometry, terminal stream and pane navigation corpora",
+    "Replay the geometry, registered-pane APC and pane navigation corpora",
+)
 RUNTIME_CHECKS = {
     "address-sanitizer": {
         "ASan": "Test the terminal core and Ghostty wrapper with Rust AddressSanitizer",
     },
     "loom-and-fuzz": {
-        "Corpus": "Replay the geometry, registered-pane APC and pane navigation corpora",
+        "Corpus": RUNTIME_CORPUS_STEP,
         "Loom": "Model the session server wake",
         "fuzz · grid_placement": "Generate bounded geometry cases",
         "fuzz · apc_stream": "Vary chunk boundaries for valid registered-pane APC operations",
+        "fuzz · resume_stream": "Vary OSC 7577 read boundaries alongside normal terminal output",
         "fuzz · pane_navigation": "Compare pane navigation with a cell grid after layout and focus changes",
     },
 }
@@ -37,6 +43,11 @@ def runtime_jobs(actions, run_id):
     for name, checks in RUNTIME_CHECKS.items():
         job = jobs.get(name, {})
         steps = {step["name"]: step["conclusion"] for step in job.get("steps", [])}
+        if name == "loom-and-fuzz":
+            # The most recent scheduled/manual run may predate the step rename.
+            for previous in PREVIOUS_RUNTIME_CORPUS_STEPS:
+                if previous in steps:
+                    steps.setdefault(RUNTIME_CORPUS_STEP, steps[previous])
         missing = "skipped" if job.get("conclusion") == "skipped" else None
         results[name] = {"id": job.get("id"), "result": job.get("conclusion"),
                          "steps": {label: steps.get(step, missing) for label, step in checks.items()}}
