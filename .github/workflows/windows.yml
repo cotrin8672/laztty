@@ -10,6 +10,10 @@ on:
     types: [checks_requested]
   workflow_dispatch:
     inputs:
+      host_mutation_trial:
+        description: Test up to two changed Windows-host mutations (Windows suite only)
+        type: boolean
+        default: false
       suite:
         description: Checks to run on the selected ref
         type: choice
@@ -25,7 +29,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || github.event_name }}-${{ inputs.suite || 'windows' }}-${{ inputs.quality_check || 'all' }}
+  group: windows-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || github.event_name }}-${{ inputs.suite || 'windows' }}-${{ inputs.quality_check || 'all' }}-${{ inputs.host_mutation_trial || false }}
   cancel-in-progress: true
 
 jobs:
@@ -191,6 +195,20 @@ jobs:
             external=false
           fi
           printf 'external=%s\n' "$external" >> "$GITHUB_OUTPUT"
+
+          # A missing comparison must not skip the fixed retention sample.
+          retention=true
+          if [[ "$base" =~ ^[a-f0-9]{40}$ && "$base" != 0000000000000000000000000000000000000000 ]] &&
+             git cat-file -e "$base^{commit}" 2>/dev/null; then
+            printf 'mutation_base=%s\n' "$base" >> "$GITHUB_OUTPUT"
+            if git diff --quiet "$base" HEAD -- crates/laztty/src/session_server/persistence.rs \
+                 crates/laztty/src/session_server/persistence/ crates/laztty/Cargo.toml Cargo.toml Cargo.lock \
+                 .cargo rust-toolchain rust-toolchain.toml .github/actions/windows-build .github/actions/ghostty-vt \
+                 .github/workflows/windows.yml tools/check_quality_mutants.py tools/test_quality_mutants.py; then
+              retention=false
+            fi
+          fi
+          printf 'retention=%s\n' "$retention" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/windows-build
         id: build
         with:
@@ -268,6 +286,44 @@ jobs:
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
+      - name: Verify mutation harness selection
+        run: python -m unittest discover -s tools -p test_quality_mutants.py
+      - name: Check automatic workspace retention mutations
+        id: retention-mutations
+        if: steps.ghostty_abi.outputs.retention != 'false'
+        timeout-minutes: 8
+        env:
+          PYTHONUTF8: '1'
+        run: python tools/check_quality_mutants.py retention --mode sample --in-place
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.retention-mutations.outcome != 'skipped' }}
+        with:
+          name: windows-retention-mutations
+          path: target/quality/retention-mutation/
+          if-no-files-found: error
+          retention-days: 14
+      - name: List changed Windows-host mutation candidates without running them
+        id: host-mutation-discovery
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        shell: bash
+        env:
+          BASE: ${{ steps.ghostty_abi.outputs.mutation_base }}
+          PYTHONUTF8: '1'
+        run: python tools/check_quality_mutants.py windows-diff --base "$BASE"
+      - name: Try up to two changed Windows-host mutations against the first parent
+        id: host-mutation-trial
+        if: github.event_name == 'workflow_dispatch' && inputs.host_mutation_trial
+        timeout-minutes: 12
+        env:
+          PYTHONUTF8: '1'
+        run: python tools/check_quality_mutants.py windows-diff --trial --in-place
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && (steps.host-mutation-discovery.outcome != 'skipped' || steps.host-mutation-trial.outcome != 'skipped') }}
+        with:
+          name: windows-mutation-exploration
+          path: target/quality/windows-mutation-exploration/
+          if-no-files-found: error
+          retention-days: 14
       - name: Check pending program recovery and durable discard mutations
         id: resume-mutations
         env:

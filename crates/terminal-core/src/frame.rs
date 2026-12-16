@@ -18,19 +18,37 @@ impl TerminalSession {
         self.frame_with_history(include_preceding).0
     }
 
-    /// Read a completed frame and its coordinates from the same publication.
+    /// Read a frame and its coordinates captured together.
+    /// A demand-mode read requests a viewport from the worker or uses the saved one.
     pub fn frame_with_history(&self, include_preceding: bool) -> (Frame, FrameHistory) {
         self.acknowledge_redraw();
-        let display = self.latest_display();
-        let mut frame = display.frame.clone();
-        if !include_preceding {
-            frame.omit_preceding();
+        self.default_frame().with_history(include_preceding)
+    }
+
+    pub(crate) fn default_frame(&self) -> Arc<crate::worker::DisplayFrame> {
+        if self.shared.frame_mode == crate::FrameMode::OnDemand {
+            let shared = self.shared.clone();
+            if let Ok(frame) = self.worker.try_query(move |screen| {
+                let mut frame = crate::worker::DisplayFrame::capture(screen);
+                shared.remember_view(&mut frame.frame, frame.history, frame.revision);
+                Arc::new(frame)
+            }) {
+                return frame;
+            }
         }
-        (frame, display.history)
+        self.cached_frame()
+    }
+
+    pub(crate) fn cached_frame(&self) -> Arc<crate::worker::DisplayFrame> {
+        crate::worker::lock_or_recover(&self.shared.display)
+            .cached
+            .clone()
     }
 
     pub(crate) fn latest_display(&self) -> Arc<crate::worker::Display> {
-        crate::worker::lock_or_recover(&self.shared.display).clone()
+        crate::worker::lock_or_recover(&self.shared.display)
+            .status
+            .clone()
     }
 }
 

@@ -406,6 +406,7 @@ impl Launcher {
                 },
                 clipboard: backend,
                 kitty_graphics: kitty_graphics.for_local_pty(ssh_host.is_none()),
+                frame_mode: laztty_core::FrameMode::OnDemand,
             },
         )
         .context("launch terminal process")?;
