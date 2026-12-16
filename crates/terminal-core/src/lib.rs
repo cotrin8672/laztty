@@ -94,6 +94,7 @@ impl Size {
 
 struct Shared {
     display: Mutex<Arc<worker::Display>>,
+    frame_mode: worker::FrameMode,
     notify: Box<dyn Fn(TerminalEvent) + Send + Sync>,
     pending: AtomicBool,
     output_interval_ns: AtomicU32,

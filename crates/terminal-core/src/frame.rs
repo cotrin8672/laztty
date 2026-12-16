@@ -18,15 +18,19 @@ impl TerminalSession {
         self.frame_with_history(include_preceding).0
     }
 
-    /// Read a completed frame and its coordinates from the same publication.
+    /// Read a frame and its coordinates captured together.
     pub fn frame_with_history(&self, include_preceding: bool) -> (Frame, FrameHistory) {
         self.acknowledge_redraw();
-        let display = self.latest_display();
-        let mut frame = display.frame.clone();
-        if !include_preceding {
-            frame.omit_preceding();
+        self.default_frame().with_history(include_preceding)
+    }
+
+    pub(crate) fn default_frame(&self) -> Arc<crate::worker::DisplayFrame> {
+        if self.shared.frame_mode == crate::worker::FrameMode::OnDemand
+            && let Ok(frame) = self.worker.try_query(crate::worker::DisplayFrame::capture)
+        {
+            return Arc::new(frame);
         }
-        (frame, display.history)
+        self.latest_display().cached.clone()
     }
 
     pub(crate) fn latest_display(&self) -> Arc<crate::worker::Display> {

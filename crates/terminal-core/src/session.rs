@@ -15,7 +15,7 @@ impl TerminalSession {
     }
 
     pub fn user_vars(&self) -> std::sync::Arc<UserVars> {
-        self.latest_display().frame.user_vars.clone()
+        self.latest_display().user_vars.clone()
     }
 
     /// Allow the next notification even when a hidden pane wasn't drawn.
@@ -126,11 +126,22 @@ impl TerminalSession {
         input: crossbeam_channel::Receiver<Vec<u8>>,
         writer: mpsc::Sender<Vec<u8>>,
     ) -> Self {
+        Self::test_session_with_frame_mode(create, notify, input, writer, worker::FrameMode::Cache)
+    }
+
+    pub(crate) fn test_session_with_frame_mode(
+        create: impl FnOnce() -> Screen + Send + 'static,
+        notify: impl Fn(TerminalEvent) + Send + Sync + 'static,
+        input: crossbeam_channel::Receiver<Vec<u8>>,
+        writer: mpsc::Sender<Vec<u8>>,
+        frame_mode: worker::FrameMode,
+    ) -> Self {
         let (worker, shared) = worker::start(
             move || Ok(create()),
             Box::new(notify),
             input,
             writer.clone(),
+            frame_mode,
         )
         .unwrap();
         Self {

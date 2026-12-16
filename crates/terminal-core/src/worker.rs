@@ -1,4 +1,4 @@
-use crate::{Frame, FrameHistory, Modes, Screen, Shared, TerminalEvent};
+use crate::{Screen, Shared, TerminalEvent};
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender, after, never, select_biased, unbounded};
 use std::{
@@ -9,6 +9,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+mod display;
+pub(super) use display::{Display, DisplayFrame, FrameMode};
 
 /// Acquire a mutex even if another thread panicked while holding it.
 /// Used for mutexes protecting single-value swaps, caches, or simple
@@ -73,30 +76,6 @@ impl ClipboardReadRequest {
 impl Drop for ClipboardReadRequest {
     fn drop(&mut self) {
         self.finish(None);
-    }
-}
-
-/// A complete view produced on the same thread as the Ghostty terminal.
-pub(super) struct Display {
-    pub frame: Frame,
-    pub history: FrameHistory,
-    pub revision: u64,
-    pub modes: Modes,
-    pub scroll_limit: usize,
-    pub program_status: Option<String>,
-}
-
-impl Display {
-    fn capture(screen: &mut Screen) -> Self {
-        let frame = screen.frame_for_display(true);
-        Self {
-            frame,
-            history: screen.frame_history(),
-            revision: screen.revision,
-            modes: screen.ghostty.native().modes(),
-            scroll_limit: screen.ghostty.max_scroll_offset(),
-            program_status: screen.program_status.summary(),
-        }
     }
 }
 
@@ -170,6 +149,7 @@ pub(super) fn start(
     notify: Box<dyn Fn(TerminalEvent) + Send + Sync>,
     output: Receiver<Vec<u8>>,
     replies: mpsc::Sender<Vec<u8>>,
+    frame_mode: FrameMode,
 ) -> Result<(Worker, Arc<Shared>)> {
     let (send, commands) = unbounded::<Command>();
     let send = Arc::new(send);
@@ -185,10 +165,10 @@ pub(super) fn start(
                     return;
                 }
             };
-            let display = Display::capture(&mut screen);
-            let next_image = display.frame.next_image_frame;
+            let (display, next_image) = Display::capture(&mut screen, None);
             let shared = Arc::new(Shared {
                 display: Mutex::new(Arc::new(display)),
+                frame_mode,
                 notify,
                 pending: Default::default(),
                 output_interval_ns: Default::default(),
@@ -224,9 +204,19 @@ struct Owner {
 
 impl Owner {
     fn publish(&mut self, notify: bool) {
+        self.publish_with(self.shared.frame_mode, notify);
+    }
+
+    fn publish_with(&mut self, frame_mode: FrameMode, notify: bool) {
         self.next_repaint = Instant::now() + self.interval();
-        let display = Display::capture(&mut self.screen);
-        self.next_image = display.frame.next_image_frame;
+        let cached = match frame_mode {
+            FrameMode::Cache => None,
+            // Attached views capture their own viewport at their own cadence.
+            // Keep only the fallback frame here, never an extra per-read grid.
+            FrameMode::OnDemand => Some(lock_or_recover(&self.shared.display).cached.clone()),
+        };
+        let (display, next_image) = Display::capture(&mut self.screen, cached);
+        self.next_image = next_image;
         // The consumer takes an Arc and releases this lock before copying or drawing.
         let previous = {
             let mut latest = lock_or_recover(&self.shared.display);
@@ -310,7 +300,8 @@ impl Owner {
                         self.flush_effects();
                         self.screen.program_status.expire_transient();
                         self.screen.update_progress(None);
-                        self.publish(false);
+                        // Keep a last complete frame even if the worker is later unavailable.
+                        self.publish_with(FrameMode::Cache, false);
                         self.shared.ended.store(true, Ordering::Release);
                         (self.shared.notify)(TerminalEvent::Output);
                         // The host may still inspect the final screen after EOF.
@@ -341,7 +332,7 @@ impl Owner {
                 self.dirty |= self.screen.multiple_cursors.commit_pending_clear();
             }
             let clear_held = self.screen.multiple_cursors.clear_deadline().is_some();
-            // Avoid building another full frame for every PTY chunk during
+            // Avoid requesting another publication for every PTY chunk during
             // a key burst while the host already has a redraw queued.
             let interactive =
                 now < interactive_until && !self.shared.pending.load(Ordering::Acquire);
@@ -447,6 +438,7 @@ mod tests {
             Box::new(|_| {}),
             out_rx,
             reply_tx,
+            FrameMode::Cache,
         )
         .unwrap();
 

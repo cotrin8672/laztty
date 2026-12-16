@@ -1,3 +1,4 @@
+mod demand_frames;
 mod multiple_cursors;
 mod osc_effects;
 mod resize;
@@ -106,16 +107,18 @@ fn clipboard_query_is_answered_released_or_superseded_through_its_request() {
 #[test]
 fn repaint_deadline_and_synchronized_update_timeout_wake_without_more_output() {
     for registered in [false, true] {
-        verify_repaint_deadline(registered);
+        for mode in [worker::FrameMode::Cache, worker::FrameMode::OnDemand] {
+            verify_repaint_deadline(registered, mode);
+        }
     }
 }
 
-fn verify_repaint_deadline(registered: bool) {
+fn verify_repaint_deadline(registered: bool, mode: worker::FrameMode) {
     let (wake, wakes) = mpsc::channel();
 
     let (write, reads) = crossbeam_channel::bounded(2);
     let (replies, _received) = mpsc::channel();
-    let session = TerminalSession::test_session(
+    let session = TerminalSession::test_session_with_frame_mode(
         move || {
             let mut screen = Screen::new(Size::new(8, 2).unwrap()).unwrap();
             if registered {
@@ -129,6 +132,7 @@ fn verify_repaint_deadline(registered: bool) {
         },
         reads,
         replies,
+        mode,
     );
     session.set_output_refresh_rate(60);
     let next = || {

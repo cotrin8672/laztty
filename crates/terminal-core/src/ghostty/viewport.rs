@@ -35,14 +35,7 @@ impl TerminalSession {
                 let frame = screen.attachment_frame(attachment, include_preceding);
                 (frame, screen.frame_history())
             })
-            .unwrap_or_else(|_| {
-                let display = self.latest_display();
-                let mut frame = display.frame.clone();
-                if !include_preceding {
-                    frame.omit_preceding();
-                }
-                (frame, display.history)
-            })
+            .unwrap_or_else(|_| self.latest_display().cached.with_history(include_preceding))
     }
 
     pub fn scroll_attachment_for_frame(&self, attachment: u64, rows: f64, shift: bool) -> bool {
