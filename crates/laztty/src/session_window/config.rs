@@ -104,7 +104,8 @@ impl AttachedWindow {
         let dpi = dpi(&self.window);
         let (zoom, font_size) = scaled_font_size(new.font_size, self.zoom, new.font_zoom_factor);
         if let Err(error) =
-            self.renderer
+            self.visual
+                .renderer
                 .reconfigure(dpi, new.opacity, new.font.as_deref(), font_size)
         {
             if old_acrylic != acrylic {
@@ -126,7 +127,7 @@ impl AttachedWindow {
                 self.zoom,
                 self.options.font_zoom_factor,
             );
-            self.renderer.reconfigure(
+            self.visual.renderer.reconfigure(
                 dpi,
                 self.options.opacity,
                 self.options.font.as_deref(),
@@ -137,7 +138,7 @@ impl AttachedWindow {
         if self.options.resize_only != new.resize_only {
             self.window.set_decorations(!new.resize_only);
         }
-        apply_render_options(&mut self.renderer, &new);
+        apply_render_options(&mut self.visual.renderer, &new);
         self.zoom = zoom;
         let webview_changed = self.options.webview != new.webview;
         if palette_changed && let Some(scene) = &mut self.scene {
@@ -146,7 +147,7 @@ impl AttachedWindow {
         self.options = new;
         self.cursor_color = None;
         self.shell_events.clear();
-        self.palette = None;
+        self.modal.close_palette();
         *self.shortcut.borrow_mut() = ShortcutState::new(self.options.keys.clone());
         self.reload_webview_config(webview_changed, force);
         self.displayed_layout = None;

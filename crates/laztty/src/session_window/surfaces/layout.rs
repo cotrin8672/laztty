@@ -132,7 +132,7 @@ impl Surfaces {
 
 impl AttachedWindow {
     pub(in crate::session_window) fn show_surfaces(&self) -> bool {
-        self.palette.is_none() && !self.history_active() && self.config.error.is_none()
+        !self.modal.is_active() && self.config.error.is_none()
     }
 
     pub(in crate::session_window) fn surface_targets(
@@ -142,12 +142,12 @@ impl AttachedWindow {
         scroll: &HashMap<u64, u32>,
     ) -> Vec<Target> {
         let mut targets = Vec::new();
-        if self.surfaces.pages.is_empty() {
+        if self.visual.surfaces.pages.is_empty() {
             return targets;
         }
         let body = self.body_grid();
-        let cell = self.renderer.cell_size();
-        let chrome = self.renderer.chrome_aperture_top();
+        let cell = self.visual.renderer.cell_size();
+        let chrome = self.visual.renderer.chrome_aperture_top();
         for pane in &scene.panes {
             let pane_id = pane.placement.id;
             let pixels = PanePixels::displayed(split, pane.placement, body, cell);
@@ -164,7 +164,7 @@ impl AttachedWindow {
                     continue;
                 };
                 let id = (pane_id, surface.id);
-                if self.surfaces.pages.contains_key(&id)
+                if self.visual.surfaces.pages.contains_key(&id)
                     && let Some(placement) = projected(anchor, body, pixels, cell, offset, chrome)
                 {
                     targets.push(Target {
@@ -181,22 +181,22 @@ impl AttachedWindow {
     }
 
     pub(in crate::session_window) fn present_surfaces(&mut self, targets: Vec<Target>) {
-        self.surfaces.targets = targets;
-        for (id, error) in std::mem::take(&mut self.surfaces.errors) {
+        self.visual.surfaces.targets = targets;
+        for (id, error) in std::mem::take(&mut self.visual.surfaces.errors) {
             self.surface_failed(id, error);
         }
-        if let Some(id) = self.surfaces.focused
-            && !self.surfaces.accepts(id)
+        if let Some(id) = self.visual.surfaces.focused
+            && !self.visual.surfaces.accepts(id)
         {
             self.blur_surface();
         }
-        if let Some(id) = self.surfaces.hover
-            && !self.surfaces.accepts(id)
+        if let Some(id) = self.visual.surfaces.hover
+            && !self.visual.surfaces.accepts(id)
         {
             self.surface_leave();
         }
-        for target in &self.surfaces.targets {
-            let page = self.surfaces.pages.get_mut(&target.id).unwrap();
+        for target in &self.visual.surfaces.targets {
+            let page = self.visual.surfaces.pages.get_mut(&target.id).unwrap();
             if !page.projected {
                 match page.send(&self.client, target.id, PageAction::Ready) {
                     Ok(()) => page.projected = true,
