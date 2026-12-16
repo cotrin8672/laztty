@@ -27,6 +27,7 @@ MANUAL_REVIEW_FILES = {
     "tools/check_quality_mutants.py",
     "tools/test_inventory.py",
     "tools/check_windows_native.py",
+    "tools/e2e_retry.py",
     "tools/check_test_execution.py",
     "tools/check_coverage_panes.py",
     "tools/distribution_desktop/pane_input.py",

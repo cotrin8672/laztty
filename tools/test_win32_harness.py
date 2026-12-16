@@ -1,14 +1,21 @@
 """Unit tests for the shared Win32 test harness (no live GUI required)."""
 
 import ctypes
+import importlib.util
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
 import win32_harness
 from tool_imports import tool_imports
+
+HAS_DESKTOP_DEPS = sys.platform == "win32" and all(
+    importlib.util.find_spec(name) for name in ("PIL", "psutil")
+)
 
 
 class PaneInputTests(unittest.TestCase):
@@ -83,8 +90,84 @@ class Win32HarnessTests(unittest.TestCase):
             win32_harness.wait_until(lambda: next(attempts), 1.0, "ready signal", interval=0),
             "ready",
         )
-        with self.assertRaisesRegex(RuntimeError, "Timed out waiting for missing signal"):
+        with self.assertRaisesRegex(win32_harness.ProbeTimeout, "Timed out waiting for missing signal"):
             win32_harness.wait_until(lambda: False, 0.01, "missing signal", interval=0.002)
+
+    def test_timeout_scale_defaults_to_one_and_validates_environment(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LAZTTY_E2E_TIMEOUT_SCALE", None)
+            self.assertEqual(win32_harness.timeout_scale(), 1.0)
+        for raw, expected in (("2.0", 2.0), (" 1.5 ", 1.5)):
+            with self.subTest(raw=raw), mock.patch.dict(
+                os.environ, {"LAZTTY_E2E_TIMEOUT_SCALE": raw}
+            ):
+                self.assertEqual(win32_harness.timeout_scale(), expected)
+        for raw in ("", "abc", "0", "-1", "0.5", "nan", "inf"):
+            with self.subTest(raw=raw), mock.patch.dict(
+                os.environ, {"LAZTTY_E2E_TIMEOUT_SCALE": raw}
+            ):
+                with self.assertRaises(ValueError):
+                    win32_harness.timeout_scale()
+
+    def test_wait_until_scales_deadline_once_and_raises_probe_timeout(self):
+        for raw, expected in (("1", 0.5), ("2", 1.0)):
+            clock = [0.0]
+
+            def monotonic():
+                return clock[0]
+
+            def sleep(delta):
+                clock[0] += delta
+
+            with self.subTest(scale=raw), mock.patch.dict(
+                os.environ, {"LAZTTY_E2E_TIMEOUT_SCALE": raw}
+            ), mock.patch.object(win32_harness.time, "monotonic", monotonic), mock.patch.object(
+                win32_harness.time, "sleep", sleep
+            ):
+                with self.assertRaises(win32_harness.ProbeTimeout) as caught:
+                    win32_harness.wait_until(lambda: False, 0.5, "scaled probe", interval=0.25)
+            self.assertIsInstance(caught.exception, RuntimeError)
+            self.assertEqual(clock[0], expected)
+
+    def test_wait_file_delegates_raw_timeout_to_wait_until(self):
+        with mock.patch.dict(
+            os.environ, {"LAZTTY_E2E_TIMEOUT_SCALE": "2.0"}
+        ), mock.patch.object(win32_harness, "wait_until", return_value="ok") as wait:
+            self.assertEqual(win32_harness.wait_file("out.txt", "ok", timeout=7), "ok")
+        wait.assert_called_once()
+        self.assertEqual(wait.call_args.args[1], 7)
+
+    @unittest.skipUnless(HAS_DESKTOP_DEPS, "requires Windows with Pillow and psutil")
+    def test_private_window_until_scales_and_raises_probe_timeout(self):
+        from distribution_desktop import window as desktop_window
+
+        self.assertIs(desktop_window.ProbeTimeout, win32_harness.ProbeTimeout)
+        window = object.__new__(desktop_window.PrivateWindow)
+        window.process = mock.Mock(process=123)
+        clock = [0.0]
+
+        def monotonic():
+            return clock[0]
+
+        def sleep(delta):
+            clock[0] += delta
+
+        with mock.patch.dict(
+            os.environ, {"LAZTTY_E2E_TIMEOUT_SCALE": "2.0"}
+        ), mock.patch.object(
+            desktop_window, "wait_process", return_value=desktop_window.WAIT_TIMEOUT
+        ), mock.patch.object(desktop_window.time, "monotonic", monotonic), mock.patch.object(
+            desktop_window.time, "sleep", sleep
+        ):
+            with self.assertRaises(desktop_window.ProbeTimeout) as caught:
+                window.until(lambda: None, "private window", timeout=0.4)
+        self.assertIsInstance(caught.exception, RuntimeError)
+        self.assertAlmostEqual(clock[0], 0.8)
+
+        with mock.patch.object(desktop_window, "wait_process", return_value=0):
+            with self.assertRaises(RuntimeError) as exited:
+                window.until(lambda: None, "private window", timeout=0.01)
+        self.assertNotIsInstance(exited.exception, win32_harness.ProbeTimeout)
 
     def test_wait_file_reads_utf8_bom_and_matches_expected_substring(self):
         with tempfile.TemporaryDirectory() as tmp:

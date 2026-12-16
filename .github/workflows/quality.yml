@@ -69,7 +69,7 @@ jobs:
           persist-credentials: false
       - name: Test CI routing and result checks
         run: |
-          for pattern in test_ci_quality_checks.py 'test_quality*.py' test_inventory_test.py test_check_test_execution.py test_coverage.py; do
+          for pattern in test_ci_quality_checks.py 'test_quality*.py' test_inventory_test.py test_check_test_execution.py test_coverage.py test_e2e_retry.py; do
             python -m unittest discover -s tools -p "$pattern"
           done
       - name: Inventory ignored Rust tests
@@ -273,9 +273,10 @@ jobs:
     timeout-minutes: 35
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      # Re-executed test helpers can be killed during profile initialization. Share the
-      # parent's continuous counters by binary signature instead of writing a header per PID.
-      LLVM_PROFILE_FILE_NAME: laztty-%m.profraw
+      LAZTTY_E2E_TIMEOUT_SCALE: '2.0'
+      # Keep continuous mode: re-executed test helpers can be killed while a raw
+      # profile header is incomplete. Use a single merge-pool specifier.
+      LLVM_PROFILE_FILE_NAME: laztty-%8m.profraw
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -321,6 +322,8 @@ jobs:
           if (!(Test-Path -LiteralPath $env:COVERAGE_EXE -PathType Leaf)) { throw 'Missing instrumented laztty.exe' }
       - name: Run instrumented workspace tests
         shell: pwsh
+        env:
+          RUST_TEST_THREADS: '4'
         run: |
           . "$env:RUNNER_TEMP/coverage-env.ps1"
           cargo +stable test --locked --workspace
@@ -710,7 +713,9 @@ jobs:
     name: Check changed Rust lines
     needs: [source, complexity, host-coverage]
     if: >-
-      !cancelled() && needs.source.outputs.base != '' &&
+      !cancelled() && needs.source.result == 'success' &&
+      needs.complexity.result == 'success' && needs.host-coverage.result == 'success' &&
+      needs.source.outputs.base != '' &&
       contains(fromJSON(needs.source.outputs.required || '[]'), 'host-coverage')
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -723,23 +728,36 @@ jobs:
           ref: ${{ needs.source.outputs.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Download complexity report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: '{complexity,windows-workspace-coverage}-${{ needs.source.outputs.sha }}'
-          path: target/quality/inputs
+          name: complexity-${{ needs.source.outputs.sha }}
+          path: target/quality/inputs/complexity-${{ needs.source.outputs.sha }}
+      - name: Download Windows coverage report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-workspace-coverage-${{ needs.source.outputs.sha }}
+          path: target/quality/inputs/windows-workspace-coverage-${{ needs.source.outputs.sha }}
       - name: Compare executable lines after matching moved functions
         run: |
+          inputs=target/quality/inputs
+          complexity="$inputs/complexity-$SOURCE_SHA"
+          coverage="$inputs/windows-workspace-coverage-$SOURCE_SHA"
+          for file in "$complexity/base-complexity.json" "$complexity/complexity.json"; do
+            [[ -s "$file" ]] || { echo "::error::complexity succeeded but did not export $file"; exit 1; }
+          done
+          [[ -s "$coverage/coverage.info" ]] ||
+            { echo "::error::host-coverage succeeded but did not export $coverage/coverage.info"; exit 1; }
           git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
           args=()
           if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == merge_group ]]; then
             args=(--enforce)
           fi
-          inputs=target/quality/inputs
-          python3 tools/check_changed_coverage.py "$inputs/windows-workspace-coverage-$SOURCE_SHA/coverage.info" \
-            --base "$BASE_SHA" --complexity-dir "$inputs/complexity-$SOURCE_SHA" \
+          python3 tools/check_changed_coverage.py "$coverage/coverage.info" \
+            --base "$BASE_SHA" --complexity-dir "$complexity" \
             --output target/quality/changed.json "${args[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && hashFiles('target/quality/changed.json') != '' }}
         with:
           name: changed-coverage-${{ needs.source.outputs.sha }}
           path: target/quality/changed.json
