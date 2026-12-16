@@ -17,10 +17,6 @@ import sys
 import tempfile
 import time
 
-from distribution_desktop.pointer_evidence import (
-    POINTER_TRACE, enable_native_pointer_log, now_utc, verify_placement_hits,
-)
-
 
 def fixture(view):
     # Keep stdout on ConPTY so the interactive window launcher is exercised.
@@ -46,6 +42,7 @@ def fixture(view):
 
 def placement_fixture():
     from distribution_desktop.fixture import connect_control
+    from distribution_desktop.pointer_evidence import POINTER_TRACE
     import os
     import traceback
 
@@ -122,6 +119,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--placement-fixture"]:
     sys.exit()
 
 
+# ConPTY launches this mode with Python -I -S. It cannot import sibling modules.
 if __name__ == "__main__" and sys.argv[1:2] == ["--fixture"]:
     fixture(sys.argv[2])
     sys.exit()
@@ -142,6 +140,7 @@ from check_kitty_keyboard_windows import (
     VK_CONTROL, VK_LCONTROL, attached_keyboard, focus, hold_modifier, private_desktop, tap,
 )
 from check_session_server_windows import start_managed_server, USER, cleanup_servers, fixture_server, isolated_check
+from distribution_desktop.pointer_evidence import enable_native_pointer_log, now_utc, verify_placement_hits
 from distribution_desktop.window import GuiThreadInfo, gui_info, capture_client, client_to_screen, pack_point, bounds
 from e2e_retry import retry_timeout
 from webview_bootstrap_trace import verify_bootstrap
