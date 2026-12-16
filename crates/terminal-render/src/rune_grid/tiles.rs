@@ -211,12 +211,7 @@ fn emit_row_tiles(
             RichLayoutOptions::default().byte_order(true),
         );
         runtime.text.set_glyph_inks(tile.color, &[]);
-        let original = tile.color.premul_srgb(1.);
-        let fill = if active {
-            original
-        } else {
-            tint.dim_fill(original)
-        };
+        let fill = glyph_fill(tile.color.premul_srgb(1.), active, tint);
         let (scale, impression) = match tile.fit.raster {
             CellRaster::Glyph { .. } => (None, None),
             CellRaster::FittedOutline { scale, impression } => (Some(scale), impression),
@@ -239,16 +234,25 @@ fn emit_row_tiles(
                 .text
                 .set_glyph_effect(Some(GlyphEffect::Stroke { width_px: stroke }));
             emit(&mut runtime.text, origin, quads);
-            append_masks(output, quads, clip, fill, &mut pages);
+            append_masks(output, quads, clip, fill, Some(&mut pages));
             runtime.text.set_glyph_effect(None);
         }
 
         emit(&mut runtime.text, origin, quads);
-        append_quads_cached(output, runtime, quads, clip, fill, active, tint, &mut pages);
+        append_quads(
+            output,
+            runtime,
+            quads,
+            clip,
+            fill,
+            active,
+            tint,
+            Some(&mut pages),
+        );
         if let Some([dx, dy]) = impression {
             let fill = fill.map(|channel| channel * 0.94);
             emit(&mut runtime.text, [origin[0] + dx, origin[1] + dy], quads);
-            append_masks(output, quads, clip, fill, &mut pages);
+            append_masks(output, quads, clip, fill, Some(&mut pages));
         }
     }
     if let Some(pages) = pages {
@@ -281,38 +285,26 @@ fn record_mask_page(q: &GlyphQuad, pages: &mut Option<Vec<(u16, u32)>>) {
     }
 }
 
+fn glyph_fill(original: [f32; 4], active: bool, tint: &mut PaneTint) -> [f32; 4] {
+    if active {
+        original
+    } else {
+        tint.dim_fill(original)
+    }
+}
+
 fn append_masks(
     output: &mut Vec<Instance>,
     quads: &[GlyphQuad],
     clip: [f32; 4],
     fill: [f32; 4],
-    pages: &mut Option<Vec<(u16, u32)>>,
+    mut pages: Option<&mut Option<Vec<(u16, u32)>>>,
 ) {
     for q in quads.iter().filter(|q| q.color == 0) {
-        record_mask_page(q, pages);
-        output.push(mask(q, clip, fill));
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn append_quads_cached(
-    output: &mut Vec<Instance>,
-    runtime: &mut Runtime<Scene>,
-    quads: &[GlyphQuad],
-    clip: [f32; 4],
-    fill: [f32; 4],
-    active: bool,
-    tint: &mut PaneTint,
-    pages: &mut Option<Vec<(u16, u32)>>,
-) {
-    for q in quads {
-        if q.color == 0 {
+        if let Some(pages) = pages.as_deref_mut() {
             record_mask_page(q, pages);
-            output.push(mask(q, clip, fill));
-        } else {
-            *pages = None;
-            push_color_glyph(output, runtime, q, clip, fill, active, tint);
         }
+        output.push(mask(q, clip, fill));
     }
 }
 
@@ -454,12 +446,7 @@ fn append_sized_run(
         f32::from(row + 1) * ch,
     ];
     let active = rows::active(cursors, start, row, index);
-    let original = rows::color(cell.fg, true).premul_srgb(1.0);
-    let fill = if active {
-        original
-    } else {
-        tint.dim_fill(original)
-    };
+    let fill = glyph_fill(rows::color(cell.fg, true).premul_srgb(1.0), active, tint);
     runtime.text.set_glyph_inks(rows::color(cell.fg, true), &[]);
     let synthetic = cell.bold && font.synthetic_bold();
     if synthetic {
@@ -470,21 +457,17 @@ fn append_sized_run(
         runtime
             .text
             .glyphs_for_layout(&layout, 1.0, origin, false, quads);
-        output.extend(
-            quads
-                .iter()
-                .filter(|q| q.color == 0)
-                .map(|q| mask(q, clip, fill)),
-        );
+        append_masks(output, quads, clip, fill, None);
         runtime.text.set_glyph_effect(None);
     }
     quads.clear();
     runtime
         .text
         .glyphs_for_layout(&layout, 1.0, origin, false, quads);
-    append_quads(output, runtime, quads, clip, fill, active, tint);
+    append_quads(output, runtime, quads, clip, fill, active, tint, None);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_quads(
     output: &mut Vec<Instance>,
     runtime: &mut Runtime<Scene>,
@@ -493,11 +476,18 @@ fn append_quads(
     fill: [f32; 4],
     active: bool,
     tint: &mut PaneTint,
+    mut pages: Option<&mut Option<Vec<(u16, u32)>>>,
 ) {
     for q in quads.iter() {
         if q.color == 0 {
+            if let Some(pages) = pages.as_deref_mut() {
+                record_mask_page(q, pages);
+            }
             output.push(mask(q, clip, fill));
         } else {
+            if let Some(pages) = pages.as_deref_mut() {
+                *pages = None;
+            }
             push_color_glyph(output, runtime, q, clip, fill, active, tint);
         }
     }
