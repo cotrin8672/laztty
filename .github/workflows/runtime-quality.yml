@@ -75,7 +75,7 @@ jobs:
           workspaces: |
             .
             fuzz
-      - name: Replay geometry, terminal stream and pane navigation corpora
+      - name: Replay geometry, APC, OSC 7577 and pane navigation corpora
         id: replay
         shell: bash
         run: |
