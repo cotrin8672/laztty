@@ -3,7 +3,8 @@
 from pathlib import Path
 from typing import NamedTuple
 
-from check_workspace_recovery_windows import F2, F4, ready_pane, saved_layout, shells, stop_server
+from check_workspace_recovery_windows import F2, F4, saved_layout, shells, stop_server
+from distribution_desktop.recovery import ready_pane
 from win32_harness import close, wait_until
 
 

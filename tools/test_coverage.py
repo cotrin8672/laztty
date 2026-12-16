@@ -112,6 +112,55 @@ class ChangedCoverage(unittest.TestCase):
         self.assertEqual(changed.evaluate(changed.summarize({}, {}))["failures"], [])
         self.assertIn(path, changed.evaluate(changed.summarize({path: {5}}, {}))["failures"][0])
 
+    def test_llvm_omits_module_facade_but_runtime_still_has_to_pass(self):
+        # #169: llvm-cov listed the new runtime but not the mod/use-only crate root.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            facade, runtime = "crates/win-ipc/src/lib.rs", "crates/win-ipc/src/runtime.rs"
+            (root / facade).parent.mkdir(parents=True)
+            (root / facade).write_text(
+                "//! Windows local IPC runtime, security descriptors and named pipes.\n\n"
+                "#[cfg(windows)]\npub mod pipe;\n#[cfg(windows)]\nmod runtime;\n"
+                "#[cfg(windows)]\npub mod security;\n\n#[cfg(windows)]\npub use runtime::shared_runtime;\n")
+            (root / runtime).write_text("pub fn shared_runtime() { initialize(); }\n")
+            changes = {facade: {1, 6, 7, 9, 10, 11}, runtime: set(range(1, 19))}
+            rows = {i: i != 17 for i in range(7, 18)}
+            report = changed.summarize(changes, {runtime: rows}, root)
+            self.assertEqual(report["files"][0]["status"], "no_executable_lines")
+            self.assertEqual((report["covered"], report["total"]), (10, 11))
+            self.assertEqual(report["files"][1]["missed"], ["17"])
+            self.assertFalse(changed.evaluate(report)["failures"])
+            rows[8] = rows[9] = False
+            below = changed.summarize(changes, {runtime: rows}, root)
+            self.assertIn("8/11 changed lines covered, need 80%", changed.evaluate(below)["failures"][0])
+            missing = changed.summarize(changes, {"crates/win-ipc/src/pipe.rs": {1: True}}, root)
+            self.assertEqual(changed.evaluate(missing)["failures"], [f"{runtime}: no LCOV measurement"])
+
+    def test_missing_measurement_requires_a_complete_declaration_file_and_a_measured_crate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = "crates/demo/src/nested/mod.rs"
+            (root / path).parent.mkdir(parents=True)
+            measured = {"crates/demo/src/other.rs": {1: True}}
+            declarations = "mod worker; // worker entry point\npub(crate) use worker::{\n    start, stop,\n};\n"
+
+            def status(coverage):
+                return changed.summarize({path: {1}}, coverage, root)["status"]
+
+            self.assertEqual(status(measured), "unmeasured")
+            (root / path).write_text(declarations)
+            self.assertEqual(status(measured), "no_executable_lines")
+            for coverage in ({}, {"crates/other/src/module.rs": {1: True}},
+                             {"crates/demo/src/tests.rs": {1: True}}, {**measured, path: {}}):
+                with self.subTest(coverage=coverage):
+                    self.assertEqual(status(coverage), "unmeasured")
+            for body in ("", "// no declarations", declarations + "fn run() {}",
+                         "mod worker; fn run() {}", "mod worker { fn run() {} }", "include!(\"worker.rs\");",
+                         "#[generate]\nmod worker;", "pub use worker::start; setup!();"):
+                with self.subTest(body=body):
+                    (root / path).write_text(body)
+                    self.assertEqual(status(measured), "unmeasured")
+
     def test_enforced_cli_preserves_failed_report_for_review(self):
         with tempfile.TemporaryDirectory() as directory:
             lcov, output = (Path(directory) / f for f in ("test.info", "out.json"))

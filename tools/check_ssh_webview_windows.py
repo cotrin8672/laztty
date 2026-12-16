@@ -97,8 +97,10 @@ def fixture():
                 ident = params["id"]
                 assert params.get("prior") is None, params
                 if event["method"] == "clicked":
-                    send(op="reply", reqId=event["reqId"], ok=True, value="#36b97c")
+                    # The reply can make the click marker visible immediately.
+                    # Publish its evidence first, never the preceding guest's.
                     Path("click.json").write_text(json.dumps(params))
+                    send(op="reply", reqId=event["reqId"], ok=True, value="#36b97c")
                     continue
                 assert event["method"] in ("roundtrip", "ack"), event
                 send(op="reply", reqId=event["reqId"], ok=True, value=ident)
@@ -146,9 +148,24 @@ def count_acks(check):
     path = check.cwd / "acks"
     if not path.exists():
         return 0
-    ids = path.read_text().splitlines()
-    assert len(ids) == len(set(ids)), ids
+    # The fixture appends one newline-terminated ID per page.
+    ids = path.read_text(encoding="utf-8").split("\n")[:-1]
+    assert all(ids) and len(ids) == len(set(ids)), ids
     return len(ids)
+
+
+def wait_ack(check, client, label, expected, seconds):
+    def ready():
+        if (check.cwd / "status").exists():
+            raise RuntimeError((check.cwd / "stderr").read_text(errors="replace"))
+        if client.process.poll() is not None:
+            raise RuntimeError(f"{label} exited {client.process.returncode} before RPC acknowledgement")
+        count = count_acks(check)
+        assert count <= expected, (label, expected, count)
+        return count == expected
+
+    wait_until(ready, seconds, f"{label} RPC acknowledgement", interval=.05)
+    check.record("directory RPC acknowledged", label=label, count=expected)
 
 
 def guest(check, desktop, name, label, allow):
@@ -231,7 +248,7 @@ def scenario(check, desktop, recovery):
         assert hit["x"] > 0 and hit["y"] > 0, hit
         check.record("directory click", label=label, **hit)
 
-    wait_until(lambda: count_acks(check) == 1, 25, "direct RPC acknowledgement")
+    wait_ack(check, owner, "direct", 1, 25)
     verify_click(owner, "direct")
     assert not profiles()
     denied, _ = guest(check, desktop, name, "denied", False)
@@ -243,8 +260,10 @@ def scenario(check, desktop, recovery):
     def attach(label):
         expected = count_acks(check) + 1
         allowed, start = guest(check, desktop, name, label, True)
-        marker(check, allowed, LOADED, label + "-ready")
-        wait_until(lambda: count_acks(check) == expected, 10, f"{label} RPC acknowledgement")
+        # JS sets LOADED immediately before calling ack. Keep the same combined
+        # budget, but don't synchronously PrintWindow while the bridge is loading.
+        wait_ack(check, allowed, label, expected, 18)
+        marker(check, allowed, LOADED, label + "-ready", seconds=10)
         elapsed = time.monotonic() - start
         fresh = profiles() - previous
         assert len(fresh) == 1, fresh
