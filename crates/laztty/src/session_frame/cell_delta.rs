@@ -154,7 +154,7 @@ impl CellDelta {
         let retained_bytes = if self.unchanged() {
             previous.retained_bytes
         } else {
-            cell_storage(&viewport) + preceding.as_ref().map_or(0, cell_storage)
+            cell_storage(viewport.capacity(), preceding.as_ref(), count)
         };
         Ok(AppliedCells {
             grid: (cols, rows),

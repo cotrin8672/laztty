@@ -297,16 +297,24 @@ impl WireFrame {
             _ => {
                 let preceding = frame.preceding.map(|row| row.cells);
                 let table = self.cell_delta.is_none().then(|| self.cells.clone());
+                // Decoding a full frame reserves the viewport and its preceding
+                // row together. Splitting the row out leaves that extra
+                // viewport capacity on the receiver, including on later patches
+                // that share its viewport. Count enough for both peers.
+                let viewport_capacity = frame
+                    .cells
+                    .capacity()
+                    .max(frame.cells.len() + preceding.as_ref().map_or(0, Vec::len));
+                let text_bytes = self.cell_text_bytes();
                 let retained_bytes = table.as_ref().map_or(0, CellTable::retained_bytes)
-                    + cell_storage(&frame.cells)
-                    + preceding.as_ref().map_or(0, cell_storage);
+                    + cell_storage(viewport_capacity, preceding.as_ref(), text_bytes);
                 EncodedCells {
                     cols: frame.cols,
                     rows: frame.rows,
                     viewport: Arc::clone(&frame.cells),
                     preceding,
                     table,
-                    text_bytes: self.cell_text_bytes(),
+                    text_bytes,
                     retained_bytes,
                 }
             }
@@ -379,12 +387,13 @@ impl WireFrame {
         }
         let mut cells = self.cells.decode(total_count)?;
         let preceding = preceding.then(|| cells.split_off(viewport_count));
-        let retained_bytes = cell_storage(&cells) + preceding.as_ref().map_or(0, cell_storage);
+        let text_bytes = self.cell_text_bytes();
+        let retained_bytes = cell_storage(cells.capacity(), preceding.as_ref(), text_bytes);
         Ok(AppliedCells {
             grid: (self.cols, self.rows),
             viewport: Arc::new(cells),
             preceding,
-            text_bytes: self.cell_text_bytes(),
+            text_bytes,
             retained_bytes,
         })
     }
@@ -535,18 +544,14 @@ impl WireFrame {
     }
 }
 
-fn cell_storage(cells: &Vec<Cell>) -> usize {
-    cells.capacity() * size_of::<Cell>()
-        + cells
-            .iter()
-            .map(|cell| {
-                if cell.text.is_heap_allocated() {
-                    cell.text.len()
-                } else {
-                    0
-                }
-            })
-            .sum::<usize>()
+fn cell_storage(
+    viewport_capacity: usize,
+    preceding: Option<&Vec<Cell>>,
+    text_bytes: usize,
+) -> usize {
+    // Validated text bytes bound heap glyph storage on either peer without
+    // scanning all cells just to distinguish inline, static and heap strings.
+    (viewport_capacity + preceding.map_or(0, Vec::capacity)) * size_of::<Cell>() + text_bytes
 }
 
 pub(crate) fn validate_progress(progress: Option<TerminalProgress>) -> Result<()> {

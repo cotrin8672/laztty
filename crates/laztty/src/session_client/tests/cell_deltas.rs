@@ -101,10 +101,22 @@ fn current_client_recovers_full_cells_without_losing_events_or_advancing_the_dis
         .frame
         .cache_encoded_cells(old.clone(), None, &mut budget)
         .unwrap();
+    // This command is written after the initial poll and before the poll
+    // that will get a patch it cannot apply.
+    window
+        .send(Command::FocusDirection(laztty_session::Direction::Right))
+        .unwrap();
+    assert!(matches!(
+        read(&mut server),
+        Request::Command {
+            command: Command::FocusDirection(_),
+            ..
+        }
+    ));
     write(&mut server, initial);
     ready.recv_timeout(TIMEOUT).unwrap();
-    // Leave revision 10 waiting in the GUI as revision 11 arrives with the
-    // wrong base. The receiving thread must not replace it or lose its events.
+    // Leave revision 10 waiting in the GUI. The receiving thread must not
+    // replace it, lose its events, or acknowledge the new selection as visible.
     assert!(matches!(
         read(&mut server),
         Request::PollCells {
@@ -114,10 +126,14 @@ fn current_client_recovers_full_cells_without_losing_events_or_advancing_the_dis
     ));
     let mut new = old;
     new.cells_mut()[3].text = "修正".into();
-    write(
-        &mut server,
-        reply(&new, 11, Some((&base, 9)), Some("resync")),
-    );
+    let mut bad = reply(&new, 11, Some((&base, 10)), Some("resync"));
+    let Reply::Snapshot(snapshot) = &mut bad.view else {
+        unreachable!()
+    };
+    let mut frame = serde_json::to_value(&snapshot.panes[0].frame).unwrap();
+    frame["cell_delta"]["shift"] = serde_json::json!(2);
+    snapshot.panes[0].frame = serde_json::from_value(frame).unwrap();
+    write(&mut server, bad);
     assert!(matches!(
         read(&mut server),
         Request::PollCells {
@@ -126,10 +142,16 @@ fn current_client_recovers_full_cells_without_losing_events_or_advancing_the_dis
         }
     ));
 
-    assert!(matches!(
-        &lock_or_recover(&window.window.state).latest,
-        Some(Ok(WindowUpdate::Snapshot(snapshot))) if snapshot.revision == 10
-    ));
+    {
+        let state = lock_or_recover(&window.window.state);
+        assert_eq!(state.polled_selections, 1);
+        assert_eq!(state.latest_selections, 0);
+        assert!(matches!(
+            &state.latest,
+            Some(Ok(WindowUpdate::Snapshot(snapshot))) if snapshot.revision == 10
+        ));
+    }
+    assert!(window.selection_pending());
 
     let full = reply(&new, 11, None, Some("new"));
     let Reply::Snapshot(snapshot) = &full.view else {
@@ -142,6 +164,7 @@ fn current_client_recovers_full_cells_without_losing_events_or_advancing_the_dis
         .unwrap();
     write(&mut server, full);
     ready.recv_timeout(TIMEOUT).unwrap();
+    assert!(window.selection_pending());
     assert!(matches!(
         read(&mut server),
         Request::PollCells {
@@ -160,6 +183,7 @@ fn current_client_recovers_full_cells_without_losing_events_or_advancing_the_dis
         panic!("expected recovered snapshot");
     };
     assert_eq!(snapshot.revision, 12);
+    assert!(!window.selection_pending());
     let events: Vec<_> = snapshot
         .shell_events
         .into_iter()
@@ -175,4 +199,24 @@ fn current_client_recovers_full_cells_without_losing_events_or_advancing_the_dis
         snapshot.panes.remove(0).frame.into_frame().unwrap().cells,
         new.cells
     );
+}
+
+#[test]
+fn unchanged_reply_cannot_confirm_an_unrecovered_view() {
+    let mut f = test_frame();
+    f.images.clear();
+    f.next_image_frame = None;
+    let full = reply(&f, 1, None, None);
+    let Reply::Snapshot(snapshot) = full.view else {
+        unreachable!()
+    };
+    let mut budget = CELL_CACHE_BYTES;
+    let base = snapshot.panes[0]
+        .frame
+        .cache_encoded_cells(f.clone(), None, &mut budget)
+        .unwrap();
+    let patch = reply(&f, 2, Some((&base, 1)), None);
+    let mut receiver = WindowReceiver::new(WireCodec::Binary, true);
+    assert_eq!(receiver.resolve(patch.view).unwrap().resync, Some(2));
+    assert!(receiver.resolve(Reply::Unchanged).is_err());
 }

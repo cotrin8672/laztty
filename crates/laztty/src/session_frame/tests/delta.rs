@@ -201,6 +201,59 @@ fn scroll_patches_each_direction_plus_overscan_and_metadata() {
 }
 
 #[test]
+fn overscan_at_the_cache_limit_keeps_sender_and_receiver_in_sync() {
+    let budget_cells = CELL_CACHE_BYTES / size_of::<Cell>();
+    let height = budget_cells / 4096 - 1;
+    // Leave room for the other pane and the small run table, but not for
+    // the large pane's preceding row to be counted a second time.
+    let width = (budget_cells - 2048) / (height + 1);
+    let mut large = grid(2, 2);
+    let mut blank = large.cells[0].clone();
+    blank.text = "".into();
+    large.cols = width as u16;
+    large.rows = height as u16;
+    large.cells = Arc::new(vec![blank.clone(); width * height]);
+    large.preceding = Some(PrecedingRow {
+        cells: vec![blank; width],
+        selection: Vec::new(),
+        cursor: None,
+    });
+    let mut content = [large, grid(16, height as u16)];
+    let mut prior = [None, None];
+    let mut rx = ReceivedCells::default();
+
+    for revision in 10..13 {
+        content[1].cells_mut()[0].text = if revision == 11 { "x" } else { "z" }.into();
+        let mut remaining = CELL_CACHE_BYTES;
+        let panes: Vec<_> = content
+            .iter()
+            .zip(&mut prior)
+            .map(|(f, prev)| {
+                let mut wire = wire_frame(f, prev.as_ref().map(|p| (p, revision - 1)));
+                *prev = wire.cache_encoded_cells(f.clone(), prev.take(), &mut remaining);
+                wire.cache_cells = prev.is_some();
+                wire
+            })
+            .collect();
+        if revision > 10 {
+            assert!(
+                panes[1].cell_delta.is_some(),
+                "small pane should use a patch"
+            );
+        }
+        let bytes = measure_wire(&view(revision, panes));
+        let mut snapshot = ciborium::from_reader(bytes.as_slice()).unwrap();
+        assert!(
+            rx.apply(&mut snapshot).unwrap(),
+            "revision {revision} lost its base"
+        );
+        let got = frames(snapshot);
+        assert_eq!(got[0].cells, content[0].cells);
+        assert_eq!(got[1].cells, content[1].cells);
+    }
+}
+
+#[test]
 fn missing_or_mismatched_base_recovers_with_full_view() {
     let old = grid(40, 20);
     let prior = base(&old);
@@ -270,13 +323,13 @@ fn full_frame_fallback_for_resize_overscan_change_and_large_repaint() {
 }
 
 #[test]
-fn invalid_delta_rows_dimensions_and_text_cannot_replace_a_valid_base() {
+fn invalid_delta_rows_dimensions_and_text_require_one_full_recovery() {
     let old = grid(36, 18);
     let prior = base(&old);
     let mut new = old.clone();
     new.cells_mut()[4].text = "z".into();
     let baseline = measure_wire(&view(10, vec![wire_frame(&old, None)]));
-    let good = measure_wire(&view(11, vec![wire_frame(&new, Some((&prior, 10)))]));
+    let replacement = measure_wire(&view(11, vec![wire_frame(&new, None)]));
     for (key, invalid) in [
         ("shift", json!(2)),
         ("shift", json!(1)), // no replacement for the edge
@@ -292,8 +345,8 @@ fn invalid_delta_rows_dimensions_and_text_cannot_replace_a_valid_base() {
         let mut json = serde_json::to_value(wire_frame(&new, Some((&prior, 10)))).unwrap();
         json["cell_delta"][key] = invalid;
         let mut bad = view(11, vec![serde_json::from_value(json).unwrap()]);
-        assert!(rx.apply(&mut bad).is_err(), "{key}");
-        assert_eq!(frames(receive(&mut rx, &good))[0].cells, new.cells);
+        assert!(!rx.apply(&mut bad).unwrap(), "{key}");
+        assert_eq!(frames(receive(&mut rx, &replacement))[0].cells, new.cells);
     }
     let mut rx = ReceivedCells::default();
     receive(&mut rx, &baseline);
@@ -302,8 +355,11 @@ fn invalid_delta_rows_dimensions_and_text_cannot_replace_a_valid_base() {
     let mut bad = view(11, vec![serde_json::from_value(json).unwrap()]);
     bad.grid = (36, 18);
     bad.panes[0].rect = [0, 0, 36, 18];
-    assert!(rx.apply(&mut bad).is_err());
-    assert_eq!(frames(receive(&mut rx, &good))[0].cells, new.cells);
+    assert!(!rx.apply(&mut bad).unwrap());
+    // The next request explicitly asks for a full view. Another patch
+    // cannot recover it and must not initiate an endless resync loop.
+    let mut unexpected_patch = view(11, vec![wire_frame(&new, Some((&prior, 10)))]);
+    assert!(rx.apply(&mut unexpected_patch).is_err());
 }
 
 #[test]

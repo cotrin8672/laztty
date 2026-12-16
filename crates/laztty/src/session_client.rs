@@ -416,6 +416,8 @@ impl WindowState {
         if let Some(revision) = received.resync {
             // The image cache received this revision, but we cannot use
             // its cells as the next base or confirm a displayed selection.
+            // Until a usable snapshot arrives, input must still follow the
+            // server's selection rather than naming a possibly stale pane.
             self.after = Some(revision);
             self.resync_cells = true;
             self.refresh_after_poll = true;
@@ -484,7 +486,16 @@ impl WindowReceiver {
     fn resolve(&mut self, view: Reply) -> Result<ReceivedView> {
         match view {
             Reply::Snapshot(snapshot) => self.resolve_snapshot(snapshot),
-            Reply::Unchanged => Ok(ReceivedView::default()),
+            Reply::Unchanged => {
+                ensure!(
+                    !self
+                        .cells
+                        .as_ref()
+                        .is_some_and(ReceivedCells::awaiting_full),
+                    "expected full cells after session resync"
+                );
+                Ok(ReceivedView::default())
+            }
             Reply::Ended => Ok(ReceivedView {
                 update: Some(WindowUpdate::Ended),
                 resync: None,
