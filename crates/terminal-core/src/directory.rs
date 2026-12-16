@@ -40,7 +40,7 @@ impl Directory {
 impl super::TerminalSession {
     /// Text for a pane label, including remote directories reported by OSC 7.
     pub fn display_directory(&self) -> Option<std::sync::Arc<str>> {
-        self.latest_display().frame.directory.clone()
+        self.latest_display().directory.clone()
     }
 
     pub fn working_directory(&self) -> Option<PathBuf> {

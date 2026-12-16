@@ -284,10 +284,7 @@ impl TerminalSession {
         }
         let current = search.current;
         let display = self.latest_display();
-        let (cols, rows) = (
-            usize::from(display.frame.cols),
-            usize::from(display.frame.rows),
-        );
+        let (cols, rows) = (usize::from(display.grid.0), usize::from(display.grid.1));
         let cells = (rows.saturating_sub(1).max(1) * cols) as i64;
         search.current = match (newer, page) {
             (true, false) => (current + 1) % n,
@@ -377,7 +374,7 @@ impl TerminalSession {
     pub fn search_snapshot(&self, search: &mut HistorySearch) -> Frame {
         self.acknowledge_redraw();
         self.reveal_search(search, None);
-        let display = self.latest_display();
+        let display = self.default_frame();
         if search.revision != Some(display.revision) {
             search.matches.clear();
             search.revision = None;

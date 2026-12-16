@@ -74,6 +74,11 @@ impl Candidate {
             observed_ms: marker.observed_ms,
         })
     }
+
+    fn matches_marker(&self, marker: &Automatic) -> bool {
+        (self.deleted || marker.generation == self.target.generation)
+            && marker.observed_ms == self.observed_ms
+    }
 }
 
 fn remove_unused_file(path: PathBuf) {
@@ -150,14 +155,13 @@ impl Store {
     }
 
     fn remove_automatic(&self, candidate: Candidate) -> Result<()> {
-        let target = candidate.target;
+        let target = &candidate.target;
         let (_writer, registration, lease) =
             self.selected(&target.name, &target.id, target.generation, true)?;
         let marker = Automatic::stopped(&lease)?;
         ensure!(
             (lease.state.shutdown_state == ShutdownState::Deleted) == candidate.deleted
-                && (candidate.deleted || marker.generation == target.generation)
-                && marker.observed_ms == candidate.observed_ms
+                && candidate.matches_marker(&marker)
                 && disk::saved_at_unix_ms(&lease.dir)? == candidate.saved_ms,
             "automatic workspace changed during cleanup"
         );

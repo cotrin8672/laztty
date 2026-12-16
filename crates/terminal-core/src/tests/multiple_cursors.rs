@@ -1,11 +1,11 @@
 use crate::{
-    CursorShape, Rgb, Screen, Scroll, Size, TerminalSession, control_strings::ControlStrings,
+    CursorShape, FrameMode, Rgb, Screen, Scroll, Size, TerminalEvent, TerminalSession,
+    control_strings::ControlStrings,
 };
 use std::{
     fmt::Write as _,
-    sync::{atomic::Ordering, mpsc},
-    thread,
-    time::Duration,
+    sync::mpsc,
+    time::{Duration, Instant},
 };
 
 #[test]
@@ -297,23 +297,35 @@ fn deferred_clear_ends_on_valid_replacement_or_loss_of_last_held_cursor() {
 
 #[test]
 fn neovim_clear_and_set_across_pty_splits_avoids_flash_while_preserving_intentional_clear() {
+    for mode in [FrameMode::Cache, FrameMode::OnDemand] {
+        verify_neovim_clear_and_set(mode);
+    }
+}
+
+fn verify_neovim_clear_and_set(mode: FrameMode) {
+    const TIMEOUT: Duration = Duration::from_secs(2);
     let (wake, wakes) = mpsc::channel();
     let (write, reads) = crossbeam_channel::bounded(4);
-    let (replies, _received) = mpsc::channel();
-    let session = TerminalSession::test_session(
-        || Screen::new(Size::new(20, 6).unwrap()).unwrap(),
-        move |_| {
-            let _ = wake.send(());
+    let (replies, received) = mpsc::channel();
+    // Start behind wall time so a mistaken real-clock read expires the hold immediately.
+    let time = Instant::now() - Duration::from_secs(1);
+    let session = TerminalSession::test_session_with_frame_mode(
+        move || {
+            let mut screen = Screen::new(Size::new(20, 6).unwrap()).unwrap();
+            screen.multiple_cursors.set_test_clear_time(Some(time));
+            screen
+        },
+        move |event| {
+            if matches!(event, TerminalEvent::Output) {
+                let _ = wake.send(());
+            }
         },
         reads,
         replies,
+        mode,
     );
 
-    let next_extras = || -> Vec<(u16, u16)> {
-        wakes
-            .recv_timeout(Duration::from_secs(2))
-            .expect("frame notification");
-        session.shared.pending.store(false, Ordering::Release);
+    let extras = || -> Vec<(u16, u16)> {
         session
             .snapshot()
             .extra_cursors
@@ -321,41 +333,37 @@ fn neovim_clear_and_set_across_pty_splits_avoids_flash_while_preserving_intentio
             .map(|c| (c.col, c.row))
             .collect()
     };
+    let next_extras = || {
+        wakes.recv_timeout(TIMEOUT).expect("frame notification");
+        session.acknowledge_redraw();
+        extras()
+    };
 
-    // Initial Neovim multicursor positions.
     write.send(b"\x1b[>29;2:2:3;2:3:3 q".to_vec()).unwrap();
-    assert_eq!(next_extras(), [(2, 1), (2, 2)]);
+    assert_eq!(next_extras(), [(2, 1), (2, 2)], "{mode:?}");
 
-    // Simulate a PTY split right between Neovim's clear-all and its fresh shape-29 set.
-    write.send(b"\x1b[>0 q".to_vec()).unwrap();
-    let wait_until = std::time::Instant::now() + Duration::from_secs(2);
-    while !session
-        .worker
-        .query(|screen| screen.multiple_cursors.clear_deadline().is_some())
-    {
-        assert!(
-            std::time::Instant::now() < wait_until,
-            "worker did not arm deferred clear hold"
-        );
-        thread::yield_now();
-    }
+    // Put clear-all and the replacement in separate PTY reads. The FIFO query
+    // reply acknowledges the clear; the worker command then runs after that read.
+    write.send(b"\x1b[>0 q\x1b[>100 q".to_vec()).unwrap();
+    assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), b"\x1b[>100 q");
+    session.worker.query(|screen| {
+        let cursors = &mut screen.multiple_cursors;
+        let deadline = cursors.clear_deadline().expect("clear hold is armed");
+        cursors.set_test_clear_time(Some(deadline - Duration::from_nanos(1)));
+    });
     assert!(
         matches!(wakes.try_recv(), Err(mpsc::TryRecvError::Empty)),
-        "intermediate cleared frame must not be published during batching window"
+        "{mode:?}: no intermediate cleared frame within the hold"
     );
-    assert_eq!(
-        session
-            .snapshot()
-            .extra_cursors
-            .into_iter()
-            .map(|c| (c.col, c.row))
-            .collect::<Vec<_>>(),
-        [(2, 1), (2, 2)]
-    );
+    assert_eq!(extras(), [(2, 1), (2, 2)], "{mode:?}");
     write.send(b"\x1b[>29;2:2:4;2:3:4 q".to_vec()).unwrap();
-    assert_eq!(next_extras(), [(3, 1), (3, 2)]);
+    assert_eq!(next_extras(), [(3, 1), (3, 2)], "{mode:?}");
 
-    // Intentional clear with no follow-up set must commit once the bounded delay expires.
+    // Restore real time to exercise the OS wakeup. No subsequent PTY read or
+    // worker command is needed for an intentional clear to reach the consumer.
+    session
+        .worker
+        .query(|screen| screen.multiple_cursors.set_test_clear_time(None));
     write.send(b"\x1b[>0 q".to_vec()).unwrap();
-    assert!(next_extras().is_empty());
+    assert!(next_extras().is_empty(), "{mode:?}");
 }

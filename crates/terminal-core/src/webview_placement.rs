@@ -205,7 +205,7 @@ impl TerminalSession {
         &self,
         include_preceding: bool,
     ) -> Vec<WebviewPlacement> {
-        let display = self.latest_display();
+        let display = self.default_frame();
         display
             .frame
             .webviews

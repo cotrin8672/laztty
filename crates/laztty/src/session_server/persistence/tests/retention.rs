@@ -202,6 +202,34 @@ fn removal_rechecks_the_owner_timestamp_and_generation_after_collection() {
 }
 
 #[test]
+fn removal_rejects_a_new_observation_of_the_same_generation() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::isolated(root.path().join("v1")).unwrap();
+    let dir = stopped(&store, NAME, 80);
+    let before = store.saved(NAME);
+    let marker = dir.join("automatic.json");
+    let unrelated = dir.join("unrelated");
+    std::fs::write(&unrelated, b"keep").unwrap();
+    let updated = serde_json::to_vec(&serde_json::json!({
+        "workspace_id": &before.workspace_id,
+        "generation": before.saved_generation,
+        "observed_ms": OBSERVED + DAY,
+    }))
+    .unwrap();
+    let error = store
+        .remove_after_collection(OBSERVED, || disk::atomic_write(&marker, &updated).unwrap())
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "automatic workspace changed during cleanup"
+    );
+    assert_eq!(store.lookup(NAME).unwrap().unwrap(), dir);
+    assert_eq!(store.saved(NAME), before);
+    assert_eq!(std::fs::read(marker).unwrap(), updated);
+    assert_eq!(std::fs::read(unrelated).unwrap(), b"keep");
+}
+
+#[test]
 fn discovery_in_another_store_waits_for_the_workspace_under_maintenance() {
     use std::sync::mpsc::{self, RecvTimeoutError};
 
