@@ -1,4 +1,5 @@
 //! Terminal pane ownership and tab layout for a local session.
+#![forbid(unsafe_code)]
 
 mod mux;
 mod ssh;

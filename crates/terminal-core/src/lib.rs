@@ -96,7 +96,8 @@ impl Size {
 }
 
 struct Shared {
-    display: Mutex<Arc<worker::Display>>,
+    display: Mutex<worker::PublishedDisplay>,
+    frame_mode: FrameMode,
     notify: Box<dyn Fn(TerminalEvent) + Send + Sync>,
     pending: AtomicBool,
     output_interval_ns: AtomicU32,
@@ -165,8 +166,21 @@ pub enum ShellEvent {
     CommandFinished { exit_code: i32 },
 }
 
+/// How consumers obtain a terminal viewport, independently of the child environment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrameMode {
+    /// Publish complete snapshots for consumers that cannot wait on the worker.
+    #[default]
+    Cache,
+    /// Let the session's views request cells when they need them.
+    OnDemand,
+}
+
 pub struct TerminalHooks<F> {
+    /// Runs on the terminal worker. Synchronous calls back into the same worker
+    /// are rejected; view reads can fall back to the last completed frame.
     pub notify: F,
+    pub frame_mode: FrameMode,
     pub clipboard: Option<Arc<dyn ClipboardBackend>>,
     pub kitty_graphics: KittyGraphicsOptions,
 }

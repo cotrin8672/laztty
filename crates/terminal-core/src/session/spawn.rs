@@ -130,6 +130,7 @@ impl TerminalSession {
                 },
                 clipboard: None,
                 kitty_graphics: KittyGraphicsOptions::default(),
+                frame_mode: crate::FrameMode::Cache,
             },
         )
     }
@@ -156,6 +157,8 @@ impl TerminalSession {
 
     /// Create a PTY from the connecting launcher's full environment. A long-lived
     /// server may have started from a different console, PATH or virtual environment.
+    ///
+    /// Frame delivery is selected independently using the caller-provided hooks.
     pub fn spawn_from_launcher(
         argv: Vec<String>,
         grid: (u16, u16),
@@ -185,6 +188,7 @@ impl TerminalSession {
         env: ChildEnvironment<'_>,
         hooks: TerminalHooks<impl Fn(TerminalEvent) + Send + Sync + 'static>,
     ) -> Result<Self> {
+        let frame_mode = hooks.frame_mode;
         let (program, args) = argv.split_first().context("missing shell executable")?;
         let size = Size::new(grid.0, grid.1)?;
         let pair = native_pty_system()
@@ -225,6 +229,7 @@ impl TerminalSession {
             Box::new(hooks.notify),
             input,
             writer.clone(),
+            frame_mode,
         )?;
         let mut child = pair.slave.spawn_command(command).with_context(|| {
             if resuming {

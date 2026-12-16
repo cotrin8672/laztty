@@ -1,6 +1,8 @@
 //! A Windows Ctrl+C is broadcast to attached processes. An executable shim
 //! can exit with STATUS_CONTROL_C_EXIT while the shell it launched handles
 //! the interrupt and resumes its prompt.
+#![warn(clippy::multiple_unsafe_ops_per_block)]
+
 use std::{
     collections::HashMap,
     mem,

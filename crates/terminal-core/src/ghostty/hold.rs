@@ -80,6 +80,10 @@ impl Terminal {
         }
     }
 
+    pub(crate) fn held_frame(&self) -> Option<&Frame> {
+        self.hold.as_ref()?.frame.as_ref()
+    }
+
     pub(crate) fn hold_deadline(&self) -> Option<Instant> {
         self.hold.as_ref().map(|hold| hold.deadline)
     }

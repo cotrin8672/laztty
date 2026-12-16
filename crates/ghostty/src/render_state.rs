@@ -34,6 +34,13 @@ impl RenderState {
 }
 
 impl Terminal {
+    /// Drop superseded image copies without materializing a viewport.
+    pub fn trim_stale_render_images(&self) {
+        if let Ok(mut render) = self.render.0.try_borrow_mut() {
+            render.images.trim_stale(self);
+        }
+    }
+
     pub fn with_render_snapshot<T>(
         &self,
         request: Option<Overscan>,
