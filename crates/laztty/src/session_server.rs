@@ -131,6 +131,7 @@ fn optional_store(
 }
 
 pub(crate) fn run(scope: Scope) -> Result<()> {
+    let image = session_pipe::VerifiedImage::current(scope)?;
     let build = session_pipe::build_id()?;
     let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let (output, ready) = mpsc::channel();
@@ -164,9 +165,14 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
             }
         })?;
     let registration = server.instance.clone();
-    session_pipe::listen(scope, &registration, move |mut pipe, access, peer_pid| {
-        let _ = server.serve(&mut pipe, scope, access, peer_pid);
-    })
+    session_pipe::listen(
+        scope,
+        &registration,
+        image,
+        move |mut pipe, access, peer_pid| {
+            let _ = server.serve(&mut pipe, scope, access, peer_pid);
+        },
+    )
 }
 
 // Never hold up pipe registration on a scan of previous installations.
@@ -293,6 +299,7 @@ impl Server {
         }
         if binary_wire {
             features.push(wire::FEATURE_BINARY_WIRE.into());
+            features.push(wire::FEATURE_CELL_DELTAS.into());
         }
         wire::write(
             pipe,
@@ -379,6 +386,9 @@ impl Server {
                 bail!("session handshake already completed")
             }
             Request::StartWindow => bail!("attach to a session before starting a window"),
+            Request::PollCells { .. } => {
+                bail!("start a session window before requesting cell deltas")
+            }
             Request::EnableWebviews | Request::Webview(_) => {
                 bail!("start a session window before using WebViews")
             }
@@ -666,6 +676,7 @@ fn guest_can_request(request: &Request) -> bool {
         // Clipboard text from the window is input the window could also paste.
         | Request::ClipboardReply { .. }
         | Request::Poll { .. }
+        | Request::PollCells { .. }
         | Request::Scroll { .. } => true,
         Request::Command {
             command: Command::Open { argv, cwd, .. },

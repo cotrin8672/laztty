@@ -1,3 +1,5 @@
+mod startup;
+
 use super::{
     dropped_files, taskbar,
     win32::{NON_RUDE_WINDOW, mark_windowed, window_proc},
@@ -6,6 +8,7 @@ use crate::session_window::AttachedWindow;
 use crate::{
     gui::{EventDispatcher, Wake, WindowEvent, create_gui_window, hwnd, run_event_loop},
     options::Options,
+    session_client::SessionClient,
 };
 use anyhow::{Result, ensure};
 use std::{
@@ -33,7 +36,24 @@ use winit::{
     window::Window,
 };
 
-pub fn run(options: Options, client: crate::session_client::SessionClient) -> Result<()> {
+#[cfg(test)]
+pub fn run(options: Options, client: SessionClient) -> Result<()> {
+    run_with_connection(options, || Ok(client))
+}
+
+pub(crate) fn run_connecting(
+    options: Options,
+    connect: impl FnOnce() -> Result<SessionClient> + Send,
+) -> Result<()> {
+    startup::overlap(connect, |pending| {
+        run_with_connection(options, || pending.finish())
+    })
+}
+
+fn run_with_connection(
+    options: Options,
+    client: impl FnOnce() -> Result<SessionClient>,
+) -> Result<()> {
     run_event_loop(|event_loop, proxy, ime_gate| {
         WindowDispatch::create(event_loop, options, client, proxy, ime_gate)
     })
@@ -77,12 +97,16 @@ impl WindowDispatch {
     pub(crate) fn create(
         event_loop: &ActiveEventLoop,
         mut options: Options,
-        client: crate::session_client::SessionClient,
+        client: impl FnOnce() -> Result<SessionClient>,
         proxy: EventLoopProxy<Wake>,
         ime_gate: Rc<crate::keyboard::LeaderImeGate>,
     ) -> Result<Rc<Self>> {
         let maximized = options.start_maximized;
-        let (renderer, window) = create_gui_window(event_loop, &mut options)?;
+        // HWND, DX12 and fonts can be prepared without waiting for the
+        // server. Do not show or bind the window until the attach succeeds.
+        let gui = create_gui_window(event_loop, &mut options);
+        let client = client()?;
+        let (renderer, window) = gui?;
         let window = Arc::new(window);
         let (w, h) = window.inner_size().into();
         let hwnd = hwnd(&window)?;

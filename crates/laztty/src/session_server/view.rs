@@ -1,5 +1,5 @@
 use super::{Access, SessionMux, input::InputState, launch::Geometry};
-use crate::session_frame::EncodedCells;
+use crate::session_frame::{CellEpoch, EncodedCells};
 use crate::session_wire::{PaneEvent, SESSION_CHANGED_MESSAGE, ScrollAck, ShellEventFilter};
 use anyhow::{Result, ensure};
 use laztty_core::lock_or_recover;
@@ -65,7 +65,13 @@ impl Location {
     }
 }
 
-pub(super) type EncodedPaneCells = Arc<Mutex<BTreeMap<PaneId, EncodedCells>>>;
+#[derive(Default)]
+pub(super) struct EncodedViewCells {
+    pub epoch: Option<CellEpoch>,
+    pub panes: BTreeMap<PaneId, EncodedCells>,
+}
+
+pub(super) type EncodedPaneCells = Arc<Mutex<EncodedViewCells>>;
 
 pub(super) struct View {
     pub access: Access,

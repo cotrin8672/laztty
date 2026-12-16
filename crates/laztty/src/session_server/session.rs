@@ -22,8 +22,8 @@ use crate::session_wire::PaneDnd;
 use crate::{
     host::dropped_files::shell_paste_text,
     session_frame::{
-        CELL_CACHE_BYTES, EncodedCells, MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES, WireFrame,
-        WireImageMetaCache, WireImageSent,
+        CELL_CACHE_BYTES, CellEpoch, EncodedCells, MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES,
+        WireFrame, WireImageMetaCache, WireImageSent,
     },
     session_wire::{
         ClipboardReadPrompt, ClipboardWrite, Command, Control, ControlReply, DormantPane,
@@ -512,7 +512,7 @@ impl Session {
         after: Option<u64>,
         scroll: Option<(u64, WheelScroll)>,
     ) -> Result<Reply> {
-        match self.poll_with_cache(id, after, scroll, None)? {
+        match self.poll_with_cache(id, after, scroll, None, false)? {
             PollOutcome::Snapshot { snapshot, .. } => Ok(Reply::Snapshot(snapshot)),
             PollOutcome::Unchanged { .. } => Ok(Reply::Unchanged),
             PollOutcome::Ended => Ok(Reply::Ended),
@@ -524,8 +524,9 @@ impl Session {
         id: u64,
         after: Option<u64>,
         image_cache: Option<&WireImageMetaCache>,
+        cell_deltas: bool,
     ) -> Result<PollOutcome> {
-        self.poll_with_cache(id, after, None, image_cache)
+        self.poll_with_cache(id, after, None, image_cache, cell_deltas)
     }
 
     fn poll_with_cache(
@@ -534,6 +535,7 @@ impl Session {
         after: Option<u64>,
         scroll: Option<(u64, WheelScroll)>,
         image_cache: Option<&WireImageMetaCache>,
+        cell_deltas: bool,
     ) -> Result<PollOutcome> {
         let (capture, deadline) = {
             let mut guard = self.lock_live();
@@ -547,7 +549,7 @@ impl Session {
         };
         match capture {
             Some(capture) => {
-                let (snapshot, sent_assets) = capture.encode(image_cache)?;
+                let (snapshot, sent_assets) = capture.encode(image_cache, after, cell_deltas)?;
                 Ok(PollOutcome::Snapshot {
                     snapshot,
                     sent_assets,
@@ -1306,28 +1308,47 @@ impl Capture {
     fn encode(
         mut self,
         image_cache: Option<&WireImageMetaCache>,
+        after: Option<u64>,
+        cell_deltas: bool,
     ) -> Result<(Snapshot, Vec<WireImageSent>)> {
         // This lock belongs to this attachment's encoding cache. The live
         // session lock is already released and other attachments can encode.
         let mut cache = lock_or_recover(&self.encoded_cells);
-        let (panes, sent_assets) = encode_panes(&self.panes, &self.dormant, &cache, image_cache)
-            .or_else(|error| {
-                // Keep the viewport available when its optional preceding rows
-                // take a valid snapshot past the wire limits.
-                let mut trimmed = false;
-                for (_, frame, _) in &mut self.panes {
-                    trimmed |= frame.omit_preceding();
-                }
-                if trimmed {
-                    encode_panes(&self.panes, &self.dormant, &cache, image_cache)
-                } else {
-                    Err(error)
-                }
-            })?;
-        let mut previous = std::mem::take(&mut *cache);
+        let epoch = CellEpoch {
+            revision: self.revision,
+            layout: self.layout_revision,
+            tab: self.tab,
+            grid: self.grid,
+        };
+        let base = after.filter(|revision| {
+            cell_deltas
+                && cache.epoch
+                    == Some(CellEpoch {
+                        revision: *revision,
+                        ..epoch
+                    })
+        });
+        let dormant = &self.dormant;
+        let encode = |frames: &[(PanePlacement, Frame, FrameHistory)]| {
+            encode_panes(frames, dormant, &cache.panes, image_cache, base)
+        };
+        let (mut panes, sent_assets) = encode(&self.panes).or_else(|error| {
+            // Keep the viewport available when its optional preceding rows
+            // take a valid snapshot past the wire limits.
+            let mut trimmed = false;
+            for (_, frame, _) in &mut self.panes {
+                trimmed |= frame.omit_preceding();
+            }
+            if trimmed {
+                encode(&self.panes)
+            } else {
+                Err(error)
+            }
+        })?;
+        let mut previous = std::mem::take(&mut cache.panes);
         let mut remaining = CELL_CACHE_BYTES;
-        *cache = panes
-            .iter()
+        cache.panes = panes
+            .iter_mut()
             .zip(self.panes)
             .filter_map(|(pane, (_, frame, _))| {
                 let cells = pane.frame.cache_encoded_cells(
@@ -1335,9 +1356,11 @@ impl Capture {
                     previous.remove(&pane.id),
                     &mut remaining,
                 )?;
+                pane.frame.cache_cells = cell_deltas;
                 Some((pane.id, cells))
             })
             .collect();
+        cache.epoch = cell_deltas.then_some(epoch);
         Ok((
             Snapshot {
                 revision: self.revision,
@@ -1363,6 +1386,7 @@ fn encode_panes(
     dormant: &[DormantPane],
     cache: &BTreeMap<PaneId, EncodedCells>,
     image_cache: Option<&WireImageMetaCache>,
+    base: Option<u64>,
 ) -> Result<(Vec<PaneFrame>, Vec<WireImageSent>)> {
     let mut remaining_images = laztty_core::MAX_FRAME_IMAGE_BYTES;
     let mut sent_assets = Vec::new();
@@ -1373,12 +1397,13 @@ fn encode_panes(
             Ok(PaneFrame {
                 id: pane.id,
                 rect: [rect.x, rect.y, rect.w, rect.h],
-                frame: WireFrame::encode_with_cache(
+                frame: WireFrame::encode_for_view(
                     frame,
                     &mut remaining_images,
                     cache.get(&pane.id),
                     image_cache,
                     &mut sent_assets,
+                    base,
                 )?,
                 history_rows: history.rows,
                 screen_revision: history.screen_revision,
@@ -1486,12 +1511,55 @@ mod tests {
             shell_events: Vec::new(),
             surfaces: Vec::new(),
         };
-        let (snapshot, _) = capture.encode(None).unwrap();
+        let (snapshot, _) = capture.encode(None, None, false).unwrap();
         assert_eq!(snapshot.panes[0].frame.cell_count(), 6);
         assert!(crate::session_wire::fits_cell_limit(
             &snapshot.panes,
             &snapshot.dormant
         ));
+    }
+
+    #[test]
+    fn cell_deltas_require_the_acknowledged_snapshot_and_matching_layout() {
+        let cache = EncodedPaneCells::default();
+        let frame = crate::session_frame::test_frame();
+        let capture = |revision, layout_revision, tab| Capture {
+            encoded_cells: cache.clone(),
+            revision,
+            layout_revision,
+            grid: (3, 2),
+            active: 1,
+            tab,
+            tabs: 2,
+            labels: vec![tab_summary("/", None), tab_summary("/other", None)],
+            panes: vec![pane_entry(1, frame.clone())],
+            dormant: vec![],
+            scroll_ack: None,
+            shell_events: vec![],
+            surfaces: vec![],
+        };
+
+        for (revision, after, layout, tab, offer_deltas, expected) in [
+            (5, None, 1, 0, true, None),
+            (6, Some(4), 1, 0, true, None),
+            (7, Some(6), 1, 0, true, Some(6)),
+            (8, Some(7), 2, 0, true, None),
+            (9, Some(8), 2, 1, true, None),
+            (10, Some(9), 2, 1, false, None),
+            (11, Some(10), 2, 1, true, None),
+            (12, Some(11), 2, 1, true, Some(11)),
+        ] {
+            let (snapshot, _) = capture(revision, layout, tab)
+                .encode(None, after, offer_deltas)
+                .unwrap();
+            let value = serde_json::to_value(&snapshot.panes[0].frame).unwrap();
+            assert_eq!(
+                value["cell_delta"]["base"].as_u64(),
+                expected,
+                "revision {revision}"
+            );
+            assert_eq!(snapshot.panes[0].frame.cache_cells, offer_deltas);
+        }
     }
 
     #[test]

@@ -2,12 +2,12 @@ use std::{
     io::{self, Read, Write},
     os::windows::io::{AsRawHandle, RawHandle},
     ptr,
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 use tokio::{
     io::Interest,
     net::windows::named_pipe::{NamedPipeClient, NamedPipeServer},
-    runtime::{Builder, EnterGuard, Runtime},
+    runtime::{EnterGuard, Runtime},
     sync::watch,
 };
 use windows_sys::Win32::System::IO::CancelIoEx;
@@ -42,16 +42,8 @@ impl End {
 }
 
 pub(super) fn enter() -> io::Result<(&'static Runtime, EnterGuard<'static>)> {
-    static RUNTIME: OnceLock<io::Result<Runtime>> = OnceLock::new();
-    match RUNTIME.get_or_init(|| {
-        Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_io()
-            .build()
-    }) {
-        Ok(runtime) => Ok((runtime, runtime.enter())),
-        Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
-    }
+    let runtime = laztty_win_ipc::shared_runtime()?;
+    Ok((runtime, runtime.enter()))
 }
 
 struct Connection {

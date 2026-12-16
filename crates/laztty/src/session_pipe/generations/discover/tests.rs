@@ -26,7 +26,7 @@ fn current_server_has_first_choice_only_for_running_sessions() {
 #[test]
 fn overlapping_names_are_selected_only_for_the_requested_operation() {
     let (_root, registry) = fixture();
-    let dir = registry.stage().unwrap();
+    let dir = registry.stage(None).unwrap();
     let runtime = || Runtime {
         dir: dir.clone(),
         build: registry.build.clone(),
@@ -83,7 +83,7 @@ fn overlapping_names_are_selected_only_for_the_requested_operation() {
 #[test]
 fn compatible_client_rejects_wrong_location_nested_routes_and_changed_instance() {
     let (_root, registry) = fixture();
-    let dir = registry.stage().unwrap();
+    let dir = registry.stage(None).unwrap();
     let slot = OnceLock::new();
     let route = || Binding::Running("session-A".to_owned());
     let other = registry.source.join(FILES[0]);

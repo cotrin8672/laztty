@@ -5,7 +5,7 @@ mod discover;
 #[cfg(test)]
 mod tests;
 
-use super::{Endpoint, Identity, Scope, build::sha256, build_id};
+use super::{Endpoint, Identity, Scope, VerifiedImage, build::sha256, build_id};
 use crate::session_server::persistence::{Owner, Store, atomic_write, read_bytes};
 use anyhow::{Context, Result, ensure};
 use laztty_win_ipc::security::{
@@ -25,7 +25,7 @@ pub(crate) use discover::{
     Catalog, Destination, check_instance, check_target, forward_existing, retire_unused, routed,
 };
 
-const MANIFEST: &str = "laztty-runtime.json";
+pub(super) const MANIFEST: &str = "laztty-runtime.json";
 const LEGACY_VIEW: &str = "laztty-view.exe";
 const FILES: [&str; 3] = ["laztty.exe", "conpty.dll", "OpenConsole.exe"];
 type Digests = BTreeMap<String, String>;
@@ -57,7 +57,7 @@ fn runtime_hashes(bytes: &[u8], build: &str, previous: bool) -> Result<Digests> 
     Ok(hashes)
 }
 
-fn checked_file(path: &Path, expected: &str) -> Result<File> {
+fn checked_file(path: &Path, expected: &str, image: Option<&VerifiedImage>) -> Result<File> {
     let mut file = File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ)
@@ -65,11 +65,24 @@ fn checked_file(path: &Path, expected: &str) -> Result<File> {
         .open(path)?;
     verify_private_file(&file)?;
     ensure!(
-        sha256(&mut file)? == expected,
+        image.is_some_and(|image| image.proves(&file, expected)) || sha256(&mut file)? == expected,
         "runtime hash mismatch for {}",
         path.display()
     );
     Ok(file)
+}
+
+fn package_contents(path: &Path, expected: &str, image: Option<&VerifiedImage>) -> Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    ensure!(
+        image.is_some_and(|image| image.proves(&file, expected))
+            || sha256(bytes.as_slice())? == expected,
+        "package changed during staging: {}",
+        path.display()
+    );
+    Ok(bytes)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -124,7 +137,7 @@ impl Registry {
         dir.join(format!("server-{}.json", self.login))
     }
 
-    fn stage(&self) -> Result<PathBuf> {
+    fn stage(&self, image: Option<&VerifiedImage>) -> Result<PathBuf> {
         let dir = self.root.join(&self.build);
         ensure_private_directory(&dir)?;
         let mut bytes = Vec::new();
@@ -136,13 +149,9 @@ impl Registry {
         for name in FILES {
             let path = dir.join(name);
             if path.try_exists()? {
-                checked_file(&path, &expected[name])?;
+                checked_file(&path, &expected[name], image)?;
             } else {
-                let contents = fs::read(self.source.join(name))?;
-                ensure!(
-                    sha256(contents.as_slice())? == expected[name],
-                    "package changed during staging: {name}"
-                );
+                let contents = package_contents(&self.source.join(name), &expected[name], image)?;
                 atomic_write(&path, &contents)?;
             }
         }
@@ -158,10 +167,11 @@ impl Registry {
         Ok(dir)
     }
 
-    fn register(&self, entry: &Registration) -> Result<File> {
+    fn register(&self, entry: &Registration, image: Option<&VerifiedImage>) -> Result<File> {
         // The launcher's lease prevents retirement, not file replacement.
-        // Recheck the runtime even when this process started in the staged directory.
-        let dir = self.stage()?;
+        // Verify every file in this process. Only reuse the digest of the very
+        // same executable still pinned open since this process identified it.
+        let dir = self.stage(image)?;
         let lease = pin(&dir)?;
         atomic_write(&self.instance_file(&dir), &serde_json::to_vec(entry)?)?;
         Ok(lease)
@@ -176,16 +186,23 @@ fn pin(dir: &Path) -> Result<File> {
     Ok(lease)
 }
 
-pub(super) fn server_binary(scope: Scope) -> Result<(PathBuf, Option<File>)> {
+pub(super) fn server_binary(
+    scope: Scope,
+    image: Option<&VerifiedImage>,
+) -> Result<(PathBuf, Option<File>)> {
     let exe = std::env::current_exe()?;
     let Some(registry) = Registry::open(&exe, scope)? else {
         return Ok((exe, None));
     };
-    let dir = registry.stage()?;
+    let dir = registry.stage(image)?;
     Ok((dir.join(FILES[0]), Some(pin(&dir)?)))
 }
 
-pub(super) fn register(endpoint: &Endpoint, instance: &str) -> Result<Option<File>> {
+pub(super) fn register(
+    endpoint: &Endpoint,
+    instance: &str,
+    image: Option<&VerifiedImage>,
+) -> Result<Option<File>> {
     let exe = std::env::current_exe()?;
     let Some(registry) = Registry::open(&exe, endpoint.scope)? else {
         return Ok(None);
@@ -194,5 +211,5 @@ pub(super) fn register(endpoint: &Endpoint, instance: &str) -> Result<Option<Fil
         wire: crate::session_wire::VERSION,
         owner: Owner::current(&endpoint.build, instance, &endpoint.name)?,
     };
-    registry.register(&entry).map(Some)
+    registry.register(&entry, image).map(Some)
 }

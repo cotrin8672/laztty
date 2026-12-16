@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 mod control;
 #[cfg(windows)]
 mod ext;
+#[cfg(any(windows, test))]
+mod framing;
 #[cfg(windows)]
 mod placement_ready;
 #[cfg(windows)]

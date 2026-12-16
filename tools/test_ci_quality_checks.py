@@ -51,7 +51,7 @@ class QualityPlanTest(unittest.TestCase):
         modules, imports = tool_imports()
         pending = {
             "check_session_protocol_windows", "check_coverage_panes",
-            "check_shared_webview_windows", "check_ssh_webview_windows",
+            "check_shared_webview_windows", "check_ssh_webview_windows", "quality_coverage_trace",
         }
         seen = set()
         while pending:

@@ -9,6 +9,13 @@ use std::{
 use tracing_subscriber::{EnvFilter, fmt::writer::BoxMakeWriter};
 
 pub(crate) const LOG_FILE_ENV: &str = "LAZTTY_LOG_FILE";
+pub(crate) const WEBVIEW_BOOTSTRAP_TARGET: &str = "laztty::webview_bootstrap";
+
+// The diagnostic carries only a correlating instance ID, never paths, content,
+// or IPC credentials. The default log level leaves this trace disabled.
+pub(crate) fn webview_bootstrap(instance: &str, stage: &'static str) {
+    tracing::debug!(target: WEBVIEW_BOOTSTRAP_TARGET, stage, instance = %instance, "WebView startup");
+}
 
 pub(crate) fn init() {
     let rust_log = std::env::var("RUST_LOG").ok();
@@ -93,6 +100,32 @@ mod tests {
         let combined = fs::read_to_string(&path).unwrap();
         assert!(combined.contains("default-visible-warn"), "{combined:?}");
         assert!(combined.contains("appended-debug-entry"), "{combined:?}");
+    }
+
+    #[test]
+    fn webview_bootstrap_trace_is_opt_in_and_correlatable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("webview.log");
+        let instance = "0123456789abcdef0123456789abcdef";
+
+        let default = build_subscriber(None, Some(&path));
+        tracing::subscriber::with_default(default, || {
+            webview_bootstrap(instance, "cli_registered");
+        });
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
+
+        let filter = format!("warn,{WEBVIEW_BOOTSTRAP_TARGET}=debug");
+        let enabled = build_subscriber(Some(&filter), Some(&path));
+        tracing::subscriber::with_default(enabled, || {
+            webview_bootstrap(instance, "cli_registered");
+        });
+        let trace = fs::read_to_string(&path).unwrap();
+        assert!(
+            trace.contains(&format!(
+                "{WEBVIEW_BOOTSTRAP_TARGET}: WebView startup stage=\"cli_registered\" instance={instance}"
+            )),
+            "{trace:?}"
+        );
     }
 
     #[test]
