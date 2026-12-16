@@ -8,8 +8,10 @@ use laztty_core::KeyModifiers;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
-use windows::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, WPARAM},
+    UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE},
+};
 
 use super::{Inbox, ProtocolPage, keys, post_message};
 use crate::{
@@ -236,10 +238,12 @@ pub(in crate::webview) fn accelerator_handler(
                         inbox.post_shortcut(action, repeats, repeated);
                     } else if close
                         && !repeated
-                        // SAFETY: `hwnd.0` is the live window handle and `WM_CLOSE` carries no pointers.
-                        && unsafe { PostMessageW(hwnd.0, WM_CLOSE, 0, 0) } == 0
+                        // SAFETY: `hwnd` is the live window handle and `WM_CLOSE` carries no pointers.
+                        && let Err(error) = unsafe {
+                            PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))
+                        }
                     {
-                        return Err(windows::core::Error::from_thread());
+                        return Err(error);
                     }
                     return Ok(());
                 }

@@ -4,9 +4,9 @@ use laztty_surface::ForwardChord;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, GetKeyboardLayout, GetKeyboardState, ToUnicodeEx, VK_CONTROL, VK_LCONTROL,
-    VK_LMENU, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RWIN, VK_SHIFT,
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, GetKeyboardLayout, GetKeyboardState, ToUnicodeEx, VIRTUAL_KEY, VK_CONTROL,
+    VK_LCONTROL, VK_LMENU, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RWIN, VK_SHIFT,
 };
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::platform::scancode::PhysicalKeyExtScancode;
@@ -165,7 +165,8 @@ impl ForwardKeys {
             let actual_alt_gr = modifiers.contains(ModifiersState::CONTROL | ModifiersState::ALT)
                 // SAFETY: `GetKeyState` takes only a virtual-key value.
                 && unsafe {
-                    GetKeyState(i32::from(VK_RMENU)) < 0 && GetKeyState(i32::from(VK_LMENU)) >= 0
+                    GetKeyState(i32::from(VK_RMENU.0)) < 0
+                        && GetKeyState(i32::from(VK_LMENU.0)) >= 0
                 };
             let typed = actual_alt_gr
                 .then(|| translated_char(vkey, status.ScanCode, false))
@@ -304,9 +305,9 @@ fn physical_key(key: &str) -> Option<KeyCode> {
 }
 
 pub(super) fn current_modifiers() -> ModifiersState {
-    let pressed = |key| {
+    let pressed = |key: VIRTUAL_KEY| {
         // SAFETY: `GetKeyState` takes only a virtual-key value.
-        unsafe { GetKeyState(i32::from(key)) < 0 }
+        unsafe { GetKeyState(i32::from(key.0)) < 0 }
     };
     let mut modifiers = ModifiersState::empty();
     modifiers.set(ModifiersState::CONTROL, pressed(VK_CONTROL));
@@ -320,7 +321,7 @@ fn translated_char(vkey: u32, scan: u32, ignore_ctrl_and_alt: bool) -> Option<ch
     const PRESERVE_DEAD_KEY_STATE: u32 = 4;
     let mut state = [0u8; 256];
     // SAFETY: `state` is a 256-byte writable buffer as required by `GetKeyboardState`.
-    if unsafe { GetKeyboardState(state.as_mut_ptr()) } == 0 {
+    if unsafe { GetKeyboardState(&mut state) }.is_err() {
         return None;
     }
     if ignore_ctrl_and_alt {
@@ -333,7 +334,7 @@ fn translated_char(vkey: u32, scan: u32, ignore_ctrl_and_alt: bool) -> Option<ch
             VK_LMENU,
             VK_RMENU,
         ] {
-            state[usize::from(key)] = 0;
+            state[usize::from(key.0)] = 0;
         }
     }
     let mut text = [0u16; 4];
@@ -342,11 +343,10 @@ fn translated_char(vkey: u32, scan: u32, ignore_ctrl_and_alt: bool) -> Option<ch
         ToUnicodeEx(
             vkey,
             scan,
-            state.as_ptr(),
-            text.as_mut_ptr(),
-            text.len() as i32,
+            &state,
+            &mut text,
             PRESERVE_DEAD_KEY_STATE,
-            GetKeyboardLayout(0),
+            Some(GetKeyboardLayout(0)),
         )
     };
     let count = usize::try_from(count).ok()?;

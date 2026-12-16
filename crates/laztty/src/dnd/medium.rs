@@ -9,6 +9,7 @@ use windows::Win32::{
     UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP},
 };
 use windows_core::Result;
+// Boundary consumed by the windows-sys `WM_DROPFILES` dispatch.
 use windows_sys::Win32::Foundation::POINT;
 
 const MAX_GLOBAL_BYTES: usize = 64 << 20;
