@@ -133,6 +133,7 @@ impl Pane {
                     rows,
                     cols,
                 } => {
+                    crate::logging::webview_bootstrap(&instance, "terminal_mounted");
                     let Some(registration) = self.sockets.registration(&instance) else {
                         continue;
                     };

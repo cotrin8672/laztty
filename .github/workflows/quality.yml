@@ -360,7 +360,7 @@ jobs:
         shell: pwsh
         run: |
           . "$env:RUNNER_TEMP/coverage-env.ps1"
-          python tools/check_shared_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --out target/quality/host-coverage/webview
+          python tools/check_shared_webview_windows.py --managed-server --trace-bootstrap --binary $env:COVERAGE_EXE --out target/quality/host-coverage/webview
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Measure WebView placement coverage
         shell: pwsh

@@ -101,6 +101,7 @@ impl WebView {
                 Push::Compositing { instance, active } if instance == self.instance => {
                     ensure!(active, "page closed without a result");
                     self.socket.get_ref().set_read_timeout(None)?;
+                    crate::logging::webview_bootstrap(&self.instance, "cli_compositing_received");
                 }
                 Push::Event {
                     handle,

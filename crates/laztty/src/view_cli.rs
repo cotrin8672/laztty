@@ -54,7 +54,9 @@ fn submit(args: Args) -> Result<()> {
     ensure!(path.is_file(), "HTML file not found: {}", path.display());
     let console = open_console()?;
     let mut view = WebView::file(&path)?;
+    crate::logging::webview_bootstrap(&view.instance, "cli_registered");
     write_console_vt(&console, &placement(&view.instance, args.rows, args.cols))?;
+    crate::logging::webview_bootstrap(&view.instance, "cli_apc_written");
     loop {
         let (event, payload) = view.next_event()?;
         if event == "submit" {
