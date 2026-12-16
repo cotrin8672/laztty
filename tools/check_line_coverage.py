@@ -15,7 +15,7 @@ HOST = {"laztty"}
 EXPECTED = {
     "core": CORE,
     "host": HOST,
-    "workspace": CORE | HOST | {"composition-probe", "surface-ipc", "terminal-render", "win-ipc"},
+    "workspace": CORE | HOST | {"surface-ipc", "terminal-render", "win-ipc"},
 }
 
 
