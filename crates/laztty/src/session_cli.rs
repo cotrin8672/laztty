@@ -426,20 +426,21 @@ fn open_session_window(
 ) -> Result<()> {
     let filter = options.shell_handlers.filter();
     let ssh = matches!(target, Target::Ssh(_));
-    let client = target.with_connection(start, move |mut client| {
-        attach_window(&mut client, request, filter)?;
-        if take_size {
-            client.execute(Request::Command {
-                layout: None,
-                command: crate::session_wire::Command::TakeSize,
-            })?;
-        }
-        if ssh {
-            client.prepare_window()?;
-        }
-        Ok(client)
-    })?;
-    host::run(options, client)
+    host::run_connecting(options, move || {
+        target.with_connection(start, move |mut client| {
+            attach_window(&mut client, request, filter)?;
+            if take_size {
+                client.execute(Request::Command {
+                    layout: None,
+                    command: crate::session_wire::Command::TakeSize,
+                })?;
+            }
+            if ssh {
+                client.prepare_window()?;
+            }
+            Ok(client)
+        })
+    })
 }
 
 fn attach_window(

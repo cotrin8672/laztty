@@ -18,7 +18,9 @@ pub(crate) mod win32;
 pub(crate) use crate::gui::{Wake, WindowEvent};
 pub(crate) use actions::{is_window_drag_chord, spawn_window};
 pub(crate) use dispatch::WindowDispatch;
+#[cfg(test)]
 pub use dispatch::run;
+pub(crate) use dispatch::run_connecting;
 pub use win32::show_error;
 
 use crate::session_server::NAMED_PANE_ENV;

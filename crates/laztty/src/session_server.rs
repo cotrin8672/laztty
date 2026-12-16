@@ -131,6 +131,7 @@ fn optional_store(
 }
 
 pub(crate) fn run(scope: Scope) -> Result<()> {
+    let image = session_pipe::VerifiedImage::current(scope)?;
     let build = session_pipe::build_id()?;
     let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let (output, ready) = mpsc::channel();
@@ -164,9 +165,14 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
             }
         })?;
     let registration = server.instance.clone();
-    session_pipe::listen(scope, &registration, move |mut pipe, access, peer_pid| {
-        let _ = server.serve(&mut pipe, scope, access, peer_pid);
-    })
+    session_pipe::listen(
+        scope,
+        &registration,
+        image,
+        move |mut pipe, access, peer_pid| {
+            let _ = server.serve(&mut pipe, scope, access, peer_pid);
+        },
+    )
 }
 
 // Never hold up pipe registration on a scan of previous installations.

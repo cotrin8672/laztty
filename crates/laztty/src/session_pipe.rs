@@ -3,12 +3,14 @@
 mod build;
 pub(crate) mod generations;
 mod identity;
+mod image;
 mod io_pipe;
 mod launch;
 #[cfg(test)]
 pub(crate) mod tests;
 
 pub(crate) use build::build_id;
+pub(crate) use image::VerifiedImage;
 pub(crate) use io_pipe::Pipe;
 
 use anyhow::{Context, Result};
@@ -141,10 +143,19 @@ impl Endpoint {
 }
 
 pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
-    connect_endpoint(&Endpoint::current(scope)?, start)
+    let image = if start {
+        VerifiedImage::current(scope)?
+    } else {
+        None
+    };
+    connect_endpoint(&Endpoint::current(scope)?, start, image)
 }
 
-fn connect_endpoint(endpoint: &Endpoint, start: bool) -> Result<Pipe> {
+fn connect_endpoint(
+    endpoint: &Endpoint,
+    start: bool,
+    mut image: Option<VerifiedImage>,
+) -> Result<Pipe> {
     let scope = endpoint.scope;
     let mut deadline = Instant::now() + START_TIMEOUT;
     let mut launched = None;
@@ -166,7 +177,7 @@ fn connect_endpoint(endpoint: &Endpoint, start: bool) -> Result<Pipe> {
                 });
             }
             if launched.is_none() {
-                match launch::start(scope) {
+                match launch::start(scope, image.take().as_ref()) {
                     Ok(child) => {
                         // Staging and hashing precede CreateProcessW. The
                         // server's own build check starts only after launch.
@@ -218,7 +229,8 @@ fn first_listener<T>(
             if win_error(&error, ERROR_ACCESS_DENIED) {
                 // A client can occupy the winner's first instance before it
                 // creates the next. Wait for it without launching another server.
-                connect_endpoint(endpoint, false).context("confirm the existing session server")?;
+                connect_endpoint(endpoint, false, None)
+                    .context("confirm the existing session server")?;
                 return Ok(None);
             }
             return Err(error).context("reserve the first local session pipe instance");
@@ -231,16 +243,18 @@ fn first_listener<T>(
 pub(crate) fn listen(
     scope: Scope,
     instance: &str,
+    image: Option<VerifiedImage>,
     accept: impl Fn(Pipe, Access, u32) + Send + Sync + 'static,
 ) -> Result<()> {
     let endpoint = Endpoint::current(scope)?;
     let security = endpoint.identity.security(scope)?;
     let Some((mut pending, _registration)) = first_listener(&endpoint, &security, || {
-        generations::register(&endpoint, instance)
+        generations::register(&endpoint, instance, image.as_ref())
     })?
     else {
         return Ok(());
     };
+    drop(image);
     let accept = Arc::new(accept);
     loop {
         let connected = connected(&pending).context("accept a local session connection")?;
