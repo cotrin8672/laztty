@@ -8,8 +8,7 @@ impl TerminalSession {
         }
         let display = self.latest_display();
         let max = display.scroll_limit as f64;
-        let position =
-            (display.frame.scroll_offset as f64 + display.frame.scroll_fraction).min(max);
+        let position = (display.scroll_offset as f64 + display.scroll_fraction).min(max);
         rows.clamp(-position, max - position)
     }
 
@@ -39,7 +38,7 @@ impl TerminalSession {
     }
 
     pub fn scroll_fraction(&self) -> f64 {
-        self.latest_display().frame.scroll_fraction
+        self.latest_display().scroll_fraction
     }
 }
 

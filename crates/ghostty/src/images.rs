@@ -22,6 +22,34 @@ pub(crate) struct RenderImages {
 }
 
 impl RenderImages {
+    pub(crate) fn trim_stale(&mut self, terminal: &Terminal) {
+        if self.retained.is_empty() && self.placements.is_empty() {
+            return;
+        }
+        let mut graphics = None;
+        let generation = graphics_generation(terminal, &mut graphics);
+        if generation.is_some() && generation == self.storage_generation {
+            return;
+        }
+
+        // With demand-driven views, stale Rust copies must not keep deleted
+        // native images alive until the next time this pane is displayed.
+        self.retained.clear();
+        let graphics = graphics.flatten();
+        let count = self.placements.len();
+        self.placements.retain(|placement| {
+            graphics
+                .as_ref()
+                .and_then(|graphics| graphics.image(placement.image.id))
+                .and_then(|native| native.generation().ok())
+                == Some(placement.image.generation)
+        });
+        if self.placements.len() != count {
+            self.placement_generation = None;
+        }
+        self.storage_generation = generation;
+    }
+
     pub(crate) fn capture(
         &mut self,
         state: &Snapshot<'static, '_>,

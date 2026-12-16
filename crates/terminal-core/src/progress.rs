@@ -3,7 +3,7 @@ pub use laztty_ghostty::{ProgressState, TerminalProgress};
 
 impl TerminalSession {
     pub fn progress(&self) -> Option<TerminalProgress> {
-        self.latest_display().frame.progress
+        self.latest_display().progress
     }
 }
 
