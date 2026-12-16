@@ -1,8 +1,13 @@
 //! OS- and GPU-independent window layout, clipping, and motion geometry.
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), warn(clippy::cast_possible_wrap, clippy::unwrap_used))]
 
+#[warn(clippy::cast_possible_truncation)]
 pub mod grid;
 pub mod pane_cards;
+#[warn(clippy::cast_possible_truncation)]
 mod rect;
+#[warn(clippy::cast_possible_truncation)]
 pub mod surface;
 pub mod wheel_curve;
 
@@ -17,6 +22,7 @@ pub use surface::{PixelPoint, PixelRect, SurfacePlacement, place_surface, pointe
 pub use wheel_curve::WheelCurve;
 
 /// Intersect a translated half-open cell span with the visible grid.
+#[warn(clippy::cast_possible_truncation)]
 pub fn clip_cell_span(
     origin: i32,
     offset: u16,
