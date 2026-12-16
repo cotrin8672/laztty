@@ -1,19 +1,22 @@
 """Run the Windows-only readback, host and optional external ConPTY checks."""
 import argparse
+from contextlib import redirect_stdout
 from hashlib import sha256
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import time
+import traceback
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 from zipfile import ZipFile
 
 from build_windows import ROOT, stage_conpty
 from check_resume_receiver_windows import TEST as RESUME_RECEIVER_TEST, conpty_directory
+from e2e_retry import retry_timeout
 
 
 GPU_TESTS = (
@@ -101,7 +104,8 @@ def select_binary(binaries, kind, name):
 def run_tests(binary, names, env=None):
     result = subprocess.run([
         binary, "--ignored", "--exact", "--test-threads=1", "--color=never", *names,
-    ], cwd=ROOT, env=env, stdout=subprocess.PIPE, encoding="utf-8", timeout=180)
+    ], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        encoding="utf-8", timeout=180)
     print(result.stdout, flush=True)
     result.check_returncode()
     lines = set(result.stdout.splitlines())
@@ -124,22 +128,42 @@ def main():
     gpu = test_binaries("-p", "laztty-render", "-p", "laztty", "--lib", "--features", "laztty-render/gpu-audit")
     workspace = test_binaries("--workspace")
     failures = []
+    diagnostics = ROOT / "target" / "native-e2e"
 
-    def verify(binary, names, env=None):
+    def verify(binary, names, env=None, label="tests"):
+        def attempt(directory):
+            captured = StringIO()
+            try:
+                with redirect_stdout(captured):
+                    run_tests(binary, names, env)
+            except subprocess.TimeoutExpired as error:
+                partial = getattr(error, "stdout", None) or getattr(error, "output", None) or ""
+                if isinstance(partial, bytes):
+                    partial = partial.decode("utf-8", errors="replace")
+                if partial not in captured.getvalue():
+                    captured.write(partial)
+                raise
+            finally:
+                text = captured.getvalue()
+                (directory / "stdout.txt").write_text(text, encoding="utf-8")
+                if text:
+                    print(text, end="" if text.endswith("\n") else "\n", flush=True)
+
         try:
-            run_tests(binary, names, env)
-        except (subprocess.SubprocessError, RuntimeError) as error:
+            retry_timeout(diagnostics / label, attempt, retry_on=())
+        except (subprocess.SubprocessError, RuntimeError):
             # Run independent groups even if one environment or assertion fails.
-            failures.append(str(error))
+            failures.append(traceback.format_exc())
     # Keep the bundled runtime out of Cargo's deps directory and unrelated workspace tests.
     with conpty_directory("laztty-native-") as directory:
         stage_conpty(directory, "x64")
         host = select_binary(workspace, "bin", "laztty")
-        verify(shutil.copy2(host, directory), HOST_TESTS, host_environment(directory))
-        verify(select_binary(gpu, "lib", "laztty_render"), GPU_TESTS)
+        verify(shutil.copy2(host, directory), HOST_TESTS, host_environment(directory), "host")
+        verify(select_binary(gpu, "lib", "laztty_render"), GPU_TESTS, label="gpu")
         if args.external:
             conpty = select_binary(workspace, "test", "conpty")
-            verify(shutil.copy2(conpty, directory), EXTERNAL_TESTS, external_environment(directory))
+            verify(shutil.copy2(conpty, directory), EXTERNAL_TESTS,
+                   external_environment(directory), "external")
     if failures:
         raise SystemExit("\n".join(failures))
 

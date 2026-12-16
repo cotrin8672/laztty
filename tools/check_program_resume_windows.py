@@ -19,7 +19,7 @@ import secrets
 import shutil
 import signal
 import sys
-from tempfile import TemporaryDirectory
+import tempfile
 import time
 
 
@@ -92,6 +92,8 @@ def application():
     emit, report = reporter(Path.cwd() / "復旧 work")
     emit(report)
     Path("reported").write_text(str(os.getpid()))
+    if "--first-paint-marker" in sys.argv:
+        print("\x1b[48;2;32;240;64m    \x1b[0m", flush=True)
     for signal, fields in (("clear", "clear=1"), ("again", report), ("hold", None)):
         deadline = time.monotonic() + 120
         while not Path(signal).exists():
@@ -134,6 +136,7 @@ from distribution_desktop.window import (
     GuiThreadInfo, WindowEnum, capture_client, gui_info, owner, send, window_class,
 )
 from check_session_server_windows import start_managed_server
+from e2e_retry import retry_timeout
 from check_workspace_recovery_windows import (
     USER, cleanup_servers, fixture_server, isolated_check, shells, stop_server, workspace,
 )
@@ -228,6 +231,23 @@ def pending_frame(client, *, left_split=False, lines=None):
     bounds = marker.getbbox()
     if bounds and bounds[3] - bounds[1] > 30:
         return frame
+
+
+def wait_first_paint(check, client):
+    start = time.monotonic()
+
+    def painted():
+        frame = client.image()
+        w, h = frame.size
+        crop = frame.crop((0, 0, w // 2, h // 2))
+        return any(
+            count > 80 and g > 150 and r < 100 and b < 100
+            for count, (r, g, b) in crop.getcolors(crop.width * crop.height)
+        )
+
+    wait_until(painted, 10, "first attached paint marker", interval=.05)
+    check.record("initial pane paint marker visible",
+                 elapsed_ms=round((time.monotonic() - start) * 1000))
 
 
 def focus_private(client):
@@ -680,8 +700,10 @@ def mixed(check, desktop, name, shell, initial):
     from program_resume_mixed import split_and_crash
 
     split_profile(check, shell, ["/d", "/q"], ask=True)
-    client, directory, server, child, item = start_report(check, "mixed", desktop, name, initial)
+    client, directory, server, child, item = start_report(
+        check, "mixed", desktop, name, [*initial, "--first-paint-marker"])
     focus_private(client)
+    wait_first_paint(check, client)
     layout = split_and_crash(check, client, directory, server, child, item, shell)
     restored, current = recover_session(check, desktop, name, directory, "recover-mixed")
     pending(check, restored, current, directory, item["data"]["resume"], "pending", left_pane=item["id"])
@@ -840,11 +862,12 @@ def main():
     cases = ("ask", "off") if admin else (*DEFAULT_CASES, "storage-unavailable")
     if admin and args.case and not set(args.case).issubset(cases):
         parser.error("program execution tests require a non-elevated process")
-    # Never switch the input desktop. All HWNDs and focus changes stay on this one.
-    with private_desktop() as (desktop, _):
-        for mode in args.case or cases:
-            with TemporaryDirectory(prefix="laztty-resume-") as tmp:
-                check = isolated_check(args.binary, Path(tmp).resolve(), args.out / mode)
+    for mode in args.case or cases:
+        def attempt(path, mode=mode):
+            # Never switch the input desktop. All HWNDs and focus changes stay on this one.
+            with private_desktop() as (desktop, _), tempfile.TemporaryDirectory(
+                    prefix="laztty-program-resume-") as root:
+                check = isolated_check(args.binary, Path(root).resolve(), path)
                 check.report["managed_server"] = args.managed_server
                 try:
                     run = volatile_session if admin or mode == "storage-unavailable" else scenario
@@ -857,6 +880,8 @@ def main():
                     raise
                 finally:
                     cleanup_servers(check)
+
+        retry_timeout(args.out / mode, attempt)
 
 
 if __name__ == "__main__":
