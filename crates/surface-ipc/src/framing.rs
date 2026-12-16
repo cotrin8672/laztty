@@ -1,23 +1,19 @@
 //! Line-delimited framing and constant-time token comparison for local IPC streams.
 
-use subtle::ConstantTimeEq;
-
-#[cfg(windows)]
 use std::{io, time::Duration};
-#[cfg(windows)]
+use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     time::timeout,
 };
 
 /// Constant-time comparison for equal-length authentication tokens.
-pub fn constant_time_eq(supplied: &str, expected: &str) -> bool {
+pub(super) fn constant_time_eq(supplied: &str, expected: &str) -> bool {
     bool::from(supplied.as_bytes().ct_eq(expected.as_bytes()))
 }
 
 /// Read a single newline-terminated frame up to `limit` bytes (excluding the trailing `\n`).
-#[cfg(windows)]
-pub async fn read_line_bounded(
+pub(super) async fn read_line_bounded(
     reader: &mut (impl AsyncBufRead + Unpin),
     limit: usize,
 ) -> io::Result<Vec<u8>> {
@@ -44,8 +40,7 @@ pub async fn read_line_bounded(
 }
 
 /// Write a single newline-terminated frame within `write_timeout`.
-#[cfg(windows)]
-pub async fn write_line(
+pub(super) async fn write_line(
     writer: &mut (impl AsyncWrite + Unpin),
     mut bytes: Vec<u8>,
     write_timeout: Duration,
@@ -69,7 +64,6 @@ mod tests {
         assert!(constant_time_eq("", ""));
     }
 
-    #[cfg(windows)]
     #[tokio::test]
     async fn bounded_line_excludes_newline_and_preserves_pipelined_input() {
         use super::{read_line_bounded, write_line};

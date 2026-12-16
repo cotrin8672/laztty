@@ -1,6 +1,5 @@
-//! Shared Windows local IPC transport primitives: security descriptors, named pipes, and framing.
+//! Shared Windows local IPC transport primitives: security descriptors and named pipes.
 
-pub mod framing;
 #[cfg(windows)]
 pub mod pipe;
 #[cfg(windows)]

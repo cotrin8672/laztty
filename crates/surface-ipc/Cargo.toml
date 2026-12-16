@@ -19,17 +19,22 @@ data-encoding.workspace = true
 getrandom = "0.4"
 laztty-win-ipc.workspace = true
 orzma_vt = { path = "../../vendor/orzma-vt-host-0.6.1" }
+# The pinned Orzma gates ControlSocket::injected behind test-support. SocketHost::new
+# uses it in production so Laztty, not an Orzma listener, owns the pane socket.
 orzma_webview_host = { git = "https://github.com/not-elm/orzma", rev = "32c3f49e00e9c4cf96bfa41ba1f74a882b3c3a65", features = ["test-support"] }
+subtle.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "macros", "sync", "time"] }
 tracing.workspace = true
 uds-compat = "0.1"
 uds_windows = "1.2"
 url.workspace = true
-windows-sys = { workspace = true, features = [
-    "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization",
-    "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading",
-] }
+
+[dev-dependencies]
+subtle.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "time"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 clap.workspace = true
+laztty-win-ipc = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+windows-sys = { workspace = true, features = ["Win32_System_Console"] }
