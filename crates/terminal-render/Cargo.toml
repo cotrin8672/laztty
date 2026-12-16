@@ -13,6 +13,7 @@ gpu-audit = []
 [target.'cfg(windows)'.dependencies]
 laztty-core.workspace = true
 laztty-geometry.workspace = true
+lru.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "ae4d6ab25fc0e73576005435a2f52af0942fe314", default-features = false, features = ["embedded-fonts", "png"] }
 rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "ae4d6ab25fc0e73576005435a2f52af0942fe314", default-features = false }
