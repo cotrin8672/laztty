@@ -2,6 +2,7 @@
 
 pub mod grid;
 pub mod pane_cards;
+mod rect;
 pub mod surface;
 pub mod wheel_curve;
 
@@ -11,6 +12,7 @@ mod proofs;
 
 pub use grid::GridPlacement;
 pub use pane_cards::{corner_safe_radius, facing_padding, separated_padding};
+pub use rect::{EdgeRect, ExtentRect};
 pub use surface::{PixelPoint, PixelRect, SurfacePlacement, place_surface, pointer_in_viewport};
 pub use wheel_curve::WheelCurve;
 

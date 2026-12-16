@@ -1,5 +1,6 @@
 use laztty_geometry::{
-    WheelCurve, clip_cell_span, corner_safe_radius, facing_padding, separated_padding,
+    EdgeRect, ExtentRect, WheelCurve, clip_cell_span, corner_safe_radius, facing_padding,
+    separated_padding,
 };
 use proptest::prelude::*;
 use std::time::{Duration, Instant};
@@ -9,10 +10,21 @@ fn empty_or_extreme_edges() {
     assert_eq!(clip_cell_span(i32::MAX, 1, 8, 80), None);
     assert_eq!(clip_cell_span(-3, 1, 8, 4), Some(0..4));
     assert_eq!(separated_padding(0, &[], &[]), [0; 4]);
-    assert_eq!(facing_padding([0; 4], &[], 9, 0, [u32::MAX; 2]), [9; 4]);
-    let far = [u32::MAX, 0, u32::MAX, 1];
     assert_eq!(
-        facing_padding(far, &[[0, 0, 0, 1]], 0, 0, [u32::MAX; 2])[0],
+        facing_padding(EdgeRect::default(), &[], 9, 0, [u32::MAX; 2]),
+        [9; 4]
+    );
+    let near = EdgeRect {
+        bottom: 1,
+        ..EdgeRect::default()
+    };
+    let far = EdgeRect {
+        left: u32::MAX,
+        right: u32::MAX,
+        ..near
+    };
+    assert_eq!(
+        facing_padding(far, &[near], 0, 0, [u32::MAX; 2])[0],
         1 << 31
     );
 }
@@ -31,6 +43,15 @@ fn invalid_wheel_distance_finishes_without_a_frame() {
 }
 
 proptest! {
+    #[test]
+    fn extent_and_edge_order_is_stable(packed in any::<[u32; 4]>()) {
+        let [x, y, width, height] = packed;
+        let rect = ExtentRect::from_xywh(packed);
+        prop_assert_eq!(rect.as_array(), packed);
+        let end = |a: u32, b: u32| u32::try_from(u64::from(a) + u64::from(b)).unwrap_or(u32::MAX);
+        prop_assert_eq!(rect.to_edges().as_array(), [x, y, end(x, width), end(y, height)]);
+    }
+
     #[test]
     fn radius_is_finite(outer in any::<[u32;4]>(), content in any::<[u32;4]>()) {
         let outer = outer.map(f32::from_bits);
