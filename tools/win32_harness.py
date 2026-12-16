@@ -3,6 +3,8 @@
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
+import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -57,14 +59,29 @@ class Input(ctypes.Structure):
     _fields_ = [("kind", wintypes.DWORD), ("payload", Payload)]
 
 
+class ProbeTimeout(RuntimeError):
+    """A readiness probe did not succeed before its deadline."""
+
+
+def timeout_scale():
+    raw = os.environ.get("LAZTTY_E2E_TIMEOUT_SCALE", "1")
+    try:
+        scale = float(raw)
+    except ValueError:
+        raise ValueError(f"LAZTTY_E2E_TIMEOUT_SCALE must be a number >= 1, got {raw!r}") from None
+    if not math.isfinite(scale) or scale < 1:
+        raise ValueError(f"LAZTTY_E2E_TIMEOUT_SCALE must be a finite number >= 1, got {raw!r}")
+    return scale
+
+
 def wait_until(fn, seconds, description, interval=0.004):
-    end = time.monotonic() + seconds
+    end = time.monotonic() + seconds * timeout_scale()
     while time.monotonic() < end:
         value = fn()
         if value:
             return value
         time.sleep(interval)
-    raise RuntimeError(f"Timed out waiting for {description}")
+    raise ProbeTimeout(f"Timed out waiting for {description}")
 
 
 def pane_keys_complete(actual, expected):

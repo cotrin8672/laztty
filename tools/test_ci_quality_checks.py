@@ -1,9 +1,13 @@
 """Check CI routing and ensure a skipped required job fails the gate."""
 
+from pathlib import Path
 import unittest
 
 from tool_imports import tool_imports
 from ci_quality_checks import desktop_required, failed_jobs, required_jobs
+
+
+QUALITY_WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/quality.yml"
 
 
 class QualityPlanTest(unittest.TestCase):
@@ -201,6 +205,30 @@ class QualityPlanTest(unittest.TestCase):
 
     def test_failed_source_blocks_even_without_planned_jobs(self):
         self.assertEqual(failed_jobs([], {"source": {"result": "failure"}}), {"source": "failure"})
+
+    def test_failed_host_coverage_blocks_the_gate_without_running_comparison(self):
+        jobs = required_jobs("all", "pull_request", ["crates/laztty/src/host.rs"])
+        results = {job: {"result": "success"} for job in ["source", *jobs]}
+        results["host-coverage"] = {"result": "failure"}
+        results["changed-coverage"] = {"result": "skipped"}
+        self.assertEqual(failed_jobs(jobs, results), {
+            "host-coverage": "failure", "changed-coverage": "skipped"})
+
+    def test_changed_coverage_requires_successful_producers_and_isolated_artifacts(self):
+        source = QUALITY_WORKFLOW.read_text(encoding="utf-8")
+        job = source.split("\n  changed-coverage:\n", 1)[1].split("\n\n  ", 1)[0]
+        condition = job.split("    if: >-", 1)[1].split("    runs-on:", 1)[0]
+        for producer in ("source", "complexity", "host-coverage"):
+            with self.subTest(producer=producer):
+                self.assertIn(f"needs.{producer}.result == 'success'", condition)
+        self.assertNotIn("pattern:", job)
+        for name in ("complexity", "windows-workspace-coverage"):
+            with self.subTest(artifact=name):
+                self.assertIn(f"name: {name}-${{{{ needs.source.outputs.sha }}}}", job)
+                self.assertIn(f"path: target/quality/inputs/{name}-${{{{ needs.source.outputs.sha }}}}", job)
+        self.assertIn('[[ -s "$coverage/coverage.info" ]]', job)
+        self.assertIn("::error::host-coverage succeeded but did not export", job)
+        self.assertIn('for file in "$complexity/base-complexity.json" "$complexity/complexity.json"', job)
 
 
 if __name__ == "__main__":
