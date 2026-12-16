@@ -17,6 +17,19 @@ fn empty_or_extreme_edges() {
     );
 }
 
+#[test]
+fn invalid_wheel_distance_finishes_without_a_frame() {
+    let now = Instant::now();
+    let interval = Duration::from_millis(16);
+    for distance in [0., -0., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut curve = WheelCurve::new(distance, None);
+        assert_eq!(curve.step(now, interval), 0.);
+        assert!(!curve.presented(now, interval));
+        assert_eq!(curve.remaining(), 0.);
+        assert_eq!(curve.deadline, None);
+    }
+}
+
 proptest! {
     #[test]
     fn radius_is_finite(outer in any::<[u32;4]>(), content in any::<[u32;4]>()) {
