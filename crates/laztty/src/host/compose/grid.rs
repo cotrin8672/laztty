@@ -1,6 +1,6 @@
 use super::{ComposedFrame, images::ComposedImages, split::SplitPaint};
 use crate::host::split_motion::SplitFrame;
-use laztty_core::{Cell, Cursor, Frame, Rgb};
+use laztty_core::{Cell, Cursor, Frame, Rgb, SmolStr};
 use laztty_render::{GridPlacement, PaneBackground, PaneFocus, ScrolledPane};
 use laztty_session::{PaneId, PanePlacement, PaneRect};
 
@@ -103,7 +103,7 @@ pub(super) fn viewport_cursor_position(
 
 fn blank_cell(fg: Rgb, bg: Rgb) -> Cell {
     Cell {
-        text: String::new(),
+        text: SmolStr::default(),
         fg,
         bg,
         default_background: true,
@@ -275,8 +275,9 @@ pub(super) fn compose_frames(
                 _ if grid.1 == 1 => '│',
                 _ => '─',
             };
+            let mut utf8 = [0; 4];
             let cells = output.cells_mut();
-            cells[index].text.push(glyph);
+            cells[index].text = SmolStr::new(glyph.encode_utf8(&mut utf8));
             cells[index].fg = separator;
         }
     }
@@ -345,7 +346,7 @@ fn blit(
         let last = &mut output_cells[target + count - 1];
         if last.wide {
             // A snapshot racing a pane resize must not draw across the divider.
-            last.text.clear();
+            last.text = SmolStr::default();
             last.wide = false;
         }
         for range in selection {

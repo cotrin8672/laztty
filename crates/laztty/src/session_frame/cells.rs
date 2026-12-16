@@ -1,7 +1,7 @@
 use super::bounds::{BoundedText, BoundedVec};
 use super::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES};
 use anyhow::{Context, Result, ensure};
-use laztty_core::{Cell, Rgb, Underline, UnderlineStyle};
+use laztty_core::{Cell, Rgb, SmolStr, Underline, UnderlineStyle};
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{Error as DeError, Visitor},
@@ -252,7 +252,7 @@ fn unpack(run: u64) -> Result<(usize, usize)> {
 impl CellValue {
     fn encode(cell: &Cell) -> Self {
         Self(
-            BoundedText(cell.text.clone()),
+            BoundedText(cell.text.as_str().to_owned()),
             [cell.fg.r, cell.fg.g, cell.fg.b],
             [cell.bg.r, cell.bg.g, cell.bg.b],
             encode_flags(cell),
@@ -269,7 +269,7 @@ impl CellValue {
         let Self(BoundedText(text), [fg_r, fg_g, fg_b], [bg_r, bg_g, bg_b], flags, underline) =
             self;
         Cell {
-            text: text.clone(),
+            text: SmolStr::new(text),
             fg: Rgb {
                 r: *fg_r,
                 g: *fg_g,

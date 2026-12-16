@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 use super::Terminal;
-use crate::{Cell, Cursor, Frame, PrecedingRow, Screen, SizedText, SizedTextClip, Underline};
+use crate::{
+    Cell, Cursor, Frame, PrecedingRow, Screen, SizedText, SizedTextClip, SmolStr, Underline,
+};
 use laztty_ghostty::{
     CellContent, CellWidth, GridSpace, Overscan, PackedCell, RenderCell, RenderColors, RenderRow,
     RenderSnapshot, Rgb, Style, StyleId,
@@ -70,7 +72,7 @@ impl CachedStyle {
         self,
         bg_override: Option<Rgb>,
         width: CellWidth,
-        text: String,
+        text: SmolStr,
         default_bg: Rgb,
     ) -> Cell {
         let bg = bg_override.or(self.style_bg);
@@ -229,7 +231,7 @@ fn append_row_fast(
     let default_fg = colors.foreground();
     let default_bg = colors.background();
     let unstyled = CachedStyle::unstyled(default_fg);
-    let blank = unstyled.into_cell(None, CellWidth::Narrow, String::new(), default_bg);
+    let blank = unstyled.into_cell(None, CellWidth::Narrow, SmolStr::default(), default_bg);
     // Style IDs are local to Ghostty's native page; scope this cache to one row.
     let mut style_cache = RowStyleCache::default();
     for (col, raw) in raw_cells.enumerate() {
@@ -260,13 +262,13 @@ fn append_row_fast(
             None => unstyled,
         };
         let (bg_override, text) = match decoded.content {
-            CellContent::Background(bg) => (bg, String::new()),
+            CellContent::Background(bg) => (bg, SmolStr::default()),
             CellContent::Codepoint(cp) => (
                 None,
                 if style.visible {
                     codepoint_text(cp)
                 } else {
-                    String::new()
+                    SmolStr::default()
                 },
             ),
             CellContent::Grapheme => (
@@ -274,7 +276,7 @@ fn append_row_fast(
                 if style.visible {
                     cell_text(&cells.select(col as u16)?, text_buffer)
                 } else {
-                    String::new()
+                    SmolStr::default()
                 },
             ),
         };
@@ -315,11 +317,17 @@ fn adjust_row_selection(
     }
 }
 
-fn codepoint_text(cp: u32) -> String {
+fn codepoint_text(cp: u32) -> SmolStr {
     if cp == 0 || cp == b' ' as u32 || cp == KITTY_PLACEHOLDER as u32 {
-        String::new()
+        SmolStr::default()
     } else {
-        char::from_u32(cp).map(String::from).unwrap_or_default()
+        match char::from_u32(cp) {
+            Some(ch) => {
+                let mut buf = [0; 4];
+                SmolStr::new(ch.encode_utf8(&mut buf))
+            }
+            None => SmolStr::default(),
+        }
     }
 }
 
@@ -332,20 +340,20 @@ fn display_cell(cell: &RenderCell<'_>, colors: &RenderColors, text_buffer: &mut 
     let text = if style.visible {
         cell_text(cell, text_buffer)
     } else {
-        String::new()
+        SmolStr::default()
     };
     style.into_cell(cell.background(), width, text, colors.background())
 }
 
-fn cell_text(cell: &RenderCell<'_>, text: &mut String) -> String {
+fn cell_text(cell: &RenderCell<'_>, text: &mut String) -> SmolStr {
     if cell.graphemes(text).is_none()
         || text == " "
         || text == "\0"
         || text.starts_with(KITTY_PLACEHOLDER)
     {
-        String::new()
+        SmolStr::default()
     } else {
-        text.clone()
+        SmolStr::new(text.as_str())
     }
 }
 

@@ -6,7 +6,7 @@ use super::{
     pane_cards::{CardStyle, PaneCards},
     rune_grid::{GridCursors, GridPane, RuneGrid},
 };
-use laztty_core::{Frame, ImageLayer};
+use laztty_core::{Frame, ImageLayer, SmolStr};
 use windows::core::Result;
 
 struct CellsPassContext<'a> {
@@ -325,7 +325,7 @@ impl Renderer {
         let original_len = row.len();
         if let Some(last) = row.last().filter(|_| original_len < usize::from(cols)) {
             let mut fill = last.clone();
-            fill.text.clear();
+            fill.text = SmolStr::default();
             fill.underline = None;
             fill.strikeout = false;
             fill.wide = false;

@@ -413,7 +413,16 @@ impl WireFrame {
 
 fn cell_storage(cells: &Vec<Cell>) -> usize {
     cells.capacity() * size_of::<Cell>()
-        + cells.iter().map(|cell| cell.text.capacity()).sum::<usize>()
+        + cells
+            .iter()
+            .map(|cell| {
+                if cell.text.is_heap_allocated() {
+                    cell.text.len()
+                } else {
+                    0
+                }
+            })
+            .sum::<usize>()
 }
 
 pub(crate) fn validate_progress(progress: Option<TerminalProgress>) -> Result<()> {

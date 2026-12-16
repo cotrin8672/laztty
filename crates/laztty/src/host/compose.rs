@@ -11,7 +11,7 @@ use anyhow::Result;
 pub(crate) use grid::color_frame_selection;
 use grid::{compose_frames, scroll_pane, viewport_cursor_position};
 use images::ComposedImages;
-use laztty_core::{Cursor, Frame, Rgb};
+use laztty_core::{Cursor, Frame, Rgb, SmolStr};
 use laztty_render::{
     CursorAnimation, GridPlacement, PaintRequest, PaneFocus, PositionedBackground, Renderer,
     ScrolledPane,
@@ -81,12 +81,12 @@ impl ComposedFrame {
     pub(crate) fn draw_error(&mut self, message: &str) {
         let frame = &mut self.frame;
         let start = frame.cells.len().saturating_sub(usize::from(frame.cols));
+        let mut glyph = [0; 4];
         for (cell, c) in frame.cells_mut()[start..]
             .iter_mut()
             .zip(message.chars().chain(std::iter::repeat(' ')))
         {
-            cell.text.clear();
-            cell.text.push(c);
+            cell.text = SmolStr::new(c.encode_utf8(&mut glyph));
             cell.fg = laztty_core::Rgb {
                 r: 255,
                 g: 255,
