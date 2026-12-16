@@ -162,6 +162,51 @@ class ChangedCoverage(unittest.TestCase):
                     (root / path).write_text(body)
                     self.assertEqual(status(measured), "unmeasured")
 
+    def test_wire_facade_literal_constants_do_not_need_lcov_but_runtime_still_does(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = "crates/session-wire/src/lib.rs"
+            runtime = "crates/session-wire/src/codec.rs"
+            source = root / path
+            source.parent.mkdir(parents=True)
+            facade = (
+                '//! Wire protocol exports.\n#![forbid(unsafe_code)]\nmod codec;\n'
+                'pub use codec::{read, write};\n'
+                '#[cfg(any(test, feature = "test-support"))]\npub use codec::test_read;\n'
+                'pub const VERSION: u32 = 2;\n'
+                'pub const FEATURE_BINARY_WIRE: &str = "binary-wire";\n'
+            )
+            source.write_text(facade)
+            diff = {path: {2, 6, 8}, runtime: set(range(1, 6))}
+            coverage = {runtime: dict.fromkeys(range(1, 6), True)}
+            report = changed.summarize(diff, coverage, root)
+            results = {row["path"]: row for row in report["files"]}
+            self.assertEqual(results[path]["status"], "no_executable_lines")
+            self.assertEqual((report["covered"], report["total"]), (5, 5))
+            self.assertFalse(changed.evaluate(report)["failures"])
+
+            coverage[runtime][1] = coverage[runtime][2] = False
+            failures = changed.evaluate(changed.summarize(diff, coverage, root))["failures"]
+            self.assertEqual(failures, ["crates/session-wire: 3/5 changed lines covered, need 80%"])
+            unrelated = {"crates/other/src/codec.rs": {1: True}}
+            missing = changed.evaluate(changed.summarize({path: {2}}, unrelated, root))
+            self.assertEqual(missing["failures"], [f"{path}: no LCOV measurement"])
+
+            for unsupported in (
+                '#[cfg(any(test, feature = "test-support"))]\nmod test_support { fn run() {} }',
+                '#[cfg(any(test, feature = "test-support"))]\nfn run() { untested(); }',
+                '#[cfg_attr(test, generated)]\nmod generated;',
+                '#![unknown]\nmod generated;',
+                'pub const OTHER: u32 = compute();',
+                'pub const OTHER: u32 = { compute() };',
+                'pub const OTHER: &str = build!();',
+                'pub static OTHER: u32 = 1;',
+            ):
+                with self.subTest(unsupported=unsupported):
+                    source.write_text(facade + unsupported)
+                    report = changed.summarize({path: {2}}, coverage, root)
+                    self.assertEqual(changed.evaluate(report)["failures"], [f"{path}: no LCOV measurement"])
+
     def test_enforced_cli_preserves_failed_report_for_review(self):
         with tempfile.TemporaryDirectory() as directory:
             lcov, output = (Path(directory) / f for f in ("test.info", "out.json"))
