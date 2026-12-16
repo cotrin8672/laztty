@@ -26,6 +26,7 @@ impl ComposedImages {
         let Some(clip) = pixels.clip else {
             return;
         };
+        let clip = clip.as_array();
         let [left, top, width, height] = clip.map(i64::from);
         let (right, bottom) = (left + width, top + height);
         let previous = self.placements.len();

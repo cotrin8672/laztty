@@ -4,10 +4,12 @@ use crate::{
     background::{BackgroundStyle, pane_rgb},
 };
 use laztty_core::Rgb;
-use laztty_geometry::{corner_safe_radius, facing_padding, separated_padding};
+use laztty_geometry::{
+    EdgeRect, ExtentRect, corner_safe_radius, facing_padding, separated_padding,
+};
 
 struct Pane {
-    bounds: [u32; 4],
+    bounds: EdgeRect,
     color: Rgb,
     active: bool,
     opacity: f32,
@@ -23,11 +25,16 @@ pub(super) fn append_cards(
     let (width, height) = style.placement.viewport;
     let limit = [width, height.min(card_style.bottom)];
     let content_limit = limit.map(|v| v.saturating_sub(card_style.inset));
-    let pane = |[x, y, w, h]: [u32; 4], color, active, opacity| {
-        let right = x.saturating_add(w).min(content_limit[0]);
-        let bottom = y.saturating_add(h).min(content_limit[1]);
-        (x < right && y < bottom).then_some(Pane {
-            bounds: [x, y, right, bottom],
+    let clipped_edges = |clip: ExtentRect| {
+        let mut edges = clip.to_edges();
+        edges.right = edges.right.min(content_limit[0]);
+        edges.bottom = edges.bottom.min(content_limit[1]);
+        edges
+    };
+    let pane = |clip, color, active, opacity| {
+        let bounds = clipped_edges(clip);
+        (bounds.left < bounds.right && bounds.top < bounds.bottom).then_some(Pane {
+            bounds,
             color,
             active,
             opacity,
@@ -61,7 +68,7 @@ pub(super) fn append_cards(
                 .filter(|fade| fade.clip == background.clip)
                 .map_or(1., |fade| fade.opacity);
             pane(
-                background.clip,
+                ExtentRect::from_xywh(background.clip),
                 background.color,
                 background.active,
                 opacity,
@@ -79,8 +86,8 @@ pub(super) fn append_cards(
     // while still revealing a thin Acrylic seam between them.
     let gutter = CardStyle::pixels(2, card_style.dpi);
     let separator = [style.cell_size.0, style.cell_size.1];
-    let pane_bounds: Vec<[u32; 4]> = panes.iter().map(|pane| pane.bounds).collect();
-    let steady_bounds: Vec<[u32; 4]> = steady.iter().map(|pane| pane.bounds).collect();
+    let pane_bounds: Vec<_> = panes.iter().map(|pane| pane.bounds).collect();
+    let steady_bounds: Vec<_> = steady.iter().map(|pane| pane.bounds).collect();
     let padding: Vec<_> = pane_bounds
         .iter()
         .map(|&bounds| {
@@ -99,7 +106,8 @@ pub(super) fn append_cards(
     let grid_end = style
         .placement
         .clip_grid(style.grid_size, style.cell_size)
-        .map(|[x, y, w, h]| [(x + w).min(content_limit[0]), (y + h).min(content_limit[1])]);
+        .map(clipped_edges)
+        .map(|edges| [edges.right, edges.bottom]);
     let outer_end = limit.map(|v| v.saturating_sub(card_style.top_gutter()));
     let aperture_top = card_style.aperture_top();
     let radius = CardStyle::pixels(10, card_style.dpi) as f32;
@@ -115,7 +123,8 @@ pub(super) fn append_cards(
     let dpi_scale = card_style.dpi as f32 / 96.;
     for (index, pane) in panes.iter().enumerate() {
         let pad = separated_padding(index, &pane_bounds, &padding);
-        let [x, y, right, bottom] = pane.bounds;
+        let bounds = pane.bounds.as_array();
+        let [x, y, right, bottom] = bounds;
         let mut outer = [
             x.saturating_sub(pad[0]),
             y.saturating_sub(pad[1]),
@@ -124,12 +133,12 @@ pub(super) fn append_cards(
         ];
         if let Some(end) = grid_end {
             for axis in 0..2 {
-                if pane.bounds[axis + 2] >= end[axis] {
+                if bounds[axis + 2] >= end[axis] {
                     outer[axis + 2] = outer[axis + 2].max(outer_end[axis]);
                 }
             }
         }
-        let content = pane.bounds.map(|v| v as f32);
+        let content = bounds.map(|v| v as f32);
         let original_bounds = outer.map(|v| v as f32);
         // Keep the logical pane's corners inside the rounded shape even as the gap opens.
         // Derive corner_safe from the original outer bounds so advancing the top aperture
