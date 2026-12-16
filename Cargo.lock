@@ -1770,6 +1770,7 @@ dependencies = [
  "orzma_webview_host",
  "serde",
  "serde_json",
+ "subtle",
  "tempfile",
  "tokio",
  "tracing",
@@ -1783,7 +1784,6 @@ dependencies = [
 name = "laztty-win-ipc"
 version = "0.1.0"
 dependencies = [
- "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

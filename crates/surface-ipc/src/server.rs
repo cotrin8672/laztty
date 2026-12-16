@@ -1,9 +1,9 @@
 use super::{
     CellSize, PlacementReady, SocketHost, SurfaceMountLayout, SurfaceUpdateSpec, WebviewEvent,
+    framing::{constant_time_eq, read_line_bounded, write_line as ipc_write_line},
     socket,
 };
 use anyhow::{Result, anyhow};
-use laztty_win_ipc::framing::{constant_time_eq, read_line_bounded, write_line as ipc_write_line};
 use std::{
     sync::{
         Arc, OnceLock,
