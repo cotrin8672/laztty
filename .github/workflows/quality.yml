@@ -326,7 +326,8 @@ jobs:
           RUST_TEST_THREADS: '4'
         run: |
           . "$env:RUNNER_TEMP/coverage-env.ps1"
-          cargo +stable test --locked --workspace
+          python tools/quality_coverage_trace.py --out target/quality/host-coverage/coverage-tests.jsonl -- `
+            cargo +stable test --locked --workspace
       - name: Report workspace coverage before E2E
         shell: pwsh
         run: |
