@@ -3,10 +3,10 @@ use super::{
     framing::{constant_time_eq, read_line_bounded, write_line as ipc_write_line},
     socket,
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use std::{
     sync::{
-        Arc, OnceLock,
+        Arc,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -14,7 +14,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufRead, AsyncWrite},
-    runtime::{Builder, Handle, Runtime},
+    runtime::{Handle, Runtime},
     sync::oneshot,
 };
 
@@ -23,18 +23,7 @@ pub(super) const HANDSHAKE: Duration = Duration::from_secs(10);
 pub(super) type Emit = Arc<dyn Fn(ServerEvent) + Send + Sync>;
 
 pub fn shared_runtime() -> Result<&'static Runtime> {
-    static RUNTIME: OnceLock<std::result::Result<Runtime, String>> = OnceLock::new();
-    RUNTIME
-        .get_or_init(|| {
-            Builder::new_multi_thread()
-                .worker_threads(1)
-                .thread_name("surface-ipc")
-                .enable_all()
-                .build()
-                .map_err(|error| error.to_string())
-        })
-        .as_ref()
-        .map_err(|error| anyhow!("start shared surface IPC runtime: {error}"))
+    laztty_win_ipc::shared_runtime().context("start shared surface IPC runtime")
 }
 
 pub struct AnchorReady(pub(super) oneshot::Sender<Result<(), String>>);
