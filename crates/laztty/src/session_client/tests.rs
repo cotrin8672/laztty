@@ -5,6 +5,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+mod cell_deltas;
 mod resume;
 
 fn write_reply(server: &mut TcpStream, reply: &impl serde::Serialize) -> Result<()> {

@@ -222,7 +222,7 @@ impl Live {
                 PaneProgram::Local(String::new()),
             );
             for view in self.views.values() {
-                lock_or_recover(&view.encoded_cells).remove(&pane);
+                lock_or_recover(&view.encoded_cells).panes.remove(&pane);
             }
             self.queue_shell(pane);
         }

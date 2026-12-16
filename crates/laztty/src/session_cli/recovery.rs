@@ -39,9 +39,12 @@ pub(super) fn run(
         target,
         launch: recovery_launch(&options)?,
     };
-    attach_window(&mut client, request, options.shell_handlers.filter())
-        .map_err(|error| attach_hint(error, &name, client.request(Request::List)))?;
-    host::run(options, client)
+    let filter = options.shell_handlers.filter();
+    host::run_connecting(options, move || {
+        attach_window(&mut client, request, filter)
+            .map_err(|error| attach_hint(error, &name, client.request(Request::List)))?;
+        Ok(client)
+    })
 }
 
 fn attach_hint(error: anyhow::Error, name: &str, running: Result<Reply>) -> anyhow::Error {

@@ -1,4 +1,4 @@
-use super::{Scope, checked, win_error};
+use super::{Scope, VerifiedImage, checked, win_error};
 use anyhow::{Context, Result, ensure};
 use std::{
     ffi::OsString,
@@ -45,8 +45,11 @@ fn server_environment(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<u
     block
 }
 
-pub(super) fn start(scope: Scope) -> Result<(OwnedHandle, Option<std::fs::File>)> {
-    let (exe, generation) = super::generations::server_binary(scope)?;
+pub(super) fn start(
+    scope: Scope,
+    image: Option<&VerifiedImage>,
+) -> Result<(OwnedHandle, Option<std::fs::File>)> {
+    let (exe, generation) = super::generations::server_binary(scope, image)?;
     let cwd = exe
         .parent()
         .context("resolve the session server's executable directory")?;
