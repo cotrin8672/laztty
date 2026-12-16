@@ -244,7 +244,7 @@ mod tests {
         };
         let pixels = PanePixels {
             origin: (18, 30),
-            clip: Some([20, 32, 20, 38]),
+            clip: Some(laztty_geometry::ExtentRect::from_xywh([20, 32, 20, 38])),
         };
         let place =
             |anchor: &WebviewPlacement| projected(anchor, body, pixels, (8, 16), 7, 35).unwrap();
