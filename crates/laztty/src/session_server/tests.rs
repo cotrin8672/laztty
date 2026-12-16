@@ -200,6 +200,7 @@ fn configured_style_matches_direct_and_named_sessions() {
             },
             clipboard: None,
             kitty_graphics: Default::default(),
+            frame_mode: laztty_core::FrameMode::Cache,
         },
     )
     .unwrap();

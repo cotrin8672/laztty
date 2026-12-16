@@ -30,12 +30,20 @@ impl TerminalSession {
         include_preceding: bool,
     ) -> (Frame, FrameHistory) {
         self.acknowledge_redraw();
+        let shared = self.shared.clone();
         self.worker
             .try_query(move |screen| {
-                let frame = screen.attachment_frame(attachment, include_preceding);
-                (frame, screen.frame_history())
+                let mut frame = screen.attachment_frame(attachment, include_preceding);
+                let history = screen.frame_history();
+                shared.remember_view(&mut frame, history, screen.revision);
+                (frame, history)
             })
-            .unwrap_or_else(|_| self.latest_display().cached.with_history(include_preceding))
+            .unwrap_or_else(|_| {
+                let (mut frame, mut history) = self.cached_frame().with_history(include_preceding);
+                frame.next_image_frame = None;
+                history.screen_revision = None;
+                (frame, history)
+            })
     }
 
     pub fn scroll_attachment_for_frame(&self, attachment: u64, rows: f64, shift: bool) -> bool {

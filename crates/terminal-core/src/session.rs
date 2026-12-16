@@ -126,7 +126,7 @@ impl TerminalSession {
         input: crossbeam_channel::Receiver<Vec<u8>>,
         writer: mpsc::Sender<Vec<u8>>,
     ) -> Self {
-        Self::test_session_with_frame_mode(create, notify, input, writer, worker::FrameMode::Cache)
+        Self::test_session_with_frame_mode(create, notify, input, writer, crate::FrameMode::Cache)
     }
 
     pub(crate) fn test_session_with_frame_mode(
@@ -134,7 +134,7 @@ impl TerminalSession {
         notify: impl Fn(TerminalEvent) + Send + Sync + 'static,
         input: crossbeam_channel::Receiver<Vec<u8>>,
         writer: mpsc::Sender<Vec<u8>>,
-        frame_mode: worker::FrameMode,
+        frame_mode: crate::FrameMode,
     ) -> Self {
         let (worker, shared) = worker::start(
             move || Ok(create()),

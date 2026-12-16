@@ -1,13 +1,6 @@
-use crate::{Frame, FrameHistory, Modes, Screen, TerminalProgress, UserVars};
-use std::{sync::Arc, time::Instant};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FrameMode {
-    /// Keep a complete default viewport for consumers that cannot wait on the worker.
-    Cache,
-    /// Publish metadata; a session window asks for its own viewport when needed.
-    OnDemand,
-}
+use super::lock_or_recover;
+use crate::{Frame, FrameHistory, FrameMode, Modes, Screen, Shared, TerminalProgress, UserVars};
+use std::sync::Arc;
 
 pub(crate) struct DisplayFrame {
     pub frame: Frame,
@@ -33,11 +26,41 @@ impl DisplayFrame {
     }
 }
 
+pub(crate) struct PublishedDisplay {
+    pub status: Arc<Display>,
+    /// One fallback per terminal, not a frame per attachment.
+    pub cached: Arc<DisplayFrame>,
+}
+
+impl Shared {
+    pub(crate) fn remember_view(&self, frame: &mut Frame, history: FrameHistory, revision: u64) {
+        if self.frame_mode != FrameMode::OnDemand {
+            return;
+        }
+        // Share the completed cell grid. Do not pin stale image buffers or
+        // leave a dead pane reporting an already-expired animation deadline.
+        let images = std::mem::take(&mut frame.images);
+        let deadline = frame.next_image_frame.take();
+        let cached = Arc::new(DisplayFrame {
+            frame: frame.clone(),
+            history: FrameHistory {
+                rows: history.rows,
+                screen_revision: None,
+            },
+            revision,
+        });
+        frame.images = images;
+        frame.next_image_frame = deadline;
+        let previous = {
+            let mut latest = lock_or_recover(&self.display);
+            std::mem::replace(&mut latest.cached, cached)
+        };
+        drop(previous);
+    }
+}
+
 /// State that the server can inspect without a frame extraction or a worker round trip.
 pub(crate) struct Display {
-    /// In on-demand mode this is only a fallback for a stopped worker. The
-    /// status below describes current output even when this frame is stale.
-    pub cached: Arc<DisplayFrame>,
     pub revision: u64,
     pub grid: (u16, u16),
     pub modes: Modes,
@@ -51,27 +74,9 @@ pub(crate) struct Display {
 }
 
 impl Display {
-    pub(super) fn capture(
-        screen: &mut Screen,
-        reuse: Option<Arc<DisplayFrame>>,
-    ) -> (Self, Option<Instant>) {
-        let on_demand = reuse.is_some();
-        let (cached, next_image) = if let Some(cached) = reuse {
-            // Image animation deadlines must still reach existing views.
-            let next_image = screen.ghostty.tick_image_animation(Instant::now());
-            screen.ghostty.native().trim_stale_render_images();
-            (cached, next_image)
-        } else {
-            let cached = Arc::new(DisplayFrame::capture(screen));
-            let next_image = cached.frame.next_image_frame;
-            (cached, next_image)
-        };
-        let frame = if on_demand {
-            // Synchronized output freezes view metadata as well as cells.
-            screen.ghostty.held_frame()
-        } else {
-            Some(&cached.frame)
-        };
+    pub(super) fn capture(screen: &Screen, frame: Option<&Frame>) -> Self {
+        // Synchronized output also freezes the displayed metadata.
+        let frame = frame.or_else(|| screen.ghostty.held_frame());
         let scroll_limit = screen.ghostty.max_scroll_offset();
         let scroll_offset = frame.map_or_else(
             || screen.ghostty.scroll_offset(),
@@ -92,21 +97,17 @@ impl Display {
             frame.map_or_else(|| screen.directory.display.clone(), |f| f.directory.clone());
         let progress = frame.map_or_else(|| screen.displayed_progress(), |f| f.progress);
         let user_vars = frame.map_or_else(|| screen.user_vars.clone(), |f| f.user_vars.clone());
-        (
-            Self {
-                cached,
-                revision: screen.revision,
-                grid,
-                modes: screen.ghostty.native().modes(),
-                scroll_limit,
-                scroll_offset,
-                scroll_fraction,
-                directory,
-                progress,
-                program_status: screen.program_status.summary(),
-                user_vars,
-            },
-            next_image,
-        )
+        Self {
+            revision: screen.revision,
+            grid,
+            modes: screen.ghostty.native().modes(),
+            scroll_limit,
+            scroll_offset,
+            scroll_fraction,
+            directory,
+            progress,
+            program_status: screen.program_status.summary(),
+            user_vars,
+        }
     }
 }

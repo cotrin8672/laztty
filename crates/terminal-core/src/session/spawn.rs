@@ -130,6 +130,7 @@ impl TerminalSession {
                 },
                 clipboard: None,
                 kitty_graphics: KittyGraphicsOptions::default(),
+                frame_mode: crate::FrameMode::Cache,
             },
         )
     }
@@ -157,8 +158,7 @@ impl TerminalSession {
     /// Create a PTY from the connecting launcher's full environment. A long-lived
     /// server may have started from a different console, PATH or virtual environment.
     ///
-    /// For a server-owned pane, the worker publishes metadata and change signals.
-    /// Window and history requests capture the viewport they need on demand.
+    /// Frame delivery is selected independently using the caller-provided hooks.
     pub fn spawn_from_launcher(
         argv: Vec<String>,
         grid: (u16, u16),
@@ -188,10 +188,7 @@ impl TerminalSession {
         env: ChildEnvironment<'_>,
         hooks: TerminalHooks<impl Fn(TerminalEvent) + Send + Sync + 'static>,
     ) -> Result<Self> {
-        let frame_mode = match &env {
-            ChildEnvironment::Overrides(_) => worker::FrameMode::Cache,
-            ChildEnvironment::Launcher(_) => worker::FrameMode::OnDemand,
-        };
+        let frame_mode = hooks.frame_mode;
         let (program, args) = argv.split_first().context("missing shell executable")?;
         let size = Size::new(grid.0, grid.1)?;
         let pair = native_pty_system()

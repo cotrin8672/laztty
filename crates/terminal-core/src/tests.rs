@@ -107,13 +107,13 @@ fn clipboard_query_is_answered_released_or_superseded_through_its_request() {
 #[test]
 fn repaint_deadline_and_synchronized_update_timeout_wake_without_more_output() {
     for registered in [false, true] {
-        for mode in [worker::FrameMode::Cache, worker::FrameMode::OnDemand] {
+        for mode in [FrameMode::Cache, FrameMode::OnDemand] {
             verify_repaint_deadline(registered, mode);
         }
     }
 }
 
-fn verify_repaint_deadline(registered: bool, mode: worker::FrameMode) {
+fn verify_repaint_deadline(registered: bool, mode: FrameMode) {
     let (wake, wakes) = mpsc::channel();
 
     let (write, reads) = crossbeam_channel::bounded(2);

@@ -1,5 +1,5 @@
-use crate::{Screen, Shared, TerminalEvent};
-use anyhow::{Context, Result};
+use crate::{FrameMode, Screen, Shared, TerminalEvent};
+use anyhow::{Context, Result, ensure};
 use crossbeam_channel::{Receiver, Sender, after, never, select_biased, unbounded};
 use std::{
     sync::{
@@ -11,7 +11,7 @@ use std::{
 };
 
 mod display;
-pub(super) use display::{Display, DisplayFrame, FrameMode};
+pub(super) use display::{Display, DisplayFrame, PublishedDisplay};
 
 /// Acquire a mutex even if another thread panicked while holding it.
 /// Used for mutexes protecting single-value swaps, caches, or simple
@@ -81,7 +81,10 @@ impl Drop for ClipboardReadRequest {
 
 /// The only strong sender. Read requests hold weak senders, so they never keep
 /// a closed pane's worker and Ghostty terminal alive.
-pub(super) struct Worker(Arc<Sender<Command>>);
+pub(super) struct Worker {
+    commands: Arc<Sender<Command>>,
+    thread_id: thread::ThreadId,
+}
 
 impl Worker {
     pub fn query<T: Default + Send + 'static>(
@@ -116,7 +119,7 @@ impl Worker {
 
     #[cfg(test)]
     pub fn schedule_update(&self, f: impl FnOnce(&mut Screen) -> bool + Send + 'static) {
-        let _ = self.0.send(Box::new(move |owner| {
+        let _ = self.commands.send(Box::new(move |owner| {
             if f(&mut owner.screen) {
                 owner.publish(true);
             }
@@ -134,8 +137,13 @@ impl Worker {
         &self,
         f: impl FnOnce(&mut Owner) -> T + Send + 'static,
     ) -> Result<T> {
+        // A notification callback can call a public session method from this thread.
+        ensure!(
+            thread::current().id() != self.thread_id,
+            "reentrant terminal worker call"
+        );
         let (send, reply) = mpsc::sync_channel(1);
-        self.0
+        self.commands
             .send(Box::new(move |owner| {
                 let _ = send.send(f(owner));
             }))
@@ -155,7 +163,7 @@ pub(super) fn start(
     let send = Arc::new(send);
     let requests = Arc::downgrade(&send);
     let (ready, initialized) = mpsc::sync_channel(1);
-    thread::Builder::new()
+    let thread = thread::Builder::new()
         .name("laztty-vt".into())
         .spawn(move || {
             let mut screen = match create() {
@@ -165,9 +173,11 @@ pub(super) fn start(
                     return;
                 }
             };
-            let (display, next_image) = Display::capture(&mut screen, None);
+            let cached = Arc::new(DisplayFrame::capture(&mut screen));
+            let next_image = cached.frame.next_image_frame;
+            let status = Arc::new(Display::capture(&screen, Some(&cached.frame)));
             let shared = Arc::new(Shared {
-                display: Mutex::new(Arc::new(display)),
+                display: Mutex::new(PublishedDisplay { status, cached }),
                 frame_mode,
                 notify,
                 pending: Default::default(),
@@ -189,7 +199,13 @@ pub(super) fn start(
             }
         })?;
     let shared = initialized.recv().context("initialize terminal worker")??;
-    Ok((Worker(send), shared))
+    Ok((
+        Worker {
+            commands: send,
+            thread_id: thread.thread().id(),
+        },
+        shared,
+    ))
 }
 
 struct Owner {
@@ -209,18 +225,24 @@ impl Owner {
 
     fn publish_with(&mut self, frame_mode: FrameMode, notify: bool) {
         self.next_repaint = Instant::now() + self.interval();
-        let cached = match frame_mode {
-            FrameMode::Cache => None,
-            // Attached views capture their own viewport at their own cadence.
-            // Keep only the fallback frame here, never an extra per-read grid.
-            FrameMode::OnDemand => Some(lock_or_recover(&self.shared.display).cached.clone()),
+        let frame = (frame_mode == FrameMode::Cache)
+            .then(|| Arc::new(DisplayFrame::capture(&mut self.screen)));
+        self.next_image = if let Some(frame) = &frame {
+            frame.frame.next_image_frame
+        } else {
+            let next = self.screen.ghostty.tick_image_animation(Instant::now());
+            self.screen.ghostty.native().trim_stale_render_images();
+            next
         };
-        let (display, next_image) = Display::capture(&mut self.screen, cached);
-        self.next_image = next_image;
-        // The consumer takes an Arc and releases this lock before copying or drawing.
+        let display = Arc::new(Display::capture(
+            &self.screen,
+            frame.as_ref().map(|frame| &frame.frame),
+        ));
         let previous = {
             let mut latest = lock_or_recover(&self.shared.display);
-            std::mem::replace(&mut *latest, Arc::new(display))
+            let status = std::mem::replace(&mut latest.status, display);
+            let cached = frame.map(|frame| std::mem::replace(&mut latest.cached, frame));
+            (status, cached)
         };
         drop(previous);
         self.dirty = false;
@@ -391,7 +413,12 @@ mod tests {
     fn stopped_worker_returns_errors_and_defaults_without_panicking() {
         let (send, recv) = unbounded::<Command>();
         drop(recv);
-        let worker = Worker(Arc::new(send));
+        let stopped = thread::spawn(|| ());
+        let worker = Worker {
+            commands: Arc::new(send),
+            thread_id: stopped.thread().id(),
+        };
+        stopped.join().unwrap();
 
         let query_err = worker.try_query(|screen| screen.revision).unwrap_err();
         assert!(query_err.to_string().contains("terminal worker stopped"));
@@ -408,13 +435,15 @@ mod tests {
     #[test]
     fn dropped_reply_returns_error_and_default_without_panicking() {
         let (send, recv) = unbounded::<Command>();
-        let worker = Worker(Arc::new(send));
-
         let dropper = thread::spawn(move || {
             for command in recv {
                 drop(command);
             }
         });
+        let worker = Worker {
+            commands: Arc::new(send),
+            thread_id: dropper.thread().id(),
+        };
 
         let query_err = worker.try_query(|screen| screen.revision).unwrap_err();
         assert!(
@@ -456,6 +485,6 @@ mod tests {
                 (screen.revision, true)
             })
             .unwrap();
-        assert_eq!(lock_or_recover(&shared.display).revision, revision);
+        assert_eq!(lock_or_recover(&shared.display).status.revision, revision);
     }
 }
