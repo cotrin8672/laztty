@@ -156,10 +156,13 @@ fn separated_padding_keeps_diagonal_cards_apart() {
     let pads: [[u32; 4]; 2] = kani::any();
     let a = separated_padding(0, &panes, &pads);
     let b = separated_padding(1, &panes, &pads);
-    // If one axis just touches, the other must retain a gap.
-    assert!(
-        a[2] < x.saturating_sub(b[0])
-            || a[3] < y.saturating_sub(b[1])
-            || (a[2] == x.saturating_sub(b[0]) && a[3] == y.saturating_sub(b[1]))
-    );
+    for edge in 0..4 {
+        assert!(a[edge] <= pads[0][edge]);
+        assert!(b[edge] <= pads[1][edge]);
+    }
+    let sum_x = u64::from(a[2]) + u64::from(b[0]);
+    let sum_y = u64::from(a[3]) + u64::from(b[1]);
+    let (gap_x, gap_y) = (u64::from(x), u64::from(y));
+    // Require a gap on at least one axis, or allow the corners to meet.
+    assert!(sum_x < gap_x || sum_y < gap_y || (sum_x == gap_x && sum_y == gap_y));
 }

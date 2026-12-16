@@ -36,7 +36,8 @@ pub fn facing_padding(
     })
 }
 
-/// Clamp a pane card's padding so diagonally facing padded cards do not touch.
+/// Clamp a pane card's padding to keep diagonally facing cards apart.
+/// The cards may still meet at a single corner.
 pub fn separated_padding(index: usize, panes: &[[u32; 4]], padding: &[[u32; 4]]) -> [u32; 4] {
     let (Some(&bounds), Some(&own)) = (panes.get(index), padding.get(index)) else {
         return [0; 4];
@@ -46,9 +47,11 @@ pub fn separated_padding(index: usize, panes: &[[u32; 4]], padding: &[[u32; 4]])
         for axis in 0..2 {
             let cross = 1 - axis;
             let end = cross + 2;
-            // The facing edges of diagonal panes may still meet once padded.
-            if bounds[end].saturating_add(own[end]) <= other[cross].saturating_sub(pad[cross])
-                || other[end].saturating_add(pad[end]) <= bounds[cross].saturating_sub(own[cross])
+            // Compare the full padding against the gap without clipping either edge.
+            if u64::from(bounds[end]) + u64::from(own[end]) + u64::from(pad[cross])
+                <= u64::from(other[cross])
+                || u64::from(other[end]) + u64::from(pad[end]) + u64::from(own[cross])
+                    <= u64::from(bounds[cross])
             {
                 continue;
             }
