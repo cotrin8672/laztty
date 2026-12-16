@@ -14,6 +14,7 @@ mod properties;
 mod render_state;
 mod selection;
 mod style;
+mod values;
 
 pub use clipboard::{
     ClipboardBackend, ClipboardCommand, ClipboardData, ClipboardError, ClipboardFormat, password,
@@ -22,10 +23,6 @@ pub use grid::{GridPoint, GridRef, GridSpace, TextCell};
 pub use input::{
     KeyAction, KeyModifiers, KittyKeyboardFlags, Modifiers, MouseButton, MouseEvent, MousePixels,
     PhysicalKeyEvent,
-};
-pub use laztty_display::{
-    CursorShape, Image, ImageLayer, ImagePlacement, Modes, ProgressState, Rgb, TerminalProgress,
-    UnderlineStyle,
 };
 pub use libghostty_vt::text_sizing::{AVAILABLE as TEXT_SIZING_AVAILABLE, SizedCell};
 pub use native::{
@@ -41,6 +38,10 @@ pub use render_state::{
 };
 pub use selection::{SelectionKind, SelectionRange, SelectionSnapshot};
 pub use style::{CellWidth, RenderColors, Style};
+pub use values::{
+    CursorShape, Image, ImageLayer, ImagePlacement, Modes, ProgressState, Rgb, TerminalProgress,
+    UnderlineStyle,
+};
 
 pub const SYNCHRONIZED_OUTPUT_MODE: u16 = 2026;
 
