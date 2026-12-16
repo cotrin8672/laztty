@@ -3,6 +3,7 @@ pub use laztty_ghostty::{
     CursorShape, Image, ImageLayer, ImagePlacement, Modes, Rgb, UnderlineStyle,
 };
 use serde::{Deserialize, Serialize};
+use smol_str::SmolStr;
 use std::ops::RangeInclusive;
 use std::{sync::Arc, time::Instant};
 
@@ -197,7 +198,7 @@ impl SizedText {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Cell {
     /// UTF-8 glyph and combining marks. An empty string occupies a blank cell.
-    pub text: String,
+    pub text: SmolStr,
     pub fg: Rgb,
     pub bg: Rgb,
     pub default_background: bool,
@@ -280,7 +281,7 @@ impl Frame {
         // Avoid drawing the left half of an underlying wide glyph over the overlay.
         if start > 0 && cells[row + start].wide_spacer {
             cells[row + start - 1].wide = false;
-            cells[row + start - 1].text.clear();
+            cells[row + start - 1].text = SmolStr::default();
         }
         let mut col = start;
         let mut target_col = None;
@@ -298,10 +299,11 @@ impl Frame {
             }
             for offset in 0..width {
                 let cell = &mut cells[row + col + offset];
-                cell.text.clear();
-                if offset == 0 {
-                    cell.text.push_str(glyph);
-                }
+                cell.text = if offset == 0 {
+                    SmolStr::new(glyph)
+                } else {
+                    SmolStr::default()
+                };
                 cell.wide = width == 2 && offset == 0;
                 cell.wide_spacer = offset != 0;
                 cell.fg = self.cursor_fg;
@@ -415,7 +417,7 @@ impl Screen {
                 let default_bg = self.configured_colors.background();
                 let cursor_bg = self.configured_colors.cursor.unwrap_or(default_fg);
                 let blank = Cell {
-                    text: String::new(),
+                    text: SmolStr::default(),
                     fg: default_fg,
                     bg: default_bg,
                     default_background: true,

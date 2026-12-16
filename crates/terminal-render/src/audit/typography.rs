@@ -3,7 +3,7 @@ use crate::{
     FrameOverlays, Renderer,
     test_support::{HiddenWindow, blank_frame, read_texture},
 };
-use laztty_core::Frame;
+use laztty_core::{Frame, SmolStr};
 use rune::text::{TextLayout, resolved_family_of};
 use windows::core::{Result, w};
 
@@ -61,7 +61,8 @@ fn command_line_ascii_draws_at_the_fonts_natural_size() -> Result<()> {
     for (row, (line, bold)) in LINES.into_iter().enumerate() {
         for (col, letter) in line.char_indices().filter(|(_, c)| !c.is_whitespace()) {
             let cell = &mut frame.cells_mut()[row * cols + col];
-            cell.text.push(letter);
+            let mut glyph = [0; 4];
+            cell.text = SmolStr::new(letter.encode_utf8(&mut glyph));
             cell.bold = bold;
             letters.push((row, col, letter));
         }

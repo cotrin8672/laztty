@@ -55,7 +55,7 @@ impl PaneTint {
                 continue;
             }
             let cell = &cells[index];
-            let key = (cell.text.clone(), cell.bold, cell.italic);
+            let key = (cell.text.to_string(), cell.bold, cell.italic);
             if self.images.len() >= 256 && !self.images.contains_key(&key) {
                 self.images.clear();
             }

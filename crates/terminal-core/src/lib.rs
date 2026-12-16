@@ -48,6 +48,7 @@ pub use laztty_ghostty::KittyGraphicsOptions;
 pub use progress::{ProgressState, TerminalProgress};
 pub use search::{HistorySearch, MatchType};
 pub use selection::SelectionKind;
+pub use smol_str::SmolStr;
 pub use user_vars::UserVars;
 #[cfg(feature = "apc-fuzzing")]
 #[doc(hidden)]

@@ -205,7 +205,7 @@ fn narrow_row(font: &RuneFont, cells: &[Cell], candidates: &[Range<usize>]) -> R
             };
             let columns = (end - col) as u16;
             let text = if columns == 1 {
-                cell.text.clone()
+                cell.text.to_string()
             } else {
                 cells[col..end]
                     .iter()
@@ -238,7 +238,7 @@ fn narrow_row(font: &RuneFont, cells: &[Cell], candidates: &[Range<usize>]) -> R
             tiles.push(Tile {
                 col: col as u16,
                 columns: 1,
-                text: cell.text.clone(),
+                text: cell.text.to_string(),
                 fit,
                 color: color(cell.fg, true),
             });
@@ -301,7 +301,7 @@ fn pinned_row(font: &RuneFont, cells: &[Cell]) -> Row {
             tiles.push(Tile {
                 col: col as u16,
                 columns,
-                text: c.text.clone(),
+                text: c.text.to_string(),
                 fit,
                 color: tint,
             });

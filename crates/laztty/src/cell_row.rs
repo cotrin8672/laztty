@@ -1,10 +1,10 @@
-use laztty_core::{Cell, Rgb};
+use laztty_core::{Cell, Rgb, SmolStr};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 pub fn blank(fg: Rgb, bg: Rgb, default_background: bool) -> Cell {
     Cell {
-        text: String::new(),
+        text: SmolStr::default(),
         fg,
         bg,
         default_background,
@@ -33,8 +33,7 @@ pub fn write_text(cells: &mut [Cell], text: &str, mut style: impl FnMut(&mut [Ce
 }
 
 fn set_glyph(span: &mut [Cell], glyph: &str) {
-    span[0].text.clear();
-    span[0].text.push_str(glyph);
+    span[0].text = SmolStr::new(glyph);
     span[0].wide = span.len() == 2;
     if let Some(spacer) = span.get_mut(1) {
         spacer.wide_spacer = true;
