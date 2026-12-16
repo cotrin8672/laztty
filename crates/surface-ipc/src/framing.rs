@@ -95,4 +95,18 @@ mod tests {
             .unwrap();
         assert_eq!(sink, b"hello\n");
     }
+
+    #[tokio::test]
+    async fn write_deadline_covers_the_trailing_newline() {
+        use super::{Duration, io, timeout, write_line};
+
+        // The payload fits, but its newline cannot fit until the peer reads.
+        let (mut writer, _reader) = tokio::io::duplex(1);
+        let write = write_line(&mut writer, vec![b'x'], Duration::ZERO);
+        let error = timeout(Duration::from_secs(2), write)
+            .await
+            .expect("write did not honor its deadline")
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
 }
