@@ -1,7 +1,7 @@
 //! Window traffic after StartWindow. Each direction has a single reader.
 //! The server streams one ordered message per lane. A slow view or file can
 //! yield at each packet boundary without disturbing the poll/ack protocol.
-use super::{PagePush, WindowPush, WindowReply, WireCodec, codec::decode_slice, read_length};
+use super::{PagePush, WindowPush, WindowReply, WireCodec, read_length};
 use anyhow::{Result, ensure};
 use laztty_core::lock_or_recover;
 use serde::Serialize;
@@ -13,7 +13,7 @@ use std::{
 #[cfg(test)]
 mod tests;
 
-const PACKET: usize = 64 * 1024 - 4;
+const PACKET: usize = super::codec::SUBMISSION_BYTES - 4;
 const MORE: u32 = 1 << 29;
 const SEQ_MASK: u32 = 0x1fff;
 const MAX_PUSH: usize = 90 << 20;
@@ -24,6 +24,15 @@ pub(crate) enum Lane {
     View = 0,
     Control = 1,
     Asset = 2,
+}
+
+impl Lane {
+    fn limit(self, codec: WireCodec) -> usize {
+        match self {
+            Self::View => super::view::view_limit(codec),
+            Self::Control | Self::Asset => MAX_PUSH,
+        }
+    }
 }
 
 impl WindowPush {
@@ -113,22 +122,14 @@ pub(crate) fn write_window<W: Write, T: Serialize>(
     lane: Lane,
     value: &T,
 ) -> Result<()> {
-    let budget = if matches!(lane, Lane::View) {
-        super::view::view_limit(codec)
-    } else {
-        MAX_PUSH
-    };
     let mut writer = PacketWriter {
         writer: output,
         lane,
         seq: 0,
         data: vec![0; 4],
-        budget,
+        budget: lane.limit(codec),
     };
-    match codec {
-        WireCodec::Json => serde_json::to_writer(&mut writer, value)?,
-        WireCodec::Binary => ciborium::into_writer(value, &mut writer)?,
-    }
+    codec.encode(&mut writer, value)?;
     writer.send(false)?;
     Ok(())
 }
@@ -154,17 +155,17 @@ impl WindowReader {
     ) -> Result<WindowReply> {
         loop {
             let header = read_length(reader)? as u32;
-            let index = (header >> 30) as usize;
-            ensure!(index < 3, "unknown window stream");
+            let stream = match header >> 30 {
+                0 => Lane::View,
+                1 => Lane::Control,
+                2 => Lane::Asset,
+                _ => anyhow::bail!("unknown window stream"),
+            };
             let seq = (header >> 16) & SEQ_MASK;
             let more = header & MORE != 0;
             let size = (header & 0xffff) as usize;
-            let lane = &mut self.lanes[index];
-            let limit = if index == 0 {
-                super::view::view_limit(codec)
-            } else {
-                MAX_PUSH
-            };
+            let lane = &mut self.lanes[stream as usize];
+            let limit = stream.limit(codec);
             ensure!(
                 seq == lane.next && (1..=PACKET).contains(&size) && size <= limit - lane.data.len(),
                 "invalid window packet"
@@ -178,12 +179,12 @@ impl WindowReader {
             }
             let data = std::mem::take(&mut lane.data);
             lane.next = 0;
-            if index == 0 {
-                return decode_slice(&data, codec);
+            if matches!(stream, Lane::View) {
+                return codec.decode_slice(&data);
             }
-            let event: WindowPush = decode_slice(&data, codec)?;
+            let event: WindowPush = codec.decode_slice(&data)?;
             ensure!(
-                event.is_asset() == (index == 2),
+                event.is_asset() == matches!(stream, Lane::Asset),
                 "unexpected window push stream"
             );
             push(event)?;

@@ -1,7 +1,10 @@
 use anyhow::{Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 
+// A window submission includes a 4-byte header; a streamed view groups
+// logical chunk headers and data across submissions instead.
+pub(super) const SUBMISSION_BYTES: usize = 64 << 10;
 pub(super) const LIMIT: usize = 64 << 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -9,6 +12,42 @@ pub enum WireCodec {
     #[default]
     Json,
     Binary,
+}
+
+impl WireCodec {
+    pub(super) fn encode(self, writer: &mut impl Write, value: &impl Serialize) -> Result<()> {
+        match self {
+            Self::Json => serde_json::to_writer(writer, value)?,
+            Self::Binary => ciborium::into_writer(value, writer)?,
+        }
+        Ok(())
+    }
+
+    // Keep the slice fast path for ordinary messages and assembled packets.
+    pub(super) fn decode_slice<T: DeserializeOwned>(self, mut bytes: &[u8]) -> Result<T> {
+        match self {
+            Self::Json => Ok(serde_json::from_slice(bytes)?),
+            Self::Binary => decode_binary(&mut bytes, "trailing bytes in binary session message"),
+        }
+    }
+
+    pub(super) fn decode_view<T: DeserializeOwned>(self, mut chunks: impl BufRead) -> Result<T> {
+        match self {
+            Self::Json => Ok(serde_json::from_reader(chunks)?),
+            Self::Binary => decode_binary(&mut chunks, "trailing bytes in binary session view"),
+        }
+    }
+}
+
+// CBOR accepts a sequence of objects, but each laztty envelope permits only
+// one. On a streamed view this final read must also consume its terminator.
+fn decode_binary<T: DeserializeOwned>(
+    input: &mut impl BufRead,
+    trailing: &'static str,
+) -> Result<T> {
+    let value = ciborium::from_reader(&mut *input)?;
+    ensure!(input.fill_buf()?.is_empty(), trailing);
+    Ok(value)
 }
 
 pub fn read<T: DeserializeOwned>(reader: &mut impl Read) -> Result<T> {
@@ -37,22 +76,7 @@ pub(super) fn read_body_with<T: DeserializeOwned>(
     );
     let mut body = vec![0; size];
     reader.read_exact(&mut body)?;
-    decode_slice(&body, codec)
-}
-
-pub(super) fn decode_slice<T: DeserializeOwned>(body: &[u8], codec: WireCodec) -> Result<T> {
-    match codec {
-        WireCodec::Json => Ok(serde_json::from_slice(body)?),
-        WireCodec::Binary => {
-            let mut cursor = body;
-            let value = ciborium::from_reader(&mut cursor)?;
-            ensure!(
-                cursor.is_empty(),
-                "trailing bytes in binary session message"
-            );
-            Ok(value)
-        }
-    }
+    codec.decode_slice(&body)
 }
 
 pub fn write<T: Serialize>(writer: &mut impl Write, message: &T) -> Result<()> {
@@ -65,10 +89,7 @@ pub fn write_with<T: Serialize>(
     codec: WireCodec,
 ) -> Result<()> {
     let mut body = LimitedBody::default();
-    match codec {
-        WireCodec::Json => serde_json::to_writer(&mut body, message)?,
-        WireCodec::Binary => ciborium::into_writer(message, &mut body)?,
-    }
+    codec.encode(&mut body, message)?;
     write_body(writer, &body.bytes)
 }
 
@@ -101,3 +122,6 @@ impl Write for LimitedBody {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
