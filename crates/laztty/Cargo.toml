@@ -40,7 +40,7 @@ hmac = "0.13"
 sha2 = "0.11"
 notify = { version = "9.0.0", default-features = false }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "macros", "sync"] }
+tokio = { workspace = true, features = ["rt", "net", "macros", "sync"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 unicode-segmentation.workspace = true

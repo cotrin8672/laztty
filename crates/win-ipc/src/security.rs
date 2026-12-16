@@ -242,20 +242,16 @@ impl Drop for LocalAllocation {
     }
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support {
     use super::*;
-    use crate::pipe::create_server;
-    use std::{mem, os::windows::io::AsRawHandle};
     use windows_sys::Win32::Security::{
-        ACCESS_ALLOWED_ACE, ACL,
-        Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT},
-        DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetFileSecurityW,
-        GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
-        SE_DACL_PROTECTED,
+        ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetFileSecurityW,
+        GetSecurityDescriptorDacl,
     };
 
-    unsafe fn descriptor_dacl(descriptor: *mut c_void) -> *mut ACL {
+    pub(super) unsafe fn descriptor_dacl(descriptor: *mut c_void) -> *mut ACL {
         let (mut present, mut defaulted, mut dacl) = (0, 0, ptr::null_mut());
         // SAFETY: Caller guarantees `descriptor` is a valid security descriptor pointer.
         checked(unsafe {
@@ -267,7 +263,7 @@ mod tests {
         dacl
     }
 
-    unsafe fn assert_single_user_ace(actual: *mut ACL, intended: *mut ACL) {
+    pub(super) unsafe fn assert_single_user_ace(actual: *mut ACL, intended: *mut ACL) {
         // SAFETY: Caller guarantees `actual` and `intended` are valid DACL pointers.
         unsafe {
             assert!(!actual.is_null());
@@ -282,6 +278,52 @@ mod tests {
             assert_ne!(EqualSid(ace_sid(intended), ace_sid(actual)), 0);
         }
     }
+
+    /// Check the DACL itself, including inherited permissions on AF_UNIX sockets.
+    pub fn assert_single_user_dacl(path: &Path) {
+        let acl = SecurityDescriptor::for_current_user("", "GA").unwrap();
+        let wide: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut size = 0;
+        // SAFETY: `wide` is null-terminated UTF-16; first call queries required buffer size.
+        unsafe {
+            GetFileSecurityW(
+                wide.as_ptr(),
+                DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                0,
+                &mut size,
+            );
+            assert!(size > 0);
+            let mut buffer = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
+            let descriptor = buffer.as_mut_ptr().cast();
+            checked(GetFileSecurityW(
+                wide.as_ptr(),
+                DACL_SECURITY_INFORMATION,
+                descriptor,
+                size,
+                &mut size,
+            ))
+            .unwrap();
+            assert_single_user_ace(
+                descriptor_dacl(descriptor),
+                descriptor_dacl(acl.attributes().lpSecurityDescriptor),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        test_support::{assert_single_user_ace, assert_single_user_dacl, descriptor_dacl},
+        *,
+    };
+    use crate::pipe::create_server;
+    use windows_sys::Win32::Security::{
+        Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT},
+        DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, GetSecurityDescriptorOwner,
+        SE_DACL_PROTECTED,
+    };
 
     #[test]
     fn kernel_pipe_has_protected_single_user_dacl() {
@@ -330,34 +372,7 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("private");
         create_private_directory(&dir).unwrap();
-        let acl = SecurityDescriptor::for_current_user("", "GA").unwrap();
-        let wide: Vec<_> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
-        let mut size = 0;
-        // SAFETY: `wide` is null-terminated UTF-16; first call queries required buffer size.
-        unsafe {
-            GetFileSecurityW(
-                wide.as_ptr(),
-                DACL_SECURITY_INFORMATION,
-                ptr::null_mut(),
-                0,
-                &mut size,
-            );
-            assert!(size > 0);
-            let mut buffer = vec![0usize; (size as usize).div_ceil(mem::size_of::<usize>())];
-            let descriptor = buffer.as_mut_ptr().cast();
-            checked(GetFileSecurityW(
-                wide.as_ptr(),
-                DACL_SECURITY_INFORMATION,
-                descriptor,
-                size,
-                &mut size,
-            ))
-            .unwrap();
-            assert_single_user_ace(
-                descriptor_dacl(descriptor),
-                descriptor_dacl(acl.attributes().lpSecurityDescriptor),
-            );
-        }
+        assert_single_user_dacl(&dir);
     }
 
     #[test]

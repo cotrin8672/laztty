@@ -217,6 +217,7 @@ impl Sockets {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let interactive =
             spec.interactive() && terminal.webview_interactive(&instance).unwrap_or(true);
+        crate::logging::webview_bootstrap(&instance, "server_mount_accepted");
         self.mounts.insert(
             mount,
             Mounted {

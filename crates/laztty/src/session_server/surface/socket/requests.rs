@@ -117,7 +117,10 @@ impl Pane {
                     return Ok(());
                 }
                 m.composited = true;
-                WebviewCommand::Composited { mount }
+                crate::logging::webview_bootstrap(&m.instance, "server_ready_received");
+                socket.command(WebviewCommand::Composited { mount })?;
+                crate::logging::webview_bootstrap(&m.instance, "server_composited");
+                return Ok(());
             }
             PageAction::Focus(true) if can_input => WebviewCommand::Focus { mount: Some(mount) },
             PageAction::Focus(false) if focused => WebviewCommand::Focus { mount: None },

@@ -1,7 +1,11 @@
-//! Shared Windows local IPC transport primitives: security descriptors, named pipes, and framing.
+//! Windows local IPC runtime, security descriptors and named pipes.
 
-pub mod framing;
 #[cfg(windows)]
 pub mod pipe;
 #[cfg(windows)]
+mod runtime;
+#[cfg(windows)]
 pub mod security;
+
+#[cfg(windows)]
+pub use runtime::shared_runtime;
