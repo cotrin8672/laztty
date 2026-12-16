@@ -1,6 +1,6 @@
 use laztty_core::{Image, ImageLayer, ImagePlacement};
+use lru::LruCache;
 use rune::{Cx, El, Env, ImageFilter, Pixels, PixelsWrap, Runtime, el, image::pixels::max_side};
-use std::collections::HashMap;
 
 mod placement;
 use placement::Projection;
@@ -83,7 +83,7 @@ fn mark(layer: ImageLayer) -> u32 {
 pub(crate) struct ImageRenderer {
     gpu: rune::render::Renderer,
     scene: Runtime<ImageScene>,
-    textures: HashMap<TextureKey, CachedTexture>,
+    textures: LruCache<TextureKey, CachedTexture>,
     bytes: usize,
     frame: u64,
     draws: Vec<ImageDraw>,
@@ -107,7 +107,7 @@ impl ImageRenderer {
         Self {
             gpu,
             scene,
-            textures: HashMap::new(),
+            textures: LruCache::unbounded(),
             bytes: 0,
             frame: 0,
             draws: Vec::new(),
@@ -119,16 +119,18 @@ impl ImageRenderer {
     }
 
     pub(crate) fn forget_pane(&mut self, pane: u64) {
-        let count = self.textures.len();
-        self.textures.retain(|key, texture| {
-            if key.pane == pane {
+        let keys: Vec<_> = self
+            .textures
+            .iter()
+            .filter(|(key, _)| key.pane == pane)
+            .map(|(&key, _)| key)
+            .collect();
+        for key in &keys {
+            if let Some(texture) = self.textures.pop(key) {
                 self.bytes -= texture.bytes;
-                false
-            } else {
-                true
             }
-        });
-        self.cache_changed |= self.textures.len() != count;
+        }
+        self.cache_changed |= !keys.is_empty();
     }
 
     pub(crate) fn prepare(
@@ -198,24 +200,25 @@ impl ImageRenderer {
             scene.viewport = viewport;
             scene.tiles.clear();
             for draw in &self.draws {
-                scene
-                    .tiles
-                    .extend(self.textures[&draw.key].tiles.iter().filter_map(|tile| {
-                        let (rect, whole) = draw.projection.tile(tile.source)?;
-                        Some(PaintTile {
-                            pixels: tile.pixels.clone(),
-                            rect,
-                            whole,
-                            layer: draw.layer,
-                        })
-                    }));
+                let Some(texture) = self.textures.peek(&draw.key) else {
+                    continue;
+                };
+                scene.tiles.extend(texture.tiles.iter().filter_map(|tile| {
+                    let (rect, whole) = draw.projection.tile(tile.source)?;
+                    Some(PaintTile {
+                        pixels: tile.pixels.clone(),
+                        rect,
+                        whole,
+                        layer: draw.layer,
+                    })
+                }));
             }
             tx.instant();
         });
 
         // Retain the admitted generations even when they scroll off screen
         // or their tab is hidden. Rune handles dirty uploads and atlas storage.
-        for tile in self.textures.values().flat_map(|texture| &texture.tiles) {
+        for tile in self.textures.iter().flat_map(|(_, texture)| &texture.tiles) {
             let [_, _, width, height] = tile.source;
             self.scene.images.place_at_filtered(
                 &tile.pixels,
@@ -276,17 +279,16 @@ impl ImageRenderer {
             return false;
         };
         while self.bytes > TEXTURE_BYTES - bytes || self.textures.len() == TEXTURE_COUNT {
-            let Some((&oldest, _)) = self
-                .textures
-                .iter()
-                .filter(|(_, texture)| texture.last_drawn != self.frame)
-                .min_by_key(|(key, texture)| (texture.last_drawn, **key))
-            else {
+            let Some((_, oldest)) = self.textures.peek_lru() else {
                 return false;
             };
-            self.bytes -= self.textures.remove(&oldest).unwrap().bytes;
+            if oldest.last_drawn == self.frame {
+                return false;
+            }
+            let (_, evicted) = self.textures.pop_lru().expect("peek_lru found an entry");
+            self.bytes -= evicted.bytes;
         }
-        self.textures.insert(
+        self.textures.put(
             key,
             CachedTexture {
                 tiles: Tile::from_image(image, self.tile_side),
