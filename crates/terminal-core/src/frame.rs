@@ -290,6 +290,7 @@ impl Frame {
             if col + width > cols {
                 break;
             }
+            let mut text = SmolStr::new(glyph);
             let end = units + glyph.encode_utf16().count();
             let selected = target
                 .as_ref()
@@ -299,11 +300,7 @@ impl Frame {
             }
             for offset in 0..width {
                 let cell = &mut cells[row + col + offset];
-                cell.text = if offset == 0 {
-                    SmolStr::new(glyph)
-                } else {
-                    SmolStr::default()
-                };
+                cell.text = std::mem::take(&mut text);
                 cell.wide = width == 2 && offset == 0;
                 cell.wide_spacer = offset != 0;
                 cell.fg = self.cursor_fg;
