@@ -154,3 +154,33 @@ fn framing_does_not_count_toward_the_view_budget() {
     writer.finish().unwrap();
     assert_eq!(transport.bytes, wire_bytes(b"abcde", &[3, 2]));
 }
+
+#[test]
+fn cbor_text_headers_and_view_chunk_boundaries_are_stable() {
+    for (len, header, chunks) in [
+        (65_532, &[0x79, 0xff, 0xfc][..], &[][..]),
+        (65_533, &[0x79, 0xff, 0xfd][..], &[][..]),
+        (65_534, &[0x79, 0xff, 0xfe][..], &[3, 65_534][..]),
+        (65_536, &[0x7a, 0, 1, 0, 0][..], &[5, 65_536][..]),
+    ] {
+        let value = "x".repeat(len);
+        let body = [header, value.as_bytes()].concat();
+        let mut writer = TestWriter::new(17);
+        write_view_with(&mut writer, &value, WireCodec::Binary).unwrap();
+        assert!(writer.bytes == wire_bytes(&body, chunks), "length {len}");
+        assert_eq!(writer.flushes, 1);
+        let mut input = writer.bytes.as_slice();
+        assert!(read_view_with::<String>(&mut input, WireCodec::Binary).unwrap() == value);
+        assert!(input.is_empty());
+    }
+}
+
+#[test]
+fn cbor_chunked_view_requires_terminator_and_no_trailing_value() {
+    for bytes in [wire_bytes(&[7, 8], &[1, 1]), wire_bytes(&[7, 8], &[2])] {
+        assert!(read_view_with::<u8>(&mut bytes.as_slice(), WireCodec::Binary).is_err());
+    }
+    let mut bytes = wire_bytes(&[7], &[1]);
+    bytes.pop();
+    assert!(read_view_with::<u8>(&mut bytes.as_slice(), WireCodec::Binary).is_err());
+}
