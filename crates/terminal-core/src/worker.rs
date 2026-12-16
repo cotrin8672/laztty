@@ -287,12 +287,13 @@ impl Owner {
         let mut input_revision = 0;
         let mut interactive_until = Instant::now();
         loop {
-            let clear_deadline = self.screen.multiple_cursors.clear_deadline();
+            let cursors = &self.screen.multiple_cursors;
+            let clear_held = cursors.clear_is_held();
             let deadline = [
-                (self.dirty && clear_deadline.is_none()).then_some(self.next_repaint),
+                (self.dirty && !clear_held).then_some(self.next_repaint),
                 self.screen.ghostty.hold_deadline(),
-                clear_deadline,
-                self.next_image.filter(|_| clear_deadline.is_none()),
+                cursors.clear_wakeup(),
+                self.next_image.filter(|_| !clear_held),
             ]
             .into_iter()
             .flatten()
@@ -345,15 +346,8 @@ impl Owner {
             {
                 self.dirty |= self.screen.ghostty.release_render_hold();
             }
-            if self
-                .screen
-                .multiple_cursors
-                .clear_deadline()
-                .is_some_and(|at| at <= now)
-            {
-                self.dirty |= self.screen.multiple_cursors.commit_pending_clear();
-            }
-            let clear_held = self.screen.multiple_cursors.clear_deadline().is_some();
+            self.dirty |= self.screen.multiple_cursors.expire_pending_clear(now);
+            let clear_held = self.screen.multiple_cursors.clear_is_held();
             // Avoid requesting another publication for every PTY chunk during
             // a key burst while the host already has a redraw queued.
             let interactive =
