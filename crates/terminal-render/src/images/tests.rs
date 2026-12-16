@@ -293,7 +293,14 @@ fn kitty_texture_cache_reuses_generations_within_limits() -> Result<()> {
             pane: 1,
             generation: 1,
         };
-        let original = renderer.images.as_ref().unwrap().textures[&key].tiles[0]
+        let original = renderer
+            .images
+            .as_ref()
+            .unwrap()
+            .textures
+            .peek(&key)
+            .unwrap()
+            .tiles[0]
             .pixels
             .signature();
         drop(first);
@@ -307,7 +314,7 @@ fn kitty_texture_cache_reuses_generations_within_limits() -> Result<()> {
             let cache = renderer.images.as_ref().unwrap();
             assert_eq!(cache.viewport, (width, height));
             assert!(!cache.has_draws());
-            let pixels = &cache.textures[&key].tiles[0].pixels;
+            let pixels = &cache.textures.peek(&key).unwrap().tiles[0].pixels;
             assert!(cache.scene.images.has_slot(pixels, 0));
         }
         renderer.resize(cw, ch, 96)?;
@@ -327,7 +334,12 @@ fn kitty_texture_cache_reuses_generations_within_limits() -> Result<()> {
         assert_eq!(repositioned[0], hidden[0]);
         assert_eq!(repositioned[(cw + 1) as usize], [0, 0, 255, 255]);
         let cache = renderer.images.as_ref().unwrap();
-        assert_eq!(cache.textures[&key].tiles[0].pixels.signature(), original);
+        assert_eq!(
+            cache.textures.peek(&key).unwrap().tiles[0]
+                .pixels
+                .signature(),
+            original
+        );
         #[cfg(debug_assertions)]
         assert_eq!(cache.scene.images.copies, 1);
 
@@ -388,11 +400,11 @@ fn kitty_texture_cache_reuses_generations_within_limits() -> Result<()> {
         assert_eq!(cache.textures.len(), TEXTURE_COUNT);
         assert_eq!(cache.bytes, TEXTURE_COUNT * red.len());
         assert_eq!(cache.draws.len(), TEXTURE_COUNT);
-        assert!(!cache.textures.contains_key(&TextureKey {
+        assert!(!cache.textures.contains(&TextureKey {
             pane: 1,
             generation: 10
         }));
-        assert!(cache.textures.contains_key(&TextureKey {
+        assert!(cache.textures.contains(&TextureKey {
             pane: 1,
             generation: 10 + TEXTURE_COUNT as u64
         }));
