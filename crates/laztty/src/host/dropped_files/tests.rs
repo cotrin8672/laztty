@@ -294,7 +294,7 @@ impl NativeDropTest {
         let dispatch = crate::host::WindowDispatch::create(
             event_loop,
             options,
-            client,
+            || Ok(client),
             self.proxy.clone(),
             Default::default(),
         )?;

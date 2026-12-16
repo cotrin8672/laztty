@@ -155,7 +155,7 @@ impl Runtime {
         let _files = FILES
             .into_iter()
             .chain(manifest.contains_key(LEGACY_VIEW).then_some(LEGACY_VIEW))
-            .map(|name| checked_file(&self.dir.join(name), &manifest[name]))
+            .map(|name| checked_file(&self.dir.join(name), &manifest[name], None))
             .collect::<Result<Vec<_>>>()?;
         let mut command = Command::new(self.dir.join(FILES[0]));
         command
