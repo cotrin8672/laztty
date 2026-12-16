@@ -86,7 +86,7 @@ impl DropHost for AttachedWindow {
         data: DropData,
     ) -> Result<u8> {
         self.cancel_wheel();
-        if let Some(palette) = self.palette.as_mut() {
+        if let Some(palette) = self.modal.palette_mut() {
             if ops & 1 == 0 || data.paths.is_empty() {
                 return Ok(0);
             }
@@ -160,7 +160,7 @@ impl DropHost for AttachedWindow {
     }
 
     fn drag_over(&mut self, point: Option<POINT>, offer: DropOffer, ops: u8) -> Result<u8> {
-        if self.palette.is_some() {
+        if self.modal.has_palette() {
             self.leave_dnd_pane()?;
             return Ok(u8::from(point.is_some() && offer.files && ops & 1 != 0));
         }
@@ -214,7 +214,7 @@ impl AttachedWindow {
         if !cells.contains("DND-READY") || !self.layout_displayed() {
             return Ok(None);
         }
-        let cell = self.renderer.cell_size();
+        let cell = self.visual.renderer.cell_size();
         let rect = pane.placement.rect;
         let grid = self.body_grid().at_cell((rect.x, rect.y), cell);
         Ok(Some(POINT {

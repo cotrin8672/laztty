@@ -54,7 +54,7 @@ impl AttachedWindow {
     }
 
     fn link_point(&self) -> Option<LinkPoint> {
-        if self.client.local.is_none() || self.palette.is_some() || self.history_active() {
+        if self.client.local.is_none() || self.modal.is_active() {
             return None;
         }
         let position = self.pointer.position?;
