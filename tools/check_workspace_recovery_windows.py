@@ -25,7 +25,8 @@ from check_session_server_windows import (
     F2, F4, USER, cleanup_servers, click_fraction, fixture_server, for_json, isolated_check,
     start_managed_server, stop_server,
 )
-from win32_harness import ROOT, command, wait_file, wait_until
+from distribution_desktop.recovery import CMD_PROMPT, ready_pane
+from win32_harness import ROOT, wait_file, wait_until
 
 
 def workspace(check, name):
@@ -63,27 +64,6 @@ def shells(server, shell, count):
             raise RuntimeError(f"Expected {count} shells, found {len(found)}")
         return found if len(found) == count else None
     return wait_until(ready, 10, f"{count} shell processes", interval=.05)
-
-
-def ready_pane(check, client, label, *, split=False):
-    # Discovering cmd.exe can precede installation of its PTY in the restored pane.
-    # Wait for its green prompt in the right split or the left half of the new tab.
-    start = time.monotonic()
-
-    def prompt():
-        frame = client.image()
-        w, h = frame.size
-        left, right = (w // 2, w) if split else (0, w // 2)
-        crop = frame.crop((left, 0, right, h // 2))
-        return any(
-            count > 80 and g > 150 and r < 100 and b < 100
-            for count, (r, g, b) in crop.getcolors(crop.width * crop.height)
-        )
-
-    wait_until(prompt, 10, f"{label} cmd prompt", interval=.05)
-    check.record("cmd prompt visible", label=label, elapsed_ms=round((time.monotonic() - start) * 1000))
-    command(client.hwnd, f">{label}.txt echo %LAZTTY_PANE_ID%")
-    return int(wait_file(check.cwd / f"{label}.txt"))
 
 
 def crash(check, client, directory, server, selected, children):
@@ -146,8 +126,7 @@ def retry_failed_shell(check, name, directory, hidden, profile, shell):
 
 
 def split_profile(check, shell, default, *, ask=False):
-    # A four-cell green bar lets ready_pane wait for this cmd prompt on screen.
-    check.env["PROMPT"] = "$E[48;2;32;240;64m$S$S$S$S$E[0m$G"
+    check.env["PROMPT"] = CMD_PROMPT
     profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.lua"
     profile.parent.mkdir(exist_ok=True)
     argv = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in [str(shell), *default])

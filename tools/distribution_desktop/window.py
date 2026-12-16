@@ -15,6 +15,8 @@ import winreg
 from PIL import Image, ImageChops
 import psutil
 
+from win32_harness import ProbeTimeout, timeout_scale
+
 
 def api(dll, name, result, *params):
     function = getattr(dll, name)
@@ -340,7 +342,7 @@ class PrivateWindow:
         return windows[0] if len(windows) == 1 else None
 
     def until(self, predicate, description, timeout=12):
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + timeout * timeout_scale()
         while time.monotonic() < deadline:
             if wait_process(self.process.process, 0) != WAIT_TIMEOUT:
                 raise RuntimeError(f"Laztty exited before {description}")
@@ -348,7 +350,7 @@ class PrivateWindow:
             if result:
                 return result
             time.sleep(0.02)
-        raise RuntimeError(f"Timed out waiting for {description}")
+        raise ProbeTimeout(f"Timed out waiting for {description}")
 
     def require_owner(self):
         if self.owned_window() != self.hwnd:

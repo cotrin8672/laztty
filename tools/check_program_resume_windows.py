@@ -19,7 +19,7 @@ import secrets
 import shutil
 import signal
 import sys
-from tempfile import TemporaryDirectory
+import tempfile
 import time
 
 
@@ -92,6 +92,8 @@ def application():
     emit, report = reporter(Path.cwd() / "復旧 work")
     emit(report)
     Path("reported").write_text(str(os.getpid()))
+    if "--first-paint-marker" in sys.argv:
+        print("\x1b[48;2;240;32;240m    \x1b[0m", flush=True)
     for signal, fields in (("clear", "clear=1"), ("again", report), ("hold", None)):
         deadline = time.monotonic() + 120
         while not Path(signal).exists():
@@ -130,10 +132,12 @@ from check_kitty_keyboard_windows import (
     VK_CONTROL, VK_LCONTROL, attached_keyboard, focus, hold_modifier, private_desktop, tap,
 )
 from check_session_protocol_windows import checked, open_token, token_info, win
+from distribution_desktop.recovery import CMD_PROMPT, ready_pane, wait_first_paint
 from distribution_desktop.window import (
     GuiThreadInfo, WindowEnum, capture_client, gui_info, owner, send, window_class,
 )
 from check_session_server_windows import start_managed_server
+from e2e_retry import retry_timeout
 from check_workspace_recovery_windows import (
     USER, cleanup_servers, fixture_server, isolated_check, shells, stop_server, workspace,
 )
@@ -680,8 +684,10 @@ def mixed(check, desktop, name, shell, initial):
     from program_resume_mixed import split_and_crash
 
     split_profile(check, shell, ["/d", "/q"], ask=True)
-    client, directory, server, child, item = start_report(check, "mixed", desktop, name, initial)
+    client, directory, server, child, item = start_report(
+        check, "mixed", desktop, name, [*initial, "--first-paint-marker"])
     focus_private(client)
+    wait_first_paint(check, client)
     layout = split_and_crash(check, client, directory, server, child, item, shell)
     restored, current = recover_session(check, desktop, name, directory, "recover-mixed")
     pending(check, restored, current, directory, item["data"]["resume"], "pending", left_pane=item["id"])
@@ -736,6 +742,8 @@ def scenario(check, mode, desktop):
 
     def recover(policy, label, program):
         configure(policy, program)
+        if program == default:
+            check.env["PROMPT"] = CMD_PROMPT
         return recover_session(check, desktop, name, directory, label)
 
     def verify_shell(client, owner, label):
@@ -745,8 +753,8 @@ def scenario(check, mode, desktop):
         saved(directory, False, start_dir=cwd, decision=client)
         process, = shells(owner, shell, 1)
         assert process.cmdline()[1:] == ["/d", "/q"]
-        command(client.hwnd, f">{label}.txt echo %LAZTTY_PANE_ID%")
-        assert int(wait_file(cwd / f"{label}.txt")) == item["id"]
+        pane = ready_pane(check, client, label, cwd=cwd)
+        assert pane == item["id"]
         assert not (check.cwd / "unexpected-launch").exists()
         return process
 
@@ -840,11 +848,12 @@ def main():
     cases = ("ask", "off") if admin else (*DEFAULT_CASES, "storage-unavailable")
     if admin and args.case and not set(args.case).issubset(cases):
         parser.error("program execution tests require a non-elevated process")
-    # Never switch the input desktop. All HWNDs and focus changes stay on this one.
-    with private_desktop() as (desktop, _):
-        for mode in args.case or cases:
-            with TemporaryDirectory(prefix="laztty-resume-") as tmp:
-                check = isolated_check(args.binary, Path(tmp).resolve(), args.out / mode)
+    for mode in args.case or cases:
+        def attempt(path, mode=mode):
+            # Never switch the input desktop. All HWNDs and focus changes stay on this one.
+            with private_desktop() as (desktop, _), tempfile.TemporaryDirectory(
+                    prefix="laztty-program-resume-") as root:
+                check = isolated_check(args.binary, Path(root).resolve(), path)
                 check.report["managed_server"] = args.managed_server
                 try:
                     run = volatile_session if admin or mode == "storage-unavailable" else scenario
@@ -857,6 +866,8 @@ def main():
                     raise
                 finally:
                     cleanup_servers(check)
+
+        retry_timeout(args.out / mode, attempt)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,7 @@ fn clipped_pane_grid_has_positive_area_in_window_coordinates() {
             viewport: (7, 5),
         }
         .clip_grid((3, 2), (2, 2))
+        .map(laztty_geometry::ExtentRect::as_array)
     };
     assert_eq!(clip((-6, 0)), None);
     assert_eq!(clip((0, -4)), None);

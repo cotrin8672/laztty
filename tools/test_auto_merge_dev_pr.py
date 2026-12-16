@@ -136,6 +136,7 @@ class AutoMergeDevPrTests(unittest.TestCase):
             [{"filename": "tools/check_line_coverage.py"}, {"filename": "src/a.rs"}],
             [{"filename": "tools/check_test_execution.py"}, {"filename": "src/a.rs"}],
             [{"filename": "tools/check_coverage_panes.py"}, {"filename": "src/a.rs"}],
+            [{"filename": "tools/e2e_retry.py"}, {"filename": "src/a.rs"}],
             [{"filename": "tools/distribution_desktop/pane_input.py"}, {"filename": "src/a.rs"}],
             [{"filename": "tools/quality_complexity.py"}, {"filename": "src/a.rs"}],
             [{"filename": "tools/check_quality_mutants.py"}, {"filename": "src/a.rs"}],

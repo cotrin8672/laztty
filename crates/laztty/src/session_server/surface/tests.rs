@@ -68,6 +68,7 @@ impl Client {
     }
 }
 
+#[track_caller]
 fn next(state: &mut Surfaces, terminal: &TerminalSession) {
     let pane = state.panes.get_mut(&1).unwrap();
     let event = pane.events.recv_timeout(WAIT).unwrap();

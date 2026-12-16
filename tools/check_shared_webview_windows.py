@@ -14,8 +14,8 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import tempfile
 import time
-from tempfile import TemporaryDirectory
 
 
 def fixture(view):
@@ -136,7 +136,8 @@ from check_kitty_keyboard_windows import (
 )
 from check_session_server_windows import start_managed_server, USER, cleanup_servers, fixture_server, isolated_check
 from distribution_desktop.window import GuiThreadInfo, gui_info, capture_client, client_to_screen, pack_point, bounds
-from win32_harness import ROOT, pane_keys_complete, wait_until, wait_file
+from e2e_retry import retry_timeout
+from win32_harness import ROOT, ProbeTimeout, pane_keys_complete, wait_until, wait_file
 
 PAGE = """<!doctype html><meta charset=utf-8>
 <style>
@@ -161,7 +162,7 @@ done.onclick = () => window.orzma.emit("submit", {counter,initial,page,wheel,tex
 </script>"""
 
 
-def marker(check, client, rgb, label):
+def marker(check, client, rgb, label, *, seconds=18):
     def read():
         if (check.cwd / "status").exists():
             raise RuntimeError((check.cwd / "stderr").read_text(errors="replace"))
@@ -171,7 +172,7 @@ def marker(check, client, rgb, label):
             image.save(check.output / f"{label}.png")
             return (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
     try:
-        return wait_until(read, 18, label)
+        return wait_until(read, seconds, label)
     except Exception:
         capture_client(client.hwnd).save(check.output / "failure.png")
         raise
@@ -514,30 +515,44 @@ def main():
                         help="run the server in the current Windows job")
     args = parser.parse_args()
     USER.SetProcessDPIAware()
-    with private_desktop() as (desktop, _), TemporaryDirectory(prefix="laztty-webview-") as tmp:
-        check = isolated_check(args.binary, Path(tmp).resolve(), args.out)
-        # Keep local and Orzma WebView2 profiles distinct under the fixture's
-        # private LOCALAPPDATA. They use different custom scheme registrations.
-        check.env.pop("WEBVIEW2_USER_DATA_FOLDER", None)
-        check.env.update(LAZTTY_LOG_FILE=str(check.output.resolve() / "session.log"),
-                         RUST_LOG="laztty::session_window=debug,laztty::webview=debug")
-        check.report["managed_server"] = args.managed_server
-        try:
-            start_managed_server(check, desktop, "webview")
-            if args.annotations:
-                check.finish(lambda: annotation_scenario(check, desktop, args.annotations))
-            elif args.placement:
-                check.finish(lambda: placement_scenario(check, desktop))
-            elif args.blur or args.split_blur:
-                check.finish(lambda: blur_scenario(check, check.binary.resolve(), desktop, args.split_blur))
-            elif args.socket:
-                check.finish(lambda: socket_scenario(check,desktop))
-            else:
-                check.finish(lambda: scenario(check, check.binary.resolve(), desktop))
-        finally:
-            cleanup_servers(check)
-            wait_until(lambda: not any(str(check.root) in " ".join(proc.info["cmdline"] or [])
-                       for proc in psutil.process_iter(["cmdline"])), 45, "WebView2 shutdown")
+
+    def attempt(path):
+        with private_desktop() as (desktop, _), tempfile.TemporaryDirectory(
+                prefix="laztty-shared-webview-") as root:
+            check = isolated_check(args.binary, Path(root).resolve(), path)
+            # Keep local and Orzma WebView2 profiles distinct under the fixture's
+            # private LOCALAPPDATA. They use different custom scheme registrations.
+            check.env.pop("WEBVIEW2_USER_DATA_FOLDER", None)
+            check.env.update(LAZTTY_LOG_FILE=str(check.output.resolve() / "session.log"),
+                             RUST_LOG="laztty::session_window=debug,laztty::webview=debug")
+            check.report["managed_server"] = args.managed_server
+            primary = None
+            try:
+                start_managed_server(check, desktop, "webview")
+                if args.annotations:
+                    check.finish(lambda: annotation_scenario(check, desktop, args.annotations))
+                elif args.placement:
+                    check.finish(lambda: placement_scenario(check, desktop))
+                elif args.blur or args.split_blur:
+                    check.finish(lambda: blur_scenario(check, check.binary.resolve(), desktop, args.split_blur))
+                elif args.socket:
+                    check.finish(lambda: socket_scenario(check,desktop))
+                else:
+                    check.finish(lambda: scenario(check, check.binary.resolve(), desktop))
+            except BaseException as error:
+                primary = error
+                raise
+            finally:
+                try:
+                    cleanup_servers(check)
+                    wait_until(lambda: not any(str(check.root) in " ".join(proc.info["cmdline"] or [])
+                               for proc in psutil.process_iter(["cmdline"])), 45, "WebView2 shutdown")
+                except ProbeTimeout as cleanup_error:
+                    if primary is None:
+                        raise
+                    print(f"WebView2 shutdown cleanup failed: {cleanup_error}", flush=True)
+
+    retry_timeout(args.out, attempt)
 
 
 if __name__ == "__main__":

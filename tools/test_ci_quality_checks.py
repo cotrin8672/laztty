@@ -1,9 +1,13 @@
 """Check CI routing and ensure a skipped required job fails the gate."""
 
+from pathlib import Path
 import unittest
 
 from tool_imports import tool_imports
 from ci_quality_checks import desktop_required, failed_jobs, required_jobs
+
+
+QUALITY_WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/quality.yml"
 
 
 class QualityPlanTest(unittest.TestCase):
@@ -41,6 +45,22 @@ class QualityPlanTest(unittest.TestCase):
             for event in ("pull_request", "merge_group"):
                 with self.subTest(path=path, event=event):
                     self.assertTrue(desktop_required(event, [path]))
+            pending.update((imports[module] & modules) - seen)
+
+    def test_instrumented_windows_probes_and_their_imports_run_host_coverage(self):
+        modules, imports = tool_imports()
+        pending = {
+            "check_session_protocol_windows", "check_coverage_panes",
+            "check_shared_webview_windows", "check_ssh_webview_windows",
+        }
+        seen = set()
+        while pending:
+            module = pending.pop()
+            seen.add(module)
+            path = "tools/" + module.replace(".", "/") + ".py"
+            for event in ("pull_request", "merge_group"):
+                with self.subTest(path=path, event=event):
+                    self.assertIn("host-coverage", required_jobs("all", event, [path]))
             pending.update((imports[module] & modules) - seen)
 
     def test_desktop_skips_docs_and_non_distribution_changes(self):
@@ -201,6 +221,30 @@ class QualityPlanTest(unittest.TestCase):
 
     def test_failed_source_blocks_even_without_planned_jobs(self):
         self.assertEqual(failed_jobs([], {"source": {"result": "failure"}}), {"source": "failure"})
+
+    def test_failed_host_coverage_blocks_the_gate_without_running_comparison(self):
+        jobs = required_jobs("all", "pull_request", ["crates/laztty/src/host.rs"])
+        results = {job: {"result": "success"} for job in ["source", *jobs]}
+        results["host-coverage"] = {"result": "failure"}
+        results["changed-coverage"] = {"result": "skipped"}
+        self.assertEqual(failed_jobs(jobs, results), {
+            "host-coverage": "failure", "changed-coverage": "skipped"})
+
+    def test_changed_coverage_requires_successful_producers_and_isolated_artifacts(self):
+        source = QUALITY_WORKFLOW.read_text(encoding="utf-8")
+        job = source.split("\n  changed-coverage:\n", 1)[1].split("\n\n  ", 1)[0]
+        condition = job.split("    if: >-", 1)[1].split("    runs-on:", 1)[0]
+        for producer in ("source", "complexity", "host-coverage"):
+            with self.subTest(producer=producer):
+                self.assertIn(f"needs.{producer}.result == 'success'", condition)
+        self.assertNotIn("pattern:", job)
+        for name in ("complexity", "windows-workspace-coverage"):
+            with self.subTest(artifact=name):
+                self.assertIn(f"name: {name}-${{{{ needs.source.outputs.sha }}}}", job)
+                self.assertIn(f"path: target/quality/inputs/{name}-${{{{ needs.source.outputs.sha }}}}", job)
+        self.assertIn('[[ -s "$coverage/coverage.info" ]]', job)
+        self.assertIn("::error::host-coverage succeeded but did not export", job)
+        self.assertIn('for file in "$complexity/base-complexity.json" "$complexity/complexity.json"', job)
 
 
 if __name__ == "__main__":

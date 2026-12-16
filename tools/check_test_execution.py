@@ -52,6 +52,9 @@ def parse(lines, listing):
                 name, status = line.removesuffix(": test"), "listed"
             elif not listing and (match := RESULT.fullmatch(line)):
                 name, status = match.groups()
+                # rustdoc adds this marker when running, but not when listing.
+                if target.startswith("Doc-tests "):
+                    name = name.removesuffix(" - compile fail")
             else:
                 continue
             if name in tests:

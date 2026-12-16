@@ -76,3 +76,16 @@ class ExecutionTest(unittest.TestCase):
             "test a - should panic ... ok", SUMMARY.format(1, 0),
         ]
         self.assertEqual(check(run, LIST[:-2] + group)["passed"], 3)
+
+    def test_compile_fail_marker_is_only_in_rustdoc_results(self):
+        name = r"src\rect.rs - rect::ExtentRect (line 4)"
+        listed = [DOC, f"{name}: test", "1 test, 0 benchmarks"]
+        run = [DOC, f"test {name} - compile fail ... ok", SUMMARY.format(1, 0)]
+        self.assertEqual(check(run, listed, [DOC, EMPTY])["passed"], 1)
+        with self.assertRaisesRegex(ValueError, "inconsistent tests"):
+            check([DOC, run[1].replace("line 4", "line 5"), run[2]], listed, [DOC, EMPTY])
+        with self.assertRaisesRegex(ValueError, "inconsistent tests"):
+            check([UNIT, *run[1:]], [UNIT, *listed[1:]], [UNIT, EMPTY])
+        with self.assertRaisesRegex(ValueError, "expected ok, got ignored"):
+            check([DOC, run[1].replace("... ok", "... ignored"), SUMMARY.format(0, 1)],
+                  listed, [DOC, EMPTY])
