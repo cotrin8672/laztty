@@ -39,7 +39,9 @@ impl Configured {
 
 impl AttachedWindow {
     pub(in crate::session_window) fn configured_point(&self, point: POINT) -> Option<POINT> {
-        self.configured.point(point, || self.chrome.covers(point))
+        self.visual
+            .configured
+            .point(point, || self.chrome.covers(point))
     }
 
     pub(in crate::session_window) fn configured_pointer(
@@ -49,7 +51,7 @@ impl AttachedWindow {
     ) -> bool {
         let pressed = matches!(button, Some((ElementState::Pressed, _)));
         let Some(point) = self.configured_point(point) else {
-            self.configured.leave();
+            self.visual.configured.leave();
             if pressed {
                 self.restore_terminal_focus();
             }
@@ -57,6 +59,7 @@ impl AttachedWindow {
         };
         // The last presented frame may still be visible after a failed present.
         if self
+            .visual
             .configured
             .view()
             .and_then(|view| view.placement())
@@ -76,23 +79,23 @@ impl AttachedWindow {
         button: Option<(ElementState, MouseButton)>,
         pressed: bool,
     ) -> Result<()> {
-        if pressed && !self.configured.focused() {
+        if pressed && !self.visual.configured.focused() {
             self.release_keys();
-            if let Some(view) = self.configured.view() {
+            if let Some(view) = self.visual.configured.view() {
                 view.set_modal_shortcuts(&self.shortcut.borrow().printable_shortcuts());
                 view.focus()?;
                 view.set_input_focus(true);
             }
-            self.configured.focused = true;
+            self.visual.configured.focused = true;
         }
-        let Some(web) = self.configured.pane.as_mut() else {
+        let Some(web) = self.visual.configured.pane.as_mut() else {
             return Ok(());
         };
         let Some(view) = &web.view else { return Ok(()) };
         let Some(message) = mouse_message(&mut web.buttons, button) else {
             return Ok(());
         };
-        self.configured.hover = true;
+        self.visual.configured.hover = true;
         self.window.set_cursor(CursorIcon::Default);
         view.mouse(
             message,
@@ -108,13 +111,13 @@ impl AttachedWindow {
         delta: MouseScrollDelta,
         point: POINT,
     ) -> bool {
-        if !self.configured.focused() {
+        if !self.visual.configured.focused() {
             return false;
         }
         let Some(point) = self.configured_point(point) else {
             return false;
         };
-        let Some(web) = &self.configured.pane else {
+        let Some(web) = &self.visual.configured.pane else {
             return false;
         };
         let Some(view) = &web.view else {

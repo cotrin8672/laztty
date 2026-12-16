@@ -6,6 +6,7 @@ mod dnd;
 mod events;
 mod history;
 mod keyboard;
+mod modal;
 mod palette;
 mod pointer;
 mod program;
@@ -55,6 +56,19 @@ struct Geometry {
     cell_px: (u32, u32),
 }
 
+struct VisualHost {
+    // Field order is drop order: WebView controllers release before the renderer's composition target.
+    configured: configured::Configured,
+    surfaces: surfaces::Surfaces,
+    renderer: Renderer,
+}
+
+impl VisualHost {
+    fn webview_focused(&self) -> bool {
+        self.configured.focused() || self.surfaces.focused()
+    }
+}
+
 pub(crate) struct AttachedWindow {
     animations_enabled: bool,
     frame_interval: Duration,
@@ -62,20 +76,15 @@ pub(crate) struct AttachedWindow {
     presented_split: Option<SplitFrame>,
     queued: Arc<AtomicBool>,
     output_proxy: EventLoopProxy<Wake>,
-    // Release WebView controllers before the renderer's composition target.
-    configured: configured::Configured,
-    surfaces: surfaces::Surfaces,
     config: config::Config,
-    palette: Option<crate::palette::CommandPalette>,
-    renderer: Renderer,
+    modal: modal::ModalState,
+    visual: VisualHost,
     pub(crate) window: Arc<Window>,
     pub(crate) stacked_under_taskbar: Option<windows_sys::Win32::Foundation::HWND>,
     super_pressed: bool,
     client: WindowConnection,
     options: Options,
     scene: Option<Scene>,
-    history: Option<(u64, history::Mode)>,
-    history_exit: history::ExitKey,
     shortcut: std::rc::Rc<std::cell::RefCell<ShortcutState>>,
     keys: Keyboard,
     ime_gate: std::rc::Rc<LeaderImeGate>,
@@ -110,7 +119,7 @@ impl AttachedWindow {
     }
 
     pub(crate) fn webview_focused(&self) -> bool {
-        self.configured.focused() || self.surfaces.focused()
+        self.visual.webview_focused()
     }
 
     fn attachment_foreground(&self) -> bool {
@@ -173,20 +182,20 @@ impl AttachedWindow {
             super_pressed: false,
             queued,
             output_proxy: proxy.clone(),
-            renderer,
+            config: config::Config::watch(&options, proxy),
+            modal: Default::default(),
+            visual: VisualHost {
+                configured: Default::default(),
+                surfaces: Default::default(),
+                renderer,
+            },
             window,
             client,
-            configured: Default::default(),
-            surfaces: Default::default(),
-            config: config::Config::watch(&options, proxy),
-            palette: None,
             shortcut: std::rc::Rc::new(std::cell::RefCell::new(ShortcutState::new(
                 options.keys.clone(),
             ))),
             options,
             scene: None,
-            history: None,
-            history_exit: Default::default(),
             keys: Keyboard::default(),
             ime_gate,
             pointer: pointer::Pointer::default(),
@@ -229,7 +238,7 @@ impl AttachedWindow {
                 if !crate::window_state::apply_setting_change(
                     &mut self.animations_enabled,
                     &mut self.split_transition,
-                    &mut self.renderer,
+                    &mut self.visual.renderer,
                 ) {
                     self.settle_wheel();
                 }
@@ -253,7 +262,7 @@ impl AttachedWindow {
                 false
             }
             GuiEvent::Wake(Wake::WebAssetsChanged) => {
-                self.configured.arm();
+                self.visual.configured.arm();
                 false
             }
             GuiEvent::Wake(Wake::WebView) => {
@@ -401,7 +410,7 @@ impl AttachedWindow {
             for pane in &previous.panes {
                 if !next.contains(pane.placement.id) {
                     self.file_drag.forget_pane(pane.placement.id);
-                    self.renderer.forget_pane_images(pane.placement.id);
+                    self.visual.renderer.forget_pane_images(pane.placement.id);
                 }
             }
         }
@@ -475,8 +484,8 @@ impl AttachedWindow {
             WindowEvent::RedrawRequested => self.paint()?,
             WindowEvent::Occluded(false) => self.window.request_redraw(),
             WindowEvent::Moved(_) => {
-                self.surfaces.parent_moved();
-                if let Some(view) = self.configured.view()
+                self.visual.surfaces.parent_moved();
+                if let Some(view) = self.visual.configured.view()
                     && let Err(error) = view.parent_moved()
                 {
                     self.configured_failed(error);
@@ -498,7 +507,7 @@ impl AttachedWindow {
                 if !focused {
                     self.cancel_program_prompt();
                     self.cancel_wheel();
-                    self.renderer.reset_cursor_animation();
+                    self.visual.renderer.reset_cursor_animation();
                     self.flush_keyboard(true)?;
                     self.release_keys();
                     if let Ok(handle) = hwnd(&self.window) {
@@ -508,7 +517,7 @@ impl AttachedWindow {
                     // a WebView button down and up, before GotFocus arrives.
                     // Capture loss and the controller's own LostFocus still
                     // cancel the drag when it actually leaves the attachment.
-                    if self.surfaces.cancel_pointer_on_host_blur(handoff) {
+                    if self.visual.surfaces.cancel_pointer_on_host_blur(handoff) {
                         self.release_pointer();
                     }
                     self.shortcut.borrow_mut().leader_deadline = None;
@@ -548,26 +557,27 @@ impl AttachedWindow {
                 &mut self.blink,
                 &mut self.split_transition,
                 &mut self.presented_split,
-                &mut self.renderer,
+                &mut self.visual.renderer,
             );
             return Ok(());
         }
         let dpi = dpi(&self.window);
-        self.renderer
+        self.visual
+            .renderer
             .set_fullscreen_layout(self.window.fullscreen().is_some());
         if self.size != (w, h, dpi) {
-            self.renderer.resize(w, h, dpi)?;
+            self.visual.renderer.resize(w, h, dpi)?;
             self.size = (w, h, dpi);
             self.displayed_layout = None;
         }
-        let cell_px = self.renderer.cell_size();
-        let grid = grid_for_client(&self.renderer, w, h);
+        let cell_px = self.visual.renderer.cell_size();
+        let grid = grid_for_client(&self.visual.renderer, w, h);
         let desired = Geometry { grid, cell_px };
         if self.last_resize != Some(desired) || self.displayed_layout.is_none() {
             self.cancel_wheel();
             self.split_transition = None;
             self.presented_split = None;
-            self.renderer.reset_cursor_animation();
+            self.visual.renderer.reset_cursor_animation();
         }
         if self.last_resize != Some(desired) && self.send(Command::Resize { grid, cell_px }) {
             self.last_resize = Some(desired);
@@ -577,7 +587,7 @@ impl AttachedWindow {
     }
 
     fn body_grid(&self) -> GridPlacement {
-        crate::host::compose::body_grid(&self.renderer, (self.size.0, self.size.1))
+        crate::host::compose::body_grid(&self.visual.renderer, (self.size.0, self.size.1))
     }
 
     fn active_pane(&self) -> Option<u64> {
@@ -667,7 +677,7 @@ impl AttachedWindow {
         if crate::input_state::take_due(&mut self.config.deadline, now) {
             self.reload(false);
         }
-        if crate::input_state::take_due(&mut self.configured.deadline, now) {
+        if crate::input_state::take_due(&mut self.visual.configured.deadline, now) {
             self.reload_webview_config(false, true);
         }
         if self
@@ -691,7 +701,7 @@ impl AttachedWindow {
             &mut self.blink,
             &mut self.shortcut.borrow_mut().leader_deadline,
             &mut self.split_transition,
-            &mut self.renderer,
+            &mut self.visual.renderer,
             || hwnd.and_then(crate::chrome::cursor_in_client),
         ) {
             self.window.request_redraw();
@@ -703,12 +713,12 @@ impl AttachedWindow {
             &self.blink,
             self.shortcut.borrow().leader_deadline,
             self.split_transition.as_ref(),
-            &self.renderer,
+            &self.visual.renderer,
         );
         [
             common,
             self.config.deadline,
-            self.configured.deadline,
+            self.visual.configured.deadline,
             wheel_deadline,
             self.software_retry,
             self.selection_timer(now),

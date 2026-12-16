@@ -44,16 +44,16 @@ impl AttachedWindow {
         point: POINT,
     ) -> Option<(Target, POINT)> {
         if !self.show_surfaces()
-            || (self.surfaces.buttons == 0
+            || (self.visual.surfaces.buttons == 0
                 && (self.chrome.covers(point) || self.configured_point(point).is_some()))
         {
             return None;
         }
-        self.surfaces.hit(point)
+        self.visual.surfaces.hit(point)
     }
 
     pub(in crate::session_window) fn surface_pane_changed(&mut self) {
-        let (blur, leave) = self.surfaces.pane_changed(self.active_terminal());
+        let (blur, leave) = self.visual.surfaces.pane_changed(self.active_terminal());
         if blur {
             self.blur_surface();
         }
@@ -63,8 +63,8 @@ impl AttachedWindow {
     }
 
     pub(in crate::session_window) fn surface_leave(&mut self) {
-        if let Some(id) = self.surfaces.hover.take()
-            && let Some(page) = self.surfaces.pages.get(&id)
+        if let Some(id) = self.visual.surfaces.hover.take()
+            && let Some(page) = self.visual.surfaces.pages.get(&id)
             && let Err(error) = page.view.mouse(WM_MOUSELEAVE, 0, 0, 0, 0)
         {
             tracing::warn!("leave Orzma WebView2: {error:#}");
@@ -72,9 +72,9 @@ impl AttachedWindow {
     }
 
     pub(in crate::session_window) fn surface_cancel_drag(&mut self) {
-        let mut buttons = std::mem::take(&mut self.surfaces.buttons);
-        if let Some(id) = self.surfaces.focused
-            && let Some(page) = self.surfaces.pages.get(&id)
+        let mut buttons = std::mem::take(&mut self.visual.surfaces.buttons);
+        if let Some(id) = self.visual.surfaces.focused
+            && let Some(page) = self.visual.surfaces.pages.get(&id)
         {
             for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
                 let (mask, _, kind) = button_message(button);
@@ -88,12 +88,12 @@ impl AttachedWindow {
     }
 
     pub(in crate::session_window) fn blur_surface(&mut self) {
-        if self.surfaces.focused.is_none() {
+        if self.visual.surfaces.focused.is_none() {
             return;
         }
         self.surface_cancel_drag();
-        if let Some(id) = self.surfaces.focused.take()
-            && let Some(page) = self.surfaces.pages.get(&id)
+        if let Some(id) = self.visual.surfaces.focused.take()
+            && let Some(page) = self.visual.surfaces.pages.get(&id)
         {
             page.view.set_input_focus(false);
             let _ = page.send(&self.client, id, PageAction::Focus(false));
@@ -105,12 +105,12 @@ impl AttachedWindow {
     }
 
     pub(super) fn focus_surface(&mut self, id: Id) -> Result<()> {
-        if self.surfaces.focused == Some(id)
-            && (self.surfaces.focused() || self.surfaces.captured())
+        if self.visual.surfaces.focused == Some(id)
+            && (self.visual.surfaces.focused() || self.visual.surfaces.captured())
         {
             return Ok(());
         }
-        if !self.show_surfaces() || !self.surfaces.accepts(id) {
+        if !self.show_surfaces() || !self.visual.surfaces.accepts(id) {
             return Ok(());
         }
         self.release_keys();
@@ -118,12 +118,12 @@ impl AttachedWindow {
         if self.active_pane() != Some(id.0) {
             self.send(Command::FocusPane(id.0));
         }
-        let page = &self.surfaces.pages[&id];
+        let page = &self.visual.surfaces.pages[&id];
         page.view
             .set_modal_shortcuts(&self.shortcut.borrow().printable_shortcuts());
         page.view.focus()?;
         page.view.set_input_focus(true);
-        self.surfaces.focused = Some(id);
+        self.visual.surfaces.focused = Some(id);
         if let Err(error) = page.send(&self.client, id, PageAction::Focus(true)) {
             tracing::warn!("notify Orzma focus: {error:#}");
         }
@@ -147,17 +147,17 @@ impl AttachedWindow {
             self.surface_failed(target.id, error);
             return true;
         }
-        if self.surfaces.hover != Some(target.id) {
-            self.configured.leave();
+        if self.visual.surfaces.hover != Some(target.id) {
+            self.visual.configured.leave();
             self.surface_leave();
-            self.surfaces.hover = Some(target.id);
+            self.visual.surfaces.hover = Some(target.id);
         }
-        let Some(kind) = mouse_message(&mut self.surfaces.buttons, button) else {
+        let Some(kind) = mouse_message(&mut self.visual.surfaces.buttons, button) else {
             return true;
         };
         self.window.set_cursor(CursorIcon::Default);
-        let keys = mouse_keys(self.surfaces.buttons, self.keys.mods);
-        if let Err(error) = self.surfaces.pages[&target.id]
+        let keys = mouse_keys(self.visual.surfaces.buttons, self.keys.mods);
+        if let Err(error) = self.visual.surfaces.pages[&target.id]
             .view
             .mouse(kind, keys, 0, point.x, point.y)
         {
@@ -174,9 +174,9 @@ impl AttachedWindow {
         let Some((target, point)) = self.surface_target(point) else {
             return false;
         };
-        let keys = mouse_keys(self.surfaces.buttons, self.keys.mods);
+        let keys = mouse_keys(self.visual.surfaces.buttons, self.keys.mods);
         for (kind, amount) in wheel_events(delta) {
-            if let Err(error) = self.surfaces.pages[&target.id]
+            if let Err(error) = self.visual.surfaces.pages[&target.id]
                 .view
                 .mouse(kind, keys, amount, point.x, point.y)
             {
