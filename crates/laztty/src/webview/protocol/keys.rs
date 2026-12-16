@@ -358,6 +358,34 @@ fn translated_char(vkey: u32, scan: u32, ignore_ctrl_and_alt: bool) -> Option<ch
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetKeyboardState;
+
+    struct ThreadKeyboard {
+        state: [u8; 256],
+    }
+
+    impl ThreadKeyboard {
+        fn capture() -> Self {
+            let mut state = [0u8; 256];
+            // SAFETY: `state` is a writable 256-byte keyboard state buffer.
+            unsafe { GetKeyboardState(&mut state).expect("capture keyboard state") };
+            Self { state }
+        }
+
+        fn set_state(&self, state: &[u8; 256]) {
+            // SAFETY: `state` is a valid 256-byte keyboard state buffer.
+            unsafe { SetKeyboardState(state).expect("set keyboard state") };
+        }
+    }
+
+    impl Drop for ThreadKeyboard {
+        fn drop(&mut self) {
+            // SAFETY: Restores the state captured on this test thread.
+            unsafe {
+                let _ = SetKeyboardState(&self.state);
+            }
+        }
+    }
 
     #[test]
     fn punctuation_uses_the_produced_character_and_ignores_typing_modifiers() {
@@ -423,5 +451,78 @@ mod tests {
         assert!(keys.printable(&fixture(1, 1)).is_none());
         keys.replace(&[]);
         assert!(keys.printable(&fixture(0, 1)).is_none());
+    }
+
+    #[test]
+    fn translated_character_strips_ctrl_and_alt_from_the_thread_state() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{VK_A, VK_B, VK_C, VK_D};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW};
+
+        let keyboard = ThreadKeyboard::capture();
+        let mut modifiers = [0u8; 256];
+        for key in [
+            VK_CONTROL,
+            VK_LCONTROL,
+            VK_RCONTROL,
+            VK_MENU,
+            VK_LMENU,
+            VK_RMENU,
+        ] {
+            modifiers[usize::from(key.0)] = 0x80;
+        }
+
+        let mut checked = false;
+        for key in [VK_A, VK_B, VK_C, VK_D] {
+            let vkey = u32::from(key.0);
+            // SAFETY: `MapVirtualKeyW` takes only value arguments.
+            let scan = unsafe { MapVirtualKeyW(vkey, MAPVK_VK_TO_VSC) };
+            if scan == 0 {
+                continue;
+            }
+            keyboard.set_state(&[0u8; 256]);
+            let baseline = translated_char(vkey, scan, false);
+            if !baseline.is_some_and(|character| !character.is_control()) {
+                continue;
+            }
+            keyboard.set_state(&modifiers);
+            let unstripped = translated_char(vkey, scan, false);
+            if unstripped == baseline {
+                continue;
+            }
+            assert_eq!(translated_char(vkey, scan, true), baseline);
+            checked = true;
+            break;
+        }
+        assert!(checked, "no current-layout Ctrl-mapped letter key found");
+    }
+
+    #[test]
+    fn current_modifiers_reads_the_thread_keyboard_state() {
+        let keyboard = ThreadKeyboard::capture();
+        let mut state = [0u8; 256];
+        keyboard.set_state(&state);
+        assert_eq!(current_modifiers(), ModifiersState::empty());
+
+        for key in [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN] {
+            state[usize::from(key.0)] = 0x80;
+        }
+        keyboard.set_state(&state);
+        let all = ModifiersState::SHIFT
+            | ModifiersState::CONTROL
+            | ModifiersState::ALT
+            | ModifiersState::SUPER;
+        assert_eq!(current_modifiers(), all);
+
+        state[usize::from(VK_LWIN.0)] = 0;
+        state[usize::from(VK_RWIN.0)] = 0x80;
+        keyboard.set_state(&state);
+        assert_eq!(current_modifiers(), all);
+
+        state[usize::from(VK_RWIN.0)] = 0;
+        keyboard.set_state(&state);
+        assert_eq!(
+            current_modifiers(),
+            ModifiersState::SHIFT | ModifiersState::CONTROL | ModifiersState::ALT
+        );
     }
 }
