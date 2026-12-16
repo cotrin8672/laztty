@@ -326,7 +326,7 @@ impl AttachedWindow {
         self.cancel_dnd_gesture();
         let previous = self.scene.as_ref().unwrap();
         let body = self.body_grid();
-        let cell = self.renderer.cell_size();
+        let cell = self.visual.renderer.cell_size();
         let after = next.placements().collect::<Vec<_>>();
         if self
             .split_transition
@@ -348,7 +348,7 @@ impl AttachedWindow {
                 body,
                 cell,
                 self.presented_split.as_ref(),
-                self.renderer.card_inset() != 0,
+                self.visual.renderer.card_inset() != 0,
                 |id| {
                     let mut frame = previous.pane(id)?.frame.clone();
                     color_frame_selection(&mut frame, &self.options.palette);
@@ -364,9 +364,9 @@ impl AttachedWindow {
     pub(super) fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
             self.restore_terminal_focus();
-            self.configured.cancel();
-            self.configured.presented = None;
-            if let Err(error) = self.configured.place(None) {
+            self.visual.configured.cancel();
+            self.visual.configured.presented = None;
+            if let Err(error) = self.visual.configured.place(None) {
                 self.configured_failed(error);
             }
             self.hide_surfaces();
@@ -377,11 +377,11 @@ impl AttachedWindow {
                 &mut self.blink,
                 &mut self.split_transition,
                 &mut self.presented_split,
-                &mut self.renderer,
+                &mut self.visual.renderer,
             );
             return Ok(());
         }
-        if self.configured.focused() && self.configured_placement(None).is_none() {
+        if self.visual.configured.focused() && self.configured_placement(None).is_none() {
             self.restore_terminal_focus();
         }
         self.refresh_title();
@@ -424,7 +424,7 @@ impl AttachedWindow {
             animate: self.animations_enabled,
         };
         self.chrome.paint(
-            &mut self.renderer,
+            &mut self.visual.renderer,
             (self.size.0, self.size.1),
             chrome_frame,
             std::time::Instant::now(),
@@ -432,9 +432,9 @@ impl AttachedWindow {
         let mut scroll_offsets = HashMap::new();
         let mut composite = compose_viewport(
             Viewport {
-                cards: self.renderer.card_inset() != 0,
+                cards: self.visual.renderer.card_inset() != 0,
                 body: self.body_grid(),
-                cell_size: self.renderer.cell_size(),
+                cell_size: self.visual.renderer.cell_size(),
                 grid: scene.grid,
                 active: scene.active,
                 split_color: self.options.palette.split,
@@ -455,17 +455,18 @@ impl AttachedWindow {
         };
         let next = self.configured_placement(split.as_ref());
         if next.is_none() {
-            self.configured.cancel();
+            self.visual.configured.cancel();
         }
-        if let Err(error) = self.configured.place(next) {
+        if let Err(error) = self.visual.configured.place(next) {
             self.configured_failed(error);
             return Ok(());
         }
         let configured = self
+            .visual
             .configured
             .view()
             .filter(|view| view.placement().is_some());
-        if let Err(error) = self.surfaces.stage(&mut targets, configured) {
+        if let Err(error) = self.visual.surfaces.stage(&mut targets, configured) {
             self.configured_failed(error);
             return Ok(());
         }
@@ -473,7 +474,7 @@ impl AttachedWindow {
             .config
             .error
             .as_ref()
-            .or(self.configured.error.as_ref())
+            .or(self.visual.configured.error.as_ref())
         {
             composite.draw_error(message);
         }
@@ -485,7 +486,7 @@ impl AttachedWindow {
                 .leader_is_active(std::time::Instant::now());
         let copying = self.copying();
         let presented = composite.paint(
-            &mut self.renderer,
+            &mut self.visual.renderer,
             &self.window,
             &mut self.blink,
             PaintCursor {
@@ -510,7 +511,8 @@ impl AttachedWindow {
         );
         self.software_retry = None;
         if presented {
-            self.configured.presented = self
+            self.visual.configured.presented = self
+                .visual
                 .configured
                 .view()
                 .and_then(crate::webview::WebView::placement);
@@ -532,7 +534,7 @@ impl AttachedWindow {
     }
 
     fn schedule_present_retry(&mut self) {
-        if self.renderer.waiting_for_software_frame() {
+        if self.visual.renderer.waiting_for_software_frame() {
             self.software_retry = Some(std::time::Instant::now() + self.frame_interval);
         } else if !self.retrying_present {
             self.retrying_present = true;

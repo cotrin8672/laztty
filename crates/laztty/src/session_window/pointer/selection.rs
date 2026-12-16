@@ -145,7 +145,7 @@ impl AttachedWindow {
             .iter()
             .find(|p| p.placement.id == pane)?
             .placement;
-        let cell = self.renderer.cell_size();
+        let cell = self.visual.renderer.cell_size();
         let pixels = PanePixels::live_terminal(
             self.presented_split.as_ref(),
             placement,

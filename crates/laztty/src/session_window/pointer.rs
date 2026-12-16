@@ -252,10 +252,9 @@ impl AttachedWindow {
         let target = self.pointer_target();
         if target == Target::Chrome {
             self.surface_leave();
-            self.configured.leave();
+            self.visual.configured.leave();
         }
-        if self.palette.is_some()
-            || self.history_active()
+        if self.modal.is_active()
             || target == Target::Chrome
             || self.web_pointer(target, point, None)
         {
@@ -285,7 +284,7 @@ impl AttachedWindow {
 
     pub(super) fn leave_pointer(&mut self) {
         self.surface_leave();
-        self.configured.leave();
+        self.visual.configured.leave();
         if let Some(previous) = self.pointer.position.take() {
             self.pointer.last_position = Some(previous);
         }
@@ -331,7 +330,7 @@ impl AttachedWindow {
         self.clear_link();
         self.surface_cancel_drag();
         self.pointer.selection = None;
-        self.configured.cancel();
+        self.visual.configured.cancel();
         self.pointer.drag = None;
         if self.chrome.cancel_press(std::time::Instant::now()) {
             self.window.request_redraw();
@@ -390,7 +389,7 @@ impl AttachedWindow {
             }
             return;
         }
-        if self.palette.is_some() {
+        if self.modal.has_palette() {
             if button == MouseButton::Left {
                 self.palette_click(state);
             }
@@ -402,7 +401,7 @@ impl AttachedWindow {
             // allows a captured WebView to receive its release.
             if state == ElementState::Released {
                 self.surface_cancel_drag();
-                self.configured.cancel();
+                self.visual.configured.cancel();
             }
         } else if let Some(point) = self.pointer.position
             && self.web_pointer(target, point, Some((state, button)))
@@ -524,8 +523,8 @@ impl AttachedWindow {
     }
 
     pub(super) fn mouse_wheel(&mut self, delta: MouseScrollDelta) -> Result<()> {
-        if let Some((pane, _)) = self.history {
-            let rows = wheel_rows(delta, self.renderer.cell_size().1, true);
+        if let Some((pane, _)) = self.modal.history() {
+            let rows = wheel_rows(delta, self.visual.renderer.cell_size().1, true);
             let lines = self
                 .pointer
                 .wheel_steps(Some(pane), WheelMode::History, rows);
@@ -534,8 +533,8 @@ impl AttachedWindow {
             }
             return Ok(());
         }
-        if let Some(palette) = &mut self.palette {
-            let rows = wheel_rows(delta, self.renderer.cell_size().1, false);
+        if let Some(palette) = self.modal.palette_mut() {
+            let rows = wheel_rows(delta, self.visual.renderer.cell_size().1, false);
             let ticks = self.pointer.wheel_steps(None, WheelMode::History, rows);
             palette.move_by(-(ticks as isize));
             self.window.request_redraw();
@@ -591,7 +590,7 @@ impl AttachedWindow {
 
     fn palette_click(&mut self, state: ElementState) {
         let grid = self.palette_grid();
-        let cell = self.renderer.cell_size();
+        let cell = self.visual.renderer.cell_size();
         let (col, row) = self
             .pointer
             .position
@@ -607,7 +606,7 @@ impl AttachedWindow {
                 palette_cell(point, pixels.origin, cell)
             })
             .unwrap_or((u16::MAX, u16::MAX));
-        let Some(palette) = self.palette.as_mut() else {
+        let Some(palette) = self.modal.palette_mut() else {
             return;
         };
         if state == ElementState::Pressed {
@@ -617,7 +616,7 @@ impl AttachedWindow {
             if let Some(action) = action {
                 self.palette_action(action);
             } else if dismiss {
-                self.palette = None;
+                self.modal.close_palette();
             }
         }
         self.window.request_redraw();
@@ -644,7 +643,7 @@ impl AttachedWindow {
             return (Some(id) != self.active_pane()).then_some(PaneClick::Focus(id));
         }
         let body = self.body_grid();
-        let cell = self.renderer.cell_size();
+        let cell = self.visual.renderer.cell_size();
         self.scene
             .as_ref()?
             .dormant_at(split, body, cell, point, primary)
@@ -663,7 +662,7 @@ impl AttachedWindow {
         if held_pane.is_none() && self.chrome.covers(point) {
             return None;
         }
-        let cell = self.renderer.cell_size();
+        let cell = self.visual.renderer.cell_size();
         let body = self.body_grid();
         let point = (x, y);
         if held_pane.is_none()
@@ -712,7 +711,7 @@ impl AttachedWindow {
     }
 
     pub(super) fn drop_position(&self, point: POINT) -> Option<(u64, KittyDropPosition)> {
-        if self.palette.is_some()
+        if self.modal.has_palette()
             || self.surface_target(point).is_some()
             || self.configured_point(point).is_some()
         {
@@ -730,7 +729,7 @@ impl AttachedWindow {
             return None;
         }
         if let Some(grab) =
-            dividers::sidebar_grab_at(&self.renderer, self.size.0, self.size.2, point.x)
+            dividers::sidebar_grab_at(&self.visual.renderer, self.size.0, self.size.2, point.x)
         {
             return Some(Drag::Sidebar(grab));
         }
@@ -755,7 +754,7 @@ impl AttachedWindow {
     }
 
     fn body_cell(&self, point: POINT) -> (i64, i64) {
-        let (cw, ch) = self.renderer.cell_size();
+        let (cw, ch) = self.visual.renderer.cell_size();
         let (x, y) = self.body_grid().local_pixel((point.x, point.y));
         (x.div_euclid(i64::from(cw)), y.div_euclid(i64::from(ch)))
     }
@@ -763,7 +762,7 @@ impl AttachedWindow {
     fn drag_divider(&mut self, point: POINT, drag: Drag) {
         match drag {
             Drag::Sidebar(grab) => {
-                if dividers::drag_sidebar(&mut self.renderer, self.size.0, point.x, grab)
+                if dividers::drag_sidebar(&mut self.visual.renderer, self.size.0, point.x, grab)
                     && let Err(error) = self.resize()
                 {
                     self.show_notice(format!("{error:#}"));

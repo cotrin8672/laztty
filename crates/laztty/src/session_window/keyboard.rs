@@ -75,7 +75,7 @@ impl AttachedWindow {
         let mut commit = false;
         while let Some(input) = self.keys.next(finish_batch) {
             match input {
-                KeyboardEvent::Text(chunk, repeats, _) if self.palette.is_some() => {
+                KeyboardEvent::Text(chunk, repeats, _) if self.modal.has_palette() => {
                     self.palette_text(&chunk, repeats);
                 }
                 KeyboardEvent::Text(chunk, repeats, alt) => {
@@ -96,7 +96,7 @@ impl AttachedWindow {
                 }
                 KeyboardEvent::ImeCommit(pane, ime_text) => {
                     self.send_standalone_text(&mut text, commit);
-                    if let Some(palette) = &mut self.palette {
+                    if let Some(palette) = self.modal.palette_mut() {
                         // Like pasted/dropped text, a conversion isn't a launcher shortcut.
                         palette.type_text(&ime_text);
                         self.window.request_redraw();
@@ -346,6 +346,7 @@ impl AttachedWindow {
             },
             Action::AdjustSidebarWidth(columns) => {
                 if self
+                    .visual
                     .renderer
                     .adjust_sidebar(i32::from(columns), self.size.0)
                 {
@@ -553,7 +554,7 @@ impl AttachedWindow {
 
     pub(super) fn zoom_by(&mut self, delta: Option<i32>) -> Result<()> {
         if crate::gui::zoom_font(
-            &mut self.renderer,
+            &mut self.visual.renderer,
             &self.options,
             &mut self.zoom,
             delta,
@@ -568,7 +569,7 @@ impl AttachedWindow {
 
     fn toggle_backdrop(&mut self) -> Result<()> {
         match crate::gui::toggle_backdrop(
-            &mut self.renderer,
+            &mut self.visual.renderer,
             &self.options,
             hwnd(&self.window)?,
             self.options.background,

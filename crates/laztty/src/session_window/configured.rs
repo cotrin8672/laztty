@@ -51,10 +51,10 @@ impl AttachedWindow {
         self.update_surface_shortcuts();
         if changed {
             self.restore_configured_focus();
-            self.surfaces.invalidate_order();
-            self.configured = Configured::default();
+            self.visual.surfaces.invalidate_order();
+            self.visual.configured = Configured::default();
         }
-        if let Some(view) = self.configured.view() {
+        if let Some(view) = self.visual.configured.view() {
             view.set_modal_shortcuts(&self.shortcut.borrow().printable_shortcuts());
         }
         if (changed || force)
@@ -68,7 +68,7 @@ impl AttachedWindow {
         let (Some(owner), Some(config)) = (self.active_pane(), &self.options.webview) else {
             return Ok(());
         };
-        let web = self.configured.pane.get_or_insert_with(|| {
+        let web = self.visual.configured.pane.get_or_insert_with(|| {
             let mut web = PaneWebView::new(owner);
             let proxy = self.output_proxy.clone();
             web.assets = PathWatcher::web_assets(&config.html, move || {
@@ -87,7 +87,7 @@ impl AttachedWindow {
             view.reload()?;
         } else {
             let page = Page::new(&config.html)?;
-            let overlay = self.renderer.add_composition_overlay()?;
+            let overlay = self.visual.renderer.add_composition_overlay()?;
             let proxy = self.output_proxy.clone();
             let view = WebView::start(hwnd(&self.window)?, overlay, page, move || {
                 let _ = proxy.send_event(Wake::WebView);
@@ -95,7 +95,7 @@ impl AttachedWindow {
             ShortcutState::bind_webview(&self.shortcut, &view);
             web.view = Some(view);
         }
-        self.configured.error = None;
+        self.visual.configured.error = None;
         self.window.request_redraw();
         Ok(())
     }
@@ -103,17 +103,18 @@ impl AttachedWindow {
     pub(super) fn configured_failed(&mut self, error: anyhow::Error) {
         self.restore_configured_focus();
         tracing::warn!("WebView2: {error:#}");
-        self.configured.error = Some(format!("WebView2: {}", error.root_cause()));
-        if let Some(web) = &mut self.configured.pane {
+        self.visual.configured.error = Some(format!("WebView2: {}", error.root_cause()));
+        if let Some(web) = &mut self.visual.configured.pane {
             web.view = None;
             web.buttons = 0;
         }
-        self.configured.presented = None;
+        self.visual.configured.presented = None;
         self.window.request_redraw();
     }
 
     pub(super) fn poll_configured(&mut self) -> Result<()> {
         let Some(view) = self
+            .visual
             .configured
             .pane
             .as_mut()
@@ -133,12 +134,12 @@ impl AttachedWindow {
         for event in events {
             match event {
                 FocusEvent::GotFocus if view.has_native_focus() && view.placement().is_some() => {
-                    self.configured.focused = true;
+                    self.visual.configured.focused = true;
                     view.set_input_focus(true);
                 }
                 FocusEvent::MoveFocusRequested => release = true,
                 FocusEvent::LostFocus => {
-                    self.configured.focused = false;
+                    self.visual.configured.focused = false;
                     view.set_input_focus(false);
                 }
                 _ => {}
@@ -148,7 +149,7 @@ impl AttachedWindow {
             self.restore_terminal_focus();
         }
         for (action, _, _) in shortcuts {
-            if !self.configured.focused() {
+            if !self.visual.configured.focused() {
                 break;
             }
             self.perform(action, None)?;
@@ -164,11 +165,11 @@ impl AttachedWindow {
     }
 
     fn restore_configured_focus(&mut self) {
-        if !std::mem::take(&mut self.configured.focused) {
+        if !std::mem::take(&mut self.visual.configured.focused) {
             return;
         }
         self.shortcut.borrow_mut().leader_deadline = None;
-        if let Some(view) = self.configured.view() {
+        if let Some(view) = self.visual.configured.view() {
             view.set_input_focus(false);
         }
         self.focus_terminal_hwnd();
@@ -192,14 +193,14 @@ impl AttachedWindow {
     }
 
     pub(super) fn configured_placement(&self, split: Option<&SplitFrame>) -> Option<Placement> {
-        if self.config.error.is_some() || self.palette.is_some() || self.history_active() {
+        if self.config.error.is_some() || self.modal.is_active() {
             return None;
         }
-        let web = self.configured.pane.as_ref()?;
+        let web = self.visual.configured.pane.as_ref()?;
         let config = self.options.webview.as_ref()?;
         let pane = self.scene.as_ref()?.pane(web.owner)?.placement;
         let body = self.body_grid();
-        let cell = self.renderer.cell_size();
+        let cell = self.visual.renderer.cell_size();
         WebViewCells {
             owner: pane.id,
             origin: (i32::from(config.column), i32::from(config.row)),
@@ -214,7 +215,7 @@ impl AttachedWindow {
             split,
             body,
             cell,
-            self.renderer.chrome_aperture_top(),
+            self.visual.renderer.chrome_aperture_top(),
         )
     }
 }
