@@ -380,7 +380,15 @@ fn asset_limit_is_shared_across_all_pages_on_one_attachment() {
         drop(transfer);
         completed += 1;
     }
-    assert_eq!(connection.assets.available_permits(), ASSET_REQUESTS);
+    // The worker releases its asset permit after the push is delivered.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while connection.assets.available_permits() != ASSET_REQUESTS {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "asset permits were not restored"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 impl Drop for Slot {
