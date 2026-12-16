@@ -328,18 +328,13 @@ fn asset_limit_is_shared_across_all_pages_on_one_attachment() {
     let source = Arc::new(AssetSource::Inline(Arc::new(b"ok".to_vec())));
     let url = || "orzma://demo/index.html".to_owned();
 
-    // Hold the single transfer permit so subsequent reads queue across pages
-    // while consuming all per-attachment asset permits.
-    slot_a.asset(Some(&source), "demo", 0, url());
-    let (first, held) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(matches!(
-        first.action,
-        PagePush::Asset {
-            request: 0,
-            status: 200,
-            ..
-        }
-    ));
+    // Hold the single transfer permit so queued reads consume all per-attachment
+    // asset permits before any can complete or return one.
+    let held = connection
+        .transfer
+        .clone()
+        .try_acquire_owned()
+        .expect("transfer permit");
     for i in 1..=ASSET_REQUESTS as u64 {
         let slot = if i % 2 == 0 { &slot_a } else { &slot_b };
         slot.asset(Some(&source), "demo", i, url());
