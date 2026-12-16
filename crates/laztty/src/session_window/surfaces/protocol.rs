@@ -87,7 +87,7 @@ impl AttachedWindow {
     }
 
     fn resync_pages(&self) {
-        for page in self.surfaces.pages.values() {
+        for page in self.visual.surfaces.pages.values() {
             if page.view.page_ready()
                 && let Err(error) = page
                     .view
@@ -100,6 +100,7 @@ impl AttachedWindow {
 
     fn push_surface(&mut self, id: Id, push: WindowPush) -> Result<()> {
         let Some(page) = self
+            .visual
             .surfaces
             .pages
             .get_mut(&id)
@@ -132,22 +133,22 @@ impl AttachedWindow {
             PagePush::ForwardKeys(keys) => page.view.set_forward_keys(&keys),
             PagePush::Closed => {
                 self.close_surface(id);
-                self.surfaces.failed.insert(id);
+                self.visual.surfaces.failed.insert(id);
             }
             PagePush::Focus(false) => {
-                if self.surfaces.focused == Some(id) {
+                if self.visual.surfaces.focused == Some(id) {
                     self.blur_surface();
                 }
             }
             // The host echoes a click's focus notification, possibly before
             // the native GotFocus callback. Do not blur and refocus that page.
-            PagePush::Focus(true) if self.surfaces.focused == Some(id) => {}
+            PagePush::Focus(true) if self.visual.surfaces.focused == Some(id) => {}
             PagePush::Focus(true) => {
                 // A delayed CLI request must agree with both the presented
                 // targets and any newer snapshot waiting to be painted.
                 if self.attachment_foreground()
                     && self.show_surfaces()
-                    && self.surfaces.accepts(id)
+                    && self.visual.surfaces.accepts(id)
                     && self.scene.as_ref().is_some_and(|scene| {
                         scene.surfaces.iter().any(|surface| {
                             (surface.pane, surface.id) == id
@@ -160,8 +161,11 @@ impl AttachedWindow {
                 {
                     self.focus_surface(id)?;
                 } else {
-                    let _ =
-                        self.surfaces.pages[&id].send(&self.client, id, PageAction::Focus(false));
+                    let _ = self.visual.surfaces.pages[&id].send(
+                        &self.client,
+                        id,
+                        PageAction::Focus(false),
+                    );
                 }
             }
         }
@@ -169,9 +173,9 @@ impl AttachedWindow {
     }
 
     pub(in crate::session_window) fn poll_surfaces(&mut self) -> Result<()> {
-        let ids: Vec<_> = self.surfaces.pages.keys().copied().collect();
+        let ids: Vec<_> = self.visual.surfaces.pages.keys().copied().collect();
         for id in ids {
-            let Some(page) = self.surfaces.pages.get_mut(&id) else {
+            let Some(page) = self.visual.surfaces.pages.get_mut(&id) else {
                 continue;
             };
             let events = match page.view.poll() {
@@ -192,7 +196,7 @@ impl AttachedWindow {
                 continue;
             }
             for (action, _, _) in shortcuts {
-                if self.surfaces.focused != Some(id) || !self.surfaces.focused() {
+                if self.visual.surfaces.focused != Some(id) || !self.visual.surfaces.focused() {
                     break;
                 }
                 self.perform(action, None)?;
@@ -204,11 +208,13 @@ impl AttachedWindow {
     }
 
     fn apply_surface_focus(&mut self, id: Id, native: bool, event: FocusEvent) {
-        let owns_focus = self.surfaces.focused == Some(id);
+        let owns_focus = self.visual.surfaces.focused == Some(id);
         match event {
             FocusEvent::GotFocus if native => {
-                let allowed = owns_focus && self.surfaces.accepts(id);
-                self.surfaces.pages[&id].view.set_input_focus(allowed);
+                let allowed = owns_focus && self.visual.surfaces.accepts(id);
+                self.visual.surfaces.pages[&id]
+                    .view
+                    .set_input_focus(allowed);
                 if !allowed {
                     self.focus_terminal_hwnd();
                 }
@@ -228,14 +234,16 @@ impl AttachedWindow {
         if messages.is_empty() {
             return Ok(());
         }
-        let mut total = Requests::outstanding(self.surfaces.pages.values());
+        let mut total = Requests::outstanding(self.visual.surfaces.pages.values());
         for message in messages {
             if matches!(message, NativePageEvent::ForwardKey { .. })
-                && (!native || self.surfaces.focused != Some(id) || !self.surfaces.accepts(id))
+                && (!native
+                    || self.visual.surfaces.focused != Some(id)
+                    || !self.visual.surfaces.accepts(id))
             {
                 continue;
             }
-            if let Some(page) = self.surfaces.pages.get_mut(&id) {
+            if let Some(page) = self.visual.surfaces.pages.get_mut(&id) {
                 page.forward(&self.client, id, message, &mut total)?;
             }
         }

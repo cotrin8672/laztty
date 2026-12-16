@@ -35,7 +35,7 @@ impl AttachedWindow {
         if frame.rows == 0 || frame.cols == 0 {
             return;
         }
-        if let Some(palette) = &self.palette {
+        if let Some(palette) = self.modal.palette() {
             palette.draw(frame);
         }
         if self.keys.composition_pane.is_none_or(|id| id == active)
@@ -53,7 +53,7 @@ impl AttachedWindow {
         self.cancel_wheel();
         self.close_history(super::history::Transition::OpenOverlay);
         self.restore_terminal_focus();
-        self.palette = Some(if launcher {
+        self.modal.open_palette(if launcher {
             CommandPalette::launcher(&self.options.keys, &self.options.launch_menu)
         } else {
             CommandPalette::new(&self.options.keys)
@@ -63,7 +63,7 @@ impl AttachedWindow {
 
     pub(super) fn palette_text(&mut self, text: &str, repeats: usize) {
         let grid = self.palette_grid();
-        let Some(palette) = self.palette.as_mut() else {
+        let Some(palette) = self.modal.palette_mut() else {
             return;
         };
         if let Some(action) = input_keys(palette, text, repeats, grid) {
@@ -74,7 +74,7 @@ impl AttachedWindow {
     }
 
     pub(super) fn palette_action(&mut self, action: Action) {
-        self.palette = None;
+        self.modal.close_palette();
         self.window.request_redraw();
         if let Err(error) = self.perform(action, None) {
             self.show_notice(format!("{error:#}"));
@@ -95,7 +95,7 @@ impl AttachedWindow {
 
     pub(super) fn palette_key(&mut self, key: &KeyPress) -> Result<bool> {
         let grid = self.palette_grid();
-        let Some(palette) = &mut self.palette else {
+        let Some(palette) = self.modal.palette_mut() else {
             return Ok(false);
         };
         self.keys.suppress_character(key);
@@ -107,7 +107,7 @@ impl AttachedWindow {
         let binding = self.options.keys.lookup(key.vk, mods);
         let launcher_ctrl = palette.is_launcher() && mods.ctrl && !mods.alt && !mods.super_key;
         match key.vk {
-            VK_ESCAPE => self.palette = None,
+            VK_ESCAPE => self.modal.close_palette(),
             VK_RETURN => {
                 if let Some(action) = palette.action() {
                     self.palette_action(action);
@@ -131,7 +131,7 @@ impl AttachedWindow {
                 Some(Action::ActivateCommandPalette | Action::ShowLauncher)
             ) =>
             {
-                self.palette = None;
+                self.modal.close_palette();
             }
             _ if matches!(binding, Some(Action::PasteFrom)) => {
                 if let Some(text) = get_clipboard(hwnd(&self.window)?) {

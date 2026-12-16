@@ -1,16 +1,21 @@
 use crate::gui::ComApartment;
 use laztty_core::{ProgressState, TerminalProgress};
-use std::{cell::RefCell, ptr::null_mut};
-use windows::Win32::{
-    Foundation::HWND,
-    System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
-    UI::Shell::{
-        ITaskbarList3, TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
-        TBPFLAG, TaskbarList,
+use std::cell::RefCell;
+use windows::{
+    Win32::{
+        Foundation::HWND,
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+        UI::{
+            Shell::{
+                ITaskbarList3, TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL,
+                TBPF_PAUSED, TBPFLAG, TaskbarList,
+            },
+            WindowsAndMessaging::{
+                ChangeWindowMessageFilterEx, MSGFLT_ALLOW, RegisterWindowMessageW,
+            },
+        },
     },
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, MSGFLT_ALLOW, RegisterWindowMessageW,
+    core::w,
 };
 
 pub(super) struct TaskbarProgress {
@@ -103,17 +108,18 @@ impl From<Option<TerminalProgress>> for Indicator {
 
 impl TaskbarProgress {
     pub(super) fn new(hwnd: windows_sys::Win32::Foundation::HWND) -> Self {
+        let hwnd = HWND(hwnd);
         // This is installed on an owned HWND before it becomes visible. Allow
         // SAFETY: `hwnd` is live and the message name is a static UTF-16 literal.
         let button_created = unsafe {
-            let id = RegisterWindowMessageW(windows_sys::w!("TaskbarButtonCreated"));
+            let id = RegisterWindowMessageW(w!("TaskbarButtonCreated"));
             if id != 0 {
-                ChangeWindowMessageFilterEx(hwnd, id, MSGFLT_ALLOW, null_mut());
+                let _ = ChangeWindowMessageFilterEx(hwnd, id, MSGFLT_ALLOW, None);
             }
             id
         };
         Self {
-            hwnd: HWND(hwnd),
+            hwnd,
             button_created,
             state: RefCell::default(),
         }

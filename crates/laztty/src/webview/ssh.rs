@@ -13,12 +13,14 @@ use std::{
 use anyhow::{Context, Result};
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
 use windows::{
-    Win32::Foundation::{E_ACCESSDENIED, E_POINTER},
+    Win32::{
+        Foundation::{E_ACCESSDENIED, E_POINTER},
+        UI::WindowsAndMessaging::{
+            DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
+            PeekMessageW, QS_ALLINPUT, WM_QUIT,
+        },
+    },
     core::{HSTRING, Interface, PCWSTR},
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
-    PeekMessageW, QS_ALLINPUT, WM_QUIT,
 };
 
 use super::{ComApartment, Inbox, ProtocolPage, Step, messages::read_string};
@@ -291,18 +293,12 @@ pub(crate) fn finish_ssh_shutdown() {
         // SAFETY: winit has returned, the application is gone and this STA
         // still owns all pending WebView2 callbacks. No GUI state is borrowed.
         unsafe {
-            if PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message != WM_QUIT {
-                    DispatchMessageW(&msg);
+                    let _ = DispatchMessageW(&msg);
                 }
             } else {
-                MsgWaitForMultipleObjectsEx(
-                    0,
-                    std::ptr::null(),
-                    50,
-                    QS_ALLINPUT,
-                    MWMO_INPUTAVAILABLE,
-                );
+                let _ = MsgWaitForMultipleObjectsEx(None, 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             }
         }
     }
