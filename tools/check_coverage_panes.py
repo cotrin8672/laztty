@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from distribution_desktop import pane_input
 from distribution_desktop.bundle import RUNTIME, sha256
 from distribution_desktop.window import check, input_desktop_name, set_thread_dpi
+from e2e_retry import retry_timeout
 
 
 def main():
@@ -19,19 +20,22 @@ def main():
     parser.add_argument("stage", type=Path, help="instrumented executable and staged ConPTY runtime")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    args.output.mkdir(parents=True, exist_ok=True)
     stage = args.stage.resolve()
     binaries = {name: {"path": str(stage / name), "sha256": sha256(stage / name)} for name in RUNTIME}
     desktop = input_desktop_name()
     check(set_thread_dpi(ct.c_void_p(-4)))
-    report = {"binaries": binaries}
-    try:
-        with TemporaryDirectory(prefix="laztty-panes-") as directory:
-            pane_input.run(Path(directory) / "panes", Path(__file__).resolve(), binaries, args.output, report)
-        if input_desktop_name() != desktop:
-            raise RuntimeError("The Windows input desktop changed during verification")
-    finally:
-        (args.output / "probes.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+    def verify(output):
+        report = {"binaries": binaries}
+        try:
+            with TemporaryDirectory(prefix="laztty-panes-") as directory:
+                pane_input.run(Path(directory) / "panes", Path(__file__).resolve(), binaries, output, report)
+            if input_desktop_name() != desktop:
+                raise RuntimeError("The Windows input desktop changed during verification")
+        finally:
+            (output / "probes.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+    retry_timeout(args.output, verify)
 
 
 if __name__ == "__main__":

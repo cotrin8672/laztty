@@ -19,7 +19,7 @@ import secrets
 import shutil
 import signal
 import sys
-from tempfile import TemporaryDirectory
+import tempfile
 import time
 
 
@@ -136,6 +136,7 @@ from distribution_desktop.window import (
     GuiThreadInfo, WindowEnum, capture_client, gui_info, owner, send, window_class,
 )
 from check_session_server_windows import start_managed_server
+from e2e_retry import retry_timeout
 from check_workspace_recovery_windows import (
     USER, cleanup_servers, fixture_server, isolated_check, shells, stop_server, workspace,
 )
@@ -861,11 +862,12 @@ def main():
     cases = ("ask", "off") if admin else (*DEFAULT_CASES, "storage-unavailable")
     if admin and args.case and not set(args.case).issubset(cases):
         parser.error("program execution tests require a non-elevated process")
-    # Never switch the input desktop. All HWNDs and focus changes stay on this one.
-    with private_desktop() as (desktop, _):
-        for mode in args.case or cases:
-            with TemporaryDirectory(prefix="laztty-resume-") as tmp:
-                check = isolated_check(args.binary, Path(tmp).resolve(), args.out / mode)
+    for mode in args.case or cases:
+        def attempt(path, mode=mode):
+            # Never switch the input desktop. All HWNDs and focus changes stay on this one.
+            with private_desktop() as (desktop, _), tempfile.TemporaryDirectory(
+                    prefix="laztty-program-resume-") as root:
+                check = isolated_check(args.binary, Path(root).resolve(), path)
                 check.report["managed_server"] = args.managed_server
                 try:
                     run = volatile_session if admin or mode == "storage-unavailable" else scenario
@@ -878,6 +880,8 @@ def main():
                     raise
                 finally:
                     cleanup_servers(check)
+
+        retry_timeout(args.out / mode, attempt)
 
 
 if __name__ == "__main__":

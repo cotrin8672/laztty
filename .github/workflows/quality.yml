@@ -69,7 +69,7 @@ jobs:
           persist-credentials: false
       - name: Test CI routing and result checks
         run: |
-          for pattern in test_ci_quality_checks.py 'test_quality*.py' test_inventory_test.py test_check_test_execution.py test_coverage.py; do
+          for pattern in test_ci_quality_checks.py 'test_quality*.py' test_inventory_test.py test_check_test_execution.py test_coverage.py test_e2e_retry.py; do
             python -m unittest discover -s tools -p "$pattern"
           done
       - name: Inventory ignored Rust tests
