@@ -139,13 +139,38 @@ def ranges(numbers):
     return result
 
 
-def summarize(changes, coverage):
+# Only accept whole files of external module declarations and imports. Unknown
+# attributes (notably proc macros), inline modules and other Rust stay fail-closed.
+MODULE_ITEM = re.compile(
+    r"(?:#\[cfg\(\w+\)\]\s*)*"
+    r"(?:pub(?:\((?:crate|super|self)\))?\s+)?"
+    r"(?:mod\s+\w+|use\s+[\w:{*][\w:,*{}\s]*)"
+)
+
+
+def declarations_only(source):
+    if not source.is_file() or source.is_symlink():
+        return False
+    code = re.sub(r"//[^\n]*", "", source.read_text(encoding="utf-8")).strip()
+    items = code.split(";")
+    return len(items) > 1 and not items[-1] and all(MODULE_ITEM.fullmatch(item.strip()) for item in items[:-1])
+
+
+def summarize(changes, coverage, root=Path(".")):
     files = []
+    measured_crates = {
+        name.partition("/src/")[0] for name, rows in coverage.items() if rows and not is_test_path(name)
+    }
     for path, added in sorted(changes.items()):
         measured = coverage.get(path, {})
         executable = added.intersection(measured)
         missed = [n for n in executable if not measured[n]]
         status = "measured" if executable else "no_executable_lines" if measured else "unmeasured"
+        # LLVM omits mod/use-only files entirely. Never infer that from the
+        # absence of a function in the complexity report or from a filename.
+        if (path not in coverage and path.partition("/src/")[0] in measured_crates
+                and declarations_only(root / path)):
+            status = "no_executable_lines"
         files.append({"path": path, "status": status, "total": len(executable),
                       "covered": len(executable) - len(missed), "missed": ranges(missed)})
     total = sum(f["total"] for f in files)
