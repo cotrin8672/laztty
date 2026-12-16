@@ -66,9 +66,9 @@ fn hit_test_matches_visible_pixels_for_small_grids() {
                         (col, row),
                         size,
                         pane,
-                        (cw as u32, ch as u32),
+                        (u32::try_from(cw).unwrap(), u32::try_from(ch).unwrap()),
                         body,
-                        offset as u32,
+                        u32::try_from(offset).unwrap(),
                     );
                     let mut visible = false;
                     for y in -1..=9 {

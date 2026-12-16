@@ -34,8 +34,10 @@ impl PaneTint {
             if col < 0 || col >= i32::from(cols) || row < 0 {
                 continue;
             }
-            let mut col = col as u16;
-            let start = row as usize * usize::from(cols);
+            let (Ok(mut col), Ok(row)) = (u16::try_from(col), u16::try_from(row)) else {
+                continue;
+            };
+            let start = usize::from(row) * usize::from(cols);
             let Some(cell) = cells.get(start + usize::from(col)) else {
                 continue;
             };
@@ -43,7 +45,7 @@ impl PaneTint {
                 col = col.saturating_sub(1);
             }
             let index = start + usize::from(col);
-            if rows::active(cursors, col, row as u16, index) {
+            if rows::active(cursors, col, row, index) {
                 continue;
             }
             if item.params[1] != Kind::Image.as_f32() {
@@ -100,6 +102,10 @@ impl PaneTint {
         if a <= 0. {
             return fill;
         }
+        #[expect(
+            clippy::cast_sign_loss,
+            reason = "premultiplied fill components are non-negative"
+        )]
         let byte = |v: f32| (v * 255. / a).round() as u8;
         let rgb = Rgb {
             r: byte(r),
@@ -138,6 +144,10 @@ fn dim_pixels(source: &Pixels) -> Option<Pixels> {
             g: pixel[1],
             b: pixel[2],
         };
+        #[expect(
+            clippy::cast_sign_loss,
+            reason = "pane colors are clamped to the non-negative byte range"
+        )]
         let dim = crate::background::pane_rgb(rgb, false).map(|v| (v * 255.).round() as u8);
         pixel[..3].copy_from_slice(&dim);
     }

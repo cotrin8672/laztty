@@ -70,9 +70,18 @@ impl RasterBounds {
             })??
         } else {
             let page = self.text.atlas.page_data(quad.atlas_page())?;
+            #[expect(
+                clippy::cast_sign_loss,
+                reason = "atlas UVs and glyph rect sizes are non-negative"
+            )]
             let [u, v] = quad.atlas_uv().map(|v| v as usize);
             let stride = usize::from(quad.lcd) * 2 + 1;
-            let bounds = occupied(width as usize, height as usize, |col, row| {
+            #[expect(
+                clippy::cast_sign_loss,
+                reason = "glyph quad rect dimensions are non-negative"
+            )]
+            let (pixel_width, pixel_height) = (width as usize, height as usize);
+            let bounds = occupied(pixel_width, pixel_height, |col, row| {
                 let start = (v + row) * ATLAS_SIZE as usize + u + col * stride;
                 page.get(start..start + stride)
                     .is_some_and(|samples| samples.iter().any(|&a| a != 0))

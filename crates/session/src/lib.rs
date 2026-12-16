@@ -16,7 +16,7 @@ pub fn resolve_tab_index(index: isize, tab_count: usize) -> Option<usize> {
     let index = if index < 0 {
         tab_count.saturating_sub(index.unsigned_abs())
     } else {
-        index as usize
+        usize::try_from(index).ok()?
     };
     (index < tab_count).then_some(index)
 }

@@ -1,13 +1,15 @@
 """Check the desktop matrix against the unsharded standard-user suite."""
 
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from check_session_e2e import SHARDS, collect_reports, run_suite
+from check_windows_native import download_asset
 
 
 class DesktopShardsTest(unittest.TestCase):
@@ -84,3 +86,25 @@ class DesktopShardsTest(unittest.TestCase):
             (logs / "resume-2.log").write_bytes(b"")
             with self.assertRaisesRegex(RuntimeError, "resume-2"):
                 collect_reports(root, "success")
+
+
+def http_error(status):
+    return HTTPError("https://github.com/asset", status, "error", {}, None)
+
+
+class ExternalDownloadTest(unittest.TestCase):
+    def test_retries_transient_download_failures(self):
+        with patch("check_windows_native.urlopen",
+                   side_effect=[http_error(504), BytesIO(b"asset")]) as urlopen, \
+                patch("check_windows_native.time.sleep") as sleep:
+            self.assertEqual(download_asset("asset"), b"asset")
+        self.assertEqual(urlopen.call_count, 2)
+        sleep.assert_called_once_with(5)
+
+    def test_does_not_retry_non_transient_http_errors(self):
+        with patch("check_windows_native.urlopen", side_effect=http_error(404)) as urlopen, \
+                patch("check_windows_native.time.sleep") as sleep:
+            with self.assertRaises(HTTPError):
+                download_asset("asset")
+        self.assertEqual(urlopen.call_count, 1)
+        sleep.assert_not_called()

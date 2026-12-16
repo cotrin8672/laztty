@@ -154,9 +154,15 @@ impl WebviewPlacement {
         let displacement = if self.viewport_fixed {
             0
         } else {
-            (fraction * f64::from(cell.1))
-                .round()
-                .clamp(0., f64::from(cell.1.saturating_sub(1))) as u32
+            #[expect(
+                clippy::cast_sign_loss,
+                reason = "round result is clamped to non-negative cell pixels"
+            )]
+            {
+                (fraction * f64::from(cell.1))
+                    .round()
+                    .clamp(0., f64::from(cell.1.saturating_sub(1))) as u32
+            }
         };
         place_surface(
             (self.col, self.row),

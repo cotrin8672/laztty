@@ -107,7 +107,10 @@ fn runs(c: char, (w, h): (u32, u32)) -> Vec<Run> {
 
 fn snap_edge(edge: i64, raster_size: u32, cell_size: u32) -> u32 {
     let raster_size = i64::from(raster_size);
-    ((edge.clamp(0, raster_size) * i64::from(cell_size) + raster_size / 2) / raster_size) as u32
+    u32::try_from(
+        (edge.clamp(0, raster_size) * i64::from(cell_size) + raster_size / 2) / raster_size,
+    )
+    .unwrap_or(0)
 }
 
 pub(crate) fn add_symbol(

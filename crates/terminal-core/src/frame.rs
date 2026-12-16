@@ -156,10 +156,10 @@ impl SizedText {
 
     pub fn spans(&self, cols: u16, rows: u16) -> impl Iterator<Item = RangeInclusive<usize>> + '_ {
         self.rectangles().flat_map(move |[x, y, right, bottom]| {
-            let x = x.max(0) as usize;
-            let right = right.max(0).min(i32::from(cols)) as usize;
+            let x = usize::try_from(x.max(0)).unwrap_or(0);
+            let right = usize::try_from(right.max(0).min(i32::from(cols))).unwrap_or(0);
             (y.max(0)..bottom.min(i32::from(rows))).filter_map(move |row| {
-                let base = row as usize * usize::from(cols);
+                let base = usize::try_from(row).unwrap_or(0) * usize::from(cols);
                 (x < right).then(|| base + x..=base + right - 1)
             })
         })
@@ -177,8 +177,18 @@ impl SizedText {
             if left >= right || top >= bottom {
                 return false;
             }
-            clip.offset = [(left - self.origin[0]) as u8, (top - self.origin[1]) as u8];
-            clip.size = [(right - left) as u8, (bottom - top) as u8];
+            let (Ok(offset_x), Ok(offset_y)) = (
+                u8::try_from(left - self.origin[0]),
+                u8::try_from(top - self.origin[1]),
+            ) else {
+                return false;
+            };
+            let (Ok(width), Ok(height)) = (u8::try_from(right - left), u8::try_from(bottom - top))
+            else {
+                return false;
+            };
+            clip.offset = [offset_x, offset_y];
+            clip.size = [width, height];
             true
         });
     }

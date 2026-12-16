@@ -139,14 +139,9 @@ pub(super) unsafe extern "system" fn window_proc(
                     | WS_SYSMENU
                     | WS_MINIMIZEBOX
                     | WS_MAXIMIZEBOX;
-                if AdjustWindowRectExForDpi(
-                    &mut frame,
-                    style,
-                    0,
-                    0,
-                    (dispatch.window.scale_factor() * 96.).round() as u32,
-                ) != 0
-                {
+                #[expect(clippy::cast_sign_loss, reason = "scale factor is non-negative")]
+                let dpi = (dispatch.window.scale_factor() * 96.).round() as u32;
+                if AdjustWindowRectExForDpi(&mut frame, style, 0, 0, dpi) != 0 {
                     let rect = &mut *(lp as *mut RECT);
                     rect.left -= frame.left;
                     rect.right -= frame.right;
@@ -301,8 +296,9 @@ impl crate::session_window::AttachedWindow {
                 && IsIconic(hwnd) == 0
                 && self.window.fullscreen().is_none()
             {
-                auto_hide_taskbar(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST))
-                    .filter(|&hwnd| GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0)
+                auto_hide_taskbar(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)).filter(
+                    |&hwnd| GetWindowLongW(hwnd, GWL_EXSTYLE).cast_unsigned() & WS_EX_TOPMOST != 0,
+                )
             } else {
                 None
             };
@@ -311,7 +307,7 @@ impl crate::session_window::AttachedWindow {
                 // Return to ordinary stacking as soon as focus or maximize is lost.
                 let ordinary = foreground != hwnd
                     && !foreground.is_null()
-                    && GetWindowLongW(foreground, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0;
+                    && GetWindowLongW(foreground, GWL_EXSTYLE).cast_unsigned() & WS_EX_TOPMOST == 0;
                 let after = if ordinary { foreground } else { HWND_NOTOPMOST };
                 if SetWindowPos(hwnd, after, 0, 0, 0, 0, STACK_ONLY) != 0 {
                     self.stacked_under_taskbar = None;

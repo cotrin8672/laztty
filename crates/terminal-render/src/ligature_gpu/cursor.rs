@@ -85,6 +85,7 @@ fn animated_cursor_pixels() -> TestResult {
         };
         let (moving, target) = motion(destination);
         let sample = moving.sample(target.clone(), moved + frame_interval / 2, frame_interval);
+        #[expect(clippy::cast_sign_loss, reason = "cursor coordinates are non-negative")]
         let [x, top] = sample
             .position()
             .expect("interpolated pixel position")
@@ -183,6 +184,7 @@ fn animated_cursor_pixels() -> TestResult {
     let position = sample
         .position()
         .expect("block crossing two stationary glyphs");
+    #[expect(clippy::cast_sign_loss, reason = "cursor coordinates are non-negative")]
     let x = position[0] as u32;
     assert!((cw..2 * cw).contains(&x));
     let mut colored = vec![cell(""); 2 * usize::from(cols)];

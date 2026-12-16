@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 from zipfile import ZipFile
 
@@ -47,13 +49,26 @@ APPLICATIONS = {
 }
 
 
+def download_asset(asset, attempts=4):
+    for attempt in range(1, attempts + 1):
+        try:
+            with urlopen(f"https://github.com/{asset}", timeout=60) as response:
+                return response.read()
+        except (HTTPError, URLError, TimeoutError) as error:
+            transient = not isinstance(error, HTTPError) or error.code in (408, 429) or 500 <= error.code < 600
+            if not transient or attempt == attempts:
+                raise
+            delay = 5 * attempt
+            print(f"Download of {asset} failed ({error}); retrying in {delay}s", flush=True)
+            time.sleep(delay)
+
+
 def external_environment(directory, names=APPLICATIONS):
     env = os.environ.copy()
     for name in names:
         asset, digest = APPLICATIONS[name]
         print(f"Installing {asset}", flush=True)
-        with urlopen(f"https://github.com/{asset}", timeout=60) as response:
-            data = response.read()
+        data = download_asset(asset)
         if sha256(data).hexdigest() != digest:
             raise RuntimeError(f"SHA-256 mismatch for {asset}")
         with ZipFile(BytesIO(data)) as archive:

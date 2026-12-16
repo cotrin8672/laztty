@@ -184,7 +184,7 @@ impl InterruptWatch {
     }
 
     pub fn wait_after_exit(&self, status: u32) {
-        if status != STATUS_CONTROL_C_EXIT as u32 {
+        if status != STATUS_CONTROL_C_EXIT.cast_unsigned() {
             return;
         }
         let family = mem::take(&mut *crate::worker::lock_or_recover(&self.family));
@@ -216,7 +216,7 @@ impl InterruptWatch {
                 // `PROCESS_QUERY_LIMITED_INFORMATION` and `&mut code` is a valid writable `u32`
                 // out-pointer.
                 if unsafe { GetExitCodeProcess(handle, &mut code) } == 0
-                    || code != STATUS_CONTROL_C_EXIT as u32
+                    || code != STATUS_CONTROL_C_EXIT.cast_unsigned()
                 {
                     // An interactive shell exited normally. Its background
                     // tasks must not hold the terminal window open.

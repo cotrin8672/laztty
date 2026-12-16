@@ -101,8 +101,12 @@ pub(super) fn validate(
                     && y + dy + h <= i32::from(rows),
                 "sized text clip outside frame"
             );
+            let cells = usize::try_from(w)
+                .ok()
+                .and_then(|w| usize::try_from(h).ok().and_then(|h| w.checked_mul(h)))
+                .ok_or_else(|| anyhow::anyhow!("sized text exceeds frame cell count"))?;
             remaining = remaining
-                .checked_sub((w * h) as usize)
+                .checked_sub(cells)
                 .ok_or_else(|| anyhow::anyhow!("sized text exceeds frame cell count"))?;
         }
     }

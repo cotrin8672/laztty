@@ -147,7 +147,12 @@ impl Overlays {
                                 draw(0., cw, stroke * 2.);
                             }
                             UnderlineStyle::Curly => {
-                                for dx in 0..cw as u32 {
+                                #[expect(
+                                    clippy::cast_sign_loss,
+                                    reason = "cell width is a non-negative pixel size"
+                                )]
+                                let steps = cw as u32;
+                                for dx in 0..steps {
                                     draw(
                                         dx as f32,
                                         1.,
