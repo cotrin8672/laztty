@@ -166,3 +166,12 @@ fn paused_peer_can_still_send_input_and_cancel_blocked_output() {
     input.join().unwrap();
     receiving.join().unwrap();
 }
+
+#[test]
+fn session_pipes_and_surface_sockets_share_one_runtime() {
+    let (runtime, _guard) = io_pipe::enter().unwrap();
+    assert!(std::ptr::eq(
+        runtime,
+        laztty_surface::shared_runtime().unwrap()
+    ));
+}
